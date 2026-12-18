@@ -2400,6 +2400,30 @@ drive-save-as-name = Имя файла
 drive-disconnect = Отключить Google Диск
 drive-disconnected = Google Диск отключён
 
+web-files-stay-local = Ваши файлы остаются на этом устройстве.
+web-open-from-drive = Открыть из Google Диска
+web-save-to-drive = Сохранить на Google Диск
+web-privacy = Конфиденциальность
+web-privacy-about = PDF-файлы, которые вы открываете, и ваша позиция чтения хранятся только на этом устройстве, в хранилище браузера, для быстрого повторного открытия, пока вы их не удалите или браузер не удалит их, чтобы освободить место. Очистить их можно в Настройках. Браузер покидают только файлы, которые вы решили поделиться или отправить на Google Диск.
+web-markup-and-edit = Разметка и редактирование
+web-save-copy = Сохранить копию
+web-arrange-pages = Упорядочить страницы
+web-export-reduce = Экспортировать или уменьшить размер файла
+web-no-outline = В этом документе нет структуры.
+web-return-to-pdf = Вернуться к PDF
+web-clear-recents = Очистить недавние файлы
+web-move-earlier = Переместить раньше
+web-move-later = Переместить позже
+web-export-plain-text = Обычный текст
+web-export-markdown = Markdown
+web-ocr-about = При необходимости скачайте модели распознавания и распознавайте отсканированные страницы на этом устройстве.
+web-redact-about-properties = Совпадающий текст в свойствах документа, закладках и примечаниях тоже удаляется.
+web-previous = Назад
+web-next = Далее
+web-recent-files = Недавние файлы
+web-remove-recent = Удалить { $name } из недавних файлов
+web-release-scope = Новое во всех приложениях. Набор функций зависит от устройства.
+
 ## What's new
 whats-new = Что нового
 whats-new-in = Что нового в версии { $version }

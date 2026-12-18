@@ -2216,6 +2216,30 @@ drive-save-as-name = 文件名
 drive-disconnect = 断开 Google 云端硬盘
 drive-disconnected = 已断开 Google 云端硬盘
 
+web-files-stay-local = 您的文件会保留在此设备上。
+web-open-from-drive = 从 Google 云端硬盘打开
+web-save-to-drive = 保存到 Google 云端硬盘
+web-privacy = 隐私
+web-privacy-about = 您打开的 PDF 和阅读位置仅保存在此设备上的浏览器存储中，以便快速重新打开，直到您将其移除或浏览器为腾出空间而将其清除。可在设置中清除。只有您选择共享或发送到 Google 云端硬盘的文件才会离开浏览器。
+web-markup-and-edit = 标记和编辑
+web-save-copy = 保存副本
+web-arrange-pages = 整理页面
+web-export-reduce = 导出或减小文件大小
+web-no-outline = 此文档没有大纲。
+web-return-to-pdf = 返回 PDF
+web-clear-recents = 清除最近使用的文件
+web-move-earlier = 前移
+web-move-later = 后移
+web-export-plain-text = 纯文本
+web-export-markdown = Markdown
+web-ocr-about = 如有需要，下载识别模型并在此设备上识别扫描的页面。
+web-redact-about-properties = 文档属性、书签和注释中匹配的文本也会被移除。
+web-previous = 上一个
+web-next = 下一个
+web-recent-files = 最近使用的文件
+web-remove-recent = 从最近使用中移除 { $name }
+web-release-scope = 所有应用的更新要点。可用功能因设备而异。
+
 ## What's new
 whats-new = 新功能
 whats-new-in = 版本 { $version } 的新功能

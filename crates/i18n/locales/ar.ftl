@@ -2501,6 +2501,30 @@ drive-save-as-name = اسم الملف
 drive-disconnect = قطع الاتصال بـ Google Drive
 drive-disconnected = تم قطع الاتصال بـ Google Drive
 
+web-files-stay-local = تبقى ملفاتك على هذا الجهاز.
+web-open-from-drive = فتح من Google Drive
+web-save-to-drive = الحفظ في Google Drive
+web-privacy = الخصوصية
+web-privacy-about = ملفات PDF التي تفتحها وموضع القراءة الخاص بك يُحتفظ بهما فقط على هذا الجهاز، في مساحة تخزين المتصفح، لإعادة الفتح السريع، إلى أن تزيلهما أو يحذفهما المتصفح لإفساح مساحة. امسحهما من الإعدادات. لا تغادر متصفحك إلا الملفات التي تختار مشاركتها أو إرسالها إلى Google Drive.
+web-markup-and-edit = وضع العلامات والتحرير
+web-save-copy = حفظ نسخة
+web-arrange-pages = ترتيب الصفحات
+web-export-reduce = تصدير الملف أو تقليل حجمه
+web-no-outline = لا يحتوي هذا المستند على مخطط.
+web-return-to-pdf = العودة إلى PDF
+web-clear-recents = مسح الملفات الأخيرة
+web-move-earlier = نقل إلى موضع أسبق
+web-move-later = نقل إلى موضع لاحق
+web-export-plain-text = نص عادي
+web-export-markdown = Markdown
+web-ocr-about = نزّل نماذج التعرّف عند الحاجة وتعرّف على الصفحات الممسوحة ضوئيًا على هذا الجهاز.
+web-redact-about-properties = تتم إزالة النص المطابق في خصائص المستند والإشارات المرجعية والتعليقات التوضيحية أيضًا.
+web-previous = السابق
+web-next = التالي
+web-recent-files = الملفات الحديثة
+web-remove-recent = إزالة { $name } من الملفات الحديثة
+web-release-scope = أبرز الميزات في جميع التطبيقات. يختلف توفر الميزات حسب الجهاز.
+
 ## What's new
 whats-new = ما الجديد
 whats-new-in = ما الجديد في الإصدار { $version }

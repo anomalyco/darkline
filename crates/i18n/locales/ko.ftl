@@ -2216,6 +2216,30 @@ drive-save-as-name = 파일 이름
 drive-disconnect = Google 드라이브 연결 해제
 drive-disconnected = Google 드라이브 연결이 해제됨
 
+web-files-stay-local = 파일은 이 기기에 남아 있습니다.
+web-open-from-drive = Google 드라이브에서 열기
+web-save-to-drive = Google 드라이브에 저장
+web-privacy = 개인정보 보호
+web-privacy-about = 열어 본 PDF와 읽기 위치는 빠르게 다시 열 수 있도록 이 기기의 브라우저 저장 공간에만 보관되며, 직접 삭제하거나 브라우저가 공간 확보를 위해 삭제할 때까지 유지됩니다. 설정에서 지울 수 있습니다. 브라우저 밖으로 나가는 것은 공유하도록 선택하거나 Google 드라이브로 보낸 파일뿐입니다.
+web-markup-and-edit = 마크업 및 편집
+web-save-copy = 사본 저장
+web-arrange-pages = 페이지 정리
+web-export-reduce = 내보내기 또는 파일 크기 줄이기
+web-no-outline = 이 문서에는 개요가 없습니다.
+web-return-to-pdf = PDF로 돌아가기
+web-clear-recents = 최근 항목 지우기
+web-move-earlier = 앞으로 이동
+web-move-later = 뒤로 이동
+web-export-plain-text = 일반 텍스트
+web-export-markdown = Markdown
+web-ocr-about = 필요한 경우 인식 모델을 다운로드하고 이 기기에서 스캔된 페이지를 인식합니다.
+web-redact-about-properties = 문서 속성, 책갈피 및 주석에서 일치하는 텍스트도 제거됩니다.
+web-previous = 이전
+web-next = 다음
+web-recent-files = 최근 파일
+web-remove-recent = 최근 파일에서 { $name } 삭제
+web-release-scope = 모든 앱의 주요 변경 사항입니다. 기기마다 지원하는 기능이 다릅니다.
+
 ## What's new
 whats-new = 새로운 기능
 whats-new-in = 버전 { $version }의 새로운 기능

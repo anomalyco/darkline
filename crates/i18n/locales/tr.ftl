@@ -2287,6 +2287,30 @@ drive-save-as-name = Dosya adı
 drive-disconnect = Google Drive bağlantısını kes
 drive-disconnected = Google Drive bağlantısı kesildi
 
+web-files-stay-local = Dosyalarınız bu cihazda kalır.
+web-open-from-drive = Google Drive’dan aç
+web-save-to-drive = Google Drive’a kaydet
+web-privacy = Gizlilik
+web-privacy-about = Açtığınız PDF’ler ve okuma konumunuz, hızlıca yeniden açmak için yalnızca bu cihazda, tarayıcı depolamasında, siz kaldırana veya tarayıcı yer açmak için silene kadar tutulur. Bunları Ayarlar’dan temizleyebilirsiniz. Yalnızca paylaşmayı veya Google Drive’a göndermeyi seçtiğiniz dosyalar tarayıcınızdan ayrılır.
+web-markup-and-edit = İşaretleme ve düzenleme
+web-save-copy = Kopya kaydet
+web-arrange-pages = Sayfaları sırala
+web-export-reduce = Dışa aktar veya dosya boyutunu küçült
+web-no-outline = Bu belgede ana hat yok.
+web-return-to-pdf = PDF’ye dön
+web-clear-recents = Son kullanılan dosyaları temizle
+web-move-earlier = Daha öne taşı
+web-move-later = Daha sonra taşı
+web-export-plain-text = Düz metin
+web-export-markdown = Markdown
+web-ocr-about = Gerekirse tanıma modellerini indirin ve taranmış sayfaları bu cihazda tanıyın.
+web-redact-about-properties = Belge özellikleri, yer imleri ve açıklamalardaki eşleşen metinler de kaldırılır.
+web-previous = Önceki
+web-next = Sonraki
+web-recent-files = Son kullanılan dosyalar
+web-remove-recent = Son kullanılan dosyalardan { $name } öğesini kaldır
+web-release-scope = Tüm uygulamalardaki yenilikler. Özellikler cihaza göre değişir.
+
 ## What's new
 whats-new = Yenilikler
 whats-new-in = { $version } sürümündeki yenilikler

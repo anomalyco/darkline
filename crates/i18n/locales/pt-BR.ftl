@@ -2361,6 +2361,30 @@ drive-save-as-name = Nome do arquivo
 drive-disconnect = Desconectar o Google Drive
 drive-disconnected = Google Drive desconectado
 
+web-files-stay-local = Seus arquivos ficam neste dispositivo.
+web-open-from-drive = Abrir do Google Drive
+web-save-to-drive = Salvar no Google Drive
+web-privacy = Privacidade
+web-privacy-about = Os PDFs que você abre e sua posição de leitura ficam salvos apenas neste dispositivo, no armazenamento do navegador, para reabertura rápida, até que você os remova ou o navegador os exclua para liberar espaço. Limpe-os em Ajustes. Apenas os arquivos que você escolher compartilhar ou enviar ao Google Drive saem do navegador.
+web-markup-and-edit = Marcar e editar
+web-save-copy = Salvar uma cópia
+web-arrange-pages = Organizar páginas
+web-export-reduce = Exportar ou reduzir o tamanho do arquivo
+web-no-outline = Este documento não tem tópicos.
+web-return-to-pdf = Voltar ao PDF
+web-clear-recents = Limpar arquivos recentes
+web-move-earlier = Mover para antes
+web-move-later = Mover para depois
+web-export-plain-text = Texto sem formatação
+web-export-markdown = Markdown
+web-ocr-about = Baixe os modelos de reconhecimento se necessário e reconheça páginas digitalizadas neste dispositivo.
+web-redact-about-properties = O texto correspondente nas propriedades do documento, marcadores e anotações também é removido.
+web-previous = Anterior
+web-next = Próximo
+web-recent-files = Arquivos recentes
+web-remove-recent = Remover { $name } dos arquivos recentes
+web-release-scope = Novidades de todos os aplicativos. Os recursos variam conforme o dispositivo.
+
 ## What's new
 whats-new = Novidades
 whats-new-in = Novidades na versão { $version }

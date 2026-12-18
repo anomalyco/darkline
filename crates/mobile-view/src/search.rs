@@ -16,7 +16,8 @@ impl Search {
         self.hits.clear();
         self.current = 0;
         let Some(doc) = doc else { return };
-        if query.trim().is_empty() {
+        let query = query.trim();
+        if query.is_empty() {
             return;
         }
         let _ = doc.search(query, Default::default(), 0..doc.page_count(), &reader_core::CancelToken::new(), |page, hits| {
@@ -35,7 +36,11 @@ impl Search {
     }
 
     pub(super) fn count(&self) -> String {
-        format!("{} / {}", if self.hits.is_empty() { 0 } else { self.current + 1 }, self.hits.len())
+        if self.hits.is_empty() {
+            reader_i18n::t::mobile_no_matches().to_string()
+        } else {
+            reader_i18n::t::mobile_match_count(self.current + 1, self.hits.len())
+        }
     }
     fn current(&self) -> Option<&Hit> {
         self.hits.get(self.current)
@@ -67,21 +72,15 @@ impl MobileView {
     }
 
     fn center_hit(&mut self) {
-        let Some(hit) = self.search.current() else { return };
-        let page = hit.page;
-        let rects = hit.rects.clone();
-        let Some(first) = rects.first() else { return };
-        let mut x0 = first.x0;
-        let mut y0 = first.y0;
-        let mut x1 = first.x1;
-        let mut y1 = first.y1;
-        for r in &rects[1..] {
-            x0 = x0.min(r.x0);
-            y0 = y0.min(r.y0);
-            x1 = x1.max(r.x1);
-            y1 = y1.max(r.y1);
-        }
-        let p = Point::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        let (page, first) = match self.search.current() {
+            Some(hit) => (hit.page, hit.rects.first().copied()),
+            None => return,
+        };
+        let Some(first) = first else {
+            self.goto(page);
+            return;
+        };
+        let p = Point::new((first.x0 + first.x1) * 0.5, (first.y0 + first.y1) * 0.5);
         let v = self.layout.to_view(page, p);
         self.scroll[0] = (v.x - self.viewport[0] * 0.5).max(0.0);
         self.scroll[1] = (v.y - self.viewport[1] * 0.5).max(0.0);

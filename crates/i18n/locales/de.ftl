@@ -2312,6 +2312,30 @@ drive-save-as-name = Dateiname
 drive-disconnect = Google Drive trennen
 drive-disconnected = Von Google Drive getrennt
 
+web-files-stay-local = Ihre Dateien bleiben auf diesem Gerät.
+web-open-from-drive = Von Google Drive öffnen
+web-save-to-drive = In Google Drive speichern
+web-privacy = Datenschutz
+web-privacy-about = PDFs, die Sie öffnen, und Ihre Leseposition werden nur auf diesem Gerät im Browserspeicher aufbewahrt, um sie schnell wieder zu öffnen – bis Sie sie entfernen oder der Browser sie entfernt, um Platz zu schaffen. Sie können sie in den Einstellungen löschen. Nur Dateien, die Sie zum Teilen oder Senden an Google Drive auswählen, verlassen Ihren Browser.
+web-markup-and-edit = Markieren und bearbeiten
+web-save-copy = Kopie speichern
+web-arrange-pages = Seiten anordnen
+web-export-reduce = Exportieren oder Dateigröße reduzieren
+web-no-outline = Dieses Dokument hat keine Gliederung.
+web-return-to-pdf = Zurück zum PDF
+web-clear-recents = Zuletzt verwendete Dateien löschen
+web-move-earlier = Früher verschieben
+web-move-later = Später verschieben
+web-export-plain-text = Nur Text
+web-export-markdown = Markdown
+web-ocr-about = Erkennungsmodelle bei Bedarf herunterladen und gescannte Seiten auf diesem Gerät erkennen.
+web-redact-about-properties = Übereinstimmender Text in Dokumenteigenschaften, Lesezeichen und Anmerkungen wird ebenfalls entfernt.
+web-previous = Zurück
+web-next = Weiter
+web-recent-files = Zuletzt verwendete Dateien
+web-remove-recent = { $name } aus den zuletzt verwendeten Dateien entfernen
+web-release-scope = Neues in allen Apps. Die verfügbaren Funktionen hängen vom Gerät ab.
+
 ## What's new
 whats-new = Was ist neu
 whats-new-in = Was ist neu in Version { $version }

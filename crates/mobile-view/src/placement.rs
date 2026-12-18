@@ -22,7 +22,7 @@ impl MobileView {
             Tool::Note => {
                 let markup = annots::Markup {
                     shape: annots::Shape::Note([x, y]),
-                    color: [1.0, 0.8, 0.0],
+                    color: self.swatch(t).pdf(),
                     opacity: 1.0,
                     width: 1.0,
                     contents: Some(text.to_owned()),
@@ -44,7 +44,7 @@ impl MobileView {
                         fill_color: None,
                         font: None,
                     },
-                    color: [0.0, 0.0, 0.0],
+                    color: self.swatch(t).pdf(),
                     opacity: 1.0,
                     width: 1.0,
                     contents: Some(text.to_owned()),
@@ -62,7 +62,7 @@ impl MobileView {
                     angle: 0.0,
                     look: stamps::Look::Text {
                         lines: vec![text.into()],
-                        color: [0.7, 0.12, 0.1],
+                        color: self.swatch(t).pdf().map(|v| v as f32),
                         border: stamps::Border::Box,
                         name: None,
                         template: None,

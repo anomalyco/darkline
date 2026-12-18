@@ -4,8 +4,11 @@ use reader_view_core::icons;
 use rune::{Icon, ScrollSpec, TextStyle, TouchPhase};
 use std::marker::PhantomData;
 
+mod bars;
+mod forms;
 mod reading;
 mod sheets;
+mod signature;
 mod whats_new;
 
 struct Ui<'a, H> {
@@ -42,8 +45,16 @@ impl<H: Host> Ui<'_, H> {
     fn root(&self) -> El {
         let s = self.s;
         let [w, h] = s.viewport;
-        let mut root = el().key("mobile-view").w_full().h_full().clip_soft(0.).fill(self.k.c.bg_base).instant_entrances().on_layout_tx(
-            |host: &mut H, r: [f32; 4], tx: &mut Tx| {
+        let mut root = el()
+            .key("mobile-view")
+            .w_full()
+            .h_full()
+            .clip_soft(0.)
+            .fill(self.k.c.bg_base)
+            .instant_entrances()
+            .instant_changes()
+            .child_exit_motion(rune::Anim::INSTANT)
+            .on_layout_tx(|host: &mut H, r: [f32; 4], tx: &mut Tx| {
                 let s = host.mobile();
                 let size = [r[2], r[3]];
                 if size != s.viewport || s.scale != tx.scale() {
@@ -51,12 +62,15 @@ impl<H: Host> Ui<'_, H> {
                 } else {
                     tx.live_only();
                 }
-            },
-        );
+            });
         if let Some(doc) = &s.doc {
             root = root.child(if s.reading { self.read(doc) } else { self.canvas(doc) });
-            if s.chrome && s.sheet != Some(Sheet::Find) {
-                root = self.bars(root, doc.page_count());
+            if s.chrome {
+                root = match s.sheet {
+                    Some(Sheet::Find) if h - s.insets[0] - s.insets[2] < 240. => root,
+                    Some(Sheet::Find | Sheet::Input) => root.child(self.top_bar(false, false)),
+                    _ => self.bars(root, doc.page_count()),
+                };
             }
         } else {
             root = root.child(self.home());
@@ -65,9 +79,11 @@ impl<H: Host> Ui<'_, H> {
             root = self.sheet(root, sheet);
         }
         if let Some(msg) = s.error.as_ref().or(s.progress.as_ref()) {
-            let width = (w - 32.).clamp(1., 560.);
+            let [_, right, bottom, left] = s.insets;
+            let width = (w - left - right - 32.).clamp(1., 560.);
+            let above_dock = if s.doc.is_some() && s.chrome && s.tool.is_none() && !s.reading { 136. } else { 84. };
             let mut pill = row()
-                .absolute((w - width) / 2., (h - 158. - s.insets[2]).max(0.))
+                .pin(Some(left + (w - left - right - width) / 2.), None, None, Some(bottom + above_dock))
                 .w(width)
                 .min_h(56.)
                 .center_y()
@@ -81,7 +97,17 @@ impl<H: Host> Ui<'_, H> {
             }
             pill = pill.child(text(msg.clone()).font(self.k.ty.ui).color(self.k.c.text_base).wrap().grow(1.).min_w(0.).px(8.));
             if s.error.is_some() {
-                pill = pill.child(self.glyph(t::close(), &ic::CLOSE, |s| s.error = None));
+                if let Some(retry) = s.retry {
+                    pill = pill.child(self.word(t::drive_try_again(), move |s| {
+                        s.error = None;
+                        s.retry = None;
+                        retry(s);
+                    }));
+                }
+                pill = pill.child(self.glyph(t::close(), &ic::CLOSE, |s| {
+                    s.error = None;
+                    s.retry = None;
+                }));
             }
             root = root.child(pill);
         }
@@ -93,9 +119,15 @@ impl<H: Host> Ui<'_, H> {
         }
         root
     }
+    fn swatch(&self, ink: Color, size: f32) -> El {
+        let outline = if self.s.dark { Color::WHITE.alpha(0.55) } else { Color::BLACK.alpha(0.25) };
+        el().size(size, size).radius(size * 0.5).fill(ink).border(1.5, outline)
+    }
     fn home(&self) -> El {
         let s = self.s;
         let k = self.k;
+        // The shared sample the desktop and phones open from their empty Home.
+        const SAMPLE: &[u8] = include_bytes!("../../../apps/sample/Sample.pdf");
         let [w, h] = s.viewport;
         let [top, right, bottom, left] = s.insets;
         let width = (w - left - right - 32.).clamp(1., 560.);
@@ -105,9 +137,7 @@ impl<H: Host> Ui<'_, H> {
             .size(width, 56.)
             .center_y()
             .child(text(s.brand.clone()).font(TextStyle::new(22., 600.)).color(k.c.text_base).grow(1.).truncate())
-            .child(self.glyph("Privacy", &ic::LOCK, |s| s.show(Some(Sheet::Privacy))))
-            .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))))
-            .child(self.glyph(t::mobile_more(), &ic::OUTLINE_DOTS, |s| s.show(Some(Sheet::More))).key("mobile-more"));
+            .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))).key("mobile-settings"));
         let mut body = col()
             .key("mobile-home")
             .absolute(x, top + 64.)
@@ -115,7 +145,7 @@ impl<H: Host> Ui<'_, H> {
             .scroll(ScrollSpec::default())
             .center_y()
             .gap(8.);
-        if s.recents.is_empty() {
+        if s.recent_files().is_empty() {
             body = body
                 .child(el().h(((h - top - bottom - 360.) * 0.41).max(0.)))
                 .child(
@@ -125,23 +155,55 @@ impl<H: Host> Ui<'_, H> {
                         .fill(k.c.bg_accent.alpha(0.1))
                         .child(icon(&ic::FILE_DOCUMENT, 32.).color(k.c.icon_accent)),
                 )
-                .child(text(t::open_a_pdf()).font(TextStyle::new(24., 600.)).color(k.c.text_base))
-                .child(text("Your files stay on this device.").font(k.ty.ui).color(k.c.text_muted))
+                .child(text(t::mobile_nothing_to_read()).font(TextStyle::new(24., 600.)).color(k.c.text_base))
+                .child(text(t::web_files_stay_local()).font(k.ty.ui).color(k.c.text_muted))
                 .child(el().h(12.));
         } else {
-            body = body.child(text(t::recent()).font(k.ty.ui_medium).color(k.c.text_muted).w_full());
-            for (i, (name, _)) in s.recents.iter().enumerate() {
-                body = body.child(self.item(name, move |s| {
-                    let (name, doc) = s.recents.remove(i);
-                    if let Err(e) = s.open_document(name, doc) {
+            body = body.child(text(t::web_recent_files()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().pt(8.));
+            for file in s.recent_files() {
+                let open = file.id.clone();
+                let remove = open.clone();
+                let title = col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .gap(3.)
+                    .child(text(file.name.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate_middle())
+                    .child(text(t::mobile_page(file.page + 1)).font(k.ty.small.features("'tnum' 1")).color(k.c.text_muted));
+                let row_button = self
+                    .button(&file.name, move |s| s.choose_recent(&open))
+                    .grow(1.)
+                    .min_w(0.)
+                    .h(56.)
+                    .child(row().w_full().center_y().gap(12.).px(8.).child(icon(&ic::FILE_DOCUMENT, 22.).color(k.c.icon_muted)).child(title));
+                body = body.child(row().w_full().center_y().child(row_button).child(self.glyph(
+                    &t::web_remove_recent(&file.name),
+                    &ic::CLOSE,
+                    move |s| s.remove_recent(&remove),
+                )));
+            }
+            body = body.child(el().h(8.));
+        }
+        let action = width.min(320.);
+        body = body
+            .child(self.primary(t::mobile_open_a_pdf(), |s| s.request(Request::Open)).key("mobile-open").w(action).radius(12.))
+            .child(
+                self.word(t::web_open_from_drive(), |s| s.request(Request::DriveOpen))
+                    .w(action)
+                    .radius(12.)
+                    .fill(k.c.layer_01)
+                    .border(1., k.c.border_base),
+            )
+            .child(
+                self.word(t::mobile_try_sample(), |s| {
+                    if let Err(e) = s.open_bytes("Sample.pdf", SAMPLE.to_vec()) {
                         s.report(e);
                     }
-                }));
-            }
-        }
-        body = body
-            .child(self.primary(t::gotor_confirm_open(), |s| s.request(Request::Open)).key("mobile-open").w(width.min(300.)))
-            .child(self.word("Open from Google Drive", |s| s.request(Request::DriveOpen)).w(width.min(300.)));
+                })
+                .w(action)
+                .radius(12.)
+                .fill(k.c.layer_01)
+                .border(1., k.c.border_base),
+            );
         el().size(w, h).child(header).child(body)
     }
     fn canvas(&self, doc: &Document) -> El {
@@ -191,151 +253,65 @@ impl<H: Host> Ui<'_, H> {
             let r = s.layout.page_rect(i);
             let mut page = s.paint.page(doc, &s.layout, i).absolute(r.x0 - s.scroll[0], r.y0 - s.scroll[1]);
             for (r, current) in s.hit_rects(i) {
-                page = page.child(highlight(r, rune_theme_opencode::scale("amber", false, if current { 10 } else { 8 }).alpha(0.48)));
+                let hit = if current {
+                    // The paper stays white in both appearances. Give the current result
+                    // a distinct outline as well as a different hue from the other hits.
+                    let accent = kit(false).c.bg_accent;
+                    highlight(r, accent.alpha(0.28)).border(1., accent)
+                } else {
+                    highlight(r, rune_theme_opencode::scale("amber", false, 8).alpha(0.4))
+                };
+                page = page.child(hit);
             }
             for (_, r) in selected.iter().filter(|(p, _)| *p == i) {
-                page = page.child(highlight(*r, self.k.c.bg_accent.alpha(0.3)));
+                let preview = match s.tool.filter(|_| s.marking()) {
+                    Some(t @ (Tool::Underline | Tool::Strikeout)) => {
+                        let y = if t == Tool::Underline { r.y1 } else { (r.y0 + r.y1) * 0.5 };
+                        el().absolute(r.x0 * z, y * z - 1.).size(r.width() * z, (z * 1.5).max(1.)).fill(s.swatch(t).paint())
+                    }
+                    Some(Tool::Highlight) => highlight(*r, s.swatch(Tool::Highlight).paint().alpha(0.35)),
+                    Some(Tool::Redact) => highlight(*r, Color::BLACK.alpha(0.75)),
+                    _ => highlight(*r, self.k.c.bg_accent.alpha(0.3)),
+                };
+                page = page.child(preview);
             }
             // The shared tiles omit /NoZoom annotations. Keep their markers readable at fit width.
             for note in doc.annots(i).iter().filter(|a| a.note() && a.reply_to.is_none()) {
+                let [r, g, b] = note.color.unwrap_or([1., 0.83, 0.23]).map(rune::color::srgb_decode);
+                let fg = if r * 0.21 + g * 0.72 + b * 0.07 < 0.35 { Color::WHITE } else { Color::BLACK };
                 page = page.child(
                     el().absolute(note.rect[0] * z, note.rect[1] * z)
                         .size(20., 20.)
                         .radius(4.)
                         .center()
-                        .fill(rune_theme_opencode::scale("amber", false, 9))
-                        .child(icon(&ic::COMMENT, 16.).color(Color::BLACK)),
+                        .fill(Color { r, g, b, a: 1. })
+                        .child(icon(&ic::COMMENT, 16.).color(fg)),
                 );
             }
             if i == s.target.0 && s.stroke.len() > 1 {
                 let points = s.stroke.iter().map(|p| [p.x * z, p.y * z]).collect::<Vec<_>>();
-                let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", false, 11) } else { Color::BLACK };
+                let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", false, 11) } else { s.swatch(Tool::Ink).paint() };
                 let stroke = rune::shape::Shape::new().stroke(points, 2. * z, ink);
                 page = page.child(rune::canvas(stroke).absolute(0., 0.).size(r.width(), r.height()));
             }
             canvas = canvas.child(page);
         }
-        if let Some(points) = s.handle_points() {
-            for p in points {
-                canvas = canvas.child(el().absolute(p.x - 7., p.y - 7.).size(14., 14.).radius(7.).fill(self.k.c.bg_accent));
+        if !s.marking()
+            && let (Some((p, first)), Some((q, last))) = (selected.first(), selected.last())
+        {
+            // Keep the knobs outside the glyphs. The stems show the actual text boundaries.
+            for (page, rect, start) in [(*p, first, true), (*q, last, false)] {
+                let edge = if start { rect.x0 } else { rect.x1 };
+                let pt = s.layout.to_view(page, Point::new(edge, rect.y0));
+                let x = pt.x - s.scroll[0];
+                let y = pt.y - s.scroll[1];
+                let height = rect.height() * z;
+                canvas = canvas
+                    .child(el().absolute(x - 1., y).size(2., height).fill(self.k.c.bg_accent))
+                    .child(el().absolute(x - 5., if start { y - 10. } else { y + height }).size(10., 10.).radius(5.).fill(self.k.c.bg_accent));
             }
         }
         canvas
-    }
-    fn bars(&self, mut root: El, n: usize) -> El {
-        let s = self.s;
-        let k = self.k;
-        let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
-        let width = w - left - right;
-        let mut bar = row()
-            .absolute(left, top)
-            .size(width, 56.)
-            .fill(k.c.bg_base)
-            .center_y()
-            .child(self.glyph(t::back(), &ic::ARROW_LEFT, MobileView::back).key("mobile-back"))
-            .child(text(s.name.clone()).font(k.ty.ui_medium).color(k.c.text_base).grow(1.).min_w(0.).truncate());
-        if s.dirty() {
-            bar = bar.child(el().size(6., 6.).radius(3.).fill(k.c.bg_accent));
-        }
-        if s.edit.as_ref().is_some_and(EditDoc::can_undo) {
-            bar = bar.child(self.glyph(t::undo(), &icons::UNDO, MobileView::undo));
-        }
-        if s.edit.as_ref().is_some_and(EditDoc::can_redo) {
-            bar = bar.child(self.glyph(t::redo(), &ic::OUTLINE_ROTATE_CLOCKWISE, MobileView::redo));
-        }
-        let wide = width >= 680.;
-        if wide && !s.reading {
-            bar = bar
-                .child(self.glyph(t::pages(), &ic::FILE_TREE, |s| s.show(Some(Sheet::Pages))))
-                .child(self.glyph(t::mobile_highlight(), &icons::HIGHLIGHT, |s| s.select_tool(Tool::Highlight)))
-                .child(self.glyph(t::draw(), &icons::INK, |s| s.select_tool(Tool::Ink)))
-                .child(self.glyph(t::sign(), &icons::SIGN, |s| s.select_tool(Tool::Signature)))
-                .child(self.glyph(t::scope_tool(), &ic::PLUS, |s| s.show(Some(Sheet::Tools))));
-        }
-        if width >= 360. && !s.reading && s.selection.is_none() {
-            bar = bar.child(self.glyph(t::reading_read(), &ic::OUTLINE_TEXT, |s| s.show(Some(Sheet::Read))));
-        }
-        if width >= 360. {
-            bar = bar.child(self.glyph(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Sheet::Save))));
-        }
-        bar = bar
-            .child(self.glyph(t::find(), &ic::MAGNIFYING_GLASS, |s| s.show(Some(Sheet::Find))).key("mobile-find"))
-            .child(self.glyph(t::mobile_contents(), &ic::BULLET_LIST, |s| s.show(Some(Sheet::Outline))))
-            .child(self.glyph(t::mobile_more(), &ic::OUTLINE_DOTS, |s| s.show(Some(Sheet::More))).key("mobile-more"));
-        root = root.child(bar);
-        let pill = |y: f32, width: f32| {
-            row()
-                .absolute(left + (w - left - right - width) / 2., y)
-                .size(width, 56.)
-                .padding(4.)
-                .radius(28.)
-                .fill(k.c.bg_base)
-                .border(1., k.c.border_base)
-                .center_y()
-        };
-        if let Some([a, b]) = s.handle_points() {
-            let y = if a.y > 124. { a.y - 64. } else { (b.y + 20.).min(h - 64. - bottom) };
-            let mut actions = pill(y, width.min(320.)).key("selection-actions");
-            for (name, glyph, tool) in [
-                (t::copy(), &ic::COPY, None),
-                (t::mobile_highlight(), &icons::HIGHLIGHT, Some(Tool::Highlight)),
-                (t::mobile_underline(), &icons::UNDERLINE, Some(Tool::Underline)),
-                (t::mobile_strike_through(), &icons::STRIKE, Some(Tool::Strikeout)),
-                (t::markup_note(), &ic::COMMENT, Some(Tool::Note)),
-                (t::mobile_edit_text(), &ic::PENCIL_LINE, Some(Tool::EditText)),
-            ] {
-                actions = actions.child(self.glyph(name, glyph, move |s| if let Some(t) = tool { s.select_tool(t) } else { s.copy() }).grow(1.));
-            }
-            return root.child(actions);
-        }
-        let y = h - bottom - 68.;
-        if s.reading {
-            return root.child(
-                pill(y, width.min(334.))
-                    .child(self.glyph(t::previous_page(), &ic::CHEVRON_LEFT, |s| s.goto(s.page().saturating_sub(1))))
-                    .child(self.word("Aa", |s| s.show(Some(Sheet::Read))).grow(1.))
-                    .child(self.glyph(t::next_page(), &ic::CHEVRON_RIGHT, |s| s.goto(s.page() + 1)))
-                    .child(self.primary(t::done(), MobileView::back)),
-            );
-        }
-        if let Some(t) = s.tool {
-            return root.child(
-                pill(y, width.min(360.))
-                    .child(text(tool_name(t)).font(k.ty.ui_medium).color(k.c.text_base).grow(1.).px(16.))
-                    .child(self.primary(t::done(), |s| s.tool = None)),
-            );
-        }
-        let page = format!("{} / {n}", s.page() + 1);
-        root = root.child(
-            self.word(&page, |s| s.show(Some(Sheet::Pages)))
-                .absolute(left + (width - 96.) / 2., if wide { y + 6. } else { y - 54. })
-                .w(96.)
-                .radius(24.)
-                .fill(k.c.bg_base)
-                .border(1., k.c.border_base),
-        );
-        if wide {
-            return root;
-        }
-        let mut dock = pill(y, (width - 24.).min(528.)).key("mobile-dock");
-        type DockAction = (&'static str, &'static Icon, fn(&mut MobileView));
-        let actions: [DockAction; 5] = [
-            (t::pages(), &ic::FILE_TREE, |s| s.show(Some(Sheet::Pages))),
-            (t::mobile_highlight(), &icons::HIGHLIGHT, |s| s.select_tool(Tool::Highlight)),
-            (t::draw(), &icons::INK, |s| s.select_tool(Tool::Ink)),
-            (t::mobile_sign(), &icons::SIGN, |s| s.select_tool(Tool::Signature)),
-            (t::scope_tool(), &ic::PLUS, |s| s.show(Some(Sheet::Tools))),
-        ];
-        let labels = actions.iter().all(|(name, _, _)| name.chars().count() as f32 * 7. < (width - 32.) / 5.);
-        for (index, (name, glyph, action)) in actions.into_iter().enumerate() {
-            let mut cell = col().center().gap(1.).child(icon(glyph, 20.).color(k.c.icon_base));
-            if labels {
-                cell = cell.child(text(name).font(k.ty.small).color(k.c.text_base));
-            }
-            dock = dock.child(self.button(name, action).key(format!("mobile-dock-{index}")).w(48.).grow(1.).child(cell));
-        }
-        root.child(dock)
     }
 }
 
@@ -348,7 +324,7 @@ fn tool_name(tool: Tool) -> &'static str {
         Tool::Note => t::mobile_add_note(),
         Tool::AddText => t::text_box(),
         Tool::EditText => t::mobile_edit_text(),
-        Tool::Signature => "Draw signature",
+        Tool::Signature => t::mobile_sign(),
         Tool::Stamp => t::mobile_add_stamp(),
         Tool::Redact => t::markup_redact(),
     }

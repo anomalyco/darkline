@@ -1,7 +1,7 @@
 //! Text selection for the phone view.
 
 use super::*;
-use reader_core::Granularity;
+use reader_core::{Granularity, TextPos};
 
 impl MobileView {
     pub fn select_word(&mut self, at: Point) {
@@ -16,10 +16,21 @@ impl MobileView {
                 self.selection = None;
                 return;
             };
-            let hit = tp.words.iter().find(|w| {
-                let b = w.bbox;
-                pt.x >= b.x0 && pt.x <= b.x1 && pt.y >= b.y0 && pt.y <= b.y1
-            });
+            // Only text under the finger or within 8 logical screen points of a glyph begins
+            // a word selection; a tap on blank page cancels instead of grabbing far text.
+            let reach = 8. / self.zoom().max(f32::MIN_POSITIVE);
+            let hit = tp
+                .words
+                .iter()
+                .map(|w| {
+                    let b = w.bbox;
+                    let dx = (b.x0 - pt.x).max(pt.x - b.x1).max(0.);
+                    let dy = (b.y0 - pt.y).max(pt.y - b.y1).max(0.);
+                    (dx.hypot(dy), w)
+                })
+                .filter(|(d, _)| *d <= reach)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, w)| w);
             hit.map(|w| Selection::start(&tp, w.chars.start, Granularity::Word))
         };
         if chosen.is_some() {
@@ -61,42 +72,77 @@ impl MobileView {
         out
     }
 
-    pub(super) fn drag_handle(&mut self, start: bool, at: Point) {
-        let Some(sel) = self.selection else {
-            return;
-        };
-        let (a, b) = sel.range();
-        if a.page != b.page {
+    /// Drags one end of the selection to the caret under `at`, on any page, the other end
+    /// staying fixed. Past the fixed end they swap: the range follows the finger either way.
+    pub(super) fn drag_handle(&mut self, fixed: TextPos, at: Point) {
+        if self.selection.is_none() {
             return;
         }
-        let page = a.page;
         let canvas = Point::new(at.x + self.scroll[0], at.y + self.scroll[1]);
-        let (hit_page, pt) = self.layout.to_page(canvas);
-        if hit_page != page {
+        let (page, pt) = self.layout.to_page(canvas);
+        let tp = {
+            let Some(doc) = self.doc.as_ref() else {
+                return;
+            };
+            let Ok(tp) = doc.text_page(page) else {
+                return;
+            };
+            tp
+        };
+        let idx = tp.caret_at(pt);
+        let mut moved = Selection { anchor_start: fixed, anchor_end: fixed, focus: fixed, granularity: Granularity::Char };
+        moved.extend(&tp, idx);
+        self.selection = Some(moved);
+    }
+
+    /// Extends a word selection the finger moved over: long press drags and active text tools.
+    pub(super) fn extend_selection(&mut self, at: Point) {
+        let Some(mut sel) = self.selection else {
+            return;
+        };
+        let canvas = Point::new(at.x + self.scroll[0], at.y + self.scroll[1]);
+        let (page, pt) = self.layout.to_page(canvas);
+        let tp = {
+            let Some(doc) = self.doc.as_ref() else {
+                return;
+            };
+            let Ok(tp) = doc.text_page(page) else {
+                return;
+            };
+            tp
+        };
+        let idx = tp.caret_at(pt);
+        sel.extend(&tp, idx);
+        self.selection = Some(sel);
+    }
+
+    /// A drag with a text tool ended over text: mark or confirm what was selected. The tool
+    /// stays armed for the next passage until Done.
+    pub(super) fn finish_selection_tool(&mut self) {
+        let Some(t) = self.tool else {
+            self.selection = None;
+            return;
+        };
+        if !matches!(t, Tool::Highlight | Tool::Underline | Tool::Strikeout | Tool::Redact | Tool::EditText) {
             return;
         }
-        let Some(doc) = self.doc.as_ref() else {
-            return;
-        };
-        let Ok(tp) = doc.text_page(page) else {
-            return;
-        };
-        let Some(idx) = tp.char_near(pt) else {
-            return;
-        };
-        let fixed = if start { b } else { a };
-        let mut focus = fixed;
-        focus.index = idx.min(tp.chars.len());
-        let mut next = sel;
-        next.anchor_start = fixed;
-        next.anchor_end = fixed;
-        next.focus = focus;
-        next.granularity = Granularity::Char;
-        self.selection = Some(next);
+        if self.selection.as_ref().is_some_and(|s| !s.is_empty()) {
+            self.select_tool(t);
+        } else {
+            self.selection = None;
+        }
+    }
+
+    /// The end of the selection that stays put while the start (true) or end handle drags.
+    pub(super) fn handle_fixed(&self, start: bool) -> Option<TextPos> {
+        let (a, b) = self.selection?.range();
+        Some(if start { b } else { a })
     }
 
     pub(super) fn handle_at(&self, at: Point) -> Option<bool> {
-        let pts = self.handle_points()?;
+        let mut pts = self.handle_points()?;
+        pts[0].y -= 5.;
+        pts[1].y += 5.;
         let radius = 24.0_f32;
         let r2 = radius * radius;
         let d0 = (at.x - pts[0].x).powi(2) + (at.y - pts[0].y).powi(2);

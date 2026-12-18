@@ -14,7 +14,33 @@ fn group_rects(rects: Vec<(usize, Rect)>) -> Vec<(usize, Vec<[f64; 4]>)> {
     by_page.into_iter().collect()
 }
 
+/// The same six sRGB inks as the phone apps. PDF stores sRGB; Rune paints in linear light.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Swatch(pub [u8; 3]);
+
+pub(super) const SWATCHES: [Swatch; 6] =
+    [Swatch([255, 212, 59]), Swatch([64, 192, 87]), Swatch([51, 154, 240]), Swatch([151, 117, 250]), Swatch([240, 62, 62]), Swatch([0, 0, 0])];
+
+impl Swatch {
+    pub(super) fn pdf(self) -> [f64; 3] {
+        self.0.map(|c| f64::from(c) / 255.)
+    }
+
+    pub(super) fn paint(self) -> Color {
+        let [r, g, b] = self.0.map(|c| rune::color::srgb_decode(f32::from(c) / 255.));
+        Color { r, g, b, a: 1. }
+    }
+}
+
 impl MobileView {
+    pub(super) fn swatch(&self, t: Tool) -> Swatch {
+        self.colours.get(&t).copied().unwrap_or(match t {
+            Tool::Highlight | Tool::Note => SWATCHES[0],
+            Tool::Underline | Tool::Strikeout | Tool::Stamp => SWATCHES[4],
+            _ => SWATCHES[5],
+        })
+    }
+
     pub(super) fn mark(&mut self, t: Tool) -> Result<(), String> {
         if !matches!(t, Tool::Highlight | Tool::Underline | Tool::Strikeout | Tool::Redact) {
             return Err("unsupported markup tool".into());
@@ -57,7 +83,7 @@ impl MobileView {
                 _ => return Err("unsupported markup tool".into()),
             };
             let (id, date) = annots::stamp();
-            let markup = Markup { shape, color: [1.0, 0.86, 0.16], opacity: if t == Tool::Highlight { 0.35 } else { 1.0 }, ..Markup::default() };
+            let markup = Markup { shape, color: self.swatch(t).pdf(), opacity: if t == Tool::Highlight { 0.35 } else { 1.0 }, ..Markup::default() };
             self.apply(Op::AddMarkup { page, markup, id, date })?;
         }
         Ok(())
@@ -86,7 +112,7 @@ impl MobileView {
         let page = self.target.0;
         let shape = Shape::Ink(vec![points]);
         let (id, date) = annots::stamp();
-        let markup = Markup { shape, color: [0.0, 0.0, 0.0], width: 2.0, ..Markup::default() };
+        let markup = Markup { shape, color: self.swatch(Tool::Ink).pdf(), width: 2.0, ..Markup::default() };
         self.apply(Op::AddMarkup { page, markup, id, date })?;
         self.stroke.clear();
         Ok(())

@@ -184,7 +184,7 @@ fn step<S: 'static>(
             if bug && matches!(action, First) { news(&mut rt.state).notice = true; }
         }
         Menu => {
-            click(rt, if mobile { "mobile-more" } else { "app-menu" })?;
+            click(rt, if mobile { "mobile-settings" } else { "app-menu" })?;
             paint(rt);
             expect(rt, &[&title])?;
             if mobile {

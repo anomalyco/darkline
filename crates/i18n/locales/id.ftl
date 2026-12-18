@@ -2207,6 +2207,30 @@ drive-save-as-name = Nama berkas
 drive-disconnect = Putuskan Google Drive
 drive-disconnected = Google Drive diputuskan
 
+web-files-stay-local = File Anda tetap di perangkat ini.
+web-open-from-drive = Buka dari Google Drive
+web-save-to-drive = Simpan ke Google Drive
+web-privacy = Privasi
+web-privacy-about = PDF yang Anda buka dan posisi baca Anda hanya disimpan di perangkat ini, di penyimpanan browser, agar dapat dibuka kembali dengan cepat, hingga Anda menghapusnya atau browser menghapusnya untuk mengosongkan ruang. Hapus semuanya di Pengaturan. Hanya file yang Anda pilih untuk dibagikan atau dikirim ke Google Drive yang keluar dari browser.
+web-markup-and-edit = Penandaan dan edit
+web-save-copy = Simpan salinan
+web-arrange-pages = Atur halaman
+web-export-reduce = Ekspor atau perkecil ukuran file
+web-no-outline = Dokumen ini tidak memiliki kerangka.
+web-return-to-pdf = Kembali ke PDF
+web-clear-recents = Hapus file terbaru
+web-move-earlier = Pindahkan lebih awal
+web-move-later = Pindahkan lebih akhir
+web-export-plain-text = Teks biasa
+web-export-markdown = Markdown
+web-ocr-about = Unduh model pengenalan jika perlu dan kenali halaman hasil pindai di perangkat ini.
+web-redact-about-properties = Teks yang cocok di properti dokumen, bookmark, dan anotasi juga dihapus.
+web-previous = Sebelumnya
+web-next = Berikutnya
+web-recent-files = File terbaru
+web-remove-recent = Hapus { $name } dari file terbaru
+web-release-scope = Sorotan di semua aplikasi. Fitur berbeda di tiap perangkat.
+
 ## What's new
 whats-new = Yang baru
 whats-new-in = Yang baru di versi { $version }

@@ -18,7 +18,7 @@ impl MobileView {
             Action::Delete => {
                 let count = self.editor()?.page_count();
                 if count <= 1 {
-                    return Err("cannot delete the only page".into());
+                    return Err("Can’t delete the only page".into());
                 }
                 let mut picks = self.editor()?.picks();
                 picks.remove(page);
@@ -56,7 +56,8 @@ impl MobileView {
                 Ok(())
             }
             Action::Insert => {
-                let src = reader_ops::edit::source(Arc::new(reader_ops::Bytes::Owned(reader_ops::edit::blank_pdf(595., 842.))), None, None, 1)
+                let [w, h] = self.layout.sizes.get(page).map_or([595., 842.], |s| [f64::from(s.w), f64::from(s.h)]);
+                let src = reader_ops::edit::source(Arc::new(reader_ops::Bytes::Owned(reader_ops::edit::blank_pdf(w, h))), None, None, 1)
                     .map_err(|e| e.to_string())?;
                 let ed = self.editor()?;
                 let source = ed.add_source(Arc::new(src));

@@ -3948,6 +3948,54 @@ drive-disconnect = Disconnect Google Drive
 # Toast after drive-disconnect.
 drive-disconnected = Disconnected from Google Drive
 
+## The browser's touch-first reader (mobile browsers): Home and its sheets.
+
+# Home with no documents yet: under its title, why files are safe.
+web-files-stay-local = Your files stay on this device.
+# Home's button that opens a PDF from Google Drive.
+web-open-from-drive = Open from Google Drive
+# The save sheet's button that saves a copy to Google Drive.
+web-save-to-drive = Save to Google Drive
+# The Privacy sheet's title, and its row in Settings.
+web-privacy = Privacy
+# The Privacy sheet's text.
+web-privacy-about = PDFs you open and your reading position are kept only on this device, in browser storage, for quick reopening, until you remove them or the browser evicts them to make room. Clear them in Settings. Only files you choose to share or send to Google Drive leave your browser.
+# The sheet listing the markup and edit tools.
+web-markup-and-edit = Markup and edit
+# The sheet for choosing where a copy is saved.
+web-save-copy = Save a copy
+# The sheet for reordering pages.
+web-arrange-pages = Arrange pages
+# More's row that opens the export and reduce sheet.
+web-export-reduce = Export or reduce file size
+# Under Contents when a document has no outline.
+web-no-outline = This document has no outline.
+# Reading mode's row that closes reading and returns to the page.
+web-return-to-pdf = Return to PDF
+# Settings' row that empties the recent files list.
+web-clear-recents = Clear recent files
+# Arrange pages' row that moves a page one place earlier.
+web-move-earlier = Move earlier
+# Arrange pages' row that moves a page one place later.
+web-move-later = Move later
+# Export sheet's row for a plain text file.
+web-export-plain-text = Plain text
+# Export sheet's row for a Markdown file.
+web-export-markdown = Markdown
+# Under the text recognition sheet's title.
+web-ocr-about = Download recognition models if needed and recognise scanned pages on this device.
+# Under the redaction confirmation's explanation.
+web-redact-about-properties = Matching text in document properties, bookmarks and annotations is removed too.
+# The Pages sheet's buttons that step back and forward through thumbnails.
+web-previous = Previous
+web-next = Next
+# The list of recent files on Home, and a recent row’s action label; $name is the file name.
+web-recent-files = Recent files
+# Remove a recent file; $name is its file name.
+web-remove-recent = Remove { $name } from recent files
+# The release notes cover the whole product, including native apps.
+web-release-scope = Highlights across all apps. Features vary by device.
+
 ## What's new: what changed in the version the person is running, after an update.
 
 # All apps, the what's-new view or menu item's title.

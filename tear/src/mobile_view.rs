@@ -1,38 +1,68 @@
 //! The embeddable reader in Rune's real headless runtime, including contact capture.
-//! The planted regression starts a selection on finger down, before the drag threshold.
+//! The planted regression loses a highlight applied by an active tool drag or by the
+//! selection bar; the invariant must catch it and shrink the trace to that highlight.
 use reader_core::Point;
 use reader_desktop::rune::{
     Env, Key, KeyEvent, Mods, Runtime,
     TouchPhase::{Ended, Moved, Started},
 };
-use reader_mobile_view::{MobileView, Request};
+use reader_mobile_view::{MobileView, Request, Sheet, Tool};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "mobile-view";
-const BUG: &str = "mobile-drag-selects";
+const BUG: &str = "mobile-highlight-missing";
 const PHONE: (f32, f32) = (390., 844.);
 const FRAME: f64 = 1. / 60.;
+
 type Window = Runtime<MobileView>;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum ToolAct {
+    Highlight,
+    Underline,
+    Strikeout,
+    Ink,
+    Note,
+    AddText,
+    EditText,
+    Signature,
+    Stamp,
+    Redact,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum BarAct {
+    Highlight,
+    Note,
+    Underline,
+    Strikeout,
+    EditText,
+    Copy,
+    Colour,
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Action {
     Open(u8),
     Drag(u8),
-    Press(bool),
     Pinch,
     Tap,
     DoubleTap,
-    Rotate(u8),
-    Sheet(u8),
-    Edit,
+    Layout(u8),
+    Pane(u8),
     Form,
-    Redact,
-    Note,
     Save(bool),
     Find,
+    ActiveTool(ToolAct),
+    SelectionBar(BarAct),
+    UndoRedo,
+    SpanHighlight,
+    Recents,
+    Privacy,
 }
+
 struct Suite;
 impl Test for Suite {
     type State = usize;
@@ -40,7 +70,10 @@ impl Test for Suite {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: HOST.into(),
-            description: Some("Touch pan, selection, zoom, editing and sheets in a Rune mobile reader".into()),
+            description: Some(
+                "Touch pan, active markup drags, selection actions, all markup tools, undo/redo, save/reopen, privacy and tablet/phone layouts in a Rune mobile reader"
+                    .into(),
+            ),
             max_steps: Some(16),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -58,7 +91,7 @@ impl Test for Suite {
             return vec![Choice::exact(Open(0))];
         }
         if *w.state == 1 {
-            return [40, 90, 128].map(|d| Choice::exact(Drag(d))).into();
+            return vec![Choice::exact(ActiveTool(ToolAct::Highlight)), Choice::exact(SelectionBar(BarAct::Highlight))];
         }
         let mut v = vec![
             Open(0),
@@ -66,23 +99,40 @@ impl Test for Suite {
             Open(2),
             Drag(50),
             Drag(100),
-            Press(true),
-            Press(false),
             Pinch,
             Tap,
             DoubleTap,
-            Rotate(0),
-            Rotate(1),
-            Rotate(2),
-            Edit,
+            Layout(0),
+            Layout(1),
+            Layout(2),
+            Layout(3),
             Form,
-            Redact,
-            Note,
             Save(false),
             Save(true),
             Find,
+            UndoRedo,
+            SpanHighlight,
+            Recents,
+            Privacy,
         ];
-        v.extend((0..10).map(Sheet));
+        v.extend((0..14).map(Pane));
+        for t in [
+            ToolAct::Highlight,
+            ToolAct::Underline,
+            ToolAct::Strikeout,
+            ToolAct::Ink,
+            ToolAct::Note,
+            ToolAct::AddText,
+            ToolAct::EditText,
+            ToolAct::Signature,
+            ToolAct::Stamp,
+            ToolAct::Redact,
+        ] {
+            v.push(ActiveTool(t));
+        }
+        for b in [BarAct::Highlight, BarAct::Note, BarAct::Underline, BarAct::Strikeout, BarAct::EditText, BarAct::Copy, BarAct::Colour] {
+            v.push(SelectionBar(b));
+        }
         v.into_iter().map(Choice::exact).collect()
     }
     fn act(&self, w: &mut World<'_, usize>, action: Action) -> Result<(), Failure> {
@@ -153,8 +203,65 @@ fn open(rt: &mut Window, kind: u8) -> Result<(), String> {
     Ok(())
 }
 
+fn cleanup(rt: &mut Window) {
+    for _ in 0..6 {
+        if rt.state.sheet().is_some() {
+            rt.state.show(None);
+            continue;
+        }
+        if rt.state.reading {
+            rt.state.back();
+            continue;
+        }
+        if rt.state.tool().is_some() || rt.state.selection().is_some() {
+            rt.state.back();
+            continue;
+        }
+        break;
+    }
+}
+fn prepare(rt: &mut Window, kind: u8) -> Result<(), String> {
+    cleanup(rt);
+    rt.set_viewport(PHONE, 1.);
+    paint(rt);
+    if rt.state.dirty() {
+        rt.state.saved(rt.state.revision());
+    }
+    open(rt, kind)?;
+    rt.state.zoom_at(0.001, Point::new(0., 0.));
+    rt.state.goto(0);
+    paint(rt);
+    Ok(())
+}
+fn home(rt: &mut Window) -> Result<(), String> {
+    cleanup(rt);
+    if rt.state.dirty() {
+        rt.state.saved(rt.state.revision());
+    }
+    if rt.state.document().is_some() {
+        rt.state.back();
+        paint(rt);
+    }
+    rt.set_viewport(PHONE, 1.);
+    paint(rt);
+    if rt.state.document().is_some() || rt.find("mobile-home").is_none() {
+        return Err("could not return home".into());
+    }
+    Ok(())
+}
+
 fn click(rt: &mut Window, label: &str) -> Result<(), String> {
     rt.try_click_by_role("button", label).map_err(|e| format!("{label}: {e}"))?;
+    paint(rt);
+    Ok(())
+}
+fn click_in(rt: &mut Window, within: &str, label: &str) -> Result<(), String> {
+    rt.try_click_by_role_in(within, "button", label).map_err(|e| format!("{within}/{label}: {e}"))?;
+    paint(rt);
+    Ok(())
+}
+fn click_key(rt: &mut Window, key: &str) -> Result<(), String> {
+    rt.try_click(key).map_err(|e| format!("{key}: {e}"))?;
     paint(rt);
     Ok(())
 }
@@ -165,41 +272,235 @@ fn type_value(rt: &mut Window, words: &str) -> Result<(), String> {
     rt.frame(FRAME);
     rt.paste(words);
     paint(rt);
-    rt.try_click_by_role_in("mobile-sheet", "button", "Done").map_err(|e| e.to_string())?;
+    click_in(rt, "mobile-sheet", "Done")?;
+    Ok(())
+}
+
+fn view_at(rt: &Window, x: f32, y: f32) -> Point {
+    let z = rt.state.zoom();
+    let s = rt.state.scroll();
+    Point::new(8. + x * z - s[0], 64. + y * z - s[1])
+}
+fn render_page(rt: &Window) -> Result<Vec<u8>, String> {
+    let doc = rt.state.document().ok_or_else(|| "no document".to_string())?;
+    let bm = doc.render(&reader_core::RenderRequest::page(0, 1.0), &reader_core::CancelToken::new()).map_err(|e| e.to_string())?;
+    Ok(bm.data)
+}
+fn render_page_n(rt: &Window, page: usize) -> Result<Vec<u8>, String> {
+    let doc = rt.state.document().ok_or_else(|| "no document".to_string())?;
+    let bm = doc.render(&reader_core::RenderRequest::page(page, 1.0), &reader_core::CancelToken::new()).map_err(|e| e.to_string())?;
+    Ok(bm.data)
+}
+fn render_doc(doc: &reader_core::Document) -> Result<Vec<u8>, String> {
+    let bm = doc.render(&reader_core::RenderRequest::page(0, 1.0), &reader_core::CancelToken::new()).map_err(|e| e.to_string())?;
+    Ok(bm.data)
+}
+fn rendered_change(before: &[u8], after: &[u8]) -> bool {
+    before.len() == after.len()
+        && before.len() % 4 == 0
+        && before.chunks_exact(4).zip(after.chunks_exact(4)).filter(|(a, b)| a != b).take(4).count() >= 4
+}
+fn check_annot(rt: &Window, before_count: usize, before_px: &[u8], subtype: &str, contents: Option<&str>) -> Result<(), String> {
+    let lower = subtype.to_ascii_lowercase();
+    let doc = rt.state.document().ok_or_else(|| "no document".to_string())?;
+    let list = doc.annots(0);
+    if list.len() <= before_count {
+        return Err(format!("{lower} missing"));
+    }
+    let a = list.iter().last().ok_or_else(|| format!("{lower} missing"))?;
+    if a.subtype != subtype {
+        return Err(format!("expected {lower}, got {}", a.subtype));
+    }
+    if a.reply_to.is_some() {
+        return Err(format!("{lower} is a reply"));
+    }
+    if matches!(subtype, "Highlight" | "Underline" | "StrikeOut") && a.lines.is_empty() {
+        return Err(format!("{lower} has no text lines"));
+    }
+    if let Some(c) = contents
+        && a.contents.as_deref() != Some(c)
+    {
+        return Err(format!("{lower} contents {:?}", a.contents));
+    }
+    if !rendered_change(before_px, &render_page(rt)?) {
+        return Err(format!("{lower} not rendered on page"));
+    }
+    Ok(())
+}
+fn check_text(rt: &Window, before_px: &[u8], contains: &str, absent: &str) -> Result<(), String> {
+    let doc = rt.state.document().ok_or_else(|| "no document".to_string())?;
+    let text = doc.text_page(0).map_err(|e| e.to_string())?.text();
+    if !text.contains(contains) {
+        return Err(format!("edited text missing {contains:?}"));
+    }
+    if !absent.is_empty() && text.contains(absent) {
+        return Err(format!("old text {absent:?} still present"));
+    }
+    if !rendered_change(before_px, &render_page(rt)?) {
+        return Err("edited page did not render".into());
+    }
+    Ok(())
+}
+
+fn span_words(doc: &reader_core::Document) -> Result<(reader_core::Rect, reader_core::Rect), String> {
+    let tp = doc.text_page(0).map_err(|e| e.to_string())?;
+    let sample = tp.words.iter().find(|w| tp.text_range(w.chars.clone()) == "Sample").map(|w| w.bbox);
+    let text = tp.words.iter().find(|w| tp.text_range(w.chars.clone()) == "text").map(|w| w.bbox);
+    match (sample, text) {
+        (Some(sample), Some(text)) => Ok((sample, text)),
+        _ => Err("fixture words missing".into()),
+    }
+}
+fn check_span_doc(doc: &reader_core::Document, before_px: &[u8]) -> Result<(), String> {
+    let (sample, text) = span_words(doc)?;
+    let list = doc.annots(0);
+    let a = list.iter().rev().find(|a| a.subtype == "Highlight").ok_or("span highlight missing")?;
+    if a.lines.is_empty() {
+        return Err("span highlight has no lines".into());
+    }
+    let x0 = a.lines.iter().map(|r| r[0]).fold(f32::MAX, f32::min);
+    let x1 = a.lines.iter().map(|r| r[2]).fold(f32::MIN, f32::max);
+    if x0 > sample.x0 + 3. || x1 < text.x1 - 3. {
+        return Err(format!("highlight spans {x0}..{x1}, not {sample:?} to {text:?}"));
+    }
+    if !rendered_change(before_px, &render_doc(doc)?) {
+        return Err("span highlight not rendered".into());
+    }
+    Ok(())
+}
+fn check_span(rt: &Window, before_px: &[u8]) -> Result<(), String> {
+    let doc = rt.state.document().ok_or_else(|| "no document".to_string())?;
+    check_span_doc(doc, before_px)
+}
+
+fn long_press(rt: &mut Window, at: Point, time: f64) -> Result<(), String> {
+    rt.touch(2, Started, at.x, at.y, time);
+    rt.frame(FRAME);
+    rt.state.tick(time + 0.42);
+    rt.touch(2, Ended, at.x, at.y, time + 0.45);
     paint(rt);
+    if rt.state.selected_text() != "Sample" || rt.find("selection-actions").is_none() {
+        return Err(format!("long press selected {:?}", rt.state.selected_text()));
+    }
+    Ok(())
+}
+fn check_selection_bar(rt: &Window, width: f32) -> Result<(), String> {
+    let labels = ["Highlight", "Note", "Underline", "Strike-through", "Edit text", "Copy"];
+    let mut last = f32::MIN;
+    for label in labels {
+        let hits = rt.find_all_by_role_in("selection-actions", "button", label);
+        if hits.len() != 1 {
+            return Err(format!("selection action {label}: {} matches", hits.len()));
+        }
+        let x = hits[0].rect[0];
+        if x <= last {
+            return Err(format!("selection actions out of order at {label}"));
+        }
+        last = x;
+    }
+    let colour = rt.find_all_by_role_in("selection-actions", "button", "Colour");
+    if width >= 344. {
+        if colour.len() != 1 {
+            return Err(format!("selection Colour: {} matches", colour.len()));
+        }
+        if colour[0].rect[0] <= last {
+            return Err("selection Colour out of order".into());
+        }
+    } else if !colour.is_empty() {
+        return Err("selection Colour shown without room".into());
+    }
+    Ok(())
+}
+fn drag_words(rt: &mut Window, from: Point, to: Point, time: f64, id: u64) -> Result<(), String> {
+    rt.touch(id, Started, from.x, from.y, time);
+    rt.frame(FRAME);
+    for i in 1..=5 {
+        let k = i as f32 / 5.;
+        rt.touch(id, Moved, from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k, time + i as f64 * 0.02);
+        rt.frame(FRAME);
+    }
+    rt.touch(id, Ended, to.x, to.y, time + 0.15);
+    rt.frame(FRAME);
+    paint(rt);
+    Ok(())
+}
+fn stroke(rt: &mut Window, from: Point, to: Point, time: f64, id: u64) -> Result<(), String> {
+    rt.touch(id, Started, from.x, from.y, time);
+    rt.frame(FRAME);
+    for i in 1..=6 {
+        let k = i as f32 / 6.;
+        let wiggle = if i % 2 == 0 { 3. } else { -3. };
+        rt.touch(id, Moved, from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k + wiggle, time + i as f64 * 0.02);
+        rt.frame(FRAME);
+    }
+    rt.touch(id, Ended, to.x, to.y, time + 0.16);
+    rt.frame(FRAME);
+    paint(rt);
+    Ok(())
+}
+fn tap_at(rt: &mut Window, at: Point, time: f64, id: u64) -> Result<(), String> {
+    rt.touch(id, Started, at.x, at.y, time);
+    rt.frame(FRAME);
+    rt.touch(id, Ended, at.x, at.y, time + 0.06);
+    rt.frame(FRAME);
+    paint(rt);
+    Ok(())
+}
+
+fn activate_via_tools(rt: &mut Window, label: &str, tool: Tool) -> Result<(), String> {
+    click(rt, "Add")?;
+    if rt.state.sheet() != Some(Sheet::Tools) {
+        return Err(format!("Add opened {:?} instead of Tools", rt.state.sheet()));
+    }
+    click_in(rt, "mobile-sheet", label)?;
+    if rt.state.tool() != Some(tool) {
+        return Err(format!("{label} did not arm {tool:?}: {:?}", rt.state.tool()));
+    }
+    Ok(())
+}
+
+fn save_via_more(rt: &mut Window, drive: bool) -> Result<Vec<u8>, String> {
+    click_key(rt, "mobile-more")?;
+    if rt.state.sheet() != Some(Sheet::More) {
+        return Err(format!("More did not open: {:?}", rt.state.sheet()));
+    }
+    click_in(rt, "mobile-sheet", "Save")?;
+    if rt.state.sheet() != Some(Sheet::Save) {
+        return Err(format!("Save did not open: {:?}", rt.state.sheet()));
+    }
+    click_in(rt, "mobile-sheet", if drive { "Save to Google Drive" } else { "Download" })?;
+    match rt.state.take_request() {
+        Some(Request::Download(name, data)) if !drive && name.ends_with(".pdf") => Ok(data),
+        Some(Request::DriveSave(name, data)) if drive && name.ends_with(".pdf") => Ok(data),
+        _ => Err("wrong host request".into()),
+    }
+}
+fn redo_via_ui(rt: &mut Window) -> Result<(), String> {
+    if rt.find_all_by_role("button", "Redo").len() == 1 {
+        click(rt, "Redo")?;
+    } else {
+        click_key(rt, "mobile-more")?;
+        click_in(rt, "mobile-sheet", "Redo")?;
+        if rt.state.sheet().is_some() {
+            rt.state.show(None);
+            paint(rt);
+        }
+    }
     Ok(())
 }
 
 fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), String> {
     use Action::*;
-    rt.state.show(None);
-    if rt.state.reading {
-        rt.state.back();
-    }
-    if rt.state.selection().is_some() || rt.state.tool().is_some() {
-        rt.state.back();
-    }
-    if matches!(action, Drag(_) | Press(_) | Edit | Find | Tap | DoubleTap | Pinch) {
-        rt.set_viewport(PHONE, 1.);
-        paint(rt);
-        if rt.state.document().is_none_or(|d| d.page_count() != 4) {
-            open(rt, 0)?;
-        }
-        rt.state.zoom_at(0.001, Point::new(0., 0.));
-        rt.state.goto(0);
-    }
-    paint(rt);
-    let z = rt.state.zoom();
-    let at = Point::new(8. + 64. * z, 12. + 194. * z);
     match action {
-        Open(kind) => open(rt, kind)?,
+        Open(kind) => {
+            prepare(rt, kind)?;
+        }
         Drag(distance) => {
+            prepare(rt, 0)?;
+            let at = view_at(rt, 64., 194.);
             let before = rt.state.scroll()[1];
             rt.touch(1, Started, at.x, at.y, time);
             rt.frame(FRAME);
-            if bug {
-                rt.state.select_word(at);
-            }
             for i in 1..=4 {
                 rt.touch(1, Moved, at.x, at.y - distance as f32 * i as f32 / 4., time + i as f64 * 0.02);
                 rt.frame(FRAME);
@@ -218,51 +519,281 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                 return Err("pan had no momentum".into());
             }
         }
-        Redact | Note => {
-            rt.set_viewport(PHONE, 1.);
-            paint(rt);
-            open(rt, 0)?;
-            let redact = matches!(action, Redact);
-            let (x, y) = if redact { (65., 184.) } else { (245., 310.) };
-            rt.state.select_tool(if redact { reader_mobile_view::Tool::Redact } else { reader_mobile_view::Tool::Note });
-            paint(rt);
-            rt.touch(8, Started, x, y, time);
-            rt.touch(8, Ended, x, y, time + 0.06);
-            paint(rt);
-            if redact {
-                if rt.state.dirty() {
-                    return Err("redaction ran before confirmation".into());
+        ActiveTool(which) => {
+            prepare(rt, 0)?;
+            let before_px = render_page(rt)?;
+            let before_count = rt.state.document().ok_or("no document")?.annots(0).len();
+            match which {
+                ToolAct::Highlight | ToolAct::Underline | ToolAct::Strikeout => {
+                    let (label, tool, subtype) = match which {
+                        ToolAct::Highlight => ("Highlight", Tool::Highlight, "Highlight"),
+                        ToolAct::Underline => ("Underline", Tool::Underline, "Underline"),
+                        _ => ("Strike-through", Tool::Strikeout, "StrikeOut"),
+                    };
+                    activate_via_tools(rt, label, tool)?;
+                    let from = view_at(rt, 58., 198.);
+                    let to = view_at(rt, 158., 198.);
+                    drag_words(rt, from, to, time, 7)?;
+                    if bug && matches!(which, ToolAct::Highlight) {
+                        rt.state.undo();
+                        paint(rt);
+                    }
+                    check_annot(rt, before_count, &before_px, subtype, None)?;
+                    if rt.state.tool() != Some(tool) {
+                        return Err(format!("{label} left the tool before Done: {:?}", rt.state.tool()));
+                    }
+                    if rt.find("active-tool").is_none() {
+                        return Err(format!("{label} active tool bar missing"));
+                    }
+                    click_in(rt, "active-tool", "Done")?;
+                    if rt.state.tool().is_some() {
+                        return Err(format!("Done did not leave {label}: {:?}", rt.state.tool()));
+                    }
                 }
-                click(rt, "Apply redactions")?;
-            } else {
-                type_value(rt, "A note")?;
+                ToolAct::Ink => {
+                    activate_via_tools(rt, "Draw", Tool::Ink)?;
+                    let from = view_at(rt, 90., 280.);
+                    let to = view_at(rt, 170., 320.);
+                    stroke(rt, from, to, time, 7)?;
+                    check_annot(rt, before_count, &before_px, "Ink", None)?;
+                    if rt.state.tool() != Some(Tool::Ink) {
+                        return Err("Draw left the tool before Done".into());
+                    }
+                    click_in(rt, "active-tool", "Done")?;
+                    if rt.state.tool().is_some() {
+                        return Err("Done did not leave Draw".into());
+                    }
+                }
+                ToolAct::Note => {
+                    activate_via_tools(rt, "Add note", Tool::Note)?;
+                    let at = view_at(rt, 245., 310.);
+                    tap_at(rt, at, time, 8)?;
+                    if rt.state.sheet() != Some(Sheet::Input) {
+                        return Err(format!("Add note did not open editor: {:?}", rt.state.sheet()));
+                    }
+                    type_value(rt, "A note")?;
+                    check_annot(rt, before_count, &before_px, "Text", Some("A note"))?;
+                }
+                ToolAct::AddText => {
+                    activate_via_tools(rt, "Add text", Tool::AddText)?;
+                    let at = view_at(rt, 140., 340.);
+                    tap_at(rt, at, time, 8)?;
+                    if rt.state.sheet() != Some(Sheet::Input) {
+                        return Err(format!("Add text did not open editor: {:?}", rt.state.sheet()));
+                    }
+                    type_value(rt, "A box")?;
+                    check_annot(rt, before_count, &before_px, "FreeText", Some("A box"))?;
+                }
+                ToolAct::EditText => {
+                    activate_via_tools(rt, "Edit text", Tool::EditText)?;
+                    let from = view_at(rt, 58., 198.);
+                    let to = view_at(rt, 122., 198.);
+                    drag_words(rt, from, to, time, 7)?;
+                    if rt.state.sheet() != Some(Sheet::Input) {
+                        return Err(format!("Edit text drag did not open editor: {:?}", rt.state.sheet()));
+                    }
+                    type_value(rt, "Simple")?;
+                    check_text(rt, &before_px, "Simple", "Sample")?;
+                }
+                ToolAct::Stamp => {
+                    activate_via_tools(rt, "Add stamp", Tool::Stamp)?;
+                    let at = view_at(rt, 210., 410.);
+                    tap_at(rt, at, time, 8)?;
+                    if rt.state.sheet() != Some(Sheet::Input) {
+                        return Err(format!("Add stamp did not open editor: {:?}", rt.state.sheet()));
+                    }
+                    type_value(rt, "Approved")?;
+                    check_annot(rt, before_count, &before_px, "Stamp", None)?;
+                }
+                ToolAct::Signature => {
+                    click(rt, "Sign")?;
+                    if rt.state.sheet().is_none() || rt.find("mobile-sheet").is_none() {
+                        return Err("Sign did not open a sheet".into());
+                    }
+                    rt.state.back();
+                    paint(rt);
+                    if rt.state.tool().is_some() {
+                        rt.state.back();
+                        paint(rt);
+                    }
+                    rt.state.select_tool(Tool::Signature);
+                    paint(rt);
+                    if rt.state.tool() != Some(Tool::Signature) {
+                        return Err(format!("select_tool(Signature) did not arm drawing: {:?}", rt.state.tool()));
+                    }
+                    let from = view_at(rt, 130., 300.);
+                    let to = view_at(rt, 220., 340.);
+                    stroke(rt, from, to, time, 7)?;
+                    check_annot(rt, before_count, &before_px, "Stamp", None)?;
+                    if rt.state.tool() != Some(Tool::Signature) {
+                        return Err("Signature left the tool before Done".into());
+                    }
+                    click_in(rt, "active-tool", "Done")?;
+                    if rt.state.tool().is_some() {
+                        return Err("Done did not leave Signature".into());
+                    }
+                }
+                ToolAct::Redact => {
+                    activate_via_tools(rt, "Redact", Tool::Redact)?;
+                    let from = view_at(rt, 58., 198.);
+                    let to = view_at(rt, 122., 198.);
+                    drag_words(rt, from, to, time, 7)?;
+                    if rt.state.dirty() {
+                        return Err("redaction ran before confirmation".into());
+                    }
+                    if rt.state.sheet() != Some(Sheet::ConfirmRedaction) {
+                        return Err(format!("Redact drag did not confirm: {:?}", rt.state.sheet()));
+                    }
+                    click_in(rt, "mobile-sheet", "Apply redactions")?;
+                    check_text(rt, &before_px, "text", "Sample")?;
+                }
             }
-            let bytes = rt.state.save_bytes()?;
-            let reopened = reader_core::Document::from_bytes(bytes, None).map_err(|e| e.to_string())?;
-            if redact {
-                let words = reopened.text_page(0).map_err(|e| e.to_string())?.text();
-                if words.contains("Sample") || !words.contains("text") {
-                    return Err("redaction did not isolate the marked word".into());
+        }
+        SelectionBar(which) => {
+            prepare(rt, 0)?;
+            let before_px = render_page(rt)?;
+            let before_count = rt.state.document().ok_or("no document")?.annots(0).len();
+            let at = view_at(rt, 64., 194.);
+            long_press(rt, at, time)?;
+            check_selection_bar(rt, PHONE.0)?;
+            match which {
+                BarAct::Highlight | BarAct::Underline | BarAct::Strikeout => {
+                    let (label, subtype) = match which {
+                        BarAct::Highlight => ("Highlight", "Highlight"),
+                        BarAct::Underline => ("Underline", "Underline"),
+                        _ => ("Strike-through", "StrikeOut"),
+                    };
+                    click_in(rt, "selection-actions", label)?;
+                    if bug && matches!(which, BarAct::Highlight) {
+                        rt.state.undo();
+                        paint(rt);
+                    }
+                    check_annot(rt, before_count, &before_px, subtype, None)?;
+                    if rt.state.tool().is_some() {
+                        return Err(format!("selection {label} left a tool armed: {:?}", rt.state.tool()));
+                    }
+                    if rt.find("active-tool").is_some() {
+                        return Err(format!("selection {label} left the active tool bar"));
+                    }
                 }
-            } else {
-                if !reopened.annots(0).iter().any(|a| a.note() && a.contents.as_deref() == Some("A note")) {
-                    return Err("saved note missing".into());
+                BarAct::Note => {
+                    click_in(rt, "selection-actions", "Note")?;
+                    if rt.state.sheet() != Some(Sheet::Input) {
+                        return Err(format!("selection Note did not open editor: {:?}", rt.state.sheet()));
+                    }
+                    type_value(rt, "A note")?;
+                    check_annot(rt, before_count, &before_px, "Text", Some("A note"))?;
+                    if rt.state.tool().is_some() {
+                        return Err("selection Note left a tool armed".into());
+                    }
                 }
-                rt.touch(8, Started, x + 5., y + 5., time + 0.6);
-                rt.touch(8, Ended, x + 5., y + 5., time + 0.66);
-                paint(rt);
-                if rt.state.sheet() != Some(reader_mobile_view::Sheet::Note) {
-                    return Err("note could not be opened".into());
+                BarAct::EditText => {
+                    click_in(rt, "selection-actions", "Edit text")?;
+                    if rt.state.sheet() != Some(Sheet::Input) {
+                        return Err(format!("selection Edit text did not open editor: {:?}", rt.state.sheet()));
+                    }
+                    type_value(rt, "Simple")?;
+                    check_text(rt, &before_px, "Simple", "Sample")?;
                 }
-                rt.state.back();
+                BarAct::Copy => {
+                    click_in(rt, "selection-actions", "Copy")?;
+                    if !matches!(rt.state.take_request(), Some(Request::Copy(s)) if s == "Sample") {
+                        return Err("copy lost the selected word".into());
+                    }
+                    if rt.state.selection().is_some() {
+                        return Err("copy left the selection".into());
+                    }
+                }
+                BarAct::Colour => {
+                    click_in(rt, "selection-actions", "Colour")?;
+                    if rt.state.sheet() != Some(Sheet::Colour) {
+                        return Err(format!("selection Colour did not open sheet: {:?}", rt.state.sheet()));
+                    }
+                    click_in(rt, "mobile-sheet", "Blue")?;
+                    if rt.find("selection-actions").is_none() {
+                        return Err("selection bar did not return after Colour".into());
+                    }
+                    click_in(rt, "selection-actions", "Highlight")?;
+                    check_annot(rt, before_count, &before_px, "Highlight", None)?;
+                    let doc = rt.state.document().ok_or("no document")?;
+                    let annots = doc.annots(0);
+                    let a = annots.last().ok_or("highlight missing")?;
+                    if let Some(c) = a.color
+                        && !(c[2] > c[0])
+                    {
+                        return Err(format!("highlight did not take the blue swatch: {c:?}"));
+                    }
+                }
             }
-            rt.state.undo();
+        }
+        UndoRedo => {
+            prepare(rt, 0)?;
+            let base = render_page(rt)?;
+            let at = view_at(rt, 64., 194.);
+            long_press(rt, at, time)?;
+            click_in(rt, "selection-actions", "Highlight")?;
+            if !rt.state.dirty() {
+                return Err("highlight did not dirty the document".into());
+            }
+            if rt.state.tool().is_some() {
+                return Err("selection Highlight left a tool armed".into());
+            }
+            click(rt, "Undo")?;
+            if rt.state.document().ok_or("no document")?.annots(0).iter().any(|a| a.subtype == "Highlight") {
+                return Err("undo kept the highlight".into());
+            }
+            if rt.state.dirty() {
+                return Err("undo did not restore clean state".into());
+            }
+            if rendered_change(&base, &render_page(rt)?) {
+                return Err("undo left the highlight rendered".into());
+            }
+            redo_via_ui(rt)?;
+            if !rt.state.dirty() {
+                return Err("redo did not restore the edit".into());
+            }
+            if !rt.state.document().ok_or("no document")?.annots(0).iter().any(|a| a.subtype == "Highlight") {
+                return Err("redo lost the highlight".into());
+            }
+            if !rendered_change(&base, &render_page(rt)?) {
+                return Err("redo highlight not rendered".into());
+            }
+        }
+        Save(drive) => {
+            prepare(rt, 0)?;
+            let before_px = render_page(rt)?;
+            let at = view_at(rt, 64., 194.);
+            long_press(rt, at, time)?;
+            click_in(rt, "selection-actions", "Highlight")?;
+            let bytes = save_via_more(rt, drive)?;
+            let reopened = reader_core::Document::from_bytes(bytes.clone(), None).map_err(|e| e.to_string())?;
+            let list = reopened.annots(0);
+            if !list.iter().any(|a| a.subtype == "Highlight") {
+                return Err("saved highlight missing".into());
+            }
+            if !rendered_change(&before_px, &render_doc(&reopened)?) {
+                return Err("saved highlight not rendered".into());
+            }
+            if reopened.page_count() != 4 {
+                return Err("save changed the page count".into());
+            }
+            rt.state.saved(rt.state.revision());
+            rt.state.open("saved.pdf", bytes.into()).map_err(|e| e.to_string())?;
+            paint(rt);
+            if rt.state.dirty() {
+                return Err("reopened saved file is dirty".into());
+            }
+            if !rt.state.document().ok_or("no document")?.annots(0).iter().any(|a| a.subtype == "Highlight") {
+                return Err("reopened highlight missing".into());
+            }
+            if !rendered_change(&before_px, &render_page(rt)?) {
+                return Err("reopened highlight not rendered".into());
+            }
         }
         Form => {
-            rt.set_viewport(PHONE, 1.);
-            open(rt, 1)?;
-            rt.touch(4, Started, 115., 126., time);
-            rt.touch(4, Ended, 115., 126., time + 0.06);
+            prepare(rt, 1)?;
+            rt.touch(4, Started, 115., 178., time);
+            rt.touch(4, Ended, 115., 178., time + 0.06);
             paint(rt);
             type_value(rt, "Bob")?;
             if !rt.state.dirty() {
@@ -270,77 +801,32 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             }
             let bytes = rt.state.save_bytes()?;
             let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, None).map_err(|e| e.to_string())?;
-            if !reader_ops::edit::forms::fields(&doc).iter().any(|f| matches!(&f.value,reader_ops::edit::forms::Value::Text(value) if value=="Bob")) {
+            if !reader_ops::edit::forms::fields(&doc).iter().any(|f| matches!(&f.value, reader_ops::edit::forms::Value::Text(value) if value == "Bob")) {
                 return Err("field did not round trip".into());
             }
             rt.state.undo();
         }
-        Save(drive) => {
-            rt.set_viewport(PHONE, 1.);
-            paint(rt);
-            click(rt, "Save")?;
-            click(rt, if drive { "Save to Google Drive" } else { "Download" })?;
-            let bytes = match rt.state.take_request() {
-                Some(Request::Download(name, data)) if !drive && name.ends_with(".pdf") => data,
-                Some(Request::DriveSave(name, data)) if drive && name.ends_with(".pdf") => data,
-                _ => return Err("wrong host request".into()),
-            };
-            let reopened = reader_core::Document::from_bytes(bytes, None).map_err(|e| e.to_string())?;
-            if reopened.page_count() != rt.state.document().unwrap().page_count() {
-                return Err("save changed the page count".into());
+        Tap | DoubleTap => {
+            prepare(rt, 0)?;
+            let z = rt.state.zoom();
+            let before = rt.state.chrome();
+            for i in 0..if matches!(action, Tap) { 1 } else { 2 } {
+                let t = time + i as f64 * 0.15;
+                rt.touch(3, Started, 250., 330., t);
+                rt.touch(3, Ended, 250., 330., t + 0.05);
+                rt.frame(FRAME);
             }
-        }
-        Press(_) | Edit => {
-            rt.touch(2, Started, at.x, at.y, time);
-            rt.frame(FRAME);
-            rt.state.tick(time + 0.55);
-            rt.touch(2, Ended, at.x, at.y, time + 0.6);
             paint(rt);
-            if rt.state.selected_text() != "Sample" || rt.find("selection-actions").is_none() {
-                return Err(format!("long press selected {:?}", rt.state.selected_text()));
+            if matches!(action, Tap) && before == rt.state.chrome() {
+                return Err("tap did not toggle chrome".into());
             }
-            match action {
-                Press(false) => {
-                    click(rt, "Copy")?;
-                    if !matches!(rt.state.take_request(),Some(Request::Copy(s)) if s=="Sample") {
-                        return Err("copy lost the selected word".into());
-                    }
-                }
-                Press(true) => {
-                    click(rt, "Edit text")?;
-                    if rt.state.sheet() != Some(reader_mobile_view::Sheet::Input) {
-                        return Err("no text editor".into());
-                    }
-                    type_value(rt, "Simple")?;
-                    if !rt.state.document().unwrap().text_page(0).map_err(|e| e.to_string())?.text().contains("Simple") {
-                        return Err(format!("text edit was not previewed: {:?}", rt.state.error()));
-                    }
-                    rt.state.undo();
-                }
-                _ => {
-                    let before = rt.state.document().unwrap().annots(0).len();
-                    click(rt, "Highlight")?;
-                    if !rt.state.dirty() || rt.state.document().unwrap().annots(0).len() != before + 1 {
-                        return Err("highlight missing".into());
-                    }
-                    rt.state.undo();
-                    if rt.state.dirty() || rt.state.document().unwrap().annots(0).len() != before {
-                        return Err("undo lost clean state".into());
-                    }
-                    rt.state.redo();
-                    if !rt.state.dirty() {
-                        return Err("redo lost edit".into());
-                    }
-                    let bytes = rt.state.save_bytes()?;
-                    rt.state.saved(rt.state.revision());
-                    rt.state.open("saved.pdf", bytes.into())?;
-                    if rt.state.dirty() || rt.state.document().unwrap().annots(0).len() != before + 1 {
-                        return Err("save lost highlight".into());
-                    }
-                }
+            if matches!(action, DoubleTap) && rt.state.zoom() <= z {
+                return Err("double tap did not zoom".into());
             }
         }
         Pinch => {
+            prepare(rt, 0)?;
+            let z = rt.state.zoom();
             for (id, x) in [(1, 145.), (2, 245.)] {
                 rt.touch(id, Started, x, 330., time);
             }
@@ -353,34 +839,28 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                 rt.touch(id, Ended, x, 330., time + 0.2);
             }
             rt.frame(FRAME);
+            paint(rt);
             // At fit width, the first sheet starts at (8,12); at 2x it has the full 12pt gutter on both axes.
             let scroll = rt.state.scroll();
-            let focal = Point::new((scroll[0] + 195. - 12.) / rt.state.zoom(), (scroll[1] + 330. - 12.) / rt.state.zoom());
-            if (focal.x - (195. - 8.) / z).abs() > 2. || (focal.y - (330. - 12.) / z).abs() > 2. {
+            let focal = Point::new((scroll[0] + 195. - 12.) / rt.state.zoom(), (scroll[1] + 330. - 64.) / rt.state.zoom());
+            if (focal.x - (195. - 8.) / z).abs() > 2. || (focal.y - (330. - 64.) / z).abs() > 2. {
                 return Err(format!("pinch moved the focal point: {scroll:?}"));
             }
             if (rt.state.zoom() / z - 2.).abs() > 0.03 {
                 return Err(format!("pinch: {z} -> {}", rt.state.zoom()));
             }
         }
-        Tap | DoubleTap => {
-            let before = rt.state.chrome();
-            for i in 0..if matches!(action, Tap) { 1 } else { 2 } {
-                let t = time + i as f64 * 0.15;
-                rt.touch(3, Started, 250., 330., t);
-                rt.touch(3, Ended, 250., 330., t + 0.05);
-                rt.frame(FRAME);
-            }
-            if matches!(action, Tap) && before == rt.state.chrome() {
-                return Err("tap did not toggle chrome".into());
-            }
-            if matches!(action, DoubleTap) && rt.state.zoom() <= z {
-                return Err("double tap did not zoom".into());
-            }
-        }
-        Rotate(i) => {
-            let (w, h) = [PHONE, (844., 390.), (768., 1024.)][i as usize];
+        Layout(i) => {
+            let (w, h) = [PHONE, (768., 1024.), (320., 568.), (844., 390.)][i as usize % 4];
+            cleanup(rt);
             rt.set_viewport((w, h), 1.);
+            paint(rt);
+            if rt.state.dirty() {
+                rt.state.saved(rt.state.revision());
+            }
+            open(rt, 0)?;
+            rt.state.zoom_at(0.001, Point::new(0., 0.));
+            rt.state.goto(0);
             paint(rt);
             for key in ["mobile-canvas", "mobile-find", "mobile-more", "mobile-back"] {
                 let (x, y) = rt.find(key).ok_or_else(|| format!("missing {key}"))?;
@@ -388,11 +868,79 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                     return Err(format!("{key} outside {w} x {h}"));
                 }
             }
-            rt.state.dark = !rt.state.dark;
+            let wide = w >= 680.;
+            if wide {
+                if rt.find("mobile-dock").is_some() {
+                    return Err("phone dock shown in tablet layout".into());
+                }
+                for label in ["Pages", "Highlight", "Draw", "Sign", "Add"] {
+                    let hits = rt.find_all_by_role("button", label);
+                    if hits.is_empty() {
+                        return Err(format!("tablet layout missing {label}"));
+                    }
+                    if !hits.iter().any(|e| {
+                        let r = e.rect;
+                        r[0] >= 0. && r[1] >= 0. && r[0] + r[2] <= w + 0.5 && r[1] + r[3] <= h + 0.5
+                    }) {
+                        return Err(format!("tablet {label} outside {w} x {h}"));
+                    }
+                }
+            } else {
+                if rt.find("mobile-dock").is_none() {
+                    return Err("phone layout missing dock".into());
+                }
+                for label in ["Pages", "Highlight", "Draw", "Sign", "Add"] {
+                    if rt.find_all_by_role_in("mobile-dock", "button", label).len() != 1 {
+                        return Err(format!("phone dock missing {label}"));
+                    }
+                }
+            }
+            if i != 3 {
+                let at = view_at(rt, 64., 194.);
+                long_press(rt, at, time)?;
+                check_selection_bar(rt, w)?;
+                if let Some((x, y)) = rt.find("selection-actions")
+                    && (!(0.0..w).contains(&x) || !(0.0..h).contains(&y))
+                {
+                    return Err(format!("selection actions outside {w} x {h}"));
+                }
+                rt.state.back();
+                paint(rt);
+                if rt.find("selection-actions").is_some() {
+                    return Err("selection actions stayed after back".into());
+                }
+                if wide {
+                    click(rt, "Highlight")?;
+                } else {
+                    click_in(rt, "mobile-dock", "Highlight")?;
+                }
+                if rt.state.tool() != Some(Tool::Highlight) {
+                    return Err(format!("layout Highlight did not arm tool: {:?}", rt.state.tool()));
+                }
+                if rt.find("active-tool").is_none() {
+                    return Err("layout missing active tool bar".into());
+                }
+                let done = rt.find_all_by_role_in("active-tool", "button", "Done");
+                if done.len() != 1 {
+                    return Err(format!("layout active tool Done: {} matches", done.len()));
+                }
+                let r = done[0].rect;
+                if r[0] < 0. || r[1] < 0. || r[0] + r[2] > w + 0.5 || r[1] + r[3] > h + 0.5 {
+                    return Err(format!("layout Done outside {w} x {h}"));
+                }
+                if rt.find_all_by_role_in("active-tool", "button", "Colour").len() != 1 {
+                    return Err("layout active tool Colour missing".into());
+                }
+                click_in(rt, "active-tool", "Done")?;
+                if rt.state.tool().is_some() {
+                    return Err("layout Done did not leave tool".into());
+                }
+            }
         }
-        Sheet(i) => {
-            use reader_mobile_view::Sheet::*;
-            let which = [Pages, Outline, Bookmarks, Find, Read, Tools, Save, Arrange, Layers, Export][i as usize];
+        Pane(i) => {
+            use Sheet::*;
+            prepare(rt, 0)?;
+            let which = [Pages, Outline, Bookmarks, Find, Read, Tools, More, Save, Settings, Arrange, Layers, Export, Ocr, Privacy][i as usize % 14];
             rt.state.show(Some(which));
             paint(rt);
             if rt.find(if which == Find { "mobile-input" } else { "mobile-sheet" }).is_none() {
@@ -401,8 +949,8 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             if which == Read {
                 rt.state.tick(time);
                 let before = rt.state.serif;
-                click(rt, if before { "Sans" } else { "Serif" })?;
-                click(rt, "Sepia")?;
+                click_in(rt, "mobile-sheet", if before { "Sans" } else { "Serif" })?;
+                click_in(rt, "mobile-sheet", "Sepia")?;
                 if rt.state.serif == before || rt.state.paper != 1 {
                     return Err("reading controls did not apply".into());
                 }
@@ -410,11 +958,188 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             }
         }
         Find => {
-            rt.state.show(Some(reader_mobile_view::Sheet::Find));
+            prepare(rt, 0)?;
+            rt.state.show(Some(Sheet::Find));
             rt.state.find("Sample");
             rt.state.step_hit(true);
+            paint(rt);
             if rt.state.page() == 0 {
                 return Err("search failed to reach next page".into());
+            }
+        }
+        SpanHighlight => {
+            prepare(rt, 0)?;
+            let before_px = render_page(rt)?;
+            let (sample, text) = {
+                let doc = rt.state.document().ok_or("no document")?;
+                span_words(doc)?
+            };
+            let hold_at = view_at(rt, (sample.x0 + sample.x1) * 0.5, (sample.y0 + sample.y1) * 0.5);
+            long_press(rt, hold_at, time)?;
+            let end_handle = {
+                let doc = rt.state.document().ok_or("no document")?;
+                let tp = doc.text_page(0).map_err(|e| e.to_string())?;
+                let w = tp.words.iter().find(|w| tp.text_range(w.chars.clone()) == "Sample").ok_or("Sample missing")?;
+                let r = tp.range_rects(w.chars.clone()).into_iter().last().ok_or("Sample rect missing")?;
+                view_at(rt, r.x1, r.y1)
+            };
+            let target = view_at(rt, text.x1, (text.y0 + text.y1) * 0.5);
+            rt.touch(5, Started, end_handle.x, end_handle.y, time + 0.5);
+            rt.frame(FRAME);
+            for i in 1..=4 {
+                let k = i as f32 / 4.;
+                rt.touch(5, Moved, end_handle.x + (target.x - end_handle.x) * k, end_handle.y + (target.y - end_handle.y) * k, time + 0.5 + i as f64 * 0.02);
+                rt.frame(FRAME);
+            }
+            rt.touch(5, Ended, target.x, target.y, time + 0.6);
+            rt.frame(FRAME);
+            paint(rt);
+            let selected = rt.state.selected_text();
+            if !selected.contains("Sample") || !selected.contains("text") {
+                return Err(format!("handle drag selected {selected:?}"));
+            }
+            if rt.find("selection-actions").is_none() {
+                return Err("selection actions missing after handle drag".into());
+            }
+            click_in(rt, "selection-actions", "Highlight")?;
+            check_span(rt, &before_px)?;
+            click(rt, "Undo")?;
+            if rt.state.document().ok_or("no document")?.annots(0).iter().any(|a| a.subtype == "Highlight") {
+                return Err("undo kept the span highlight".into());
+            }
+            if rt.state.dirty() {
+                return Err("undo did not restore clean state".into());
+            }
+            if rendered_change(&before_px, &render_page(rt)?) {
+                return Err("undo left the span highlight rendered".into());
+            }
+            redo_via_ui(rt)?;
+            if !rt.state.dirty() {
+                return Err("redo lost the span edit".into());
+            }
+            check_span(rt, &before_px)?;
+            let bytes = save_via_more(rt, false)?;
+            let reopened = reader_core::Document::from_bytes(bytes.clone(), None).map_err(|e| e.to_string())?;
+            check_span_doc(&reopened, &before_px)?;
+            rt.state.saved(rt.state.revision());
+            rt.state.open("saved.pdf", bytes.into()).map_err(|e| e.to_string())?;
+            paint(rt);
+            if rt.state.dirty() {
+                return Err("reopened span file is dirty".into());
+            }
+            check_span(rt, &before_px)?;
+        }
+        Recents => {
+            cleanup(rt);
+            rt.set_viewport(PHONE, 1.);
+            paint(rt);
+            if rt.state.dirty() {
+                rt.state.saved(rt.state.revision());
+            }
+            if rt.state.document().is_some() {
+                rt.state.back();
+                paint(rt);
+            }
+            rt.state.clear_recents();
+            paint(rt);
+            open(rt, 0)?;
+            rt.state.zoom_at(0.001, Point::new(0., 0.));
+            rt.state.goto(2);
+            rt.state.pan(0., 36.);
+            paint(rt);
+            let page = rt.state.page();
+            if page != 2 {
+                return Err(format!("expected page 2 after moving, got {page}"));
+            }
+            let scroll = rt.state.scroll();
+            let zoom = rt.state.zoom();
+            let rendered = render_page_n(rt, page)?;
+            rt.state.back();
+            paint(rt);
+            if rt.find("mobile-home").is_none() {
+                return Err("closing did not return home".into());
+            }
+            let list = rt.state.recent_files();
+            if list.len() != 1 || list[0].name != "report" || list[0].page != page {
+                return Err(format!("unexpected recents after close: {}", list.iter().map(|r| format!("{}@{}", r.name, r.page)).collect::<Vec<_>>().join(", ")));
+            }
+            if rt.find_all_by_role("button", "report").len() != 1 {
+                return Err(format!("home recent entry: {} matches", rt.find_all_by_role("button", "report").len()));
+            }
+            if rt.find_all_by_role("button", "Remove report from recent files").len() != 1 {
+                return Err("home recent remove button missing".into());
+            }
+            click(rt, "report")?;
+            if rt.state.document().is_none() {
+                return Err("recent entry did not reopen the file".into());
+            }
+            if rt.state.page() != page {
+                return Err(format!("recent reopen landed on page {}, not {page}", rt.state.page()));
+            }
+            let back = rt.state.scroll();
+            if (back[0] - scroll[0]).abs() > 0.6 || (back[1] - scroll[1]).abs() > 0.6 {
+                return Err(format!("recent reopen moved scroll from {scroll:?} to {back:?}"));
+            }
+            if (rt.state.zoom() - zoom).abs() > 0.001 {
+                return Err(format!("recent reopen changed zoom from {zoom} to {}", rt.state.zoom()));
+            }
+            if render_page_n(rt, page)? != rendered {
+                return Err("recent reopen changed the rendered PDF".into());
+            }
+            rt.state.back();
+            paint(rt);
+            click(rt, "Remove report from recent files")?;
+            if !rt.state.recent_files().is_empty() || !rt.find_all_by_role("button", "report").is_empty() {
+                return Err("remove recent did not remove the entry".into());
+            }
+            open(rt, 0)?;
+            rt.state.back();
+            paint(rt);
+            open(rt, 1)?;
+            rt.state.back();
+            paint(rt);
+            if rt.state.recent_files().len() < 2 {
+                return Err(format!("expected two recent files, got {}", rt.state.recent_files().len()));
+            }
+            click(rt, "Settings")?;
+            if rt.state.sheet() != Some(Sheet::Settings) {
+                return Err(format!("Settings did not open: {:?}", rt.state.sheet()));
+            }
+            click_in(rt, "mobile-sheet", "Clear recent files")?;
+            if !rt.state.recent_files().is_empty() {
+                return Err("Clear recent files did not empty recents".into());
+            }
+            rt.state.back();
+            paint(rt);
+            if rt.find_all_by_role("button", "report").len() != 0 || rt.find_all_by_role("button", "form.pdf").len() != 0 {
+                return Err("recent entries stayed on home after Clear recent files".into());
+            }
+            prepare(rt, 0)?;
+        }
+        Privacy => {
+            home(rt)?;
+            if !rt.find_all_by_role("button", "Privacy").is_empty() {
+                return Err("Privacy is shown outside settings on home".into());
+            }
+            if rt.find_all_by_role("button", "Settings").len() != 1 {
+                return Err("home Settings missing".into());
+            }
+            click(rt, "Settings")?;
+            if rt.state.sheet() != Some(Sheet::Settings) {
+                return Err(format!("Settings did not open: {:?}", rt.state.sheet()));
+            }
+            if rt.find_all_by_role("button", "Privacy").len() != 1 {
+                return Err(format!("expected one Privacy control in settings, got {}", rt.find_all_by_role("button", "Privacy").len()));
+            }
+            click_in(rt, "mobile-sheet", "Privacy")?;
+            if rt.state.sheet() != Some(Sheet::Privacy) || rt.find("mobile-sheet").is_none() {
+                return Err("Privacy sheet did not open".into());
+            }
+            rt.state.back();
+            paint(rt);
+            prepare(rt, 0)?;
+            if !rt.find_all_by_role("button", "Privacy").is_empty() {
+                return Err("Privacy control shown on document bars".into());
             }
         }
     }

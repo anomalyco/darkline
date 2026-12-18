@@ -2216,6 +2216,30 @@ drive-save-as-name = 檔案名稱
 drive-disconnect = 中斷 Google 雲端硬碟連線
 drive-disconnected = 已中斷 Google 雲端硬碟連線
 
+web-files-stay-local = 檔案會保留在這部裝置上。
+web-open-from-drive = 從 Google 雲端硬碟開啟
+web-save-to-drive = 儲存至 Google 雲端硬碟
+web-privacy = 隱私
+web-privacy-about = 你開啟的 PDF 和閱讀位置僅儲存在這部裝置的瀏覽器儲存空間中，以便快速重新開啟，直到你將其移除或瀏覽器為騰出空間而將其清除。可在設定中清除。只有你選擇分享或傳送至 Google 雲端硬碟的檔案才會離開瀏覽器。
+web-markup-and-edit = 標記和編輯
+web-save-copy = 儲存副本
+web-arrange-pages = 整理頁面
+web-export-reduce = 匯出或縮小檔案大小
+web-no-outline = 此文件沒有大綱。
+web-return-to-pdf = 返回 PDF
+web-clear-recents = 清除最近使用的檔案
+web-move-earlier = 往前移
+web-move-later = 往後移
+web-export-plain-text = 純文字
+web-export-markdown = Markdown
+web-ocr-about = 如有需要，下載辨識模型並在這部裝置上辨識掃描的頁面。
+web-redact-about-properties = 文件屬性、書籤和註解中符合的文字也會被移除。
+web-previous = 上一個
+web-next = 下一個
+web-recent-files = 最近使用的檔案
+web-remove-recent = 從最近使用中移除 { $name }
+web-release-scope = 所有應用程式的更新重點。可用功能因裝置而異。
+
 ## What's new
 whats-new = 新功能
 whats-new-in = 版本 { $version } 的新功能

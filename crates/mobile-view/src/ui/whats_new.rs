@@ -15,9 +15,10 @@ impl<H: Host> Ui<'_, H> {
         let k = self.k;
         let [w, h] = s.viewport;
         let [top, right, bottom, left] = s.insets;
-        let width = (w - left - right).clamp(1., 640.);
+        let centered = sheets::sheet_centered(w,h);
+        let width = sheets::sheet_width(w,h,s.insets);
         let x = left + (w - left - right - width) / 2.;
-        let height = (h - top - bottom - 12.).clamp(1., 520.);
+        let height = (h - top - bottom - 12.).clamp(1., 610.);
         let release = releases::current();
         let version = release.version;
         let pill = format!("v{version}");
@@ -65,7 +66,8 @@ impl<H: Host> Ui<'_, H> {
             .scroll(ScrollSpec::default())
             .gap(22.)
             .pt(8.)
-            .pb(12.);
+            .pb(12.)
+            .child(text(t::web_release_scope()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full());
         for section in &release.sections {
             let mut group = col()
                 .w_full()
@@ -90,18 +92,20 @@ impl<H: Host> Ui<'_, H> {
             }
             body = body.child(group);
         }
+        let y = if centered { top + (h-top-bottom-height) / 2. } else { h - bottom - height };
         let panel = col()
             .key("whats-new-dialog")
-            .absolute(x, h - bottom - height + s.sheet_offset)
-            .size(width, height + bottom + 16.)
+            .absolute(x, y + s.sheet_offset)
+            .size(width, if centered { height } else { height + bottom + 16. })
             .radius(16.)
+            .border(1., k.c.border_base)
             .fill(k.c.bg_base)
             .px(16.)
             .role("dialog")
             .label(t::whats_new_in(version))
             .child(head)
             .child(body)
-            .child(el().h(bottom + 28.))
+            .child(el().h(if centered { 12. } else { bottom + 28. }))
             .modal(true, |h: &mut H| h.mobile().dismiss_whats_new());
         root.child(el().absolute(0., 0.).size(w, h).fill(Color::BLACK.alpha(0.35)).a11y_hidden()).child(panel)
     }

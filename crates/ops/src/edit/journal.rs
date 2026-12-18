@@ -228,6 +228,15 @@ pub fn allowed(doc: &EditDoc) -> bool {
     (0..doc.source_count()).all(|i| !doc.source(i).trailer.encrypted) && !doc.history().iter().any(|o| matches!(o, Op::Redact { images, .. } if !images.is_empty()))
 }
 
+// A browser tab has no process id (std::process::id panics on wasm); its storage
+// key, not this field, separates a live tab's journal from another tab's.
+fn writer_pid() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    { 0 }
+    #[cfg(not(target_arch = "wasm32"))]
+    { std::process::id() }
+}
+
 impl Journal {
     /// The journal of `doc`'s edits so far. Its file is source 0's, as it was opened (`mtime`:
     /// the file's when opened, so a later change on disk shows).
@@ -248,7 +257,7 @@ impl Journal {
             })
             .collect();
         let written = reader_core::par::SystemTime::now().duration_since(reader_core::par::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        Ok(Journal { file, sources, ops: doc.history().to_vec(), written, pid: std::process::id(), path: None, appended: None, disk: None, seal: None, sealed: Vec::new() })
+        Ok(Journal { file, sources, ops: doc.history().to_vec(), written, pid: writer_pid(), path: None, appended: None, disk: None, seal: None, sealed: Vec::new() })
     }
 
     /// The journal of `doc`'s edits made on `file` (its base's identity, by the name the app knows
@@ -258,7 +267,7 @@ impl Journal {
     pub fn of_edits(doc: &EditDoc, file: Identity) -> Journal {
         let sources = (1..doc.source_count()).map(|i| Extra::Bytes(doc.source(i).data().to_vec())).collect();
         let written = reader_core::par::SystemTime::now().duration_since(reader_core::par::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        Journal { file, sources, ops: doc.history().to_vec(), written, pid: std::process::id(), path: None, appended: None, disk: None, seal: None, sealed: Vec::new() }
+        Journal { file, sources, ops: doc.history().to_vec(), written, pid: writer_pid(), path: None, appended: None, disk: None, seal: None, sealed: Vec::new() }
     }
 
     /// The journal of `doc`'s edits as the file at `path` now stands after a save: the operations

@@ -1,11 +1,13 @@
 use super::*;
-use reader_core::{PageRenderer, TileKey, TileKind};
+use reader_core::{PageRenderer, Tile, TileKey, TileKind};
 use reader_view_core::tiles::{plan, preview_key};
 use rune::Pixels;
 use std::collections::{HashMap, HashSet};
 
 const BUDGET: usize = 24 << 20;
-const MAX_SHOWN: usize = 160;
+// One 512² tile is at most 1 MiB. Limit the plan, not the cache after painting:
+// evicting a still-visible tile makes the next frame immediately request it again.
+const MAX_JOBS: usize = 48;
 struct Shown {
     px: Option<Pixels>,
     solid: Color,
@@ -14,12 +16,14 @@ struct Shown {
     y: u32,
     w: u32,
     h: u32,
+    lent: Option<Tile>,
 }
 
 pub(super) struct Paint {
     renderer: PageRenderer,
     shown: HashMap<TileKey, Shown>,
-    scale: f32,
+    /// The document and layer generation last synced, whose old cached tiles are dropped.
+    revision: Option<(u64, u64)>,
 }
 
 impl Default for Paint {
@@ -28,22 +32,44 @@ impl Default for Paint {
         renderer.set_spawner(|work| {
             let _ = rune::task::spawn("page-render", work);
         });
-        Self { renderer, shown: HashMap::new(), scale: 1.0 }
+        Self { renderer, shown: HashMap::new(), revision: None }
     }
 }
 
 impl Paint {
-    pub(super) fn sync(&mut self, doc: &Document, layout: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32) -> bool {
-        self.scale = scale.max(f32::EPSILON);
-        let p = plan(doc, layout, scroll, viewport, self.scale);
-        self.prune(&p.show);
-
-        if !p.jobs.is_empty() {
-            self.renderer.want(p.jobs);
+    pub(super) fn clear(&mut self) {
+        if let Some((id, _)) = self.revision.take() {
+            self.renderer.want(Vec::new());
+            self.renderer.forget(id);
+            self.shown.clear();
         }
+    }
 
+    pub(super) fn sync(&mut self, doc: &Document, layout: &Layout, scroll: [f32; 2], viewport: [f32; 2]) -> bool {
+        let rev = (doc.id(), doc.layer_generation());
+        if self.revision.is_some_and(|old| old != rev) {
+            self.clear();
+        }
+        self.revision = Some(rev);
+        let mut p = plan(doc, layout, scroll, viewport, layout.scale);
+        if p.jobs.len() > MAX_JOBS {
+            p.jobs.truncate(MAX_JOBS);
+            let wanted: HashSet<_> = p.jobs.iter().map(|job| job.key).collect();
+            p.show.retain(|k| wanted.contains(k));
+        }
+        let scale = TileKey::quantize(layout.zoom * layout.scale);
+        for (key, shown) in self.shown.extract_if(|k, _| !p.show.contains(k)) {
+            if let Some(tile) = shown.lent
+                && (key.kind == TileKind::Preview || key.scale_q == scale)
+            {
+                let data = shown.px.map_or_else(Vec::new, |px| px.replace(0, 0, Vec::new()));
+                self.renderer.put(key, &tile, data);
+            }
+        }
+        // Exact tiles are on loan to the view; don't render them a second time.
+        p.jobs.retain(|job| self.shown.get(&job.key).is_none_or(|s| s.provisional));
+        self.renderer.want(p.jobs);
         let changed = self.collect(&p.show);
-
         changed
             || p.show.iter().any(|k| match self.shown.get(k) {
                 None => !self.renderer.failed(k),
@@ -54,35 +80,32 @@ impl Paint {
 
     pub(super) fn page(&self, doc: &Document, layout: &Layout, i: usize) -> El {
         let r = layout.page_rect(i);
+        let mut e = el().key(format!("page-{i}")).size(r.width(), r.height()).fill(Color::WHITE).clip_soft(0.);
         let id = doc.id();
         let layers = doc.layer_generation();
-        let mut e = el().key(format!("page-{i}")).size(r.width(), r.height()).fill(Color::WHITE).clip_soft(0.);
-
+        let rs = layout.zoom * layout.scale;
         let pk = preview_key(layout, id, i, layers);
         if let Some(s) = self.shown.get(&pk) {
-            e = e.child(self.bitmap(&pk, s, layout.zoom));
+            e = e.child(Self::bitmap(&pk, s, layout.zoom));
         }
-
-        let rs = layout.zoom * self.scale;
         let q = TileKey::tile(id, i, rs, 0, 0).scale_q;
         for (key, s) in &self.shown {
             if key.doc != id || key.page as usize != i || key.layers != layers || key.scale_q != q || key.kind == TileKind::Preview {
                 continue;
             }
-            e = e.child(self.bitmap(key, s, layout.zoom));
+            e = e.child(Self::bitmap(key, s, layout.zoom));
         }
         e
     }
 
-    fn bitmap(&self, key: &TileKey, s: &Shown, zoom: f32) -> El {
+    fn bitmap(key: &TileKey, s: &Shown, zoom: f32) -> El {
         let k = zoom / key.scale();
+        let (x, y, w, h) = (s.x as f32 * k, s.y as f32 * k, s.w as f32 * k, s.h as f32 * k);
         let name = match key.kind {
-            TileKind::Tile { col, row } => {
-                format!("t{}-{col}-{row}-{}", key.scale_q, key.layers)
-            }
+            TileKind::Tile { col, row } => format!("t{}-{col}-{row}-{}", key.scale_q, key.layers),
             TileKind::Preview => "preview".into(),
         };
-        let e = el().key(name).absolute(s.x as f32 * k, s.y as f32 * k).size(s.w as f32 * k, s.h as f32 * k);
+        let e = el().key(name).absolute(x, y).size(w, h);
         match &s.px {
             Some(px) => e.pixels(px),
             None => e.fill(s.solid),
@@ -107,32 +130,21 @@ impl Paint {
                 continue;
             }
             let (x, y, w, h) = (t.x, t.y, t.bitmap.width, t.bitmap.height);
-            let px = if t.solid.is_some() {
-                None
+            let solid = reader_view_core::tiles::solid_color(t.solid);
+            let uniform = t.solid.is_some();
+            let (data, lent) = if provisional {
+                (t.bitmap.data.clone(), None)
             } else {
-                let px = Pixels::new();
-                px.set(w, h, t.bitmap.data.clone());
-                Some(px)
+                drop(t);
+                let Some(mut tile) = self.renderer.take(k) else {
+                    continue;
+                };
+                (std::mem::take(&mut tile.bitmap.data), Some(tile))
             };
-            let s = Shown { px, solid: reader_view_core::tiles::solid_color(t.solid), provisional, x, y, w, h };
+            let px = (!uniform).then(|| Pixels::from_rgba(w, h, data));
+            self.shown.insert(*k, Shown { px, solid, provisional, x, y, w, h, lent });
             changed = true;
-            self.shown.insert(*k, s);
         }
-        self.cap();
         changed
-    }
-
-    fn prune(&mut self, keep: &HashSet<TileKey>) {
-        self.shown.retain(|k, _| keep.contains(k));
-        self.cap();
-    }
-
-    fn cap(&mut self) {
-        while self.shown.len() > MAX_SHOWN {
-            let Some(k) = self.shown.keys().next().copied() else {
-                break;
-            };
-            self.shown.remove(&k);
-        }
     }
 }
