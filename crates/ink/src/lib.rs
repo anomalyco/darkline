@@ -76,6 +76,8 @@ pub struct Segment {
 
 #[derive(Clone, Debug)]
 pub struct Frame {
+    /// Salt for paper grain and local liquid breakup. Never a frame counter.
+    pub seed: u32,
     pub segments: Vec<Segment>,
     pub material: Material,
     /// Straight sRGB.
@@ -178,10 +180,17 @@ impl Drawing {
                 a = b;
             }
         }
+        // A take is identified by its first pen contact, independent of its
+        // pigment, output resolution, replay clock or later strokes.
+        let seed = self.strokes.first().and_then(|s| s.first()).map_or(0, |p| {
+            ((p.x * 16.).round() as u32).wrapping_mul(0x9e37_79b9)
+                ^ ((p.y * 16.).round() as u32).wrapping_mul(0x85eb_ca6b)
+        });
         if material == Material::Blood {
-            effects::liquid(self, time, &mut segments);
+            effects::liquid(self, seed, time, &mut segments);
         }
         Frame {
+            seed,
             segments,
             material,
             color,

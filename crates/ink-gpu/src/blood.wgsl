@@ -32,7 +32,7 @@ fn blood(p: vec2f, f: vec4f, color: vec3f) -> vec4f {
 
     // Central differences of height and depth give the local bevel normal and
     // the capsule radius (|grad(1 - d)| = 1 / r inside a single capsule).
-    let eps = max(px * 0.75, 0.2);
+    let eps = max(px * 0.86, 0.39);
     let fx1 = field(q + vec2f(eps, 0.0));
     let fx0 = field(q - vec2f(eps, 0.0));
     let fy1 = field(q + vec2f(0.0, eps));
@@ -116,15 +116,19 @@ fn blood(p: vec2f, f: vec4f, color: vec3f) -> vec4f {
     );
     let sheen = pow(ndh, 4.0) * 0.006;
     let core = pow(ndh, 34.0 + 6.0 * fresh) * 0.22;
-    let glint = pow(ndh_sharp, 110.0 + 20.0 * fresh) * 0.72;
+    // Widen a subpixel glint by the angular footprint of the texel,
+    // attenuating its peak so the reflected energy remains bounded.
+    let footprint = px / max(radius, 0.7);
+    let filter_width = 1.0 + 22.0 * footprint * footprint;
+    let glint = pow(ndh_sharp, (110.0 + 20.0 * fresh) / filter_width) * 0.72;
     let gloss = (0.84 + 0.20 * fresh) * (0.90 + 0.10 * fresh);
     // A soft strip on the left and a dimmer return on the right.
     let refl = reflect(vec3f(0.,0.,-1.), n);
     let axis = normalize(vec3f(-0.61, -0.73, 0.35));
     let side = dot(refl, normalize(vec3f(0.73, -0.61, 0.)));
-    let strip = pow(clamp(dot(refl, axis) + 0.46 * side * side, 0., 1.), 52.);
+    let strip = pow(clamp(dot(refl, axis) + 0.46 * side * side, 0., 1.), 52. / filter_width);
     let bounce = pow(max(0., dot(refl, normalize(vec3f(0.77, 0.53, 0.24)))), 44.);
-    var spec = (sheen + core + glint + 1.06 * strip + 0.54 * bounce) * breakup * gloss;
+    var spec = (sheen + core + (glint + 1.06 * strip + 0.54 * bounce) * inverseSqrt(filter_width)) * breakup * gloss;
 
     // Selective Fresnel: Schlick at the ink/air interface only where the
     // meniscus faces the light, so the rim glints instead of wrapping plastic.
@@ -156,6 +160,22 @@ fn blood(p: vec2f, f: vec4f, color: vec3f) -> vec4f {
     body *= (1.0 - 0.14 * inner) * (1.0 - 0.34 * away * inner);
     body = mix(body, thin, caustic);
     body = mix(body, deep, 0.94 * rim);
+
+    // Tiny trapped inclusions only in deep pools. A fixed cell centre,
+    // dark lip and a partial reflected crescent survive a DPI change.
+    if h > 0.56 && depth > 0.44 {
+        let cell = floor(p / 4.2);
+        let pick = hash(cell);
+        let centre = 4.2 * (cell + vec2f(0.30) + vec2f(hash(cell+7.0),hash(cell-9.0)) * 0.40);
+        let d = p - centre;
+        let r = 0.29 + 0.40 * hash(cell+31.0);
+        let rr = length(d);
+        let pool = smoothstep(0.56,0.72,h) * smoothstep(0.44,0.69,depth) * smoothstep(0.76,0.89,pick);
+        let lip = 1.0 - smoothstep(0.02,0.16 + px * 0.67,abs(rr-r));
+        let facing = max(0.0, dot(d / max(rr,0.001),light_xy));
+        body *= 1.0 - pool * lip * 0.34;
+        spec += pool * lip * facing * facing * 0.53;
+    }
 
     // Specular reflection picks up a trace of the ink's own colour.
     let spec_col = vec3f(0.90) + 0.10 * pig;

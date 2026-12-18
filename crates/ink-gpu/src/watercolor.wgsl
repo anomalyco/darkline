@@ -63,8 +63,8 @@ fn watercolor(p: vec2f, f: vec4f, color: vec3f) -> vec4f {
   // Paper tooth (fine, medium, coarse and fibre ridge). Fine grain is capped by pixel size
   // so the 2x preview does not alias while the 4x export resolves more tooth.
   let px = max(pixel(), 0.0001);
-  let fine_freq = min(1.65, 0.44 / px);
-  let fine = noise(vec2f(p.x * fine_freq + 5.3, p.y * fine_freq + 1.7));
+  let fine_freq = 1.65;
+  let fine = mix(0.5, noise(p * fine_freq + vec2f(5.3, 1.7)), 1.0 - 0.62 * smoothstep(0.27, 0.75, px));
   let med = noise(vec2f(p.x * 0.42 + 2.2, p.y * 0.42 + 9.4));
   let coarse = noise(vec2f(p.x * 0.12 + 7.1, p.y * 0.12 + 3.3));
   let ridge = 1.0 - abs(2.0 * noise(vec2f(p.x * 0.72 + 3.4, p.y * 0.72 + 8.8)) - 1.0);

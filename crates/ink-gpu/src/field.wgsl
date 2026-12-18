@@ -21,7 +21,8 @@ fn field(p: vec2f) -> vec4f {
     return textureSampleLevel(ink_field_tex, ink_field_sampler, uv, 0.0);
 }
 
-fn hash(p: vec2f) -> f32 {
+fn hash(cell: vec2f) -> f32 {
+    let p = cell + ink_view.pixel_size.yz;
     var q = fract(vec3f(p.x, p.y, p.x) * vec3f(0.1031, 0.1030, 0.0973));
     q += vec3f(dot(q, q.yzx + vec3f(33.33)));
     return fract((q.x + q.y) * q.z);

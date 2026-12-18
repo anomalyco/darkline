@@ -28,15 +28,26 @@ struct Node {
 
 /// Add the blood material's animated beads, gravity drips and spatter to
 /// the frame's stroke segments.
-pub fn liquid(drawing: &Drawing, time: f32, segments: &mut Vec<Segment>) {
+pub fn liquid(drawing: &Drawing, seed: u32, time: f32, segments: &mut Vec<Segment>) {
     if !time.is_finite() {
         return;
     }
-    let mut drip_origins = Vec::new();
-    for (si, stroke) in drawing.strokes.iter().enumerate() {
+    let mut film = Film::default();
+    for stroke in &drawing.strokes {
         if stroke.len() >= 2 {
-            stroke_effects(si, stroke, time, segments, &mut drip_origins);
+            stroke_effects(seed, stroke, time, segments, &mut film);
         }
+    }
+    for outlet in film.outlets {
+        let p = outlet.contact;
+        drip(
+            segments,
+            &p,
+            time,
+            outlet.seed,
+            fresh_at(p.time, time),
+            outlet.excess,
+        );
     }
 }
 
@@ -48,22 +59,77 @@ fn stress(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
-fn point_seed(si: usize, pi: usize) -> u32 {
-    let a = (si as u32).wrapping_mul(0x9e37_79b9);
-    let b = (pi as u32).wrapping_mul(0x85eb_ca6b);
-    stress(a ^ b)
+// Rebuild the small contact grid in pen order, so a pause, seek or skipped
+// frame cannot alter which outlet released first. Integrate swept volume
+// (cross-section × distance), not the number of samples or the frame rate.
+#[derive(Default)]
+struct Film {
+    cells: Vec<f32>,
+    outlets: Vec<Outlet>,
+}
+
+struct Outlet {
+    contact: Point,
+    seed: u32,
+    excess: f32,
+}
+
+impl Film {
+    fn feed(&mut self, p: &Point, prev: &Point, bottom: bool, seed: u32, time: f32) {
+        const STRIDE: usize = 59;
+        if self.cells.is_empty() {
+            self.cells.resize(STRIDE * 23, 0.0);
+        }
+        let x = (p.x / 8.0) as usize + 1;
+        let y = (p.y / 8.0) as usize + 1;
+        let ds = (p.x - prev.x).hypot(p.y - prev.y);
+        let r = (p.radius + prev.radius) * 0.5;
+        self.cells[y * STRIDE + x] += r * r * ds;
+        if !bottom || p.y > 147.0 || p.radius < 1.0 {
+            return;
+        }
+        let catchment =
+            || (y - 1..=y + 1).flat_map(|row| (x - 1..=x + 1).map(move |col| row * STRIDE + col));
+        let volume: f32 = catchment().map(|i| self.cells[i]).sum();
+        let capacity = 315.0 + 480.0 * unit(stress(seed ^ SALT_DRIP));
+        if volume <= capacity {
+            return;
+        }
+        // Adjacent contact cells empty into the same pinned neck. Once
+        // opened it cannot move sideways when the next pen pass arrives.
+        for i in catchment() {
+            self.cells[i] *= 0.18;
+        }
+        let excess = ((volume - capacity) / 400.0).min(1.6);
+        if let Some(outlet) = self
+            .outlets
+            .iter_mut()
+            .find(|o| (o.contact.x - p.x).abs() < 26.0 && (o.contact.y - p.y).abs() < 30.0)
+        {
+            // A second pass feeds the hanging drop over the capillary travel
+            // time; never snap its head to the new contact or reset its clock.
+            let travel = ((time - p.time) / 0.48).clamp(0.0, 1.0);
+            outlet.excess = (outlet.excess + excess * travel).min(2.4);
+        } else {
+            self.outlets.push(Outlet {
+                contact: *p,
+                seed,
+                excess,
+            });
+        }
+    }
 }
 
 fn unit(h: u32) -> f32 {
     (h >> 8) as f32 * (1.0 / 16_777_216.0)
 }
 
-fn cell_roll(si: usize, p: &Point, size: f32, salt: u32) -> u32 {
+fn cell_roll(take: u32, p: &Point, size: f32, salt: u32) -> u32 {
     let cx = (p.x / size).floor() as i32 as u32;
     let cy = (p.y / size).floor() as i32 as u32;
     let a = cx.wrapping_mul(0x9e37_79b9);
     let b = cy.wrapping_mul(0x85eb_ca6b);
-    stress(a ^ b ^ (si as u32).wrapping_mul(0xc2b2_ae35) ^ salt)
+    stress(a ^ b ^ take ^ salt)
 }
 
 fn fresh_at(birth: f32, time: f32) -> f32 {
@@ -150,13 +216,7 @@ fn emit(out: &mut Vec<Segment>, a: Node, b: Node, fresh: f32) {
     });
 }
 
-fn stroke_effects(
-    si: usize,
-    stroke: &[Point],
-    time: f32,
-    out: &mut Vec<Segment>,
-    drips: &mut Vec<f32>,
-) {
+fn stroke_effects(take: u32, stroke: &[Point], time: f32, out: &mut Vec<Segment>, film: &mut Film) {
     let mut last_bead: Option<(f32, f32)> = None;
     let mut splattered = false;
 
@@ -173,7 +233,7 @@ fn stroke_effects(
             .filter(|q| valid(q));
         let started = p.time <= time;
         let fresh = fresh_at(p.time, time);
-        let seed = point_seed(si, pi);
+        let seed = cell_roll(take, p, 1.5, 0);
         let speed = speed_at(p, prev);
         let last = pi + 1 == stroke.len();
 
@@ -183,7 +243,7 @@ fn stroke_effects(
             && p.radius >= 1.7
             && clear_of(last_bead, p.x, p.y, 15.0)
             && let Some(q) = prev
-            && unit(cell_roll(si, p, 10.0, SALT_BEAD)) < 0.18
+            && unit(cell_roll(take, p, 10.0, SALT_BEAD)) < 0.18
         {
             last_bead = Some((p.x, p.y));
             if started {
@@ -232,13 +292,8 @@ fn stroke_effects(
         let pooled = (pi > 0 && local_bottom(stroke, pi))
             || (dwell && p.radius >= 1.5)
             || (last && prev.is_some_and(|q| p.y >= q.y - 1.5));
-        if pooled
-            && p.radius >= 1.1
-            && drips.iter().all(|x| (x - p.x).abs() > 26.0)
-            && (unit(stress(seed ^ SALT_DRIP)) < 0.22 || p.y > 120.0 && pi > 2)
-            && drip(out, p, time, seed, fresh, dwell)
-        {
-            drips.push(p.x);
+        if started && let Some(q) = prev {
+            film.feed(p, q, pooled, seed, time);
         }
 
         // A sparse burst of droplets flung off a fast pass.
@@ -246,7 +301,7 @@ fn stroke_effects(
             && p.radius >= 0.9
             && speed >= 85.0
             && let Some(q) = prev
-            && unit(cell_roll(si, p, 14.0, SALT_SPLAT)) < 0.24
+            && unit(cell_roll(take, p, 14.0, SALT_SPLAT)) < 0.24
             && splatter(out, p, q, time, seed, fresh)
         {
             splattered = true;
@@ -254,7 +309,7 @@ fn stroke_effects(
     }
 }
 
-fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, dwell: bool) -> bool {
+fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, excess: f32) {
     let shape = unit(stress(seed ^ SALT_DRIP_SHAPE));
     let phase = unit(stress(seed ^ SALT_DRIP_PHASE));
     let wave = unit(stress(seed ^ SALT_DRIP_WAVE));
@@ -265,7 +320,7 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, dwe
     let floor = H - EDGE - bulb * 1.38 - 1.5;
     let room = floor - p.y;
     if room < 6.0 {
-        return false;
+        return;
     }
 
     let delay = 0.10 + phase * 0.20;
@@ -277,12 +332,10 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, dwe
     let mobility = (stem * stem * 0.009 / mu).clamp(0.45, 2.6);
     let grow = ((0.95 + shape * 0.18) / mobility.sqrt()).min(SETTLE - 0.10 - delay);
     let u = ((time - p.time - delay) / grow).clamp(0.0, 1.0);
-    let target = (7.0
-        + mobility.sqrt() * shape * 14.0
-        + (p.radius - 1.5).max(0.0) * 1.8
-        + if dwell { 3.0 } else { 0.0 })
-    .clamp(6.0, 32.0)
-    .min(room);
+    let target =
+        (7.0 + mobility.sqrt() * shape * 12.0 + (p.radius - 1.5).max(0.0) * 1.8 + excess * 3.9)
+            .clamp(6.0, 32.0)
+            .min(room);
 
     if u > 0.0 {
         let e = u * u * (3.0 - 2.0 * u);
@@ -333,7 +386,6 @@ fn drip(out: &mut Vec<Segment>, p: &Point, time: f32, seed: u32, fresh: f32, dwe
         };
         emit(out, cap, hang, fresh);
     }
-    true
 }
 
 fn splatter(

@@ -55,7 +55,7 @@ struct DepositParams {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ViewParams {
-    /// x: logical size of one output pixel; the rest pads the `vec4f`.
+    /// x: pixel footprint, yz: pad-space grain offset for this take.
     pixel: [f32; 4],
     /// Straight sRGB ink colour, alpha unused.
     color: [f32; 4],
@@ -302,7 +302,12 @@ impl Renderer {
             pixel: [pixel, 0.0, 0.0, 0.0],
         };
         let view = ViewParams {
-            pixel: [pixel, 0.0, 0.0, 0.0],
+            pixel: [
+                pixel,
+                (frame.seed & 255) as f32,
+                ((frame.seed >> 8) & 255) as f32,
+                0.0,
+            ],
             color: [frame.color[0], frame.color[1], frame.color[2], 1.0],
         };
         queue.write_buffer(&self.deposit_params, 0, bytemuck::bytes_of(&deposit));

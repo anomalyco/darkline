@@ -51,6 +51,7 @@ pub fn raster(frame: &Frame, width: u32, height: u32) -> Vec<u8> {
     {
         let mut canvas = Canvas {
             grid: &grid,
+            seed: frame.seed,
             field: &field,
             out: &mut out,
         };
@@ -134,6 +135,7 @@ fn deposit(grid: &Grid, frame: &Frame, field: &mut [[f32; 4]], sdf: &mut [f32]) 
 }
 
 struct Canvas<'a> {
+    seed: u32,
     grid: &'a Grid,
     field: &'a [[f32; 4]],
     out: &'a mut [u8],
@@ -190,7 +192,7 @@ impl Canvas<'_> {
         let (l, hv) = key_light();
         let g = self.grid;
         for y in 0..g.h {
-            let py = (y as f32 + 0.5) / g.sy;
+            let py = (y as f32 + 0.5) / g.sy + ((self.seed >> 8) & 255) as f32;
             let row = y * g.w;
             for x in 0..g.w {
                 let idx = row + x;
@@ -201,7 +203,7 @@ impl Canvas<'_> {
                 }
                 let t = f[1].clamp(0.0, 1.0);
                 let fresh = f[2].clamp(0.0, 1.0);
-                let px = (x as f32 + 0.5) / g.sx;
+                let px = (x as f32 + 0.5) / g.sx + (self.seed & 255) as f32;
                 let swirl = noise(px * 0.42 + 2.0, py * 0.42 + 7.0);
                 let body_mix = ramp(0.04, 0.62, t);
                 let glow = 0.13 * t * t * (0.85 + 0.30 * swirl);
@@ -234,7 +236,7 @@ impl Canvas<'_> {
         let bleed_col = [c[0] * 0.90, c[1] * 0.90, c[2] * 0.90];
         let g = self.grid;
         for y in 0..g.h {
-            let py = (y as f32 + 0.5) / g.sy;
+            let py = (y as f32 + 0.5) / g.sy + ((self.seed >> 8) & 255) as f32;
             let row = y * g.w;
             for x in 0..g.w {
                 let idx = row + x;
@@ -244,7 +246,7 @@ impl Canvas<'_> {
                 if cov <= 0.0 && sd >= WATER_BLEED {
                     continue;
                 }
-                let px = (x as f32 + 0.5) / g.sx;
+                let px = (x as f32 + 0.5) / g.sx + (self.seed & 255) as f32;
                 let broad = noise(px * 0.14 + 3.1, py * 0.14 + 8.7);
                 let edge = noise(px * 0.55 + 11.0, py * 0.55 + 4.0);
                 let fine = noise(px * 1.85 + 0.7, py * 1.85 + 5.4);
@@ -291,7 +293,7 @@ impl Canvas<'_> {
         let lin = to_linear(c);
         let g = self.grid;
         for y in 0..g.h {
-            let py = (y as f32 + 0.5) / g.sy;
+            let py = (y as f32 + 0.5) / g.sy + ((self.seed >> 8) & 255) as f32;
             let row = y * g.w;
             for x in 0..g.w {
                 let idx = row + x;
@@ -300,7 +302,7 @@ impl Canvas<'_> {
                 if cov <= 0.0 {
                     continue;
                 }
-                let px = (x as f32 + 0.5) / g.sx;
+                let px = (x as f32 + 0.5) / g.sx + (self.seed & 255) as f32;
                 let h = f[0].clamp(0.0, 1.0);
                 let depth = f[1].clamp(0.0, 1.0);
                 let wet = f[2].clamp(0.0, 1.0);
@@ -384,7 +386,7 @@ impl Canvas<'_> {
         let c = clamp_color(color);
         let g = self.grid;
         for y in 0..g.h {
-            let py = (y as f32 + 0.5) / g.sy;
+            let py = (y as f32 + 0.5) / g.sy + ((self.seed >> 8) & 255) as f32;
             let row = y * g.w;
             for x in 0..g.w {
                 let idx = row + x;
@@ -395,7 +397,7 @@ impl Canvas<'_> {
                 }
                 let t = f[1].clamp(0.0, 1.0);
                 let fresh = f[2].clamp(0.0, 1.0);
-                let px = (x as f32 + 0.5) / g.sx;
+                let px = (x as f32 + 0.5) / g.sx + (self.seed & 255) as f32;
                 let tooth = noise(px * 1.55 + 7.0, py * 1.55 + 3.0);
                 let fine = noise(px * 4.30 + 1.0, py * 4.30 + 9.0);
                 let grain = 0.70 * tooth + 0.30 * fine;
