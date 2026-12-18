@@ -1,7 +1,7 @@
 {
   "name": "Darkline",
   "short_name": "Darkline",
-  "description": "A fast, native PDF reader for macOS, Windows and Linux, by Anomaly.",
+  "description": "A free, open source PDF viewer and editor for macOS, Windows, Linux and the web, by Anomaly.",
   "start_url": "%SITE_URL%/",
   "display": "standalone",
   "background_color": "#f6f1e7",

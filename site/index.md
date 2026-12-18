@@ -1,6 +1,6 @@
 # Darkline
 
-A free, native PDF reader and editor for macOS, Windows, Linux and the web, by Anomaly. Free forever, 100% local (never phones home or uploads documents), full agent control via CLI/MCP, and no AI built in.
+A free, open source PDF viewer and editor for macOS, Windows, Linux and the web, by Anomaly. It can mark up, fill forms, sign, edit pages and OCR scans. Everything it does is also a `darkline` command, and agents can use it through `darkline mcp`. No account, no ads and no AI features. The source is on GitHub: https://github.com/anomalyco/darkline
 
 ## Download
 
@@ -43,4 +43,5 @@ The app and the `darkline` command, checked against the release's checksums:
 - Browser app: %SITE_URL%/app/
 <!--/app-->
 - Privacy: %SITE_URL%/privacy/
+- Source: https://github.com/anomalyco/darkline
 - Anomaly: https://anoma.ly
