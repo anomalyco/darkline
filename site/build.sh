@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SITE_URL="${SITE_URL:-https://anoma.ly/darkline}"
 SITE_URL="${SITE_URL%/}"
+RELEASE_CHANNEL="${RELEASE_CHANNEL:-$([ "$SITE_URL" = "https://anoma.ly/darkline" ] && echo stable || echo dev)}"
 OUT="dist/darkline"
 APP="${WEB_APP_DIR:-}"
 for a in "$@"; do
@@ -16,10 +17,18 @@ for a in "$@"; do
   fi
 done
 rm -rf dist
-mkdir -p "$OUT/privacy"
+mkdir -p \
+  "$OUT/features" \
+  "$OUT/edit-pdf" \
+  "$OUT/redact-pdf" \
+  "$OUT/ocr-pdf" \
+  "$OUT/cli-mcp" \
+  "$OUT/security" \
+  "$OUT/privacy"
 
 # Real brand icons from apps/desktop/assets/icon (one source of truth)
 cp ../apps/desktop/assets/icon/icon.svg "$OUT/icon.svg"
+cp ../apps/desktop/assets/icon/favicon.svg "$OUT/favicon.svg"
 cp ../apps/desktop/assets/icon/png/icon-32.png "$OUT/favicon-32.png"
 cp ../apps/desktop/assets/icon/png/apple-touch-icon.png "$OUT/apple-touch-icon.png"
 cp ../apps/desktop/assets/icon/png/icon-256.png "$OUT/icon-256.png"
@@ -35,19 +44,26 @@ cp -R brand js models audio "$OUT/"
 app=(-e '/<!--app-->/d' -e '/<!--\/app-->/d')
 [ -n "$APP" ] || app=(-e '/<!--app-->/,/<!--\/app-->/d')
 render() {
-  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" "$1" > "$2"
+  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" -e "s|%RELEASE_CHANNEL%|$RELEASE_CHANNEL|g" "$1" > "$2"
 }
 
 render index.html "$OUT/index.html"
 render 404.html "$OUT/404.html"
+render features.html "$OUT/features/index.html"
+render edit-pdf.html "$OUT/edit-pdf/index.html"
+render redact-pdf.html "$OUT/redact-pdf/index.html"
+render ocr-pdf.html "$OUT/ocr-pdf/index.html"
+render cli-mcp.html "$OUT/cli-mcp/index.html"
+render security.html "$OUT/security/index.html"
 render privacy.html "$OUT/privacy/index.html"
 render index.md "$OUT/index.md"
 render llms.txt "$OUT/llms.txt"
+render llms-full.txt "$OUT/llms-full.txt"
 render site.webmanifest "$OUT/site.webmanifest"
 
 # The sizes of the downloads the page offers first, and the dev build they're from, as the release
 # service has them now. Best effort: when it can't be reached, the page leaves them out.
-release=https://anoma.ly/release/darkline/desktop/dev
+release=https://anoma.ly/release/darkline/desktop/$RELEASE_CHANNEL
 fill=()
 for target in $(grep -o '%SIZE:[a-z0-9-]*%' index.html || true | sed 's/%SIZE:\(.*\)%/\1/' | sort -u); do
   bytes=$(curl -fsIL --max-time 10 "$release/$target" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }') || bytes=
@@ -110,13 +126,29 @@ if [ -n "$APP" ]; then
   } >> "$OUT/_headers"
 fi
 
+LASTMOD="${SITE_LASTMOD:-$(git -C .. log -1 --format=%cs -- site 2>/dev/null || true)}"
+[ -n "$LASTMOD" ] || LASTMOD="$(date -u +%Y-%m-%d)"
+
 {
   echo '<?xml version="1.0" encoding="UTF-8"?>'
   echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-  echo "  <url><loc>$SITE_URL/</loc></url>"
-  [ -z "$APP" ] || echo "  <url><loc>$SITE_URL/app/</loc></url>"
-  echo "  <url><loc>$SITE_URL/privacy/</loc></url>"
+  echo "  <url><loc>$SITE_URL/</loc><lastmod>$LASTMOD</lastmod></url>"
+  [ -z "$APP" ] || echo "  <url><loc>$SITE_URL/app/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/features/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/edit-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/redact-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/ocr-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/cli-mcp/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/security/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/privacy/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo '</urlset>'
 } > "$OUT/sitemap.xml"
+
+{
+  echo 'User-agent: *'
+  echo 'Allow: /'
+  echo ''
+  echo "Sitemap: $SITE_URL/sitemap.xml"
+} > "$OUT/robots.txt"
 
 grep -q "frame-ancestors 'none'" "$OUT/_headers" || { echo "no CSP in $OUT/_headers" >&2; exit 1; }

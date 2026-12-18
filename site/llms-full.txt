@@ -1,0 +1,217 @@
+# Darkline — Complete Reference Documentation
+
+> Darkline is a free, open source (MIT / Apache-2.0), local-first PDF viewer, editor, headless CLI, and Model Context Protocol (MCP) server built in Rust by Anomaly Innovations, Inc. It runs natively on macOS, Windows, and Linux and locally in the browser via WebAssembly. No account, no subscription, no ads, no analytics SDKs, no document uploads, and no built-in AI features.
+
+- Website: %SITE_URL%/
+<!--app-->
+- Browser App: %SITE_URL%/app/
+<!--/app-->
+- Source Repository: https://github.com/anomalyco/darkline
+- License: MIT OR Apache-2.0
+- Current Release Version: 1.0.0
+- Maker: Anomaly Innovations, Inc. (https://anoma.ly)
+- Contact: help@anoma.ly
+
+---
+
+## 1. Core Principles
+
+1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, the 66-command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
+2. **100% local-first**: Opening, rendering, searching, editing, annotating, filling forms, signing, redacting, scanning, OCR, and exporting execute strictly on the user's device in Rust or in-tab WebAssembly. Darkline has no cloud PDF-processing backend.
+3. **Zero built-in AI bloat**: Darkline has no built-in chat sidebar, no summarizer, and makes zero remote AI model calls.
+4. **First-class agent & developer automation**: Built headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`, `reader-mcp`). Everything the app can do is available via the `darkline` CLI with versioned JSON schemas (`reader.<name>/1`) and via an opt-in local MCP server (`darkline mcp` or desktop `--mcp`) for OpenCode, Claude Desktop, Cursor, Codex, or custom MCP clients.
+
+---
+
+## 2. Platforms, Downloads & Installation
+
+### Terminal Install (App + `darkline` CLI, checksum-verified)
+
+- macOS & Linux:
+  ```sh
+  curl -fsSL https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-sh | sh
+  ```
+- Windows (PowerShell):
+  ```powershell
+  irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex
+  ```
+
+### Direct Desktop Downloads (Channel: `%RELEASE_CHANNEL%`)
+
+- **macOS (universal Apple silicon & Intel)**:
+  - Disk image (`.dmg`): https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/macos-arm64-dmg
+  - Archive (`.zip`): https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/macos-arm64
+- **Windows**:
+  - Installer x64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/windows-x64-setup
+  - Installer ARM64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/windows-arm64-setup
+  - Portable `.exe` x64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/windows-x64-portable
+  - Portable `.exe` ARM64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/windows-arm64-portable
+- **Linux**:
+  - AppImage x64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-x64-appimage
+  - AppImage ARM64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-arm64-appimage
+  - `.deb` (Debian/Ubuntu) x64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-x64-deb
+  - `.deb` (Debian/Ubuntu) ARM64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-arm64-deb
+  - `.rpm` (Fedora/RHEL) x64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-x64-rpm
+  - `.rpm` (Fedora/RHEL) ARM64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-arm64-rpm
+  - `.tar.gz` x64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-x64
+  - `.tar.gz` ARM64: https://anoma.ly/release/darkline/desktop/%RELEASE_CHANNEL%/linux-arm64
+<!--app-->
+- **Web Browser (Desktop & Mobile Web)**:
+  - Runs locally via WebAssembly at %SITE_URL%/app/ with offline Service Worker caching and optional direct Google Drive open/save.
+<!--/app-->
+- **Mobile (iOS & Android)**:
+  - Native apps built on shared `reader-core` and `reader-ffi` coming soon to App Store and Google Play.
+
+---
+
+## 3. Capabilities & Technical Architecture
+
+### Reading, Navigation & Rich Media (%SITE_URL%/features/)
+- Fast native GPU and CPU tile rendering (`READER_GPU=0` forces CPU tiles), multi-document tabs, bookmarks/outline tree, named destinations, custom page labels, Optional Content Groups (PDF layers), presentation transitions, and print-ready layout previews.
+- Reflowed Read Mode reconstructing headings, paragraphs, lists, tables, figures, and footnotes (`reader.flow/1`).
+- Literal, regex, and structured pattern search (`email`, `phone`, `iban`, `card`, `date`, `url`) in one file or across folders (`darkline grep`).
+- Interactive ISO 32000 3D annotations supporting ECMA-363 U3D and ISO 14739-1 PRC (PDF 2.0) decoded lazily, plus embedded audio, video, and file attachments.
+
+### Real In-Place PDF Text Editing (%SITE_URL%/edit-pdf/)
+- Edits PDF text directly inside content streams rather than painting whiteout boxes over old text.
+- Preserves untouched glyphs, character codes, and kerning before and after the edit.
+- Resolves new characters against the run's embedded font program first, then searches other embedded subsets of the same typeface across the document, then unused glyphs in full embedded fonts, and finally steps down a transparent width-matched font chain while reporting any fallback used.
+- Supports single-run inline edits, paragraph block editing with aligned line breaking, document-wide Find & Replace (literal or pattern-based), image move/resize/replace/remove, vector drawing, adding text/images, standards-compliant annotations, interactive AcroForm filling/authoring/flattening, reusable signatures/stamps, and full page assembly (merge, split, reorder, rotate, crop, resize, page/Bates numbering, compression, damaged-file repair, AES-256 encryption).
+
+### Permanent, Verified PDF Redaction (%SITE_URL%/redact-pdf/)
+- Physically removes redacted data across five layers before drawing the redaction box:
+  1. **Text glyphs**: content streams rewritten glyph by glyph; glyphs whose centre falls inside a redacted area are deleted and replaced by equivalent positioning offsets so surrounding text stays aligned. Form XObjects are handled on private copies.
+  2. **Vector paths**: drawings, vector signatures, and outlined text intersecting an area are geometrically clipped (`redact_paths`).
+  3. **Image pixels**: decoded pixels inside embedded raster images are overwritten; touching inline images are removed.
+  4. **Annotations & hidden metadata**: touching annotations are removed; `--remove-hidden` removes redacted terms from bookmark titles, document info properties, and XMP metadata (otherwise flagged as warnings).
+  5. **Full rewrite & verification**: saving always rewrites the whole PDF (never an incremental append that would retain old bytes) and re-extracts text inside every redacted area to prove nothing remains.
+- Supports redaction by explicit coordinate area (`PAGE:x,y,w,h`), literal text (`--text`), regex (`--regex`), validated patterns (`--pattern email|phone|iban|card|date|url`), or `find` match IDs (`--id`).
+
+### 100% Offline On-Device OCR (%SITE_URL%/ocr-pdf/)
+- Turns scanned PDFs, camera captures, and images into selectable, searchable text layers with reading-order blocks, lines, words, quads, and confidence scores—with zero uploads.
+- **macOS & iOS**: Apple Vision framework (on-device, zero extra model downloads).
+- **Windows**: Windows native text recognition plus local open-source Apache-2.0 PP-OCR models (~31 MB, downloaded once from `anoma.ly/release/darkline/files/`, SHA-256 verified, run via pure-Rust `rten`).
+- **Linux**: local PP-OCR models via `rten` (uses only models installed by the user; zero unsolicited downloads).
+- **Android**: local PP-OCR models downloaded once on first camera scan, SHA-256 verified.
+- **Browser (WebAssembly)**: standalone on-demand `ocr-wasm` worker compiled with `opt-level = 3` for WASM SIMD128; never bundled into initial page load; loads only after opt-in; verifies model SHA-256 hashes; runs in two cancellable stages (detection then recognition) inside the tab.
+- Darkline never contacts Hugging Face or third-party model hosts.
+- Includes local scanner capture (`darkline scan` via Image Capture on macOS, SANE on Linux, or network scanners) with deskew, crop, auto-orientation, blank-page filtering, lossless JBIG2 for B&W / JPEG for colour, and OCR.
+
+### Structured Export & Document Compare
+- **Export (`reader-export` / `darkline export`)**:
+  - Markdown (`md`): CommonMark with GFM tables and footnotes.
+  - Word (`docx`): flowing headings, lists, tables, footnotes, links, and extracted figures.
+  - Excel (`xlsx`): detected tables as worksheets keeping numbers numeric and codes/dates as text.
+  - Plain text (`txt`), structured reading flow (`json` / `reader.flow/1`), and rendered PNG/JPEG pages or contact sheets (`darkline render`).
+- **Compare (`darkline diff`, `darkline textdiff`)**:
+  - Whole-document patience-diff text alignment so inserted pages or reflowed paragraphs do not desync later pages.
+  - Word-level hunks, rewritten blocks, whole-page inserts/deletes, moved-block detection, 72 DPI greyscale pixel comparison for scans/drawings, and form/annotation value diffs.
+
+---
+
+## 4. Complete `darkline` CLI Reference (66 Subcommands)
+
+Page: %SITE_URL%/cli-mcp/
+
+All commands support `--json` with versioned schemas (`reader.<name>/1`), uniform page ranges (`--pages 1,3-5`), and structured exit codes.
+
+- **Inspect (18)**: `info`, `outline`, `links`, `annotations`, `forms`, `scripts`, `attachments`, `media`, `fonts`, `runs`, `blocks`, `images`, `models` (alias `3d`), `layers`, `destinations`, `labels`, `commands`, `schema`
+- **Extract, Search & OCR (8)**: `text`, `words`, `chars`, `export`, `search`, `find`, `grep`, `ocr`
+- **Render & Compare (4)**: `render`, `print`, `diff`, `textdiff`
+- **Edit, Forms, Redact & Scan (16)**: `edit-text`, `replace`, `edit-image`, `add-text`, `add-image`, `draw`, `annotate`, `link`, `stamp` (alias `watermark`), `number`, `form`, `script`, `redact`, `create`, `images-to-pdf`, `scan`
+- **Assemble, Optimize & Security (18)**: `merge`, `split`, `pages`, `rotate`, `crop`, `resize`, `compress`, `optimize`, `repair`, `encrypt`, `decrypt`, `metadata`, `layer`, `attach`, `dest`, `page-labels`, `viewer`, `transition`
+- **Automation & Agents (2)**: `batch`, `mcp`
+
+### Common CLI Examples
+
+```sh
+# Inspect PDF metadata, page count, fonts, forms, security
+darkline info report.pdf --json
+
+# Export to Markdown, Word, or Excel
+darkline export report.pdf --to md -o report.md
+darkline export report.pdf --to docx -o report.docx
+darkline export report.pdf --to xlsx -o report.xlsx
+
+# Edit text in place preserving original embedded fonts
+darkline edit-text invoice.pdf -p 1 --match "Net 30" --to "Net 15" -o invoice-new.pdf
+
+# Permanently redact PII patterns and hidden metadata with verification
+darkline redact filing.pdf --pattern email --pattern iban --remove-hidden -o filing-redacted.pdf --json
+
+# Run offline OCR on scanned pages
+darkline ocr scan.pdf --pages 1-5 --json
+
+# Compare two revisions (text, moved blocks, forms, pixels)
+darkline diff v1.pdf v2.pdf --json
+
+# Stream parallel commands in one process via JSON Lines
+printf '%s\n' '{"id":"1","cmd":["info","a.pdf"]}' '{"id":"2","cmd":["text","a.pdf","-p","1"]}' | darkline batch
+```
+
+---
+
+## 5. Built-In MCP Server Reference
+
+Page: %SITE_URL%/cli-mcp/
+
+### Mode A: Headless Stdio MCP (`darkline mcp`)
+Serves Darkline's document and CLI tools over JSON-RPC on stdio. Tool definitions and input schemas are generated directly from the CLI parser so they never drift.
+- `--root DIR` (repeatable): restricts file reads and writes to specified directories (defaults to client roots or current working directory; pass `--allow-any-path` to remove confinement).
+- `--password-file PATH`: reads encrypted PDF password from the first line of a local file so secrets never pass through model prompts.
+- `--allow-any-scanner`: opt-in flag to permit network scanner addresses beyond `scan_devices` discovery (off by default).
+- Values are passed strictly as `--flag=value` before `--` to prevent flag injection from untrusted document text.
+
+Example `mcpServers` JSON config (OpenCode, Claude Desktop, Cursor):
+```json
+{
+  "mcpServers": {
+    "darkline": {
+      "command": "darkline",
+      "args": ["mcp", "--root", "/path/to/documents"]
+    }
+  }
+}
+```
+
+### Mode B: Live Desktop Bridge (`--mcp`)
+Enable in Darkline Desktop under **Settings -> Agents** (off by default), then configure your agent to invoke the desktop executable with `--mcp`. It relays over a local Unix socket / Windows named pipe strictly on loopback so agents can inspect open tabs, read, search, navigate, highlight, edit, undo, and save in the live app.
+
+Example TOML config (Codex):
+```toml
+[mcp_servers.darkline]
+command = "/Applications/Darkline.app/Contents/MacOS/Darkline"
+args = ["--mcp"]
+```
+
+---
+
+## 6. Security & Privacy Architecture
+
+Pages: %SITE_URL%/security/ and %SITE_URL%/privacy/
+
+- **Zero document uploads**: All PDF processing runs locally. No account, no ads, no analytics SDKs, no crash-report uploads, no cookies.
+- **Strict Content Security Policy**: Static site and web app enforce `frame-ancestors 'none'` and disallow external trackers/scripts/CDNs.
+- **Untrusted PDF hardening**: External links restricted to `https`, `http`, `mailto`; remote media never fetched silently; form submission restricted to public `https` with full payload preview and confirmation; embedded PDF scripts inspectable statically via `darkline scripts` without execution.
+- **Optional Google Drive (browser app)**: Zero Google scripts loaded unless opened from Google Drive or via Save as (Drive). Requests only per-file `drive.file` and `drive.install` scopes. PDFs and OAuth tokens travel directly between browser and Google (never Anomaly). Access token lives strictly in page memory (~1 hour) and is never written to `localStorage` or disk.
+- **Update & enterprise controls**: Desktop updates are signed and SHA-256 verified. Disable update checks via `READER_DISABLE_UPDATES=1` or the enterprise `DisableUpdates` policy (macOS and Windows).
+
+---
+
+## 7. Canonical Site Map
+
+- %SITE_URL%/ — Home & Downloads
+<!--app-->
+- %SITE_URL%/app/ — Browser WebAssembly App
+<!--/app-->
+- %SITE_URL%/features/ — Complete Feature Hub
+- %SITE_URL%/edit-pdf/ — In-Place PDF Editing
+- %SITE_URL%/redact-pdf/ — Permanent PDF Redaction
+- %SITE_URL%/ocr-pdf/ — Offline On-Device OCR
+- %SITE_URL%/cli-mcp/ — Headless CLI & MCP Server
+- %SITE_URL%/security/ — Local-First Security Architecture
+- %SITE_URL%/privacy/ — Privacy Policy
+- %SITE_URL%/index.md — Downloads & Guides (Markdown)
+- %SITE_URL%/llms.txt — LLM Index (llmstxt.org)
+- %SITE_URL%/llms-full.txt — Complete Reference (Markdown)
+- %SITE_URL%/sitemap.xml — XML Sitemap
