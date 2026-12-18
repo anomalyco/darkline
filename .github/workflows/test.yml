@@ -1,6 +1,7 @@
 name: Test suite
 
-# Full workspace release test suite for manual runs and release gates.
+# Full workspace release test suite on Linux, macOS and Windows, for manual runs and release gates:
+# Release calls it for stable and check runs and publishes a stable release only once it passes.
 # Never runs on PRs or pushes to dev.
 on:
   workflow_dispatch:
@@ -9,8 +10,10 @@ on:
 permissions:
   contents: read
 
+# Manual runs replace each other; a run Release calls has a group of its own, so a stable and a
+# check run never cancel each other's suites (in a called workflow github.workflow is the caller's).
 concurrency:
-  group: test-${{ github.ref }}
+  group: ${{ github.workflow == 'Test suite' && format('test-{0}', github.ref) || format('test-release-{0}', github.run_id) }}
   cancel-in-progress: true
 
 defaults:
@@ -35,19 +38,54 @@ jobs:
       # mold is pinned to the noble archive build; apt checks it against Ubuntu's signed index.
       - name: Install Linux build dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev mold=2.30.0+dfsg-1build1
-      - name: Read pinned Rust toolchain channel
+      - &toolchain-channel
+        name: Read pinned Rust toolchain channel
         id: rust-channel
         run: |
           channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           test -n "$channel"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - &toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: ${{ steps.rust-channel.outputs.channel }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "test-linux-release-v1"
           cache-on-failure: true
-      - name: Tests (release)
+      - &tests
+        name: Tests (release)
         run: cargo test --locked --workspace --release
+
+  test-macos:
+    name: Tests (macOS release)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *toolchain-channel
+      - *toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "test-macos-release-v1"
+          cache-on-failure: true
+      - *tests
+
+  test-windows:
+    name: Tests (Windows release)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *toolchain-channel
+      - *toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "test-windows-release-v1"
+          cache-on-failure: true
+      - *tests
