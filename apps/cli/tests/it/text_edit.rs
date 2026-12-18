@@ -46,8 +46,9 @@ fn said(o: &std::process::Output) -> String {
 #[test]
 fn replace_says_what_it_refused_instead_of_writing_silently() {
     let d = tmp("replace-refused");
-    // One text object, two show operations: the query spans them, which the editor refuses.
-    let pdf = page_pdf(&d, "two-runs.pdf", "BT /F1 12 Tf 72 700 Td (foo ) Tj (bar) Tj ET\n");
+    // One text object, two show operations at different sizes: the query spans two runs, which the
+    // editor refuses (same-size runs are one run since #380, and are replaced).
+    let pdf = page_pdf(&d, "two-runs.pdf", "BT /F1 12 Tf 72 700 Td (foo ) Tj /F1 14 Tf (bar) Tj ET\n");
     let out = d.join("out.pdf");
     let o = run(&["replace", s(&pdf), "--query", "foo bar", "--with", "baz", "-o", s(&out)]);
     let said = said(&o);
