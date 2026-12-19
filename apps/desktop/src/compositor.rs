@@ -19,6 +19,8 @@ use rune::wgpu;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod ink;
+
 pub use reader_rune_view::gpu::{Overlay, Overlays, draw_ui};
 
 /// The window's compositor.
@@ -26,7 +28,7 @@ pub struct Compositor {
     /// The GPU page engine, when the feature is built in and `READER_GPU` allows it.
     #[cfg(feature = "gpu")]
     pages: Option<crate::gpu::Compositor>,
-    /// The 3D half.
+    /// The 3D viewports and live ink overlays.
     scene: Scene3DGpu,
 }
 
@@ -49,6 +51,10 @@ impl rune::Compositor<App> for Compositor {
     }
 
     fn render(&mut self, f: &mut rune::Frame<'_, App>) {
+        #[cfg(target_arch = "wasm32")]
+        if f.rt.state.edit.sg.create.is_some() {
+            reader_ink_webgl::attach(f.device, f.queue);
+        }
         #[cfg(feature = "gpu")]
         if let Some(pages) = self.pages.as_mut() {
             pages.render_frame(f, &mut self.scene);
@@ -58,6 +64,8 @@ impl rune::Compositor<App> for Compositor {
     }
 
     fn release_gpu(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        reader_ink_webgl::release();
         #[cfg(feature = "gpu")]
         if let Some(pages) = self.pages.as_mut() {
             pages.release_gpu();
@@ -127,7 +135,9 @@ pub struct Scene3DGpu {
     /// edit that hands the tab another document uploads again.
     scenes: HashMap<AnnotKey, (u64, GpuScene)>,
     targets: HashMap<AnnotKey, Target3D>,
-    /// A viewport's pixels were painted into the frame's pass.
+    /// The signing dialog's live ink.
+    ink: ink::Ink,
+    /// A viewport's or ink slot's pixels were painted into the frame's pass.
     drew: bool,
     /// Trace the first viewport's pipeline build with `READER_TRACE`.
     trace: bool,
@@ -149,6 +159,7 @@ impl Scene3DGpu {
         self.presenter = None;
         self.scenes.clear();
         self.targets.clear();
+        self.ink.release();
         self.key = None;
         self.drew = false;
     }
@@ -156,12 +167,6 @@ impl Scene3DGpu {
     /// Render the 3D slots of this frame into their targets, inside the frame's encoder, after
     /// which `blit` paints them.
     fn prepare_slots(&mut self, f: &mut rune::Frame<'_, App>) -> Option<Overlay> {
-        if self.key != Some(f.device_key()) {
-            self.release();
-            self.key = Some(f.device_key());
-        }
-        self.drew = false;
-
         // The common frame, of a document without 3D: nothing is open and nothing is held. No
         // scan of the instances, no allocation, no GPU call.
         let held = !self.scenes.is_empty() || !self.targets.is_empty();
@@ -305,10 +310,25 @@ impl Scene3DGpu {
 
 impl Overlays<App> for Scene3DGpu {
     fn prepare(&mut self, f: &mut rune::Frame<'_, App>) -> Option<Overlay> {
-        self.prepare_slots(f)
+        if self.key != Some(f.device_key()) {
+            self.release();
+            self.key = Some(f.device_key());
+        }
+        self.drew = false;
+        let scene = self.prepare_slots(f);
+        let ink = self.ink.prepare(f);
+        match (scene, ink) {
+            (Some(scene), Some(ink)) => Some(Overlay { draws: scene.draws || ink.draws, fresh: scene.fresh || ink.fresh }),
+            (scene, ink) => scene.or(ink),
+        }
     }
 
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>, site: &EffectSite<'_>) -> bool {
+        if ink::is_ink_mark(site.mark) {
+            let drew = self.ink.draw(device, queue, pass, site);
+            self.drew |= drew;
+            return drew;
+        }
         self.blit(device, queue, pass, site)
     }
 }

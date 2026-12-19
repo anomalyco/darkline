@@ -764,6 +764,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= crate::edit::poll(s);
+    changed |= crate::edit::sign::ink::tick(s, tx);
     changed |= crate::export::poll(s);
     changed |= crate::image_export::poll(s);
     changed |= crate::snapshot::poll(s);

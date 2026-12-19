@@ -311,7 +311,11 @@ fn credits(k: &Kit) -> El {
                 Some(format!("{} {}  {}", f.next()?, f.next()?, f.next()?))
             })
             .collect();
-        (rows.join("\n"), rows.len())
+        let mut list = rows.join("\n");
+        for (name, licence) in reader_ink::FACE_LICENCES {
+            list.push_str(&format!("\n\n{name}\n{licence}"));
+        }
+        (list, rows.len())
     });
     let back = row()
         .key("about-back")
