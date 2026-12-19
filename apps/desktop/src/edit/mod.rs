@@ -174,8 +174,8 @@ pub struct Edit {
     pub drop_row: Option<usize>,
     /// The unsaved-changes question is open.
     pub closing: Option<Closing>,
-    /// The signed copy must finish before closing its tab or ending the process.
-    after_signing: Option<Closing>,
+    /// The deferred close and any remaining tabs in the group being closed.
+    after_signing: Option<(Closing, Vec<u64>)>,
     /// Tabs the user chose "Don't Save" on during the current multi-tab window close or quit;
     /// cleared if a later tab cancels the close so those tabs stay dirty with their journals intact.
     pub(crate) discarding: Vec<u64>,
@@ -228,7 +228,7 @@ pub struct Edit {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let signing = sign::poll(s);
     let sign_changed = signing != sign::Poll::Idle;
-    if sign_changed && !sign::saving(s) && let Some(closing) = s.edit.after_signing.take() {
+    if sign_changed && !sign::saving(s) && let Some((closing, queue)) = s.edit.after_signing.take() {
         // Keep the document and the error on screen after a failed save.
         if signing == sign::Poll::SaveFailed {
             s.edit.discarding.clear();
@@ -237,6 +237,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 tx.cancel_quit();
             }
         } else {
+            if matches!(closing, Closing::Tab(_)) {
+                s.rail.closing = queue;
+            }
             go_on(s, closing, tx);
         }
     }
@@ -1473,11 +1476,14 @@ fn defer_for_signing(s: &mut App, request: Closing) -> bool {
     if !sign::saving(s) {
         return false;
     }
-    s.edit.after_signing = Some(match (s.edit.after_signing, request) {
+    let closing = match (s.edit.after_signing.take().map(|(action, _)| action), request) {
         (Some(Closing::Quit), _) | (_, Closing::Quit) => Closing::Quit,
         (Some(Closing::Window), _) | (_, Closing::Window) => Closing::Window,
         (_, tab) => tab,
-    });
+    };
+    // A group close clears its queue when a tab stays open without a save prompt.
+    // Keep it with the signing job so only a successful save resumes the group.
+    s.edit.after_signing = Some((closing, std::mem::take(&mut s.rail.closing)));
     true
 }
 
