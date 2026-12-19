@@ -164,8 +164,8 @@ extern "C" {
 }
 
 enum ResultEvent {
-    File(String, Vec<u8>),
-    Saved(u64, u64),
+    File(String, Vec<u8>, Option<u64>),
+    Saved(u64, u64, Option<u64>),
     Failed(String),
     DriveFailed(u64, bool),
     SignFont(Vec<u8>),
@@ -271,17 +271,24 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
         s.set_signatures(crate::store::signatures_load(None));
         changed = true;
     }
-    b.events.borrow_mut().extend(pwa::launched().into_iter().map(|(name, bytes)| ResultEvent::File(name, bytes)));
+    b.events.borrow_mut().extend(pwa::launched().into_iter().map(|(name, bytes)| ResultEvent::File(name, bytes, None)));
     for event in b.events.take() {
         changed = true;
         match event {
-            ResultEvent::File(name, bytes) => {
+            ResultEvent::File(name, bytes, group) => {
                 if let Err(e) = s.open_bytes(name, bytes) {
                     s.report(format!("Couldn’t open this PDF. {e}"));
+                } else if let (Some(id), Some(group)) = (s.active_tab_id(), group) {
+                    s.set_tab_group(id, Some(group));
+                    if s.tab_groups.iter().any(|g| g.id == group && g.collapsed) {
+                        s.toggle_tab_group(group);
+                    }
                 }
             }
-            ResultEvent::Saved(id, mark) => {
-                s.ack_saved(id, mark);
+            ResultEvent::Saved(id, mark, group) => {
+                if s.ack_saved(id, mark) && let Some(group) = group {
+                    s.close_tab_group(group);
+                }
             }
             ResultEvent::Failed(e) => s.report(e),
             ResultEvent::DriveFailed(id, saving) => {
@@ -293,7 +300,7 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
             ResultEvent::SignImage(name, bytes) => s.set_sign_image(name, bytes),
         }
     }
-    while let Some(request) = s.take_request() {
+    while let Some((request, group)) = s.take_group_request() {
         let saving = s.saving_request(&request);
         let sign_image = matches!(&request, Request::SignImage);
         let (kind, name, bytes) = match request {
@@ -351,9 +358,9 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
                     let a = js_sys::Array::from(&v);
                     let name = a.get(0).as_string().unwrap_or_default();
                     let bytes = js_sys::Uint8Array::new(&a.get(1)).to_vec();
-                    if sign_image { ResultEvent::SignImage(name, bytes) } else { ResultEvent::File(name, bytes) }
+                    if sign_image { ResultEvent::SignImage(name, bytes) } else { ResultEvent::File(name, bytes, group) }
                 }
-                Ok(v) if saving && v.as_bool() == Some(true) => ResultEvent::Saved(document, mark),
+                Ok(v) if saving && v.as_bool() == Some(true) => ResultEvent::Saved(document, mark, group),
                 Ok(_) => return,
                 Err(_) if matches!(kind, "drive" | "upload") => ResultEvent::DriveFailed(document, saving),
                 Err(e) => ResultEvent::Failed(pwa::string(&e, "message").unwrap_or_else(|| "Couldn’t complete this action. Try again.".into())),

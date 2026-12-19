@@ -321,22 +321,35 @@ private struct RailDrop: DropDelegate {
     let tabs: WindowTabs
     @Binding var drag: RailDrag?
 
-    func dropEntered(info: DropInfo) {
-        guard let drag else { return }
-        switch drag {
-        case let .tab(id):
-            tabs.move(id, to: target)
-        case let .group(id):
-            let members = tabs.strip.tabs.enumerated().filter { $0.element.group == id }.map(\.offset)
-            if let first = members.first, let last = members.last, (first...last).contains(target) { return }
-            tabs.moveGroup(id, to: target)
-        }
-    }
-
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
 
+    // Passing over another course must not change membership or discard a one-tab group.
+    // A folded header is one visible row; cross its entire run, never its hidden interior.
     func performDrop(info: DropInfo) -> Bool {
-        drag = nil
+        guard let drag, tabs.strip.tabs.indices.contains(target) else { return false }
+        defer { self.drag = nil }
+        let rows = tabs.strip.tabs
+        let folded = rows[target].group.flatMap { id in
+            tabs.strip.groups.first { $0.id == id && $0.collapsed }
+        }
+        switch drag {
+        case let .tab(id):
+            guard let from = rows.firstIndex(where: { $0.id == id }) else { return false }
+            let to = if let folded, from < target {
+                rows.lastIndex { $0.group == folded.id } ?? target
+            } else {
+                target
+            }
+            tabs.move(id, to: to)
+        case let .group(id):
+            let members = rows.indices.filter { rows[$0].group == id }
+            guard let first = members.first, !members.contains(target) else { return false }
+            // MoveGroup takes an insertion index after draining the source range.
+            let edge = rows[target].group.flatMap { destination in
+                first < target ? rows.lastIndex { $0.group == destination } : rows.firstIndex { $0.group == destination }
+            } ?? target
+            tabs.moveGroup(id, to: first < target ? edge + 1 - members.count : edge)
+        }
         return true
     }
 }
@@ -349,7 +362,6 @@ struct VerticalTabRail: View {
     @Bindable var tabs: WindowTabs
     let renameGroup: (Tabs.View.Group) -> Void
     let moveToNewWindow: (UInt64) -> Void
-    @Environment(\.layoutDirection) private var direction
     @State private var liveWidth: CGFloat?
     @State private var drag: RailDrag?
 
@@ -397,7 +409,7 @@ struct VerticalTabRail: View {
                 .padding(.horizontal, 4)
                 Spacer(minLength: 0)
             } else {
-                header(width: width)
+                header(width: width).padding(.trailing, 22)
                 Divider()
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -405,9 +417,9 @@ struct VerticalTabRail: View {
                             ForEach(rows) { row in
                                 switch row.content {
                                 case let .group(g, index):
-                                    groupHeader(g, index: index)
+                                    groupHeader(g, index: index).padding(.trailing, 22)
                                 case let .tab(t, index):
-                                    tabRow(t, index: index)
+                                    tabRow(t, index: index).padding(.trailing, t.id == tabs.strip.active ? 22 : 8)
                                 }
                             }
                         }
@@ -421,12 +433,10 @@ struct VerticalTabRail: View {
                 footer(collapsed: false)
             }
         }
-        .padding(.leading, direction == .rightToLeft ? (collapsed ? 0 : 44) : 0)
-        .padding(.trailing, direction == .rightToLeft ? 0 : (collapsed ? 0 : 44))
         .frame(width: width)
         .frame(maxHeight: .infinity)
         .background(Color(.secondarySystemBackground).ignoresSafeArea())
-        .overlay(alignment: direction == .rightToLeft ? .leading : .trailing) {
+        .overlay(alignment: .trailing) {
             if !collapsed {
                 RailEdge(width: baseWidth, resize: { v in
                     liveWidth = min(max(v, 180), 420)
@@ -437,12 +447,14 @@ struct VerticalTabRail: View {
                 })
                 .frame(width: 44)
                 .contentShape(.rect)
-                .overlay(alignment: direction == .rightToLeft ? .leading : .trailing) {
+                .overlay {
                     Rectangle()
                         .fill(.separator)
                         .frame(width: 1)
                         .allowsHitTesting(false)
                 }
+                // Centre the touch target on the logical divider, mirrored by SwiftUI.
+                .padding(.trailing, -22)
             }
         }
         .zIndex(1)

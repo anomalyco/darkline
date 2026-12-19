@@ -134,9 +134,9 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let centered = sheet_centered(w, h);
-        let width = sheet_width(w, h, s.insets);
+        let width = sheet_width(w, h, s.view_insets());
         let x = left + (w - left - right - width) / 2.;
         let available = h - top - bottom;
         if sheet == Input && let Some(at) = s.field_at {
@@ -522,7 +522,7 @@ impl<H: Host> Ui<'_, H> {
                 items.push(info(t::save_changes_about()));
                 items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
                 rule(&mut items);
-                items.push(self.danger_row(t::dont_save(), &ic::CLOSE, MobileView::close));
+                items.push(self.danger_row(t::dont_save(), &ic::CLOSE, MobileView::discard_and_close));
             }
             Save => {
                 for (label, request) in [

@@ -323,11 +323,12 @@ impl Recovery {
         self.ready = true;
         let mut changed = false;
         let mut error = None;
+        // Multiple journals prove this was a multi-document window even if the user
+        // reloaded in portrait before the first landscape layout was measured.
+        if found.len() > 1 || (!found.is_empty() && s.document().is_some()) {
+            s.set_tablet_hint(true);
+        }
         for (record, name, base, journal) in found {
-            if s.document().is_some() && !s.tablet_mode() {
-                clear_record(record);
-                continue;
-            }
             match s.recover(&name, base, &journal) {
                 Ok(()) => {
                     let key = s.document_key();

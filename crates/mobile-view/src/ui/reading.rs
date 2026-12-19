@@ -52,7 +52,9 @@ impl<H: Host> Ui<'_, H> {
             f
         };
         let [w, h] = s.viewport;
-        let top_pad = if s.chrome { 56. + s.view_insets()[0] } else { 12. + s.view_insets()[0] };
+        let toolbar = if s.viewport[1] < 440. { 48. } else { 56. };
+        let tabs = if s.horizontal_tabs() { 48. } else { 0. };
+        let top_pad = s.view_insets()[0] + if s.chrome { toolbar + tabs } else { 12. };
         let bottom_pad = if s.chrome { 80. + s.view_insets()[2] } else { 24. + s.view_insets()[2] };
         let mut page = col()
             .key(format!("reflow-{}", s.page()))

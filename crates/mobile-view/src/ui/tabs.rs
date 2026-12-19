@@ -155,7 +155,7 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [top, right, _, left] = s.view_insets();
-        let [w, _] = s.viewport;
+        let [w, h] = s.viewport;
         let mut scroll = row().key("tab-strip-items").h(48.).grow(1.).min_w(0.).scroll_x().center_y().pl(left + 4.).gap(4.);
         let mut index = 0;
         while index < s.pages.len() {
@@ -184,6 +184,6 @@ impl<H: Host> Ui<'_, H> {
         if MobileView::tablet_landscape(s.window) {
             controls = controls.child(self.glyph(toggle_label, toggle_glyph, |s| s.toggle_vertical_tabs()));
         }
-        el().key("tab-strip").absolute(0., top + 56.).size(w, 48.).fill(k.c.bg_base).role("navigation").label(t::tabs()).child(scroll).child(controls).child(el().absolute(0., 47.).size(w - left - right, 1.).fill(k.c.border_base))
+        el().key("tab-strip").absolute(0., top + if h < 440. { 48. } else { 56. }).size(w, 48.).fill(k.c.bg_base).role("navigation").label(t::tabs()).child(scroll).child(controls).child(el().absolute(0., 47.).size(w - left - right, 1.).fill(k.c.border_base))
     }
 }

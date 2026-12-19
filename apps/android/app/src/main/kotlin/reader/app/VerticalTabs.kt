@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -160,7 +160,7 @@ internal fun VerticalTabRail(
         // The rail's surface; the 24 dp past it leaves room for the resize handle's touch target.
         Box(
             Modifier.width(w.dp).fillMaxHeight()
-                .align(if (rtl) Alignment.CenterEnd else Alignment.CenterStart)
+                .align(Alignment.CenterStart)
                 .background(t.bgBase)
                 .drawBehind {
                     val x = if (rtl) 0f else size.width - 1.dp.toPx()
@@ -171,7 +171,7 @@ internal fun VerticalTabRail(
                 Modifier.fillMaxSize()
                     .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
                     .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
-                    .padding(start = if (rtl) HANDLE_CLEAR else 4.dp, end = if (rtl) 4.dp else HANDLE_CLEAR),
+                    .padding(start = 4.dp, end = HANDLE_CLEAR),
             ) {
                 Row(Modifier.fillMaxWidth().height(RAIL_BUTTON), verticalAlignment = Alignment.CenterVertically) {
                     val horizontal = stringResource(R.string.switch_horizontal_tabs)
@@ -225,20 +225,20 @@ internal fun VerticalTabRail(
                     state = list,
                     modifier = Modifier.fillMaxWidth().weight(1f).selectableGroup(),
                 ) {
-                    items(
+                    itemsIndexed(
                         railItems,
-                        key = {
+                        key = { _, it ->
                             when (it) {
                                 is RailItem.Header -> "g${it.group.id}"
                                 is RailItem.Tab -> "t${it.row.id}"
                             }
                         },
-                    ) { item ->
+                    ) { visibleIndex, item ->
                         when (item) {
                             is RailItem.Header -> GroupHeader(item.group, item.active, tabs, view, onOpenInGroup)
                             is RailItem.Tab -> VerticalTab(
                                 tabs, view, item.row, item.index, view.tabs.size, item.group,
-                                item.row.id == view.active, onOpenInGroup,
+                                item.row.id == view.active, onOpenInGroup, railItems, visibleIndex,
                             )
                         }
                     }
@@ -252,7 +252,7 @@ internal fun VerticalTabRail(
             rtl = rtl,
             onPreview = onWidthPreview,
             onCommit = onWidthCommit,
-            modifier = Modifier.align(Alignment.TopStart).padding(start = if (rtl) 0.dp else (w - 24f).dp),
+            modifier = Modifier.align(Alignment.TopStart).padding(start = (w - 24f).dp),
         )
     }
 }
@@ -318,13 +318,30 @@ private fun VerticalTab(
     group: Tabs.Group?,
     active: Boolean,
     onOpenInGroup: (Long) -> Unit,
+    items: List<RailItem>,
+    visibleIndex: Int,
 ) {
     val t = LocalTokens.current
     var menu by remember { mutableStateOf(false) }
     var drag by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
-    val place by rememberUpdatedState(index)
-    val last by rememberUpdatedState(count - 1)
+    // Resolve a visible row to the near/far edge of its whole run. A header may
+    // stand in for many hidden tabs, and no membership changes until release.
+    fun destination(delta: Int): Int {
+        val at = (visibleIndex + delta).coerceIn(items.indices)
+        return when (val target = items[at]) {
+            is RailItem.Tab -> target.index
+            is RailItem.Header -> if (delta > 0) {
+                view.tabs.indexOfLast { it.group == target.group.id }
+            } else {
+                view.tabs.indexOfFirst { it.group == target.group.id }
+            }
+        }
+    }
+    val drop by rememberUpdatedState<(Int) -> Unit> { delta ->
+        val to = destination(delta)
+        if (to >= 0 && to != index) tabs.move(row.id, to)
+    }
     val step = with(LocalDensity.current) { RAIL_ROW.toPx() }
     val muted = row.audio == Tabs.Audio.MUTED
     val hasAudio = row.audio != null || tabs.model(row.id)?.hasMedia?.collectAsStateWithLifecycle()?.value == true
@@ -352,18 +369,14 @@ private fun VerticalTab(
                     held.consume()
                     menu = true
                     dragging = true
-                    drag(held.id) { change ->
+                    val released = drag(held.id) { change ->
                         val dy = change.positionChange().y
                         change.consume()
                         if (dy == 0f) return@drag
                         menu = false
                         drag += dy
-                        val to = (place + (drag / step).roundToInt()).coerceIn(0, last)
-                        if (to != place) {
-                            drag -= (to - place) * step
-                            tabs.move(row.id, to)
-                        }
                     }
+                    if (released && !menu) drop((drag / step).roundToInt())
                     currentEvent.changes.forEach { it.consume() }
                     drag = 0f
                     dragging = false
@@ -377,8 +390,8 @@ private fun VerticalTab(
                 customActions = listOfNotNull(
                     CustomAccessibilityAction(close) { tabs.close(row.id).let { true } },
                     CustomAccessibilityAction(mute) { tabs.mute(row.id, !muted).let { true } }.takeIf { hasAudio },
-                    CustomAccessibilityAction(left) { tabs.move(row.id, index - 1).let { true } }.takeIf { index > 0 },
-                    CustomAccessibilityAction(right) { tabs.move(row.id, index + 1).let { true } }.takeIf { index < count - 1 },
+                    CustomAccessibilityAction(left) { drop(-1); true }.takeIf { visibleIndex > 0 },
+                    CustomAccessibilityAction(right) { drop(1); true }.takeIf { visibleIndex < items.lastIndex },
                 )
             }
             .clickable { tabs.select(row.id) }

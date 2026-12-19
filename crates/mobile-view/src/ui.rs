@@ -59,10 +59,11 @@ impl<H: Host> Ui<'_, H> {
             } else {
                 self.canvas(doc)
             });
-            if s.horizontal_tabs() {
-                root = root.child(self.horizontal_tabs_bar());
-            }
             if s.chrome {
+                // Find and compact editors take the row beneath the main toolbar.
+                if s.horizontal_tabs() && !matches!(s.sheet, Some(Sheet::Find | Sheet::Input | Sheet::Sign)) {
+                    root = root.child(self.horizontal_tabs_bar());
+                }
                 root = match s.sheet {
                     // A compact IME editor owns the top row, including its own Close action.
                     Some(Sheet::Find | Sheet::Input | Sheet::Sign)

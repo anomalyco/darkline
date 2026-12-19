@@ -253,7 +253,7 @@ pub struct MobileView {
     search: search::Search,
     gesture: gesture::Gesture,
     paint: render::Paint,
-    requests: std::collections::VecDeque<Request>,
+    requests: std::collections::VecDeque<(Request, Option<u64>)>,
     recents: recents::Recents,
     pub insets: [f32; 4],
     pub brand: String,
@@ -275,7 +275,7 @@ pub struct MobileView {
     menu_target: Option<u64>,
     menu_group: Option<u64>,
     group_input: rune::TextEdit,
-    open_into_group: Option<u64>,
+    closing_group: Option<u64>,
 }
 impl Default for MobileView {
     fn default() -> Self {
@@ -350,7 +350,7 @@ impl MobileView {
             menu_target: None,
             menu_group: None,
             group_input: rune::TextEdit::new(""),
-            open_into_group: None,
+            closing_group: None,
         }
     }
     fn take_doc(&mut self) -> Stashed {
@@ -576,6 +576,7 @@ impl MobileView {
         if index >= self.pages.len() || index == self.active_tab {
             return;
         }
+        self.closing_group = None;
         self.remember_position(true);
         self.stash_active();
         let st = self.pages[index].state.take().unwrap_or_default();
@@ -813,9 +814,18 @@ impl MobileView {
         if let Some(i) = dirty {
             self.select_tab(i);
             self.show(Some(Sheet::Close));
+            self.closing_group = Some(group);
             return;
         }
         self.remove_slots(&ids);
+    }
+
+    fn discard_and_close(&mut self) {
+        let group = self.closing_group.take();
+        self.close();
+        if let Some(group) = group {
+            self.close_tab_group(group);
+        }
     }
     pub fn open_tab_menu(&mut self, id: u64) {
         if self.pages.iter().any(|p| p.id == id) {
@@ -852,13 +862,12 @@ impl MobileView {
     }
     pub fn request_open_in_group(&mut self, group: u64) {
         if self.tab_groups.iter().any(|g| g.id == group) {
-            self.open_into_group = Some(group);
-            self.request(Request::Open);
+            // The picker owns this destination. Cancelling or failing the request drops it.
+            self.requests.push_back((Request::Open, Some(group)));
             self.show(None);
         }
     }
     pub fn request_open_tab(&mut self) {
-        self.open_into_group = None;
         self.request(Request::Open);
     }
 
@@ -929,14 +938,9 @@ impl MobileView {
                 }
             })
         {
-            self.open_into_group = None;
             self.select_tab(index);
             return Ok(());
         }
-        let group = self
-            .open_into_group
-            .take()
-            .filter(|g| self.tab_groups.iter().any(|x| x.id == *g));
         if !tablet && self.dirty() {
             return Err("Save your changes before opening another document".into());
         }
@@ -957,7 +961,7 @@ impl MobileView {
             let id = self.next_tab_id;
             self.next_tab_id += 1;
             let mut at = self.active_tab + 1;
-            if let Some(g) = group.or(self.pages[self.active_tab].group)
+            if let Some(g) = self.pages[self.active_tab].group
                 && let Some(start) = self.pages.iter().position(|p| p.group == Some(g))
             {
                 at = start
@@ -971,7 +975,7 @@ impl MobileView {
                 at,
                 TabSlot {
                     id,
-                    group,
+                    group: None,
                     state: None,
                 },
             );
@@ -983,7 +987,7 @@ impl MobileView {
             self.next_tab_id += 1;
             self.pages.push(TabSlot {
                 id,
-                group,
+                group: None,
                 state: None,
             });
             self.active_tab = 0;
@@ -1032,9 +1036,14 @@ impl MobileView {
         &self.name
     }
     pub fn request(&mut self, r: Request) {
-        self.requests.push_back(r);
+        let group = if self.saving_request(&r) { self.closing_group.take() } else { None };
+        self.requests.push_back((r, group));
     }
     pub fn take_request(&mut self) -> Option<Request> {
+        self.take_group_request().map(|(request, _)| request)
+    }
+    /// Carry the destination or close continuation with its own asynchronous request.
+    pub fn take_group_request(&mut self) -> Option<(Request, Option<u64>)> {
         self.requests.pop_front()
     }
     pub fn report(&mut self, error: impl Into<String>) {
@@ -1050,6 +1059,9 @@ impl MobileView {
         self.error.as_deref()
     }
     pub fn show(&mut self, sheet: Option<Sheet>) {
+        if !matches!(sheet, Some(Sheet::Save)) {
+            self.closing_group = None;
+        }
         let find_changed = (self.sheet == Some(Sheet::Find)) != (sheet == Some(Sheet::Find));
         self.sheet = sheet;
         self.sheet_offset = 0.;
