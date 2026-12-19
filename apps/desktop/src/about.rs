@@ -131,7 +131,7 @@ fn load_icon() {
 }
 
 /// The app icon, its tile `size` points square.
-fn mark(size: f32) -> El {
+pub(crate) fn mark(size: f32) -> El {
     // The tile spans 100..924 of the icon's 1024: the drawing's own margin is the card's.
     let full = size * 1024.0 / 824.0;
     let inset = (full - size) / 2.0;

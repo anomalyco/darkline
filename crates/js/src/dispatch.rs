@@ -134,6 +134,7 @@ pub(crate) fn install(
     bridge(ctx, state, "__pdf_now", now)?;
     bridge(ctx, state, "__pdf_random", random)?;
     bridge(ctx, state, "__pdf_publish_event", publish_event)?;
+    bridge(ctx, state, "__pdf_script_error", script_error)?;
     Ok(())
 }
 
@@ -947,6 +948,21 @@ fn publish_event<'a>(
     Ok(Val::undefined())
 }
 
+/// A document script threw: its `catch` in the bundle reports it here, by the script's index, and
+/// the next script runs.
+fn script_error<'a>(
+    ctx: &mut HostCtx<'a>,
+    state: &Rc<RefCell<HostState>>,
+    args: Args<'a>,
+) -> Result<Val<'a>, Val<'a>> {
+    let index = number(args.get(0));
+    let message = ctx.format_val(args.get(1));
+    let mut st = state.borrow_mut();
+    let label = (index >= 0.0).then(|| st.script_labels.get(index as usize).cloned()).flatten().unwrap_or_else(|| "document script".to_string());
+    st.diagnostics.push(format!("{label}: {message}"));
+    Ok(Val::undefined())
+}
+
 fn print_doc<'a>(
     _ctx: &mut HostCtx<'a>,
     state: &Rc<RefCell<HostState>>,
@@ -1129,7 +1145,7 @@ fn handler<'a>(ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, key: Key) 
         (st.handlers_root?, *st.by_key.get(&key)?)
     };
     let array = ctx.get_root(root)?;
-    ctx.get_index(array, index as u32).ok()
+    ctx.get_index(array, index as u32).ok().filter(|f| ctx.type_of(*f) == "function")
 }
 
 fn make_event<'a>(
@@ -1199,7 +1215,10 @@ pub(crate) fn run(
             value: spec.value.clone(),
         });
     };
-    if let Err(thrown) = ctx.call(function, doc, &[event]) {
+    // A limit's error is no value: the session reports the limit itself.
+    if let Err(thrown) = ctx.call(function, doc, &[event])
+        && !ctx.is_fatal()
+    {
         let message = ctx.format_val(thrown);
         state.borrow_mut().diagnostics.push(message);
     }
@@ -1459,8 +1478,25 @@ fn widget_page_event(
     }
 }
 
-/// Run the document module's names scripts at open, and keep its handler closures.
+/// Run the document module's names scripts at open, and keep its handler closures. When that
+/// fails as a whole (the bundle itself, not one script: each of those is caught on its own), the
+/// document gets no handlers rather than none yet: its fields still take values, and the failure
+/// is reported once instead of retried, and failing again, on every event.
 pub(crate) fn start_document(
+    ctx: &mut HostCtx<'_>,
+    state: &Rc<RefCell<HostState>>,
+) -> Result<(), String> {
+    let started = run_document_scripts(ctx, state);
+    if started.is_err() && state.borrow().handlers_root.is_none() {
+        let none = ctx.object();
+        if let Some(root) = ctx.root(none) {
+            state.borrow_mut().handlers_root = Some(root);
+        }
+    }
+    started
+}
+
+fn run_document_scripts(
     ctx: &mut HostCtx<'_>,
     state: &Rc<RefCell<HostState>>,
 ) -> Result<(), String> {
@@ -1478,6 +1514,8 @@ pub(crate) fn start_document(
     };
     let handlers = match ctx.call(function, doc, &[event]) {
         Ok(handlers) => handlers,
+        // A limit ends the session, which reports it.
+        Err(_) if ctx.is_fatal() => return Ok(()),
         Err(thrown) => return Err(ctx.format_val(thrown)),
     };
     let root = ctx

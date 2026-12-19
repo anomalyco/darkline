@@ -38,8 +38,10 @@ struct Other {
     id: u64,
     theme: PageTheme,
     rs: f32,
-    /// Its scenes: the pages on screen, then the ones beside them.
-    scenes: Vec<usize>,
+    /// Its scenes: visible pages first (queued before either pane's off-screen prefetch),
+    /// then the pages beside them.
+    on_scenes: Vec<usize>,
+    near_scenes: Vec<usize>,
     plan: Plan,
     /// Its view in content points, its pages' rectangles there, and their previews.
     view: Rect,
@@ -50,11 +52,12 @@ struct Other {
     resident: bool,
 }
 
-/// All GPU pages share a target, clipped to the panes only when presented. A zoomed
-/// page can extend behind its neighbour: use tiles there when the two papers differ.
-pub fn other_gpu(s: &App, theme: PageTheme) -> Option<&crate::gpu::Scenes> {
+/// The other pane uses the GPU whenever the focused pane does (not in the grid; `sync`
+/// doesn't request scenes while the focused pane shows the grid). Each placement is clipped to
+/// its pane in the shared target, so mixed paper themes coexist on the GPU too.
+pub fn other_gpu(s: &App) -> Option<&crate::gpu::Scenes> {
     let v = &s.tab()?.view;
-    s.gpu.as_ref().filter(|_| !v.layout.arrange.grid() && v.page_theme == theme)
+    s.gpu.as_ref().filter(|_| !v.layout.arrange.grid())
 }
 
 fn other(s: &App, scale: f32) -> Option<Other> {
@@ -71,13 +74,17 @@ fn other(s: &App, scale: f32) -> Option<Other> {
     let on = l.range(v.scroll[1], v.scroll[1] + vh);
     let near = l.range(v.scroll[1] - vh, v.scroll[1] + vh * 2.0);
     let theme = v.page_theme;
-    let gpu = other_gpu(s, theme);
-    let scenes = if grid || gpu.is_none() { Vec::new() } else { on.clone().chain(near.clone().filter(|i| !on.contains(i))).collect() };
+    let gpu = other_gpu(s);
+    let (on_scenes, near_scenes) = if grid || gpu.is_none() {
+        (Vec::new(), Vec::new())
+    } else {
+        (on.clone().collect(), near.clone().filter(|i| !on.contains(i)).collect())
+    };
     let plan = plan_themed(&doc, l, v.scroll, v.viewport, scale, theme, &|i| gpu.is_some_and(|g| g.draws_themed(id, i, theme)));
     let rects = near.map(|i| (i, l.page_rect(i))).collect();
     let previews = plan.vis.clone().map(|i| preview_key(l, id, i, doc.layer_generation()).with_theme(theme)).collect();
     let moving = v.with_flips(plan.vis.clone());
-    Some(Other { doc, id, theme, moving, rs: l.zoom * scale, scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid, resident: resident(l, scale) })
+    Some(Other { doc, id, theme, moving, rs: l.zoom * scale, on_scenes, near_scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid, resident: resident(l, scale) })
 }
 
 fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, show: &HashSet<TileKey>, wanted: &dyn Fn(&TileKey) -> bool, budget: &mut usize, more: &mut bool, trace: bool) -> bool {
@@ -234,9 +241,19 @@ pub fn sync(s: &mut App) -> bool {
             let l = &tab.view.layout;
             let on = l.range(tab.view.scroll[1], tab.view.scroll[1] + vh);
             if s.headless || s.sharp.is_some() || g.on_gpu() {
-                g.want_themed(&doc, on.clone().chain(near.clone().filter(|i| !on.contains(i))).chain(prefetch.iter().copied()), rs, theme);
+                // Queue both split panes' on-screen pages before either pane's off-screen
+                // prefetch under one lock/prune so KEEP cannot evict the stationary pane's scenes.
+                let on_pages: Vec<usize> = on.clone().collect();
+                let near_pages: Vec<usize> = near.clone().filter(|i| !on.contains(i)).chain(prefetch.iter().copied()).collect();
                 if let Some(o) = &other {
-                    g.want_more_themed(&o.doc, o.scenes.iter().copied(), o.rs, o.theme);
+                    g.want_batches(&[
+                        (&doc, &on_pages, rs, theme),
+                        (&o.doc, &o.on_scenes, o.rs, o.theme),
+                        (&doc, &near_pages, rs, theme),
+                        (&o.doc, &o.near_scenes, o.rs, o.theme),
+                    ]);
+                } else {
+                    g.want_batches(&[(&doc, &on_pages, rs, theme), (&doc, &near_pages, rs, theme)]);
                 }
             }
             if blocks {
@@ -376,7 +393,7 @@ pub fn sync(s: &mut App) -> bool {
     if let Some(o) = &other {
         let on = |k: &TileKey| other_on(o, k);
         let mut missing: HashSet<u32> = o.plan.tiles.iter().filter(|k| on(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
-        if !o.scenes.is_empty() && let Some(g) = &s.gpu {
+        if !o.on_scenes.is_empty() && let Some(g) = &s.gpu {
             missing.extend(o.plan.vis.clone().filter(|&i| g.draws_themed(o.id, i, o.theme) && !g.has_themed(o.id, i, o.theme)).map(|i| i as u32));
         }
         let wanted = |k: &TileKey| {
@@ -402,9 +419,9 @@ pub fn sync(s: &mut App) -> bool {
                     || (k.doc == o.id
                         && k.theme == o.theme
                         && matches!(k.kind, TileKind::Tile { .. })
-                        && (k.scale_q != q || k.layers != generation)
                         && vis.contains(&(k.page as usize))
-                        && incomplete.contains(&k.page))
+                        && (((k.scale_q != q || k.layers != generation) && incomplete.contains(&k.page))
+                            || (!o.on_scenes.is_empty() && s.gpu.as_ref().is_some_and(|g| g.draws_themed(o.id, k.page as usize, o.theme) && !g.has_themed(o.id, k.page as usize, o.theme)))))
             })
             .copied()
             .collect();
@@ -455,9 +472,9 @@ pub fn sync(s: &mut App) -> bool {
                 || (k.doc == id
                     && k.theme == theme
                     && matches!(k.kind, TileKind::Tile { .. })
-                    && (k.scale_q != current_q || k.layers != generation)
                     && vis.contains(&(k.page as usize))
-                    && incomplete.contains(&k.page)))
+                    && (((k.scale_q != current_q || k.layers != generation) && incomplete.contains(&k.page))
+                        || (!grid && s.gpu.as_ref().is_some_and(|g| g.draws_themed(id, k.page as usize, theme) && !g.has_themed(id, k.page as usize, theme))))))
         })
         .collect();
     changed |= !gone.is_empty();

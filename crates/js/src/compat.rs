@@ -31,6 +31,13 @@
 //! A source the parser rejects is returned with only the comment lines stripped: Psychoscript
 //! then reports its own syntax diagnostic, pointing at the line it could not compile, instead of
 //! this layer inventing a message.
+//!
+//! The same walk reports what the bundle needs to give a document its global scope ([`prepare`]):
+//! in a document-level script `this` is the document and the document is the script's global
+//! object, so `this.x = 1` makes `x` a name every later script sees and `var y` is `this.y`. The
+//! walk names the properties a script writes on its own `this` and what it declares at its top
+//! level; a document-level script's top-level `let`, `const` and `class` become `var` bindings, so
+//! they stay document-wide when the bundle runs each script in a `try` block of its own.
 
 use std::collections::BTreeSet;
 
@@ -46,8 +53,43 @@ use oxc_span::{SourceType, Span};
 /// Prepare one script for the document module: comment lines gone, undeclared writes declared,
 /// boxed primitives converted, the source otherwise byte for byte.
 pub fn prepare_script(source: &str) -> String {
+    prepare(source, Place::Handler(&BTreeSet::new())).source
+}
+
+/// Where a script runs in the document module.
+#[derive(Clone, Copy)]
+pub(crate) enum Place<'a> {
+    /// A `/Names/JavaScript` script: its top level is the document's global scope.
+    Document,
+    /// A handler body, which sees the document's globals (`bound`) as declared: a write to one
+    /// is a write to the document's, not a new local.
+    Handler(&'a BTreeSet<String>),
+}
+
+/// One prepared script and what the bundle needs to know about its scope.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Prepared {
+    pub source: String,
+    /// Properties written on the script's own `this` outside any nested function
+    /// (`this.x = …`, `this["x"] += …`, `this.x++`): on the document, names of its global scope.
+    pub this_writes: BTreeSet<String>,
+    /// Names declared at the script's top level, the hoisted undeclared writes among them.
+    pub declared: BTreeSet<String>,
+    /// Names written without a declaration, declared at the top as `var`.
+    pub undeclared: BTreeSet<String>,
+    /// A `return` outside any function: a syntax error in a document-level script.
+    pub top_return: bool,
+    /// A document-level script's top-level function declarations, taken out of `source` to go
+    /// ahead of its `try` block: this engine binds a function declared in a block to the block's
+    /// end, while a script's own functions are document-wide.
+    pub functions: String,
+}
+
+/// Prepare one script for `place`. A source the parser rejects comes back with only its comment
+/// lines stripped and nothing reported about it.
+pub(crate) fn prepare(source: &str, place: Place<'_>) -> Prepared {
     let text = strip_html_comments(source);
-    transform(&text).unwrap_or(text)
+    transform(&text, place).unwrap_or(Prepared { source: text, ..Prepared::default() })
 }
 
 /// Remove `<!--` and `-->` comment lines (Annex B's HTML-like comments). A line is a comment when
@@ -73,7 +115,7 @@ pub fn strip_html_comments(source: &str) -> String {
 }
 
 /// Parse and transform; `None` when the parser rejects the source.
-fn transform(source: &str) -> Option<String> {
+fn transform(source: &str, place: Place<'_>) -> Option<Prepared> {
     let allocator = Allocator::default();
     // PDF field scripts frequently use top-level `return;` (they run inside a handler function).
     let opts = ParseOptions {
@@ -87,9 +129,19 @@ fn transform(source: &str) -> Option<String> {
         return None;
     }
     let mut scan = Scan::default();
+    if let Place::Handler(bound) = place {
+        scan.outer = bound.clone();
+    }
     scan.visit_program(&parsed.program);
 
-    let mut out = apply_edits(source, &scan.removals, &scan.wraps);
+    let mut declared = Vec::new();
+    let mut replacements = Vec::new();
+    if matches!(place, Place::Document) {
+        function_vars(&parsed.program.body, &mut declared);
+        lexical_names(&parsed.program.body, &mut declared);
+        top_level_vars(source, &parsed.program.body, &mut replacements);
+    }
+    let mut out = apply_edits(source, &scan.removals, &scan.wraps, &replacements);
     if !scan.undeclared.is_empty() {
         let mut names = String::new();
         for (i, name) in scan.undeclared.iter().enumerate() {
@@ -100,7 +152,83 @@ fn transform(source: &str) -> Option<String> {
         }
         out = format!("var {names};\n{out}");
     }
-    Some(out)
+    let mut declared: BTreeSet<String> = declared.into_iter().collect();
+    declared.extend(scan.undeclared.iter().cloned());
+    let mut functions = String::new();
+    if matches!(place, Place::Document) && parsed.program.body.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_))) {
+        (functions, out) = split_functions(&out);
+    }
+    Some(Prepared { source: out, this_writes: scan.this_writes, declared, undeclared: scan.undeclared, top_return: scan.top_return, functions })
+}
+
+/// A script's top-level function declarations, and the script without them (each replaced by `;`
+/// and as many newlines: the `;` keeps the statements on either side apart, as the declaration
+/// did, and the newlines keep a diagnostic's line on the document's own line).
+fn split_functions(source: &str) -> (String, String) {
+    let allocator = Allocator::default();
+    let opts = ParseOptions {
+        allow_return_outside_function: true,
+        ..ParseOptions::default()
+    };
+    let parsed = Parser::new(&allocator, source, SourceType::script()).with_options(opts).parse();
+    if !parsed.diagnostics.is_empty() {
+        return (String::new(), source.to_string());
+    }
+    let spans: Vec<Span> = parsed
+        .program
+        .body
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::FunctionDeclaration(func) => Some(func.span),
+            _ => None,
+        })
+        .collect();
+    if spans.is_empty() {
+        return (String::new(), source.to_string());
+    }
+    let mut functions = String::new();
+    let mut rest = String::with_capacity(source.len());
+    let mut at = 0usize;
+    for span in spans {
+        let (start, end) = (span.start as usize, span.end as usize);
+        let text = &source[start..end];
+        functions.push_str(text);
+        functions.push('\n');
+        rest.push_str(&source[at..start]);
+        rest.push(';');
+        rest.extend(std::iter::repeat_n('\n', text.matches('\n').count()));
+        at = end;
+    }
+    rest.push_str(&source[at..]);
+    (functions, rest)
+}
+
+/// A document-level script's top-level `let` and `const` as `var`, and `class C {…}` as
+/// `var C = class C {…};`: the bundle runs the script inside a `try` block, where a lexical
+/// declaration would end at the block, and a sloppy script's top-level bindings are global.
+fn top_level_vars(source: &str, body: &[Statement<'_>], out: &mut Vec<(u32, u32, String)>) {
+    for statement in body {
+        match statement {
+            Statement::VariableDeclaration(decl) => {
+                let keyword = match decl.kind {
+                    VariableDeclarationKind::Let => "let",
+                    VariableDeclarationKind::Const => "const",
+                    _ => continue,
+                };
+                let start = decl.span.start;
+                if source.get(start as usize..).is_some_and(|s| s.starts_with(keyword)) {
+                    out.push((start, start + keyword.len() as u32, "var".to_string()));
+                }
+            }
+            Statement::ClassDeclaration(class) => {
+                if let Some(id) = &class.id {
+                    out.push((class.span.start, class.span.start, format!("var {} = ", id.name)));
+                    out.push((class.span.end, class.span.end, ";".to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The span of the call a stripped `new String/Number/Boolean(...)` becomes, or `None` for any
@@ -116,13 +244,16 @@ fn stripped_call_span(new_expr: &oxc_ast::ast::NewExpression<'_>) -> Option<Span
     }
 }
 
-/// Apply the `new ` removals and the parentheses that keep a nested `new` parseable, back to
-/// front so earlier spans keep their offsets.
-fn apply_edits(source: &str, removals: &[Span], wraps: &[Span]) -> String {
-    if removals.is_empty() && wraps.is_empty() {
+/// Apply the `new ` removals, the parentheses that keep a nested `new` parseable and the top-level
+/// declaration rewrites, back to front so earlier spans keep their offsets.
+fn apply_edits(source: &str, removals: &[Span], wraps: &[Span], replacements: &[(u32, u32, String)]) -> String {
+    if removals.is_empty() && wraps.is_empty() && replacements.is_empty() {
         return source.to_string();
     }
-    let mut edits: Vec<(u32, u32, &str)> = Vec::with_capacity(removals.len() + wraps.len() * 2);
+    let mut edits: Vec<(u32, u32, &str)> = Vec::with_capacity(removals.len() + wraps.len() * 2 + replacements.len());
+    for (start, end, text) in replacements {
+        edits.push((*start, *end, text.as_str()));
+    }
     for span in removals {
         edits.push((span.start, span.end, ""));
     }
@@ -256,10 +387,24 @@ const KNOWN_GLOBALS: &[&str] = &[
     "btoa",
     "structuredClone",
     "crypto",
+    "Intl",
+    // The prelude's, and what an XFA form's version check reads (session.rs).
+    "eMailValidate",
+    "xfa_installed",
+    "xfa_version",
 ];
 
-fn is_known_global(name: &str) -> bool {
-    name.starts_with("AF") || KNOWN_GLOBALS.contains(&name)
+/// The prelude's internal exports (dom.js), which the session and the bundle call. The bundle's
+/// own names are tagged so no script contains them (bundle.rs).
+const PRELUDE_INTERNALS: &[&str] = &["__mkEvent", "__merge", "__timers", "__fireTimer", "__global", "__docGlobal", "__docMembers"];
+
+pub(crate) fn is_known_global(name: &str) -> bool {
+    // The host bridges and the prelude's own exports, which no script may shadow.
+    name.starts_with("AF")
+        || name.starts_with("__pdf_")
+        || PRELUDE_INTERNALS.contains(&name)
+        || KNOWN_GLOBALS.contains(&name)
+        || psychoscript::global_names().contains(&name)
 }
 
 /// One scope's bindings.
@@ -278,6 +423,15 @@ struct Scan {
     /// Stripped constructors that are an outer `new`'s direct callee, as the call span to
     /// parenthesise (`new new String(1)` -> `new (String(1))`).
     wraps: Vec<Span>,
+    /// Names bound outside the script (the document's globals, for a handler).
+    outer: BTreeSet<String>,
+    /// Properties written on the script's own `this`.
+    this_writes: BTreeSet<String>,
+    /// Nesting of functions and classes that bind their own `this` (arrows don't).
+    this_depth: u32,
+    /// Nesting of every function, arrows included.
+    fn_depth: u32,
+    top_return: bool,
 }
 
 impl Scan {
@@ -296,7 +450,7 @@ impl Scan {
     }
 
     fn write(&mut self, name: &str) {
-        if !self.bound(name) && !is_known_global(name) {
+        if !self.bound(name) && !is_known_global(name) && !self.outer.contains(name) {
             self.undeclared.insert(name.to_string());
         }
     }
@@ -304,9 +458,24 @@ impl Scan {
     /// Every name an assignment target writes, including nested patterns, defaults and rests:
     /// `[a, {b: c = 1}, ...d] = v` writes a, c and d. A member target (`obj.x`, `arr[0]`) writes
     /// through an object, not a name, so it contributes nothing.
+    /// A write to `object.name`: kept when `object` is the script's own `this`.
+    fn write_member(&mut self, object: &Expression<'_>, name: &str) {
+        if self.this_depth == 0 && matches!(object, Expression::ThisExpression(_)) {
+            self.this_writes.insert(name.to_string());
+        }
+    }
+
     fn write_assignment_target(&mut self, target: &AssignmentTarget<'_>) {
         match target {
             AssignmentTarget::AssignmentTargetIdentifier(id) => self.write(&id.name),
+            AssignmentTarget::StaticMemberExpression(member) => self.write_member(&member.object, &member.property.name),
+            AssignmentTarget::ComputedMemberExpression(member) => {
+                if let Expression::StringLiteral(key) = &member.expression
+                    && let Some(name) = key.value.as_str()
+                {
+                    self.write_member(&member.object, name);
+                }
+            }
             AssignmentTarget::ArrayAssignmentTarget(array) => {
                 for element in array.elements.iter().flatten() {
                     self.write_assignment_target_maybe_default(element);
@@ -496,6 +665,13 @@ impl<'a> Visit<'a> for Scan {
         self.frame_with(names, |scan| walk::walk_program(scan, program));
     }
 
+    fn visit_return_statement(&mut self, stmt: &oxc_ast::ast::ReturnStatement<'a>) {
+        if self.fn_depth == 0 {
+            self.top_return = true;
+        }
+        walk::walk_return_statement(self, stmt);
+    }
+
     fn visit_function(&mut self, func: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
         let mut names = Vec::new();
         for param in &func.params.items {
@@ -507,7 +683,11 @@ impl<'a> Visit<'a> for Scan {
         if let Some(body) = &func.body {
             function_vars(&body.statements, &mut names);
         }
+        self.this_depth += 1;
+        self.fn_depth += 1;
         self.frame_with(names, |scan| walk::walk_function(scan, func, flags));
+        self.this_depth -= 1;
+        self.fn_depth -= 1;
     }
 
     fn visit_arrow_function_expression(
@@ -524,9 +704,11 @@ impl<'a> Visit<'a> for Scan {
         if let oxc_ast::ast::ArrowFunctionBody::FunctionBody(body) = &func.body {
             function_vars(&body.statements, &mut names);
         }
+        self.fn_depth += 1;
         self.frame_with(names, |scan| {
             walk::walk_arrow_function_expression(scan, func)
         });
+        self.fn_depth -= 1;
     }
 
     fn visit_block_statement(&mut self, block: &oxc_ast::ast::BlockStatement<'a>) {
@@ -590,7 +772,9 @@ impl<'a> Visit<'a> for Scan {
         if let Some(id) = &class.id {
             names.push(id.name.to_string());
         }
+        self.this_depth += 1;
         self.frame_with(names, |scan| walk::walk_class(scan, class));
+        self.this_depth -= 1;
     }
 
     fn visit_assignment_expression(&mut self, expr: &oxc_ast::ast::AssignmentExpression<'a>) {
@@ -599,9 +783,17 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_update_expression(&mut self, expr: &oxc_ast::ast::UpdateExpression<'a>) {
-        if let oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &expr.argument
-        {
-            self.write(&id.name);
+        match &expr.argument {
+            oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => self.write(&id.name),
+            oxc_ast::ast::SimpleAssignmentTarget::StaticMemberExpression(member) => self.write_member(&member.object, &member.property.name),
+            oxc_ast::ast::SimpleAssignmentTarget::ComputedMemberExpression(member) => {
+                if let Expression::StringLiteral(key) = &member.expression
+                    && let Some(name) = key.value.as_str()
+                {
+                    self.write_member(&member.object, name);
+                }
+            }
+            _ => {}
         }
         walk::walk_update_expression(self, expr);
     }

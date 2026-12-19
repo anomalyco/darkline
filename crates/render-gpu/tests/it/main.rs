@@ -1,0 +1,243 @@
+use reader_core::display::{
+    ListOptions,
+    vello_cpu::{
+        kurbo::{Affine, Rect},
+        peniko::Color,
+    },
+};
+use reader_core::{Document, PageTheme};
+use reader_render_gpu::{Clip, Gpu, PageScene, Placement, Presenter, Renderer, TARGET_FORMAT, target_texture, wgpu};
+use rune_core::task::block_on;
+
+fn pixels(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
+    let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64 * 64 * 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None },
+        },
+        texture.size(),
+    );
+    gpu.queue.submit([enc.finish()]);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    slice.get_mapped_range().unwrap().to_vec()
+}
+
+/// PDF with coloured artwork plus a top-level Screen-blended highlight over text-like bars,
+/// so the test checks both split-pane clipping and Screen highlight isolation over paper.
+fn test_pdf() -> Document {
+    // Keep page corner (12, 12) in top-down space (PDF y=52) clear paper, put red art in the
+    // middle and a top-level Screen-blended highlight across PDF y=26..38 (top-down y=26..38).
+    let stream = b"1 0 0 rg 16 16 24 10 re f\n\
+                   0.1 0.1 0.1 rg 16 28 32 8 re f\n\
+                   /GS1 gs 0.9 0.8 0.1 rg 16 26 32 12 re f\n";
+    let pdf = format!(
+        "%PDF-1.4\n\
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj\n\
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /ExtGState << /GS1 << /Type /ExtGState /BM /Screen /ca 0.5 >> >> >> /Contents 4 0 R >> endobj\n\
+4 0 obj << /Length {} >> stream\n{}endstream\nendobj\n\
+trailer << /Root 1 0 R /Size 5 >>\n\
+%%EOF",
+        stream.len(),
+        std::str::from_utf8(stream).unwrap(),
+    );
+    Document::from_bytes(pdf.into_bytes(), None).unwrap()
+}
+
+/// Clamp a page quad to the same rounded integer clip partition as `PageCompositor`, and composite
+/// every slot through `Presenter` into an offscreen render-pass target over a bright magenta clear
+/// colour so any cross-pane bleed or fractional seam leak fails immediately.
+fn present_all(
+    gpu: &Gpu,
+    presenter: &mut Presenter,
+    src_view: &wgpu::TextureView,
+    dst: &wgpu::Texture,
+    dst_view: &wgpu::TextureView,
+    slots: &[([f32; 4], [f32; 4])],
+) -> Vec<u8> {
+    let rects: Vec<([f32; 4], Clip)> = slots
+        .iter()
+        .map(|&(r, c)| {
+            let clip_px = c.map(f32::round);
+            let x0 = r[0].max(clip_px[0]);
+            let y0 = r[1].max(clip_px[1]);
+            let x1 = (r[0] + r[2]).min(clip_px[2]).max(x0);
+            let y1 = (r[1] + r[3]).min(clip_px[3]).max(y0);
+            ([x0, y0, x1, y1], Clip { rect: clip_px, radii: [0.0; 4] })
+        })
+        .collect();
+    presenter.prepare(&gpu.device, &gpu.queue, src_view, &rects, (64, 64), [0.0, 0.0], false);
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("present-split-test"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 0.0, b: 1.0, a: 1.0 }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        for (i, &(_, c)) in slots.iter().enumerate() {
+            // Simulate Rune's slot_scissor (floor/ceil expansion on fractional clips).
+            let sx = c[0].floor().clamp(0.0, 64.0) as u32;
+            let sy = c[1].floor().clamp(0.0, 64.0) as u32;
+            let sx1 = c[2].ceil().clamp(0.0, 64.0) as u32;
+            let sy1 = c[3].ceil().clamp(0.0, 64.0) as u32;
+            if sx1 > sx && sy1 > sy {
+                pass.set_scissor_rect(sx, sy, sx1 - sx, sy1 - sy);
+                presenter.draw(&gpu.device, &mut pass, TARGET_FORMAT, i);
+            }
+        }
+    }
+    gpu.queue.submit([enc.finish()]);
+    pixels(gpu, dst)
+}
+
+#[test]
+fn split_pages_share_a_target_without_painting_each_other() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+    let mut presenter = Presenter::new(&gpu.device);
+    let target = target_texture(&gpu.device, 64, 64);
+    let view = target.create_view(&Default::default());
+    let composite = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("composite-dst"),
+        size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TARGET_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let composite_view = composite.create_view(&Default::default());
+
+    let doc = test_pdf();
+    let page = |theme| PageScene::build_with(&doc, 0, 1.0, ListOptions { theme, ..Default::default() }).unwrap();
+    let light = page(PageTheme::Original);
+    let night = page(PageTheme::Night);
+    let mut draw = |pages: &[Placement<'_>]| {
+        renderer.render_complete(&gpu, &view, 64, 64, Color::TRANSPARENT, pages).unwrap();
+        pixels(&gpu, &target)
+    };
+
+    // Zoomed 2x page covering the entire 64x64 target in both panes.
+    let transform = Affine::translate((-24.0, -24.0)) * Affine::scale(2.0);
+    let page_rect = [-24.0f32, -24.0, 128.0, 128.0];
+    let left_base = Placement { scene: &light, transform, clip: None };
+    let right_base = Placement { scene: &night, transform, clip: None };
+    let a = draw(&[left_base]);
+    let b = draw(&[right_base]);
+    assert_eq!(a[..4], PageTheme::Original.paper());
+    assert_eq!(b[..4], PageTheme::Night.paper());
+    // Artwork pixels must differ from bare paper so clipping is tested over real content.
+    assert_ne!(a[..4], a[4 * (32 * 64 + 32)..4 * (32 * 64 + 32) + 4]);
+
+    // Side-by-side and stacked splits across integer and fractional divider edges, both draw orders,
+    // verifying BOTH the shared target texture AND the final Presenter composite pass.
+    for stacked in [false, true] {
+        for edge in [32.0, 31.25, 31.5, 31.75] {
+            let (first, second) = if stacked {
+                (Rect::new(0.0, 0.0, 64.0, edge), Rect::new(0.0, edge, 64.0, 64.0))
+            } else {
+                (Rect::new(0.0, 0.0, edge, 64.0), Rect::new(edge, 0.0, 64.0, 64.0))
+            };
+            let first_arr = [first.x0 as f32, first.y0 as f32, first.x1 as f32, first.y1 as f32];
+            let second_arr = [second.x0 as f32, second.y0 as f32, second.x1 as f32, second.y1 as f32];
+            let left = Placement { clip: Some(first), ..left_base };
+            let right = Placement { clip: Some(second), ..right_base };
+            for (pages, slots) in [
+                ([right, left], [(page_rect, second_arr), (page_rect, first_arr)]),
+                ([left, right], [(page_rect, first_arr), (page_rect, second_arr)]),
+            ] {
+                let result = draw(&pages);
+                let presented = present_all(&gpu, &mut presenter, &view, &composite, &composite_view, &slots);
+                for (stage, img) in [("target", &result), ("presented", &presented)] {
+                    let wrong = img
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, pixel)| {
+                            let pos = if stacked { i / 64 } else { i % 64 };
+                            let expected = if pos < edge.round() as usize { &a } else { &b };
+                            pixel.as_slice() != &expected[i * 4..i * 4 + 4]
+                        })
+                        .count();
+                    assert_eq!(wrong, 0, "stage={stage} stacked={stacked} edge={edge}");
+                }
+            }
+        }
+    }
+
+    // 90-degree rotation at fractional coordinates must not double anti-alias its outer edge,
+    // both unclipped and with a containing viewport clip (cos(PI/2) is ~6e-17, not exact 0.0).
+    let rot90 = Affine::translate((42.5, 10.5)) * Affine::rotate(std::f64::consts::FRAC_PI_2) * Affine::scale(0.5);
+    for clip in [None, Some(Rect::new(0.0, 0.0, 64.0, 64.0))] {
+        let rot90_img = draw(&[Placement { scene: &light, transform: rot90, clip }]);
+        let edge_alpha = rot90_img[4 * (20 * 64 + 10) + 3];
+        assert!((115..=140).contains(&edge_alpha), "clip={clip:?}: expected single-pass ~50% AA alpha, got {edge_alpha}");
+    }
+
+    // Oblique rotated placement must stay strictly inside its clip rect.
+    let rotated = Placement {
+        scene: &night,
+        transform: Affine::translate((32.0, 32.0)) * Affine::rotate(0.4) * Affine::translate((-32.0, -32.0)),
+        clip: Some(Rect::new(32.0, 0.0, 64.0, 64.0)),
+    };
+    let rot_out = draw(&[rotated]);
+    let leaked_left = rot_out
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(i, pixel)| (i % 64) < 32 && **pixel != [0, 0, 0, 0])
+        .count();
+    assert_eq!(leaked_left, 0, "rotated placement bled into clipped-out half");
+    let painted_right = rot_out
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(i, pixel)| (i % 64) >= 32 && **pixel != [0, 0, 0, 0])
+        .count();
+    assert!(painted_right > 0, "rotated placement should paint inside its clip");
+
+    // Empty, inverted, off-screen, and NaN clips must be skipped without painting a pixel.
+    for clip in [
+        Rect::new(1.0, 0.0, 1.0, 64.0),
+        Rect::new(12.0, 0.0, 5.0, 64.0),
+        Rect::new(-20.0, -20.0, -1.0, -1.0),
+        Rect::new(64.0, 0.0, 128.0, 64.0),
+        Rect::new(f64::NAN, 0.0, 64.0, 64.0),
+    ] {
+        let hidden = Placement { clip: Some(clip), ..right_base };
+        assert_eq!(draw(&[left_base, hidden]), a);
+        assert!(draw(&[hidden]).iter().all(|&v| v == 0));
+    }
+}

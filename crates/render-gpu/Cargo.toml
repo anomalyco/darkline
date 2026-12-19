@@ -21,3 +21,7 @@ wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = 
 # the USGS map is most of what the CPU renderer itself costs (2x: GPU 9-26 ms, CPU 170-570 ms).
 vello = "0.11"
 
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false }
+rune-render-core = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["metal-wgsl-compiler"] }

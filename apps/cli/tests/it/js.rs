@@ -236,3 +236,51 @@ fn mcp_lists_scripts_statically_and_fills_through_them_by_default() {
     assert_eq!(filled["isError"], false, "{filled}");
     assert_eq!(field(&json(&["forms", s(&raw)]), "total")["value"], "0");
 }
+
+/// Issue 441, through the commands a person runs: a document script that throws still fills (its
+/// error reported alongside), the IRS forms' opening script runs clean, and a value the scripts
+/// never commit fails the fill instead of being reported filled.
+#[test]
+fn a_document_script_that_throws_still_fills_and_says_so() {
+    let d = tmp("js-441");
+    let syn = d.join("syn.pdf");
+    ok(&["create", "-o", s(&syn)]);
+    ok(&["form", "add", s(&syn), "--name", "name", "--type", "text", "-p", "1", "--box", "72,72,200,20", "--in-place"]);
+    let irs = r#"if (typeof(this.ADBE) == "undefined") this.ADBE = new Object(); ADBE.LANGUAGE = "ENU";"#;
+    for (label, code, errors) in [("boom", "undefinedThing.x = 1;", 1), ("adbe", irs, 0)] {
+        let with = d.join(format!("{label}.pdf"));
+        ok(&["script", "add", s(&syn), "--name", label, "--code", code, "-o", s(&with)]);
+        let out = d.join(format!("{label}-out.pdf"));
+        let report = json(&["form", "fill", s(&with), "--set", "name=Robin", "-o", s(&out)]);
+        let details = &report["details"];
+        assert_eq!((details["filled"].clone(), details["values"][0]["to"].clone()), (json!(1), json!("Robin")), "{report}");
+        assert_eq!(details["scripts"]["diagnostics"].as_array().unwrap().len(), errors, "{report}");
+        assert_eq!(field(&json(&["forms", s(&out)]), "name")["value"], "Robin");
+    }
+    let mcp_out = d.join("boom-mcp.pdf");
+    let filled = mcp(&d, "forms", json!({"op": "fill", "file": s(&d.join("boom.pdf")), "output": s(&mcp_out), "values": {"name": "Robin"}}));
+    assert_eq!((filled["isError"].clone(), filled["structuredContent"]["filled"].clone()), (json!(false), json!(1)), "{filled}");
+    assert_eq!(field(&json(&["forms", s(&mcp_out)]), "name")["value"], "Robin");
+
+    // A field read-only in the file and unlocked by the document's opening script fills, from the
+    // CLI and MCP alike.
+    let locked = d.join("locked.pdf");
+    ok(&["form", "edit", s(&syn), "--name", "name", "--read-only", "true", "-o", s(&locked)]);
+    ok(&["script", "add", s(&locked), "--name", "unlock", "--code", r#"this.getField("name").readonly = false;"#, "--in-place"]);
+    let out = d.join("unlocked.pdf");
+    ok(&["form", "fill", s(&locked), "--set", "name=Robin", "-o", s(&out)]);
+    assert_eq!(field(&json(&["forms", s(&out)]), "name")["value"], "Robin");
+    let out = d.join("unlocked-mcp.pdf");
+    let filled = mcp(&d, "forms", json!({"op": "fill", "file": s(&locked), "output": s(&out), "values": {"name": "Robin"}}));
+    assert_eq!(filled["isError"], false, "{filled}");
+
+    // A check that never finishes commits nothing: the fill fails, exits non-zero and writes nothing.
+    let stuck = d.join("stuck.pdf");
+    ok(&["script", "field", s(&syn), "--name", "name", "--event", "validate", "--code", "while (true) {}", "-o", s(&stuck)]);
+    let out = d.join("stuck-out.pdf");
+    let o = run(&["form", "fill", s(&stuck), "--set", "name=Robin", "-o", s(&out), "--json"]);
+    assert_eq!(o.status.code(), Some(6), "{}", String::from_utf8_lossy(&o.stderr));
+    let err: Value = serde_json::from_str(String::from_utf8(o.stderr).unwrap().trim()).unwrap();
+    assert_eq!(err["error"]["code"], "script_error", "{err}");
+    assert!(!out.exists(), "a failed fill wrote {}", out.display());
+}

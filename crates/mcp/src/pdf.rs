@@ -1842,9 +1842,13 @@ impl Run<'_> {
                 let values = self.a.get("values").and_then(Value::as_object).filter(|v| !v.is_empty() && v.len() <= MAX_ITEMS).ok_or("fill needs values: {field name: value}")?;
                 let mut out = Vec::new();
                 let mut named = Vec::new();
+                let no_scripts = self.bool("no_scripts").unwrap_or(false);
+                let scripted = !no_scripts && reader_js::has_scripts(self.d);
                 for (name, v) in values {
                     let f = fields.iter().find(|f| f.name == *name).ok_or_else(|| format!("no field named {name:?}; list them"))?;
-                    if f.read_only {
+                    // Through the scripts, the fill checks read-only as they leave it (opening may
+                    // unlock a field).
+                    if f.read_only && !scripted {
                         return Err(format!("{name} is read-only"));
                     }
                     let value = field_value(f, v)?;
@@ -1852,8 +1856,7 @@ impl Run<'_> {
                     named.push((name.clone(), value));
                 }
                 let n = out.len();
-                let no_scripts = self.bool("no_scripts").unwrap_or(false);
-                if no_scripts || !reader_js::has_scripts(self.d) {
+                if !scripted {
                     self.apply(Op::SetFields { values: out })?;
                     return Ok(json!({"filled": n}));
                 }
@@ -1866,12 +1869,15 @@ impl Run<'_> {
                     let mut m = e.to_string();
                     if e.code == "validation_failed" {
                         m.push_str("; no file was written (pass no_scripts to set it without validation)");
+                    } else if e.code != "invalid_argument" {
+                        m.push_str("; no file was written (pass no_scripts to set the values without the document's scripts)");
                     }
                     m
                 })?;
+                let filled = report.filled.len();
                 let mut v = report.json();
                 v["values"] = v["filled"].clone();
-                v["filled"] = json!(n);
+                v["filled"] = json!(filled);
                 Ok(v)
             }
             "add" => {

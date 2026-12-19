@@ -109,12 +109,17 @@ pub trait GpuHost {
         GpuHeadlessMode::Window
     }
 
+    /// Document id of the active/focused pane, for sharpness reporting in split views.
+    fn gpu_active_doc(&self) -> Option<u64> {
+        None
+    }
+
     /// Active `(zoom, display_scale)` for sharpness reporting.
     fn gpu_active_zoom_scale(&self) -> Option<(f32, f32)> {
         None
     }
 
-    /// Called when every visible GPU page matches the active zoom's scene scale.
+    /// Called when every visible GPU page of the active pane matches the active zoom's scene scale.
     fn gpu_on_sharp(&mut self, _doc_id: u64, _scale_q: u32, _zoom: f32, _pages: usize) {}
 }
 
@@ -130,6 +135,7 @@ pub(crate) trait GpuHostAccess<S> {
     fn page_theme(&self, s: &S) -> PageTheme;
     fn on_settled(&self, s: &S, doc: &reader_core::Document, pages: Range<usize>);
     fn headless_mode(&self, s: &S) -> GpuHeadlessMode;
+    fn active_doc(&self, s: &S) -> Option<u64>;
     fn active_zoom_scale(&self, s: &S) -> Option<(f32, f32)>;
     fn on_sharp(&self, s: &mut S, doc_id: u64, scale_q: u32, zoom: f32, pages: usize);
 }
@@ -147,6 +153,7 @@ impl<S: GpuHost> GpuHostAccess<S> for DirectHost {
     fn page_theme(&self, s: &S) -> PageTheme { s.gpu_page_theme() }
     fn on_settled(&self, s: &S, doc: &reader_core::Document, pages: Range<usize>) { s.gpu_on_settled(doc, pages); }
     fn headless_mode(&self, s: &S) -> GpuHeadlessMode { s.gpu_headless_mode() }
+    fn active_doc(&self, s: &S) -> Option<u64> { s.gpu_active_doc() }
     fn active_zoom_scale(&self, s: &S) -> Option<(f32, f32)> { s.gpu_active_zoom_scale() }
     fn on_sharp(&self, s: &mut S, doc_id: u64, scale_q: u32, zoom: f32, pages: usize) { s.gpu_on_sharp(doc_id, scale_q, zoom, pages); }
 }
@@ -164,6 +171,7 @@ impl<S, F: Fn(&S) -> &crate::PdfView> GpuHostAccess<S> for PdfViewHost<'_, F> {
     fn page_theme(&self, s: &S) -> PageTheme { (self.0)(s).page_theme() }
     fn on_settled(&self, s: &S, doc: &reader_core::Document, pages: Range<usize>) { (self.0)(s).gpu_on_settled(doc, pages); }
     fn headless_mode(&self, _s: &S) -> GpuHeadlessMode { GpuHeadlessMode::Window }
+    fn active_doc(&self, s: &S) -> Option<u64> { (self.0)(s).document().map(reader_core::Document::id) }
     fn active_zoom_scale(&self, s: &S) -> Option<(f32, f32)> { let p = (self.0)(s); Some((p.zoom(), p.display_scale())) }
     fn on_sharp(&self, _s: &mut S, _doc_id: u64, _scale_q: u32, _zoom: f32, _pages: usize) {}
 }
@@ -203,7 +211,7 @@ mod gate;
 mod imp {
     use super::{DirectHost, GpuConfig, GpuHeadlessMode, GpuHost, GpuHostAccess, Overlays, draw_ui, gate};
     use reader_core::display::ListOptions;
-    use reader_core::display::vello_cpu::kurbo::Affine;
+    use reader_core::display::vello_cpu::kurbo::{Affine, Rect};
     use reader_core::display::vello_cpu::peniko::Color;
     use reader_core::{CancelToken, Document, PageTheme, PixelRect, RenderRequest, TileKey};
     use reader_render_gpu::{Clip, Gpu, PageScene, Placement, Presenter, Renderer, target_texture, wgpu};
@@ -459,6 +467,64 @@ mod imp {
 
         pub fn want_more_themed(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32, theme: PageTheme) {
             self.want_in(doc, pages, scale, theme, false);
+        }
+
+        /// Plan several `(doc, pages, scale, theme)` batches in priority order under a single
+        /// lock and tick, pruning `st.map` to `KEEP` only after every batch has stamped its
+        /// entries so a stationary split pane's visible scenes are never evicted by the focused
+        /// pane's scroll.
+        pub fn want_batches(&self, batches: &[(&Document, &[usize], f32, PageTheme)]) {
+            if FAILED.load(Ordering::Relaxed) {
+                self.clear();
+                return;
+            }
+            self.start();
+            let (lock, cv) = &*self.shared;
+            let mut st = lock.lock().unwrap();
+            st.tick += 1;
+            let tick = st.tick;
+            let mut planned = 0usize;
+            let mut queue = Vec::new();
+            for &(doc, pages, raw_scale, theme) in batches {
+                if planned >= KEEP {
+                    break;
+                }
+                let scale = scene_scale(raw_scale);
+                let (id, layers) = (doc.id(), doc.layer_generation());
+                for &page in pages {
+                    if planned >= KEEP {
+                        break;
+                    }
+                    let key = SceneKey { doc: id, page, theme };
+                    let building = st.building.contains(&(key, scale.to_bits()));
+                    let e = st.map.entry(key).or_default();
+                    if e.tick == tick {
+                        continue;
+                    }
+                    e.tick = tick;
+                    planned += 1;
+                    if e.cpu_only
+                        || building
+                        || (!e.stale && e.layers == layers && e.wanted == scale && e.scene.as_ref().is_some_and(|s| s.scale() == scale))
+                    {
+                        continue;
+                    }
+                    e.wanted = scale;
+                    queue.push(Job { doc: doc.clone(), key, scale, layers });
+                }
+            }
+            st.queue = queue;
+            if st.map.len() > KEEP {
+                let mut ticks: Vec<(SceneKey, u64)> = st.map.iter().map(|(k, e)| (*k, e.tick)).collect();
+                ticks.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+                for (k, _) in ticks.into_iter().skip(KEEP) {
+                    st.map.remove(&k);
+                }
+            }
+            if self.trace && !st.queue.is_empty() {
+                eprintln!("trace: gpu: want {} page scene(s)", st.queue.len());
+            }
+            cv.notify_all();
         }
 
         fn want_in(&self, doc: &Document, pages: impl IntoIterator<Item = usize>, scale: f32, theme: PageTheme, fresh: bool) {
@@ -734,16 +800,24 @@ mod imp {
         rune::effect(MARK | page as u32).effect_data([doc as f32, page as f32, if theme == PageTheme::Night { 1.0 } else { 0.0 }, 0.0])
     }
 
-    type Site = (u32, [f32; 4], Arc<PageScene>, SceneKey);
-    // A freed scene's address can be reused when switching paper.
-    type Drawn = ((usize, PageTheme), [f32; 4], [f32; 4]);
+    struct Site {
+        index: u32,
+        rect: [f32; 4],
+        clip: [f32; 4],
+        scene: Arc<PageScene>,
+        key: SceneKey,
+    }
+    // A freed scene's address can be reused when switching paper. The trailing bool records
+    // whether the site was actually visible in `eng.target` (non-empty clipped intersection), so
+    // a heavy scene scrolling in from clipped-out still runs `render_complete` + `presize`.
+    type Drawn = ((usize, PageTheme), [f32; 4], [f32; 4], bool);
 
     struct Engine {
         gpu: Gpu,
         renderer: Renderer,
         presenter: Presenter,
         target: Option<(wgpu::Texture, wgpu::TextureView)>,
-        /// What the target shows: `((scene_ptr, theme), device_rect, clip_rect)` per page slot.
+        /// What the target shows: `((scene_ptr, theme), device_rect, clip_rect, visible)` per slot.
         /// Including `clip_rect` ensures sub-rect widget moves or resizes re-render cleanly.
         drawn: Vec<Drawn>,
         unchecked: bool,
@@ -753,35 +827,57 @@ mod imp {
 
     type Check = (std::time::Duration, f64, std::sync::mpsc::Receiver<Option<(std::time::Duration, f64)>>);
 
+    /// Rounded device-pixel bounds shared by `Placement::visible` and `Presenter`, or `None` when
+    /// degenerate, inverted, non-finite, or completely outside the target.
+    fn clipped_bounds(r: [f32; 4], c: [f32; 4], (w, h): (u32, u32)) -> Option<[f32; 4]> {
+        if !r.iter().all(|v| v.is_finite()) || !c.iter().all(|v| v.is_finite()) || !(r[2] > 0.0 && r[3] > 0.0 && c[2] > c[0] && c[3] > c[1]) {
+            return None;
+        }
+        let b = [
+            r[0].max(c[0].round()).max(0.0),
+            r[1].max(c[1].round()).max(0.0),
+            (r[0] + r[2]).min(c[2].round()).min(w as f32),
+            (r[1] + r[3]).min(c[3].round()).min(h as f32),
+        ];
+        (b[2] > b[0] && b[3] > b[1]).then_some(b)
+    }
+
     fn moved_only(drawn: &[Drawn], now: &[Drawn], (w, h): (u32, u32)) -> Option<[f32; 2]> {
-        let (first_then, first_now) = (drawn.first()?.1, now.first()?.1);
-        let d = [first_now[0] - first_then[0], first_now[1] - first_then[1]];
+        const CLIP_EPS: f32 = 1e-3;
+        const SHIFT_EPS: f32 = 0.05;
         if drawn.len() != now.len() {
             return None;
         }
-        let inside = |r: [f32; 4], c: [f32; 4]| {
-            [
-                r[0].max(c[0]).max(0.0),
-                r[1].max(c[1]).max(0.0),
-                (r[0] + r[2]).min(c[2]).min(w as f32),
-                (r[1] + r[3]).min(c[3]).min(h as f32),
-            ]
-        };
-        for ((p, a, ca), (q, b, cb)) in drawn.iter().zip(now) {
+        let (first_then, first_now) = (drawn.first()?.1, now.first()?.1);
+        let d = [first_now[0] - first_then[0], first_now[1] - first_then[1]];
+        if !(d[0].is_finite() && d[1].is_finite()) {
+            return None;
+        }
+        for ((p, a, ca, _), (q, b, cb, _)) in drawn.iter().zip(now) {
             if p != q
-                || (a[2] - b[2]).abs() > 1.0
-                || (a[3] - b[3]).abs() > 1.0
-                || (b[0] - a[0] - d[0]).abs() > 1.0
-                || (b[1] - a[1] - d[1]).abs() > 1.0
-                || (0..4).any(|i| (ca[i] - cb[i]).abs() > 1.0)
+                || !a.iter().all(|v| v.is_finite())
+                || !b.iter().all(|v| v.is_finite())
+                || (a[2] - b[2]).abs() > 0.5
+                || (a[3] - b[3]).abs() > 0.5
+                || (b[0] - a[0] - d[0]).abs() > SHIFT_EPS
+                || (b[1] - a[1] - d[1]).abs() > SHIFT_EPS
+                || (0..4).any(|i| !ca[i].is_finite() || !cb[i].is_finite() || (ca[i] - cb[i]).abs() > CLIP_EPS)
             {
                 return None;
             }
-            let (then, shown) = (inside(*a, *ca), inside(*b, *cb));
-            if shown[2] <= shown[0] || shown[3] <= shown[1] {
+            // Both Renderer and Presenter use the same rounded clip partition (`c.round()`).
+            let Some(shown) = clipped_bounds(*b, *cb, (w, h)) else {
                 continue;
-            }
-            if shown[0] - d[0] < then[0] - 1.0 || shown[1] - d[1] < then[1] - 1.0 || shown[2] - d[0] > then[2] + 1.0 || shown[3] - d[1] > then[3] + 1.0 {
+            };
+            let then = clipped_bounds(*a, *ca, (w, h))?;
+            // Presenter samples `floor(pos.xy - d)`. Reject any shift that would step outside what
+            // Renderer painted for this site, so a pan can never expose unrendered pixels or read
+            // across a split divider into the neighbouring pane.
+            if shown[0] - d[0] < then[0] - CLIP_EPS
+                || shown[1] - d[1] < then[1] - CLIP_EPS
+                || shown[2] - d[0] > then[2] + CLIP_EPS
+                || shown[3] - d[1] > then[3] + CLIP_EPS
+            {
                 return None;
             }
         }
@@ -791,11 +887,15 @@ mod imp {
     fn reference<S, H: GpuHostAccess<S>>(host: &S, access: &H, sites: &[Site], w: u32, h: u32) -> std::sync::mpsc::Receiver<Option<(std::time::Duration, f64)>> {
         let jobs: Vec<(Document, SceneKey, f32, PixelRect)> = sites
             .iter()
-            .filter_map(|(_, r, _, key)| {
-                let d = access.document(host, key.doc)?;
-                let scale = r[2] / d.page_size(key.page).ok()?.w;
-                let (x0, y0, x1, y1) = (r[0].max(0.0), r[1].max(0.0), (r[0] + r[2]).min(w as f32), (r[1] + r[3]).min(h as f32));
-                (x1 > x0 && y1 > y0).then(|| (d, *key, scale, PixelRect::new((x0 - r[0]) as u32, (y0 - r[1]) as u32, (x1 - x0).ceil() as u32, (y1 - y0).ceil() as u32)))
+            .filter_map(|s| {
+                let d = access.document(host, s.key.doc)?;
+                let (r, c) = (s.rect, s.clip);
+                let [x0, y0, x1, y1] = clipped_bounds(r, c, (w, h))?;
+                let scale = r[2] / d.page_size(s.key.page).ok()?.w;
+                if !scale.is_finite() || scale <= 0.0 {
+                    return None;
+                }
+                Some((d, s.key, scale, PixelRect::new((x0 - r[0]) as u32, (y0 - r[1]) as u32, (x1 - x0).ceil() as u32, (y1 - y0).ceil() as u32)))
             })
             .collect();
         let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(2)).unwrap_or(4).clamp(2, 8) as u16;
@@ -830,9 +930,9 @@ mod imp {
             self.stalls += 1;
             let Some(scenes) = scenes else { return };
             if self.stalls == 1 {
-                scenes.fail_keys(sites.iter().map(|s| s.3), why);
+                scenes.fail_keys(sites.iter().map(|s| s.key), why);
             } else {
-                scenes.fail_docs(sites.iter().map(|s| (s.3.doc, s.3.theme)), why);
+                scenes.fail_docs(sites.iter().map(|s| (s.key.doc, s.key.theme)), why);
             }
         }
     }
@@ -1099,7 +1199,7 @@ mod imp {
                     }
                     let key = SceneKey { doc: inst.uv[0] as u64, page: inst.uv[1] as usize, theme: PageTheme::from_dark(inst.uv[2] != 0.0) };
                     if let Some(scene) = scenes.get_themed(key.doc, key.page, key.theme) {
-                        sites.push((i as u32, inst.rect, scene, key));
+                        sites.push(Site { index: i as u32, rect: inst.rect, clip: inst.clip, scene, key });
                     }
                 }
             }
@@ -1130,7 +1230,7 @@ mod imp {
             }
             let drawn: Vec<Drawn> = sites
                 .iter()
-                .map(|(idx, r, s, key)| ((Arc::as_ptr(s) as usize, key.theme), *r, f.rt.instances[*idx as usize].clip))
+                .map(|s| ((Arc::as_ptr(&s.scene) as usize, s.key.theme), s.rect, s.clip, clipped_bounds(s.rect, s.clip, (w, h)).is_some()))
                 .collect();
             let view = &eng.target.as_ref().unwrap().1;
             if self.clock.is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_millis(500)) {
@@ -1143,9 +1243,13 @@ mod imp {
                 let t = rune::time::now();
                 let placements: Vec<Placement<'_>> = sites
                     .iter()
-                    .map(|(_, r, s, _)| Placement { scene: s, transform: Affine::translate((r[0] as f64, r[1] as f64)) * Affine::scale(r[2] as f64 / s.size().0 as f64) })
+                    .map(|s| Placement {
+                        scene: &s.scene,
+                        transform: Affine::translate((s.rect[0] as f64, s.rect[1] as f64)) * Affine::scale(s.rect[2] as f64 / s.scene.size().0 as f64),
+                        clip: Some(Rect::new(s.clip[0] as f64, s.clip[1] as f64, s.clip[2] as f64, s.clip[3] as f64)),
+                    })
                     .collect();
-                let new_scene = drawn.iter().any(|(p, _, _)| !eng.drawn.iter().any(|(q, _, _)| q == p));
+                let new_scene = drawn.iter().any(|(p, _, _, vis)| *vis && !eng.drawn.iter().any(|(q, _, _, was_vis)| *was_vis && q == p));
                 let res = if new_scene {
                     eng.renderer.render_complete(&eng.gpu, view, w, h, Color::TRANSPARENT, &placements).map(|_| false)
                 } else {
@@ -1158,8 +1262,17 @@ mod imp {
                             let rs = zoom * scale;
                             let scale_q = TileKey::quantize(rs);
                             let theme = host.page_theme(&f.rt.state);
-                            if sites.iter().all(|s| s.3.theme == theme && s.2.scale() == scene_scale(rs)) {
-                                host.on_sharp(&mut f.rt.state, sites[0].3.doc, scale_q, zoom, sites.len());
+                            let doc = host.active_doc(&f.rt.state).unwrap_or(sites[0].key.doc);
+                            let mut active = 0usize;
+                            let mut sharp = true;
+                            for s in &sites {
+                                if s.key.doc == doc && s.key.theme == theme {
+                                    active += 1;
+                                    sharp &= s.scene.scale() == scene_scale(rs);
+                                }
+                            }
+                            if active > 0 && sharp {
+                                host.on_sharp(&mut f.rt.state, doc, scale_q, zoom, active);
                             }
                         }
                     }
@@ -1242,15 +1355,21 @@ mod imp {
             }
             let rects: Vec<([f32; 4], Clip)> = sites
                 .iter()
-                .map(|(i, r, _, _)| {
-                    let inst = &f.rt.instances[*i as usize];
-                    let clip = Clip { rect: inst.clip, radii: rune::render::unpack_clip_radii(inst.fade[3]) };
-                    ([r[0], r[1], r[0] + r[2], r[1] + r[3]], clip)
+                .map(|s| {
+                    let inst = &f.rt.instances[s.index as usize];
+                    let radii = rune::render::unpack_clip_radii(inst.fade[3]);
+                    // Match Placement::visible's rounded integer clip partition (and reject
+                    // non-finite/empty rects or clips) so Presenter never samples across a
+                    // fractional clip edge or draws stale texels from a degenerate rect.
+                    let Some(quad) = clipped_bounds(s.rect, s.clip, (w, h)) else {
+                        return ([0.0; 4], Clip { rect: [0.0; 4], radii: [0.0; 4] });
+                    };
+                    (quad, Clip { rect: s.clip.map(f32::round), radii })
                 })
                 .collect();
             let origin = shift.map_or([0.0, 0.0], |d| [-d[0], -d[1]]);
             eng.presenter.prepare(&eng.gpu.device, &eng.gpu.queue, view, &rects, (w, h), origin, !f.srgb_blend());
-            let index: HashMap<u32, usize> = sites.iter().enumerate().map(|(n, (i, _, _, _))| (*i, n)).collect();
+            let index: HashMap<u32, usize> = sites.iter().enumerate().map(|(n, s)| (s.index, n)).collect();
             let extra = overlays.prepare(f);
             let clear = f.rt.clear_color();
             f.prepare_ui();
@@ -1345,6 +1464,66 @@ mod imp {
                 case();
             }
         }
+
+        #[test]
+        fn moved_only_guards_split_panes_and_clipped_edges() {
+            use super::{Drawn, PageTheme, clipped_bounds, moved_only};
+            let k0 = (1usize, PageTheme::Original);
+            let k1 = (2usize, PageTheme::Original);
+            let left_clip = [8.0, 120.0, 589.0, 852.0];
+            let right_clip = [590.0, 120.0, 1172.0, 852.0];
+            let target = (1180, 860);
+            let entry = |k, r, c| -> Drawn { (k, r, c, clipped_bounds(r, c, target).is_some()) };
+
+            // 1. Zoomed split panes panned in sync by even 1 px or sub-pixel must re-render,
+            // never shift across a clip edge into the divider or neighbouring pane.
+            let zoomed_then = vec![
+                entry(k0, [-200.0, -300.0, 1200.0, 1600.0], left_clip),
+                entry(k1, [380.0, -300.0, 1200.0, 1600.0], right_clip),
+            ];
+            for d in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.25, 0.0]] {
+                let moved: Vec<Drawn> = zoomed_then
+                    .iter()
+                    .map(|&(k, r, c, _)| entry(k, [r[0] + d[0], r[1] + d[1], r[2], r[3]], c))
+                    .collect();
+                assert_eq!(moved_only(&zoomed_then, &moved, target), None, "clipped zoomed pan {d:?} must re-render");
+            }
+
+            // 2. Unsynced split scroll: only one pane moves -> must re-render.
+            let unclipped_then = vec![
+                entry(k0, [100.0, 200.0, 300.0, 400.0], left_clip),
+                entry(k1, [700.0, 200.0, 300.0, 400.0], right_clip),
+            ];
+            let only_right_moved = vec![
+                unclipped_then[0],
+                entry(k1, [700.0, 201.0, 300.0, 400.0], right_clip),
+            ];
+            assert_eq!(moved_only(&unclipped_then, &only_right_moved, target), None);
+
+            // 3. Synced split scroll with both pages inside their clips -> shift fast path works,
+            // including pure vertical scroll when horizontally clipped at a fractional DPI edge.
+            let both_moved = vec![
+                entry(k0, [100.0, 185.0, 300.0, 400.0], left_clip),
+                entry(k1, [700.0, 185.0, 300.0, 400.0], right_clip),
+            ];
+            assert_eq!(moved_only(&unclipped_then, &both_moved, target), Some([0.0, -15.0]));
+            let frac_clip = [10.75, 120.0, 589.25, 852.0];
+            let hclip_then = vec![entry(k0, [-50.0, 200.0, 800.0, 400.0], frac_clip)];
+            let hclip_vscroll = vec![entry(k0, [-50.0, 185.0, 800.0, 400.0], frac_clip)];
+            assert_eq!(moved_only(&hclip_then, &hclip_vscroll, target), Some([0.0, -15.0]));
+
+            // 4. Split divider drag (clip changes even by 1 px) -> must re-render.
+            let expanded = vec![
+                entry(k0, [100.0, 200.0, 300.0, 400.0], [8.0, 120.0, 590.0, 852.0]),
+                entry(k1, [700.0, 200.0, 300.0, 400.0], [591.0, 120.0, 1172.0, 852.0]),
+            ];
+            assert_eq!(moved_only(&unclipped_then, &expanded, target), None);
+
+            // 5. Previously clipped-out site becoming visible -> must re-render.
+            let hidden_then = vec![entry(k0, [600.0, 200.0, 300.0, 400.0], left_clip)];
+            let visible_now = vec![entry(k0, [580.0, 200.0, 300.0, 400.0], left_clip)];
+            assert_eq!(moved_only(&hidden_then, &visible_now, target), None);
+        }
     }
 }
 
@@ -1379,6 +1558,7 @@ mod imp {
         }
         pub fn want_themed(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32, _theme: PageTheme) {}
         pub fn want_more_themed(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32, _theme: PageTheme) {}
+        pub fn want_batches(&self, _batches: &[(&Document, &[usize], f32, PageTheme)]) {}
         pub fn forget(&self, _doc: u64) {}
         pub fn invalidate_doc_layers(&self, _doc: u64) {}
         pub fn replace_doc(&self, _old: u64, _new: u64, _pairs: &[(usize, usize)], _redrawn: &std::collections::HashSet<usize>) {}

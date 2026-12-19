@@ -160,12 +160,39 @@ pub struct Placement<'a> {
     pub scene: &'a PageScene,
     /// Page space (points) to target pixels.
     pub transform: Affine,
+    /// Optional clip rectangle in target pixels (for example a split pane's or embedded widget's
+    /// viewport). Shared fractional edges round to the same pixel boundary so adjacent clips
+    /// partition the target without overlap or double anti-aliasing.
+    pub clip: Option<Rect>,
 }
 
 impl Placement<'_> {
-    /// Where the page lands in the target, in pixels.
+    /// Where the whole page lands in the target, in pixels, before clipping.
     pub fn bounds(&self) -> Rect {
         self.transform.transform_rect_bbox(Rect::new(0.0, 0.0, self.scene.size.0 as f64, self.scene.size.1 as f64))
+    }
+
+    /// Returns `(visible, clip, bounds)` in target pixels when any part of the placement is visible.
+    fn visible(&self, width: u32, height: u32) -> Option<(Rect, Rect, Rect)> {
+        if width == 0 || height == 0 || !self.scene.scale.is_finite() || self.scene.scale <= 0.0 || !self.transform.as_coeffs().iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let bounds = self.bounds();
+        if !(bounds.x0.is_finite() && bounds.y0.is_finite() && bounds.x1.is_finite() && bounds.y1.is_finite()) {
+            return None;
+        }
+        let target = Rect::new(0.0, 0.0, width as f64, height as f64);
+        let clip = match self.clip {
+            Some(c) => {
+                if !(c.x1 > c.x0 && c.y1 > c.y0) {
+                    return None;
+                }
+                target.intersect(c.round())
+            }
+            None => target,
+        };
+        let visible = bounds.intersect(clip);
+        (visible.width() > 0.0 && visible.height() > 0.0).then_some((visible, clip, bounds))
     }
 }
 
@@ -388,8 +415,8 @@ impl Renderer {
     }
 
     /// Draw `pages` over `background` into `target` (a view of a [`target_texture`] of
-    /// `width` x `height`). Each page is clipped to its bounds and drawn on its theme's paper.
-    /// Submits the work; it hasn't finished when this returns.
+    /// `width` x `height`). Each page is clipped to its bounds (and optional [`Placement::clip`])
+    /// and drawn on its theme's paper. Submits the work; it hasn't finished when this returns.
     pub fn render(&mut self, gpu: &Gpu, target: &wgpu::TextureView, width: u32, height: u32, background: Color, pages: &[Placement<'_>]) -> Result<()> {
         if self.over {
             self.over = false;
@@ -397,15 +424,39 @@ impl Renderer {
         }
         self.frame.reset();
         for p in pages {
+            let Some((visible, clip, bounds)) = p.visible(width, height) else {
+                continue;
+            };
             let [r, g, b, a] = p.scene.theme().paper();
             let paper = peniko::Brush::Solid(Color::from_rgba8(r, g, b, a));
-            let page = Rect::new(0.0, 0.0, p.scene.size.0 as f64, p.scene.size.1 as f64);
+            // Axis-aligned transforms (including 90°/270° rotations) map the page rectangle onto
+            // `bounds` directly, so intersecting with `clip` needs only one clip rectangle. Only
+            // an oblique or sheared placement that actually exceeds `clip` pushes an outer layer
+            // clipped to integer-aligned `clip`, avoiding double anti-aliasing on page edges.
+            let [a, b, c, d, _, _] = p.transform.as_coeffs();
+            let scale_max = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+            let eps = scale_max * 1e-12;
+            let aligned = (b.abs() <= eps && c.abs() <= eps) || (a.abs() <= eps && d.abs() <= eps);
+            let outer_clip = !aligned
+                && p.clip.is_some()
+                && (bounds.x0 < clip.x0 || bounds.y0 < clip.y0 || bounds.x1 > clip.x1 || bounds.y1 > clip.y1);
+            let (transform, page) = if aligned {
+                (Affine::IDENTITY, visible)
+            } else {
+                if outer_clip {
+                    self.frame.push_layer(Fill::NonZero, peniko::BlendMode::default(), 1.0, Affine::IDENTITY, &clip);
+                }
+                (p.transform, Rect::new(0.0, 0.0, p.scene.size.0 as f64, p.scene.size.1 as f64))
+            };
             // CPU TargetInit::Clear composites the page over isolated paper. Putting
             // paper inside the group instead adds it to every top-level Screen highlight.
-            self.frame.fill(Fill::NonZero, p.transform, &paper, None, &page);
-            self.frame.push_layer(Fill::NonZero, peniko::BlendMode::default(), 1.0, p.transform, &page);
+            self.frame.fill(Fill::NonZero, transform, &paper, None, &page);
+            self.frame.push_layer(Fill::NonZero, peniko::BlendMode::default(), 1.0, transform, &page);
             self.frame.append(&p.scene.scene, Some(p.transform * Affine::scale(1.0 / p.scene.scale as f64)));
             self.frame.pop_layer();
+            if outer_clip {
+                self.frame.pop_layer();
+            }
         }
         // Learn from the previous frame first, if its report is in.
         self.last_frame_ok(gpu, false);
@@ -433,7 +484,7 @@ impl Renderer {
     /// [`Renderer::render`], then wait for the GPU and draw again (with larger work
     /// buffers) until the frame is complete.
     pub fn render_complete(&mut self, gpu: &Gpu, target: &wgpu::TextureView, width: u32, height: u32, background: Color, pages: &[Placement<'_>]) -> Result<()> {
-        self.presize(pages.iter().map(|p| p.scene.segments() as u64).sum());
+        self.presize(pages.iter().filter(|p| p.visible(width, height).is_some()).map(|p| p.scene.segments() as u64).sum());
         for _ in 0..RETRIES {
             self.render(gpu, target, width, height, background, pages)?;
             let used = self.vello.bump_usage(&gpu.device, Some(WATCHDOG));

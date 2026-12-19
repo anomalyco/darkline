@@ -2296,6 +2296,260 @@ impl Test for TilePreservation {
     }
 }
 
+// Split-screen zoom & scroll clipping invariant across side-by-side and stacked layouts,
+// synced and unsynced scrolling, both panes zoomed, and mixed Light/Night page themes.
+const HOST_SPLIT_CLIP: &str = "desktop-split-clip";
+const BUG_SPLIT_CLIP: &str = "desktop-split-clip-leak";
+pub struct SplitClip;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum SplitClipAction {
+    ToggleStacked,
+    Focus(u8),
+    ToggleSync,
+    ZoomIn,
+    ZoomOut,
+    Pan(i16, i16),
+    ToggleNight,
+    SwapSides,
+    SetScale(u8),
+    SetRatio(u8),
+    SameDocSplit,
+}
+
+fn rect_contains(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    const TOL: f32 = 1.0;
+    inner[0] >= outer[0] - TOL
+        && inner[1] >= outer[1] - TOL
+        && inner[2] <= outer[2] + TOL
+        && inner[3] <= outer[3] + TOL
+}
+
+fn rect_approx_eq(a: [f32; 4], b: [f32; 4]) -> bool {
+    (0..4).all(|i| (a[i] - b[i]).abs() <= 2.0)
+}
+
+fn check_split_clip(rt: &Rt, planted: bool) -> Result<(), String> {
+    let sp = rt.state.split.as_ref().ok_or("split closed unexpectedly")?;
+    let stacked = sp.stacked;
+    let vp0 = rt.presented("viewport-0").ok_or("missing viewport-0")?.0;
+    let vp1 = rt.presented("viewport-1").ok_or("missing viewport-1")?.0;
+    let line = rt.presented("split-line").ok_or("missing split-line")?.0;
+    let head0 = rt.presented("pane-head-0").ok_or("missing pane-head-0")?.0;
+    let head1 = rt.presented("pane-head-1").ok_or("missing pane-head-1")?.0;
+    if vp0[2] <= 0.0 || vp0[3] <= 0.0 || vp1[2] <= 0.0 || vp1[3] <= 0.0 {
+        return Err(format!("degenerate split viewports: vp0={vp0:?} vp1={vp1:?}"));
+    }
+    if stacked {
+        if vp0[1] < head0[1] + head0[3] - 0.5 || vp0[1] + vp0[3] > line[1] + 0.5 {
+            return Err(format!("stacked viewport-0 {vp0:?} overlaps header {head0:?} or divider {line:?}"));
+        }
+        if head1[1] < line[1] + line[3] - 0.5 || vp1[1] < head1[1] + head1[3] - 0.5 {
+            return Err(format!("stacked viewport-1 {vp1:?} overlaps header {head1:?} or divider {line:?}"));
+        }
+    } else {
+        if vp0[0] + vp0[2] > line[0] + 0.5 || vp1[0] < line[0] + line[2] - 0.5 {
+            return Err(format!("side-by-side viewports vp0={vp0:?} vp1={vp1:?} cross divider {line:?}"));
+        }
+        if vp0[1] < head0[1] + head0[3] - 0.5 || vp1[1] < head1[1] + head1[3] - 0.5 {
+            return Err(format!("side-by-side viewports overlap pane headers head0={head0:?} head1={head1:?}"));
+        }
+    }
+    let scale = rt.state.scale;
+    let to_px = |r: [f32; 4]| [r[0] * scale, r[1] * scale, (r[0] + r[2]) * scale, (r[1] + r[3]) * scale];
+    let b0 = to_px(vp0);
+    let b1 = to_px(vp1);
+    let vp0_rect = [b0[0], b0[1], b0[2] - b0[0], b0[3] - b0[1]];
+    let vp1_rect = [b1[0], b1[1], b1[2] - b1[0], b1[3] - b1[1]];
+    // Rounded pixel partitions matching Placement::visible and Presenter must be strictly disjoint.
+    let p0 = b0.map(f32::round);
+    let p1 = b1.map(f32::round);
+    if !(p0[2] <= p1[0] || p1[2] <= p0[0] || p0[3] <= p1[1] || p1[3] <= p0[1]) {
+        return Err(format!("rounded GPU clip partitions overlap: p0={p0:?} p1={p1:?}"));
+    }
+    let first_vp_idx = rt
+        .instances
+        .iter()
+        .position(|inst| {
+            inst.params[1] == reader_desktop::rune::render::KIND_RECT
+                && (rect_approx_eq(inst.rect, vp0_rect) || rect_approx_eq(inst.rect, vp1_rect))
+        })
+        .ok_or("missing viewport backdrop instance")?;
+    let mut page_instances = 0usize;
+    for (idx, inst) in rt.instances.iter().enumerate() {
+        let kind = inst.params[1];
+        let is_media = kind == reader_desktop::rune::render::KIND_IMAGE || kind == reader_desktop::rune::render::KIND_EFFECT;
+        // Identify page/solid-tile KIND_RECTs purely by paint order after the first viewport
+        // backdrop and geometry (never pre-filtering on inst.clip, so an unclipped page rect
+        // still fails the containment check below).
+        let is_vp_backdrop = rect_approx_eq(inst.rect, vp0_rect) || rect_approx_eq(inst.rect, vp1_rect);
+        let in_y0 = inst.rect[1] + inst.rect[3] > b0[1] && inst.rect[1] < b0[3];
+        let in_y1 = inst.rect[1] + inst.rect[3] > b1[1] && inst.rect[1] < b1[3];
+        let in_x0 = inst.rect[0] + inst.rect[2] > b0[0] && inst.rect[0] < b0[2];
+        let in_x1 = inst.rect[0] + inst.rect[2] > b1[0] && inst.rect[0] < b1[2];
+        let hits_viewport = (in_x0 && in_y0) || (in_x1 && in_y1);
+        let is_page_rect = idx > first_vp_idx
+            && kind == reader_desktop::rune::render::KIND_RECT
+            && !is_vp_backdrop
+            && hits_viewport
+            && inst.rect[2] > 64.0
+            && inst.rect[3] > 64.0;
+        if (!is_media && !is_page_rect) || !hits_viewport {
+            continue;
+        }
+        let clip = if planted { [-1e6, -1e6, 1e6, 1e6] } else { inst.clip };
+        page_instances += 1;
+        let inside_0 = rect_contains(b0, clip);
+        let inside_1 = rect_contains(b1, clip);
+        if !inside_0 && !inside_1 {
+            return Err(format!("instance kind={kind} rect={:?} clip={clip:?} escaped both split viewports b0={b0:?} b1={b1:?}", inst.rect));
+        }
+        if inside_0 && inside_1 {
+            return Err(format!("clip {clip:?} matched both disjoint split viewports b0={b0:?} b1={b1:?}"));
+        }
+    }
+    if page_instances == 0 {
+        return Err("expected page instances in split view".into());
+    }
+    Ok(())
+}
+
+impl Host for SplitClip {
+    type App = Desktop;
+    type Action = SplitClipAction;
+    type Reply = ();
+    type Snap = ();
+
+    fn open(&self, ctx: &HostCtx) -> Result<Desktop, Failure> {
+        let dir = common::trial_dir(ctx, HOST_SPLIT_CLIP)?;
+        write_fixtures(&dir)?;
+        let app = Desktop::start(dir.clone())?;
+        let planted = ctx.bug.as_deref() == Some(BUG_SPLIT_CLIP);
+        app.run(move |rt| {
+            rt.set_viewport(WINDOW, 2.0);
+            rt.state.scale = 2.0;
+            rt.state.open_path(dir.join(name(MULTI)));
+            rt.state.open_path(dir.join(name(DECK)));
+            settle(rt);
+            let left_id = rt.state.tabs[0].id;
+            reader_desktop::split::open_with(&mut rt.state, left_id);
+            settle(rt);
+            rt.state.set_zoom(3.0, None);
+            settle(rt);
+            finish_tiles(&mut rt.state)?;
+            settle(rt);
+            check_split_clip(rt, planted)?;
+            Ok(snap(rt))
+        })
+        .map_err(|e| Failure::assert(HOST_SPLIT_CLIP, e))?;
+        Ok(app)
+    }
+
+    fn act(&self, app: &mut Desktop, action: SplitClipAction, ctx: &HostCtx) -> Result<(), Failure> {
+        let planted = ctx.bug.as_deref() == Some(BUG_SPLIT_CLIP);
+        app.run(move |rt| {
+            match action {
+                SplitClipAction::ToggleStacked => reader_desktop::split::toggle_stacked(&mut rt.state),
+                SplitClipAction::Focus(side) => reader_desktop::split::focus(&mut rt.state, side as usize),
+                SplitClipAction::ToggleSync => reader_desktop::split::toggle_sync(&mut rt.state),
+                SplitClipAction::ZoomIn => {
+                    let z = rt.state.tab().map_or(1.0, |t| t.view.zoom());
+                    rt.state.set_zoom((z * 1.5).min(6.0), None);
+                }
+                SplitClipAction::ZoomOut => {
+                    let z = rt.state.tab().map_or(1.0, |t| t.view.zoom());
+                    rt.state.set_zoom((z / 1.5).max(0.5), None);
+                }
+                SplitClipAction::Pan(dx, dy) => {
+                    let _ = rt.state.pan(dx as f32, dy as f32);
+                }
+                SplitClipAction::ToggleNight => {
+                    let active = rt.state.active;
+                    let dark = !rt.state.dark_pages();
+                    rt.state.set_dark_pages(active, dark);
+                }
+                SplitClipAction::SwapSides => reader_desktop::split::swap_sides(&mut rt.state),
+                SplitClipAction::SetScale(which) => {
+                    let scale = [1.0, 1.25, 1.5, 1.75, 2.0][(which as usize) % 5];
+                    rt.set_viewport(WINDOW, scale);
+                    rt.state.scale = scale;
+                    rt.state.relayout();
+                }
+                SplitClipAction::SetRatio(which) => {
+                    let ratio = [0.35, 0.5, 0.65][(which as usize) % 3];
+                    if let Some(sp) = &mut rt.state.split {
+                        sp.ratio = ratio;
+                    }
+                    reader_desktop::split::arrange(&mut rt.state);
+                }
+                SplitClipAction::SameDocSplit => {
+                    reader_desktop::split::separate(&mut rt.state);
+                    reader_desktop::split::toggle(&mut rt.state);
+                    reader_desktop::split::pick_this(&mut rt.state);
+                }
+            }
+            settle(rt);
+            finish_tiles(&mut rt.state)?;
+            settle(rt);
+            check_split_clip(rt, planted)?;
+            Ok(snap(rt))
+        })
+        .map(drop)
+        .map_err(|e| Failure::assert(HOST_SPLIT_CLIP, e))
+    }
+}
+
+impl Test for SplitClip {
+    type State = usize;
+    type Action = SplitClipAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: HOST_SPLIT_CLIP.into(),
+            description: Some("Split-screen zoom and pan stay strictly clipped to each pane in side-by-side and stacked layouts, synced and unsynced, across Light and Night themes".into()),
+            max_steps: Some(12),
+            bug: Some(BUG_SPLIT_CLIP.into()),
+            ..Default::default()
+        }
+    }
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(HOST_SPLIT_CLIP, SplitClip)
+    }
+    fn state(&self) -> usize {
+        0
+    }
+    fn choices(&self, _: &World<'_, usize>) -> Vec<Choice<SplitClipAction>> {
+        use SplitClipAction::*;
+        vec![
+            Choice::exact(ToggleStacked).weight(3),
+            Choice::exact(Focus(0)).weight(2),
+            Choice::exact(Focus(1)).weight(2),
+            Choice::exact(ToggleSync).weight(3),
+            Choice::exact(ZoomIn).weight(5),
+            Choice::exact(ZoomOut).weight(2),
+            Choice::exact(Pan(1, 1)).weight(4),
+            Choice::exact(Pan(-80, 40)).weight(4),
+            Choice::exact(Pan(80, -40)).weight(4),
+            Choice::exact(ToggleNight).weight(3),
+            Choice::exact(SwapSides).weight(2),
+            Choice::exact(SetScale(0)).weight(1),
+            Choice::exact(SetScale(1)).weight(2),
+            Choice::exact(SetScale(2)).weight(2),
+            Choice::exact(SetScale(3)).weight(2),
+            Choice::exact(SetScale(4)).weight(1),
+            Choice::exact(SetRatio(0)).weight(2),
+            Choice::exact(SetRatio(1)).weight(2),
+            Choice::exact(SetRatio(2)).weight(2),
+            Choice::exact(SameDocSplit).weight(2),
+        ]
+    }
+    fn act(&self, w: &mut World<'_, usize>, action: SplitClipAction) -> Result<(), Failure> {
+        *w.state += 1;
+        w.send(HOST_SPLIT_CLIP, action);
+        Ok(())
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation)]
+    vec![Box::new(DesktopUi), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip)]
 }

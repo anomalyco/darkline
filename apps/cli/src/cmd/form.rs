@@ -538,17 +538,19 @@ fn fill(a: &FillArgs, g: &Global) -> Result<(), Fail> {
             set.push((f.field, value.clone()));
             named.push((name.clone(), value));
         }
-        let n = set.len();
-        let mut details = json!({"filled": n, "fields": seen});
+        // A field named twice is one field filled.
+        let mut details = json!({"filled": seen.len(), "fields": seen});
         if a.no_scripts || !reader_js::has_scripts(doc) {
             doc.apply(Op::SetFields { values: set }).map_err(Fail::from)?;
         } else {
             let options = reader_js::FillOptions { now_ms, seed: a.script_seed };
+            // Nothing is written unless every value is: a refused or dropped one fails the fill.
             let report = reader_js::fill(doc, &named, &options).map_err(|e| match e.code {
                 "validation_failed" => Fail::new("validation_failed", 1, e.to_string()).hint("correct the value, or pass --no-scripts to set it without validation"),
                 "invalid_argument" => Fail::usage(e.to_string()),
-                other => Fail::new(other, 6, e.to_string()),
+                other => Fail::new(other, 6, e.to_string()).hint("nothing was written; pass --no-scripts to set the values without the document's scripts"),
             })?;
+            details["filled"] = json!(report.filled.len());
             let report = report.json();
             details["values"] = report["filled"].clone();
             details["calculated"] = report["calculated"].clone();

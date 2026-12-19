@@ -56,6 +56,10 @@ impl GpuHost for App {
         }
     }
 
+    fn gpu_active_doc(&self) -> Option<u64> {
+        self.tab().and_then(|t| t.doc.as_ref()).map(Document::id)
+    }
+
     fn gpu_active_zoom_scale(&self) -> Option<(f32, f32)> {
         self.tab().map(|t| (t.view.layout.zoom, self.scale))
     }
