@@ -279,9 +279,9 @@ pub fn exit(s: &mut App, tx: &mut Tx) {
     }
     if from_fullscreen {
         match restore.unwrap_or_default() {
-            NonFullScreenPageMode::UseOutlines => crate::edit::show_panel(s, crate::edit::Panel::Outline),
-            NonFullScreenPageMode::UseThumbs => crate::edit::show_panel(s, crate::edit::Panel::Pages),
-            NonFullScreenPageMode::UseOC => crate::edit::show_panel(s, crate::edit::Panel::Layers),
+            NonFullScreenPageMode::UseOutlines => crate::edit::show_panel_transient(s, crate::edit::Panel::Outline),
+            NonFullScreenPageMode::UseThumbs => crate::edit::show_panel_transient(s, crate::edit::Panel::Pages),
+            NonFullScreenPageMode::UseOC => crate::edit::show_panel_transient(s, crate::edit::Panel::Layers),
             NonFullScreenPageMode::UseNone => {
                 s.sidebar = false;
                 crate::tiles::sync(s);

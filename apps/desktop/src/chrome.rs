@@ -1855,4 +1855,48 @@ mod tests {
         click(&mut rt, cx, cy);
         assert_eq!(rt.state.edit.ol.renaming, None, "clicking away must close bookmark rename");
     }
+
+    /// #476: a clicked outline entry used to stay highlighted wherever the reader went next.
+    #[test]
+    fn outline_highlight_follows_the_page_after_a_click() {
+        use crate::edit::bookmarks::target;
+        let mut app = test_app_with_outline();
+        // A second entry on page 2, after Chapter 2.
+        let t = app.tab_mut().unwrap();
+        t.outline.insert(2, crate::tab::OutlineRow { depth: 0, title: "Aside".into(), page: Some(1), top: None, open: true, action: None });
+        t.ov.rebuild(&t.outline, false);
+        crate::outline::activate(&mut app, 1);
+        assert_eq!(app.tab().unwrap().view.vis.current, 1);
+        assert_eq!(target(&app), Some(1), "the clicked entry stays picked on its page");
+        app.pan(0.0, 900.0);
+        assert_eq!(app.tab().unwrap().view.vis.current, 2);
+        assert_eq!(target(&app), Some(3), "scrolled to page 3, its entry is highlighted");
+        app.go_to_page(1, None);
+        assert_eq!(target(&app), Some(2), "back on page 2, the latest entry there");
+    }
+
+    /// #474: the sidebar's panel was forgotten across restarts and documents.
+    #[test]
+    fn sidebar_panel_kept_across_sessions_and_documents() {
+        use crate::edit::{sync_panel, Panel};
+        let mut app = test_app_with_outline();
+        crate::edit::show_panel(&mut app, Panel::Outline);
+        let json = serde_json::to_string(&app.session()).expect("session");
+        let saved: crate::session::Session = serde_json::from_str(&json).expect("session read back");
+        assert_eq!(saved.sidebar_panel, "outline");
+        let old: crate::session::Session = serde_json::from_str(r#"{"version":1,"active":0,"sidebar":true,"tabs":[]}"#).expect("an older session");
+        assert_eq!(old.sidebar_panel, "");
+
+        let mut app = test_app_with_outline();
+        crate::edit::restore_panel(&mut app, &saved.sidebar_panel);
+        // A document without an outline: Pages for now, the preference kept.
+        let outline = std::mem::take(&mut app.tab_mut().unwrap().outline);
+        app.tab_mut().unwrap().outline_loaded = true;
+        sync_panel(&mut app);
+        assert_eq!((app.edit.panel, app.edit.preferred_panel), (Panel::Pages, Panel::Outline));
+        // One with an outline again: Outline comes back.
+        app.tab_mut().unwrap().outline = outline;
+        sync_panel(&mut app);
+        assert_eq!(app.edit.panel, Panel::Outline);
+    }
 }

@@ -305,6 +305,7 @@ pub fn stop(s: &mut App) {
     s.compare = None;
     if s.edit.panel == crate::edit::Panel::Changes {
         s.edit.panel = crate::edit::Panel::Pages;
+        crate::edit::sync_panel(s);
     }
     s.mark_dirty();
 }

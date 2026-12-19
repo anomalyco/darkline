@@ -513,6 +513,7 @@ pub fn init_with(headless: bool) -> App {
     // the document on screen.
     if let Some(b) = boot {
         app.sidebar = b.sidebar;
+        crate::edit::restore_panel(&mut app, &b.sidebar_panel);
         app.recent = b.recent.clone();
         crate::recents::restore(&mut app, &b.recent_meta);
         app.folds = b.folds.clone();
@@ -557,6 +558,7 @@ pub fn init_with(headless: bool) -> App {
     let restored = if app.use_session() { app.dirs.as_ref().and_then(|d| session::load(d.state())).or_else(session::load_web) } else { None };
     if let Some(sess) = restored {
         app.sidebar = sess.sidebar;
+        crate::edit::restore_panel(&mut app, &sess.sidebar_panel);
         app.recent = sess.recent.clone();
         crate::recents::restore(&mut app, &sess.recent_meta);
         app.folds = sess.folds.clone();
@@ -833,6 +835,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // The other pane of a split, the same.
     changed |= crate::split::poll(s, tx);
     changed |= crate::compare::poll(s, tx);
+    crate::edit::bookmarks::reveal_active(s, tx);
     if s.landed.swap(false, Ordering::AcqRel) {
         changed |= tiles::sync(s);
     }
@@ -951,7 +954,9 @@ impl App {
             self.active = self.tabs.len() - 1;
             crate::split::left(self);
         }
+        crate::edit::bookmarks::clear_selection(self);
         self.start_open(id, path);
+        crate::edit::sync_panel(self);
         self.mark_dirty();
     }
 
@@ -979,10 +984,17 @@ impl App {
         let (viewport, scale, trace) = (self.viewport, self.scale, self.trace);
         let (id, result, ms) = match o {
             Opened::Outline { tab, rows } => {
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
+                // An edit or a reload since the open has already put the current outline in.
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && !t.outline_loaded) {
                     t.outline = rows;
+                    t.outline_loaded = true;
                 }
                 crate::outline::loaded(self, tab);
+                // A document without an outline gives the Outline panel up for Pages: its
+                // thumbnails are planned as show_panel's are.
+                if self.tab().is_some_and(|t| t.id == tab) && crate::edit::sync_panel(self) {
+                    tiles::sync(self);
+                }
                 return;
             }
             Opened::Sizes { tab, sizes } => {
@@ -1051,6 +1063,7 @@ impl App {
                 }
             }
         }
+        crate::edit::sync_panel(self);
         tiles::sync(self);
     }
 
@@ -1184,6 +1197,8 @@ impl App {
                 crate::split::left(self);
             }
             self.reveal_tab = true;
+            crate::edit::bookmarks::clear_selection(self);
+            crate::edit::sync_panel(self);
             tiles::let_go(self);
             self.search_open = false;
             self.goto_open = false;
@@ -1261,6 +1276,8 @@ impl App {
         if in_split {
             crate::split::arrange(self);
         }
+        crate::edit::bookmarks::clear_selection(self);
+        crate::edit::sync_panel(self);
         tiles::let_go(self);
         tiles::sync(self);
         self.mark_dirty();
@@ -1298,7 +1315,7 @@ impl App {
             return;
         }
         if self.dirs.is_none() {
-            session::save_web_ui(self.sidebar, self.sync_two, self.settings.page_id());
+            session::save_web_ui(self.sidebar, self.edit.preferred_panel.as_pref_str().into(), self.sync_two, self.settings.page_id());
             return;
         }
         if self.session_dirty.is_none() {
@@ -1340,6 +1357,7 @@ impl App {
             version: session::VERSION,
             active,
             sidebar: self.sidebar,
+            sidebar_panel: self.edit.preferred_panel.as_pref_str().into(),
             recent: self.recent.clone(),
             recent_meta: crate::recents::saved(self),
             folds: self.folds.clone(),
@@ -1605,6 +1623,7 @@ impl App {
         if let Some(tab) = self.tab_mut() {
             tab.view.go_to(page, top, viewport, scale);
         }
+        crate::edit::bookmarks::clear_selection(self);
         crate::split::moved(self);
         tiles::jumped(self);
         self.mark_dirty();
