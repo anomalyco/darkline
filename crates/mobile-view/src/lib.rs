@@ -441,10 +441,11 @@ impl MobileView {
         self.menu_target = None;
         self.menu_group = None;
     }
-    /// Whether the window is a tablet (iPad, Android at 600 dp and wider), by its short side or
-    /// the browser's tablet hint. Phones keep the one-document surface unchanged.
+    /// Enter the multi-document surface only on a known tablet or in wide landscape.
+    /// Keep open documents reachable after rotation or narrowing the browser window.
+    /// A phone temporarily enlarged to portrait dimensions stays single-document.
     pub fn tablet_mode(&self) -> bool {
-        self.tablet_hint || self.pages.len() > 1 || self.window[0].min(self.window[1]) >= 600.
+        self.tablet_hint || self.pages.len() > 1 || Self::tablet_landscape(self.window)
     }
     /// A tablet in landscape at least 840 points wide gets the side rail; narrower or taller
     /// windows fall back to the horizontal strip under the top bar.

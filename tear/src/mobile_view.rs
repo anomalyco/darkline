@@ -289,7 +289,10 @@ fn type_value(rt: &mut Window, words: &str) -> Result<(), String> {
 fn view_at(rt: &Window, x: f32, y: f32) -> Point {
     let z = rt.state.zoom();
     let s = rt.state.scroll();
-    Point::new(8. + x * z - s[0], 64. + y * z - s[1])
+    // A portrait tablet with multiple documents has one extra row above the page.
+    // Target the same word in the PDF regardless of which navigation chrome is present.
+    let header = if rt.find("tab-strip").is_some() { 112. } else { 64. };
+    Point::new(8. + x * z - s[0], header + y * z - s[1])
 }
 fn render_page(rt: &Window) -> Result<Vec<u8>, String> {
     let doc = rt.state.document().ok_or_else(|| "no document".to_string())?;
