@@ -5,6 +5,111 @@ use crate::object::dict::keys::{BITS_PER_COMPONENT, COLORS, COLUMNS, EARLY_CHANG
 use alloc::vec;
 use alloc::vec::Vec;
 
+// Patched: BrotliDecode filter (PDF 2.0, ISO/TS 32001) with PNG/TIFF predictors.
+pub(crate) mod brotli {
+    use super::{PredictorParams, apply_predictor};
+    use crate::object::Dict;
+    use alloc::boxed::Box;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use brotli_decompressor::{
+        Allocator, BrotliDecompressStream, BrotliResult, BrotliState, SliceWrapper,
+        SliceWrapperMut,
+    };
+
+    const CHUNK_SIZE: usize = 4096;
+
+    struct VecBuf<T>(Box<[T]>);
+
+    impl<T> Default for VecBuf<T> {
+        fn default() -> Self {
+            Self(Box::new([]))
+        }
+    }
+
+    impl<T> SliceWrapper<T> for VecBuf<T> {
+        fn slice(&self) -> &[T] {
+            &self.0
+        }
+    }
+
+    impl<T> SliceWrapperMut<T> for VecBuf<T> {
+        fn slice_mut(&mut self) -> &mut [T] {
+            &mut self.0
+        }
+    }
+
+    #[derive(Default)]
+    struct VecAlloc;
+
+    impl<T: Clone + Default> Allocator<T> for VecAlloc {
+        type AllocatedMemory = VecBuf<T>;
+
+        fn alloc_cell(&mut self, len: usize) -> VecBuf<T> {
+            VecBuf(vec![T::default(); len].into_boxed_slice())
+        }
+
+        fn free_cell(&mut self, _data: VecBuf<T>) {}
+    }
+
+    pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
+        let decoded = decompress(data)?;
+        let params = PredictorParams::from_params(params);
+        apply_predictor(decoded, &params)
+    }
+
+    fn decompress(data: &[u8]) -> Option<Vec<u8>> {
+        // Strict RFC 7932 decoding (`large_window = false`): caps the window at 16 MiB
+        // per ISO/TS 32001 and prevents giant ringbuffer allocations from crafted headers.
+        let mut state = BrotliState::new_strict(VecAlloc, VecAlloc, VecAlloc);
+        let max = crate::max_decoded_len();
+        let mut out = Vec::new();
+        let mut available_in = data.len();
+        let mut input_offset = 0;
+        let mut total_out = 0;
+        let mut buf = vec![0_u8; CHUNK_SIZE];
+
+        loop {
+            let remaining = max.saturating_sub(out.len());
+            if remaining == 0 {
+                return Some(out);
+            }
+            let chunk_len = remaining.min(buf.len());
+            let mut available_out = chunk_len;
+            let mut output_offset = 0;
+            let prev_in = input_offset;
+
+            let result = BrotliDecompressStream(
+                &mut available_in,
+                &mut input_offset,
+                data,
+                &mut available_out,
+                &mut output_offset,
+                &mut buf[..chunk_len],
+                &mut total_out,
+                &mut state,
+            );
+
+            if output_offset > 0 {
+                out.extend_from_slice(&buf[..output_offset]);
+            }
+
+            match result {
+                BrotliResult::ResultSuccess => return Some(out),
+                BrotliResult::NeedsMoreOutput => {
+                    if out.len() >= max {
+                        return Some(out);
+                    }
+                    if output_offset == 0 && input_offset == prev_in {
+                        return None;
+                    }
+                }
+                BrotliResult::NeedsMoreInput | BrotliResult::ResultFailure => return None,
+            }
+        }
+    }
+}
+
 pub(crate) mod flate {
     use super::*;
     use crate::filter::lzw_flate::{PredictorParams, apply_predictor};

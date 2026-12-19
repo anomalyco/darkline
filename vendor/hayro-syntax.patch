@@ -1,7 +1,36 @@
 diff -ruN a/Cargo.lock b/Cargo.lock
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -136,8 +136,6 @@
+@@ -20,6 +20,12 @@
+ ]
+ 
+ [[package]]
++name = "alloc-no-stdlib"
++version = "2.0.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
++
++[[package]]
+ name = "block-buffer"
+ version = "0.10.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -38,6 +44,15 @@
+ ]
+ 
+ [[package]]
++name = "brotli-decompressor"
++version = "5.0.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
++dependencies = [
++ "alloc-no-stdlib",
++]
++
++[[package]]
+ name = "cbc"
+ version = "0.1.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+@@ -136,8 +151,6 @@
  [[package]]
  name = "hayro-jbig2"
  version = "0.4.0"
@@ -10,7 +39,7 @@ diff -ruN a/Cargo.lock b/Cargo.lock
  dependencies = [
   "fearless_simd",
   "hayro-ccitt",
-@@ -146,8 +144,6 @@
+@@ -146,8 +159,6 @@
  [[package]]
  name = "hayro-jpeg2000"
  version = "0.5.0"
@@ -19,7 +48,15 @@ diff -ruN a/Cargo.lock b/Cargo.lock
  dependencies = [
   "fearless_simd",
  ]
-@@ -264,8 +260,6 @@
+@@ -157,6 +168,7 @@
+ version = "0.9.0"
+ dependencies = [
+  "aes",
++ "brotli-decompressor",
+  "cbc",
+  "flate2",
+  "hayro-ccitt",
+@@ -264,8 +276,6 @@
  [[package]]
  name = "zune-jpeg"
  version = "0.5.15"
@@ -31,7 +68,7 @@ diff -ruN a/Cargo.lock b/Cargo.lock
 diff -ruN a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -58,6 +58,11 @@
+@@ -58,10 +58,19 @@
  name = "hayro_syntax"
  path = "src/lib.rs"
  
@@ -43,7 +80,15 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  [[example]]
  name = "iterate"
  path = "examples/iterate.rs"
-@@ -74,11 +79,14 @@
+ 
++[dependencies.brotli-decompressor]
++version = "5"
++default-features = false
++
+ [dependencies.flate2]
+ version = "1"
+ features = ["zlib-rs"]
+@@ -74,11 +83,14 @@
  
  [dependencies.hayro-jbig2]
  version = "0.4.0"
@@ -58,7 +103,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  optional = true
  default-features = false
  
-@@ -97,6 +105,7 @@
+@@ -97,6 +109,7 @@
  
  [dependencies.zune-jpeg]
  version = "0.5"
@@ -930,7 +975,119 @@ diff -ruN a/src/filter/jpx.rs b/src/filter/jpx.rs
 diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 --- a/src/filter/lzw_flate.rs
 +++ b/src/filter/lzw_flate.rs
-@@ -15,14 +15,15 @@
+@@ -5,6 +5,111 @@
+ use alloc::vec;
+ use alloc::vec::Vec;
+ 
++// Patched: BrotliDecode filter (PDF 2.0, ISO/TS 32001) with PNG/TIFF predictors.
++pub(crate) mod brotli {
++    use super::{PredictorParams, apply_predictor};
++    use crate::object::Dict;
++    use alloc::boxed::Box;
++    use alloc::vec;
++    use alloc::vec::Vec;
++    use brotli_decompressor::{
++        Allocator, BrotliDecompressStream, BrotliResult, BrotliState, SliceWrapper,
++        SliceWrapperMut,
++    };
++
++    const CHUNK_SIZE: usize = 4096;
++
++    struct VecBuf<T>(Box<[T]>);
++
++    impl<T> Default for VecBuf<T> {
++        fn default() -> Self {
++            Self(Box::new([]))
++        }
++    }
++
++    impl<T> SliceWrapper<T> for VecBuf<T> {
++        fn slice(&self) -> &[T] {
++            &self.0
++        }
++    }
++
++    impl<T> SliceWrapperMut<T> for VecBuf<T> {
++        fn slice_mut(&mut self) -> &mut [T] {
++            &mut self.0
++        }
++    }
++
++    #[derive(Default)]
++    struct VecAlloc;
++
++    impl<T: Clone + Default> Allocator<T> for VecAlloc {
++        type AllocatedMemory = VecBuf<T>;
++
++        fn alloc_cell(&mut self, len: usize) -> VecBuf<T> {
++            VecBuf(vec![T::default(); len].into_boxed_slice())
++        }
++
++        fn free_cell(&mut self, _data: VecBuf<T>) {}
++    }
++
++    pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
++        let decoded = decompress(data)?;
++        let params = PredictorParams::from_params(params);
++        apply_predictor(decoded, &params)
++    }
++
++    fn decompress(data: &[u8]) -> Option<Vec<u8>> {
++        // Strict RFC 7932 decoding (`large_window = false`): caps the window at 16 MiB
++        // per ISO/TS 32001 and prevents giant ringbuffer allocations from crafted headers.
++        let mut state = BrotliState::new_strict(VecAlloc, VecAlloc, VecAlloc);
++        let max = crate::max_decoded_len();
++        let mut out = Vec::new();
++        let mut available_in = data.len();
++        let mut input_offset = 0;
++        let mut total_out = 0;
++        let mut buf = vec![0_u8; CHUNK_SIZE];
++
++        loop {
++            let remaining = max.saturating_sub(out.len());
++            if remaining == 0 {
++                return Some(out);
++            }
++            let chunk_len = remaining.min(buf.len());
++            let mut available_out = chunk_len;
++            let mut output_offset = 0;
++            let prev_in = input_offset;
++
++            let result = BrotliDecompressStream(
++                &mut available_in,
++                &mut input_offset,
++                data,
++                &mut available_out,
++                &mut output_offset,
++                &mut buf[..chunk_len],
++                &mut total_out,
++                &mut state,
++            );
++
++            if output_offset > 0 {
++                out.extend_from_slice(&buf[..output_offset]);
++            }
++
++            match result {
++                BrotliResult::ResultSuccess => return Some(out),
++                BrotliResult::NeedsMoreOutput => {
++                    if out.len() >= max {
++                        return Some(out);
++                    }
++                    if output_offset == 0 && input_offset == prev_in {
++                        return None;
++                    }
++                }
++                BrotliResult::NeedsMoreInput | BrotliResult::ResultFailure => return None,
++            }
++        }
++    }
++}
++
+ pub(crate) mod flate {
+     use super::*;
+     use crate::filter::lzw_flate::{PredictorParams, apply_predictor};
+@@ -15,14 +120,15 @@
          use flate2::read::{DeflateDecoder, ZlibDecoder};
          use std::io::Read;
  
@@ -948,7 +1105,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -91,9 +92,12 @@
+@@ -91,9 +197,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -962,7 +1119,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +580,14 @@
+@@ -576,8 +685,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -977,7 +1134,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +711,16 @@
+@@ -701,12 +816,16 @@
  }
  
  impl PredictorParams {
@@ -998,7 +1155,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +754,37 @@
+@@ -740,26 +859,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -1042,7 +1199,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +803,14 @@
+@@ -778,10 +908,14 @@
                  );
              }
  
@@ -1058,6 +1215,36 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut writer = BitWriter::new(&mut out, bit_size)?;
  
              for in_row in data.chunks_exact(total_row_len) {
+diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
+--- a/src/filter/mod.rs
++++ b/src/filter/mod.rs
+@@ -31,6 +31,8 @@
+     LzwDecode,
+     /// DEFLATE compression (zlib/gzip).
+     FlateDecode,
++    /// Brotli compression (PDF 2.0, ISO/TS 32001).
++    BrotliDecode,
+     /// Run-length encoding compression.
+     RunLengthDecode,
+     /// CCITT Group 3 or Group 4 fax compression.
+@@ -52,6 +54,7 @@
+             ASCII85_DECODE | ASCII85_DECODE_ABBREVIATION => Some(Self::Ascii85Decode),
+             LZW_DECODE | LZW_DECODE_ABBREVIATION => Some(Self::LzwDecode),
+             FLATE_DECODE | FLATE_DECODE_ABBREVIATION => Some(Self::FlateDecode),
++            BROTLI_DECODE => Some(Self::BrotliDecode),
+             RUN_LENGTH_DECODE | RUN_LENGTH_DECODE_ABBREVIATION => Some(Self::RunLengthDecode),
+             CCITTFAX_DECODE | CCITTFAX_DECODE_ABBREVIATION => Some(Self::CcittFaxDecode),
+             JBIG2_DECODE => Some(Self::Jbig2Decode),
+@@ -84,6 +87,9 @@
+             Self::FlateDecode => lzw_flate::flate::decode(data, params)
+                 .map(FilterResult::from_data)
+                 .ok_or(DecodeFailure::StreamDecode),
++            Self::BrotliDecode => lzw_flate::brotli::decode(data, params)
++                .map(FilterResult::from_data)
++                .ok_or(DecodeFailure::StreamDecode),
+             #[cfg(feature = "images")]
+             Self::DctDecode => {
+                 dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
 diff -ruN a/src/filter/run_length.rs b/src/filter/run_length.rs
 --- a/src/filter/run_length.rs
 +++ b/src/filter/run_length.rs
@@ -1158,7 +1345,15 @@ diff -ruN a/src/object/dict.rs b/src/object/dict.rs
      key!(AUTHOR, b"Author");
      key!(AVG_WIDTH, b"AvgWidth");
  
-@@ -573,6 +574,8 @@
+@@ -442,6 +443,7 @@
+     key!(BORDER, b"Border");
+     key!(BOUNDS, b"Bounds");
+     key!(BPC, b"BPC");
++    key!(BROTLI_DECODE, b"BrotliDecode");
+     key!(BS, b"BS");
+     key!(BTN, b"Btn");
+     key!(BYTERANGE, b"ByteRange");
+@@ -573,6 +575,8 @@
      key!(E, b"E");
      key!(EARLY_CHANGE, b"EarlyChange");
      key!(EF, b"EF");
@@ -1827,7 +2022,28 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
  use crate::xref::{XRef, XRefError, fallback, root_xref};
  
  pub use crate::crypto::DecryptionError;
-@@ -68,6 +69,49 @@
+@@ -49,12 +50,14 @@
+         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
+         let xref = match root_xref(data.clone(), password) {
+             Ok(x) => x,
+-            Err(e) => match e {
+-                XRefError::Unknown => {
+-                    fallback(data.clone(), password).ok_or(LoadPdfError::Invalid)?
+-                }
+-                XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
+-            },
++            Err(XRefError::Unknown) => {
++                // Patched: preserve encryption errors found while rebuilding a damaged xref.
++                fallback(data.clone(), password).map_err(|e| match e {
++                    XRefError::Unknown => LoadPdfError::Invalid,
++                    XRefError::Encryption(e) => LoadPdfError::Decryption(e),
++                })?
++            }
++            Err(XRefError::Encryption(e)) => return Err(LoadPdfError::Decryption(e)),
+         };
+         let xref = Arc::new(xref);
+ 
+@@ -68,6 +71,49 @@
          })
      }
  
@@ -1877,7 +2093,7 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
      /// Return the number of objects present in the PDF file.
      pub fn len(&self) -> usize {
          self.xref.len()
-@@ -169,7 +213,11 @@
+@@ -169,7 +215,11 @@
  
      #[test]
      fn pdf_version_header() {
@@ -1890,7 +2106,7 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
          let pdf = Pdf::new(data).unwrap();
  
          assert_eq!(pdf.version(), PdfVersion::Pdf17);
-@@ -177,7 +225,11 @@
+@@ -177,7 +227,11 @@
  
      #[test]
      fn pdf_version_catalog() {
@@ -2072,7 +2288,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  use crate::trivia::is_white_space_character;
  use crate::util::findr_needle;
  use crate::{PdfData, object};
-@@ -45,13 +45,22 @@
+@@ -45,143 +45,132 @@
      let trailer =
          populate_xref_impl(data.as_ref(), xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
  
@@ -2097,7 +2313,41 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  /// Try to manually parse the PDF to build an xref table and trailer dictionary.
-@@ -71,7 +80,7 @@
+-pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Option<XRef> {
+-    let (xref_map, xref_input) = fallback_xref_map(&data, password);
++pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
++    let (xref_map, xref_input) = fallback_xref_map(&data, password)?;
+ 
+     if let Some(xref_input) = xref_input {
+-        XRef::new(data.clone(), xref_map, xref_input, true, password).ok()
++        XRef::new(data.clone(), xref_map, xref_input, true, password)
+     } else {
+-        None
++        Err(XRefError::Unknown)
+     }
+ }
+ 
+-fn fallback_xref_map<'a>(data: &'a PdfData, password: &[u8]) -> (XrefMap, Option<XRefInput<'a>>) {
+-    fallback_xref_map_inner(data, ReaderContext::dummy(), true, password)
++#[derive(Debug, Copy, Clone)]
++enum FallbackInput {
++    TrailerRange(usize, usize),
++    RootRef(ObjectIdentifier),
++}
++
++fn fallback_xref_map<'a>(
++    data: &'a PdfData,
++    password: &[u8],
++) -> Result<(XrefMap, Option<XRefInput<'a>>), XRefError> {
++    let (map, input) = fallback_xref_map_inner(data, ReaderContext::dummy(), true, password)?;
++    let input = input.map(|i| match i {
++        FallbackInput::TrailerRange(start, end) => {
++            XRefInput::TrailerDictData(&data.as_ref()[start..end])
++        }
++        FallbackInput::RootRef(root_ref) => XRefInput::RootRef(root_ref),
++    });
++    Ok((map, input))
+ }
  
  fn fallback_xref_map_inner<'a>(
      data: &'a PdfData,
@@ -2105,8 +2355,9 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +    dummy_ctx: ReaderContext<'a>,
      recurse: bool,
      password: &[u8],
- ) -> (XrefMap, Option<XRefInput<'a>>) {
-@@ -79,101 +88,58 @@
+-) -> (XrefMap, Option<XRefInput<'a>>) {
++) -> Result<(XrefMap, Option<FallbackInput>), XRefError> {
+     let mut xref_map = FxHashMap::default();
      let mut trailer_dicts = vec![];
      let mut root_ref = None;
  
@@ -2210,7 +2461,10 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 -                                        id,
 -                                        EntryType::ObjStream(last_obj_num.obj_number, idx as u32),
 -                                    );
-+                ScanEvent::Trailer(dict) => trailer_dicts.push(dict),
++                ScanEvent::Trailer(dict) => {
++                    let end = pos + dict.data().len();
++                    trailer_dicts.push((pos, end, dict));
++                }
 +                ScanEvent::Catalog => root_ref = last_obj_num,
 +                ScanEvent::ObjStm(entries) => {
 +                    let Some(last_obj_num) = last_obj_num else { continue };
@@ -2252,7 +2506,127 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  
      // Try to choose the right trailer dict by doing basic validation.
-@@ -268,6 +234,66 @@
+     let mut trailer_dict = None;
++    // Patched: an encrypted trailer whose `/Root` lives inside an encrypted object stream cannot
++    // be validated before decryption; remember the latest such candidate for the decrypting pass.
++    let mut encrypted_candidate = None;
+ 
+-    for dict in trailer_dicts {
++    for (start, end, dict) in trailer_dicts {
+         if let Some(root_id) = dict.get_raw::<Dict<'_>>(ROOT) {
+             let check = |dict: &Dict<'_>| -> bool { dict.contains_key(PAGES) };
++            let mut matched = false;
+ 
+             match root_id {
+                 MaybeRef::Ref(r) => match xref_map.get(&r.into()) {
+@@ -195,7 +184,7 @@
+                                 check(&obj)
+                             }
+                         {
+-                            trailer_dict = Some(dict);
++                            matched = true;
+                         }
+                     }
+                     Some(EntryType::ObjStream(obj_num, idx)) => {
+@@ -217,57 +206,142 @@
+                                     }
+                                 }
+                             {
+-                                trailer_dict = Some(dict);
++                                matched = true;
+                             }
+                         }
+                     }
++                    None if recurse && dict.contains_key(ENCRYPT) => {
++                        let encrypt_present = match dict.get_raw::<Dict<'_>>(ENCRYPT) {
++                            Some(MaybeRef::NotRef(_)) => true,
++                            Some(MaybeRef::Ref(er)) => xref_map.contains_key(&er.into()),
++                            None => false,
++                        };
++                        if encrypt_present {
++                            encrypted_candidate = Some((start, end, dict.clone()));
++                        }
++                    }
+                     _ => {}
+                 },
+                 MaybeRef::NotRef(d) => {
+                     if check(&d) {
+-                        trailer_dict = Some(dict);
++                        matched = true;
+                     }
+                 }
+             }
++
++            if matched {
++                trailer_dict = Some((start, end, dict));
++                encrypted_candidate = None;
++            }
+         }
+     }
+ 
+-    let has_encryption = trailer_dict
++    let enc_trailer_data = encrypted_candidate
+         .as_ref()
+-        .is_some_and(|t| t.contains_key(ENCRYPT));
++        .map(|(_, _, d)| d.data())
++        .or_else(|| {
++            trailer_dict
++                .as_ref()
++                .filter(|(_, _, t)| t.contains_key(ENCRYPT))
++                .map(|(_, _, t)| t.data())
++        });
+ 
+-    if has_encryption && recurse {
++    if let Some(enc_trailer_data) = enc_trailer_data
++        && recurse
++    {
+         // The problem is that in this case, we have used a dummy reader context which does not have
+         // a decryptor. Therefore, we were unable to decrypt any of the object streams and missed
+         // all objects that are inside of such a stream. Therefore, we need to redo the process
+         // using a `ReaderContext` that does have the ability to decrypt.
+-        if let Ok(xref) = XRef::new(
+-            data.clone(),
+-            xref_map.clone(),
+-            XRefInput::TrailerDictData(trailer_dict.as_ref().map(|d| d.data()).unwrap()),
+-            true,
+-            password,
+-        ) {
+-            let ctx = ReaderContext::new(&xref, false);
+-            let (patched_map, _) = fallback_xref_map_inner(data, ctx, false, password);
+-            xref_map = patched_map;
++        match XRef::new_decryptor_only(data.clone(), xref_map.clone(), enc_trailer_data, password) {
++            Ok(xref) => {
++                let ctx = ReaderContext::new(&xref, false);
++                let (patched_map, patched_input) =
++                    fallback_xref_map_inner(data, ctx, false, password)?;
++                if encrypted_candidate.is_some() {
++                    if patched_input.is_some() {
++                        return Ok((patched_map, patched_input));
++                    }
++                } else {
++                    xref_map = patched_map;
++                }
++            }
++            Err(XRefError::Encryption(e)) => return Err(XRefError::Encryption(e)),
++            Err(XRefError::Unknown) => {}
+         }
+     }
+ 
+-    if let Some(trailer_dict_data) = trailer_dict.map(|d| d.data()) {
+-        (
+-            xref_map,
+-            Some(XRefInput::TrailerDictData(trailer_dict_data)),
+-        )
++    if let Some((start, end, _)) = trailer_dict {
++        Ok((xref_map, Some(FallbackInput::TrailerRange(start, end))))
+     } else if let Some(root_ref) = root_ref {
+-        (xref_map, Some(XRefInput::RootRef(root_ref)))
++        Ok((xref_map, Some(FallbackInput::RootRef(root_ref))))
+     } else {
+-        (xref_map, None)
++        Ok((xref_map, None))
+     }
+ }
  
  const DUMMY_XREF: XRef = XRef(Inner::Dummy);
  
@@ -2319,7 +2693,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  /// An xref table.
  #[derive(Debug, Clone)]
  pub struct XRef(Inner);
-@@ -288,18 +314,21 @@
+@@ -288,18 +362,21 @@
          let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
              data: Arc::new(Data::new(data)),
              map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
@@ -2342,16 +2716,19 @@ diff -ruN a/src/xref.rs b/src/xref.rs
              match input {
                  XRefInput::TrailerDictData(trailer_dict_data) => {
                      let mut r = Reader::new(trailer_dict_data);
-@@ -310,7 +339,7 @@
+@@ -308,9 +385,9 @@
+                         .read_with_context::<Dict<'_>>(&ReaderContext::new(&xref, false))
+                         .ok_or(XRefError::Unknown)?;
  
-                     get_decryptor(&trailer_dict, password)?
+-                    get_decryptor(&trailer_dict, password)?
++                    get_decryptor(&trailer_dict, password, repaired)?
                  }
 -                XRefInput::RootRef(_) => Decryptor::None,
 +                XRefInput::RootRef(_) => (Decryptor::None, None),
              }
          };
  
-@@ -319,6 +348,7 @@
+@@ -319,6 +396,7 @@
              Inner::Some(r) => {
                  let mutable = Arc::make_mut(r);
                  mutable.decryptor = Arc::new(decryptor.clone());
@@ -2359,7 +2736,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
              }
          }
  
-@@ -372,6 +402,7 @@
+@@ -372,6 +450,7 @@
                  let mutable = Arc::make_mut(r);
                  mutable.trailer_data = trailer_data;
                  mutable.decryptor = Arc::new(decryptor);
@@ -2367,7 +2744,56 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                  mutable.has_ocgs = has_ocgs;
                  mutable.metadata = Arc::new(metadata);
              }
-@@ -384,6 +415,29 @@
+@@ -380,10 +459,78 @@
+         Ok(xref)
+     }
+ 
++    /// Patched: build an `XRef` with only the decryptor initialized from a candidate trailer
++    /// dictionary, so fallback scanning can decrypt object streams even when `/Root` itself is
++    /// inside an encrypted object stream.
++    fn new_decryptor_only(
++        data: PdfData,
++        xref_map: XrefMap,
++        trailer_dict_data: &[u8],
++        password: &[u8],
++    ) -> Result<Self, XRefError> {
++        let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
++            data: Arc::new(Data::new(data)),
++            map: Arc::new(RwLock::new(MapRepr {
++                xref_map,
++                repaired: true,
++            })),
++            noted: Arc::new(Noted::default()),
++            decryptor: Arc::new(Decryptor::None),
++            permissions: None,
++            has_ocgs: false,
++            metadata: Arc::new(Metadata::default()),
++            trailer_data: TrailerData::dummy(),
++            password: password.to_vec(),
++            overlay: None,
++        })));
++
++        let (decryptor, permissions) = {
++            let mut r = Reader::new(trailer_dict_data);
++            let trailer_dict = r
++                .read_with_context::<Dict<'_>>(&ReaderContext::new(&xref, false))
++                .ok_or(XRefError::Unknown)?;
++            get_decryptor(&trailer_dict, password, true)?
++        };
++
++        match &mut xref.0 {
++            Inner::Dummy => unreachable!(),
++            Inner::Some(r) => {
++                let mutable = Arc::make_mut(r);
++                mutable.decryptor = Arc::new(decryptor);
++                mutable.permissions = permissions;
++            }
++        }
++
++        Ok(xref)
++    }
++
+     pub(crate) fn dummy() -> &'static Self {
          &DUMMY_XREF
      }
  
@@ -2397,7 +2823,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn len(&self) -> usize {
          match &self.0 {
              Inner::Dummy => 0,
-@@ -391,6 +445,82 @@
+@@ -391,6 +538,82 @@
          }
      }
  
@@ -2480,7 +2906,19 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn trailer_data(&self) -> &TrailerData {
          match &self.0 {
              Inner::Dummy => unreachable!(),
-@@ -532,6 +662,26 @@
+@@ -476,8 +699,9 @@
+             return;
+         }
+ 
+-        let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password);
+-        locked.xref_map = xref_map;
++        if let Ok((xref_map, _)) = fallback_xref_map(r.data.get(), &r.password) {
++            locked.xref_map = xref_map;
++        }
+         locked.repaired = true;
+     }
+ 
+@@ -532,6 +756,26 @@
              return None;
          };
  
@@ -2507,7 +2945,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          // The flag must describe the map this entry came from.
          let (entry, was_repaired) = {
              let locked = repr.map.get();
-@@ -568,7 +718,10 @@
+@@ -568,7 +812,10 @@
                  // Generation number is implicitly 0.
                  let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num, 0);
  
@@ -2519,7 +2957,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                      return None;
                  }
  
-@@ -583,7 +736,10 @@
+@@ -583,7 +830,10 @@
  
                  ctx.parent_chain_push(id);
  
@@ -2531,7 +2969,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
                  if object_stream.obj_number(index) == Some(id.obj_number) {
                      return object_stream.get(index, &ctx);
-@@ -683,11 +839,15 @@
+@@ -683,11 +933,15 @@
  struct SomeRepr {
      data: Arc<Data>,
      map: Arc<RwLock<MapRepr>>,
@@ -2547,7 +2985,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  #[derive(Debug, Clone)]
-@@ -741,6 +901,159 @@
+@@ -741,6 +995,159 @@
      populate_xref_impl_inner(data, pos, xref_map, &mut visited)
  }
  
@@ -2707,7 +3145,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  /// Maximum number of allowed xref `Prev` pointers before we abort.
  const MAX_XREF_CHAIN_DEPTH: usize = 256;
  
-@@ -821,6 +1134,11 @@
+@@ -821,6 +1228,11 @@
          populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
      }
  
@@ -2719,7 +3157,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
          reader.skip_white_spaces();
  
-@@ -862,6 +1180,7 @@
+@@ -862,6 +1274,7 @@
      }
  
      let size = stream.dict().get::<u32>(SIZE)?;
@@ -2727,7 +3165,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
      let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
  
-@@ -1012,7 +1331,10 @@
+@@ -1012,7 +1425,11 @@
      reader.read_with_context::<Dict<'_>>(ctx)
  }
  
@@ -2735,11 +3173,12 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +fn get_decryptor(
 +    trailer_dict: &Dict<'_>,
 +    password: &[u8],
++    repaired: bool,
 +) -> Result<(Decryptor, Option<u32>), XRefError> {
      if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
          let id = if let Some(id) = trailer_dict
              .get::<Array<'_>>(ID)
-@@ -1024,9 +1346,11 @@
+@@ -1024,9 +1441,17 @@
              vec![]
          };
  
@@ -2747,6 +3186,12 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +        get(&encryption_dict, &id, password)
 +            .map(|d| (d, crate::crypto::permissions(&encryption_dict)))
 +            .map_err(XRefError::Encryption)
++    } else if !repaired
++        && matches!(trailer_dict.get_raw::<Dict<'_>>(ENCRYPT), Some(MaybeRef::Ref(_)))
++    {
++        // Patched: an unresolvable indirect `/Encrypt` in a non-repaired xref means the xref
++        // table may be damaged/incomplete; trigger fallback scanning before assuming unencrypted.
++        Err(XRefError::Unknown)
      } else {
 -        Ok(Decryptor::None)
 +        Ok((Decryptor::None, None))

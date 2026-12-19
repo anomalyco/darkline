@@ -84,6 +84,40 @@ diff -ruN a/src/context.rs b/src/context.rs
              let root_ref = xref.root_id();
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
+diff -ruN a/src/device.rs b/src/device.rs
+--- a/src/device.rs
++++ b/src/device.rs
+@@ -25,6 +25,30 @@
+         mask: Option<SoftMask<'a>>,
+         blend_mode: BlendMode,
+     );
++    /// Push a form XObject's transparency group with its `/I` (isolated) and `/K` (knockout)
++    /// flags. Patched: hayro pushed every group the same way; a device that draws them all
++    /// isolated and non-knockout keeps this default.
++    fn push_group(
++        &mut self,
++        opacity: f32,
++        mask: Option<SoftMask<'a>>,
++        blend_mode: BlendMode,
++        _isolated: bool,
++        _knockout: bool,
++    ) {
++        self.push_transparency_group(opacity, mask, blend_mode);
++    }
++    /// Whether what's drawn next is an element of a knockout group, which first clears what the
++    /// group's earlier elements left under its shape. A caller drawing a group or an image as
++    /// one element draws it once between `push_knockout_shape` and `pop_knockout_shape` (its
++    /// shape: what's cleared), then as usual.
++    fn knocks_out(&self) -> bool {
++        false
++    }
++    /// Begin drawing an element's shape (see `knocks_out`).
++    fn push_knockout_shape(&mut self) {}
++    /// End drawing an element's shape: clear the group under it.
++    fn pop_knockout_shape(&mut self) {}
+     /// Draw a run of positioned glyphs.
+     fn draw_glyph_run(
+         &mut self,
 diff -ruN a/src/font/mod.rs b/src/font/mod.rs
 --- a/src/font/mod.rs
 +++ b/src/font/mod.rs
@@ -1363,7 +1397,23 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -573,17 +739,23 @@
+@@ -556,13 +722,14 @@
+             TypedInstruction::EndText(_) => {
+                 let has_outline = context.text_state().clip_paths.segments().next().is_some();
+ 
+-                if has_outline {
++                if has_outline || context.text_state().clip_shown {
+                     let clip_path = context.ctm() * context.text_state().clip_paths.clone();
+ 
+                     context.push_clip_path(clip_path, FillRule::NonZero, device);
+                 }
+ 
+                 context.text_state_mut().clip_paths.truncate(0);
++                context.text_state_mut().clip_shown = false;
+             }
+             TypedInstruction::TextFont(t) => {
+                 let name = t.0;
+@@ -573,17 +740,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -1389,7 +1439,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -754,4 +926,7 @@
+@@ -754,4 +927,7 @@
      while context.num_states() > num_states {
          context.restore_state(device);
      }
@@ -1410,7 +1460,19 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
      pub(crate) font_size: f32,
      pub(crate) rise: f32,
      pub(crate) render_mode: TextRenderingMode,
-@@ -226,6 +229,7 @@
+@@ -137,6 +140,11 @@
+     // When setting the text rendering mode to `clip`, the glyphs should instead be collected
+     // as paths and then applied as 1 single clip path. This field stores those clip paths.
+     pub(crate) clip_paths: BezPath,
++    /// Patched: whether a clipping mode showed a glyph with an outline (even an empty one).
++    /// Then `ET` clips to `clip_paths` however empty: a run of glyphs that drew nothing (spaces,
++    /// a recursive composite glyph) clips everything away; the clip was dropped and the fill
++    /// after it covered the whole page.
++    pub(crate) clip_shown: bool,
+ }
+ 
+ impl<'a> TextState<'a> {
+@@ -226,6 +234,7 @@
              horizontal_scaling: 100.0,
              leading: 0.0,
              font: None,
@@ -1418,7 +1480,15 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
              // Not in the specification, but we just define it so we don't need to use an option.
              font_size: 1.0,
              render_mode: TextRenderingMode::default(),
-@@ -367,6 +371,7 @@
+@@ -233,6 +242,7 @@
+             text_line_matrix: Affine::IDENTITY,
+             rise: 0.0,
+             clip_paths: BezPath::default(),
++            clip_shown: false,
+         }
+     }
+ }
+@@ -367,6 +377,7 @@
              let font = context.resolve_font(&font_dict);
              context.text_state_mut().font_size = size;
              context.text_state_mut().font = font;
@@ -1446,6 +1516,15 @@ diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
          };
  
          let clip_path = if matches!(
+@@ -146,6 +147,8 @@
+     };
+ 
+     if let Some(clip_path) = clip_path {
++        let shown = ctx.glyph_scratch.iter().any(|g| matches!(&**g, Glyph::Outline(_)));
++        ctx.text_state_mut().clip_shown |= shown;
+         ctx.text_state_mut().clip_paths.extend(clip_path);
+     }
+ 
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
@@ -2077,6 +2156,20 @@ diff -ruN a/src/types.rs b/src/types.rs
      /// Return the underlying stream object.
      ///
      /// This allows you to get access to the raw encoded image data, without doing any decoding.
+@@ -101,6 +117,13 @@
+         self.0.stream()
+     }
+ 
++    /// Patched: whether what `with_rgba` gives depends only on the image object and the target
++    /// size (`cache_key` and the size key it), so a device can keep it for another draw: no
++    /// transfer function from the graphics state, and not an inline image.
++    pub fn reusable(&self) -> bool {
++        self.0.transfer_function.is_none() && self.0.stream.dict().obj_id().is_some()
++    }
++
+     // These are hidden since clients are supposed to call get the
+     // width/height from `LumaData` instead.
+     #[doc(hidden)]
 diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 --- a/src/x_object/decode/image.rs
 +++ b/src/x_object/decode/image.rs
@@ -2574,7 +2667,35 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
 diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 --- a/src/x_object/form.rs
 +++ b/src/x_object/form.rs
-@@ -57,11 +57,13 @@
+@@ -15,6 +15,8 @@
+     pub(crate) matrix: Affine,
+     pub(crate) bbox: [f32; 4],
+     is_transparency_group: bool,
++    isolated: bool,
++    knockout: bool,
+     pub(crate) dict: Dict<'a>,
+     pub(crate) resources: Option<Resources<'a>>,
+ }
+@@ -31,12 +33,17 @@
+                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+         );
+         let bbox = dict.get::<[f32; 4]>(BBOX)?;
+-        let is_transparency_group = dict.get::<Dict<'_>>(GROUP).is_some();
++        let group = dict.get::<Dict<'_>>(GROUP);
++        let is_transparency_group = group.is_some();
++        let flag = |key| group.as_ref().and_then(|g| g.get::<bool>(key)).unwrap_or(false);
++        let (isolated, knockout) = (flag(I), flag(K));
+ 
+         Some(Self {
+             decoded,
+             matrix,
+             is_transparency_group,
++            isolated,
++            knockout,
+             bbox,
+             dict: dict.clone(),
+             resources,
+@@ -57,15 +64,37 @@
              return;
          }
  
@@ -2592,22 +2713,82 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
              context.end_nested_interpretation();
              return;
          }
-@@ -112,10 +114,7 @@
+ 
++        // A group in a knockout group is one element: its shape clears the group first.
++        if self.is_transparency_group && device.knocks_out() {
++            let shape_scope = context.ocg_state.push_scope();
++            device.push_knockout_shape();
++            self.draw_content(resources, context, device);
++            device.pop_knockout_shape();
++            context.ocg_state.pop_scope(shape_scope);
++        }
++        self.draw_content(resources, context, device);
++
++        context.ocg_state.pop_scope(ocg_scope);
++        context.end_nested_interpretation();
++    }
++
++    fn draw_content(
++        &self,
++        resources: &Resources<'a>,
++        context: &mut Context<'a>,
++        device: &mut impl Device<'a>,
++    ) {
+         let iter = TypedIter::new(self.decoded.as_ref());
+ 
+         context.path_mut().truncate(0);
+@@ -74,10 +103,12 @@
+         context.push_root_transform();
+ 
+         if self.is_transparency_group {
+-            device.push_transparency_group(
++            device.push_group(
+                 context.fill_paint().alpha,
+                 std::mem::take(&mut context.compositing_mut().soft_mask),
+                 std::mem::take(&mut context.compositing_mut().blend_mode),
++                self.isolated,
++                self.knockout,
+             );
+ 
+             context.fill_paint_mut().alpha = 1.0;
+@@ -111,11 +142,5 @@
+ 
          context.pop_root_transform();
          context.restore_state(device);
- 
+-
 -        if has_oc {
 -            context.ocg_state.end_marked_content();
 -        }
 -
-+        context.ocg_state.pop_scope(ocg_scope);
-         context.end_nested_interpretation();
+-        context.end_nested_interpretation();
      }
  }
 diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
 --- a/src/x_object/image.rs
 +++ b/src/x_object/image.rs
-@@ -133,11 +133,13 @@
+@@ -2,14 +2,18 @@
+ use super::xobject_oc;
+ use crate::WarningSinkFn;
+ use crate::cache::Cache;
+-use crate::color::ColorSpace;
++use crate::color::{Color, ColorSpace};
+ use crate::context::Context;
+ use crate::device::Device;
+ use crate::interpret::state::ActiveTransferFunction;
+-use crate::{BlendMode, CacheKey, Image, ImageDrawProps, RasterImage, StencilImage};
++use crate::{
++    BlendMode, CacheKey, DrawMode, DrawProps, FillRule, Image, ImageDrawProps, Paint,
++    RasterImage, StencilImage,
++};
+ use hayro_syntax::object::dict::keys::*;
+ use hayro_syntax::object::{Name, Object, Stream};
+-use kurbo::Affine;
++use kurbo::{Affine, Rect, Shape};
++use smallvec::smallvec;
+ 
+ #[derive(Clone)]
+ pub(crate) struct ImageXObject<'a> {
+@@ -133,11 +137,13 @@
              return;
          }
  
@@ -2625,14 +2806,55 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
              return;
          }
  
-@@ -196,17 +198,19 @@
+@@ -155,8 +161,38 @@
+         ]));
+         let transform = context.ctm();
  
++        // An image in a knockout group is one element: its shape clears the group first. A raster
++        // image's shape is its square (a soft mask is opacity, not shape); an explicit mask's or
++        // a stencil's set pixels are theirs.
++        if device.knocks_out() {
++            device.push_knockout_shape();
++            if self.kind.is_mask() || self.stream.dict().contains_key(MASK) {
++                self.draw_image(context, device, transform);
++            } else {
++                let black = Color::new(ColorSpace::device_gray(), smallvec![0.0], 1.0);
++                let props = DrawProps {
++                    transform,
++                    paint: Paint::Color(black),
++                    soft_mask: None,
++                    blend_mode: BlendMode::default(),
++                };
++                let square = Rect::new(0.0, 0.0, width, height).to_path(0.1);
++                device.draw_path(&square, props, &DrawMode::Fill(FillRule::NonZero));
++            }
++            device.pop_knockout_shape();
++        }
++        self.draw_image(context, device, transform);
++
++        context.restore_state(device);
++
++        context.ocg_state.pop_scope(ocg_scope);
++    }
++
++    /// The image in a group of its own: the fill alpha, soft mask and blend mode its draw has.
++    fn draw_image<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>, transform: Affine) {
+         let has_alpha = self.has_mask();
+ 
++        context.save_state();
+         let mut soft_mask = std::mem::take(&mut context.compositing_mut().soft_mask);
+         let blend_mode = std::mem::take(&mut context.compositing_mut().blend_mode);
+ 
+@@ -193,20 +229,19 @@
+             },
+         );
+         device.pop_transparency_group();
+-
          context.restore_state(device);
- 
+-
 -        if has_oc {
 -            context.ocg_state.end_marked_content();
 -        }
-+        context.ocg_state.pop_scope(ocg_scope);
      }
  
 -    pub(crate) fn decoded_mask(&self, target_dimension: Option<(u32, u32)>) -> Option<DecodedMask> {

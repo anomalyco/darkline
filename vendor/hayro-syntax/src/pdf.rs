@@ -50,12 +50,14 @@ impl Pdf {
         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
         let xref = match root_xref(data.clone(), password) {
             Ok(x) => x,
-            Err(e) => match e {
-                XRefError::Unknown => {
-                    fallback(data.clone(), password).ok_or(LoadPdfError::Invalid)?
-                }
-                XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
-            },
+            Err(XRefError::Unknown) => {
+                // Patched: preserve encryption errors found while rebuilding a damaged xref.
+                fallback(data.clone(), password).map_err(|e| match e {
+                    XRefError::Unknown => LoadPdfError::Invalid,
+                    XRefError::Encryption(e) => LoadPdfError::Decryption(e),
+                })?
+            }
+            Err(XRefError::Encryption(e)) => return Err(LoadPdfError::Decryption(e)),
         };
         let xref = Arc::new(xref);
 

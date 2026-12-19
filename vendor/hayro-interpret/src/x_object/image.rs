@@ -2,14 +2,18 @@ use super::decode::{DecodedImage, DecodedMask, decode_image, decode_mask};
 use super::xobject_oc;
 use crate::WarningSinkFn;
 use crate::cache::Cache;
-use crate::color::ColorSpace;
+use crate::color::{Color, ColorSpace};
 use crate::context::Context;
 use crate::device::Device;
 use crate::interpret::state::ActiveTransferFunction;
-use crate::{BlendMode, CacheKey, Image, ImageDrawProps, RasterImage, StencilImage};
+use crate::{
+    BlendMode, CacheKey, DrawMode, DrawProps, FillRule, Image, ImageDrawProps, Paint,
+    RasterImage, StencilImage,
+};
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Name, Object, Stream};
-use kurbo::Affine;
+use kurbo::{Affine, Rect, Shape};
+use smallvec::smallvec;
 
 #[derive(Clone)]
 pub(crate) struct ImageXObject<'a> {
@@ -157,8 +161,38 @@ impl<'a> ImageXObject<'a> {
         ]));
         let transform = context.ctm();
 
+        // An image in a knockout group is one element: its shape clears the group first. A raster
+        // image's shape is its square (a soft mask is opacity, not shape); an explicit mask's or
+        // a stencil's set pixels are theirs.
+        if device.knocks_out() {
+            device.push_knockout_shape();
+            if self.kind.is_mask() || self.stream.dict().contains_key(MASK) {
+                self.draw_image(context, device, transform);
+            } else {
+                let black = Color::new(ColorSpace::device_gray(), smallvec![0.0], 1.0);
+                let props = DrawProps {
+                    transform,
+                    paint: Paint::Color(black),
+                    soft_mask: None,
+                    blend_mode: BlendMode::default(),
+                };
+                let square = Rect::new(0.0, 0.0, width, height).to_path(0.1);
+                device.draw_path(&square, props, &DrawMode::Fill(FillRule::NonZero));
+            }
+            device.pop_knockout_shape();
+        }
+        self.draw_image(context, device, transform);
+
+        context.restore_state(device);
+
+        context.ocg_state.pop_scope(ocg_scope);
+    }
+
+    /// The image in a group of its own: the fill alpha, soft mask and blend mode its draw has.
+    fn draw_image<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>, transform: Affine) {
         let has_alpha = self.has_mask();
 
+        context.save_state();
         let mut soft_mask = std::mem::take(&mut context.compositing_mut().soft_mask);
         let blend_mode = std::mem::take(&mut context.compositing_mut().blend_mode);
 
@@ -195,10 +229,7 @@ impl<'a> ImageXObject<'a> {
             },
         );
         device.pop_transparency_group();
-
         context.restore_state(device);
-
-        context.ocg_state.pop_scope(ocg_scope);
     }
 
     pub(crate) fn decoded_mask(

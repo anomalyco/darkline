@@ -39,8 +39,9 @@ static SYSTEM: OnceLock<Mutex<System>> = OnceLock::new();
 /// other non-embedded fonts of a family the system has.
 pub(crate) fn resolver(base: FontResolverFn) -> FontResolverFn {
     Arc::new(move |query| {
+        // A CID font of the Identity collection by its name: no language says more.
         if let FontQuery::Fallback(f) = query
-            && let Some(found) = if f.character_collection.is_some() { cjk(f) } else { by_name(f) }
+            && let Some(found) = if language(f).is_some() { cjk(f) } else { by_name(f) }
         {
             return Some(found);
         }
@@ -68,7 +69,21 @@ fn families(f: &FallbackFontQuery) -> Vec<String> {
 fn by_name(f: &FallbackFontQuery) -> Option<(FontData, u32)> {
     let bold = f.is_bold || f.font_weight >= 600;
     let italic = f.is_italic || f.post_script_name.as_deref().is_some_and(|n| n.contains("Oblique"));
-    families(f).iter().find_map(|family| named(family, bold, italic))
+    let families = families(f);
+    families.iter().find_map(|family| named(family, bold, italic)).or_else(|| families.iter().flat_map(|family| metric_twins(family)).find_map(|family| named(family, bold, italic)))
+}
+
+/// Families made to the metrics of the ones PDFs most often name without embedding, which Linux
+/// systems have in their place (fontconfig's substitutes): a non-embedded CID font named Arial
+/// drew its Cyrillic as nothing there (pdf.js's issue2840.pdf), the standard font having none.
+fn metric_twins(family: &str) -> &'static [&'static str] {
+    let key: String = family.chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect();
+    match key.as_str() {
+        "arial" | "helvetica" => &["Liberation Sans", "Arimo"],
+        "timesnewroman" | "times" => &["Liberation Serif", "Tinos"],
+        "couriernew" | "courier" => &["Liberation Mono", "Cousine"],
+        _ => &[],
+    }
 }
 
 /// The language a CID collection is written in, and a character its fonts must have.

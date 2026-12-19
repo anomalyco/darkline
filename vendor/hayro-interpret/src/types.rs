@@ -117,6 +117,13 @@ impl RasterImage<'_> {
         self.0.stream()
     }
 
+    /// Patched: whether what `with_rgba` gives depends only on the image object and the target
+    /// size (`cache_key` and the size key it), so a device can keep it for another draw: no
+    /// transfer function from the graphics state, and not an inline image.
+    pub fn reusable(&self) -> bool {
+        self.0.transfer_function.is_none() && self.0.stream.dict().obj_id().is_some()
+    }
+
     // These are hidden since clients are supposed to call get the
     // width/height from `LumaData` instead.
     #[doc(hidden)]
