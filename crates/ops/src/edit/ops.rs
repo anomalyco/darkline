@@ -206,6 +206,8 @@ pub enum Op {
     HeaderFooter { spec: super::stamp::HeaderFooterSpec },
     /// Convert pages (vectors, text colors, images, optional markup) to true greyscale.
     Greyscale { pages: Option<Vec<usize>>, include_markup: bool },
+    /// Deterministic structural accessibility auto-repair and guided title/language/alt-text fixes.
+    RepairAccessibility { spec: super::accessibility::AccessibilityRepairSpec },
     /// Replace the outline (bookmarks) with this tree (see [`super::outline`]).
     SetOutline { items: Vec<super::outline::Entry> },
     /// Add a layer (an optional content group), shown or hidden, locked or not.
@@ -359,6 +361,7 @@ impl Op {
             Op::RemoveWatermarks { ids } => super::watermarks::remove_watermarks(d, ids).map(OpResult::Count),
             Op::HeaderFooter { spec } => super::stamp::header_footer(d, spec).map(OpResult::Count),
             Op::Greyscale { pages, include_markup } => super::greyscale::convert_to_greyscale(d, pages.as_deref(), *include_markup).map(|(_, p)| OpResult::Count(p)),
+            Op::RepairAccessibility { spec } => super::accessibility::repair_accessibility(d, spec).map(OpResult::Count),
             Op::SetOutline { items } => super::outline::set(d, items).map(|_| OpResult::None),
             Op::AddLayer { spec } => super::layers::add_layer(d, spec).map(|_| OpResult::None),
             Op::EditLayer { layer, patch } => super::layers::edit_layer(d, layer, patch).map(|_| OpResult::None),

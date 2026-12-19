@@ -18,10 +18,12 @@ export function mobileSelected() {
     (navigator.maxTouchPoints > 0 && Math.min(innerWidth,innerHeight) <= 1024);
 }
 let probe, dirty = false, gestureInset = 0;
-let scheme, appearanceKey;
+let scheme, appearanceKey, darkPagesKey;
 export function mobileInit() {
   scheme = matchMedia('(prefers-color-scheme: dark)');
-  appearanceKey = `reader-app:${new URL('./', document.baseURI).pathname}:appearance:v1`;
+  const scope = `reader-app:${new URL('./', document.baseURI).pathname}`;
+  appearanceKey = `${scope}:appearance:v1`;
+  darkPagesKey = `${scope}:dark-pages:v1`;
   probe = document.createElement('div');
   probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
   document.body.append(probe);
@@ -39,6 +41,12 @@ export function mobileAppearance() {
 }
 export function mobileSetAppearance(value) {
   try { localStorage.setItem(appearanceKey, value); } catch {}
+}
+export function mobileDarkPages() {
+  try { return localStorage.getItem(darkPagesKey) === 'true'; } catch { return false; }
+}
+export function mobileSetDarkPages(value) {
+  try { localStorage.setItem(darkPagesKey, String(value)); } catch {}
 }
 export function mobileWatch(wake) {
   scheme.addEventListener('change', wake);
@@ -129,6 +137,10 @@ extern "C" {
     fn appearance() -> String;
     #[wasm_bindgen(js_name=mobileSetAppearance)]
     fn save_appearance(value: &str);
+    #[wasm_bindgen(js_name=mobileDarkPages)]
+    fn dark_pages_default() -> bool;
+    #[wasm_bindgen(js_name=mobileSetDarkPages)]
+    fn save_dark_pages_default(value: bool);
     #[wasm_bindgen(js_name=mobileWatch)]
     fn watch(callback: &JsValue);
     #[wasm_bindgen(js_name=mobileInsets)]
@@ -157,6 +169,7 @@ struct Browser {
     recovery: recovery::Recovery,
     recents: recents::Store,
     appearance: Appearance,
+    dark_pages_default: bool,
 }
 impl Host for Browser {
     fn mobile(&mut self) -> &mut MobileView {
@@ -170,6 +183,8 @@ fn init() -> Browser {
     reader.brand = brand::NAME.into();
     reader.set_system_dark(init_browser());
     reader.set_appearance(Appearance::from_id(&appearance()));
+    let dark_pages_default = dark_pages_default();
+    reader.set_dark_pages_default(dark_pages_default);
     reader.whats_new = crate::whats_new::launch();
     let launch = drive::launch(&query());
     if matches!(launch, Some(drive::Launch::Open { .. })) {
@@ -189,6 +204,7 @@ fn init() -> Browser {
         recovery: Default::default(),
         recents: Default::default(),
         appearance: chosen,
+        dark_pages_default,
     }
 }
 fn setup(_: &mut Browser, w: rune::Waker) {
@@ -221,6 +237,11 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     if s.appearance != b.appearance {
         b.appearance = s.appearance;
         save_appearance(s.appearance.id());
+        changed = true;
+    }
+    if s.dark_pages_default() != b.dark_pages_default {
+        b.dark_pages_default = s.dark_pages_default();
+        save_dark_pages_default(b.dark_pages_default);
         changed = true;
     }
     let rev = crate::store::blobs_generation();
@@ -352,13 +373,14 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     // Plan its first tiles in this poll; otherwise the paper stays blank until the next touch.
     changed |= b.recovery.poll(s, now, tx);
     changed |= b.recents.poll(s);
-    if s.tick(now) {
-        changed = true;
-        tx.wake_after(Duration::from_millis(8));
-    }
-    changed
+    changed | s.poll(now, tx)
 }
 pub fn run() {
+    // The phone shares one memory limit with the canvas, Rune's textures, the
+    // document and the editor. Bound the same caches as the native phone host.
+    reader_core::set_display_list_budget(64 << 20);
+    reader_core::set_glyph_budget(8 << 20);
+    reader_core::set_default_text_index_budget(32 << 20);
     let spec = AppSpec { setup: Some(setup), poll: Some(poll), ..AppSpec::new(brand::NAME, (390., 844.), init, view) };
     rune::App::new(spec).run();
 }

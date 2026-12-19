@@ -1,6 +1,13 @@
 use super::*;
 use reader_export::{Block, Pass, Span as FlowSpan, plain};
 
+pub(crate) struct ReadingPage {
+    id: u64,
+    page: usize,
+    blocks: Vec<reader_export::FlowBlock>,
+    pass: Option<Pass>,
+}
+
 impl MobileView {
     pub(crate) fn prepare_reading(&mut self) -> bool {
         if !self.reading {
@@ -10,13 +17,15 @@ impl MobileView {
             return false;
         };
         let page = self.page();
-        if self.flow.as_ref().is_some_and(|(id, p, _)| *id == doc.id() && *p == page) {
+        if self.flow.as_ref().is_some_and(|f| f.id == doc.id() && f.page == page) {
             return false;
         }
         let cancel = reader_core::CancelToken::new();
-        let blocks =
-            Pass::sample(doc, &cancel).and_then(|pass| reader_export::flow(doc, &[page], &pass, &cancel)).map(|f| f.blocks).unwrap_or_default();
-        self.flow = Some((doc.id(), page, blocks));
+        // Sampling reads a spread of pages to learn headings and body size.
+        // Reuse it across page turns; edits and layer changes clear the flow.
+        let pass = self.flow.take().filter(|f| f.id == doc.id()).and_then(|f| f.pass).or_else(|| Pass::sample(doc, &cancel).ok());
+        let blocks = pass.as_ref().and_then(|p| reader_export::flow(doc, &[page], p, &cancel).ok()).map(|f| f.blocks).unwrap_or_default();
+        self.flow = Some(ReadingPage { id: doc.id(), page, blocks, pass });
         true
     }
 }
@@ -62,7 +71,7 @@ impl<H: Host> Ui<'_, H> {
         let width = (w - s.insets[1] - s.insets[3] - 36.).clamp(1., measure);
         let mut content = col().w(width).max_w(width).shrink().min_w(0.);
         let mut empty = true;
-        if let Some((id, p, blocks)) = &s.flow
+        if let Some(ReadingPage { id, page: p, blocks, .. }) = &s.flow
             && *id == doc.id()
             && *p == s.page()
         {
@@ -72,7 +81,7 @@ impl<H: Host> Ui<'_, H> {
                 let mut child = match &item.block {
                     Block::Page { .. } => continue,
                     Block::Title(v) => {
-                        if plain(v).trim().is_empty() {
+                        if blank(v) {
                             continue;
                         }
                         mt = em * 0.2;
@@ -80,7 +89,7 @@ impl<H: Host> Ui<'_, H> {
                         inline(v, sans(em * 1.45, 650.), fg, code_bg).w_full()
                     }
                     Block::Heading { level, text: v } => {
-                        if plain(v).trim().is_empty() {
+                        if blank(v) {
                             continue;
                         }
                         let scale = match *level {
@@ -93,13 +102,13 @@ impl<H: Host> Ui<'_, H> {
                         inline(v, sans((em * scale).round(), 650.), fg, code_bg).w_full()
                     }
                     Block::Para(v) => {
-                        if plain(v).trim().is_empty() {
+                        if blank(v) {
                             continue;
                         }
                         inline(v, font, fg, code_bg).w_full()
                     }
                     Block::Caption(v) => {
-                        if plain(v).trim().is_empty() {
+                        if blank(v) {
                             continue;
                         }
                         let mut f = sans((em * 0.85).round(), 400.);
@@ -108,10 +117,10 @@ impl<H: Host> Ui<'_, H> {
                         inline(v, f, muted, code_bg).w_full()
                     }
                     Block::Footnote { mark, text: v, .. } => {
-                        let words = format!("{mark} {}", plain(v));
-                        if words.trim().is_empty() {
+                        if mark.trim().is_empty() && blank(v) {
                             continue;
                         }
+                        let words = format!("{mark} {}", plain(v));
                         let mut f = font;
                         f.size = (em * 0.85).round();
                         f.line_height = (f.size * 1.45).round();
@@ -129,7 +138,7 @@ impl<H: Host> Ui<'_, H> {
                         col().w_full().px(8.).py(6.).radius(5.).fill(code_bg).child(text(lines.join("\n")).font(f).color(fg).w_full().wrap_anywhere())
                     }
                     Block::List { ordered, items } => {
-                        if items.iter().all(|(_, _, v)| plain(v).trim().is_empty()) {
+                        if items.iter().all(|(_, _, v)| blank(v)) {
                             continue;
                         }
                         let mut list = col().w_full().gap(2.);
@@ -191,9 +200,14 @@ impl<H: Host> Ui<'_, H> {
     }
 }
 
+// Checked on every view rebuild; avoid allocating the block's whole text just to see it is blank.
+fn blank(spans: &[FlowSpan]) -> bool {
+    spans.iter().all(|sp| sp.text.trim().is_empty())
+}
+
 /// Inline spans as Rune text: weight, italic, code and superscripts kept; long unbroken runs wrap.
 fn inline(spans: &[FlowSpan], font: TextStyle, ink: Color, code_bg: Color) -> El {
-    let mut s = String::new();
+    let mut s = String::with_capacity(spans.iter().map(|sp| sp.text.len()).sum());
     let mut styled = Vec::new();
     for sp in spans {
         let a = s.len();

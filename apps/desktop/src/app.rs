@@ -6,7 +6,7 @@ use crate::layout::{GAP, Layout};
 use crate::session::{self, SavedTab, Session};
 use crate::tab::{Fit, OutlineRow, SearchMsg, Tab};
 use crate::tiles::{self, Shown};
-use reader_core::{CancelToken, Document, FindEvent, FindRequest, OutlineItem, PageRenderer, Query, SearchOptions, Selection, TextPos, TileKey};
+use reader_core::{CancelToken, Document, FindEvent, FindRequest, OutlineItem, PageRenderer, PageTheme, Query, SearchOptions, Selection, TextPos, TileKey};
 use rune::dirs::AppDirs;
 use rune::{TextEdit, Tx, Waker};
 use std::collections::{HashMap, HashSet};
@@ -158,6 +158,8 @@ pub struct App {
     pub renderer: Arc<PageRenderer>,
     pub landed: Arc<AtomicBool>,
     pub tiles: HashMap<TileKey, Shown>,
+    /// Exact replacement pixels waiting for the rest of their edited page.
+    pub staged: HashMap<TileKey, Shown>,
     /// The viewer's size in points, and the display's pixels per point.
     pub viewport: [f32; 2],
     pub scale: f32,
@@ -361,6 +363,7 @@ pub fn agents_prefs() -> [bool; 2] {
 pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::i18n::reread();
     crate::theme_color::reread();
+    s.apply_page_theme_default();
     crate::reading::reread(s);
     crate::js::reread(s);
     crate::media::reread(s);
@@ -407,6 +410,7 @@ pub fn init_with(headless: bool) -> App {
         renderer: boot.map(|b| b.renderer.clone()).unwrap_or_else(|| Arc::new(crate::background::page_renderer(RENDER_BUDGET))),
         landed: Arc::new(AtomicBool::new(false)),
         tiles: HashMap::new(),
+        staged: HashMap::new(),
         viewport: [0.0, 0.0],
         scale: 2.0,
         waker: None,
@@ -526,7 +530,7 @@ pub fn init_with(headless: bool) -> App {
                 app.deferred.push((t.id, t.path));
             }
             if let Some(r) = t.second {
-                let mut v = crate::tab::View::new();
+                let mut v = crate::tab::new_view(tab.view.page_theme);
                 (v.fit, v.restore) = (Fit::parse(&r.fit), Some(r.restore()));
                 tab.second = Some(v);
             }
@@ -569,7 +573,7 @@ pub fn init_with(headless: bool) -> App {
                 tab.view.fit = Fit::parse(&t.fit);
                 tab.view.restore = Some(t.restore());
                 if let Some(r) = &t.second {
-                    let mut v = crate::tab::View::new();
+                    let mut v = crate::tab::new_view(tab.view.page_theme);
                     (v.fit, v.restore) = (Fit::parse(&r.fit), Some(r.restore()));
                     tab.second = Some(v);
                 }
@@ -606,6 +610,12 @@ pub fn init_with(headless: bool) -> App {
 /// short pause. True when the view changed.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
+    #[cfg(target_arch = "wasm32")]
+    if let Some(tab) = s.tabs.get_mut(s.active)
+        && tab.view.step_notch(s.viewport, s.scale, tx)
+    {
+        changed |= s.panned();
+    }
     if let Some(tab) = s.tabs.get_mut(s.active) {
         if tab.view.release_flips() {
             tx.wake_after(Duration::from_millis(1));
@@ -884,6 +894,36 @@ impl App {
         self.tabs.get_mut(self.active)
     }
 
+    pub fn dark_pages(&self) -> bool {
+        self.tab().is_some_and(|tab| tab.view.page_theme == PageTheme::Night)
+    }
+
+    /// Choosing the default again returns this document to following Settings.
+    pub fn set_dark_pages(&mut self, tab_index: usize, dark: bool) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else { return };
+        let default = crate::tab::default_page_theme();
+        let theme = PageTheme::from_dark(dark);
+        tab.page_theme_override = (theme != default).then_some(theme);
+        if tab.apply_page_theme(default) {
+            tiles::jumped(self);
+        }
+    }
+
+    pub fn apply_page_theme_default(&mut self) {
+        let default = crate::tab::default_page_theme();
+        let presenting = crate::present::tab_id(self);
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            // A presentation keeps its original frames. Pick up a new default on exit.
+            if Some(tab.id) != presenting || tab.page_theme_override.is_some() {
+                changed |= tab.apply_page_theme(default);
+            }
+        }
+        if changed {
+            tiles::jumped(self);
+        }
+    }
+
     fn add_tab(&mut self, path: PathBuf) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -921,9 +961,9 @@ impl App {
         let mut view = None;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.opened_at = Instant::now();
-            view = Some((t.view.fit, t.view.restore));
+            view = Some((t.view.fit, t.view.restore, t.view.page_theme));
         }
-        let prerender = (active && !self.headless).then_some(view).flatten().map(|(f, r)| (f, r, viewport, scale));
+        let prerender = (active && !self.headless).then_some(view).flatten().map(|(f, r, theme)| (f, r, viewport, scale, theme));
         let tx = self.opened_tx.clone();
         if self.headless {
             crate::boot::open_now(id, path, None, renderer, tx);
@@ -1186,6 +1226,7 @@ impl App {
         if let Some(doc) = &tab.doc {
             // Its clips stop and their players go now, before the document does.
             crate::media::closed(&mut self.media, doc.id());
+            self.staged.retain(|k, _| k.doc != doc.id());
             self.renderer.forget(doc.id());
             self.ocr.forget(doc.id());
             if let Some(gpu) = &self.gpu {

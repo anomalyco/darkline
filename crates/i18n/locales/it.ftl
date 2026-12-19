@@ -1245,6 +1245,10 @@ mobile-password-empty = Inserisci la password
 mobile-password-wrong = Quella password non lo ha aperto. Riprova.
 mobile-open = Apri
 mobile-language = Lingua
+mobile-dark-pages = Pagine scure
+mobile-dark-pages-about = Mostra il testo chiaro su carta scura senza modificare il file.
+use-dark-pages = Usa pagine scure
+dark-pages-default = Pagine scure per impostazione predefinita
 mobile-dim-pages = Attenua pagine
 mobile-matches = Risultati
 mobile-show-matches = Mostra tutti i risultati
@@ -2969,3 +2973,127 @@ grey-done = { $count ->
 }
 grey-failed = Impossibile convertire in scala di grigi
 grey-already = Queste pagine sono già in scala di grigi.
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = Controlla standard e accessibilità…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = Ripara l’accessibilità…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = accessibilità, accessibilita, a11y, pdf/ua, pdf/a, wcag, etichettato, etichettata, etichette, tag, struttura, standard, conformità, conformita, verapdf, lettore di schermo, lettori di schermo, ispettore, controllo
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = testo alternativo, testo alt, descrizione immagine, correggi tag, etichetta pdf, etichetta documento, lingua, titolo, decorativo, decorativa, decorazione, artefatto, wcag, pdf/ua, pdf/a, a11y, verapdf, accessibilità, accessibilita, ripara accessibilità
+# Dialog title for check-accessibility.
+a11y-title = Controlla standard e accessibilità
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = Risultati
+a11y-pane-repair = Riparazione
+# Section headers inside Findings.
+a11y-sec-claims = Dichiarazioni
+a11y-sec-doc = Documento e metadati
+a11y-sec-fonts = Font e testo
+a11y-sec-structure = Struttura
+a11y-sec-person = Da rivedere a mano
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $fail } su { $total } non superati
+a11y-sec-all-pass = Tutti i { $total } controlli superati
+# Head strip states.
+a11y-checking-pages = Controllo di { $pages } pagine in corso…
+a11y-head-fails = { $fail ->
+    [one] 1 controllo non superato · { $review } da rivedere a mano
+   *[other] { $fail } controlli non superati · { $review } da rivedere a mano
+}
+a11y-head-claim-fails = { $fail ->
+    [one] Dichiara { $claim }, ma 1 controllo non è superato
+   *[other] Dichiara { $claim }, ma { $fail } controlli non sono superati
+}
+a11y-head-all-pass = Supera tutti i { $pass } controlli · { $review } da rivedere a mano
+a11y-head-repaired = Corretti { $fixed } controlli su { $before } non superati. { $remaining } ancora non superati.
+a11y-head-repaired-all = Corretti tutti i { $fixed } controlli non superati.
+a11y-head-undone = Riparazione annullata.
+# Claims section text.
+a11y-claims-note = Ciò che il file dichiara di rispettare. Una dichiarazione non è una prova: i controlli qui sotto verificano quello che si può verificare qui.
+a11y-not-claimed = Non dichiarato
+a11y-claimed = { $standard } dichiarato
+a11y-checking = Controllo in corso…
+a11y-fixed-now = Corretto ora
+a11y-needs-person = Da rivedere
+a11y-go-to-page = Vai alla pagina { $page }
+a11y-show-all = Mostra tutti i { $count }
+a11y-back-to-check = Torna al controllo
+a11y-jump-pill = Pagina { $page }, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] Corregge 1 controllo non superato. { $guided } richiedono il tuo intervento.
+   *[other] Corregge { $auto } controlli non superati. { $guided } richiedono il tuo intervento.
+}
+a11y-repair-signed-warn = Riparare il documento firmato lo modifica: le firme indicheranno che è stato modificato.
+a11y-auto = Correggi struttura e metadati
+a11y-auto-note = Non cambia l’aspetto delle pagine e non scrive mai testo alternativo.
+a11y-what-changes = Cosa cambia ({ $count })
+a11y-chg-mark-tagged = Contrassegna il documento come etichettato
+a11y-chg-display-title = Mostra il titolo invece del nome del file
+a11y-chg-tabs = { $count ->
+    [one] Imposta l’ordine di tabulazione in base alla struttura su 1 pagina
+   *[other] Imposta l’ordine di tabulazione in base alla struttura su { $count } pagine
+}
+a11y-chg-xmp = Copia titolo e lingua nei metadati XMP
+a11y-chg-build-tree = Crea l’albero della struttura dal layout della pagina
+a11y-chg-repair-tree = Ripara l’albero padre della struttura
+a11y-chg-tag-text = { $count ->
+    [one] Etichetta 1 sequenza di testo non etichettata nell’ordine di lettura
+   *[other] Etichetta { $count } sequenze di testo non etichettate nell’ordine di lettura
+}
+a11y-chg-artifacts = { $count ->
+    [one] Contrassegna 1 elemento grafico non etichettato come decorazione
+   *[other] Contrassegna { $count } elementi grafici non etichettati come decorazione
+}
+a11y-chg-link-annots = Collega { $links } link e { $forms } campi modulo alla struttura
+a11y-chg-headings = { $count ->
+    [one] Rinumera 1 livello di titolo saltato
+   *[other] Rinumera { $count } livelli di titolo saltati
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = Titolo del documento
+a11y-use-heading = Usa “{ $text }”
+a11y-title-empty-err = Digita un titolo oppure lascia vuoto il campo.
+a11y-guided-lang = Lingua del documento
+a11y-lang-placeholder = es. en-US
+a11y-lang-invalid = “{ $tag }” non è un tag di lingua. I tag usano i trattini, come en-US.
+a11y-lang-unknown = Non è un tag di lingua comune. Verrà scritto così come digitato.
+a11y-figures-heading = Figure senza testo alternativo ({ $count })
+a11y-figure-label = Pagina { $page } · figura { $index }
+a11y-figure-placeholder = Descrivi cosa mostra questa figura
+a11y-decorative = Decorativa
+a11y-decorative-note = I lettori di schermo la ignoreranno.
+a11y-alt-weak = Scrivi cosa mostra la figura, non che è un’immagine.
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [one] Applica 1 correzione
+   *[other] Applica { $count } correzioni
+}
+a11y-apply-step = Seleziona una correzione o descrivi una figura per applicare le modifiche.
+a11y-repaired = { $count ->
+    [one] Accessibilità riparata: 1 controllo corretto
+   *[other] Accessibilità riparata: { $count } controlli corretti
+}
+a11y-repair-failed = Impossibile riparare l’accessibilità
+a11y-nothing-title = Nulla da riparare
+a11y-nothing-about = Tutti i controlli correggibili qui sono superati.
+a11y-show-findings = Mostra i risultati
+a11y-perms-blocked = I permessi di questo file non consentono modifiche.
+a11y-check-failed-title = Impossibile controllare questo file
+a11y-check-failed-about = Non è stato possibile leggerne la struttura.
+a11y-check-again = Controlla di nuovo
+# Properties -> Info: Standards summary row.
+props-standards = Standard
+props-standards-check = Controlla…
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · 1 controllo non superato
+   *[other] { $claim } · { $tagged } · { $fail } controlli non superati
+}
+props-standards-summary-pass = { $claim } · { $tagged } · supera { $pass } controlli
+props-standards-none-claimed = Nessuno dichiarato
+props-standards-tagged = etichettato
+props-standards-not-tagged = non etichettato
+a11y-title-placeholder = Aggiungi un titolo al documento

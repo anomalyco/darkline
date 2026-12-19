@@ -22,7 +22,7 @@ use encode::{Encoder, Images};
 use reader_core::display::ListOptions;
 use reader_core::display::vello_cpu::kurbo::{Affine, Rect};
 use reader_core::display::vello_cpu::peniko::{self, Color, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
-use reader_core::{Bitmap, CancelToken, Document, Error, ErrorKind, RenderRequest, Result};
+use reader_core::{Bitmap, CancelToken, Document, Error, ErrorKind, PageTheme, RenderRequest, Result};
 use std::sync::Arc;
 
 pub use wgpu;
@@ -53,6 +53,7 @@ pub struct Gpu {
 pub struct PageScene {
     scene: vello::Scene,
     page: usize,
+    theme: PageTheme,
     scale: f32,
     /// The page in points.
     size: (f32, f32),
@@ -73,16 +74,13 @@ impl PageScene {
     /// CPU renderer's bitmaps, identical to its output at `scale` but soft at other scales.
     pub fn build_with(doc: &Document, page: usize, scale: f32, opts: ListOptions) -> Result<Self> {
         let size = doc.page_size(page)?;
-        let (w, h) = RenderRequest::full_pixels(size, scale);
-        let bounds = Rect::new(0.0, 0.0, w as f64, h as f64);
-        let mut scene = vello::Scene::new();
-        let mut images = Images::default();
         if let Some(list) = doc.display_list(page, scale, opts) {
             return Ok(Self::from_list(&list, page, (size.w, size.h)));
         }
-        let _ = (bounds, &mut scene, &mut images);
-        let bmp = doc.render(&RenderRequest::page(page, scale), &CancelToken::new())?;
+        let req = RenderRequest { theme: opts.theme, annotations: opts.annotations, no_zoom: opts.no_zoom, ..RenderRequest::page(page, scale) };
+        let bmp = doc.render(&req, &CancelToken::new())?;
         let mut s = Self::from_bitmap(page, scale, (size.w, size.h), bmp);
+        s.theme = opts.theme;
         s.fallback = Some("the page has no display list (soft masks or pattern stencils)");
         Ok(s)
     }
@@ -95,11 +93,11 @@ impl PageScene {
         let bounds = Rect::new(0.0, 0.0, w as f64, h as f64);
         let mut scene = vello::Scene::new();
         let mut images = Images::default();
-        let mut enc = Encoder::new(&mut scene, &mut images, Affine::IDENTITY, bounds);
+        let mut enc = Encoder::new(&mut scene, &mut images, Affine::IDENTITY, bounds, list.theme());
         list.replay(&mut enc, None);
         let dropped = enc.dropped;
         let bytes = scene_bytes(&scene) + images.bytes;
-        Self { scene, page, scale: list.scale(), size, fallback: None, bytes, dropped }
+        Self { scene, page, theme: list.theme(), scale: list.scale(), size, fallback: None, bytes, dropped }
     }
 
     /// The page's size in points.
@@ -121,11 +119,14 @@ impl PageScene {
         let mut scene = vello::Scene::new();
         let brush = peniko::Brush::Image(ImageBrush::new(image));
         scene.fill(Fill::NonZero, Affine::IDENTITY, &brush, None, &Rect::new(0.0, 0.0, w as f64, h as f64));
-        Self { scene, page, scale, size, fallback: Some("drawn by the CPU renderer"), bytes, dropped: 0 }
+        Self { scene, page, theme: PageTheme::Original, scale, size, fallback: Some("drawn by the CPU renderer"), bytes, dropped: 0 }
     }
 
     pub fn page(&self) -> usize {
         self.page
+    }
+    pub fn theme(&self) -> PageTheme {
+        self.theme
     }
     pub fn scale(&self) -> f32 {
         self.scale
@@ -387,20 +388,21 @@ impl Renderer {
     }
 
     /// Draw `pages` over `background` into `target` (a view of a [`target_texture`] of
-    /// `width` x `height`). Each page is clipped to its bounds and drawn on white, as the CPU
-    /// renderer does. Submits the work; it hasn't finished when this returns.
+    /// `width` x `height`). Each page is clipped to its bounds and drawn on its theme's paper.
+    /// Submits the work; it hasn't finished when this returns.
     pub fn render(&mut self, gpu: &Gpu, target: &wgpu::TextureView, width: u32, height: u32, background: Color, pages: &[Placement<'_>]) -> Result<()> {
         if self.over {
             self.over = false;
             return Err(too_big());
         }
         self.frame.reset();
-        let white = peniko::Brush::Solid(peniko::color::palette::css::WHITE);
         for p in pages {
+            let [r, g, b, a] = p.scene.theme().paper();
+            let paper = peniko::Brush::Solid(Color::from_rgba8(r, g, b, a));
             let page = Rect::new(0.0, 0.0, p.scene.size.0 as f64, p.scene.size.1 as f64);
-            // White paper, then the page in an isolated group over it: a PDF page group is
-            // isolated, so blend modes at its top level blend with transparency, not the paper.
-            self.frame.fill(Fill::NonZero, p.transform, &white, None, &page);
+            // CPU TargetInit::Clear composites the page over isolated paper. Putting
+            // paper inside the group instead adds it to every top-level Screen highlight.
+            self.frame.fill(Fill::NonZero, p.transform, &paper, None, &page);
             self.frame.push_layer(Fill::NonZero, peniko::BlendMode::default(), 1.0, p.transform, &page);
             self.frame.append(&p.scene.scene, Some(p.transform * Affine::scale(1.0 / p.scene.scale as f64)));
             self.frame.pop_layer();

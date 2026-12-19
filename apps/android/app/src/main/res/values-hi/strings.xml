@@ -194,6 +194,8 @@
     <string name="password_wrong">इस पासवर्ड से यह नहीं खुला। फिर से कोशिश करें।</string>
     <string name="open">खोलें</string>
     <string name="language">भाषा</string>
+    <string name="dark_pages">गहरे रंग के पेज</string>
+    <string name="dark_pages_about">फ़ाइल बदले बिना गहरे रंग के कागज़ पर हल्के रंग का टेक्स्ट दिखाएँ।</string>
     <string name="dim_pages">पृष्ठ मंद करें</string>
     <string name="matches">मिलान</string>
     <string name="show_matches">सभी मिलान दिखाएँ</string>

@@ -17,6 +17,7 @@ final class TileStore: @unchecked Sendable {
         let y: Int
         /// The page's revision it shows (an edit redraws a page under a new one).
         var rev = 0
+        let darkPages: Bool
     }
 
     static let preview = -1
@@ -157,8 +158,14 @@ final class TileStore: @unchecked Sendable {
     func request(_ key: Key, priority: Double, work: @escaping Work) {
         cond.lock()
         defer { cond.unlock() }
-        guard cache[key] == nil, running[key] == nil else { return }
-        if pending[key] != nil {
+        guard cache[key] == nil else { return }
+        if let c = running[key] {
+            // Back to the previous paper before its cancelled thumbnail finished.
+            if c.isCancelled {
+                tick += 1
+                renewed[key] = Job(priority: priority, seq: tick, work: work)
+            }
+        } else if pending[key] != nil {
             pending[key]!.priority = priority
         } else {
             tick += 1

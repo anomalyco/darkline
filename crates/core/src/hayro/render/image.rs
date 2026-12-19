@@ -35,7 +35,7 @@ struct SolidColorImage {
 
 enum RenderImageData {
     Rgb(RgbData),
-    Luma(LumaData),
+    Luma(LumaData, bool),
     Solid(SolidColorImage),
 }
 
@@ -43,7 +43,7 @@ impl From<ImageData> for RenderImageData {
     fn from(value: ImageData) -> Self {
         match value {
             ImageData::Rgb(rgb) => Self::Rgb(rgb),
-            ImageData::Luma(luma) => Self::Luma(luma),
+            ImageData::Luma(luma) => Self::Luma(luma, false),
         }
     }
 }
@@ -58,7 +58,7 @@ impl RenderImageData {
     fn width(&self) -> u32 {
         match self {
             Self::Rgb(d) => d.width,
-            Self::Luma(d) => d.width,
+            Self::Luma(d, _) => d.width,
             Self::Solid(d) => d.width,
         }
     }
@@ -66,7 +66,7 @@ impl RenderImageData {
     fn height(&self) -> u32 {
         match self {
             Self::Rgb(d) => d.height,
-            Self::Luma(d) => d.height,
+            Self::Luma(d, _) => d.height,
             Self::Solid(d) => d.height,
         }
     }
@@ -74,7 +74,7 @@ impl RenderImageData {
     fn interpolate(&self) -> bool {
         match self {
             Self::Rgb(d) => d.interpolate,
-            Self::Luma(d) => d.interpolate,
+            Self::Luma(d, _) => d.interpolate,
             Self::Solid(d) => d.interpolate,
         }
     }
@@ -201,9 +201,9 @@ impl Renderer<'_> {
                 .iter()
                 .flat_map(|a| [r, g, b, *a])
                 .collect::<Vec<_>>()
-        } else if matches!(&image_data, RenderImageData::Luma(_)) && !has_alpha {
+        } else if matches!(&image_data, RenderImageData::Luma(..)) && !has_alpha {
             // We cannot lift this up due to borrowing issues.
-            let RenderImageData::Luma(luma) = image_data else {
+            let RenderImageData::Luma(luma, night) = image_data else {
                 unreachable!()
             };
 
@@ -230,11 +230,11 @@ impl Renderer<'_> {
 
             let mut out = vec![0; luma_data.len() * 4];
             for (out, g) in out.as_chunks_mut::<4>().0.iter_mut().zip(&luma_data) {
-                *out = [*g, *g, *g, 255];
+                *out = [*g, *g, *g + if night { 2 } else { 0 }, 255];
             }
             out
-        } else if matches!(&image_data, RenderImageData::Luma(_)) && has_alpha {
-            let RenderImageData::Luma(luma) = image_data else {
+        } else if matches!(&image_data, RenderImageData::Luma(..)) && has_alpha {
+            let RenderImageData::Luma(luma, night) = image_data else {
                 unreachable!()
             };
             let alpha = alpha_data.unwrap();
@@ -243,10 +243,10 @@ impl Renderer<'_> {
                 luma.data
                     .iter()
                     .zip(&alpha.data)
-                    .flat_map(|(g, a)| [*g, *g, *g, *a])
+                    .flat_map(|(g, a)| [*g, *g, *g + if night { 2 } else { 0 }, *a])
                     .collect::<Vec<_>>()
             } else {
-                let resized = downscale_with_alpha::<1>(
+                let mut resized = downscale_with_alpha::<1>(
                     self.global.level,
                     &self.global.scaler,
                     luma.data,
@@ -256,6 +256,11 @@ impl Renderer<'_> {
                     new_width,
                     new_height,
                 );
+                if night {
+                    for px in resized.as_chunks_mut::<4>().0 {
+                        px[2] = px[2].saturating_add(((2 * u16::from(px[3]) + 127) / 255) as u8).min(px[3]);
+                    }
+                }
                 additional_transform = Affine::scale_non_uniform(
                     img_width as f64 / new_width as f64,
                     img_height as f64 / new_height as f64,
@@ -309,10 +314,10 @@ impl Renderer<'_> {
         } else {
             let (rgb_data, alpha_data) = match image_data {
                 RenderImageData::Rgb(rgb) => (rgb.data, alpha_data.map(|a| a.data)),
-                RenderImageData::Luma(luma) => {
+                RenderImageData::Luma(luma, night) => {
                     let mut rgb = vec![0; luma.data.len() * 3];
                     for (rgb, g) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(&luma.data) {
-                        *rgb = [*g, *g, *g];
+                        *rgb = [*g, *g, *g + if night { 2 } else { 0 }];
                     }
                     (rgb, alpha_data.map(|a| a.data))
                 }
@@ -375,16 +380,16 @@ impl Renderer<'_> {
         // a transparent pixel when reaching the border. Thus, we wrap glyphs in a transparent frame
         // of pixel width 2.
         if self.in_type3_glyph {
-            let mut padded_image = vec![];
-            padded_image.extend(vec![0; (4 * img_width as usize + 16) * 2]);
-
-            for row in rgba_data.chunks_exact(img_width as usize * 4) {
-                padded_image.extend([0; 8]);
-                padded_image.extend(row);
-                padded_image.extend([0; 8]);
+            let row_bytes = img_width as usize * 4;
+            let padded_row = row_bytes + 16;
+            let mut padded_image = vec![0; padded_row * (img_height as usize + 4)];
+            for (dst, src) in padded_image
+                .chunks_exact_mut(padded_row)
+                .skip(2)
+                .zip(rgba_data.chunks_exact(row_bytes))
+            {
+                dst[8..8 + row_bytes].copy_from_slice(src);
             }
-
-            padded_image.extend(vec![0; (4 * img_width as usize + 16) * 2]);
             img_width += 4;
             img_height += 4;
             additional_transform *= Affine::translate((-2.0, -2.0));
@@ -479,7 +484,7 @@ impl Renderer<'_> {
 
                         match paint {
                             Paint::Color(c) => {
-                                let color = c.to_rgba().to_rgba8();
+                                let color = self.theme.ink(c.to_rgba().to_rgba8(), false);
                                 let alpha = color[3];
 
                                 let blend_mode = self.ctx.blend_mode();
@@ -609,11 +614,24 @@ impl Renderer<'_> {
             }
             hayro_interpret::Image::Raster(r) => {
                 r.with_rgba(
-                    |image, alpha| {
+                    |mut image, alpha| {
+                        let night = self.theme == crate::PageTheme::Night && {
+                            // Scanners can split one page into full-width or full-height bands.
+                            // Compare with the whole crop, not with the tile being rendered.
+                            let area = props.transform.determinant().abs() * local.width() * local.height();
+                            let bounds = props.transform.transform_rect_bbox(local);
+                            let (w, h) = self.page_extent;
+                            let paper_sized = area >= self.page_area * 0.35 || bounds.width() >= w * 0.90 || bounds.height() >= h * 0.90;
+                            super::night::adapt(&mut image, alpha.as_ref(), paper_sized, self.in_type3_glyph)
+                        };
                         let (sx, sy) = image.scale_factors();
                         transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
                         self.ctx.set_transform(transform);
-                        self.draw_image(image, alpha);
+                        let source = match image {
+                            ImageData::Luma(gray) => RenderImageData::Luma(gray, night),
+                            ImageData::Rgb(rgb) => RenderImageData::Rgb(rgb),
+                        };
+                        self.draw_image(source, alpha);
                     },
                     Some((target_width, target_height)),
                 );

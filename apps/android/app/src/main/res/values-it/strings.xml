@@ -205,6 +205,8 @@
     <string name="password_wrong">Quella password non lo ha aperto. Riprova.</string>
     <string name="open">Apri</string>
     <string name="language">Lingua</string>
+    <string name="dark_pages">Pagine scure</string>
+    <string name="dark_pages_about">Mostra il testo chiaro su carta scura senza modificare il file.</string>
     <string name="dim_pages">Attenua pagine</string>
     <string name="matches">Risultati</string>
     <string name="show_matches">Mostra tutti i risultati</string>

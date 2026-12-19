@@ -265,8 +265,8 @@ class PageView(context: Context) : View(context) {
     private val nearest = Paint()
     private var surround = Color.TRANSPARENT
     private val surroundPaint = Paint()
-    // Search's matches and the selection multiply into the page, as a highlighter's ink does: the words under them stay
-    // as dark as they were (the current match's ember drawn over its glyphs was 1.8:1 with them).
+    // Multiply preserves dark glyphs on white paper (the current match's ember drawn over its
+    // glyphs was 1.8:1 with them); screen preserves light glyphs on dark paper.
     private val hitPaint = Paint().apply { blendMode = BlendMode.MULTIPLY }
     private val currentHitPaint = Paint().apply { blendMode = BlendMode.MULTIPLY }
     private val selectionPaint = Paint().apply { blendMode = BlendMode.MULTIPLY }
@@ -755,9 +755,36 @@ class PageView(context: Context) : View(context) {
 
     // ---- Drawing ----
 
+    private fun changePaper(p: Pages) {
+        probe = TileKey(darkPages = p.darkPages)
+        previewKeys.clear()
+        paper.color = p.paperColor
+        val blend = if (p.darkPages) BlendMode.SCREEN else BlendMode.MULTIPLY
+        hitPaint.blendMode = blend
+        currentHitPaint.blendMode = blend
+        selectionPaint.blendMode = blend
+        // The page under an editor is a separate render, outside the tile cache.
+        committed.clear()
+        setParagraphs.clear()
+        para?.let(::redrawParagraph)
+        boxKept.clear()
+        patch = null
+        editing?.let {
+            fieldEditor.setTextColor(p.editorInk(it.color))
+            requestPatch(it)
+        }
+        prepareDrag()
+        boxUnder = null
+        box?.let {
+            requestBoxPatch(it)
+            setBox()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         val p = pages ?: return
         if (sizes.isEmpty()) return
+        if (probe.darkPages != p.darkPages) changePaper(p)
         // A video over a page follows it on this frame (the parent draws it right after this view).
         if (anchor != null) placeAnchor()
         want.clear()
@@ -793,7 +820,7 @@ class PageView(context: Context) : View(context) {
         }
         drawMarks(canvas)
         // Over the pages and their highlights, under the handles: dimmed, not recoloured.
-        if (dim > 0f) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
+        if (dim > 0f && !p.darkPages) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
         drawAnnotFrame(canvas)
         drawHandles(canvas)
         drawFieldError(canvas)
@@ -875,7 +902,7 @@ class PageView(context: Context) : View(context) {
     private val byDistance = Comparator<TileKey> { a, b -> distance(a).compareTo(distance(b)) }
     private val previewKeys = SparseArray<TileKey>()
 
-    private fun previewKey(i: Int): TileKey = previewKeys.get(i) ?: TileKey(i, 0, -1, -1).also { previewKeys.put(i, it) }
+    private fun previewKey(i: Int): TileKey = previewKeys.get(i) ?: TileKey(i, 0, -1, -1, probe.darkPages).also { previewKeys.put(i, it) }
 
     private fun addPreviewIfNeeded(p: Pages, page: Int) {
         val k = previewKey(page)
@@ -968,7 +995,7 @@ class PageView(context: Context) : View(context) {
     }
 
     private val current = Found()
-    private val probe = TileKey()
+    private var probe = TileKey()
     private val under = Found()
 
     /** Finds level [q]'s tiles of [page] on screen into [into]; true when none is missing (those go in [want]). */
@@ -2324,7 +2351,7 @@ class PageView(context: Context) : View(context) {
         if (page !in sizes.indices) return
         val left = pageLeft(page)
         val top = pageTop(page)
-        markPaint.color = color
+        markPaint.color = pages?.editorInk(color) ?: color
         markPaint.strokeWidth = max(1f, width * scale)
         when (kind) {
             TOOL_INK -> {
@@ -2881,7 +2908,7 @@ class PageView(context: Context) : View(context) {
                 2 -> Gravity.RIGHT
                 else -> Gravity.LEFT
             }
-            setTextColor(f.color)
+            setTextColor(pages?.editorInk(f.color) ?: f.color)
             highlightColor = (ringPaint.color and 0xFFFFFF) or (0x55 shl 24)
             fontFeatureSettings = if (f.comb) "tnum" else null
             quietText = true
@@ -3255,7 +3282,7 @@ class PageView(context: Context) : View(context) {
         }
         val buf = o.buffer ?: return
         buf.clear()
-        if (!o.paragraph.draw(k, area[0], area[1], w, h, buf)) return
+        if (!o.paragraph.draw(k, area[0], area[1], w, h, buf, probe.darkPages)) return
         buf.rewind()
         bmp.copyPixelsFromBuffer(buf)
         o.area = area
@@ -3798,6 +3825,15 @@ class PageView(context: Context) : View(context) {
         val imm = context.getSystemService(InputMethodManager::class.java)
         imm?.restartInput(e)
         e.post { imm?.showSoftInput(e, 0) }
+        requestBoxPatch(b)
+        listener?.onTextBoxState(true, false)
+        // Readable as it's typed: zoomed onto (as a field is) when its text would be small, the
+        // room it can grow into across the view.
+        zoomOnto(b.page, layoutRect(b), b.size) { revealTextBox(boxBelow) }
+        invalidate()
+    }
+
+    private fun requestBoxPatch(b: OpenBox) {
         // The page under it as it is without it, where it was.
         val p = pages
         val w = b.was
@@ -3814,11 +3850,6 @@ class PageView(context: Context) : View(context) {
                 invalidate()
             }
         }
-        listener?.onTextBoxState(true, false)
-        // Readable as it's typed: zoomed onto (as a field is) when its text would be small, the
-        // room it can grow into across the view.
-        zoomOnto(b.page, layoutRect(b), b.size) { revealTextBox(boxBelow) }
-        invalidate()
     }
 
     /** The view's bottom [bottom] pixels are covered (the keyboard, the strip): the box typed in is kept above them as it grows. */

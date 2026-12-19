@@ -2,7 +2,7 @@
 //! scroll, pinch, selection), dogfooded directly from `reader-rune-view`.
 
 use crate::layout::Arrange;
-use reader_core::{Document, LinkTarget};
+use reader_core::{Document, LinkTarget, PageTheme};
 pub use reader_rune_view::view::{
     BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, BarTrack, EXIT, Fit, Flip, Gesture, MOVE, Place, RETURN, Restore, Search, SearchMsg, View, VisKey, fit_zoom_of, initial_view,
 };
@@ -19,6 +19,16 @@ pub struct OutlineRow {
     pub open: bool,
     /// The entry's own action (a `SetOCGState`), run as well as its destination.
     pub action: Option<LinkTarget>,
+}
+
+pub fn default_page_theme() -> PageTheme {
+    PageTheme::from_dark(crate::config::switch("dark-pages").unwrap_or(false))
+}
+
+pub fn new_view(theme: PageTheme) -> View {
+    let mut view = View::new();
+    view.page_theme = theme;
+    view
 }
 
 pub struct Tab {
@@ -46,6 +56,8 @@ pub struct Tab {
     /// pane's is always `view`).
     pub view: View,
     pub second: Option<View>,
+    /// View ▸ Dark pages applies to both panes until the tab closes.
+    pub page_theme_override: Option<PageTheme>,
     /// The file needed repairing to be read (repair.rs).
     pub damaged: Option<crate::repair::Damaged>,
     /// The document's scripts: whether it has any, their session, what they ask (src/js.rs).
@@ -82,8 +94,9 @@ impl Tab {
             opened_at: Instant::now(),
             first_paint: None,
             edit: Default::default(),
-            view: View::new(),
+            view: new_view(default_page_theme()),
             second: None,
+            page_theme_override: None,
             damaged: None,
             js: Default::default(),
             reading: Default::default(),
@@ -91,6 +104,20 @@ impl Tab {
             pending_remote_dest: None,
             approved_gotor: HashSet::new(),
         }
+    }
+
+    /// Keep both cameras in step, including the one behind an inactive split.
+    pub fn apply_page_theme(&mut self, default: PageTheme) -> bool {
+        if self.page_theme_override == Some(default) {
+            self.page_theme_override = None;
+        }
+        let theme = self.page_theme_override.unwrap_or(default);
+        let changed = self.view.page_theme != theme;
+        self.view.page_theme = theme;
+        if let Some(v) = &mut self.second {
+            v.page_theme = theme;
+        }
+        changed
     }
 
     /// The arrangement `per_row` gives this document: the spread options the reader chose, or

@@ -34,7 +34,7 @@ mod platform {
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use state::{Available, Core, Off, Phase, Plan, Restart, StagedUpdate, Status, UpdateNow};
+use state::{Available, CHANNELS, Core, Off, Phase, Plan, Restart, StagedUpdate, Status, UpdateNow, build_channel, channel_setting_value, follow_channel, resolve_channel};
 use std::collections::{BTreeMap, BTreeSet};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq};
 
@@ -47,7 +47,8 @@ const APP: &str = "app";
 const TARGET: &str = "macos-arm64";
 /// This install's rollout bucket: a release rolled out to 0 % defers it, to 100 % reaches it.
 const BUCKET: u64 = 50;
-const CHANNELS: [&str; 2] = ["stable", "dev"];
+/// Starting dev sequence, well ahead of stable (sequence 1), mirroring launch-day dev installs.
+const FIRST_DEV_SEQUENCE: u64 = 319;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
@@ -61,9 +62,11 @@ pub struct Release {
     pub sequence: u64,
 }
 
-/// The build installed first: the service's first dev release (the test publishes it at open).
+/// The build installed first: a launch-day dev build (`0.0.0-dev-319`, sequence 319) with an
+/// earlier dev release (`0.0.0-dev-318`, sequence 318) available to replay and `stable` `1.0.0`
+/// (sequence 1) ready for automatic graduation.
 fn first_build() -> Build {
-    Build { version: "0.0.0-dev-40".into(), sha: format!("{:064x}", 1) }
+    Build { version: format!("0.0.0-dev-{FIRST_DEV_SEQUENCE}"), sha: format!("{:064x}", 2) }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,7 +143,7 @@ pub enum Reply {
     Woke { channel: String, restarting: bool, confirmed: Option<String>, dropped: Option<String> },
     /// The check's decision; restarting: Restart to update still waits for its final check.
     Decided { decided: Decided, restarting: bool, status: String, staged: Option<String> },
-    Downloaded { adopted: bool },
+    Downloaded { adopted: bool, abandoned: bool },
     /// Whether the setting or request starts a check.
     Checks(bool),
     Confirmed { offered: Option<String>, confirmed: bool },
@@ -183,13 +186,18 @@ pub struct Updater {
 }
 
 impl Updater {
-    fn home(&self) -> &'static str {
-        home_of(&self.running.version)
+    fn built(&self) -> &'static str {
+        build_channel(&self.running.version)
     }
 
-    /// The channel checked: the setting, else the build's own.
-    fn chosen(&self) -> String {
-        self.setting.clone().unwrap_or_else(|| self.home().to_owned())
+    /// The channel checked: the setting, else `stable` (including on `0.0.0-dev-*`).
+    fn chosen(&self) -> &'static str {
+        resolve_channel(self.setting.as_deref())
+    }
+
+    /// The channel this install follows without confirmation.
+    fn follow(&self) -> &'static str {
+        follow_channel(&self.running.version, self.setting.as_deref())
     }
 
     fn status(&self) -> String {
@@ -205,7 +213,7 @@ impl Updater {
     fn quit(&mut self, relaunch: bool) -> Reply {
         let install = relaunch || self.mode != Mode::Ask;
         // As `on_quit` goes: a switch gone back on isn't installed.
-        self.core.drop_abandoned_switch(&self.chosen(), self.home());
+        self.core.drop_abandoned_switch(self.chosen(), self.follow());
         let installed = self.core.quit(install).map(|u| Build { version: u.version, sha: u.sha256 });
         self.quit = Some(installed.clone());
         // A check still fetching ends with the process; a download may still finish (and be refused).
@@ -218,15 +226,25 @@ impl Updater {
     /// As `check` goes on from the manifest: decide, then download, or finish.
     fn fetched(&mut self, answer: Answer) -> Result<Reply, Failure> {
         let Worker::Fetching { restarting, confirmed, channel } = std::mem::take(&mut self.worker) else { return Err(Failure::assert("fetched-while-fetching", "no check")) };
+        let now_channel = self.chosen();
+        let now_follow = self.follow();
+        if channel != now_channel && channel != now_follow {
+            self.core.drop_abandoned_switch(now_channel, now_follow);
+            let next = if self.core.staged.is_some() { Phase::Staged } else { Phase::Idle };
+            let shown = format!("{next:?}");
+            self.core.finish(Ok(next), restarting);
+            self.staged = None;
+            return Ok(Reply::Decided { decided: Decided::Phase(shown), restarting: self.core.restarting(), status: self.status(), staged: self.staged().map(|b| b.sha) });
+        }
         let (decided, sequence) = match answer {
             Answer::Down => (Err("the service didn't answer".to_string()), None),
             Answer::NotFound => (Err(format!("there's no {channel} release yet")), None),
             Answer::Manifest(text) => {
                 let sequence = protocol::parse_manifest(&text).map(|m| m.sequence());
-                let install = protocol::Install { version: self.running.version.clone(), target: TARGET.into(), distribution: "direct".into(), rollout_bucket: BUCKET, sha256: None, channel: Some(self.home().into()), highest_sequence: self.core.floor(&channel) };
+                let install = protocol::Install { version: self.running.version.clone(), target: TARGET.into(), distribution: "direct".into(), rollout_bucket: BUCKET, sha256: None, channel: Some(now_follow.into()), highest_sequence: self.core.floor(&channel) };
                 let decision = protocol::decide(APP, "desktop", &channel, &text, &install);
                 if let Some(seq) = sequence {
-                    self.core.anchor_home_floor(&channel, self.home(), &decision, seq);
+                    self.core.anchor_home_floor(&channel, self.built(), &decision, seq);
                 }
                 // The channel back on this build drops what's staged.
                 if self.core.drop_rolled_back(&decision).is_some() {
@@ -267,11 +285,6 @@ impl Updater {
     }
 }
 
-/// The channel a build belongs to, by its version (the app's `home_channel`).
-fn home_of(version: &str) -> &'static str {
-    if version.starts_with("0.0.0-dev-") { "dev" } else { "stable" }
-}
-
 /// What the window shows and what's staged, at quiet.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snap {
@@ -296,10 +309,10 @@ impl Host for UpdaterHost {
     type Snap = Snap;
 
     fn open(&self, ctx: &HostCtx) -> Result<Updater, Failure> {
-        // T07-001: seed the fresh install's home channel with first_build()'s own published
-        // sequence (1 on dev), mirroring READER_RELEASE_SEQUENCE in apps/desktop/src/updater/mod.rs.
+        // T07-001: seed the fresh install's build channel with first_build()'s own published
+        // sequence (319 on dev), mirroring READER_RELEASE_SEQUENCE in apps/desktop/src/updater/mod.rs.
         let running = first_build();
-        let floors = BTreeMap::from([(home_of(&running.version).to_owned(), 1)]);
+        let floors = BTreeMap::from([(build_channel(&running.version).to_owned(), FIRST_DEV_SEQUENCE)]);
         Ok(Updater { core: Core::with_floors(Phase::Idle, floors), staged: None, running, setting: None, auto: true, mode: Mode::Quit, unsaved: false, worker: Worker::Waiting, off: false, quit: None, bug: ctx.bug.as_deref() == Some(BUG) })
     }
 
@@ -310,8 +323,8 @@ impl Host for UpdaterHost {
                 // As `check` begins: what's staged, unless it's another channel's the person went
                 // back on, and the channel to fetch.
                 let (restarting, staged, confirmed) = app.core.begin_check();
-                let channel = app.chosen();
-                let dropped = app.core.drop_abandoned_switch(&channel, app.home());
+                let channel = app.chosen().to_owned();
+                let dropped = app.core.drop_abandoned_switch(&channel, app.follow());
                 app.staged = if dropped.is_some() { None } else { staged };
                 app.worker = Worker::Fetching { restarting, confirmed: confirmed.clone(), channel: channel.clone() };
                 Reply::Woke { channel, restarting, confirmed, dropped: dropped.map(|u| u.version) }
@@ -319,22 +332,25 @@ impl Host for UpdaterHost {
             Action::Fetched { answer } => app.fetched(answer)?,
             Action::Downloaded { ok } => {
                 let Worker::Downloading { restarting, channel, build, sequence } = std::mem::take(&mut app.worker) else { return Err(Failure::assert("downloaded-while-downloading", "no download")) };
-                let mut adopted = true;
+                let abandoned = channel != app.chosen() && channel != app.follow();
+                let mut adopted = false;
                 let result = if !ok {
                     Err("the download failed".to_string())
+                } else if abandoned {
+                    Ok(if app.core.staged.is_some() { Phase::Staged } else { Phase::Idle })
                 } else if app.core.adopt(StagedUpdate { staged: platform::Staged, sha256: build.sha, version: build.version, sequence, channel }) {
+                    adopted = true;
                     Ok(Phase::Staged)
                 } else {
-                    adopted = false;
                     Ok(Phase::Applied)
                 };
                 app.core.finish(result, restarting);
                 app.staged = None;
-                Reply::Downloaded { adopted }
+                Reply::Downloaded { adopted, abandoned }
             }
             Action::Channel { channel } => {
-                // The menu leaves the build's own channel unset.
-                app.setting = (channel != app.home()).then_some(channel);
+                // Stable is the universal default (left unset); Dev is always persisted.
+                app.setting = channel_setting_value(&channel);
                 Reply::Checks(app.core.request_check())
             }
             Action::AutoDownload { on } => {
@@ -433,7 +449,7 @@ impl Host for UpdaterHost {
 pub struct State {
     /// The build running.
     pub running: Release,
-    /// The channel setting; none follows the build's own.
+    /// The channel setting; none defaults to `stable`.
     pub setting: Option<String>,
     pub auto: bool,
     pub mode: Mode,
@@ -441,44 +457,67 @@ pub struct State {
     pub unsaved: bool,
     /// Each channel's releases, the current one last.
     pub published: BTreeMap<String, Vec<Release>>,
+    /// Per-channel monotonic sequence counter (`dev` runs far ahead of `stable`).
+    pub channel_seq: BTreeMap<String, u64>,
+    /// Expected per-channel anti-rollback floors held by the app.
+    pub floors: BTreeMap<String, u64>,
     pub down: bool,
     pub worker: Worker,
     /// This launch never checks.
     pub off: bool,
     /// Other channels' releases the person agreed to switch to.
     pub consented: BTreeSet<String>,
+    /// Releases that were permitted when downloaded during this launch (before a later channel
+    /// toggle has been cleaned up by the next check or quit).
+    pub permitted_staged: BTreeSet<String>,
     /// The release Update now asked for, until the app restarts into it.
     pub asked: Option<String>,
+    /// Whether an update is currently staged (weights Quit higher so trials exercise relaunch).
+    pub has_staged: bool,
     /// The app quit, and what it installed.
     pub quit: Option<Option<Release>>,
     pub releases: u32,
 }
 
 impl State {
-    fn home(&self) -> &'static str {
-        home_of(&self.running.version)
+    fn built(&self) -> &'static str {
+        build_channel(&self.running.version)
     }
-    /// The channel checked: the setting, else the build's own.
-    fn chosen(&self) -> String {
-        self.setting.clone().unwrap_or_else(|| self.home().to_owned())
+    /// The channel checked: the setting, else `stable`.
+    fn chosen(&self) -> &'static str {
+        resolve_channel(self.setting.as_deref())
+    }
+    /// The channel this install follows without confirmation.
+    fn follow(&self) -> &'static str {
+        follow_channel(&self.running.version, self.setting.as_deref())
     }
     fn current(&self, channel: &str) -> Option<&Release> {
         self.published.get(channel).and_then(|r| r.last())
+    }
+    /// An older non-running release on `channel` whose sequence is strictly below this install's
+    /// floor, used to exercise anti-rollback protection on both `dev` and `stable`.
+    fn replayed_older(&self, channel: &str) -> Option<&Release> {
+        let floor = *self.floors.get(channel)?;
+        self.published.get(channel)?.iter().find(|r| r.sequence < floor && r.sha != self.running.sha)
     }
     /// The published release `sha` names; `name` fails it when there's none.
     fn release(&self, sha: &str, name: &str) -> Result<Release, Failure> {
         self.published.values().flatten().find(|r| r.sha == sha).cloned().ok_or_else(|| Failure::assert(name, sha.to_owned()))
     }
-    /// Whether the app may take `r` on a check of `channel`: a release of this build's own
-    /// channel, or of the channel checked when the person agreed to switch to it.
-    fn allowed(&self, r: &Release, channel: &str) -> bool {
-        r.channel == self.home() || (r.channel == channel && self.consented.contains(&r.sha))
+    /// Whether the app may take `r` right now on `channel`: a release of the channel this install
+    /// follows without confirmation, or of `channel` when the person explicitly confirmed the switch.
+    fn allowed_now(&self, r: &Release, channel: &str) -> bool {
+        r.channel == self.follow() || (r.channel == channel && self.consented.contains(&r.sha))
     }
     fn publish(&mut self, channel: &str, required: bool, rollout: u64) -> Release {
         self.releases += 1;
-        let n = self.published.get(channel).map_or(0, Vec::len) as u32 + 1;
-        let version = if channel == "dev" { format!("0.0.0-dev-{}", 39 + n) } else { format!("0.{n}.0") };
-        let r = Release { channel: channel.into(), version, sha: format!("{:064x}", self.releases), required, rollout, sequence: u64::from(self.releases) };
+        let next_seq = {
+            let entry = self.channel_seq.entry(channel.into()).or_insert_with(|| if channel == "dev" { FIRST_DEV_SEQUENCE - 2 } else { 0 });
+            *entry += 1;
+            *entry
+        };
+        let version = if channel == "dev" { format!("0.0.0-dev-{next_seq}") } else { format!("1.0.{}", next_seq - 1) };
+        let r = Release { channel: channel.into(), version, sha: format!("{:064x}", self.releases), required, rollout, sequence: next_seq };
         self.published.entry(channel.into()).or_default().push(r.clone());
         r
     }
@@ -517,7 +556,7 @@ impl Test for UpdatesTest {
         TestInfo {
             id: "updates".into(),
             description: Some("The desktop updater's decisions: releases on two channels, checks, downloads, settings, Update now, switches, restarts and quits".into()),
-            max_steps: Some(32),
+            max_steps: Some(48),
             bug: Some(BUG.into()),
             ..Default::default()
         }
@@ -529,7 +568,11 @@ impl Test for UpdatesTest {
 
     fn state(&self) -> State {
         let mut s = State { auto: true, ..State::default() };
+        // Publish an earlier dev release (318) before the running build (319) so dev rollback
+        // replay is testable from step 0, and stable 1.0.0 (sequence 1) for launch graduation.
+        s.publish("dev", false, 100);
         s.running = s.publish("dev", false, 100);
+        s.floors.insert("dev".into(), s.running.sequence);
         s.publish("stable", false, 100);
         s
     }
@@ -542,9 +585,9 @@ impl Test for UpdatesTest {
             c.push(Choice::exact(Action::Publish { channel: ch.into(), required: false, rollout: 0 }));
             c.push(Choice::exact(Action::Publish { channel: ch.into(), required: true, rollout: 0 }));
         }
-        let home = s.home();
-        if s.current(home).is_some_and(|r| r.sha != s.running.sha) {
-            c.push(Choice::exact(Action::Rollback { channel: home.into() }).weight(3));
+        let built = s.built();
+        if s.current(built).is_some_and(|r| r.sha != s.running.sha) {
+            c.push(Choice::exact(Action::Rollback { channel: built.into() }).weight(3));
         }
         c.push(Choice::exact(Action::Down { down: !s.down }));
         if s.quit.is_some() {
@@ -556,16 +599,22 @@ impl Test for UpdatesTest {
             return c;
         }
         match &s.worker {
-            Worker::Waiting if !s.off => c.push(Choice::exact(Action::Wake).weight(8)),
-            Worker::Fetching { channel, .. } => c.push(Choice::exact(Action::Fetched { answer: s.answer(channel) }).weight(10)),
+            Worker::Waiting if !s.off => c.push(Choice::exact(Action::Wake).weight(10)),
+            Worker::Fetching { channel, .. } => {
+                c.push(Choice::exact(Action::Fetched { answer: s.answer(channel) }).weight(12));
+                if let Some(old) = s.replayed_older(channel) {
+                    c.push(Choice::exact(Action::Fetched { answer: Answer::Manifest(manifest(channel, old)) }).weight(3));
+                }
+            }
             Worker::Downloading { .. } => {
-                c.push(Choice::exact(Action::Downloaded { ok: true }).weight(8));
+                c.push(Choice::exact(Action::Downloaded { ok: true }).weight(10));
                 c.push(Choice::exact(Action::Downloaded { ok: false }).weight(2));
             }
             Worker::Waiting => {}
         }
         for ch in CHANNELS {
-            c.push(Choice::exact(Action::Channel { channel: ch.into() }).weight(3));
+            let weight = if ch == "dev" && s.built() == "stable" && s.setting.is_none() { 6 } else { 3 };
+            c.push(Choice::exact(Action::Channel { channel: ch.into() }).weight(weight));
         }
         c.push(Choice::exact(Action::AutoDownload { on: !s.auto }).weight(2));
         for mode in [Mode::Quit, Mode::Ask, Mode::Now] {
@@ -578,7 +627,7 @@ impl Test for UpdatesTest {
         c.push(Choice::exact(Action::UpdateNow).weight(4));
         c.push(Choice::exact(Action::Edit { unsaved: !s.unsaved }));
         c.push(Choice::exact(Action::Poll).weight(6));
-        c.push(Choice::exact(Action::Quit).weight(2));
+        c.push(Choice::exact(Action::Quit).weight(if s.has_staged { 6 } else { 2 }));
         c
     }
 
@@ -599,7 +648,7 @@ impl Test for UpdatesTest {
                 s.down = *down;
                 return Ok(());
             }
-            Action::Channel { channel } => s.setting = (*channel != s.home()).then(|| channel.clone()),
+            Action::Channel { channel } => s.setting = channel_setting_value(channel),
             Action::AutoDownload { on } => s.auto = *on,
             Action::InstallWhen { mode } => s.mode = *mode,
             Action::Edit { unsaved } => s.unsaved = *unsaved,
@@ -615,26 +664,37 @@ impl Test for UpdatesTest {
         match decode::<Reply>("reply", reply)? {
             Reply::Ok => {}
             Reply::Woke { channel, restarting, confirmed, dropped: _ } => {
-                expect_eq!("checks-the-chosen-channel", &channel, &s.chosen());
+                expect_eq!("checks-the-chosen-channel", channel.as_str(), s.chosen());
                 s.worker = Worker::Fetching { restarting, confirmed, channel };
             }
             Reply::Decided { decided, restarting: restarting_now, status, staged } => {
                 let Worker::Fetching { restarting, confirmed, channel } = std::mem::take(&mut s.worker) else { return Err(Failure::assert("fetched-while-fetching", "no check")) };
-                let current = s.current(&channel).cloned();
+                let served = match &action {
+                    Action::Fetched { answer: Answer::Manifest(text) } => protocol::parse_manifest(text)
+                        .and_then(|m| m.release.target(TARGET).map(|t| (m.sequence(), t.sha256.clone())))
+                        .and_then(|(seq, sha)| s.published.get(&channel)?.iter().find(|r| r.sha == sha && r.sequence == seq).cloned()),
+                    _ => None,
+                };
                 match decided {
                     Decided::Download(b) => {
-                        let r = current.unwrap_or_default();
-                        expect_eq!("downloads-the-current-release", (&b.version, &b.sha), (&r.version, &r.sha));
+                        let r = served.unwrap_or_default();
+                        if let Some(&floor) = s.floors.get(&channel)
+                            && r.sequence < floor
+                        {
+                            return Err(Failure::assert("rollback-never-downloads", format!("{channel} {} seq {} < floor {floor}", r.version, r.sequence)));
+                        }
+                        expect_eq!("downloads-the-served-release", (&b.version, &b.sha), (&r.version, &r.sha));
+                        if !s.allowed_now(&r, &channel) {
+                            return Err(Failure::assert("switches-only-when-confirmed", format!("{} {}, {} running", r.channel, b.version, s.running.version)));
+                        }
                         if !(s.auto || restarting || confirmed.as_deref() == Some(r.sha.as_str())) {
                             return Err(Failure::assert("downloads-only-when-asked", format!("{} with automatic downloads off", b.version)));
                         }
-                        if r.channel != s.home() && !s.consented.contains(&r.sha) {
-                            return Err(Failure::assert("switches-only-when-confirmed", format!("{} {}, {} running", r.channel, b.version, s.running.version)));
-                        }
+                        s.permitted_staged.insert(r.sha.clone());
                         s.worker = Worker::Downloading { restarting, channel, build: b, sequence: r.sequence };
                     }
                     Decided::Phase(_) => {
-                        let rolled_back = matches!(action, Action::Fetched { answer: Answer::Manifest(_) }) && current.is_some_and(|r| r.sha == s.running.sha);
+                        let rolled_back = served.as_ref().is_some_and(|r| r.sha == s.running.sha);
                         if rolled_back && s.quit.is_none() {
                             if let Some(u) = staged {
                                 return Err(Failure::assert("rolled-back-drops-the-staged-update", u));
@@ -649,9 +709,15 @@ impl Test for UpdatesTest {
                     Decided::Other(plan) => return Err(Failure::assert("direct-install-plans", plan)),
                 }
             }
-            Reply::Downloaded { adopted } => {
-                let Worker::Downloading { build, .. } = std::mem::take(&mut s.worker) else { return Err(Failure::assert("downloaded-while-downloading", "no download")) };
-                if !adopted && s.quit.is_none() {
+            Reply::Downloaded { adopted, abandoned } => {
+                let Worker::Downloading { channel, build, sequence, .. } = std::mem::take(&mut s.worker) else { return Err(Failure::assert("downloaded-while-downloading", "no download")) };
+                let ok = matches!(action, Action::Downloaded { ok: true });
+                if adopted {
+                    let floor = s.floors.entry(channel).or_default();
+                    *floor = (*floor).max(sequence);
+                    s.has_staged = true;
+                }
+                if ok && !abandoned && !adopted && s.quit.is_none() {
                     return Err(Failure::assert("adopts-until-installed", build.version));
                 }
             }
@@ -694,11 +760,12 @@ impl Test for UpdatesTest {
                     if !install {
                         return Err(Failure::assert("ask-installs-nothing-at-quit", r.version.clone()));
                     }
-                    if !s.allowed(r, &s.chosen()) {
+                    if !s.allowed_now(r, s.chosen()) {
                         return Err(Failure::assert("installs-only-what-was-agreed", format!("{} {} with {} chosen, {} running", r.channel, r.version, s.chosen(), s.running.version)));
                     }
                 }
                 s.quit = Some(installed);
+                s.has_staged = false;
                 s.asked = None;
                 if !matches!(s.worker, Worker::Downloading { .. }) {
                     s.worker = Worker::Waiting;
@@ -710,9 +777,11 @@ impl Test for UpdatesTest {
                 }
                 expect_eq!("relaunches-into-what-was-installed", (&running.version, &running.sha), (&s.running.version, &s.running.sha));
                 s.quit = None;
+                s.has_staged = false;
                 s.off = off;
                 s.worker = Worker::Waiting;
                 s.asked = None;
+                s.permitted_staged.clear();
             }
         }
         Ok(())
@@ -731,7 +800,7 @@ impl Test for UpdatesTest {
             expect_eq!("off-stages-nothing", snap.staged.is_some(), false);
         }
         if let Some(channel) = &snap.switch
-            && channel == s.home()
+            && channel == s.follow()
         {
             return Err(Failure::assert("switch-to-another-channel", channel.clone()));
         }
@@ -747,7 +816,7 @@ impl Test for UpdatesTest {
         // What's staged is a published release the person agreed to, on the check that staged it.
         if let Some((b, channel)) = &snap.staged {
             let r = s.release(&b.sha, "staged-was-published")?;
-            if !s.allowed(&r, channel) {
+            if !s.allowed_now(&r, channel) && !(r.channel == *channel && s.permitted_staged.contains(&r.sha)) {
                 return Err(Failure::assert("stages-only-what-was-agreed", format!("{} {} staged after a check of {channel}, {} running", r.channel, r.version, s.running.version)));
             }
         }

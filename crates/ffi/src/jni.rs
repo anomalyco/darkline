@@ -2124,13 +2124,13 @@ extern "system" fn paragraph_carets(env: *mut JNIEnv, _: jclass, p: jlong) -> jo
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "system" fn paragraph_draw(env: *mut JNIEnv, _: jclass, p: jlong, scale: jfloat, x: jfloat, y: jfloat, w: jint, h: jint, pixels: jobject, stride: jint) -> jint {
+extern "system" fn paragraph_draw(env: *mut JNIEnv, _: jclass, p: jlong, scale: jfloat, x: jfloat, y: jfloat, w: jint, h: jint, pixels: jobject, stride: jint, flags: jint) -> jint {
     guard(ReaderStatus::Internal as jint, || unsafe {
         let Some((px, n)) = direct(env, pixels) else { return status(ReaderStatus::InvalidArgument) };
         if w < 0 || h < 0 || stride < 0 {
             return status(ReaderStatus::InvalidArgument);
         }
-        status(reader_paragraph_draw(p as *const ReaderParagraph, scale, x, y, w as u32, h as u32, px, stride as usize, n))
+        status(reader_paragraph_draw(p as *const ReaderParagraph, scale, x, y, w as u32, h as u32, px, stride as usize, n, flags as u32))
     })
 }
 
@@ -2689,7 +2689,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"paragraphPreviewFit", c"(JLjava/lang/String;F)[B", paragraph_preview_fit as *mut c_void),
             method(c"paragraphOpenRun", c"(JIIF)J", paragraph_open_run as *mut c_void),
             method(c"paragraphCarets", c"(J)Ljava/nio/ByteBuffer;", paragraph_carets as *mut c_void),
-            method(c"paragraphDraw", c"(JFFFIILjava/nio/ByteBuffer;I)I", paragraph_draw as *mut c_void),
+            method(c"paragraphDraw", c"(JFFFIILjava/nio/ByteBuffer;II)I", paragraph_draw as *mut c_void),
             method(c"paragraphFit", c"(JLjava/lang/String;)[B", paragraph_fit as *mut c_void),
             method(c"paragraphFree", c"(J)V", paragraph_free as *mut c_void),
             method(c"editSetParagraph", c"(JI[FLjava/lang/String;IF)[B", edit_set_paragraph as *mut c_void),

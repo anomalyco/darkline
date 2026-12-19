@@ -32,8 +32,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
-use state::{Available, Core, Phase, Plan, StagedUpdate};
-pub use state::{Off, Status, UpdateNow, Why};
+use state::{Available, Core, Phase, Plan, StagedUpdate, build_channel as build_channel_of, channel_setting_value, follow_channel, resolve_channel};
+pub use state::{CHANNELS, Off, Status, UpdateNow, Why};
 
 const ARTIFACT: &str = "desktop";
 const ORIGIN: &str = "https://anoma.ly/release";
@@ -58,9 +58,8 @@ const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
 const RESTART_MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long quitting waits for the worker to stop a download.
 const STOP_WAIT: Duration = Duration::from_secs(1);
-/// The setting naming the channel to follow (`stable` or `dev`); unset, the build's own.
+/// The setting naming the channel to follow (`stable` or `dev`); unset, `stable`.
 pub const CHANNEL_SETTING: &str = "updates.channel";
-pub const CHANNELS: [&str; 2] = ["stable", "dev"];
 /// Whether a new release downloads by itself (on unless set off).
 pub const DOWNLOAD_SETTING: &str = "updates.download";
 /// When a staged update installs: §quit§ (the default), §ask§ or §now§ (§Install§).
@@ -293,7 +292,10 @@ pub fn on_quit(relaunch: bool) {
     // Installed under the lock, so no check adopts another update meanwhile. A switch gone back on
     // since it was staged (mid-download, the check after it hasn't run) isn't installed.
     let mut core = lock(&s.core);
-    if let Some(gone) = core.drop_abandoned_switch(&channel(), home_channel()) {
+    let setting = channel_setting();
+    let ch = resolve_channel(setting.as_deref());
+    let follow = follow_channel(VERSION, setting.as_deref());
+    if let Some(gone) = core.drop_abandoned_switch(ch, follow) {
         tracing::info!(version = gone.version, channel = gone.channel, "the staged update's channel isn't followed any more: not installed");
         platform::discard(&gone.staged);
     }
@@ -364,16 +366,21 @@ fn run(shared: &Shared) {
     }
 }
 
-/// The channel this build belongs to: dev for a dev build (`0.0.0-dev-<run>`, as the Release
-/// workflow numbers them), else stable. Hex reads a stamp first; the version says it here.
-fn home_channel() -> &'static str {
-    if VERSION.starts_with("0.0.0-dev-") { "dev" } else { "stable" }
+/// The channel this build was published on: `dev` for a dev build (`0.0.0-dev-<run>`), else
+/// `stable`. Used for build-sequence floor seeding and `User-Agent`.
+fn build_channel() -> &'static str {
+    build_channel_of(VERSION)
 }
 
-/// The channel to check: the setting, else the build's own. Another than the build's makes the
-/// decision a switch, which waits for the person.
+/// The user's explicit `updates.channel` setting, if valid.
+fn channel_setting() -> Option<String> {
+    crate::config::string(CHANNEL_SETTING).filter(|c| CHANNELS.contains(&c.as_str()))
+}
+
+/// The channel to check: the explicit setting, else `stable` (including on `0.0.0-dev-*` builds so
+/// launch-day installs graduate onto `stable` automatically).
 pub fn channel() -> String {
-    crate::config::string(CHANNEL_SETTING).filter(|c| CHANNELS.contains(&c.as_str())).unwrap_or_else(|| home_channel().to_owned())
+    resolve_channel(channel_setting().as_deref()).to_owned()
 }
 
 /// `READER_RELEASE_BASE_URL` (HTTPS only) points a build at another service origin, for tests
@@ -412,13 +419,15 @@ impl Fetch<'_> {
 fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&StagedUpdate>, restarting: bool, confirmed_switch: Option<&str>) -> Result<Phase, String> {
     let updates = updates_dir()?;
     // Read at each check, so a change in Settings or the file applies at the next.
-    let home = home_channel();
-    let channel = channel();
-    let user_agent = transport::user_agent(&app(), home, VERSION);
+    let built = build_channel();
+    let setting = channel_setting();
+    let channel = resolve_channel(setting.as_deref()).to_owned();
+    let follow = follow_channel(VERSION, setting.as_deref());
+    let user_agent = transport::user_agent(&app(), built, VERSION);
     let abandoned = {
         let mut core = lock(&shared.core);
         core.last_channel = Some(channel.clone());
-        core.drop_abandoned_switch(&channel, home)
+        core.drop_abandoned_switch(&channel, follow)
     };
     let staged = match &abandoned {
         Some(gone) => {
@@ -431,6 +440,22 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
     let url = manifest_url(ARTIFACT, &channel);
     let timeout = if restarting { RESTART_MANIFEST_TIMEOUT } else { MANIFEST_TIMEOUT };
     let manifest = cache.fetch(&url, &user_agent, &updates, timeout).map_err(|e| if e == transport::NOT_FOUND { format!("there's no {channel} release yet") } else { e })?;
+    // If the channel setting changed mid-fetch so this channel is no longer followed, drop any
+    // abandoned staged update and abort before deciding or downloading; the next check runs right away.
+    let now_setting = channel_setting();
+    let now_channel = resolve_channel(now_setting.as_deref());
+    let now_follow = follow_channel(VERSION, now_setting.as_deref());
+    if channel != now_channel && channel != now_follow {
+        let (gone, has_staged) = {
+            let mut core = lock(&shared.core);
+            (core.drop_abandoned_switch(now_channel, now_follow), core.staged.is_some())
+        };
+        if let Some(gone) = gone {
+            tracing::info!(version = gone.version, channel = gone.channel, "the staged update's channel isn't followed any more: dropped");
+            platform::discard(&gone.staged);
+        }
+        return Ok(if has_staged { Phase::Staged } else { Phase::Idle });
+    }
     let install = protocol::Install {
         version: VERSION.into(),
         target: platform::TARGET.into(),
@@ -441,16 +466,16 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
         // The targets are archives (a zipped bundle, a tarball), which the running build can't
         // reproduce, so it's identified by its exact version.
         sha256: None,
-        channel: Some(home.into()),
+        channel: Some(now_follow.into()),
         highest_sequence: lock(&shared.core).floor(&channel),
     };
     let decision = protocol::decide(&app(), ARTIFACT, &channel, &manifest, &install);
     tracing::info!(?decision, "update decision");
     // T07-001: for an unstamped fresh install that started without READER_RELEASE_SEQUENCE, anchor
-    // its home-channel floor once the running build is confirmed up_to_date so later replayed
+    // its build-channel floor once the running build is confirmed up_to_date so later replayed
     // manifests cannot roll it back.
     if let Some(seq) = protocol::parse_manifest(&manifest).map(|m| m.sequence())
-        && lock(&shared.core).anchor_home_floor(&channel, home, &decision, seq)
+        && lock(&shared.core).anchor_home_floor(&channel, built, &decision, seq)
     {
         let _ = remember_sequence(&channel, seq);
     }
@@ -504,6 +529,17 @@ fn check(shared: &Shared, cache: &mut transport::ManifestCache, staged: Option<&
             let sequence = protocol::parse_manifest(&manifest).map(|m| m.sequence()).ok_or_else(|| "the update manifest was rejected: malformed".to_string())?;
             let staged = platform::stage(&file, &version).map_err(|e| format!("can't stage {} {version}: {e}", crate::brand::NAME))?;
             let kept = staged.clone();
+            // If the channel setting changed mid-download so this channel is no longer followed,
+            // discard immediately instead of adopting and flashing Ready before the next check.
+            let now_setting = channel_setting();
+            let now_channel = resolve_channel(now_setting.as_deref());
+            let now_follow = follow_channel(VERSION, now_setting.as_deref());
+            if channel != now_channel && channel != now_follow {
+                tracing::info!(version, channel, "the downloaded update's channel isn't followed any more: discarded");
+                platform::discard(&kept);
+                let has_staged = lock(&shared.core).staged.is_some();
+                return Ok(if has_staged { Phase::Staged } else { Phase::Idle });
+            }
             if !lock(&shared.core).adopt(StagedUpdate { staged, sha256: target.sha256, version, sequence, channel: channel.clone() }) {
                 platform::discard(&kept);
                 return Ok(Phase::Applied);
@@ -565,7 +601,7 @@ fn initial_floors(
 /// restart (the manifest isn't signed and its versions aren't ordered).
 fn sequence_floors() -> std::collections::BTreeMap<String, u64> {
     let persisted = CHANNELS.iter().filter_map(|channel| sequence_floor(channel).map(|floor| ((*channel).to_owned(), floor))).collect();
-    initial_floors(persisted, home_channel(), RELEASE_SEQUENCE.and_then(protocol::parse_sequence))
+    initial_floors(persisted, build_channel(), RELEASE_SEQUENCE.and_then(protocol::parse_sequence))
 }
 
 fn sequence_floor(channel: &str) -> Option<u64> {
@@ -796,5 +832,82 @@ mod tests {
         inst.highest_sequence = c.floor("dev");
         let replay = protocol::decide(&app(), "desktop", "dev", &old_manifest, &inst);
         assert!(matches!(replay, Decision::None { reason: "rollback" }), "replayed lower-sequence manifest must be rejected as rollback, got {replay:?}");
+    }
+
+    /// Launch-day `0.0.0-dev-*` installs (unset `CHANNEL_SETTING`) graduate automatically onto
+    /// `stable` `1.0.0+` despite `dev`'s much higher sequence floor, explicit `dev` opt-in persists
+    /// and stays on `dev`, rollback floors hold on both channels, and `stable -> dev` still requires
+    /// switch confirmation.
+    #[test]
+    fn launch_dev_graduates_to_stable_while_preserving_explicit_dev_floors_and_switch_consent() {
+        let sequenced_manifest = |channel: &str, version: &str, sha: char, sequence: u64| -> String {
+            let mut raw: serde_json::Value = serde_json::from_str(&manifest(channel, version, sha)).unwrap();
+            raw["sequence"] = serde_json::json!(sequence);
+            raw.to_string()
+        };
+
+        // 1. Unset CHANNEL_SETTING on 0.0.0-dev-325 resolves to stable and stages stable 1.0.0
+        // (sequence 1) even when dev already holds a high sequence floor (325).
+        assert_eq!(build_channel_of("0.0.0-dev-325"), "dev");
+        assert_eq!(resolve_channel(None), "stable");
+        assert_eq!(follow_channel("0.0.0-dev-325", None), "stable");
+        let mut c = Core::with_floors(
+            Phase::Idle,
+            initial_floors(std::collections::BTreeMap::from([("dev".to_owned(), 319)]), build_channel_of("0.0.0-dev-325"), protocol::parse_sequence("325")),
+        );
+        assert_eq!(c.floor("dev"), Some(325));
+        assert_eq!(c.floor("stable"), None);
+
+        let stable_v1 = sequenced_manifest("stable", "1.0.0", '1', 1);
+        let mut inst = install("0.0.0-dev-325", follow_channel("0.0.0-dev-325", None));
+        inst.highest_sequence = c.floor("stable");
+        let dec = protocol::decide(&app(), "desktop", "stable", &stable_v1, &inst);
+        assert!(matches!(&dec, Decision::Install { reason: protocol::Reason::Update, version, .. } if version == "1.0.0"), "got {dec:?}");
+        assert!(matches!(plan(dec.clone(), None, "stable", None, true, false, None), Ok(Plan::Download { version, .. }) if version == "1.0.0"));
+        assert!(matches!(
+            plan(dec, None, "stable", None, false, false, None),
+            Ok(Plan::Phase(Phase::Available(Available::Update { version, .. }))) if version == "1.0.0"
+        ));
+        assert!(c.adopt(StagedUpdate { staged: platform::Staged::dummy(), sha256: "1".repeat(64), version: "1.0.0".into(), sequence: 1, channel: "stable".into() }));
+        assert_eq!(c.floor("stable"), Some(1));
+        assert_eq!(c.floor("dev"), Some(325));
+        assert!(c.drop_abandoned_switch(resolve_channel(None), follow_channel("0.0.0-dev-325", None)).is_none());
+
+        // 2. Explicitly picking "dev" in Settings persists Some("dev"), picking "stable" clears to
+        // None; switching to "dev" drops any staged stable graduation and keeps following dev.
+        assert_eq!(channel_setting_value("dev").as_deref(), Some("dev"));
+        assert_eq!(channel_setting_value("stable"), None);
+        assert_eq!(resolve_channel(Some("dev")), "dev");
+        assert_eq!(follow_channel("0.0.0-dev-325", Some("dev")), "dev");
+        assert!(c.drop_abandoned_switch(resolve_channel(Some("dev")), follow_channel("0.0.0-dev-325", Some("dev"))).is_some());
+        assert!(c.staged.is_none());
+
+        let dev_next = sequenced_manifest("dev", "0.0.0-dev-326", 'd', 326);
+        let mut dev_inst = install("0.0.0-dev-325", follow_channel("0.0.0-dev-325", Some("dev")));
+        dev_inst.highest_sequence = c.floor("dev");
+        let dev_dec = protocol::decide(&app(), "desktop", "dev", &dev_next, &dev_inst);
+        assert!(matches!(&dev_dec, Decision::Install { reason: protocol::Reason::Update, version, .. } if version == "0.0.0-dev-326"));
+
+        // 3. Anti-rollback floor protection remains enforced on BOTH dev and stable.
+        let dev_old = sequenced_manifest("dev", "0.0.0-dev-319", 'a', 319);
+        assert!(matches!(protocol::decide(&app(), "desktop", "dev", &dev_old, &dev_inst), Decision::None { reason: "rollback" }));
+
+        assert!(c.adopt(StagedUpdate { staged: platform::Staged::dummy(), sha256: "2".repeat(64), version: "1.0.1".into(), sequence: 2, channel: "stable".into() }));
+        assert_eq!(c.floor("stable"), Some(2));
+        let mut stable_inst = install("1.0.1", follow_channel("1.0.1", None));
+        stable_inst.highest_sequence = c.floor("stable");
+        assert!(matches!(protocol::decide(&app(), "desktop", "stable", &stable_v1, &stable_inst), Decision::None { reason: "rollback" }));
+
+        // 4. Explicit switch stable -> dev still requires user confirmation (Status::Switch).
+        assert_eq!(resolve_channel(Some("dev")), "dev");
+        assert_eq!(follow_channel("1.0.1", Some("dev")), "stable");
+        let mut switch_inst = install("1.0.1", follow_channel("1.0.1", Some("dev")));
+        switch_inst.highest_sequence = c.floor("dev");
+        let switch_dec = protocol::decide(&app(), "desktop", "dev", &dev_next, &switch_inst);
+        assert!(matches!(&switch_dec, Decision::Install { reason: protocol::Reason::Switch, version, .. } if version == "0.0.0-dev-326"));
+        assert!(matches!(
+            plan(switch_dec, None, "dev", None, true, false, None),
+            Ok(Plan::Phase(Phase::Available(Available::Switch { channel, version, .. }))) if channel == "dev" && version == "0.0.0-dev-326"
+        ));
     }
 }

@@ -14,8 +14,9 @@ use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
 use hayro_syntax::object::{Array, Object};
-use kurbo::Vec2;
+use kurbo::{Affine, Vec2};
 use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -40,6 +41,12 @@ pub(crate) struct Type0Font {
     /// Whether the `to_unicode` map is a UCS2 `CMap` (CID-indexed) rather than
     /// a `ToUnicode` `CMap` (code-indexed).
     to_unicode_is_cid_indexed: bool,
+    /// An embedded font's glyphs' characters, from its own Unicode `cmap`, read the first time
+    /// one is asked for without a ToUnicode map.
+    glyph_chars: OnceCell<FxHashMap<GlyphId, char>>,
+    /// A substitute's vertical forms (`FontProgram::vertical_substitutes`), read the first time
+    /// a vertical CMap's code asks for one.
+    vertical_substitutes: OnceCell<FxHashMap<GlyphId, GlyphId>>,
     /// The encoding is a Unicode CMap (`UniJIS-UCS2-H`, `UniGB-UTF16-H`, ...): each code is its
     /// character, in UCS-2 or UTF-16.
     unicode_encoding: bool,
@@ -108,8 +115,10 @@ impl Type0Font {
         let mut to_unicode_is_cid_indexed = false;
 
         // If there is no ToUnicode map, try to get the UCS2 CMap.
-        if fallback
-            && to_unicode.is_none()
+        // Patched: for an embedded font too, whose text is otherwise lost (an Adobe-Japan1
+        // TrueType subset without a `cmap` table, Identity-V: pdf.js's vertical.pdf); a
+        // substitute's glyphs are still the only ones found through it (`map_code`).
+        if to_unicode.is_none()
             && let Some(cc) = character_collection.as_ref()
             && let Some(ucs2_name) = cc.family.ucs2_cmap()
             && let Some(data) = (cmap_resolver)(ucs2_name)
@@ -145,6 +154,8 @@ impl Type0Font {
             fallback,
             to_unicode_is_cid_indexed,
             unicode_encoding,
+            glyph_chars: OnceCell::new(),
+            vertical_substitutes: OnceCell::new(),
         })
 
     }
@@ -230,12 +241,95 @@ impl Type0Font {
     }
 
     /// The glyph for a character: through the font's cmap, or its glyph names via the AGL.
+    /// Patched: in a vertical CMap, its vertical form, as other readers set a substitute (a
+    /// Japanese column's ー and 〜 were drawn across it): the font's `vert`/`vrt2` glyph, else
+    /// its Unicode vertical presentation form's; else the character's own (`turn`).
     fn char_glyph(&self, character: char) -> Option<GlyphId> {
+        let glyph = self.horizontal_glyph(character)?;
+        if self.horizontal || !self.fallback {
+            return Some(glyph);
+        }
+        let substitutes = self
+            .vertical_substitutes
+            .get_or_init(|| self.program.vertical_substitutes());
+        if let Some(vertical) = substitutes.get(&glyph) {
+            return Some(*vertical);
+        }
+        Some(
+            vertical_form(character)
+                .and_then(|form| self.horizontal_glyph(form))
+                .unwrap_or(glyph),
+        )
+    }
+
+    /// Patched: how to draw `glyph`, set for `code` in a vertical CMap, turned a quarter
+    /// clockwise about the middle of its em box: a character vertical text turns (UAX #50's
+    /// `Tr`: ー, 〜, brackets) drawn in its horizontal form, for want of a vertical one in the
+    /// substitute, as Poppler and pdf.js do.
+    pub(crate) fn turn(&self, glyph: GlyphId, code: u32) -> Option<Affine> {
+        if self.horizontal || !self.fallback || glyph == GlyphId::NOTDEF {
+            return None;
+        }
+        let Some(BfString::Char(c)) = self.char_code_to_unicode(code) else {
+            return None;
+        };
+        if !turned(c) || self.horizontal_glyph(c) != Some(glyph) {
+            return None;
+        }
+        // The em box vertical text sets the glyph in (`origin_displacement`): its width wide,
+        // from DW2's origin (880 above the baseline) down its advance (1000).
+        let cid = self.code_to_cid(code).unwrap_or(0);
+        let width = f64::from(self.program.advance_width(glyph).unwrap_or(1000.0));
+        let (top, advance) = match self.widths2.get(cid) {
+            Some([w1, _, v]) => (f64::from(v), f64::from(w1)),
+            None => (f64::from(self.dw2.0), f64::from(self.dw2.1)),
+        };
+        let centre = Vec2::new(width / 2.0, top + advance / 2.0);
+        Some(
+            Affine::translate(centre)
+                * Affine::rotate(-std::f64::consts::FRAC_PI_2)
+                * Affine::translate(-centre),
+        )
+    }
+
+    /// A character's glyph through the font's cmap or glyph names, as set horizontally.
+    fn horizontal_glyph(&self, character: char) -> Option<GlyphId> {
         match self.program.kind() {
             ProgramKind::Sfnt => self.program.cmap_glyph(character),
             ProgramKind::Cff | ProgramKind::Type1 => glyph_names::get_reverse(character)
                 .and_then(|name| self.program.glyph_by_name(name)),
         }
+    }
+
+    /// The character an embedded font's own Unicode `cmap` maps to `glyph`: of a glyph
+    /// several map to, the first not in a compatibility block (Kangxi radicals, compatibility
+    /// ideographs, which a CJK font maps to its unified ideographs' glyphs); never a
+    /// private-use one, which says nothing.
+    fn glyph_char(&self, glyph: GlyphId) -> Option<char> {
+        if glyph == GlyphId::NOTDEF {
+            return None;
+        }
+        let chars = self.glyph_chars.get_or_init(|| {
+            let compatibility = |c: char| {
+                matches!(c as u32, 0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F)
+            };
+            let mut chars = FxHashMap::default();
+            for (c, glyph) in self.program.unicode_mappings() {
+                if matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..) {
+                    continue;
+                }
+                chars
+                    .entry(glyph)
+                    .and_modify(|had: &mut char| {
+                        if compatibility(*had) && !compatibility(c) {
+                            *had = c;
+                        }
+                    })
+                    .or_insert(c);
+            }
+            chars
+        });
+        chars.get(&glyph).copied()
     }
 
     /// The character a code stands for in a Unicode encoding: UCS-2, or UTF-16 with a
@@ -390,6 +484,15 @@ impl Type0Font {
             return to_unicode.lookup_bf_string(code);
         }
         if let Some(c) = self.code_char(code) {
+            return Some(BfString::Char(c));
+        }
+        // Patched: an embedded font's glyph read back through its own `cmap`, which names the
+        // glyph the code draws even where the font's CIDs aren't its collection's (Poppler and
+        // pdf.js read it too); the collection's UCS2 CMap only for a glyph it doesn't map.
+        if !self.fallback
+            && self.program.kind() == ProgramKind::Sfnt
+            && let Some(c) = self.glyph_char(self.map_code(code))
+        {
             return Some(BfString::Char(c));
         }
         if let Some(to_unicode) = &self.to_unicode {
@@ -693,4 +796,62 @@ fn codespace_len(cmap: &CMap, bytes: &[u8]) -> Option<usize> {
         cur = m.base();
     }
     None
+}
+
+/// Patched: the Unicode vertical presentation form of a CJK punctuation mark (their
+/// compatibility decompositions read backwards, a fullwidth mark for its ASCII one), for a
+/// substitute with no `vert` feature.
+fn vertical_form(c: char) -> Option<char> {
+    Some(match c {
+        '\u{FF0C}' => '\u{FE10}',
+        '\u{3001}' => '\u{FE11}',
+        '\u{3002}' => '\u{FE12}',
+        '\u{FF1A}' => '\u{FE13}',
+        '\u{FF1B}' => '\u{FE14}',
+        '\u{FF01}' => '\u{FE15}',
+        '\u{FF1F}' => '\u{FE16}',
+        '\u{3016}' => '\u{FE17}',
+        '\u{3017}' => '\u{FE18}',
+        '\u{2026}' => '\u{FE19}',
+        '\u{2025}' => '\u{FE30}',
+        '\u{2014}' => '\u{FE31}',
+        '\u{2013}' => '\u{FE32}',
+        '\u{FF3F}' => '\u{FE33}',
+        '\u{FF08}' => '\u{FE35}',
+        '\u{FF09}' => '\u{FE36}',
+        '\u{FF5B}' => '\u{FE37}',
+        '\u{FF5D}' => '\u{FE38}',
+        '\u{3014}' => '\u{FE39}',
+        '\u{3015}' => '\u{FE3A}',
+        '\u{3010}' => '\u{FE3B}',
+        '\u{3011}' => '\u{FE3C}',
+        '\u{300A}' => '\u{FE3D}',
+        '\u{300B}' => '\u{FE3E}',
+        '\u{3008}' => '\u{FE3F}',
+        '\u{3009}' => '\u{FE40}',
+        '\u{300C}' => '\u{FE41}',
+        '\u{300D}' => '\u{FE42}',
+        '\u{300E}' => '\u{FE43}',
+        '\u{300F}' => '\u{FE44}',
+        '\u{FF3B}' => '\u{FE47}',
+        '\u{FF3D}' => '\u{FE48}',
+        _ => return None,
+    })
+}
+
+/// Patched: CJK characters vertical text turns a quarter clockwise (UAX #50's `Tr`), when the
+/// font has no vertical form of them: the long vowel mark, wave dashes, brackets.
+fn turned(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3008}'..='\u{3011}'
+            | '\u{3014}'..='\u{301C}'
+            | '\u{30A0}'
+            | '\u{30FC}'
+            | '\u{FF08}'
+            | '\u{FF09}'
+            | '\u{FF3B}'
+            | '\u{FF3D}'
+            | '\u{FF5B}'..='\u{FF60}'
+    )
 }

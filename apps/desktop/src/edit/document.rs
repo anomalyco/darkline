@@ -302,7 +302,10 @@ pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
             reset_encrypt(s, false);
             tx.focus_when_shown("doc-pw", false);
         }
-        Which::Properties => setup_properties(s, PropsTab::Info, false, PropsSection::Top, tx),
+        Which::Properties => {
+            super::accessibility::ensure_cached(s);
+            setup_properties(s, PropsTab::Info, false, PropsSection::Top, tx);
+        }
     }
 }
 
@@ -1777,22 +1780,72 @@ fn info_tab(s: &App, k: &Kit) -> El {
         }
     }
     if let Some(summary) = summary {
-        facts.push((t::meta_tagged(), yesno(summary.tagged), false));
         if let Some(lang) = summary.lang.as_deref().filter(|l| !l.is_empty()) {
             facts.push((t::meta_language(), lang.to_string(), false));
         }
-        if let Some(pdfa) = summary.pdfa.as_deref().filter(|p| !p.is_empty()) {
-            facts.push((t::meta_pdfa(), pdfa.to_string(), false));
-        }
         facts.push((t::meta_fast_web_view(), yesno(summary.linearized), false));
     } else {
-        facts.push((t::meta_tagged(), t::meta_no().to_string(), false));
         facts.push((t::meta_fast_web_view(), t::meta_no().to_string(), false));
     }
     let mut grid = col().w_full().gap(4.0).pt(4.0).key("doc-facts");
     for (label, value, faint) in facts {
         grid = grid.child(fact_row(k, label, &value, faint));
     }
+    let (standards_text, standards_faint) = match super::accessibility::cached_report(s) {
+        Some(rep) => {
+            let claim_label = rep.claims.pdfua.clone().or_else(|| {
+                rep.claims.pdfa.as_deref().map(|a| {
+                    if a.starts_with("PDF/A") {
+                        a.to_string()
+                    } else {
+                        format!("PDF/A-{a}")
+                    }
+                })
+            });
+            let claim = claim_label
+                .as_deref()
+                .map(t::a11y_claimed)
+                .unwrap_or_else(|| t::props_standards_none_claimed().to_string());
+            let tagged = if rep.tagged_marked && rep.has_struct_tree {
+                t::props_standards_tagged()
+            } else {
+                t::props_standards_not_tagged()
+            };
+            let summary = if rep.fail_count > 0 {
+                t::props_standards_summary_fails(rep.fail_count as u64, &claim, tagged)
+            } else {
+                t::props_standards_summary_pass(&claim, tagged, rep.pass_count)
+            };
+            (summary, false)
+        }
+        None => (t::a11y_checking().to_string(), true),
+    };
+    grid = grid.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(text(t::props_standards()).font(k.ty.small).color(c.text_muted).w(96.0))
+            .child(
+                text(standards_text)
+                    .font(k.ty.small.features(crate::chrome::TNUM))
+                    .color(if standards_faint { c.text_muted } else { c.text_base })
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                Button::new(t::props_standards_check())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        close(s);
+                        super::accessibility::open(s, super::accessibility::Pane::Findings, tx);
+                    })
+                    .build(k)
+                    .key("props-standards-check"),
+            ),
+    );
     body.child(grid)
 }
 

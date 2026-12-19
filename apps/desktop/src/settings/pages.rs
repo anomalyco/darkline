@@ -1,4 +1,4 @@
-//! Settings' pages besides Keyboard shortcuts: General (language, the default PDF reader), Text
+//! Settings' pages besides Keyboard shortcuts: General, Appearance (theme colour, dark pages), Text
 //! recognition (Windows: its models), Troubleshooting (debug logs, the log file) and About.
 
 use super::{Page, section, setting};
@@ -9,6 +9,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 use rune_theme_opencode::icons as ic;
 
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
+pub(super) const APPEARANCE: Page = Page { id: "appearance", title: t::mobile_appearance, icon: &ic::APPEARANCE, shown: |_| true, view: appearance };
 pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(all(windows, feature = "ocr-native")), view: text_recognition };
 pub(super) const TROUBLESHOOTING: Page = Page { id: "troubleshooting", title: t::troubleshooting, icon: &ic::HELP, shown: |_| true, view: troubleshooting };
 pub(super) const ABOUT: Page = Page { id: "about", title: t::about_back, icon: &ic::INFO, shown: |_| true, view: about };
@@ -86,7 +87,7 @@ fn general(s: &App, k: &Kit) -> El {
         .on_press(crate::i18n::menu)
         .build(k)
         .key("language");
-    let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language)), crate::theme_color::setting(k)];
+    let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language))];
     #[cfg(feature = "fs")]
     rows.extend(default_app(k));
     rows.push(settings_file(s, k));
@@ -108,6 +109,22 @@ fn general(s: &App, k: &Kit) -> El {
         .child(section(k, "active-content", Some(t::settings_active_content()), active))
         .children(crate::updater::view::settings(s, k))
         .child(crate::edit::stamping::settings(s, k))
+}
+
+fn appearance(_: &App, k: &Kit) -> El {
+    let dark = crate::tab::default_page_theme() == reader_core::PageTheme::Night;
+    let switch = Switch::new(dark)
+        .flat()
+        .label(t::dark_pages_default())
+        .hide_label()
+        .on_toggle(move |s: &mut App| {
+            crate::config::set("dark-pages", (!dark).then_some(true));
+            s.apply_page_theme_default();
+        })
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("dark-pages-switch");
+    let pages = setting(k, "dark-pages", t::dark_pages_default(), Some(t::mobile_dark_pages_about()), Some(switch));
+    section(k, "appearance", None, vec![crate::theme_color::setting(k), pages])
 }
 
 /// The settings file: where it is, Show, Import… and Export…, and under it what in the file is

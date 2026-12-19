@@ -324,15 +324,15 @@ fn install_menu(s: &mut App, _: &mut Tx) {
     });
 }
 
-/// Stable or Dev; picking another than the build's offers the switch, which waits for the person.
+/// Stable or Dev; Stable is the universal default (left unset), while Dev is always persisted so
+/// dev builds stay on Dev and stable builds offer a switch confirmation.
 fn channel_menu(s: &mut App, _: &mut Tx) {
     use crate::own_menu::{At, Item, Rows};
     let now = super::channel();
     let rows = super::CHANNELS.iter().fold(Rows::new(), |r, c| r.item(Item::new(*c, channel_name(c)).checked(now == *c))).done();
     crate::own_menu::open(s, t::update_channel(), rows, At::Under("update-channel".into()), |_, picked, _| {
-        let home = super::home_channel();
-        // The build's own channel is the default, so it's left unset.
-        crate::config::set(super::CHANNEL_SETTING, (picked != home).then(|| picked.to_string()));
+        // Stable is the default for every build, so it's left unset; Dev is always persisted.
+        crate::config::set(super::CHANNEL_SETTING, super::channel_setting_value(picked));
         super::channel_changed();
     });
 }

@@ -17,7 +17,7 @@ mod signature;
 mod ui;
 
 pub use gesture::Phase;
-use reader_core::{Document, Point, Rect, Selection};
+use reader_core::{Document, PageTheme, Point, Rect, Selection};
 use reader_ops::edit::{EditDoc, Op};
 use reader_view_core::layout::Layout;
 pub use recents::{RecentChange, RecentFile};
@@ -125,12 +125,14 @@ pub struct MobileView {
     doc: Option<Document>,
     base: Option<Document>,
     edit: Option<EditDoc>,
+    page_keys: Vec<u64>,
     name: String,
     saved: u64,
     layout: Layout,
     viewport: [f32; 2],
     scale: f32,
     scroll: [f32; 2],
+    offset: rune::Live<[f32; 2]>,
     fit: f32,
     chrome: bool,
     sheet: Option<Sheet>,
@@ -139,10 +141,12 @@ pub struct MobileView {
     colours: std::collections::HashMap<Tool, markup::Swatch>,
     sign: signature::State,
     stroke: Vec<Point>,
+    feedback: Vec<(usize, markup::Feedback)>,
     target: (usize, Point),
     input: rune::TextEdit,
     field: Option<String>,
-    field_at: Option<(usize, Point)>,
+    field_at: Option<(usize, Rect)>,
+    committed_field: Option<((usize, Rect), forms::TextOptions, String)>,
     field_options: forms::TextOptions,
     choice: Option<forms::Choice>,
     error: Option<String>,
@@ -150,6 +154,8 @@ pub struct MobileView {
     pub dark: bool,
     pub appearance: Appearance,
     system_dark: bool,
+    dark_pages_default: bool,
+    page_theme_override: Option<PageTheme>,
     pub reading: bool,
     pub serif: bool,
     pub font_size: f32,
@@ -167,7 +173,7 @@ pub struct MobileView {
     grid: usize,
     thumbs: Vec<(usize, rune::Pixels)>,
     read_page: usize,
-    flow: Option<(u64, usize, Vec<reader_export::FlowBlock>)>,
+    flow: Option<ui::ReadingPage>,
 }
 impl Default for MobileView {
     fn default() -> Self {
@@ -180,12 +186,14 @@ impl MobileView {
             doc: None,
             base: None,
             edit: None,
+            page_keys: Vec::new(),
             name: String::new(),
             saved: 0,
             layout: Layout::default(),
             viewport: [390., 844.],
             scale: 1.,
             scroll: [0.; 2],
+            offset: rune::Live::new([0.; 2]),
             fit: 1.,
             chrome: true,
             sheet: None,
@@ -194,10 +202,12 @@ impl MobileView {
             colours: Default::default(),
             sign: Default::default(),
             stroke: vec![],
+            feedback: Vec::new(),
             target: (0, Point::default()),
             input: rune::TextEdit::new(""),
             field: None,
             field_at: None,
+            committed_field: None,
             field_options: Default::default(),
             choice: None,
             error: None,
@@ -205,6 +215,8 @@ impl MobileView {
             dark: false,
             appearance: Appearance::System,
             system_dark: false,
+            dark_pages_default: false,
+            page_theme_override: None,
             reading: false,
             serif: true,
             font_size: 19.,
@@ -238,6 +250,32 @@ impl MobileView {
         self.appearance = appearance;
         self.dark = appearance.dark(self.system_dark);
     }
+    /// Override page colours for this document only, including previews of edits.
+    pub fn set_dark_pages(&mut self, dark: bool) {
+        if dark != self.dark_pages() {
+            self.thumbs.clear();
+        }
+        self.page_theme_override = (dark != self.dark_pages_default).then_some(PageTheme::from_dark(dark));
+    }
+    fn page_theme(&self) -> PageTheme {
+        self.page_theme_override.unwrap_or(PageTheme::from_dark(self.dark_pages_default))
+    }
+    pub fn dark_pages(&self) -> bool {
+        self.page_theme() == PageTheme::Night
+    }
+    /// Only the Settings choice is persisted by the host.
+    pub fn set_dark_pages_default(&mut self, dark: bool) {
+        if self.page_theme_override.is_none() && self.dark_pages_default != dark {
+            self.thumbs.clear();
+        }
+        if self.page_theme_override == Some(PageTheme::from_dark(dark)) {
+            self.page_theme_override = None;
+        }
+        self.dark_pages_default = dark;
+    }
+    pub fn dark_pages_default(&self) -> bool {
+        self.dark_pages_default
+    }
     pub fn open(&mut self, name: impl Into<String>, bytes: Arc<[u8]>) -> Result<(), String> {
         self.open_bytes(name, bytes.to_vec())
     }
@@ -269,8 +307,12 @@ impl MobileView {
         self.flow = None;
         self.sign.pending = None;
         self.paint.clear();
+        self.feedback.clear();
+        self.page_theme_override = None;
+        self.committed_field = None;
         self.doc = None;
         self.edit = None;
+        self.page_keys.clear();
         self.saved = 0;
         self.selection = None;
         self.chrome = true;
@@ -324,6 +366,7 @@ impl MobileView {
         }
         if sheet != Some(Sheet::Input) {
             self.clear_form();
+            self.pan(0., 0.);
         }
         if sheet != Some(Sheet::Find) {
             self.search = Default::default();
@@ -370,12 +413,29 @@ impl MobileView {
     pub fn scroll(&self) -> [f32; 2] {
         self.scroll
     }
+    fn visible(&self) -> std::ops::Range<usize> {
+        self.layout.range(self.scroll[1], self.scroll[1] + self.viewport[1])
+    }
+
+    fn origin(&self) -> f32 {
+        self.layout.tops.get(self.visible().start).copied().unwrap_or_default()
+    }
+
+    fn position_pages(&self) {
+        let offset = [-self.scroll[0], self.origin() - self.scroll[1]];
+        if offset != self.offset.get() {
+            self.offset.snap(offset);
+        }
+    }
+
     pub fn pan(&mut self, dx: f32, dy: f32) {
         for (i, (d, len)) in [(dx, self.layout.width), (dy, self.layout.height)].into_iter().enumerate() {
             if d.is_finite() {
-                self.scroll[i] = (self.scroll[i] + d).clamp(0., (len - self.viewport[i]).max(0.));
+                let keyboard = if i == 1 && self.field_at.is_some() { self.insets[2] } else { 0. };
+                self.scroll[i] = (self.scroll[i] + d).clamp(0., (len + keyboard - self.viewport[i]).max(0.));
             }
         }
+        self.position_pages();
     }
     pub fn zoom(&self) -> f32 {
         self.layout.zoom
@@ -453,11 +513,23 @@ impl MobileView {
     fn refresh(&mut self, doc: Document) {
         let ratio = self.zoom() / self.fit;
         self.flow = None;
-        self.layout.sizes = Arc::new(doc.page_sizes());
+        self.committed_field = None;
+        let sizes = doc.page_sizes();
+        if let Some(edit) = &self.edit {
+            let keys = edit.page_keys();
+            let kept = |i: usize| keys.get(i).is_some_and(|key| Some(key) == self.page_keys.get(i));
+            self.paint.replace(&doc, &self.layout, &sizes, kept);
+            self.thumbs.retain(|(i, _)| kept(*i));
+            self.page_keys = keys;
+        } else {
+            self.thumbs.clear();
+        }
         self.doc = Some(doc);
-        self.relayout(ratio);
+        if *self.layout.sizes != sizes {
+            self.layout.sizes = Arc::new(sizes);
+            self.relayout(ratio);
+        }
         self.selection = None;
-        self.thumbs.clear();
         self.search = Default::default();
         self.read_page = self.read_page.min(self.layout.len().saturating_sub(1));
     }
@@ -513,6 +585,13 @@ impl MobileView {
             return;
         }
         let (page, p) = self.anchor(at);
+        if self.field.is_some() {
+            self.finish_form_input();
+            if self.field.is_none() {
+                self.activate_field(page, p);
+            }
+            return;
+        }
         self.target = (page, p);
         if self.place_pending_signature(page, p) {
             return;
@@ -573,13 +652,41 @@ impl MobileView {
         }
     }
     pub fn tick(&mut self, now: f64) -> bool {
-        let mut changed = self.animate(now);
-        self.remember_position(!changed && self.gesture.at_rest());
+        let (changed, moving) = self.update(now);
+        changed || moving
+    }
+
+    /// A live translation needs another animation tick, but not a rebuild of
+    /// the document, toolbar and every page overlay.
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let (changed, moving) = self.update(now);
+        if changed || moving {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        changed
+    }
+
+    fn update(&mut self, now: f64) -> (bool, bool) {
+        let before = (self.visible(), self.page(), self.scroll);
+        let moving = self.animate(now);
+        let mut changed = moving && (before.2 == self.scroll || !self.live_pan(before.0, before.1));
+        changed |= self.reveal_field();
+        self.remember_position(!moving && !changed && self.gesture.at_rest());
+        changed |= self.search_tick();
         changed |= self.prepare_reading();
         changed |= self.thumbnail_tick();
         if let Some(doc) = &self.doc {
-            changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport);
+            changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme(), self.gesture.active());
+            self.feedback.retain(|(page, _)| self.paint.replacing(*page));
         }
-        changed
+        if let Some(((page, _), _, _)) = &self.committed_field && !self.paint.replacing(*page) {
+            self.committed_field = None;
+            changed = true;
+        }
+        (changed, moving)
+    }
+
+    fn live_pan(&self, visible: std::ops::Range<usize>, page: usize) -> bool {
+        !self.reading && self.sheet.is_none() && self.selection.is_none() && self.visible() == visible && self.page() == page
     }
 }

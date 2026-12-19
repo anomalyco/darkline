@@ -18,5 +18,6 @@ mod redact_leaks;
 mod reduce;
 mod repair;
 mod scripts;
+mod standards;
 mod text;
 mod zeroize;

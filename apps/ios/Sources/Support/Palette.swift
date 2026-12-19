@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// The few colours the app draws itself; the rest is the system's. Highlights sit on paper, which
-/// is white in both appearances, so they use the desktop theme's light scales:
+/// The few colours the app draws itself; the rest is the system's. Highlights follow the paper,
+/// independently of the app's appearance. On white they use the desktop theme's light scales:
 /// search hits amber 9 at 40%, the current hit ember 9 at 45%, the selection the accent at 28%
 /// (Black and white's light one, its ink).
 /// The theme's own colours are the asset catalog's, made by scripts/mobile-theme.sh from Rune's.
@@ -24,6 +24,10 @@ enum Palette {
     static let contrast = UIColor(named: "Contrast")!
     static let onContrast = UIColor(named: "OnContrast")!
     static let paper = UIColor.white
+    /// The core's night paper and ink, also while a page is waiting for pixels.
+    static let darkPaper = ThemeColor.rgb(0x18181A)
+    static let darkInk = ThemeColor.rgb(0xD8D8DA)
+    static var darkPageAccent: UIColor { ThemeColor.chosen.map { ThemeColor.rgb($0.accentDark) } ?? darkInk }
     /// Behind the pages: a ground for white paper in light, dim in dark.
     static let canvas = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.07, alpha: 1) : UIColor(white: 0.93, alpha: 1) }
     static let hit = UIColor(red: 1.0, green: 0.773, blue: 0.239, alpha: 0.40)

@@ -2,6 +2,7 @@ package reader.pages
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -39,11 +40,11 @@ const val TILE = 512
 
 /**
  * A tile of [page] at [scaleQ] (render scale × 1000, so a rotation's new scale gets new keys), or
- * the page's preview when [col] is -1. Packed in one long, so a frame looks its tiles up through
- * one reused key ([set]) and allocates only for a tile it's missing ([copy]).
+ * the page's preview when [col] is -1. The coordinates are packed in one long; the paper is
+ * separate. A frame reuses one key ([set]) and allocates only for a tile it's missing ([copy]).
  */
-class TileKey(bits: Long = 0) {
-    constructor(page: Int, scaleQ: Int, col: Int, row: Int) : this(pack(page, scaleQ, col, row))
+class TileKey(bits: Long = 0, val darkPages: Boolean = false) {
+    constructor(page: Int, scaleQ: Int, col: Int, row: Int, darkPages: Boolean = false) : this(pack(page, scaleQ, col, row), darkPages)
 
     var bits = bits
         private set
@@ -59,13 +60,13 @@ class TileKey(bits: Long = 0) {
         return this
     }
 
-    fun copy() = TileKey(bits)
+    fun copy(darkPages: Boolean = this.darkPages) = TileKey(bits, darkPages)
 
-    override fun equals(other: Any?) = other is TileKey && other.bits == bits
+    override fun equals(other: Any?) = other is TileKey && other.bits == bits && other.darkPages == darkPages
 
-    override fun hashCode() = (bits xor (bits ushr 32)).toInt()
+    override fun hashCode() = (bits xor (bits ushr 32)).toInt() xor darkPages.hashCode()
 
-    override fun toString() = "TileKey(page=$page, scaleQ=$scaleQ, col=$col, row=$row)"
+    override fun toString() = "TileKey(page=$page, scaleQ=$scaleQ, col=$col, row=$row, darkPages=$darkPages)"
 
     private companion object {
         // Page 24 bits, scale 18, column and row 11 each (stored + 1, so a preview's -1 is 0).
@@ -83,11 +84,30 @@ class TileKey(bits: Long = 0) {
  * Memory: tiles are bounded by [tileBytes] (most recently drawn kept), previews by [previewBytes];
  * [trim] drops what isn't on screen when the system asks.
  */
-class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: Int = tileBytes / 4) {
+class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: Int = tileBytes / 4, darkPages: Boolean = false) {
     /** The document drawn: the opened one, then the document as edited after each change ([swap]). */
     @Volatile
     var doc: Document = doc
         private set
+
+    @Volatile
+    var darkPages = darkPages
+        private set
+    val paperColor get() = if (darkPages) 0xFF18181A.toInt() else Color.WHITE
+
+    /** The override belongs to this open document. A late render can only fill its own paper's key. */
+    fun useDarkPages(dark: Boolean) {
+        lock.withLock {
+            if (!running || darkPages == dark) return
+            darkPages = dark
+            cancels.forEach { it?.cancel() }
+            wanted = wanted.map { it.copy(dark) }
+            extra = extra.map { it.copy(dark) }
+            changed.signalAll()
+        }
+        landed()
+        previewLanded()
+    }
 
     // Tiles drawn before a change that touched them: still drawn (nothing goes blank), and drawn
     // again from the document as edited, each replaced in place when it lands.
@@ -244,7 +264,7 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: 
 
     fun preview(key: TileKey): Bitmap? = previews.get(key)
 
-    fun preview(page: Int): Bitmap? = previews.get(TileKey(page, 0, -1, -1))
+    fun preview(page: Int): Bitmap? = previews.get(TileKey(page, 0, -1, -1, darkPages))
 
     fun has(key: TileKey) = if (key.preview) previews.get(key) != null else (tiles.get(key) != null || solidTiles.get(key) != null)
 
@@ -300,8 +320,8 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: 
         val y0 = (offset * q / 1000f).toInt().coerceIn(0, max(0, full - 1))
         val y1 = min(full, y0 + height)
         val keys = ArrayList<TileKey>()
-        for (row in y0 / TILE..(y1 - 1) / TILE) for (col in 0..(pw - 1) / TILE) keys += TileKey(page, q, col, row)
-        keys += TileKey(page, 0, -1, -1)
+        for (row in y0 / TILE..(y1 - 1) / TILE) for (col in 0..(pw - 1) / TILE) keys += TileKey(page, q, col, row, darkPages)
+        keys += TileKey(page, 0, -1, -1, darkPages)
         want(keys)
     }
 
@@ -335,26 +355,32 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: 
      * on it, with null if they couldn't be drawn.
      */
     fun renderBare(page: Int, scale: Float, x: Int, y: Int, w: Int, h: Int, done: (Bitmap?) -> Unit) {
+        val dark = darkPages
         data.execute {
             val bmp = runCatching { createBitmap(w, h) }.getOrNull()
-            val drawn = bmp != null && Cancel().use { doc.renderInto(page, scale, x, y, w, h, bmp, it, annotations = false) } != Document.FAILED
-            main.post { done(if (drawn) bmp else null) }
+            val drawn = bmp != null && Cancel().use { doc.renderInto(page, scale, x, y, w, h, bmp, it, annotations = false, darkPages = dark) } != Document.FAILED
+            main.post { if (dark == darkPages) done(if (drawn) bmp else null) }
         }
     }
 
     /** As [renderBare], the page's annotations drawn but the one at place [hidden] of its /Annots: the page under a text box typed in place. */
     fun renderHiding(page: Int, scale: Float, x: Int, y: Int, w: Int, h: Int, hidden: Int, done: (Bitmap?) -> Unit) {
+        val dark = darkPages
         data.execute {
             val bmp = runCatching { createBitmap(w, h) }.getOrNull()
-            val drawn = bmp != null && Cancel().use { doc.renderHiding(page, scale, x, y, w, h, bmp, it, hidden) } != Document.FAILED
-            main.post { done(if (drawn) bmp else null) }
+            val drawn = bmp != null && Cancel().use { doc.renderHiding(page, scale, x, y, w, h, bmp, it, hidden, darkPages = dark) } != Document.FAILED
+            main.post { if (dark == darkPages) done(if (drawn) bmp else null) }
         }
     }
 
+    /** Live tools draw outside the renderer: show black ink on dark paper without changing the tool's colour. */
+    internal fun editorInk(color: Int) = if (darkPages && color == Color.BLACK) 0xFFD8D8DA.toInt() else color
+
     /** [text] set in a text box at [rect], [size] points, drawn in [color] at [scale] (TextBoxSet.of), to [done] on the main thread (null: it can't be set). */
     fun setTextBox(text: String, rect: FloatArray, size: Float, color: Int, scale: Float, done: (TextBoxSet?) -> Unit) {
+        val ink = editorInk(color)
         boxes.execute {
-            val s = runCatching { TextBoxSet.of(text, rect, size, color, scale) }.getOrNull()
+            val s = runCatching { TextBoxSet.of(text, rect, size, ink, scale) }.getOrNull()
             main.post { done(s) }
         }
     }
@@ -574,11 +600,11 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: 
                 spare = null
                 Trace.beginSection("render tile")
                 val result = try {
-                    d.renderInto(key.page, scale, x, y, w, h, bmp, cancel)
+                    d.renderInto(key.page, scale, x, y, w, h, bmp, cancel, darkPages = key.darkPages)
                 } finally {
                     Trace.endSection()
                 }
-                if (result == Document.FAILED) {
+                if (result == Document.FAILED || key.darkPages != darkPages) {
                     spare = bmp
                     continue
                 }
@@ -622,7 +648,7 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: 
         } else {
             createBitmap(w, h)
         }
-        // Every pixel is opaque (white past the page's edge): drawn without blending.
+        // Every pixel is opaque (paper past the page's edge): drawn without blending.
         b.setHasAlpha(false)
         return b
     }

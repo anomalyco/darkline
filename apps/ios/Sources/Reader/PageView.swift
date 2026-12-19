@@ -1,12 +1,13 @@
 import UIKit
 
-/// One page on the canvas: white paper with a shadow, its preview stretched over it, sharp tiles on
+/// One page on the canvas: paper with a shadow, its preview stretched over it, sharp tiles on
 /// top, then search hits and the selection. Layers change without implicit animation: everything
 /// appears complete on the next frame. For VoiceOver it's a container: the page's name as a
 /// heading, then its lines (the core's text) and links in reading order.
 @MainActor
 final class PageView: UIView {
     private(set) var page = -1
+    private var darkPages = false
     let previewLayer = CALayer()
     /// The preview is in (pixels, or a blank page's colour), and the page's revision it shows.
     private(set) var hasPreview = false
@@ -35,14 +36,8 @@ final class PageView: UIView {
         // Paper and pixels are opaque: nothing under them is blended.
         previewLayer.isOpaque = true
         previewLayer.zPosition = 0
-        hitsLayer.fillColor = Palette.hit.cgColor
-        currentHitLayer.fillColor = Palette.currentHit.cgColor
         focusLayer.fillColor = nil
-        ThemeColor.observe(self) { [unowned self] in
-            selectionLayer.fillColor = Palette.selection.cgColor
-            fieldsLayer.fillColor = Palette.field.cgColor
-            focusLayer.strokeColor = focusColour.cgColor
-        }
+        ThemeColor.observe(self) { [unowned self] in recolour() }
         focusLayer.lineWidth = 2
         for (l, z) in [(fieldsLayer, 9.0), (hitsLayer, 10.0), (currentHitLayer, 11.0), (selectionLayer, 12.0), (focusLayer, 12.5)] as [(CALayer, CGFloat)] {
             l.zPosition = z
@@ -53,6 +48,35 @@ final class PageView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    private func recolour() {
+        hitsLayer.fillColor = (darkPages ? Palette.hit.withAlphaComponent(0.22) : Palette.hit).cgColor
+        currentHitLayer.fillColor = (darkPages ? Palette.currentHit.withAlphaComponent(0.32) : Palette.currentHit).cgColor
+        for o in overlays { o.recolour(o.layer) }
+        selectionLayer.fillColor = (darkPages ? Palette.darkPageAccent.withAlphaComponent(0.32) : Palette.selection).cgColor
+        fieldsLayer.fillColor = (darkPages ? Palette.darkPageAccent.withAlphaComponent(0.12) : Palette.field).cgColor
+        focusLayer.strokeColor = focusColour.cgColor
+    }
+
+    private func clearPixels() {
+        previewLayer.contents = nil
+        previewLayer.backgroundColor = nil
+        hasPreview = false
+        previewRev = 0
+        for l in tiles.values { l.removeFromSuperlayer() }
+        tiles = [:]
+    }
+
+    /// A pooled view may still have the same page's preview in the other colours.
+    func setDarkPages(_ dark: Bool) {
+        guard dark != darkPages else { return }
+        darkPages = dark
+        without {
+            backgroundColor = dark ? Palette.darkPaper : Palette.paper
+            clearPixels()
+            recolour()
+        }
+    }
 
     func show(page: Int, frame: CGRect, scale: CGFloat, count: Int) {
         let changed = page != self.page
@@ -73,12 +97,7 @@ final class PageView: UIView {
                 modelLayoutKey = nil
                 for o in overlays { o.layer.removeFromSuperlayer() }
                 overlays = []
-                previewLayer.contents = nil
-                previewLayer.backgroundColor = nil
-                hasPreview = false
-                previewRev = 0
-                for l in tiles.values { l.removeFromSuperlayer() }
-                tiles = [:]
+                clearPixels()
                 hitsLayer.path = nil
                 fieldsLayer.path = nil
                 focusLayer.path = nil
@@ -307,14 +326,15 @@ final class PageView: UIView {
 
     /// Drawings made before the core's own (a stroke as it's drawn), each kept until the page's
     /// revision with it is on screen.
-    private var overlays: [(layer: CALayer, until: Int?)] = []
+    private var overlays: [(layer: CAShapeLayer, until: Int?, recolour: (CAShapeLayer) -> Void)] = []
 
-    func addOverlay(_ l: CALayer) {
+    func addOverlay(_ l: CAShapeLayer, recolour: @escaping (CAShapeLayer) -> Void) {
         without {
+            recolour(l)
             l.frame = bounds
             layer.addSublayer(l)
         }
-        overlays.append((l, nil))
+        overlays.append((l, nil, recolour))
     }
 
     /// `l` stays until revision `rev` of the page is drawn.
@@ -357,10 +377,10 @@ final class PageView: UIView {
         }
     }
 
-    /// The outline of the field typed in: the danger colour as the page's paper has it (light), or
-    /// the fields' focus.
+    /// The outline of the field typed in, in the paper's danger or focus colour.
     private var focusColour: UIColor {
-        refused ? UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)) : Palette.fieldFocus
+        if refused { return UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: darkPages ? .dark : .light)) }
+        return darkPages ? Palette.darkPageAccent : Palette.fieldFocus
     }
 
     func setSelection(_ rects: [CGRect]) {

@@ -183,6 +183,8 @@
     <string name="password_wrong">密碼不正確，請再試一次。</string>
     <string name="open">開啟</string>
     <string name="language">語言</string>
+    <string name="dark_pages">深色頁面</string>
+    <string name="dark_pages_about">在深色紙張上顯示淺色文字，不變更檔案。</string>
     <string name="dim_pages">調暗頁面</string>
     <string name="matches">符合項目</string>
     <string name="show_matches">顯示所有符合項目</string>

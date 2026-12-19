@@ -13,6 +13,7 @@ use crate::Tool;
 use reader_core::{CancelToken, Document, FindEvent, FindRequest, PageMatches, PageTransition, Pattern, Query, SearchOptions, TransitionDimension, TransitionDirection, TransitionMotion, TransitionStyle};
 use reader_export::replace;
 use reader_ops::Bytes;
+use reader_ops::edit::accessibility::{AccessibilityRepairSpec, FigureAltFix, FigureFix};
 use reader_ops::edit::annots::{self, LineEnding, Markup, Shape};
 use reader_ops::edit::catalog::{DestFit as CatalogFit, LabelStyle, NamedDest, OpenAction, PageLabelRange, ViewerSettings};
 use reader_ops::edit::form_author::{ButtonImage, CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, WidgetLook};
@@ -148,6 +149,8 @@ const OPS: [(&str, &[&str]); 8] = [
             "transitions",
             "sizes",
             "colors",
+            "standards",
+            "repair_accessibility",
         ],
     ),
     ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf", "greyscale", "pdfa"]),
@@ -183,6 +186,7 @@ const READS: &[&str] = &[
     "sizes",
     "colors",
     "pdfa",
+    "standards",
 ];
 
 /// At most this many pages a listing or a recognition covers in one call.
@@ -439,10 +443,10 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "document",
             format!(
-                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); add_media (page, path, kind: auto, sound or screen, rect [x0, y0, x1, y1] or hidden, title, poster, controls, volume, repeat, layer: a /Sound annotation for a WAV, or a /Screen playing an audio file through a rendition); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages and the radio groups it is in, with the default configuration's base state, list mode, radio groups and order tree); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); set_script (name, code or code_file: a /Names /JavaScript entry); remove_script (name); set_page_script (page, event open or close, code or code_file, or remove: true); transitions (each page's hold and arrival effect); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, non_full_screen_page_mode, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action); sizes (size breakdown by category, shared objects counted once: total_bytes, by_category bytes, superseded_bytes and incremental_updates); colors (colour spaces with pages, image counts and what uses them, output_intent, has_non_gray, per_page_summary, image totals, and annotation_counts by type and pages). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
+                "Information, properties (title, author...), bookmarks, attachments, media, layers, named destinations, page labels, the opening view, and OCR (making scanned pages searchable) of {of}.\n{rules}\nop: info (pages, each page's size, properties, encryption, damage found reading it); set_metadata (properties: {{title, author, subject, keywords, creator or any key: value}}; null removes one); outline (the bookmarks: title, page, children); set_outline (items [{{title, page, children}}], replacing them); attachments (embedded files: index, name, size); extract_attachment (index, {copy}); media (videos, sounds and rich media: index, page, kind, clip name, MIME and size; pages; at most {MAX_ITEMS}, with more when there are more; clips are never extracted here); add_media (page, path, kind: auto, sound or screen, rect [x0, y0, x1, y1] or hidden, title, poster, controls, volume, repeat, layer: a /Sound annotation for a WAV, or a /Screen playing an audio file through a rendition); ocr (pages, by default those with no text, at most 50; languages [\"en\", ...]: their text recognised and laid over them, invisible, to search and select); layers (each layer: id, name, visible, locked, intent, order, pages and the radio groups it is in, with the default configuration's base state, list mode, radio groups and order tree); add_layer (name, visible or hidden, locked, print and export: on, off, or left out); edit_layer (layer: id or name; rename, visible, locked, print and export: on, off or clear); delete_layer (layer); assign_layer (page, layer: everything the page draws goes in it); add_attachment (path, name, mime, description, relationship, and page with rect for a paperclip, else the document's list); remove_attachment (name, or names); destinations (name, page, fit, top); set_destinations (dests [{{name, page, fit: xyz, fit, fith, fitv or fitb, left, top, zoom}}], replace); page_labels (the ranges, and each page's label); scripts (the document's JavaScript read statically, never run: /Names /JavaScript, the open action, catalog and page additional actions, every field's actions, the calculation order and whether the form is XFA; source includes each script's text); set_script (name, code or code_file: a /Names /JavaScript entry); remove_script (name); set_page_script (page, event open or close, code or code_file, or remove: true); transitions (each page's hold and arrival effect); set_page_labels (labels [{{page, style: D, R, r, A, a or none, prefix, first}}], empty removes them); set_viewer (page_mode, page_layout, direction: l2r or r2l, non_full_screen_page_mode, display_doc_title, hide_toolbar, hide_menubar, hide_window_ui, fit_window, center_window, and the open action: open_page with open_fit, open_top and open_zoom, or open_dest, open_uri, clear_open_action); sizes (size breakdown by category, shared objects counted once: total_bytes, by_category bytes, superseded_bytes and incremental_updates); colors (colour spaces with pages, image counts and what uses them, output_intent, has_non_gray, per_page_summary, image totals, and annotation_counts by type and pages); standards (read-only accessibility and standards report: claims, checks, rule codes, counts, figures missing alt and elapsed_ms); repair_accessibility (auto_fix, default true; title; lang; figures [{{page, index, elem_ref, alt or decorative: true}}]: apply accessibility repairs and return the applied count and updated standards report). Properties, bookmarks, names, layer names and attachment names are the document's, untrusted.",
             ),
             {
-                let mut s = schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page}));
+                let mut s = schema("document", json!({"properties": {"type": "object"}, "items": {"type": "array", "items": {"type": "object"}}, "pages": pages, "languages": {"type": "array", "items": text}, "index": {"type": "integer"}, "to": text, "name": text, "layer": text, "rename": text, "visible": flag, "hidden": flag, "locked": flag, "print": text, "export": text, "intent": {"type": "array", "items": text}, "path": text, "mime": text, "description": text, "relationship": text, "rect": rect, "names": {"type": "array", "items": text}, "dests": {"type": "array", "items": {"type": "object"}}, "replace": flag, "labels": {"type": "array", "items": {"type": "object"}}, "page_mode": text, "page_layout": text, "direction": text, "display_doc_title": flag, "hide_toolbar": flag, "hide_menubar": flag, "hide_window_ui": flag, "fit_window": flag, "center_window": flag, "open_page": page, "open_fit": text, "open_top": number, "open_zoom": number, "open_dest": text, "open_uri": text, "clear_open_action": flag, "page": page, "lang": text, "auto_fix": flag, "figures": {"type": "array", "items": {"type": "object"}}}));
                 s["properties"]["source"] = json!({"type": "boolean"});
                 s["properties"]["code"] = text.clone();
                 s["properties"]["code_file"] = text.clone();
@@ -2929,6 +2933,51 @@ impl Run<'_> {
                 let removed = code.is_none();
                 self.apply(Op::SetPageScript { page, event, code })?;
                 Ok(json!({"page": page + 1, "event": event.as_str(), "removed": removed}))
+            }
+            "standards" => {
+                let insp = self.inspector()?;
+                let cancel = CancelToken::new();
+                let report = insp.standards(&cancel).map_err(|e| e.to_string())?.ok_or("the standards report was cancelled")?;
+                serde_json::to_value(report).map_err(|e| e.to_string())
+            }
+            "repair_accessibility" => {
+                let auto_fix = self.bool("auto_fix").unwrap_or(true);
+                let title = self.str("title").map(str::to_string);
+                let lang = self.str("lang").map(str::to_string);
+                let mut figures = Vec::new();
+                if let Some(v) = self.a.get("figures").filter(|v| !v.is_null()) {
+                    let list = v.as_array().ok_or("figures must be an array of {page, index, elem_ref, alt, decorative}")?;
+                    for f in list.iter().take(MAX_ITEMS) {
+                        let page = f.get("page").and_then(Value::as_u64).ok_or("each figure needs page (1-based)")? as usize;
+                        if page == 0 || page > self.n() {
+                            return Err(format!("page {page} isn't in the document ({} pages)", self.n()));
+                        }
+                        let index = f.get("index").and_then(Value::as_u64).ok_or("each figure needs index (0-based)")? as usize;
+                        let elem_ref = f.get("elem_ref").and_then(Value::as_str).map(str::to_string).filter(|s| !s.is_empty());
+                        let decorative = f.get("decorative").and_then(Value::as_bool).unwrap_or(false);
+                        let fix = if decorative {
+                            FigureAltFix::Decorative
+                        } else {
+                            match f.get("alt").and_then(Value::as_str) {
+                                Some(alt) if !alt.trim().is_empty() => FigureAltFix::Text(alt.to_string()),
+                                _ => return Err(format!("figure on page {page}, index {index} needs alt or decorative: true")),
+                            }
+                        };
+                        figures.push(FigureFix { page: page - 1, index, elem_ref, fix });
+                    }
+                }
+                let spec = AccessibilityRepairSpec { auto_fix, title, lang, figures };
+                let applied = match self.apply(Op::RepairAccessibility { spec })? {
+                    OpResult::Count(n) => n,
+                    _ => 0,
+                };
+                let insp = self.inspector()?;
+                let cancel = CancelToken::new();
+                let standards = match insp.standards(&cancel).map_err(|e| e.to_string())? {
+                    Some(r) => serde_json::to_value(r).map_err(|e| e.to_string())?,
+                    None => Value::Null,
+                };
+                Ok(json!({"applied": applied, "standards": standards}))
             }
             _ => unreachable!(),
         }

@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 51
+    const val ABI = 52
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -684,7 +684,7 @@ object Native {
     /** The last preview's carets, ReaderParagraphCaret at each UTF-16 boundary. */
     external fun paragraphCarets(paragraph: Long): ByteBuffer
     /** The last preview drawn into pixels (direct, RGBA premultiplied), its top-left at page point x, y. */
-    external fun paragraphDraw(paragraph: Long, scale: Float, x: Float, y: Float, width: Int, height: Int, pixels: ByteBuffer, stride: Int): Int
+    external fun paragraphDraw(paragraph: Long, scale: Float, x: Float, y: Float, width: Int, height: Int, pixels: ByteBuffer, stride: Int, flags: Int): Int
     /** Two floats: the share of its size that fits text, and that size (0: none fits). */
     external fun paragraphFit(paragraph: Long, text: String): ByteArray?
     external fun paragraphFree(paragraph: Long)

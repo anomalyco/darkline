@@ -64,12 +64,12 @@ final class Paragraph: @unchecked Sendable {
 
     /// The last preview drawn at `scale` pixels per point over `area` (page points): the lines set
     /// anew on paper, the text below pushed in its place, transparent elsewhere.
-    func draw(scale: CGFloat, area: CGRect) -> CGImage? {
+    func draw(scale: CGFloat, area: CGRect, darkPages: Bool) -> CGImage? {
         let w = Int((area.width * scale).rounded(.up)), h = Int((area.height * scale).rounded(.up))
         guard w > 0, h > 0, w <= 8192, h <= 8192 else { return nil }
         let stride = w * 4
         var px = [UInt8](repeating: 0, count: stride * h)
-        guard reader_paragraph_draw(handle, Float(scale), Float(area.minX), Float(area.minY), UInt32(w), UInt32(h), &px, stride, px.count) == READER_STATUS_OK,
+        guard reader_paragraph_draw(handle, Float(scale), Float(area.minX), Float(area.minY), UInt32(w), UInt32(h), &px, stride, px.count, darkPages ? UInt32(READER_RENDER_DARK_PAGES) : 0) == READER_STATUS_OK,
               let data = CGDataProvider(data: Data(px) as CFData) else { return nil }
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent)

@@ -183,6 +183,8 @@
     <string name="password_wrong">이 암호로는 열 수 없습니다. 다시 시도하세요.</string>
     <string name="open">열기</string>
     <string name="language">언어</string>
+    <string name="dark_pages">어두운 페이지</string>
+    <string name="dark_pages_about">파일을 변경하지 않고 어두운 용지에 밝은 글자로 표시합니다.</string>
     <string name="dim_pages">페이지 어둡게</string>
     <string name="matches">일치 항목</string>
     <string name="show_matches">모든 일치 항목 보기</string>

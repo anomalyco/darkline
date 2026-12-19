@@ -4,7 +4,7 @@
 use crate::background::Lane;
 use crate::layout::{Arrange, GAP, Layout, MAX_ZOOM, MIN_ZOOM, row_size};
 use crate::nav::{Nav, Spot};
-use reader_core::{CancelToken, Document, FindEvent, FindProgress, FindRequest, PageMatches, Point, Query, SearchHit, SearchOptions, Selection, Size};
+use reader_core::{CancelToken, Document, FindEvent, FindProgress, FindRequest, PageMatches, PageTheme, Point, Query, SearchHit, SearchOptions, Selection, Size};
 use rune::time::Instant;
 use rune::{GesturePhase, Live, Spring, Waker, WheelEvent};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -507,9 +507,19 @@ pub struct Place {
     pub current: Option<usize>,
 }
 
+#[cfg(target_arch = "wasm32")]
+struct Notch {
+    start: Instant,
+    from: [f32; 2],
+    last: [f32; 2],
+    to: [f32; 2],
+}
+
 /// A view of a document (a pane's camera): its zoom, fit, layout, scroll, pinch and rubber band,
 /// selection and Back/Forward.
 pub struct View {
+    /// Page colours, independent of the surrounding interface.
+    pub page_theme: PageTheme,
     pub layout: Layout,
     pub fit: Fit,
     /// The view's top-left in content points (at `layout.zoom`).
@@ -552,6 +562,12 @@ pub struct View {
     flip_for: Option<FlipKey>,
     /// When the last trackpad or wheel scroll came.
     pub wheel_at: Option<Instant>,
+    // Pixel wheel deltas can be smaller than one device pixel. Snap the
+    // displayed position, carrying the fractional remainder into the next event.
+    #[cfg(target_arch = "wasm32")]
+    wheel_fraction: [f32; 2],
+    #[cfg(target_arch = "wasm32")]
+    notch: Option<Notch>,
     /// The overlay scroll bars' thumbs (vertical, horizontal) in the viewer's points, and how
     /// much they show.
     pub bars: [Live<[f32; 4]>; 2],
@@ -584,6 +600,7 @@ impl Default for View {
 impl View {
     pub fn new() -> Self {
         Self {
+            page_theme: PageTheme::Original,
             layout: Layout::default(),
             fit: Fit::Width,
             scroll: [0.0, 0.0],
@@ -607,6 +624,10 @@ impl View {
             flip_at: None,
             flip_for: None,
             wheel_at: None,
+            #[cfg(target_arch = "wasm32")]
+            wheel_fraction: [0.; 2],
+            #[cfg(target_arch = "wasm32")]
+            notch: None,
             bars: [Live::new([0.0; 4]), Live::new([0.0; 4])],
             bars_shown: Live::new(0.0),
             bar_near: false,
@@ -733,6 +754,8 @@ impl View {
 
     /// Clamp the scroll to the content and push it to the live offset, on whole device pixels.
     pub fn apply_scroll(&mut self, viewport: [f32; 2], scale: f32) {
+        #[cfg(target_arch = "wasm32")]
+        { self.wheel_fraction = [0.; 2]; }
         let scale = scale.max(0.1);
         let maxx = (self.layout.width - viewport[0]).max(0.0);
         let maxy = (self.layout.height - viewport[1]).max(0.0);
@@ -756,10 +779,68 @@ impl View {
         [-self.scroll[0] - band(self.over[0], viewport[0]), -(self.scroll[1] - self.origin_y) - band(self.over[1], viewport[1])]
     }
 
+    /// Ease discrete wheel steps in the actual camera, so hit tests and
+    /// rendered positions agree even when a press interrupts the movement.
+    #[cfg(target_arch = "wasm32")]
+    pub fn step_notch(&mut self, viewport: [f32; 2], scale: f32, tx: &mut rune::Tx) -> bool {
+        let Some(mut n) = self.notch.take() else { return false };
+        if n.last != self.scroll || self.pinch != 1. {
+            return false;
+        }
+        let elapsed = n.start.elapsed().as_secs_f32();
+        let curve = rune::WheelCurve::FAST_START_SPRING;
+        for i in 0..2 {
+            self.scroll[i] = if elapsed >= 0.24 { n.to[i] } else { curve.sample(n.from[i], 0., n.to[i], elapsed).0 };
+        }
+        self.apply_scroll(viewport, scale);
+        let changed = n.last != self.scroll;
+        if elapsed < 0.24 && (0..2).any(|i| (n.to[i] - self.scroll[i]).abs() * scale > 0.5) {
+            n.last = self.scroll;
+            self.notch = Some(n);
+            tx.wake_after(Duration::ZERO);
+        }
+        changed
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn stop_notch(&mut self) {
+        self.notch = None;
+    }
+
     /// A trackpad's scroll by `d` content points.
     pub fn wheel(&mut self, e: &WheelEvent, d: [f32; 2], viewport: [f32; 2], scale: f32) {
         let now = Instant::now();
         self.wheel_at = Some(now);
+        #[cfg(target_arch = "wasm32")]
+        if e.notch && !e.touch && !e.momentum {
+            let mut to = self.scroll;
+            if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll) {
+                for i in 0..2 {
+                    if (n.to[i] - self.scroll[i]) * d[i] >= 0. {
+                        to[i] = n.to[i];
+                    }
+                }
+            }
+            for (i, len) in [self.layout.width, self.layout.height].into_iter().enumerate() {
+                to[i] = (to[i] + d[i]).clamp(0., (len - viewport[i]).max(0.));
+            }
+            // Begin on the input frame. Only the remaining distance eases.
+            self.pan([(to[0] - self.scroll[0]) * 0.25, (to[1] - self.scroll[1]) * 0.25], false, viewport, scale);
+            self.notch = Some(Notch { start: now, from: self.scroll, last: self.scroll, to });
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if e.precise && !e.notch {
+            self.stop_notch();
+            // DOM pixel deltas already include the OS's acceleration and
+            // momentum. Do not latch an axis or run another gesture curve.
+            let wanted: [f32; 2] = std::array::from_fn(|i| self.scroll[i] + self.wheel_fraction[i] + d[i]);
+            self.pan([wanted[0] - self.scroll[0], wanted[1] - self.scroll[1]], false, viewport, scale);
+            for (i, len) in [self.layout.width, self.layout.height].into_iter().enumerate() {
+                self.wheel_fraction[i] = wanted[i].clamp(0., (len - viewport[i]).max(0.)) - self.scroll[i];
+            }
+            return;
+        }
         if e.momentum {
             match self.gesture {
                 Gesture::Return { .. } => return,

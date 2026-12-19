@@ -33,6 +33,11 @@ pub struct FontInfo {
     pub encoding: Option<String>,
     /// Has a ToUnicode map (text extraction is reliable).
     pub to_unicode: bool,
+    /// Whether this font maps to Unicode per ISO 14289-1 7.21.7 / ISO 32000-1 9.10.2:
+    /// explicit /ToUnicode, simple font with WinAnsi/MacRoman/MacExpert or standard-glyph
+    /// /Differences, or Type0 with a non-Identity predefined CMap.
+    #[serde(skip)]
+    pub(crate) unicode_mapped: bool,
     /// 1-based pages that use it.
     pub pages: Vec<usize>,
 }
@@ -416,6 +421,10 @@ fn font_info(id: Option<ObjectIdentifier>, d: &Dict<'_>) -> FontInfo {
         _ => None,
     };
     let embedded = format.is_some();
+    let to_unicode = d.contains_key(b"ToUnicode");
+    let is_standard_font = STANDARD.contains(&clean.as_str());
+    let unicode_mapped = to_unicode
+        || font_has_standard_unicode_map(&kind, d, fd.as_ref(), is_standard_font);
     FontInfo {
         id: id.map(id_str),
         standard: !embedded && STANDARD.contains(&clean.as_str()),
@@ -426,7 +435,111 @@ fn font_info(id: Option<ObjectIdentifier>, d: &Dict<'_>) -> FontInfo {
         embedded,
         format,
         encoding,
-        to_unicode: d.contains_key(b"ToUnicode"),
+        to_unicode,
+        unicode_mapped,
         pages: vec![],
+    }
+}
+
+fn is_predefined_simple_encoding(enc: &str) -> bool {
+    matches!(enc, "WinAnsiEncoding" | "MacRomanEncoding" | "MacExpertEncoding")
+}
+
+/// Whether a glyph name in an Encoding /Differences array is a standard Unicode-mappable glyph
+/// name (Adobe Glyph List / Unicode naming conventions) rather than an unmapped private glyph id.
+fn is_standard_glyph_name(glyph: &str) -> bool {
+    if glyph.is_empty() || glyph == ".notdef" {
+        return false;
+    }
+    // Strip standard suffix variants like ".sc", ".oldstyle", ".alt", ".swash".
+    let base = glyph.split('.').next().unwrap_or(glyph);
+    if base.is_empty() {
+        return false;
+    }
+    // Unicode convention: uniXXXX (multiple of 4 hex digits) or uXXXX..uXXXXXX.
+    if let Some(hex) = base.strip_prefix("uni")
+        && hex.len() >= 4
+        && hex.len().is_multiple_of(4)
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return true;
+    }
+    if let Some(hex) = base.strip_prefix('u')
+        && (4..=6).contains(&hex.len())
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return true;
+    }
+    // Reject private glyph-index names (g123, G00, C12, cid00123, glyph12, index5, a12).
+    if base.starts_with("cid")
+        || base.starts_with("glyph")
+        || base.starts_with("index")
+        || (base.len() >= 2
+            && matches!(base.as_bytes()[0], b'g' | b'G' | b'C' | b'a')
+            && base.as_bytes()[1..].iter().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    // Single ASCII letter (A-Z, a-z) or standard AGL/Latin glyph name.
+    if base.len() == 1 && base.as_bytes()[0].is_ascii_alphabetic() {
+        return true;
+    }
+    // Standard alphabetic/alphanumeric AGL names (e.g. space, zero, one, Euro, fi, fl, endash,
+    // emdash, quotedblleft, bullet, Aacute, egrave, germandbls, etc.).
+    base.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && base.as_bytes()[0].is_ascii_alphabetic()
+}
+
+/// ISO 14289-1 7.21.7 / ISO 32000-1 9.10.2: when a font maps reliably to Unicode without an
+/// explicit /ToUnicode CMap stream.
+fn font_has_standard_unicode_map(
+    kind: &str,
+    d: &Dict<'_>,
+    fd: Option<&Dict<'_>>,
+    is_standard_font: bool,
+) -> bool {
+    match kind {
+        "Type0" => match d.get::<Object<'_>>(b"Encoding") {
+            Some(Object::Name(n)) => {
+                let s = String::from_utf8_lossy(&n);
+                !s.is_empty() && s != "Identity-H" && s != "Identity-V"
+            }
+            _ => false,
+        },
+        "Type1" | "TrueType" | "MMType1" => match d.get::<Object<'_>>(b"Encoding") {
+            Some(Object::Name(n)) => {
+                let s = String::from_utf8_lossy(&n);
+                is_predefined_simple_encoding(&s)
+            }
+            Some(Object::Dict(e)) => {
+                let base_ok = match name(&e, b"BaseEncoding") {
+                    Some(b) => is_predefined_simple_encoding(&b),
+                    None => true,
+                };
+                if !base_ok {
+                    return false;
+                }
+                match e.get::<Array<'_>>(b"Differences") {
+                    Some(diffs) => diffs.iter::<Object<'_>>().all(|o| match o {
+                        Object::Name(n) => is_standard_glyph_name(&String::from_utf8_lossy(&n)),
+                        Object::Number(_) => true,
+                        _ => false,
+                    }),
+                    None => true,
+                }
+            }
+            // Omitted /Encoding: ISO 32000-1 Table 111 & 9.10.2 — standard 14 fonts and
+            // nonsymbolic simple fonts (/Flags bit 6 = 32 set, bit 3 = 4 clear) use StandardEncoding
+            // / Adobe Glyph List built-in mappings.
+            None => {
+                if is_standard_font {
+                    return true;
+                }
+                fd.and_then(|f| f.get::<i32>(b"Flags"))
+                    .is_some_and(|flags| (flags & 32) != 0 && (flags & 4) == 0)
+            }
+            _ => false,
+        },
+        _ => false,
     }
 }

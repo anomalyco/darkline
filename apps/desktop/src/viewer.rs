@@ -4,22 +4,19 @@
 use reader_i18n::t;
 use crate::app::App;
 use crate::tab::{BAR_REVEAL, BAR_STRIP, Tab, View};
-use reader_core::{Granularity, Point, Rect, Selection};
+use reader_core::{Granularity, PageTheme, Point, Rect, Selection};
 use reader_rune_view::PdfViewTheme;
 use reader_rune_view::render::{PageLayer, page_el, scroll_bars_el};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, WheelEvent, el};
 use rune_kit::Kit;
 use std::sync::OnceLock;
 
-/// The ground the pages sit on: a light grey under white paper in light, the frame's own dark
-/// around it in dark.
-fn canvas(k: &Kit, dark: bool) -> Color {
-    if dark { k.c.bg_base } else { k.c.layer_02 }
+/// The ground around the pages follows the window appearance.
+fn canvas(k: &Kit, dark: bool, theme: PageTheme) -> Color {
+    if dark && theme == PageTheme::Original { k.c.bg_base } else { k.c.layer_02 }
 }
 
-/// Highlights paint on the paper, which is white in both appearances, so they take the theme's
-/// light colours whatever the mode: hits in amber, the current hit in ember, the selection in
-/// the accent (`selection`).
+/// Search highlights on paper: hits in amber, the current hit in ember.
 struct Ink {
     hit: Color,
     current: Color,
@@ -36,22 +33,16 @@ fn ink() -> &'static Ink {
     })
 }
 
-/// The selection on paper: the light accent at 28%, read each time (the theme colour's, when it
-/// drives meaning, can change).
-fn selection() -> Color {
-    crate::chrome::kit(false).c.bg_accent.alpha(0.28)
-}
-
 /// Build the `reader-rune-view` theme matching the desktop kit and active theme colour.
-fn view_theme(k: &Kit, dark: bool) -> PdfViewTheme {
+fn view_theme(k: &Kit, dark: bool, page_theme: PageTheme) -> PdfViewTheme {
     let i = ink();
     PdfViewTheme {
-        canvas_bg: canvas(k, dark),
+        canvas_bg: canvas(k, dark, page_theme),
         empty_bg: k.c.bg_base,
         paper_bg: Color::WHITE,
         page_border: None,
         page_shadow: None,
-        selection: selection(),
+        selection: crate::chrome::kit(page_theme == PageTheme::Night).c.bg_accent.alpha(0.28),
         search_hit: i.hit,
         search_current: i.current,
         scrollbar: k.c.text_faint.alpha(0.8),
@@ -79,7 +70,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
         scale: app.scale,
         tiles: &app.tiles,
         renderer: &app.renderer,
-        gpu: app.gpu.as_ref(),
+        gpu: if focused { app.gpu.as_ref() } else { crate::tiles::other_gpu(app, v.page_theme) },
         search: &tab.search,
         theme,
     };
@@ -160,6 +151,10 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     // A press on the pages outside the model open in its place: back to reading.
     if d.phase == Phase::Down {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(tab) = s.tab_mut() {
+            tab.view.stop_notch();
+        }
         crate::scene3d::press_outside(s);
     }
     let mods = tx.mods();
@@ -281,7 +276,7 @@ fn pan_drag(s: &mut App, d: &Drag, button: PointerButton, tx: &mut rune::Tx) -> 
 /// stand between the pages and the wheel.
 fn scroll_bars(tab: &Tab, v: &View, k: &Kit, dark: bool) -> Option<El> {
     tab.doc.as_ref()?;
-    Some(scroll_bars_el(v, &view_theme(k, dark)))
+    Some(scroll_bars_el(v, &view_theme(k, dark, v.page_theme)))
 }
 
 /// Whether a pane's pages have scroll bars to take the pointer: a document's, but not the new
@@ -734,7 +729,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let panel = crate::media::panel(app, k, foot);
     // Under them, actions that failed, each in an error pill that stays until it's closed
     // (DESIGN.md: errors), then a scan's notice.
-    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k))].into_iter().flatten().collect();
+    let below: Vec<El> = [crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
     over.extend(capsule);
     over.extend(crate::snapshot::bar(app, k));
@@ -778,7 +773,11 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     // horizontal wheel and a trackpad bring dx. A trackpad's gestures go as `Tab::wheel`
     // has them; a mouse wheel stops at the ends.
     let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
-    let moved = if e.precise && !e.notch && !e.touch { s.wheel(&e, -dx, -dy) } else { s.pan(-dx, -dy) };
+    let notch = cfg!(target_arch = "wasm32") && e.notch && !e.touch && !e.momentum;
+    if notch {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    let moved = if notch || (e.precise && !e.notch && !e.touch) { s.wheel(&e, -dx, -dy) } else { s.pan(-dx, -dy) };
     if !moved {
         tx.live_only();
     }
@@ -811,7 +810,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         .w_full()
         .min_h(0.0)
         .clip_soft(0.0)
-        .fill(if shown.is_some_and(|(t, _)| t.doc.is_some()) { canvas(k, dark) } else { k.c.bg_base });
+        .fill(shown.filter(|(t, _)| t.doc.is_some()).map_or(k.c.bg_base, |(_, v)| canvas(k, dark, v.page_theme)));
     // The only pane sizes the views; a split's panes have theirs from the canvas (split.rs).
     if side.is_none() {
         body = body.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut rune::Tx| {
@@ -914,7 +913,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     let pages = v.with_flips(vis);
     let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
     let mut media = Vec::new();
-    let theme = view_theme(k, dark);
+    let theme = view_theme(k, dark, v.page_theme);
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
         world = world.child(page(app, tab, v, i, k, &theme, focused));
         // Notes, as markers of one size in every frame, whatever the zoom (the pages leave

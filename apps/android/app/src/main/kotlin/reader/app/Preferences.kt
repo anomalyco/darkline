@@ -24,6 +24,7 @@ import reader.app.ui.ThemeColor
  */
 object Prefs {
     const val READER = "reader"
+    const val DARK_PAGES = "dark_pages"
     const val DIM = "dim"
     const val FIT_PAGE = "fit_page"
     const val KEEP_ON = "keep_on"

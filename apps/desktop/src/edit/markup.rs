@@ -173,7 +173,11 @@ pub fn fill(i: usize) -> Color {
 /// What a mark in `c` shows once written: `rgb` gives the file `c`'s linear components, which
 /// a reader takes as sRGB; so the shape being drawn shows what letting go leaves, no change of
 /// colour at the release.
-fn as_written(c: Color) -> Color {
+fn as_written(c: Color, theme: reader_core::PageTheme) -> Color {
+    if theme == reader_core::PageTheme::Night {
+        let rgba = [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8);
+        return reader_view_core::tiles::solid_color(Some(theme.ink(rgba, false)));
+    }
     let [r, g, b] = [c.r, c.g, c.b].map(rune::color::srgb_decode);
     Color { r, g, b, a: c.a }
 }
@@ -1368,18 +1372,19 @@ fn bubble_anchor_span(s: &App) -> Option<[f32; 2]> {
 /// What markup draws on page `i` (at zoom `z`): the shape being drawn, the picked annotation's
 /// outline (where it would go while it's dragged), and the strips for the selection or it.
 pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
-    e = super::forms::overlay(s, i, z, k, e);
+    let paper = crate::chrome::kit(s.dark_pages());
+    e = super::forms::overlay(s, i, z, paper, e);
     e = super::picture::page(s, i, z, k, e);
     e = super::text_edit::linger(s, i, z, e);
     let Some(tab) = s.tab() else { return e };
     let Some(sz) = tab.view.layout.sizes.get(i) else { return e };
     let (w, h) = (sz.w * z, sz.h * z);
     let mk = &s.edit.mk;
-    e = super::redact::overlay(s, i, z, k, e);
+    e = super::redact::overlay(s, i, z, paper, e);
     if let Some((p, pts)) = &mk.drawing
         && *p == i
     {
-        let c = as_written(color(mk.ink, false));
+        let c = as_written(color(mk.ink, false), tab.view.page_theme);
         let zp = |q: &[f64; 2]| [q[0] as f32 * z, q[1] as f32 * z];
         let lw = WIDTH as f32 * z;
         let (a, b) = (zp(&pts[0]), zp(pts.last().unwrap_or(&pts[0])));
@@ -1387,12 +1392,12 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             Tool::Ink => Drawn::new().stroke(pts.iter().map(zp).collect::<Vec<_>>(), lw, c),
             Tool::Rect => {
                 let d = match mk.fill {
-                    Some(f) => Drawn::new().rect([a[0].min(b[0]), a[1].min(b[1]), (b[0] - a[0]).abs(), (b[1] - a[1]).abs()], as_written(fill(f))),
+                    Some(f) => Drawn::new().rect([a[0].min(b[0]), a[1].min(b[1]), (b[0] - a[0]).abs(), (b[1] - a[1]).abs()], as_written(fill(f), tab.view.page_theme)),
                     None => Drawn::new(),
                 };
                 d.stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], lw, c)
             }
-            Tool::Redact => Drawn::new().stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], 1.5, crate::chrome::kit(false).c.border_strong),
+            Tool::Redact => Drawn::new().stroke(vec![a, [b[0], a[1]], b, [a[0], b[1]], a], 1.5, paper.c.border_strong),
             _ => {
                 let (dx, dy) = (a[0] - b[0], a[1] - b[1]);
                 let len = (dx * dx + dy * dy).sqrt().max(1e-3);
@@ -1458,7 +1463,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         }
     }
     // What an agent is working on, over everything on the page but the strips.
-    e = crate::agents::view::pointers(s, i, z, k, e);
+    e = crate::agents::view::pointers(s, i, z, paper, e);
     e = crate::reading::view::page_mark(s, i, z, k, e);
     e
 }

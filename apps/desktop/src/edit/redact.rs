@@ -8,7 +8,7 @@ use reader_i18n::t;
 use crate::app::App;
 use reader_core::{Query, SearchOptions};
 use reader_ops::edit::{Op, OpResult, redact};
-use rune::{Color, El, Tx, el, row, text};
+use rune::{El, Tx, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit};
 use std::collections::BTreeMap;
 
@@ -96,13 +96,12 @@ fn mark_all(s: &mut App) {
     }
 }
 
-/// The marks on page `i` at zoom `z`. They sit on paper: the light theme's outline in both modes.
-pub fn overlay(s: &App, i: usize, z: f32, _k: &Kit, mut e: El) -> El {
-    let k = crate::chrome::kit(false);
+/// The marks on page `i` at zoom `z`.
+pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
     for (n, (_, r)) in marks(s).iter().enumerate().filter(|(_, (p, _))| *p == i) {
         let (x, y) = (r[0] as f32 * z, r[1] as f32 * z);
         let (w, h) = ((r[2] - r[0]) as f32 * z, (r[3] - r[1]) as f32 * z);
-        e = e.child(el().key(format!("redact-mark-{n}")).absolute(x, y).size(w, h).fill(Color { r: 0.0, g: 0.0, b: 0.0, a: 0.12 }).border(1.5, k.c.border_strong));
+        e = e.child(el().key(format!("redact-mark-{n}")).absolute(x, y).size(w, h).fill(paper.c.text_base.alpha(0.12)).border(1.5, paper.c.border_strong));
     }
     e
 }

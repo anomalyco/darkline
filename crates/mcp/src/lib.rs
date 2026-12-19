@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! The Model Context Protocol's server side, for any transport. A [`Backend`] says what the tools
 //! are and runs them; a [`Transport`] carries JSON-RPC messages (stdio lines for `mcp` in the
 //! CLI, WebSocket frames for an app connecting out to an agent host); [`serve`] answers

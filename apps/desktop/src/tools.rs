@@ -54,6 +54,12 @@ pub static PAPERCLIP: Icon = Icon { name: "paperclip", view: 16.0, body: r#"<pat
 pub static LOCK_OPEN: Icon = Icon { name: "lock-open", view: 16.0, body: r#"<path d="M3.5 7.5H12.5V13.5H3.5V7.5ZM8 10V11M5.5 7.5V4.5C5.5 3.4 6.4 2.5 7.5 2.5C8.6 2.5 9.5 3.4 9.5 4.5V5.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
 /// A page with rules at its head and foot, for Header and footer.
 pub static HEADER_FOOTER: Icon = Icon { name: "header-footer", view: 16.0, body: r#"<path d="M3.5 2.5H12.5V13.5H3.5V2.5ZM5.5 5H10.5M5.5 11H10.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"# };
+/// A figure in a circle, for Check standards and accessibility.
+pub static ACCESSIBILITY: Icon = Icon {
+    name: "accessibility",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/><circle cx="8" cy="5" r="1.1" fill="none" stroke="currentColor"/><path d="M5 7.5H11M8 6.1V9.5M8 9.5L6.2 12.2M8 9.5L9.8 12.2" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"#,
+};
 
 /// The toolbar as the settings file has it (`[toolbar]`): its own tools, and their words.
 pub fn load(s: &mut App) {
@@ -254,6 +260,11 @@ fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
     let open = s.custom.menu == Some(id);
     let name = crate::commands::tool(id).map_or("", label);
     let trigger = arrow_button(k, &format!("{id}-arrow"), name, open, joined, move |s: &mut App| s.custom.menu = if s.custom.menu == Some(id) { None } else { Some(id) });
+    let mut m = Menu::new(key).label(name).trigger(trigger).open(open).placement(Placement::BottomStart).on_close(|s: &mut App| s.custom.menu = None);
+    // Closed, the trigger is all the frame needs: the rows and their swatches are built only while shown.
+    if !open {
+        return m;
+    }
     let mk = &s.edit.mk;
     let draw = id == "draw";
     let kinds: Vec<(Tool, &'static str)> = if draw {
@@ -262,7 +273,7 @@ fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
         vec![(Tool::Highlight, t::markup_highlight()), (Tool::Underline, t::markup_underline()), (Tool::StrikeOut, t::markup_strike_through())]
     };
     let current = if draw { mk.pen } else { mk.mark };
-    let mut m = Menu::new(key).label(name).trigger(trigger).open(open).placement(Placement::BottomStart).on_close(|s: &mut App| s.custom.menu = None).group_label(if draw { t::draw() } else { t::stamp_style() });
+    m = m.group_label(if draw { t::draw() } else { t::stamp_style() });
     for (tool, words) in kinds {
         m = m.item(MenuItem::new(words).checked(tool == current).on_select(move |s: &mut App| {
             s.custom.menu = None;
@@ -350,6 +361,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         if keys.is_empty() { i } else { i.shortcut(keys) }
     };
     let mut m = Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| s.custom.menu = None);
+    // Closed, the trigger is all the frame needs: the rows are built only while shown.
+    if !open {
+        return m;
+    }
     // Reading mode, when a narrow toolbar has no room for its button.
     if crate::chrome::narrow_frame(s) {
         let keys = crate::keymap::label("reading-mode");
@@ -359,7 +374,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         });
         m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) }).separator();
     }
-    // Show notes, checked while markers show (the menu bar can't check an item); before it the
+    if let Some(e) = crate::commands::by_id("dark-pages").filter(|e| e.is_enabled(s)) {
+        m = m.item(item(e).icon(&ic::APPEARANCE).checked(s.dark_pages())).separator();
+    }
+    // Show notes, checked while markers show; before it the
     // notes' list, when a narrow toolbar has no room for its button.
     if s.tab().is_some_and(|t| t.doc.is_some()) {
         if crate::chrome::narrow_frame(s) {

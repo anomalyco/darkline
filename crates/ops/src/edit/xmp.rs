@@ -9,6 +9,7 @@
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Alt,
+    Bag,
     Seq,
     Text,
 }
@@ -19,6 +20,7 @@ fn property(info_key: &str) -> Option<(&'static str, &'static str, &'static str,
     const XMP: &str = "http://ns.adobe.com/xap/1.0/";
     Some(match info_key {
         "Title" => ("dc", DC, "title", Shape::Alt),
+        "Language" => ("dc", DC, "language", Shape::Bag),
         "Author" => ("dc", DC, "creator", Shape::Seq),
         "Subject" => ("dc", DC, "description", Shape::Alt),
         "Keywords" => ("pdf", PDF, "Keywords", Shape::Text),
@@ -52,16 +54,21 @@ fn set(x: &str, prefix: &str, uri: &str, name: &str, shape: Shape, value: Option
     let v = escape(v);
     let inner = match shape {
         Shape::Alt => format!("<rdf:Alt><rdf:li xml:lang=\"x-default\">{v}</rdf:li></rdf:Alt>"),
+        Shape::Bag => format!("<rdf:Bag><rdf:li>{v}</rdf:li></rdf:Bag>"),
         Shape::Seq => format!("<rdf:Seq><rdf:li>{v}</rdf:li></rdf:Seq>"),
         Shape::Text => v,
     };
     let element = format!("<{q}>{inner}</{q}>");
-    // Into the first description, declaring the namespace there when the packet doesn't.
+    // Into the first description, declaring the namespace there unless an enclosing ancestor
+    // opening tag (<x:xmpmeta>, <rdf:RDF>) or this <rdf:Description> itself already declares it.
     let open = x.find("<rdf:Description")?;
     let end = open + x[open..].find('>')?;
     let self_closing = x[..end].ends_with('/');
-    let declared = x.contains(&format!("xmlns:{prefix}="));
+    let xmlns = format!("xmlns:{prefix}=");
     let tag_end = if self_closing { end - 1 } else { end };
+    let declared = x[open..tag_end].contains(&xmlns)
+        || ancestor_tag_declares(&x[..open], "<rdf:RDF", &xmlns)
+        || ancestor_tag_declares(&x[..open], "<x:xmpmeta", &xmlns);
     let mut tag = x[open..tag_end].to_string();
     if !declared {
         tag.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
@@ -72,6 +79,16 @@ fn set(x: &str, prefix: &str, uri: &str, name: &str, shape: Shape, value: Option
         x.replace_range(open..=end, &format!("{tag}>{element}"));
     }
     Some(x)
+}
+
+fn ancestor_tag_declares(prefix_xml: &str, open_tag: &str, xmlns: &str) -> bool {
+    let Some(start) = prefix_xml.find(open_tag) else {
+        return false;
+    };
+    let Some(gt_rel) = prefix_xml[start..].find('>') else {
+        return false;
+    };
+    prefix_xml[start..start + gt_rel].contains(xmlns)
 }
 
 /// Every occurrence of property `q` taken out: as an element (`<q>…</q>` or `<q/>`) or as
@@ -85,11 +102,13 @@ fn remove(x: &str, q: &str) -> String {
         let b = if x[..gt].ends_with('/') { gt + 1 } else { x[gt..].find(&close).map_or(gt + 1, |i| gt + i + close.len()) };
         x.replace_range(a..b, "");
     }
-    for quote in ['"', '\''] {
-        let attr = format!(" {q}={quote}");
-        while let Some(a) = x.find(&attr) {
-            let Some(b) = x[a + attr.len()..].find(quote).map(|i| a + attr.len() + i + 1) else { break };
-            x.replace_range(a..b, "");
+    for ws in [' ', '\t', '\n', '\r'] {
+        for quote in ['"', '\''] {
+            let attr = format!("{ws}{q}={quote}");
+            while let Some(a) = x.find(&attr) {
+                let Some(b) = x[a + attr.len()..].find(quote).map(|i| a + attr.len() + i + 1) else { break };
+                x.replace_range(a..b, "");
+            }
         }
     }
     x

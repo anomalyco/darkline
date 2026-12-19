@@ -3,7 +3,7 @@ use crate::input::{Common, Input};
 use crate::out::{Fail, line, par_map, print_json, r2, schema};
 use clap::{Args, ValueEnum};
 use reader_core::layers::LayerId;
-use reader_core::{Bitmap, CancelToken, Document, PixelRect, RenderRequest};
+use reader_core::{Bitmap, CancelToken, Document, PageTheme, PixelRect, RenderRequest};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -37,7 +37,10 @@ pub struct RenderArgs {
     /// Only this region, in page points from the top-left: `x,y,w,h`.
     #[arg(long, visible_alias = "crop", value_name = "X,Y,W,H")]
     pub region: Option<String>,
-    /// Paper colour: `white` (default), `transparent`, or `#rrggbb`.
+    /// Render light text on dark paper without changing the PDF.
+    #[arg(long)]
+    pub dark_pages: bool,
+    /// Paper colour: `white` (default, dark with --dark-pages), `transparent`, or `#rrggbb`.
     #[arg(long, default_value = "white")]
     pub background: String,
     /// Image format (default: from the output's extension, else PNG).
@@ -165,33 +168,14 @@ pub fn encode(bm_w: u32, bm_h: u32, rgba: &[u8], fmt: ImgFormat, quality: u8, ou
     }
 }
 
-/// One page at `scale`, with `on` then `off` applied to the document's default layer state
-/// (none of them: the document's own state, through the plain render path).
-#[allow(clippy::too_many_arguments)]
-pub fn render_page(
-    doc: &Document,
-    p: usize,
-    scale: f32,
-    region: Option<[f32; 4]>,
-    annotations: bool,
-    threads: u16,
-    background: [u8; 4],
-    on: &[LayerId],
-    off: &[LayerId],
-    preserve_rb: bool,
-) -> Result<(Bitmap, f32), Fail> {
-    let mut req = RenderRequest::page(p, scale).threads(threads);
-    req.annotations = annotations;
-    req.background = background;
-    if let Some([x, y, w, h]) = region {
-        req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
-    }
+/// One page with `on` then `off` applied to the document's default layer state.
+pub fn render_page(doc: &Document, req: &RenderRequest, on: &[LayerId], off: &[LayerId], preserve_rb: bool) -> Result<(Bitmap, f32), Fail> {
     let t0 = std::time::Instant::now();
     let cancel = CancelToken::new();
     let bm = if on.is_empty() && off.is_empty() {
-        doc.render(&req, &cancel)?
+        doc.render(req, &cancel)?
     } else {
-        doc.render_with_layers(&req, on, off, preserve_rb, &cancel)?
+        doc.render_with_layers(req, on, off, preserve_rb, &cancel)?
     };
     Ok((bm, t0.elapsed().as_secs_f32() * 1000.0))
 }
@@ -244,6 +228,7 @@ fn image_output(s: &str) -> bool {
 
 pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     let region = a.region.as_deref().map(parse_region).transpose()?;
+    let theme = PageTheme::from_dark(a.dark_pages);
     let bg = parse_color(&a.background)?;
     // `render FILE.pdf out.png`: the second path is where the image goes, as -o would say.
     let mut common = a.common.clone();
@@ -306,7 +291,14 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
                 _ if output.is_none() => thumb_px as f32 / rw.max(rh),
                 _ => 2.0,
             };
-            let (bm, ms) = render_page(doc, p, scale, region, !a.no_annotations, raster, bg, &on_ids, &off_ids, a.preserve_rb)?;
+            let mut req = RenderRequest::page(p, scale).threads(raster);
+            req.annotations = !a.no_annotations;
+            req.theme = theme;
+            req.background = bg;
+            if let Some([x, y, w, h]) = region {
+                req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
+            }
+            let (bm, ms) = render_page(doc, &req, &on_ids, &off_ids, a.preserve_rb)?;
             let mut path = String::new();
             if let Some(o) = &output {
                 path = o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem(&input.name));
@@ -327,7 +319,10 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
         Ok(())
     })?;
     let sheet = match &a.sheet {
-        Some(path) => Some(contact_sheet(path, &thumbs, a.columns.max(1), thumb_px, bg, fmt_for(path), a.quality)?),
+        Some(path) => {
+            let back = if bg[3] == 0 { [255, 255, 255, 0] } else if a.dark_pages { theme.paper() } else { [235, 235, 235, 255] };
+            Some(contact_sheet(path, &thumbs, a.columns.max(1), thumb_px, back, fmt_for(path), a.quality)?)
+        }
         None => None,
     };
     if output.as_deref() == Some("-") {
@@ -345,14 +340,13 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Pages scaled into `tile`-pixel cells, `columns` wide, with a gap; gray cell outlines.
-fn contact_sheet(path: &str, pages: &[(String, usize, Bitmap)], columns: u32, tile: u32, bg: [u8; 4], fmt: ImgFormat, quality: u8) -> Result<Sheet, Fail> {
+/// Pages scaled into `tile`-pixel cells, `columns` wide, with a gap.
+fn contact_sheet(path: &str, pages: &[(String, usize, Bitmap)], columns: u32, tile: u32, back: [u8; 4], fmt: ImgFormat, quality: u8) -> Result<Sheet, Fail> {
     let gap = (tile / 16).max(4);
     let n = pages.len() as u32;
     let rows = n.div_ceil(columns).max(1);
     let cols = columns.min(n.max(1));
     let (w, h) = (cols * tile + (cols + 1) * gap, rows * tile + (rows + 1) * gap);
-    let back = if bg[3] == 0 { [255, 255, 255, 0] } else { [235, 235, 235, 255] };
     let mut img = vec![0u8; (w * h * 4) as usize];
     for px in img.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&back);

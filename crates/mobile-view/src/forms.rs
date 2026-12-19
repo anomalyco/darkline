@@ -5,9 +5,7 @@ use reader_ops::edit::forms::{self, FormField, Kind, Value};
 
 struct Hit {
     field: FormField,
-    annot: u32,
-    on: Option<String>,
-    widget_read_only: bool,
+    widget: forms::Widget,
 }
 
 /// How the inline editor presents the text field being filled.
@@ -17,6 +15,7 @@ pub(super) struct TextOptions {
     pub password: bool,
     pub max_len: Option<usize>,
     pub label: String,
+    pub size: f32,
 }
 
 /// A combo or list box open for choosing options.
@@ -24,7 +23,6 @@ pub(super) struct TextOptions {
 pub(super) struct Choice {
     pub name: String,
     pub label: String,
-    pub at: (usize, Point),
     pub options: Vec<(String, String)>,
     pub selected: Vec<String>,
     pub multi: bool,
@@ -52,6 +50,24 @@ fn distance(rect: [f64; 4], p: Point) -> (f64, f64) {
 }
 
 impl MobileView {
+    pub(super) fn field_rect(&self, (page, r): (usize, Rect)) -> Rect {
+        let origin = self.layout.to_view(page, Point::new(r.x0, r.y0));
+        Rect::from_xywh(origin.x - self.scroll[0], origin.y - self.scroll[1], r.width() * self.zoom(), r.height() * self.zoom())
+    }
+
+    // Follow the visual viewport as the keyboard rises. Move the page and the editor
+    // together, and only by the distance needed to expose the actual widget.
+    pub(super) fn reveal_field(&mut self) -> bool {
+        let Some(at) = self.field_at else { return false };
+        let r = self.field_rect(at);
+        let top = self.insets[0] + 64.;
+        let last = (self.viewport[1] - self.insets[2] - 12. - r.height()).max(top);
+        let dy = r.y0 - r.y0.clamp(top, last);
+        let before = self.scroll;
+        self.pan(0., dy);
+        self.scroll != before
+    }
+
     pub(super) fn clear_form(&mut self) {
         self.field = None;
         self.field_at = None;
@@ -82,9 +98,7 @@ impl MobileView {
                 }
         };
         let hit = |field: &FormField, widget: &forms::Widget| Hit {
-            on: widget.on.clone(),
-            annot: widget.annot.num,
-            widget_read_only: widget.read_only,
+            widget: widget.clone(),
             field: field.clone(),
         };
         // The topmost widget under the finger takes the tap.
@@ -134,19 +148,23 @@ impl MobileView {
         };
         let field = &hit.field;
         if matches!(&field.kind, Kind::PushButton) {
-            if field.read_only || hit.widget_read_only {
+            if field.read_only || hit.widget.read_only {
                 return true;
             }
-            let actions = self.doc.as_ref().map_or_else(Vec::new, |doc| doc.widget_actions(page, hit.annot));
+            let actions = self.doc.as_ref().map_or_else(Vec::new, |doc| doc.widget_actions(page, hit.widget.annot.num));
             let mut handled = false;
             for target in actions {
                 handled |= self.follow_target(target);
             }
             return handled;
         }
-        if field.read_only || hit.widget_read_only || !field.kind.is_fillable() {
+        if field.read_only || hit.widget.read_only || !field.kind.is_fillable() {
             return true;
         }
+        let (x0, y0, x1, y1) = bounds(hit.widget.rect);
+        let rect = Rect::new(x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+        let at = (page, rect);
+        let size = |s: &Self, text: &str| s.edit.as_ref().map_or(12., |edit| forms::text_size(edit, field, &hit.widget, text) as f32);
         match &field.kind {
             Kind::Text { multiline, password, .. } => {
                 let name = field.name.clone();
@@ -156,24 +174,26 @@ impl MobileView {
                         _ => String::new(),
                     };
                     let options = TextOptions {
+                        size: size(self, &text),
                         multiline: *multiline,
                         password: *password,
                         max_len: field.max_len,
                         label: field.label.clone().unwrap_or_else(|| name.clone()),
                     };
                     self.input = rune::TextEdit::new(text);
+                    self.input.focused = true;
                     self.show(Some(Sheet::Input));
                     self.choice = None;
                     self.field = Some(name);
-                    self.field_at = Some((page, p));
+                    self.field_at = Some(at);
                     self.field_options = options;
                     self.error = None;
                 }
             }
-            Kind::Combo { editable } => self.open_choice(field, page, p, false, *editable),
-            Kind::List { multi } => self.open_choice(field, page, p, *multi, false),
+            Kind::Combo { editable } => self.open_choice(field, at, size(self, ""), false, *editable),
+            Kind::List { multi } => self.open_choice(field, at, size(self, ""), *multi, false),
             Kind::Check | Kind::Radio => {
-                let on = hit
+                let on = hit.widget
                     .on
                     .clone()
                     .or_else(|| match &field.value {
@@ -182,7 +202,7 @@ impl MobileView {
                     })
                     .filter(|s| s != "Off")
                     .unwrap_or_else(|| String::from("Yes"));
-                let same = match (&hit.on, &field.value) {
+                let same = match (&hit.widget.on, &field.value) {
                     (Some(w), Value::On(Some(cur))) => w == cur,
                     (None, Value::On(Some(_))) => true,
                     _ => false,
@@ -201,7 +221,7 @@ impl MobileView {
         true
     }
 
-    fn open_choice(&mut self, field: &FormField, page: usize, p: Point, multi: bool, editable: bool) {
+    fn open_choice(&mut self, field: &FormField, at: (usize, Rect), size: f32, multi: bool, editable: bool) {
         let selected = match &field.value {
             Value::Choice(c) => c.clone(),
             _ => Vec::new(),
@@ -209,7 +229,6 @@ impl MobileView {
         let choice = Choice {
             name: field.name.clone(),
             label: field.label.clone().unwrap_or_else(|| field.name.clone()),
-            at: (page, p),
             options: field.options.clone(),
             selected: selected.clone(),
             multi,
@@ -217,10 +236,11 @@ impl MobileView {
         };
         let text = if editable { selected.first().cloned().unwrap_or_default() } else { String::new() };
         self.input = rune::TextEdit::new(text);
+        self.input.focused = editable;
         self.show(Some(Sheet::Input));
         self.field = None;
-        self.field_at = None;
-        self.field_options = Default::default();
+        self.field_at = Some(at);
+        self.field_options = TextOptions { size, label: choice.label.clone(), ..Default::default() };
         self.choice = Some(choice);
         self.error = None;
     }
@@ -349,8 +369,12 @@ impl MobileView {
             return Ok(());
         }
         let r = field.field;
-        match self.apply(Op::SetFields { values: vec![(r, Value::Text(text))] }) {
+        match self.apply(Op::SetFields { values: vec![(r, Value::Text(text.clone()))] }) {
             Ok(()) => {
+                if let Some(at) = self.field_at {
+                    let shown = if self.field_options.password { "*".repeat(text.chars().count()) } else { text };
+                    self.committed_field = Some((at, self.field_options.clone(), shown));
+                }
                 self.end_field();
                 self.error = None;
                 Ok(())

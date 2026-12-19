@@ -2,9 +2,9 @@
 //! [`crate::PdfView`] and host applications such as the desktop reader.
 
 use crate::theme::PdfViewTheme;
-use crate::tiles::{Shown, preview_key};
+use crate::tiles::{Shown, preview_key, solid_color};
 use crate::view::{BAR_W, BAR_W_HOT, Search, View};
-use reader_core::{Document, PageRenderer, Rect, TileKey, TileKind};
+use reader_core::{Document, PageRenderer, PageTheme, Rect, TileKey, TileKind};
 use rune::{Color, El, Spring, el};
 use std::collections::HashMap;
 
@@ -61,6 +61,13 @@ pub struct PageLayer<'a> {
     pub theme: &'a PdfViewTheme,
 }
 
+// An accent picked for white paper can be nearly black. Lift it on dark paper
+// and cap opacity so the light text still reads through the highlight.
+fn night_highlight(c: Color, paper: Color) -> Color {
+    let ink = if c.luminance() < 0.25 { c.mix(Color::WHITE, 0.25) } else { c };
+    rune::theme::for_blend(ink.alpha(c.a.min(0.35)), paper)
+}
+
 /// Render page `ctx.page` with paper background, layout flip animation, preview/failed fallback,
 /// sorted CPU tiles, optional GPU effect slot, search hit highlights, and text selection.
 ///
@@ -79,7 +86,9 @@ pub fn page_el(
     let r = l.page_rect(i);
     let z = l.zoom;
     let grid = l.arrange.grid();
-    let mut e = decorate_root(el().key(format!("page-{i}")).absolute(r.x0, r.y0 - v.origin_y).size(r.width(), r.height()).fill(ctx.theme.paper_bg));
+    let night = v.page_theme == PageTheme::Night;
+    let paper = if night { solid_color(Some(v.page_theme.paper())) } else { ctx.theme.paper_bg };
+    let mut e = decorate_root(el().key(format!("page-{i}")).absolute(r.x0, r.y0 - v.origin_y).size(r.width(), r.height()).fill(paper).motion(Spring::NONE));
     // Moving to a new layout: from where it was drawn, on the render thread.
     if let Some(f) = v.flip(i) {
         e = e.origin(0.0, 0.0).live_offset(f.offset.smooth(f.spring)).live_scale(f.scale.smooth(f.spring)).live_opacity(f.opacity.smooth(f.spring));
@@ -87,18 +96,18 @@ pub fn page_el(
     let Some(doc) = ctx.doc else { return e };
     let id = doc.id();
     let generation = doc.layer_generation();
-    let pk = preview_key(l, id, i, generation);
+    let pk = preview_key(l, id, i, generation).with_theme(v.page_theme);
     let preview = ctx.tiles.get(&pk).or_else(|| {
         ctx.tiles
             .iter()
-            .filter(|(k, _)| k.doc == id && k.page as usize == i && k.kind == TileKind::Preview)
+            .filter(|(k, _)| k.doc == id && k.theme == v.page_theme && k.page as usize == i && k.kind == TileKind::Preview)
             .max_by_key(|(k, _)| (k.layers, k.scale_q))
             .map(|(_, s)| s)
     });
     if let Some(s) = preview {
         e = e.child(show(el().absolute(0.0, 0.0).size(r.width(), r.height()), s));
     } else if ctx.renderer.failed(&pk) {
-        let mut msg = rune::text(ctx.theme.page_failed_label.clone()).color(ctx.theme.muted_text);
+        let mut msg = rune::text(ctx.theme.page_failed_label.clone()).color(if night { Color::srgb(0xbcbcc2) } else { ctx.theme.muted_text });
         if let Some(font) = ctx.theme.ui_font {
             msg = msg.font(font);
         }
@@ -112,7 +121,7 @@ pub fn page_el(
     let mut tiles: Vec<(&TileKey, &Shown)> = if grid {
         Vec::new()
     } else {
-        ctx.tiles.iter().filter(|(k, _)| k.doc == id && k.page as usize == i && matches!(k.kind, TileKind::Tile { .. })).collect()
+        ctx.tiles.iter().filter(|(k, _)| k.doc == id && k.theme == v.page_theme && k.page as usize == i && matches!(k.kind, TileKind::Tile { .. })).collect()
     };
     tiles.sort_by_key(|(k, _)| {
         (k.layers == generation, k.scale_q == current_q, match k.kind {
@@ -126,24 +135,28 @@ pub fn page_el(
     // The GPU draws the page here once its scene is ready (over the preview); not in the grid.
     if !grid
         && let Some(g) = ctx.gpu
-        && g.has(id, i)
+        && g.has_themed(id, i, v.page_theme)
     {
-        e = e.child(crate::gpu::effect(id, i).key("gpu").absolute(0.0, 0.0).size(r.width(), r.height()));
+        e = e.child(crate::gpu::effect_themed(id, i, v.page_theme).key("gpu").absolute(0.0, 0.0).size(r.width(), r.height()));
     }
     e = before_highlights(e);
     // Search hits, then text selection.
     for (n, h) in ctx.search.hits_on(i).iter().enumerate() {
-        let color = if ctx.search.current == Some((i, n)) { ctx.theme.search_current } else { ctx.theme.search_hit };
+        let current = ctx.search.current == Some((i, n));
+        let color = if current { ctx.theme.search_current } else { ctx.theme.search_hit };
+        let color = if night { night_highlight(color, paper) } else { color };
         for rect in &h.rects {
-            e = e.child(place(el(), scale_rect(rect, z).inflate(1.0, 1.0)).fill(color).radius(2.0));
+            let mark = place(el(), scale_rect(rect, z).inflate(1.0, 1.0)).fill(color).radius(2.0);
+            e = e.child(if night && current { mark.border(1.0, color.alpha(0.85)) } else { mark });
         }
     }
     if let Some(sel) = &v.selection
         && let Ok(tp) = doc.text_page(i)
         && let Some(range) = sel.page_range(i, tp.chars.len())
     {
+        let color = if night { night_highlight(ctx.theme.selection, paper) } else { ctx.theme.selection };
         for rect in tp.range_rects(range) {
-            e = e.child(place(el(), scale_rect(&rect, z)).fill(ctx.theme.selection));
+            e = e.child(place(el(), scale_rect(&rect, z)).fill(color));
         }
     }
     after_highlights(e)

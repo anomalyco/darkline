@@ -201,7 +201,11 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
         // still be returned (see PDFJS-19611).
         let dict = self.obj.stream.dict();
 
-        if let Some(1) = dict.get::<u8>(SMASK_IN_DATA) {
+        // Patched: 2 as well, the colour preblended with the image's `/Matte` (black without
+        // one) over its opacity channel, unblended as an SMask's Matte is (pdf.js reads it so);
+        // it was drawn opaque, matte and all.
+        let in_data = dict.get::<u8>(SMASK_IN_DATA);
+        if let Some(1 | 2) = in_data {
             let mut data = self
                 .ctx
                 .decoded
@@ -209,6 +213,15 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
                 .as_mut()
                 .and_then(|image| image.alpha.take())?;
             fix_image_length(&mut data, self.ctx.width, &mut self.ctx.height, 0, 1)?;
+            if in_data == Some(2) {
+                let mut matte_rgb = [0_u8; 3];
+                if let Some(matte) = dict.get::<ColorComponents>(MATTE)
+                    && matte.len() == self.ctx.color_space.num_components() as usize
+                {
+                    self.ctx.color_space.convert_values(&matte, &mut matte_rgb);
+                }
+                unpremultiply(image, &data, &matte_rgb);
+            }
 
             Some(LumaData {
                 data,

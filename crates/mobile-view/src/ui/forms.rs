@@ -1,89 +1,78 @@
-//! Inline form UI: a text field floats at its tap above the keyboard, and combo/list options open
-//! next to their field.
-
+//! The PDF widget is the editor. Only a choice field's list opens beside it.
 use super::*;
-use crate::forms::Choice;
+use crate::forms::{Choice, TextOptions};
 
 impl<H: Host> Ui<'_, H> {
-    pub(super) fn form_sheet(&self, root: El) -> El {
+    fn field_style(&self, options: &TextOptions) -> TextStyle {
+        TextStyle { size: options.size * self.s.zoom(), line_height: 0., ..self.k.ty.ui }
+    }
+
+    pub(super) fn inline_form(&self, mut root: El, r: Rect) -> El {
         let s = self.s;
-        let [w, h] = s.viewport;
-        let dismiss: fn(&mut MobileView) = if s.choice.is_some() { MobileView::back } else { MobileView::finish_form_input };
-        let blocker = el().absolute(0., 0.).size(w, h).fill(Color::TRANSPARENT).on_background_press(move |h: &mut H| dismiss(h.mobile()));
-        let card = if let Some(choice) = &s.choice {
-            self.choice_card(choice)
-        } else if let Some(at) = s.field_at {
-            self.text_card(at)
+        let options = &s.field_options;
+        if let Some(choice) = &s.choice {
+            let [w, h] = s.viewport;
+            let blocker = el().absolute(0., 0.).size(w, h).on_background_press(|host: &mut H| host.mobile().back());
+            root = root.child(blocker).child(self.choice_card(choice, r));
+            if !choice.editable {
+                return root.child(el().absolute(r.x0, r.y0).size(r.width(), r.height()).border(1., self.k.c.bg_accent));
+            }
+        }
+        let paper = kit(s.dark_pages());
+        let mut input = rune::text_input(&s.input, self.field_style(options))
+            .key("mobile-input")
+            .label(options.label.clone())
+            .absolute(r.x0, r.y0)
+            .size(r.width(), r.height())
+            .px(2. * s.zoom())
+            .py(2. * s.zoom())
+            .fill(self.paper())
+            .border(1., paper.c.bg_accent)
+            .color(kit(self.s.dark_pages()).c.text_base)
+            .caret(paper.c.text_base, paper.selection())
+            .on_edit(|host: &mut H| &mut host.mobile().input);
+        if options.password {
+            input = input.secure();
+        }
+        if let Some(n) = options.max_len.filter(|n| *n > 0) {
+            input = input.max_len(n);
+        }
+        if options.multiline {
+            input = input.on_submit(|host: &mut H, _: &mut Tx| host.mobile().input.insert("\n"));
         } else {
-            return root;
-        };
-        root.child(blocker).child(card)
+            input = input.single_line().align_y(rune::Align::Center).on_submit(|host: &mut H, _: &mut Tx| host.mobile().finish_form_input());
+        }
+        root.child(input)
     }
 
-    fn card_width(&self) -> f32 {
-        let [w, _] = self.s.viewport;
-        let [_, right, _, left] = self.s.insets;
-        (w - left - right - 16.).clamp(1., 340.)
+    /// Keep the typed value over the old appearance until the edited page swaps.
+    pub(super) fn committed(&self, mut page: El, i: usize, z: f32) -> El {
+        if let Some(((p, r), options, value)) = &self.s.committed_field
+            && *p == i
+        {
+            let words = text(value.clone()).font(self.field_style(options)).color(kit(self.s.dark_pages()).c.text_base);
+            let mut field =
+                el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(self.paper()).clip_soft(0.).px(2. * z).py(2. * z);
+            if options.multiline {
+                field = field.child(words.wrap_anywhere());
+            } else {
+                field = field.center_y().child(words);
+            }
+            page = page.child(field);
+        }
+        page
     }
 
-    /// Where a card at page point `at` sits: beside the tap, clamped inside the safe area and
-    /// above the keyboard.
-    fn anchored(&self, at: (usize, Point), height: f32) -> (f32, f32) {
+    fn choice_card(&self, choice: &Choice, r: Rect) -> El {
         let s = self.s;
+        let k = self.k;
         let [w, h] = s.viewport;
         let [top, right, bottom, left] = s.insets;
-        let (ax, ay) = if !s.layout.is_empty() && at.0 < s.layout.len() {
-            let p = s.layout.to_view(at.0, at.1);
-            (p.x - s.scroll[0], p.y - s.scroll[1])
-        } else {
-            (left + (w - left - right) * 0.5, top + 80.)
-        };
-        let card_w = self.card_width();
-        let x = (ax - card_w * 0.5).clamp(left + 8., (w - right - card_w - 8.).max(left + 8.));
-        let min_y = top + 8.;
-        let max_y = (h - bottom - height - 8.).max(min_y);
-        let y = if ay + 12. <= max_y { (ay + 12.).max(min_y) } else { (ay - height - 12.).clamp(min_y, max_y) };
-        (x, y)
-    }
-
-    fn text_card(&self, at: (usize, Point)) -> El {
-        let s = self.s;
-        let k = self.k;
-        let input_h = if s.field_options.multiline { 96. } else { 48. };
-        let card_h = 16. + input_h + 4. + 48.;
-        let (x, y) = self.anchored(at, card_h);
-        let label = if s.field_options.label.is_empty() { s.field.as_deref().unwrap_or("") } else { s.field_options.label.as_str() };
-        let input = self.field(label);
-        col()
-            .key("mobile-sheet")
-            .absolute(x, y)
-            .w(self.card_width())
-            .gap(4.)
-            .px(8.)
-            .py(8.)
-            .radius(16.)
-            .fill(k.c.bg_base)
-            .border(1., k.c.border_base)
-            .role("dialog")
-            .label(label.to_string())
-            .child(row().w_full().h(input_h).center_y().child(input))
-            .child(row().w_full().h(48.).justify_end().child(self.primary(t::done(), MobileView::finish_form_input).key("form-done")))
-    }
-
-    fn choice_card(&self, choice: &Choice) -> El {
-        let s = self.s;
-        let k = self.k;
-        let [_, h] = s.viewport;
-        let [top, _, bottom, _] = s.insets;
         let done = choice.multi || choice.editable;
         let rows = choice.options.len();
         let height_with = |list: f32| {
             let mut total = 16. + 48.;
             let mut count = 1;
-            if choice.editable {
-                total += 48.;
-                count += 1;
-            }
             if rows > 0 {
                 total += list;
                 count += 1;
@@ -94,7 +83,9 @@ impl<H: Host> Ui<'_, H> {
             }
             total + 4. * (count - 1) as f32
         };
-        let available = (h - top - bottom - 16.).max(120.);
+        let above = r.y0 - top - 12.;
+        let below = h - bottom - r.y1 - 12.;
+        let available = above.max(below).max(120.);
         let full = rows as f32 * 48.;
         let list_h = if rows == 0 {
             0.
@@ -104,11 +95,13 @@ impl<H: Host> Ui<'_, H> {
             (available - height_with(0.)).clamp(48., full)
         };
         let card_h = height_with(list_h);
-        let (x, y) = self.anchored(choice.at, card_h);
+        let width = (w - left - right - 16.).clamp(1., 340.);
+        let x = r.x0.clamp(left + 8., (w - right - width - 8.).max(left + 8.));
+        let y = if below >= card_h || below >= above { r.y1 + 4. } else { r.y0 - card_h - 4. };
         let mut card = col()
             .key("mobile-sheet")
             .absolute(x, y)
-            .w(self.card_width())
+            .w(width)
             .gap(4.)
             .px(8.)
             .py(8.)
@@ -125,9 +118,6 @@ impl<H: Host> Ui<'_, H> {
                     .child(text(choice.label.clone()).font(k.ty.ui_medium).color(k.c.text_base).grow(1.).min_w(0.).truncate())
                     .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back)),
             );
-        if choice.editable {
-            card = card.child(row().w_full().child(self.field(&choice.label)));
-        }
         if rows > 0 {
             let mut list = col().key("form-options").w_full().h(list_h).scroll(ScrollSpec::default());
             for (i, (export, shown)) in choice.options.iter().enumerate() {

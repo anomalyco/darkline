@@ -3,8 +3,8 @@
 //! split (split.rs) the other pane's pages are fed too, after the focused pane's.
 
 use crate::app::App;
-use reader_core::{Document, PageRenderer, Rect, TILE, TileJob, TileKey, TileKind};
-pub use reader_rune_view::tiles::{Shown, vis_key};
+use reader_core::{Document, PageRenderer, PageTheme, Rect, TILE, TileJob, TileKey, TileKind};
+pub use reader_rune_view::tiles::{Shown, plan_themed, resident, vis_key};
 pub use reader_view_core::tiles::*;
 use rune::time::Instant;
 use std::collections::{HashMap, HashSet};
@@ -14,14 +14,16 @@ use std::time::Duration;
 /// kept from before an edit: its GPU scene rebuilt, or its CPU tiles on screen and none of them
 /// provisional. (A line just edited stays drawn over the page until then.)
 pub fn page_current(s: &App, page: usize) -> bool {
-    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return true };
+    let Some(tab) = s.tab() else { return true };
+    let Some(doc) = &tab.doc else { return true };
+    let theme = tab.view.page_theme;
     let id = doc.id();
-    if let Some(ready) = s.gpu.as_ref().and_then(|g| g.current(&doc, page)) {
+    if let Some(ready) = s.gpu.as_ref().and_then(|g| g.current_themed(doc, page, theme)) {
         return ready;
     }
     let generation = doc.layer_generation();
     let mut any = false;
-    for (_, sh) in s.tiles.iter().filter(|(k, _)| k.doc == id && k.page as usize == page && k.layers == generation && matches!(k.kind, TileKind::Tile { .. })) {
+    for (_, sh) in s.tiles.iter().filter(|(k, _)| k.doc == id && k.theme == theme && k.page as usize == page && k.layers == generation && matches!(k.kind, TileKind::Tile { .. })) {
         if sh.provisional {
             return false;
         }
@@ -34,6 +36,7 @@ pub fn page_current(s: &App, page: usize) -> bool {
 struct Other {
     doc: Document,
     id: u64,
+    theme: PageTheme,
     rs: f32,
     /// Its scenes: the pages on screen, then the ones beside them.
     scenes: Vec<usize>,
@@ -44,6 +47,14 @@ struct Other {
     previews: Vec<TileKey>,
     moving: Range<usize>,
     grid: bool,
+    resident: bool,
+}
+
+/// All GPU pages share a target, clipped to the panes only when presented. A zoomed
+/// page can extend behind its neighbour: use tiles there when the two papers differ.
+pub fn other_gpu(s: &App, theme: PageTheme) -> Option<&crate::gpu::Scenes> {
+    let v = &s.tab()?.view;
+    s.gpu.as_ref().filter(|_| !v.layout.arrange.grid() && v.page_theme == theme)
 }
 
 fn other(s: &App, scale: f32) -> Option<Other> {
@@ -59,15 +70,14 @@ fn other(s: &App, scale: f32) -> Option<Other> {
     let (id, grid) = (doc.id(), l.arrange.grid());
     let on = l.range(v.scroll[1], v.scroll[1] + vh);
     let near = l.range(v.scroll[1] - vh, v.scroll[1] + vh * 2.0);
-    let scenes = if grid { Vec::new() } else { on.clone().chain(near.clone().filter(|i| !on.contains(i))).collect() };
-    let plan = match &s.gpu {
-        Some(g) if !grid => plan_with(&doc, l, v.scroll, v.viewport, scale, &|i| g.draws(id, i)),
-        _ => plan(&doc, l, v.scroll, v.viewport, scale),
-    };
+    let theme = v.page_theme;
+    let gpu = other_gpu(s, theme);
+    let scenes = if grid || gpu.is_none() { Vec::new() } else { on.clone().chain(near.clone().filter(|i| !on.contains(i))).collect() };
+    let plan = plan_themed(&doc, l, v.scroll, v.viewport, scale, theme, &|i| gpu.is_some_and(|g| g.draws_themed(id, i, theme)));
     let rects = near.map(|i| (i, l.page_rect(i))).collect();
-    let previews = plan.vis.clone().map(|i| preview_key(l, id, i, doc.layer_generation())).collect();
+    let previews = plan.vis.clone().map(|i| preview_key(l, id, i, doc.layer_generation()).with_theme(theme)).collect();
     let moving = v.with_flips(plan.vis.clone());
-    Some(Other { doc, id, moving, rs: l.zoom * scale, scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid })
+    Some(Other { doc, id, theme, moving, rs: l.zoom * scale, scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid, resident: resident(l, scale) })
 }
 
 fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, show: &HashSet<TileKey>, wanted: &dyn Fn(&TileKey) -> bool, budget: &mut usize, more: &mut bool, trace: bool) -> bool {
@@ -90,6 +100,9 @@ fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, sho
 
 /// Lets go of every shown tile (a relayout, another tab or pane), giving back what can be.
 pub fn let_go(s: &mut App) {
+    for (k, sh) in std::mem::take(&mut s.staged) {
+        give_back(s, k, sh);
+    }
     for (k, sh) in std::mem::take(&mut s.tiles) {
         give_back(s, k, sh);
     }
@@ -101,12 +114,17 @@ pub fn let_go(s: &mut App) {
 /// `forget_other_scales`), nor a page the GPU draws now.
 fn give_back(s: &App, k: TileKey, sh: Shown) {
     let Some(lent) = sh.lent.filter(|_| !sh.provisional) else { return };
+    // Duplicated pages can share both handles. Clearing the buffer while the
+    // other copy is still visible would blank it too. The last copy returns it.
+    if std::sync::Arc::strong_count(&lent) > 1 {
+        return;
+    }
     let mut views = s.tabs.iter().filter(|t| t.doc.as_ref().is_some_and(|d| d.id() == k.doc)).flat_map(|t| std::iter::once(&t.view).chain(t.second.as_ref())).peekable();
     if views.peek().is_none() {
         return;
     }
     if let TileKind::Tile { .. } = k.kind
-        && (!views.any(|v| TileKey::quantize(v.layout.zoom * s.scale) == k.scale_q) || s.gpu.as_ref().is_some_and(|g| g.draws(k.doc, k.page as usize)))
+        && (!views.any(|v| TileKey::quantize(v.layout.zoom * s.scale) == k.scale_q) || s.gpu.as_ref().is_some_and(|g| g.draws_themed(k.doc, k.page as usize, k.theme)))
     {
         return;
     }
@@ -178,6 +196,7 @@ pub fn sync(s: &mut App) -> bool {
     }
     let id = doc.id();
     let generation = doc.layer_generation();
+    let theme = tab.view.page_theme;
     let rs = tab.view.layout.zoom * scale;
     // Stepping through search hits (holding cmd-G): the next hit pages the way the jumps go, and
     // the pages beside them a jump can show, so each jump finds its page ready.
@@ -215,9 +234,9 @@ pub fn sync(s: &mut App) -> bool {
             let l = &tab.view.layout;
             let on = l.range(tab.view.scroll[1], tab.view.scroll[1] + vh);
             if s.headless || s.sharp.is_some() || g.on_gpu() {
-                g.want(&doc, on.clone().chain(near.clone().filter(|i| !on.contains(i))).chain(prefetch.iter().copied()), rs);
+                g.want_themed(&doc, on.clone().chain(near.clone().filter(|i| !on.contains(i))).chain(prefetch.iter().copied()), rs, theme);
                 if let Some(o) = &other {
-                    g.want_more(&o.doc, o.scenes.iter().copied(), o.rs);
+                    g.want_more_themed(&o.doc, o.scenes.iter().copied(), o.rs, o.theme);
                 }
             }
             if blocks {
@@ -226,9 +245,9 @@ pub fn sync(s: &mut App) -> bool {
                 g.wait_idle(std::time::Duration::from_secs(20));
                 g.take_landed();
             }
-            plan_with(&doc, l, tab.view.scroll, [vw, vh], scale, &|i| g.draws(id, i))
+            plan_themed(&doc, l, tab.view.scroll, [vw, vh], scale, theme, &|i| g.draws_themed(id, i, theme))
         }
-        _ => plan(&doc, &tab.view.layout, tab.view.scroll, [vw, vh], scale),
+        _ => plan_themed(&doc, &tab.view.layout, tab.view.scroll, [vw, vh], scale, theme, &|_| false),
     };
     // The grid's previews are small and many: the renderer keeps what it plans (the pages on
     // screen and a screen either side) twice over, not 256 MB of pages flung past.
@@ -247,17 +266,19 @@ pub fn sync(s: &mut App) -> bool {
     }
     // Previews of the hit pages ahead right after the on-screen ones (`plan` puts those first).
     let n = vis.len().min(jobs.len());
-    jobs.splice(n..n, prefetch.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i, doc.layer_generation()) }));
+    jobs.splice(n..n, prefetch.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i, generation).with_theme(theme) }));
     // The other pane's on-screen previews after these, the rest of its work after the view's.
     if let Some(o) = &other {
         let m = o.plan.vis.len().min(o.plan.jobs.len());
         jobs.splice(n..n, o.plan.jobs[..m].iter().cloned());
         jobs.extend(o.plan.jobs[m..].iter().cloned());
     }
-    jobs.extend(likely.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i, doc.layer_generation()) }));
+    jobs.extend(likely.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i, generation).with_theme(theme) }));
     jobs.extend(thumbs);
     // What the view holds, taken from the renderer's cache, isn't rendered again.
-    jobs.retain(|j| !s.tiles.get(&j.key).is_some_and(|sh| sh.lent.is_some()));
+    jobs.retain(|j| {
+        !s.tiles.get(&j.key).is_some_and(|sh| sh.lent.is_some()) && !s.staged.get(&j.key).is_some_and(|sh| sh.lent.is_some())
+    });
     s.renderer.want(jobs);
     if blocks {
         // A snapshot shows finished pages: wait for this view's work.
@@ -281,16 +302,16 @@ pub fn sync(s: &mut App) -> bool {
             TileKind::Preview => r.intersects(&view),
         }
     };
-    let mut missing_tiles: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && s.renderer.get(k).is_none() && !s.tiles.contains_key(k)).map(|k| k.page).collect();
-    // Pages without CPU tiles that would otherwise show white: moving to a new layout (one
+    let mut missing_tiles: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
+    // Pages without CPU tiles that would otherwise show bare paper: moving to a new layout (one
     // fading in shows no GPU scene until it's opaque), or drawn by the GPU without a scene yet.
     // Their previews show, as the CPU path's do, until the sharp content is there.
-    missing_tiles.extend(vis.clone().filter(|&i| tab.view.flip(i).is_some() || s.gpu.as_ref().is_some_and(|g| g.draws(id, i) && !g.has(id, i))).map(|i| i as u32));
+    missing_tiles.extend(vis.clone().filter(|&i| tab.view.flip(i).is_some() || s.gpu.as_ref().is_some_and(|g| g.draws_themed(id, i, theme) && !g.has_themed(id, i, theme))).map(|i| i as u32));
     // A fast scroll through the grid brings hundreds of small previews on screen a second: at
     // most this many become pixels a frame, the rest the next (`landed` asks again). The
     // window's first frame takes none: it's up in a few ms, where the first page's tiles take
     // ~35 ms more to upload on an integrated GPU; they show the frame after.
-    let first = rune::is_headless() || crate::launch::first_frame();
+    let first = s.headless || rune::is_headless() || crate::launch::first_frame();
     let (mut budget, mut more) = (if !first { 0 } else if grid { 12 } else { usize::MAX }, false);
     // A page still showing another zoom's tiles keeps them until its new ones have all landed
     // exact, up to 150 ms (DESIGN.md: keep the current view while the next gets ready), then they
@@ -312,26 +333,55 @@ pub fn sync(s: &mut App) -> bool {
         vis.clone()
             .map(|i| i as u32)
             .filter(|&p| {
-                let old = s.tiles.keys().any(|k| k.doc == id && k.page == p && matches!(k.kind, TileKind::Tile { .. }) && k.scale_q != q);
+                let old = s.tiles.keys().any(|k| k.doc == id && k.theme == theme && k.page == p && matches!(k.kind, TileKind::Tile { .. }) && k.scale_q != q);
                 old && !tiles.iter().filter(|k| k.page == p && on_screen(k)).all(|k| s.tiles.contains_key(k) || s.renderer.get(k).is_some_and(|t| !t.provisional()))
             })
             .collect()
     };
+    let keep_page = resident(&tab.view.layout, scale);
+    let wanted_here = |k: &TileKey| on_screen(k) || (keep_page && k.kind != TileKind::Preview);
+    let other_on = |o: &Other, k: &TileKey| {
+        k.doc == o.id && k.theme == o.theme && ((o.resident && k.kind != TileKind::Preview)
+            || o.rects.get(&(k.page as usize)).is_some_and(|r| meets(k, *r, &o.view, scale)))
+    };
+    // Drain replacements on arrival, outside the renderer's LRU. Both panes
+    // share the same textures: publish a page only once the union is ready.
+    let stale: HashSet<_> = s.tiles.iter().filter_map(|(k, sh)| {
+        (sh.provisional && ((show.contains(k) && wanted_here(k))
+            || other.as_ref().is_some_and(|o| o.plan.show.contains(k) && other_on(o, k)))).then_some(*k)
+    }).collect();
+    s.staged.retain(|k, _| stale.contains(k));
+    let mut changed = false;
+    if !stale.is_empty() {
+        show_landed(&mut s.staged, &s.renderer, &stale, &|k| s.renderer.get(k).is_some_and(|t| !t.provisional()), &mut budget, &mut more, s.trace);
+        let pending: HashSet<_> = stale.iter()
+            .filter(|k| s.staged.get(k).is_none_or(|sh| sh.provisional) && !s.renderer.failed(k))
+            .map(|k| (k.doc, k.page)).collect();
+        for (k, tile) in s.staged.extract_if(|k, _| !pending.contains(&(k.doc, k.page))) {
+            s.tiles.insert(k, tile);
+            changed = true;
+        }
+    }
     let wanted = |k: &TileKey| {
-        on_screen(k)
+        wanted_here(k)
+            && !stale.contains(k)
             && match k.kind {
                 TileKind::Preview => grid || missing_tiles.contains(&k.page),
                 TileKind::Tile { .. } => !held.contains(&k.page),
             }
     };
-    let mut changed = show_landed(&mut s.tiles, &s.renderer, &show, &wanted, &mut budget, &mut more, s.trace);
+    changed |= show_landed(&mut s.tiles, &s.renderer, &show, &wanted, &mut budget, &mut more, s.trace);
     // The other pane's, the same way, and what it keeps (as below).
     let mut keep_other: HashSet<TileKey> = HashSet::new();
     if let Some(o) = &other {
-        let on = |k: &TileKey| k.doc == o.id && o.rects.get(&(k.page as usize)).is_some_and(|r| meets(k, *r, &o.view, scale));
-        let missing: HashSet<u32> = o.plan.tiles.iter().filter(|k| on(k) && s.renderer.get(k).is_none() && !s.tiles.contains_key(k)).map(|k| k.page).collect();
+        let on = |k: &TileKey| other_on(o, k);
+        let mut missing: HashSet<u32> = o.plan.tiles.iter().filter(|k| on(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
+        if !o.scenes.is_empty() && let Some(g) = &s.gpu {
+            missing.extend(o.plan.vis.clone().filter(|&i| g.draws_themed(o.id, i, o.theme) && !g.has_themed(o.id, i, o.theme)).map(|i| i as u32));
+        }
         let wanted = |k: &TileKey| {
             on(k)
+                && !stale.contains(k)
                 && match k.kind {
                     TileKind::Preview => o.grid || missing.contains(&k.page),
                     TileKind::Tile { .. } => true,
@@ -342,13 +392,19 @@ pub fn sync(s: &mut App) -> bool {
         let previewed: HashSet<u32> = o.previews.iter().filter(|k| s.tiles.contains_key(k)).map(|k| k.page).collect();
         let incomplete: HashSet<u32> = o.plan.tiles.iter().filter(|k| !s.tiles.contains_key(k)).map(|k| k.page).collect();
         let vis = &o.plan.vis;
+        let generation = o.doc.layer_generation();
         keep_other = s
             .tiles
             .keys()
             .filter(|k| {
                 o.plan.show.contains(k)
-                    || (k.doc == o.id && k.kind == TileKind::Preview && o.moving.contains(&(k.page as usize)) && !previewed.contains(&k.page))
-                    || (k.doc == o.id && matches!(k.kind, TileKind::Tile { .. }) && k.scale_q != q && vis.contains(&(k.page as usize)) && incomplete.contains(&k.page))
+                    || (k.doc == o.id && k.theme == o.theme && k.kind == TileKind::Preview && o.moving.contains(&(k.page as usize)) && !previewed.contains(&k.page))
+                    || (k.doc == o.id
+                        && k.theme == o.theme
+                        && matches!(k.kind, TileKind::Tile { .. })
+                        && (k.scale_q != q || k.layers != generation)
+                        && vis.contains(&(k.page as usize))
+                        && incomplete.contains(&k.page))
             })
             .copied()
             .collect();
@@ -365,7 +421,7 @@ pub fn sync(s: &mut App) -> bool {
         let mut visible = tiles.iter().filter(|k| k.page as usize == page && on_screen(k)).peekable();
         visible.peek().is_some() && visible.all(|k| s.tiles.contains_key(k))
     };
-    let sharp_now = tiles.iter().any(&on_screen) && tiles.iter().filter(|k| on_screen(k)).all(|k| s.tiles.contains_key(k));
+    let sharp_now = tiles.iter().any(&on_screen) && tiles.iter().filter(|k| on_screen(k)).all(|k| s.tiles.get(k).is_some_and(|sh| !sh.provisional));
     // Old-zoom tiles stay under the new ones until a page's new tiles have all landed.
     let current_q = TileKey::quantize(rs);
     // Sharp at a new zoom: the renderer lets go of the other zooms' tiles (2-2.5x the GPU
@@ -380,31 +436,26 @@ pub fn sync(s: &mut App) -> bool {
         tiles.iter().filter(|k| !s.tiles.contains_key(k)).map(|k| k.page).collect();
     // A page whose preview for this layout hasn't landed keeps the one it had (stretched), so
     // changing layouts doesn't flash white.
-    let previewed: HashSet<u32> = vis.clone().filter(|&i| s.tiles.contains_key(&preview_key(&tab.view.layout, id, i, doc.layer_generation()))).map(|i| i as u32).collect();
+    let previewed: HashSet<u32> = vis.clone().filter(|&i| s.tiles.contains_key(&preview_key(&tab.view.layout, id, i, generation).with_theme(theme))).map(|i| i as u32).collect();
     // The view draws outgoing pages on their old previews until they slide offscreen.
     // Retain those pixels without asking for any renders outside the destination.
     let moving = tab.view.with_flips(vis.clone());
     // A grid or GPU page has no sharp CPU tiles. An empty iterator must not
     // count as coverage: only a real preview or scene qualifies.
-    let covered = |i: usize| previewed.contains(&(i as u32)) || (!grid && (tiles_up(i) || s.gpu.as_ref().is_some_and(|g| g.has(id, i))));
+    let covered = |i: usize| previewed.contains(&(i as u32)) || (!grid && (tiles_up(i) || s.gpu.as_ref().is_some_and(|g| g.has_themed(id, i, theme))));
     let first_paint = tab.first_paint.is_none() && !vis.is_empty() && covered(vis.start);
     let gone: Vec<(TileKey, Shown)> = s
         .tiles
         .extract_if(|k, _| {
             !(show.contains(k)
                 || keep_other.contains(k)
-                || (k.doc == id && k.kind == TileKind::Preview && moving.contains(&(k.page as usize)) && !previewed.contains(&k.page))
+                || (k.doc == id && k.theme == theme && k.kind == TileKind::Preview && moving.contains(&(k.page as usize)) && !previewed.contains(&k.page))
+                // Across a zoom or layer change, keep old tiles under the replacements
+                // until the page is complete. Never carry them across a paper change.
                 || (k.doc == id
+                    && k.theme == theme
                     && matches!(k.kind, TileKind::Tile { .. })
-                    && k.scale_q != current_q
-                    && vis.contains(&(k.page as usize))
-                    && incomplete.contains(&k.page))
-                // The layers changed: the old generation's tiles stay under the new ones, page
-                // by page, until every tile that page needs now has landed (never a flash of
-                // placeholders while a layer toggles).
-                || (k.doc == id
-                    && matches!(k.kind, TileKind::Tile { .. })
-                    && k.layers != generation
+                    && (k.scale_q != current_q || k.layers != generation)
                     && vis.contains(&(k.page as usize))
                     && incomplete.contains(&k.page)))
         })
@@ -460,9 +511,9 @@ pub fn sync(s: &mut App) -> bool {
     // A search jump's page: when it first shows (a preview or better) and when it's sharp.
     if let Some((p, at, shown)) = s.jump {
         let mine: Vec<&TileKey> = tiles.iter().filter(|k| k.page as usize == p).collect();
-        let on_gpu = s.gpu.as_ref().is_some_and(|g| g.draws(id, p));
-        let sharp = if on_gpu { s.gpu.as_ref().is_some_and(|g| g.has(id, p)) } else { !mine.is_empty() && mine.iter().all(|k| s.tiles.contains_key(k)) };
-        let visible = sharp || s.tiles.contains_key(&preview_key(&tab.view.layout, id, p, doc.layer_generation())) || mine.iter().any(|k| s.tiles.contains_key(k));
+        let on_gpu = s.gpu.as_ref().is_some_and(|g| g.draws_themed(id, p, theme));
+        let sharp = if on_gpu { s.gpu.as_ref().is_some_and(|g| g.has_themed(id, p, theme)) } else { !mine.is_empty() && mine.iter().all(|k| s.tiles.contains_key(k)) };
+        let visible = sharp || s.tiles.contains_key(&preview_key(&tab.view.layout, id, p, generation).with_theme(theme)) || mine.iter().any(|k| s.tiles.contains_key(k));
         let ms = at.elapsed().as_secs_f64() * 1000.0;
         if visible && !shown {
             s.jump = Some((p, at, true));
@@ -537,12 +588,13 @@ fn bare_previews(s: &App) -> Vec<TileKey> {
     let Some(tab) = s.tab() else { return Vec::new() };
     let Some(doc) = tab.doc.as_ref() else { return Vec::new() };
     let id = doc.id();
+    let theme = tab.view.page_theme;
     let l = &tab.view.layout;
     let vis = l.range(tab.view.scroll[1], tab.view.scroll[1] + s.viewport[1]);
     vis.filter(|&i| {
-        !s.gpu.as_ref().is_some_and(|g| g.has(id, i)) && !s.tiles.keys().any(|k| k.doc == id && k.page as usize == i)
+        !s.gpu.as_ref().is_some_and(|g| g.has_themed(id, i, theme)) && !s.tiles.keys().any(|k| k.doc == id && k.theme == theme && k.page as usize == i)
     })
-    .map(|i| preview_key(l, id, i, doc.layer_generation()))
+    .map(|i| preview_key(l, id, i, doc.layer_generation()).with_theme(theme))
     .collect()
 }
 

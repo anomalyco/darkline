@@ -205,6 +205,8 @@
     <string name="password_wrong">Essa senha não o abriu. Tente novamente.</string>
     <string name="open">Abrir</string>
     <string name="language">Idioma</string>
+    <string name="dark_pages">Páginas escuras</string>
+    <string name="dark_pages_about">Mostre texto claro em papel escuro sem alterar o arquivo.</string>
     <string name="dim_pages">Escurecer páginas</string>
     <string name="matches">Resultados</string>
     <string name="show_matches">Mostrar todos os resultados</string>

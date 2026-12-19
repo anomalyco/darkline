@@ -113,7 +113,9 @@ impl<T: Send + 'static> Lane<T> {
 /// a task in Rune's queue, so frames and input get their turn between tiles.
 pub fn page_renderer(budget: usize) -> reader_core::PageRenderer {
     let renderer = reader_core::PageRenderer::new(0, budget);
-    #[cfg(not(feature = "threads"))]
+    #[cfg(target_arch = "wasm32")]
+    reader_view_core::schedule_tiles(&renderer);
+    #[cfg(all(not(feature = "threads"), not(target_arch = "wasm32")))]
     renderer.set_spawner(|work| {
         let _ = rune::task::spawn("page-render", work);
     });

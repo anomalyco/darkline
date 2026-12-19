@@ -37,6 +37,9 @@ impl<H: Host> Ui<'_, H> {
         if s.dirty() {
             bar = bar.child(el().w(5.)).child(el().size(7., 7.).radius(3.5).fill(k.c.bg_accent));
         }
+        if s.field.is_some() {
+            return bar.key("mobile-sheet").child(el().grow(1.)).child(self.word(t::done(), MobileView::finish_form_input).key("form-done"));
+        }
         if matches!(s.sheet, Some(Sheet::Find | Sheet::Input)) {
             return bar;
         }
@@ -119,6 +122,9 @@ impl<H: Host> Ui<'_, H> {
                 .border(1., k.c.border_base)
                 .center_y()
         };
+        if s.gesture.lens().is_some() && s.selection.is_some() {
+            return root;
+        }
         if s.sheet.is_none()
             && !s.marking()
             && let Some([a, b]) = s.handle_points()

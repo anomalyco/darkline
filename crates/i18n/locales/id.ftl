@@ -1126,6 +1126,10 @@ mobile-password-empty = Masukkan kata sandi
 mobile-password-wrong = Kata sandi itu tidak dapat membukanya. Coba lagi.
 mobile-open = Buka
 mobile-language = Bahasa
+mobile-dark-pages = Halaman gelap
+mobile-dark-pages-about = Tampilkan teks terang pada kertas gelap tanpa mengubah berkas.
+use-dark-pages = Gunakan halaman gelap
+dark-pages-default = Halaman gelap secara default
 mobile-dim-pages = Redupkan halaman
 mobile-matches = Hasil
 mobile-show-matches = Tampilkan semua hasil
@@ -2731,3 +2735,100 @@ grey-done = { $count ->
 }
 grey-failed = Tidak dapat mengonversi ke abu-abu
 grey-already = Halaman-halaman ini sudah berwarna abu-abu.
+## Standards and accessibility inspector & guided repair (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = Periksa standar dan aksesibilitas…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = Perbaiki aksesibilitas…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = aksesibilitas, a11y, pdf/ua, pdf/a, wcag, bertag, tag, struktur, standar, kepatuhan, verapdf, pembaca layar, inspektur
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = teks alternatif, alt text, perbaiki tag, beri tag pdf, bahasa, judul, dekoratif, artefak, wcag, pdf/ua, aksesibilitas, a11y, verapdf
+# Dialog title for check-accessibility.
+a11y-title = Periksa standar dan aksesibilitas
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = Temuan
+a11y-pane-repair = Perbaikan
+# Section headers inside Findings.
+a11y-sec-claims = Klaim
+a11y-sec-doc = Dokumen dan metadata
+a11y-sec-fonts = Font dan teks
+a11y-sec-structure = Struktur
+a11y-sec-person = Perlu ditinjau manusia
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $fail } dari { $total } gagal
+a11y-sec-all-pass = Semua { $total } lulus
+# Head strip states.
+a11y-checking-pages = Memeriksa { $pages } halaman…
+a11y-head-fails = { $fail } pemeriksaan gagal · { $review } perlu ditinjau manusia
+a11y-head-claim-fails = Mengklaim { $claim }, tetapi { $fail } pemeriksaan gagal
+a11y-head-all-pass = Lulus semua { $pass } pemeriksaan · { $review } perlu ditinjau manusia
+a11y-head-repaired = Memperbaiki { $fixed } dari { $before } pemeriksaan yang gagal. { $remaining } masih gagal.
+a11y-head-repaired-all = Memperbaiki semua { $fixed } pemeriksaan yang gagal.
+a11y-head-undone = Perbaikan diurungkan.
+# Claims section text.
+a11y-claims-note = Apa yang menurut file ini sudah dipenuhi. Klaim bukan bukti: pemeriksaan di bawah menguji apa yang dapat diuji di sini.
+a11y-not-claimed = Tidak diklaim
+a11y-claimed = { $standard } diklaim
+a11y-checking = Memeriksa…
+a11y-fixed-now = Baru diperbaiki
+a11y-needs-person = Tinjau
+a11y-go-to-page = Pergi ke halaman { $page }
+a11y-show-all = Tampilkan semua { $count }
+a11y-back-to-check = Kembali ke pemeriksaan
+a11y-jump-pill = Halaman { $page }, { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] Memperbaiki 1 pemeriksaan yang gagal. { $guided } perlu masukan Anda.
+   *[other] Memperbaiki { $auto } pemeriksaan yang gagal. { $guided } perlu masukan Anda.
+}
+a11y-repair-signed-warn = Memperbaiki mengubah dokumen bertanda tangan: tanda tangannya akan menunjukkan bahwa dokumen telah diubah.
+a11y-auto = Perbaiki struktur dan metadata
+a11y-auto-note = Tidak mengubah tampilan halaman, dan tidak pernah menulis teks alternatif.
+a11y-what-changes = Yang berubah ({ $count })
+a11y-chg-mark-tagged = Tandai dokumen sebagai bertag
+a11y-chg-display-title = Tampilkan judul alih-alih nama file
+a11y-chg-tabs = Atur urutan tab agar mengikuti struktur di { $count } halaman
+a11y-chg-xmp = Salin judul dan bahasa ke metadata XMP
+a11y-chg-build-tree = Bangun pohon struktur dari tata letak halaman
+a11y-chg-repair-tree = Perbaiki pohon induk struktur
+a11y-chg-tag-text = Beri tag pada { $count } rentetan teks yang belum bertag sesuai urutan baca
+a11y-chg-artifacts = Tandai { $count } grafik yang belum bertag sebagai dekorasi
+a11y-chg-link-annots = Tautkan { $links } tautan dan { $forms } kolom formulir ke dalam struktur
+a11y-chg-headings = Nomori ulang { $count } tingkat judul yang terlewat
+# Guided fixes: title, language, figures.
+a11y-guided-title = Judul dokumen
+a11y-use-heading = Gunakan “{ $text }”
+a11y-title-empty-err = Ketik judul, atau biarkan kolom kosong.
+a11y-guided-lang = Bahasa dokumen
+a11y-lang-placeholder = mis. en-US
+a11y-lang-invalid = “{ $tag }” bukan tag bahasa. Tag menggunakan tanda hubung, seperti en-US.
+a11y-lang-unknown = Bukan tag bahasa yang umum. Akan ditulis seperti yang diketik.
+a11y-figures-heading = Gambar tanpa teks alternatif ({ $count })
+a11y-figure-label = Halaman { $page } · gambar { $index }
+a11y-figure-placeholder = Jelaskan apa yang ditunjukkan gambar ini
+a11y-decorative = Dekoratif
+a11y-decorative-note = Pembaca layar akan melewatinya.
+a11y-alt-weak = Jelaskan apa yang ditunjukkan gambar, bukan sekadar bahwa itu gambar.
+# Repair pane actions & empty/error states.
+a11y-apply = Terapkan { $count } perbaikan
+a11y-apply-step = Centang perbaikan atau jelaskan gambar untuk menerapkan.
+a11y-repaired = Aksesibilitas diperbaiki: { $count } pemeriksaan diperbaiki
+a11y-repair-failed = Tidak dapat memperbaiki aksesibilitas
+a11y-nothing-title = Tidak ada yang perlu diperbaiki
+a11y-nothing-about = Semua pemeriksaan yang dapat diperbaiki di sini lulus.
+a11y-show-findings = Tampilkan temuan
+a11y-perms-blocked = Izin file ini tidak memungkinkan perubahan.
+a11y-check-failed-title = Tidak dapat memeriksa file ini
+a11y-check-failed-about = Strukturnya tidak dapat dibaca.
+a11y-check-again = Periksa lagi
+# Properties -> Info: Standards summary row.
+props-standards = Standar
+props-standards-check = Periksa…
+props-standards-summary-fails = { $claim } · { $tagged } · { $fail } pemeriksaan gagal
+props-standards-summary-pass = { $claim } · { $tagged } · lulus { $pass } pemeriksaan
+props-standards-none-claimed = Tidak ada yang diklaim
+props-standards-tagged = bertag
+props-standards-not-tagged = tidak bertag
+a11y-title-placeholder = Tambahkan judul dokumen

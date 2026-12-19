@@ -132,6 +132,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** Whole pages fit the screen (true), or the pages fill its width (remembered for every document). */
     val fitPage: StateFlow<Boolean> = _fitPage
 
+    private var darkPagesOverride: Boolean? = null
+    private val _darkPages = MutableStateFlow(false)
+    /** Settings supplies the initial paper; a change in the reader belongs to this document only. */
+    val darkPages: StateFlow<Boolean> = _darkPages
     private val _dim = MutableStateFlow(false)
     /** Whether the pages are dimmed (remembered for every document). */
     val dim: StateFlow<Boolean> = _dim
@@ -349,6 +353,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private inline fun ifCurrent(gen: Long, f: () -> Unit): Boolean = synchronized(loadLock) { (gen == loads).also { if (it) f() } }
 
     private fun load(uri: Uri, password: String?) {
+        val paperOverride = darkPagesOverride
         val gen = synchronized(loadLock) { ++loads }
         // Read where they're set (the main thread): a later load reads its own.
         val camera = at
@@ -391,7 +396,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                         ?: throw java.io.FileNotFoundException(app.getString(R.string.gone))
                     val metrics = app.resources.displayMetrics
                     val previewWidth = min(480, min(metrics.widthPixels, metrics.heightPixels) / 3)
-                    val p = Pages(d, previewWidth, tileBudget(), previewBudget(previewWidth))
+                    val dark = paperOverride ?: settings.getBoolean(Prefs.DARK_PAGES, false)
+                    val p = Pages(d, previewWidth, tileBudget(), previewBudget(previewWidth), darkPages = dark)
                     opened = p
                     // A /GoToR link's file opens at the place the link names (a named destination in
                     // it, or a page and a top), not where it was read last.
@@ -414,6 +420,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 val shown = ifCurrent(gen) {
                     opened = null
                     pages = p
+                    _darkPages.value = p.darkPages
                     this@ReaderModel.name = name
                     pendingRemote = null
                     startPage = start
@@ -554,7 +561,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         l = {
             p.preview(0)?.let { bmp ->
                 p.removePreviewListener(l)
+                // Recents keeps the original page even when the preview on screen is dark.
+                val dark = p.darkPages
                 viewModelScope.launch(Dispatchers.IO) {
+                    if (dark) return@launch writeThumbnail(p.doc, u)
                     val f = recents.thumbnail(u)
                     f.parentFile?.mkdirs()
                     // At the size the recent list shows it (44 dp wide), not the preview's.
@@ -937,6 +947,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             oldPages?.close()
             oldDoc?.close()
         }
+        if (this.uri != uri) darkPagesOverride = null
         this.uri = uri
         name = null
         tries = 0
@@ -1007,6 +1018,16 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     fun setShowNotes(on: Boolean) {
         _showNotes.value = on
         viewModelScope.launch(Dispatchers.IO) { settings.edit { putBoolean(SHOW_NOTES, on) } }
+    }
+
+    fun refreshDarkPages() {
+        if (pages != null) setDarkPages(darkPagesOverride ?: settings.getBoolean(Prefs.DARK_PAGES, false))
+    }
+
+    fun setDarkPages(on: Boolean) {
+        darkPagesOverride = on.takeIf { it != settings.getBoolean(Prefs.DARK_PAGES, false) }
+        pages?.useDarkPages(on)
+        _darkPages.value = on
     }
 
     fun setDim(on: Boolean) {

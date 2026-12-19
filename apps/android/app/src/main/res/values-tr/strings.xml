@@ -194,6 +194,8 @@
     <string name="password_wrong">Bu parola işe yaramadı. Yeniden deneyin.</string>
     <string name="open">Aç</string>
     <string name="language">Dil</string>
+    <string name="dark_pages">Koyu sayfalar</string>
+    <string name="dark_pages_about">Dosyayı değiştirmeden koyu kâğıt üzerinde açık renkli metin gösterin.</string>
     <string name="dim_pages">Sayfa parlaklığını azalt</string>
     <string name="matches">Eşleşmeler</string>
     <string name="show_matches">Tüm eşleşmeleri göster</string>

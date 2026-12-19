@@ -31,7 +31,7 @@ pub use presentation::*;
 pub use scan::*;
 pub use tabs::*;
 
-use reader_core::{CancelToken, Document, ErrorKind, Granularity, OutlineItem, PixelRect, Point, Query, RenderRequest, SearchOptions, Selection, TextPos};
+use reader_core::{CancelToken, Document, ErrorKind, Granularity, OutlineItem, PageTheme, PixelRect, Point, Query, RenderRequest, SearchOptions, Selection, TextPos};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -39,16 +39,16 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 51;
+pub const READER_ABI_VERSION: u32 = 52;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
-/// Opaque RGBX instead of premultiplied RGBA: the same bytes over a page (drawn on white, every
-/// pixel's alpha is 255), and white, not transparent, past the page's edge. Android's
+/// Opaque RGBX instead of premultiplied RGBA: the same bytes over a page (every pixel's
+/// alpha is 255), and paper, not transparent, past the page's edge. Android's
 /// `ARGB_8888` `Bitmap` with `setHasAlpha(false)`. A render flag.
 pub const READER_RENDER_RGBX: u32 = 2;
 /// Opaque BGRX: blue, green, red, 255 in memory (32-bit little-endian, the alpha skipped: iOS's
-/// `noneSkipFirst | byteOrder32Little`, Core Animation's native format), white past the page's
+/// `noneSkipFirst | byteOrder32Little`, Core Animation's native format), paper past the page's
 /// edge. A render flag; not with READER_RENDER_RGBX.
 pub const READER_RENDER_BGRX: u32 = 4;
 /// The render stopped at its budget (a hostile or absurdly heavy page) and shows what was drawn
@@ -57,6 +57,8 @@ pub const READER_RENDERED_TRUNCATED: u32 = 1;
 /// Leave notes off the page (sticky notes, drawn at one size at any zoom): the app draws them as
 /// markers (`reader_document_note_markers`). A render flag.
 pub const READER_RENDER_NO_NOTES: u32 = 8;
+/// Draw light text on dark paper for reading. A view-only render flag.
+pub const READER_RENDER_DARK_PAGES: u32 = 16;
 /// Every pixel of the tile is the same (blank paper, a margin): its colour is the first pixel's,
 /// so an app can show that colour and let go of the pixels. A flag a render reports.
 pub const READER_RENDERED_SOLID: u32 = 2;
@@ -846,9 +848,20 @@ fn token(cancel: *const ReaderCancel) -> CancelToken {
 pub(crate) enum Format {
     /// Premultiplied RGBA, transparent past the page.
     Rgba,
-    /// Opaque, white past the page.
+    /// Opaque, paper past the page.
     Rgbx,
     Bgrx,
+}
+
+impl Format {
+    fn past_edge(self, theme: PageTheme) -> [u8; 4] {
+        let [r, g, b, a] = theme.paper();
+        match self {
+            Self::Rgba => [0; 4],
+            Self::Rgbx => [r, g, b, a],
+            Self::Bgrx => [b, g, r, a],
+        }
+    }
 }
 
 pub(crate) fn format(flags: u32) -> Result<Format, Fail> {
@@ -862,19 +875,19 @@ pub(crate) fn format(flags: u32) -> Result<Format, Fail> {
 
 /// Copy `bm` into the caller's buffer at its top-left in `format` (premultiplying any pixel not
 /// opaque; swapping red and blue for BGRX), and fill what it doesn't cover of `w` × `h`:
-/// transparent, or white for the opaque formats.
-fn blit(bm: &reader_core::Bitmap, w: u32, h: u32, px: &mut [u8], stride: usize, format: Format) {
+/// transparent, or paper for the opaque formats.
+fn blit(bm: &reader_core::Bitmap, w: u32, h: u32, px: &mut [u8], stride: usize, format: Format, theme: PageTheme) {
     let row = w as usize * 4;
-    let past = if format == Format::Rgba { 0 } else { 255 };
+    let past = format.past_edge(theme);
     for y in 0..h as usize {
         let dst = &mut px[y * stride..y * stride + row];
         if y >= bm.height as usize {
-            dst.fill(past);
+            dst.as_chunks_mut::<4>().0.fill(past);
             continue;
         }
         let n = (bm.width.min(w) as usize) * 4;
         dst[..n].copy_from_slice(&bm.data[y * bm.width as usize * 4..][..n]);
-        dst[n..].fill(past);
+        dst[n..].as_chunks_mut::<4>().0.fill(past);
         for p in dst[..n].as_chunks_mut::<4>().0 {
             let a = p[3] as u32;
             if a != 255 {
@@ -892,21 +905,15 @@ fn blit(bm: &reader_core::Bitmap, w: u32, h: u32, px: &mut [u8], stride: usize, 
     }
 }
 
-/// Finish a tile core drew straight into the caller's buffer (premultiplied RGBA over white,
-/// `drawn_w` × `drawn_h` of it, the rows' padding white): what lies past the page's edge in
-/// `format`, and red and blue swapped for BGRX.
-fn finish_direct(px: &mut [u8], w: u32, h: u32, stride: usize, drawn_w: u32, drawn_h: u32, format: Format) {
-    let past = if format == Format::Rgba { 0 } else { 255 };
+/// Finish a tile core drew straight into the caller's buffer: what lies past the page's
+/// edge in `format`, and red and blue swapped for BGRX.
+fn finish_direct(bm: &reader_core::Bitmap, w: u32, h: u32, px: &mut [u8], stride: usize, format: Format, theme: PageTheme) {
+    let past = format.past_edge(theme);
     for y in 0..h as usize {
         let row = &mut px[y * stride..y * stride + w as usize * 4];
-        if y >= drawn_h as usize {
-            row.fill(past);
-            continue;
-        }
-        let (drawn, beyond) = row.split_at_mut(drawn_w as usize * 4);
-        if format == Format::Rgba {
-            beyond.fill(0);
-        }
+        let n = if y < bm.height as usize { bm.width as usize * 4 } else { 0 };
+        let (drawn, beyond) = row.split_at_mut(n);
+        beyond.as_chunks_mut::<4>().0.fill(past);
         if format == Format::Bgrx {
             // One pass over 32-bit pixels: the compiler vectorises it.
             for p in drawn.as_chunks_mut::<4>().0 {
@@ -940,8 +947,8 @@ pub(crate) unsafe fn buffer<'a>(pixels: *mut u8, stride: usize, capacity: usize,
 /// Render the `width` × `height` tile at `x, y` of page `page`'s pixel grid at `scale` (pixels
 /// per point) into `pixels`: RGBA, 8 bits a channel, premultiplied alpha (or READER_RENDER_RGBX
 /// or BGRX, opaque), rows `stride` bytes apart (any; a multiple of 64 suits the platforms'
-/// graphics best), `capacity` bytes in all. The page is drawn on opaque white; what of the tile
-/// lies past the page's edge is cleared to transparent (white, opaque formats). The padding at
+/// graphics best), `capacity` bytes in all. The paper is opaque white unless READER_RENDER_DARK_PAGES
+/// is set. Past the page's edge is transparent (paper for opaque formats). The padding at
 /// the end of each row may be written. `cancel` may be null; `flags` are READER_RENDER_*;
 /// `rendered` (may be null) gets READER_RENDERED_* flags (SOLID: show the first pixel's colour).
 /// Tiles of one document render in parallel from several threads.
@@ -1009,7 +1016,14 @@ unsafe fn render_tile(
         }
         let fmt = format(flags)?;
         let px = unsafe { buffer(pixels, stride, capacity, width, height) }?;
-        let req = RenderRequest { region: Some(PixelRect::new(x, y, width, height)), annotations: flags & READER_RENDER_NO_ANNOTATIONS == 0, no_zoom: flags & READER_RENDER_NO_NOTES == 0, hidden_annot: hidden, ..RenderRequest::page(p, scale) };
+        let req = RenderRequest {
+            theme: PageTheme::from_dark(flags & READER_RENDER_DARK_PAGES != 0),
+            region: Some(PixelRect::new(x, y, width, height)),
+            annotations: flags & READER_RENDER_NO_ANNOTATIONS == 0,
+            no_zoom: flags & READER_RENDER_NO_NOTES == 0,
+            hidden_annot: hidden,
+            ..RenderRequest::page(p, scale)
+        };
         // Straight into the caller's pixels when its rows are whole pixels and its last row has
         // its padding too: no bitmap of the core's, no copy, no premultiplying (vello's own
         // pixels are). Otherwise a render and a copy.
@@ -1019,11 +1033,11 @@ unsafe fn render_tile(
             // SAFETY: `capacity` writable bytes at `pixels` (`buffer` checked the rest).
             let all = unsafe { std::slice::from_raw_parts_mut(pixels, whole.unwrap_or(0)) };
             let bm = d.render_into(&req, all, (stride / 4) as u32, &token(cancel))?;
-            finish_direct(all, width, height, stride, bm.width, bm.height, fmt);
+            finish_direct(&bm, width, height, all, stride, fmt, req.theme);
             bm
         } else {
             let bm = d.render(&req, &token(cancel))?;
-            blit(&bm, width, height, px, stride, fmt);
+            blit(&bm, width, height, px, stride, fmt, req.theme);
             bm
         };
         let px = unsafe { buffer(pixels, stride, capacity, width, height) }?;
@@ -1060,7 +1074,7 @@ pub unsafe extern "C" fn reader_thumbnail(
         let (w, h) = (((s.w * scale).floor() as u32).clamp(1, max_width), ((s.h * scale).floor() as u32).clamp(1, max_height));
         let px = unsafe { buffer(pixels, stride, capacity, w, h) }?;
         let bm = d.render(&RenderRequest::page(p, scale).region(PixelRect::new(0, 0, w, h)), &token(cancel))?;
-        blit(&bm, w, h, px, stride, Format::Rgba);
+        blit(&bm, w, h, px, stride, Format::Rgba, PageTheme::Original);
         unsafe { out(width, w) }?;
         unsafe { out(height, h) }
     })

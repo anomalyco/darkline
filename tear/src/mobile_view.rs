@@ -1,9 +1,8 @@
 //! The embeddable reader in Rune's real headless runtime, including contact capture.
-//! The planted regression loses a highlight applied by an active tool drag or by the
-//! selection bar; the invariant must catch it and shrink the trace to that highlight.
+//! The planted regression drops momentum on release; the named markup bug loses a highlight.
 use reader_core::Point;
 use reader_desktop::rune::{
-    Env, Key, KeyEvent, Mods, Runtime,
+    Env, Key, KeyEvent, Mods, PaintCommand, Runtime,
     TouchPhase::{Ended, Moved, Started},
 };
 use reader_mobile_view::{MobileView, Request, Sheet, Tool};
@@ -12,7 +11,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "mobile-view";
-const BUG: &str = "mobile-highlight-missing";
+const BUG: &str = "mobile-no-inertia";
+const MARK_BUG: &str = "mobile-highlight-missing";
 const PHONE: (f32, f32) = (390., 844.);
 const FRAME: f64 = 1. / 60.;
 
@@ -47,6 +47,10 @@ enum BarAct {
 enum Action {
     Open(u8),
     Drag(u8),
+    Coast(bool),
+    Slow(bool),
+    Loupe(bool),
+    EditPixels,
     Pinch,
     Tap,
     DoubleTap,
@@ -91,13 +95,18 @@ impl Test for Suite {
             return vec![Choice::exact(Open(0))];
         }
         if *w.state == 1 {
-            return vec![Choice::exact(ActiveTool(ToolAct::Highlight)), Choice::exact(SelectionBar(BarAct::Highlight))];
+            return vec![Choice::exact(Coast(true)), Choice::exact(Coast(false))];
         }
         let mut v = vec![
             Open(0),
             Open(1),
             Open(2),
             Drag(50),
+            Slow(false),
+            Slow(true),
+            Loupe(false),
+            Loupe(true),
+            EditPixels,
             Drag(100),
             Pinch,
             Tap,
@@ -173,7 +182,8 @@ impl Host for Suite {
         Ok(Runner { tx, rx })
     }
     fn act(&self, r: &mut Runner, a: Action, ctx: &HostCtx) -> Result<(), Failure> {
-        r.tx.send((a, ctx.bug.as_deref() == Some(BUG))).map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?;
+        let bug = if matches!(a, Action::Coast(_)) { BUG } else { MARK_BUG };
+        r.tx.send((a, ctx.bug.as_deref() == Some(bug))).map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?;
         r.rx.recv().map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?.map_err(|e| Failure::assert("mobile-property", format!("{a:?}: {e}")))
     }
     fn observe(&self, _: &Runner, _: &HostCtx) -> Option<()> {
@@ -300,6 +310,51 @@ fn rendered_change(before: &[u8], after: &[u8]) -> bool {
         && before.len() % 4 == 0
         && before.chunks_exact(4).zip(after.chunks_exact(4)).filter(|(a, b)| a != b).take(4).count() >= 4
 }
+// The two visible pages of the phone fixture each fit one full-resolution
+// tile. Inspect the actual Rune draw commands, not a separate PDF render.
+fn painted_pages(rt: &mut Window, time: f64) -> Result<[Vec<u8>; 2], String> {
+    for _ in 0..500 {
+        let busy = rt.state.tick(time);
+        rt.invalidate();
+        if busy {
+            rt.frame(FRAME);
+            continue;
+        }
+        let snap = rt.frame_snapshot(FRAME).snapshot;
+        let elements = rt.elements();
+        let mut pages = [Vec::new(), Vec::new()];
+        for c in &snap.commands {
+            let PaintCommand::Image { element_index: Some(i), rect, size_px, rgba8, .. } = c else { continue };
+            let Some(el) = elements.get(*i) else { continue };
+            if !el.key.as_deref().is_some_and(|k| k.starts_with('t')) {
+                continue;
+            }
+            for (p, data) in pages.iter_mut().enumerate() {
+                if !el.path.split('/').any(|s| s == format!("page-{p}")) {
+                    continue;
+                }
+                if (rect[2] - size_px[0] as f32).abs() > 1. || (rect[3] - size_px[1] as f32).abs() > 1. {
+                    return Err(format!("page {p}: wrong settled tile density {rect:?} {size_px:?}"));
+                }
+                data.extend_from_slice(rgba8.as_ref());
+            }
+        }
+        if pages.iter().any(|data| !data.chunks_exact(4).any(|px| px[0] < 160)) {
+            return Err("missing ink on a visible page".into());
+        }
+        return Ok(pages);
+    }
+    Err("page rendering never settled".into())
+}
+
+fn check_painted_edit(rt: &mut Window, time: f64, before: &[Vec<u8>; 2]) -> Result<(), String> {
+    let after = painted_pages(rt, time)?;
+    if !rendered_change(&before[0], &after[0]) || before[1] != after[1] {
+        return Err("edit did not update exactly the first page".into());
+    }
+    Ok(())
+}
+
 fn check_annot(rt: &Window, before_count: usize, before_px: &[u8], subtype: &str, contents: Option<&str>) -> Result<(), String> {
     let lower = subtype.to_ascii_lowercase();
     let doc = rt.state.document().ok_or_else(|| "no document".to_string())?;
@@ -489,12 +544,176 @@ fn redo_via_ui(rt: &mut Window) -> Result<(), String> {
     Ok(())
 }
 
+fn coast(rt: &mut Window, time: f64, brake: bool, planted: bool) -> Result<(), String> {
+    prepare(rt, 0)?;
+    let at = |i: usize| 430. - i as f32 * 20.;
+    rt.touch(1, Started, 180., at(0), time);
+    rt.frame(FRAME);
+    for i in 1..=6 {
+        rt.touch(1, Moved, 180., at(i), time + i as f64 * FRAME);
+        rt.frame(FRAME);
+    }
+    // A coalesced final move repeats the lift point. Losing the whole flick here
+    // is particularly easy on the web.
+    rt.touch(1, Moved, 180., at(6), time + 0.11);
+    rt.frame(FRAME);
+    let up = time + 0.12;
+    // A small backwards lift sample must not reverse the glide.
+    rt.touch(1, Ended, 180., at(6) + if brake { 1.5 } else { 0. }, up);
+    rt.frame(FRAME);
+    let released = rt.state.scroll()[1];
+    if planted {
+        // Drop the release velocity as if the duplicate last move had replaced it.
+        rt.state.touch(reader_mobile_view::Phase::Start, 8, Point::default(), up);
+        rt.state.touch(reader_mobile_view::Phase::Cancel, 8, Point::default(), up);
+    }
+    let mut y = released;
+    let mut prev = f32::INFINITY;
+    for frame in 1..=180 {
+        let now = up + frame as f64 * FRAME;
+        // Integrate one run at 120 Hz, observing at the same 60 Hz boundaries.
+        if !brake {
+            rt.state.tick(now - FRAME / 2.);
+        }
+        let wake = rt.state.tick(now);
+        let next = rt.state.scroll()[1];
+        let step = next - y;
+        if step < 0. || step > prev + 0.001 || (frame < 8 && (!wake || step <= 0.)) {
+            return Err(format!("lost or accelerating fling at frame {frame}: {prev} -> {step}"));
+        }
+        if brake && frame == 6 {
+            let chrome = rt.state.chrome();
+            rt.touch(2, Started, 180., 410., now);
+            rt.frame(FRAME);
+            rt.state.tick(now + FRAME);
+            rt.touch(2, Ended, 180., 410., now + 0.04);
+            rt.frame(FRAME);
+            rt.state.tick(now + 0.5);
+            if rt.state.scroll()[1] != next || chrome != rt.state.chrome() || rt.state.selection().is_some() || rt.state.take_request().is_some() {
+                return Err("stopping tap moved or activated the document".into());
+            }
+            return Ok(());
+        }
+        prev = step;
+        y = next;
+    }
+    if prev != 0. || !(300.0..600.0).contains(&(y - released)) {
+        return Err(format!("fling did not settle in bounds: {released} -> {y}"));
+    }
+    Ok(())
+}
+
+fn slow_drag(rt: &mut Window, time: f64, paused: bool) -> Result<(), String> {
+    prepare(rt, 0)?;
+    rt.touch(1, Started, 180., 400., time);
+    rt.frame(FRAME);
+    let delta = if paused { 15. } else { 1.5 };
+    for i in 1..=10 {
+        rt.touch(1, Moved, 180., 400. - i as f32 * delta, time + i as f64 * FRAME);
+        rt.frame(FRAME);
+    }
+    let end = time + if paused { 0.32 } else { 0.18 };
+    let y = 400. - 10. * delta;
+    rt.touch(1, Moved, 180., y - 0.5, end - 0.002);
+    rt.touch(1, Ended, 180., y - 0.5, end);
+    rt.frame(FRAME);
+    let rest = rt.state.scroll()[1];
+    rt.state.tick(end + 0.1);
+    if rest < 12. || rt.state.scroll()[1] != rest {
+        return Err("slow or paused drag drifted after release".into());
+    }
+    Ok(())
+}
+
+fn loupe(rt: &mut Window, time: f64, start: bool) -> Result<(), String> {
+    prepare(rt, 0)?;
+    let at = view_at(rt, 64., 194.);
+    long_press(rt, at, time)?;
+    let word = rt.state.document().unwrap().text_page(0).map_err(|e| e.to_string())?.words[0].bbox;
+    let knob = if start { view_at(rt, word.x0, word.y0 - 5.) } else { view_at(rt, word.x1, word.y1 + 5.) };
+    rt.touch(3, Started, knob.x, knob.y, time + 0.5);
+    rt.frame(FRAME);
+    let mut last = None;
+    for (i, (x, y)) in [(2., 2.), (388., 2.), (388., 842.), (2., 842.)].into_iter().enumerate() {
+        rt.touch(3, Moved, x, y, time + 0.52 + i as f64 * FRAME);
+        paint(rt);
+        let elements = rt.elements();
+        let lens = elements.iter().find(|n| n.key.as_deref() == Some("selection-loupe") && !n.exiting).ok_or("missing loupe")?;
+        let [left, top, w, h] = lens.rect;
+        if left < 0. || top < 0. || left + w > PHONE.0 || top + h > PHONE.1
+            || w < 112. || h < 56. || last == Some(lens.rect) || rt.find("loupe-edge").is_none()
+            || (x < 10.) != (left < 10.) || (y < 10.) != (top < 100.) {
+            return Err(format!("loupe not following finger ({x}, {y}): {:?}", lens.rect));
+        }
+        last = Some(lens.rect);
+    }
+    rt.touch(3, if start { Ended } else { reader_desktop::rune::TouchPhase::Cancelled }, 2., 842., time + 0.7);
+    paint(rt);
+    if rt.find("selection-loupe").is_some() {
+        return Err("loupe survived release or cancellation".into());
+    }
+    Ok(())
+}
+
+fn edit_pixels(rt: &mut Window, time: f64) -> Result<(), String> {
+    prepare(rt, 0)?;
+    let mut now = time;
+    let mut tick = |rt: &mut Window| {
+        now += FRAME;
+        let busy = rt.state.tick(now);
+        rt.invalidate();
+        rt.frame(FRAME);
+        busy
+    };
+    for _ in 0..500 {
+        if !tick(rt) { break; }
+    }
+    let other = rt.state.page_pixels(1);
+    if other.len() < 2 || rt.state.page_pixels(0).len() < 2 {
+        return Err("fixture did not warm both pages' previews and tiles".into());
+    }
+    for op in 0..3 {
+        let old = rt.state.page_pixels(0);
+        match op {
+            0 => {
+                let at = view_at(rt, 64., 194.);
+                rt.state.select_word(at);
+                rt.state.select_tool(Tool::Highlight);
+            }
+            1 => rt.state.undo(),
+            _ => rt.state.redo(),
+        }
+        let mut swapped = None;
+        for _ in 0..500 {
+            let current = rt.state.page_pixels(0);
+            if other != rt.state.page_pixels(1) || current.len() != old.len() {
+                return Err(format!("lost visible pixels during edit {op}"));
+            }
+            if current != old {
+                if current.iter().any(|id| old.contains(id)) || swapped.as_ref().is_some_and(|seen| *seen != current) {
+                    return Err("page changed in multiple frames".into());
+                }
+                swapped = Some(current);
+            }
+            if !tick(rt) { break; }
+        }
+        if swapped.is_none() {
+            return Err(format!("no complete replacement during edit {op}"));
+        }
+    }
+    Ok(())
+}
+
 fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), String> {
     use Action::*;
     match action {
         Open(kind) => {
             prepare(rt, kind)?;
         }
+        Coast(brake) => coast(rt, time, brake, bug)?,
+        Slow(paused) => slow_drag(rt, time, paused)?,
+        Loupe(start) => loupe(rt, time, start)?,
+        EditPixels => edit_pixels(rt, time)?,
         Drag(distance) => {
             prepare(rt, 0)?;
             let at = view_at(rt, 64., 194.);
@@ -521,6 +740,7 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
         }
         ActiveTool(which) => {
             prepare(rt, 0)?;
+            let pixels = painted_pages(rt, time)?;
             let before_px = render_page(rt)?;
             let before_count = rt.state.document().ok_or("no document")?.annots(0).len();
             match which {
@@ -648,9 +868,18 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                     check_text(rt, &before_px, "text", "Sample")?;
                 }
             }
+            if matches!(which, ToolAct::Note) {
+                // Notes use a view-space marker rather than baked-in tile pixels.
+                if painted_pages(rt, time)? != pixels {
+                    return Err("note altered page content".into());
+                }
+            } else if rt.state.dirty() {
+                check_painted_edit(rt, time, &pixels)?;
+            }
         }
         SelectionBar(which) => {
             prepare(rt, 0)?;
+            let pixels = painted_pages(rt, time)?;
             let before_px = render_page(rt)?;
             let before_count = rt.state.document().ok_or("no document")?.annots(0).len();
             let at = view_at(rt, 64., 194.);
@@ -725,9 +954,18 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                     }
                 }
             }
+            if matches!(which, BarAct::Note) {
+                // Notes use a view-space marker rather than baked-in tile pixels.
+                if painted_pages(rt, time)? != pixels {
+                    return Err("note altered page content".into());
+                }
+            } else if rt.state.dirty() {
+                check_painted_edit(rt, time, &pixels)?;
+            }
         }
         UndoRedo => {
             prepare(rt, 0)?;
+            let pixels = painted_pages(rt, time)?;
             let base = render_page(rt)?;
             let at = view_at(rt, 64., 194.);
             long_press(rt, at, time)?;
@@ -738,7 +976,11 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             if rt.state.tool().is_some() {
                 return Err("selection Highlight left a tool armed".into());
             }
+            check_painted_edit(rt, time, &pixels)?;
             click(rt, "Undo")?;
+            if painted_pages(rt, time)? != pixels {
+                return Err("undo did not restore both page textures".into());
+            }
             if rt.state.document().ok_or("no document")?.annots(0).iter().any(|a| a.subtype == "Highlight") {
                 return Err("undo kept the highlight".into());
             }
@@ -757,6 +999,9 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             }
             if !rendered_change(&base, &render_page(rt)?) {
                 return Err("redo highlight not rendered".into());
+            }
+            if rt.state.dirty() {
+                check_painted_edit(rt, time, &pixels)?;
             }
         }
         Save(drive) => {
@@ -795,6 +1040,14 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             rt.touch(4, Started, 115., 178., time);
             rt.touch(4, Ended, 115., 178., time + 0.06);
             paint(rt);
+            // The fixture's widget is [60 360 320 384] in a 500 pt PDF page.
+            let at = view_at(rt, 60., 116.);
+            let z = rt.state.zoom();
+            let editor = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("mobile-input") && !e.exiting).ok_or("no inline editor")?;
+            let expected = [at.x, at.y, 260. * z, 24. * z];
+            if !editor.focused || editor.rect.into_iter().zip(expected).any(|(a, b)| (a - b).abs() > 1.) {
+                return Err(format!("expected focused field at {expected:?}, got {:?} focused={}", editor.rect, editor.focused));
+            }
             type_value(rt, "Bob")?;
             if !rt.state.dirty() {
                 return Err("field edit did not change the document".into());

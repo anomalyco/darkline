@@ -88,14 +88,20 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # left out on request (RenderContent::NO_ZOOM), for a viewer that draws them at one size; an
 # annotation left out of a drawing by its place in the page's list (what the editor draws
 # itself while it's moved); Type 3 function depth capped at 64; Type 0 sampled functions and
-# packed/sub-byte image and mask grids bounded by the decode limit.
+# packed/sub-byte image and mask grids bounded by the decode limit; a JPEG 2000 image's own
+# opacity channel under /SMaskInData 2 its soft mask, its colour unblended from its /Matte (it
+# was drawn opaque).
 hayro-interpret = { path = "vendor/hayro-interpret" }
 # hayro-font: a code no CID is mapped to read at its codespace length (one byte, it put every
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as
 # their characters, so a substitute for a non-embedded CJK font draws and extracts them;
 # /Differences counted on from i64::MAX without overflowing; a CID font's widths kept as runs
 # past 65536 CIDs (one range over 45 million took 896 MB as a map); a standard font's WinAnsi
-# widths public, for the editor's fonts that leave theirs out.
+# widths public, for the editor's fonts that leave theirs out; an embedded CID font without
+# /ToUnicode read through its own cmap, else its collection's UCS2 CMap (an Identity-V Japanese
+# subset gave no text); a substitute in a vertical CMap drawn with its vert/vrt2 forms, else
+# Unicode's vertical forms, else turned for the characters vertical text turns (ー and 〜 were
+# drawn across the column).
 hayro-font = { path = "vendor/hayro-font" }
 # hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771).
 hayro-cmap = { path = "vendor/hayro-cmap" }

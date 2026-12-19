@@ -14,6 +14,7 @@ pub mod media;
 mod models;
 mod resources;
 mod sizes;
+mod standards;
 
 pub use annots::{Action, Annotation, Dest, Link, OutlineEntry, ViewName};
 #[allow(unused_imports)]
@@ -26,6 +27,7 @@ pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
 pub use color::{AnnotTypeCount, ColorInventory, ColorSpaceEntry};
 pub use resources::{FontInfo, Layer, LayerConfig, LayerOrderNode};
 pub use sizes::{SizeBreakdown, SizeCategory};
+pub use standards::{CheckInstance, CheckSection, CheckStatus, FigureMissingAlt, HeadingInfo, StandardCheck, StandardsClaims, StandardsReport};
 
 use crate::util::{Bytes, bad_pdf, decode_text, pdf_date};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString};
@@ -328,8 +330,14 @@ impl Inspector {
                 opaque: t.get::<bool>(b"B"),
             }
         });
+        let rotation = match p.rotation() {
+            hayro_interpret::hayro_syntax::page::Rotation::None => 0,
+            hayro_interpret::hayro_syntax::page::Rotation::Horizontal => 90,
+            hayro_interpret::hayro_syntax::page::Rotation::Flipped => 180,
+            hayro_interpret::hayro_syntax::page::Rotation::FlippedHorizontal => 270,
+        };
         Ok(PageFacts {
-            rotation: p.raw().get::<i32>(b"Rotate").unwrap_or(0).rem_euclid(360),
+            rotation,
             annotations: p.raw().get::<Array<'_>>(b"Annots").map(|a| a.raw_iter().count()).unwrap_or(0),
             media_box: b(p.media_box()),
             crop_box: b(p.crop_box()),
@@ -455,6 +463,35 @@ impl Inspector {
             layers: self.layers().len(),
             security: self.security(),
         }
+    }
+
+    /// Whether the document contains JavaScript anywhere a viewer would run it.
+    pub(crate) fn has_javascript(&self) -> bool {
+        let cat = self.catalog();
+        let mut js = cat.as_ref().is_some_and(|c| self.names_js(c))
+            || cat.as_ref().and_then(|c| c.get::<Dict<'_>>(b"OpenAction")).is_some_and(|a| js_action(&a, 0))
+            || cat.as_ref().is_some_and(aa_js);
+        if js || self.form_aa_js() || self.outline_aa_js() {
+            return true;
+        }
+        for i in 0..self.page_count() {
+            let Some(p) = self.pdf.pages().get(i) else { continue };
+            if aa_js(p.raw()) {
+                return true;
+            }
+            if let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") {
+                for d in annots.iter::<Dict<'_>>() {
+                    if aa_js(&d) || d.get::<Dict<'_>>(b"A").is_some_and(|a| js_action(&a, 0)) {
+                        js = true;
+                        break;
+                    }
+                }
+            }
+            if js {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether the catalog's `/Names /JavaScript` tree holds an entry (a `/JavaScript` key with

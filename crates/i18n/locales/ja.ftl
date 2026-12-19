@@ -1126,7 +1126,11 @@ mobile-password-empty = パスワードを入力してください
 mobile-password-wrong = このパスワードでは開けませんでした。もう一度お試しください。
 mobile-open = 開く
 mobile-language = 言語
-mobile-dim-pages = ページを暗くする
+mobile-dark-pages = ダークページ
+mobile-dark-pages-about = ファイルを変更せずに、暗い用紙に明るい文字で表示します。
+use-dark-pages = ダークページを使う
+dark-pages-default = 常に暗いページで開く
+mobile-dim-pages = ページの明るさを抑える
 mobile-matches = 一致した箇所
 mobile-show-matches = 一致した箇所をすべて表示
 mobile-from = { $place }から
@@ -2713,3 +2717,128 @@ grey-btn = グレースケールに変換
 grey-done = { $count }ページをグレースケールに変換しました
 grey-failed = グレースケールに変換できませんでした
 grey-already = これらのページはすでにグレースケールです。
+
+## 標準とアクセシビリティのインスペクターとガイド付き修復 (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = 標準とアクセシビリティを確認…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = アクセシビリティを修復…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = アクセシビリティ, チェック, a11y, pdf/ua, pdf/a, wcag, タグ付き, タグ, 構造, 標準, 準拠, verapdf, スクリーンリーダー, インスペクター
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = 代替テキスト, alt テキスト, タグの修正, PDF にタグ付け, 言語, タイトル, 装飾, アーティファクト, wcag, pdf/ua, pdf/a, a11y, verapdf, アクセシビリティ, 修復
+# Dialog title for check-accessibility.
+a11y-title = 標準とアクセシビリティを確認
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = 検出結果
+a11y-pane-repair = 修復
+# Section headers inside Findings.
+a11y-sec-claims = 申告
+a11y-sec-doc = 文書とメタデータ
+a11y-sec-fonts = フォントとテキスト
+a11y-sec-structure = 構造
+a11y-sec-person = 要確認
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = { $total }件中{ $fail }件が不合格
+a11y-sec-all-pass = { $total }件すべて合格
+# Head strip states.
+a11y-checking-pages = { $pages }ページを確認中…
+a11y-head-fails = { $fail ->
+    [one] 1件のチェックが不合格 · { $review }件は要確認
+   *[other] { $fail }件のチェックが不合格 · { $review }件は要確認
+}
+a11y-head-claim-fails = { $fail ->
+    [one] { $claim }を申告していますが、1件のチェックが不合格です
+   *[other] { $claim }を申告していますが、{ $fail }件のチェックが不合格です
+}
+a11y-head-all-pass = { $pass }件のチェックすべてに合格 · { $review }件は要確認
+a11y-head-repaired = { $before }件の不合格チェックのうち{ $fixed }件を修正しました。{ $remaining }件はまだ不合格です。
+a11y-head-repaired-all = 不合格だった{ $fixed }件のチェックをすべて修正しました。
+a11y-head-undone = 修復を元に戻しました。
+# Claims section text.
+a11y-claims-note = このファイルが準拠していると主張している内容です。申告は証明ではありません。以下のチェックでは、ここで検証できる項目だけを確認します。
+a11y-not-claimed = 申告なし
+a11y-claimed = { $standard }を申告
+a11y-checking = 確認中…
+a11y-fixed-now = 今回修正
+a11y-needs-person = 要確認
+a11y-go-to-page = { $page }ページへ移動
+a11y-show-all = すべて表示（{ $count }件）
+a11y-back-to-check = チェックに戻る
+a11y-jump-pill = { $page }ページ、{ $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [one] 不合格の1件を修正します。{ $guided }件は入力が必要です。
+   *[other] 不合格の{ $auto }件を修正します。{ $guided }件は入力が必要です。
+}
+a11y-repair-signed-warn = 修復すると署名済み文書が変更されます。署名には変更済みと表示されます。
+a11y-auto = 構造とメタデータを修正
+a11y-auto-note = ページの見た目は変わらず、代替テキストも書き込みません。
+a11y-what-changes = 変更内容（{ $count }件）
+a11y-chg-mark-tagged = 文書をタグ付きとしてマーク
+a11y-chg-display-title = ファイル名の代わりにタイトルを表示
+a11y-chg-tabs = { $count ->
+    [one] 1ページのタブ順を構造に合わせて設定
+   *[other] { $count }ページのタブ順を構造に合わせて設定
+}
+a11y-chg-xmp = タイトルと言語をXMPメタデータにコピー
+a11y-chg-build-tree = ページのレイアウトから構造ツリーを作成
+a11y-chg-repair-tree = 構造の親ツリーを修復
+a11y-chg-tag-text = { $count ->
+    [one] 未タグのテキスト1件を読み上げ順にタグ付け
+   *[other] 未タグのテキスト{ $count }件を読み上げ順にタグ付け
+}
+a11y-chg-artifacts = { $count ->
+    [one] 未タグのグラフィック1件を装飾としてマーク
+   *[other] 未タグのグラフィック{ $count }件を装飾としてマーク
+}
+a11y-chg-link-annots = { $links }件のリンクと{ $forms }件のフォームフィールドを構造にリンク
+a11y-chg-headings = { $count ->
+    [one] 飛ばされた見出しレベル1件を振り直す
+   *[other] 飛ばされた見出しレベル{ $count }件を振り直す
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = 文書タイトル
+a11y-use-heading = 「{ $text }」を使用
+a11y-title-empty-err = タイトルを入力するか、フィールドを空のままにしてください。
+a11y-guided-lang = 文書の言語
+a11y-lang-placeholder = 例：en-US
+a11y-lang-invalid = 「{ $tag }」は言語タグではありません。en-US のようにハイフンを使ってください。
+a11y-lang-unknown = 一般的な言語タグではありません。入力したとおりに書き込まれます。
+a11y-figures-heading = 代替テキストのない図（{ $count }件）
+a11y-figure-label = { $page }ページ · 図 { $index }
+a11y-figure-placeholder = この図が表している内容を説明してください
+a11y-decorative = 装飾
+a11y-decorative-note = スクリーンリーダーではスキップされます。
+a11y-alt-weak = 画像であることではなく、図が何を表しているかを書いてください。
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [one] 1件の修正を適用
+   *[other] { $count }件の修正を適用
+}
+a11y-apply-step = 修正を選択するか、図を説明して適用してください。
+a11y-repaired = { $count ->
+    [one] アクセシビリティを修復しました：1件のチェックを修正
+   *[other] アクセシビリティを修復しました：{ $count }件のチェックを修正
+}
+a11y-repair-failed = アクセシビリティを修復できませんでした
+a11y-nothing-title = 修復する項目はありません
+a11y-nothing-about = ここで修正できるチェックはすべて合格しています。
+a11y-show-findings = 検出結果を表示
+a11y-perms-blocked = このファイルの権限では変更できません。
+a11y-check-failed-title = このファイルを確認できませんでした
+a11y-check-failed-about = 構造を読み取れませんでした。
+a11y-check-again = もう一度確認
+# Properties -> Info: Standards summary row.
+props-standards = 標準
+props-standards-check = 確認…
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · チェック1件が不合格
+   *[other] { $claim } · { $tagged } · チェック{ $fail }件が不合格
+}
+props-standards-summary-pass = { $claim } · { $tagged } · チェック{ $pass }件に合格
+props-standards-none-claimed = 申告なし
+props-standards-tagged = タグ付き
+props-standards-not-tagged = タグなし
+a11y-title-placeholder = 文書のタイトルを追加

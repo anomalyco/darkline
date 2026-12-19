@@ -1150,16 +1150,11 @@ fn plan_scale(size: Size, profile: &Profile) -> f32 {
 fn draw_band(render: &mut Render) {
     let height = (render.height - render.next_y).min(BAND);
     let request = RenderRequest {
-        page: render.job.page,
-        scale: size_scale(render),
         region: Some(PixelRect::new(0, render.next_y, render.width, height)),
         annotations: false,
         no_zoom: false,
-        threads: 0,
         display_list: false,
-        provisional_ok: false,
-        background: [255, 255, 255, 255],
-        hidden_annot: None,
+        ..RenderRequest::page(render.job.page, size_scale(render))
     };
     let stride = render.width;
     let start = render.next_y as usize * stride as usize * 4;

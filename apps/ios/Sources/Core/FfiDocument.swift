@@ -122,21 +122,23 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
     /// Renders in Core Animation's own format (opaque BGRX, rows on 64-byte boundaries), so the
     /// image goes to the screen as it is, without a conversion or a copy when it's committed. Notes
     /// are left off: the reader draws them as markers of one size (`NoteDriver`).
-    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, annotations: Bool) -> RenderedImage? {
-        draw(page: page, scale: scale, rect: rect, cancel: cancel, annotations: annotations, hiding: nil)
+    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, annotations: Bool, darkPages: Bool) -> RenderedImage? {
+        draw(page: page, scale: scale, rect: rect, cancel: cancel, annotations: annotations, hiding: nil, darkPages: darkPages)
     }
 
-    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, hiding: Int) -> RenderedImage? {
-        draw(page: page, scale: scale, rect: rect, cancel: cancel, annotations: true, hiding: hiding)
+    func render(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, hiding: Int, darkPages: Bool) -> RenderedImage? {
+        draw(page: page, scale: scale, rect: rect, cancel: cancel, annotations: true, hiding: hiding, darkPages: darkPages)
     }
 
-    private func draw(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, annotations: Bool, hiding: Int?) -> RenderedImage? {
+    private func draw(page: Int, scale: CGFloat, rect: CGRect, cancel: Cancel, annotations: Bool, hiding: Int?, darkPages: Bool) -> RenderedImage? {
         let w = Int(rect.width.rounded(.up)), h = Int(rect.height.rounded(.up))
         guard w > 0, h > 0, !cancel.isCancelled else { return nil }
         let stride = (w * 4 + 63) & ~63, size = stride * h
         var rendered: UInt32 = 0
         let pixels = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 64)
-        let flags = UInt32(READER_RENDER_BGRX) | UInt32(READER_RENDER_NO_NOTES) | (annotations ? 0 : UInt32(READER_RENDER_NO_ANNOTATIONS))
+        let flags = UInt32(READER_RENDER_BGRX) | UInt32(READER_RENDER_NO_NOTES)
+            | (annotations ? 0 : UInt32(READER_RENDER_NO_ANNOTATIONS))
+            | (darkPages ? UInt32(READER_RENDER_DARK_PAGES) : 0)
         let px = pixels.assumingMemoryBound(to: UInt8.self)
         let status = if let hiding {
             reader_render_hiding(doc, UInt32(page), Float(scale), UInt32(rect.minX), UInt32(rect.minY), UInt32(w), UInt32(h), px, stride, size, cancel.handle, flags, UInt32(hiding), &rendered)

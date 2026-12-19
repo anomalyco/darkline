@@ -1,4 +1,4 @@
-//! The theme colour (Settings ▸ General, and the palette's "Theme colour: …" commands): Verdigris
+//! The theme colour (Settings ▸ Appearance, and the palette's "Theme colour: …" commands): Verdigris
 //! (the brand's own, the default), one of msg-bot's palette (`colors.rs`, made with the mobile apps'
 //! by scripts/mobile-theme.sh), or Black and white, the text colour as without one. It fills the primary
 //! buttons (Submit) and the checked switches and checkboxes (`chrome::kit`, `chrome::switch_kit`),
@@ -103,7 +103,7 @@ pub fn accent(n: usize, dark: bool) -> Option<Color> {
     rune::color::hex(if dark { pair.1 } else { pair.0 })
 }
 
-/// Settings ▸ General's row: Black and white, then the palette, a swatch each (Black and white's
+/// Settings ▸ Appearance's row: Black and white, then the palette, a swatch each (Black and white's
 /// the primary button's colour without one), the one chosen ringed in the text colour. A roving
 /// group, as the markup colours': ← and → between them, Tab onto the one chosen, Space or Return
 /// picks.

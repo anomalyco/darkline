@@ -2,7 +2,8 @@
 //! [`reader_view_core::tiles`].
 
 use crate::view::{View, VisKey};
-use reader_core::{PageRenderer, TILE, Tile, TileKey, TileKind};
+use reader_core::{Document, PageRenderer, PageTheme, RenderRequest, TILE, Tile, TileJob, TileKey, TileKind};
+use reader_view_core::layout::Layout;
 pub use reader_view_core::tiles::{Plan, meets, plan, plan_with, preview_key, preview_scale, solid_color};
 use rune::{Color, Pixels};
 use std::collections::{HashMap, HashSet};
@@ -24,6 +25,44 @@ pub struct Shown {
     pub lent: Option<Arc<Tile>>,
 }
 
+/// A short PDF can fit in the browser's tile budget even at a high zoom.
+/// Plan the viewport first, then keep the rest at exact scale: reversing
+/// direction now moves only the live offset, not a row of 1 MiB textures.
+pub fn resident(l: &Layout, scale: f32) -> bool {
+    if !cfg!(target_arch = "wasm32") || l.arrange.grid() || l.is_empty() || l.len() > 2 {
+        return false;
+    }
+    let rs = l.zoom * scale;
+    let mut tiles = 0u64;
+    for &size in l.sizes.iter() {
+        let (w, h) = RenderRequest::full_pixels(size, rs);
+        tiles += u64::from(w.div_ceil(TILE)) * u64::from(h.div_ceil(TILE));
+    }
+    tiles <= 72
+}
+
+pub fn plan_themed(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32, theme: PageTheme, gpu: &dyn Fn(usize) -> bool) -> Plan {
+    let mut p = reader_view_core::tiles::plan_themed(doc, l, scroll, viewport, scale, theme, gpu);
+    if resident(l, scale) {
+        let rs = l.zoom * scale;
+        let generation = doc.layer_generation();
+        // Read-ahead jobs already in the queue also stay on loan to the view.
+        p.show.extend(p.jobs.iter().map(|job| job.key));
+        for (i, &size) in l.sizes.iter().enumerate().filter(|(i, _)| !gpu(*i)) {
+            let (w, h) = RenderRequest::full_pixels(size, rs);
+            for row in 0..h.div_ceil(TILE) {
+                for col in 0..w.div_ceil(TILE) {
+                    let key = TileKey::tile(doc.id(), i, rs, col, row).with_layers(generation).with_theme(theme);
+                    if p.show.insert(key) {
+                        p.jobs.push(TileJob { doc: doc.clone(), key });
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
 /// What, if it changes while scrolling, needs the view rebuilt: the visible pages, the
 /// current page, and which half-tile cell the view's corner is in.
 pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
@@ -34,7 +73,7 @@ pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
         first: vis.start,
         last: vis.end,
         current: v.current_page(viewport),
-        cell: if l.arrange.grid() { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
+        cell: if l.arrange.grid() || resident(l, scale) { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
     }
 }
 
@@ -56,12 +95,12 @@ pub fn show_landed(
     let mut changed = false;
     let pad = std::env::var_os("PAD_TILES").is_some();
     for k in show {
-        let stale = tiles.get(k).is_some_and(|sh| sh.provisional);
-        if !wanted(k) || !(stale || !tiles.contains_key(k)) {
+        let shown = tiles.get(k);
+        if shown.is_some_and(|sh| !sh.provisional) || !wanted(k) {
             continue;
         }
         let Some(t) = renderer.get(k) else { continue };
-        if stale && t.provisional() {
+        if shown.is_some() && t.provisional() {
             continue;
         }
         if *budget == 0 {
@@ -85,18 +124,17 @@ pub fn show_landed(
             changed = true;
             continue;
         }
-        let px = Pixels::new();
         if pad {
             let (w, h) = (t.bitmap.width as usize, t.bitmap.height as usize);
-            let mut buf = vec![255u8; TILE as usize * TILE as usize * 4];
+            let mut buf = k.theme.paper().repeat(TILE as usize * TILE as usize);
             for y in 0..h {
                 buf[y * TILE as usize * 4..y * TILE as usize * 4 + w * 4].copy_from_slice(&t.bitmap.data[y * w * 4..(y + 1) * w * 4]);
             }
-            px.set(TILE, TILE, buf);
+            let px = Pixels::from_rgba(TILE, TILE, buf);
             tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: TILE, h: TILE, lent: None });
             continue;
         }
-        px.set(t.bitmap.width, t.bitmap.height, moved.unwrap_or_else(|| t.bitmap.data.clone()));
+        let px = Pixels::from_rgba(t.bitmap.width, t.bitmap.height, moved.unwrap_or_else(|| t.bitmap.data.clone()));
         if let Some(log) = trace_log {
             log(k, &t);
         }

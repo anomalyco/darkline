@@ -11,7 +11,7 @@
 
 use crate::app::App;
 use reader_i18n::t;
-use reader_core::{CancelToken, PixelRect, RenderRequest};
+use reader_core::{CancelToken, PageTheme, PixelRect, RenderRequest};
 use reader_ops::edit::Op;
 use reader_ops::edit::annots::{self, Markup, Shape, TextBoxPreview};
 use reader_ops::pdf::Ref;
@@ -62,7 +62,7 @@ pub struct State {
 
 /// What the page under a box is drawn for: the shown document, the page, the box's place in its
 /// list, its rectangle (as bits) and the pixels per point.
-type UnderKey = (u64, usize, usize, [u64; 4], u32);
+type UnderKey = (PageTheme, u64, usize, usize, [u64; 4], u32);
 
 /// The page where a box was drawn, without the box: its annotation left out by the renderer, at
 /// the tiles' pixels, `origin` (view points on the page), `size` big. Over the page's old
@@ -76,12 +76,13 @@ pub struct Under {
 
 /// What a box is drawn for: its text, rectangle, size and colour (as bits) and the pixels per
 /// point.
-type Key = (String, [u64; 4], u64, [u64; 3], u32);
+type Key = (PageTheme, String, [u64; 4], u64, [u64; 3], u32);
 
 /// A box's text as drawn: the preview, and its glyphs as pixels (by the renderer's own
 /// rasteriser, as the page's tiles are drawn) on nothing, at `origin` (view points on the page),
 /// `size` big.
 pub struct Shown {
+    theme: PageTheme,
     pub preview: TextBoxPreview,
     pixels: rune::Pixels,
     origin: [f32; 2],
@@ -106,7 +107,8 @@ struct Linger {
 pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, color: [f64; 3], z: f32) -> Option<Rc<Shown>> {
     let ds = s.scale;
     let px = z * ds;
-    let key: Key = (text.to_string(), rect.map(f64::to_bits), size.to_bits(), color.map(f64::to_bits), px.to_bits());
+    let theme = s.tab().map(|t| t.view.page_theme).unwrap_or_default();
+    let key: Key = (theme, text.to_string(), rect.map(f64::to_bits), size.to_bits(), color.map(f64::to_bits), px.to_bits());
     let mut cache = s.edit.tb.shown.borrow_mut();
     if let Some((was, d)) = cache.as_ref()
         && *was == key
@@ -119,7 +121,7 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, color: [f64; 3], z:
         if unset.as_ref().is_none_or(|u| u.0 != text) {
             *unset = Some((text.to_string(), annots::text_box_unset(text)));
         }
-        return cache.as_ref().map(|c| c.1.clone());
+        return cache.as_ref().filter(|c| c.1.theme == theme).map(|c| c.1.clone());
     };
     // The box the text takes, a little over for glyphs that reach past their advance.
     let snap = |v: f32| (v * ds).floor() / ds;
@@ -130,11 +132,11 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, color: [f64; 3], z:
     let glyphs: Vec<kurbo::BezPath> = p.glyphs.iter().map(|g| to_px * g.clone()).collect();
     let c = color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
     let pixels = rune::Pixels::new();
-    pixels.set(w as u32, h as u32, reader_core::fill_paths(&glyphs, [c[0], c[1], c[2], 255], [0; 4], w, h));
+    pixels.set(w as u32, h as u32, reader_core::fill_paths(&glyphs, theme.ink([c[0], c[1], c[2], 255], true), [0; 4], w, h));
     if s.trace {
         eprintln!("trace: text box: {} glyphs in {} lines drawn in {:.1} ms", p.glyphs.len(), p.lines.len(), t0.elapsed().as_secs_f32() * 1000.0);
     }
-    let d = Rc::new(Shown { preview: p, pixels, origin, size: [w as f32 / ds, h as f32 / ds] });
+    let d = Rc::new(Shown { theme, preview: p, pixels, origin, size: [w as f32 / ds, h as f32 / ds] });
     *cache = Some((key, d.clone()));
     Some(d)
 }
@@ -145,7 +147,7 @@ pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option
     let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
     let index = annots::place(&ed.doc, page, annot)?;
     let (ds, px) = (s.scale, z * s.scale);
-    let key: UnderKey = (doc.id(), page, index, rect.map(f64::to_bits), px.to_bits());
+    let key: UnderKey = (tab.view.page_theme, doc.id(), page, index, rect.map(f64::to_bits), px.to_bits());
     let mut cache = s.edit.tb.under.borrow_mut();
     if let Some((was, u)) = cache.as_ref()
         && *was == key
@@ -159,7 +161,7 @@ pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option
     let y0 = ((rect[1] as f32 * z - 2.0) * ds).floor().max(0.0) as u32;
     let x1 = (((rect[2] as f32 * z + 2.0) * ds).ceil().max(0.0) as u32).min(fw);
     let y1 = (((rect[3] as f32 * z + 2.0) * ds).ceil().max(0.0) as u32).min(fh);
-    let req = RenderRequest { hidden_annot: Some(index), ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))) };
+    let req = RenderRequest { theme: tab.view.page_theme, hidden_annot: Some(index), ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))) };
     let u = doc.render(&req, &CancelToken::new()).ok().map(|b| {
         let pixels = rune::Pixels::new();
         let size = [b.width as f32 / ds, b.height as f32 / ds];
@@ -453,7 +455,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
     // The caret and selection, from the glyphs' places; while composing, the caret in the
     // composition, which is underlined (the clause being converted thicker), as a native field
     // draws it.
-    let paper = crate::chrome::kit(false);
+    let paper = crate::chrome::kit(s.dark_pages());
     let ci = |byte: usize| text[..byte.min(text.len())].chars().count();
     let (a, b) = match (pre, t.preedit()) {
         (Some((pa, pb)), Some((_, cursor))) => {
@@ -586,7 +588,7 @@ fn up_down(s: &mut App, ev: &rune::KeyEvent) -> bool {
 /// The box just kept, over page `i` at zoom `z` until the page is drawn anew.
 fn linger(s: &App, i: usize, z: f32, e: El) -> El {
     let Some(l) = s.edit.tb.linger.as_ref().filter(|l| l.page == i) else { return e };
-    let same = s.tab().is_some_and(|t| t.id == l.tab && t.doc.as_ref().is_some_and(|d| d.id() == l.doc));
+    let same = s.tab().is_some_and(|t| t.id == l.tab && t.view.page_theme == l.shown.theme && t.doc.as_ref().is_some_and(|d| d.id() == l.doc));
     if !same || l.z != z || crate::tiles::page_current(s, i) {
         return e;
     }

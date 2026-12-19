@@ -1,6 +1,10 @@
 import PhotosUI
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var darkPages = false
+}
+
 /// A document's screen: the pages, with the bars and sheets around them. The top bar has Share,
 /// Undo, Search (one field for the document's text and the app's commands) and ⋯. At compact width
 /// (iPhone, a narrow Split View) the tools are a bar under the pages (Pages, Highlight, Draw, Sign,
@@ -21,7 +25,12 @@ struct ReaderScreen: View {
     @SceneStorage("sidebar") private var sidebarShown = true
     /// The sidebar's width as dragged, for the window (shown as it fits: `sidebarWidth`).
     @SceneStorage(DocumentSidebar.widthKey) private var sidebarAsked = Double(DocumentSidebar.width)
-    /// The pages darkened (night reading), for every document.
+    @AppStorage(Tiles.darkPagesKey) private var defaultDarkPages = false
+    private var darkPages: Bool { session.darkPagesOverride ?? defaultDarkPages }
+    private var darkPagesOn: Binding<Bool> {
+        Binding(get: { darkPages }, set: { session.darkPagesOverride = $0 == defaultDarkPages ? nil : $0 })
+    }
+    /// Dim original pages only, keeping the preference when switching paper.
     @AppStorage("dim-pages") private var dimmed = false
     /// Fit page (a whole page in view) rather than fit width, for every document.
     @AppStorage("fit-page") private var fitPage = false
@@ -88,6 +97,10 @@ struct ReaderScreen: View {
     // Xcode 27, and Xcode 26's gave up ("unable to type-check this expression in reasonable time").
     var body: some View {
         sharing
+            .environment(\.darkPages, darkPages)
+            .onChange(of: defaultDarkPages) { _, dark in
+                if session.darkPagesOverride == dark { session.darkPagesOverride = nil }
+            }
             .onChange(of: readingStyle) { _, s in s.save() }
             // Another tab's document: what this screen had open over the last one goes.
             .onChange(of: ObjectIdentifier(session)) {
@@ -553,9 +566,13 @@ struct ReaderScreen: View {
                 if !readingInBar {
                     Toggle(isOn: readingOn) { Label(Strings.readingMode, systemImage: "doc.plaintext") }
                 }
-                Toggle(isOn: $dimmed) { Label(Strings.dimPages, systemImage: "moon") }
-                // Notes' markers on the pages (highlights stay: they're the page's marks).
                 if !session.readingText {
+                    Toggle(isOn: darkPagesOn) { Label(Strings.darkPages, systemImage: "moon") }
+                        .accessibilityIdentifier("dark-pages")
+                    if !darkPages {
+                        Toggle(isOn: $dimmed) { Label(Strings.dimPages, systemImage: "sun.min") }
+                    }
+                    // Notes' markers on the pages (highlights stay: they're the page's marks).
                     Toggle(isOn: $showNotes) { Label(Strings.showNotes, systemImage: "text.bubble") }
                 }
             }

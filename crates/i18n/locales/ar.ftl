@@ -1328,6 +1328,10 @@ mobile-password-empty = أدخل كلمة السر
 mobile-password-wrong = لم تفتحه كلمة السر هذه. حاول مرة أخرى.
 mobile-open = فتح
 mobile-language = اللغة
+mobile-dark-pages = صفحات داكنة
+mobile-dark-pages-about = استخدم نصًا فاتحًا على ورق داكن دون تغيير الملف.
+use-dark-pages = استخدم صفحات داكنة
+dark-pages-default = صفحات داكنة افتراضيًا
 mobile-dim-pages = تعتيم الصفحات
 mobile-matches = النتائج
 mobile-show-matches = عرض كل النتائج
@@ -3215,3 +3219,167 @@ grey-done = { $count ->
 }
 grey-failed = تعذّر التحويل إلى التدرج الرمادي
 grey-already = هذه الصفحات رمادية بالفعل.
+## مفتش المعايير وإمكانية الوصول والإصلاح الموجّه (#417)
+
+# File menu: open the standards and accessibility inspector dialog.
+check-accessibility = فحص المعايير وإمكانية الوصول…
+# Command palette: open the standards dialog directly on the Repair pane.
+repair-accessibility = إصلاح إمكانية الوصول…
+# Command palette keywords for check-accessibility.
+check-accessibility-words = إمكانية الوصول, a11y, pdf/ua, pdf/a, wcag, موسوم, وسوم, بنية, معايير, مطابقة, verapdf, قارئ الشاشة, قارئات الشاشة, مفتش, accessibility, tagged, tags, structure, standards, conformance, screen reader, inspector
+# Command palette keywords for repair-accessibility.
+repair-accessibility-words = النص البديل, نص بديل, إصلاح الوسوم, وسم PDF, اللغة, العنوان, زخرفي, عنصر زخرفي, إمكانية الوصول, a11y, pdf/ua, pdf/a, wcag, verapdf, alt text, alternate text, fix tags, tag pdf, language, title, decorative, artifact, accessibility
+# Dialog title for check-accessibility.
+a11y-title = فحص المعايير وإمكانية الوصول
+# Segmented pane labels inside the dialog.
+a11y-pane-findings = النتائج
+a11y-pane-repair = الإصلاح
+# Section headers inside Findings.
+a11y-sec-claims = الادعاءات
+a11y-sec-doc = المستند والبيانات الوصفية
+a11y-sec-fonts = الخطوط والنص
+a11y-sec-structure = البنية
+a11y-sec-person = يحتاج إلى شخص
+# Section summary: how many checks failed in this section.
+a11y-sec-fails = فشل { $fail } من أصل { $total }
+a11y-sec-all-pass = نجحت جميع الفحوص ({ $total })
+# Head strip states.
+a11y-checking-pages = جارٍ فحص الصفحات ({ $pages })…
+a11y-head-fails = { $fail ->
+    [zero] لا توجد فحوص فاشلة · تحتاج { $review } إلى شخص
+    [one] فشل فحص واحد · تحتاج { $review } إلى شخص
+    [two] فشل فحصان · تحتاج { $review } إلى شخص
+    [few] فشلت { $fail } فحوص · تحتاج { $review } إلى شخص
+    [many] فشل { $fail } فحصًا · تحتاج { $review } إلى شخص
+   *[other] فشل { $fail } فحص · تحتاج { $review } إلى شخص
+}
+a11y-head-claim-fails = { $fail ->
+    [zero] يدّعي { $claim }، لكن لا توجد فحوص فاشلة
+    [one] يدّعي { $claim }، لكن فشل فحص واحد
+    [two] يدّعي { $claim }، لكن فشل فحصان
+    [few] يدّعي { $claim }، لكن فشلت { $fail } فحوص
+    [many] يدّعي { $claim }، لكن فشل { $fail } فحصًا
+   *[other] يدّعي { $claim }، لكن فشل { $fail } فحص
+}
+a11y-head-all-pass = نجحت جميع الفحوص ({ $pass }) · تحتاج { $review } إلى شخص
+a11y-head-repaired = أُصلح { $fixed } من أصل { $before } من الفحوص الفاشلة. ما زال الفشل في { $remaining } منها.
+a11y-head-repaired-all = أُصلحت جميع الفحوص الفاشلة ({ $fixed }).
+a11y-head-undone = تم التراجع عن الإصلاح.
+# Claims section text.
+a11y-claims-note = ما يقول الملف إنه يستوفيه. الادعاء ليس دليلًا: الفحوص أدناه تختبر ما يمكن اختباره هنا.
+a11y-not-claimed = بلا ادعاء
+a11y-claimed = يُدَّعى { $standard }
+a11y-checking = جارٍ الفحص…
+a11y-fixed-now = أُصلح الآن
+a11y-needs-person = مراجعة
+a11y-go-to-page = الانتقال إلى الصفحة { $page }
+a11y-show-all = عرض الكل ({ $count })
+a11y-back-to-check = العودة إلى الفحص
+a11y-jump-pill = الصفحة { $page }، { $item }
+# Repair pane head strip & automatic fixes.
+a11y-repair-head = { $auto ->
+    [zero] لا يُصلح أي فحص فاشل. تحتاج { $guided } إلى مدخلاتك.
+    [one] يُصلح فحصًا فاشلًا واحدًا. تحتاج { $guided } إلى مدخلاتك.
+    [two] يُصلح فحصين فاشلين. تحتاج { $guided } إلى مدخلاتك.
+    [few] يُصلح { $auto } فحوص فاشلة. تحتاج { $guided } إلى مدخلاتك.
+    [many] يُصلح { $auto } فحصًا فاشلًا. تحتاج { $guided } إلى مدخلاتك.
+   *[other] يُصلح { $auto } فحص فاشل. تحتاج { $guided } إلى مدخلاتك.
+}
+a11y-repair-signed-warn = يغيّر الإصلاح المستند الموقّع: ستُظهر توقيعاته أنه قد عُدّل.
+a11y-auto = إصلاح البنية والبيانات الوصفية
+a11y-auto-note = لا يغيّر مظهر الصفحات، ولا يكتب النص البديل أبدًا.
+a11y-what-changes = ما الذي سيتغيّر ({ $count })
+a11y-chg-mark-tagged = تعليم المستند بأنه موسوم
+a11y-chg-display-title = إظهار العنوان بدلًا من اسم الملف
+a11y-chg-tabs = { $count ->
+    [zero] عدم تعيين ترتيب التنقل بمفتاح Tab ليتبع البنية في أي صفحة
+    [one] تعيين ترتيب التنقل بمفتاح Tab ليتبع البنية في صفحة واحدة
+    [two] تعيين ترتيب التنقل بمفتاح Tab ليتبع البنية في صفحتين
+    [few] تعيين ترتيب التنقل بمفتاح Tab ليتبع البنية في { $count } صفحات
+    [many] تعيين ترتيب التنقل بمفتاح Tab ليتبع البنية في { $count } صفحة
+   *[other] تعيين ترتيب التنقل بمفتاح Tab ليتبع البنية في { $count } صفحة
+}
+a11y-chg-xmp = نسخ العنوان واللغة إلى البيانات الوصفية لـ XMP
+a11y-chg-build-tree = بناء شجرة البنية من تخطيط الصفحة
+a11y-chg-repair-tree = إصلاح شجرة الآباء للبنية
+a11y-chg-tag-text = { $count ->
+    [zero] لا مقاطع نصية غير موسومة لوسمها بترتيب القراءة
+    [one] وسم مقطع نصي واحد غير موسوم بترتيب القراءة
+    [two] وسم مقطعي نص غير موسومين بترتيب القراءة
+    [few] وسم { $count } مقاطع نصية غير موسومة بترتيب القراءة
+    [many] وسم { $count } مقطع نصي غير موسوم بترتيب القراءة
+   *[other] وسم { $count } مقطع نصي غير موسوم بترتيب القراءة
+}
+a11y-chg-artifacts = { $count ->
+    [zero] لا عناصر رسومية غير موسومة لتعليمها كزخرفة
+    [one] تعليم عنصر رسومي واحد غير موسوم كزخرفة
+    [two] تعليم عنصرين رسوميين غير موسومين كزخرفة
+    [few] تعليم { $count } عناصر رسومية غير موسومة كزخرفة
+    [many] تعليم { $count } عنصرًا رسوميًا غير موسوم كزخرفة
+   *[other] تعليم { $count } عنصر رسومي غير موسوم كزخرفة
+}
+a11y-chg-link-annots = ربط { $links } من الروابط و{ $forms } من حقول النماذج بالبنية
+a11y-chg-headings = { $count ->
+    [zero] لا مستويات عناوين متخطاة لإعادة ترقيمها
+    [one] إعادة ترقيم مستوى عنوان واحد متخطّى
+    [two] إعادة ترقيم مستويي عناوين متخطّيين
+    [few] إعادة ترقيم { $count } مستويات عناوين متخطاة
+    [many] إعادة ترقيم { $count } مستوى عنوان متخطّى
+   *[other] إعادة ترقيم { $count } مستوى عنوان متخطّى
+}
+# Guided fixes: title, language, figures.
+a11y-guided-title = عنوان المستند
+a11y-use-heading = استخدام «{ $text }»
+a11y-title-empty-err = اكتب عنوانًا، أو اترك الحقل فارغًا.
+a11y-guided-lang = لغة المستند
+a11y-lang-placeholder = مثال: en-US
+a11y-lang-invalid = «{ $tag }» ليست وسم لغة. تستخدم وسوم اللغة واصلات، مثل en-US.
+a11y-lang-unknown = ليست وسم لغة شائعًا. ستُكتب كما كُتبت.
+a11y-figures-heading = الأشكال بلا نص بديل ({ $count })
+a11y-figure-label = الصفحة { $page } · الشكل { $index }
+a11y-figure-placeholder = صف ما يظهر في هذا الشكل
+a11y-decorative = زخرفي
+a11y-decorative-note = ستتجاوزه قارئات الشاشة.
+a11y-alt-weak = اذكر ما يظهر في الشكل، لا أنه صورة.
+# Repair pane actions & empty/error states.
+a11y-apply = { $count ->
+    [zero] لا توجد إصلاحات لتطبيقها
+    [one] تطبيق إصلاح واحد
+    [two] تطبيق إصلاحين
+    [few] تطبيق { $count } إصلاحات
+    [many] تطبيق { $count } إصلاحًا
+   *[other] تطبيق { $count } إصلاح
+}
+a11y-apply-step = حدّد إصلاحًا أو صف شكلًا لتطبيقه.
+a11y-repaired = { $count ->
+    [zero] تم إصلاح إمكانية الوصول: لم يُصلح أي فحص
+    [one] تم إصلاح إمكانية الوصول: أُصلح فحص واحد
+    [two] تم إصلاح إمكانية الوصول: أُصلح فحصان
+    [few] تم إصلاح إمكانية الوصول: أُصلحت { $count } فحوص
+    [many] تم إصلاح إمكانية الوصول: أُصلح { $count } فحصًا
+   *[other] تم إصلاح إمكانية الوصول: أُصلح { $count } فحص
+}
+a11y-repair-failed = تعذّر إصلاح إمكانية الوصول
+a11y-nothing-title = لا شيء للإصلاح
+a11y-nothing-about = كل فحص يمكن إصلاحه هنا ناجح.
+a11y-show-findings = إظهار النتائج
+a11y-perms-blocked = لا تسمح أذونات هذا الملف بإجراء تغييرات.
+a11y-check-failed-title = تعذّر فحص هذا الملف
+a11y-check-failed-about = تعذّرت قراءة بنيته.
+a11y-check-again = الفحص مرة أخرى
+# Properties -> Info: Standards summary row.
+props-standards = المعايير
+props-standards-check = فحص…
+props-standards-summary-fails = { $fail ->
+    [zero] { $claim } · { $tagged } · لا توجد فحوص فاشلة
+    [one] { $claim } · { $tagged } · فشل فحص واحد
+    [two] { $claim } · { $tagged } · فشل فحصان
+    [few] { $claim } · { $tagged } · فشلت { $fail } فحوص
+    [many] { $claim } · { $tagged } · فشل { $fail } فحصًا
+   *[other] { $claim } · { $tagged } · فشل { $fail } فحص
+}
+props-standards-summary-pass = { $claim } · { $tagged } · يجتاز { $pass } من الفحوص
+props-standards-none-claimed = لا توجد ادعاءات
+props-standards-tagged = موسوم
+props-standards-not-tagged = غير موسوم
+a11y-title-placeholder = أضف عنوانًا للمستند

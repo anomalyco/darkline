@@ -145,13 +145,34 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         }
     }
 
+    func pageColoursChanged() {
+        placeLeaving()
+        recolour()
+        redraw()
+    }
+
+    private func recolour() {
+        guard let box, let field else { return }
+        let accent = host.darkPages ? Palette.darkPageAccent : Palette.accent
+        if let caret {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            box.layer.borderColor = accent.cgColor
+            caret.fillColor = accent.withAlphaComponent(0.25).cgColor
+            caret.strokeColor = (host.darkPages ? accent : UIColor.black).cgColor
+            CATransaction.commit()
+        } else {
+            box.backgroundColor = host.darkPages ? Palette.darkPaper : Palette.paper
+            // ReaderTextRun supplies the font but no ink colour.
+            field.textColor = host.darkPages ? Palette.darkInk : .black
+            field.tintColor = accent
+        }
+    }
+
     private func show(_ e: TextEditEntry) {
         let box = UIView()
-        box.backgroundColor = Palette.paper
         let f = UITextField()
         f.text = e.text
-        f.textColor = .black
-        f.tintColor = Palette.accent
         f.borderStyle = .none
         f.returnKeyType = .done
         f.autocorrectionType = .no
@@ -161,6 +182,7 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         host.addOverPages(box)
         self.box = box
         field = f
+        recolour()
         place()
         f.becomeFirstResponder()
         bringIntoView()
@@ -171,14 +193,11 @@ final class TextEditor: NSObject, UITextFieldDelegate {
     private func showParagraph(_ e: TextEditEntry, _ first: Paragraph.Preview?, caretNear point: CGPoint) {
         let box = UIView()
         box.backgroundColor = .clear
-        box.layer.borderColor = Palette.accent.cgColor
         box.layer.borderWidth = 1.5
         let image = UIImageView()
         image.layer.magnificationFilter = .nearest
         box.addSubview(image)
         let caret = CAShapeLayer()
-        caret.fillColor = Palette.accent.withAlphaComponent(0.25).cgColor
-        caret.strokeColor = UIColor.black.cgColor
         caret.lineWidth = 1
         box.layer.addSublayer(caret)
         let f = UITextField(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -199,6 +218,7 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         self.image = image
         self.caret = caret
         field = f
+        recolour()
         // Its first preview, made as it opened: only drawn here.
         apply(first)
         place()
@@ -273,7 +293,7 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         guard let e = entry, let p = paragraph, let area = drawn, let image else { return }
         let r = host.rectInScroll(area, page: e.page)
         let k = r.width / max(area.width, 1)
-        image.image = p.draw(scale: k * host.traitCollection.displayScale, area: area).map { UIImage(cgImage: $0) }
+        image.image = p.draw(scale: k * host.traitCollection.displayScale, area: area, darkPages: host.darkPages).map { UIImage(cgImage: $0) }
         place()
     }
 

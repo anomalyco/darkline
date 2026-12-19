@@ -10,7 +10,7 @@ use reader_i18n::t;
 use crate::app::App;
 use crate::edit::page_commands::{self, Scope};
 use crate::tiles::Shown;
-use reader_core::{Document, Size, TileJob, TileKey};
+use reader_core::{Document, PageTheme, Size, TileJob, TileKey};
 use rune::{Color, Drag, El, GrowthSpec, Phase, Pixels, PointerPress, ScrollSpec, Tx, col, el, text};
 use rune_kit::{Kit, Menu, Placement, ScrollBar};
 
@@ -71,8 +71,8 @@ fn fit(sz: Size) -> f32 {
 
 /// A thumbnail is its own small render (at most 320 pixels on its long side on a 2x display), not
 /// the viewer's 640-pixel preview: a quarter of the pixels to render and keep.
-fn thumb_key(doc: u64, layers: u64, page: usize, sz: Size, scale: f32) -> TileKey {
-    TileKey::preview(doc, page, fit(sz) * scale).with_layers(layers)
+fn thumb_key(doc: u64, layers: u64, theme: PageTheme, page: usize, sz: Size, scale: f32) -> TileKey {
+    TileKey::preview(doc, page, fit(sz) * scale).with_layers(layers).with_theme(theme)
 }
 
 /// Whether the page sidebar is showing.
@@ -94,7 +94,7 @@ pub fn jobs(s: &App, doc: &Document, out: &mut Vec<TileJob>) {
     let (rows, more) = (s.edit.rows.clone(), wanted(s));
     for i in rows.clone().chain(more.filter(|i| !rows.contains(i))) {
         if let Some(&sz) = tab.view.layout.sizes.get(i) {
-            out.push(TileJob { doc: doc.clone(), key: thumb_key(doc.id(), doc.layer_generation(), i, sz, s.scale) });
+            out.push(TileJob { doc: doc.clone(), key: thumb_key(doc.id(), doc.layer_generation(), tab.view.page_theme, i, sz, s.scale) });
         }
     }
 }
@@ -109,13 +109,14 @@ pub fn sync(s: &mut App, doc: &Document) -> bool {
     let Some(tab) = s.tabs.get(s.active) else { return false };
     let id = doc.id();
     let range = wanted(s);
-    let keys: Vec<TileKey> = range.clone().filter_map(|i| tab.view.layout.sizes.get(i).map(|&sz| thumb_key(id, doc.layer_generation(), i, sz, s.scale))).collect();
+    let theme = tab.view.page_theme;
+    let keys: Vec<TileKey> = range.clone().filter_map(|i| tab.view.layout.sizes.get(i).map(|&sz| thumb_key(id, doc.layer_generation(), theme, i, sz, s.scale))).collect();
     let key_set: std::collections::HashSet<TileKey> = keys.iter().copied().collect();
     // A page whose thumbnail for the layers now hasn't landed keeps the one it had, so a layer
     // toggle never flashes an empty box; it goes when the new one shows.
     let missing: std::collections::HashSet<u32> = keys.iter().filter(|k| !s.edit.thumbs.contains_key(k)).map(|k| k.page).collect();
     let before = s.edit.thumbs.len();
-    s.edit.thumbs.retain(|k, _| k.doc == id && range.contains(&(k.page as usize)) && (key_set.contains(k) || missing.contains(&k.page)));
+    s.edit.thumbs.retain(|k, _| k.doc == id && k.theme == theme && range.contains(&(k.page as usize)) && (key_set.contains(k) || missing.contains(&k.page)));
     let mut changed = s.edit.thumbs.len() != before;
     for k in keys {
         // Kept from before an edit changed the page: replaced once the new one lands.
@@ -500,11 +501,11 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
     let Some(&sz) = tab.view.layout.sizes.get(i) else { return el() };
     let f = fit(sz);
     let (w, h) = (sz.w * f, sz.h * f);
-    let mut page = el().key("thumb").size(w, h).fill(Color::WHITE);
+    let mut page = el().key("thumb").size(w, h).fill(crate::tiles::solid_color(Some(tab.view.page_theme.paper())));
     if let Some(doc) = &tab.doc {
-        let now = thumb_key(doc.id(), doc.layer_generation(), i, sz, s.scale);
+        let now = thumb_key(doc.id(), doc.layer_generation(), tab.view.page_theme, i, sz, s.scale);
         // The thumbnail for the layers now, or the one the page had until it lands.
-        let shown = s.edit.thumbs.get(&now).or_else(|| s.edit.thumbs.iter().filter(|(k, _)| k.doc == doc.id() && k.page as usize == i).max_by_key(|(k, _)| k.layers).map(|(_, sh)| sh));
+        let shown = s.edit.thumbs.get(&now).or_else(|| s.edit.thumbs.iter().filter(|(k, _)| k.doc == doc.id() && k.theme == now.theme && k.page as usize == i).max_by_key(|(k, _)| k.layers).map(|(_, sh)| sh));
         if let Some(sh) = shown {
             page = match &sh.px {
                 Some(px) => page.pixels(px),

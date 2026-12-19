@@ -500,6 +500,7 @@ impl Session {
             Op::ExpandPages { pages: p, .. } => pages(p.clone()),
             Op::HeaderFooter { spec } => spec.pages.clone().map_or_else(every, pages),
             Op::Greyscale { pages: p, .. } => p.clone().map_or_else(every, pages),
+            Op::RepairAccessibility { .. } => every(),
             Op::AddFieldWidget { page, rect, .. } => vec![dirty(*page, *rect)],
             Op::AddImage { page, rect, .. } => vec![dirty(*page, *rect)],
             // A stamp's opacity is redrawn where it is; placed or turned, its page (turning moves its bounds).

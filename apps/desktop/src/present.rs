@@ -69,6 +69,7 @@ pub struct ActiveTransition {
 /// channel the background pages come back on (a thread of the app's, or a Rune task in the
 /// browser: `crate::background::spawn`).
 pub struct Session {
+    theme: reader_core::PageTheme,
     pub tab_id: u64,
     pub doc_id: u64,
     pub doc: Document,
@@ -122,7 +123,11 @@ pub struct PresentState {
 
 /// Whether a presentation is open (the keys' Presentation layer, and what the view draws).
 pub fn is_active(s: &App) -> bool {
-    s.present.active.is_some()
+    tab_id(s).is_some()
+}
+
+pub fn tab_id(s: &App) -> Option<u64> {
+    s.present.active.as_ref().map(|sess| sess.tab_id)
 }
 
 fn clock_ms(tx: &rune::Tx) -> u64 {
@@ -212,6 +217,7 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
     let (send, rx) = channel();
     let layer_generation = doc.layer_generation();
     s.present.active = Some(Session {
+        theme: reader_core::PageTheme::from_dark(s.dark_pages()),
         tab_id,
         doc_id: doc.id(),
         doc,
@@ -265,6 +271,7 @@ pub fn exit(s: &mut App, tx: &mut Tx) {
     let resume_reading = sess.saved_reading;
     if let Some(i) = s.tabs.iter().position(|t| t.id == sess.tab_id) {
         s.active = i;
+        s.tabs[i].apply_page_theme(crate::tab::default_page_theme());
         s.go_to_page(page, None);
         if let Some(t) = s.tabs.get_mut(i) {
             t.reading.resume = resume_reading;
@@ -360,6 +367,7 @@ fn pre_render(s: &mut App, page: usize) {
     let send = sess.tx.clone();
     let cancel = sess.cancel.clone();
     let render_id = sess.render_id();
+    let theme = sess.theme;
     let size = doc.page_size(page).unwrap_or_default();
     if !(size.w > 0.0 && size.h > 0.0) {
         sess.in_flight.remove(&page);
@@ -377,7 +385,7 @@ fn pre_render(s: &mut App, page: usize) {
     let region = reader_core::PixelRect::new(0, 0, whole(size.w * scale), whole(size.h * scale));
     let _ = crate::background::spawn("present-page", move || {
         reader_core::memtag::set(reader_core::memtag::Tag::Render);
-        let req = reader_core::RenderRequest::page(page, scale).region(region);
+        let req = reader_core::RenderRequest { theme, ..reader_core::RenderRequest::page(page, scale).region(region) };
         // A worker that fails sends nothing: the machine's ready deadline keeps the show going.
         if let Ok(bitmap) = doc.render(&req, &cancel) {
             let _ = send.send((page, render_id, bitmap));

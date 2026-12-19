@@ -114,17 +114,15 @@ fn field(s: &App, fi: usize) -> Option<&FormField> {
 /// The fields on page `i` at zoom `z`: an accent wash, the focused one ringed; a text field being
 /// filled is typed in where it is. With the document's scripts running, its push buttons take
 /// clicks too.
-pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
+pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
     let Some(tab) = s.tab() else { return e };
     // Always fillable, but while a tool puts something on the page (Drawing, a note to place).
     if tab.edit.fields.is_empty() || super::markup::busy(s) {
         return e;
     }
-    let wash = Color { a: 0.10, ..k.c.bg_accent };
+    let wash = Color { a: 0.10, ..paper.c.bg_accent };
     let focus = focused(s);
     let buttons = crate::js::active(s);
-    // Fields sit on paper: the light theme's text.
-    let paper = crate::chrome::kit(false);
     for (fi, f) in tab.edit.fields.iter().enumerate() {
         if !fillable(f) && f.kind != Kind::PushButton {
             continue;
@@ -163,7 +161,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 let refused = crate::js::error_for(s, &f.name);
                 // The core's size, as the field's appearance sets what's typed (its /DA size, else fitted).
                 let pt = tab.edit.editor.as_ref().map_or(12.0, |ed| forms::text_size(&ed.doc, f, w, &s.edit.fm.text.text) as f32);
-                let style = rune::TextStyle { size: pt * z, line_height: 0.0, ..k.ty.ui };
+                let style = rune::TextStyle { size: pt * z, line_height: 0.0, ..paper.ty.ui };
                 let mut input = text_input(&s.edit.fm.text, style)
                     .key(format!("form-text-{fi}-{wi}"))
                     .label(label)
@@ -175,7 +173,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                     .fill(paper.c.bg_base)
                     // A value the field's script refused: its outline in the danger colour, as the
                     // words under it (DESIGN.md: errors); `danger.border` is a tint for a danger fill.
-                    .border(1.5, if refused.is_some() { paper.c.danger.fg } else { k.c.border_focus })
+                    .border(1.5, if refused.is_some() { paper.c.danger.fg } else { paper.c.border_focus })
                     .color(paper.c.text_base)
                     .caret(paper.c.text_base, paper.selection())
                     .on_edit(|s: &mut App| &mut s.edit.fm.text)
@@ -233,7 +231,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 b = b
                     .focusable(true)
                     .tab_index(-1)
-                    .focus_ring(2.0, 1.0, k.c.border_focus)
+                    .focus_ring(2.0, 1.0, paper.c.border_focus)
                     .on_focus_change(move |s: &mut App, on, _tx: &mut Tx| {
                         if !on && !s.edit.fm.choosing && s.edit.fm.focus.is_some_and(|f| (f.1, f.2) == (fi, wi)) {
                             blurred(s, fi);
@@ -242,7 +240,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                     });
             }
             if focus == Some((fi, wi)) {
-                b = b.border(1.5, k.c.border_focus);
+                b = b.border(1.5, paper.c.border_focus);
                 if s.edit.fm.choosing {
                     // The options' anchor (rune-kit keys a menu's trigger so).
                     b = b.child(el().key("form-choice-trigger").w_full().h_full());

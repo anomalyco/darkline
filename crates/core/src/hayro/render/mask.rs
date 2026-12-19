@@ -45,9 +45,13 @@ impl Renderer<'_> {
         } else {
             mask
         };
+        let blend = convert_blend_mode(blend_mode, self.theme);
+        if self.highlight_depth != 0 || blend.mix == vello_cpu::peniko::Mix::Screen {
+            self.highlight_depth += 1;
+        }
         self.ctx.push_layer(
             None,
-            Some(convert_blend_mode(blend_mode)),
+            Some(blend),
             Some(opacity),
             // TODO: Deduplicate
             mask.map(|m| {
@@ -64,6 +68,7 @@ impl Renderer<'_> {
     }
 
     pub(super) fn pop_transparency_group(&mut self) {
+        self.highlight_depth = self.highlight_depth.saturating_sub(1);
         self.ctx.pop_layer();
     }
 }
@@ -77,6 +82,7 @@ fn draw_soft_mask(
 ) -> Mask {
     let mut ctx = vello_cpu::RenderContext::new_with(width, height, derive_settings(&settings));
     ctx.set_aliasing_threshold(global.aliasing_threshold);
+    // Mask colours encode coverage, not visible ink. Keep this child in original colours.
     let mut renderer = Renderer::new(&mut ctx, global);
 
     let bg_color = mask.background_color().to_rgba();

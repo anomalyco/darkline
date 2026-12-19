@@ -1,5 +1,5 @@
 use crate::layout::Layout;
-use reader_core::{Document, Rect, TILE, TileJob, TileKind, TileKey};
+use reader_core::{Document, PageTheme, Rect, TILE, TileJob, TileKind, TileKey};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -9,12 +9,11 @@ pub fn preview_scale(w: f32, h: f32) -> f32 {
     (640.0 / w.max(h).max(1.0)).clamp(0.2, 1.5)
 }
 
-/// The tiles of `page_rect` (view points) that intersect `view` at render scale `rs`.
-fn tiles_in(doc: (u64, u64), page: usize, page_rect: Rect, view: Rect, zoom: f32, rs: f32, out: &mut Vec<TileKey>) {
-    let (doc, layers) = doc;
+/// The tile column and row ranges of `page_rect` that intersect `view` at render scale `rs`.
+fn tile_bounds(page_rect: Rect, view: Rect, zoom: f32, rs: f32) -> Option<(u32, u32, u32, u32)> {
     let r = page_rect.intersect(&view);
     if r.is_empty() {
-        return;
+        return None;
     }
     let k = rs / zoom; // pixels per view point
     let fw = (page_rect.width() * k).ceil();
@@ -24,9 +23,20 @@ fn tiles_in(doc: (u64, u64), page: usize, page_rect: Rect, view: Rect, zoom: f32
     let c1 = (((r.x1 - page_rect.x0) * k).min(fw) / t).ceil() as u32;
     let r0 = (((r.y0 - page_rect.y0) * k) / t).floor().max(0.0) as u32;
     let r1 = (((r.y1 - page_rect.y0) * k).min(fh) / t).ceil() as u32;
+    Some((c0, c1, r0, r1))
+}
+
+/// The tiles of `page_rect` (view points) that intersect `view` at render scale `rs`.
+fn tiles_in(doc: (u64, u64, PageTheme), page: usize, page_rect: Rect, view: Rect, zoom: f32, rs: f32, out: &mut Vec<TileKey>) {
+    let (doc, layers, theme) = doc;
+    let Some((c0, c1, r0, r1)) = tile_bounds(page_rect, view, zoom, rs) else { return };
+    if c0 >= c1 || r0 >= r1 {
+        return;
+    }
+    out.reserve((r1 - r0) as usize * (c1 - c0) as usize);
     for row in r0..r1 {
         for col in c0..c1 {
-            out.push(TileKey::tile(doc, page, rs, col, row).with_layers(layers));
+            out.push(TileKey::tile(doc, page, rs, col, row).with_layers(layers).with_theme(theme));
         }
     }
 }
@@ -47,6 +57,11 @@ pub fn plan(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], sc
 
 /// `plan`, leaving out the sharp tiles of pages `gpu` draws.
 pub fn plan_with(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32, gpu: &dyn Fn(usize) -> bool) -> Plan {
+    plan_themed(doc, l, scroll, viewport, scale, PageTheme::Original, gpu)
+}
+
+/// Plan previews, visible tiles and read-ahead in the same page colours.
+pub fn plan_themed(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32, theme: PageTheme, gpu: &dyn Fn(usize) -> bool) -> Plan {
     let (vw, vh) = (viewport[0], viewport[1]);
     let zoom = l.zoom;
     let rs = zoom * scale;
@@ -58,31 +73,34 @@ pub fn plan_with(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2
     let id = doc.id();
     let layers = doc.layer_generation();
 
-    let mut jobs: Vec<TileJob> = Vec::new();
-    let mut show: HashSet<TileKey> = HashSet::new();
+    // Sharp tiles on screen, from the middle out. The grid has none: its previews are
+    // made at its own small scale, sharp as they are. Enumerated first so jobs and show can be
+    // sized once.
+    let grid = l.arrange.grid();
+    let mut tiles = Vec::new();
+    for i in vis.clone().filter(|i| !grid && !gpu(*i)) {
+        tiles_in((id, layers, theme), i, l.page_rect(i), shown_view, zoom, rs, &mut tiles);
+    }
+    let centre = view.center();
+    let px = TILE as f32 * scale.recip();
+    let tile_centre = |k: &TileKey| {
+        let (TileKind::Tile { col, row }, r) = (k.kind, l.page_rect(k.page as usize)) else { return 0.0 };
+        let (x, y) = (r.x0 + (col as f32 + 0.5) * px, r.y0 + (row as f32 + 0.5) * px);
+        (x - centre.x).powi(2) + (y - centre.y).powi(2)
+    };
+    tiles.sort_by(|a, b| tile_centre(a).total_cmp(&tile_centre(b)));
+    let cap = vis.len() + tiles.len() + near.len();
+    let mut jobs: Vec<TileJob> = Vec::with_capacity(cap);
+    let mut show: HashSet<TileKey> = HashSet::with_capacity(cap);
     let job = |k: TileKey| TileJob { doc: doc.clone(), key: k };
-    let preview = |i: usize| preview_key(l, id, i, layers);
+    let preview = |i: usize| preview_key(l, id, i, layers).with_theme(theme);
     // 1. Previews of what's on screen: fast, and the fallback everything else draws over.
     for i in vis.clone() {
         let k = preview(i);
         jobs.push(job(k));
         show.insert(k);
     }
-    // 2. Sharp tiles on screen, from the middle out. The grid has none: its previews are
-    // made at its own small scale, sharp as they are.
-    let grid = l.arrange.grid();
-    let mut tiles = Vec::new();
-    for i in vis.clone().filter(|i| !grid && !gpu(*i)) {
-        tiles_in((id, layers), i, l.page_rect(i), shown_view, zoom, rs, &mut tiles);
-    }
-    let centre = view.center();
-    let tile_centre = |k: &TileKey| {
-        let (TileKind::Tile { col, row }, r) = (k.kind, l.page_rect(k.page as usize)) else { return 0.0 };
-        let px = TILE as f32 * scale.recip();
-        let (x, y) = (r.x0 + (col as f32 + 0.5) * px, r.y0 + (row as f32 + 0.5) * px);
-        (x - centre.x).powi(2) + (y - centre.y).powi(2)
-    };
-    tiles.sort_by(|a, b| tile_centre(a).total_cmp(&tile_centre(b)));
+    // 2. Sharp tiles on screen, from the middle out.
     for k in &tiles {
         jobs.push(job(*k));
         show.insert(*k);
@@ -95,12 +113,18 @@ pub fn plan_with(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2
             show.insert(k);
         }
     }
-    let mut ahead = Vec::new();
     let ahead_view = Rect::new(view.x0, view.y0 - vh * 0.5, view.x1, view.y1 + vh * 0.5);
     for i in l.range(ahead_view.y0, ahead_view.y1).filter(|i| !grid && !gpu(*i)) {
-        tiles_in((id, layers), i, l.page_rect(i), ahead_view, zoom, rs, &mut ahead);
+        let Some((c0, c1, r0, r1)) = tile_bounds(l.page_rect(i), ahead_view, zoom, rs) else { continue };
+        for row in r0..r1 {
+            for col in c0..c1 {
+                let k = TileKey::tile(id, i, rs, col, row).with_layers(layers).with_theme(theme);
+                if !show.contains(&k) {
+                    jobs.push(job(k));
+                }
+            }
+        }
     }
-    jobs.extend(ahead.into_iter().filter(|k| !show.contains(k)).map(job));
     Plan { jobs, show, tiles, vis }
 }
 

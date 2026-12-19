@@ -14,6 +14,7 @@ final class PresentationController: UIViewController {
     private let session: ReaderSession
     /// The document the pages render from, and the one its links are read from.
     private let doc: PdfDocument
+    private let darkPages: Bool
     private let linksDoc: PdfDocument
     private let model = PresentationModel()
     private let stage = PresentationStage()
@@ -53,6 +54,7 @@ final class PresentationController: UIViewController {
     private init(session: ReaderSession, page: Int, size: CGSize, scale: CGFloat, onExit: @escaping (Int, (@MainActor () -> Void)?) -> Void) {
         self.session = session
         doc = session.pagesDocument
+        darkPages = session.surface?.darkPages ?? Tiles.defaultDarkPages
         linksDoc = session.document
         self.page = page
         shown = page
@@ -240,13 +242,13 @@ final class PresentationController: UIViewController {
         renders[i]?.cancel.cancel()
         let cancel = Cancel()
         renders[i] = (s, cancel)
-        let doc = self.doc, p = sizes[i]
+        let doc = self.doc, p = sizes[i], dark = darkPages
         let qos: DispatchQoS.QoSClass = i == page ? .userInteractive : .userInitiated
         DispatchQueue.global(qos: qos).async {
-            // Whole pixels: a part-covered last pixel is the page drawn over the render's white,
-            // stretched over the page's edge as a light hairline.
+            // Whole pixels: a part-covered last pixel is the page drawn over paper,
+            // stretched over the page's edge as a hairline.
             let px = CGRect(x: 0, y: 0, width: (p.width * s).rounded(.down), height: (p.height * s).rounded(.down))
-            let r = doc.render(page: i, scale: s, rect: px, cancel: cancel)
+            let r = doc.render(page: i, scale: s, rect: px, cancel: cancel, darkPages: dark)
             DispatchQueue.main.async { MainActor.assumeIsolated { self.rendered(i, s, cancel, r) } }
         }
     }
@@ -254,8 +256,7 @@ final class PresentationController: UIViewController {
     private func rendered(_ i: Int, _ s: CGFloat, _ cancel: Cancel, _ r: RenderedImage?) {
         guard renders[i]?.cancel === cancel, !leaving else { return }
         renders[i] = nil
-        // A page that couldn't be drawn shows as blank paper, never as a hole.
-        bitmaps[i] = Bitmap(image: r?.image, solid: r == nil ? UIColor.white.cgColor : r?.solid, scale: s)
+        bitmaps[i] = Bitmap(image: r?.image, solid: r?.solid, scale: s)
         if let ready, i == page {
             self.ready = nil
             return ready(self)
@@ -371,7 +372,7 @@ final class PresentationController: UIViewController {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (slot, l) in zip(slots, frame.layers) {
-            slot.apply(l, bitmap: bitmaps[l.source == UInt32(READER_LAYER_OLD) ? from : to], reveal: l.mask != UInt32(READER_TRANS_MASK_NONE) ? reveal : nil)
+            slot.apply(l, paper: darkPages ? Palette.darkPaper : Palette.paper, bitmap: bitmaps[l.source == UInt32(READER_LAYER_OLD) ? from : to], reveal: l.mask != UInt32(READER_TRANS_MASK_NONE) ? reveal : nil)
         }
         CATransaction.commit()
     }
@@ -405,7 +406,7 @@ final class PresentationController: UIViewController {
             reveal.minificationFilter = .nearest
         }
 
-        func apply(_ l: TransitionLayer, bitmap: Bitmap?, reveal image: CGImage?) {
+        func apply(_ l: TransitionLayer, paper: UIColor, bitmap: Bitmap?, reveal image: CGImage?) {
             container.isHidden = !l.present
             guard l.present else {
                 content.contents = nil
@@ -421,7 +422,7 @@ final class PresentationController: UIViewController {
                 content.backgroundColor = nil
             } else {
                 content.contents = nil
-                content.backgroundColor = bitmap?.solid ?? UIColor.white.cgColor
+                content.backgroundColor = bitmap?.solid ?? paper.cgColor
             }
             if l.clipCount > 0 {
                 let path = CGMutablePath()

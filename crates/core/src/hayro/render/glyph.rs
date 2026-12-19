@@ -5,7 +5,6 @@ use hayro_interpret::hayro_cmap::WritingMode;
 use hayro_interpret::{DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{Affine, BezPath, Rect, Shape};
 use std::sync::Arc;
-use vello_cpu::color::AlphaColor;
 
 const MIN_HINTING_PPEM: f64 = 4.0;
 pub(crate) const MAX_HINTING_PPEM: f64 = 32.0;
@@ -176,18 +175,6 @@ impl Renderer<'_> {
             .unwrap_or(Rect::ZERO)
     }
 
-    fn begin_fill_run(&mut self, props: &DrawProps<'_>, bbox: Rect) -> Option<BezPath> {
-        self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
-        self.apply_draw_props(props);
-
-        let clip_path = self.set_paint(&props.paint, || bbox, false);
-        if let Some(clip_path) = clip_path.as_ref() {
-            self.push_clip_path_inner(clip_path, FillRule::NonZero);
-        }
-
-        clip_path
-    }
-
     fn begin_stroke_run(
         &mut self,
         props: &DrawProps<'_>,
@@ -212,15 +199,16 @@ impl Renderer<'_> {
     }
 
     fn fill_outline_run(&mut self, glyph_run: &GlyphRun<'_, '_>, props: &DrawProps<'_>) {
+        self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
+        self.apply_draw_props(props);
         match &props.paint {
             Paint::Color(color) => {
-                let color = color.to_rgba().to_rgba8();
-                let color = AlphaColor::from_rgba8(color[0], color[1], color[2], color[3]);
+                self.ctx.set_paint_transform(Affine::IDENTITY);
+                let color = self.solid_color(color.to_rgba().to_rgba8());
                 let hint = self.hint(glyph_run);
                 let use_cache = self.global.glyph_caching
                     && self.global.aliasing_threshold.is_none()
                     && glyph_run.writing_mode() == WritingMode::Horizontal;
-                let clip_path = self.begin_fill_run(props, Rect::ZERO);
                 for glyph in glyph_run.glyphs() {
                     let Glyph::Outline(outline) = &**glyph else {
                         continue;
@@ -255,7 +243,6 @@ impl Renderer<'_> {
                         self.ctx.fill_path(path.as_ref());
                     }
                 }
-                self.finish_run(clip_path);
             }
             Paint::Pattern(_) => {
                 // Glyphs that can be hinted, drawn as paths: a list keeps its scale.
@@ -263,7 +250,10 @@ impl Renderer<'_> {
                     self.ctx.scale_bound();
                 }
                 let outlines = self.transformed_fill_outlines(glyph_run, props.transform);
-                let clip_path = self.begin_fill_run(props, Self::outline_bbox(&outlines));
+                let clip_path = self.set_paint(&props.paint, || Self::outline_bbox(&outlines), false);
+                if let Some(clip_path) = clip_path.as_ref() {
+                    self.push_clip_path_inner(clip_path, FillRule::NonZero);
+                }
                 for outline in &outlines {
                     self.ctx.fill_path(outline);
                 }

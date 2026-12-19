@@ -665,6 +665,7 @@ fn table() -> Vec<Command> {
         separator("File"),
         // Preview's Inspector; Alt+Enter as Explorer's and GNOME's Properties.
         item("File", msg::PROPERTIES, per("mod+i", "alt+enter", "alt+enter"), |s, tx| crate::edit::document::pick(s, "properties", tx)).tool("properties", &ic::INFO),
+        plain("File", msg::CHECK_ACCESSIBILITY, |s, tx| crate::edit::accessibility::open(s, crate::edit::accessibility::Pane::Findings, tx)).id_("check-accessibility").tool("check-accessibility", &crate::tools::ACCESSIBILITY).keywords_(msg::CHECK_ACCESSIBILITY_WORDS).when(has_document).doc(),
         separator("File"),
         plain("File", msg::SAVE_AS_PDF, crate::print::save_as_pdf).doc().needs(Needs::Printing),
         plain("File", msg::EXPORT_MARKDOWN, |s, _| crate::export::open(s, crate::export::Kind::Markdown)).sub_(msg::EXPORT, msg::EXPORT_AS_MARKDOWN).when(has_document).doc(),
@@ -698,8 +699,9 @@ fn table() -> Vec<Command> {
         plain("Edit", msg::SELECT_ODD_PAGES, |s, _| crate::edit::split_merge::select_parity(s, true)).after_("selectAll:").id_("select-odd-pages").when(has_document).doc(),
         plain("Edit", msg::SELECT_EVEN_PAGES, |s, _| crate::edit::split_merge::select_parity(s, false)).after_("selectAll:").id_("select-even-pages").when(has_document).doc(),
         separator("Edit").after_standard(),
-        item("Edit", msg::ROTATE_LEFT, per("mod+l", "ctrl+shift+minus", "ctrl+left"), |s, _| crate::edit::rotate(s, -90)).after_standard().tool("rotate-left", &crate::tools::ROTATE_LEFT),
-        item("Edit", msg::ROTATE_RIGHT, per("mod+r", "ctrl+shift+equal", "ctrl+right"), |s, _| crate::edit::rotate(s, 90)).after_standard().tool("rotate-right", &ic::OUTLINE_ROTATE_CLOCKWISE),
+        // Off macOS Ctrl+← and Ctrl+→, as in Evince: Ctrl+Shift+= is Ctrl++ on a US layout, Zoom In's.
+        item("Edit", msg::ROTATE_LEFT, per("mod+l", "ctrl+left", "ctrl+left"), |s, _| crate::edit::rotate(s, -90)).after_standard().tool("rotate-left", &crate::tools::ROTATE_LEFT),
+        item("Edit", msg::ROTATE_RIGHT, per("mod+r", "ctrl+right", "ctrl+right"), |s, _| crate::edit::rotate(s, 90)).after_standard().tool("rotate-right", &ic::OUTLINE_ROTATE_CLOCKWISE),
         // The page commands (edit/page_commands.rs, which builds the pages' menus by these ids): on
         // the selection, the pages-selected layer (Rotate's keys stay the document's, since it
         // turns the page in view with nothing selected); into a gap or on the document, the
@@ -736,6 +738,7 @@ fn table() -> Vec<Command> {
         plain("Edit", msg::FLATTEN_FORMS_AND_MARKUP, crate::edit::flatten::open).after_standard().id_("flatten-forms-and-markup").tool("flatten", &crate::tools::FLATTEN).when(crate::edit::flatten::can_flatten).doc(),
         plain("Edit", msg::CONVERT_TO_GREYSCALE, crate::edit::greyscale::open).after_standard().id_("convert-to-greyscale").keywords_(msg::KW_GREYSCALE).when(has_document).doc(),
         // Command palette only: properties, permissions and crop shortcuts.
+        plain("", msg::REPAIR_ACCESSIBILITY, |s, tx| crate::edit::accessibility::open(s, crate::edit::accessibility::Pane::Repair, tx)).id_("repair-accessibility").listed().keywords_(msg::REPAIR_ACCESSIBILITY_WORDS).when(has_document).doc(),
         plain("", msg::REMOVE_METADATA_CMD, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Info, true, tx)).id_("remove-metadata").listed().when(has_document).doc(),
         plain("", msg::RESTRICT_PERMISSIONS_CMD, crate::edit::document::open_encrypt_restrict).id_("restrict-permissions").listed().when(has_document).doc(),
         plain("", msg::CROP_TRIM_MARGINS, |s, _| crate::edit::crop::trim_margins_direct(s)).id_("trim-margins").listed().when(has_document).doc(),
@@ -765,13 +768,19 @@ fn table() -> Vec<Command> {
         // Reading mode (Page | Text): the same id, reading-mode, on every platform. Off macOS
         // Ctrl+H, as on Android's hardware keyboards (Ctrl+Alt is AltGr).
         item("View", msg::READING_MODE, per("mod+alt+r", "ctrl+h", "ctrl+h"), |s, _| crate::nav::jump(s, crate::reading::toggle)).when(has_document).doc(),
+        item("View", msg::USE_DARK_PAGES, per("mod+shift+d", "shift+alt+d", "shift+alt+d"), |s, tx| {
+            tx.instant();
+            s.set_dark_pages(s.active, !s.dark_pages());
+        }).id_("dark-pages").when(|s| has_document(s) && !reading(s) && !crate::present::is_active(s)).doc(),
         // ⌘+ and ⌘− are these while reading (`App::zoom_step`).
         plain("View", msg::READING_BIGGER, |s, _| crate::reading::bigger(s)).when(crate::reading::active).layer_(Reading),
         plain("View", msg::READING_SMALLER, |s, _| crate::reading::smaller(s)).when(crate::reading::active).layer_(Reading),
         // Full screen, one page at a time, with the document's transitions (src/present.rs).
         item("View", msg::PRESENT, per("mod+alt+p", "f5", "f5"), crate::present::enter).when(presentable).doc(),
         separator("View"),
-        item("View", msg::ZOOM_IN, same("mod+plus"), |s, _| s.zoom_step(true)).doc(),
+        // ⌘= too, as in browsers: on a US layout the + key types = without Shift. "mod+plus" is
+        // that key with Shift, a + key of its own (German) and the keypad's.
+        item("View", msg::ZOOM_IN, same("mod+plus, mod+equal"), |s, _| s.zoom_step(true)).doc(),
         item("View", msg::ZOOM_OUT, same("mod+minus"), |s, _| s.zoom_step(false)).doc(),
         separator("View"),
         item("View", msg::FIT_WIDTH, per("mod+0", "ctrl+2", "ctrl+0"), |s, _| s.fit(Fit::Width)).doc(),
@@ -898,7 +907,7 @@ fn table() -> Vec<Command> {
         key(ImageViewer, msg::IMAGE_PREVIOUS, same("shift+space"), |s, _| crate::reading::images::step(s, -1)),
         key(ImageViewer, msg::IMAGE_FIRST, same("home"), |s, _| crate::reading::images::first(s)),
         key(ImageViewer, msg::IMAGE_LAST, same("end"), |s, _| crate::reading::images::last(s)),
-        key(ImageViewer, msg::ZOOM_IN, same("mod+plus, plus"), crate::reading::images::zoom_in).id_("image-zoom-in"),
+        key(ImageViewer, msg::ZOOM_IN, same("mod+plus, mod+equal, plus, equal"), crate::reading::images::zoom_in).id_("image-zoom-in"),
         key(ImageViewer, msg::ZOOM_OUT, same("mod+minus, minus"), crate::reading::images::zoom_out).id_("image-zoom-out"),
         key(ImageViewer, msg::IMAGE_FIT, same("mod+0, 0"), crate::reading::images::fit).id_("image-fit"),
         key(ImageViewer, msg::IMAGE_SAVE, same("mod+s"), crate::reading::images::save).id_("image-save"),

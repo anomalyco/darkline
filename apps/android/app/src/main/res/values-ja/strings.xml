@@ -183,7 +183,9 @@
     <string name="password_wrong">このパスワードでは開けませんでした。もう一度お試しください。</string>
     <string name="open">開く</string>
     <string name="language">言語</string>
-    <string name="dim_pages">ページを暗くする</string>
+    <string name="dark_pages">ダークページ</string>
+    <string name="dark_pages_about">ファイルを変更せずに、暗い用紙に明るい文字で表示します。</string>
+    <string name="dim_pages">ページの明るさを抑える</string>
     <string name="matches">一致した箇所</string>
     <string name="show_matches">一致した箇所をすべて表示</string>
     <string name="from">%1$sから</string>

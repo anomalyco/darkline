@@ -13,7 +13,9 @@ impl MobileView {
     pub(super) fn editor(&mut self) -> Result<&mut EditDoc, String> {
         if self.edit.is_none() {
             let pdf = self.base.as_ref().and_then(Document::engine_file).ok_or("This document cannot be edited")?;
-            self.edit = Some(open_engine(pdf, None, None).map_err(|e| e.to_string())?);
+            let edit = open_engine(pdf, None, None).map_err(|e| e.to_string())?;
+            self.page_keys = edit.page_keys();
+            self.edit = Some(edit);
         }
         self.edit.as_mut().ok_or_else(|| "Open a document".into())
     }
@@ -28,7 +30,11 @@ impl MobileView {
         Ok(())
     }
     pub fn apply(&mut self, op: Op) -> Result<(), String> {
+        let additive = matches!(op, Op::AddMarkup { .. } | Op::AddSignature { .. });
         self.editor()?.apply(op).map_err(|e| e.to_string())?;
+        if !additive {
+            self.feedback.clear();
+        }
         if let Err(e) = self.preview_document() {
             if let Some(edit) = self.edit.as_mut() {
                 let _ = edit.undo();
@@ -46,6 +52,7 @@ impl MobileView {
             false if ed.can_redo() => ed.redo(),
             _ => return,
         };
+        self.feedback.clear();
         if let Err(e) = result.map_err(|e| e.to_string()).and_then(|_| self.preview_document()) {
             self.report(e);
         }

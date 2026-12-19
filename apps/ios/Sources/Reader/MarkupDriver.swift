@@ -77,24 +77,28 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
             guard let (page, p) = host.pagePoint(nearest: g.location(in: host.view)), let v = host.pageView(page) else { return g.cancel() }
             let tool = session.tool.flatMap { $0.draws ? $0 : nil } ?? session.drawTool
             let l = CAShapeLayer()
-            let c = session.colours[tool] ?? .red
+            let style = (session.colours[tool] ?? .red).style(.ink)
             l.zPosition = 13
             l.actions = ["path": NSNull()]
-            switch tool {
-            case .ink: l.fillColor = c.color.cgColor
-            case .textBox:
-                l.fillColor = nil
-                l.strokeColor = Palette.handle.cgColor
+            l.fillColor = nil
+            if tool == .textBox {
                 l.lineDashPattern = [4, 3]
                 l.lineWidth = 1
-            default:
-                l.fillColor = nil
-                l.strokeColor = c.color.cgColor
+            } else if tool != .ink {
                 l.lineWidth = 2 * v.scale
                 l.lineCap = .round
                 l.lineJoin = .round
             }
-            v.addOverlay(l)
+            v.addOverlay(l) { [weak host] layer in
+                guard let host else { return }
+                if tool == .textBox {
+                    layer.strokeColor = (host.darkPages ? Palette.darkPageAccent : Palette.handle).cgColor
+                    return
+                }
+                let (r, g, b) = host.editorInk((style.red, style.green, style.blue))
+                let ink = UIColor(red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1).cgColor
+                if tool == .ink { layer.fillColor = ink } else { layer.strokeColor = ink }
+            }
             drawing = (page, tool, [(p, g.pressure)], l)
         case .changed:
             guard drawing != nil else { return }

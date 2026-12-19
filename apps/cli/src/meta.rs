@@ -26,6 +26,7 @@ const fn m(name: &'static str, category: &'static str, writes: bool, streams: bo
 
 pub const META: &[CmdMeta] = &[
     m("info", "inspect", false, false, &["info"]),
+    m("standards", "inspect", false, false, &["standards"]),
     m("outline", "inspect", true, false, &["outline", "bookmarks", "write"]),
     m("links", "inspect", false, false, &["links"]),
     m("annotations", "inspect", false, false, &["annotations"]),
@@ -91,6 +92,7 @@ pub const META: &[CmdMeta] = &[
     m("edit-image", "transform", true, false, &["write"]),
     m("edit-text", "transform", true, false, &["write"]),
     m("replace", "transform", true, false, &["write"]),
+    m("accessibility-repair", "transform", true, false, &["write"]),
     m("print", "render", true, false, &["write"]),
     m("scan", "transform", true, true, &["scan-event", "scan-devices", "scan-status"]),
     CmdMeta { name: "redact", category: "transform", writes: true, streams: false, experimental: true, outputs: &["write"] },
@@ -128,6 +130,7 @@ pub fn schema_of(name: &str) -> Option<Schema> {
     let short = short.split('/').next().unwrap_or(short);
     Some(match short {
         "info" => schema_for!(cmd::info::Info),
+        "standards" => schema_for!(reader_ops::inspect::StandardsReport),
         "outline" => schema_for!(cmd::inspect::OutlineDoc),
         "links" => schema_for!(cmd::inspect::LinksDoc),
         "annotations" => schema_for!(cmd::inspect::AnnotationsDoc),
@@ -180,7 +183,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
+    "info", "standards", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
     "textdiff", "write", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
 ];
 

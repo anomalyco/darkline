@@ -240,17 +240,16 @@ pub fn tab_mark(s: &App, tab: u64, k: &Kit) -> Option<El> {
 
 /// The outlines an agent points at on page `i` (at zoom `z`), as the app marks what has focus:
 /// the focus ring's colour, rounded, over a faint wash of it. Not saved.
-pub fn pointers(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
+pub fn pointers(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
     let Some(tab) = s.tab() else { return e };
     let Some((doc, page, rects)) = &s.agents.pointers else { return e };
     if *doc != tab.id || *page != i {
         return e;
     }
-    // Paper is light in both appearances.
-    let ink = crate::chrome::kit(false).c.border_focus;
+    let ink = paper.c.border_focus;
     for (n, r) in rects.iter().enumerate() {
         let (x0, y0, x1, y1) = (r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3]));
-        e = e.child(el().key(format!("agent-pointer-{n}")).absolute(x0 * z - 4.0, y0 * z - 4.0).size((x1 - x0) * z + 8.0, (y1 - y0) * z + 8.0).radius(k.radius.md).border(2.0, ink).fill(ink.alpha(0.08)));
+        e = e.child(el().key(format!("agent-pointer-{n}")).absolute(x0 * z - 4.0, y0 * z - 4.0).size((x1 - x0) * z + 8.0, (y1 - y0) * z + 8.0).radius(paper.radius.md).border(2.0, ink).fill(ink.alpha(0.08)));
     }
     e
 }

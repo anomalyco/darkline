@@ -121,6 +121,7 @@ private data class Values(
     val appearance: Appearance,
     val language: String,
     val reader: PdfReader,
+    val darkPages: Boolean,
     val dim: Boolean,
     val fitPage: Boolean,
     val keepOn: Boolean,
@@ -148,6 +149,7 @@ private fun read(context: Context): Values {
         appearance = AppAppearance.get(context),
         language = shown.getDisplayName(shown).replaceFirstChar { it.titlecase(shown) },
         reader = PdfReader.now(context),
+        darkPages = reader.getBoolean(Prefs.DARK_PAGES, false),
         dim = reader.getBoolean(Prefs.DIM, false),
         fitPage = reader.getBoolean(Prefs.FIT_PAGE, false),
         keepOn = reader.getBoolean(Prefs.KEEP_ON, false),
@@ -302,6 +304,9 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
             }
         }
         Group.READING -> {
+            SwitchRow(stringResource(R.string.dark_pages), stringResource(R.string.dark_pages_about), v.darkPages) { on ->
+                change(v.copy(darkPages = on)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.DARK_PAGES, on) } }
+            }
             SwitchRow(stringResource(R.string.dim_pages_dark), stringResource(R.string.dim_pages_about), v.dim) { on -> change(v.copy(dim = on)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.DIM, on) } } }
             ChoiceRow(stringResource(R.string.fit), mapOf(false to stringResource(R.string.fit_width_choice), true to stringResource(R.string.fit_page_choice)), v.fitPage) { page ->
                 change(v.copy(fitPage = page)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.FIT_PAGE, page) } }

@@ -1244,6 +1244,10 @@ mobile-password-empty = Introduce la contraseña
 mobile-password-wrong = Esa contraseña no lo abrió. Inténtalo de nuevo.
 mobile-open = Abrir
 mobile-language = Idioma
+mobile-dark-pages = Páginas oscuras
+mobile-dark-pages-about = Muestra texto claro sobre papel oscuro sin modificar el archivo.
+use-dark-pages = Usar páginas oscuras
+dark-pages-default = Páginas oscuras por defecto
 mobile-dim-pages = Atenuar páginas
 mobile-matches = Coincidencias
 mobile-show-matches = Mostrar todas las coincidencias
@@ -2938,3 +2942,114 @@ grey-done = { $count ->
 }
 grey-failed = No se pudo convertir a escala de grises
 grey-already = Estas páginas ya están en escala de grises.
+
+## Standards and accessibility inspector & guided repair (#417)
+
+check-accessibility = Comprobar normas y accesibilidad…
+repair-accessibility = Reparar accesibilidad…
+check-accessibility-words = accesibilidad, accessibility, a11y, pdf/ua, pdf/a, wcag, etiquetado, tagged, etiquetas, tags, estructura, structure, normas, standards, conformidad, conformance, verapdf, lector de pantalla, screen reader, inspector
+repair-accessibility-words = texto alternativo, alt text, alternate text, corregir etiquetas, fix tags, etiquetar pdf, tag pdf, idioma, language, título, title, decorativo, decorative, artefacto, artifact, wcag, pdf/ua, accesibilidad, accessibility
+a11y-title = Comprobar normas y accesibilidad
+a11y-pane-findings = Hallazgos
+a11y-pane-repair = Reparación
+a11y-sec-claims = Declaraciones
+a11y-sec-doc = Documento y metadatos
+a11y-sec-fonts = Fuentes y texto
+a11y-sec-structure = Estructura
+a11y-sec-person = Requiere una persona
+a11y-sec-fails = { $fail } de { $total } fallan
+a11y-sec-all-pass = Las { $total } pasan
+a11y-checking-pages = Comprobando { $pages } páginas…
+a11y-head-fails = { $fail ->
+    [one] 1 comprobación falla · { $review } necesitan una persona
+   *[other] { $fail } comprobaciones fallan · { $review } necesitan una persona
+}
+a11y-head-claim-fails = { $fail ->
+    [one] Declara { $claim }, pero 1 comprobación falla
+   *[other] Declara { $claim }, pero { $fail } comprobaciones fallan
+}
+a11y-head-all-pass = Supera las { $pass } comprobaciones · { $review } necesitan una persona
+a11y-head-repaired = Se corrigieron { $fixed } de { $before } comprobaciones fallidas. { $remaining } siguen fallando.
+a11y-head-repaired-all = Se corrigieron las { $fixed } comprobaciones fallidas.
+a11y-head-undone = Se deshizo la reparación.
+a11y-claims-note = Lo que el archivo dice cumplir. Una declaración no es una prueba: las comprobaciones siguientes comprueban lo que se puede comprobar aquí.
+a11y-not-claimed = No declarado
+a11y-claimed = Se declara { $standard }
+a11y-checking = Comprobando…
+a11y-fixed-now = Corregido ahora
+a11y-needs-person = Revisar
+a11y-go-to-page = Ir a la página { $page }
+a11y-show-all = Mostrar todo ({ $count })
+a11y-back-to-check = Volver a la comprobación
+a11y-jump-pill = Página { $page }, { $item }
+a11y-repair-head = { $auto ->
+    [one] Corrige 1 comprobación fallida. { $guided } requieren tu intervención.
+   *[other] Corrige { $auto } comprobaciones fallidas. { $guided } requieren tu intervención.
+}
+a11y-repair-signed-warn = Reparar modifica el documento firmado: las firmas mostrarán que se ha modificado.
+a11y-auto = Corregir estructura y metadatos
+a11y-auto-note = No cambia el aspecto de las páginas ni escribe nunca texto alternativo.
+a11y-what-changes = Qué cambia ({ $count })
+a11y-chg-mark-tagged = Marcar el documento como etiquetado
+a11y-chg-display-title = Mostrar el título en lugar del nombre del archivo
+a11y-chg-tabs = { $count ->
+    [one] Establecer el orden de tabulación según la estructura en 1 página
+   *[other] Establecer el orden de tabulación según la estructura en { $count } páginas
+}
+a11y-chg-xmp = Copiar el título y el idioma en los metadatos XMP
+a11y-chg-build-tree = Crear el árbol de estructura a partir del diseño de las páginas
+a11y-chg-repair-tree = Reparar el árbol de padres de la estructura
+a11y-chg-tag-text = { $count ->
+    [one] Etiquetar 1 fragmento de texto sin etiquetar en el orden de lectura
+   *[other] Etiquetar { $count } fragmentos de texto sin etiquetar en el orden de lectura
+}
+a11y-chg-artifacts = { $count ->
+    [one] Marcar 1 gráfico sin etiquetar como decoración
+   *[other] Marcar { $count } gráficos sin etiquetar como decoración
+}
+a11y-chg-link-annots = Vincular { $links } enlaces y { $forms } campos de formulario en la estructura
+a11y-chg-headings = { $count ->
+    [one] Renumerar 1 nivel de encabezado omitido
+   *[other] Renumerar { $count } niveles de encabezado omitidos
+}
+a11y-guided-title = Título del documento
+a11y-use-heading = Usar “{ $text }”
+a11y-title-empty-err = Escribe un título o deja el campo en blanco.
+a11y-guided-lang = Idioma del documento
+a11y-lang-placeholder = p. ej. en-US
+a11y-lang-invalid = “{ $tag }” no es una etiqueta de idioma. Las etiquetas usan guiones, como en-US.
+a11y-lang-unknown = No es una etiqueta de idioma habitual. Se escribirá tal como se indique.
+a11y-figures-heading = Figuras sin texto alternativo ({ $count })
+a11y-figure-label = Página { $page } · figura { $index }
+a11y-figure-placeholder = Describe qué muestra esta figura
+a11y-decorative = Decorativa
+a11y-decorative-note = Los lectores de pantalla la omitirán.
+a11y-alt-weak = Di qué muestra la figura, no que es una imagen.
+a11y-apply = { $count ->
+    [one] Aplicar 1 corrección
+   *[other] Aplicar { $count } correcciones
+}
+a11y-apply-step = Marca una corrección o describe una figura para aplicarla.
+a11y-repaired = { $count ->
+    [one] Accesibilidad reparada: 1 comprobación corregida
+   *[other] Accesibilidad reparada: { $count } comprobaciones corregidas
+}
+a11y-repair-failed = No se pudo reparar la accesibilidad
+a11y-nothing-title = Nada que reparar
+a11y-nothing-about = Todas las comprobaciones que se pueden corregir aquí se cumplen.
+a11y-show-findings = Mostrar hallazgos
+a11y-perms-blocked = Los permisos de este archivo no permiten cambios.
+a11y-check-failed-title = No se pudo comprobar este archivo
+a11y-check-failed-about = No se pudo leer su estructura.
+a11y-check-again = Comprobar de nuevo
+props-standards = Normas
+props-standards-check = Comprobar…
+props-standards-summary-fails = { $fail ->
+    [one] { $claim } · { $tagged } · 1 comprobación falla
+   *[other] { $claim } · { $tagged } · { $fail } comprobaciones fallan
+}
+props-standards-summary-pass = { $claim } · { $tagged } · supera las { $pass } comprobaciones
+props-standards-none-claimed = Ninguna declarada
+props-standards-tagged = etiquetado
+props-standards-not-tagged = no etiquetado
+a11y-title-placeholder = Añade un título al documento
