@@ -14,5 +14,6 @@ mod ocr_cache;
 mod ocr_merge;
 mod page_order;
 mod substitute_fonts;
+mod syntax_brotli_and_encrypted_xref;
 mod transition;
 mod truncated;
