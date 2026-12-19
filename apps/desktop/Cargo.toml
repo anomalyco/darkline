@@ -52,7 +52,7 @@ updates = ["threads", "fs", "dep:sha2"]
 reader-view-core = { path = "../../crates/view-core" }
 reader-core = { path = "../../crates/core", default-features = false }
 # Editing (src/edit): operations, previews, saving.
-reader-ops = { path = "../../crates/ops", default-features = false }
+reader-ops = { path = "../../crates/ops", default-features = false, features = ["jpeg-encode"] }
 # Document scripts (src/js.rs): the confined engine a scripted PDF's forms run on. A document
 # without scripts never starts it.
 reader-js = { path = "../../crates/js" }
@@ -107,7 +107,7 @@ libc = "0.2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # SVG artwork placed as PDF vectors (reader-ops): off in the browser, where usvg is ~400 KB of
 # app_bg.wasm. The base dependency above keeps every other feature as the wasm build has them.
-reader-ops = { path = "../../crates/ops", default-features = false, features = ["svg"] }
+reader-ops = { path = "../../crates/ops", default-features = false, features = ["svg", "http-submit"] }
 # The desktop also decodes compressed audio in Rust: a clip a document carries plays from its
 # bytes through `AudioClipPlayer` on macOS, Windows and Linux (PulseAudio/PipeWire/ALSA) with no
 # temporary file. Native media, spelling, SVG rasterisation and shell integration stay out
