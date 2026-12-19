@@ -186,6 +186,7 @@ import reader.engine.PageMedia
 import reader.engine.PageNote
 import reader.engine.Snippet
 import reader.engine.SubmitTarget
+import reader.engine.Tabs
 import reader.engine.TextBlock
 import reader.ffi.Native
 import reader.pages.MediaBackdrop
@@ -228,7 +229,7 @@ private fun barHeight(): Dp {
  * [onClose]: Back and the bar's arrow, where the tabs decide (a phone's close, asking about unsaved edits, otherwise).
  */
 @Composable
-fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, interceptBack: Boolean = false, strip: (@Composable () -> Unit)? = null, onClose: (() -> Unit)? = null) {
+fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpen: (Uri) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, interceptBack: Boolean = false, strip: (@Composable () -> Unit)? = null, rail: (@Composable () -> Unit)? = null, tabLayout: Tabs.Layout? = null, onToggleVertical: (() -> Unit)? = null, onTogglePin: (() -> Unit)? = null, onClose: (() -> Unit)? = null) {
     val state by model.state.collectAsStateWithLifecycle()
     val t = LocalTokens.current
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onOpen) }
@@ -238,22 +239,25 @@ fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, on
     CompositionLocalProvider(LocalBar provides barHeight() + if (strip != null) STRIP else 0.dp, LocalBarRow provides barRow()) {
         // The pages draw their own surround (each pixel once); the other states sit on it.
         // Behind the password prompt the theme's surface (the grey around pages is for pages).
-        Box(if (state is ReaderModel.State.Ready) Modifier.fillMaxSize() else Modifier.fillMaxSize().background(if (state is ReaderModel.State.Password) t.bgBase else t.surround)) {
-            when (val s = state) {
-                ReaderModel.State.Opening -> Opening()
-                is ReaderModel.State.Password -> PasswordPrompt(s, onCancel = onBack, onOpen = model::unlock)
-                is ReaderModel.State.Failed -> Failed(s, onBack, onOpenAnother = { pick.launch(FileNames.OPEN_PDF_MIME_TYPES) }, onChooseAgain = {
-                    model.forget()
-                    pick.launch(FileNames.OPEN_PDF_MIME_TYPES)
-                }, onRetry = model::retry)
-                // A new document (a share into the open reader) is a new reading: its own page view and state.
-                is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onOpenRemote, onShare, window, keys, strip, onClose) }
-            }
-            // Opening, the password or a document that can't be shown: the other tabs are still there, where they show over pages.
-            if (strip != null && state !is ReaderModel.State.Ready) {
-                Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
-                    Spacer(Modifier.height(LocalBarRow.current))
-                    strip()
+        Row(Modifier.fillMaxSize()) {
+            if (rail != null && state !is ReaderModel.State.Ready) rail()
+            Box(Modifier.weight(1f).fillMaxHeight().then(if (state is ReaderModel.State.Ready) Modifier.fillMaxSize() else Modifier.fillMaxSize().background(if (state is ReaderModel.State.Password) t.bgBase else t.surround))) {
+                when (val s = state) {
+                    ReaderModel.State.Opening -> Opening()
+                    is ReaderModel.State.Password -> PasswordPrompt(s, onCancel = onBack, onOpen = model::unlock)
+                    is ReaderModel.State.Failed -> Failed(s, onBack, onOpenAnother = { pick.launch(FileNames.OPEN_PDF_MIME_TYPES) }, onChooseAgain = {
+                        model.forget()
+                        pick.launch(FileNames.OPEN_PDF_MIME_TYPES)
+                    }, onRetry = model::retry)
+                    // A new document (a share into the open reader) is a new reading: its own page view and state.
+                    is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onOpenRemote, onShare, window, keys, strip, onClose, rail, tabLayout, onToggleVertical, onTogglePin) }
+                }
+                // Opening, the password or a document that can't be shown: the other tabs are still there, where they show over pages.
+                if (strip != null && state !is ReaderModel.State.Ready) {
+                    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
+                        Spacer(Modifier.height(LocalBarRow.current))
+                        strip()
+                    }
                 }
             }
         }
@@ -311,7 +315,7 @@ private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnothe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, strip: (@Composable () -> Unit)?, onClose: (() -> Unit)?) {
+private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, strip: (@Composable () -> Unit)?, onClose: (() -> Unit)?, rail: (@Composable () -> Unit)? = null, tabLayout: Tabs.Layout? = null, onToggleVertical: (() -> Unit)? = null, onTogglePin: (() -> Unit)? = null) {
     val t = LocalTokens.current
     val density = LocalDensity.current
     val context = LocalContext.current
@@ -1126,6 +1130,11 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
 
     Row(Modifier.fillMaxSize()) {
+        // The vertical tab rail sits beside the reader with the chrome, like the strip under the bar; a tap on the
+        // page hides both, and comes back with them.
+        if (rail != null && (chrome || searching || repaired || missing || unkept || offerPresent || scripts.notice != null)) {
+            ReadingChrome(reading, window, bars = false) { rail() }
+        }
         if (showPane) {
             // While reading, in the reading theme as the bars are: its paper, and the status bar's
             // icons (set by the bars) readable over it too.
@@ -1585,6 +1594,19 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     if (!darkPages) MenuRow(R.drawable.ic_r_light_mode, stringResource(R.string.dim_pages), checked = dim, onClick = act { model.setDim(!dim) })
                                     // Notes' markers on the pages (highlights stay: they're the page's marks).
                                     MenuRow(R.drawable.ic_r_note, stringResource(R.string.show_notes), checked = showNotes, onClick = act { model.setShowNotes(!showNotes) })
+                                }
+                                if (tabLayout != null) {
+                                    MenuDivider()
+                                    MenuRow(R.drawable.ic_sidebar, stringResource(if (tabLayout.vertical) R.string.switch_horizontal_tabs else R.string.switch_vertical_tabs)) {
+                                        close()
+                                        onToggleVertical?.invoke()
+                                    }
+                                    if (tabLayout.vertical) {
+                                        MenuRow(if (tabLayout.pinned) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, stringResource(if (tabLayout.pinned) R.string.collapse_tab_rail else R.string.expand_tab_rail)) {
+                                            close()
+                                            onTogglePin?.invoke()
+                                        }
+                                    }
                                 }
                             }
                         }

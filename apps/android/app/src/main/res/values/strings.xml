@@ -1357,4 +1357,60 @@
     <string name="now_using">You’re now using v%1$s</string>
     <!-- All apps, the button or menu item that opens what's new. -->
     <string name="see_whats_new">See what’s new</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="switch_vertical_tabs">Switch to vertical tabs</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="switch_horizontal_tabs">Switch to horizontal tabs</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="collapse_tab_rail">Collapse vertical tab bar</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="expand_tab_rail">Expand vertical tab bar</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="tabs_on_top">Tabs on top</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="tabs_on_side">Tabs on the side</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="tab_position">Tab position</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="new_tab_group">New tab group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="add_new_tab_group">Add to new tab group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="add_to_group">Add to group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="remove_from_group">Remove from group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="collapse_tab_group">Collapse group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="expand_tab_group">Expand group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="rename_tab_group">Rename group…</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="change_group_color">Change color</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="ungroup_tabs">Ungroup</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="close_tab_group">Close group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="open_in_group">Open in group</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="tab_group_name">Group name</string>
+    <!-- All apps, tab layout and groups. -->
+    <string name="resize_tab_rail">Resize vertical tab bar</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_teal">Teal</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_blue">Blue</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_purple">Purple</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_pink">Pink</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_red">Red</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_orange">Orange</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_yellow">Yellow</string>
+    <!-- All apps, tab group colour. -->
+    <string name="group_green">Green</string>
 </resources>

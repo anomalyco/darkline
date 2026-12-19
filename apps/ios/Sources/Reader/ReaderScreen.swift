@@ -18,6 +18,8 @@ struct ReaderScreen: View {
     /// they decide, with two or more goes Home keeping them; with their strip, a tab mutes its own
     /// sound.
     var tabs: WindowTabs?
+    /// Whether the window's tabs are in the strip on top (false: in the rail beside the pages).
+    var tabsOnTop = true
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -150,7 +152,7 @@ struct ReaderScreen: View {
             // Reading mode's flow lies over the pages, which keep their place under it.
             ZStack {
                 if let tabs {
-                    TabSurface(session: session, tabs: tabs, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, strip: (tabs.stripShown ? TabStrip.height : 0) + topRoom)
+                    TabSurface(session: session, tabs: tabs, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, strip: ((tabs.stripShown && tabsOnTop) ? TabStrip.height : 0) + topRoom)
                 } else {
                     PageSurface(session: session, dimmed: dimmed, fitPage: fitPage, showNotes: showNotes, top: topRoom)
                 }
@@ -581,6 +583,12 @@ struct ReaderScreen: View {
                 Text(Strings.fitPage).tag(true)
             } label: { EmptyView() }
                 .pickerStyle(.palette)
+            if regular, let tabs {
+                Button(tabs.strip.layout.vertical ? TabText.switchHorizontalTabs : TabText.switchVerticalTabs, systemImage: tabs.strip.layout.vertical ? "rectangle.split.2x1" : "rectangle.split.1x2") {
+                    tabs.setLayout(vertical: !tabs.strip.layout.vertical)
+                }
+                .accessibilityIdentifier("tab-layout-menu")
+            }
         } label: {
             Label(Strings.more, systemImage: "ellipsis")
         }

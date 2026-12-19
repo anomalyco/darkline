@@ -1,11 +1,12 @@
-//! Settings' pages besides Keyboard shortcuts: General, Appearance (theme colour, dark pages), Text
-//! recognition (Windows: its models), Troubleshooting (debug logs, the log file) and About.
+//! Settings' pages besides Keyboard shortcuts: General, Appearance (theme colour, tab position,
+//! dark pages), Text recognition (Windows: its models), Troubleshooting (debug logs, the log
+//! file) and About.
 
 use super::{Page, section, setting};
 use crate::app::App;
 use reader_i18n::t;
 use rune::{El, Tx, col, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch};
 use rune_theme_opencode::icons as ic;
 
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
@@ -111,7 +112,24 @@ fn general(s: &App, k: &Kit) -> El {
         .child(crate::edit::stamping::settings(s, k))
 }
 
-fn appearance(_: &App, k: &Kit) -> El {
+/// Tabs across the top or down the side, a choice that applies at once.
+fn tab_position(s: &App, k: &Kit) -> El {
+    let labels = [t::tabs_on_top(), t::tabs_on_side()];
+    let side = usize::from(s.tab_layout.vertical);
+    let control = SegmentedControl::new(&labels, Some(side))
+        .fit()
+        .label(t::tab_position())
+        .on_pick(|s: &mut App, i, _tx: &mut Tx| {
+            if (i == 1) != s.tab_layout.vertical {
+                crate::groups::toggle_vertical(s);
+            }
+        })
+        .build(k)
+        .key("tab-position");
+    setting(k, "tab-position", t::tab_position(), None, Some(control))
+}
+
+fn appearance(s: &App, k: &Kit) -> El {
     let dark = crate::tab::default_page_theme() == reader_core::PageTheme::Night;
     let switch = Switch::new(dark)
         .flat()
@@ -124,7 +142,7 @@ fn appearance(_: &App, k: &Kit) -> El {
         .build(crate::chrome::switch_kit(k.dark))
         .key("dark-pages-switch");
     let pages = setting(k, "dark-pages", t::dark_pages_default(), Some(t::mobile_dark_pages_about()), Some(switch));
-    section(k, "appearance", None, vec![crate::theme_color::setting(k), pages])
+    section(k, "appearance", None, vec![crate::theme_color::setting(k), tab_position(s, k), pages])
 }
 
 /// The settings file: where it is, Show, Import… and Export…, and under it what in the file is

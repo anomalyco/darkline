@@ -442,7 +442,10 @@ pub fn adopt(s: &mut App, i: usize, focused: bool) {
     // Next to the left pane's tab.
     if let (Some(from), Some(at)) = (s.tabs.iter().position(|t| t.id == id), s.tabs.iter().position(|t| t.id == left)) {
         let to = if from > at { at + 1 } else { at };
-        s.move_tab(from, to);
+        // Pairing views must not implicitly move a document into another course.
+        if s.tabs[from].group == s.tabs[at].group {
+            s.reorder_tab(from, to);
+        }
     }
     if focused {
         swap(s);
@@ -640,8 +643,9 @@ pub fn swap_sides(s: &mut App) {
     if let Some([Some(l), Some(r)]) = s.split.as_ref().map(|sp| sp.sides)
         && let (Some(li), Some(ri)) = (s.tabs.iter().position(|t| t.id == l), s.tabs.iter().position(|t| t.id == r))
         && ri < li
+        && s.tabs[ri].group == s.tabs[li].group
     {
-        s.move_tab(ri, li);
+        s.reorder_tab(ri, li);
     }
     arrange(s);
     s.mark_dirty();

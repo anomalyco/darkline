@@ -3,7 +3,8 @@
 //! on Android) and `tear`'s tablet_tabs suite drives.
 //!
 //! A step's reply is `{"effects": [...], "view": {...} | null}`. `view` (the strip: tabs with
-//! their titles, dots and speakers, the active tab, Recently Closed's count) is written only when
+//! their titles, dots, speakers and groups, the groups, the active tab, Recently Closed's count
+//! and the layout) is written only when
 //! the step changed it, so the most frequent event, a camera report, writes none of it; the saved
 //! form is written only when asked for, after a `persist` effect.
 //!

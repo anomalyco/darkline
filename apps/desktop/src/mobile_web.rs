@@ -17,6 +17,13 @@ export function mobileSelected() {
   return matchMedia('(pointer: coarse)').matches ||
     (navigator.maxTouchPoints > 0 && Math.min(innerWidth,innerHeight) <= 1024);
 }
+export function mobileTablet() {
+  try {
+    const touch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    const screenMin = Math.min(screen.width || innerWidth, screen.height || innerHeight);
+    return touch && screenMin >= 600;
+  } catch { return false; }
+}
 let probe, dirty = false, gestureInset = 0;
 let scheme, appearanceKey, darkPagesKey;
 export function mobileInit() {
@@ -50,6 +57,9 @@ export function mobileSetDarkPages(value) {
 }
 export function mobileWatch(wake) {
   scheme.addEventListener('change', wake);
+  window.addEventListener('resize', wake);
+  window.addEventListener('orientationchange', wake);
+  screen.orientation?.addEventListener('change', wake);
   window.visualViewport?.addEventListener('resize', wake);
   window.visualViewport?.addEventListener('scroll', wake);
 }
@@ -129,6 +139,8 @@ export async function mobileAction(kind,name,bytes,id,keys,exported,user) {
 extern "C" {
     #[wasm_bindgen(js_name=mobileSelected)]
     pub fn selected() -> bool;
+    #[wasm_bindgen(js_name=mobileTablet)]
+    fn tablet() -> bool;
     #[wasm_bindgen(js_name=mobileInit)]
     fn init_browser() -> bool;
     #[wasm_bindgen(js_name=mobileSystemDark)]
@@ -152,8 +164,8 @@ extern "C" {
 }
 
 enum ResultEvent {
-    File(String, Vec<u8>),
-    Saved(u64, u64),
+    File(String, Vec<u8>, Option<u64>),
+    Saved(u64, u64, Option<u64>),
     Failed(String),
     DriveFailed(u64, bool),
     SignFont(Vec<u8>),
@@ -169,6 +181,7 @@ struct Browser {
     recovery: recovery::Recovery,
     recents: recents::Store,
     appearance: Appearance,
+    tab_layout: reader_core::tabs::TabLayout,
     dark_pages_default: bool,
 }
 impl Host for Browser {
@@ -179,6 +192,9 @@ impl Host for Browser {
 fn init() -> Browser {
     crate::store::start();
     let mut reader = MobileView::new();
+    reader.set_tablet_hint(tablet());
+    let tab_layout = crate::store::state().get("tablet_tabs").unwrap_or(reader.tab_layout);
+    reader.tab_layout = tab_layout;
     reader.set_signatures(crate::store::signatures_load(None));
     reader.brand = brand::NAME.into();
     reader.set_system_dark(init_browser());
@@ -204,6 +220,7 @@ fn init() -> Browser {
         recovery: Default::default(),
         recents: Default::default(),
         appearance: chosen,
+        tab_layout,
         dark_pages_default,
     }
 }
@@ -225,7 +242,7 @@ fn view(b: &Browser, cx: &mut Cx<Browser>) -> El {
 fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     let s = &mut b.reader;
     let mut changed = false;
-    if let Ok(values) = <[f32; 4]>::try_from(insets(s.dirty()))
+    if let Ok(values) = <[f32; 4]>::try_from(insets(s.any_dirty()))
         && s.insets != values
     {
         s.insets = values;
@@ -233,6 +250,10 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     }
     if s.set_system_dark(system_dark()) {
         changed = true;
+    }
+    if s.tab_layout != b.tab_layout {
+        b.tab_layout = s.tab_layout;
+        let _ = crate::store::state().set("tablet_tabs", &b.tab_layout);
     }
     if s.appearance != b.appearance {
         b.appearance = s.appearance;
@@ -250,18 +271,23 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
         s.set_signatures(crate::store::signatures_load(None));
         changed = true;
     }
-    b.events.borrow_mut().extend(pwa::launched().into_iter().map(|(name, bytes)| ResultEvent::File(name, bytes)));
+    b.events.borrow_mut().extend(pwa::launched().into_iter().map(|(name, bytes)| ResultEvent::File(name, bytes, None)));
     for event in b.events.take() {
         changed = true;
         match event {
-            ResultEvent::File(name, bytes) => {
+            ResultEvent::File(name, bytes, group) => {
                 if let Err(e) = s.open_bytes(name, bytes) {
                     s.report(format!("Couldn’t open this PDF. {e}"));
+                } else if let (Some(id), Some(group)) = (s.active_tab_id(), group) {
+                    s.set_tab_group(id, Some(group));
+                    if s.tab_groups.iter().any(|g| g.id == group && g.collapsed) {
+                        s.toggle_tab_group(group);
+                    }
                 }
             }
-            ResultEvent::Saved(id, mark) => {
-                if s.document_key() == id {
-                    s.saved(mark);
+            ResultEvent::Saved(id, mark, group) => {
+                if s.ack_saved(id, mark) && let Some(group) = group {
+                    s.close_tab_group(group);
                 }
             }
             ResultEvent::Failed(e) => s.report(e),
@@ -274,7 +300,7 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
             ResultEvent::SignImage(name, bytes) => s.set_sign_image(name, bytes),
         }
     }
-    while let Some(request) = s.take_request() {
+    while let Some((request, group)) = s.take_group_request() {
         let saving = s.saving_request(&request);
         let sign_image = matches!(&request, Request::SignImage);
         let (kind, name, bytes) = match request {
@@ -332,9 +358,9 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
                     let a = js_sys::Array::from(&v);
                     let name = a.get(0).as_string().unwrap_or_default();
                     let bytes = js_sys::Uint8Array::new(&a.get(1)).to_vec();
-                    if sign_image { ResultEvent::SignImage(name, bytes) } else { ResultEvent::File(name, bytes) }
+                    if sign_image { ResultEvent::SignImage(name, bytes) } else { ResultEvent::File(name, bytes, group) }
                 }
-                Ok(v) if saving && v.as_bool() == Some(true) => ResultEvent::Saved(document, mark),
+                Ok(v) if saving && v.as_bool() == Some(true) => ResultEvent::Saved(document, mark, group),
                 Ok(_) => return,
                 Err(_) if matches!(kind, "drive" | "upload") => ResultEvent::DriveFailed(document, saving),
                 Err(e) => ResultEvent::Failed(pwa::string(&e, "message").unwrap_or_else(|| "Couldn’t complete this action. Try again.".into())),

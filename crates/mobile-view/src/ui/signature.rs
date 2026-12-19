@@ -16,9 +16,9 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let centered = sheet_centered(w, h);
-        let width = sheet_width(w, h, s.insets);
+        let width = sheet_width(w, h, s.view_insets());
         let x = left + (w - left - right - width) / 2.;
         let creating = s.sign.creating || s.sign.kept.is_empty();
         let title = if creating { t::mobile_sign_new() } else { t::mobile_signatures() };

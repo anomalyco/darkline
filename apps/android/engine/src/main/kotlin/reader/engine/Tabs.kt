@@ -53,6 +53,15 @@ class Tabs(saved: String? = null) : Closeable {
         object Background : Event("background")
         object Memory : Event("memory")
         object Leave : Event("leave")
+        /** A group with [name] and colour [color] (0..7), holding tab [id]. */
+        class NewGroup(val id: Long, val name: String, val color: Int) : Event("new_group")
+        /** Puts tab [id] in group [group], or out of any group (null). */
+        class SetGroup(val id: Long, val group: Long?) : Event("set_group")
+        class EditGroup(val group: Long, val name: String, val color: Int, val collapsed: Boolean) : Event("edit_group")
+        class Ungroup(val group: Long) : Event("ungroup")
+        class CloseGroup(val group: Long) : Event("close_group")
+        class MoveGroup(val group: Long, val to: Int) : Event("move_group")
+        class Layout(val vertical: Boolean, val width: Float, val pinned: Boolean) : Event("layout")
 
         internal fun json(): String {
             val o = JSONObject().put("type", type)
@@ -74,6 +83,16 @@ class Tabs(saved: String? = null) : Closeable {
                 is Gone -> o.put("id", id)
                 is Playing -> o.put("id", id).put("playing", playing)
                 is Mute -> o.put("id", id).put("muted", muted)
+                is NewGroup -> o.put("id", id).put("name", name).put("color", color)
+                is SetGroup -> {
+                    o.put("id", id)
+                    if (group == null) o.put("group", JSONObject.NULL) else o.put("group", group)
+                }
+                is EditGroup -> o.put("group", group).put("name", name).put("color", color).put("collapsed", collapsed)
+                is Ungroup -> o.put("group", group)
+                is CloseGroup -> o.put("group", group)
+                is MoveGroup -> o.put("group", group).put("to", to.coerceAtLeast(0))
+                is Layout -> o.put("vertical", vertical).put("width", width.toDouble()).put("pinned", pinned)
                 Start, Reopen, Silence, Background, Memory, Leave -> {}
             }
             return o.toString()
@@ -123,11 +142,17 @@ class Tabs(saved: String? = null) : Closeable {
 
     enum class Audio { PLAYING, MUTED }
 
-    /** A tab as the strip shows it; [audio] null: no speaker. */
-    class Row(val id: Long, val title: String, val edited: Boolean, val audio: Audio?)
+    /** A tab as the strip shows it; [audio] null: no speaker; [group] its group's id, if any. */
+    class Row(val id: Long, val title: String, val edited: Boolean, val audio: Audio?, val group: Long? = null)
+
+    /** A named, coloured group (colour 0..7 in the palette); collapsed hides its tabs in the rail. */
+    class Group(val id: Long, val name: String, val color: Int, val collapsed: Boolean)
+
+    /** The tab chrome's layout: vertical rail or top strip, rail width in dp, pinned (expanded) or collapsed. */
+    data class Layout(val vertical: Boolean = false, val width: Float = 240f, val pinned: Boolean = true)
 
     /** What the strip shows; [closed]: Recently Closed's count. */
-    class View(val tabs: List<Row>, val active: Long?, val closed: Int)
+    class View(val tabs: List<Row>, val active: Long?, val closed: Int, val groups: List<Group> = emptyList(), val layout: Layout = Layout())
 
     /** [view] is null when nothing the strip shows changed. */
     class Reply(val effects: List<Effect>, val view: View?, val others: List<Other> = emptyList())
@@ -152,24 +177,36 @@ class Tabs(saved: String? = null) : Closeable {
     private fun parse(o: JSONObject): Pair<List<Effect>, View?> {
         val fx = o.getJSONArray("effects")
         val effects = (0 until fx.length()).mapNotNull { Effect.of(fx.getJSONObject(it)) }
-        val view = o.optJSONObject("view")?.let { v ->
-            val rows = v.getJSONArray("tabs")
-            View(
-                (0 until rows.length()).map { i ->
-                    val r = rows.getJSONObject(i)
-                    val audio = when (r.optString("audio")) {
-                        "playing" -> Audio.PLAYING
-                        "muted" -> Audio.MUTED
-                        else -> null
-                    }
-                    Row(r.getLong("id"), r.getString("title"), r.getBoolean("edited"), audio)
-                },
-                if (v.isNull("active")) null else v.getLong("active"),
-                v.getInt("closed"),
-            )
-        }
-        return effects to view
+        return effects to o.optJSONObject("view")?.let(::viewOf)
     }
+
+    private fun viewOf(v: JSONObject): View {
+        val rows = v.getJSONArray("tabs")
+        val tabs = (0 until rows.length()).map { i ->
+            val r = rows.getJSONObject(i)
+            val audio = when (r.optString("audio")) {
+                "playing" -> Audio.PLAYING
+                "muted" -> Audio.MUTED
+                else -> null
+            }
+            val group = if (r.has("group") && !r.isNull("group")) r.getLong("group") else null
+            Row(r.getLong("id"), r.getString("title"), r.getBoolean("edited"), audio, group)
+        }
+        val groups = v.optJSONArray("groups")?.let { a ->
+            (0 until a.length()).map { i ->
+                val g = a.getJSONObject(i)
+                Group(g.getLong("id"), g.optString("name"), g.optInt("color").coerceIn(0, 7), g.optBoolean("collapsed"))
+            }
+        } ?: emptyList()
+        val layout = v.optJSONObject("layout")?.let(::layoutOf) ?: Layout()
+        return View(tabs, if (v.isNull("active")) null else v.getLong("active"), v.optInt("closed"), groups, layout)
+    }
+
+    private fun layoutOf(o: JSONObject) = Layout(
+        vertical = o.optBoolean("vertical", false),
+        width = o.optDouble("width", 240.0).toFloat().coerceIn(180f, 420f),
+        pinned = o.optBoolean("pinned", true),
+    )
 
     /** The tabs to save (preferences), after a [Effect.Persist]. */
     fun saved(): String? = Native.tabsSaved(handle)
@@ -183,9 +220,17 @@ class Tabs(saved: String? = null) : Closeable {
         val list = o.optJSONArray("tabs") ?: return null
         val rows = (0 until list.length()).map { i ->
             val t = list.getJSONObject(i)
-            Row(t.getLong("id"), t.getString("title"), t.getBoolean("edited"), null)
+            val group = if (t.has("group") && !t.isNull("group")) t.getLong("group") else null
+            Row(t.getLong("id"), t.getString("title"), t.getBoolean("edited"), null, group)
         }
-        return View(rows, if (o.isNull("active")) null else o.getLong("active"), o.optJSONArray("closed")?.length() ?: 0)
+        val groups = o.optJSONArray("groups")?.let { a ->
+            (0 until a.length()).map { i ->
+                val g = a.getJSONObject(i)
+                Group(g.getLong("id"), g.optString("name"), g.optInt("color").coerceIn(0, 7), g.optBoolean("collapsed"))
+            }
+        } ?: emptyList()
+        val layout = o.optJSONObject("layout")?.let(::layoutOf) ?: Layout()
+        return View(rows, if (o.isNull("active")) null else o.getLong("active"), o.optJSONArray("closed")?.length() ?: 0, groups, layout)
     }
 
     /** A tab on Recently Closed: what [Event.Open] takes to bring it back. */

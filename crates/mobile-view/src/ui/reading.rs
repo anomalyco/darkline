@@ -52,8 +52,10 @@ impl<H: Host> Ui<'_, H> {
             f
         };
         let [w, h] = s.viewport;
-        let top_pad = if s.chrome { 56. + s.insets[0] } else { 12. + s.insets[0] };
-        let bottom_pad = if s.chrome { 80. + s.insets[2] } else { 24. + s.insets[2] };
+        let toolbar = if s.viewport[1] < 440. { 48. } else { 56. };
+        let tabs = if s.horizontal_tabs() { 48. } else { 0. };
+        let top_pad = s.view_insets()[0] + if s.chrome { toolbar + tabs } else { 12. };
+        let bottom_pad = if s.chrome { 80. + s.view_insets()[2] } else { 24. + s.view_insets()[2] };
         let mut page = col()
             .key(format!("reflow-{}", s.page()))
             .size(w, h)
@@ -68,7 +70,7 @@ impl<H: Host> Ui<'_, H> {
             .child(el().h(top_pad));
         // A comfortable line: about 36 ems, at most 680 points, centred with 18 points at the sides.
         let measure = (em * 36.).min(680.).round().max(1.);
-        let width = (w - s.insets[1] - s.insets[3] - 36.).clamp(1., measure);
+        let width = (w - s.view_insets()[1] - s.view_insets()[3] - 36.).clamp(1., measure);
         let mut content = col().w(width).max_w(width).shrink().min_w(0.);
         let mut empty = true;
         if let Some(ReadingPage { id, page: p, blocks, .. }) = &s.flow

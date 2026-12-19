@@ -57,16 +57,26 @@ fn score(query: &str, name: &str) -> Option<i32> {
     q.peek().is_none().then_some(score - name.len() as i32)
 }
 
-/// How well `q` matches `e`: its name or menu title, else its comma-separated keywords at a
-/// -150 penalty so title matches always outrank keyword hits.
-fn best(e: &Command, q: &str) -> Option<i32> {
-    let names = [e.name().as_str(), e.title().trim_end_matches('…')].map(str::to_lowercase);
+/// How well `q` matches `e`'s `name` and menu `title`: its name or menu title, else its
+/// comma-separated keywords at a -150 penalty so title matches always outrank keyword hits.
+fn best_in(e: &Command, q: &str, name: &str, title: &str) -> Option<i32> {
+    let names = [name, title.trim_end_matches('…')].map(str::to_lowercase);
     let titles = names.iter().filter_map(|n| score(q, n));
     let keywords = e.keywords().into_iter().flat_map(|k| k.split(',')).filter_map(|k| {
         let k = k.trim().to_lowercase();
         (!k.is_empty()).then(|| score(q, &k).map(|s| s - 150)).flatten()
     });
     titles.chain(keywords).max()
+}
+
+#[cfg(test)]
+fn best(e: &Command, q: &str) -> Option<i32> {
+    best_in(e, q, &e.name(), e.title())
+}
+
+fn best_for(s: &App, e: &Command, q: &str) -> Option<i32> {
+    let name = e.name_for(s);
+    best_in(e, q, &name, e.title_for(s))
 }
 
 /// The commands the query lists, best first (in the table's order with no query).
@@ -76,7 +86,7 @@ fn listed(s: &App) -> Vec<&'static Command> {
     if q.is_empty() {
         return all.collect();
     }
-    let mut hits: Vec<(i32, &'static Command)> = all.filter_map(|e| best(e, &q).map(|n| (n, e))).collect();
+    let mut hits: Vec<(i32, &'static Command)> = all.filter_map(|e| best_for(s, e, &q).map(|n| (n, e))).collect();
     hits.sort_by_key(|h| -h.0);
     hits.into_iter().map(|h| h.1).collect()
 }
@@ -151,10 +161,11 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
         } else {
             e.tool.map_or_else(|| el().size(16.0, 16.0), |(_, g)| icon(g, 16.0).color(c.icon_base))
         };
+        let name = e.name_for(s);
         let r = row()
             .key(format!("cmd-{}", e.id()))
             .role("option")
-            .label(e.name())
+            .label(name.clone())
             .w_full()
             .h(32.0)
             .px(10.0)
@@ -162,7 +173,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
             .center_y()
             .radius(k.radius.md)
             .child(glyph)
-            .child(text(e.name()).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(text(name).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(e.group()).font(k.ty.small).color(c.text_faint))
             .child(text(keys).font(k.ty.small.features(crate::chrome::TNUM)).color(c.text_muted).w(keys_w).align(rune::Align::End))
             .on_press(move |s: &mut App, tx: &mut Tx| run(s, e, tx));

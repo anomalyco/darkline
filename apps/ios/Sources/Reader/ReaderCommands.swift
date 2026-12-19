@@ -82,7 +82,7 @@ struct ReaderCommands: Commands {
         CommandGroup(before: .toolbar) {
             if let tabs {
                 Section {
-                    Button(Strings.newTab) { tabs.picking = true }
+                    Button(Strings.newTab) { tabs.pickDocument() }
                         .keyboardShortcut("t")
                     Button(Strings.closeTab) { tabs.closeActive() }
                         .keyboardShortcut("w")
@@ -103,6 +103,17 @@ struct ReaderCommands: Commands {
                     }
                     Button(Strings.showLastTab) { tabs.nth(8) }
                         .keyboardShortcut("9")
+                }
+                Section {
+                    Button(tabs.strip.layout.vertical ? TabText.switchHorizontalTabs : TabText.switchVerticalTabs) {
+                        tabs.setLayout(vertical: !tabs.strip.layout.vertical)
+                    }
+                    Button(tabs.strip.layout.pinned ? TabText.collapseTabRail : TabText.expandTabRail) {
+                        tabs.setLayout(pinned: !tabs.strip.layout.pinned)
+                    }
+                    Button(TabText.newTabGroup) {
+                        if let id = tabs.strip.active ?? tabs.strip.tabs.first?.id { tabs.newGroup(id) }
+                    }
                 }
             }
         }

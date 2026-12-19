@@ -159,10 +159,17 @@ impl Open {
             return false;
         }
         let pick = o.pick.clone();
-        s.own_menu = None;
+        closed(s);
         pick(s, id, tx);
         true
     }
+}
+
+/// The menu gone, picked from or dismissed. A rail that peeked open for it folds: the menu's
+/// block read as the pointer leaving, and Rune reports the pointer over the rail again if it is.
+fn closed(s: &mut App) {
+    s.own_menu = None;
+    s.rail.peek = false;
 }
 
 /// Opens `rows` at `at`, `pick` running with the picked item's id (the menu closed first).
@@ -209,7 +216,7 @@ pub fn layer(s: &App, k: &Kit, under: Option<[f32; 4]>, window_w: Option<f32>, l
             None => return,
         },
     };
-    let mut m = Menu::new("own-menu").label(o.label.clone()).open(true).min_width(200.0).at(x, y).on_close(|s: &mut App| s.own_menu = None);
+    let mut m = Menu::new("own-menu").label(o.label.clone()).open(true).min_width(200.0).at(x, y).on_close(closed);
     if window_w.is_some_and(|w| w < IN_PLACE_BELOW) {
         // The submenu open (`o.sub`, from the top) in the menu's place, under its parent's name.
         let (mut rows, mut parent) = (&o.rows, None);
@@ -311,7 +318,7 @@ fn base(it: &Item, pad: bool) -> MenuItem {
 fn leaf(it: &Item, pad: bool, pick: &Pick) -> MenuItem {
     let (id, pick) = (it.id.clone(), pick.clone());
     base(it, pad).on_select_tx(move |s: &mut App, tx: &mut Tx| {
-        s.own_menu = None;
+        closed(s);
         pick(s, &id, tx);
     })
 }

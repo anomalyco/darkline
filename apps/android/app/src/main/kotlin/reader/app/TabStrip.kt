@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -53,6 +54,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -71,7 +73,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import reader.app.ui.LocalTokens
 import reader.app.ui.Menu
-import reader.app.ui.MenuDivider
 import reader.app.ui.MenuRow
 import reader.engine.Tabs
 
@@ -81,7 +82,13 @@ import reader.engine.Tabs
  * the tab before it up to 150 ms (DESIGN: no flash of placeholders). The last tab closed (or gone): [onEmpty].
  */
 @Composable
-internal fun TabbedReader(tabs: ReaderTabs, onNew: () -> Unit, onEmpty: () -> Unit, reader: @Composable (ReaderModel, strip: (@Composable () -> Unit)?) -> Unit) {
+internal fun TabbedReader(
+    tabs: ReaderTabs,
+    onNew: () -> Unit,
+    onOpenInGroup: (Long) -> Unit,
+    onEmpty: () -> Unit,
+    reader: @Composable (ReaderModel, strip: (@Composable () -> Unit)?, rail: (@Composable () -> Unit)?) -> Unit,
+) {
     val empty = tabs.strip?.tabs?.isEmpty() == true
     LaunchedEffect(empty) { if (empty) onEmpty() }
     val states = rememberSaveableStateHolder()
@@ -101,9 +108,39 @@ internal fun TabbedReader(tabs: ReaderTabs, onNew: () -> Unit, onEmpty: () -> Un
     }
     val id = (drawn?.takeIf { tabs.model(it) != null } ?: want) ?: return
     val m = tabs.model(id) ?: return
-    val strip: (@Composable () -> Unit)? = if (view != null && view.tabs.size >= 2) ({ TabStrip(tabs, view, onNew) }) else null
-    SideEffect { kept += id }
-    key(id) { states.SaveableStateProvider(id) { reader(m, strip) } }
+    val stripView = view?.takeIf { it.tabs.size >= 2 }
+    var previewWidth by remember { mutableStateOf<Float?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Adaptive: the vertical rail only in a tablet landscape window at least 840 dp wide and wider than tall;
+        // everywhere else the strip stays on top.
+        val railShown = stripView != null && stripView.layout.vertical && maxWidth >= 840.dp && maxWidth > maxHeight
+        val strip: (@Composable () -> Unit)? = stripView?.let { v ->
+            if (railShown) null else ({
+                TabStrip(tabs, v, onNew, onOpenInGroup)
+            })
+        }
+        val rail: (@Composable () -> Unit)? = stripView?.let { v ->
+            if (!railShown) null else ({
+                val width = previewWidth ?: v.layout.width
+                VerticalTabRail(
+                    tabs = tabs,
+                    view = v,
+                    width = width,
+                    onWidthPreview = { previewWidth = it },
+                    onWidthCommit = { w ->
+                        previewWidth = null
+                        val layout = tabs.strip?.layout ?: v.layout
+                        tabs.layout(layout.vertical, w, layout.pinned)
+                    },
+                    onNew = onNew,
+                    onOpenInGroup = onOpenInGroup,
+                )
+            })
+        }
+        LaunchedEffect(railShown) { if (!railShown) previewWidth = null }
+        SideEffect { kept += id }
+        key(id) { states.SaveableStateProvider(id) { reader(m, strip, rail) } }
+    }
     tabs.asking?.let { a ->
         val asked = tabs.model(a) ?: return@let
         val edits by asked.edits.collectAsStateWithLifecycle()
@@ -144,14 +181,16 @@ private val SEPARATOR = 20.dp
  * move it. Nothing animates but the tab being dragged.
  */
 @Composable
-internal fun TabStrip(tabs: ReaderTabs, view: Tabs.View, onNew: () -> Unit) {
+internal fun TabStrip(tabs: ReaderTabs, view: Tabs.View, onNew: () -> Unit, onOpenInGroup: (Long) -> Unit) {
     val t = LocalTokens.current
     val n = view.tabs.size
+    val groups = view.groups.associateBy { it.id }
     Column(Modifier.fillMaxWidth().height(STRIP).background(t.bgBase)) {
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             // The active tab keeps room for its title beside its × (ROOMY), however narrow the others get.
-            val overflow = TAB_MIN * (n - 1) + ROOMY > maxWidth - BUTTON
-            val room = maxWidth - BUTTON - if (overflow) BUTTON else 0.dp
+            // New tab and the tab-layout switch always sit at the end; All tabs joins them when they overflow.
+            val overflow = TAB_MIN * (n - 1) + ROOMY > maxWidth - BUTTON * 2
+            val room = maxWidth - BUTTON * 2 - if (overflow) BUTTON else 0.dp
             val shared = room / n.coerceAtLeast(1)
             val width = if (shared >= ROOMY) min(shared, TAB_MAX) else max((room - ROOMY) / (n - 1).coerceAtLeast(1), TAB_MIN)
             val wide = max(width, ROOMY)
@@ -175,10 +214,11 @@ internal fun TabStrip(tabs: ReaderTabs, view: Tabs.View, onNew: () -> Unit) {
                         // A separator before each tab where neither it nor the one before is active (the desktop's
                         // strip): many narrow tabs still read as tabs.
                         val apart = i > 0 && row.id != view.active && view.tabs[i - 1].id != view.active
-                        key(row.id) { Tab(tabs, row, i, n, row.id == view.active, if (row.id == view.active) wide else width, width, apart) }
+                        key(row.id) { Tab(tabs, view, row, i, n, row.id == view.active, if (row.id == view.active) wide else width, width, apart, row.group?.let { groups[it] }, onOpenInGroup) }
                     }
                 }
                 if (overflow) AllTabs(tabs, view)
+                LayoutButton(tabs, view.layout)
                 NewTab(tabs, view.closed > 0, onNew)
             }
         }
@@ -188,7 +228,7 @@ internal fun TabStrip(tabs: ReaderTabs, view: Tabs.View, onNew: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Tab(tabs: ReaderTabs, row: Tabs.Row, index: Int, count: Int, active: Boolean, width: Dp, step: Dp, apart: Boolean) {
+private fun Tab(tabs: ReaderTabs, view: Tabs.View, row: Tabs.Row, index: Int, count: Int, active: Boolean, width: Dp, step: Dp, apart: Boolean, group: Tabs.Group?, onOpenInGroup: (Long) -> Unit) {
     val t = LocalTokens.current
     var menu by remember { mutableStateOf(false) }
     // A drag after touch and hold: the tab follows the finger, and takes a neighbour's place past its middle.
@@ -271,6 +311,7 @@ private fun Tab(tabs: ReaderTabs, row: Tabs.Row, index: Int, count: Int, active:
             Modifier.fillMaxWidth().fillMaxHeight().clip(CircleShape).background(if (active) t.layer02 else t.bgBase).padding(start = 4.dp, end = if (active) 0.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (group != null) Box(Modifier.padding(start = 4.dp, end = 4.dp).size(8.dp).clip(CircleShape).background(groupColor(group.color)))
             // The document, or the speaker while it plays or is muted: a tap mutes or unmutes the tab. A narrow tab
             // keeps its room for the title.
             when (row.audio) {
@@ -291,25 +332,21 @@ private fun Tab(tabs: ReaderTabs, row: Tabs.Row, index: Int, count: Int, active:
                 }
             }
         }
-        Menu(menu, onDismissRequest = { menu = false }) {
-            if (hasAudio) {
-                MenuRow(if (muted) R.drawable.ic_r_volume_up else R.drawable.ic_r_volume_off, mute) {
-                    menu = false
-                    tabs.mute(row.id, !muted)
-                }
-                MenuDivider()
-            }
-            MenuRow(R.drawable.ic_close, close) {
-                menu = false
-                tabs.close(row.id)
-            }
-            if (count > 1) {
-                MenuRow(R.drawable.ic_close, stringResource(R.string.close_other_tabs)) {
-                    menu = false
-                    tabs.closeOthers(row.id)
-                }
-            }
-        }
+        TabMenu(menu, onDismissRequest = { menu = false }, tabs = tabs, view = view, row = row, index = index, count = count, onOpenInGroup = onOpenInGroup)
+    }
+}
+
+/** Switch between the strip on top and the vertical rail (the rail itself when there is room). */
+@Composable
+private fun LayoutButton(tabs: ReaderTabs, layout: Tabs.Layout) {
+    val t = LocalTokens.current
+    val label = stringResource(if (layout.vertical) R.string.switch_horizontal_tabs else R.string.switch_vertical_tabs)
+    Box(
+        Modifier.size(BUTTON).clip(CircleShape).clickable(role = Role.Button) { tabs.layout(!layout.vertical, layout.width, layout.pinned) }
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(R.drawable.ic_sidebar), null, Modifier.size(22.dp), tint = t.icon)
     }
 }
 
@@ -339,7 +376,7 @@ private fun AllTabs(tabs: ReaderTabs, view: Tabs.View) {
 /** + : a document in a new tab; touch and hold: Recently Closed, the newest first. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NewTab(tabs: ReaderTabs, closed: Boolean, onNew: () -> Unit) {
+internal fun NewTab(tabs: ReaderTabs, closed: Boolean, onNew: () -> Unit) {
     val t = LocalTokens.current
     var recent by remember { mutableStateOf<List<Tabs.ClosedTab>?>(null) }
     val label = stringResource(R.string.recently_closed)
