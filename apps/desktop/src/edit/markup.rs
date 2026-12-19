@@ -23,7 +23,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use rune_theme_opencode::icons as ic;
 
 /// What the pointer is over with nothing armed: an annotation a drag moves, a picked text box's
-/// left or right edge (its width), or neither.
+/// left or right edge (its width) or a picked text mark's start or end, or neither.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
     Nothing,
@@ -80,6 +80,9 @@ const BOX_SIZE: f64 = 12.0;
 /// How near a picked text box's left or right edge a press takes the edge (its width), in view
 /// points.
 const EDGE_GRAB: f32 = 5.0;
+/// How near a picked text mark's start or end handle a press takes it, in view points: its knob
+/// is 10 across, past the line's top or bottom.
+const END_GRAB: f32 = 9.0;
 
 pub struct State {
     pub tool: Tool,
@@ -105,6 +108,9 @@ pub struct State {
     /// A picked text box's left (false) or right edge being dragged: which, and the box's
     /// rectangle as it goes.
     sizing: Option<(bool, [f64; 4])>,
+    /// A picked text mark's start or end being dragged: the caret its other end stays at, and its
+    /// lines as they'd be (page space; empty until the pointer moves onto text).
+    stretch: Option<(usize, Vec<[f64; 4]>)>,
     /// A text box being placed: its page, where the press was, and where the pointer is.
     boxing: Option<(usize, [f64; 2], [f64; 2])>,
     /// The size of a new text box (one of `SIZES`), and the size presets are showing.
@@ -139,6 +145,7 @@ impl Default for State {
             picked: None,
             moving: None,
             sizing: None,
+            stretch: None,
             boxing: None,
             size: BOX_SIZE,
             size_open: false,
@@ -295,13 +302,50 @@ fn selection_rects(s: &App) -> Vec<(usize, Vec<[f64; 4]>)> {
     for p in a.page..=b.page.min(doc.page_count().saturating_sub(1)) {
         let Ok(tp) = doc.text_page(p) else { continue };
         if let Some(r) = sel.page_range(p, tp.chars.len()) {
-            let rects: Vec<[f64; 4]> = tp.range_rects(r).iter().filter(|r| r.width() > 0.5).map(|r| [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64]).collect();
+            let rects = line_rects(&tp, r);
             if !rects.is_empty() {
                 out.push((p, rects));
             }
         }
     }
     out
+}
+
+/// Caret range `r`'s line rectangles (page space), as a text mark takes them.
+fn line_rects(tp: &reader_core::TextPage, r: std::ops::Range<usize>) -> Vec<[f64; 4]> {
+    tp.range_rects(r).iter().filter(|r| r.width() > 0.5).map(|r| [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64]).collect()
+}
+
+/// A text mark's lines.
+fn mark_lines(m: &Markup) -> Option<&Vec<[f64; 4]>> {
+    match &m.shape {
+        Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) if !rs.is_empty() => Some(rs),
+        _ => None,
+    }
+}
+
+/// The end of the picked text mark on `page` whose handle is under `pt`, with nothing armed: its
+/// lines and which end (false its start, at its first line's left; true its end, at its last
+/// line's right).
+fn mark_end(s: &App, page: usize, pt: [f64; 2]) -> Option<(Vec<[f64; 4]>, bool)> {
+    if s.edit.mk.tool != Tool::Select {
+        return None;
+    }
+    let (_, a) = picked_annot(s).filter(|(p, _)| *p == page)?;
+    let rs = mark_lines(a.markup.as_ref()?)?.clone();
+    let grab = (END_GRAB / s.tab()?.view.layout.zoom) as f64;
+    let near = |x: f64, r: [f64; 4]| (pt[0] - x).abs() <= grab && pt[1] >= r[1] - grab && pt[1] <= r[3] + grab;
+    let (first, last) = (rs[0], rs[rs.len() - 1]);
+    let end = if near(last[2], last) { true } else if near(first[0], first) { false } else { return None };
+    Some((rs, end))
+}
+
+/// The picked text mark's lines from caret `anchor` to the caret nearest `pt` (page space), as
+/// a selection between them would mark; none off text.
+fn stretched(s: &App, page: usize, anchor: usize, pt: [f64; 2]) -> Option<Vec<[f64; 4]>> {
+    let tp = s.tab()?.doc.as_ref()?.text_page(page).ok()?;
+    let c = tp.caret_at(Point::new(pt[0] as f32, pt[1] as f32));
+    Some(line_rects(&tp, anchor.min(c)..anchor.max(c))).filter(|rs| !rs.is_empty())
 }
 
 fn clear_selection(s: &mut App) {
@@ -664,6 +708,16 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
                     s.edit.mk.sizing = None;
                     return true;
                 }
+                // A picked text mark's start or end: the other end stays, at the caret just inside
+                // it (before its first character, after its last).
+                if let Some((rs, end)) = mark_end(s, page, pt)
+                    && let Some(tp) = s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| d.text_page(page).ok())
+                {
+                    let (r, x) = if end { (rs[0], rs[0][0] + 0.1) } else { (rs[rs.len() - 1], rs[rs.len() - 1][2] - 0.1) };
+                    let anchor = tp.caret_at(Point::new(x as f32, ((r[1] + r[3]) / 2.0) as f32));
+                    s.edit.mk.stretch = Some((anchor, Vec::new()));
+                    return true;
+                }
                 // A picked text box's left or right edge: its width.
                 if let Some((p, r, side)) = text_box_edge(s, page, pt) {
                     s.edit.mk.picked = Some((p, r.0));
@@ -680,6 +734,14 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
                     s.edit.mk.picked = None;
                 }
                 movable
+            }
+            Phase::Move if s.edit.mk.stretch.is_some() => {
+                if let Some((anchor, _)) = s.edit.mk.stretch
+                    && let Some(rs) = stretched(s, page, anchor, pt)
+                {
+                    s.edit.mk.stretch = Some((anchor, rs));
+                }
+                true
             }
             Phase::Move if s.edit.mk.sizing.is_some() => {
                 if let (Some((side, r)), Some((_, a))) = (s.edit.mk.sizing, picked_annot(s)) {
@@ -703,6 +765,21 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool) -> bool {
                 }
                 None => false,
             },
+            Phase::Up if s.edit.mk.stretch.is_some() => {
+                if let Some((_, rs)) = s.edit.mk.stretch.take()
+                    && let Some((page, a)) = picked_annot(s)
+                    && let Some(m) = a.markup
+                    && mark_lines(&m).is_some_and(|old| !rs.is_empty() && *old != rs)
+                {
+                    let shape = match m.shape {
+                        Shape::Underline(_) => Shape::Underline(rs),
+                        Shape::StrikeOut(_) => Shape::StrikeOut(rs),
+                        _ => Shape::Highlight(rs),
+                    };
+                    super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { shape, ..m }, date: annots::stamp().1 });
+                }
+                true
+            }
             Phase::Up if s.edit.mk.sizing.is_some() => {
                 // The text wraps at the new width; the box is as tall as its lines then.
                 if let (Some((_, r)), Some((page, a))) = (s.edit.mk.sizing.take(), picked_annot(s))
@@ -837,7 +914,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     let t = mk.tool;
     if t == Tool::Select && !super::text_box::typing(s) {
         // What's picked, or could be, moves where it's dragged; a text box's edges set its width.
-        if mk.sizing.is_some() {
+        if mk.sizing.is_some() || mk.stretch.is_some() {
             return Some(Cursor::ResizeEw);
         }
         if mk.moving.is_some() {
@@ -868,7 +945,7 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
         let l = &tab.view.layout;
         let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
-        if text_box_edge(s, page, pt).is_some() {
+        if text_box_edge(s, page, pt).is_some() || mark_end(s, page, pt).is_some() {
             return Some(Hover::Edge);
         }
         hit(s, page, pt).filter(|a| !a.text_mark()).map(|_| Hover::Movable)
@@ -1435,6 +1512,12 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 e = super::text_box::draw(e, "text-box-moved", &d, under.as_deref());
             }
         }
+        // A text mark, with nothing armed: its start's and end's handles, and its lines as they'd
+        // be while one is dragged.
+        let lines = a.markup.as_ref().and_then(mark_lines).filter(|_| mk.tool == Tool::Select).map(|rs| mk.stretch.as_ref().map(|(_, n)| n).filter(|n| !n.is_empty()).unwrap_or(rs));
+        if let Some(ls) = lines {
+            r = ls.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, l| [b[0].min(l[0]), b[1].min(l[1]), b[2].max(l[2]), b[3].max(l[3])]);
+        }
         let (x0, y0) = (r[0] as f32 * z - 2.0, r[1] as f32 * z - 2.0);
         let (rw, rh) = ((r[2] - r[0]) as f32 * z + 4.0, (r[3] - r[1]) as f32 * z + 4.0);
         // A note is its marker, of one size at any zoom, ringed there (`notes::layer`), its
@@ -1456,6 +1539,14 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         if !marker {
             e = e.child(el().key("markup-note-trigger").absolute(x0, y0).size(rw, rh).radius(2.0).border(1.5, k.c.border_focus));
         }
+        if let Some(ls) = lines {
+            if mk.stretch.as_ref().is_some_and(|(_, n)| !n.is_empty()) {
+                for l in ls {
+                    e = e.child(el().absolute(l[0] as f32 * z, l[1] as f32 * z).size((l[2] - l[0]) as f32 * z, (l[3] - l[1]) as f32 * z).fill(Color { a: 0.25, ..k.c.border_focus }));
+                }
+            }
+            e = mark_handles(e, ls[0], ls[ls.len() - 1], z, k);
+        }
         if text_box.is_some() {
             for (side, x) in [("left", x0), ("right", x0 + rw)] {
                 e = e.child(el().key(format!("text-box-{side}")).absolute(x - 3.5, y0 + rh / 2.0 - 3.5).size(7.0, 7.0).radius(3.5).fill(k.c.bg_base).border(1.5, k.c.border_focus));
@@ -1465,6 +1556,19 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     // What an agent is working on, over everything on the page but the strips.
     e = crate::agents::view::pointers(s, i, z, paper, e);
     e = crate::reading::view::page_mark(s, i, z, k, e);
+    e
+}
+
+/// A text mark's handles: a bar down its first line's left with a knob on top, and down its last
+/// line's right with a knob below, each dragged to move that end.
+fn mark_handles(mut e: El, first: [f64; 4], last: [f64; 4], z: f32, k: &Kit) -> El {
+    const KNOB: f32 = 10.0;
+    for (key, r, x, top) in [("mark-start", first, first[0], true), ("mark-end", last, last[2], false)] {
+        let (x, y0, y1) = (x as f32 * z, r[1] as f32 * z, r[3] as f32 * z);
+        let ky = if top { y0 - KNOB + 1.0 } else { y1 - 1.0 };
+        e = e.child(el().key(format!("{key}-bar")).absolute(x - 1.0, y0).size(2.0, y1 - y0).fill(k.c.border_focus));
+        e = e.child(el().key(key).absolute(x - KNOB / 2.0, ky).size(KNOB, KNOB).radius(KNOB / 2.0).fill(k.c.bg_base).border(2.0, k.c.border_focus));
+    }
     e
 }
 
