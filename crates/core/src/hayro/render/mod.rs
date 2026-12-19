@@ -173,6 +173,8 @@ pub(crate) struct Renderer<'a> {
     shape: usize,
     /// Raster images drawn more than once, decoded for a target size (`image::DecodedImages`).
     decoded_images: image::DecodedImages,
+    /// The groups open when the glyph run being drawn began (`None` outside one).
+    run_groups: Option<usize>,
 }
 
 /// An open transparency group: whether it drew into a layer of its own (a non-isolated group
@@ -199,6 +201,7 @@ impl<'r> Renderer<'r> {
             groups: Vec::new(),
             shape: 0,
             decoded_images: Default::default(),
+            run_groups: None,
         }
     }
 
@@ -214,8 +217,11 @@ impl<'r> Renderer<'r> {
     }
 
     fn knocks_out(&self) -> bool {
-        // Type 3 glyphs' drawings are their run's: it knocked out as a whole.
-        self.shape == 0 && !self.in_glyph_run && self.groups.last().is_some_and(|g| g.knockout)
+        // A Type 3 glyph's drawings are its run's, which knocked out as a whole; a group of
+        // their own knocks out within itself.
+        self.shape == 0
+            && self.groups.len() > self.run_groups.unwrap_or(0)
+            && self.groups.last().is_some_and(|g| g.knockout)
     }
 
     fn push_knockout_shape(&mut self) {
@@ -373,7 +379,9 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         let draw = |r: &mut Self| {
             // Type 3 glyphs can draw ordinary paths and even nested glyph runs.
             let previous = std::mem::replace(&mut r.in_glyph_run, true);
+            let groups = r.run_groups.replace(r.groups.len());
             Self::draw_glyph_run(r, glyph_run, props.clone(), draw_mode);
+            r.run_groups = groups;
             r.in_glyph_run = previous;
         };
         if matches!(draw_mode, DrawMode::Invisible) {

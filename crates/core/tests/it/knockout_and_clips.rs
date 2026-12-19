@@ -146,6 +146,20 @@ fn glyphs_in_a_knockout_group_knock_out_by_their_outlines_only() {
     assert!(near(px(&b, 60, 60), RED), "beside it: {:?}", px(&b, 60, 60));
 }
 
+#[test]
+fn a_shading_and_a_soft_masked_image_knock_out_by_their_own_shapes() {
+    // A shading's shape is where it paints (blue at x 140..180, not the red), not the box `sh`
+    // fills.
+    let shading = "/Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [140 0 180 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1 >> >> >>";
+    let b = render(page("/XObject << /G 5 0 R >>", "/G Do", vec![group(true, true, shading, "1 0 0 rg 20 30 100 80 re f /Sh sh")]));
+    assert!(near(px(&b, 45, 70), RED), "red beside the shading: {:?}", px(&b, 45, 70));
+    assert!(near(px(&b, 160, 70), [0, 0, 255]), "the shading: {:?}", px(&b, 160, 70));
+    // An image's soft mask is its opacity: its square knocks out, and blue at half shows.
+    let image = stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 7 0 R", &[0, 0, 255].repeat(4));
+    let mask = stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", &[128; 4]);
+    knockout("/XObject << /Im 6 0 R >>", "q 100 0 0 80 70 30 cm /Im Do Q", vec![image, mask]);
+}
+
 /// Big-endian fields: each value in as many bytes as `widths` says.
 fn fields(out: &mut Vec<u8>, values: &[u32], widths: &[usize]) {
     for (v, w) in values.iter().zip(widths) {

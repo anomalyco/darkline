@@ -290,6 +290,14 @@ fn knockout_groups_and_empty_text_clips_draw_as_on_the_cpu() {
         "/G Do",
         &[&group(true, true, "/XObject << /C 6 0 R >>", "1 0 0 rg 8 8 32 48 re f /C Do"), &nested],
     );
+    // The same in a group smaller than the page, the blue inside a clip of its own: a clip on the
+    // GPU is a layer of its own.
+    let clipped = page_pdf(
+        "/XObject << /G 5 0 R >>",
+        "/G Do",
+        &[&group(true, true, "/ExtGState << /Half << /ca 0.5 >> >>", "1 0 0 rg 8 8 32 48 re f q 20 4 40 56 re W n /Half gs 0 0 1 rg 24 8 32 48 re f Q")
+            .replace("/BBox [0 0 64 64]", "/BBox [2 2 62 62]")],
+    );
     let multiply = page_pdf(
         "/XObject << /G 5 0 R >>",
         "1 1 0 rg 0 0 64 64 re f /G Do",
@@ -305,6 +313,7 @@ fn knockout_groups_and_empty_text_clips_draw_as_on_the_cpu() {
     const LIGHT_BLUE: [u8; 3] = [127, 127, 255];
     for (name, doc, points) in [
         ("knockout", &knockout, &[(12, 32, [255, 0, 0]), (32, 32, LIGHT_BLUE), (52, 32, LIGHT_BLUE)][..]),
+        ("clipped knockout", &clipped, &[(12, 32, [255, 0, 0]), (32, 32, LIGHT_BLUE), (52, 32, LIGHT_BLUE)]),
         ("multiply", &multiply, &[(32, 32, [0, 255, 0]), (4, 4, [255, 255, 0])]),
         ("text clip", &clip, &[(32, 32, [255; 3]), (4, 60, [255; 3])]),
     ] {

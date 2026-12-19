@@ -38,10 +38,6 @@ impl Renderer<'_> {
         let mut gradient_at = None;
         let mut clip_path = None;
 
-        if self.shape != 0 {
-            self.ctx.set_paint(self.solid_color([0; 4]));
-            return None;
-        }
         let paint: PaintType = match paint.clone() {
             Paint::Color(c) => self.solid_color(c.to_rgba().to_rgba8()).into(),
             Paint::Pattern(p) => {
