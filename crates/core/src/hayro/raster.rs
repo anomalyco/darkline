@@ -114,6 +114,17 @@ impl ThreadCaches {
         // A render that panicked has had its slot dropped (`guarded`); the rest are sound.
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// The slots unless their thread is rendering now. Poisoned as `slots` is, sound: a render
+    /// that stopped (`StopRender`, a cancel or the drawing budget) unwinds out of `with_cache`
+    /// holding the lock, and every trim then skipped that thread for good, with what it cached.
+    fn try_slots(&self) -> Option<std::sync::MutexGuard<'_, Vec<Slot>>> {
+        match self.slots.try_lock() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
 }
 
 /// Trims so far (`trim_caches`).
@@ -143,13 +154,28 @@ thread_local! {
 pub fn trim_thread_caches() {
     super::render::trim_replayed_glyphs();
     let _ = CACHES.try_with(|c| {
-        if let Ok(mut slots) = c.slots.try_lock() {
+        if let Some(mut slots) = c.try_slots() {
             slots.retain(|s| s.alive.strong_count() > 0);
             for s in slots.iter() {
                 s.cached.with_dependent(|_, cache| cache.pages.borrow_mut().clear());
             }
         }
     });
+}
+
+/// Drop every thread's render cache of document `id`, whose backend is going: each holds the whole
+/// parsed document (and its file's mapping) and what its pages decoded. A thread rendering now
+/// drops it as its next render starts or when it goes idle. Threads trimmed only for themselves,
+/// so the tile workers, woken by the closed tab while the tab still held the document, slept on
+/// with it until the next render, and the recent files' thumbnailer never let go: 1.2 GB of a
+/// closed tab's caches stayed.
+pub(super) fn forget_caches(id: u64) {
+    let threads: Vec<Arc<ThreadCaches>> = threads().lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
+    for t in threads {
+        if let Some(mut slots) = t.try_slots() {
+            slots.retain(|s| s.id != id);
+        }
+    }
 }
 
 /// Let go of what rendering keeps between renders, for memory pressure (the mobile apps' trim),
@@ -166,7 +192,7 @@ pub fn trim_caches(all: bool) {
     let threads: Vec<Arc<ThreadCaches>> = threads().lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
     for t in threads {
         // A thread rendering now holds its lock; it catches up as its next render starts.
-        if let Ok(mut slots) = t.slots.try_lock() {
+        if let Some(mut slots) = t.try_slots() {
             if all {
                 slots.clear();
                 t.trimmed.store(trims, Ordering::Relaxed);

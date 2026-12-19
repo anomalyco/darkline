@@ -843,3 +843,80 @@ fn decode_limits_hold_and_still_draw() {
         }
     });
 }
+/// A page of `n` CMYK images, each with its own copy of one ICC profile, as design tools write
+/// them (#478: hundreds a page).
+fn icc_per_image(n: usize) -> Vec<u8> {
+    let icc: &[u8] = include_bytes!("../../../../vendor/hayro-interpret/assets/CGATS001Compat-v2-micro.icc");
+    let names: Vec<String> = (0..n).map(|i| format!("/Im{i} {} 0 R", 5 + 2 * i)).collect();
+    let content: String = (0..n).map(|i| format!("q 10 0 0 10 {} {} cm /Im{i} Do Q\n", (i % 10) * 12, (i / 10) * 12)).collect();
+    let mut objects = vec![
+        b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+        b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec(),
+        format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents 4 0 R /Resources <</XObject <<{}>>>>>>", names.join(" ")).into_bytes(),
+        stream("", content.as_bytes()),
+    ];
+    for i in 0..n {
+        objects.push(stream(&format!("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace [/ICCBased {} 0 R]", 6 + 2 * i), &[0, 128, 255, 0, 255, 0, 0, 64, 32, 32, 32, 32, 0, 0, 0, 255]));
+        objects.push(stream("/N 4", icc));
+    }
+    with_xref(objects)
+}
+
+/// What drawing `bytes`' page leaves held on the thread that drew it (its render caches), in
+/// bytes, after the profile's first transform was made there for another document.
+fn kept_after_render(bytes: Vec<u8>) -> isize {
+    std::thread::spawn(move || {
+        let warm = open(icc_per_image(1));
+        let _ = warm.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        let doc = open(bytes);
+        let before = LIVE.with(|l| l.get().0);
+        let _ = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        LIVE.with(|l| l.get().0) - before
+    })
+    .join()
+    .unwrap()
+}
+
+/// #478: each ICC stream object got its own colour transform (about 660 KB for a CMYK profile)
+/// in every rendering thread's cache, so a document whose images each embed the same profile went
+/// past 10 GB in 32 pages. One profile is one transform, however many objects carry it.
+#[test]
+fn copies_of_one_icc_profile_share_one_transform() {
+    let one = kept_after_render(icc_per_image(1));
+    let many = kept_after_render(icc_per_image(60));
+    assert!(many < one + 60 * (16 << 10), "60 copies of a profile kept {many} bytes, one {one}");
+}
+
+/// #478: a closed document stayed parsed in the render caches of threads that had drawn it (the
+/// tile workers until their next render, the recent files' thumbnailer for good), with what its
+/// pages decoded: closing a tab gave back almost nothing. Its backend going drops them everywhere,
+/// also on a thread whose earlier render stopped at its drawing budget (which poisoned its lock).
+#[test]
+fn a_closed_document_leaves_no_render_caches_behind() {
+    let engine = std::sync::Arc::new(Pdf::new(icc_per_image(4)).unwrap());
+    let parsed = std::sync::Arc::downgrade(&engine);
+    let doc = Document::from_engine(engine).unwrap();
+    let (drawn, wait_drawn) = std::sync::mpsc::channel();
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let worker = {
+        let doc = doc.clone();
+        std::thread::spawn(move || {
+            // A page past its drawing budget stops by unwinding out of the render cache's lock.
+            let content: String = (0..125).map(|i| format!("q 10 0 0 10 {} {} cm /Im Do Q ", i % 13 * 10, i / 13 * 10)).collect();
+            let dict = "/Type /XObject /Subtype /Image /Width 30000 /Height 30000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode";
+            let stopped = open(pdf("[0 0 130 100]", content.as_bytes(), Some((dict, &fixture("jpeg-8-black.jpg")))));
+            assert!(stopped.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap().truncated);
+            doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+            drop(doc);
+            drawn.send(()).unwrap();
+            // Idle and alive, as a tile worker waits for its next job.
+            let _ = wait_release.recv();
+        })
+    };
+    wait_drawn.recv().unwrap();
+    drop(doc);
+    let left = parsed.upgrade().is_some();
+    release.send(()).unwrap();
+    worker.join().unwrap();
+    assert!(!left, "the closed document is still parsed in an idle thread's render cache");
+}

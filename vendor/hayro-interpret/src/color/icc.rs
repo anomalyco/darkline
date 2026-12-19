@@ -4,7 +4,7 @@ use moxcms::{
     TransformOptions,
 };
 use std::fmt::{Debug, Formatter};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 struct ICCColorRepr {
     number_components: usize,
@@ -26,8 +26,26 @@ impl Debug for ICCProfile {
     }
 }
 
+/// Patched: profiles in use, by their bytes and component count, across every document and
+/// thread. The interpreter's cache holds a colour space per ICC stream object on each rendering
+/// thread, and a transform from a CMYK profile holds about 660 KB of tables: a document whose
+/// every image embeds its own copy of the same profile (hundreds a page) built one per image per
+/// thread, gigabytes after a dozen pages. Now each distinct profile is built once and shared; it
+/// goes when the last cache holding it does.
+static SHARED: Mutex<Vec<(u128, Weak<ICCColorRepr>)>> = Mutex::new(Vec::new());
+
 impl ICCProfile {
     pub(super) fn new(profile: &[u8], number_components: usize) -> Option<Self> {
+        let key = crate::util::hash128(&(profile, number_components));
+        let shared = |list: &[(u128, Weak<ICCColorRepr>)]| {
+            list.iter()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, w)| w.upgrade())
+        };
+        if let Some(repr) = shared(&SHARED.lock().unwrap_or_else(|e| e.into_inner())) {
+            return Some(Self(repr));
+        }
+
         let src_profile = ColorProfile::new_from_slice(profile).ok()?;
 
         const SRGB_MARKER: &[u8] = b"sRGB";
@@ -36,7 +54,16 @@ impl ICCProfile {
             .get(52..56)
             .map(|device_model| device_model == SRGB_MARKER)
             .unwrap_or(false);
-        Self::new_from_src_profile(src_profile, is_srgb, number_components)
+        let built = Self::new_from_src_profile(src_profile, is_srgb, number_components)?;
+
+        // Another thread may have built the same profile meanwhile: keep the first.
+        let mut list = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(repr) = shared(&list) {
+            return Some(Self(repr));
+        }
+        list.retain(|(_, w)| w.strong_count() > 0);
+        list.push((key, Arc::downgrade(&built.0)));
+        Some(built)
     }
 
     pub(super) fn new_from_src_profile(

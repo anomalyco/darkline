@@ -278,6 +278,7 @@ impl Drop for HayroBackend {
     fn drop(&mut self) {
         LIVE.fetch_sub(1, Ordering::Relaxed);
         raster::forget_lists(self.id);
+        raster::forget_caches(self.id);
         pdf3d::forget_scenes(self.id);
         pdf3d::forget_posters(self.id);
     }
