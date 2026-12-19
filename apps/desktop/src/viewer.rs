@@ -501,7 +501,7 @@ pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<E
         return out;
     }
     let inset = crate::chrome::INSET;
-    let cx = if s.sidebar { crate::chrome::SIDEBAR_W } else { inset };
+    let cx = if s.sidebar { crate::chrome::sidebar_w() } else { inset };
     let cy = (s.canvas_at[1] - body_y).max(0.0);
     let right_w = (window.0 - (cx + cw)).max(inset);
     let below = window.1 - (s.canvas_at[1] + ch);

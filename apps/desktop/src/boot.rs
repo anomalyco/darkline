@@ -129,6 +129,9 @@ pub fn start(session_on: bool) {
     let mut next = 1u64;
     if let Some(s) = &sess {
         sidebar = s.sidebar;
+        if let Some(w) = s.sidebar_w {
+            crate::chrome::set_sidebar_w(w);
+        }
         for t in &s.tabs {
             tabs.push(BootTab {
                 id: next,
