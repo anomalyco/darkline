@@ -257,6 +257,8 @@ pub struct App {
     pub prev_tab: Option<u64>,
     /// Whether the last split of two documents was left synced: the next one starts so.
     pub sync_two: bool,
+    /// The sidebar's width when its edge's drag began (`chrome::sidebar_grip`).
+    pub sidebar_drag_from: f32,
     /// A change the other pane takes too is being made there (`split::also`).
     pub following: bool,
     /// Input to the other pane is running as if it were focused (`split::with_other`), and
@@ -501,6 +503,7 @@ pub fn init_with(headless: bool) -> App {
         split_drop: None,
         prev_tab: None,
         sync_two: false,
+        sidebar_drag_from: 0.0,
         following: false,
         in_other: None,
         window: None,
@@ -559,6 +562,9 @@ pub fn init_with(headless: bool) -> App {
     if let Some(sess) = restored {
         app.sidebar = sess.sidebar;
         crate::edit::restore_panel(&mut app, &sess.sidebar_panel);
+        if let Some(w) = sess.sidebar_w {
+            crate::chrome::set_sidebar_w(w);
+        }
         app.recent = sess.recent.clone();
         crate::recents::restore(&mut app, &sess.recent_meta);
         app.folds = sess.folds.clone();
@@ -1358,6 +1364,7 @@ impl App {
             active,
             sidebar: self.sidebar,
             sidebar_panel: self.edit.preferred_panel.as_pref_str().into(),
+            sidebar_w: Some(crate::chrome::sidebar_w()).filter(|w| *w != crate::chrome::SIDEBAR_W),
             recent: self.recent.clone(),
             recent_meta: crate::recents::saved(self),
             folds: self.folds.clone(),
