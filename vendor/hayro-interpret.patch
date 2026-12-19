@@ -1372,6 +1372,15 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
 diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
 --- a/src/interpret/text.rs
 +++ b/src/interpret/text.rs
+@@ -51,7 +51,7 @@
+             let transform = ctx.text_state().full_transform()
+                 * Affine::scale(1.0 / UNITS_PER_EM as f64)
+                 * Affine::translate(origin_displacement)
+-                * Affine::scale_non_uniform(font.glyph_stretch(glyph_id, code), 1.0);
++                * font.glyph_fit(glyph_id, code);
+             let glyph = get_glyph(&font, glyph_id, code, ctx, resources);
+ 
+             ctx.glyph_scratch.push(PositionedGlyph { glyph, transform });
 @@ -91,6 +91,7 @@
          let run = GlyphRun {
              glyphs: &ctx.glyph_scratch,
