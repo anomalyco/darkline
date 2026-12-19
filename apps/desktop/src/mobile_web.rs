@@ -375,7 +375,7 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     changed |= b.recents.poll(s);
     if s.tick(now) {
         changed = true;
-        tx.wake_after(Duration::from_millis(8));
+        tx.wake_after(Duration::ZERO);
     }
     changed
 }

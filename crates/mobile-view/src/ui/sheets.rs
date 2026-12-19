@@ -100,43 +100,15 @@ impl<H: Host> Ui<'_, H> {
     pub(super) fn field(&self, label: &str) -> El {
         let s = self.s;
         let k = self.k;
-        let form = s.field.is_some() || s.choice.as_ref().is_some_and(|c| c.editable);
-        let multiline = s.field.is_some() && s.field_options.multiline;
-        let mut input =
-            rune::text_input(&s.input, k.ty.ui).key("mobile-input").label(label.to_string()).placeholder(label.to_string(), k.c.text_faint);
-        if multiline {
-            input = input.min_h(96.).max_h(160.).py(12.).px(14.);
-        } else {
-            input = input.single_line().h(48.).py(13.).px(14.);
-        }
-        input = input
-            .grow(1.)
-            .min_w(0.)
-            .fill(k.c.layer_02)
-            .radius(16.)
-            .color(k.c.text_base)
-            .caret(k.c.text_base, k.selection())
-            .on_edit(|h: &mut H| &mut h.mobile().input);
-        if form {
-            if s.field.is_some() {
-                if s.field_options.password {
-                    input = input.secure();
-                }
-                if let Some(n) = s.field_options.max_len.filter(|n| *n > 0) {
-                    input = input.max_len(n);
-                }
-            }
-            if !multiline {
-                input = input.on_submit(|h: &mut H, _: &mut Tx| h.mobile().finish_form_input());
-            }
-            input = input.on_mount(|h: &mut H, tx: &mut Tx| {
-                let s = h.mobile();
-                if s.field.is_some() || s.choice.as_ref().is_some_and(|c| c.editable) {
-                    tx.focus_when_shown("mobile-input", true);
-                }
-            });
-        }
-        input
+        rune::text_input(&s.input, k.ty.ui)
+            .key("mobile-input")
+            .label(label.to_string())
+            .placeholder(label.to_string(), k.c.text_faint)
+            .single_line().h(48.).py(13.).px(14.)
+            .grow(1.).min_w(0.)
+            .fill(k.c.layer_02).radius(16.)
+            .color(k.c.text_base).caret(k.c.text_base, k.selection())
+            .on_edit(|h: &mut H| &mut h.mobile().input)
     }
     pub(super) fn sheet(&self, root: El, sheet: Sheet) -> El {
         let s = self.s;
@@ -147,6 +119,9 @@ impl<H: Host> Ui<'_, H> {
         let width = sheet_width(w, h, s.insets);
         let x = left + (w - left - right - width) / 2.;
         let available = h - top - bottom;
+        if sheet == Input && let Some(at) = s.field_at {
+            return self.inline_form(root, s.field_rect(at));
+        }
         // A landscape IME can leave a single line of usable screen. Keep the same
         // focused field, with its actions beside it rather than under the keyboard.
         if available < 186. && (sheet == Input || (sheet == Sign && s.sign.mode == 1 && s.sign.creating)) {
@@ -182,9 +157,6 @@ impl<H: Host> Ui<'_, H> {
                     .child(input)
                     .child(done),
             );
-        }
-        if sheet == Input && (s.field.is_some() || s.choice.is_some()) {
-            return self.form_sheet(root);
         }
         if sheet == Sign {
             return self.sign_sheet(root);
@@ -695,10 +667,9 @@ impl MobileView {
         let Some(doc) = &self.doc else {
             return false;
         };
-        let i = self.grid + self.thumbs.len();
-        if self.thumbs.len() == 6 || i >= doc.page_count() {
+        let Some(i) = (self.grid..(self.grid + 6).min(doc.page_count())).find(|i| !self.thumbs.iter().any(|(page, _)| page == i)) else {
             return false;
-        }
+        };
         let size = self.layout.sizes[i];
         let [w, h] = self.viewport;
         let cell = grid_cell((sheet_width(w, h, self.insets) - 32.).max(1.));

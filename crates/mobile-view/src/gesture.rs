@@ -14,20 +14,62 @@ pub enum Phase {
 const SLOP: f32 = 8.;
 const HOLD: f64 = 0.40;
 const DOUBLE_TAP: f64 = 0.35;
-const FRICTION: f32 = 5.;
+// ln(0.998) per millisecond, expressed in seconds on Rune's clock.
+const FRICTION: f32 = 2.002;
+const STOP: f32 = 18.;
+
+#[derive(Default)]
+struct Motion(std::collections::VecDeque<(f64, Point)>);
+
+impl Motion {
+    fn sample(&mut self, now: f64, at: Point) {
+        while self.0.front().is_some_and(|(t, _)| now - t > 0.096) || self.0.len() >= 32 {
+            self.0.pop_front();
+        }
+        // Coalesced moves can have the same timestamp. Keep their total displacement.
+        if let Some((t, p)) = self.0.back_mut()
+            && now <= *t
+        {
+            *p = at;
+        } else {
+            self.0.push_back((now, at));
+        }
+    }
+
+    fn release(&self, now: f64, at: Point) -> [f32; 2] {
+        // A duplicate last move must neither erase a flick nor revive one after a pause.
+        let Some(&(last, _)) = self.0.back() else { return [0.; 2] };
+        let Some(&(first, from)) = self.0.iter().find(|(t, _)| now - t <= 0.096) else { return [0.; 2] };
+        let dt = (now - first) as f32;
+        let paused = self.0.iter().rev().take_while(|(_, p)| distance(*p, at) < 2.).any(|(t, _)| now - t > 0.06);
+        if paused || now - last > 0.06 || dt < 0.012 || distance(from, at) < 4. {
+            return [0.; 2];
+        }
+        let speed = distance(from, at) / dt;
+        if speed < 160. {
+            return [0.; 2];
+        }
+        let k = (6000. / speed).min(1.) / dt;
+        [(from.x - at.x) * k, (from.y - at.y) * k]
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 enum Mode {
     #[default]
     Idle,
     Pending,
+    Brake,
     Pan,
     Pinch {
         second: u64,
         at: Point,
     },
     Held,
-    Handle(TextPos),
+    Handle {
+        fixed: TextPos,
+        offset: Point,
+    },
     /// A text tool's drag has begun selecting; the selection is the live preview.
     Marking,
     Tool {
@@ -43,13 +85,33 @@ pub(super) struct Gesture {
     last: Point,
     down: f64,
     time: f64,
+    motion: Motion,
     velocity: [f32; 2],
     tap: Option<(f64, Point, bool)>,
 }
 
 impl Gesture {
+    pub(super) fn active(&self) -> bool {
+        !self.at_rest()
+    }
+
+    pub(super) fn moving_start(&self, selection: Selection) -> bool {
+        match self.mode {
+            Mode::Handle { fixed, .. } => selection.range().1 == fixed,
+            _ => selection.focus < selection.anchor_start,
+        }
+    }
+
+    pub(super) fn lens(&self) -> Option<Point> {
+        match self.mode {
+            Mode::Handle { .. } => Some(self.last),
+            Mode::Held if self.last != self.origin => Some(self.last),
+            _ => None,
+        }
+    }
+
     pub(super) fn at_rest(&self) -> bool {
-        matches!(self.mode, Mode::Idle)
+        matches!(self.mode, Mode::Idle) && self.velocity == [0.; 2]
     }
 }
 
@@ -82,8 +144,10 @@ impl MobileView {
             match self.gesture.mode {
                 Mode::Idle => {
                     let pending = self.sign.pending.is_some();
-                    let mode = if let Some(start) = self.handle_at(at) {
-                        self.handle_fixed(start).map_or(Mode::Tool { moved: false }, Mode::Handle)
+                    let mode = if self.gesture.active() {
+                        Mode::Brake
+                    } else if let Some((fixed, offset)) = self.handle_at(at) {
+                        Mode::Handle { fixed, offset }
                     } else if !pending && matches!(self.tool, Some(Tool::Ink | Tool::Signature)) {
                         self.target = self.anchor(at);
                         self.stroke.clear();
@@ -94,8 +158,9 @@ impl MobileView {
                     } else {
                         Mode::Pending
                     };
-                    let tap = if self.tool.is_some() { None } else { self.gesture.tap };
+                    let tap = if self.tool.is_some() || self.gesture.active() { None } else { self.gesture.tap };
                     self.gesture = Gesture { mode, id, origin: at, last: at, down: now, time: now, tap, ..Default::default() };
+                    self.gesture.motion.sample(now, at);
                 }
                 Mode::Pinch { .. } => {}
                 old if id != self.gesture.id => {
@@ -136,6 +201,8 @@ impl MobileView {
                     g.last = other;
                 }
                 g.mode = Mode::Pan;
+                g.motion = Motion::default();
+                g.motion.sample(now, g.last);
                 g.time = now;
             } else {
                 let fixed = if id == g.id { other } else { g.last };
@@ -156,12 +223,14 @@ impl MobileView {
             return;
         }
         let mut previous = g.last;
-        if matches!(g.mode, Mode::Pending) && distance(g.origin, at) > SLOP {
+        if matches!(g.mode, Mode::Pending | Mode::Brake) && distance(g.origin, at) > SLOP {
             g.mode = Mode::Pan;
             g.tap = None;
             previous = g.origin;
         }
-        let elapsed = now - g.time;
+        if phase == Phase::Move && matches!(g.mode, Mode::Pending | Mode::Brake | Mode::Pan) {
+            g.motion.sample(now, at);
+        }
         g.last = at;
         g.time = now;
         let mode = g.mode;
@@ -185,16 +254,13 @@ impl MobileView {
             }
             Mode::Pan => {
                 let (dx, dy) = (previous.x - at.x, previous.y - at.y);
-                if phase == Phase::Move {
-                    let dt = (elapsed as f32).max(0.008);
-                    g.velocity = [(dx / dt).clamp(-6000., 6000.), (dy / dt).clamp(-6000., 6000.)];
-                } else if elapsed > 0.12 || g.velocity[0].hypot(g.velocity[1]) < 140. {
-                    g.velocity = [0.; 2];
+                if phase == Phase::End {
+                    g.velocity = g.motion.release(now, at);
                 }
                 self.pan(dx, dy);
             }
             Mode::Held => self.extend_selection(at),
-            Mode::Handle(fixed) => self.drag_handle(fixed, at),
+            Mode::Handle { fixed, offset } => self.drag_handle(fixed, Point::new(at.x + offset.x, at.y + offset.y)),
             Mode::Tool { moved } => {
                 let far = !moved && distance(g.origin, at) > SLOP;
                 if far && selects_text(self.tool) {
@@ -250,10 +316,10 @@ impl MobileView {
             return true;
         }
         let [vx, vy] = g.velocity;
-        if !matches!(g.mode, Mode::Idle) || vx.hypot(vy) < 18. {
+        if !matches!(g.mode, Mode::Idle) || g.velocity == [0.; 2] {
             return false;
         }
-        let dt = (now - g.time).clamp(0., 0.05) as f32;
+        let dt = (now - g.time).max(0.) as f32;
         if dt == 0. {
             return true;
         }
@@ -261,8 +327,16 @@ impl MobileView {
         let decay = (-FRICTION * dt).exp();
         g.velocity = [vx * decay, vy * decay];
         let before = self.scroll;
-        self.pan(vx * dt, vy * dt);
-        if self.scroll == before {
+        // Integrate exactly: coasting distance is independent of display refresh rate.
+        let travel = (1. - decay) / FRICTION;
+        self.pan(vx * travel, vy * travel);
+        let v = &mut self.gesture.velocity;
+        for i in 0..2 {
+            if self.scroll[i] == before[i] {
+                v[i] = 0.;
+            }
+        }
+        if v[0].hypot(v[1]) < STOP {
             self.gesture.velocity = [0.; 2];
         }
         self.scroll != before

@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 
 mod bars;
 mod forms;
+mod loupe;
 mod reading;
 mod sheets;
 mod signature;
@@ -26,6 +27,10 @@ impl MobileView {
 }
 
 impl<H: Host> Ui<'_, H> {
+    fn paper(&self) -> Color {
+        reader_view_core::tiles::solid_color(Some(self.s.page_theme().paper()))
+    }
+
     fn button(&self, label: &str, action: impl Fn(&mut MobileView) + 'static) -> El {
         el().h(48.).min_w(48.).center().role("button").label(label.to_owned()).on_press(move |host: &mut H| action(host.mobile()))
     }
@@ -117,6 +122,9 @@ impl<H: Host> Ui<'_, H> {
         }
         if s.whats_new.open {
             root = self.whats_new_dialog(root);
+        }
+        if let Some(loupe) = self.loupe() {
+            root = root.child(loupe);
         }
         root
     }
@@ -236,7 +244,7 @@ impl<H: Host> Ui<'_, H> {
                     TouchPhase::Cancelled => Phase::Cancel,
                 };
                 host.mobile().touch(phase, e.id, Point::new(e.x, e.y), e.time);
-                tx.wake_after(std::time::Duration::from_millis(8));
+                tx.wake_after(std::time::Duration::ZERO);
                 true
             })
             .on_drag(|host: &mut H, d: &mut rune::Drag, tx: &mut Tx| {
@@ -250,7 +258,7 @@ impl<H: Host> Ui<'_, H> {
                     rune::Phase::Up => Phase::End,
                 };
                 host.mobile().touch(phase, 0, Point::new(d.x, d.y), d.time);
-                tx.wake_after(std::time::Duration::from_millis(8));
+                tx.wake_after(std::time::Duration::ZERO);
             });
         let selected = s.selected_rects();
         let z = s.zoom();
@@ -264,7 +272,7 @@ impl<H: Host> Ui<'_, H> {
         let highlight = |r: Rect, color: Color| el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(color);
         for i in s.layout.range(s.scroll[1], s.scroll[1] + h) {
             let r = s.layout.page_rect(i);
-            let mut page = s.paint.page(doc, &s.layout, i, theme).absolute(r.x0 - s.scroll[0], r.y0 - s.scroll[1]);
+            let mut page = s.paint.page(&s.layout, i, z, theme).absolute(r.x0 - s.scroll[0], r.y0 - s.scroll[1]);
             for (r, current) in s.hit_rects(i) {
                 let hit = if current {
                     let accent = if night { selection } else { kit(false).c.bg_accent };
@@ -306,7 +314,7 @@ impl<H: Host> Ui<'_, H> {
                 let stroke = rune::shape::Shape::new().stroke(points, 2. * z, on_paper(ink));
                 page = page.child(rune::canvas(stroke).absolute(0., 0.).size(r.width(), r.height()));
             }
-            canvas = canvas.child(page);
+            canvas = canvas.child(self.committed(page, i, z));
         }
         if !s.marking()
             && let (Some((p, first)), Some((q, last))) = (selected.first(), selected.last())

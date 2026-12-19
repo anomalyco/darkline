@@ -125,6 +125,7 @@ pub struct MobileView {
     doc: Option<Document>,
     base: Option<Document>,
     edit: Option<EditDoc>,
+    page_keys: Vec<u64>,
     name: String,
     saved: u64,
     layout: Layout,
@@ -142,7 +143,8 @@ pub struct MobileView {
     target: (usize, Point),
     input: rune::TextEdit,
     field: Option<String>,
-    field_at: Option<(usize, Point)>,
+    field_at: Option<(usize, Rect)>,
+    committed_field: Option<((usize, Rect), forms::TextOptions, String)>,
     field_options: forms::TextOptions,
     choice: Option<forms::Choice>,
     error: Option<String>,
@@ -182,6 +184,7 @@ impl MobileView {
             doc: None,
             base: None,
             edit: None,
+            page_keys: Vec::new(),
             name: String::new(),
             saved: 0,
             layout: Layout::default(),
@@ -200,6 +203,7 @@ impl MobileView {
             input: rune::TextEdit::new(""),
             field: None,
             field_at: None,
+            committed_field: None,
             field_options: Default::default(),
             choice: None,
             error: None,
@@ -300,8 +304,10 @@ impl MobileView {
         self.sign.pending = None;
         self.paint.clear();
         self.page_theme_override = None;
+        self.committed_field = None;
         self.doc = None;
         self.edit = None;
+        self.page_keys.clear();
         self.saved = 0;
         self.selection = None;
         self.chrome = true;
@@ -355,6 +361,7 @@ impl MobileView {
         }
         if sheet != Some(Sheet::Input) {
             self.clear_form();
+            self.pan(0., 0.);
         }
         if sheet != Some(Sheet::Find) {
             self.search = Default::default();
@@ -404,7 +411,8 @@ impl MobileView {
     pub fn pan(&mut self, dx: f32, dy: f32) {
         for (i, (d, len)) in [(dx, self.layout.width), (dy, self.layout.height)].into_iter().enumerate() {
             if d.is_finite() {
-                self.scroll[i] = (self.scroll[i] + d).clamp(0., (len - self.viewport[i]).max(0.));
+                let keyboard = if i == 1 && self.field_at.is_some() { self.insets[2] } else { 0. };
+                self.scroll[i] = (self.scroll[i] + d).clamp(0., (len + keyboard - self.viewport[i]).max(0.));
             }
         }
     }
@@ -484,11 +492,23 @@ impl MobileView {
     fn refresh(&mut self, doc: Document) {
         let ratio = self.zoom() / self.fit;
         self.flow = None;
-        self.layout.sizes = Arc::new(doc.page_sizes());
+        self.committed_field = None;
+        let sizes = doc.page_sizes();
+        if let Some(edit) = &self.edit {
+            let keys = edit.page_keys();
+            let kept = |i: usize| keys.get(i).is_some_and(|key| Some(key) == self.page_keys.get(i));
+            self.paint.replace(&doc, &self.layout, &sizes, kept);
+            self.thumbs.retain(|(i, _)| kept(*i));
+            self.page_keys = keys;
+        } else {
+            self.thumbs.clear();
+        }
         self.doc = Some(doc);
-        self.relayout(ratio);
+        if *self.layout.sizes != sizes {
+            self.layout.sizes = Arc::new(sizes);
+            self.relayout(ratio);
+        }
         self.selection = None;
-        self.thumbs.clear();
         self.search = Default::default();
         self.read_page = self.read_page.min(self.layout.len().saturating_sub(1));
     }
@@ -544,6 +564,13 @@ impl MobileView {
             return;
         }
         let (page, p) = self.anchor(at);
+        if self.field.is_some() {
+            self.finish_form_input();
+            if self.field.is_none() {
+                self.activate_field(page, p);
+            }
+            return;
+        }
         self.target = (page, p);
         if self.place_pending_signature(page, p) {
             return;
@@ -605,11 +632,16 @@ impl MobileView {
     }
     pub fn tick(&mut self, now: f64) -> bool {
         let mut changed = self.animate(now);
+        changed |= self.reveal_field();
         self.remember_position(!changed && self.gesture.at_rest());
         changed |= self.prepare_reading();
         changed |= self.thumbnail_tick();
         if let Some(doc) = &self.doc {
-            changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme());
+            changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme(), self.gesture.active());
+        }
+        if let Some(((page, _), _, _)) = &self.committed_field && !self.paint.replacing(*page) {
+            self.committed_field = None;
+            changed = true;
         }
         changed
     }

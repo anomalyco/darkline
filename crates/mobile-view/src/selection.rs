@@ -133,13 +133,9 @@ impl MobileView {
         }
     }
 
-    /// The end of the selection that stays put while the start (true) or end handle drags.
-    pub(super) fn handle_fixed(&self, start: bool) -> Option<TextPos> {
-        let (a, b) = self.selection?.range();
-        Some(if start { b } else { a })
-    }
-
-    pub(super) fn handle_at(&self, at: Point) -> Option<bool> {
+    /// Preserve the grab offset: the knob sits outside the text line, but the
+    /// caret and its magnified image track the middle of the line.
+    pub(super) fn handle_at(&self, at: Point) -> Option<(TextPos, Point)> {
         let mut pts = self.handle_points()?;
         pts[0].y -= 5.;
         pts[1].y += 5.;
@@ -147,12 +143,17 @@ impl MobileView {
         let r2 = radius * radius;
         let d0 = (at.x - pts[0].x).powi(2) + (at.y - pts[0].y).powi(2);
         let d1 = (at.x - pts[1].x).powi(2) + (at.y - pts[1].y).powi(2);
-        match (d0 <= r2, d1 <= r2) {
+        let start = match (d0 <= r2, d1 <= r2) {
             (true, true) => Some(d0 <= d1),
             (true, false) => Some(true),
             (false, true) => Some(false),
             (false, false) => None,
-        }
+        }?;
+        let (a, b) = self.selection?.range();
+        let rects = self.selected_rects();
+        let (page, r) = if start { rects.first()? } else { rects.last()? };
+        let mid = self.layout.to_view(*page, Point::new(if start { r.x0 } else { r.x1 }, r.center().y));
+        Some((if start { b } else { a }, Point::new(mid.x - self.scroll[0] - at.x, mid.y - self.scroll[1] - at.y)))
     }
 
     pub(super) fn handle_points(&self) -> Option<[Point; 2]> {
