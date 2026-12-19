@@ -92,7 +92,10 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # itself while it's moved); Type 3 function depth capped at 64; Type 0 sampled functions and
 # packed/sub-byte image and mask grids bounded by the decode limit; a JPEG 2000 image's own
 # opacity channel under /SMaskInData 2 its soft mask, its colour unblended from its /Matte (it
-# was drawn opaque).
+# was drawn opaque); a form's group flags (/I, /K) and a knockout pass for groups and images
+# in a knockout group (they blended, #463); a text clip of glyphs without an outline clips
+# everything away (it was dropped, #465); whether a raster image's decode can be kept for
+# another draw (#468).
 hayro-interpret = { path = "vendor/hayro-interpret" }
 # hayro-font: a code no CID is mapped to read at its codespace length (one byte, it put every
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as

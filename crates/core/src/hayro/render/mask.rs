@@ -31,12 +31,44 @@ impl Renderer<'_> {
         }
     }
 
+    /// A group of the content's own (an image's: its alpha, soft mask and blend mode).
     pub(super) fn push_transparency_group(
         &mut self,
         opacity: f32,
         mask: Option<SoftMask<'_>>,
         blend_mode: BlendMode,
     ) {
+        self.groups.push(super::Group { layer: true, knockout: false });
+        self.push_group_layer(opacity, mask, blend_mode);
+    }
+
+    /// A form XObject's transparency group.
+    pub(super) fn push_group(
+        &mut self,
+        opacity: f32,
+        mask: Option<SoftMask<'_>>,
+        blend_mode: BlendMode,
+        isolated: bool,
+        knockout: bool,
+    ) {
+        // A non-isolated group composited normally is its elements drawn straight onto the
+        // backdrop, which is how they blend with it (a Multiply inside it multiplied with
+        // nothing in a layer of its own: cyan on yellow came out cyan, not green). In a shape
+        // everything is composited normally.
+        let direct =
+            !isolated && (self.shape != 0 || (opacity == 1.0 && mask.is_none() && blend_mode == BlendMode::Normal));
+        // A knockout group's elements composite with its initial backdrop, which for a
+        // non-isolated one is what's under it: left out (docs/plans.md), its elements blend.
+        self.groups.push(super::Group { layer: !direct, knockout: knockout && isolated });
+        if !direct {
+            self.push_group_layer(opacity, mask, blend_mode);
+        }
+    }
+
+    fn push_group_layer(&mut self, opacity: f32, mask: Option<SoftMask<'_>>, blend_mode: BlendMode) {
+        // A knockout shape is all coverage.
+        let (opacity, mask, blend_mode) =
+            if self.shape != 0 { (1.0, None, BlendMode::Normal) } else { (opacity, mask, blend_mode) };
         let settings = *self.ctx.render_settings();
         let global = self.global;
         let mask = if mask.is_some() && self.ctx.recording() {
@@ -68,6 +100,9 @@ impl Renderer<'_> {
     }
 
     pub(super) fn pop_transparency_group(&mut self) {
+        if self.groups.pop().is_some_and(|g| !g.layer) {
+            return;
+        }
         self.highlight_depth = self.highlight_depth.saturating_sub(1);
         self.ctx.pop_layer();
     }

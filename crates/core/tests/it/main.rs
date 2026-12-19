@@ -2,11 +2,13 @@
 //! underneath (L-5), the OCR text layer, pages read in any order or in parallel being the same
 //! pages (a real bug, 4bbddbaa), the static look of media annotations, remote `/GoToR` security
 //! guards, hostile-file / allocation / decode limits, CJK text and JPX opacity bugs from
-//! pdf.js's test files, and non-embedded fonts drawn in another's place (#477).
+//! pdf.js's test files, knockout groups, text clips and repeated soft-masked images from them
+//! (#463, #465, #468), and non-embedded fonts drawn in another's place (#477).
 
 mod actions;
 mod cjk_and_jpx;
 mod gotor_security;
+mod knockout_and_clips;
 mod limits;
 mod media;
 mod media_appearance;

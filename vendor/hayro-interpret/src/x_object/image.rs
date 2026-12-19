@@ -157,8 +157,24 @@ impl<'a> ImageXObject<'a> {
         ]));
         let transform = context.ctm();
 
+        // An image in a knockout group is one element: its shape clears the group first.
+        if device.knocks_out() {
+            device.push_knockout_shape();
+            self.draw_image(context, device, transform);
+            device.pop_knockout_shape();
+        }
+        self.draw_image(context, device, transform);
+
+        context.restore_state(device);
+
+        context.ocg_state.pop_scope(ocg_scope);
+    }
+
+    /// The image in a group of its own: the fill alpha, soft mask and blend mode its draw has.
+    fn draw_image<'b>(&self, context: &mut Context<'b>, device: &mut impl Device<'b>, transform: Affine) {
         let has_alpha = self.has_mask();
 
+        context.save_state();
         let mut soft_mask = std::mem::take(&mut context.compositing_mut().soft_mask);
         let blend_mode = std::mem::take(&mut context.compositing_mut().blend_mode);
 
@@ -195,10 +211,7 @@ impl<'a> ImageXObject<'a> {
             },
         );
         device.pop_transparency_group();
-
         context.restore_state(device);
-
-        context.ocg_state.pop_scope(ocg_scope);
     }
 
     pub(crate) fn decoded_mask(
