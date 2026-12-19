@@ -10,6 +10,9 @@ use rune_theme_opencode::icons as ic;
 use std::collections::HashMap;
 
 const COMPACT: f32 = 48.0;
+/// How far the divider stops short of the body's top and bottom: a little inside the frame's own
+/// inset (`chrome::INSET`), so it reads as part of the sidebar's column, not a window-high rule.
+const LINE_INSET: f32 = 12.0;
 static TOP: Icon = Icon { name: "tabs-top", view: 16.0, body: r#"<rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor"/><path d="M2 6h12M6 2v4" stroke="currentColor"/>"# };
 static SIDE: Icon = Icon { name: "tabs-side", view: 16.0, body: r#"<rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor"/><path d="M6 2v12M2 6h4M2 10h4" stroke="currentColor"/>"# };
 static PIN: Icon = Icon { name: "pin-tabs", view: 16.0, body: r#"<path d="M5 2h6l-1 5 3 3H3l3-3zM8 10v4" stroke="currentColor" stroke-linejoin="round" fill="none"/>"# };
@@ -18,6 +21,9 @@ static PIN: Icon = Icon { name: "pin-tabs", view: 16.0, body: r#"<path d="M5 2h6
 pub struct State {
     pub edit: Option<groups::Edit>,
     pub peek: bool,
+    /// The resize edge under the pointer, or being dragged: what lights its handle.
+    pub edge: bool,
+    pub resizing: bool,
     pub closing: Vec<u64>,
     rows: HashMap<Target, [f32; 4]>,
     over: Option<Target>,
@@ -114,18 +120,37 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
         })
         .on_secondary_press(context)
         .child(chrome::strip(s, k, None, true, compact));
-    let edge = |w: f32| {
+    // Centred on the rail's last column of points, `inset` from the body's top and bottom.
+    let edge = |w: f32, inset: f32| {
         let x = (1.0 - w) / 2.0;
-        el().pin(None, Some(0.0), Some(x), Some(0.0)).w(w)
+        el().pin(None, Some(inset), Some(x), Some(inset)).w(w)
     };
-    rail = rail.child(edge(1.0).fill(k.c.border_base));
+    // The frame is a rounded card of its own, so beside it the rail needs no line: the gap is
+    // the edge. Only an open sidebar, which shares the rail's background, gets a quiet divider;
+    // the resize edge hovered or dragged shows a 2 pt accent handle in its place.
+    if layout.pinned && (s.rail.edge || s.rail.resizing) {
+        rail = rail.child(edge(2.0, LINE_INSET).key("tab-rail-handle").radius(1.0).fill(k.c.bg_accent));
+    } else if chrome::sidebar_open(s) {
+        rail = rail.child(edge(1.0, LINE_INSET).key("tab-rail-line").radius(0.5).fill(k.c.border_muted));
+    }
     if layout.pinned {
-        rail = rail.child(edge(9.0).key("tab-rail-resize").cursor(Cursor::ResizeColumn)
+        rail = rail.child(edge(9.0, 0.0).key("tab-rail-resize").cursor(Cursor::ResizeColumn)
             .label(t::resize_tab_rail()).help(t::resize_tab_rail()).role("separator")
             .touch_drags_at_once().touch_drag_axis(true)
+            .on_hover_change(|s: &mut App, over, tx: &mut Tx| {
+                if s.rail.edge != over {
+                    s.rail.edge = over;
+                    tx.instant();
+                }
+            })
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
                 if d.phase == Phase::Down {
                     d.data = if d.clicks == 2 { TabLayout::default().width } else { width };
+                }
+                let resizing = d.phase != Phase::Up;
+                if s.rail.resizing != resizing {
+                    s.rail.resizing = resizing;
+                    tx.instant();
                 }
                 let dx = if rtl() { -d.dx } else { d.dx };
                 let next = (d.data + dx).clamp(180.0, limit);
@@ -135,6 +160,10 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
                     tx.instant();
                 }
             }));
+    }
+    // A peeking rail floats over the frame: a shadow, not a line, marks its edge.
+    if !compact && !layout.pinned {
+        rail = k.elevate(rail, &k.elevation.floating);
     }
     let workspace = row().key("workspace").w_full().grow(1.0).min_h(0.0).instant_changes()
         .child(el().w(reserved)).child(col().grow(1.0).min_w(0.0).h_full().child(content));

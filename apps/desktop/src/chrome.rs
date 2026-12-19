@@ -1297,11 +1297,16 @@ impl Countdown {
 
 /// The sidebar beside the frame: the pages (the editor's), or the outline, rune-kit's sidebar
 /// with the entry the reader is in selected.
+/// Whether `sidebar` shows anything: the reader asked for it and the document is open.
+pub fn sidebar_open(s: &App) -> bool {
+    s.sidebar && s.tab().is_some_and(|t| t.doc.is_some())
+}
+
 pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
-    let tab = s.tab()?;
-    if !s.sidebar || tab.doc.is_none() {
+    if !sidebar_open(s) {
         return None;
     }
+    let tab = s.tab()?;
     // Reading mode: Contents.
     if tab.reading.on {
         return crate::reading::view::contents(s, k, dark);
