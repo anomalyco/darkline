@@ -70,7 +70,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
         scale: app.scale,
         tiles: &app.tiles,
         renderer: &app.renderer,
-        gpu: if focused { app.gpu.as_ref() } else { crate::tiles::other_gpu(app, v.page_theme) },
+        gpu: if focused { app.gpu.as_ref() } else { crate::tiles::other_gpu(app) },
         search: &tab.search,
         theme,
     };

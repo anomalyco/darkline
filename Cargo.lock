@@ -3084,7 +3084,9 @@ name = "reader-render-gpu"
 version = "0.1.0"
 dependencies = [
  "reader-core",
+ "rune-core",
  "rune-gpu",
+ "rune-render-core",
  "vello",
 ]
 
