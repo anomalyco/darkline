@@ -14,6 +14,10 @@ use vello_cpu::{Image, ImageSource, PaintType, PixelMetadata, Pixmap, peniko};
 
 impl Renderer<'_> {
     pub(super) fn solid_color(&self, rgba: [u8; 4]) -> AlphaColor<Srgb> {
+        // A knockout shape is all coverage.
+        if self.shape != 0 {
+            return AlphaColor::from_rgba8(0, 0, 0, 255);
+        }
         let [r, g, b, a] = if self.in_glyph_run {
             self.theme.ink(rgba, true)
         } else {

@@ -6,7 +6,7 @@
 
 use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
 
-fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -24,11 +24,11 @@ fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-fn obj(s: &str) -> Vec<u8> {
+pub(super) fn obj(s: &str) -> Vec<u8> {
     s.as_bytes().to_vec()
 }
 
-fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+pub(super) fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
     let mut v = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
     v.extend_from_slice(data);
     v.extend_from_slice(b"\nendstream");
@@ -50,7 +50,7 @@ fn page(content: &str, font: Vec<u8>, image: Vec<u8>, extra: Vec<Vec<u8>>) -> Ve
 }
 
 /// Big-endian fields: each value in as many bytes as `widths` says.
-fn fields(out: &mut Vec<u8>, values: &[u32], widths: &[usize]) {
+pub(super) fn fields(out: &mut Vec<u8>, values: &[u32], widths: &[usize]) {
     for (v, w) in values.iter().zip(widths) {
         out.extend_from_slice(&v.to_be_bytes()[4 - w..]);
     }
@@ -58,7 +58,7 @@ fn fields(out: &mut Vec<u8>, values: &[u32], widths: &[usize]) {
 
 /// A TrueType font of `glyphs` empty glyphs, its only character map `cmap` (Unicode, to glyph)
 /// when given: what an embedding writer leaves of a CJK font, no outlines needed for its text.
-fn truetype(glyphs: u16, cmap: Option<&[(u32, u16)]>) -> Vec<u8> {
+pub(super) fn truetype(glyphs: u16, cmap: Option<&[(u32, u16)]>) -> Vec<u8> {
     let n = u32::from(glyphs);
     let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
     let mut head = Vec::new();

@@ -1,0 +1,265 @@
+//! Transparency and clipping bugs from pdf.js's test files, rebuilt here: a knockout group's
+//! elements blended where they overlap instead of the later knocking out the earlier, nested
+//! groups and soft masks too (knockout_nested.pdf and others, #463), and a Multiply in a
+//! non-isolated group multiplied with nothing (knockout_blend_multiply.pdf); a text clip (`7 Tr`)
+//! whose glyphs have no outline, as a recursive composite glyph hasn't, was dropped and the fill
+//! after it covered the page (recursiveCompositGlyf.pdf, #465); and a small image with a huge
+//! 1-bit soft mask drawn many times, its mask decoded for every draw (issue16263.pdf, #468: a
+//! slide's 40 arrows took 0.9 s), which must still draw each mask at its own size.
+
+use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
+
+fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+fn obj(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    let mut v = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+    v.extend_from_slice(data);
+    v.extend_from_slice(b"\nendstream");
+    v
+}
+
+/// A 200 x 160 page with `resources`, drawing `content`; `extra` are objects 5 on.
+fn page(resources: &str, content: &str, extra: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut objs = vec![
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << {resources} >> /Contents 4 0 R >>")),
+        stream("", content.as_bytes()),
+    ];
+    objs.extend(extra);
+    pdf(&objs)
+}
+
+/// A form XObject the size of the page, a transparency group with these `/I` and `/K`.
+fn group(isolated: bool, knockout: bool, resources: &str, content: &str) -> Vec<u8> {
+    stream(
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 200 160] /Resources << {resources} >> /Group << /S /Transparency /CS /DeviceRGB /I {isolated} /K {knockout} >>"),
+        content.as_bytes(),
+    )
+}
+
+fn render(bytes: Vec<u8>) -> Bitmap {
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap()
+}
+
+/// The colour at (x, y) in PDF points from the bottom left (the bitmap is the page at 1x).
+fn px(b: &Bitmap, x: u32, y: u32) -> [u8; 3] {
+    let i = (((b.height - 1 - y) * b.width + x) * 4) as usize;
+    [b.data[i], b.data[i + 1], b.data[i + 2]]
+}
+
+fn near(got: [u8; 3], want: [u8; 3]) -> bool {
+    got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 3)
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+/// Blue at half opacity over white paper.
+const LIGHT_BLUE: [u8; 3] = [127, 127, 255];
+
+/// Red at x 20..120 and half-opaque blue at x 70..170, both y 30..110, in a knockout group: where
+/// they overlap (x 95) only the blue shows, over the paper. `blue` draws the blue.
+fn knockout(blue_resources: &str, blue: &str, extra: Vec<Vec<u8>>) {
+    let mut objs = vec![group(true, true, blue_resources, &format!("1 0 0 rg 20 30 100 80 re f\n{blue}"))];
+    objs.extend(extra);
+    let b = render(page("/XObject << /G 5 0 R >>", "/G Do", objs));
+    assert!(near(px(&b, 45, 70), RED), "red alone: {:?}", px(&b, 45, 70));
+    assert!(near(px(&b, 95, 70), LIGHT_BLUE), "the overlap knocked out: {:?}", px(&b, 95, 70));
+    assert!(near(px(&b, 145, 70), LIGHT_BLUE), "blue alone: {:?}", px(&b, 145, 70));
+}
+
+#[test]
+fn a_nested_knockout_group_knocks_out_the_elements_before_it() {
+    // knockout_nested.pdf: the blue in a knockout group of its own.
+    knockout(
+        "/XObject << /C 6 0 R >>",
+        "/C Do",
+        vec![group(true, true, "/ExtGState << /Half << /ca 0.5 >> >>", "/Half gs 0 0 1 rg 70 30 100 80 re f")],
+    );
+}
+
+#[test]
+fn a_group_at_half_opacity_in_a_knockout_group_knocks_out_as_one() {
+    // knockout_nested_group_alpha.pdf: an isolated, non-knockout group drawn at `ca` 0.5.
+    knockout(
+        "/XObject << /C 6 0 R >> /ExtGState << /Half << /ca 0.5 /CA 0.5 >> >>",
+        "/Half gs /C Do",
+        vec![group(true, false, "", "0 0 1 rg 70 30 100 80 re f")],
+    );
+}
+
+#[test]
+fn a_soft_masked_element_of_a_knockout_group_knocks_out_by_its_shape() {
+    // knockout_smask.pdf: the blue's opacity is a luminosity soft mask of 50% grey; it clears the
+    // red under all of it.
+    knockout(
+        "/ExtGState << /SM << /SMask << /Type /Mask /S /Luminosity /G 6 0 R /BC [0] >> >> >>",
+        "/SM gs 0 0 1 rg 70 30 100 80 re f",
+        vec![stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 200 160] /Group << /S /Transparency /CS /DeviceGray >>",
+            b"0.5 g 0 0 200 160 re f",
+        )],
+    );
+}
+
+#[test]
+fn a_blend_in_a_non_isolated_group_blends_with_what_is_under_the_group() {
+    // knockout_blend_multiply.pdf: cyan multiplied with the page's yellow is green.
+    let blend = group(false, true, "/ExtGState << /M << /BM /Multiply >> >>", "/M gs 0 1 1 rg 40 30 120 100 re f");
+    let b = render(page("/XObject << /G 5 0 R >>", "1 1 0 rg 0 0 200 160 re f /G Do", vec![blend]));
+    assert!(near(px(&b, 100, 80), [0, 255, 0]), "multiplied: {:?}", px(&b, 100, 80));
+    assert!(near(px(&b, 10, 10), [255, 255, 0]), "the yellow around it: {:?}", px(&b, 10, 10));
+}
+
+#[test]
+fn glyphs_in_a_knockout_group_knock_out_by_their_outlines_only() {
+    // Text over the red: inside the letters only the text (half-opaque blue), around them the red.
+    let text = group(
+        true,
+        true,
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /ExtGState << /Half << /ca 0.5 >> >>",
+        "1 0 0 rg 0 0 200 160 re f /Half gs 0 0 1 rg BT /F1 120 Tf 20 30 Td (I) Tj ET",
+    );
+    let b = render(page("/XObject << /G 5 0 R >>", "/G Do", vec![text]));
+    // Helvetica's I: x 20 + 0.112 .. 0.209 em of 120 points.
+    assert!(near(px(&b, 39, 60), LIGHT_BLUE), "inside the I: {:?}", px(&b, 39, 60));
+    assert!(near(px(&b, 60, 60), RED), "beside it: {:?}", px(&b, 60, 60));
+}
+
+#[test]
+fn a_shading_and_a_soft_masked_image_knock_out_by_their_own_shapes() {
+    // A shading's shape is where it paints (blue at x 140..180, not the red), not the box `sh`
+    // fills.
+    let shading = "/Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [140 0 180 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1 >> >> >>";
+    let b = render(page("/XObject << /G 5 0 R >>", "/G Do", vec![group(true, true, shading, "1 0 0 rg 20 30 100 80 re f /Sh sh")]));
+    assert!(near(px(&b, 45, 70), RED), "red beside the shading: {:?}", px(&b, 45, 70));
+    assert!(near(px(&b, 160, 70), [0, 0, 255]), "the shading: {:?}", px(&b, 160, 70));
+    // An image's soft mask is its opacity: its square knocks out, and blue at half shows.
+    let image = stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 7 0 R", &[0, 0, 255].repeat(4));
+    let mask = stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", &[128; 4]);
+    knockout("/XObject << /Im 6 0 R >>", "q 100 0 0 80 70 30 cm /Im Do Q", vec![image, mask]);
+}
+
+/// Big-endian fields: each value in as many bytes as `widths` says.
+fn fields(out: &mut Vec<u8>, values: &[u32], widths: &[usize]) {
+    for (v, w) in values.iter().zip(widths) {
+        out.extend_from_slice(&v.to_be_bytes()[4 - w..]);
+    }
+}
+
+/// A TrueType font whose `h` (glyph 1) is a composite glyph made of itself, as
+/// recursiveCompositGlyf.pdf's is: it has no outline.
+fn recursive_font() -> Vec<u8> {
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
+    let mut head = Vec::new();
+    // version, revision, checksum adjustment, magic, flags, units per em, created, modified,
+    // box, mac style, smallest size, direction, short loca, glyph format.
+    fields(&mut head, &[0x10000, 0x10000, 0, 0x5F0F_3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0], &[4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"head", head));
+    let mut hhea = Vec::new();
+    fields(&mut hhea, &[0x10000, 800, 0xFF38, 0, 600, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2], &[4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"hhea", hhea));
+    let mut maxp = Vec::new();
+    fields(&mut maxp, &[0x10000, 2], &[4, 2]);
+    maxp.resize(32, 0);
+    tables.push((b"maxp", maxp));
+    tables.push((b"hmtx", [0x02, 0x58, 0, 0].repeat(2)));
+    // Glyph 0 empty, glyph 1 at 0..16: one component, glyph 1 itself at (0, 0).
+    let mut glyf = Vec::new();
+    fields(&mut glyf, &[0xFFFF, 0, 0, 500, 700, 0x0002, 1, 0, 0], &[2, 2, 2, 2, 2, 2, 2, 1, 1]);
+    let mut loca = Vec::new();
+    fields(&mut loca, &[0, 0, glyf.len() as u32 / 2], &[2, 2, 2]);
+    tables.push((b"loca", loca));
+    tables.push((b"glyf", glyf));
+    // Windows Unicode BMP, format 4: `h` to glyph 1.
+    let mut cmap = Vec::new();
+    fields(&mut cmap, &[0, 1, 3, 1, 12], &[2, 2, 2, 2, 4]);
+    fields(&mut cmap, &[4, 32, 0, 4, 4, 1, 0, 0x68, 0xFFFF, 0, 0x68, 0xFFFF, (1 + 0x10000 - 0x68) & 0xFFFF, 1, 0, 0], &[2; 16]);
+    tables.push((b"cmap", cmap));
+    tables.sort_by_key(|t| *t.0);
+    let mut out = Vec::new();
+    fields(&mut out, &[0x10000, tables.len() as u32, 0, 0, 0], &[4, 2, 2, 2, 2]);
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend_from_slice(*tag);
+        fields(&mut out, &[0, offset as u32, data.len() as u32], &[4, 4, 4]);
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+fn text_clip(content: &str) -> Bitmap {
+    let font = recursive_font();
+    render(page(
+        "/Font << /F1 5 0 R >>",
+        content,
+        vec![
+            obj("<< /Type /Font /Subtype /TrueType /BaseFont /TestRecursiveFont /FirstChar 104 /LastChar 104 /Widths [600] /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"),
+            obj("<< /Type /FontDescriptor /FontName /TestRecursiveFont /Flags 32 /FontBBox [0 0 500 700] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>"),
+            stream(&format!("/Length1 {}", font.len()), &font),
+        ],
+    ))
+}
+
+#[test]
+fn a_text_clip_of_glyphs_without_outlines_clips_everything_away() {
+    let b = text_clip("BT /F1 70 Tf 7 Tr 20 60 Td (hhh) Tj ET 1 0 0 rg 0 0 200 160 re f");
+    assert!(b.data.chunks(4).all(|p| p[..3] == [255, 255, 255]), "the red fill shows: {:?}", px(&b, 100, 80));
+    // The clip ends with the state it was set in.
+    let b = text_clip("q BT /F1 70 Tf 7 Tr 20 60 Td (hhh) Tj ET Q 1 0 0 rg 0 0 200 160 re f");
+    assert!(near(px(&b, 100, 80), RED), "after Q: {:?}", px(&b, 100, 80));
+}
+
+/// A 2 x 2 white image with a `width` x `height` 1-bit soft mask whose left `set` columns are
+/// set: drawn where its mask is.
+fn masked_image(width: u32, height: u32, set: u32) -> (Vec<u8>, Vec<u8>) {
+    let row_bytes = width.div_ceil(8) as usize;
+    let mut row = vec![0u8; row_bytes];
+    for x in 0..set as usize {
+        row[x / 8] |= 0x80 >> (x % 8);
+    }
+    let mask = stream(&format!("/Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 1"), &row.repeat(height as usize));
+    let image = stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 7 0 R", &[255; 12]);
+    (image, mask)
+}
+
+#[test]
+fn an_image_drawn_again_keeps_its_soft_mask_at_each_size() {
+    // A 2048 x 256 mask, its left quarter set, drawn 40 times at 40 x 10 points (the decoded
+    // mask is kept for the draws after the first two), then at 160 x 40 (decoded again, at that
+    // size), over black: white only where the mask is.
+    let (image, mask) = masked_image(2048, 256, 512);
+    let small: String = (0..40).map(|i| format!("q 40 0 0 10 {} {} cm /Im Do Q ", (i % 4) * 40, (i / 4) * 10)).collect();
+    let content = format!("0 g 0 0 200 160 re f {small} q 160 0 0 40 0 110 cm /Im Do Q");
+    let b = render(page("/XObject << /Im 6 0 R >>", &content, vec![obj("null"), image, mask]));
+    for (x, y) in [(4, 5), (124, 95), (20, 130)] {
+        assert!(near(px(&b, x, y), [255; 3]), "inside the mask at ({x}, {y}): {:?}", px(&b, x, y));
+    }
+    for (x, y) in [(30, 5), (154, 95), (100, 130)] {
+        assert!(near(px(&b, x, y), [0; 3]), "outside the mask at ({x}, {y}): {:?}", px(&b, x, y));
+    }
+}

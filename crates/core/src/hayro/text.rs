@@ -42,6 +42,8 @@ struct Collect {
     /// Font dictionaries' identities by where their bytes are (address, length): each hashed
     /// once, not for every run set in it.
     seen: Vec<((usize, usize), u64)>,
+    /// Type 3 fonts' ems (`type3_em`), by where their dictionaries' bytes are.
+    type3: Vec<((usize, usize), f64)>,
 }
 
 /// Rules kept per page at most (a map draws hundreds of thousands of strokes).
@@ -127,6 +129,23 @@ impl Collect {
         self.out.fonts.push(FontInfo { key, name, bold, italic, mono });
         (key, weight)
     }
+}
+
+/// A Type 3 font's em against the one glyph boxes are set in (1000 units of its glyph
+/// transform): 1 for a font whose widths are an em's. A font whose glyph units are its text
+/// space's (FontMatrix [1 0 0 -1] set at 0.12 points: pdf.js's issue14999_reduced.pdf) has
+/// letters a hundred ems wide, and its characters' boxes were slivers, each word a line of its
+/// own; its widths say how big its em is, a letter being about half of one, as Poppler guesses.
+fn type3_em(dict: &Dict<'_>) -> f64 {
+    // A glyph unit's length along the text: the matrix's first column, turned or not.
+    let scale = dict.get::<[f64; 6]>(b"FontMatrix").map_or(0.001, |m| m[0].hypot(m[1]));
+    let mut widths: Vec<f64> = dict.get::<Array<'_>>(b"Widths").map(|w| w.iter::<f64>().take(256).map(|w| w * scale).filter(|w| w.is_finite() && *w > 0.0).collect()).unwrap_or_default();
+    if widths.is_empty() {
+        return 1.0;
+    }
+    let mid = widths.len() / 2;
+    let typical = *widths.select_nth_unstable_by(mid, f64::total_cmp).1;
+    if (0.1..=3.0).contains(&typical) { 1.0 } else { (typical / 0.5).clamp(1e-3, 1e3) }
 }
 
 /// Straight horizontal and vertical strokes, and thin filled bars, of `path` drawn with `t`.
@@ -277,6 +296,19 @@ fn quad(t: Affine, x0: f64, y0: f64, x1: f64, y1: f64) -> Quad {
     Quad { points: [p(x0, y1), p(x1, y1), p(x1, y0), p(x0, y0)] }
 }
 
+/// A glyph set in a vertical CMap: an em wide across the column about its vertical origin
+/// (`origin`, in glyph space), its advance down it, with the text running down the page and its
+/// top to the right, as on a page turned a quarter clockwise, so a column's glyphs make one line
+/// (#467). Set upright, each was a line of its own; about the glyph's own origin, half an em left
+/// of its ink and 0.88 em below.
+fn column_quad(t: Affine, origin: kurbo::Vec2, advance: f64) -> Quad {
+    let p = |x: f64, y: f64| {
+        let q = t * kurbo::Point::new(origin.x + x, origin.y + y);
+        Point::new(q.x as f32, q.y as f32)
+    };
+    Quad { points: [p(500.0, 0.0), p(500.0, -advance), p(-500.0, -advance), p(-500.0, 0.0)] }
+}
+
 impl<'a> Device<'a> for Collect {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
         self.charge();
@@ -301,6 +333,21 @@ impl<'a> Device<'a> for Collect {
         let mcid = self.marked.iter().rev().find_map(|m| *m);
         // The run's font: its dictionary's name and descriptor, and its program's weight.
         let (font, weight) = if self.styled { self.font_of(run) } else { (0, 0) };
+        let em = match run.font_dict() {
+            Some(dict) if run.glyphs().iter().any(|g| matches!(&**g, Glyph::Type3(_))) => {
+                let bytes = dict.data();
+                let at = (bytes.as_ptr() as usize, bytes.len());
+                match self.type3.iter().find(|t| t.0 == at) {
+                    Some(&(_, em)) => em,
+                    None => {
+                        let em = type3_em(dict);
+                        self.type3.push((at, em));
+                        em
+                    }
+                }
+            }
+            _ => 1.0,
+        };
         for g in run.glyphs() {
             // A substitute's glyph is fitted to its width (condensed, or centred): its box is the
             // cell the PDF gives it, so it's taken from the transform without that fit.
@@ -309,15 +356,23 @@ impl<'a> Device<'a> for Collect {
                 Glyph::Type3(_) => Affine::IDENTITY,
             };
             let t = props.transform * g.transform() * if fit.determinant().abs() > 1e-9 { fit.inverse() } else { Affine::IDENTITY };
+            // Down a column, the glyph's vertical advance: its width (none in a vertical font,
+            // so half an em) left gaps between a column's Latin letters, read as word breaks.
+            let column = match &**g {
+                Glyph::Outline(o) if vertical => o.vertical_metrics(),
+                _ => None,
+            };
             let advance = match &**g {
+                Glyph::Outline(_) if vertical => column.map(|c| c.1),
                 Glyph::Outline(o) => o.advance_width(),
                 Glyph::Type3(t3) => t3.advance_width(),
             }
             .filter(|a| a.is_finite() && *a > 0.0)
-            .unwrap_or(500.0) as f64;
-            let q = if vertical { quad(t, -500.0, -advance, 500.0, 0.0) } else { quad(t, 0.0, DESCENT, advance, ASCENT) };
+            .unwrap_or(if vertical { 1000.0 } else { 500.0 }) as f64;
+            let em = if matches!(&**g, Glyph::Type3(_)) { em } else { 1.0 };
+            let q = if vertical { column_quad(t, column.map_or(kurbo::Vec2::new(500.0, 880.0), |c| c.0), advance) } else { quad(t, 0.0, DESCENT * em, advance, ASCENT * em) };
             let [a, b, c, d, ..] = t.as_coeffs();
-            let size = ((a * d - b * c).abs().sqrt() * 1000.0) as f32;
+            let size = ((a * d - b * c).abs().sqrt() * 1000.0 * em) as f32;
             let text = match g.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(s)) => s,
@@ -372,7 +427,7 @@ pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> PageContent {
 }
 
 fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
-    let mut dev = Collect { cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new() };
+    let mut dev = Collect { cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
     // The thread's render cache holds the document's parsed fonts: a fresh cache per page spent
     // 37% of extraction parsing them again. A stop at the call cap keeps what was collected.
     super::raster::guarded(b, || {

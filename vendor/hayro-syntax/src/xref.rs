@@ -64,18 +64,34 @@ pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefErro
 }
 
 /// Try to manually parse the PDF to build an xref table and trailer dictionary.
-pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Option<XRef> {
-    let (xref_map, xref_input) = fallback_xref_map(&data, password);
+pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
+    let (xref_map, xref_input) = fallback_xref_map(&data, password)?;
 
     if let Some(xref_input) = xref_input {
-        XRef::new(data.clone(), xref_map, xref_input, true, password).ok()
+        XRef::new(data.clone(), xref_map, xref_input, true, password)
     } else {
-        None
+        Err(XRefError::Unknown)
     }
 }
 
-fn fallback_xref_map<'a>(data: &'a PdfData, password: &[u8]) -> (XrefMap, Option<XRefInput<'a>>) {
-    fallback_xref_map_inner(data, ReaderContext::dummy(), true, password)
+#[derive(Debug, Copy, Clone)]
+enum FallbackInput {
+    TrailerRange(usize, usize),
+    RootRef(ObjectIdentifier),
+}
+
+fn fallback_xref_map<'a>(
+    data: &'a PdfData,
+    password: &[u8],
+) -> Result<(XrefMap, Option<XRefInput<'a>>), XRefError> {
+    let (map, input) = fallback_xref_map_inner(data, ReaderContext::dummy(), true, password)?;
+    let input = input.map(|i| match i {
+        FallbackInput::TrailerRange(start, end) => {
+            XRefInput::TrailerDictData(&data.as_ref()[start..end])
+        }
+        FallbackInput::RootRef(root_ref) => XRefInput::RootRef(root_ref),
+    });
+    Ok((map, input))
 }
 
 fn fallback_xref_map_inner<'a>(
@@ -83,7 +99,7 @@ fn fallback_xref_map_inner<'a>(
     dummy_ctx: ReaderContext<'a>,
     recurse: bool,
     password: &[u8],
-) -> (XrefMap, Option<XRefInput<'a>>) {
+) -> Result<(XrefMap, Option<FallbackInput>), XRefError> {
     let mut xref_map = FxHashMap::default();
     let mut trailer_dicts = vec![];
     let mut root_ref = None;
@@ -116,7 +132,10 @@ fn fallback_xref_map_inner<'a>(
                     xref_map.insert(obj_id, EntryType::Normal(pos));
                     last_obj_num = Some(obj_id);
                 }
-                ScanEvent::Trailer(dict) => trailer_dicts.push(dict),
+                ScanEvent::Trailer(dict) => {
+                    let end = pos + dict.data().len();
+                    trailer_dicts.push((pos, end, dict));
+                }
                 ScanEvent::Catalog => root_ref = last_obj_num,
                 ScanEvent::ObjStm(entries) => {
                     let Some(last_obj_num) = last_obj_num else { continue };
@@ -144,10 +163,14 @@ fn fallback_xref_map_inner<'a>(
 
     // Try to choose the right trailer dict by doing basic validation.
     let mut trailer_dict = None;
+    // Patched: an encrypted trailer whose `/Root` lives inside an encrypted object stream cannot
+    // be validated before decryption; remember the latest such candidate for the decrypting pass.
+    let mut encrypted_candidate = None;
 
-    for dict in trailer_dicts {
+    for (start, end, dict) in trailer_dicts {
         if let Some(root_id) = dict.get_raw::<Dict<'_>>(ROOT) {
             let check = |dict: &Dict<'_>| -> bool { dict.contains_key(PAGES) };
+            let mut matched = false;
 
             match root_id {
                 MaybeRef::Ref(r) => match xref_map.get(&r.into()) {
@@ -161,7 +184,7 @@ fn fallback_xref_map_inner<'a>(
                                 check(&obj)
                             }
                         {
-                            trailer_dict = Some(dict);
+                            matched = true;
                         }
                     }
                     Some(EntryType::ObjStream(obj_num, idx)) => {
@@ -183,52 +206,77 @@ fn fallback_xref_map_inner<'a>(
                                     }
                                 }
                             {
-                                trailer_dict = Some(dict);
+                                matched = true;
                             }
+                        }
+                    }
+                    None if recurse && dict.contains_key(ENCRYPT) => {
+                        let encrypt_present = match dict.get_raw::<Dict<'_>>(ENCRYPT) {
+                            Some(MaybeRef::NotRef(_)) => true,
+                            Some(MaybeRef::Ref(er)) => xref_map.contains_key(&er.into()),
+                            None => false,
+                        };
+                        if encrypt_present {
+                            encrypted_candidate = Some((start, end, dict.clone()));
                         }
                     }
                     _ => {}
                 },
                 MaybeRef::NotRef(d) => {
                     if check(&d) {
-                        trailer_dict = Some(dict);
+                        matched = true;
                     }
                 }
+            }
+
+            if matched {
+                trailer_dict = Some((start, end, dict));
+                encrypted_candidate = None;
             }
         }
     }
 
-    let has_encryption = trailer_dict
+    let enc_trailer_data = encrypted_candidate
         .as_ref()
-        .is_some_and(|t| t.contains_key(ENCRYPT));
+        .map(|(_, _, d)| d.data())
+        .or_else(|| {
+            trailer_dict
+                .as_ref()
+                .filter(|(_, _, t)| t.contains_key(ENCRYPT))
+                .map(|(_, _, t)| t.data())
+        });
 
-    if has_encryption && recurse {
+    if let Some(enc_trailer_data) = enc_trailer_data
+        && recurse
+    {
         // The problem is that in this case, we have used a dummy reader context which does not have
         // a decryptor. Therefore, we were unable to decrypt any of the object streams and missed
         // all objects that are inside of such a stream. Therefore, we need to redo the process
         // using a `ReaderContext` that does have the ability to decrypt.
-        if let Ok(xref) = XRef::new(
-            data.clone(),
-            xref_map.clone(),
-            XRefInput::TrailerDictData(trailer_dict.as_ref().map(|d| d.data()).unwrap()),
-            true,
-            password,
-        ) {
-            let ctx = ReaderContext::new(&xref, false);
-            let (patched_map, _) = fallback_xref_map_inner(data, ctx, false, password);
-            xref_map = patched_map;
+        match XRef::new_decryptor_only(data.clone(), xref_map.clone(), enc_trailer_data, password) {
+            Ok(xref) => {
+                let ctx = ReaderContext::new(&xref, false);
+                let (patched_map, patched_input) =
+                    fallback_xref_map_inner(data, ctx, false, password)?;
+                if encrypted_candidate.is_some() {
+                    if patched_input.is_some() {
+                        return Ok((patched_map, patched_input));
+                    }
+                } else {
+                    xref_map = patched_map;
+                }
+            }
+            Err(XRefError::Encryption(e)) => return Err(XRefError::Encryption(e)),
+            Err(XRefError::Unknown) => {}
         }
     }
 
-    if let Some(trailer_dict_data) = trailer_dict.map(|d| d.data()) {
-        (
-            xref_map,
-            Some(XRefInput::TrailerDictData(trailer_dict_data)),
-        )
+    if let Some((start, end, _)) = trailer_dict {
+        Ok((xref_map, Some(FallbackInput::TrailerRange(start, end))))
     } else if let Some(root_ref) = root_ref {
-        (xref_map, Some(XRefInput::RootRef(root_ref)))
+        Ok((xref_map, Some(FallbackInput::RootRef(root_ref))))
     } else {
-        (xref_map, None)
+        Ok((xref_map, None))
     }
 }
 
@@ -337,7 +385,7 @@ impl XRef {
                         .read_with_context::<Dict<'_>>(&ReaderContext::new(&xref, false))
                         .ok_or(XRefError::Unknown)?;
 
-                    get_decryptor(&trailer_dict, password)?
+                    get_decryptor(&trailer_dict, password, repaired)?
                 }
                 XRefInput::RootRef(_) => (Decryptor::None, None),
             }
@@ -405,6 +453,51 @@ impl XRef {
                 mutable.permissions = permissions;
                 mutable.has_ocgs = has_ocgs;
                 mutable.metadata = Arc::new(metadata);
+            }
+        }
+
+        Ok(xref)
+    }
+
+    /// Patched: build an `XRef` with only the decryptor initialized from a candidate trailer
+    /// dictionary, so fallback scanning can decrypt object streams even when `/Root` itself is
+    /// inside an encrypted object stream.
+    fn new_decryptor_only(
+        data: PdfData,
+        xref_map: XrefMap,
+        trailer_dict_data: &[u8],
+        password: &[u8],
+    ) -> Result<Self, XRefError> {
+        let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
+            data: Arc::new(Data::new(data)),
+            map: Arc::new(RwLock::new(MapRepr {
+                xref_map,
+                repaired: true,
+            })),
+            noted: Arc::new(Noted::default()),
+            decryptor: Arc::new(Decryptor::None),
+            permissions: None,
+            has_ocgs: false,
+            metadata: Arc::new(Metadata::default()),
+            trailer_data: TrailerData::dummy(),
+            password: password.to_vec(),
+            overlay: None,
+        })));
+
+        let (decryptor, permissions) = {
+            let mut r = Reader::new(trailer_dict_data);
+            let trailer_dict = r
+                .read_with_context::<Dict<'_>>(&ReaderContext::new(&xref, false))
+                .ok_or(XRefError::Unknown)?;
+            get_decryptor(&trailer_dict, password, true)?
+        };
+
+        match &mut xref.0 {
+            Inner::Dummy => unreachable!(),
+            Inner::Some(r) => {
+                let mutable = Arc::make_mut(r);
+                mutable.decryptor = Arc::new(decryptor);
+                mutable.permissions = permissions;
             }
         }
 
@@ -606,8 +699,9 @@ impl XRef {
             return;
         }
 
-        let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password);
-        locked.xref_map = xref_map;
+        if let Ok((xref_map, _)) = fallback_xref_map(r.data.get(), &r.password) {
+            locked.xref_map = xref_map;
+        }
         locked.repaired = true;
     }
 
@@ -1334,6 +1428,7 @@ fn read_xref_table_trailer<'a>(
 fn get_decryptor(
     trailer_dict: &Dict<'_>,
     password: &[u8],
+    repaired: bool,
 ) -> Result<(Decryptor, Option<u32>), XRefError> {
     if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
         let id = if let Some(id) = trailer_dict
@@ -1349,6 +1444,12 @@ fn get_decryptor(
         get(&encryption_dict, &id, password)
             .map(|d| (d, crate::crypto::permissions(&encryption_dict)))
             .map_err(XRefError::Encryption)
+    } else if !repaired
+        && matches!(trailer_dict.get_raw::<Dict<'_>>(ENCRYPT), Some(MaybeRef::Ref(_)))
+    {
+        // Patched: an unresolvable indirect `/Encrypt` in a non-repaired xref means the xref
+        // table may be damaged/incomplete; trigger fallback scanning before assuming unencrypted.
+        Err(XRefError::Unknown)
     } else {
         Ok((Decryptor::None, None))
     }

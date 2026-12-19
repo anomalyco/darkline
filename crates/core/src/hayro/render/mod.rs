@@ -166,6 +166,23 @@ pub(crate) struct Renderer<'a> {
     pub(crate) inside_pattern: bool,
     pub(crate) soft_mask_cache: FxHashMap<u128, Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// The transparency groups open, innermost last.
+    groups: Vec<Group>,
+    /// Knockout shapes being drawn (`Device::push_knockout_shape`): everything opaque, in the
+    /// layer that clears the group under it.
+    shape: usize,
+    /// Raster images drawn more than once, decoded for a target size (`image::DecodedImages`).
+    decoded_images: image::DecodedImages,
+    /// The groups open when the glyph run being drawn began (`None` outside one).
+    run_groups: Option<usize>,
+}
+
+/// An open transparency group: whether it drew into a layer of its own (a non-isolated group
+/// composited normally draws straight onto its backdrop), and whether it's a knockout group.
+#[derive(Clone, Copy)]
+struct Group {
+    layer: bool,
+    knockout: bool,
 }
 
 impl<'r> Renderer<'r> {
@@ -181,7 +198,40 @@ impl<'r> Renderer<'r> {
             inside_pattern: false,
             soft_mask_cache: FxHashMap::default(),
             in_type3_glyph: false,
+            groups: Vec::new(),
+            shape: 0,
+            decoded_images: Default::default(),
+            run_groups: None,
         }
+    }
+
+    /// Draw `draw` as an element of the knockout group it's in, if it is: its shape first
+    /// clears what the group's earlier elements left under it.
+    fn knock_out(&mut self, draw: impl Fn(&mut Self)) {
+        if self.knocks_out() {
+            self.push_knockout_shape();
+            draw(self);
+            self.pop_knockout_shape();
+        }
+        draw(self);
+    }
+
+    fn knocks_out(&self) -> bool {
+        // A Type 3 glyph's drawings are its run's, which knocked out as a whole; a group of
+        // their own knocks out within itself.
+        self.shape == 0
+            && self.groups.len() > self.run_groups.unwrap_or(0)
+            && self.groups.last().is_some_and(|g| g.knockout)
+    }
+
+    fn push_knockout_shape(&mut self) {
+        self.ctx.push_layer(None, Some(peniko::BlendMode::new(Mix::Normal, Compose::DestOut)), None, None, None);
+        self.shape += 1;
+    }
+
+    fn pop_knockout_shape(&mut self) {
+        self.shape -= 1;
+        self.ctx.pop_layer();
     }
 
     fn is_highlight(&self) -> bool {
@@ -202,6 +252,11 @@ impl<'r> Renderer<'r> {
 
     fn apply_draw_props(&mut self, props: &DrawProps<'_>) {
         self.ctx.set_transform(props.transform);
+        if self.shape != 0 {
+            self.ctx.reset_mask();
+            self.ctx.set_blend_mode(peniko::BlendMode::default());
+            return;
+        }
         self.apply_soft_mask(props.soft_mask.as_ref());
         self.ctx
             .set_blend_mode(convert_blend_mode(props.blend_mode, self.theme));
@@ -209,6 +264,11 @@ impl<'r> Renderer<'r> {
 
     fn apply_image_props(&mut self, props: &ImageDrawProps<'_>) {
         self.ctx.set_transform(props.transform);
+        if self.shape != 0 {
+            self.ctx.reset_mask();
+            self.ctx.set_blend_mode(peniko::BlendMode::default());
+            return;
+        }
         self.apply_soft_mask(props.soft_mask.as_ref());
         self.ctx
             .set_blend_mode(convert_blend_mode(props.blend_mode, self.theme));
@@ -262,6 +322,29 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         Self::push_transparency_group(self, opacity, mask, blend_mode);
     }
 
+    fn push_group(
+        &mut self,
+        opacity: f32,
+        mask: Option<SoftMask<'a>>,
+        blend_mode: BlendMode,
+        isolated: bool,
+        knockout: bool,
+    ) {
+        Self::push_group(self, opacity, mask, blend_mode, isolated, knockout);
+    }
+
+    fn knocks_out(&self) -> bool {
+        Self::knocks_out(self)
+    }
+
+    fn push_knockout_shape(&mut self) {
+        Self::push_knockout_shape(self);
+    }
+
+    fn pop_knockout_shape(&mut self) {
+        Self::pop_knockout_shape(self);
+    }
+
     fn pop_clip(&mut self) {
         Self::pop_clip(self);
     }
@@ -274,14 +357,14 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         if self.global.guard.charge(path.elements().len() as u64 + 1) {
             return;
         }
-        Self::draw_path(self, path, props, draw_mode);
+        self.knock_out(|r| Self::draw_path(r, path, props.clone(), draw_mode));
     }
 
     fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
         if self.global.guard.charge(5) {
             return;
         }
-        Self::draw_rect(self, rect, props, draw_mode);
+        self.knock_out(|r| Self::draw_rect(r, rect, props.clone(), draw_mode));
     }
 
     fn draw_glyph_run(
@@ -293,10 +376,19 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         if self.global.guard.charge(8 * glyph_run.glyphs().len() as u64) {
             return;
         }
-        // Type 3 glyphs can draw ordinary paths and even nested glyph runs.
-        let previous = std::mem::replace(&mut self.in_glyph_run, true);
-        Self::draw_glyph_run(self, glyph_run, props, draw_mode);
-        self.in_glyph_run = previous;
+        let draw = |r: &mut Self| {
+            // Type 3 glyphs can draw ordinary paths and even nested glyph runs.
+            let previous = std::mem::replace(&mut r.in_glyph_run, true);
+            let groups = r.run_groups.replace(r.groups.len());
+            Self::draw_glyph_run(r, glyph_run, props.clone(), draw_mode);
+            r.run_groups = groups;
+            r.in_glyph_run = previous;
+        };
+        if matches!(draw_mode, DrawMode::Invisible) {
+            draw(self);
+        } else {
+            self.knock_out(draw);
+        }
     }
 }
 

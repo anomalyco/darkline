@@ -84,6 +84,17 @@ impl OutlineFont {
         }
     }
 
+    /// Patched: the vertical origin and advance of a glyph set in a vertical CMap.
+    pub(crate) fn vertical_metrics(&self, char_code: u32) -> Option<(kurbo::Vec2, f32)> {
+        match self {
+            Self::Type0(t) if !t.is_horizontal() => Some((
+                -t.origin_displacement(char_code),
+                -t.code_advance(char_code).y as f32,
+            )),
+            _ => None,
+        }
+    }
+
     /// Get raw font bytes and metadata.
     ///
     /// Returns None for Type1 fonts and non-embedded TrueType fonts.

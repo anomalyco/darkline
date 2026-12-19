@@ -15,6 +15,8 @@ pub(crate) struct FormXObject<'a> {
     pub(crate) matrix: Affine,
     pub(crate) bbox: [f32; 4],
     is_transparency_group: bool,
+    isolated: bool,
+    knockout: bool,
     pub(crate) dict: Dict<'a>,
     pub(crate) resources: Option<Resources<'a>>,
 }
@@ -31,12 +33,17 @@ impl<'a> FormXObject<'a> {
                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
         );
         let bbox = dict.get::<[f32; 4]>(BBOX)?;
-        let is_transparency_group = dict.get::<Dict<'_>>(GROUP).is_some();
+        let group = dict.get::<Dict<'_>>(GROUP);
+        let is_transparency_group = group.is_some();
+        let flag = |key| group.as_ref().and_then(|g| g.get::<bool>(key)).unwrap_or(false);
+        let (isolated, knockout) = (flag(I), flag(K));
 
         Some(Self {
             decoded,
             matrix,
             is_transparency_group,
+            isolated,
+            knockout,
             bbox,
             dict: dict.clone(),
             resources,
@@ -68,6 +75,26 @@ impl<'a> FormXObject<'a> {
             return;
         }
 
+        // A group in a knockout group is one element: its shape clears the group first.
+        if self.is_transparency_group && device.knocks_out() {
+            let shape_scope = context.ocg_state.push_scope();
+            device.push_knockout_shape();
+            self.draw_content(resources, context, device);
+            device.pop_knockout_shape();
+            context.ocg_state.pop_scope(shape_scope);
+        }
+        self.draw_content(resources, context, device);
+
+        context.ocg_state.pop_scope(ocg_scope);
+        context.end_nested_interpretation();
+    }
+
+    fn draw_content(
+        &self,
+        resources: &Resources<'a>,
+        context: &mut Context<'a>,
+        device: &mut impl Device<'a>,
+    ) {
         let iter = TypedIter::new(self.decoded.as_ref());
 
         context.path_mut().truncate(0);
@@ -76,10 +103,12 @@ impl<'a> FormXObject<'a> {
         context.push_root_transform();
 
         if self.is_transparency_group {
-            device.push_transparency_group(
+            device.push_group(
                 context.fill_paint().alpha,
                 std::mem::take(&mut context.compositing_mut().soft_mask),
                 std::mem::take(&mut context.compositing_mut().blend_mode),
+                self.isolated,
+                self.knockout,
             );
 
             context.fill_paint_mut().alpha = 1.0;
@@ -113,8 +142,5 @@ impl<'a> FormXObject<'a> {
 
         context.pop_root_transform();
         context.restore_state(device);
-
-        context.ocg_state.pop_scope(ocg_scope);
-        context.end_nested_interpretation();
     }
 }

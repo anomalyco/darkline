@@ -1,8 +1,9 @@
 use super::Renderer;
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
-use hayro_interpret::{FillRule, ImageData, ImageDrawProps, LumaData, Paint, RgbData};
+use hayro_interpret::{CacheKey, FillRule, ImageData, ImageDrawProps, LumaData, Paint, RgbData};
 use kurbo::{Affine, BezPath, Rect};
+use rustc_hash::FxHashMap;
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
 };
@@ -78,6 +79,26 @@ impl RenderImageData {
             Self::Solid(d) => d.interpolate,
         }
     }
+}
+
+/// Raster images a render draws more than once, decoded for a target size: kept from the
+/// second draw (an image drawn once isn't copied), at most `DECODED_IMAGES_BYTES` of them. A
+/// slide drew one 2x2 image with a 34862x4332 1-bit soft mask 40 times, each decoding and
+/// reducing the mask's 151 M pixels again: 16 ms a draw, 0.65 s for the page.
+#[derive(Default)]
+pub(super) struct DecodedImages {
+    images: FxHashMap<(u128, u32, u32), Option<(ImageData, Option<LumaData>)>>,
+    bytes: usize,
+}
+
+const DECODED_IMAGES_BYTES: usize = 32 << 20;
+
+fn decoded_bytes(image: &ImageData, alpha: Option<&LumaData>) -> usize {
+    let color = match image {
+        ImageData::Luma(l) => l.data.len(),
+        ImageData::Rgb(r) => r.data.len(),
+    };
+    color + alpha.map_or(0, |a| a.data.len())
 }
 
 impl Renderer<'_> {
@@ -484,7 +505,11 @@ impl Renderer<'_> {
 
                         match paint {
                             Paint::Color(c) => {
-                                let color = self.theme.ink(c.to_rgba().to_rgba8(), false);
+                                let color = if self.shape != 0 {
+                                    [0, 0, 0, 255]
+                                } else {
+                                    self.theme.ink(c.to_rgba().to_rgba8(), false)
+                                };
                                 let alpha = color[3];
 
                                 let blend_mode = self.ctx.blend_mode();
@@ -613,8 +638,13 @@ impl Renderer<'_> {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |mut image, alpha| {
+                let key = r.reusable().then(|| (r.cache_key(), target_width, target_height));
+                let kept = key.and_then(|k| self.decoded_images.images.get(&k).cloned());
+                let hit = matches!(kept, Some(Some(_)));
+                let room = DECODED_IMAGES_BYTES - self.decoded_images.bytes;
+                let mut keep = None;
+                let mut draw =
+                    |mut image: ImageData, alpha: Option<LumaData>| {
                         let night = self.theme == crate::PageTheme::Night && {
                             // Scanners can split one page into full-width or full-height bands.
                             // Compare with the whole crop, not with the tile being rendered.
@@ -632,9 +662,27 @@ impl Renderer<'_> {
                             ImageData::Rgb(rgb) => RenderImageData::Rgb(rgb),
                         };
                         self.draw_image(source, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
+                    };
+                match kept {
+                    Some(Some((image, alpha))) => draw(image, alpha),
+                    seen => r.with_rgba(
+                        |image, alpha| {
+                            if seen.is_some() && decoded_bytes(&image, alpha.as_ref()) <= room {
+                                keep = Some((image.clone(), alpha.clone()));
+                            }
+                            draw(image, alpha);
+                        },
+                        Some((target_width, target_height)),
+                    ),
+                }
+                if let Some(key) = key
+                    && !hit
+                {
+                    if let Some((image, alpha)) = &keep {
+                        self.decoded_images.bytes += decoded_bytes(image, alpha.as_ref());
+                    }
+                    self.decoded_images.images.insert(key, keep);
+                }
             }
         }
 

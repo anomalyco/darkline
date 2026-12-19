@@ -28,6 +28,7 @@ pub(crate) struct FontProgram(Arc<Inner>);
 
 impl FontProgram {
     pub(crate) fn new(data: FontData, index: u32) -> Option<Self> {
+        let data = with_valid_loca_format(data, index);
         let mut font = Font::new(data.clone(), index)?;
 
         // OpenType fonts embedded in PDFs sometimes only contain the tables needed for their
@@ -334,6 +335,37 @@ struct Inner {
     data: FontData,
     font: Font,
     scaler: ScalerFont,
+}
+
+/// Patched: a TrueType font whose `head` gives its `loca` offsets a format there isn't (pdf.js's
+/// issue2537r.pdf says 256), copied with the format its `loca` table's length says, long when it
+/// says neither, as FreeType reads anything but 0: read as short offsets, its glyphs were others'
+/// or empty, `LINE UP` drawn as `.notdef` boxes.
+fn with_valid_loca_format(data: FontData, index: u32) -> FontData {
+    let bytes = data.as_ref().as_ref();
+    let Ok(font) = FontRef::from_index(bytes, index) else {
+        return data;
+    };
+    let Ok(head) = font.head() else {
+        return data;
+    };
+    if matches!(head.index_to_loc_format(), 0 | 1) {
+        return data;
+    }
+    let records = font.table_directory().table_records();
+    let find = |tag: &[u8; 4]| records.iter().find(|r| r.tag() == Tag::new(tag));
+    let (Some(head_record), Some(loca), Ok(maxp)) = (find(b"head"), find(b"loca"), font.maxp())
+    else {
+        return data;
+    };
+    let short = loca.length() as usize == (usize::from(maxp.num_glyphs()) + 1) * 2;
+    let at = head_record.offset() as usize + head.index_to_loc_format_byte_range().start;
+    let mut copy = bytes.to_vec();
+    let Some(field) = copy.get_mut(at..at + 2) else {
+        return data;
+    };
+    field.copy_from_slice(&i16::from(!short).to_be_bytes());
+    Arc::new(copy)
 }
 
 fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {

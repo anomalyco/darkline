@@ -75,7 +75,9 @@ panic = "abort"
 # edit shown without writing the file); repairs noted; Letter for a missing media box;
 # attachment-only encryption; an object read at an offset that points at white space before it
 # (Microsoft Print to PDF's all do), not taken for a broken xref; predictor row and output
-# allocations bounded by the decode limit; indirect-object resolution depth capped at 256.
+# allocations bounded by the decode limit; indirect-object resolution depth capped at 256;
+# BrotliDecode (PDF 2.0, ISO/TS 32001) with PNG/TIFF predictors; encryption errors preserved when
+# rebuilding a damaged xref (including catalogs stored in encrypted object streams).
 hayro-syntax = { path = "vendor/hayro-syntax" }
 # hayro-interpret: 1-bit masks box-filtered to the size they're drawn at (the USGS map's stencil
 # took 720 MB for a 650-pixel preview); a glyph run's font dictionary, for text extraction;
@@ -90,7 +92,10 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # itself while it's moved); Type 3 function depth capped at 64; Type 0 sampled functions and
 # packed/sub-byte image and mask grids bounded by the decode limit; a JPEG 2000 image's own
 # opacity channel under /SMaskInData 2 its soft mask, its colour unblended from its /Matte (it
-# was drawn opaque).
+# was drawn opaque); a form's group flags (/I, /K) and a knockout pass for groups and images
+# in a knockout group (they blended, #463); a text clip of glyphs without an outline clips
+# everything away (it was dropped, #465); whether a raster image's decode can be kept for
+# another draw (#468).
 hayro-interpret = { path = "vendor/hayro-interpret" }
 # hayro-font: a code no CID is mapped to read at its codespace length (one byte, it put every
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as
@@ -101,9 +106,17 @@ hayro-interpret = { path = "vendor/hayro-interpret" }
 # /ToUnicode read through its own cmap, else its collection's UCS2 CMap (an Identity-V Japanese
 # subset gave no text); a substitute in a vertical CMap drawn with its vert/vrt2 forms, else
 # Unicode's vertical forms, else turned for the characters vertical text turns (ー and 〜 were
-# drawn across the column).
+# drawn across the column); a ToUnicode map read as an override (codes it leaves out read from
+# the font, an Identity one's codes as characters); a Type 3 glyph name that says nothing read as
+# its code's character; a non-embedded CID font's substitute picked for the characters its
+# ToUnicode map shows, a soft hyphen drawn as a hyphen and a character it lacks as nothing, and its
+# glyph-ID codes read in the standard Macintosh order; a head's impossible loca format read from
+# the loca's length; a glyph's vertical origin and advance, for its box down a column.
 hayro-font = { path = "vendor/hayro-font" }
-# hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771).
+# hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771);
+# a token it can't read between sections skipped, not the end of the CMap (a stray `>` after
+# /CMapName lost a ToUnicode map), while that reads the data less than twice over; the codes a ToUnicode map maps, for checking a substitute has
+# their characters.
 hayro-cmap = { path = "vendor/hayro-cmap" }
 # hayro-jpeg2000: at most 65535 tiles a codestream, what a tile-part can number (4 million 4 x 4
 # tiles asked for 400 MB and minutes).

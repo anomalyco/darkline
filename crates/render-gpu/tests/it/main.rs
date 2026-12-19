@@ -241,3 +241,92 @@ fn split_pages_share_a_target_without_painting_each_other() {
         assert!(draw(&[hidden]).iter().all(|&v| v == 0));
     }
 }
+
+/// A 64 x 64 page drawing `content` with `resources`; `extra` are objects 5 on.
+fn page_pdf(resources: &str, content: &str, extra: &[&str]) -> Document {
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << {resources} >> /Contents 4 0 R >>"),
+        format!("<< /Length {} >> stream\n{content}\nendstream", content.len()),
+    ];
+    objs.extend(extra.iter().map(|o| o.to_string()));
+    let mut pdf = String::from("%PDF-1.7\n");
+    for (i, o) in objs.iter().enumerate() {
+        pdf += &format!("{} 0 obj {o} endobj\n", i + 1);
+    }
+    pdf += &format!("trailer << /Root 1 0 R /Size {} >>\n%%EOF", objs.len() + 1);
+    Document::from_bytes(pdf.into_bytes(), None).unwrap()
+}
+
+/// A form XObject the size of the page, a transparency group with these `/I` and `/K`.
+fn group(isolated: bool, knockout: bool, resources: &str, content: &str) -> String {
+    format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 64 64] /Resources << {resources} >> /Group << /S /Transparency /I {isolated} /K {knockout} >> /Length {} >> stream\n{content}\nendstream",
+        content.len()
+    )
+}
+
+/// A page's display list replayed by vello draws what the CPU draws: knockout groups (#463),
+/// a Multiply in a non-isolated group (blended with what's under it) and a text clip that clips
+/// everything away (#465), which the GPU draws from the list's layers and clips.
+#[test]
+fn knockout_groups_and_empty_text_clips_draw_as_on_the_cpu() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+    let target = target_texture(&gpu.device, 64, 64);
+    let view = target.create_view(&Default::default());
+
+    let nested = group(true, true, "/ExtGState << /Half << /ca 0.5 >> >>", "/Half gs 0 0 1 rg 24 8 32 48 re f");
+    let knockout = page_pdf(
+        "/XObject << /G 5 0 R >>",
+        "/G Do",
+        &[&group(true, true, "/XObject << /C 6 0 R >>", "1 0 0 rg 8 8 32 48 re f /C Do"), &nested],
+    );
+    // The same in a group smaller than the page, the blue inside a clip of its own: a clip on the
+    // GPU is a layer of its own.
+    let clipped = page_pdf(
+        "/XObject << /G 5 0 R >>",
+        "/G Do",
+        &[&group(true, true, "/ExtGState << /Half << /ca 0.5 >> >>", "1 0 0 rg 8 8 32 48 re f q 20 4 40 56 re W n /Half gs 0 0 1 rg 24 8 32 48 re f Q")
+            .replace("/BBox [0 0 64 64]", "/BBox [2 2 62 62]")],
+    );
+    let multiply = page_pdf(
+        "/XObject << /G 5 0 R >>",
+        "1 1 0 rg 0 0 64 64 re f /G Do",
+        &[&group(false, false, "/ExtGState << /M << /BM /Multiply >> >>", "/M gs 0 1 1 rg 16 16 32 32 re f")],
+    );
+    let clip = page_pdf(
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        "BT /F1 40 Tf 7 Tr 8 20 Td (  ) Tj ET 1 0 0 rg 0 0 64 64 re f",
+        &[],
+    );
+    // Red alone, the overlap (only the half-opaque blue), blue alone; the multiplied square, the
+    // yellow; anywhere on the clipped page.
+    const LIGHT_BLUE: [u8; 3] = [127, 127, 255];
+    for (name, doc, points) in [
+        ("knockout", &knockout, &[(12, 32, [255, 0, 0]), (32, 32, LIGHT_BLUE), (52, 32, LIGHT_BLUE)][..]),
+        ("clipped knockout", &clipped, &[(12, 32, [255, 0, 0]), (32, 32, LIGHT_BLUE), (52, 32, LIGHT_BLUE)]),
+        ("multiply", &multiply, &[(32, 32, [0, 255, 0]), (4, 4, [255, 255, 0])]),
+        ("text clip", &clip, &[(32, 32, [255; 3]), (4, 60, [255; 3])]),
+    ] {
+        assert!(doc.display_list(0, 1.0, ListOptions::default()).is_some(), "{name}: recorded");
+        let cpu = doc.render(&reader_core::RenderRequest::page(0, 1.0), &reader_core::CancelToken::new()).unwrap();
+        let scene = PageScene::build_with(doc, 0, 1.0, ListOptions::default()).unwrap();
+        renderer.render_complete(&gpu, &view, 64, 64, Color::TRANSPARENT, &[Placement { scene: &scene, transform: Affine::IDENTITY, clip: None }]).unwrap();
+        let gpu_px = pixels(&gpu, &target);
+        for &(x, y, want) in points {
+            let i = (y * 64 + x) * 4;
+            let (g, c) = (&gpu_px[i..i + 3], &cpu.data[i..i + 3]);
+            let near = |px: &[u8]| px.iter().zip(want).all(|(p, w)| p.abs_diff(w) <= 3);
+            assert!(near(g) && near(c), "{name} at ({x}, {y}): GPU {g:?}, CPU {c:?}, want {want:?}");
+        }
+    }
+}

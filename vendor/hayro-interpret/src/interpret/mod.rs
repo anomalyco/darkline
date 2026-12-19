@@ -722,13 +722,14 @@ pub fn interpret<'a>(
             TypedInstruction::EndText(_) => {
                 let has_outline = context.text_state().clip_paths.segments().next().is_some();
 
-                if has_outline {
+                if has_outline || context.text_state().clip_shown {
                     let clip_path = context.ctm() * context.text_state().clip_paths.clone();
 
                     context.push_clip_path(clip_path, FillRule::NonZero, device);
                 }
 
                 context.text_state_mut().clip_paths.truncate(0);
+                context.text_state_mut().clip_shown = false;
             }
             TypedInstruction::TextFont(t) => {
                 let name = t.0;

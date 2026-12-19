@@ -499,6 +499,13 @@ impl CMap {
         self.lookup_bf_string_inner(code, true)
     }
 
+    /// Patched: the codes this `ToUnicode` CMap maps itself (not through one it uses), a
+    /// range at a time, first and last: for a reader checking that a substitute font has the
+    /// characters a document shows in its place.
+    pub fn bf_codes(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.bf_entries.iter().map(|e| (e.range.start, e.range.end))
+    }
+
     fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
         if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
             let offset = u16::try_from(code - entry.range.start).ok()?;

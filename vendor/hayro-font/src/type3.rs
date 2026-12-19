@@ -157,10 +157,16 @@ impl<'a> Type3Font<'a> {
             }
         }
 
-        u8::try_from(char_code)
-            .ok()
-            .and_then(|code| self.code_to_ps_name(code))
-            .and_then(|name| glyph_name_to_unicode(name, false))
+        let name = self.code_to_ps_name(u8::try_from(char_code).ok()?)?;
+        // Patched: a glyph whose name says nothing (dvips's bitmap fonts' `/a192`, `/g32`, a
+        // generator's `/BT`) is its code's Latin-1 character, as Poppler reads Type 3 fonts:
+        // their documents had no text at all (pdf.js's french_diacritics.pdf, issue918.pdf).
+        // Never a control code.
+        glyph_name_to_unicode(name, false).or_else(|| {
+            char::from_u32(char_code)
+                .filter(|c| name != ".notdef" && !c.is_control())
+                .map(BfString::Char)
+        })
     }
 
     pub(crate) fn cache_key(&self) -> u128 {
