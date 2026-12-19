@@ -434,7 +434,7 @@ pub enum TransportError {
     Network,
 }
 
-/// Sends one request. [`UreqTransport`] is the real one; tests give a scripted one so a redirect
+/// Sends one request. `UreqTransport` is the real one; tests give a scripted one so a redirect
 /// chain, a status and a DNS rebinding are exercised without a network.
 #[cfg(not(target_arch = "wasm32"))]
 pub trait SubmitTransport: Send + Sync {
@@ -462,12 +462,12 @@ impl SubmitLookup for SystemLookup {
 
 /// A send through `ureq`, with rustls and the system's trust roots; no cookies, no proxy
 /// credentials, no ambient headers, no redirects of its own and a 30-second ceiling.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
 pub struct UreqTransport {
     lookup: std::sync::Arc<dyn SubmitLookup>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
 impl UreqTransport {
     pub fn new(lookup: std::sync::Arc<dyn SubmitLookup>) -> UreqTransport {
         UreqTransport { lookup }
@@ -479,7 +479,7 @@ impl UreqTransport {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
 impl SubmitTransport for UreqTransport {
     fn send(&self, request: &SubmitRequest<'_>) -> Result<SubmitResponse, TransportError> {
         // The transport checks the destination itself too: no caller reaches the network with a
@@ -546,20 +546,20 @@ impl SubmitTransport for UreqTransport {
 /// Resolves a name and refuses every answer that is local or private: `ureq` connects to the
 /// exact address returned, so a name that resolves to `127.0.0.1` or a LAN address never gets a
 /// connection (DNS rebinding), while TLS still checks the certificate against the name.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
 struct SafeResolver {
     lookup: std::sync::Arc<dyn SubmitLookup>,
     refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
 impl std::fmt::Debug for SafeResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SafeResolver").finish_non_exhaustive()
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
 impl ureq::unversioned::resolver::Resolver for SafeResolver {
     fn resolve(
         &self,
@@ -606,12 +606,12 @@ impl ureq::unversioned::resolver::Resolver for SafeResolver {
 
 /// Send a prepared submit, re-checking every destination (including each redirect) inside this
 /// call: a caller cannot bypass a rule by preparing its own request.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
 pub fn send_submit(request: &PreparedSubmit) -> SubmitOutcome {
     send_submit_with(request, &UreqTransport::system())
 }
 
-/// [`send_submit`] over a given transport (tests script one; the app always uses ureq).
+/// Send over a host-provided transport, also available without `http-submit`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn send_submit_with(
     request: &PreparedSubmit,
@@ -1010,6 +1010,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "http-submit")]
     #[test]
     fn a_name_resolving_to_a_private_address_never_connects() {
         struct Rebinding;
