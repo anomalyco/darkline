@@ -127,7 +127,8 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         0 => 30.0,
         c => button_w(k, &c.to_string(), true) + 2.0,
     };
-    let buttons = if narrow { 3.0 } else { 5.0 };
+    // Page by page beside Page Layout.
+    let buttons = if narrow { 4.0 } else { 6.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
     let trail = buttons * 30.0 + button_w(k, &pct, false).max(56.0) + 2.0 + notes + 6.0;
     (lead, trail)
