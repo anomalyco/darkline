@@ -962,3 +962,164 @@ fn carbon_blockers_oom_cap_form_pt_preservation_decorative_form_mcr_pg_xmp_oc_an
     assert_eq!(status(&orep, "content-tagged"), CheckStatus::Pass, "{orep:?}");
     assert_eq!(status(&orep, "content-artifacts"), CheckStatus::Pass, "{orep:?}");
 }
+
+#[test]
+fn verapdf_false_positive_regressions_475() {
+    // 1. document-language: RFC 3066 primary subtags (1..=8 alpha) pass inspection, invalid tags
+    //    fail, while accessibility repair's validate_bcp47 stays strict (2..=3 primary subtag).
+    let pdf_with_lang = |lang: &str| {
+        build(&[
+            format!("<< /Type /Catalog /Pages 2 0 R /Lang ({lang}) >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+        ])
+    };
+    for tag in ["portugue-pt", "p-pt", "portugue", "p", "en-US"] {
+        let r = standards(&pdf_with_lang(tag));
+        assert_eq!(
+            status(&r, "document-language"),
+            CheckStatus::Pass,
+            "RFC 3066 tag {tag:?} must pass"
+        );
+    }
+    for bad in ["portugues-pt", "1-pt", "-pt", "nl-1234abcde", "en_US", " en-US "] {
+        let r = standards(&pdf_with_lang(bad));
+        assert_eq!(
+            status(&r, "document-language"),
+            CheckStatus::Fail,
+            "invalid tag {bad:?} must fail"
+        );
+    }
+    assert!(!reader_ops::edit::accessibility::validate_bcp47("portugue-pt"));
+    assert!(!reader_ops::edit::accessibility::validate_bcp47("p"));
+    assert!(reader_ops::edit::accessibility::validate_bcp47("pt-PT"));
+
+    // 2. forms-tooltip: PDF/UA-1 7.18.1-4 exemptions (enclosing Form /Alt via OBJR or ParentTree,
+    //    Hidden /F bit 2, /Rect outside /CropBox falling back to /MediaBox) vs failing visible
+    //    widget inside CropBox without tooltip.
+    let forms_pass_pdf = build(&[
+        // 1: Catalog
+        b"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".to_vec(),
+        // 2: Pages
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        // 3: Page with CropBox smaller than MediaBox and 4 exempt widgets (no /TU on any)
+        b"<< /Type /Page /Parent 2 0 R /CropBox [0 0 300 400] /Contents 4 0 R /Tabs /S /Annots [10 0 R 11 0 R 12 0 R 13 0 R] >>".to_vec(),
+        // 4: Content
+        stream("", b""),
+        // 5: StructTreeRoot
+        b"<< /Type /StructTreeRoot /K [6 0 R] /ParentTree 9 0 R >>".to_vec(),
+        // 6: Document
+        b"<< /Type /StructElem /S /Document /P 5 0 R /K [7 0 R] >>".to_vec(),
+        // 7: Form with non-empty /Alt linking widget 10 via OBJR
+        b"<< /Type /StructElem /S /Form /P 6 0 R /Pg 3 0 R /Alt (Account number) /K << /Type /OBJR /Obj 10 0 R /Pg 3 0 R >> >>".to_vec(),
+        // 8: Form with non-empty /Alt reachable via ParentTree only (no OBJR) for widget 11
+        b"<< /Type /StructElem /S /Form /P 6 0 R /Pg 3 0 R /Alt (Postal code) >>".to_vec(),
+        // 9: ParentTree
+        b"<< /Nums [1 7 0 R 2 8 0 R] >>".to_vec(),
+        // 10: Widget inside CropBox, exempt via OBJR enclosing Form /Alt
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f1) /F 4 /Rect [10 10 100 30] /StructParent 1 >>".to_vec(),
+        // 11: Widget inside CropBox, exempt via StructParent -> ParentTree -> Form /Alt
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f2) /F 4 /Rect [10 40 100 60] /StructParent 2 >>".to_vec(),
+        // 12: Widget inside CropBox, exempt via Hidden flag (/F bit 2 = 0x02)
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f3) /F 2 /Rect [10 70 100 90] >>".to_vec(),
+        // 13: Visible widget completely outside /CropBox [0 0 300 400] (even though inside MediaBox)
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f4) /F 4 /Rect [400 500 500 520] >>".to_vec(),
+    ]);
+    let fr_pass = standards(&forms_pass_pdf);
+    assert_eq!(fr_pass.forms_total, 4);
+    assert_eq!(fr_pass.forms_missing_tu, 0);
+    assert_eq!(status(&fr_pass, "forms-tooltip"), CheckStatus::Pass);
+
+    let forms_fail_pdf = build(&[
+        b"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Tabs /S /Annots [9 0 R 10 0 R] >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /StructTreeRoot /K [6 0 R] /ParentTree 8 0 R >>".to_vec(),
+        b"<< /Type /StructElem /S /Document /P 5 0 R /K [7 0 R] >>".to_vec(),
+        // Empty /Alt () on Form must NOT satisfy tooltip requirement.
+        b"<< /Type /StructElem /S /Form /P 6 0 R /Pg 3 0 R /Alt () /K << /Type /OBJR /Obj 9 0 R /Pg 3 0 R >> >>".to_vec(),
+        b"<< /Nums [1 7 0 R] >>".to_vec(),
+        // 9: Visible widget inside MediaBox (CropBox fallback) with empty Form /Alt
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f1) /F 4 /Rect [10 10 100 30] /StructParent 1 >>".to_vec(),
+        // 10: Visible widget partially overlapping MediaBox [0 0 300 400]
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f2) /F 4 /Rect [250 10 350 30] >>".to_vec(),
+    ]);
+    let fr_fail = standards(&forms_fail_pdf);
+    assert_eq!(fr_fail.forms_total, 2);
+    assert_eq!(fr_fail.forms_missing_tu, 2);
+    assert_eq!(status(&fr_fail, "forms-tooltip"), CheckStatus::Fail);
+
+    // 3. fonts-tounicode: Type0 Identity-H with predefined Adobe CJK collection passes without
+    //    /ToUnicode, while Adobe-Identity fails without /ToUnicode.
+    let type0_pdf = |registry: &str, ordering: &str| {
+        build(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F0 5 0 R >> >> >>".to_vec(),
+            stream("", b""),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+TestCJK /Encoding /Identity-H /DescendantFonts [6 0 R] >>".to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /ABCDEF+TestCJK /CIDSystemInfo 7 0 R /FontDescriptor 8 0 R >>".to_vec(),
+            format!("<< /Registry ({registry}) /Ordering ({ordering}) /Supplement 4 >>").into_bytes(),
+            b"<< /Type /FontDescriptor /FontName /ABCDEF+TestCJK /FontFile3 9 0 R >>".to_vec(),
+            stream("/Subtype /CIDFontType0C", b"cff"),
+        ])
+    };
+    for ordering in ["GB1", "CNS1", "Japan1", "Korea1"] {
+        let r = standards(&type0_pdf("Adobe", ordering));
+        assert_eq!(
+            status(&r, "fonts-tounicode"),
+            CheckStatus::Pass,
+            "Adobe-{ordering} Type0 Identity-H must pass without /ToUnicode"
+        );
+    }
+    let r_ident = standards(&type0_pdf("Adobe", "Identity"));
+    assert_eq!(status(&r_ident, "fonts-tounicode"), CheckStatus::Fail);
+    let r_other = standards(&type0_pdf("Custom", "Japan1"));
+    assert_eq!(status(&r_other, "fonts-tounicode"), CheckStatus::Fail);
+
+    // 4. figures-alt: present empty /ActualText () passes on <Figure>, empty /Alt () and missing
+    //    both still fail; <Link> alt logic remains unchanged (empty /ActualText () still warns);
+    //    PDF/UA-2 claim surfaces PDF/UA-2 rule labels.
+    let xmp_ua2 = b"<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"><pdfuaid:part>2</pdfuaid:part></rdf:Description></rdf:RDF>\n<?xpacket end=\"w\"?>";
+    let fig_actual_empty_pdf = build(&[
+        b"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /Metadata 9 0 R /StructTreeRoot 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Tabs /S /Annots [10 0 R] >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /StructTreeRoot /K [6 0 R] /ParentTree 11 0 R >>".to_vec(),
+        b"<< /Type /StructElem /S /Document /P 5 0 R /K [7 0 R 8 0 R] >>".to_vec(),
+        // 7: Figure with present empty /ActualText () -> PASS
+        b"<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /ActualText () >>".to_vec(),
+        // 8: Link with empty /ActualText () -> Link logic untouched, still warns links-description
+        b"<< /Type /StructElem /S /Link /P 6 0 R /Pg 3 0 R /ActualText () /K << /Type /OBJR /Obj 10 0 R /Pg 3 0 R >> >>".to_vec(),
+        stream("/Type /Metadata /Subtype /XML", xmp_ua2),
+        b"<< /Type /Annot /Subtype /Link /Rect [10 10 80 30] /StructParent 1 >>".to_vec(),
+        b"<< /Nums [1 8 0 R] >>".to_vec(),
+    ]);
+    let fig_pass = standards(&fig_actual_empty_pdf);
+    assert_eq!(status(&fig_pass, "figures-alt"), CheckStatus::Pass);
+    assert!(fig_pass.figures_missing_alt.is_empty());
+    assert_eq!(fig_pass.links_missing_desc, 1);
+    assert_eq!(status(&fig_pass, "links-description"), CheckStatus::Warn);
+    let fig_check = fig_pass.checks.iter().find(|c| c.id == "figures-alt").unwrap();
+    assert_eq!(fig_check.rule, "PDF/UA-2 8.2.5.28.2");
+
+    let fig_empty_alt_pdf = build(&[
+        b"<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /StructTreeRoot /K [6 0 R] >>".to_vec(),
+        b"<< /Type /StructElem /S /Document /P 5 0 R /K [7 0 R 8 0 R] >>".to_vec(),
+        // 7: Figure with empty /Alt () -> MUST FAIL
+        b"<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt () >>".to_vec(),
+        // 8: Figure with neither /Alt nor /ActualText -> MUST FAIL
+        b"<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R >>".to_vec(),
+    ]);
+    let fig_fail = standards(&fig_empty_alt_pdf);
+    assert_eq!(fig_fail.figures_total, 2);
+    assert_eq!(fig_fail.figures_missing_alt.len(), 2);
+    assert_eq!(status(&fig_fail, "figures-alt"), CheckStatus::Fail);
+}
