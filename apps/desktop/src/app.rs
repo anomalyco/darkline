@@ -158,6 +158,8 @@ pub struct App {
     pub renderer: Arc<PageRenderer>,
     pub landed: Arc<AtomicBool>,
     pub tiles: HashMap<TileKey, Shown>,
+    /// Exact replacement pixels waiting for the rest of their edited page.
+    pub staged: HashMap<TileKey, Shown>,
     /// The viewer's size in points, and the display's pixels per point.
     pub viewport: [f32; 2],
     pub scale: f32,
@@ -408,6 +410,7 @@ pub fn init_with(headless: bool) -> App {
         renderer: boot.map(|b| b.renderer.clone()).unwrap_or_else(|| Arc::new(crate::background::page_renderer(RENDER_BUDGET))),
         landed: Arc::new(AtomicBool::new(false)),
         tiles: HashMap::new(),
+        staged: HashMap::new(),
         viewport: [0.0, 0.0],
         scale: 2.0,
         waker: None,
@@ -607,6 +610,12 @@ pub fn init_with(headless: bool) -> App {
 /// short pause. True when the view changed.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
+    #[cfg(target_arch = "wasm32")]
+    if let Some(tab) = s.tabs.get_mut(s.active)
+        && tab.view.step_notch(s.viewport, s.scale, tx)
+    {
+        changed |= s.panned();
+    }
     if let Some(tab) = s.tabs.get_mut(s.active) {
         if tab.view.release_flips() {
             tx.wake_after(Duration::from_millis(1));
@@ -1217,6 +1226,7 @@ impl App {
         if let Some(doc) = &tab.doc {
             // Its clips stop and their players go now, before the document does.
             crate::media::closed(&mut self.media, doc.id());
+            self.staged.retain(|k, _| k.doc != doc.id());
             self.renderer.forget(doc.id());
             self.ocr.forget(doc.id());
             if let Some(gpu) = &self.gpu {

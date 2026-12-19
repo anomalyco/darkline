@@ -558,7 +558,8 @@ fn coast(rt: &mut Window, time: f64, brake: bool, planted: bool) -> Result<(), S
     rt.touch(1, Moved, 180., at(6), time + 0.11);
     rt.frame(FRAME);
     let up = time + 0.12;
-    rt.touch(1, Ended, 180., at(6), up);
+    // A small backwards lift sample must not reverse the glide.
+    rt.touch(1, Ended, 180., at(6) + if brake { 1.5 } else { 0. }, up);
     rt.frame(FRAME);
     let released = rt.state.scroll()[1];
     if planted {
@@ -570,6 +571,10 @@ fn coast(rt: &mut Window, time: f64, brake: bool, planted: bool) -> Result<(), S
     let mut prev = f32::INFINITY;
     for frame in 1..=180 {
         let now = up + frame as f64 * FRAME;
+        // Integrate one run at 120 Hz, observing at the same 60 Hz boundaries.
+        if !brake {
+            rt.state.tick(now - FRAME / 2.);
+        }
         let wake = rt.state.tick(now);
         let next = rt.state.scroll()[1];
         let step = next - y;

@@ -2,8 +2,9 @@
 //! [`reader_view_core::tiles`].
 
 use crate::view::{View, VisKey};
-use reader_core::{PageRenderer, TILE, Tile, TileKey, TileKind};
-pub use reader_view_core::tiles::{Plan, meets, plan, plan_themed, plan_with, preview_key, preview_scale, solid_color};
+use reader_core::{Document, PageRenderer, PageTheme, RenderRequest, TILE, Tile, TileJob, TileKey, TileKind};
+use reader_view_core::layout::Layout;
+pub use reader_view_core::tiles::{Plan, meets, plan, plan_with, preview_key, preview_scale, solid_color};
 use rune::{Color, Pixels};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,6 +25,44 @@ pub struct Shown {
     pub lent: Option<Arc<Tile>>,
 }
 
+/// A short PDF can fit in the browser's tile budget even at a high zoom.
+/// Plan the viewport first, then keep the rest at exact scale: reversing
+/// direction now moves only the live offset, not a row of 1 MiB textures.
+pub fn resident(l: &Layout, scale: f32) -> bool {
+    if !cfg!(target_arch = "wasm32") || l.arrange.grid() || l.is_empty() || l.len() > 2 {
+        return false;
+    }
+    let rs = l.zoom * scale;
+    let mut tiles = 0u64;
+    for &size in l.sizes.iter() {
+        let (w, h) = RenderRequest::full_pixels(size, rs);
+        tiles += u64::from(w.div_ceil(TILE)) * u64::from(h.div_ceil(TILE));
+    }
+    tiles <= 72
+}
+
+pub fn plan_themed(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32; 2], scale: f32, theme: PageTheme, gpu: &dyn Fn(usize) -> bool) -> Plan {
+    let mut p = reader_view_core::tiles::plan_themed(doc, l, scroll, viewport, scale, theme, gpu);
+    if resident(l, scale) {
+        let rs = l.zoom * scale;
+        let generation = doc.layer_generation();
+        // Read-ahead jobs already in the queue also stay on loan to the view.
+        p.show.extend(p.jobs.iter().map(|job| job.key));
+        for (i, &size) in l.sizes.iter().enumerate().filter(|(i, _)| !gpu(*i)) {
+            let (w, h) = RenderRequest::full_pixels(size, rs);
+            for row in 0..h.div_ceil(TILE) {
+                for col in 0..w.div_ceil(TILE) {
+                    let key = TileKey::tile(doc.id(), i, rs, col, row).with_layers(generation).with_theme(theme);
+                    if p.show.insert(key) {
+                        p.jobs.push(TileJob { doc: doc.clone(), key });
+                    }
+                }
+            }
+        }
+    }
+    p
+}
+
 /// What, if it changes while scrolling, needs the view rebuilt: the visible pages, the
 /// current page, and which half-tile cell the view's corner is in.
 pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
@@ -34,7 +73,7 @@ pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
         first: vis.start,
         last: vis.end,
         current: v.current_page(viewport),
-        cell: if l.arrange.grid() { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
+        cell: if l.arrange.grid() || resident(l, scale) { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
     }
 }
 

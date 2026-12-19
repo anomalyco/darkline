@@ -636,6 +636,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
     crate::media::replaced(&mut s.media, old.as_ref(), &doc);
     if let Some(old) = old {
         let (o, n) = (old.id(), doc.id());
+        s.staged.retain(|k, _| k.doc != o);
         s.renderer.replace_doc(o, n, &pairs);
         if let Some(g) = &s.gpu {
             g.replace_doc(o, n, &pairs, &redrawn);
@@ -1144,6 +1145,7 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
     if let Some(old) = old {
         let pairs: Vec<(usize, usize)> = (0..n).map(|p| (p, p)).collect();
         let (o, nid) = (old.id(), doc.id());
+        s.staged.retain(|k, _| k.doc != o);
         s.renderer.replace_doc(o, nid, &pairs);
         if let Some(g) = &s.gpu {
             g.replace_doc(o, nid, &pairs, &Default::default());
@@ -1221,6 +1223,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     }
     if let Some(old) = old {
         let o = old.id();
+        s.staged.retain(|k, _| k.doc != o);
         s.renderer.forget(o);
         if let Some(g) = &s.gpu {
             g.forget(o);

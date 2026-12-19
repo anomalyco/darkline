@@ -306,7 +306,6 @@ impl MobileView {
         self.sign.pending = None;
         self.paint.clear();
         self.feedback.clear();
-        self.page_keys.clear();
         self.page_theme_override = None;
         self.committed_field = None;
         self.doc = None;

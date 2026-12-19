@@ -100,6 +100,11 @@ impl Paint {
                     self.previous.entry(key.page).or_default().push((key, tile));
                 }
             }
+            for (page, old) in &mut self.previous {
+                if !pending.contains(page) {
+                    old.sort_by_key(|(k, _)| Some(k.scale_q) != self.backdrop);
+                }
+            }
             self.backdrop = None;
         }
         let mut p = plan_themed(doc, layout, scroll, viewport, layout.scale, theme, &|_| false);

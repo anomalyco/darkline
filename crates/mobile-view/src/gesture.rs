@@ -15,7 +15,8 @@ const SLOP: f32 = 8.;
 const HOLD: f64 = 0.40;
 const DOUBLE_TAP: f64 = 0.35;
 // ln(0.998) per millisecond, expressed in seconds on Rune's clock.
-const FRICTION: f32 = 2.002;
+const FRICTION: f32 = 2.002_002_7;
+const SAMPLE_WINDOW: f64 = 0.096;
 const STOP: f32 = 18.;
 
 #[derive(Default)]
@@ -23,7 +24,7 @@ struct Motion(std::collections::VecDeque<(f64, Point)>);
 
 impl Motion {
     fn sample(&mut self, now: f64, at: Point) {
-        while self.0.front().is_some_and(|(t, _)| now - t > 0.096) || self.0.len() >= 32 {
+        while self.0.front().is_some_and(|(t, _)| now - t > SAMPLE_WINDOW) || self.0.len() >= 32 {
             self.0.pop_front();
         }
         // Coalesced moves can have the same timestamp. Keep their total displacement.
@@ -39,18 +40,38 @@ impl Motion {
     fn release(&self, now: f64, at: Point) -> [f32; 2] {
         // A duplicate last move must neither erase a flick nor revive one after a pause.
         let Some(&(last, _)) = self.0.back() else { return [0.; 2] };
-        let Some(&(first, from)) = self.0.iter().find(|(t, _)| now - t <= 0.096) else { return [0.; 2] };
+        let Some(&(first, from)) = self.0.iter().find(|(t, _)| now - t <= SAMPLE_WINDOW) else { return [0.; 2] };
         let dt = (now - first) as f32;
         let paused = self.0.iter().rev().take_while(|(_, p)| distance(*p, at) < 2.).any(|(t, _)| now - t > 0.06);
         if paused || now - last > 0.06 || dt < 0.012 || distance(from, at) < 4. {
             return [0.; 2];
         }
-        let speed = distance(from, at) / dt;
+        // Estimate the slope of the whole recent motion. A lift often reports
+        // the same position twice, or a few points back in the opposite
+        // direction; it should not be the endpoint of a two-sample derivative.
+        let mut n = 0.;
+        let (mut sum, mut sq, mut pos, mut cross) = (0., 0., [0.; 2], [0.; 2]);
+        for &(time, p) in self.0.iter().filter(|(t, _)| *t >= first) {
+            let t = (time - first) as f32;
+            n += 1.;
+            sum += t;
+            sq += t * t;
+            for (i, d) in [from.x - p.x, from.y - p.y].into_iter().enumerate() {
+                pos[i] += d;
+                cross[i] += d * t;
+            }
+        }
+        let denom = n * sq - sum * sum;
+        let velocity = if n >= 3. && denom > 0.000_01 {
+            std::array::from_fn(|i| (n * cross[i] - sum * pos[i]) / denom)
+        } else {
+            [(from.x - at.x) / dt, (from.y - at.y) / dt]
+        };
+        let speed = velocity[0].hypot(velocity[1]);
         if speed < 160. {
             return [0.; 2];
         }
-        let k = (6000. / speed).min(1.) / dt;
-        [(from.x - at.x) * k, (from.y - at.y) * k]
+        velocity.map(|v| v * (6000. / speed).min(1.))
     }
 }
 
@@ -324,19 +345,33 @@ impl MobileView {
             return true;
         }
         g.time = now;
-        let decay = (-FRICTION * dt).exp();
-        g.velocity = [vx * decay, vy * decay];
         let before = self.scroll;
-        // Integrate exactly: coasting distance is independent of display refresh rate.
-        let travel = (1. - decay) / FRICTION;
-        self.pan(vx * travel, vy * travel);
-        let v = &mut self.gesture.velocity;
-        for i in 0..2 {
-            if self.scroll[i] == before[i] {
-                v[i] = 0.;
+        // Exact exponential integration keeps the same travel at 60 and 120 Hz.
+        // If the coast would pass an edge, shorten its stopping distance to
+        // that edge without an abrupt velocity change or a rubber-band bounce.
+        let mut approaching_edge = false;
+        for (i, (speed, len)) in [(vx, self.layout.width), (vy, self.layout.height)].into_iter().enumerate() {
+            let end = if speed > 0. { (len - self.viewport[i]).max(0.) } else { 0. };
+            let room = (end - before[i]).abs();
+            if room == 0. || speed == 0. {
+                g.velocity[i] = 0.;
+                continue;
+            }
+            let rate = FRICTION.max(speed.abs() / room);
+            let fraction = -(-rate * dt).exp_m1();
+            let travel = (speed.abs() / rate * fraction).min(room);
+            self.scroll[i] = before[i] + travel.copysign(speed);
+            g.velocity[i] = speed * (1. - fraction);
+            if rate > FRICTION && room - travel <= 0.5 / self.scale {
+                self.scroll[i] = end;
+                g.velocity[i] = 0.;
+            } else if self.scroll[i] == before[i] || travel == room {
+                g.velocity[i] = 0.;
+            } else if rate > FRICTION {
+                approaching_edge = true;
             }
         }
-        if v[0].hypot(v[1]) < STOP {
+        if !approaching_edge && g.velocity[0].hypot(g.velocity[1]) < STOP {
             self.gesture.velocity = [0.; 2];
         }
         self.scroll != before

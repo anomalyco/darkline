@@ -151,6 +151,10 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     // A press on the pages outside the model open in its place: back to reading.
     if d.phase == Phase::Down {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(tab) = s.tab_mut() {
+            tab.view.stop_notch();
+        }
         crate::scene3d::press_outside(s);
     }
     let mods = tx.mods();
@@ -769,7 +773,11 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     // horizontal wheel and a trackpad bring dx. A trackpad's gestures go as `Tab::wheel`
     // has them; a mouse wheel stops at the ends.
     let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
-    let moved = if e.precise && !e.notch && !e.touch { s.wheel(&e, -dx, -dy) } else { s.pan(-dx, -dy) };
+    let notch = cfg!(target_arch = "wasm32") && e.notch && !e.touch && !e.momentum;
+    if notch {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    let moved = if notch || (e.precise && !e.notch && !e.touch) { s.wheel(&e, -dx, -dy) } else { s.pan(-dx, -dy) };
     if !moved {
         tx.live_only();
     }

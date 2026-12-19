@@ -294,6 +294,7 @@ impl<H: Host> Ui<'_, H> {
                     el().absolute(r.x0 * z, y * z - 1.).size(r.width() * z, (z * 1.5).max(1.)).fill(on_paper(ink))
                 }
                 Tool::Highlight => highlight(r, wash(ink, 0.35)),
+                Tool::Redact => highlight(r, reader_view_core::tiles::solid_color(Some(theme.ink([0, 0, 0, 255], false)))),
                 _ => highlight(r, ink),
             };
             for (_, feedback) in s.feedback.iter().filter(|(p, _)| *p == i) {

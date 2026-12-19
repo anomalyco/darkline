@@ -262,6 +262,10 @@ impl PdfView {
     /// commits. Call from `AppSpec::poll`; returns `true` when the Rune view should rebuild.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
+        #[cfg(target_arch = "wasm32")]
+        if self.view.step_notch(self.effective_viewport(), self.scale, tx) {
+            changed |= self.after_pan();
+        }
         let scale = tx.scale();
         if scale > 0.0 && (scale - self.scale).abs() > 1e-3 {
             self.scale = scale;
@@ -871,8 +875,9 @@ impl PdfView {
             crate::tiles::meets(k, r, &view_rect, scale)
         };
         let missing: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && !self.tiles.contains_key(k)).map(|k| k.page).collect();
+        let resident = crate::tiles::resident(&self.view.layout, scale);
         let wanted = |k: &TileKey| -> bool {
-            on_screen(k)
+            (on_screen(k) || (resident && k.kind != TileKind::Preview))
                 && match k.kind {
                     TileKind::Preview => grid || missing.contains(&k.page) || self.gpu.as_ref().is_some_and(|g| g.draws_themed(id, k.page as usize, theme) && !g.has_themed(id, k.page as usize, theme)),
                     TileKind::Tile { .. } => true,
@@ -957,7 +962,11 @@ impl PdfView {
             return true;
         }
         let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
-        let moved = if e.precise && !e.notch && !e.touch { self.wheel(&e, -dx, -dy) } else { self.scroll_by(-dx, -dy) };
+        let notch = cfg!(target_arch = "wasm32") && e.notch && !e.touch && !e.momentum;
+        if notch {
+            tx.wake_after(Duration::ZERO);
+        }
+        let moved = if notch || (e.precise && !e.notch && !e.touch) { self.wheel(&e, -dx, -dy) } else { self.scroll_by(-dx, -dy) };
         if !moved {
             tx.live_only();
         }
@@ -1100,6 +1109,10 @@ impl PdfView {
     }
 
     fn on_drag_event(&mut self, d: &Drag, tx: &mut Tx, focus_key: &str) {
+        #[cfg(target_arch = "wasm32")]
+        if d.phase == Phase::Down {
+            self.view.stop_notch();
+        }
         if d.phase == Phase::Down {
             tx.focus(focus_key, false);
         }

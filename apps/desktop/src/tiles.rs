@@ -4,7 +4,7 @@
 
 use crate::app::App;
 use reader_core::{Document, PageRenderer, PageTheme, Rect, TILE, TileJob, TileKey, TileKind};
-pub use reader_rune_view::tiles::{Shown, vis_key};
+pub use reader_rune_view::tiles::{Shown, plan_themed, resident, vis_key};
 pub use reader_view_core::tiles::*;
 use rune::time::Instant;
 use std::collections::{HashMap, HashSet};
@@ -47,6 +47,7 @@ struct Other {
     previews: Vec<TileKey>,
     moving: Range<usize>,
     grid: bool,
+    resident: bool,
 }
 
 /// All GPU pages share a target, clipped to the panes only when presented. A zoomed
@@ -76,7 +77,7 @@ fn other(s: &App, scale: f32) -> Option<Other> {
     let rects = near.map(|i| (i, l.page_rect(i))).collect();
     let previews = plan.vis.clone().map(|i| preview_key(l, id, i, doc.layer_generation()).with_theme(theme)).collect();
     let moving = v.with_flips(plan.vis.clone());
-    Some(Other { doc, id, theme, moving, rs: l.zoom * scale, scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid })
+    Some(Other { doc, id, theme, moving, rs: l.zoom * scale, scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid, resident: resident(l, scale) })
 }
 
 fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, show: &HashSet<TileKey>, wanted: &dyn Fn(&TileKey) -> bool, budget: &mut usize, more: &mut bool, trace: bool) -> bool {
@@ -99,6 +100,9 @@ fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, sho
 
 /// Lets go of every shown tile (a relayout, another tab or pane), giving back what can be.
 pub fn let_go(s: &mut App) {
+    for (k, sh) in std::mem::take(&mut s.staged) {
+        give_back(s, k, sh);
+    }
     for (k, sh) in std::mem::take(&mut s.tiles) {
         give_back(s, k, sh);
     }
@@ -170,35 +174,6 @@ pub fn layers_changed(s: &mut App, doc: u64) {
     }
     sync(s);
     s.mark_dirty();
-}
-
-/// An edit keeps the previous page as provisional pixels. Replace the visible
-/// pieces together so an annotation crossing a tile boundary never appears in
-/// halves. Only gate pixels we already have: scrolling into a new area must
-/// still pick up its first available pixels. Oversized views must be able to
-/// drain the cache incrementally rather than waiting for a set that cannot fit.
-fn pending_pages(
-    shown: &HashMap<TileKey, Shown>,
-    renderer: &PageRenderer,
-    tiles: &[TileKey],
-    on_screen: &dyn Fn(&TileKey) -> bool,
-    budget: usize,
-) -> HashSet<u32> {
-    let mut pending = HashSet::new();
-    if tiles.len() > budget / (TILE * TILE * 4) as usize {
-        return pending;
-    }
-    for k in tiles {
-        if shown.get(k).is_some_and(|sh| sh.provisional)
-            && on_screen(k)
-            && !pending.contains(&k.page)
-            && !renderer.failed(k)
-            && renderer.get(k).is_none_or(|t| t.provisional())
-        {
-            pending.insert(k.page);
-        }
-    }
-    pending
 }
 
 /// Bring requests and shown pixels in line with the active tab's camera (and, split, the
@@ -301,7 +276,9 @@ pub fn sync(s: &mut App) -> bool {
     jobs.extend(likely.iter().map(|&i| TileJob { doc: doc.clone(), key: preview_key(&tab.view.layout, id, i, generation).with_theme(theme) }));
     jobs.extend(thumbs);
     // What the view holds, taken from the renderer's cache, isn't rendered again.
-    jobs.retain(|j| !s.tiles.get(&j.key).is_some_and(|sh| sh.lent.is_some()));
+    jobs.retain(|j| {
+        !s.tiles.get(&j.key).is_some_and(|sh| sh.lent.is_some()) && !s.staged.get(&j.key).is_some_and(|sh| sh.lent.is_some())
+    });
     s.renderer.want(jobs);
     if blocks {
         // A snapshot shows finished pages: wait for this view's work.
@@ -361,31 +338,52 @@ pub fn sync(s: &mut App) -> bool {
             })
             .collect()
     };
-    let pending = pending_pages(&s.tiles, &s.renderer, &tiles, &on_screen, s.render_budget);
-    let stale: HashSet<_> = s.tiles.iter().filter(|(_, sh)| sh.provisional).map(|(k, _)| *k).collect();
+    let keep_page = resident(&tab.view.layout, scale);
+    let wanted_here = |k: &TileKey| on_screen(k) || (keep_page && k.kind != TileKind::Preview);
+    let other_on = |o: &Other, k: &TileKey| {
+        k.doc == o.id && k.theme == o.theme && ((o.resident && k.kind != TileKind::Preview)
+            || o.rects.get(&(k.page as usize)).is_some_and(|r| meets(k, *r, &o.view, scale)))
+    };
+    // Drain replacements on arrival, outside the renderer's LRU. Both panes
+    // share the same textures: publish a page only once the union is ready.
+    let stale: HashSet<_> = s.tiles.iter().filter_map(|(k, sh)| {
+        (sh.provisional && ((show.contains(k) && wanted_here(k))
+            || other.as_ref().is_some_and(|o| o.plan.show.contains(k) && other_on(o, k)))).then_some(*k)
+    }).collect();
+    s.staged.retain(|k, _| stale.contains(k));
+    let mut changed = false;
+    if !stale.is_empty() {
+        show_landed(&mut s.staged, &s.renderer, &stale, &|k| s.renderer.get(k).is_some_and(|t| !t.provisional()), &mut budget, &mut more, s.trace);
+        let pending: HashSet<_> = stale.iter()
+            .filter(|k| s.staged.get(k).is_none_or(|sh| sh.provisional) && !s.renderer.failed(k))
+            .map(|k| (k.doc, k.page)).collect();
+        for (k, tile) in s.staged.extract_if(|k, _| !pending.contains(&(k.doc, k.page))) {
+            s.tiles.insert(k, tile);
+            changed = true;
+        }
+    }
     let wanted = |k: &TileKey| {
-        on_screen(k)
-            && !(pending.contains(&k.page) && stale.contains(k))
+        wanted_here(k)
+            && !stale.contains(k)
             && match k.kind {
-                TileKind::Preview => grid || missing_tiles.contains(&k.page) || stale.contains(k),
+                TileKind::Preview => grid || missing_tiles.contains(&k.page),
                 TileKind::Tile { .. } => !held.contains(&k.page),
             }
     };
-    let mut changed = show_landed(&mut s.tiles, &s.renderer, &show, &wanted, &mut budget, &mut more, s.trace);
+    changed |= show_landed(&mut s.tiles, &s.renderer, &show, &wanted, &mut budget, &mut more, s.trace);
     // The other pane's, the same way, and what it keeps (as below).
     let mut keep_other: HashSet<TileKey> = HashSet::new();
     if let Some(o) = &other {
-        let on = |k: &TileKey| k.doc == o.id && k.theme == o.theme && o.rects.get(&(k.page as usize)).is_some_and(|r| meets(k, *r, &o.view, scale));
+        let on = |k: &TileKey| other_on(o, k);
         let mut missing: HashSet<u32> = o.plan.tiles.iter().filter(|k| on(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
         if !o.scenes.is_empty() && let Some(g) = &s.gpu {
             missing.extend(o.plan.vis.clone().filter(|&i| g.draws_themed(o.id, i, o.theme) && !g.has_themed(o.id, i, o.theme)).map(|i| i as u32));
         }
-        let pending = pending_pages(&s.tiles, &s.renderer, &o.plan.tiles, &on, s.render_budget);
         let wanted = |k: &TileKey| {
             on(k)
-                && !(pending.contains(&k.page) && stale.contains(k))
+                && !stale.contains(k)
                 && match k.kind {
-                    TileKind::Preview => o.grid || missing.contains(&k.page) || stale.contains(k),
+                    TileKind::Preview => o.grid || missing.contains(&k.page),
                     TileKind::Tile { .. } => true,
                 }
         };
