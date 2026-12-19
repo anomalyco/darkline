@@ -41,6 +41,8 @@ const KNOWN: &[(&str, Kind)] = &[
     ("language", Kind::Text),
     ("theme-color", Kind::Text),
     ("dark-pages", Kind::Switch),
+    // Off by default: with an Omarchy theme, use dark pages when the theme is dark (src/omarchy).
+    ("auto-dark-pages", Kind::Switch),
     ("show-notes", Kind::Switch),
     ("scripts", Kind::Switch),
     ("media", Kind::Switch),

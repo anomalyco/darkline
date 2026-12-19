@@ -1332,6 +1332,10 @@ mobile-dark-pages = صفحات داكنة
 mobile-dark-pages-about = استخدم نصًا فاتحًا على ورق داكن دون تغيير الملف.
 use-dark-pages = استخدم صفحات داكنة
 dark-pages-default = صفحات داكنة افتراضيًا
+# إعدادات ▸ المظهر: مع سمة Omarchy، استخدم صفحات داكنة عندما تكون السمة داكنة.
+auto-dark-pages = صفحات داكنة تتبع السمة
+# وصف هذا الصف.
+auto-dark-pages-about = استخدم الصفحات الداكنة افتراضيًا عندما تكون سمة Omarchy داكنة. عند الإيقاف، يحدد «صفحات داكنة افتراضيًا» ذلك.
 mobile-dim-pages = تعتيم الصفحات
 mobile-matches = النتائج
 mobile-show-matches = عرض كل النتائج

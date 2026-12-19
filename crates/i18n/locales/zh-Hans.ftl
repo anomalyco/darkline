@@ -1130,6 +1130,10 @@ mobile-dark-pages = 深色页面
 mobile-dark-pages-about = 在深色纸张上显示浅色文字，不更改文件。
 use-dark-pages = 使用深色页面
 dark-pages-default = 默认使用深色页面
+# 设置 ▸ 外观：使用 Omarchy 主题时，在主题为深色时使用深色页面。
+auto-dark-pages = 深色页面跟随主题
+# 该行的说明。
+auto-dark-pages-about = 当 Omarchy 主题为深色时，默认使用深色页面。关闭时由「默认使用深色页面」决定。
 mobile-dim-pages = 调暗页面
 mobile-matches = 匹配项
 mobile-show-matches = 显示所有匹配项
