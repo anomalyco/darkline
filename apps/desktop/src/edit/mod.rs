@@ -1505,11 +1505,15 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     };
     let Some(i) = asked(s, closing) else { return };
     if keep && (s.tabs[i].edit.untitled || !crate::files::has_place(&s.tabs[i].path)) {
-        // Where to, first; the closing goes on once it's saved (cancelling keeps the tab).
+        // Where to, first; the closing goes on once it's saved (cancelling keeps the tab). A
+        // cancelled picker never calls back, so the rest of a closing group waits with the
+        // callback rather than in `rail.closing`, where a later close would pick it up.
         let id = s.tabs[i].id;
+        let queue = std::mem::take(&mut s.rail.closing);
         let options = FileDialogOptions { title: t::save_as_title().into(), file_name: Some(crate::files::pdf_file_name(&s.tabs[i].title)), ..Default::default() }.filter("PDF", &["pdf"]);
         crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
             if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
+                s.rail.closing = queue;
                 if save(s, i, Some(crate::files::path_of(&target))) {
                     go_on(s, closing, tx);
                 } else if !crate::scan::defer_closing(s, id, closing) {

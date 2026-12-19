@@ -104,6 +104,7 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
     let width = layout.width.clamp(180.0, limit);
     let reserved = reserved(layout, window.0);
     let compact = !layout.pinned && !s.rail.peek;
+    let peeking = !layout.pinned && s.rail.peek;
     let painted = if compact { COMPACT } else { width };
     let content = chrome::body(s, k, k.dark, (window.0 - reserved, window.1), y, viewer);
     // Rune mirrors the start/end pins along with the spacer under RTL.
@@ -111,6 +112,12 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
         .pin(Some(0.0), Some(0.0), None, Some(0.0))
         .w(painted).px(6.0).py(8.0).gap(6.0).fill(k.c.bg_deep)
         .on_hover_change(|s: &mut App, over, tx: &mut Tx| {
+            // A menu opened from the rail blocks it, which reads as the pointer leaving: the rail
+            // stays open under its menu and folds when the menu closes (`own_menu::closed`).
+            if !over && s.own_menu.is_some() {
+                tx.live_only();
+                return;
+            }
             if !s.tab_layout.pinned && s.rail.peek != over {
                 s.rail.peek = over;
                 tx.instant();
@@ -130,7 +137,7 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
     // the resize edge hovered or dragged shows a 2 pt accent handle in its place.
     if layout.pinned && (s.rail.edge || s.rail.resizing) {
         rail = rail.child(edge(2.0, LINE_INSET).key("tab-rail-handle").radius(1.0).fill(k.c.bg_accent));
-    } else if chrome::sidebar_open(s) {
+    } else if chrome::sidebar_open(s) && !peeking {
         rail = rail.child(edge(1.0, LINE_INSET).key("tab-rail-line").radius(0.5).fill(k.c.border_muted));
     }
     if layout.pinned {
@@ -162,7 +169,7 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
             }));
     }
     // A peeking rail floats over the frame: a shadow, not a line, marks its edge.
-    if !compact && !layout.pinned {
+    if peeking {
         rail = k.elevate(rail, &k.elevation.floating);
     }
     let workspace = row().key("workspace").w_full().grow(1.0).min_h(0.0).instant_changes()
