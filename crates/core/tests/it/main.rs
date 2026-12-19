@@ -6,6 +6,7 @@
 
 mod actions;
 mod cjk_and_jpx;
+mod encrypted_repair;
 mod gotor_security;
 mod limits;
 mod media;

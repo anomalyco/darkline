@@ -1,7 +1,7 @@
 //! `Pdf::repairs`: what reading a damaged file needed, and nothing for a sound one.
 
 use crate::object::{ObjectIdentifier, Stream};
-use crate::{Pdf, Repair};
+use crate::{DecryptionError, LoadPdfError, Pdf, Repair};
 
 /// A two-page file; `length` is the content stream's `/Length`, `count` the tree's `/Count`.
 fn file(length: usize, count: usize, good_startxref: bool) -> Vec<u8> {
@@ -90,6 +90,25 @@ fn encryption_is_known_also_when_repaired() {
     broken.extend_from_slice(b"startxref\n9\n%%EOF\n");
     let pdf = Pdf::new(broken).unwrap();
     assert!(matches!(pdf.repairs().as_slice(), [Repair::XrefRebuilt { .. }]));
+    assert!(pdf.is_encrypted());
+    assert_eq!(pdf.pages().len(), 1);
+}
+
+#[test]
+fn password_error_is_propagated_when_repaired() {
+    // Same RC4-128 file with a non-empty user password ("test") and a broken startxref.
+    let broken = b"%PDF-1.7\n\
+1 0 obj\n<</Pages 2 0 R/Type/Catalog>>\nendobj\n\
+2 0 obj\n<</Count 1/Kids[3 0 R]/Type/Pages>>\nendobj\n\
+3 0 obj\n<</MediaBox[0 0 200 200]/Parent 2 0 R/Type/Page>>\nendobj\n\
+4 0 obj\n<</Filter/Standard/P -3904/O<badad1e86442699427116d3e5d5271bc80a27814fc5e80f815efeef839354c5f>/U<b8f12f8ac3fa273d1fdc304e96c8bb0f00000000000000000000000000000000>/Length 128/V 2/R 3>>\nendobj\n\
+trailer\n<</Root 1 0 R/Encrypt 4 0 R/ID[<dc2ebcf4a4ea7bf9b10804ca64a18152><e2771dfa4da92d8728eeb2fe9be11de3>]/Size 5>>\n\
+startxref\n9\n%%EOF\n";
+    assert!(matches!(
+        Pdf::new(broken.to_vec()),
+        Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))
+    ));
+    let pdf = Pdf::new_with_password(broken.to_vec(), "test").unwrap();
     assert!(pdf.is_encrypted());
     assert_eq!(pdf.pages().len(), 1);
 }

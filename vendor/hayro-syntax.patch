@@ -1827,6 +1827,24 @@ diff -ruN a/src/pdf.rs b/src/pdf.rs
  use crate::xref::{XRef, XRefError, fallback, root_xref};
  
  pub use crate::crypto::DecryptionError;
+@@ -49,12 +50,12 @@
+         let version = find_version(data.as_ref()).unwrap_or(PdfVersion::Pdf10);
+         let xref = match root_xref(data.clone(), password) {
+             Ok(x) => x,
+-            Err(e) => match e {
+-                XRefError::Unknown => {
+-                    fallback(data.clone(), password).ok_or(LoadPdfError::Invalid)?
+-                }
+-                XRefError::Encryption(e) => return Err(LoadPdfError::Decryption(e)),
++            Err(XRefError::Unknown) => match fallback(data.clone(), password) {
++                Ok(x) => x,
++                Err(XRefError::Unknown) => return Err(LoadPdfError::Invalid),
++                Err(XRefError::Encryption(e)) => return Err(LoadPdfError::Decryption(e)),
+             },
++            Err(XRefError::Encryption(e)) => return Err(LoadPdfError::Decryption(e)),
+         };
+         let xref = Arc::new(xref);
+ 
 @@ -68,6 +69,49 @@
          })
      }
@@ -1948,11 +1966,11 @@ diff -ruN a/src/reader.rs b/src/reader.rs
 diff -ruN a/src/repair_tests.rs b/src/repair_tests.rs
 --- a/src/repair_tests.rs
 +++ b/src/repair_tests.rs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,114 @@
 +//! `Pdf::repairs`: what reading a damaged file needed, and nothing for a sound one.
 +
 +use crate::object::{ObjectIdentifier, Stream};
-+use crate::{Pdf, Repair};
++use crate::{DecryptionError, LoadPdfError, Pdf, Repair};
 +
 +/// A two-page file; `length` is the content stream's `/Length`, `count` the tree's `/Count`.
 +fn file(length: usize, count: usize, good_startxref: bool) -> Vec<u8> {
@@ -2044,6 +2062,25 @@ diff -ruN a/src/repair_tests.rs b/src/repair_tests.rs
 +    assert!(pdf.is_encrypted());
 +    assert_eq!(pdf.pages().len(), 1);
 +}
++
++#[test]
++fn password_error_is_propagated_when_repaired() {
++    // Same RC4-128 file with a non-empty user password ("test") and a broken startxref.
++    let broken = b"%PDF-1.7\n\
++1 0 obj\n<</Pages 2 0 R/Type/Catalog>>\nendobj\n\
++2 0 obj\n<</Count 1/Kids[3 0 R]/Type/Pages>>\nendobj\n\
++3 0 obj\n<</MediaBox[0 0 200 200]/Parent 2 0 R/Type/Page>>\nendobj\n\
++4 0 obj\n<</Filter/Standard/P -3904/O<badad1e86442699427116d3e5d5271bc80a27814fc5e80f815efeef839354c5f>/U<b8f12f8ac3fa273d1fdc304e96c8bb0f00000000000000000000000000000000>/Length 128/V 2/R 3>>\nendobj\n\
++trailer\n<</Root 1 0 R/Encrypt 4 0 R/ID[<dc2ebcf4a4ea7bf9b10804ca64a18152><e2771dfa4da92d8728eeb2fe9be11de3>]/Size 5>>\n\
++startxref\n9\n%%EOF\n";
++    assert!(matches!(
++        Pdf::new(broken.to_vec()),
++        Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))
++    ));
++    let pdf = Pdf::new_with_password(broken.to_vec(), "test").unwrap();
++    assert!(pdf.is_encrypted());
++    assert_eq!(pdf.pages().len(), 1);
++}
 diff -ruN a/src/sync.rs b/src/sync.rs
 --- a/src/sync.rs
 +++ b/src/sync.rs
@@ -2072,7 +2109,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  use crate::trivia::is_white_space_character;
  use crate::util::findr_needle;
  use crate::{PdfData, object};
-@@ -45,13 +45,22 @@
+@@ -45,23 +45,32 @@
      let trailer =
          populate_xref_impl(data.as_ref(), xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
  
@@ -2097,6 +2134,19 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  /// Try to manually parse the PDF to build an xref table and trailer dictionary.
+-pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Option<XRef> {
++pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
+     let (xref_map, xref_input) = fallback_xref_map(&data, password);
+ 
+     if let Some(xref_input) = xref_input {
+-        XRef::new(data.clone(), xref_map, xref_input, true, password).ok()
++        XRef::new(data.clone(), xref_map, xref_input, true, password)
+     } else {
+-        None
++        Err(XRefError::Unknown)
+     }
+ }
+ 
 @@ -71,7 +80,7 @@
  
  fn fallback_xref_map_inner<'a>(
