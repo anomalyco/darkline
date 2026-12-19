@@ -531,6 +531,14 @@ fn tool(glyph: &'static Icon, help: &str, keys: String) -> IconButton {
     IconButton::new(glyph).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(help.to_string()).shortcut(keys)
 }
 
+// A certificate ribbon indicates presence. A checkmark would imply successful verification.
+#[cfg(feature = "fs")]
+static SIGNATURES: Icon = Icon {
+    name: "certificate",
+    view: 16.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-linejoin="round"><path d="M7.5 11.5H1.5V2.5H14.5V7M3.5 5.5H9M3.5 8.5H6.5M9.5 11V14.5L11 13.5L12.5 14.5V11"/><circle cx="11" cy="9" r="2.5"/></g>"#,
+};
+
 /// A one-line field in the kit's look: the go-to-page box.
 fn field(key: &'static str, edit: &rune::TextEdit, placeholder: &str, w: f32, k: &Kit) -> El {
     let c = &k.c;
@@ -622,6 +630,16 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .on_press(|s: &mut App, tx: &mut Tx| crate::commands::open_goto(s, tx))
                     .build(k)
                     .key("page").preserve_focus_on_press(true),
+            );
+        }
+        #[cfg(feature = "fs")]
+        if tab.edit.signed {
+            lead = lead.child(
+                tool(&SIGNATURES, t::signatures_title(), crate::keymap::label("signatures"))
+                    .pressed(crate::signatures::active(s))
+                    .on_press(crate::signatures::open)
+                    .build(k)
+                    .key("signatures").preserve_focus_on_press(true),
             );
         }
         // Reading mode, beside where the pages are.

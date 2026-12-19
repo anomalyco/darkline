@@ -33,7 +33,7 @@ threads = ["reader-core/threads", "reader-ops/threads", "reader-export/threads",
 # Files by their paths: the Open and Save dialogs, recent files, the session, recovery journals,
 # the settings file, the log file, images saved beside an export, being the default PDF reader.
 # Without it files come and go as handles (the browser's file picker, drops and downloads).
-fs = ["rune/native-file-dialog", "reader-export/files"]
+fs = ["reader-ops/signing", "rune/native-file-dialog", "reader-export/files"]
 # Text the document's fonts and the standard ones can't draw, in the system's fonts.
 system-fonts = ["reader-core/system-fonts", "reader-ops/system-fonts", "reader-rune-view/system-fonts"]
 # Text recognition: Apple Vision, Windows OCR, PP-OCR with models on disk (src/ocr.rs).
