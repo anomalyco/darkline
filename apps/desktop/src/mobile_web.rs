@@ -373,11 +373,7 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     // Plan its first tiles in this poll; otherwise the paper stays blank until the next touch.
     changed |= b.recovery.poll(s, now, tx);
     changed |= b.recents.poll(s);
-    if s.tick(now) {
-        changed = true;
-        tx.wake_after(Duration::ZERO);
-    }
-    changed
+    changed | s.poll(now, tx)
 }
 pub fn run() {
     // The phone shares one memory limit with the canvas, Rune's textures, the

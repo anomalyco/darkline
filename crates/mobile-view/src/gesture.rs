@@ -112,6 +112,10 @@ pub(super) struct Gesture {
 }
 
 impl Gesture {
+    pub(super) fn panning(&self) -> bool {
+        matches!(self.mode, Mode::Pan)
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.at_rest()
     }
@@ -374,6 +378,7 @@ impl MobileView {
         if !approaching_edge && g.velocity[0].hypot(g.velocity[1]) < STOP {
             self.gesture.velocity = [0.; 2];
         }
+        self.position_pages();
         self.scroll != before
     }
 }

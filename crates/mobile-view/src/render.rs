@@ -107,6 +107,17 @@ impl Paint {
             }
             self.backdrop = None;
         }
+        // During a pan the already mounted textures move with the camera.
+        // No new plan, allocations, LRU updates or uploads while the visible
+        // pages have their previews and the renderer has nothing to drain.
+        let moving = cfg!(target_arch = "wasm32") && active;
+        let scale = TileKey::quantize(layout.zoom * layout.scale);
+        if moving && self.backdrop != Some(scale) && !self.renderer.busy() && self.previous.is_empty()
+            && self.shown.keys().all(|k| k.kind == TileKind::Preview || k.scale_q == scale || Some(k.scale_q) == self.backdrop)
+            && layout.range(scroll[1], scroll[1] + viewport[1]).all(|i| self.shown.contains_key(&preview_key(layout, rev.0, i, rev.1).with_theme(theme)))
+        {
+            return false;
+        }
         let mut p = plan_themed(doc, layout, scroll, viewport, layout.scale, theme, &|_| false);
         // Cap speculation, never the target-DPR tiles a large tablet can see.
         let limit = MAX_JOBS.max(p.vis.len() + p.tiles.len());
@@ -115,7 +126,6 @@ impl Paint {
             let wanted: HashSet<_> = p.jobs.iter().map(|job| job.key).collect();
             p.show.retain(|k| wanted.contains(k));
         }
-        let moving = cfg!(target_arch = "wasm32") && active;
         if cfg!(target_arch = "wasm32") {
             let near = layout.range(scroll[1] - 3200., scroll[1] + viewport[1] + 3200.);
             for i in near.take(16) {
@@ -125,7 +135,6 @@ impl Paint {
                 }
             }
         }
-        let scale = TileKey::quantize(layout.zoom * layout.scale);
         if self.backdrop == Some(scale) {
             self.backdrop = None;
         }

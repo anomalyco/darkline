@@ -244,7 +244,12 @@ impl<H: Host> Ui<'_, H> {
                     TouchPhase::Ended => Phase::End,
                     TouchPhase::Cancelled => Phase::Cancel,
                 };
-                host.mobile().touch(phase, e.id, Point::new(e.x, e.y), e.time);
+                let s = host.mobile();
+                let before = (s.visible(), s.page());
+                s.touch(phase, e.id, Point::new(e.x, e.y), e.time);
+                if phase == Phase::Move && s.gesture.panning() && s.live_pan(before.0, before.1) {
+                    tx.live_only();
+                }
                 tx.wake_after(std::time::Duration::ZERO);
                 true
             })
@@ -271,9 +276,10 @@ impl<H: Host> Ui<'_, H> {
         let wash = |c: Color, opacity: f32| on_paper(c).alpha(if night { 0.18 } else { opacity });
         let selection = on_paper(self.k.c.bg_accent);
         let highlight = |r: Rect, color: Color| el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(color);
-        for i in s.layout.range(s.scroll[1], s.scroll[1] + h) {
+        let origin = s.origin();
+        for i in s.visible() {
             let r = s.layout.page_rect(i);
-            let mut page = s.paint.page(&s.layout, i, z, theme).absolute(r.x0 - s.scroll[0], r.y0 - s.scroll[1]);
+            let mut page = s.paint.page(&s.layout, i, z, theme).absolute(r.x0, r.y0 - origin).live_offset(&s.offset);
             for (r, current) in s.hit_rects(i) {
                 let hit = if current {
                     let accent = if night { selection } else { kit(false).c.bg_accent };
