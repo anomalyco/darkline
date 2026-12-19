@@ -525,6 +525,22 @@ pub fn fill_paths_each(paths: &[(kurbo::BezPath, [u8; 4])], background: [u8; 4],
 /// RGBA8, rows `.1` pixels apart, holding at least the region's rows.
 pub(crate) type Dest<'a> = Option<(&'a mut [u8], u32)>;
 
+// A single spare buffer on the browser thread. Most text pages alternate solid
+// paper and content tiles. Vello clears every pixel, including untouched paper,
+// so the next full tile can skip both allocation and zero-fill.
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static SPARE: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn recycle(data: Vec<u8>) {
+    let bytes = (crate::TILE * crate::TILE * 4) as usize;
+    if data.len() == bytes && data.capacity() == bytes {
+        SPARE.set(data);
+    }
+}
+
 /// Rasterise `ctx` over `background`: into the caller's pixels (`dest`; nothing is returned), or
 /// a new bitmap's, straight alpha.
 fn finish(mut ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Dest<'_>) -> Vec<u8> {
@@ -539,6 +555,14 @@ fn finish(mut ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Des
             ctx.render_with(target, &mut Resources::default(), settings);
         }
         return Vec::new();
+    }
+    #[cfg(target_arch = "wasm32")]
+    if a == 255 && w as u32 == crate::TILE && h as u32 == crate::TILE {
+        let mut data = SPARE.take();
+        if let Some(target) = PixmapMut::new(w, h, &mut data) {
+            ctx.render_with(target, &mut Resources::default(), settings);
+            return data;
+        }
     }
     let mut pixmap = {
         let _tag = crate::memtag::scope(crate::memtag::Tag::Pixels);

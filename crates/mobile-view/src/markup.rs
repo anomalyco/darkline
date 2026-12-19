@@ -1,17 +1,20 @@
 use super::*;
 use reader_ops::edit::annots::{self, Markup, Shape};
-use std::collections::BTreeMap;
 
 fn rect_box(r: Rect) -> [f64; 4] {
     [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64]
 }
 
 fn group_rects(rects: Vec<(usize, Rect)>) -> Vec<(usize, Vec<[f64; 4]>)> {
-    let mut by_page: BTreeMap<usize, Vec<[f64; 4]>> = BTreeMap::new();
+    // selected_rects yields page-ordered rects, so one pass groups them without sorting.
+    let mut groups: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
     for (page, r) in rects {
-        by_page.entry(page).or_default().push(rect_box(r));
+        match groups.last_mut() {
+            Some((last, boxes)) if *last == page => boxes.push(rect_box(r)),
+            _ => groups.push((page, vec![rect_box(r)])),
+        }
     }
-    by_page.into_iter().collect()
+    groups
 }
 
 /// The same six sRGB inks as the phone apps. PDF stores sRGB; Rune paints in linear light.
@@ -75,6 +78,8 @@ impl MobileView {
             return Ok(());
         }
 
+        let color = self.swatch(t).pdf();
+        let opacity = if t == Tool::Highlight { 0.35 } else { 1.0 };
         for (page, boxes) in group_rects(rects) {
             let shape = match t {
                 Tool::Highlight => Shape::Highlight(boxes),
@@ -83,7 +88,7 @@ impl MobileView {
                 _ => return Err("unsupported markup tool".into()),
             };
             let (id, date) = annots::stamp();
-            let markup = Markup { shape, color: self.swatch(t).pdf(), opacity: if t == Tool::Highlight { 0.35 } else { 1.0 }, ..Markup::default() };
+            let markup = Markup { shape, color, opacity, ..Markup::default() };
             self.apply(Op::AddMarkup { page, markup, id, date })?;
         }
         Ok(())
@@ -96,15 +101,17 @@ impl MobileView {
         }
 
         if self.tool == Some(Tool::Signature) {
-            let stroke = self.stroke.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
-            let sig = reader_ops::edit::sign::drawn(&[stroke], 2., [0., 105. / 255., 219. / 255.]).map_err(|e| e.to_string())?;
+            let mut stroke = Vec::with_capacity(self.stroke.len());
             let mut r = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
             for p in &self.stroke {
-                r[0] = r[0].min(p.x as f64 - 1.);
-                r[1] = r[1].min(p.y as f64 - 1.);
-                r[2] = r[2].max(p.x as f64 + 1.);
-                r[3] = r[3].max(p.y as f64 + 1.);
+                stroke.push([p.x, p.y]);
+                let (x, y) = (p.x as f64, p.y as f64);
+                r[0] = r[0].min(x - 1.);
+                r[1] = r[1].min(y - 1.);
+                r[2] = r[2].max(x + 1.);
+                r[3] = r[3].max(y + 1.);
             }
+            let sig = reader_ops::edit::sign::drawn(&[stroke], 2., [0., 105. / 255., 219. / 255.]).map_err(|e| e.to_string())?;
             let (id, date) = annots::stamp();
             return self.apply(Op::AddSignature { page: self.target.0, rect: r, sig, id, date });
         }

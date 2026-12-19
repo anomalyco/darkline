@@ -260,6 +260,11 @@ fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
     let open = s.custom.menu == Some(id);
     let name = crate::commands::tool(id).map_or("", label);
     let trigger = arrow_button(k, &format!("{id}-arrow"), name, open, joined, move |s: &mut App| s.custom.menu = if s.custom.menu == Some(id) { None } else { Some(id) });
+    let mut m = Menu::new(key).label(name).trigger(trigger).open(open).placement(Placement::BottomStart).on_close(|s: &mut App| s.custom.menu = None);
+    // Closed, the trigger is all the frame needs: the rows and their swatches are built only while shown.
+    if !open {
+        return m;
+    }
     let mk = &s.edit.mk;
     let draw = id == "draw";
     let kinds: Vec<(Tool, &'static str)> = if draw {
@@ -268,7 +273,7 @@ fn options(s: &App, k: &Kit, id: &'static str, joined: bool) -> Menu {
         vec![(Tool::Highlight, t::markup_highlight()), (Tool::Underline, t::markup_underline()), (Tool::StrikeOut, t::markup_strike_through())]
     };
     let current = if draw { mk.pen } else { mk.mark };
-    let mut m = Menu::new(key).label(name).trigger(trigger).open(open).placement(Placement::BottomStart).on_close(|s: &mut App| s.custom.menu = None).group_label(if draw { t::draw() } else { t::stamp_style() });
+    m = m.group_label(if draw { t::draw() } else { t::stamp_style() });
     for (tool, words) in kinds {
         m = m.item(MenuItem::new(words).checked(tool == current).on_select(move |s: &mut App| {
             s.custom.menu = None;
@@ -356,6 +361,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         if keys.is_empty() { i } else { i.shortcut(keys) }
     };
     let mut m = Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| s.custom.menu = None);
+    // Closed, the trigger is all the frame needs: the rows are built only while shown.
+    if !open {
+        return m;
+    }
     // Reading mode, when a narrow toolbar has no room for its button.
     if crate::chrome::narrow_frame(s) {
         let keys = crate::keymap::label("reading-mode");

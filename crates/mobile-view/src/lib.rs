@@ -171,7 +171,7 @@ pub struct MobileView {
     grid: usize,
     thumbs: Vec<(usize, rune::Pixels)>,
     read_page: usize,
-    flow: Option<(u64, usize, Vec<reader_export::FlowBlock>)>,
+    flow: Option<ui::ReadingPage>,
 }
 impl Default for MobileView {
     fn default() -> Self {
@@ -634,6 +634,7 @@ impl MobileView {
         let mut changed = self.animate(now);
         changed |= self.reveal_field();
         self.remember_position(!changed && self.gesture.at_rest());
+        changed |= self.search_tick();
         changed |= self.prepare_reading();
         changed |= self.thumbnail_tick();
         if let Some(doc) = &self.doc {

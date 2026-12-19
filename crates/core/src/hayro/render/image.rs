@@ -380,16 +380,16 @@ impl Renderer<'_> {
         // a transparent pixel when reaching the border. Thus, we wrap glyphs in a transparent frame
         // of pixel width 2.
         if self.in_type3_glyph {
-            let mut padded_image = vec![];
-            padded_image.extend(vec![0; (4 * img_width as usize + 16) * 2]);
-
-            for row in rgba_data.chunks_exact(img_width as usize * 4) {
-                padded_image.extend([0; 8]);
-                padded_image.extend(row);
-                padded_image.extend([0; 8]);
+            let row_bytes = img_width as usize * 4;
+            let padded_row = row_bytes + 16;
+            let mut padded_image = vec![0; padded_row * (img_height as usize + 4)];
+            for (dst, src) in padded_image
+                .chunks_exact_mut(padded_row)
+                .skip(2)
+                .zip(rgba_data.chunks_exact(row_bytes))
+            {
+                dst[8..8 + row_bytes].copy_from_slice(src);
             }
-
-            padded_image.extend(vec![0; (4 * img_width as usize + 16) * 2]);
             img_width += 4;
             img_height += 4;
             additional_transform *= Affine::translate((-2.0, -2.0));

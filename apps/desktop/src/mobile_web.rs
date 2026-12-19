@@ -380,6 +380,11 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 pub fn run() {
+    // The phone shares one memory limit with the canvas, Rune's textures, the
+    // document and the editor. Bound the same caches as the native phone host.
+    reader_core::set_display_list_budget(64 << 20);
+    reader_core::set_glyph_budget(8 << 20);
+    reader_core::set_default_text_index_budget(32 << 20);
     let spec = AppSpec { setup: Some(setup), poll: Some(poll), ..AppSpec::new(brand::NAME, (390., 844.), init, view) };
     rune::App::new(spec).run();
 }

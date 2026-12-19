@@ -56,12 +56,12 @@ pub fn show_landed(
     let mut changed = false;
     let pad = std::env::var_os("PAD_TILES").is_some();
     for k in show {
-        let stale = tiles.get(k).is_some_and(|sh| sh.provisional);
-        if !wanted(k) || !(stale || !tiles.contains_key(k)) {
+        let shown = tiles.get(k);
+        if shown.is_some_and(|sh| !sh.provisional) || !wanted(k) {
             continue;
         }
         let Some(t) = renderer.get(k) else { continue };
-        if stale && t.provisional() {
+        if shown.is_some() && t.provisional() {
             continue;
         }
         if *budget == 0 {
@@ -85,18 +85,17 @@ pub fn show_landed(
             changed = true;
             continue;
         }
-        let px = Pixels::new();
         if pad {
             let (w, h) = (t.bitmap.width as usize, t.bitmap.height as usize);
             let mut buf = k.theme.paper().repeat(TILE as usize * TILE as usize);
             for y in 0..h {
                 buf[y * TILE as usize * 4..y * TILE as usize * 4 + w * 4].copy_from_slice(&t.bitmap.data[y * w * 4..(y + 1) * w * 4]);
             }
-            px.set(TILE, TILE, buf);
+            let px = Pixels::from_rgba(TILE, TILE, buf);
             tiles.insert(*k, Shown { px: Some(px), solid, provisional: t.provisional(), x: t.x, y: t.y, w: TILE, h: TILE, lent: None });
             continue;
         }
-        px.set(t.bitmap.width, t.bitmap.height, moved.unwrap_or_else(|| t.bitmap.data.clone()));
+        let px = Pixels::from_rgba(t.bitmap.width, t.bitmap.height, moved.unwrap_or_else(|| t.bitmap.data.clone()));
         if let Some(log) = trace_log {
             log(k, &t);
         }

@@ -2167,6 +2167,135 @@ impl Test for ReadingFonts {
     }
 }
 
+// The CPU pages a browser uses. Observe Rune texture identities both immediately
+// after an edit (before the renderer drains) and once the exact DPR tiles land.
+const HOST_TILES: &str = "desktop-ui-tiles";
+const BUG_TILES: &str = "desktop-ui-tiles-drop";
+pub struct TilePreservation;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum TileAction { Highlight, Underline, Strike, Ink, Note }
+
+fn visible_tiles(s: &App, page: usize, settled: bool) -> Result<Vec<Option<(u64, u64)>>, String> {
+    let tab = s.tab().ok_or("missing tab")?;
+    let doc = tab.doc.as_ref().ok_or("missing document")?;
+    let v = &tab.view;
+    let view = reader_core::Rect::from_xywh(v.scroll[0], v.scroll[1], s.viewport[0], s.viewport[1]);
+    let plan = reader_desktop::tiles::plan(doc, &v.layout, v.scroll, s.viewport, s.scale);
+    let mut out = Vec::new();
+    let mut provisional = None;
+    for k in plan.tiles.iter().filter(|k| k.page as usize == page && reader_desktop::tiles::meets(k, v.layout.page_rect(page), &view, s.scale)) {
+        let tile = s.tiles.get(k).ok_or_else(|| format!("page {page} (settled={settled}) lost visible tile {k:?}"))?;
+        if settled && tile.provisional {
+            return Err(format!("page {page} never reached target resolution"));
+        }
+        if provisional.replace(tile.provisional).is_some_and(|old| old != tile.provisional) {
+            return Err(format!("page {page} mixed two revisions"));
+        }
+        out.push(tile.px.as_ref().map(|p| p.signature()));
+    }
+    if out.is_empty() {
+        return Err(format!("fixture page {page} outside viewport"));
+    }
+    Ok(out)
+}
+
+fn finish_tiles(s: &mut App) -> Result<(), String> {
+    reader_desktop::tiles::sync(s);
+    if !s.renderer.wait_idle(std::time::Duration::from_secs(10)) {
+        return Err("renderer did not drain".into());
+    }
+    reader_desktop::tiles::sync(s);
+    Ok(())
+}
+
+impl Host for TilePreservation {
+    type App = Desktop;
+    type Action = TileAction;
+    type Reply = ();
+    type Snap = ();
+
+    fn open(&self, ctx: &HostCtx) -> Result<Desktop, Failure> {
+        let dir = common::trial_dir(ctx, HOST_TILES)?;
+        write_fixtures(&dir)?;
+        let app = Desktop::start(dir.clone())?;
+        app.run(move |rt| {
+            rt.set_viewport(WINDOW, 2.);
+            rt.state.open_path(dir.join(name(MULTI)));
+            settle(rt);
+            rt.state.set_zoom(0.78, None);
+            rt.state.scroll_by(0., -10000.);
+            settle(rt);
+            finish_tiles(&mut rt.state)?;
+            // Observe each edit before its replacement pixels are available.
+            rt.state.settle = true;
+            Ok(snap(rt))
+        }).map_err(|e| Failure::assert(HOST_TILES, e))?;
+        Ok(app)
+    }
+
+    fn act(&self, app: &mut Desktop, action: TileAction, ctx: &HostCtx) -> Result<(), Failure> {
+        use reader_ops::edit::{Op, annots::{self, Markup, Shape}};
+        let planted = ctx.bug.as_deref() == Some(BUG_TILES);
+        app.run(move |rt| {
+            let rect = vec![[30., 255., 376., 285.]];
+            let shape = match action {
+                TileAction::Highlight => Shape::Highlight(rect),
+                TileAction::Underline => Shape::Underline(rect),
+                TileAction::Strike => Shape::StrikeOut(rect),
+                TileAction::Ink => Shape::Ink(vec![vec![[32., 270.], [367., 280.]]]),
+                TileAction::Note => Shape::Note([140., 140.]),
+            };
+            let s = &mut rt.state;
+            let other = visible_tiles(s, 1, true)?;
+            visible_tiles(s, 0, true)?;
+            let (id, date) = annots::stamp();
+            let markup = Markup { shape, contents: Some("Remark".into()), ..Default::default() };
+            edit::apply(s, Op::AddMarkup { page: 0, markup, id, date }).ok_or("markup failed")?;
+            if planted {
+                s.tiles.retain(|k, _| k.page != 1);
+            }
+            for op in 0..3 {
+                match op {
+                    1 => edit::undo(s),
+                    2 => edit::redo(s),
+                    _ => {}
+                }
+                for settled in [false, true] {
+                    if settled {
+                        finish_tiles(s)?;
+                    }
+                    visible_tiles(s, 0, settled)?;
+                    if visible_tiles(s, 1, true).map_err(|e| format!("step {op} settled={settled}: {e}"))? != other {
+                        return Err(format!("{action:?} step {op}: untouched page reuploaded"));
+                    }
+                }
+            }
+            Ok(snap(rt))
+        }).map(drop).map_err(|e| Failure::assert(HOST_TILES, e))
+    }
+}
+
+impl Test for TilePreservation {
+    type State = usize;
+    type Action = TileAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo { id: HOST_TILES.into(), max_steps: Some(4), bug: Some(BUG_TILES.into()), ..Default::default() }
+    }
+    fn hosts(&self) -> Hosts { Hosts::new().host(HOST_TILES, TilePreservation) }
+    fn state(&self) -> usize { 0 }
+    fn choices(&self, _: &World<'_, usize>) -> Vec<Choice<TileAction>> {
+        use TileAction::*;
+        [Highlight, Underline, Strike, Ink, Note].into_iter().map(Choice::exact).collect()
+    }
+    fn act(&self, w: &mut World<'_, usize>, action: TileAction) -> Result<(), Failure> {
+        *w.state += 1;
+        w.send(HOST_TILES, action);
+        Ok(())
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(TabSwitch), Box::new(ReadingFonts)]
+    vec![Box::new(DesktopUi), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation)]
 }

@@ -93,7 +93,7 @@ impl<H: Host> Ui<'_, H> {
             .on_input_change(|h: &mut H, _tx: &mut Tx| {
                 let s = h.mobile();
                 if s.sheet == Some(Find) {
-                    s.find(&s.input.text.clone());
+                    s.find_input();
                 }
             })
     }

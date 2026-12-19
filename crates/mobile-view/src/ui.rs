@@ -8,6 +8,7 @@ mod bars;
 mod forms;
 mod loupe;
 mod reading;
+pub(super) use reading::ReadingPage;
 mod sheets;
 mod signature;
 mod whats_new;

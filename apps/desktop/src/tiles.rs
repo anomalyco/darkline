@@ -110,6 +110,11 @@ pub fn let_go(s: &mut App) {
 /// `forget_other_scales`), nor a page the GPU draws now.
 fn give_back(s: &App, k: TileKey, sh: Shown) {
     let Some(lent) = sh.lent.filter(|_| !sh.provisional) else { return };
+    // Duplicated pages can share both handles. Clearing the buffer while the
+    // other copy is still visible would blank it too. The last copy returns it.
+    if std::sync::Arc::strong_count(&lent) > 1 {
+        return;
+    }
     let mut views = s.tabs.iter().filter(|t| t.doc.as_ref().is_some_and(|d| d.id() == k.doc)).flat_map(|t| std::iter::once(&t.view).chain(t.second.as_ref())).peekable();
     if views.peek().is_none() {
         return;
@@ -165,6 +170,35 @@ pub fn layers_changed(s: &mut App, doc: u64) {
     }
     sync(s);
     s.mark_dirty();
+}
+
+/// An edit keeps the previous page as provisional pixels. Replace the visible
+/// pieces together so an annotation crossing a tile boundary never appears in
+/// halves. Only gate pixels we already have: scrolling into a new area must
+/// still pick up its first available pixels. Oversized views must be able to
+/// drain the cache incrementally rather than waiting for a set that cannot fit.
+fn pending_pages(
+    shown: &HashMap<TileKey, Shown>,
+    renderer: &PageRenderer,
+    tiles: &[TileKey],
+    on_screen: &dyn Fn(&TileKey) -> bool,
+    budget: usize,
+) -> HashSet<u32> {
+    let mut pending = HashSet::new();
+    if tiles.len() > budget / (TILE * TILE * 4) as usize {
+        return pending;
+    }
+    for k in tiles {
+        if shown.get(k).is_some_and(|sh| sh.provisional)
+            && on_screen(k)
+            && !pending.contains(&k.page)
+            && !renderer.failed(k)
+            && renderer.get(k).is_none_or(|t| t.provisional())
+        {
+            pending.insert(k.page);
+        }
+    }
+    pending
 }
 
 /// Bring requests and shown pixels in line with the active tab's camera (and, split, the
@@ -291,7 +325,7 @@ pub fn sync(s: &mut App) -> bool {
             TileKind::Preview => r.intersects(&view),
         }
     };
-    let mut missing_tiles: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && s.renderer.get(k).is_none() && !s.tiles.contains_key(k)).map(|k| k.page).collect();
+    let mut missing_tiles: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
     // Pages without CPU tiles that would otherwise show bare paper: moving to a new layout (one
     // fading in shows no GPU scene until it's opaque), or drawn by the GPU without a scene yet.
     // Their previews show, as the CPU path's do, until the sharp content is there.
@@ -300,7 +334,7 @@ pub fn sync(s: &mut App) -> bool {
     // most this many become pixels a frame, the rest the next (`landed` asks again). The
     // window's first frame takes none: it's up in a few ms, where the first page's tiles take
     // ~35 ms more to upload on an integrated GPU; they show the frame after.
-    let first = rune::is_headless() || crate::launch::first_frame();
+    let first = s.headless || rune::is_headless() || crate::launch::first_frame();
     let (mut budget, mut more) = (if !first { 0 } else if grid { 12 } else { usize::MAX }, false);
     // A page still showing another zoom's tiles keeps them until its new ones have all landed
     // exact, up to 150 ms (DESIGN.md: keep the current view while the next gets ready), then they
@@ -327,10 +361,13 @@ pub fn sync(s: &mut App) -> bool {
             })
             .collect()
     };
+    let pending = pending_pages(&s.tiles, &s.renderer, &tiles, &on_screen, s.render_budget);
+    let stale: HashSet<_> = s.tiles.iter().filter(|(_, sh)| sh.provisional).map(|(k, _)| *k).collect();
     let wanted = |k: &TileKey| {
         on_screen(k)
+            && !(pending.contains(&k.page) && stale.contains(k))
             && match k.kind {
-                TileKind::Preview => grid || missing_tiles.contains(&k.page),
+                TileKind::Preview => grid || missing_tiles.contains(&k.page) || stale.contains(k),
                 TileKind::Tile { .. } => !held.contains(&k.page),
             }
     };
@@ -339,14 +376,16 @@ pub fn sync(s: &mut App) -> bool {
     let mut keep_other: HashSet<TileKey> = HashSet::new();
     if let Some(o) = &other {
         let on = |k: &TileKey| k.doc == o.id && k.theme == o.theme && o.rects.get(&(k.page as usize)).is_some_and(|r| meets(k, *r, &o.view, scale));
-        let mut missing: HashSet<u32> = o.plan.tiles.iter().filter(|k| on(k) && s.renderer.get(k).is_none() && !s.tiles.contains_key(k)).map(|k| k.page).collect();
+        let mut missing: HashSet<u32> = o.plan.tiles.iter().filter(|k| on(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
         if !o.scenes.is_empty() && let Some(g) = &s.gpu {
             missing.extend(o.plan.vis.clone().filter(|&i| g.draws_themed(o.id, i, o.theme) && !g.has_themed(o.id, i, o.theme)).map(|i| i as u32));
         }
+        let pending = pending_pages(&s.tiles, &s.renderer, &o.plan.tiles, &on, s.render_budget);
         let wanted = |k: &TileKey| {
             on(k)
+                && !(pending.contains(&k.page) && stale.contains(k))
                 && match k.kind {
-                    TileKind::Preview => o.grid || missing.contains(&k.page),
+                    TileKind::Preview => o.grid || missing.contains(&k.page) || stale.contains(k),
                     TileKind::Tile { .. } => true,
                 }
         };
@@ -384,7 +423,7 @@ pub fn sync(s: &mut App) -> bool {
         let mut visible = tiles.iter().filter(|k| k.page as usize == page && on_screen(k)).peekable();
         visible.peek().is_some() && visible.all(|k| s.tiles.contains_key(k))
     };
-    let sharp_now = tiles.iter().any(&on_screen) && tiles.iter().filter(|k| on_screen(k)).all(|k| s.tiles.contains_key(k));
+    let sharp_now = tiles.iter().any(&on_screen) && tiles.iter().filter(|k| on_screen(k)).all(|k| s.tiles.get(k).is_some_and(|sh| !sh.provisional));
     // Old-zoom tiles stay under the new ones until a page's new tiles have all landed.
     let current_q = TileKey::quantize(rs);
     // Sharp at a new zoom: the renderer lets go of the other zooms' tiles (2-2.5x the GPU

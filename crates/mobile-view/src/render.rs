@@ -32,6 +32,9 @@ pub(super) struct Paint {
 impl Default for Paint {
     fn default() -> Self {
         let renderer = PageRenderer::new(1, BUDGET);
+        #[cfg(target_arch = "wasm32")]
+        reader_view_core::schedule_tiles(&renderer);
+        #[cfg(not(target_arch = "wasm32"))]
         renderer.set_spawner(|work| {
             let _ = rune::task::spawn("page-render", work);
         });

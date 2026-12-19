@@ -444,6 +444,10 @@ fn group(members: Vec<Placed>, i: usize, doc: &Document, (px, py): (f32, f32), v
 pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, focused: bool) -> Vec<El> {
     let mut out = Vec::new();
     let z = v.layout.zoom;
+    let markers = on_page(s, doc, i, z);
+    if markers.is_empty() {
+        return out;
+    }
     let page = v.layout.page_rect(i);
     let (px, py) = (page.x0, page.y0 - v.origin_y);
     let flip = v.flip(i);
@@ -451,7 +455,7 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
     let held = picked(s);
     let (pw, ph) = doc.page_size(i).map_or((612.0, 792.0), |s| (s.w, s.h));
     let (pw, ph) = (pw * z, ph * z);
-    for g in on_page(s, doc, i, z) {
+    for g in markers {
         let m = match g {
             Shown::One(m) => m,
             Shown::Many(members) => {
