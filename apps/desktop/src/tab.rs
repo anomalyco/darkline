@@ -34,6 +34,8 @@ pub fn new_view(theme: PageTheme) -> View {
 pub struct Tab {
     pub id: u64,
     pub path: PathBuf,
+    /// The tab group it belongs to (`App::tab_groups`), if any.
+    pub group: Option<u64>,
     pub title: String,
     pub doc: Option<Document>,
     pub error: Option<String>,
@@ -84,6 +86,7 @@ impl Tab {
         Self {
             id,
             path,
+            group: None,
             title,
             doc: None,
             error: None,

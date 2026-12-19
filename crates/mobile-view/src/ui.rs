@@ -11,6 +11,7 @@ mod reading;
 pub(super) use reading::ReadingPage;
 mod sheets;
 mod signature;
+mod tabs;
 mod whats_new;
 
 struct Ui<'a, H> {
@@ -51,30 +52,25 @@ impl<H: Host> Ui<'_, H> {
     fn root(&self) -> El {
         let s = self.s;
         let [w, h] = s.viewport;
-        let mut root = el()
-            .key("mobile-view")
-            .w_full()
-            .h_full()
-            .clip_soft(0.)
-            .fill(self.k.c.bg_base)
-            .instant_entrances()
-            .instant_changes()
-            .child_exit_motion(rune::Anim::INSTANT)
-            .on_layout_tx(|host: &mut H, r: [f32; 4], tx: &mut Tx| {
-                let s = host.mobile();
-                let size = [r[2], r[3]];
-                if size != s.viewport || s.scale != tx.scale() {
-                    s.resize(size, tx.scale());
-                } else {
-                    tx.live_only();
-                }
-            });
+        let mut root = el().key("mobile-board").w_full().h_full().clip_soft(0.);
         if let Some(doc) = &s.doc {
-            root = root.child(if s.reading { self.read(doc) } else { self.canvas(doc) });
+            root = root.child(if s.reading {
+                self.read(doc)
+            } else {
+                self.canvas(doc)
+            });
             if s.chrome {
+                // Find and compact editors take the row beneath the main toolbar.
+                if s.horizontal_tabs() && !matches!(s.sheet, Some(Sheet::Find | Sheet::Input | Sheet::Sign)) {
+                    root = root.child(self.horizontal_tabs_bar());
+                }
                 root = match s.sheet {
                     // A compact IME editor owns the top row, including its own Close action.
-                    Some(Sheet::Find | Sheet::Input | Sheet::Sign) if h - s.insets[0] - s.insets[2] < 240. => root,
+                    Some(Sheet::Find | Sheet::Input | Sheet::Sign)
+                        if h - s.view_insets()[0] - s.view_insets()[2] < 240. =>
+                    {
+                        root
+                    }
                     Some(Sheet::Find | Sheet::Input) => root.child(self.top_bar(false, false)),
                     _ => self.bars(root, doc.page_count()),
                 };
@@ -86,11 +82,20 @@ impl<H: Host> Ui<'_, H> {
             root = self.sheet(root, sheet);
         }
         if let Some(msg) = s.error.as_ref().or(s.progress.as_ref()) {
-            let [_, right, bottom, left] = s.insets;
+            let [_, right, bottom, left] = s.view_insets();
             let width = (w - left - right - 32.).clamp(1., 560.);
-            let above_dock = if s.doc.is_some() && s.chrome && s.tool.is_none() && !s.reading { 136. } else { 84. };
+            let above_dock = if s.doc.is_some() && s.chrome && s.tool.is_none() && !s.reading {
+                136.
+            } else {
+                84.
+            };
             let mut pill = row()
-                .pin(Some(left + (w - left - right - width) / 2.), None, None, Some(bottom + above_dock))
+                .pin(
+                    Some(left + (w - left - right - width) / 2.),
+                    None,
+                    None,
+                    Some(bottom + above_dock),
+                )
                 .w(width)
                 .min_h(56.)
                 .center_y()
@@ -102,7 +107,15 @@ impl<H: Host> Ui<'_, H> {
             if s.error.is_some() {
                 pill = pill.child(icon(&ic::CIRCLE_EXCLAMATION, 20.).color(self.k.c.danger.fg));
             }
-            pill = pill.child(text(msg.clone()).font(self.k.ty.ui).color(self.k.c.text_base).wrap().grow(1.).min_w(0.).px(8.));
+            pill = pill.child(
+                text(msg.clone())
+                    .font(self.k.ty.ui)
+                    .color(self.k.c.text_base)
+                    .wrap()
+                    .grow(1.)
+                    .min_w(0.)
+                    .px(8.),
+            );
             if s.error.is_some() {
                 if let Some(retry) = s.retry {
                     pill = pill.child(self.word(t::drive_try_again(), move |s| {
@@ -127,7 +140,36 @@ impl<H: Host> Ui<'_, H> {
         if let Some(loupe) = self.loupe() {
             root = root.child(loupe);
         }
-        root
+        let window = s.window;
+        let total = if s.rail_active() { s.rail_total() } else { 0. };
+        let content = el()
+            .key("mobile-content")
+            .absolute(s.content_x(), 0.)
+            .size((window[0] - total).max(1.), window[1])
+            .child(root);
+        let mut outer = el()
+            .key("mobile-view")
+            .w_full()
+            .h_full()
+            .fill(self.k.c.bg_base)
+            .instant_entrances()
+            .instant_changes()
+            .child_exit_motion(rune::Anim::INSTANT)
+            .on_layout_tx(|host: &mut H, r: [f32; 4], tx: &mut Tx| {
+                let s = host.mobile();
+                s.set_window([r[2], r[3]]);
+                let size = s.content_size();
+                if size != s.viewport || s.scale != tx.scale() {
+                    s.resize(size, tx.scale());
+                } else {
+                    tx.live_only();
+                }
+            })
+            .child(content);
+        if s.rail_active() {
+            outer = outer.child(self.tab_rail());
+        }
+        outer
     }
     fn swatch(&self, ink: Color, size: f32) -> El {
         let outline = if self.s.dark { Color::WHITE.alpha(0.55) } else { Color::BLACK.alpha(0.25) };
@@ -139,7 +181,7 @@ impl<H: Host> Ui<'_, H> {
         // The shared sample the desktop and phones open from their empty Home.
         const SAMPLE: &[u8] = include_bytes!("../../../apps/sample/Sample.pdf");
         let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let height = (h - top - bottom - 64.).max(1.);
         let split = height < 370. && w - left - right >= 600.;
         let width = (w - left - right - 32.).clamp(1., if split { 680. } else { 560. });

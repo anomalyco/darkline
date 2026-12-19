@@ -22,7 +22,7 @@ impl<H: Host> Ui<'_, H> {
         };
         let edge = if start { rect.x0 } else { rect.x1 };
         let [vw, vh] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let w = (vw - left - right - 12.).min(128.);
         let h = (vh - top - bottom - 12.).min(64.);
         if w <= 0. || h <= 0. {

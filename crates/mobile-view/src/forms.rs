@@ -60,8 +60,8 @@ impl MobileView {
     pub(super) fn reveal_field(&mut self) -> bool {
         let Some(at) = self.field_at else { return false };
         let r = self.field_rect(at);
-        let top = self.insets[0] + 64.;
-        let last = (self.viewport[1] - self.insets[2] - 12. - r.height()).max(top);
+        let top = self.view_insets()[0] + 64.;
+        let last = (self.viewport[1] - self.view_insets()[2] - 12. - r.height()).max(top);
         let dy = r.y0 - r.y0.clamp(top, last);
         let before = self.scroll;
         self.pan(0., dy);

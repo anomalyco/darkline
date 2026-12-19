@@ -1685,4 +1685,60 @@ enum Strings {
     }
     /// All apps, the button or menu item that opens what's new.
     static var seeWhatsNew: String { NSLocalizedString("see-whats-new", comment: "") }
+    /// All apps, tab layout and groups.
+    static var switchVerticalTabs: String { NSLocalizedString("switch-vertical-tabs", comment: "") }
+    /// All apps, tab layout and groups.
+    static var switchHorizontalTabs: String { NSLocalizedString("switch-horizontal-tabs", comment: "") }
+    /// All apps, tab layout and groups.
+    static var collapseTabRail: String { NSLocalizedString("collapse-tab-rail", comment: "") }
+    /// All apps, tab layout and groups.
+    static var expandTabRail: String { NSLocalizedString("expand-tab-rail", comment: "") }
+    /// All apps, tab layout and groups.
+    static var tabsOnTop: String { NSLocalizedString("tabs-on-top", comment: "") }
+    /// All apps, tab layout and groups.
+    static var tabsOnSide: String { NSLocalizedString("tabs-on-side", comment: "") }
+    /// All apps, tab layout and groups.
+    static var tabPosition: String { NSLocalizedString("tab-position", comment: "") }
+    /// All apps, tab layout and groups.
+    static var newTabGroup: String { NSLocalizedString("new-tab-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var addNewTabGroup: String { NSLocalizedString("add-new-tab-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var addToGroup: String { NSLocalizedString("add-to-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var removeFromGroup: String { NSLocalizedString("remove-from-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var collapseTabGroup: String { NSLocalizedString("collapse-tab-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var expandTabGroup: String { NSLocalizedString("expand-tab-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var renameTabGroup: String { NSLocalizedString("rename-tab-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var changeGroupColor: String { NSLocalizedString("change-group-color", comment: "") }
+    /// All apps, tab layout and groups.
+    static var ungroupTabs: String { NSLocalizedString("ungroup-tabs", comment: "") }
+    /// All apps, tab layout and groups.
+    static var closeTabGroup: String { NSLocalizedString("close-tab-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var openInGroup: String { NSLocalizedString("open-in-group", comment: "") }
+    /// All apps, tab layout and groups.
+    static var tabGroupName: String { NSLocalizedString("tab-group-name", comment: "") }
+    /// All apps, tab layout and groups.
+    static var resizeTabRail: String { NSLocalizedString("resize-tab-rail", comment: "") }
+    /// All apps, tab group colour.
+    static var groupTeal: String { NSLocalizedString("group-teal", comment: "") }
+    /// All apps, tab group colour.
+    static var groupBlue: String { NSLocalizedString("group-blue", comment: "") }
+    /// All apps, tab group colour.
+    static var groupPurple: String { NSLocalizedString("group-purple", comment: "") }
+    /// All apps, tab group colour.
+    static var groupPink: String { NSLocalizedString("group-pink", comment: "") }
+    /// All apps, tab group colour.
+    static var groupRed: String { NSLocalizedString("group-red", comment: "") }
+    /// All apps, tab group colour.
+    static var groupOrange: String { NSLocalizedString("group-orange", comment: "") }
+    /// All apps, tab group colour.
+    static var groupYellow: String { NSLocalizedString("group-yellow", comment: "") }
+    /// All apps, tab group colour.
+    static var groupGreen: String { NSLocalizedString("group-green", comment: "") }
 }

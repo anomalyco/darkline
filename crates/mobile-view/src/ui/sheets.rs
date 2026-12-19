@@ -97,6 +97,26 @@ impl<H: Host> Ui<'_, H> {
                 }
             })
     }
+    fn group_name_field(&self) -> El {
+        let s = self.s;
+        let k = self.k;
+        rune::text_input(&s.group_input, k.ty.ui)
+            .key("tab-group-name-input")
+            .label(t::tab_group_name().to_string())
+            .placeholder(t::tab_group_name().to_string(), k.c.text_faint)
+            .single_line()
+            .h(48.)
+            .py(13.)
+            .px(14.)
+            .grow(1.)
+            .min_w(0.)
+            .fill(k.c.layer_02)
+            .radius(16.)
+            .color(k.c.text_base)
+            .caret(k.c.text_base, k.selection())
+            .on_edit(|h: &mut H| &mut h.mobile().group_input)
+            .on_submit(|h: &mut H, _: &mut Tx| h.mobile().commit_group_rename())
+    }
     pub(super) fn field(&self, label: &str) -> El {
         let s = self.s;
         let k = self.k;
@@ -114,9 +134,9 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let centered = sheet_centered(w, h);
-        let width = sheet_width(w, h, s.insets);
+        let width = sheet_width(w, h, s.view_insets());
         let x = left + (w - left - right - width) / 2.;
         let available = h - top - bottom;
         if sheet == Input && let Some(at) = s.field_at {
@@ -195,6 +215,7 @@ impl<H: Host> Ui<'_, H> {
         }
         let close_title = t::save_changes(&s.name);
         let redaction = t::redact_confirm(1);
+        let group_title = s.menu_group.and_then(|g| s.group_at(g)).map(MobileView::group_label).unwrap_or_default();
         let title = match sheet {
             Pages => t::pages(),
             Colour => t::mobile_colour(),
@@ -215,6 +236,10 @@ impl<H: Host> Ui<'_, H> {
             Input => s.field.as_deref().unwrap_or_else(|| s.tool.map_or(t::menu_edit(), tool_name)),
             Close => close_title.as_str(),
             Privacy => t::web_privacy(),
+            TabMenu | TabGroups => t::tabs(),
+            GroupMenu => group_title.as_str(),
+            GroupColor => t::change_group_color(),
+            GroupName => t::rename_tab_group(),
             Find => unreachable!(),
         };
         let two_columns = width >= 560. && available < 460. && matches!(sheet, More | Tools | Arrange);
@@ -497,7 +522,7 @@ impl<H: Host> Ui<'_, H> {
                 items.push(info(t::save_changes_about()));
                 items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
                 rule(&mut items);
-                items.push(self.danger_row(t::dont_save(), &ic::CLOSE, MobileView::close));
+                items.push(self.danger_row(t::dont_save(), &ic::CLOSE, MobileView::discard_and_close));
             }
             Save => {
                 for (label, request) in [
@@ -508,6 +533,182 @@ impl<H: Host> Ui<'_, H> {
                 ] {
                     items.push(self.item(label, move |s| s.send_pdf(request)));
                 }
+            }
+            TabMenu => {
+                let id = s.menu_target;
+                let grouped = id
+                    .and_then(|id| s.pages.iter().find(|p| p.id == id))
+                    .and_then(|p| p.group)
+                    .is_some();
+                if grouped {
+                    items.push(self.menu_row(
+                        t::remove_from_group(),
+                        &ic::OUTLINE_XMARK,
+                        move |s| {
+                            if let Some(id) = id {
+                                s.set_tab_group(id, None);
+                            }
+                            s.show(None);
+                        },
+                    ));
+                }
+                if !s.tab_groups.is_empty() {
+                    items.push(
+                        self.menu_row(t::add_to_group(), &ic::FOLDER, |s| s.show(Some(TabGroups))),
+                    );
+                }
+                items.push(self.menu_row(t::add_new_tab_group(), &ic::PLUS, move |s| {
+                    if let Some(id) = id {
+                        s.new_tab_group(id);
+                    }
+                    s.show(None);
+                }));
+                rule(&mut items);
+                items.push(self.danger_row(t::close_tab(), &ic::CLOSE, move |s| {
+                    s.show(None);
+                    if let Some(id) = id {
+                        s.close_tab_id(id);
+                    }
+                }));
+            }
+            TabGroups => {
+                let target = s.menu_target;
+                for group in &s.tab_groups {
+                    let gid = group.id;
+                    let label = MobileView::group_label(group);
+                    let ink = tabs::group_color(group.color, s.dark);
+                    let row_button = self
+                        .button(&label, move |s| {
+                            if let Some(id) = target {
+                                s.set_tab_group(id, Some(gid));
+                            }
+                            s.show(None);
+                        })
+                        .w_full()
+                        .h(48.)
+                        .child(
+                            row()
+                                .w_full()
+                                .center_y()
+                                .px(8.)
+                                .gap(12.)
+                                .child(self.swatch(ink, 16.))
+                                .child(
+                                    text(label.clone())
+                                        .font(k.ty.ui)
+                                        .color(k.c.text_base)
+                                        .truncate()
+                                        .min_w(0.)
+                                        .grow(1.),
+                                ),
+                        );
+                    items.push(row_button);
+                }
+                items.push(self.menu_row(t::new_tab_group(), &ic::PLUS, move |s| {
+                    if let Some(id) = target {
+                        s.new_tab_group(id);
+                    }
+                    s.show(None);
+                }));
+            }
+            GroupMenu => {
+                let group = s.menu_group;
+                let collapsed = group
+                    .and_then(|g| s.group_at(g))
+                    .is_some_and(|g| g.collapsed);
+                items.push(self.menu_row(t::open_in_group(), &ic::OPEN_FILE, move |s| {
+                    if let Some(g) = group {
+                        s.request_open_in_group(g);
+                    } else {
+                        s.show(None);
+                    }
+                }));
+                items.push(
+                    self.menu_row(t::rename_tab_group(), &ic::PENCIL_LINE, move |s| {
+                        if let Some(g) = group {
+                            s.start_group_rename(g);
+                        } else {
+                            s.show(None);
+                        }
+                    }),
+                );
+                items.push(
+                    self.menu_row(t::change_group_color(), &ic::OUTLINE_DOTS, |s| {
+                        s.show(Some(GroupColor))
+                    }),
+                );
+                items.push(self.menu_row(
+                    if collapsed {
+                        t::expand_tab_group()
+                    } else {
+                        t::collapse_tab_group()
+                    },
+                    if collapsed {
+                        &ic::CHEVRON_RIGHT
+                    } else {
+                        &ic::CHEVRON_DOWN
+                    },
+                    move |s| {
+                        if let Some(g) = group {
+                            s.toggle_tab_group(g);
+                        }
+                        s.show(None);
+                    },
+                ));
+                rule(&mut items);
+                items.push(
+                    self.menu_row(t::ungroup_tabs(), &ic::OUTLINE_PAIR, move |s| {
+                        if let Some(g) = group {
+                            s.ungroup_tabs(g);
+                        }
+                        s.show(None);
+                    }),
+                );
+                rule(&mut items);
+                items.push(self.danger_row(t::close_tab_group(), &ic::CLOSE, move |s| {
+                    if let Some(g) = group {
+                        s.close_tab_group(g);
+                    }
+                    if s.sheet() == Some(GroupMenu) {
+                        s.show(None);
+                    }
+                }));
+            }
+            GroupColor => {
+                let group = s.menu_group;
+                let current = group.and_then(|g| s.group_at(g)).map_or(0, |g| g.color % 8);
+                for row_index in 0..2u8 {
+                    let mut palette_row = row().w_full().gap(8.);
+                    for col_index in 0..4u8 {
+                        let i = row_index * 4 + col_index;
+                        let name = tabs::group_color_name(i);
+                        let ink = tabs::group_color(i, s.dark);
+                        let mut swatch_button = self
+                            .button(name, move |s| {
+                                if let Some(g) = group {
+                                    s.set_tab_group_color(g, i);
+                                }
+                                s.show(Some(GroupMenu));
+                            })
+                            .grow(1.)
+                            .h(64.)
+                            .child(col().center().gap(4.).child(self.swatch(ink, 24.)).child(
+                                text(name.to_owned()).font(k.ty.small).color(k.c.text_base),
+                            ));
+                        if i == current {
+                            swatch_button = swatch_button
+                                .radius(16.)
+                                .fill(k.c.bg_accent.alpha(0.14))
+                                .border(1., k.c.bg_accent);
+                        }
+                        palette_row = palette_row.child(swatch_button);
+                    }
+                    items.push(palette_row);
+                }
+            }
+            GroupName => {
+                items.push(row().w_full().child(self.group_name_field()));
+                items.push(self.primary(t::done(), MobileView::commit_group_rename));
             }
             Sign => {}
             Find => unreachable!(),

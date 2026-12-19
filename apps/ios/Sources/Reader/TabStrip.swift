@@ -9,15 +9,39 @@ struct TabbedReader: View {
     @Bindable var tabs: WindowTabs
     let window: WindowModel
     @Environment(\.openWindow) private var openWindow
+    @State private var size = CGSize.zero
+    @State private var renamingGroup: GroupRenameRequest?
+
+    /// The vertical rail needs an iPad held sideways, at least 840 points wide and wider than tall.
+    private var verticalEligible: Bool { size.width >= 840 && size.width > size.height }
+    private var railShown: Bool { verticalEligible && tabs.strip.layout.vertical && tabs.stripShown }
+
+    private var layout: some View {
+        HStack(spacing: 0) {
+            if railShown {
+                VerticalTabRail(tabs: tabs, renameGroup: { renamingGroup = GroupRenameRequest(group: $0) }) { id in
+                    tabs.moveToNewWindow(id) { openWindow(value: $0) }
+                }
+            }
+            content
+        }
+        // Under the top bar, which stays where it is as the strip comes and goes; with the rail beside
+        // the pages, the strip is not on top.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !railShown, tabs.stripShown {
+                TabStrip(tabs: tabs, renameGroup: { renamingGroup = GroupRenameRequest(group: $0) }) { id in
+                    tabs.moveToNewWindow(id) { openWindow(value: $0) }
+                }
+            }
+        }
+    }
 
     var body: some View {
-        content
-            // Under the top bar, which stays where it is as the strip comes and goes.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if tabs.stripShown { TabStrip(tabs: tabs) { id in tabs.moveToNewWindow(id) { openWindow(value: $0) } } }
-            }
+        layout
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .sheet(item: $renamingGroup) { RenameGroupSheet(request: $0, tabs: tabs) }
             .fileImporter(isPresented: $tabs.picking, allowedContentTypes: FileName.openPdfTypes) { r in
-                if case let .success(url) = r { window.open(url: url) }
+                if case let .success(url) = r { window.open(url: url) } else { tabs.openGroup = nil }
             }
             // Closing a tab with unsaved changes (×, ⌘W, Close other tabs once a tab, Back with one):
             // the question Back asks on the phone.
@@ -37,7 +61,7 @@ struct TabbedReader: View {
 
     @ViewBuilder private var content: some View {
         if let s = tabs.current {
-            ReaderScreen(session: s, tabs: tabs)
+            ReaderScreen(session: s, tabs: tabs, tabsOnTop: !railShown)
         } else if let f = tabs.currentFailure, let id = tabs.strip.active {
             CantOpenView(failure: f) { window.open(url: $0, tab: id) }
                 .focusedSceneValue(\.tabs, tabs)
@@ -73,13 +97,14 @@ struct TabStrip: View {
     /// A scroll edge's fade, kept clear of the tabs at either end.
     private static let fade: CGFloat = 16
     @Bindable var tabs: WindowTabs
+    let renameGroup: (Tabs.View.Group) -> Void
     let moveToNewWindow: (UInt64) -> Void
     @State private var width: CGFloat = 0
     @State private var dragging: UInt64?
 
     var body: some View {
         let all = tabs.strip.tabs
-        let room = width - Self.height - 8, n = CGFloat(max(all.count, 1))
+        let room = width - Self.height * 2 - 8, n = CGFloat(max(all.count, 1))
         let even = min(Self.widest, room / n)
         let activeWidth = max(even, Self.activeNarrowest)
         let rest = n > 1 ? (room - activeWidth) / (n - 1) : even
@@ -91,7 +116,9 @@ struct TabStrip: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 0) {
                         ForEach(Array(all.enumerated()), id: \.element.id) { i, t in
-                            TabItem(tab: t, index: i, count: all.count, active: i == active, tabs: tabs, moveToNewWindow: moveToNewWindow)
+                            TabItem(tab: t, index: i, count: all.count, active: i == active, tabs: tabs,
+                                    group: t.group.flatMap { gid in tabs.strip.groups.first { $0.id == gid } },
+                                    renameGroup: renameGroup, moveToNewWindow: moveToNewWindow)
                                 .frame(width: i == active ? activeWidth : tabWidth)
                                 // Between two inactive tabs, their boundary.
                                 .overlay(alignment: .leading) {
@@ -124,6 +151,7 @@ struct TabStrip: View {
                 .onChange(of: Focus(active: tabs.strip.active, index: active, width: width, overflow: overflow)) { _, _ in reveal(proxy) }
             }
             if overflow { allTabs }
+            layoutButton
             newTab
         }
         .padding(.trailing, 4)
@@ -150,6 +178,20 @@ struct TabStrip: View {
         DispatchQueue.main.async { proxy.scrollTo(a, anchor: .center) }
     }
 
+    /// Switch between the horizontal strip and the vertical rail (the rail itself when there is room).
+    private var layoutButton: some View {
+        let vertical = tabs.strip.layout.vertical
+        return Button { tabs.setLayout(vertical: !vertical) } label: {
+            Image(systemName: vertical ? "rectangle.split.2x1" : "rectangle.split.1x2")
+                .frame(width: Self.height, height: Self.height)
+                .contentShape(.rect)
+        }
+        .contentShape(.hoverEffect, .capsule)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(vertical ? TabText.switchHorizontalTabs : TabText.switchVerticalTabs)
+        .accessibilityIdentifier("tab-layout")
+    }
+
     /// + : a PDF in a new tab; touch and hold, Recently Closed.
     @ViewBuilder private var newTab: some View {
         let closed = tabs.closedTitles
@@ -164,7 +206,7 @@ struct TabStrip: View {
         } label: {
             Image(systemName: "plus").frame(width: Self.height, height: Self.height).contentShape(.rect)
         } primaryAction: {
-            tabs.picking = true
+            tabs.pickDocument()
         }
         .menuOrder(.fixed)
         .contentShape(.hoverEffect, .capsule)
@@ -179,7 +221,7 @@ struct TabStrip: View {
         Menu {
             Picker(selection: Binding(get: { tabs.strip.active }, set: { if let id = $0 { tabs.select(id) } })) {
                 ForEach(tabs.strip.tabs, id: \.id) { t in
-                    Label(t.title, systemImage: TabItem.symbol(t.audio)).tag(Optional(t.id))
+                    Label(t.title, systemImage: TabVisual.symbol(t.audio)).tag(Optional(t.id))
                 }
             } label: { EmptyView() }
                 .pickerStyle(.inline)
@@ -202,20 +244,19 @@ private struct TabItem: View {
     let count: Int
     let active: Bool
     let tabs: WindowTabs
+    let group: Tabs.View.Group?
+    let renameGroup: (Tabs.View.Group) -> Void
     let moveToNewWindow: (UInt64) -> Void
-
-    static func symbol(_ audio: Tabs.View.Audio?) -> String {
-        switch audio {
-        case .playing: "speaker.wave.2.fill"
-        case .muted: "speaker.slash.fill"
-        case nil: "doc"
-        }
-    }
 
     var body: some View {
         HStack(spacing: 0) {
             icon
             HStack(spacing: 5) {
+                if let group {
+                    Circle()
+                        .fill(TabGroupPalette.color(group.color))
+                        .frame(width: 7, height: 7)
+                }
                 Text(tab.title)
                     .font(.subheadline.weight(active ? .semibold : .regular))
                     .lineLimit(1)
@@ -240,7 +281,9 @@ private struct TabItem: View {
         .onTapGesture { tabs.select(tab.id) }
         .contentShape(.hoverEffect, Capsule().inset(by: 4))
         .hoverEffect(.highlight)
-        .contextMenu { menu }
+        .contextMenu {
+            TabContextMenu(tab: tab, index: index, count: count, tabs: tabs, rename: renameGroup, moveToNewWindow: moveToNewWindow)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
         .accessibilityValue(Strings.tabOf(index + 1, count))
@@ -259,7 +302,7 @@ private struct TabItem: View {
 
     /// The document's icon; while it plays or is muted, the speaker, a tap muting or unmuting it.
     @ViewBuilder private var icon: some View {
-        let image = Image(systemName: Self.symbol(tab.audio)).font(.footnote).frame(width: TabStrip.height, height: TabStrip.height).contentShape(.rect)
+        let image = Image(systemName: TabVisual.symbol(tab.audio)).font(.footnote).frame(width: TabStrip.height, height: TabStrip.height).contentShape(.rect)
         if let audio = tab.audio {
             Button { tabs.mute(tab.id, audio != .muted) } label: { image }
                 .foregroundStyle(.primary)
@@ -270,32 +313,8 @@ private struct TabItem: View {
         }
     }
 
-    @ViewBuilder private var menu: some View {
-        Button(Strings.closeTab, systemImage: "xmark") { tabs.close(tab.id) }
-            .accessibilityIdentifier("tab-menu-close")
-        if count > 1 {
-            Button(Strings.closeOtherTabs, systemImage: "xmark.square") { tabs.closeOthers(tab.id) }
-                .accessibilityIdentifier("tab-menu-close-others")
-        }
-        if let audio = tab.audio {
-            Button(audio == .muted ? Strings.unmuteTab : Strings.muteTab, systemImage: audio == .muted ? "speaker.wave.2" : "speaker.slash") { tabs.mute(tab.id, audio != .muted) }
-                .accessibilityIdentifier(audio == .muted ? "tab-menu-unmute" : "tab-menu-mute")
-        }
-        if UIApplication.shared.supportsMultipleScenes {
-            Button(Strings.moveToNewWindow, systemImage: "macwindow.badge.plus") { moveToNewWindow(tab.id) }
-                .accessibilityIdentifier("tab-menu-new-window")
-        }
-    }
-
     private var spoken: String {
-        var words = [tab.title]
-        if tab.edited { words.append(Strings.edited) }
-        switch tab.audio {
-        case .playing: words.append(Strings.tabPlaying)
-        case .muted: words.append(Strings.tabMuted)
-        case nil: break
-        }
-        return words.joined(separator: ", ")
+        TabVisual.spoken(tab, group: group.map { TabGroupPalette.title($0) })
     }
 }
 

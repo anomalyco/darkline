@@ -17,6 +17,7 @@ mod signature;
 mod ui;
 
 pub use gesture::Phase;
+use reader_core::tabs::{TabGroup, TabLayout};
 use reader_core::{Document, PageTheme, Point, Rect, Selection};
 use reader_ops::edit::{EditDoc, Op};
 use reader_view_core::layout::Layout;
@@ -94,6 +95,11 @@ pub enum Sheet {
     Privacy,
     Note,
     ConfirmRedaction,
+    TabMenu,
+    TabGroups,
+    GroupMenu,
+    GroupColor,
+    GroupName,
 }
 pub enum Request {
     Open,
@@ -119,6 +125,90 @@ impl Host for MobileView {
     fn mobile(&mut self) -> &mut Self {
         self
     }
+}
+
+/// One tab's document state while it is not the active tab. The active tab lives in
+/// `MobileView`'s own document fields; switching moves the two sets of fields across.
+struct Stashed {
+    recent: Option<String>,
+    doc: Option<Document>,
+    base: Option<Document>,
+    edit: Option<EditDoc>,
+    page_keys: Vec<u64>,
+    name: String,
+    saved: u64,
+    layout: Layout,
+    scroll: [f32; 2],
+    offset: rune::Live<[f32; 2]>,
+    fit: f32,
+    selection: Option<Selection>,
+    tool: Option<Tool>,
+    colours: std::collections::HashMap<Tool, markup::Swatch>,
+    sign: signature::State,
+    stroke: Vec<Point>,
+    feedback: Vec<(usize, markup::Feedback)>,
+    target: (usize, Point),
+    input: rune::TextEdit,
+    field: Option<String>,
+    field_at: Option<(usize, Rect)>,
+    committed_field: Option<((usize, Rect), forms::TextOptions, String)>,
+    field_options: forms::TextOptions,
+    choice: Option<forms::Choice>,
+    error: Option<String>,
+    retry: Option<fn(&mut MobileView)>,
+    page_theme_override: Option<PageTheme>,
+    reading: bool,
+    search: search::Search,
+    gesture: gesture::Gesture,
+    grid: usize,
+    thumbs: Vec<(usize, rune::Pixels)>,
+    read_page: usize,
+    flow: Option<ui::ReadingPage>,
+}
+impl Default for Stashed {
+    fn default() -> Self {
+        Self {
+            recent: None,
+            doc: None,
+            base: None,
+            edit: None,
+            page_keys: Vec::new(),
+            name: String::new(),
+            saved: 0,
+            layout: Layout::default(),
+            scroll: [0.; 2],
+            offset: rune::Live::new([0.; 2]),
+            fit: 1.,
+            selection: None,
+            tool: None,
+            colours: Default::default(),
+            sign: Default::default(),
+            stroke: Vec::new(),
+            feedback: Vec::new(),
+            target: (0, Point::default()),
+            input: rune::TextEdit::new(""),
+            field: None,
+            field_at: None,
+            committed_field: None,
+            field_options: Default::default(),
+            choice: None,
+            error: None,
+            retry: None,
+            page_theme_override: None,
+            reading: false,
+            search: Default::default(),
+            gesture: Default::default(),
+            grid: 0,
+            thumbs: Vec::new(),
+            read_page: 0,
+            flow: None,
+        }
+    }
+}
+struct TabSlot {
+    id: u64,
+    group: Option<u64>,
+    state: Option<Stashed>,
 }
 
 pub struct MobileView {
@@ -150,7 +240,7 @@ pub struct MobileView {
     field_options: forms::TextOptions,
     choice: Option<forms::Choice>,
     error: Option<String>,
-    retry: Option<fn(&mut Self)>,
+    retry: Option<fn(&mut MobileView)>,
     pub dark: bool,
     pub appearance: Appearance,
     system_dark: bool,
@@ -163,7 +253,7 @@ pub struct MobileView {
     search: search::Search,
     gesture: gesture::Gesture,
     paint: render::Paint,
-    requests: std::collections::VecDeque<Request>,
+    requests: std::collections::VecDeque<(Request, Option<u64>)>,
     recents: recents::Recents,
     pub insets: [f32; 4],
     pub brand: String,
@@ -174,6 +264,18 @@ pub struct MobileView {
     thumbs: Vec<(usize, rune::Pixels)>,
     read_page: usize,
     flow: Option<ui::ReadingPage>,
+    /// The browser window's outer size; `viewport` is the page area beside a vertical rail.
+    window: [f32; 2],
+    tablet_hint: bool,
+    pages: Vec<TabSlot>,
+    active_tab: usize,
+    next_tab_id: u64,
+    pub tab_groups: Vec<TabGroup>,
+    pub tab_layout: TabLayout,
+    menu_target: Option<u64>,
+    menu_group: Option<u64>,
+    group_input: rune::TextEdit,
+    closing_group: Option<u64>,
 }
 impl Default for MobileView {
     fn default() -> Self {
@@ -235,8 +337,540 @@ impl MobileView {
             thumbs: vec![],
             read_page: 0,
             flow: None,
+            window: [390., 844.],
+            tablet_hint: false,
+            pages: Vec::new(),
+            active_tab: 0,
+            next_tab_id: 1,
+            tab_groups: Vec::new(),
+            tab_layout: TabLayout {
+                vertical: true,
+                ..Default::default()
+            },
+            menu_target: None,
+            menu_group: None,
+            group_input: rune::TextEdit::new(""),
+            closing_group: None,
         }
     }
+    fn take_doc(&mut self) -> Stashed {
+        self.paint.clear();
+        Stashed {
+            recent: self.recents.active.take(),
+            doc: self.doc.take(),
+            base: self.base.take(),
+            edit: self.edit.take(),
+            page_keys: std::mem::take(&mut self.page_keys),
+            name: std::mem::take(&mut self.name),
+            saved: std::mem::take(&mut self.saved),
+            layout: std::mem::take(&mut self.layout),
+            scroll: std::mem::take(&mut self.scroll),
+            offset: std::mem::replace(&mut self.offset, rune::Live::new([0.; 2])),
+            fit: {
+                let fit = self.fit;
+                self.fit = 1.;
+                fit
+            },
+            selection: self.selection.take(),
+            tool: self.tool.take(),
+            colours: std::mem::take(&mut self.colours),
+            sign: std::mem::take(&mut self.sign),
+            stroke: std::mem::take(&mut self.stroke),
+            feedback: std::mem::take(&mut self.feedback),
+            target: std::mem::take(&mut self.target),
+            input: std::mem::replace(&mut self.input, rune::TextEdit::new("")),
+            field: self.field.take(),
+            field_at: self.field_at.take(),
+            committed_field: self.committed_field.take(),
+            field_options: std::mem::take(&mut self.field_options),
+            choice: self.choice.take(),
+            error: self.error.take(),
+            retry: self.retry.take(),
+            page_theme_override: self.page_theme_override.take(),
+            reading: std::mem::take(&mut self.reading),
+            search: std::mem::take(&mut self.search),
+            gesture: std::mem::take(&mut self.gesture),
+            grid: std::mem::take(&mut self.grid),
+            thumbs: std::mem::take(&mut self.thumbs),
+            read_page: std::mem::take(&mut self.read_page),
+            flow: self.flow.take(),
+        }
+    }
+    fn put_doc(&mut self, st: Stashed) {
+        self.recents.active = st.recent;
+        self.doc = st.doc;
+        self.base = st.base;
+        self.edit = st.edit;
+        self.page_keys = st.page_keys;
+        self.name = st.name;
+        self.saved = st.saved;
+        self.layout = st.layout;
+        self.scroll = st.scroll;
+        self.offset = st.offset;
+        self.fit = st.fit;
+        self.selection = st.selection;
+        self.tool = st.tool;
+        self.colours = st.colours;
+        self.sign = st.sign;
+        self.stroke = st.stroke;
+        self.feedback = st.feedback;
+        self.target = st.target;
+        self.input = st.input;
+        self.field = st.field;
+        self.field_at = st.field_at;
+        self.committed_field = st.committed_field;
+        self.field_options = st.field_options;
+        self.choice = st.choice;
+        self.error = st.error;
+        self.retry = st.retry;
+        self.page_theme_override = st.page_theme_override;
+        self.reading = st.reading;
+        self.search = st.search;
+        self.gesture = st.gesture;
+        self.grid = st.grid;
+        self.thumbs = st.thumbs;
+        self.read_page = st.read_page;
+        self.flow = st.flow;
+    }
+    fn reset_active_doc(&mut self) {
+        self.paint.clear();
+        self.put_doc(Stashed::default());
+        self.chrome = true;
+        self.sheet = None;
+        self.sheet_offset = 0.;
+        self.menu_target = None;
+        self.menu_group = None;
+    }
+    /// Enter the multi-document surface only on a known tablet or in wide landscape.
+    /// Keep open documents reachable after rotation or narrowing the browser window.
+    /// A phone temporarily enlarged to portrait dimensions stays single-document.
+    pub fn tablet_mode(&self) -> bool {
+        self.tablet_hint || self.pages.len() > 1 || Self::tablet_landscape(self.window)
+    }
+    /// A tablet in landscape at least 840 points wide gets the side rail; narrower or taller
+    /// windows fall back to the horizontal strip under the top bar.
+    pub fn tablet_landscape(viewport: [f32; 2]) -> bool {
+        viewport[0] >= 840. && viewport[1] >= 600. && viewport[0] > viewport[1]
+    }
+    pub fn set_tablet_hint(&mut self, tablet: bool) {
+        if self.tablet_hint != tablet {
+            self.tablet_hint = tablet;
+            self.sync_viewport();
+        }
+    }
+    fn rtl(&self) -> bool {
+        reader_i18n::Language::current().rtl()
+    }
+    pub fn rail_active(&self) -> bool {
+        self.tablet_mode() && self.tab_layout.vertical && Self::tablet_landscape(self.window)
+    }
+    pub fn horizontal_tabs(&self) -> bool {
+        self.tablet_mode()
+            && !self.rail_active()
+            && (Self::tablet_landscape(self.window) || self.pages.len() > 1)
+    }
+    pub fn rail_width(&self) -> f32 {
+        if !self.rail_active() {
+            0.
+        } else if self.tab_layout.pinned {
+            self.tab_layout.width.clamp(180., 420.)
+        } else {
+            56.
+        }
+    }
+    pub fn rail_total(&self) -> f32 {
+        if self.rail_active() {
+            self.rail_width()
+                + if self.rtl() {
+                    self.insets[1]
+                } else {
+                    self.insets[3]
+                }
+        } else {
+            0.
+        }
+    }
+    pub fn content_x(&self) -> f32 {
+        if self.rail_active() && self.rtl() {
+            0.
+        } else {
+            self.rail_total()
+        }
+    }
+    pub fn content_size(&self) -> [f32; 2] {
+        [(self.window[0] - self.rail_total()).max(1.), self.window[1]]
+    }
+    /// The safe insets for the content beside the rail; the rail itself owns the side inset.
+    pub fn view_insets(&self) -> [f32; 4] {
+        let [top, right, bottom, left] = self.insets;
+        if self.rail_active() {
+            if self.rtl() {
+                [top, 0., bottom, left]
+            } else {
+                [top, right, bottom, 0.]
+            }
+        } else {
+            [top, right, bottom, left]
+        }
+    }
+    pub fn set_window(&mut self, size: [f32; 2]) {
+        if size.iter().all(|v| v.is_finite() && *v > 0.) {
+            self.window = size;
+        }
+    }
+    /// Recompute the page area after the rail appears, disappears, folds or resizes.
+    pub fn sync_viewport(&mut self) {
+        let size = self.content_size();
+        let scale = self.scale;
+        self.resize(size, scale);
+    }
+    pub fn active_tab_id(&self) -> Option<u64> {
+        self.pages.get(self.active_tab).map(|p| p.id)
+    }
+    pub fn tab_ids(&self) -> Vec<u64> {
+        self.pages.iter().map(|p| p.id).collect()
+    }
+    pub fn tab_title(&self, index: usize) -> &str {
+        if index == self.active_tab {
+            &self.name
+        } else {
+            self.pages
+                .get(index)
+                .and_then(|p| p.state.as_ref())
+                .map_or("", |s| s.name.as_str())
+        }
+    }
+    pub(crate) fn tab_dirty(&self, index: usize) -> bool {
+        if index == self.active_tab {
+            self.dirty()
+        } else {
+            self.pages
+                .get(index)
+                .and_then(|p| p.state.as_ref())
+                .is_some_and(|st| st.edit.as_ref().is_some_and(|e| e.state_mark() != st.saved))
+        }
+    }
+    pub(crate) fn group_at(&self, group: u64) -> Option<&TabGroup> {
+        self.tab_groups.iter().find(|g| g.id == group)
+    }
+    pub(crate) fn group_label(group: &TabGroup) -> String {
+        if group.name.trim().is_empty() {
+            format!("{} {}", reader_i18n::t::new_tab_group(), group.id)
+        } else {
+            group.name.clone()
+        }
+    }
+    fn stash_active(&mut self) {
+        let st = self.take_doc();
+        if let Some(slot) = self.pages.get_mut(self.active_tab) {
+            slot.state = Some(st);
+        }
+    }
+    fn relayout_active(&mut self) {
+        if !self.layout.is_empty() {
+            let ratio = self.zoom() / self.fit;
+            self.relayout(ratio);
+        }
+    }
+    pub fn select_tab(&mut self, index: usize) {
+        if index >= self.pages.len() || index == self.active_tab {
+            return;
+        }
+        self.closing_group = None;
+        self.remember_position(true);
+        self.stash_active();
+        let st = self.pages[index].state.take().unwrap_or_default();
+        self.active_tab = index;
+        self.put_doc(st);
+        self.chrome = true;
+        self.sheet = None;
+        self.sheet_offset = 0.;
+        self.menu_target = None;
+        self.menu_group = None;
+        self.relayout_active();
+    }
+    pub fn select_tab_id(&mut self, id: u64) {
+        if let Some(i) = self.pages.iter().position(|p| p.id == id) {
+            self.select_tab(i);
+        }
+    }
+    pub fn close_tab_id(&mut self, id: u64) {
+        if let Some(i) = self.pages.iter().position(|p| p.id == id)
+            && i != self.active_tab
+        {
+            self.select_tab(i);
+        }
+        if self.active_tab_id() == Some(id) {
+            if self.dirty() {
+                self.show(Some(Sheet::Close));
+            } else {
+                self.close();
+            }
+        }
+    }
+    fn prune_tab_groups(&mut self) {
+        let live: std::collections::HashSet<u64> =
+            self.pages.iter().filter_map(|p| p.group).collect();
+        self.tab_groups.retain(|g| live.contains(&g.id));
+    }
+    fn reorder_slot(&mut self, from: usize, to: usize) {
+        if from >= self.pages.len() || to >= self.pages.len() || from == to {
+            return;
+        }
+        let active = self.active_tab_id();
+        let slot = self.pages.remove(from);
+        self.pages.insert(to, slot);
+        if let Some(id) = active
+            && let Some(i) = self.pages.iter().position(|p| p.id == id)
+        {
+            self.active_tab = i;
+        }
+    }
+    pub fn toggle_vertical_tabs(&mut self) {
+        self.tab_layout.vertical = !self.tab_layout.vertical;
+        self.sync_viewport();
+    }
+    pub fn toggle_tab_rail(&mut self) {
+        self.tab_layout.pinned = !self.tab_layout.pinned;
+        self.sync_viewport();
+    }
+    pub fn set_tab_rail_width(&mut self, width: f32) {
+        if width.is_finite() {
+            self.tab_layout.width = width.clamp(180., 420.);
+            self.sync_viewport();
+        }
+    }
+    pub fn new_tab_group(&mut self, id: u64) {
+        if !self.pages.iter().any(|p| p.id == id) {
+            return;
+        }
+        let gid = self.tab_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
+        let used = |c: u8| self.tab_groups.iter().any(|g| g.color % 8 == c);
+        let color = (0..8u8).find(|&c| !used(c)).unwrap_or((gid % 8) as u8);
+        self.tab_groups.push(TabGroup {
+            id: gid,
+            name: format!("{} {gid}", reader_i18n::t::new_tab_group()),
+            color,
+            collapsed: false,
+        });
+        self.set_tab_group(id, Some(gid));
+    }
+    pub fn set_tab_group(&mut self, id: u64, group: Option<u64>) {
+        if let Some(g) = group
+            && !self.tab_groups.iter().any(|x| x.id == g)
+        {
+            return;
+        }
+        let Some(i) = self.pages.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let old = self.pages[i].group;
+        match group {
+            Some(g) if old != Some(g) => {
+                // Join at the end of the group's contiguous range, as the shared model does.
+                let end = self
+                    .pages
+                    .iter()
+                    .position(|p| p.group == Some(g))
+                    .map(|start| {
+                        let end = start
+                            + self.pages[start..]
+                                .iter()
+                                .take_while(|p| p.group == Some(g))
+                                .count();
+                        end - usize::from(i < end)
+                    })
+                    .unwrap_or(self.pages.len().saturating_sub(1));
+                if self.pages.len() > 1 {
+                    self.reorder_slot(i, end.min(self.pages.len() - 1));
+                }
+                if let Some(pos) = self.pages.iter().position(|p| p.id == id) {
+                    self.pages[pos].group = Some(g);
+                }
+            }
+            None if old.is_some() => {
+                let last = self.pages.iter().rposition(|p| p.group == old).unwrap_or(i);
+                self.pages[i].group = None;
+                self.reorder_slot(i, last);
+            }
+            _ => return,
+        }
+        self.prune_tab_groups();
+    }
+    pub fn toggle_tab_group(&mut self, group: u64) {
+        if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
+            g.collapsed = !g.collapsed;
+        }
+    }
+    pub fn rename_tab_group(&mut self, group: u64, name: impl Into<String>) {
+        let name = name.into();
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
+            g.name = name.to_owned();
+        }
+    }
+    pub fn set_tab_group_color(&mut self, group: u64, color: u8) {
+        if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
+            g.color = color % 8;
+        }
+    }
+    pub fn ungroup_tabs(&mut self, group: u64) {
+        for tab in &mut self.pages {
+            if tab.group == Some(group) {
+                tab.group = None;
+            }
+        }
+        self.tab_groups.retain(|g| g.id != group);
+        self.prune_tab_groups();
+    }
+    pub fn move_tab_group(&mut self, group: u64, to: usize) {
+        let members: Vec<u64> = self
+            .pages
+            .iter()
+            .filter(|p| p.group == Some(group))
+            .map(|p| p.id)
+            .collect();
+        if members.is_empty() {
+            return;
+        }
+        let is_member = |id: u64| members.contains(&id);
+        let mut desired: Vec<u64> = self
+            .pages
+            .iter()
+            .map(|p| p.id)
+            .filter(|id| !is_member(*id))
+            .collect();
+        let at = to.min(desired.len());
+        for (i, id) in members.iter().enumerate() {
+            desired.insert(at + i, *id);
+        }
+        for (want, id) in desired.iter().enumerate() {
+            let Some(now) = self.pages.iter().position(|p| p.id == *id) else {
+                break;
+            };
+            if now != want {
+                self.reorder_slot(now, want);
+            }
+        }
+    }
+    fn remove_slots(&mut self, ids: &[u64]) {
+        self.remember_position(true);
+        let active = self.active_tab_id();
+        let active_removed = active.is_some_and(|id| ids.contains(&id));
+        let first = self
+            .pages
+            .iter()
+            .position(|p| ids.contains(&p.id))
+            .unwrap_or(0);
+        let was_home = self.doc.is_none();
+        self.pages.retain(|p| !ids.contains(&p.id));
+        if active_removed {
+            self.paint.clear();
+            if self.pages.is_empty() {
+                self.active_tab = 0;
+                self.put_doc(Stashed::default());
+                self.chrome = true;
+                self.sheet = None;
+                self.sheet_offset = 0.;
+                self.menu_target = None;
+                self.menu_group = None;
+            } else {
+                let index = first.min(self.pages.len() - 1);
+                self.active_tab = index;
+                let st = self.pages[index].state.take().unwrap_or_default();
+                self.put_doc(st);
+                self.chrome = true;
+                self.sheet = None;
+                self.sheet_offset = 0.;
+                self.menu_target = None;
+                self.menu_group = None;
+                self.relayout_active();
+            }
+        } else if let Some(id) = active
+            && let Some(i) = self.pages.iter().position(|p| p.id == id)
+        {
+            self.active_tab = i;
+        }
+        if was_home {
+            self.active_tab = 0;
+        }
+        self.prune_tab_groups();
+    }
+    pub fn close_tab_group(&mut self, group: u64) {
+        let ids: Vec<u64> = self
+            .pages
+            .iter()
+            .filter(|p| p.group == Some(group))
+            .map(|p| p.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let dirty = (0..self.pages.len())
+            .find(|&i| self.pages[i].group == Some(group) && self.tab_dirty(i));
+        if let Some(i) = dirty {
+            self.select_tab(i);
+            self.show(Some(Sheet::Close));
+            self.closing_group = Some(group);
+            return;
+        }
+        self.remove_slots(&ids);
+    }
+
+    fn discard_and_close(&mut self) {
+        let group = self.closing_group.take();
+        self.close();
+        if let Some(group) = group {
+            self.close_tab_group(group);
+        }
+    }
+    pub fn open_tab_menu(&mut self, id: u64) {
+        if self.pages.iter().any(|p| p.id == id) {
+            self.menu_target = Some(id);
+            self.show(Some(Sheet::TabMenu));
+        }
+    }
+    pub fn open_group_menu(&mut self, group: u64) {
+        if self.tab_groups.iter().any(|g| g.id == group) {
+            self.menu_group = Some(group);
+            self.show(Some(Sheet::GroupMenu));
+        }
+    }
+    pub fn start_group_rename(&mut self, group: u64) {
+        let Some(g) = self.tab_groups.iter().find(|g| g.id == group) else {
+            return;
+        };
+        let mut input = rune::TextEdit::new(g.name.clone());
+        input.set_selection(0, g.name.len());
+        self.group_input = input;
+        self.menu_group = Some(group);
+        self.show(Some(Sheet::GroupName));
+    }
+    pub fn commit_group_rename(&mut self) {
+        let Some(group) = self.menu_group else { return };
+        let name = self.group_input.text.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(g) = self.tab_groups.iter_mut().find(|g| g.id == group) {
+            g.name = name;
+        }
+        self.show(None);
+    }
+    pub fn request_open_in_group(&mut self, group: u64) {
+        if self.tab_groups.iter().any(|g| g.id == group) {
+            // The picker owns this destination. Cancelling or failing the request drops it.
+            self.requests.push_back((Request::Open, Some(group)));
+            self.show(None);
+        }
+    }
+    pub fn request_open_tab(&mut self) {
+        self.request(Request::Open);
+    }
+
     /// The system's light/dark preference; System follows it live while Light and Dark keep their choice.
     pub fn set_system_dark(&mut self, dark: bool) -> bool {
         self.system_dark = dark;
@@ -291,10 +925,74 @@ impl MobileView {
         if doc.page_count() == 0 {
             return Err("This document has no pages".into());
         }
-        if self.dirty() {
+        let tablet = self.tablet_mode();
+        if tablet
+            && let Some(index) = self.pages.iter().position(|p| {
+                if self.pages.get(self.active_tab).is_some_and(|a| a.id == p.id) {
+                    self.doc.as_ref().is_some_and(|d| d.id() == doc.id())
+                } else {
+                    p.state
+                        .as_ref()
+                        .and_then(|st| st.doc.as_ref())
+                        .is_some_and(|d| d.id() == doc.id())
+                }
+            })
+        {
+            self.select_tab(index);
+            return Ok(());
+        }
+        if !tablet && self.dirty() {
             return Err("Save your changes before opening another document".into());
         }
-        self.close();
+        self.remember_position(true);
+        if !tablet {
+            self.pages.clear();
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            self.pages.push(TabSlot {
+                id,
+                group: None,
+                state: None,
+            });
+            self.active_tab = 0;
+            self.reset_active_doc();
+        } else if self.doc.is_some() {
+            self.stash_active();
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            let mut at = self.active_tab + 1;
+            if let Some(g) = self.pages[self.active_tab].group
+                && let Some(start) = self.pages.iter().position(|p| p.group == Some(g))
+            {
+                at = start
+                    + self.pages[start..]
+                        .iter()
+                        .take_while(|p| p.group == Some(g))
+                        .count();
+            }
+            let at = at.min(self.pages.len());
+            self.pages.insert(
+                at,
+                TabSlot {
+                    id,
+                    group: None,
+                    state: None,
+                },
+            );
+            self.active_tab = at;
+            self.reset_active_doc();
+        } else {
+            self.pages.clear();
+            let id = self.next_tab_id;
+            self.next_tab_id += 1;
+            self.pages.push(TabSlot {
+                id,
+                group: None,
+                state: None,
+            });
+            self.active_tab = 0;
+            self.reset_active_doc();
+        }
         self.name = name;
         self.base = Some(doc.clone());
         self.refresh(doc);
@@ -303,31 +1001,33 @@ impl MobileView {
     }
     fn close(&mut self) {
         self.finish_recent();
-        self.base = None;
-        self.flow = None;
-        self.sign.pending = None;
         self.paint.clear();
-        self.feedback.clear();
-        self.page_theme_override = None;
-        self.committed_field = None;
-        self.doc = None;
-        self.edit = None;
-        self.page_keys.clear();
-        self.saved = 0;
-        self.selection = None;
-        self.chrome = true;
-        self.scroll = [0.; 2];
-        self.layout = Layout::default();
-        self.gesture = Default::default();
-        self.reading = false;
-        self.show(None);
-        self.tool = None;
-        self.error = None;
-        self.retry = None;
-        self.input = rune::TextEdit::new("");
-        self.stroke.clear();
-        self.thumbs.clear();
-        self.search = Default::default();
+        if !self.tablet_mode() {
+            self.pages.clear();
+            self.active_tab = 0;
+            self.reset_active_doc();
+            self.prune_tab_groups();
+            return;
+        }
+        if !self.pages.is_empty() {
+            self.pages.remove(self.active_tab);
+        }
+        if self.pages.is_empty() {
+            self.active_tab = 0;
+            self.reset_active_doc();
+        } else {
+            let index = self.active_tab.min(self.pages.len() - 1);
+            self.active_tab = index;
+            let st = self.pages[index].state.take().unwrap_or_default();
+            self.put_doc(st);
+            self.chrome = true;
+            self.sheet = None;
+            self.sheet_offset = 0.;
+            self.menu_target = None;
+            self.menu_group = None;
+            self.relayout_active();
+        }
+        self.prune_tab_groups();
     }
     pub fn document(&self) -> Option<&Document> {
         self.doc.as_ref()
@@ -336,9 +1036,14 @@ impl MobileView {
         &self.name
     }
     pub fn request(&mut self, r: Request) {
-        self.requests.push_back(r);
+        let group = if self.saving_request(&r) { self.closing_group.take() } else { None };
+        self.requests.push_back((r, group));
     }
     pub fn take_request(&mut self) -> Option<Request> {
+        self.take_group_request().map(|(request, _)| request)
+    }
+    /// Carry the destination or close continuation with its own asynchronous request.
+    pub fn take_group_request(&mut self) -> Option<(Request, Option<u64>)> {
         self.requests.pop_front()
     }
     pub fn report(&mut self, error: impl Into<String>) {
@@ -354,6 +1059,9 @@ impl MobileView {
         self.error.as_deref()
     }
     pub fn show(&mut self, sheet: Option<Sheet>) {
+        if !matches!(sheet, Some(Sheet::Save)) {
+            self.closing_group = None;
+        }
         let find_changed = (self.sheet == Some(Sheet::Find)) != (sheet == Some(Sheet::Find));
         self.sheet = sheet;
         self.sheet_offset = 0.;
@@ -407,7 +1115,8 @@ impl MobileView {
             return;
         }
         self.read_page = page;
-        self.scroll = [(self.layout.lefts[page] - 12.).max(0.), self.layout.tops[page] - 64. - self.insets[0]];
+        let header = if self.horizontal_tabs() { 112. } else { 64. };
+        self.scroll = [(self.layout.lefts[page] - 12.).max(0.), self.layout.tops[page] - header - self.insets[0]];
         self.pan(0., 0.);
     }
     pub fn scroll(&self) -> [f32; 2] {
@@ -442,19 +1151,35 @@ impl MobileView {
     }
     fn relayout(&mut self, ratio: f32) {
         let widest = self.layout.sizes.iter().map(|s| s.w).fold(1., f32::max);
-        self.fit = ((self.viewport[0] - 16. - self.insets[1] - self.insets[3]).max(1.) / widest).clamp(0.01, 8.);
+        let [top, right, bottom, left] = self.view_insets();
+        self.fit = ((self.viewport[0] - 16. - right - left).max(1.) / widest).clamp(0.01, 8.);
         let z = (self.fit * ratio).clamp(self.fit, 16.);
         self.layout = Layout::new(self.layout.sizes.clone(), z, self.viewport, self.scale);
         // Reserve just the leading and trailing gutters. Pages scroll under the bars;
         // hiding the chrome never shifts text out from under a finger.
         if let Some(&first) = self.layout.tops.first() {
-            let header = if self.sheet == Some(Sheet::Find) { 128. } else { 64. };
-            let lead = ((header + self.insets[0] - first).max(0.) * self.scale).round() / self.scale;
-            for y in self.layout.tops.iter_mut().chain(&mut self.layout.row_tops).chain(&mut self.layout.row_bottoms) {
+            let strip = if self.horizontal_tabs() { 48. } else { 0. };
+            let header = if self.sheet == Some(Sheet::Find) {
+                128.
+            } else {
+                64.
+            } + strip;
+            let lead = ((header + top - first).max(0.) * self.scale).round() / self.scale;
+            for y in self
+                .layout
+                .tops
+                .iter_mut()
+                .chain(&mut self.layout.row_tops)
+                .chain(&mut self.layout.row_bottoms)
+            {
                 *y += lead;
             }
-            let dock = if self.viewport[0] - self.insets[1] - self.insets[3] >= 680. { 68. } else { 124. };
-            self.layout.height += lead + (dock + self.insets[2] - first).max(0.);
+            let dock = if self.viewport[0] - right - left >= 680. {
+                68.
+            } else {
+                124.
+            };
+            self.layout.height += lead + (dock + bottom - first).max(0.);
         }
         self.pan(0., 0.);
     }

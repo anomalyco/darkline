@@ -1,5 +1,6 @@
 //! Open tabs, each tab's page and zoom, saved off the UI thread and restored on launch.
 
+use reader_core::tabs::{TabGroup, TabLayout};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,9 @@ pub struct SavedTab {
     pub cover: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r2l: Option<bool>,
+    /// The tab group it belongs to, if any (`Session::tab_groups`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
     /// The second view of a document split against itself (`Session::split`): its camera.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second: Option<Box<SavedTab>>,
@@ -48,6 +52,10 @@ pub struct SavedSplit {
 
 fn one() -> u8 {
     1
+}
+
+fn tab_layout_default(l: &TabLayout) -> bool {
+    *l == TabLayout::default()
 }
 
 fn is_one(n: &u8) -> bool {
@@ -91,6 +99,12 @@ pub struct Session {
     /// The Settings page last open (its id), opened first next time.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub settings_page: String,
+    /// The tab strip's layout (vertical or horizontal tabs, the rail's width and pinning).
+    #[serde(default, skip_serializing_if = "tab_layout_default")]
+    pub tab_layout: TabLayout,
+    /// The tab groups, in the order they were made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_groups: Vec<TabGroup>,
     /// The window as it was left: it opens there again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<SavedWindow>,
@@ -217,10 +231,13 @@ pub fn save_or_log(state_dir: &Path, s: &Session) {
 }
 
 /// Browser-only UI flags from the session (`sidebar`, `sidebar_panel`, `sync_two`,
-/// `settings_page`). Never stores documents, file paths, recent files, tabs, outline folds or
-/// reading-mode document lists.
+/// `settings_page`, `tab_layout`). Never stores documents, file paths, recent files, tabs, tab
+/// groups, outline folds or reading-mode document lists.
 #[cfg(target_arch = "wasm32")]
-static LAST_WEB_UI: std::sync::Mutex<Option<(bool, String, bool, String)>> = std::sync::Mutex::new(None);
+type WebUi = (bool, String, bool, String, TabLayout);
+
+#[cfg(target_arch = "wasm32")]
+static LAST_WEB_UI: std::sync::Mutex<Option<WebUi>> = std::sync::Mutex::new(None);
 
 #[cfg(target_arch = "wasm32")]
 pub fn load_web() -> Option<Session> {
@@ -229,11 +246,12 @@ pub fn load_web() -> Option<Session> {
     let sidebar_panel = st.get::<String>("sidebar_panel").unwrap_or_default();
     let sync_two = st.get::<bool>("sync_two").unwrap_or(false);
     let settings_page = st.get::<String>("settings_page").unwrap_or_default();
-    *LAST_WEB_UI.lock().unwrap_or_else(|e| e.into_inner()) = Some((sidebar, sidebar_panel.clone(), sync_two, settings_page.clone()));
-    if !sidebar && sidebar_panel.is_empty() && !sync_two && settings_page.is_empty() {
+    let tab_layout = st.get::<TabLayout>("tab_layout").unwrap_or_default();
+    *LAST_WEB_UI.lock().unwrap_or_else(|e| e.into_inner()) = Some((sidebar, sidebar_panel.clone(), sync_two, settings_page.clone(), tab_layout));
+    if !sidebar && sidebar_panel.is_empty() && !sync_two && settings_page.is_empty() && tab_layout == TabLayout::default() {
         return None;
     }
-    Some(Session { version: VERSION, sidebar, sidebar_panel, sync_two, settings_page, ..Default::default() })
+    Some(Session { version: VERSION, sidebar, sidebar_panel, sync_two, settings_page, tab_layout, ..Default::default() })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -241,11 +259,11 @@ pub fn load_web() -> Option<Session> {
     None
 }
 
-/// Persists only the four non-document UI flags in the browser when one of them actually changed,
+/// Persists only the non-document UI flags in the browser when one of them actually changed,
 /// so scrolling or zooming a document never touches `localStorage`.
 #[cfg(target_arch = "wasm32")]
-pub fn save_web_ui(sidebar: bool, sidebar_panel: String, sync_two: bool, settings_page: String) {
-    let next = (sidebar, sidebar_panel, sync_two, settings_page);
+pub fn save_web_ui(sidebar: bool, sidebar_panel: String, sync_two: bool, settings_page: String, tab_layout: TabLayout) {
+    let next = (sidebar, sidebar_panel, sync_two, settings_page, tab_layout);
     let prev = {
         let mut last = LAST_WEB_UI.lock().unwrap_or_else(|e| e.into_inner());
         if last.as_ref() == Some(&next) {
@@ -266,10 +284,13 @@ pub fn save_web_ui(sidebar: bool, sidebar_panel: String, sync_two: bool, setting
     if prev.as_ref().is_none_or(|p| p.3 != next.3) {
         let _ = st.set("settings_page", &next.3);
     }
+    if prev.as_ref().is_none_or(|p| p.4 != next.4) {
+        let _ = st.set("tab_layout", &next.4);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_web_ui(_sidebar: bool, _sidebar_panel: String, _sync_two: bool, _settings_page: String) {}
+pub fn save_web_ui(_sidebar: bool, _sidebar_panel: String, _sync_two: bool, _settings_page: String, _tab_layout: TabLayout) {}
 
 // Its one test plants a Unix symlink.
 #[cfg(all(test, unix))]

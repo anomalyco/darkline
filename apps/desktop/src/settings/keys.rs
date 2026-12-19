@@ -55,7 +55,7 @@ fn listed(s: &App) -> Vec<&'static Command> {
         .flat_map(|scope| crate::commands::all().iter().filter(move |e| e.is_command() && e.layer().scope() == scope))
         .filter(|e| {
             q.is_empty()
-                || e.name().to_lowercase().contains(&q)
+                || e.name_for(s).to_lowercase().contains(&q)
                 || e.layer().scope().name().to_lowercase().contains(&q)
                 || keymap::chords(e.id()).iter().any(|ch| keymap::caps(ch).to_lowercase().contains(&q))
         })
@@ -152,6 +152,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
         chips
     };
     let said = if current.is_empty() { t::shortcuts_none().to_string() } else { current.iter().map(keymap::caps).collect::<Vec<_>>().join(&format!(" {} ", t::shortcuts_or())) };
+    let name = e.name_for(s);
     let mut chord = row()
         .key(format!("sc-{id}"))
         .min_w(96.0)
@@ -162,7 +163,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
         .border(1.0, if recording { c.border_focus } else { c.border_muted })
         .child(shown)
         .role("button")
-        .label(t::shortcuts_row_label(e.name(), said));
+        .label(t::shortcuts_row_label(name.clone(), said));
     if locked(e) {
         chord = chord.opacity(0.6).help(set_by());
     } else {
@@ -197,7 +198,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
     } else {
         el().size(24.0, 24.0)
     };
-    let line = row().key(format!("scrow-{id}")).w_full().h(36.0).gap(8.0).center_y().child(text(e.name()).font(k.ty.ui).color(c.text_base).grow(1.0).shrink().min_w(0.0).truncate()).child(chord).child(reset);
+    let line = row().key(format!("scrow-{id}")).w_full().h(36.0).gap(8.0).center_y().child(text(name).font(k.ty.ui).color(c.text_base).grow(1.0).shrink().min_w(0.0).truncate()).child(chord).child(reset);
     // Always a column, so the chord keeps its place in the tree (and its focus) as a notice comes.
     match s.settings.notice.as_ref().filter(|n| n.id == id) {
         // While typing a chord, how to get out, under the row (a tooltip would cover the next).
@@ -261,8 +262,10 @@ pub(super) fn record(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             Some(Taken::System(who)) => s.settings.notice = notice(t::shortcuts_taken_system(keymap::caps(&sc), who), None),
             Some(Taken::Fixed) => s.settings.notice = notice(t::shortcuts_moves_around(keymap::caps(&sc)), None),
             Some(Taken::Command(other)) => {
+                let who = other.name_for(s);
+                let text = t::shortcuts_taken_command(keymap::caps(&sc), who, other.layer().scope().name());
                 s.settings.recording = None;
-                s.settings.notice = notice(t::shortcuts_taken_command(keymap::caps(&sc), other.name(), other.layer().scope().name()), Some((other.id(), sc)));
+                s.settings.notice = notice(text, Some((other.id(), sc)));
             }
         },
     }

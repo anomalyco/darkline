@@ -23,11 +23,92 @@
 //!   the asking queue; Cancel clears it, a failed save clears it and keeps the tab.
 //!
 //! The saved form ([`Tabs`] as JSON, `version` 1) holds what a relaunch restores: the order,
-//! titles, cameras, edited flags, the active tab and Recently Closed. What's loaded, playing,
-//! muted or being asked about belongs to the running app and is never saved.
+//! titles, cameras, edited flags, the active tab, Recently Closed, the tab groups and the layout.
+//! What's loaded, playing, muted or being asked about belongs to the running app and is never
+//! saved.
+//!
+//! Tab groups are contiguous ranges of the strip: every operation leaves each group's tabs next
+//! to one another, drops a group once its last tab leaves, and keeps the active tab where it was
+//! unless that tab itself closes. Closing a group still asks about each edited tab in it.
 
 use crate::media::TabAudio;
 use std::collections::VecDeque;
+
+/// A tab group's id.
+pub type TabGroupId = u64;
+
+/// The group colours in light appearance as RGB (0xRRGGBB), in the order their names are shown:
+/// teal, blue, purple, pink, red, orange, yellow, green.
+pub const GROUP_COLORS_LIGHT: [u32; 8] = [0x0D9488, 0x3B82F6, 0x8B5CF6, 0xEC4899, 0xEF4444, 0xF97316, 0xCA8A04, 0x16A34A];
+/// The same group colours in dark appearance.
+pub const GROUP_COLORS_DARK: [u32; 8] = [0x2DD4BF, 0x60A5FA, 0xA78BFA, 0xF472B6, 0xF87171, 0xFB923C, 0xFACC15, 0x4ADE80];
+
+/// A named, coloured range of tabs in the strip.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TabGroup {
+    pub id: u64,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub name: String,
+    /// Index into [`GROUP_COLORS_LIGHT`] and [`GROUP_COLORS_DARK`], 0..7.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub color: u8,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub collapsed: bool,
+}
+
+/// The tab strip's orientation and, for a vertical rail, its width and whether it is pinned open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct TabLayout {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub vertical: bool,
+    #[cfg_attr(feature = "serde", serde(default = "default_rail_width"))]
+    pub width: f32,
+    #[cfg_attr(feature = "serde", serde(default = "default_pinned"))]
+    pub pinned: bool,
+}
+
+const RAIL_MIN: f32 = 180.0;
+const RAIL_MAX: f32 = 420.0;
+
+fn default_rail_width() -> f32 {
+    240.0
+}
+
+fn default_pinned() -> bool {
+    true
+}
+
+impl Default for TabLayout {
+    fn default() -> Self {
+        Self { vertical: false, width: default_rail_width(), pinned: default_pinned() }
+    }
+}
+
+impl TabLayout {
+    fn clamped(self) -> Self {
+        let width = if self.width.is_finite() { self.width.clamp(RAIL_MIN, RAIL_MAX) } else { default_rail_width() };
+        Self { vertical: self.vertical, width, pinned: self.pinned }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for TabLayout {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            vertical: bool,
+            #[serde(default = "default_rail_width")]
+            width: f32,
+            #[serde(default = "default_pinned")]
+            pinned: bool,
+        }
+        let raw = <Raw as serde::Deserialize>::deserialize(d)?;
+        Ok(TabLayout { vertical: raw.vertical, width: raw.width, pinned: raw.pinned }.clamped())
+    }
+}
 
 /// The saved form's version.
 pub const VERSION: u32 = 1;
@@ -69,6 +150,9 @@ pub struct Tab {
     pub playing: bool,
     #[cfg_attr(feature = "serde", serde(skip))]
     pub muted: bool,
+    /// The group it belongs to, if any.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub group: Option<u64>,
 }
 
 impl Tab {
@@ -99,11 +183,34 @@ pub struct Tabs {
     /// Edited tabs waiting for Save / Don't Save / Cancel, the head being asked now.
     #[cfg_attr(feature = "serde", serde(skip))]
     asking: VecDeque<u64>,
+    /// Tab groups in the order they were made.
+    #[cfg_attr(feature = "serde", serde(default))]
+    groups: Vec<TabGroup>,
+    /// The strip's layout.
+    #[cfg_attr(feature = "serde", serde(default))]
+    layout: TabLayout,
+    /// The next group id to hand out.
+    #[cfg_attr(feature = "serde", serde(default = "first_group_id"))]
+    next_group: u64,
+}
+
+fn first_group_id() -> u64 {
+    1
 }
 
 impl Default for Tabs {
     fn default() -> Self {
-        Self { version: VERSION, tabs: Vec::new(), active: None, closed: Vec::new(), next_id: 1, asking: VecDeque::new() }
+        Self {
+            version: VERSION,
+            tabs: Vec::new(),
+            active: None,
+            closed: Vec::new(),
+            next_id: 1,
+            asking: VecDeque::new(),
+            groups: Vec::new(),
+            layout: TabLayout::default(),
+            next_group: 1,
+        }
     }
 }
 
@@ -141,6 +248,18 @@ pub enum Event {
     /// What became of an [`Effect::Save`] (or the app's own Save).
     Saved { id: u64, ok: bool },
     Move { id: u64, to: usize },
+    /// Make a new group holding tab id, named and coloured (the app picks the colour).
+    NewGroup { id: u64, name: String, color: u8 },
+    /// Put tab id in an existing group, or take it out with null.
+    SetGroup { id: u64, group: Option<u64> },
+    EditGroup { group: u64, name: String, color: u8, collapsed: bool },
+    /// Remove the group, leaving its tabs open and ungrouped.
+    Ungroup { group: u64 },
+    /// Close the group's tabs, asking about each edited one.
+    CloseGroup { group: u64 },
+    /// Move the group's range so its first tab is at index to.
+    MoveGroup { group: u64, to: usize },
+    Layout { vertical: bool, width: f32, pinned: bool },
     /// The tab, with its live document, session and clip, moves to another window, which opens
     /// it (`open` with its camera, then `edited`) and takes the session over from the app.
     Detach { id: u64 },
@@ -233,6 +352,54 @@ impl Tabs {
         let over = self.closed.len().saturating_sub(CLOSED);
         self.closed.drain(..over);
         self.version = VERSION;
+        self.layout = self.layout.clamped();
+        let mut seen = Vec::new();
+        self.groups.retain_mut(|g| {
+            g.color = g.color.min(7);
+            let fresh = !seen.contains(&g.id);
+            if fresh {
+                seen.push(g.id);
+            }
+            fresh
+        });
+        let valid: Vec<u64> = self.groups.iter().map(|g| g.id).collect();
+        let mut ended = Vec::new();
+        let mut run: Option<u64> = None;
+        for t in &mut self.tabs {
+            let g = t.group.filter(|g| valid.contains(g));
+            match g {
+                Some(g) if run == Some(g) => {}
+                Some(g) if !ended.contains(&g) => {
+                    if let Some(prev) = run.replace(g) {
+                        ended.push(prev);
+                    }
+                }
+                _ => {
+                    t.group = None;
+                    if let Some(prev) = run.take() {
+                        ended.push(prev);
+                    }
+                }
+            }
+        }
+        let mut used = Vec::new();
+        for t in &self.tabs {
+            if let Some(g) = t.group
+                && !used.contains(&g)
+            {
+                used.push(g);
+            }
+        }
+        self.groups.retain(|g| used.contains(&g.id));
+        for c in &mut self.closed {
+            if let Some(g) = c.tab.group
+                && !used.contains(&g)
+            {
+                c.tab.group = None;
+            }
+        }
+        let top_group = self.groups.iter().map(|g| g.id).max();
+        self.next_group = self.next_group.max(top_group.map_or(1, |g| g + 1));
         self
     }
 
@@ -257,8 +424,110 @@ impl Tabs {
         self.tabs.iter().find(|t| t.id == id)
     }
 
+    pub fn groups(&self) -> &[TabGroup] {
+        &self.groups
+    }
+
+    pub fn layout(&self) -> TabLayout {
+        self.layout
+    }
+
     fn index(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
+    }
+
+    fn group_pos(&self, id: u64) -> Option<usize> {
+        self.groups.iter().position(|g| g.id == id)
+    }
+
+    /// The group's contiguous range in the strip, [start, end).
+    fn group_range(&self, id: u64) -> Option<(usize, usize)> {
+        let start = self.tabs.iter().position(|t| t.group == Some(id))?;
+        let end = start + self.tabs[start..].iter().take_while(|t| t.group == Some(id)).count();
+        Some((start, end))
+    }
+
+    /// Drop groups that have no tabs left, and stale group ids on Recently Closed.
+    fn prune_groups(&mut self) -> bool {
+        if self.groups.is_empty() {
+            return false;
+        }
+        let mut used = Vec::with_capacity(self.groups.len());
+        for t in &self.tabs {
+            if let Some(g) = t.group
+                && !used.contains(&g)
+            {
+                used.push(g);
+            }
+        }
+        let before = self.groups.len();
+        self.groups.retain(|g| used.contains(&g.id));
+        if self.groups.len() == before {
+            return false;
+        }
+        let existing: Vec<u64> = self.groups.iter().map(|g| g.id).collect();
+        for c in &mut self.closed {
+            if let Some(g) = c.tab.group
+                && !existing.contains(&g)
+            {
+                c.tab.group = None;
+            }
+        }
+        true
+    }
+
+    /// Move a tab to final index to, keeping every group contiguous: a tab dropped inside a
+    /// group joins it, and one dragged out of its group leaves it.
+    fn move_tab(&mut self, id: u64, to: usize, o: &mut Out) {
+        let Some(i) = self.index(id) else { return };
+        let to = to.min(self.tabs.len() - 1);
+        if to == i {
+            return;
+        }
+        let mut tab = self.tabs.remove(i);
+        let left = to.checked_sub(1).and_then(|j| self.tabs.get(j)).and_then(|t| t.group);
+        let right = self.tabs.get(to).and_then(|t| t.group);
+        if let Some(g) = left
+            && right == Some(g)
+        {
+            tab.group = Some(g);
+        } else if let Some(g) = tab.group
+            && let Some((start, end)) = self.group_range(g)
+            && to != start
+            && to != end
+        {
+            tab.group = None;
+        }
+        self.tabs.insert(to, tab);
+        self.prune_groups();
+        o.changed();
+    }
+
+    /// Close every tab in a group, asking about edited ones in strip order.
+    fn close_group(&mut self, group: u64, o: &mut Out) {
+        let Some((start, end)) = self.group_range(group) else { return };
+        let active_in = self.active.and_then(|a| self.index(a)).is_some_and(|i| i >= start && i < end);
+        if active_in {
+            let survivor = self.tabs.get(end).or_else(|| start.checked_sub(1).and_then(|i| self.tabs.get(i))).map(|t| t.id);
+            if let Some(id) = survivor {
+                self.show(id, o);
+            }
+        }
+        let mut members: Vec<u64> = self.tabs[start..end].iter().map(|t| t.id).collect();
+        if let Some(a) = self.active
+            && let Some(pos) = members.iter().position(|&m| m == a)
+        {
+            let a = members.remove(pos);
+            members.push(a);
+        }
+        for id in members {
+            let Some(i) = self.index(id) else { continue };
+            if self.tabs[i].edited {
+                self.queue(id, o);
+            } else {
+                self.close_now(i, o);
+            }
+        }
     }
 
     /// Make `id` the active tab: hide the one before, load it if it isn't, show it. A muted tab
@@ -308,6 +577,7 @@ impl Tabs {
     fn take(&mut self, i: usize, o: &mut Out) -> Tab {
         let tab = self.tabs.remove(i);
         self.asking.retain(|&a| a != tab.id);
+        self.prune_groups();
         o.changed();
         if self.active == Some(tab.id) {
             self.active = None;
@@ -320,7 +590,12 @@ impl Tabs {
 
     /// Close tab `i` now, onto Recently Closed. Only a clean tab gets here.
     fn close_now(&mut self, i: usize, o: &mut Out) {
-        let tab = self.remove(i, o);
+        let mut tab = self.remove(i, o);
+        if let Some(g) = tab.group
+            && self.group_pos(g).is_none()
+        {
+            tab.group = None;
+        }
         self.closed.push(Closed { tab, index: i });
         if self.closed.len() > CLOSED {
             self.closed.remove(0);
@@ -387,8 +662,14 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
             } else {
                 let id = t.next_id;
                 t.next_id += 1;
-                let at = t.active.and_then(|a| t.index(a)).map_or(t.tabs.len(), |i| i + 1);
-                t.tabs.insert(at, Tab { id, doc, title, camera: camera.unwrap_or_default(), edited: false, loaded: false, playing: false, muted: false });
+                let at = match t.active.and_then(|a| t.index(a)) {
+                    Some(i) => match t.tabs[i].group {
+                        Some(g) => t.group_range(g).map_or(i + 1, |(_, end)| end),
+                        None => i + 1,
+                    },
+                    None => t.tabs.len(),
+                };
+                t.tabs.insert(at, Tab { id, doc, title, camera: camera.unwrap_or_default(), edited: false, loaded: false, playing: false, muted: false, group: None });
                 o.changed();
                 t.show(id, &mut o);
             }
@@ -464,14 +745,107 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
                 t.asking.clear();
             }
         }
-        Event::Move { id, to } => {
+        Event::Move { id, to } => t.move_tab(id, to, &mut o),
+        Event::NewGroup { id, name, color } => {
             if let Some(i) = t.index(id) {
-                let to = to.min(t.tabs.len() - 1);
-                if to != i {
-                    let tab = t.tabs.remove(i);
-                    t.tabs.insert(to, tab);
+                let gid = t.next_group;
+                t.next_group += 1;
+                t.groups.push(TabGroup { id: gid, name, color: color.min(7), collapsed: false });
+                let old = t.tabs[i].group;
+                if let Some(og) = old {
+                    // Take the tab out of its old group and put the new one just after it, so
+                    // the old group stays one contiguous range.
+                    let mut tab = t.tabs.remove(i);
+                    tab.group = Some(gid);
+                    let at = t.group_range(og).map_or(i.min(t.tabs.len()), |(_, end)| end);
+                    t.tabs.insert(at, tab);
+                } else {
+                    t.tabs[i].group = Some(gid);
+                }
+                t.prune_groups();
+                o.changed();
+            }
+        }
+        Event::SetGroup { id, group } => {
+            if let Some(i) = t.index(id) {
+                let old = t.tabs[i].group;
+                match group {
+                    Some(g) if old != Some(g) && t.group_pos(g).is_some() => {
+                        let mut tab = t.tabs.remove(i);
+                        let at = t.group_range(g).map_or(t.tabs.len(), |(_, end)| end);
+                        tab.group = Some(g);
+                        t.tabs.insert(at, tab);
+                        t.prune_groups();
+                        o.changed();
+                    }
+                    None if old.is_some() => {
+                        // An ungrouped tab cannot interrupt the group's remaining run.
+                        let mut tab = t.tabs.remove(i);
+                        tab.group = None;
+                        let at = old.and_then(|g| t.group_range(g)).map_or(i, |(_, end)| end);
+                        t.tabs.insert(at, tab);
+                        t.prune_groups();
+                        o.changed();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Event::EditGroup { group, name, color, collapsed } => {
+            if let Some(i) = t.group_pos(group) {
+                let color = color.min(7);
+                let g = &mut t.groups[i];
+                if g.name != name || g.color != color || g.collapsed != collapsed {
+                    g.name = name;
+                    g.color = color;
+                    g.collapsed = collapsed;
                     o.changed();
                 }
+            }
+        }
+        Event::Ungroup { group } => {
+            if let Some(i) = t.group_pos(group) {
+                t.groups.remove(i);
+                for tab in &mut t.tabs {
+                    if tab.group == Some(group) {
+                        tab.group = None;
+                    }
+                }
+                for c in &mut t.closed {
+                    if c.tab.group == Some(group) {
+                        c.tab.group = None;
+                    }
+                }
+                o.changed();
+            }
+        }
+        Event::CloseGroup { group } => t.close_group(group, &mut o),
+        Event::MoveGroup { group, to } => {
+            if let Some((start, end)) = t.group_range(group) {
+                let moved: Vec<Tab> = t.tabs.drain(start..end).collect();
+                let mut at = to.min(t.tabs.len());
+                if at > 0 && at < t.tabs.len() {
+                    let left = t.tabs[at - 1].group;
+                    let right = t.tabs[at].group;
+                    if let Some(g) = left
+                        && right == Some(g)
+                        && let Some((s, e)) = t.group_range(g)
+                    {
+                        at = if at - s <= e - at { s } else { e };
+                    }
+                }
+                let changed = at != start;
+                t.tabs.splice(at..at, moved);
+                if changed {
+                    o.changed();
+                }
+            }
+        }
+        Event::Layout { vertical, width, pinned } => {
+            let layout = TabLayout { vertical, width, pinned }.clamped();
+            if t.layout != layout {
+                t.layout = layout;
+                o.changed();
             }
         }
         Event::Detach { id } => {
@@ -508,13 +882,34 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
             }
         }
         Event::Reopen => {
-            if let Some(c) = t.closed.pop() {
+            if let Some(mut c) = t.closed.pop() {
                 o.changed();
                 if let Some(id) = t.tabs.iter().find(|x| x.doc == c.tab.doc).map(|x| x.id) {
                     t.show(id, &mut o);
                 } else {
                     let id = c.tab.id;
-                    t.tabs.insert(c.index.min(t.tabs.len()), c.tab);
+                    let mut at = c.index.min(t.tabs.len());
+                    if let Some(g) = c.tab.group {
+                        if let Some((start, end)) = t.group_range(g) {
+                            at = at.clamp(start, end);
+                        } else {
+                            c.tab.group = None;
+                        }
+                    }
+                    if c.tab.group.is_none()
+                        && at > 0
+                        && at < t.tabs.len()
+                    {
+                        let left = t.tabs[at - 1].group;
+                        let right = t.tabs[at].group;
+                        if let Some(g) = left
+                            && right == Some(g)
+                            && let Some((start, end)) = t.group_range(g)
+                        {
+                            at = if at - start <= end - at { start } else { end };
+                        }
+                    }
+                    t.tabs.insert(at, c.tab);
                     t.show(id, &mut o);
                 }
             }
@@ -604,9 +999,10 @@ pub fn step(t: &mut Tabs, event: Event) -> Step {
     Step { effects: o.fx, view: o.view, started: o.started }
 }
 
-/// What the strip shows, written as the C interface's `view`: each tab's id, title, dot and
-/// speaker (null, "playing" or "muted"), the active tab and Recently Closed's count. Borrowed
-/// and written straight from the state, so a reply allocates no copy of the list.
+/// What the strip shows, written as the C interface's `view`: each tab's id, title, dot,
+/// speaker (null, "playing" or "muted") and group (null or id), the groups, the active tab,
+/// Recently Closed's count and the layout. Borrowed and written straight from the state, so a
+/// reply allocates no copy of the list.
 #[cfg(feature = "serde")]
 pub struct View<'a>(pub &'a Tabs);
 
@@ -617,7 +1013,7 @@ impl serde::Serialize for View<'_> {
         struct Strip<'a>(&'a [Tab]);
         impl serde::Serialize for Strip<'_> {
             fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.collect_seq(self.0.iter().map(|t| Row { id: t.id, title: &t.title, edited: t.edited, audio: t.audio() }))
+                s.collect_seq(self.0.iter().map(|t| Row { id: t.id, title: &t.title, edited: t.edited, audio: t.audio(), group: t.group }))
             }
         }
         #[derive(serde::Serialize)]
@@ -627,11 +1023,14 @@ impl serde::Serialize for View<'_> {
             edited: bool,
             #[serde(serialize_with = "audio")]
             audio: TabAudio,
+            group: Option<u64>,
         }
-        let mut v = s.serialize_struct("View", 3)?;
+        let mut v = s.serialize_struct("View", 5)?;
         v.serialize_field("tabs", &Strip(&self.0.tabs))?;
+        v.serialize_field("groups", &self.0.groups)?;
         v.serialize_field("active", &self.0.active)?;
         v.serialize_field("closed", &self.0.closed.len())?;
+        v.serialize_field("layout", &self.0.layout)?;
         v.end()
     }
 }

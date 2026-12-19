@@ -23,7 +23,7 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [w, h] = s.viewport;
-        let [top, right, _, left] = s.insets;
+        let [top, right, _, left] = s.view_insets();
         let mut bar = row()
             .absolute(0., 0.)
             .size(w, top + if h < 440. { 48. } else { 56. })
@@ -107,7 +107,7 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let width = w - left - right;
         let wide = width >= 680.;
         let inline_pages = width >= 720. && h < 440. && !s.reading && s.tool.is_none() && s.selection.is_none();
