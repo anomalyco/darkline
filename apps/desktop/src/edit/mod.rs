@@ -734,6 +734,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
     if i == s.active {
         let keep_selected = s.edit.ol.selected.filter(|i| *i < rows);
         bookmarks::select(s, keep_selected);
+        s.edit.ol.picks.retain(|i| *i < rows);
         s.edit.ol.renaming = s.edit.ol.renaming.filter(|i| *i < rows);
     }
     // The edit shows a new document: the old one's clips stop (their keys name it).
@@ -1286,6 +1287,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     text_edit::discard_tab(s, tab_id);
     text_box::discard_tab(s, tab_id);
     bookmarks::clear_selection(s);
+    s.edit.ol.picks.clear();
     s.edit.ol.renaming = None;
     s.edit.ol.applied = None;
     let (fields, scripts) = forms::load(&path);
