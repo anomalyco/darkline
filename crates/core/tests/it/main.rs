@@ -3,10 +3,12 @@
 //! pages (a real bug, 4bbddbaa), the static look of media annotations, remote `/GoToR` security
 //! guards, hostile-file / allocation / decode limits, CJK text and JPX opacity bugs from
 //! pdf.js's test files, knockout groups, text clips and repeated soft-masked images from them
-//! (#463, #465, #468), and non-embedded fonts drawn in another's place (#477).
+//! (#463, #465, #468), non-embedded fonts drawn in another's place (#477), and fonts whose text
+//! or glyphs were lost or wrong, and vertical text, from pdf.js's test files (#458 to #462, #467).
 
 mod actions;
 mod cjk_and_jpx;
+mod fonts_text;
 mod gotor_security;
 mod knockout_and_clips;
 mod limits;

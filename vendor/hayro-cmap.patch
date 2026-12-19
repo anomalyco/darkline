@@ -297,7 +297,21 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      /// Look up the CID code of a character code.
      ///
      /// Returns `None` if the code does not match any range for the given byte length.
-@@ -536,6 +567,23 @@
+@@ -468,6 +499,13 @@
+         self.lookup_bf_string_inner(code, true)
+     }
+ 
++    /// Patched: the codes this `ToUnicode` CMap maps itself (not through one it uses), a
++    /// range at a time, first and last: for a reader checking that a substitute font has the
++    /// characters a document shows in its place.
++    pub fn bf_codes(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
++        self.bf_entries.iter().map(|e| (e.range.start, e.range.end))
++    }
++
+     fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
+         if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
+             let offset = u16::try_from(code - entry.range.start).ok()?;
+@@ -536,6 +574,23 @@
      pub(crate) cid_start: Cid,
  }
  
@@ -321,7 +335,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  impl HasRange for CidRange {
      fn range(&self) -> &Range {
          &self.range
-@@ -589,13 +637,29 @@
+@@ -589,13 +644,29 @@
  
  /// A codespace range defining valid character code byte sequences.
  #[derive(Debug, Clone)]
@@ -353,7 +367,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  /// A Unicode value decoded from a cmap.
  #[derive(Debug, Clone, PartialEq, Eq)]
  pub enum BfString {
-@@ -1271,6 +1335,89 @@
+@@ -1271,6 +1342,89 @@
              Some(BfString::Char('\u{007F}'))
          );
      }
@@ -473,7 +487,33 @@ diff -ruN a/src/parse.rs b/src/parse.rs
      let mut ranges = PartitionedRanges::new();
      let mut notdef_ranges = PartitionedRanges::new();
      let mut bf_entries = Vec::new();
-@@ -80,7 +80,7 @@
+@@ -48,9 +48,24 @@
+     let mut cmap_name = None;
+     let mut writing_mode = None;
+     let mut last = None;
++    let mut reread = 0;
+ 
+     while !scanner.at_end() {
+-        let obj = scanner.parse_token().ok()?;
++        // Patched: a token that can't be read between the sections (a stray `>` after the
++        // `/CMapName`, pdf.js's issue11651.pdf) is skipped, as Poppler and pdf.js skip it, not
++        // the end of the CMap: its mappings after it were lost, and with them the page's text.
++        // While that reads the data less than twice over: a token running to the end unread (an
++        // unclosed string) was read again from each byte after it (80 KB of `(` took 1.2 s).
++        let at = scanner.offset();
++        let Ok(obj) = scanner.parse_token() else {
++            reread += scanner.offset().saturating_sub(at);
++            if reread > data.len() {
++                break;
++            }
++            scanner.set_offset(at + 1);
++            last = None;
++            continue;
++        };
+         let prev = last.replace(obj.clone());
+ 
+         let Token::Name(name) = &obj else { continue };
+@@ -80,7 +95,7 @@
          } else {
              match name.as_str() {
                  Some("begincodespacerange") => {
@@ -482,7 +522,7 @@ diff -ruN a/src/parse.rs b/src/parse.rs
                  }
                  Some("begincidrange") => {
                      parse_range(&mut scanner, &mut ranges, &mut ctx, "endcidrange")?;
-@@ -148,7 +148,7 @@
+@@ -148,7 +163,7 @@
  
      Some(CMap {
          metadata,

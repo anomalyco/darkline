@@ -48,9 +48,24 @@ pub(crate) fn parse_inner<'a>(
     let mut cmap_name = None;
     let mut writing_mode = None;
     let mut last = None;
+    let mut reread = 0;
 
     while !scanner.at_end() {
-        let obj = scanner.parse_token().ok()?;
+        // Patched: a token that can't be read between the sections (a stray `>` after the
+        // `/CMapName`, pdf.js's issue11651.pdf) is skipped, as Poppler and pdf.js skip it, not
+        // the end of the CMap: its mappings after it were lost, and with them the page's text.
+        // While that reads the data less than twice over: a token running to the end unread (an
+        // unclosed string) was read again from each byte after it (80 KB of `(` took 1.2 s).
+        let at = scanner.offset();
+        let Ok(obj) = scanner.parse_token() else {
+            reread += scanner.offset().saturating_sub(at);
+            if reread > data.len() {
+                break;
+            }
+            scanner.set_offset(at + 1);
+            last = None;
+            continue;
+        };
         let prev = last.replace(obj.clone());
 
         let Token::Name(name) = &obj else { continue };

@@ -106,9 +106,17 @@ hayro-interpret = { path = "vendor/hayro-interpret" }
 # /ToUnicode read through its own cmap, else its collection's UCS2 CMap (an Identity-V Japanese
 # subset gave no text); a substitute in a vertical CMap drawn with its vert/vrt2 forms, else
 # Unicode's vertical forms, else turned for the characters vertical text turns (ー and 〜 were
-# drawn across the column).
+# drawn across the column); a ToUnicode map read as an override (codes it leaves out read from
+# the font, an Identity one's codes as characters); a Type 3 glyph name that says nothing read as
+# its code's character; a non-embedded CID font's substitute picked for the characters its
+# ToUnicode map shows, a soft hyphen drawn as a hyphen and a character it lacks as nothing, and its
+# glyph-ID codes read in the standard Macintosh order; a head's impossible loca format read from
+# the loca's length; a glyph's vertical origin and advance, for its box down a column.
 hayro-font = { path = "vendor/hayro-font" }
-# hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771).
+# hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771);
+# a token it can't read between sections skipped, not the end of the CMap (a stray `>` after
+# /CMapName lost a ToUnicode map), while that reads the data less than twice over; the codes a ToUnicode map maps, for checking a substitute has
+# their characters.
 hayro-cmap = { path = "vendor/hayro-cmap" }
 # hayro-jpeg2000: at most 65535 tiles a codestream, what a tile-part can number (4 million 4 x 4
 # tiles asked for 400 MB and minutes).
