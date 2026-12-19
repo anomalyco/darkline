@@ -199,13 +199,13 @@ pub fn changed(s: &mut App, doc: u64) {
     }
 }
 
-/// Each frame: the active tab's panel caught up, and the Layers panel given up for Pages where
-/// the document has no layers to show (another tab, a reload).
+/// Each frame: the active tab's panel caught up, and the sidebar panel resolved for the active
+/// document (falling back to Pages when the preferred panel is unavailable without overwriting
+/// the saved preference).
 pub fn poll(s: &mut App) -> bool {
-    let mut changed = false;
-    if s.edit.panel == Panel::Layers && s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| !d.has_layers()) {
-        s.edit.panel = Panel::Pages;
-        changed = true;
+    let mut changed = crate::edit::sync_panel(s);
+    if changed {
+        crate::tiles::sync(s);
     }
     if let Some(tab) = s.tab_mut() {
         changed |= catch_up(tab);

@@ -5,12 +5,11 @@
 //! measured and what a person still has to review.
 
 use super::{Inspector, id_str, name, text};
-use crate::edit::accessibility::validate_bcp47;
-use crate::util::{decode_text, r2};
+use crate::util::{decode_text, decode_text_raw, r2};
 use hayro_interpret::hayro_syntax::content::TypedIter;
 use hayro_interpret::hayro_syntax::content::ops::TypedInstruction;
 use hayro_interpret::hayro_syntax::object::{
-    Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream, String as PdfString,
+    Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect, Stream, String as PdfString,
 };
 use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::hayro_syntax::xref::XRef;
@@ -175,6 +174,7 @@ struct Walked {
     linked_objs: HashSet<ObjectIdentifier>,
     objr_owners: HashMap<ObjectIdentifier, HashSet<ObjectIdentifier>>,
     link_alt_objs: HashSet<ObjectIdentifier>,
+    form_alt_objs: HashSet<ObjectIdentifier>,
     lang_elems: usize,
     lang_covered: usize,
     cancelled: bool,
@@ -184,6 +184,7 @@ struct ElemFrame {
     id: Option<ObjectIdentifier>,
     role: String,
     has_alt: bool,
+    has_nonempty_alt: bool,
 }
 
 struct Walker<'a, 'p> {
@@ -322,6 +323,15 @@ impl<'a, 'p> Walker<'a, 'p> {
                         {
                             self.out.link_alt_objs.insert(oid);
                         }
+                        if self
+                            .elem_stack
+                            .iter()
+                            .rev()
+                            .find(|f| f.role == "Form")
+                            .is_some_and(|f| f.has_nonempty_alt)
+                        {
+                            self.out.form_alt_objs.insert(oid);
+                        }
                     }
                     return;
                 }
@@ -376,8 +386,8 @@ impl<'a, 'p> Walker<'a, 'p> {
                 })
             });
         let pg_no = page.map(|p| p + 1).unwrap_or(0);
-        let elem_lang_ok = text(&elem, b"Lang")
-            .is_some_and(|l| validate_bcp47(l.trim()));
+        let elem_lang_ok = lang_tag(&elem)
+            .is_some_and(|l| validate_rfc3066(&l));
         let lang = inherited_lang || elem_lang_ok;
         self.out.lang_elems += 1;
         if lang {
@@ -394,9 +404,9 @@ impl<'a, 'p> Walker<'a, 'p> {
         }
         let role_s = role.as_str();
 
-        let has_alt = [b"Alt".as_slice(), b"ActualText".as_slice()]
-            .iter()
-            .any(|k| text(&elem, k).is_some_and(|t| !t.trim().is_empty()));
+        let has_nonempty_alt = text(&elem, b"Alt").is_some_and(|t| !t.trim().is_empty());
+        let has_alt = has_nonempty_alt
+            || text(&elem, b"ActualText").is_some_and(|t| !t.trim().is_empty());
 
         let parent_role = self.elem_stack.last().map(|f| f.role.as_str());
 
@@ -478,7 +488,11 @@ impl<'a, 'p> Walker<'a, 'p> {
             let ord = *count;
             *count += 1;
             let display_index = ord + 1;
-            if !has_alt {
+            // PDF/UA-1 7.3 / PDF/UA-2 8.2.5.28.2: Figure requires non-empty /Alt or a present
+            // /ActualText string (even empty, e.g. /ActualText ()).
+            let figure_has_desc =
+                has_nonempty_alt || elem.get::<PdfString<'_>>(b"ActualText").is_some();
+            if !figure_has_desc {
                 self.out.figures_missing_alt.push(FigureMissingAlt {
                     page: pg_no,
                     index: ord,
@@ -504,6 +518,7 @@ impl<'a, 'p> Walker<'a, 'p> {
             id: elem_id,
             role,
             has_alt,
+            has_nonempty_alt,
         });
 
         if let Some(child) = elem.get_raw::<Object<'a>>(b"K") {
@@ -542,7 +557,7 @@ fn scan_structure(
     };
     let roles = tree.get::<Dict<'_>>(b"RoleMap");
     let root_lang = catalog_lang_valid
-        || text(&tree, b"Lang").is_some_and(|l| validate_bcp47(l.trim()));
+        || lang_tag(&tree).is_some_and(|l| validate_rfc3066(&l));
     let mut walker = Walker {
         xref,
         pages: page_ids,
@@ -866,6 +881,36 @@ fn mcid_from_properties(props: &Dict<'_>, obj: &Object<'_>) -> Option<i32> {
     }
 }
 
+/// Decode a /Lang PDF string without stripping leading/trailing whitespace so malformed
+/// padded tags fail RFC 3066 validation.
+fn lang_tag(d: &Dict<'_>) -> Option<String> {
+    d.get::<PdfString<'_>>(b"Lang")
+        .map(|s| decode_text_raw(&s))
+        .filter(|s| !s.is_empty())
+}
+
+/// ISO 32000-1 14.9.2.2 / PDF/UA-1 7.2 / PDF/UA-2 8.4.4: RFC 3066 language tag syntax
+/// (`^[a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*$`). Accessibility repair still enforces stricter BCP 47
+/// for user input.
+fn validate_rfc3066(tag: &str) -> bool {
+    if tag.is_empty() || !tag.is_ascii() {
+        return false;
+    }
+    let mut parts = tag.split('-');
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    if !(1..=8).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    for part in parts {
+        if part.is_empty() || part.len() > 8 || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+    }
+    true
+}
+
 fn widget_has_tu(d: &Dict<'_>) -> bool {
     let mut cur = Some(d.clone());
     let mut seen = HashSet::new();
@@ -880,6 +925,59 @@ fn widget_has_tu(d: &Dict<'_>) -> bool {
             return false;
         }
         cur = dict.get::<Dict<'_>>(b"Parent");
+    }
+    false
+}
+
+/// ISO 32000-1 Table 165: annotation /F bit 2 (0x02) is the Hidden flag.
+fn widget_is_hidden(d: &Dict<'_>) -> bool {
+    d.get::<i64>(b"F").is_some_and(|flags| (flags & 0x02) != 0)
+}
+
+/// Whether the widget's /Rect lies completely outside the page's /CropBox (falling back to
+/// /MediaBox), with no interior overlap.
+fn widget_outside_crop_box(d: &Dict<'_>, crop: Rect) -> bool {
+    let Some(rect) = d.get::<Array<'_>>(b"Rect") else {
+        return false;
+    };
+    let v: Vec<f64> = rect.iter::<f64>().take(5).collect();
+    if v.len() != 4 || v.iter().any(|x| !x.is_finite()) {
+        return false;
+    }
+    let cx0 = crop.x0.min(crop.x1);
+    let cy0 = crop.y0.min(crop.y1);
+    let cx1 = crop.x0.max(crop.x1);
+    let cy1 = crop.y0.max(crop.y1);
+    if !cx0.is_finite() || !cy0.is_finite() || !cx1.is_finite() || !cy1.is_finite() {
+        return false;
+    }
+    let wx0 = v[0].min(v[2]);
+    let wy0 = v[1].min(v[3]);
+    let wx1 = v[0].max(v[2]);
+    let wy1 = v[1].max(v[3]);
+    cx0 >= cx1 || cy0 >= cy1 || wx1 <= cx0 || wx0 >= cx1 || wy1 <= cy0 || wy0 >= cy1
+}
+
+/// Whether the nearest enclosing Form structure element for `eid` (walking /P across non-Form
+/// wrappers) carries non-empty /Alt.
+fn form_elem_has_alt(xref: &XRef, roles: Option<&Dict<'_>>, eid: ObjectIdentifier) -> bool {
+    let mut cur_id = Some(eid);
+    let mut seen = HashSet::new();
+    for _ in 0..MAX_DEPTH {
+        let Some(id) = cur_id else { return false };
+        if !seen.insert(id) {
+            return false;
+        }
+        let Some(elem) = xref.get::<Dict<'_>>(id) else {
+            return false;
+        };
+        let is_form = elem
+            .get::<Name<'_>>(b"S")
+            .is_some_and(|n| standard_role(roles, n.as_ref()).as_slice() == b"Form");
+        if is_form {
+            return text(&elem, b"Alt").is_some_and(|t| !t.trim().is_empty());
+        }
+        cur_id = elem.get_ref(b"P").map(ObjectIdentifier::from);
     }
     false
 }
@@ -1449,10 +1547,13 @@ impl Inspector {
             .and_then(|c| c.get::<Dict<'_>>(b"ViewerPreferences"))
             .and_then(|v| v.get::<bool>(b"DisplayDocTitle"))
             .unwrap_or(false);
-        let catalog_lang = catalog.as_ref().and_then(|c| text(c, b"Lang"));
+        let role_map = struct_tree_dict
+            .as_ref()
+            .and_then(|t| t.get::<Dict<'_>>(b"RoleMap"));
+        let catalog_lang = catalog.as_ref().and_then(lang_tag);
         let catalog_lang_valid = catalog_lang
             .as_deref()
-            .is_some_and(|l| validate_bcp47(l.trim()));
+            .is_some_and(validate_rfc3066);
         let info_title = pdf
             .metadata()
             .title
@@ -1813,7 +1914,23 @@ impl Inspector {
                         }
                         "Widget" => {
                             forms_total += 1;
-                            if !widget_has_tu(&d) {
+                            let has_form_alt = id
+                                .is_some_and(|oid| walked.form_alt_objs.contains(&oid))
+                                || parent_tree
+                                    .as_ref()
+                                    .zip(d.get::<i64>(b"StructParent").filter(|&sp| sp >= 0))
+                                    .is_some_and(|(pt, sp)| {
+                                        matches!(
+                                            pt.get(&sp),
+                                            Some(ParentTreeEntry::Elem(eid))
+                                                if form_elem_has_alt(pdf.xref(), role_map.as_ref(), *eid)
+                                        )
+                                    });
+                            let tooltip_ok = widget_has_tu(&d)
+                                || has_form_alt
+                                || widget_is_hidden(&d)
+                                || widget_outside_crop_box(&d, page.intersected_crop_box());
+                            if !tooltip_ok {
                                 forms_missing_tu += 1;
                                 form_missing_tu_inst.push(CheckInstance {
                                     page: page_no,
@@ -2008,6 +2125,7 @@ impl Inspector {
             instances,
         };
 
+        let is_pdfua2 = pdfua.as_deref() == Some("PDF/UA-2");
         let mut checks: Vec<StandardCheck> = Vec::new();
 
         // Claims: information only, never a pass.
@@ -2137,7 +2255,7 @@ impl Inspector {
             "document-language",
             CheckSection::DocumentMetadata,
             "Document language is set",
-            "PDF/UA-1 7.2",
+            if is_pdfua2 { "PDF/UA-2 8.4.4" } else { "PDF/UA-1 7.2" },
             lang_status,
             lang_value,
             false,
@@ -2277,7 +2395,7 @@ impl Inspector {
             "fonts-tounicode",
             CheckSection::FontsText,
             "Text has Unicode mappings",
-            "PDF/UA-1 7.21.7",
+            if is_pdfua2 { "PDF/UA-2 8.4.5.8" } else { "PDF/UA-1 7.21.7" },
             if missing_tounicode_fonts == 0 {
                 CheckStatus::Pass
             } else {
@@ -2381,7 +2499,7 @@ impl Inspector {
             "figures-alt",
             CheckSection::Structure,
             "Figures have alternate text",
-            "PDF/UA-1 7.3",
+            if is_pdfua2 { "PDF/UA-2 8.2.5.28.2" } else { "PDF/UA-1 7.3" },
             figure_status,
             if walked.figures_missing_alt.is_empty() {
                 format!("{} figures", walked.figures_total)

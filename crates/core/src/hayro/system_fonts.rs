@@ -5,6 +5,10 @@
 //! glyphs through Unicode (the collection's UCS2 CMap). The system's font list is read on the
 //! first such font and never otherwise; everything else goes to hayro's own resolver.
 //!
+//! A simple font named but not embedded that isn't one of the standard 14 (Verdana-Bold, Tahoma)
+//! gets the system's font of that family when it has one (`by_name`), as Poppler and PDFium do;
+//! without it, hayro fits a standard font to the font's widths.
+//!
 //! The editor sets text a document's fonts lack (a form value in Japanese) in the system's font
 //! for it too (`covering`).
 
@@ -31,16 +35,40 @@ struct System {
 
 static SYSTEM: OnceLock<Mutex<System>> = OnceLock::new();
 
-/// `base`, with the system's fonts for non-embedded Chinese, Japanese and Korean fonts.
+/// `base`, with the system's fonts for non-embedded Chinese, Japanese and Korean fonts, and for
+/// other non-embedded fonts of a family the system has.
 pub(crate) fn resolver(base: FontResolverFn) -> FontResolverFn {
     Arc::new(move |query| {
         if let FontQuery::Fallback(f) = query
-            && let Some(found) = cjk(f)
+            && let Some(found) = if f.character_collection.is_some() { cjk(f) } else { by_name(f) }
         {
             return Some(found);
         }
         base(query)
     })
+}
+
+/// The families a non-embedded font's names may stand for, most likely first: its descriptor's
+/// `/FontFamily`, then its PostScript name before a style (`Verdana-Bold`, `Verdana,Bold`), then
+/// that without a style or vendor suffix run into it (`VerdanaBold`, `ArialNarrowMT`).
+fn families(f: &FallbackFontQuery) -> Vec<String> {
+    let mut out: Vec<String> = f.font_family.iter().cloned().collect();
+    if let Some(name) = &f.post_script_name {
+        let mut base = name.split([',', '-']).next().unwrap_or_default();
+        out.push(base.to_string());
+        while let Some(rest) = ["Bold", "Italic", "Oblique", "Regular", "MT", "PS"].iter().find_map(|s| base.strip_suffix(s).filter(|r| !r.is_empty())) {
+            base = rest;
+        }
+        out.push(base.to_string());
+    }
+    out.dedup();
+    out
+}
+
+fn by_name(f: &FallbackFontQuery) -> Option<(FontData, u32)> {
+    let bold = f.is_bold || f.font_weight >= 600;
+    let italic = f.is_italic || f.post_script_name.as_deref().is_some_and(|n| n.contains("Oblique"));
+    families(f).iter().find_map(|family| named(family, bold, italic))
 }
 
 /// The language a CID collection is written in, and a character its fonts must have.

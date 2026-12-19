@@ -4,8 +4,8 @@ use crate::generated::{glyph_names, mac_os_roman, mac_roman, standard};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
-    Encoding, FallbackFontQuery, FontFlags, glyph_name_to_unicode, read_to_unicode,
-    strip_subset_prefix, unicode_from_name,
+    Encoding, FallbackFontQuery, FontFlags, FontQuery, glyph_fit, glyph_name_to_unicode,
+    read_to_unicode, strip_subset_prefix, unicode_from_name,
 };
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Array;
@@ -54,6 +54,11 @@ impl TrueTypeFont {
                 kind: Kind::Standard(standard),
                 to_unicode,
             })
+        } else if let Some(substitute) = EmbeddedKind::substitute(dict, loader) {
+            Some(Self {
+                kind: Kind::Embedded(substitute),
+                to_unicode,
+            })
         } else {
             fallback()
         }
@@ -66,14 +71,18 @@ impl TrueTypeFont {
         }
     }
 
-    pub(crate) fn is_standard(&self) -> bool {
-        matches!(self.kind, Kind::Standard(_))
+    /// Patched: a substitute's `.notdef` (a box, in most) is hidden as a standard font's is.
+    pub(crate) fn hides_notdef(&self) -> bool {
+        match &self.kind {
+            Kind::Embedded(e) => e.substitute,
+            Kind::Standard(_) => true,
+        }
     }
 
-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
+    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
         match &self.kind {
-            Kind::Embedded(_) => 1.0,
-            Kind::Standard(s) => s.glyph_stretch(glyph, code),
+            Kind::Embedded(e) => e.glyph_fit(glyph, code),
+            Kind::Standard(s) => s.glyph_fit(glyph, code),
         }
     }
 
@@ -191,20 +200,40 @@ struct EmbeddedKind {
     /// PostScript name from the PDF.
     postscript_name: Option<String>,
     is_zapf_dingbats: bool,
+    /// Patched: the program isn't the PDF's but the system's font of that name.
+    substitute: bool,
 }
 
 impl EmbeddedKind {
     fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
+        let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
+        let base_font = descriptor
+            .get::<Stream<'_>>(FONT_FILE2)
+            .and_then(|stream| loader.programs.load(&stream))
+            .filter(|program| program.kind() == ProgramKind::Sfnt)?;
+        Self::with_program(dict, base_font, false)
+    }
+
+    /// Patched: a font the PDF names but doesn't embed, nor is one of the standard 14 (Verdana,
+    /// Tahoma), drawn with the font of that name the resolver finds (the system's, in reader-core)
+    /// as Poppler and PDFium do, rather than with Helvetica fitted to its widths. A resolver
+    /// without one answers with a standard font's Type 1 program, which isn't taken here.
+    fn substitute(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
+        let query = FontQuery::Fallback(FallbackFontQuery::new(dict));
+        let base_font = loader
+            .programs
+            .resolve(&query)
+            .filter(|program| program.kind() == ProgramKind::Sfnt)?;
+        Self::with_program(dict, base_font, true)
+    }
+
+    fn with_program(dict: &Dict<'_>, base_font: FontProgram, substitute: bool) -> Option<Self> {
         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
 
         let font_flags = descriptor.get::<u32>(FLAGS).and_then(FontFlags::from_bits);
 
         let (widths, missing_width) = read_widths(dict, &descriptor)?;
         let (encoding, differences) = read_encoding(dict);
-        let base_font = descriptor
-            .get::<Stream<'_>>(FONT_FILE2)
-            .and_then(|stream| loader.programs.load(&stream))
-            .filter(|program| program.kind() == ProgramKind::Sfnt)?;
 
         let postscript_name = dict
             .get::<Name<'_>>(BASE_FONT)
@@ -224,11 +253,16 @@ impl EmbeddedKind {
             code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
             postscript_name,
             is_zapf_dingbats,
+            substitute,
         };
         let base_font = kind.base_font.clone();
         let subtables = base_font.cmap_subtables();
         kind.code_to_glyph = Box::new(std::array::from_fn(|code| {
-            kind.lookup_glyph(code as u8, &subtables)
+            if kind.substitute {
+                kind.lookup_substitute_glyph(code as u8, &subtables)
+            } else {
+                kind.lookup_glyph(code as u8, &subtables)
+            }
         }));
 
         Some(kind)
@@ -298,7 +332,10 @@ impl EmbeddedKind {
             if glyph.is_none() {
                 if let Some(gid) = self.base_font.glyph_by_name(lookup) {
                     glyph = Some(gid);
-                } else if let Some(gid) = glyph_num_string(lookup) {
+                } else if let Some(gid) = glyph_num_string(lookup)
+                    // Patched: a glyph number (`g42`) is the PDF's font's, not a substitute's.
+                    && !self.substitute
+                {
                     glyph = Some(GlyphId::new(gid));
                 }
             }
@@ -325,6 +362,47 @@ impl EmbeddedKind {
         }
 
         glyph.unwrap_or(GlyphId::NOTDEF)
+    }
+
+    /// Patched: a substitute's glyph is found by the character its code's name stands for, as
+    /// the PDF's encoding names it whatever flags it sets (a non-embedded font's are often
+    /// wrong), then as an embedded font's would be (by name, or by code for a symbolic font).
+    /// A symbolic font's codes (Wingdings') are its program's own (PDF 9.6.6.4): found by code
+    /// first, as the font embedded draws them.
+    fn lookup_substitute_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {
+        let symbolic = !self.is_non_symbolic()
+            && self
+                .font_flags
+                .as_ref()
+                .is_some_and(|f| f.contains(FontFlags::SYMBOLIC));
+        if symbolic {
+            let glyph = self.lookup_glyph(code, subtables);
+            if glyph != GlyphId::NOTDEF {
+                return glyph;
+            }
+        }
+        self.code_to_name(code)
+            .and_then(|name| {
+                glyph_names::get(name)
+                    .map(|n| n.to_string())
+                    .or_else(|| unicode_from_name(name).map(|n| n.to_string()))
+            })
+            .and_then(|n| n.chars().next())
+            .and_then(|c| self.base_font.cmap_glyph(c))
+            .filter(|g| *g != GlyphId::NOTDEF)
+            .unwrap_or_else(|| self.lookup_glyph(code, subtables))
+    }
+
+    /// Patched: a substitute's glyph is fitted to the width the PDF gives it (`glyph_fit`): the
+    /// family's own metrics, in another version than the PDF was made with, may differ a little.
+    fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
+        if self.substitute
+            && let Some(Width::Value(expected)) = self.widths.get(code as usize).copied()
+            && let Some(actual) = self.base_font.advance_width(glyph)
+        {
+            return glyph_fit(expected, actual);
+        }
+        kurbo::Affine::IDENTITY
     }
 
     fn glyph_width(&self, code: u8) -> f32 {

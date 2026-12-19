@@ -31,6 +31,7 @@ pub struct Boot {
     pub tabs: Mutex<Vec<BootTab>>,
     pub active: usize,
     pub sidebar: bool,
+    pub sidebar_panel: String,
     pub recent: Vec<PathBuf>,
     pub recent_meta: Vec<crate::session::RecentMeta>,
     pub folds: Vec<crate::session::Folds>,
@@ -163,10 +164,11 @@ pub fn start(session_on: bool) {
         let viewport = split.as_ref().filter(|sp| sp.tabs[sp.focus.min(1)] == active).map_or(guess, |sp| crate::split::guess(guess, sp));
         open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess(), crate::tab::default_page_theme())), renderer.clone(), tx.clone());
     }
+    let sidebar_panel = sess.as_ref().map(|s| s.sidebar_panel.clone()).unwrap_or_default();
     let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
     let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
     let (recent, recent_meta, folds, reading) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading)).unwrap_or_default();
-    let _ = BOOT.set(Boot { renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
+    let _ = BOOT.set(Boot { renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
 }
 
 type Prerender = (Fit, Option<Restore>, [f32; 2], f32, PageTheme);
@@ -226,10 +228,8 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
     if let Some(doc) = doc {
         crate::launch::wait_page_shown();
         let rows = crate::app::outline_rows(&doc.outline());
-        if !rows.is_empty() {
-            let _ = tx.send(Opened::Outline { tab: id, rows });
-            wake();
-        }
+        let _ = tx.send(Opened::Outline { tab: id, rows });
+        wake();
         let t0 = Instant::now();
         // Reading the fields opens the file a second time for editing (its cross-reference
         // table and page tree), which a long document without a form shouldn't pay for.

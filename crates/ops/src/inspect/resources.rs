@@ -33,9 +33,10 @@ pub struct FontInfo {
     pub encoding: Option<String>,
     /// Has a ToUnicode map (text extraction is reliable).
     pub to_unicode: bool,
-    /// Whether this font maps to Unicode per ISO 14289-1 7.21.7 / ISO 32000-1 9.10.2:
-    /// explicit /ToUnicode, simple font with WinAnsi/MacRoman/MacExpert or standard-glyph
-    /// /Differences, or Type0 with a non-Identity predefined CMap.
+    /// Whether this font maps to Unicode per ISO 14289-1 7.21.7 / ISO 14289-2 8.4.5.8 /
+    /// ISO 32000-1 9.10.2: explicit /ToUnicode, simple font with WinAnsi/MacRoman/MacExpert
+    /// or standard-glyph /Differences, or Type0 with a non-Identity predefined CMap or a
+    /// predefined Adobe CJK character collection (GB1, CNS1, Japan1, Korea1).
     #[serde(skip)]
     pub(crate) unicode_mapped: bool,
     /// 1-based pages that use it.
@@ -424,7 +425,7 @@ fn font_info(id: Option<ObjectIdentifier>, d: &Dict<'_>) -> FontInfo {
     let to_unicode = d.contains_key(b"ToUnicode");
     let is_standard_font = STANDARD.contains(&clean.as_str());
     let unicode_mapped = to_unicode
-        || font_has_standard_unicode_map(&kind, d, fd.as_ref(), is_standard_font);
+        || font_has_standard_unicode_map(&kind, d, descendant.as_ref(), fd.as_ref(), is_standard_font);
     FontInfo {
         id: id.map(id_str),
         standard: !embedded && STANDARD.contains(&clean.as_str()),
@@ -490,22 +491,39 @@ fn is_standard_glyph_name(glyph: &str) -> bool {
         && base.as_bytes()[0].is_ascii_alphabetic()
 }
 
-/// ISO 14289-1 7.21.7 / ISO 32000-1 9.10.2: when a font maps reliably to Unicode without an
-/// explicit /ToUnicode CMap stream.
+/// ISO 14289-1 7.21.7 / ISO 14289-2 8.4.5.8: descendant CIDFont uses one of the predefined
+/// Adobe CJK character collections, which map directly to Unicode regardless of /Encoding.
+fn is_predefined_adobe_cjk_cid_font(desc: &Dict<'_>) -> bool {
+    let Some(csi) = desc.get::<Dict<'_>>(b"CIDSystemInfo") else {
+        return false;
+    };
+    text(&csi, b"Registry").as_deref() == Some("Adobe")
+        && matches!(
+            text(&csi, b"Ordering").as_deref(),
+            Some("GB1" | "CNS1" | "Japan1" | "Korea1")
+        )
+}
+
+/// ISO 14289-1 7.21.7 / ISO 14289-2 8.4.5.8 / ISO 32000-1 9.10.2: when a font maps reliably to
+/// Unicode without an explicit /ToUnicode CMap stream.
 fn font_has_standard_unicode_map(
     kind: &str,
     d: &Dict<'_>,
+    descendant: Option<&Dict<'_>>,
     fd: Option<&Dict<'_>>,
     is_standard_font: bool,
 ) -> bool {
     match kind {
-        "Type0" => match d.get::<Object<'_>>(b"Encoding") {
-            Some(Object::Name(n)) => {
-                let s = String::from_utf8_lossy(&n);
-                !s.is_empty() && s != "Identity-H" && s != "Identity-V"
-            }
-            _ => false,
-        },
+        "Type0" => {
+            let predefined_cmap = match d.get::<Object<'_>>(b"Encoding") {
+                Some(Object::Name(n)) => {
+                    let s = String::from_utf8_lossy(&n);
+                    !s.is_empty() && s != "Identity-H" && s != "Identity-V"
+                }
+                _ => false,
+            };
+            predefined_cmap || descendant.is_some_and(is_predefined_adobe_cjk_cid_font)
+        }
         "Type1" | "TrueType" | "MMType1" => match d.get::<Object<'_>>(b"Encoding") {
             Some(Object::Name(n)) => {
                 let s = String::from_utf8_lossy(&n);

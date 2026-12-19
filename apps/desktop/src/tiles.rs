@@ -563,6 +563,7 @@ pub fn sync(s: &mut App) -> bool {
     }
     if page_changed {
         s.goto_open = false;
+        crate::edit::bookmarks::clear_selection(s);
     }
     changed |= crate::edit::pages::sync(s, &doc);
     if let Some(o) = other {

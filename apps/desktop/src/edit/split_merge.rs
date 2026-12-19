@@ -324,7 +324,7 @@ pub fn reverse_pages(s: &mut App) {
 
 pub fn select_parity(s: &mut App, odd: bool) {
     if !super::pages::open(s) && !crate::arrange::grid(s) {
-        super::show_panel(s, super::Panel::Pages);
+        super::show_panel_transient(s, super::Panel::Pages);
     }
     let Some(n) = s.tab().and_then(|t| t.doc.as_ref().map(|d| d.page_count())) else {
         return;

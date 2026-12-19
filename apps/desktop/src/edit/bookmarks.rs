@@ -20,6 +20,12 @@ pub struct State {
     pub reorder: Reorder,
     /// The row picked, by its place in the list (the tab's outline rows).
     pub selected: Option<usize>,
+    /// The `(tab_id, current_page)` where `selected` was pinned; once navigation moves to
+    /// another tab or page, the pin expires and highlight tracking follows the current page.
+    pub selected_at: Option<(u64, usize)>,
+    /// The `(tab_id, outline_row)` last revealed in the outline sidebar (using the visible row's
+    /// stable outline index so folding/unfolding other branches never yanks the scroll position).
+    pub last_revealed: Option<(u64, u32)>,
     /// The row being renamed, and what is typed.
     pub renaming: Option<usize>,
     pub name: TextEdit,
@@ -45,6 +51,8 @@ impl Default for State {
         State {
             reorder: Reorder::new().landing(ReorderLanding::HalfRow),
             selected: None,
+            selected_at: None,
+            last_revealed: None,
             renaming: None,
             name: TextEdit::default(),
             preview: None,
@@ -117,14 +125,62 @@ fn entries(s: &mut App) -> Option<Vec<Entry>> {
     Some(items)
 }
 
-fn commit(s: &mut App, items: Vec<Entry>, select: Option<usize>) {
+/// Pin `row` on the active tab and its current page, or clear the pin when `None`.
+pub fn select(s: &mut App, row: Option<usize>) {
+    s.edit.ol.selected = row;
+    s.edit.ol.selected_at = row.and_then(|_| s.tab().map(|t| (t.id, t.view.vis.current)));
+}
+
+/// Clear any manual outline pin so the highlight tracks the current page.
+pub fn clear_selection(s: &mut App) {
+    // The other pane's moves (split::with_other) leave the focused pane's pick alone.
+    if s.in_other.is_some() {
+        return;
+    }
+    s.edit.ol.selected = None;
+    s.edit.ol.selected_at = None;
+}
+
+/// Scroll the outline sidebar to keep the active entry visible when it changes, without fighting
+/// manual scrolling of the sidebar while the active entry stays the same.
+pub fn reveal_active(s: &mut App, tx: &mut rune::Tx) {
+    // A pin whose tab or page is no longer in view has expired, whichever way the view moved
+    // (a thumbnail picked, a pane closed): coming back to that page tracks it again.
+    if s.edit.ol.selected_at.is_some() && s.edit.ol.selected_at != s.tab().map(|t| (t.id, t.view.vis.current)) {
+        clear_selection(s);
+    }
+    if !s.sidebar || !super::shows_outline(s) || crate::reading::active(s) || preview(s).is_some() || crate::outline::filtering(s) || s.edit.ol.renaming.is_some() {
+        s.edit.ol.last_revealed = None;
+        return;
+    }
+    let active = s.tab().and_then(|t| {
+        let r = target(s)?;
+        let listed = t.ov.listed_at(r)?;
+        let visible_row = *t.ov.shown.get(listed)?;
+        Some((t.id, visible_row, listed))
+    });
+    let key = active.map(|(id, row, _)| (id, row));
+    if key != s.edit.ol.last_revealed {
+        s.edit.ol.last_revealed = key;
+        if let Some((_, _, listed)) = active {
+            tx.scroll_into_view_in("outline", format!("o{listed}"));
+        }
+    }
+}
+
+fn commit(s: &mut App, items: Vec<Entry>, row: Option<usize>) {
     s.edit.ol.renaming = None;
     if s.trace {
         let titles: Vec<&str> = outline::flatten(&items).iter().take(4).map(|(_, e)| e.title.as_str()).collect();
         eprintln!("trace: {:>7.1} ms outline set: {} entries, {titles:?}…", crate::app::process_ms(), outline::flatten(&items).len());
     }
     if super::apply(s, Op::SetOutline { items }).is_some() {
-        s.edit.ol.selected = select;
+        select(s, row);
+        // Keep the Outline panel open on this tab while editing its bookmarks (even if deleting
+        // the last bookmark empties the outline).
+        if s.edit.panel == super::Panel::Outline {
+            s.edit.panel_override_tab = s.tab().map(|t| t.id);
+        }
     }
 }
 
@@ -179,13 +235,28 @@ pub fn add(s: &mut App) {
     }
 }
 
-/// The picked row, or the one the reader is in.
+/// The picked row (while still on the tab and page it was picked on), or the outline entry for
+/// the current page.
 pub fn target(s: &App) -> Option<usize> {
     let tab = s.tab()?;
-    s.edit.ol.selected.filter(|i| *i < tab.outline.len()).or_else(|| {
-        let current = tab.view.vis.current;
-        tab.outline.iter().rposition(|o| o.page.is_some_and(|p| p <= current))
-    })
+    let current = tab.view.vis.current;
+    if s.edit.ol.selected_at == Some((tab.id, current))
+        && let Some(i) = s.edit.ol.selected.filter(|&i| i < tab.outline.len())
+    {
+        return Some(i);
+    }
+    // Deepest/latest outline entry whose target page is at or before `current`, preferring the
+    // nearest page so an out-of-order entry pointing back to an earlier page doesn't shadow the
+    // current section.
+    tab.outline
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| o.page.filter(|&p| p <= current).map(|p| (i, p)))
+        .fold(None::<(usize, usize)>, |best, (i, p)| match best {
+            Some((_, bp)) if p < bp => best,
+            _ => Some((i, p)),
+        })
+        .map(|(i, _)| i)
 }
 
 pub fn rename(s: &mut App, i: usize) {
@@ -195,7 +266,7 @@ pub fn rename(s: &mut App, i: usize) {
     t.focused = true;
     s.edit.ol.name = t;
     s.edit.ol.renaming = Some(i);
-    s.edit.ol.selected = Some(i);
+    select(s, Some(i));
     s.mark_dirty();
 }
 
@@ -446,12 +517,13 @@ pub fn fold(s: &mut App, open: bool, all: bool) {
         }
         return;
     }
+    let parent = crate::outline::parent(&t.outline, r);
     match (open, unfolded && kids) {
         (false, true) => crate::outline::set(s, r, false, false),
-        (false, false) => s.edit.ol.selected = crate::outline::parent(&t.outline, r).or(Some(r)),
+        (false, false) => select(s, parent.or(Some(r))),
         (true, false) if kids => crate::outline::set(s, r, true, false),
-        (true, true) => s.edit.ol.selected = Some(r + 1),
-        (true, false) => s.edit.ol.selected = Some(r),
+        (true, true) => select(s, Some(r + 1)),
+        (true, false) => select(s, Some(r)),
     }
     s.mark_dirty();
 }
