@@ -21,6 +21,7 @@ use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, FileDialogOptions, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Select, SelectOption, TextInput};
 use rune_theme_opencode::icons as ic;
+use std::path::Path;
 
 /// Dancing Script (SIL Open Font License 1.1, assets/DancingScript-OFL.txt): typed signatures'
 /// outlines. Only the outlines go into a document, never the font. The browser fetches it beside
@@ -117,6 +118,11 @@ pub struct Saved {
     thumb: Option<Thumb>,
 }
 
+enum Paste {
+    Waiting(f64),
+    Spinning,
+}
+
 /// The New Signature dialog.
 #[derive(Default)]
 pub struct Create {
@@ -124,6 +130,7 @@ pub struct Create {
     pub mode: usize,
     pub strokes: Vec<Vec<[f32; 2]>>,
     image: Option<Signature>,
+    paste: Option<Paste>,
     pub ink: usize,
     anim: graph::Animation,
     pub hand: Style,
@@ -164,6 +171,8 @@ pub struct State {
     pub placing: Option<usize>,
     plugin_placement: Option<(u64, u64)>,
     pub create: Option<Create>,
+    /// A slow clipboard or file read must not replace a later choice, even in a new dialog.
+    image_request: u64,
     /// The typed signature's text.
     pub text: TextEdit,
     grab: Option<Grab>,
@@ -315,10 +324,13 @@ fn save(s: &mut App) {
             return;
         }
     }
+    let Some(c) = s.edit.sg.create.as_ref() else { return };
+    // A click can arrive before the spinner appears. Don't save the old preview.
+    if c.paste.is_some() {
+        return;
+    }
     // Nothing to save yet: say what's missing, under the pad, rather than grey the button.
-    if let Some(c) = s.edit.sg.create.as_ref()
-        && !ready(c, &s.edit.sg.text)
-    {
+    if !ready(c, &s.edit.sg.text) {
         let why = match c.mode {
             1 => t::sign_need_name(),
             2 => t::sign_need_image(),
@@ -327,7 +339,7 @@ fn save(s: &mut App) {
         set_error(s, why.into());
         return;
     }
-    let Some(sig) = s.edit.sg.create.as_ref().and_then(|c| current(c, &s.edit.sg.text)) else { return };
+    let Some(sig) = current(c, &s.edit.sg.text) else { return };
     if s.dirs.is_none() && cfg!(feature = "fs") {
         set_error(s, t::sign_no_folder().into());
         return;
@@ -529,6 +541,7 @@ fn sync_plugins(s: &mut App) -> bool {
 }
 
 fn close_create(s: &mut App) {
+    next_image_request(s);
     let id = s.edit.sg.create.take().and_then(|c| c.style);
     if let Some(id) = id {
         clear_plugin(s, &id);
@@ -550,6 +563,7 @@ fn refresh(s: &mut App) {
 fn open_create(s: &mut App) {
     #[cfg(target_arch = "wasm32")]
     load_font();
+    next_image_request(s);
     if let Some(old) = s.edit.sg.create.take()
         && let Some(id) = old.style
     {
@@ -587,25 +601,159 @@ fn draw_plugin(s: &mut App, id: &str, d: &Drag) {
     }
 }
 
-fn choose_image(_s: &mut App, tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::sign_choose_image_title().into(), ..Default::default() }.filter(t::images_filter(), &["png", "jpg", "jpeg"]);
-    crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
-        let Some(path) = paths.first() else { return };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let bytes = crate::files::read(path);
-        crate::files::release(path);
-        let read = bytes.map_err(|e| e.to_string()).and_then(|b| engine::image(&name, &b).map_err(|e| e.to_string()));
-        if let Some(c) = s.edit.sg.create.as_mut() {
-            match read {
-                Ok(sig) => {
-                    c.image = Some(sig);
-                    c.error = None;
-                }
-                Err(e) => c.error = Some(t::sign_cant_use(name, e)),
-            }
+pub(crate) fn image_mode(s: &App) -> bool {
+    s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 2)
+}
+
+/// Matches Rune's clipboard image cap (32 MiB) so a copied or chosen file can't exhaust memory
+/// before decoding; `engine::image` downscales to at most 1200 x 600.
+const MAX_IMAGE_FILE_BYTES: u64 = rune::clipboard::MAX_IMAGE_BYTES as u64;
+
+fn next_image_request(s: &mut App) -> u64 {
+    s.edit.sg.image_request = s.edit.sg.image_request.wrapping_add(1);
+    s.edit.sg.image_request
+}
+
+fn current_image_request(s: &App, request: u64) -> bool {
+    request == s.edit.sg.image_request && image_mode(s)
+}
+
+fn read_image_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    let too_large = || std::io::Error::new(std::io::ErrorKind::FileTooLarge, "image too large");
+    #[cfg(feature = "fs")]
+    {
+        use std::io::Read as _;
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.len() > MAX_IMAGE_FILE_BYTES {
+            return Err(too_large());
         }
-        refresh(s);
+        let mut bytes = Vec::new();
+        file.take(MAX_IMAGE_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
+            return Err(too_large());
+        }
+        Ok(bytes)
+    }
+    #[cfg(not(feature = "fs"))]
+    {
+        let bytes = crate::files::read(path)?;
+        if bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
+            return Err(too_large());
+        }
+        Ok(bytes)
+    }
+}
+
+fn use_image(s: &mut App, name: &str, bytes: &[u8]) {
+    let Some(c) = s.edit.sg.create.as_mut() else { return };
+
+    match engine::image(name, bytes) {
+        Ok(sig) => {
+            c.image = Some(sig);
+            c.error = None;
+            refresh(s);
+        }
+        Err(e) => c.error = Some(t::sign_cant_use(name, e)),
+    }
+}
+
+fn use_image_file(s: &mut App, path: &Path, bytes: std::io::Result<Vec<u8>>) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+
+    match bytes {
+        Ok(bytes) => use_image(s, &name, &bytes),
+        Err(e) => set_error(s, t::sign_cant_use(name, e)),
+    }
+}
+
+fn choose_image(s: &mut App, tx: &mut Tx) {
+    let Some(c) = s.edit.sg.create.as_mut() else { return };
+    c.paste = None;
+    let request = next_image_request(s);
+    let options = FileDialogOptions { title: t::sign_choose_image_title().into(), ..Default::default() }.filter(t::images_filter(), &super::picture::KINDS);
+    crate::files::ask_open(tx, options, move |s: &mut App, paths, _tx| {
+        let Some(path) = paths.first() else { return };
+        let bytes = current_image_request(s, request).then(|| read_image_file(path));
+        crate::files::release(path);
+
+        if let Some(bytes) = bytes {
+            use_image_file(s, path, bytes);
+        }
     });
+}
+
+fn apply_clipboard(s: &mut App, content: &rune::ClipboardContent) {
+    // When files are copied, the clipboard image can be a file icon.
+    if let Some(path) = content.files().iter().find(|p| super::image_pages::is_image(p)) {
+        use_image_file(s, path, read_image_file(path));
+    } else if content.files().is_empty()
+        && let Some(image) = content.image()
+    {
+        use_image(s, "clipboard.png", image.png());
+    } else if let Some((png, _)) = s.edit.pi.clip.clone().filter(|c| c.1 || content.is_empty()) {
+        // Fall back to an image copied in-app when the system or browser clipboard refused the
+        // write or returned nothing, matching `edit::picture::paste`.
+        use_image(s, "clipboard.png", &png);
+    } else {
+        set_error(s, t::stamps_no_image().into());
+    }
+}
+
+fn start_paste(s: &mut App, tx: &mut Tx) {
+    if !image_mode(s) {
+        return;
+    }
+
+    let request = next_image_request(s);
+    let Some(c) = s.edit.sg.create.as_mut() else { return };
+    // Keep the spinner off for quick reads, and steady if another paste takes over.
+    if c.paste.is_none() {
+        let at = tx.clock() + 0.15;
+        c.paste = Some(Paste::Waiting(at));
+        tx.wake_at(at);
+    }
+
+    tx.read_clipboard(move |s: &mut App, content, _tx| {
+        if !current_image_request(s, request) {
+            return;
+        }
+
+        let Some(c) = s.edit.sg.create.as_mut() else { return };
+        c.paste = None;
+        apply_clipboard(s, content);
+    });
+}
+
+pub(crate) fn paste_image(s: &mut App, tx: &mut Tx) {
+    if !tx.focus_within("signature-dialog") {
+        return;
+    }
+    start_paste(s, tx);
+}
+
+/// Modal paste delivered directly by Rune (macOS Edit ▸ Paste, browser DOM paste events).
+fn on_paste(s: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx) {
+    if !image_mode(s) {
+        return;
+    }
+    next_image_request(s);
+    if let Some(c) = s.edit.sg.create.as_mut() {
+        c.paste = None;
+    }
+    apply_clipboard(s, content);
+}
+
+pub(crate) fn tick(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let Some(c) = s.edit.sg.create.as_mut() else { return false };
+    if let Some(Paste::Waiting(at)) = c.paste {
+        if now >= at {
+            c.paste = Some(Paste::Spinning);
+            return true;
+        }
+        // Re-arm in case an earlier wake ran before the 150 ms deadline.
+        tx.wake_at(at);
+    }
+    false
 }
 
 // ---- Placing, moving, resizing ----
@@ -1182,17 +1330,35 @@ fn selectors(c: &Create, k: &Kit, layer: &mut Vec<El>) -> El {
     r
 }
 
+fn paste_button(c: &Create, k: &Kit) -> El {
+    let spinning = matches!(c.paste, Some(Paste::Spinning));
+
+    crate::chrome::busy_button(t::paste(), spinning, ButtonVariant::Ghost, k)
+        // Override Loading so Paste keeps focus and a second paste can replace the first.
+        .variant(ButtonVariant::Ghost)
+        .shortcut(crate::keymap::label("paste-signature-image"))
+        .on_press(start_paste)
+        .build(k)
+        .key("sign-paste")
+}
+
 fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(c) = &s.edit.sg.create else { return };
     let modes = SegmentedControl::new(&[t::sign_draw(), t::sign_type(), t::sign_image()], Some(c.mode)).width(Some(PAD[0])).label(t::sign_from()).on_pick(|s: &mut App, i, tx: &mut Tx| {
-        if let Some(c) = s.edit.sg.create.as_mut() {
+        if let Some(c) = s.edit.sg.create.as_mut()
+            && c.mode != i
+        {
             (c.mode, c.error) = (i, None);
+            c.paste = None;
+            // Ignore an outstanding read even if the user switches straight back to Image.
+            next_image_request(s);
+            refresh(s);
         }
-        refresh(s);
         if i == 1 {
             tx.focus_when_shown("sign-text", false);
         }
     });
+
     let mut body = col().w_full().px(16.0).gap(12.0).child(modes.build(k).key("sign-mode"));
     if c.mode < 2 {
         let styles = style_entries(s,c.mode);
@@ -1231,8 +1397,10 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .w_full()
             .center_y()
             .justify_between()
-            .child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted))
-            .child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image"));
+            .gap(8.0)
+            .child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
+            .child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image"))
+            .child(paste_button(c, k));
         body = body.child(tools);
     } else if plugin.is_some_and(|(_,e)| e.package.manifest.shader.is_some()) {
         let mut tools=row().w_full().center_y().justify_between().child(inks(c,k));
@@ -1286,11 +1454,22 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .description(t::sign_new_about())
         .width(PAD[0] + 32.0)
         .fit()
+        // At 480 × 360 the note beside the image buttons can wrap past the window's bottom.
+        .body_scrollable(c.mode == 2)
         .open(true)
         .on_close(|s: &mut App| close_create(s))
         .child(body)
         .child(foot)
         .build(k, layer);
+    // Rune routes app-level paste (macOS Edit ▸ Paste, DOM paste) to the active modal root
+    // (`signature-dialog`), which `Dialog::build` wraps as the container's first child.
+    if c.mode == 2
+        && let Some(container) = layer.last_mut()
+        && let Some(panel) = container.children.first_mut()
+    {
+        let p = std::mem::replace(panel, el());
+        *panel = p.on_paste_content(on_paste);
+    }
 }
 
 pub(super) fn dialog_open(s: &App) -> bool {
@@ -1579,5 +1758,224 @@ mod tests {
             assert_eq!(reloaded.edit.sg.placing, Some(1));
             assert_eq!(reloaded.edit.sg.library.as_ref().unwrap()[1].id, "0000000000000003");
         });
+    }
+
+    fn stroke_png(w: u32, h: u32, stroke_y: Option<u32>) -> Vec<u8> {
+        let mut rgba = vec![255u8; (w * h * 4) as usize];
+        if let Some(sy) = stroke_y {
+            for y in sy.saturating_sub(2)..=(sy + 2).min(h - 1) {
+                for x in 8..w.saturating_sub(8) {
+                    let i = ((y * w + x) * 4) as usize;
+                    rgba[i..i + 4].copy_from_slice(&[20, 24, 30, 255]);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut enc = ::png::Encoder::new(&mut out, w, h);
+        enc.set_color(::png::ColorType::Rgba);
+        enc.set_depth(::png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+        out
+    }
+
+    fn primary_mod() -> rune::Mods {
+        if cfg!(target_os = "macos") {
+            rune::Mods { cmd: true, ..rune::Mods::default() }
+        } else {
+            rune::Mods { ctrl: true, ..rune::Mods::default() }
+        }
+    }
+
+    fn sig_png(sig: &Signature) -> &[u8] {
+        match &sig.ink {
+            engine::Ink::Image { png } => png.as_slice(),
+            _ => panic!("expected image signature"),
+        }
+    }
+
+    fn press_mod_v(rt: &mut rune::Runtime<App>) {
+        rt.key(rune::KeyEvent { key: rune::Key::Text("v".into()), mods: primary_mod() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn open_image_dialog(rt: &mut rune::Runtime<App>) {
+        rt.update(|s, _| {
+            open_create(s);
+            s.edit.sg.create.as_mut().unwrap().mode = 2;
+        });
+        rt.frame(1.0 / 60.0);
+        rt.update(|_, tx| tx.focus("sign-paste", false));
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn signature_image_paste_handles_valid_invalid_files_and_stale_replies() {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(true, 1.0));
+        open_image_dialog(&mut rt);
+
+        let png_a = stroke_png(120, 64, Some(30));
+        let png_b = stroke_png(160, 64, Some(20));
+        let expected_a = engine::image("clipboard.png", &png_a).unwrap();
+        let expected_b = engine::image("clipboard.png", &png_b).unwrap();
+        assert_ne!(sig_png(&expected_a), sig_png(&expected_b));
+
+        // 1. Clicking the Paste button queues a clipboard read, shows spinner only after 150 ms,
+        //    and blocks Save while pending.
+        let (x, y) = rt.find("sign-paste").expect("sign-paste button shown");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let reqs = rt.take_clipboard_read_requests();
+        assert_eq!(reqs.len(), 1, "Paste button should queue one clipboard read");
+        assert!(matches!(rt.state.edit.sg.create.as_ref().unwrap().paste, Some(Paste::Waiting(_))));
+        rt.update(|s, tx| {
+            let now = tx.clock();
+            assert!(!tick(s, now + 0.05, tx));
+            assert!(tick(s, now + 0.20, tx));
+            save(s);
+        });
+        assert!(matches!(rt.state.edit.sg.create.as_ref().unwrap().paste, Some(Paste::Spinning)));
+        assert!(rt.state.edit.sg.create.as_ref().unwrap().error.is_none(), "Save must wait while paste is pending");
+
+        let img_a = rune::ClipboardImage::from_png(png_a.clone()).unwrap();
+        assert!(rt.complete_clipboard_read(reqs[0].id, rune::ClipboardContent::default().with_image(img_a.clone())));
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.edit.sg.create.as_ref().unwrap();
+            assert!(c.paste.is_none());
+            assert!(c.error.is_none(), "unexpected error: {:?}", c.error);
+            assert_eq!(sig_png(c.image.as_ref().unwrap()), sig_png(&expected_a));
+            assert!(c.preview.is_some());
+        }
+
+        // 2. Mod+V with plain text, empty clipboard, corrupt PNG, and blank PNG all show inline
+        //    feedback and keep the last valid preview.
+        let corrupt_png = [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &[0, 0, 0, 16, 0, 0, 0, 16], b"bad"].concat();
+        let blank_png = stroke_png(64, 64, None);
+        let cases = [
+            (rune::ClipboardContent::new("plain text"), Some(t::stamps_no_image())),
+            (rune::ClipboardContent::default(), Some(t::stamps_no_image())),
+            (rune::ClipboardContent::default().with_image(rune::ClipboardImage::from_png(corrupt_png).unwrap()), None),
+            (rune::ClipboardContent::default().with_image(rune::ClipboardImage::from_png(blank_png).unwrap()), None),
+        ];
+        for (content, exact_err) in cases {
+            press_mod_v(&mut rt);
+            assert!(rt.take_paste_requests().is_empty(), "Mod+V in Image mode uses read_clipboard");
+            let reqs = rt.take_clipboard_read_requests();
+            assert_eq!(reqs.len(), 1);
+            assert!(rt.complete_clipboard_read(reqs[0].id, content));
+            rt.frame(1.0 / 60.0);
+            let c = rt.state.edit.sg.create.as_ref().unwrap();
+            assert!(c.paste.is_none());
+            match exact_err {
+                Some(msg) => assert_eq!(c.error.as_deref(), Some(msg)),
+                None => assert!(c.error.is_some(), "expected inline error for invalid/blank image"),
+            }
+            assert_eq!(sig_png(c.image.as_ref().unwrap()), sig_png(&expected_a), "last valid preview preserved");
+        }
+
+        // 3. In-app copied image fallback applies when the clipboard returns empty, not when
+        //    another app placed plain text on an accepting clipboard.
+        rt.state.edit.pi.clip = Some((std::sync::Arc::new(png_b.clone()), false));
+        press_mod_v(&mut rt);
+        let req = rt.take_clipboard_read_requests().pop().unwrap();
+        assert!(rt.complete_clipboard_read(req.id, rune::ClipboardContent::new("other words")));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.edit.sg.create.as_ref().unwrap().error.as_deref(), Some(t::stamps_no_image()));
+        assert_eq!(sig_png(rt.state.edit.sg.create.as_ref().unwrap().image.as_ref().unwrap()), sig_png(&expected_a));
+
+        press_mod_v(&mut rt);
+        let req = rt.take_clipboard_read_requests().pop().unwrap();
+        assert!(rt.complete_clipboard_read(req.id, rune::ClipboardContent::default()));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.edit.sg.create.as_ref().unwrap().error.is_none());
+        assert_eq!(sig_png(rt.state.edit.sg.create.as_ref().unwrap().image.as_ref().unwrap()), sig_png(&expected_b));
+        rt.state.edit.pi.clip = None;
+
+        // 4. Direct modal paste (macOS Edit ▸ Paste / DOM paste) reaches the dialog panel.
+        rt.paste_content(rune::ClipboardContent::default().with_image(img_a.clone()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(sig_png(rt.state.edit.sg.create.as_ref().unwrap().image.as_ref().unwrap()), sig_png(&expected_a));
+
+        // 5. Copied files: image file beats file icon; non-image file ignores icon; oversized file
+        //    is rejected without replacing the valid preview.
+        #[cfg(feature = "fs")]
+        {
+            let dir = std::env::temp_dir().join(format!("reader-sign-paste-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let img_file = dir.join("sig.png");
+            std::fs::write(&img_file, &png_b).unwrap();
+            let txt_file = dir.join("note.txt");
+            std::fs::write(&txt_file, b"hello").unwrap();
+            let huge_file = dir.join("huge.png");
+            std::fs::File::create(&huge_file).unwrap().set_len(MAX_IMAGE_FILE_BYTES + 1).unwrap();
+
+            press_mod_v(&mut rt);
+            let req = rt.take_clipboard_read_requests().pop().unwrap();
+            assert!(rt.complete_clipboard_read(req.id, rune::ClipboardContent::default().with_files([img_file]).with_image(img_a.clone())));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(sig_png(rt.state.edit.sg.create.as_ref().unwrap().image.as_ref().unwrap()), sig_png(&expected_b));
+
+            press_mod_v(&mut rt);
+            let req = rt.take_clipboard_read_requests().pop().unwrap();
+            assert!(rt.complete_clipboard_read(req.id, rune::ClipboardContent::default().with_files([txt_file]).with_image(img_a.clone())));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edit.sg.create.as_ref().unwrap().error.as_deref(), Some(t::stamps_no_image()));
+            assert_eq!(sig_png(rt.state.edit.sg.create.as_ref().unwrap().image.as_ref().unwrap()), sig_png(&expected_b));
+
+            press_mod_v(&mut rt);
+            let req = rt.take_clipboard_read_requests().pop().unwrap();
+            assert!(rt.complete_clipboard_read(req.id, rune::ClipboardContent::default().with_files([huge_file])));
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.edit.sg.create.as_ref().unwrap().error.is_some(), "oversized file must report an error");
+            assert_eq!(sig_png(rt.state.edit.sg.create.as_ref().unwrap().image.as_ref().unwrap()), sig_png(&expected_b));
+
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        // 6. Late reply from before closing and reopening the dialog is ignored.
+        press_mod_v(&mut rt);
+        let stale = rt.take_clipboard_read_requests().pop().unwrap();
+        rt.update(|s, _| close_create(s));
+        rt.frame(1.0 / 60.0);
+        open_image_dialog(&mut rt);
+        assert!(rt.complete_clipboard_read(stale.id, rune::ClipboardContent::default().with_image(img_a)));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.edit.sg.create.as_ref().unwrap().image.is_none(), "stale reply must not populate a new dialog");
+    }
+
+    #[test]
+    fn signature_type_tab_mod_v_pastes_text_without_hijacking() {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(true, 1.0));
+        let cmd = crate::commands::by_id("paste-signature-image").expect("paste-signature-image command");
+
+        rt.update(|s, _| open_create(s));
+        rt.frame(1.0 / 60.0);
+        assert!(!cmd.is_enabled(&rt.state), "disabled in Draw mode");
+
+        rt.update(|s, _| s.edit.sg.create.as_mut().unwrap().mode = 1);
+        rt.frame(1.0 / 60.0);
+        assert!(!cmd.is_enabled(&rt.state), "disabled in Type mode");
+        rt.update(|_, tx| tx.focus("sign-text", false));
+        rt.frame(1.0 / 60.0);
+
+        press_mod_v(&mut rt);
+        assert!(rt.take_clipboard_read_requests().is_empty(), "Type mode must not trigger signature image paste");
+        let pastes = rt.take_paste_requests();
+        assert_eq!(pastes.len(), 1, "Mod+V should queue a text-field paste");
+        assert!(pastes[0].target.is_some(), "paste must target the focused sign-text field");
+        assert!(rt.complete_paste(pastes[0].id, Some(rune::ClipboardContent::new("Ada Lovelace"))));
+        rt.frame(1.0 / 60.0);
+
+        assert_eq!(rt.state.edit.sg.text.text, "Ada Lovelace");
+        let c = rt.state.edit.sg.create.as_ref().unwrap();
+        assert!(c.error.is_none());
+        assert!(c.image.is_none());
+
+        rt.update(|s, _| s.edit.sg.create.as_mut().unwrap().mode = 2);
+        assert!(cmd.is_enabled(&rt.state), "enabled in Image mode");
     }
 }

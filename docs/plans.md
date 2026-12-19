@@ -254,6 +254,9 @@ their entries.
 #### `?tool=` in the browser's touch layout
 - **Deferred 2026-12-26.** The desktop layout starts with the tool an address names (`apps/desktop/src/task.rs`); on a phone the touch layout ignores it and starts as usual, since it has no Merge, Split or Reduce file size yet. Back when: the touch layout gets those tools.
 
+#### Pasting a signature image on iOS and Android
+- **Deferred 2026-12-26.** Desktop and Web (`apps/desktop/src/edit/sign.rs`) accept a pasted signature image via Paste and Cmd/Ctrl+V; iOS (`apps/ios/Sources/Reader/Signatures.swift`) and Android (`apps/android/app/src/main/kotlin/reader/app/Signatures.kt`) still offer only Photos/Files and Choose image, though both already paste stamp images (`Stamps.swift`, `Stamping.kt`). Deferred to keep this landing scoped to Desktop and Web without unverified mobile builds. Back when: mobile signature-sheet parity is scheduled, reusing the existing stamp paste paths.
+
 #### Covered elsewhere
 - **The share extension and the open-and-share round trip:** design agent 2's mockups (pending owner review) and "Mobile open and share" above.
 - **Book scanning (split spreads, flatten curves, remove fingers):** the scanner plan.
