@@ -140,6 +140,9 @@ pub(crate) struct TextState<'a> {
     // When setting the text rendering mode to `clip`, the glyphs should instead be collected
     // as paths and then applied as 1 single clip path. This field stores those clip paths.
     pub(crate) clip_paths: BezPath,
+    // Set when a glyph run was shown in a clipping text rendering mode (4..=7), so `ET`
+    // still pushes an empty clip path when none of those glyphs produced an outline.
+    pub(crate) has_clip: bool,
 }
 
 impl<'a> TextState<'a> {
@@ -237,6 +240,7 @@ impl Default for TextState<'_> {
             text_line_matrix: Affine::IDENTITY,
             rise: 0.0,
             clip_paths: BezPath::default(),
+            has_clip: false,
         }
     }
 }

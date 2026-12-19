@@ -704,8 +704,11 @@ pub fn interpret<'a>(
                 device.begin_marked_content(bmc.0, None);
             }
             TypedInstruction::BeginText(_) => {
-                context.text_state_mut().text_matrix = Affine::IDENTITY;
-                context.text_state_mut().text_line_matrix = Affine::IDENTITY;
+                let text_state = context.text_state_mut();
+                text_state.text_matrix = Affine::IDENTITY;
+                text_state.text_line_matrix = Affine::IDENTITY;
+                text_state.clip_paths.truncate(0);
+                text_state.has_clip = false;
             }
             TypedInstruction::SetTextMatrix(m) => {
                 let m = Affine::new([
@@ -720,15 +723,15 @@ pub fn interpret<'a>(
                 context.text_state_mut().text_matrix = m;
             }
             TypedInstruction::EndText(_) => {
-                let has_outline = context.text_state().clip_paths.segments().next().is_some();
-
-                if has_outline {
+                if context.text_state().has_clip {
                     let clip_path = context.ctm() * context.text_state().clip_paths.clone();
 
                     context.push_clip_path(clip_path, FillRule::NonZero, device);
                 }
 
-                context.text_state_mut().clip_paths.truncate(0);
+                let text_state = context.text_state_mut();
+                text_state.clip_paths.truncate(0);
+                text_state.has_clip = false;
             }
             TypedInstruction::TextFont(t) => {
                 let name = t.0;

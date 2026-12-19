@@ -1088,10 +1088,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    {
 +        return;
 +    }
- 
--        apx.draw(resources, context, device);
--        context.pop_root_transform();
--        context.restore_state(device);
++
 +    // An annotation on an optional layer that's off isn't there to draw.
 +    if !annotation_visible(annot, context) {
 +        return;
@@ -1100,7 +1097,10 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    let Some(rect) = annot.get::<Rect>(RECT) else {
 +        return;
 +    };
-+
+ 
+-        apx.draw(resources, context, device);
+-        context.pop_root_transform();
+-        context.restore_state(device);
 +    if let Some(stream) = appearance_stream(annot) {
 +        if stream.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Image") {
 +            // Some writers attach the image itself to `/AP /N` instead of a form that draws it.
@@ -1115,9 +1115,9 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    } else {
 +        // No appearance at all: the kinds readers draw from their data get one.
 +        appearance::draw(annot, resources, context, device);
-+    }
-+}
-+
+     }
+ }
+ 
 +/// Whether the annotation's optional content (its `/OC`, a group or a membership dictionary) is
 +/// on: an annotation on a layer that's off must not be drawn, as its content would not be.
 +fn annotation_visible(annot: &Dict<'_>, context: &Context<'_>) -> bool {
@@ -1216,7 +1216,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    let (w, h) = (annot_rect.width(), annot_rect.height());
 +    if !(w.is_finite() && h.is_finite() && w > 1e-9 && h > 1e-9) {
 +        return;
-     }
++    }
 +    let warning_sink = context.settings.warning_sink.clone();
 +    let transfer_function = context.compositing().transfer_function.clone();
 +    let cache = context.interpreter_cache.object_cache.clone();
@@ -1237,8 +1237,8 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    image.draw(context, device);
 +    context.pop_root_transform();
 +    context.restore_state(device);
- }
- 
++}
++
 +/// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
 +/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
 +/// flattener picks in the same order, so a page prints as it is shown.
@@ -1363,7 +1363,41 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -573,17 +739,23 @@
+@@ -538,8 +704,11 @@
+                 device.begin_marked_content(bmc.0, None);
+             }
+             TypedInstruction::BeginText(_) => {
+-                context.text_state_mut().text_matrix = Affine::IDENTITY;
+-                context.text_state_mut().text_line_matrix = Affine::IDENTITY;
++                let text_state = context.text_state_mut();
++                text_state.text_matrix = Affine::IDENTITY;
++                text_state.text_line_matrix = Affine::IDENTITY;
++                text_state.clip_paths.truncate(0);
++                text_state.has_clip = false;
+             }
+             TypedInstruction::SetTextMatrix(m) => {
+                 let m = Affine::new([
+@@ -554,15 +723,15 @@
+                 context.text_state_mut().text_matrix = m;
+             }
+             TypedInstruction::EndText(_) => {
+-                let has_outline = context.text_state().clip_paths.segments().next().is_some();
+-
+-                if has_outline {
++                if context.text_state().has_clip {
+                     let clip_path = context.ctm() * context.text_state().clip_paths.clone();
+ 
+                     context.push_clip_path(clip_path, FillRule::NonZero, device);
+                 }
+ 
+-                context.text_state_mut().clip_paths.truncate(0);
++                let text_state = context.text_state_mut();
++                text_state.clip_paths.truncate(0);
++                text_state.has_clip = false;
+             }
+             TypedInstruction::TextFont(t) => {
+                 let name = t.0;
+@@ -573,17 +742,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -1389,7 +1423,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -754,4 +926,7 @@
+@@ -754,4 +929,7 @@
      while context.num_states() > num_states {
          context.restore_state(device);
      }
@@ -1410,7 +1444,17 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
      pub(crate) font_size: f32,
      pub(crate) rise: f32,
      pub(crate) render_mode: TextRenderingMode,
-@@ -226,6 +229,7 @@
+@@ -137,6 +140,9 @@
+     // When setting the text rendering mode to `clip`, the glyphs should instead be collected
+     // as paths and then applied as 1 single clip path. This field stores those clip paths.
+     pub(crate) clip_paths: BezPath,
++    // Set when a glyph run was shown in a clipping text rendering mode (4..=7), so `ET`
++    // still pushes an empty clip path when none of those glyphs produced an outline.
++    pub(crate) has_clip: bool,
+ }
+ 
+ impl<'a> TextState<'a> {
+@@ -226,6 +232,7 @@
              horizontal_scaling: 100.0,
              leading: 0.0,
              font: None,
@@ -1418,7 +1462,15 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
              // Not in the specification, but we just define it so we don't need to use an option.
              font_size: 1.0,
              render_mode: TextRenderingMode::default(),
-@@ -367,6 +371,7 @@
+@@ -233,6 +240,7 @@
+             text_line_matrix: Affine::IDENTITY,
+             rise: 0.0,
+             clip_paths: BezPath::default(),
++            has_clip: false,
+         }
+     }
+ }
+@@ -367,6 +375,7 @@
              let font = context.resolve_font(&font_dict);
              context.text_state_mut().font_size = size;
              context.text_state_mut().font = font;
@@ -1446,6 +1498,17 @@ diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
          };
  
          let clip_path = if matches!(
+@@ -146,7 +147,9 @@
+     };
+ 
+     if let Some(clip_path) = clip_path {
+-        ctx.text_state_mut().clip_paths.extend(clip_path);
++        let text_state = ctx.text_state_mut();
++        text_state.clip_paths.extend(clip_path);
++        text_state.has_clip = true;
+     }
+ 
+     ctx.glyph_scratch.clear();
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs

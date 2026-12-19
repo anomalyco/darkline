@@ -147,7 +147,9 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
     };
 
     if let Some(clip_path) = clip_path {
-        ctx.text_state_mut().clip_paths.extend(clip_path);
+        let text_state = ctx.text_state_mut();
+        text_state.clip_paths.extend(clip_path);
+        text_state.has_clip = true;
     }
 
     ctx.glyph_scratch.clear();
