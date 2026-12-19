@@ -504,6 +504,7 @@ fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
             | Op::MovePageImage { page, .. }
             | Op::RemovePageImage { page, .. }
             | Op::EditText { page, .. }
+            | Op::MoveText { page, .. }
             | Op::EditBlock { page, .. }
             | Op::CloseUp { page, .. }
             | Op::Draw { page, .. }
@@ -527,6 +528,7 @@ fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
                 | Op::MovePageImage { .. }
                 | Op::RemovePageImage { .. }
                 | Op::EditText { .. }
+                | Op::MoveText { .. }
                 | Op::EditBlock { .. }
                 | Op::CloseUp { .. }
                 | Op::SetFields { .. },

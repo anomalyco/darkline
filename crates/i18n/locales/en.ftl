@@ -1132,8 +1132,11 @@ stamps-place-middle = Put the stamp in the middle of the page
 # Edit Text: the hint (a paragraph or a line), the bar under a paragraph (splitting and joining blocks,
 # when it doesn't fit below, closing up), and the notice after saving a signed file. $why is the
 # editor's reason (in English), $alt a key's name, $size a type size.
-text-click-block-mac = Click a paragraph or line to change its text, ⌥-click for one line
-text-click-block = Click a paragraph or line to change its text, { $alt }-click for one line
+text-click-block-mac = Drag to move · Double-click to edit · ⌥ for one line
+text-click-block = Drag to move · Double-click to edit · { $alt } for one line
+text-move-selected = Move with arrows · Shift for 10 pt · Double-click or Enter to edit
+text-moving = Moving text · Hold Shift for a straight line
+text-typing = Editing text
 text-line-only = Changed a line at a time: { $why }
 text-split = Split before this line
 text-join = Join with the next

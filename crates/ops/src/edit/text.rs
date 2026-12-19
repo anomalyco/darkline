@@ -1391,8 +1391,17 @@ const BASE: &str = "RdrTBase";
 
 mod block;
 mod editing;
-pub use block::{block_text, close_up, edit_block};
+pub use block::{block_text, close_up, edit_block, move_text};
 pub use editing::Editing;
+
+/// What [`move_text`] moves.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum MoveTarget {
+    /// A run, by its index among the page's runs (as `runs` and the inline editor number them).
+    Run(usize),
+    /// A paragraph, by its lines' boxes (as [`edit_block`] takes them).
+    Block(Vec<[f64; 4]>),
+}
 
 /// What a segment of an edited run is set in.
 #[derive(Clone, Copy, PartialEq)]

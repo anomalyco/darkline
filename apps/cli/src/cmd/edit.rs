@@ -1459,6 +1459,58 @@ fn replace_said(answer: &serde_json::Value) -> (String, Vec<String>) {
     (said, warnings)
 }
 
+fn block_lines(core: &reader_core::Document, page: usize, n: usize) -> Result<Vec<[f64; 4]>, Fail> {
+    let cancel = reader_core::CancelToken::new();
+    let pass = reader_export::Pass::sample(core, &cancel).map_err(Fail::from)?;
+    let found = reader_export::text_blocks(core, page, &pass, &cancel).map_err(Fail::from)?;
+    let b = n.checked_sub(1).and_then(|i| found.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} blocks; there's no block {n}", (page + 1), found.len())))?;
+    if let Some(why) = b.line_only() {
+        return Err(Fail::usage(why));
+    }
+    Ok(b.lines.iter().map(|l| [l.rect.x0 as f64, l.rect.y0 as f64, l.rect.x1 as f64, l.rect.y1 as f64]).collect())
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("target").required(true).args(["run", "block"])))]
+pub struct MoveTextArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// Page number, starting at 1.
+    #[arg(short, long)]
+    pub page: usize,
+    /// Run number, as listed by runs.
+    #[arg(short, long)]
+    pub run: Option<usize>,
+    /// Paragraph number, as listed by blocks.
+    #[arg(short, long)]
+    pub block: Option<usize>,
+    /// Horizontal offset in points, positive right.
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    pub dx: f64,
+    /// Vertical offset in points, positive down.
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    pub dy: f64,
+}
+
+pub fn move_text(a: &MoveTextArgs, g: &Global) -> Result<(), Fail> {
+    use reader_ops::edit::text::MoveTarget;
+    let delta = [a.dx, a.dy];
+    if delta == [0.0; 2] || !delta.iter().all(|v| v.is_finite()) {
+        return Err(Fail::usage("Provide a nonzero, finite offset with --dx or --dy."));
+    }
+    edit_each("move-text", &a.files, g, |input, doc| {
+        let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage("Page out of range."))?;
+        let target = match (a.run, a.block) {
+            (Some(n), None) if n > 0 => MoveTarget::Run(n - 1),
+            (None, Some(n)) => MoveTarget::Block(block_lines(input.doc()?, page, n)?),
+            _ => return Err(Fail::usage("Specify a 1-based run or block number.")),
+        };
+        doc.apply(Op::MoveText { page, target, delta }).map_err(Fail::from)?;
+        let details = serde_json::json!({"page": a.page, "run": a.run, "block": a.block, "dx": a.dx, "dy": a.dy});
+        Ok((SaveOptions::default(), details, Vec::new()))
+    })
+}
+
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("target").required(true).args(["run", "block", "match_text"])))]
 pub struct EditTextArgs {
@@ -1516,15 +1568,7 @@ pub fn edit_text(a: &EditTextArgs, g: &Global) -> Result<(), Fail> {
         let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
         let fallbacks = |s: &reader_ops::edit::text::Setting| -> Vec<String> { s.fallbacks.iter().map(|f| format!("{} set in {} (the run's font lacks {})", f.chars.iter().collect::<String>(), f.font, if f.chars.len() == 1 { "it" } else { "them" })).collect() };
         if let Some(n) = a.block {
-            let core = input.doc()?;
-            let cancel = reader_core::CancelToken::new();
-            let pass = reader_export::Pass::sample(core, &cancel).map_err(Fail::from)?;
-            let found = reader_export::text_blocks(core, page, &pass, &cancel).map_err(Fail::from)?;
-            let b = n.checked_sub(1).and_then(|i| found.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} blocks; there's no block {n}", a.page, found.len())))?;
-            if let Some(why) = b.line_only() {
-                return Err(Fail::usage(why));
-            }
-            let lines: Vec<[f64; 4]> = b.lines.iter().map(|l| [l.rect.x0 as f64, l.rect.y0 as f64, l.rect.x1 as f64, l.rect.y1 as f64]).collect();
+            let lines = block_lines(input.doc()?, page, n)?;
             let from = reader_ops::edit::text::block_text(doc, page, &lines).map_err(Fail::from)?;
             use reader_ops::edit::text::{Editing, Grow, Search};
             let grow = if a.overlap {

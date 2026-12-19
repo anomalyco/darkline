@@ -1848,23 +1848,62 @@ fn requad(d: &mut EditDoc, page: usize, p: &Prep, a: &Anchor, quads: &[[f64; 4]]
     Ok(())
 }
 
+/// Move `target`'s text on `page` by `delta` points (page space, positive right and down): its own
+/// show operators kept, so font, encoding and kerning stay as they were.
+pub fn move_text(d: &mut EditDoc, page: usize, target: &MoveTarget, delta: [f64; 2]) -> Result<()> {
+    if !delta.iter().all(|v| v.is_finite()) {
+        return Err(invalid("The text offset must be finite."));
+    }
+    let cache = FontCache::new();
+    let mut faces = HashMap::new();
+    let (w, indices) = match target {
+        MoveTarget::Run(index) => (walk_runs(d, page, &cache, &mut faces)?, vec![*index]),
+        MoveTarget::Block(lines) => {
+            let block = gate(d, page, lines)?;
+            (walk(d, page, &cache, &mut faces)?, block.lines.into_iter().flat_map(|l| l.runs).collect())
+        }
+    };
+    if !w.complete || indices.is_empty() {
+        return Err(invalid("Can't isolate the selected text on this page."));
+    }
+    let mut selected = Vec::new();
+    for i in indices {
+        let run = w.shows.get(i).ok_or_else(|| invalid("No such text run on this page."))?;
+        if let Some(why) = &run.blocked {
+            return Err(invalid(why.clone()));
+        }
+        selected.push(run);
+    }
+    let refuse = ["This text shares its position with other text that wouldn't move. Move the whole paragraph instead.", "This text can't be moved."];
+    let edits = translate_edits(&w, &selected, delta, refuse)?;
+    write_set(d, (w.content, w.spans, w.parts), w.pid, vec![], edits)?;
+    Ok(())
+}
+
 /// The operators moving runs below block `p` (`moved`: places among its `under`; walked: `w`) down
-/// by `dy` (page space): each stretch of the content between two places text is positioned that
-/// draws them, moved there and back (a Td pair). Refused where such a stretch draws text that
-/// wouldn't move.
+/// by `dy` (page space). Refusals say "doesn't fit": callers tell a paragraph that can't push what's
+/// below it from a failed edit by those words.
 fn push_edits(w: &Walk, p: &Prep, moved: &[usize], dy: f64) -> Result<Vec<(Range<usize>, Vec<Operation>)>> {
+    let selected: Vec<_> = moved.iter().map(|&i| &p.under[i].0).collect();
+    translate_edits(w, &selected, [0.0, dy], ["Text below it shares a line with text that wouldn't move with it: it doesn't fit.", "Text below it can't be moved."])
+}
+
+/// The operators moving `selected` (walked: `w`) by `[dx, dy]` (page space): each stretch of the
+/// content between two places text is positioned that draws them, moved there and back (a Td pair).
+/// Refused with `refuse[0]` where such a stretch draws text that wouldn't move (its line origin is
+/// shared), with `refuse[1]` where its text matrix is singular.
+fn translate_edits(w: &Walk, selected: &[&Show], [dx, dy]: [f64; 2], refuse: [&str; 2]) -> Result<Vec<(Range<usize>, Vec<Operation>)>> {
     let places = |o: &str| matches!(o, "BT" | "ET" | "Td" | "TD" | "Tm" | "T*" | "'" | "\"");
     let shown = |o: &str| matches!(o, "'" | "\"");
-    let moving: HashSet<usize> = moved.iter().map(|&i| p.under[i].0.op).collect();
+    let moving: HashSet<usize> = selected.iter().map(|s| s.op).collect();
     let drawing: HashSet<usize> = w.shows.iter().map(|s| s.op).collect();
     let mut stretches: std::collections::BTreeMap<usize, (usize, Affine)> = std::collections::BTreeMap::new();
-    for &i in moved {
-        let s = &p.under[i].0;
+    for &s in selected {
         let start = if shown(&w.ops[s.op].operator) { s.op } else { (0..s.op).rev().find(|&k| places(&w.ops[k].operator)).unwrap_or(0) };
         let end = (s.op + 1..w.ops.len()).find(|&k| places(&w.ops[k].operator)).unwrap_or(w.ops.len());
         let first = if start == s.op { s.op } else { start + 1 };
         if (first..end).any(|k| drawing.contains(&k) && !moving.contains(&k)) {
-            return Err(invalid("Text below it shares a line with text that wouldn't move with it: it doesn't fit."));
+            return Err(invalid(refuse[0]));
         }
         stretches.entry(start).or_insert((end, s.line));
     }
@@ -1873,9 +1912,9 @@ fn push_edits(w: &Walk, p: &Prep, moved: &[usize], dy: f64) -> Result<Vec<(Range
         let m = line.as_coeffs();
         let det = m[0] * m[3] - m[1] * m[2];
         if det.abs() < 1e-12 {
-            return Err(invalid("Text below it can't be moved."));
+            return Err(invalid(refuse[1]));
         }
-        let (tx, ty) = (-m[2] * dy / det, m[0] * dy / det);
+        let (tx, ty) = ((m[3] * dx - m[2] * dy) / det, (m[0] * dy - m[1] * dx) / det);
         let at = if shown(&w.ops[start].operator) { start } else { start + 1 };
         out.push((at..at, vec![Operation::new("Td", vec![super::super::real(tx), super::super::real(ty)])]));
         out.push((end..end, vec![Operation::new("Td", vec![super::super::real(-tx), super::super::real(-ty)])]));

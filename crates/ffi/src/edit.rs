@@ -514,6 +514,7 @@ impl Session {
             | Op::PlacePdfPage { page, .. }
             | Op::PlaceSvg { page, .. }
             | Op::EditText { page, .. }
+            | Op::MoveText { page, .. }
             | Op::EditBlock { page, .. }
             | Op::CloseUp { page, .. }
             | Op::AddTextLayer { page, .. }
@@ -831,7 +832,7 @@ fn report_out(r: &reader_ops::edit::SaveReport, texts: bool, report: *mut Reader
 
 /// Whether document `d`'s edits replaced page text.
 fn texts(d: &EditDoc) -> bool {
-    d.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. }))
+    d.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::MoveText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. }))
 }
 
 /// Run a call on a session, and give its state after.
