@@ -205,7 +205,6 @@ pub fn activate(s: &mut App, r: usize) {
     let Some(tab) = s.tab() else { return };
     let Some(row) = tab.outline.get(r) else { return };
     let (page, top, action) = (row.page, row.top, row.action.clone());
-    s.edit.ol.selected = Some(r);
     if let Some(LinkTarget::SetOcgState(action)) = action
         && let Some(doc) = s.tab().and_then(|t| t.doc.clone())
     {
@@ -219,6 +218,10 @@ pub fn activate(s: &mut App, r: usize) {
     if let Some(p) = page {
         crate::nav::jump(s, |s| s.go_to_page(p, top));
     }
+    // Pin after jumping so the pin records the landed (tab, page) and survives while on that page
+    // (preserving clicks among multiple bookmarks on the same page), then yields to current-page
+    // tracking as soon as the user navigates away.
+    crate::edit::bookmarks::select(s, Some(r));
     s.mark_dirty();
 }
 

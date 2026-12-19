@@ -298,6 +298,8 @@ pub fn focus(s: &mut App, side: usize) {
     }
     s.reveal_tab = true;
     s.goto_open = false;
+    crate::edit::bookmarks::clear_selection(s);
+    crate::edit::sync_panel(s);
     // Find searches the focused document: one document keeps it open.
     if !same {
         s.search_open = false;
@@ -326,6 +328,8 @@ pub fn activated(s: &mut App, i: usize) -> bool {
         s.reveal_tab = true;
         s.search_open = false;
         s.goto_open = false;
+        crate::edit::bookmarks::clear_selection(s);
+        crate::edit::sync_panel(s);
         crate::tiles::let_go(s);
         arrange(s);
         s.mark_dirty();

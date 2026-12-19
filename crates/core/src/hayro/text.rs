@@ -302,7 +302,13 @@ impl<'a> Device<'a> for Collect {
         // The run's font: its dictionary's name and descriptor, and its program's weight.
         let (font, weight) = if self.styled { self.font_of(run) } else { (0, 0) };
         for g in run.glyphs() {
-            let t = props.transform * g.transform();
+            // A substitute's glyph is fitted to its width (condensed, or centred): its box is the
+            // cell the PDF gives it, so it's taken from the transform without that fit.
+            let fit = match &**g {
+                Glyph::Outline(o) => o.fit(),
+                Glyph::Type3(_) => Affine::IDENTITY,
+            };
+            let t = props.transform * g.transform() * if fit.determinant().abs() > 1e-9 { fit.inverse() } else { Affine::IDENTITY };
             let advance = match &**g {
                 Glyph::Outline(o) => o.advance_width(),
                 Glyph::Type3(t3) => t3.advance_width(),

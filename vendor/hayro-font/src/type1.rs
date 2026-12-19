@@ -73,10 +73,10 @@ impl Type1Font {
         matches!(self.0, Kind::Standard(_))
     }
 
-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
+    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
         match &self.0 {
-            Kind::Standard(s) => s.glyph_stretch(glyph, code),
-            Kind::Embedded(_) => 1.0,
+            Kind::Standard(s) => s.glyph_fit(glyph, code),
+            Kind::Embedded(_) => kurbo::Affine::IDENTITY,
         }
     }
 

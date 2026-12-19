@@ -5,7 +5,7 @@ use crate::generated::glyph_names;
 use crate::program::{FontProgram, ProgramKind};
 use crate::standard_font::select_standard_font;
 use crate::{
-    FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
+    FallbackFontQuery, FontFlags, FontQuery, glyph_fit, read_to_unicode, strip_subset_prefix,
 };
 use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
 use hayro_syntax::object;
@@ -362,7 +362,7 @@ impl Type0Font {
         self.program.clone()
     }
 
-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u32) -> f64 {
+    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u32) -> Affine {
         if self.fallback
             && let Some(cid) = self.code_to_cid(code)
             && let Some(actual_width) = self.program.advance_width(glyph)
@@ -370,10 +370,10 @@ impl Type0Font {
             // not the default width, as it leads to weird results from my testing.
             && let Some(expected_width) = self.widths.get(cid)
         {
-            return stretch_factor(expected_width, actual_width);
+            return glyph_fit(expected_width, actual_width);
         }
 
-        1.0
+        Affine::IDENTITY
     }
 
     pub(crate) fn font_data(&self) -> Option<crate::FontData> {

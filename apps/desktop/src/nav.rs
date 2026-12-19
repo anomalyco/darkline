@@ -77,6 +77,7 @@ fn go(s: &mut App, forward: bool) {
     trace(on, "leaving", Some(here));
     tab.show(to, viewport, scale);
     trace(on, if forward { "forward to" } else { "back to" }, tab.spot());
+    crate::edit::bookmarks::clear_selection(s);
     crate::split::moved(s);
     crate::tiles::jumped(s);
     s.mark_dirty();

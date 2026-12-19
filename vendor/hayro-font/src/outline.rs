@@ -45,8 +45,17 @@ impl OutlineFont {
     pub(crate) fn hides_notdef(&self) -> bool {
         match self {
             Self::Type1(t) => t.is_standard(),
-            Self::TrueType(t) => t.is_standard(),
+            Self::TrueType(t) => t.hides_notdef(),
             Self::Type0(_) => false,
+        }
+    }
+
+    /// Patched: how a substitute's glyph is fitted to its width in the PDF (`Font::glyph_fit`).
+    pub(crate) fn glyph_fit(&self, glyph: crate::GlyphId, char_code: u32) -> kurbo::Affine {
+        match self {
+            Self::Type1(t) => t.glyph_fit(glyph, char_code as u8),
+            Self::TrueType(t) => t.glyph_fit(glyph, char_code as u8),
+            Self::Type0(t) => t.glyph_fit(glyph, char_code),
         }
     }
 

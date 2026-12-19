@@ -4,7 +4,7 @@ use crate::generated::{glyph_names, metrics, standard, symbol, win_ansi, zapf_di
 use crate::program::FontProgram;
 use crate::true_type::{Width, read_encoding, read_widths};
 use crate::{
-    Encoding, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
+    Encoding, FontQuery, glyph_fit, glyph_name_to_unicode, normalized_glyph_name,
     strip_subset_prefix,
 };
 use hayro_cmap::BfString;
@@ -357,13 +357,13 @@ impl StandardKind {
     }
 
     // The substitute font might have different metrics than the standard font it
-    // replaces, so its glyphs need to be stretched to the expected widths.
-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
+    // replaces, so its glyphs need to be fitted to the expected widths.
+    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
         let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
             self.code_to_ps_name(code)
                 .and_then(|name| self.base_font.get_width(name))
         }) else {
-            return 1.0;
+            return kurbo::Affine::IDENTITY;
         };
 
         // From my experiments: Most PDF viewers, if they detect a font is a
@@ -374,7 +374,7 @@ impl StandardKind {
         let expected_width = if self.fallback {
             match self.widths.get(code as usize).copied() {
                 Some(Width::Value(w)) => w,
-                _ => return 1.0,
+                _ => return kurbo::Affine::IDENTITY,
             }
         } else if let Some(w) = self
             .code_to_ps_name(code)
@@ -382,10 +382,10 @@ impl StandardKind {
         {
             w
         } else {
-            return 1.0;
+            return kurbo::Affine::IDENTITY;
         };
 
-        stretch_factor(expected_width, actual_width)
+        glyph_fit(expected_width, actual_width)
     }
 
     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {

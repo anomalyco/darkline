@@ -109,6 +109,25 @@ pub enum Panel {
     Layers,
 }
 
+impl Panel {
+    /// Serialised preference for `session.json` (`""` for the default `Pages`).
+    pub fn as_pref_str(self) -> &'static str {
+        match self {
+            Panel::Outline => "outline",
+            Panel::Layers => "layers",
+            Panel::Pages | Panel::Changes => "",
+        }
+    }
+
+    pub fn parse_pref(s: &str) -> Panel {
+        match s {
+            "outline" => Panel::Outline,
+            "layers" => Panel::Layers,
+            _ => Panel::Pages,
+        }
+    }
+}
+
 /// What to do once unsaved changes are settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closing {
@@ -122,6 +141,14 @@ pub enum Closing {
 #[derive(Default)]
 pub struct Edit {
     pub panel: Panel,
+    /// The reader's preferred sidebar panel (`Pages`, `Outline` or `Layers`), kept across tabs
+    /// and restarts. When a document lacks this panel, `panel` falls back to `Pages` without
+    /// overwriting `preferred_panel`.
+    pub preferred_panel: Panel,
+    /// Tab where the reader (or a transient command) explicitly chose a panel for that tab alone
+    /// (for example opening `Outline` on a document with no outline to add or generate bookmarks),
+    /// cleared as soon as another tab becomes active.
+    pub(crate) panel_override_tab: Option<u64>,
     /// The thumbnails' right-click menu or the strip's ⋯, while one is open (`pages::layers`).
     pub page_menu: Option<pages::PageMenu>,
     /// The gap between two thumbnails under the pointer (an insertion index), and the row whose
@@ -236,7 +263,32 @@ pub fn toggle_sidebar(s: &mut App) {
     crate::tiles::sync(s);
 }
 
+/// Restore the preferred sidebar panel from a saved session.
+pub fn restore_panel(s: &mut App, saved: &str) {
+    let pref = Panel::parse_pref(saved);
+    s.edit.preferred_panel = pref;
+    s.edit.panel = pref;
+    s.edit.panel_override_tab = None;
+}
+
+/// Show `panel` in the sidebar and remember it as the reader's preferred panel (except transient
+/// `Changes`).
 pub fn show_panel(s: &mut App, panel: Panel) {
+    if panel != Panel::Changes {
+        s.edit.preferred_panel = panel;
+    }
+    s.edit.panel_override_tab = if panel == Panel::Outline { s.tab().map(|t| t.id) } else { None };
+    show_panel_only(s, panel);
+}
+
+/// Show `panel` in the sidebar without changing the reader's saved preference (used for
+/// document-dictated modes such as `/NonFullScreenPageMode` or `Select Odd/Even Pages`).
+pub fn show_panel_transient(s: &mut App, panel: Panel) {
+    s.edit.panel_override_tab = s.tab().map(|t| t.id);
+    show_panel_only(s, panel);
+}
+
+fn show_panel_only(s: &mut App, panel: Panel) {
     s.edit.panel = panel;
     if !s.sidebar && notes::cramped(s) {
         s.edit.nt.open = false;
@@ -244,6 +296,53 @@ pub fn show_panel(s: &mut App, panel: Panel) {
     s.sidebar = true;
     s.mark_dirty();
     crate::tiles::sync(s);
+}
+
+/// Resolve the active sidebar panel for the active tab from `preferred_panel`, temporarily
+/// falling back to `Pages` when the preferred panel is unavailable for this document without
+/// overwriting `preferred_panel`.
+pub fn sync_panel(s: &mut App) -> bool {
+    let Some(tab) = s.tab() else { return false };
+    let id = tab.id;
+    if s.edit.panel_override_tab.is_some_and(|t| t != id) {
+        s.edit.panel_override_tab = None;
+    }
+    let Some(tab) = s.tab() else { return false };
+    let Some(layered) = tab.doc.as_ref().map(|d| d.has_layers()) else { return false };
+    // While `outline_loaded` is still false on an async open, keep Outline until
+    // `Opened::Outline` arrives so an outlined document never flashes to Pages.
+    let outlined = !tab.outline.is_empty() || !tab.outline_loaded;
+    // Comparing, or a comparison waiting for its documents (compare::begin, Swap Sides).
+    if s.edit.panel == Panel::Changes && (crate::compare::active(s) || s.split.as_ref().is_some_and(|sp| sp.compare)) {
+        return false;
+    }
+    // Layers is never available on a document without layers, even if overridden.
+    if s.edit.panel == Panel::Layers && !layered {
+        s.edit.panel = Panel::Pages;
+        if s.edit.panel_override_tab == Some(id) {
+            s.edit.panel_override_tab = None;
+        }
+        return true;
+    }
+    // Respect an explicit override on this tab (such as opening Outline on an outline-less PDF
+    // to add or generate bookmarks, or a transient presentation exit) until switching away.
+    if s.edit.panel_override_tab == Some(id) {
+        return false;
+    }
+    if s.edit.panel == Panel::Outline && (bookmarks::preview(s).is_some() || bookmarks::generating(s) || crate::outline::filtering(s)) {
+        return false;
+    }
+    let desired = match s.edit.preferred_panel {
+        Panel::Layers if layered => Panel::Layers,
+        Panel::Outline if outlined => Panel::Outline,
+        _ => Panel::Pages,
+    };
+    if s.edit.panel != desired {
+        s.edit.panel = desired;
+        true
+    } else {
+        false
+    }
 }
 
 /// The sidebar's column: the switch between its panels (in a row level with the frame's
@@ -628,10 +727,15 @@ pub(crate) fn show(s: &mut App, i: usize) {
     // A page edit leaves the entries as they were, and the reader's folding with them.
     let keep = crate::outline::same(&tab.outline, &rows);
     tab.outline = rows;
+    tab.outline_loaded = true;
     tab.ov.rebuild(&tab.outline, keep);
     let rows = tab.outline.len();
-    s.edit.ol.selected = s.edit.ol.selected.filter(|i| *i < rows);
-    s.edit.ol.renaming = s.edit.ol.renaming.filter(|i| *i < rows);
+    // The pick and the rename are the tab in view's; an edit to a tab behind leaves them.
+    if i == s.active {
+        let keep_selected = s.edit.ol.selected.filter(|i| *i < rows);
+        bookmarks::select(s, keep_selected);
+        s.edit.ol.renaming = s.edit.ol.renaming.filter(|i| *i < rows);
+    }
     // The edit shows a new document: the old one's clips stop (their keys name it).
     crate::media::replaced(&mut s.media, old.as_ref(), &doc);
     if let Some(old) = old {
@@ -1181,7 +1285,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     }
     text_edit::discard_tab(s, tab_id);
     text_box::discard_tab(s, tab_id);
-    s.edit.ol.selected = None;
+    bookmarks::clear_selection(s);
     s.edit.ol.renaming = None;
     s.edit.ol.applied = None;
     let (fields, scripts) = forms::load(&path);
@@ -1200,6 +1304,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     }
     tab.damaged = None;
     tab.outline = rows;
+    tab.outline_loaded = true;
     tab.ov.rebuild(&tab.outline, false);
     let query = tab.search.query.clone();
     tab.search.stop();

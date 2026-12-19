@@ -26,7 +26,8 @@ serde = ["dep:serde"]
 # editor's font index.
 store = ["dep:blake3", "dep:serde_json"]
 ocr = ["dep:reader-ocr", "store", "serde"]
-# Non-embedded Chinese, Japanese and Korean fonts drawn with the system's fonts (src/hayro/system_fonts.rs).
+# Non-embedded Chinese, Japanese and Korean fonts, and other non-embedded fonts the system has by
+# name, drawn with the system's fonts (src/hayro/system_fonts.rs).
 system-fonts = ["dep:fontique"]
 
 [dependencies]

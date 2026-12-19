@@ -36,6 +36,15 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 diff -ruN a/src/cid.rs b/src/cid.rs
 --- a/src/cid.rs
 +++ b/src/cid.rs
+@@ -5,7 +5,7 @@
+ use crate::program::{FontProgram, ProgramKind};
+ use crate::standard_font::select_standard_font;
+ use crate::{
+-    FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
++    FallbackFontQuery, FontFlags, FontQuery, glyph_fit, read_to_unicode, strip_subset_prefix,
+ };
+ use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
+ use hayro_syntax::object;
 @@ -14,9 +14,12 @@
  use hayro_syntax::object::Stream;
  use hayro_syntax::object::dict::keys::*;
@@ -244,15 +253,29 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      fn code_to_cid(&self, code: u32) -> Option<u32> {
          for byte_len in 1..=4_u8 {
              if let Some(cid) = self.encoding.lookup_cid_code(code, byte_len) {
-@@ -236,7 +368,7 @@
+@@ -230,18 +362,18 @@
+         self.program.clone()
+     }
+ 
+-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u32) -> f64 {
++    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u32) -> Affine {
+         if self.fallback
+             && let Some(cid) = self.code_to_cid(code)
              && let Some(actual_width) = self.program.advance_width(glyph)
              // Only use an expected width if there is an explicit /W array,
              // not the default width, as it leads to weird results from my testing.
 -            && let Some(expected_width) = self.widths.get(&cid).copied()
 +            && let Some(expected_width) = self.widths.get(cid)
          {
-             return stretch_factor(expected_width, actual_width);
+-            return stretch_factor(expected_width, actual_width);
++            return glyph_fit(expected_width, actual_width);
          }
+ 
+-        1.0
++        Affine::IDENTITY
+     }
+ 
+     pub(crate) fn font_data(&self) -> Option<crate::FontData> {
 @@ -294,15 +426,15 @@
          let cid = self.code_to_cid(code).unwrap_or(0);
          if self.horizontal {
@@ -591,6 +614,15 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
+@@ -29,7 +29,7 @@
+ use hayro_syntax::object::dict::keys::SUBTYPE;
+ use hayro_syntax::object::dict::keys::*;
+ use hayro_syntax::object::{Dict, Stream};
+-use kurbo::{BezPath, Vec2};
++use kurbo::{Affine, BezPath, Vec2};
+ use outline::OutlineFont;
+ use program::FontProgram;
+ use rustc_hash::FxHashMap;
 @@ -56,6 +56,8 @@
  pub use kurbo;
  pub use outline::OutlineFontData;
@@ -600,12 +632,34 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  pub use type3::{Type3Font, Type3Glyph};
  
  /// A callback function for resolving font queries.
+@@ -140,14 +142,14 @@
+         FontGlyph::Outline(OutlineGlyph::new(font, glyph, char_code))
+     }
+ 
+-    /// Return the horizontal scale factor that stretches a glyph to the width the PDF
+-    /// font expects for it.
+-    pub fn glyph_stretch(&self, glyph: GlyphId, code: u32) -> f64 {
++    /// Patched: return the transform that fits a substitute's glyph to the width the PDF font
++    /// gives it (`glyph_fit`), identity for a font's own glyphs.
++    pub fn glyph_fit(&self, glyph: GlyphId, code: u32) -> Affine {
+         match &self.0 {
+-            FontType::Type1(t) => t.glyph_stretch(glyph, code as u8),
+-            FontType::TrueType(t) => t.glyph_stretch(glyph, code as u8),
+-            FontType::Type0(t) => t.glyph_stretch(glyph, code),
+-            FontType::Type3(_) => 1.0,
++            FontType::Type1(t) => t.glyph_fit(glyph, code as u8),
++            FontType::TrueType(t) => t.glyph_fit(glyph, code as u8),
++            FontType::Type0(t) => t.glyph_fit(glyph, code),
++            FontType::Type3(_) => Affine::IDENTITY,
+         }
+     }
+ 
 @@ -320,6 +322,8 @@
      hidden: bool,
      font: OutlineFont,
      char_code: u32,
 +    /// Patched: the glyph turned in vertical text (`Type0Font::turn`).
-+    turn: Option<kurbo::Affine>,
++    turn: Option<Affine>,
  }
  
  impl OutlineGlyph {
@@ -637,7 +691,18 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          }
      }
  
-@@ -385,6 +396,7 @@
+@@ -380,11 +391,18 @@
+         self.font.glyph_advance_width(self.char_code)
+     }
+ 
++    /// Patched: how the glyph is fitted to its width in the PDF (`Font::glyph_fit`), the last
++    /// step of its transform: the glyph's cell, `0..advance_width`, is the transform without it.
++    pub fn fit(&self) -> Affine {
++        self.font.glyph_fit(self.id, self.char_code)
++    }
++
+     fn new(font: OutlineFont, id: GlyphId, char_code: u32) -> Self {
+         Self {
              id,
              program: font.program(),
              hidden: id == GlyphId::NOTDEF && font.hides_notdef(),
@@ -645,7 +710,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              font,
              char_code,
          }
-@@ -396,6 +408,8 @@
+@@ -396,6 +414,8 @@
  pub struct GlyphIdentifier {
      program: FontProgram,
      glyph: Option<GlyphId>,
@@ -654,7 +719,30 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  }
  
  impl GlyphIdentifier {
-@@ -849,3 +863,180 @@
+@@ -676,11 +696,18 @@
+     }
+ }
+ 
+-pub(crate) fn stretch_factor(expected_width: f32, actual_width: f32) -> f64 {
+-    if actual_width != 0.0 && actual_width != expected_width {
+-        f64::from(expected_width / actual_width)
++/// Patched: fit a substitute's glyph, `actual_width` wide, to the `expected_width` the PDF gives
++/// it (both in 1000 units per em). A glyph wider than its cell is condensed into it, so it overlaps
++/// nothing; a narrower one is centred in it and never widened, as pdf.js and PDFium draw them:
++/// widening only a glyph's width thickens its stems (Helvetica-Bold's `/`, 278 units, stretched
++/// to Verdana-Bold's 689 was a slab 2.5 times as thick).
++pub(crate) fn glyph_fit(expected_width: f32, actual_width: f32) -> Affine {
++    if actual_width == 0.0 || actual_width == expected_width {
++        Affine::IDENTITY
++    } else if expected_width < actual_width {
++        Affine::scale_non_uniform(f64::from(expected_width / actual_width), 1.0)
+     } else {
+-        1.0
++        Affine::translate((f64::from(expected_width - actual_width) / 2.0, 0.0))
+     }
+ }
+ 
+@@ -849,3 +876,180 @@
          assert_eq!(map("u110000"), None);
      }
  }
@@ -838,10 +926,25 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 diff -ruN a/src/outline.rs b/src/outline.rs
 --- a/src/outline.rs
 +++ b/src/outline.rs
-@@ -50,6 +50,14 @@
+@@ -45,11 +45,28 @@
+     pub(crate) fn hides_notdef(&self) -> bool {
+         match self {
+             Self::Type1(t) => t.is_standard(),
+-            Self::TrueType(t) => t.is_standard(),
++            Self::TrueType(t) => t.hides_notdef(),
+             Self::Type0(_) => false,
          }
      }
  
++    /// Patched: how a substitute's glyph is fitted to its width in the PDF (`Font::glyph_fit`).
++    pub(crate) fn glyph_fit(&self, glyph: crate::GlyphId, char_code: u32) -> kurbo::Affine {
++        match self {
++            Self::Type1(t) => t.glyph_fit(glyph, char_code as u8),
++            Self::TrueType(t) => t.glyph_fit(glyph, char_code as u8),
++            Self::Type0(t) => t.glyph_fit(glyph, char_code),
++        }
++    }
++
 +    /// Patched: how a glyph is turned in vertical text (`Type0Font::turn`).
 +    pub(crate) fn turn(&self, glyph: crate::GlyphId, char_code: u32) -> Option<kurbo::Affine> {
 +        match self {
@@ -953,7 +1056,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
 diff -ruN a/src/standard_font.rs b/src/standard_font.rs
 --- a/src/standard_font.rs
 +++ b/src/standard_font.rs
-@@ -1,6 +1,6 @@
+@@ -1,10 +1,10 @@
  use crate::GlyphId;
  use crate::ProgramLoader;
 -use crate::generated::{glyph_names, metrics, standard, symbol, zapf_dings};
@@ -961,6 +1064,11 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
  use crate::program::FontProgram;
  use crate::true_type::{Width, read_encoding, read_widths};
  use crate::{
+-    Encoding, FontQuery, glyph_name_to_unicode, normalized_glyph_name, stretch_factor,
++    Encoding, FontQuery, glyph_fit, glyph_name_to_unicode, normalized_glyph_name,
+     strip_subset_prefix,
+ };
+ use hayro_cmap::BfString;
 @@ -46,7 +46,95 @@
      Symbol,
  }
@@ -1075,6 +1183,45 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
      pub(crate) fn code_to_name(&self, code: u8) -> Option<&'static str> {
          match self {
              Self::Symbol => symbol::get(code),
+@@ -258,13 +357,13 @@
+     }
+ 
+     // The substitute font might have different metrics than the standard font it
+-    // replaces, so its glyphs need to be stretched to the expected widths.
+-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
++    // replaces, so its glyphs need to be fitted to the expected widths.
++    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
+         let Some(actual_width) = self.program.advance_width(glyph).or_else(|| {
+             self.code_to_ps_name(code)
+                 .and_then(|name| self.base_font.get_width(name))
+         }) else {
+-            return 1.0;
++            return kurbo::Affine::IDENTITY;
+         };
+ 
+         // From my experiments: Most PDF viewers, if they detect a font is a
+@@ -275,7 +374,7 @@
+         let expected_width = if self.fallback {
+             match self.widths.get(code as usize).copied() {
+                 Some(Width::Value(w)) => w,
+-                _ => return 1.0,
++                _ => return kurbo::Affine::IDENTITY,
+             }
+         } else if let Some(w) = self
+             .code_to_ps_name(code)
+@@ -283,10 +382,10 @@
+         {
+             w
+         } else {
+-            return 1.0;
++            return kurbo::Affine::IDENTITY;
+         };
+ 
+-        stretch_factor(expected_width, actual_width)
++        glyph_fit(expected_width, actual_width)
+     }
+ 
+     pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
 @@ -402,3 +501,50 @@
      Courier,
      Times,
@@ -1129,7 +1276,177 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
 diff -ruN a/src/true_type.rs b/src/true_type.rs
 --- a/src/true_type.rs
 +++ b/src/true_type.rs
-@@ -403,7 +403,8 @@
+@@ -4,8 +4,8 @@
+ use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
+ use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
+ use crate::{
+-    Encoding, FallbackFontQuery, FontFlags, glyph_name_to_unicode, read_to_unicode,
+-    strip_subset_prefix, unicode_from_name,
++    Encoding, FallbackFontQuery, FontFlags, FontQuery, glyph_fit, glyph_name_to_unicode,
++    read_to_unicode, strip_subset_prefix, unicode_from_name,
+ };
+ use hayro_cmap::{BfString, CMap};
+ use hayro_syntax::object::Array;
+@@ -54,6 +54,11 @@
+                 kind: Kind::Standard(standard),
+                 to_unicode,
+             })
++        } else if let Some(substitute) = EmbeddedKind::substitute(dict, loader) {
++            Some(Self {
++                kind: Kind::Embedded(substitute),
++                to_unicode,
++            })
+         } else {
+             fallback()
+         }
+@@ -66,14 +71,18 @@
+         }
+     }
+ 
+-    pub(crate) fn is_standard(&self) -> bool {
+-        matches!(self.kind, Kind::Standard(_))
++    /// Patched: a substitute's `.notdef` (a box, in most) is hidden as a standard font's is.
++    pub(crate) fn hides_notdef(&self) -> bool {
++        match &self.kind {
++            Kind::Embedded(e) => e.substitute,
++            Kind::Standard(_) => true,
++        }
+     }
+ 
+-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
++    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
+         match &self.kind {
+-            Kind::Embedded(_) => 1.0,
+-            Kind::Standard(s) => s.glyph_stretch(glyph, code),
++            Kind::Embedded(e) => e.glyph_fit(glyph, code),
++            Kind::Standard(s) => s.glyph_fit(glyph, code),
+         }
+     }
+ 
+@@ -191,20 +200,40 @@
+     /// PostScript name from the PDF.
+     postscript_name: Option<String>,
+     is_zapf_dingbats: bool,
++    /// Patched: the program isn't the PDF's but the system's font of that name.
++    substitute: bool,
+ }
+ 
+ impl EmbeddedKind {
+     fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
+         let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
++        let base_font = descriptor
++            .get::<Stream<'_>>(FONT_FILE2)
++            .and_then(|stream| loader.programs.load(&stream))
++            .filter(|program| program.kind() == ProgramKind::Sfnt)?;
++        Self::with_program(dict, base_font, false)
++    }
++
++    /// Patched: a font the PDF names but doesn't embed, nor is one of the standard 14 (Verdana,
++    /// Tahoma), drawn with the font of that name the resolver finds (the system's, in reader-core)
++    /// as Poppler and PDFium do, rather than with Helvetica fitted to its widths. A resolver
++    /// without one answers with a standard font's Type 1 program, which isn't taken here.
++    fn substitute(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
++        let query = FontQuery::Fallback(FallbackFontQuery::new(dict));
++        let base_font = loader
++            .programs
++            .resolve(&query)
++            .filter(|program| program.kind() == ProgramKind::Sfnt)?;
++        Self::with_program(dict, base_font, true)
++    }
++
++    fn with_program(dict: &Dict<'_>, base_font: FontProgram, substitute: bool) -> Option<Self> {
++        let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
+ 
+         let font_flags = descriptor.get::<u32>(FLAGS).and_then(FontFlags::from_bits);
+ 
+         let (widths, missing_width) = read_widths(dict, &descriptor)?;
+         let (encoding, differences) = read_encoding(dict);
+-        let base_font = descriptor
+-            .get::<Stream<'_>>(FONT_FILE2)
+-            .and_then(|stream| loader.programs.load(&stream))
+-            .filter(|program| program.kind() == ProgramKind::Sfnt)?;
+ 
+         let postscript_name = dict
+             .get::<Name<'_>>(BASE_FONT)
+@@ -224,11 +253,16 @@
+             code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
+             postscript_name,
+             is_zapf_dingbats,
++            substitute,
+         };
+         let base_font = kind.base_font.clone();
+         let subtables = base_font.cmap_subtables();
+         kind.code_to_glyph = Box::new(std::array::from_fn(|code| {
+-            kind.lookup_glyph(code as u8, &subtables)
++            if kind.substitute {
++                kind.lookup_substitute_glyph(code as u8, &subtables)
++            } else {
++                kind.lookup_glyph(code as u8, &subtables)
++            }
+         }));
+ 
+         Some(kind)
+@@ -298,7 +332,10 @@
+             if glyph.is_none() {
+                 if let Some(gid) = self.base_font.glyph_by_name(lookup) {
+                     glyph = Some(gid);
+-                } else if let Some(gid) = glyph_num_string(lookup) {
++                } else if let Some(gid) = glyph_num_string(lookup)
++                    // Patched: a glyph number (`g42`) is the PDF's font's, not a substitute's.
++                    && !self.substitute
++                {
+                     glyph = Some(GlyphId::new(gid));
+                 }
+             }
+@@ -327,6 +364,47 @@
+         glyph.unwrap_or(GlyphId::NOTDEF)
+     }
+ 
++    /// Patched: a substitute's glyph is found by the character its code's name stands for, as
++    /// the PDF's encoding names it whatever flags it sets (a non-embedded font's are often
++    /// wrong), then as an embedded font's would be (by name, or by code for a symbolic font).
++    /// A symbolic font's codes (Wingdings') are its program's own (PDF 9.6.6.4): found by code
++    /// first, as the font embedded draws them.
++    fn lookup_substitute_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {
++        let symbolic = !self.is_non_symbolic()
++            && self
++                .font_flags
++                .as_ref()
++                .is_some_and(|f| f.contains(FontFlags::SYMBOLIC));
++        if symbolic {
++            let glyph = self.lookup_glyph(code, subtables);
++            if glyph != GlyphId::NOTDEF {
++                return glyph;
++            }
++        }
++        self.code_to_name(code)
++            .and_then(|name| {
++                glyph_names::get(name)
++                    .map(|n| n.to_string())
++                    .or_else(|| unicode_from_name(name).map(|n| n.to_string()))
++            })
++            .and_then(|n| n.chars().next())
++            .and_then(|c| self.base_font.cmap_glyph(c))
++            .filter(|g| *g != GlyphId::NOTDEF)
++            .unwrap_or_else(|| self.lookup_glyph(code, subtables))
++    }
++
++    /// Patched: a substitute's glyph is fitted to the width the PDF gives it (`glyph_fit`): the
++    /// family's own metrics, in another version than the PDF was made with, may differ a little.
++    fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
++        if self.substitute
++            && let Some(Width::Value(expected)) = self.widths.get(code as usize).copied()
++            && let Some(actual) = self.base_font.advance_width(glyph)
++        {
++            return glyph_fit(expected, actual);
++        }
++        kurbo::Affine::IDENTITY
++    }
++
+     fn glyph_width(&self, code: u8) -> f32 {
+         match self.widths.get(code as usize).copied() {
+             Some(Width::Value(w)) => w,
+@@ -403,7 +481,8 @@
                          if let Ok(code) = code.try_into() {
                              map.insert(code, name.as_str().to_string());
                          }
@@ -1139,7 +1456,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
                      }
                      _ => {}
                  }
-@@ -429,3 +430,22 @@
+@@ -429,3 +508,22 @@
  
      s[1..].parse::<u32>().ok()
  }
@@ -1162,3 +1479,20 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
 +        assert_eq!(map.len(), 1);
 +    }
 +}
+diff -ruN a/src/type1.rs b/src/type1.rs
+--- a/src/type1.rs
++++ b/src/type1.rs
+@@ -73,10 +73,10 @@
+         matches!(self.0, Kind::Standard(_))
+     }
+ 
+-    pub(crate) fn glyph_stretch(&self, glyph: GlyphId, code: u8) -> f64 {
++    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
+         match &self.0 {
+-            Kind::Standard(s) => s.glyph_stretch(glyph, code),
+-            Kind::Embedded(_) => 1.0,
++            Kind::Standard(s) => s.glyph_fit(glyph, code),
++            Kind::Embedded(_) => kurbo::Affine::IDENTITY,
+         }
+     }
+ 
