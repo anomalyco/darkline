@@ -30,6 +30,8 @@ final class WindowTabs {
     private(set) var asking: UInt64?
     /// New tab's file picker (+, ⌘T).
     var picking = false
+    /// A group the next document opened (Open in group) joins.
+    var openGroup: UInt64?
     /// A tab whose document didn't open: why, in its place.
     private(set) var failures: [UInt64: WindowModel.Failure] = [:]
 
@@ -168,15 +170,25 @@ final class WindowTabs {
     private func apply(_ view: Tabs.View?, _ effects: [Tabs.Effect]) {
         if let view { strip = view }
         effects.forEach(perform)
-        if strip.tabs.isEmpty { shown = false }
+        if strip.tabs.isEmpty {
+            shown = false
+            openGroup = nil
+        }
     }
 
     /// A document just opened (from Home, Files, "Open in", the picker): a new tab after the
     /// active one, shown.
     func open(_ s: ReaderSession) {
         shown = true
+        let group = openGroup
+        openGroup = nil
+        let before = Set(strip.tabs.map(\.id))
         opened = s
         send(.open(doc: s.entry.uuidString, title: s.name, camera: nil))
+        if let group {
+            let added = strip.tabs.first { !before.contains($0.id) }?.id ?? strip.active
+            if let added { setGroup(added, group) }
+        }
         // Its tab was here already (opened meanwhile): that one shows, and this goes.
         if let s = opened {
             opened = nil
@@ -213,6 +225,49 @@ final class WindowTabs {
     func mute(_ id: UInt64, _ on: Bool) { send(.mute(id, on)) }
 
     func move(_ id: UInt64, to: Int) { send(.move(id, to: to)) }
+
+    /// Switch the strip between the horizontal bar and the vertical rail, or change the rail.
+    func setLayout(vertical: Bool? = nil, width: Double? = nil, pinned: Bool? = nil) {
+        let l = strip.layout
+        send(.layout(vertical: vertical ?? l.vertical, width: min(max(width ?? l.width, 180), 420), pinned: pinned ?? l.pinned))
+    }
+
+    /// The first colour no group uses, else the next in order.
+    private func unusedColor() -> Int {
+        let used = Set(strip.groups.map { (($0.color % 8) + 8) % 8 })
+        let next = Int((strip.groups.map(\.id).max() ?? 0) % 8) + 1
+        return (0..<8).first { !used.contains($0) } ?? next % 8
+    }
+
+    /// Open the document picker for a new tab, optionally in a group.
+    func pickDocument(in group: UInt64? = nil) {
+        openGroup = group
+        picking = true
+    }
+
+    /// Put tab id in a new group, named as the new tab group and coloured the first unused colour.
+    func newGroup(_ id: UInt64) {
+        send(.newGroup(id, name: TabText.newTabGroup, color: unusedColor()))
+    }
+
+    /// Put tab id in group, or in none.
+    func setGroup(_ id: UInt64, _ group: UInt64?) {
+        if group == nil || strip.groups.contains(where: { $0.id == group }) { send(.setGroup(id, group: group)) }
+    }
+
+    func editGroup(_ id: UInt64, name: String? = nil, color: Int? = nil, collapsed: Bool? = nil) {
+        guard let g = strip.groups.first(where: { $0.id == id }) else { return }
+        send(.editGroup(id, name: name ?? g.name, color: min(max(color ?? g.color, 0), 7), collapsed: collapsed ?? g.collapsed))
+    }
+
+    func toggleGroup(_ id: UInt64) {
+        guard let g = strip.groups.first(where: { $0.id == id }) else { return }
+        editGroup(id, collapsed: !g.collapsed)
+    }
+
+    func ungroup(_ id: UInt64) { send(.ungroup(id)) }
+    func closeGroup(_ id: UInt64) { send(.closeGroup(id)) }
+    func moveGroup(_ id: UInt64, to: Int) { send(.moveGroup(id, to: max(to, 0))) }
 
     func reopen() { send(.reopen) }
 

@@ -46,8 +46,23 @@ final class Tabs {
         /// A clip started in another window (its reply's `others` says so already: rarely sent).
         case silence
         case background, memory, leave
+        /// Put tab id in a new group named and coloured by the app.
+        case newGroup(UInt64, name: String, color: Int)
+        /// Put tab id in an existing group, or take it out with nil.
+        case setGroup(UInt64, group: UInt64?)
+        case editGroup(UInt64, name: String, color: Int, collapsed: Bool)
+        /// Remove the group, leaving its tabs open and ungrouped.
+        case ungroup(UInt64)
+        /// Close the group's tabs, asking about each edited one.
+        case closeGroup(UInt64)
+        /// Move the group's range so its first tab is at 0-based tab index to.
+        case moveGroup(UInt64, to: Int)
+        case layout(vertical: Bool, width: Double, pinned: Bool)
 
-        private enum Key: String, CodingKey { case type, doc, title, camera, id, by, n, choice, ok, to, edited, playing, muted }
+        private enum Key: String, CodingKey {
+            case type, doc, title, camera, id, group, by, n, choice, ok, to, edited, playing, muted
+            case name, color, collapsed, vertical, width, pinned
+        }
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: Key.self)
@@ -86,6 +101,34 @@ final class Tabs {
             case .background: try type("background")
             case .memory: try type("memory")
             case .leave: try type("leave")
+            case let .newGroup(id, name, color):
+                try type("new_group", id)
+                try c.encode(name, forKey: .name)
+                try c.encode(color, forKey: .color)
+            case let .setGroup(id, group):
+                try type("set_group", id)
+                if let group { try c.encode(group, forKey: .group) } else { try c.encodeNil(forKey: .group) }
+            case let .editGroup(group, name, color, collapsed):
+                try c.encode("edit_group", forKey: .type)
+                try c.encode(group, forKey: .group)
+                try c.encode(name, forKey: .name)
+                try c.encode(color, forKey: .color)
+                try c.encode(collapsed, forKey: .collapsed)
+            case let .ungroup(group):
+                try c.encode("ungroup", forKey: .type)
+                try c.encode(group, forKey: .group)
+            case let .closeGroup(group):
+                try c.encode("close_group", forKey: .type)
+                try c.encode(group, forKey: .group)
+            case let .moveGroup(group, to):
+                try c.encode("move_group", forKey: .type)
+                try c.encode(group, forKey: .group)
+                try c.encode(max(to, 0), forKey: .to)
+            case let .layout(vertical, width, pinned):
+                try c.encode("layout", forKey: .type)
+                try c.encode(vertical, forKey: .vertical)
+                try c.encode(width, forKey: .width)
+                try c.encode(pinned, forKey: .pinned)
             }
         }
     }
@@ -140,18 +183,81 @@ final class Tabs {
     struct View: Decodable, Equatable, Sendable {
         enum Audio: String, Decodable, Sendable { case playing, muted }
 
-        struct Tab: Decodable, Equatable, Sendable {
+        struct Tab: Decodable, Equatable, Sendable, Identifiable {
             let id: UInt64
             let title: String
             let edited: Bool
             /// The speaker: nil shows none.
             let audio: Audio?
+            /// The tab group it belongs to, if any.
+            let group: UInt64?
+
+            init(id: UInt64, title: String, edited: Bool, audio: Audio?, group: UInt64? = nil) {
+                (self.id, self.title, self.edited, self.audio, self.group) = (id, title, edited, audio, group)
+            }
+
+            private enum Key: String, CodingKey { case id, title, edited, audio, group }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Key.self)
+                id = try c.decode(UInt64.self, forKey: .id)
+                title = try c.decode(String.self, forKey: .title)
+                edited = try c.decode(Bool.self, forKey: .edited)
+                audio = try c.decodeIfPresent(Audio.self, forKey: .audio)
+                group = try c.decodeIfPresent(UInt64.self, forKey: .group)
+            }
+        }
+
+        /// A named, coloured range of tabs in the strip.
+        struct Group: Decodable, Equatable, Sendable, Identifiable {
+            let id: UInt64
+            let name: String
+            /// Index into the group colour palette, 0..7.
+            let color: Int
+            let collapsed: Bool
+        }
+
+        /// The strip's orientation and, for the vertical rail, its width and whether it's pinned open.
+        struct Layout: Decodable, Equatable, Sendable {
+            let vertical: Bool
+            let width: Double
+            let pinned: Bool
+
+            init(vertical: Bool = false, width: Double = 240, pinned: Bool = true) {
+                (self.vertical, self.width, self.pinned) = (vertical, width, pinned)
+            }
+
+            private enum Key: String, CodingKey { case vertical, width, pinned }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Key.self)
+                vertical = try c.decodeIfPresent(Bool.self, forKey: .vertical) ?? false
+                width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 240
+                pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? true
+            }
         }
 
         let tabs: [Tab]
         let active: UInt64?
         /// Recently Closed's count.
         let closed: Int
+        let groups: [Group]
+        let layout: Layout
+
+        init(tabs: [Tab], active: UInt64?, closed: Int, groups: [Group] = [], layout: Layout = Layout()) {
+            (self.tabs, self.active, self.closed, self.groups, self.layout) = (tabs, active, closed, groups, layout)
+        }
+
+        private enum Key: String, CodingKey { case tabs, active, closed, groups, layout }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Key.self)
+            tabs = try c.decode([Tab].self, forKey: .tabs)
+            active = try c.decodeIfPresent(UInt64.self, forKey: .active)
+            closed = try c.decode(Int.self, forKey: .closed)
+            groups = try c.decodeIfPresent([Group].self, forKey: .groups) ?? []
+            layout = try c.decodeIfPresent(Layout.self, forKey: .layout) ?? Layout()
+        }
     }
 
     struct Reply: Decodable, Sendable {

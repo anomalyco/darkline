@@ -1403,6 +1403,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
 /// Cancel an in-progress close or quit sequence, preserving any tabs that were temporarily skipped
 /// via "Don't Save" so they remain dirty with their recovery journals intact.
 pub(crate) fn cancel_closing(s: &mut App) {
+    s.rail.closing.clear();
     s.edit.discarding.clear();
     if matches!(s.edit.closing.take(), Some(Closing::Quit)) {
         crate::updater::view::quit_cancelled(s);
@@ -1495,6 +1496,7 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
 pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     let Some(closing) = s.edit.closing.take() else { return };
     let Some(keep) = save_first else {
+        s.rail.closing.clear();
         s.edit.discarding.clear();
         if matches!(closing, Closing::Quit) {
             crate::updater::view::quit_cancelled(s);
@@ -1550,7 +1552,12 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
 /// tab is asked about, or the tab, the window or the app closes.
 pub fn go_on(s: &mut App, closing: Closing, tx: &mut Tx) {
     match closing {
-        Closing::Tab(id) => s.close_tab_id(id),
+        Closing::Tab(id) => {
+            s.close_tab_id(id);
+            if !s.tabs.iter().any(|t| t.id == id) {
+                crate::groups::continue_close(s);
+            }
+        }
         // The window asks about each edited tab in turn.
         Closing::Window => match next_unsaved(s) {
             Some(next) => {

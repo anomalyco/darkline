@@ -17,6 +17,13 @@ export function mobileSelected() {
   return matchMedia('(pointer: coarse)').matches ||
     (navigator.maxTouchPoints > 0 && Math.min(innerWidth,innerHeight) <= 1024);
 }
+export function mobileTablet() {
+  try {
+    const touch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    const screenMin = Math.min(screen.width || innerWidth, screen.height || innerHeight);
+    return touch && screenMin >= 600;
+  } catch { return false; }
+}
 let probe, dirty = false, gestureInset = 0;
 let scheme, appearanceKey, darkPagesKey;
 export function mobileInit() {
@@ -50,6 +57,9 @@ export function mobileSetDarkPages(value) {
 }
 export function mobileWatch(wake) {
   scheme.addEventListener('change', wake);
+  window.addEventListener('resize', wake);
+  window.addEventListener('orientationchange', wake);
+  screen.orientation?.addEventListener('change', wake);
   window.visualViewport?.addEventListener('resize', wake);
   window.visualViewport?.addEventListener('scroll', wake);
 }
@@ -129,6 +139,8 @@ export async function mobileAction(kind,name,bytes,id,keys,exported,user) {
 extern "C" {
     #[wasm_bindgen(js_name=mobileSelected)]
     pub fn selected() -> bool;
+    #[wasm_bindgen(js_name=mobileTablet)]
+    fn tablet() -> bool;
     #[wasm_bindgen(js_name=mobileInit)]
     fn init_browser() -> bool;
     #[wasm_bindgen(js_name=mobileSystemDark)]
@@ -169,6 +181,7 @@ struct Browser {
     recovery: recovery::Recovery,
     recents: recents::Store,
     appearance: Appearance,
+    tab_layout: reader_core::tabs::TabLayout,
     dark_pages_default: bool,
 }
 impl Host for Browser {
@@ -179,6 +192,9 @@ impl Host for Browser {
 fn init() -> Browser {
     crate::store::start();
     let mut reader = MobileView::new();
+    reader.set_tablet_hint(tablet());
+    let tab_layout = crate::store::state().get("tablet_tabs").unwrap_or(reader.tab_layout);
+    reader.tab_layout = tab_layout;
     reader.set_signatures(crate::store::signatures_load(None));
     reader.brand = brand::NAME.into();
     reader.set_system_dark(init_browser());
@@ -204,6 +220,7 @@ fn init() -> Browser {
         recovery: Default::default(),
         recents: Default::default(),
         appearance: chosen,
+        tab_layout,
         dark_pages_default,
     }
 }
@@ -225,7 +242,7 @@ fn view(b: &Browser, cx: &mut Cx<Browser>) -> El {
 fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     let s = &mut b.reader;
     let mut changed = false;
-    if let Ok(values) = <[f32; 4]>::try_from(insets(s.dirty()))
+    if let Ok(values) = <[f32; 4]>::try_from(insets(s.any_dirty()))
         && s.insets != values
     {
         s.insets = values;
@@ -233,6 +250,10 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     }
     if s.set_system_dark(system_dark()) {
         changed = true;
+    }
+    if s.tab_layout != b.tab_layout {
+        b.tab_layout = s.tab_layout;
+        let _ = crate::store::state().set("tablet_tabs", &b.tab_layout);
     }
     if s.appearance != b.appearance {
         b.appearance = s.appearance;
@@ -260,9 +281,7 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
                 }
             }
             ResultEvent::Saved(id, mark) => {
-                if s.document_key() == id {
-                    s.saved(mark);
-                }
+                s.ack_saved(id, mark);
             }
             ResultEvent::Failed(e) => s.report(e),
             ResultEvent::DriveFailed(id, saving) => {

@@ -50,7 +50,7 @@ updates = ["threads", "fs", "dep:sha2"]
 
 [dependencies]
 reader-view-core = { path = "../../crates/view-core" }
-reader-core = { path = "../../crates/core", default-features = false }
+reader-core = { path = "../../crates/core", default-features = false, features = ["serde"] }
 # Editing (src/edit): operations, previews, saving.
 reader-ops = { path = "../../crates/ops", default-features = false }
 # Document scripts (src/js.rs): the confined engine a scripted PDF's forms run on. A document

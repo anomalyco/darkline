@@ -88,13 +88,13 @@ private fun Modifier.fadedEdges(s: ScrollState) = graphicsLayer { compositingStr
  * the label. A switch's ([checked]) shows a check mark at its end while it's on, nothing while off.
  */
 @Composable
-fun MenuRow(icon: Int, text: String, checked: Boolean? = null, onClick: () -> Unit) {
+fun MenuRow(icon: Int, text: String, checked: Boolean? = null, danger: Boolean = false, onClick: () -> Unit) {
     val t = LocalTokens.current
     val act = if (checked != null) Modifier.toggleable(checked, role = Role.Checkbox) { onClick() } else Modifier.clickable(onClick = onClick)
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(act).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = t.icon)
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = if (danger) t.danger else t.icon)
         Spacer(Modifier.width(12.dp))
-        Text(text, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge, color = t.text)
+        Text(text, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge, color = if (danger) t.danger else t.text)
         if (checked == true) {
             Spacer(Modifier.width(12.dp))
             Icon(painterResource(R.drawable.ic_m_check), null, Modifier.size(24.dp), tint = t.text)

@@ -272,6 +272,44 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         // Under a native frame (X11, KDE) the tabs sit centred in the band.
         _ => (0.0, 8.0),
     };
+    let bar = WindowTitlebar::from_insets(insets)
+        .key("tabs")
+        // The same height under every frame, so the view below starts where `viewport_in` says.
+        .height(TITLEBAR_H)
+        .top_padding(row_pad)
+        .leading_padding(leading_pad)
+        // Right to left the tabs run from the right; the room for the window's own controls stays on their side.
+        .direction(crate::i18n::direction())
+        .fill(c.bg_deep);
+    // The app's menu at the row's start on every OS, after the traffic lights on macOS (`menu::popup`).
+    let bar = bar.leading(crate::rail::leading(s, k, menu_button(s, k)));
+    let bar = if s.tab_layout.vertical {
+        bar.center(text(s.tab().map_or_else(String::new, |tab| tab.title.clone())).font(k.ty.ui_medium).color(c.text_base).truncate_middle())
+    } else {
+        bar.tabs(strip(s, k, strip_w, false, false))
+    };
+    // A landmark, so F6 reaches it: the tab bar, the toolbar, the sidebar and the pages, top to
+    // bottom as the window shows them (as a toolbar only Tab did).
+    bar.build(k).role("navigation").label(t::tabs()).on_secondary_press(crate::rail::context)
+}
+
+// Long course handouts often share both ends. Keep the distinguishing last segment
+// when even middle truncation would hide the lecture number. The tooltip keeps the full name.
+fn distinct_title<'a>(title: &'a str, tabs: &[Tab], vertical: bool, width: f32) -> &'a str {
+    if tabs.len() < 2 || (vertical && title.chars().count() as f32 * 7.0 <= width - 70.0) {
+        return title;
+    }
+    if let Some((prefix, tail)) = title.rsplit_once(" - ")
+        && !tail.is_empty() && prefix.len() >= 8
+        && tabs.iter().any(|tab| tab.title != title && tab.title.starts_with(prefix))
+    {
+        return tail;
+    }
+    title
+}
+
+pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, compact: bool) -> El {
+    let c = &k.c;
     let ids: Vec<String> = s.tabs.iter().map(|t| t.id.to_string()).collect();
     let active = s.tabs.get(s.active).map(|t| t.id.to_string());
     // A split's other pane: its tab drawn as hovered, next to the focused one (one group).
@@ -287,21 +325,35 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         };
         let tab_id = tab.id;
         let grouped = paired == Some(tab_id);
+        let in_pair = grouped || (paired.is_some() && s.tab().is_some_and(|t| t.id == tab_id));
         // The speaker button must stay out of `lead()`, which hides its avatar from the
         // accessibility tree; it is painted over a transparent spacer in `decorate` instead.
         let audio_mark = crate::media::tab_mark(s, tab_id, k);
-        let item = TabItem::new(id.as_str(), tab.title.as_str());
+        let label = distinct_title(&tab.title, &s.tabs, vertical, s.tab_layout.width);
+        let item = TabItem::new(id.as_str(), if vertical { "" } else { label })
+            .drag_out(!s.tab_groups.is_empty()).help(tab.title.clone());
         // Playing/muted audio icon on the tab (or an agent working in it), seen from any tab.
         let item = match (&audio_mark, crate::agents::view::tab_mark(s, tab_id, k)) {
             (Some(_), _) => item.avatar(el().size(k.text_size(16.0), k.text_size(16.0))),
             (None, Some(mark)) => item.avatar(mark),
-            (None, None) => item.icon(&ic::FILE_DOCUMENT),
+            (None, None) => item.icon(if in_pair { &ic::SPLIT } else { &ic::FILE_DOCUMENT }),
         };
         item
             .status(status)
             .decorate(move |e: El, density: TabDensity| {
                 let e = e.on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| tab_menu(s, tab_id, p, tx));
+                let e = crate::rail::decorate(s, e, tab_id, vertical, k);
+                let e = if vertical {
+                    let mut e = e.label(tab.title.clone());
+                    if !compact {
+                        let (left, right) = (32.0, 26.0);
+                        let label = text(label.to_owned()).font(k.ty.ui_compact).color(if s.tab().is_some_and(|t| t.id == tab_id) { c.text_strong } else { c.text_base }).truncate_middle().w_full().a11y_hidden();
+                        e = e.child(row().pin(Some(left), Some(0.0), Some(right), Some(0.0)).center_y().child(label));
+                    }
+                    e
+                } else { e };
                 let e = match audio_mark {
+                    Some(mark) if vertical => e.child(row().pin(Some(7.0), Some(0.0), None, Some(0.0)).center_y().child(mark)),
                     Some(mark) => e.child(tab_audio_button(mark, density, k)),
                     None => e,
                 };
@@ -317,7 +369,15 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         .build(k)
         .key("new-tab").preserve_focus_on_press(true);
     let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), saved: t::image_saved(), failed: t::tab_failed() };
-    let strip = TabStrip::new(STRIP, TabOrientation::Horizontal)
+    let orientation = if vertical { TabOrientation::Vertical } else { TabOrientation::Horizontal };
+    let strip = TabStrip::new(STRIP, orientation)
+        .groups(crate::rail::headers(s, k, vertical, compact))
+        .on_group_press(|s: &mut App, id, _| {
+            if let Ok(id) = id.parse() { crate::groups::toggle_group(s, id); }
+        })
+        .on_group_reorder(|s: &mut App, r, _| {
+            if let Ok(id) = r.id.parse() { crate::groups::move_group(s, id, r.to); }
+        })
         .tabs(items)
         .active(active.as_deref())
         .viewport_width(strip_w)
@@ -342,22 +402,9 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
                 s.close_tab_id(id);
             }
         })
-        .on_reorder(|s: &mut App, r, _| s.move_tab(r.from, r.to))
-        .build(k);
-    let bar = WindowTitlebar::from_insets(insets)
-        .key("tabs")
-        // The same height under every frame, so the view below starts where `viewport_in` says.
-        .height(TITLEBAR_H)
-        .top_padding(row_pad)
-        .leading_padding(leading_pad)
-        // Right to left the tabs run from the right; the room for the window's own controls stays on their side.
-        .direction(crate::i18n::direction())
-        .fill(c.bg_deep);
-    // The app's menu at the row's start on every OS, after the traffic lights on macOS (`menu::popup`).
-    let bar = bar.leading(menu_button(s, k));
-    // A landmark, so F6 reaches it: the tab bar, the toolbar, the sidebar and the pages, top to
-    // bottom as the window shows them (as a toolbar only Tab did).
-    bar.tabs(strip).build(k).role("navigation").label(t::tabs())
+        .on_reorder(|s: &mut App, r, _| s.move_tab(r.from, r.to));
+    let strip = if vertical { strip.row_height(crate::rail::row_height()) } else { strip };
+    strip.build(k)
 }
 
 /// The tab's speaker button over the 16 pt spacer `lead()` reserves in its leading slot: the
@@ -435,9 +482,16 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .item_if(other, Item::new("split", t::open_in_split_view()).icon(&ic::SPLIT))
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
         // A file on disk to show; the browser's are held in the page.
-        .item_if(cfg!(feature = "fs"), Item::new("reveal", reveal).icon(&ic::FOLDER))
+        .item_if(cfg!(feature = "fs"), Item::new("reveal", reveal).icon(&ic::FOLDER));
+    let rows = crate::groups::tab_items(s, id, rows).group()
+        .item(Item::new("orientation", crate::rail::orientation_label(s)).shortcut_of("toggle-vertical-tabs"))
         .done();
     crate::own_menu::open(s, t::close_tab(), rows, p, move |s, picked, tx| {
+        if picked == "orientation" {
+            crate::groups::toggle_vertical(s);
+            return;
+        }
+        if crate::groups::pick(s, id, picked, tx) { return; }
         let at = s.tabs.iter().position(|t| t.id == id);
         let close: Vec<u64> = match (picked, at) {
             ("close", Some(_)) => vec![id],

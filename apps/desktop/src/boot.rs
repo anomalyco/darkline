@@ -14,6 +14,7 @@ use rune::time::Instant;
 
 /// A tab the launch will show, in order.
 pub struct BootTab {
+    pub group: Option<u64>,
     pub id: u64,
     pub path: PathBuf,
     pub fit: Fit,
@@ -25,6 +26,8 @@ pub struct BootTab {
 }
 
 pub struct Boot {
+    pub tab_layout: reader_core::tabs::TabLayout,
+    pub tab_groups: Vec<reader_core::tabs::TabGroup>,
     pub renderer: Arc<PageRenderer>,
     pub tx: Sender<Opened>,
     pub rx: Mutex<Option<Receiver<Opened>>>,
@@ -77,8 +80,9 @@ pub fn set_waker(w: rune::Waker) {
 }
 
 /// The viewer's size before the first layout: the window as it opens, less the chrome.
-pub fn viewport_guess(sidebar: bool) -> [f32; 2] {
-    crate::chrome::viewport_in(window_size(), sidebar, false)
+pub fn viewport_guess(sidebar: bool, tabs: reader_core::tabs::TabLayout) -> [f32; 2] {
+    let (w, h) = window_size();
+    crate::chrome::viewport_in((w - crate::rail::reserved(tabs, w), h), sidebar, false)
 }
 
 /// The display scale the first frame is planned for (Rune reports the real one on the first
@@ -132,6 +136,7 @@ pub fn start(session_on: bool) {
         for t in &s.tabs {
             tabs.push(BootTab {
                 id: next,
+                group: t.group,
                 path: t.path.clone(),
                 fit: Fit::parse(&t.fit),
                 restore: Some(t.restore()),
@@ -148,7 +153,7 @@ pub fn start(session_on: bool) {
             None => {
                 // Opened anew: in the view last used (`session::LastView`).
                 let (fit, restore) = view.as_ref().map_or((Fit::Width, None), |v| (v.fit(), Some(v.restore())));
-                tabs.push(BootTab { id: next, path: a, fit, restore, started: false, second: None });
+                tabs.push(BootTab { id: next, group: None, path: a, fit, restore, started: false, second: None });
                 next += 1;
                 active = tabs.len() - 1;
             }
@@ -160,15 +165,15 @@ pub fn start(session_on: bool) {
     if let Some(t) = tabs.get_mut(active) {
         t.started = true;
         // In a split, the first page renders for its pane.
-        let guess = viewport_guess(sidebar);
+        let guess = viewport_guess(sidebar, sess.as_ref().map(|s| s.tab_layout).unwrap_or_default());
         let viewport = split.as_ref().filter(|sp| sp.tabs[sp.focus.min(1)] == active).map_or(guess, |sp| crate::split::guess(guess, sp));
         open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess(), crate::tab::default_page_theme())), renderer.clone(), tx.clone());
     }
     let sidebar_panel = sess.as_ref().map(|s| s.sidebar_panel.clone()).unwrap_or_default();
     let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
     let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
-    let (recent, recent_meta, folds, reading) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading)).unwrap_or_default();
-    let _ = BOOT.set(Boot { renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
+    let (recent, recent_meta, folds, reading, tab_layout, tab_groups) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading, s.tab_layout, s.tab_groups)).unwrap_or_default();
+    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
 }
 
 type Prerender = (Fit, Option<Restore>, [f32; 2], f32, PageTheme);

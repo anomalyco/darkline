@@ -92,7 +92,7 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
      * it; [rest]: the other files of a share, into the recent list as a phone's go; [scans]: a scan draft for it, its
      * pages added once it's open.
      */
-    fun open(uri: Uri, link: GoToRTarget? = null, rest: List<Uri> = emptyList(), scans: String? = null) {
+    fun open(uri: Uri, link: GoToRTarget? = null, rest: List<Uri> = emptyList(), scans: String? = null, group: Long? = null) {
         viewModelScope.launch {
             // The provider's name, a call to another process, off the main thread.
             val title = withContext(Dispatchers.IO) { displayName(getApplication(), recents, uri) }
@@ -100,6 +100,7 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
             remote = link
             send(Tabs.Event.Open(uri.toString(), title))
             remote = null
+            if (group != null) strip?.active?.let { send(Tabs.Event.SetGroup(it, group)) }
             active?.queue(rest)
             scans?.let { active?.addResumedScans(it, uri) }
         }
@@ -125,6 +126,24 @@ class ReaderTabs(app: Application) : AndroidViewModel(app) {
     fun move(id: Long, to: Int) = send(Tabs.Event.Move(id, to))
 
     fun mute(id: Long, muted: Boolean) = send(Tabs.Event.Mute(id, muted))
+
+    fun newGroup(id: Long, name: String, color: Int) = send(Tabs.Event.NewGroup(id, name, color))
+
+    fun setGroup(id: Long, group: Long?) = send(Tabs.Event.SetGroup(id, group))
+
+    fun editGroup(group: Long, name: String, color: Int, collapsed: Boolean) = send(Tabs.Event.EditGroup(group, name, color, collapsed))
+
+    fun ungroup(group: Long) = send(Tabs.Event.Ungroup(group))
+
+    fun closeGroup(group: Long) = send(Tabs.Event.CloseGroup(group))
+
+    fun moveGroup(group: Long, to: Int) = send(Tabs.Event.MoveGroup(group, to))
+
+    fun layout(vertical: Boolean, width: Float, pinned: Boolean) = send(Tabs.Event.Layout(vertical, width.coerceIn(180f, 420f), pinned))
+
+    fun toggleVertical() = strip?.layout?.let { layout(!it.vertical, it.width, it.pinned) }
+
+    fun togglePin() = strip?.layout?.let { layout(it.vertical, it.width, !it.pinned) }
 
     fun answer(choice: Tabs.Choice) {
         asking = null

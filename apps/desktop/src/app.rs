@@ -6,6 +6,7 @@ use crate::layout::{GAP, Layout};
 use crate::session::{self, SavedTab, Session};
 use crate::tab::{Fit, OutlineRow, SearchMsg, Tab};
 use crate::tiles::{self, Shown};
+use reader_core::tabs::{TabGroup, TabLayout};
 use reader_core::{CancelToken, Document, FindEvent, FindRequest, OutlineItem, PageRenderer, PageTheme, Query, SearchOptions, Selection, TextPos, TileKey};
 use rune::dirs::AppDirs;
 use rune::{TextEdit, Tx, Waker};
@@ -154,6 +155,9 @@ pub enum Opened {
 pub struct App {
     pub tabs: Vec<Tab>,
     pub active: usize,
+    /// The tab strip's layout and groups, kept with the session.
+    pub tab_layout: TabLayout,
+    pub tab_groups: Vec<TabGroup>,
     pub next_id: u64,
     pub renderer: Arc<PageRenderer>,
     pub landed: Arc<AtomicBool>,
@@ -205,6 +209,8 @@ pub struct App {
     pub released: bool,
     /// A tab being dragged in the tab strip.
     pub tab_drag: rune_kit::shell::TabDragState,
+    /// The vertical tab rail's own state (`rail.rs`).
+    pub rail: crate::rail::State,
     /// The active tab changed: scroll the tab strip to show it (on the next poll, which has a `Tx`).
     pub reveal_tab: bool,
     /// Files closed most recently, newest first: the empty window offers them.
@@ -406,6 +412,8 @@ pub fn init_with(headless: bool) -> App {
     let mut app = App {
         tabs: Vec::new(),
         active: 0,
+        tab_layout: TabLayout::default(),
+        tab_groups: Vec::new(),
         next_id: 1,
         renderer: boot.map(|b| b.renderer.clone()).unwrap_or_else(|| Arc::new(crate::background::page_renderer(RENDER_BUDGET))),
         landed: Arc::new(AtomicBool::new(false)),
@@ -449,6 +457,7 @@ pub fn init_with(headless: bool) -> App {
         deferred: Vec::new(),
         released: false,
         tab_drag: Default::default(),
+        rail: Default::default(),
         reveal_tab: true,
         edit: Default::default(),
         settings: Default::default(),
@@ -519,13 +528,16 @@ pub fn init_with(headless: bool) -> App {
         app.folds = b.folds.clone();
         app.reading_docs = b.reading.clone();
         (app.window, app.last_view) = (b.window, b.view.clone());
-        app.viewport = crate::boot::viewport_guess(b.sidebar);
+        app.viewport = crate::boot::viewport_guess(b.sidebar, b.tab_layout);
         app.canvas = app.viewport;
         app.scale = crate::boot::scale_guess();
+        app.tab_layout = b.tab_layout;
+        app.tab_groups = b.tab_groups.clone();
         for t in b.tabs.lock().unwrap().drain(..) {
             let mut tab = Tab::new(t.id, t.path.clone());
             tab.view.fit = t.fit;
             tab.view.restore = t.restore;
+            tab.group = t.group;
             app.next_id = app.next_id.max(t.id + 1);
             if !t.started {
                 app.deferred.push((t.id, t.path));
@@ -537,6 +549,7 @@ pub fn init_with(headless: bool) -> App {
             }
             app.tabs.push(tab);
         }
+        app.prune_tab_groups();
         app.active = b.active.min(app.tabs.len().saturating_sub(1));
         app.sync_two = b.sync_two;
         app.settings.restore(&b.settings_page);
@@ -559,6 +572,8 @@ pub fn init_with(headless: bool) -> App {
     if let Some(sess) = restored {
         app.sidebar = sess.sidebar;
         crate::edit::restore_panel(&mut app, &sess.sidebar_panel);
+        app.tab_layout = sess.tab_layout;
+        app.tab_groups = sess.tab_groups.clone();
         app.recent = sess.recent.clone();
         crate::recents::restore(&mut app, &sess.recent_meta);
         app.folds = sess.folds.clone();
@@ -570,8 +585,10 @@ pub fn init_with(headless: bool) -> App {
         app.last_view = sess.view.clone();
         for t in &sess.tabs {
             if t.path.exists() {
+                let group = t.group.filter(|g| app.tab_groups.iter().any(|x| x.id == *g));
                 let id = app.add_tab(t.path.clone());
                 let tab = app.tabs.last_mut().unwrap();
+                tab.group = group;
                 tab.view.fit = Fit::parse(&t.fit);
                 tab.view.restore = Some(t.restore());
                 if let Some(r) = &t.second {
@@ -582,6 +599,7 @@ pub fn init_with(headless: bool) -> App {
                 let _ = id;
             }
         }
+        app.prune_tab_groups();
         app.active = sess.active.min(app.tabs.len().saturating_sub(1));
         app.sync_two = sess.sync_two;
         app.settings.restore(&sess.settings_page);
@@ -1117,7 +1135,8 @@ impl App {
         if self.viewport[0] > 0.0 {
             return self.viewport;
         }
-        crate::chrome::viewport_in(crate::boot::window_size(), self.sidebar, self.edit.cr.on)
+        let (w, h) = crate::boot::window_size();
+        crate::chrome::viewport_in((w - crate::rail::reserved(self.tab_layout, w), h), self.sidebar, self.edit.cr.on)
     }
 
     /// The viewer resized or the display scale changed: keep fit modes fitting and the
@@ -1280,6 +1299,7 @@ impl App {
         crate::edit::sync_panel(self);
         tiles::let_go(self);
         tiles::sync(self);
+        self.prune_tab_groups();
         self.mark_dirty();
         if self.trace {
             let (lists, _) = reader_core::display_list_usage();
@@ -1287,15 +1307,53 @@ impl App {
         }
     }
 
-    /// The tab strip moved a tab from `from` to `to`; the active tab stays active.
+    /// Move tab `from` to `to`, taking the group of the tab it is dropped on; the active tab
+    /// stays active, and a group left empty goes.
     pub fn move_tab(&mut self, from: usize, to: usize) {
         if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
             return;
         }
-        let active = self.tabs[self.active].id;
+        let group = self.tabs[to].group;
+        self.raw_move_tab(from, to);
+        self.tabs[to].group = group;
+        self.prune_tab_groups();
+        self.mark_dirty();
+    }
+
+    /// Move tab `from` to `to` as it is, keeping its group and the split and active tabs;
+    /// nothing is pruned.
+    pub fn reorder_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        self.raw_move_tab(from, to);
+        self.mark_dirty();
+    }
+
+    fn raw_move_tab(&mut self, from: usize, to: usize) {
+        let active = self.tabs.get(self.active).map(|t| t.id);
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
-        self.active = self.tabs.iter().position(|t| t.id == active).unwrap_or(0);
+        if let Some(id) = active {
+            self.active = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+        }
+    }
+
+    /// Drop groups no tab belongs to, and forget a tab's group when its group is gone.
+    pub fn prune_tab_groups(&mut self) {
+        let live: HashSet<u64> = self.tab_groups.iter().map(|g| g.id).collect();
+        for tab in &mut self.tabs {
+            if tab.group.is_some_and(|g| !live.contains(&g)) {
+                tab.group = None;
+            }
+        }
+        let used: HashSet<u64> = self.tabs.iter().filter_map(|t| t.group).collect();
+        self.tab_groups.retain(|g| used.contains(&g.id));
+        self.rail.prune(&self.tabs, &self.tab_groups);
+    }
+
+    /// The tab layout or groups changed: keep them with the session.
+    pub fn mark_tabs_changed(&mut self) {
         self.mark_dirty();
     }
 
@@ -1315,7 +1373,7 @@ impl App {
             return;
         }
         if self.dirs.is_none() {
-            session::save_web_ui(self.sidebar, self.edit.preferred_panel.as_pref_str().into(), self.sync_two, self.settings.page_id());
+            session::save_web_ui(self.sidebar, self.edit.preferred_panel.as_pref_str().into(), self.sync_two, self.settings.page_id(), self.tab_layout);
             return;
         }
         if self.session_dirty.is_none() {
@@ -1348,7 +1406,7 @@ impl App {
                 (0, Some(r)) => r.per_row_locked,
                 _ => v.per_row_locked,
             };
-            SavedTab { path: path.to_path_buf(), page, page_offset, zoom: if zoom > 0.0 { zoom } else { 1.0 }, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, second: None }
+            SavedTab { path: path.to_path_buf(), page, page_offset, zoom: if zoom > 0.0 { zoom } else { 1.0 }, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
         };
         // Untitled documents live in the cache until saved: not brought back.
         let kept = || self.tabs.iter().filter(|t| !t.edit.untitled);
@@ -1358,13 +1416,15 @@ impl App {
             active,
             sidebar: self.sidebar,
             sidebar_panel: self.edit.preferred_panel.as_pref_str().into(),
+            tab_layout: self.tab_layout,
+            tab_groups: self.tab_groups.clone(),
             recent: self.recent.clone(),
             recent_meta: crate::recents::saved(self),
             folds: self.folds.clone(),
             reading: self.reading_docs.clone(),
             tabs: kept()
                 .map(|t| {
-                    let mut saved = SavedTab { second: t.second.as_ref().map(|v| Box::new(camera(v, &t.path))), ..camera(&t.view, &t.path) };
+                    let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(camera(v, &t.path))), ..camera(&t.view, &t.path) };
                     if let Some((page, offset)) = crate::reading::kept_place(t) {
                         (saved.page, saved.page_offset) = (page, offset);
                     }

@@ -4,8 +4,7 @@ use reader_ops::edit::journal::{self, Extra, Identity, Journal};
 use reader_ops::edit::{SaveOptions, open_engine, outline};
 
 /// Reload recovery keeps unsaved work in browser storage. These caps keep one document's base
-/// and journal bounded (the mobile view has one open document at a time); larger documents still
-/// edit and save normally, just without a recovery copy.
+/// and journal bounded; larger documents still edit and save normally, just without a recovery copy.
 const MAX_RECOVERY_BASE: usize = 32 << 20;
 const MAX_RECOVERY_JOURNAL: usize = 4 << 20;
 
@@ -106,6 +105,36 @@ impl MobileView {
         self.base.as_ref().map_or(0, Document::id)
     }
 
+    /// Whether any open document, active or background, has unsaved changes.
+    pub fn any_dirty(&self) -> bool {
+        self.dirty() || self.pages.iter().any(|p| p.state.as_ref().is_some_and(|st| Self::doc_dirty(st.edit.as_ref(), st.saved)))
+    }
+
+    /// A save that finished for the document with `key` and `revision`; stale saves are ignored.
+    pub fn ack_saved(&mut self, key: u64, revision: u64) -> bool {
+        if self.base.is_some() && self.document_key() == key {
+            if self.revision() != revision {
+                return false;
+            }
+            self.saved = revision;
+            self.remember_saved();
+            return true;
+        }
+        for slot in &mut self.pages {
+            let Some(st) = slot.state.as_mut() else { continue };
+            if st.base.as_ref().is_none_or(|base| base.id() != key) {
+                continue;
+            }
+            let mark = st.edit.as_ref().map_or(0, |e| e.state_mark());
+            if mark == revision {
+                st.saved = revision;
+                return true;
+            }
+            return false;
+        }
+        false
+    }
+
     /// Whether a host request writes a copy of this document (a save, not an export or a share).
     pub fn saving_request(&self, request: &Request) -> bool {
         match request {
@@ -129,13 +158,40 @@ impl MobileView {
         journal::allowed(edit) && !edit.history().iter().any(|o| matches!(o, Op::Redact { .. }))
     }
 
-    /// The original bytes to keep beside the journal, once per dirty session.
-    pub fn recovery_base(&self) -> Option<Vec<u8>> {
-        self.base.as_ref()?;
-        if !self.dirty() {
+    fn doc_dirty(edit: Option<&EditDoc>, saved: u64) -> bool {
+        edit.map_or(0, |e| e.state_mark()) != saved
+    }
+
+    fn stashed_for_key(&self, key: u64) -> Option<&Stashed> {
+        self.pages.iter().find_map(|p| {
+            let st = p.state.as_ref()?;
+            st.base.as_ref().filter(|base| base.id() == key).map(|_| st)
+        })
+    }
+
+    /// Every open document's key, edit revision and whether it has unsaved changes.
+    pub fn recovery_documents(&self) -> Vec<(u64, u64, bool)> {
+        let mut docs = Vec::new();
+        if self.base.is_some() {
+            docs.push((self.document_key(), self.revision(), self.dirty()));
+        }
+        for p in &self.pages {
+            if let Some(st) = &p.state
+                && let Some(base) = &st.base
+            {
+                let mark = st.edit.as_ref().map_or(0, |e| e.state_mark());
+                docs.push((base.id(), mark, mark != st.saved));
+            }
+        }
+        docs
+    }
+
+    fn recovery_base_of(base: Option<&Document>, edit: Option<&EditDoc>, saved: u64) -> Option<Vec<u8>> {
+        base?;
+        if !Self::doc_dirty(edit, saved) {
             return None;
         }
-        let edit = self.edit.as_ref()?;
+        let edit = edit?;
         if !Self::recovery_allowed(edit) {
             return None;
         }
@@ -143,14 +199,12 @@ impl MobileView {
         (data.len() <= MAX_RECOVERY_BASE).then(|| data.to_vec())
     }
 
-    /// The unsaved operations as a journal, encoded only when the host flushes after a quiet
-    /// period, never the whole PDF on each edit.
-    pub fn recovery_journal(&self) -> Option<Vec<u8>> {
-        self.base.as_ref()?;
-        if !self.dirty() {
+    fn recovery_journal_of(base: Option<&Document>, edit: Option<&EditDoc>, name: &str, saved: u64) -> Option<Vec<u8>> {
+        base?;
+        if !Self::doc_dirty(edit, saved) {
             return None;
         }
-        let edit = self.edit.as_ref()?;
+        let edit = edit?;
         if !Self::recovery_allowed(edit) {
             return None;
         }
@@ -158,9 +212,38 @@ impl MobileView {
         if data.len() > MAX_RECOVERY_BASE {
             return None;
         }
-        let file = Identity::from_bytes(std::path::Path::new(&self.name), data, 0);
+        let file = Identity::from_bytes(std::path::Path::new(name), data, 0);
         let bytes = Journal::of_edits(edit, file).encode();
         (bytes.len() <= MAX_RECOVERY_JOURNAL).then_some(bytes)
+    }
+
+    /// The original bytes to keep beside the journal, once per dirty session.
+    pub fn recovery_base(&self) -> Option<Vec<u8>> {
+        Self::recovery_base_of(self.base.as_ref(), self.edit.as_ref(), self.saved)
+    }
+
+    /// The unsaved operations as a journal, encoded only when the host flushes after a quiet
+    /// period, never the whole PDF on each edit.
+    pub fn recovery_journal(&self) -> Option<Vec<u8>> {
+        Self::recovery_journal_of(self.base.as_ref(), self.edit.as_ref(), &self.name, self.saved)
+    }
+
+    /// The recovery base and journal for any open document, active or background.
+    pub fn recovery_base_for(&self, key: u64) -> Option<Vec<u8>> {
+        if self.base.is_some() && self.document_key() == key {
+            return self.recovery_base();
+        }
+        let st = self.stashed_for_key(key)?;
+        Self::recovery_base_of(st.base.as_ref(), st.edit.as_ref(), st.saved)
+    }
+
+    pub fn recovery_journal_for(&self, key: u64) -> Option<(String, Vec<u8>)> {
+        if self.base.is_some() && self.document_key() == key {
+            return self.recovery_journal().map(|journal| (self.name.clone(), journal));
+        }
+        let st = self.stashed_for_key(key)?;
+        let journal = Self::recovery_journal_of(st.base.as_ref(), st.edit.as_ref(), &st.name, st.saved)?;
+        Some((st.name.clone(), journal))
     }
 
     /// Reopen a document from its recovery base with its journaled edits, unsaved.

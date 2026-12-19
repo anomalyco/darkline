@@ -14,9 +14,9 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let centered = sheets::sheet_centered(w,h);
-        let width = sheets::sheet_width(w,h,s.insets);
+        let width = sheets::sheet_width(w,h,s.view_insets());
         let x = left + (w - left - right - width) / 2.;
         let height = (h - top - bottom - 12.).clamp(1., 610.);
         let release = releases::current();
@@ -120,7 +120,7 @@ impl<H: Host> Ui<'_, H> {
         let bottom = if s.error.is_some() || s.progress.is_some() { 166. } else if s.doc.is_some() { 102. } else { 24. };
         let toast = row()
             .key("whats-new-toast")
-            .pin(Some((w - width) / 2.), None, None, Some(s.insets[2] + bottom))
+            .pin(Some((w - width) / 2.), None, None, Some(s.view_insets()[2] + bottom))
             .w(width)
             .min_h(56.)
             .center_y()

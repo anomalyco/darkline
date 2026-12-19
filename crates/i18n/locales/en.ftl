@@ -4735,3 +4735,60 @@ props-standards-tagged = tagged
 props-standards-not-tagged = not tagged
 # Repair pane: placeholder hint inside the Document title input.
 a11y-title-placeholder = Add a document title
+
+# All apps, tab layout and groups.
+switch-vertical-tabs = Switch to vertical tabs
+# All apps, tab layout and groups.
+switch-horizontal-tabs = Switch to horizontal tabs
+# All apps, tab layout and groups.
+collapse-tab-rail = Collapse vertical tab bar
+# All apps, tab layout and groups.
+expand-tab-rail = Expand vertical tab bar
+# All apps, tab layout and groups.
+tabs-on-top = Tabs on top
+# All apps, tab layout and groups.
+tabs-on-side = Tabs on the side
+# All apps, tab layout and groups.
+tab-position = Tab position
+# All apps, tab layout and groups.
+new-tab-group = New tab group
+# All apps, tab layout and groups.
+add-new-tab-group = Add to new tab group
+# All apps, tab layout and groups.
+add-to-group = Add to group
+# All apps, tab layout and groups.
+remove-from-group = Remove from group
+# All apps, tab layout and groups.
+collapse-tab-group = Collapse group
+# All apps, tab layout and groups.
+expand-tab-group = Expand group
+# All apps, tab layout and groups.
+rename-tab-group = Rename group…
+# All apps, tab layout and groups.
+change-group-color = Change color
+# All apps, tab layout and groups.
+ungroup-tabs = Ungroup
+# All apps, tab layout and groups.
+close-tab-group = Close group
+# All apps, tab layout and groups.
+open-in-group = Open in group
+# All apps, tab layout and groups.
+tab-group-name = Group name
+# All apps, tab layout and groups.
+resize-tab-rail = Resize vertical tab bar
+# All apps, tab group colour.
+group-teal = Teal
+# All apps, tab group colour.
+group-blue = Blue
+# All apps, tab group colour.
+group-purple = Purple
+# All apps, tab group colour.
+group-pink = Pink
+# All apps, tab group colour.
+group-red = Red
+# All apps, tab group colour.
+group-orange = Orange
+# All apps, tab group colour.
+group-yellow = Yellow
+# All apps, tab group colour.
+group-green = Green

@@ -67,7 +67,7 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [w, h] = s.viewport;
-        let [top, right, bottom, left] = s.insets;
+        let [top, right, bottom, left] = s.view_insets();
         let done = choice.multi || choice.editable;
         let rows = choice.options.len();
         let height_with = |list: f32| {

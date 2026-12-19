@@ -20,6 +20,12 @@ enum Title {
     Tab(u8),
     /// Theme colour n (0: Auto; `theme_color`).
     Colour(u8),
+    /// Switch the tab strip between the top and the side.
+    Vertical,
+    /// Collapse or expand the vertical tab rail.
+    TabRail,
+    /// Collapse or expand the current tab's group.
+    TabGroup,
 }
 
 /// What a build can do that another can't (Cargo.toml's features, and the browser). A command
@@ -108,6 +114,15 @@ pub struct Command {
 
 fn item(menu: &'static str, title: Msg, keys: Keys, action: fn(&mut App, &mut Tx)) -> Command {
     Command { keys, ..plain(menu, title, action) }
+}
+
+/// A command whose title changes with the window's state.
+fn dynamic(menu: &'static str, title: Title, action: fn(&mut App, &mut Tx)) -> Command {
+    Command { title, ..plain(menu, Msg::EMPTY, action) }
+}
+
+fn dynamic_item(menu: &'static str, title: Title, keys: Keys, action: fn(&mut App, &mut Tx)) -> Command {
+    Command { keys, ..dynamic(menu, title, action) }
 }
 
 fn plain(menu: &'static str, title: Msg, action: fn(&mut App, &mut Tx)) -> Command {
@@ -286,7 +301,22 @@ impl Command {
             Title::Msg(m) if m == msg::CHECK_FOR_UPDATES => crate::updater::view::menu_title(),
             // On a Google Drive file's tab in the browser, Save (Drive) and Download… (src/drive).
             Title::Msg(m) => drive_title(m).unwrap_or_else(|| m.text()),
+            Title::Vertical => msg::SWITCH_VERTICAL_TABS.text(),
+            Title::TabRail => msg::COLLAPSE_TAB_RAIL.text(),
+            Title::TabGroup => msg::COLLAPSE_TAB_GROUP.text(),
             Title::Tab(_) | Title::Colour(_) => "",
+        }
+    }
+    /// Its title in `s`: the tabs, rail and group commands say what picking them does now.
+    pub fn title_for(&self, s: &App) -> &'static str {
+        match self.title {
+            Title::Vertical if s.tab_layout.vertical => msg::SWITCH_HORIZONTAL_TABS.text(),
+            Title::Vertical => msg::SWITCH_VERTICAL_TABS.text(),
+            Title::TabRail if s.tab_layout.pinned => msg::COLLAPSE_TAB_RAIL.text(),
+            Title::TabRail => msg::EXPAND_TAB_RAIL.text(),
+            Title::TabGroup if current_group_collapsed(s) => msg::EXPAND_TAB_GROUP.text(),
+            Title::TabGroup => msg::COLLAPSE_TAB_GROUP.text(),
+            _ => self.title(),
         }
     }
     /// What Settings, the palette and tooltips call it, without the menu's ellipsis.
@@ -295,8 +325,16 @@ impl Command {
             (Some(l), _) => l.text().to_string(),
             (None, Title::Tab(n)) => t::show_tab_n(n),
             (None, Title::Colour(n)) => t::theme_colour_named(crate::theme_color::name(n.into())),
+            (None, Title::Vertical | Title::TabRail | Title::TabGroup) => self.title().trim_end_matches('…').trim_end().to_string(),
             // German sets a space before it ("Signieren …").
             (None, Title::Msg(_)) => self.title().trim_end_matches('…').trim_end().to_string(),
+        }
+    }
+    /// Its name in `s`, for titles that change with the window's state.
+    pub fn name_for(&self, s: &App) -> String {
+        match self.title {
+            Title::Vertical | Title::TabRail | Title::TabGroup if self.long.is_none() => self.title_for(s).trim_end_matches('…').trim_end().to_string(),
+            _ => self.name(),
         }
     }
     pub fn id(&self) -> &'static str {
@@ -401,6 +439,10 @@ impl Command {
     fn sub_(self, sub: Msg, long: Msg) -> Self {
         Self { sub: Some(sub), long: Some(long), ..self }
     }
+    /// In submenu `sub`, keeping its own name instead of the submenu's.
+    fn sub_only(self, sub: Msg) -> Self {
+        Self { sub: Some(sub), ..self }
+    }
     fn needs(self, needs: Needs) -> Self {
         Self { needs: Some(needs), ..self }
     }
@@ -425,6 +467,7 @@ pub fn all() -> &'static [Command] {
                 (Some((id, _)), _, _) => id,
                 (None, Some(sub), Title::Msg(m)) => Box::leak(slug(&format!("{} {}", sub.english(), m.english())).into_boxed_str()),
                 (None, None, Title::Msg(m)) => Box::leak(slug(m.english()).into_boxed_str()),
+                (_, _, Title::Vertical | Title::TabRail | Title::TabGroup) => unreachable!("dynamic commands name their ids"),
                 (_, _, Title::Tab(n)) => Box::leak(format!("show-tab-{n}").into_boxed_str()),
                 (_, _, Title::Colour(n)) => Box::leak(format!("theme-colour-{}", crate::theme_color::id(n.into())).into_boxed_str()),
             };
@@ -625,6 +668,17 @@ fn on_pages(s: &App) -> bool {
 /// A line's scroll by the arrows.
 const LINE: f32 = 48.0;
 
+/// The active tab's group id, when that group exists.
+fn current_group(s: &App) -> Option<u64> {
+    let group = s.tab()?.group?;
+    s.tab_groups.iter().any(|g| g.id == group).then_some(group)
+}
+
+/// Whether the active tab's group is collapsed.
+fn current_group_collapsed(s: &App) -> bool {
+    current_group(s).and_then(|id| s.tab_groups.iter().find(|g| g.id == id)).is_some_and(|g| g.collapsed)
+}
+
 fn table() -> Vec<Command> {
     use Layer::*;
     #[allow(unused_mut)]
@@ -811,6 +865,35 @@ fn table() -> Vec<Command> {
         plain("View", msg::CUSTOMIZE_TOOLBAR, |s, _| crate::tools::customize(s)).when(has_document),
         // VS Code's chord first (the one shown), then ⌘K (Ctrl+K), as web apps and SumatraPDF.
         item("View", msg::ALL_COMMANDS, same("mod+shift+p, mod+k"), crate::palette::open).always_(),
+        separator("View"),
+        // Tab strip position and tab groups. The titles of the toggles follow the window's state
+        // (`title_for`), so the menu and the palette always say what picking one does now.
+        dynamic_item("View", Title::Vertical, same("mod+shift+v"), |s, _| crate::groups::toggle_vertical(s)).id_("toggle-vertical-tabs").sub_only(msg::TABS),
+        dynamic("View", Title::TabRail, |s, _| crate::groups::toggle_pin(s)).id_("toggle-tab-rail").sub_only(msg::TABS).when(|s| s.tab_layout.vertical),
+        plain("View", msg::NEW_TAB_GROUP, |s, _| {
+            if let Some(id) = s.tab().map(|t| t.id) {
+                crate::groups::new_group(s, id);
+            }
+        })
+        .id_("new-tab-group")
+        .sub_only(msg::TABS)
+        .when(|s| s.tab().is_some()),
+        dynamic("View", Title::TabGroup, |s, _| {
+            if let Some(group) = current_group(s) {
+                crate::groups::toggle_group(s, group);
+            }
+        })
+        .id_("toggle-tab-group")
+        .sub_only(msg::TABS)
+        .when(|s| current_group(s).is_some()),
+        plain("View", msg::REMOVE_FROM_GROUP, |s, _| {
+            if let Some(id) = s.tab().map(|t| t.id) {
+                crate::groups::set_group(s, id, None);
+            }
+        })
+        .id_("remove-from-group")
+        .sub_only(msg::TABS)
+        .when(|s| s.tab().is_some_and(|t| t.group.is_some())),
         separator("View"),
         item("View", msg::TOGGLE_SPLIT_VIEW, per("mod+alt+n", "shift+alt+n", "shift+alt+n"), |s, _| crate::split::toggle(s)).tool("split-view", &ic::SPLIT).sub_(msg::SPLIT_VIEW, msg::SPLIT_VIEW),
         plain("View", msg::SYNC_SCROLLING, |s, _| crate::split::toggle_sync(s)).sub_(msg::SPLIT_VIEW, msg::SYNC_SCROLLING).when(crate::split::two),

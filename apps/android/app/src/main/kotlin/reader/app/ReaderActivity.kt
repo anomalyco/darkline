@@ -42,11 +42,14 @@ class ReaderActivity : ComponentActivity() {
     private val phone: ReaderModel by viewModels()
     private val tabs: ReaderTabs by viewModels()
     private val model: ReaderModel? get() = if (tabbed) tabs.active else phone
-    // + and Ctrl+T: a document in a new tab, kept across restarts as a pick is.
+    // + and Ctrl+T: a document in a new tab, kept across restarts as a pick is. Open in group sends it to that group.
+    private var intoGroup: Long? = null
     private val pickTab = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let {
             keepAccess(contentResolver, it)
-            tabs.open(it)
+            val group = intoGroup
+            intoGroup = null
+            tabs.open(it, group = group)
         }
     }
     private var drawn = false
@@ -106,7 +109,7 @@ class ReaderActivity : ComponentActivity() {
         if (!tabs.begin(restore = saved != null, uris, scans = if (saved == null) scanned(intent) else null)) return finish()
         setContent {
             ReaderTheme {
-                TabbedReader(tabs, onNew = ::pickNew, onEmpty = ::leaveToHome) { m, strip ->
+                TabbedReader(tabs, onNew = ::pickNew, onOpenInGroup = ::pickInto, onEmpty = ::leaveToHome) { m, strip, rail ->
                     ReaderScreen(
                         model = m,
                         onBack = { tabs.back(::leaveToHome) },
@@ -119,6 +122,10 @@ class ReaderActivity : ComponentActivity() {
                         keys = keys,
                         interceptBack = true,
                         strip = strip,
+                        rail = rail,
+                        tabLayout = tabs.strip?.takeIf { it.tabs.size >= 2 }?.layout,
+                        onToggleVertical = { tabs.toggleVertical() },
+                        onTogglePin = { tabs.togglePin() },
                         onClose = { tabs.back(::leaveToHome) },
                     )
                 }
@@ -126,7 +133,15 @@ class ReaderActivity : ComponentActivity() {
         }
     }
 
-    private fun pickNew() = pickTab.launch(FileNames.OPEN_PDF_MIME_TYPES)
+    private fun pickNew() {
+        intoGroup = null
+        pickTab.launch(FileNames.OPEN_PDF_MIME_TYPES)
+    }
+
+    private fun pickInto(group: Long) {
+        intoGroup = group
+        pickTab.launch(FileNames.OPEN_PDF_MIME_TYPES)
+    }
 
     /** Settings ▸ Keep the screen on: read beside the opening, the flag set once it's known. */
     private fun keepScreenOn() = thread(name = "keep screen on") {

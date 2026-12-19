@@ -33,7 +33,7 @@ pub(super) struct Recents {
     list: Vec<RecentFile>,
     // The local copy also lets the embedded view work with browser storage disabled.
     cache: HashMap<String, Document>,
-    active: Option<String>,
+    pub(super) active: Option<String>,
     changes: VecDeque<RecentChange>,
     last_write: u64,
     cleared: bool,
