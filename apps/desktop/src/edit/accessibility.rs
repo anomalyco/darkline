@@ -12,7 +12,7 @@ use reader_i18n::t;
 use reader_ops::edit::accessibility::{
     AccessibilityRepairSpec, FigureAltFix, FigureFix, is_weak_alt, validate_bcp47,
 };
-use reader_ops::edit::{Op, OpResult};
+use reader_ops::edit::{Op, OpResult, PageGeom};
 use reader_ops::inspect::{
     CheckSection, CheckStatus, FigureMissingAlt, Inspector, StandardCheck, StandardsReport,
 };
@@ -78,6 +78,13 @@ struct CheckMsg {
     result: Result<Checked, String>,
 }
 
+struct PendingRepair {
+    key: (u64, u64),
+    before_fails: usize,
+    before_fail_ids: HashSet<String>,
+    figure_fixes: usize,
+}
+
 pub struct State {
     pub open: bool,
     pub pane: Pane,
@@ -90,10 +97,13 @@ pub struct State {
     /// Check ids whose instances are expanded.
     pub expanded: HashSet<String>,
     show_all: HashSet<String>,
-    /// After a repair: how many checks failed before it, which rows flipped, and whether Undo ran.
+    /// After a repair: the `(tab id, state_mark)` it produced, how many checks failed before it,
+    /// which rows flipped, and whether Undo ran.
+    pub repaired_key: Option<(u64, u64)>,
     pub before_fails: Option<usize>,
     pub fixed_ids: HashSet<String>,
     pub undone_banner: bool,
+    pending_repair: Option<PendingRepair>,
     /// Repair draft, kept for the active tab while its dialog is closed and reopened.
     pub auto_fix: bool,
     pub what_changes_open: bool,
@@ -123,9 +133,11 @@ impl Default for State {
             job_key: None,
             expanded: HashSet::new(),
             show_all: HashSet::new(),
+            repaired_key: None,
             before_fails: None,
             fixed_ids: HashSet::new(),
             undone_banner: false,
+            pending_repair: None,
             auto_fix: true,
             what_changes_open: false,
             title: TextEdit::default(),
@@ -246,7 +258,7 @@ fn run_check(
     if cancel.is_cancelled() {
         return Err("cancelled".to_string());
     }
-    let crops = render_crops(doc, &report.figures_missing_alt, cancel);
+    let crops = render_crops(doc, &insp, &report.figures_missing_alt, cancel);
     Ok(Checked { report, crops })
 }
 
@@ -259,10 +271,48 @@ fn crop_pixels(c: CropData) -> (Pixels, f32, f32) {
     (Pixels::from_rgba(c.width, c.height, c.rgba), w, h)
 }
 
+/// Transform a PDF user-space BBox into displayed page space via `PageGeom::to_page`,
+/// handling `/Rotate` and non-zero `CropBox` / `MediaBox` origins.
+fn bbox_to_page(insp: &Inspector, page: usize, bbox: [f32; 4]) -> Option<[f32; 4]> {
+    let [bx0, by0, bx1, by1] = bbox;
+    if !bx0.is_finite() || !by0.is_finite() || !bx1.is_finite() || !by1.is_finite() {
+        return None;
+    }
+    let facts = insp.page_facts(page).ok()?;
+    let geom = PageGeom {
+        media: facts.media_box.map(f64::from),
+        crop: facts.crop_box.map(f64::from),
+        rotate: facts.rotation.rem_euclid(360) / 90 * 90,
+    };
+    let to_page = geom.to_page();
+    let corners = [
+        (f64::from(bx0), f64::from(by0)),
+        (f64::from(bx1), f64::from(by0)),
+        (f64::from(bx1), f64::from(by1)),
+        (f64::from(bx0), f64::from(by1)),
+    ];
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for (cx, cy) in corners {
+        let p = to_page * kurbo::Point::new(cx, cy);
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return None;
+        }
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    Some([x0 as f32, y0 as f32, x1 as f32, y1 as f32])
+}
+
 /// Render each missing figure's page crop (or its whole page without a usable box) on white
 /// paper, long side at most 144 px.
 fn render_crops(
     doc: &Document,
+    insp: &Inspector,
     figures: &[FigureMissingAlt],
     cancel: &CancelToken,
 ) -> HashMap<String, CropData> {
@@ -275,25 +325,20 @@ fn render_crops(
         if page >= doc.page_count() {
             continue;
         }
-        let size = doc.page_size(page).ok();
+        let size = doc
+            .page_size(page)
+            .ok()
+            .filter(|sz| sz.w.is_finite() && sz.h.is_finite() && sz.w >= 2.0 && sz.h >= 2.0);
         let mut rendered = None;
-        if let Some([bx0, by0, bx1, by1]) = f.bbox {
-            let (mut x0, mut x1) = (bx0.min(bx1), bx0.max(bx1));
-            let (by0, by1) = (by0.min(by1), by0.max(by1));
-            let (mut y0, mut y1) = (by0, by1);
-            // Layout BBox is in PDF user space (bottom-left); the renderer's region is top-left.
-            if let Some(sz) = size {
-                let ph = sz.h;
-                let (ny0, ny1) = (ph - y1, ph - y0);
-                y0 = ny0;
-                y1 = ny1;
-            }
-            if let Some(sz) = size {
-                x0 = x0.clamp(0.0, sz.w - 1.0);
-                x1 = x1.clamp(x0 + 1.0, sz.w);
-                y0 = y0.clamp(0.0, sz.h - 1.0);
-                y1 = y1.clamp(y0 + 1.0, sz.h);
-            }
+        if let (Some(bbox), Some(sz)) = (f.bbox, size)
+            && let Some([mut x0, mut y0, mut x1, mut y1]) = bbox_to_page(insp, page, bbox)
+        {
+            let max_x0 = (sz.w - 1.0).max(0.0);
+            let max_y0 = (sz.h - 1.0).max(0.0);
+            x0 = x0.clamp(0.0, max_x0);
+            x1 = x1.clamp((x0 + 1.0).min(sz.w), sz.w);
+            y0 = y0.clamp(0.0, max_y0);
+            y1 = y1.clamp((y0 + 1.0).min(sz.h), sz.h);
             let (rw, rh) = ((x1 - x0).max(4.0), (y1 - y0).max(4.0));
             let scale = (CROP_PX / rw.max(rh)).clamp(0.05, 8.0);
             let px = |v: f32| (v * scale).round().max(0.0) as u32;
@@ -325,50 +370,24 @@ fn render_crops(
     out
 }
 
-/// Recompute the report on the calling thread (after a repair or undo) and keep the cache fresh.
-fn recompute_sync(s: &mut App) -> Option<StandardsReport> {
-    let key = current_key(s)?;
-    let tab = s.tab()?;
-    let doc = tab.doc.clone()?;
-    let path = tab.path.clone();
-    let pw = super::document::password(&path);
-    let insp = inspector_for(&doc, &path, pw.as_deref()).ok()?;
-    let report = insp.standards(&CancelToken::new()).ok().flatten()?;
-    let keys: HashSet<String> = report.figures_missing_alt.iter().map(figure_key).collect();
-    let old: HashMap<String, (Pixels, f32, f32)> = s
-        .edit
-        .a11y
-        .figure_crops
-        .iter()
-        .filter(|(k, _)| keys.contains(*k))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let missing: Vec<FigureMissingAlt> = report
-        .figures_missing_alt
-        .iter()
-        .filter(|f| !old.contains_key(&figure_key(f)))
-        .cloned()
-        .collect();
-    let rendered = render_crops(&doc, &missing, &CancelToken::new());
-    {
-        let st = &mut s.edit.a11y;
-        st.cached = Some((key.0, key.1, report.clone()));
-        st.check_failed = false;
-        st.checking_pages = 0;
+/// Clear post-repair UI markers as soon as the active tab or its edit state mark moves away from
+/// the repaired state (for example via global Cmd+Z / Ctrl+Z or another edit).
+fn clear_stale_repair(s: &mut App) -> bool {
+    let key = current_key(s);
+    let st = &mut s.edit.a11y;
+    if st.repaired_key.is_some() && key != st.repaired_key {
+        st.repaired_key = None;
+        st.before_fails = None;
+        st.fixed_ids.clear();
+        st.done_pill = None;
+        return true;
     }
-    sync_draft(s);
-    {
-        let st = &mut s.edit.a11y;
-        st.figure_crops = old;
-        for (k, c) in rendered {
-            st.figure_crops.insert(k, crop_pixels(c));
-        }
-    }
-    Some(report)
+    false
 }
 
 /// Keep the repair draft for the active tab and align it with the current report's figures.
 fn sync_draft(s: &mut App) {
+    clear_stale_repair(s);
     let Some(key) = current_key(s) else { return };
     let Some((id, mark, report)) = s.edit.a11y.cached.clone() else { return };
     if (id, mark) != key {
@@ -380,16 +399,23 @@ fn sync_draft(s: &mut App) {
         st.auto_fix = true;
         st.what_changes_open = false;
         st.title = TextEdit::new(report.doc_title.clone().unwrap_or_default());
-        st.lang = TextEdit::new(report.catalog_lang.clone().unwrap_or_default());
+        let valid_lang = report
+            .catalog_lang
+            .as_deref()
+            .filter(|l| validate_bcp47(l.trim()))
+            .unwrap_or_default();
+        st.lang = TextEdit::new(valid_lang);
         st.figure_alts.clear();
         st.figure_decorative.clear();
         st.figure_crops.clear();
         st.error = None;
         st.expanded.clear();
         st.show_all.clear();
+        st.repaired_key = None;
         st.before_fails = None;
         st.fixed_ids.clear();
         st.undone_banner = false;
+        st.pending_repair = None;
     } else {
         if st.title.text.is_empty()
             && let Some(title) = &report.doc_title
@@ -397,9 +423,12 @@ fn sync_draft(s: &mut App) {
             st.title = TextEdit::new(title.clone());
         }
         if st.lang.text.is_empty()
-            && let Some(lang) = &report.catalog_lang
+            && let Some(lang) = report
+                .catalog_lang
+                .as_deref()
+                .filter(|l| validate_bcp47(l.trim()))
         {
-            st.lang = TextEdit::new(lang.clone());
+            st.lang = TextEdit::new(lang);
         }
     }
     let keys: HashSet<String> = report.figures_missing_alt.iter().map(figure_key).collect();
@@ -413,7 +442,7 @@ fn sync_draft(s: &mut App) {
 
 /// Poll the background check, its result and expiring hint pills. True when the view changed.
 pub fn poll(s: &mut App) -> bool {
-    let mut changed = false;
+    let mut changed = clear_stale_repair(s);
     let mut msgs = Vec::new();
     if let Some(rx) = &s.edit.a11y.rx {
         while let Ok(msg) = rx.try_recv() {
@@ -437,6 +466,47 @@ pub fn poll(s: &mut App) -> bool {
                 if current_key(s) == Some(msg.key) {
                     let keys: HashSet<String> =
                         checked.report.figures_missing_alt.iter().map(figure_key).collect();
+                    let pending = s
+                        .edit
+                        .a11y
+                        .pending_repair
+                        .take()
+                        .filter(|p| p.key == msg.key);
+                    if let Some(p) = pending {
+                        let fixed_ids: HashSet<String> = p
+                            .before_fail_ids
+                            .into_iter()
+                            .filter(|id| {
+                                checked
+                                    .report
+                                    .checks
+                                    .iter()
+                                    .find(|c| &c.id == id)
+                                    .is_some_and(|c| c.status == CheckStatus::Pass)
+                            })
+                            .collect();
+                        let remaining = checked.report.fail_count;
+                        let fixed = fixed_ids
+                            .len()
+                            .max(p.before_fails.saturating_sub(remaining));
+                        let pill_count = if fixed == 0 && p.figure_fixes > 0 {
+                            p.figure_fixes
+                        } else {
+                            fixed
+                        };
+                        let st = &mut s.edit.a11y;
+                        st.repaired_key = Some(msg.key);
+                        // Avoid "Fixed 0 of 1 failing checks. 1 still fail." on partial figure
+                        // fixes (e.g. 1 of 2 figures given alt text while figures-alt stays Fail).
+                        st.before_fails = if !fixed_ids.is_empty() || remaining < p.before_fails {
+                            Some(p.before_fails)
+                        } else {
+                            None
+                        };
+                        st.fixed_ids = fixed_ids;
+                        st.undone_banner = false;
+                        st.done_pill = Some((t::a11y_repaired(pill_count as u64), Instant::now()));
+                    }
                     {
                         let st = &mut s.edit.a11y;
                         st.check_failed = false;
@@ -453,7 +523,9 @@ pub fn poll(s: &mut App) -> bool {
             Err(e) => {
                 tracing::warn!("accessibility check failed: {e}");
                 if current_key(s) == Some(msg.key) {
-                    s.edit.a11y.check_failed = true;
+                    let st = &mut s.edit.a11y;
+                    st.pending_repair = None;
+                    st.check_failed = true;
                 }
             }
         }
@@ -524,13 +596,39 @@ fn section_title(section: CheckSection) -> &'static str {
     }
 }
 
-fn claim_text(report: &StandardsReport) -> Option<String> {
-    report
-        .claims
-        .pdfua
-        .as_deref()
-        .or(report.claims.pdfa.as_deref())
-        .map(str::to_string)
+/// Claim text and scoped failure count for the Findings banner. PDF/A-*B and PDF/A-*U files do
+/// not require PDF/UA tagging, so only PDF/A-relevant check failures are attributed to them.
+fn claim_banner_fails(report: &StandardsReport) -> Option<(usize, String)> {
+    if let Some(ua) = report.claims.pdfua.as_deref() {
+        return Some((report.fail_count, ua.to_string()));
+    }
+    let a = report.claims.pdfa.as_deref()?;
+    let label = if a.starts_with("PDF/A") {
+        a.to_string()
+    } else {
+        format!("PDF/A-{a}")
+    };
+    if a.ends_with('A') || a.ends_with('a') {
+        return Some((report.fail_count, label));
+    }
+    let check_unicode = a.ends_with('U') || a.ends_with('u');
+    let xmp_required_for_pdfa = !report.claims.xmp_present || report.doc_title.is_some();
+    let pdfa_fails = report
+        .checks
+        .iter()
+        .filter(|c| {
+            c.status == CheckStatus::Fail
+                && (matches!(
+                    c.id.as_str(),
+                    "output-intent"
+                        | "fonts-embedded"
+                        | "pdfa-no-encryption"
+                        | "pdfa-no-javascript"
+                ) || (xmp_required_for_pdfa && c.id == "xmp-metadata")
+                    || (check_unicode && c.id == "fonts-tounicode"))
+        })
+        .count();
+    (pdfa_fails > 0).then_some((pdfa_fails, label))
 }
 
 fn title_needed(report: &StandardsReport) -> bool {
@@ -564,7 +662,7 @@ fn auto_check_count(report: &StandardsReport, enabled: bool) -> usize {
         .iter()
         .filter(|c| {
             c.auto_fixable
-                && matches!(c.status, CheckStatus::Fail | CheckStatus::Warn)
+                && c.status == CheckStatus::Fail
                 && (title || c.id != "xmp-metadata")
         })
         .count()
@@ -596,6 +694,7 @@ fn auto_changes(report: &StandardsReport) -> Vec<String> {
     if !report.has_struct_tree {
         out.push(t::a11y_chg_build_tree().to_string());
     } else if report.orphan_mcid_count > 0
+        || matches!(status_of(report, "parent-tree"), Some(CheckStatus::Fail))
         || report.untagged_text_runs > 0
         || report.untagged_artifact_ops > 0
         || report.skipped_heading_count > 0
@@ -718,25 +817,41 @@ fn jump_to(s: &mut App, page: usize, item: String) {
     ));
 }
 
+fn lang_input_invalid(st: &State, report: &StandardsReport) -> bool {
+    if !lang_needed(report) {
+        return false;
+    }
+    let tag = st.lang.text.trim();
+    !tag.is_empty() && !validate_bcp47(tag)
+}
+
 fn undo_repair(s: &mut App) {
-    if !super::can_undo(s) {
+    if clear_stale_repair(s) || !super::can_undo(s) {
         return;
     }
     super::undo(s);
-    let _ = recompute_sync(s);
-    let st = &mut s.edit.a11y;
-    st.before_fails = None;
-    st.fixed_ids.clear();
-    st.undone_banner = true;
-    st.done_pill = None;
-    st.jump_pill = None;
-    st.error = None;
+    {
+        let st = &mut s.edit.a11y;
+        if let Some(old) = st.cancel.take() {
+            old.cancel();
+        }
+        st.rx = None;
+        st.job_key = None;
+        st.pending_repair = None;
+        st.repaired_key = None;
+        st.before_fails = None;
+        st.fixed_ids.clear();
+        st.undone_banner = true;
+        st.done_pill = None;
+        st.jump_pill = None;
+        st.error = None;
+    }
+    ensure_cached(s);
 }
 
 fn apply(s: &mut App) {
     let Some(report) = cached_report(s).cloned() else { return };
-    if !report.accessibility_permitted {
-        s.edit.a11y.error = Some(t::a11y_perms_blocked().to_string());
+    if !report.modify_permitted || lang_input_invalid(&s.edit.a11y, &report) {
         return;
     }
     let (auto_fix, title_text, lang_text) = {
@@ -753,26 +868,16 @@ fn apply(s: &mut App) {
         spec_title = Some(title_text);
     }
     if lang_needed(&report) && !lang_text.is_empty() {
-        if !validate_bcp47(&lang_text) {
-            s.edit.a11y.error = None;
-            return;
-        }
         spec_lang = Some(lang_text);
     }
     let mut figures = Vec::new();
-    for (pos, f) in report.figures_missing_alt.iter().enumerate() {
+    for f in &report.figures_missing_alt {
         let key = figure_key(f);
-        let local_index = report
-            .figures_missing_alt
-            .iter()
-            .take(pos)
-            .filter(|x| x.page == f.page)
-            .count();
         let page = f.page.saturating_sub(1);
         if s.edit.a11y.figure_decorative.contains(&key) {
             figures.push(FigureFix {
                 page,
-                index: local_index,
+                index: f.index,
                 elem_ref: f.elem_ref.clone(),
                 fix: FigureAltFix::Decorative,
             });
@@ -781,7 +886,7 @@ fn apply(s: &mut App) {
             if !alt.is_empty() {
                 figures.push(FigureFix {
                     page,
-                    index: local_index,
+                    index: f.index,
                     elem_ref: f.elem_ref.clone(),
                     fix: FigureAltFix::Text(alt),
                 });
@@ -791,13 +896,21 @@ fn apply(s: &mut App) {
     if !auto_fix && spec_title.is_none() && spec_lang.is_none() && figures.is_empty() {
         return;
     }
-    let before_fails = report.fail_count;
-    let before_ids: HashSet<String> = report
+    let mut before_fail_ids: HashSet<String> = report
         .checks
         .iter()
-        .filter(|c| matches!(c.status, CheckStatus::Fail | CheckStatus::Warn))
+        .filter(|c| c.status == CheckStatus::Fail)
         .map(|c| c.id.clone())
         .collect();
+    // If the user explicitly filled guided Language while document-language was Warn (partial
+    // element coverage), include it so its Warn -> Pass flip counts cleanly.
+    let lang_warn_guided = spec_lang.is_some()
+        && matches!(status_of(&report, "document-language"), Some(CheckStatus::Warn));
+    if lang_warn_guided {
+        before_fail_ids.insert("document-language".to_string());
+    }
+    let before_fails = report.fail_count + usize::from(lang_warn_guided);
+    let figure_fixes = figures.len();
     let spec = AccessibilityRepairSpec {
         auto_fix,
         title: spec_title,
@@ -806,35 +919,30 @@ fn apply(s: &mut App) {
     };
     match super::apply(s, Op::RepairAccessibility { spec }) {
         Some(OpResult::Count(_)) | Some(_) => {
-            let new_report = recompute_sync(s);
-            let fixed_ids: HashSet<String> = match &new_report {
-                Some(new_rep) => before_ids
-                    .into_iter()
-                    .filter(|id| {
-                        new_rep
-                            .checks
-                            .iter()
-                            .find(|c| &c.id == id)
-                            .is_some_and(|c| c.status == CheckStatus::Pass)
-                    })
-                    .collect(),
-                None => HashSet::new(),
-            };
-            let remaining = new_report.as_ref().map_or(0, |r| r.fail_count);
-            let fixed = fixed_ids
-                .len()
-                .max(before_fails.saturating_sub(remaining));
-            let st = &mut s.edit.a11y;
-            st.before_fails = Some(before_fails);
-            st.fixed_ids = fixed_ids;
-            st.undone_banner = false;
-            st.pane = Pane::Findings;
-            st.error = None;
-            st.jump_pill = None;
-            st.done_pill = Some((t::a11y_repaired(fixed as u64), Instant::now()));
-            if new_report.is_none() {
-                ensure_cached(s);
+            let new_key = current_key(s);
+            {
+                let st = &mut s.edit.a11y;
+                if let Some(old) = st.cancel.take() {
+                    old.cancel();
+                }
+                st.rx = None;
+                st.job_key = None;
+                st.repaired_key = None;
+                st.before_fails = None;
+                st.fixed_ids.clear();
+                st.undone_banner = false;
+                st.pane = Pane::Findings;
+                st.error = None;
+                st.jump_pill = None;
+                st.done_pill = None;
+                st.pending_repair = new_key.map(|key| PendingRepair {
+                    key,
+                    before_fails,
+                    before_fail_ids,
+                    figure_fixes,
+                });
             }
+            ensure_cached(s);
         }
         None => {
             let st = &mut s.edit.a11y;
@@ -938,7 +1046,11 @@ fn check_row(
     show_all: bool,
 ) -> El {
     let c = &k.c;
-    let fixed = s.edit.a11y.fixed_ids.contains(&check.id);
+    let repaired_here =
+        s.edit.a11y.repaired_key.is_some() && s.edit.a11y.repaired_key == current_key(s);
+    let fixed = repaired_here
+        && check.status == CheckStatus::Pass
+        && s.edit.a11y.fixed_ids.contains(&check.id);
     let has_instances = !check.instances.is_empty();
     let id = check.id.clone();
     let mut line = row()
@@ -1154,16 +1266,20 @@ fn pane_head(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
     match st.pane {
         Pane::Findings => {
             if let Some(rep) = report {
+                let repaired_here =
+                    st.repaired_key.is_some() && st.repaired_key == current_key(s);
                 if let Some(before) = st.before_fails
+                    && repaired_here
                     && !st.undone_banner
                 {
                     let fixed = st.fixed_ids.len();
+                    let effective_before = before.max(fixed + rep.fail_count);
                     let words = if rep.fail_count == 0 {
                         t::a11y_head_repaired_all(fixed as u64)
                     } else {
                         t::a11y_head_repaired(
                             fixed as u64,
-                            before as u64,
+                            effective_before as u64,
                             rep.fail_count as u64,
                         )
                     };
@@ -1194,9 +1310,9 @@ fn pane_head(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                             .min_w(0.0),
                     );
                 } else if rep.fail_count > 0 {
-                    let words = match claim_text(rep) {
-                        Some(claim) => {
-                            t::a11y_head_claim_fails(rep.fail_count as u64, claim)
+                    let words = match claim_banner_fails(rep) {
+                        Some((claim_fails, claim)) => {
+                            t::a11y_head_claim_fails(claim_fails as u64, claim)
                         }
                         None => t::a11y_head_fails(
                             rep.fail_count as u64,
@@ -1386,7 +1502,7 @@ fn repair_empty_state(k: &Kit) -> El {
 fn figure_row(s: &App, k: &Kit, f: &FigureMissingAlt, key: &str, alt_edit: &TextEdit) -> El {
     let c = &k.c;
     let st = &s.edit.a11y;
-    let label = t::a11y_figure_label(f.page as u64, f.index as u64);
+    let label = t::a11y_figure_label(f.page as u64, f.display_index.max(1) as u64);
     let decorative = st.figure_decorative.contains(key);
     let alt_text = alt_edit.text.trim().to_string();
     let mut tile = el()
@@ -1486,7 +1602,12 @@ fn figure_row(s: &App, k: &Kit, f: &FigureMissingAlt, key: &str, alt_edit: &Text
         .child(field)
         .child(dec);
 
-    let weak = !decorative && !alt_text.is_empty() && is_weak_alt(&alt_text, "");
+    let filename = s
+        .tab()
+        .and_then(|t| t.path.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let weak = !decorative && !alt_text.is_empty() && is_weak_alt(&alt_text, filename);
     let warning_row = row()
         .key(format!("a11y-weak-{key}"))
         .w_full()
@@ -1543,7 +1664,7 @@ fn repair_body(s: &App, k: &Kit, report: Option<&StandardsReport>, body_h: f32) 
                     chrome::inline_error("a11y-repair-error", err.clone(), k).w_full(),
                 );
             }
-            if !rep.accessibility_permitted {
+            if !rep.modify_permitted {
                 body = body.child(
                     chrome::inline_error(
                         "a11y-perms-blocked",
@@ -1553,9 +1674,11 @@ fn repair_body(s: &App, k: &Kit, report: Option<&StandardsReport>, body_h: f32) 
                     .w_full(),
                 );
             }
-            let signed = s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|e| {
-                reader_ops::edit::forms::certification(&e.doc).is_some() || e.doc.signatures() > 0
-            });
+            let signed = rep.signed
+                || s.tab().and_then(|t| t.edit.editor.as_ref()).is_some_and(|e| {
+                    reader_ops::edit::forms::certification(&e.doc).is_some()
+                        || e.doc.signatures() > 0
+                });
             if signed {
                 body = body.child(
                     text(t::a11y_repair_signed_warn())
@@ -1798,6 +1921,7 @@ fn footer(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                     )
                     .child(close_button(k))
             } else {
+                let disabled = !rep.modify_permitted || lang_input_invalid(st, rep);
                 let w = apply_width(k, count);
                 actions(k)
                     .child(
@@ -1810,6 +1934,7 @@ fn footer(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                     .child(
                         Button::new(t::a11y_apply(count as u64))
                             .variant(ButtonVariant::Submit)
+                            .disabled(disabled)
                             .on_press(|s: &mut App, _tx: &mut Tx| apply(s))
                             .build(k)
                             .key("a11y-apply")
@@ -1934,7 +2059,9 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     }
     let st = &s.edit.a11y;
     let now = Instant::now();
-    if let Some((msg, at)) = &st.done_pill
+    let repaired_here = st.repaired_key.is_some() && st.repaired_key == current_key(s);
+    if repaired_here
+        && let Some((msg, at)) = &st.done_pill
         && now < *at + PILL_LIFE
     {
         let undo = Button::new(t::undo())

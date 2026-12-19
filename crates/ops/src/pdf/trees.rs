@@ -29,28 +29,33 @@ fn limits(first: Obj, last: Obj) -> Obj {
     Obj::Array(vec![first, last])
 }
 
-fn leaf_names(entries: &[(Vec<u8>, Obj)]) -> Dict {
+fn leaf_names(entries: &[(Vec<u8>, Obj)], with_limits: bool) -> Dict {
     let mut d = Dict::new();
     let names: Vec<Obj> = entries.iter().flat_map(|(k, v)| [Obj::Str(k.clone()), v.clone()]).collect();
     d.set("Names", Obj::Array(names));
-    if let (Some((first, _)), Some((last, _))) = (entries.first(), entries.last()) {
+    if with_limits
+        && let (Some((first, _)), Some((last, _))) = (entries.first(), entries.last())
+    {
         d.set("Limits", limits(Obj::Str(first.clone()), Obj::Str(last.clone())));
     }
     d
 }
 
-fn leaf_numbers(entries: &[(i64, Obj)]) -> Dict {
+fn leaf_numbers(entries: &[(i64, Obj)], with_limits: bool) -> Dict {
     let mut d = Dict::new();
     let nums: Vec<Obj> = entries.iter().flat_map(|(k, v)| [Obj::Int(*k), v.clone()]).collect();
     d.set("Nums", Obj::Array(nums));
-    if let (Some((first, _)), Some((last, _))) = (entries.first(), entries.last()) {
+    if with_limits
+        && let (Some((first, _)), Some((last, _))) = (entries.first(), entries.last())
+    {
         d.set("Limits", limits(Obj::Int(*first), Obj::Int(*last)));
     }
     d
 }
 
-/// A sorted name tree of `entries` (the last of the same key wins): one leaf when there are up to
-/// 64, else leaves under parents, each with /Limits over the keys it holds.
+/// A sorted name tree of `entries` (the last of the same key wins): one root node when there are
+/// up to 64, else intermediate/leaf nodes under a root. Per ISO 32000-1 Table 36, /Limits is
+/// written only on intermediate and leaf nodes, never on the root.
 pub fn write_name_tree(d: &mut EditDoc, entries: Vec<(Vec<u8>, Obj)>) -> Ref {
     build_name_tree(entries, &mut |o| d.add(o))
 }
@@ -59,9 +64,9 @@ pub fn write_name_tree(d: &mut EditDoc, entries: Vec<(Vec<u8>, Obj)>) -> Ref {
 pub fn build_name_tree(entries: Vec<(Vec<u8>, Obj)>, add: &mut dyn FnMut(Obj) -> Ref) -> Ref {
     let entries = sorted_name(entries);
     if entries.len() <= LEAF {
-        return add(Obj::Dict(leaf_names(&entries)));
+        return add(Obj::Dict(leaf_names(&entries, false)));
     }
-    let mut refs: Vec<Ref> = entries.chunks(LEAF).map(|c| add(Obj::Dict(leaf_names(c)))).collect();
+    let mut refs: Vec<Ref> = entries.chunks(LEAF).map(|c| add(Obj::Dict(leaf_names(c, true)))).collect();
     let mut bounds: Vec<(Vec<u8>, Vec<u8>)> = entries.chunks(LEAF).map(|c| (c[0].0.clone(), c[c.len() - 1].0.clone())).collect();
     while refs.len() > LEAF {
         let mut next_refs = Vec::new();
@@ -76,13 +81,14 @@ pub fn build_name_tree(entries: Vec<(Vec<u8>, Obj)>, add: &mut dyn FnMut(Obj) ->
         refs = next_refs;
         bounds = next_bounds;
     }
+    // Root node omits /Limits (ISO 32000-1 7.9.6 Table 36).
     let mut root = Dict::new();
     root.set("Kids", Obj::Array(refs.iter().map(|r| Obj::Ref(*r)).collect()));
-    root.set("Limits", limits(Obj::Str(bounds[0].0.clone()), Obj::Str(bounds[bounds.len() - 1].1.clone())));
     add(Obj::Dict(root))
 }
 
 /// A sorted number tree of `entries` (the last of the same key wins), shaped as [`write_name_tree`].
+/// Per ISO 32000-1 Table 37, /Limits is written only on intermediate and leaf nodes, never on the root.
 pub fn write_number_tree(d: &mut EditDoc, entries: Vec<(i64, Obj)>) -> Ref {
     build_number_tree(entries, &mut |o| d.add(o))
 }
@@ -91,9 +97,9 @@ pub fn write_number_tree(d: &mut EditDoc, entries: Vec<(i64, Obj)>) -> Ref {
 pub fn build_number_tree(entries: Vec<(i64, Obj)>, add: &mut dyn FnMut(Obj) -> Ref) -> Ref {
     let entries = sorted_number(entries);
     if entries.len() <= LEAF {
-        return add(Obj::Dict(leaf_numbers(&entries)));
+        return add(Obj::Dict(leaf_numbers(&entries, false)));
     }
-    let mut refs: Vec<Ref> = entries.chunks(LEAF).map(|c| add(Obj::Dict(leaf_numbers(c)))).collect();
+    let mut refs: Vec<Ref> = entries.chunks(LEAF).map(|c| add(Obj::Dict(leaf_numbers(c, true)))).collect();
     let mut bounds: Vec<(i64, i64)> = entries.chunks(LEAF).map(|c| (c[0].0, c[c.len() - 1].0)).collect();
     while refs.len() > LEAF {
         let mut next_refs = Vec::new();
@@ -108,9 +114,9 @@ pub fn build_number_tree(entries: Vec<(i64, Obj)>, add: &mut dyn FnMut(Obj) -> R
         refs = next_refs;
         bounds = next_bounds;
     }
+    // Root node omits /Limits (ISO 32000-1 7.9.7 Table 37).
     let mut root = Dict::new();
     root.set("Kids", Obj::Array(refs.iter().map(|r| Obj::Ref(*r)).collect()));
-    root.set("Limits", limits(Obj::Int(bounds[0].0), Obj::Int(bounds[bounds.len() - 1].1)));
     add(Obj::Dict(root))
 }
 

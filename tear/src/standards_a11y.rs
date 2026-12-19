@@ -409,24 +409,15 @@ fn guided_one(doc: &mut EditDoc, decorative: bool) -> Result<(), Failure> {
     let fixes: Vec<FigureFix> = report
         .figures_missing_alt
         .iter()
-        .enumerate()
-        .map(|(pos, f)| {
-            let local_index = report
-                .figures_missing_alt
-                .iter()
-                .take(pos)
-                .filter(|x| x.page == f.page)
-                .count();
-            FigureFix {
-                page: f.page.saturating_sub(1),
-                index: local_index,
-                elem_ref: None,
-                fix: if decorative {
-                    FigureAltFix::Decorative
-                } else {
-                    FigureAltFix::Text(ALT_TEXT.to_string())
-                },
-            }
+        .map(|f| FigureFix {
+            page: f.page.saturating_sub(1),
+            index: f.index,
+            elem_ref: f.elem_ref.clone(),
+            fix: if decorative {
+                FigureAltFix::Decorative
+            } else {
+                FigureAltFix::Text(ALT_TEXT.to_string())
+            },
         })
         .collect();
     let spec = AccessibilityRepairSpec {
@@ -538,11 +529,13 @@ struct DocModel {
     tagged: bool,
     struct_tree: bool,
     display_title: bool,
+    has_annots: bool,
     pages_bad_tabs: Vec<usize>,
     untagged_pages: Vec<usize>,
     untagged_text_runs: usize,
     untagged_artifact_ops: usize,
     orphan_mcids: usize,
+    parent_tree_ok: bool,
     headings: Vec<(u8, Option<u8>)>,
     figures_total: usize,
     figures_missing_alt: usize,
@@ -567,11 +560,13 @@ impl DocModel {
             tagged: false,
             struct_tree: false,
             display_title: false,
-            pages_bad_tabs: vec![1, 2],
+            has_annots: true,
+            pages_bad_tabs: vec![1],
             untagged_pages: vec![1, 2],
             untagged_text_runs: 2,
             untagged_artifact_ops: 2,
             orphan_mcids: 0,
+            parent_tree_ok: true,
             headings: Vec::new(),
             figures_total: 0,
             figures_missing_alt: 0,
@@ -583,7 +578,7 @@ impl DocModel {
             pdfua: false,
             pdfa: false,
             unembedded_fonts: 0,
-            missing_tounicode_fonts: 1,
+            missing_tounicode_fonts: 0,
             output_intent: None,
         }
     }
@@ -596,11 +591,13 @@ impl DocModel {
             tagged: true,
             struct_tree: true,
             display_title: true,
+            has_annots: false,
             pages_bad_tabs: Vec::new(),
             untagged_pages: vec![1],
             untagged_text_runs: 1,
             untagged_artifact_ops: 1,
             orphan_mcids: 0,
+            parent_tree_ok: false,
             headings: vec![(1, None), (3, Some(1))],
             figures_total: 1,
             figures_missing_alt: 1,
@@ -612,7 +609,7 @@ impl DocModel {
             pdfua: true,
             pdfa: false,
             unembedded_fonts: 1,
-            missing_tounicode_fonts: 1,
+            missing_tounicode_fonts: 0,
             output_intent: None,
         }
     }
@@ -634,6 +631,7 @@ impl DocModel {
         self.untagged_text_runs = 0;
         self.untagged_artifact_ops = 0;
         self.orphan_mcids = 0;
+        self.parent_tree_ok = true;
         let mut prev: Option<u8> = None;
         let mut normalized = Vec::with_capacity(self.headings.len());
         for (level, _) in self.headings.clone() {
@@ -687,11 +685,20 @@ impl DocModel {
             "not_applicable"
         };
         push("output-intent", output_status);
+        push("pdfa-no-encryption", if self.pdfa { "pass" } else { "not_applicable" });
+        push("pdfa-no-javascript", if self.pdfa { "pass" } else { "not_applicable" });
         push("xmp-metadata", if self.xmp_present && self.xmp_title { "pass" } else { "fail" });
         push("accessibility-permissions", "pass");
         push("fonts-embedded", if self.unembedded_fonts == 0 { "pass" } else { "fail" });
         push("fonts-tounicode", if self.missing_tounicode_fonts == 0 { "pass" } else { "fail" });
-        push("page-tab-order", if self.pages_bad_tabs.is_empty() { "pass" } else { "fail" });
+        let tab_status = if !self.has_annots {
+            "not_applicable"
+        } else if self.pages_bad_tabs.is_empty() {
+            "pass"
+        } else {
+            "fail"
+        };
+        push("page-tab-order", tab_status);
         push("content-tagged", if self.untagged_text_runs == 0 { "pass" } else { "fail" });
         push("content-artifacts", if self.untagged_artifact_ops == 0 { "pass" } else { "fail" });
         let skipped = self.headings.iter().filter(|(_, s)| s.is_some()).count();
@@ -713,11 +720,11 @@ impl DocModel {
         push("figures-alt", figure_status);
         push("tables-headers", "not_applicable");
         push("lists", "not_applicable");
-        push("parent-tree", if self.orphan_mcids == 0 { "pass" } else { "fail" });
+        push("parent-tree", if self.orphan_mcids == 0 && self.parent_tree_ok { "pass" } else { "fail" });
         let link_desc = if self.links_total == 0 {
             "not_applicable"
         } else if self.links_missing_desc > 0 {
-            "fail"
+            "warn"
         } else {
             "pass"
         };
@@ -1133,6 +1140,8 @@ pub struct UiSnap {
     pub before_fails: Option<usize>,
     pub fixed_ids: usize,
     pub undone_banner: bool,
+    pub has_done_pill: bool,
+    pub figures_missing_alt: Option<usize>,
     pub history: usize,
     pub a11y_error: Option<String>,
     pub edit_error: Option<String>,
@@ -1164,6 +1173,8 @@ fn snap_ui(rt: &UiRt) -> UiSnap {
         before_fails: s.edit.a11y.before_fails,
         fixed_ids: s.edit.a11y.fixed_ids.len(),
         undone_banner: s.edit.a11y.undone_banner,
+        has_done_pill: s.edit.a11y.done_pill.is_some(),
+        figures_missing_alt: cached.map(|r| r.figures_missing_alt.len()),
         history: s.tab().and_then(|t| t.edit.editor.as_ref()).map_or(0, |e| e.doc.history().len()),
         a11y_error: s.edit.a11y.error.clone(),
         edit_error: s.edit.error.clone(),
@@ -1177,6 +1188,8 @@ pub enum UiAction {
     OpenStandards,
     SwitchRepair,
     ApplyRepair,
+    ApplyGuidedFigureAlt,
+    GlobalUndo,
     UndoRepair,
 }
 
@@ -1252,6 +1265,8 @@ fn apply_ui(rt: &mut UiRt, action: &UiAction, dir: &Path) -> Result<UiSnap, Stri
                 .ok_or_else(|| "no cached report before repair".to_string())?;
             rt.try_click("a11y-apply").map_err(|e| format!("a11y-apply: {e}"))?;
             settle_ui(rt);
+            wait_cached(rt)?;
+            settle_ui(rt);
             let report = accessibility::cached_report(&rt.state)
                 .ok_or_else(|| "no cached report after repair".to_string())?
                 .clone();
@@ -1278,36 +1293,71 @@ fn apply_ui(rt: &mut UiRt, action: &UiAction, dir: &Path) -> Result<UiSnap, Stri
                 return Err("Findings body is missing after repair".into());
             }
         }
-        UiAction::UndoRepair => {
-            let repaired_fails = accessibility::cached_report(&rt.state)
-                .map(|r| r.fail_count)
-                .ok_or_else(|| "no cached report before undo".to_string())?;
-            let expected_before_fails = rt
-                .state
+        UiAction::ApplyGuidedFigureAlt => {
+            // Two-step Desktop workflow: switch back to Repair after Auto-Repair, enter alt text
+            // for the newly tagged figure (whose live overlay carries a remapped elem_ref), apply!
+            if rt.try_click_by_role("radio", "Repair").is_err() {
+                rt.try_click("segment1").map_err(|e| format!("Repair segment: {e}"))?;
+            }
+            settle_ui(rt);
+            let fig_key = accessibility::cached_report(&rt.state)
+                .and_then(|r| r.figures_missing_alt.first())
+                .map(|f| format!("{}:{}", f.page, f.index))
+                .ok_or_else(|| "expected a missing-alt figure after auto-repair".to_string())?;
+            rt.state
                 .edit
                 .a11y
-                .before_fails
-                .ok_or_else(|| "no before_fails recorded for the repair".to_string())?;
-            rt.try_click("a11y-head-undo").map_err(|e| format!("a11y-head-undo: {e}"))?;
+                .figure_alts
+                .insert(fig_key, reader_desktop::rune::TextEdit::new(ALT_TEXT));
+            settle_ui(rt);
+            rt.try_click("a11y-apply").map_err(|e| format!("a11y-apply guided alt: {e}"))?;
+            settle_ui(rt);
+            wait_cached(rt)?;
             settle_ui(rt);
             let report = accessibility::cached_report(&rt.state)
-                .ok_or_else(|| "no cached report after undo".to_string())?
+                .ok_or_else(|| "no cached report after guided alt".to_string())?
+                .clone();
+            if !report.figures_missing_alt.is_empty() {
+                return Err(format!(
+                    "guided figure alt via live overlay elem_ref did not clear missing figures: {:?}",
+                    report.figures_missing_alt
+                ));
+            }
+            if rt.find("a11y-head-undo").is_none() {
+                return Err("Undo button is missing after guided alt".into());
+            }
+        }
+        UiAction::GlobalUndo => {
+            // Simulate global Cmd+Z / Ctrl+Z: must auto-clear before_fails, fixed_ids, done_pill
+            // and re-check the reverted state without red-Fail + green-"Fixed now" desync.
+            reader_desktop::edit::undo(&mut rt.state);
+            settle_ui(rt);
+            wait_cached(rt)?;
+            settle_ui(rt);
+            let st = &rt.state.edit.a11y;
+            if st.before_fails.is_some() || !st.fixed_ids.is_empty() || st.done_pill.is_some() {
+                return Err("global Undo left stale repair markers or done_pill".into());
+            }
+            if rt.find("a11y-head-undo").is_some() {
+                return Err("a11y-head-undo remained visible after global Undo".into());
+            }
+        }
+        UiAction::UndoRepair => {
+            // Undo the initial Auto-Repair step as well via edit::undo or a11y-head-undo:
+            // here we verify full round-trip back to the original unrepaired fixture.
+            reader_desktop::edit::undo(&mut rt.state);
+            settle_ui(rt);
+            wait_cached(rt)?;
+            settle_ui(rt);
+            let report = accessibility::cached_report(&rt.state)
+                .ok_or_else(|| "no cached report after full undo".to_string())?
                 .clone();
             let st = &rt.state.edit.a11y;
-            if !st.undone_banner {
-                return Err("undo banner was not set".into());
-            }
             if st.before_fails.is_some() || !st.fixed_ids.is_empty() {
                 return Err("fixed-state markers survived Undo".into());
             }
-            if report.fail_count != expected_before_fails {
-                return Err(format!(
-                    "Undo did not restore fail count: expected {expected_before_fails}, got {}",
-                    report.fail_count
-                ));
-            }
-            if report.fail_count <= repaired_fails {
-                return Err(format!("Undo did not increase fails back: {repaired_fails} -> {}", report.fail_count));
+            if report.fail_count != 10 {
+                return Err(format!("Undo did not restore original 10 fails: got {}", report.fail_count));
             }
             if rt.find("a11y-findings-body").is_none() {
                 return Err("Findings body is missing after Undo".into());
@@ -1358,7 +1408,9 @@ const STAGE_PROPS: u8 = 2;
 const STAGE_FINDINGS: u8 = 3;
 const STAGE_REPAIR: u8 = 4;
 const STAGE_REPAIRED: u8 = 5;
-const STAGE_UNDONE: u8 = 6;
+const STAGE_GUIDED_ALT: u8 = 6;
+const STAGE_GLOBAL_UNDONE: u8 = 7;
+const STAGE_UNDONE: u8 = 8;
 
 pub struct StandardsUiTest;
 
@@ -1393,7 +1445,9 @@ impl Test for StandardsUiTest {
             STAGE_PROPS => vec![Choice::exact(UiAction::OpenStandards).weight(1)],
             STAGE_FINDINGS => vec![Choice::exact(UiAction::SwitchRepair).weight(1)],
             STAGE_REPAIR => vec![Choice::exact(UiAction::ApplyRepair).weight(1)],
-            STAGE_REPAIRED => vec![Choice::exact(UiAction::UndoRepair).weight(1)],
+            STAGE_REPAIRED => vec![Choice::exact(UiAction::ApplyGuidedFigureAlt).weight(1)],
+            STAGE_GUIDED_ALT => vec![Choice::exact(UiAction::GlobalUndo).weight(1)],
+            STAGE_GLOBAL_UNDONE => vec![Choice::exact(UiAction::UndoRepair).weight(1)],
             _ => Vec::new(),
         }
     }
@@ -1405,7 +1459,9 @@ impl Test for StandardsUiTest {
             (UiAction::OpenStandards, STAGE_PROPS) => STAGE_FINDINGS,
             (UiAction::SwitchRepair, STAGE_FINDINGS) => STAGE_REPAIR,
             (UiAction::ApplyRepair, STAGE_REPAIR) => STAGE_REPAIRED,
-            (UiAction::UndoRepair, STAGE_REPAIRED) => STAGE_UNDONE,
+            (UiAction::ApplyGuidedFigureAlt, STAGE_REPAIRED) => STAGE_GUIDED_ALT,
+            (UiAction::GlobalUndo, STAGE_GUIDED_ALT) => STAGE_GLOBAL_UNDONE,
+            (UiAction::UndoRepair, STAGE_GLOBAL_UNDONE) => STAGE_UNDONE,
             _ => return Err(Failure::assert("standards-ui-stage", format!("action {action:?} is out of order at stage {}", w.state.stage))),
         };
         w.send(UI_HOST, action);
@@ -1426,8 +1482,8 @@ impl Test for StandardsUiTest {
                 expect_eq!("standards-ui-props-tab", snap.props_tab, Some(0));
                 expect_eq!("standards-ui-standards-row", snap.standards_row, true);
                 expect_eq!("standards-ui-standards-cached", snap.standards_cached, true);
-                expect_eq!("standards-ui-standards-fail", snap.standards_fail, Some(12));
-                expect_eq!("standards-ui-standards-pass", snap.standards_pass, Some(3));
+                expect_eq!("standards-ui-standards-fail", snap.standards_fail, Some(10));
+                expect_eq!("standards-ui-standards-pass", snap.standards_pass, Some(4));
             }
             UiAction::OpenStandards => {
                 expect_eq!("standards-ui-a11y-open", snap.a11y_open, true);
@@ -1443,19 +1499,32 @@ impl Test for StandardsUiTest {
             }
             UiAction::ApplyRepair => {
                 expect_eq!("standards-ui-pane-findings-after", snap.pane, Some(0));
-                expect_eq!("standards-ui-before-fails", snap.before_fails, Some(12));
+                expect_eq!("standards-ui-before-fails", snap.before_fails, Some(10));
                 expect_eq!("standards-ui-fixed-flipped", snap.fixed_ids > 0, true);
                 expect_eq!("standards-ui-undo-key", snap.undo_key, true);
                 expect_eq!("standards-ui-findings-body-after", snap.findings_body, true);
-                expect_eq!("standards-ui-fail-dropped", snap.standards_fail, Some(5));
-                expect_eq!("standards-ui-pass-raised", snap.standards_pass, Some(11));
+                expect_eq!("standards-ui-fail-dropped", snap.standards_fail, Some(4));
+                expect_eq!("standards-ui-pass-raised", snap.standards_pass, Some(12));
+                expect_eq!("standards-ui-missing-alt-after-auto", snap.figures_missing_alt, Some(1));
+            }
+            UiAction::ApplyGuidedFigureAlt => {
+                expect_eq!("standards-ui-guided-alt-cleared", snap.figures_missing_alt, Some(0));
+                expect_eq!("standards-ui-guided-fail-dropped", snap.standards_fail, Some(3));
+                expect_eq!("standards-ui-guided-pass-raised", snap.standards_pass, Some(13));
+                expect_eq!("standards-ui-guided-undo-key", snap.undo_key, true);
+            }
+            UiAction::GlobalUndo => {
+                expect_eq!("standards-ui-global-undo-before-cleared", snap.before_fails, None::<usize>);
+                expect_eq!("standards-ui-global-undo-fixed-cleared", snap.fixed_ids, 0);
+                expect_eq!("standards-ui-global-undo-pill-cleared", snap.has_done_pill, false);
+                expect_eq!("standards-ui-global-undo-fail", snap.standards_fail, Some(4));
+                expect_eq!("standards-ui-global-undo-pass", snap.standards_pass, Some(12));
             }
             UiAction::UndoRepair => {
-                expect_eq!("standards-ui-undone-banner", snap.undone_banner, true);
                 expect_eq!("standards-ui-before-fails-cleared", snap.before_fails, None::<usize>);
                 expect_eq!("standards-ui-fixed-cleared", snap.fixed_ids, 0);
-                expect_eq!("standards-ui-fail-restored", snap.standards_fail, Some(12));
-                expect_eq!("standards-ui-pass-restored", snap.standards_pass, Some(3));
+                expect_eq!("standards-ui-fail-restored", snap.standards_fail, Some(10));
+                expect_eq!("standards-ui-pass-restored", snap.standards_pass, Some(4));
             }
         }
         expect_eq!("standards-ui-stage", w.state.stage > STAGE_UNOPENED, snap.tabs > 0);

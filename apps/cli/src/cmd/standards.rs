@@ -8,11 +8,9 @@ use crate::input::Input;
 use crate::out::{Fail, line, print_json};
 use clap::Args;
 use reader_core::CancelToken;
-use reader_ops::Bytes;
 use reader_ops::edit::accessibility::{AccessibilityRepairSpec, FigureAltFix, FigureFix};
-use reader_ops::edit::{Op, OpResult, SaveMode, SaveOptions};
+use reader_ops::edit::{Op, OpResult, SaveOptions};
 use reader_ops::inspect::{Inspector, StandardsReport};
-use std::sync::Arc;
 
 #[derive(Args, Debug)]
 pub struct StandardsArgs {
@@ -137,11 +135,23 @@ fn counts(r: &StandardsReport) -> serde_json::Value {
     })
 }
 
-fn standards_of_bytes(bytes: Arc<Bytes>, password: Option<&str>) -> Result<StandardsReport, Fail> {
-    let insp = Inspector::open(bytes, password).map_err(Fail::from)?;
+fn standards_of_overlay(
+    input: &Input,
+    doc: &reader_ops::edit::EditDoc,
+) -> Result<StandardsReport, Fail> {
+    let base = input.doc()?;
+    let overlaid = if doc.has_overlay() {
+        let overlay = doc.overlay().map_err(Fail::from).map_err(|e| e.file(&input.name))?;
+        base.with_overlay(overlay).map_err(Fail::from).map_err(|e| e.file(&input.name))?
+    } else {
+        base.clone()
+    };
+    let insp = Inspector::from_document(&overlaid)
+        .ok_or_else(|| Fail::new("inspect", 1, "cannot inspect edited document").file(&input.name))?;
     insp.standards(&CancelToken::new())
-        .map_err(Fail::from)?
-        .ok_or_else(|| Fail::new("cancelled", 6, "the standards check was cancelled"))
+        .map_err(Fail::from)
+        .and_then(|r| r.ok_or_else(|| Fail::new("cancelled", 6, "the standards check was cancelled")))
+        .map_err(|e| e.file(&input.name))
 }
 
 pub fn repair(a: &AccessibilityRepairArgs, g: &Global) -> Result<(), Fail> {
@@ -162,10 +172,7 @@ pub fn repair(a: &AccessibilityRepairArgs, g: &Global) -> Result<(), Fail> {
             OpResult::Count(n) => n,
             _ => 0,
         };
-        let mut saved = Vec::new();
-        let opts = SaveOptions { mode: SaveMode::Rewrite, encrypt: None, ..Default::default() };
-        doc.save_to(&mut saved, &opts).map_err(Fail::from).map_err(|e| e.file(&input.name))?;
-        let after = standards_of_bytes(Arc::new(Bytes::Owned(saved)), None).map_err(|e| e.file(&input.name))?;
+        let after = standards_of_overlay(input, doc)?;
         let details = serde_json::json!({
             "applied": applied,
             "auto_fix": spec.auto_fix,

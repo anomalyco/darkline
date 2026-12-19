@@ -1793,11 +1793,17 @@ fn info_tab(s: &App, k: &Kit) -> El {
     }
     let (standards_text, standards_faint) = match super::accessibility::cached_report(s) {
         Some(rep) => {
-            let claim = rep
-                .claims
-                .pdfua
+            let claim_label = rep.claims.pdfua.clone().or_else(|| {
+                rep.claims.pdfa.as_deref().map(|a| {
+                    if a.starts_with("PDF/A") {
+                        a.to_string()
+                    } else {
+                        format!("PDF/A-{a}")
+                    }
+                })
+            });
+            let claim = claim_label
                 .as_deref()
-                .or(rep.claims.pdfa.as_deref())
                 .map(t::a11y_claimed)
                 .unwrap_or_else(|| t::props_standards_none_claimed().to_string());
             let tagged = if rep.tagged_marked && rep.has_struct_tree {

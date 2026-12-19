@@ -1,23 +1,27 @@
 //! Standards conformance claims and accessibility checks.
 //!
-//! One pass over the catalog, the structure tree, the fonts and each page's content stream.
-//! Nothing is fixed here: the report says what was measured and what a person still has to
-//! review.
+//! One pass over the catalog, the structure tree, the parent tree, the fonts and each page's
+//! content stream (including Form XObjects). Nothing is fixed here: the report says what was
+//! measured and what a person still has to review.
 
 use super::{Inspector, id_str, name, text};
+use crate::edit::accessibility::validate_bcp47;
 use crate::util::{decode_text, r2};
+use hayro_interpret::hayro_syntax::content::TypedIter;
 use hayro_interpret::hayro_syntax::content::ops::TypedInstruction;
 use hayro_interpret::hayro_syntax::object::{
-    Array, Dict, MaybeRef, Name, Object, ObjectIdentifier,
+    Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream, String as PdfString,
 };
+use hayro_interpret::hayro_syntax::page::Resources;
 use hayro_interpret::hayro_syntax::xref::XRef;
 use hayro_interpret::hayro_syntax::{Pdf, PdfVersion};
 use reader_core::CancelToken;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_ELEMENTS: usize = 1_000_000;
 const MAX_DEPTH: usize = 64;
+const MAX_FORM_DEPTH: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -69,8 +73,12 @@ pub struct StandardCheck {
 
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema)]
 pub struct FigureMissingAlt {
+    /// 1-based page number (0 when unknown).
     pub page: usize,
+    /// 0-based ordinal among all figures on `page` (matching `FigureFix.index` and `collect_figures`).
     pub index: usize,
+    /// 1-based ordinal among all figures on `page` (for display and CLI `--alt PAGE:INDEX`).
+    pub display_index: usize,
     pub bbox: Option<[f32; 4]>,
     pub elem_ref: Option<String>,
     pub label: String,
@@ -109,6 +117,8 @@ pub struct StandardsReport {
     pub lang_coverage_pct: u8,
     pub output_intent: Option<String>,
     pub accessibility_permitted: bool,
+    pub modify_permitted: bool,
+    pub signed: bool,
     pub unembedded_fonts: usize,
     pub missing_tounicode_fonts: usize,
     pub pages_bad_tabs: Vec<usize>,
@@ -138,22 +148,42 @@ struct Mc {
     mcid: Option<i32>,
 }
 
+enum ParentTreeEntry {
+    Array(Vec<Option<ObjectIdentifier>>),
+    Elem(ObjectIdentifier),
+}
+
 #[derive(Default)]
 struct Walked {
     role_counts: BTreeMap<String, usize>,
     headings: Vec<HeadingInfo>,
     skipped_heading_count: usize,
+    has_generic_h: bool,
+    has_numbered_h: bool,
     figures_total: usize,
     figures_missing_alt: Vec<FigureMissingAlt>,
     tables_total: usize,
     tables_without_th: usize,
     table_bad_pages: Vec<usize>,
     lists_total: usize,
+    list_issues: Vec<CheckInstance>,
     mcid_refs: HashSet<(usize, i32)>,
+    mcid_owners: HashMap<(usize, i32), HashSet<ObjectIdentifier>>,
+    stm_mcid_refs: HashSet<(ObjectIdentifier, i32)>,
+    stm_mcid_owners: HashMap<(ObjectIdentifier, i32), HashSet<ObjectIdentifier>>,
+    heading_mcids: HashMap<(usize, i32), Vec<usize>>,
     linked_objs: HashSet<ObjectIdentifier>,
+    objr_owners: HashMap<ObjectIdentifier, HashSet<ObjectIdentifier>>,
+    link_alt_objs: HashSet<ObjectIdentifier>,
     lang_elems: usize,
     lang_covered: usize,
     cancelled: bool,
+}
+
+struct ElemFrame {
+    id: Option<ObjectIdentifier>,
+    role: String,
+    has_alt: bool,
 }
 
 struct Walker<'a, 'p> {
@@ -165,9 +195,40 @@ struct Walker<'a, 'p> {
     nodes: usize,
     prev_heading: Option<u8>,
     table_stack: Vec<(Option<usize>, bool)>,
+    elem_stack: Vec<ElemFrame>,
+    heading_stack: Vec<usize>,
+    page_figure_counts: HashMap<usize, usize>,
 }
 
 impl<'a, 'p> Walker<'a, 'p> {
+    fn check_cancel_or_limit(&mut self, cancel: &CancelToken) -> bool {
+        self.nodes += 1;
+        if self.nodes.is_multiple_of(1024) && cancel.is_cancelled() {
+            self.out.cancelled = true;
+            return true;
+        }
+        self.out.cancelled || self.nodes > MAX_ELEMENTS
+    }
+
+    fn current_elem_id(&self) -> Option<ObjectIdentifier> {
+        self.elem_stack.last().and_then(|f| f.id)
+    }
+
+    fn record_page_mcid(&mut self, pg: usize, m: i32) {
+        self.out.mcid_refs.insert((pg, m));
+        if let Some(eid) = self.current_elem_id() {
+            self.out.mcid_owners.entry((pg, m)).or_default().insert(eid);
+        }
+        if !self.heading_stack.is_empty() {
+            let list = self.out.heading_mcids.entry((pg, m)).or_default();
+            for &h_idx in &self.heading_stack {
+                if !list.contains(&h_idx) {
+                    list.push(h_idx);
+                }
+            }
+        }
+    }
+
     fn walk_maybe(
         &mut self,
         m: MaybeRef<Object<'a>>,
@@ -177,12 +238,15 @@ impl<'a, 'p> Walker<'a, 'p> {
         depth: usize,
         cancel: &CancelToken,
     ) {
-        if self.out.cancelled || depth > MAX_DEPTH {
+        if self.out.cancelled || depth > MAX_DEPTH || self.nodes > MAX_ELEMENTS {
             return;
         }
         match m {
             MaybeRef::Ref(r) => {
                 let id = ObjectIdentifier::from(r);
+                if !self.seen.insert(id) {
+                    return;
+                }
                 let xref = self.xref;
                 if let Some(obj) = xref.get::<Object<'a>>(id) {
                     self.walk_k(obj, Some(id), page, lang, depth, cancel);
@@ -201,21 +265,13 @@ impl<'a, 'p> Walker<'a, 'p> {
         depth: usize,
         cancel: &CancelToken,
     ) {
-        if self.out.cancelled || depth > MAX_DEPTH {
-            return;
-        }
-        self.nodes += 1;
-        if self.nodes > MAX_ELEMENTS {
-            return;
-        }
-        if self.nodes.is_multiple_of(1024) && cancel.is_cancelled() {
-            self.out.cancelled = true;
+        if depth > MAX_DEPTH || self.check_cancel_or_limit(cancel) {
             return;
         }
         match k {
             Object::Number(n) => {
                 if let Some(pg) = page {
-                    self.out.mcid_refs.insert((pg, n.as_i64() as i32));
+                    self.record_page_mcid(pg, n.as_i64() as i32);
                 }
             }
             Object::Dict(d) => {
@@ -225,22 +281,47 @@ impl<'a, 'p> Walker<'a, 'p> {
                 let is_objr = typ.as_deref() == Some(b"OBJR")
                     || (d.get::<Name<'_>>(b"S").is_none() && d.get_ref(b"Obj").is_some());
                 if is_mcr {
-                    let pg = d
-                        .get_ref(b"Pg")
-                        .and_then(|r| self.pages.get(&ObjectIdentifier::from(r)).copied())
-                        .or(page);
-                    if let (Some(pg), Some(m)) = (pg, d.get::<i32>(b"MCID")) {
-                        self.out.mcid_refs.insert((pg, m));
+                    if let Some(m) = d.get::<i32>(b"MCID") {
+                        if let Some(stm_ref) = d.get_ref(b"Stm") {
+                            let stm_id = ObjectIdentifier::from(stm_ref);
+                            self.out.stm_mcid_refs.insert((stm_id, m));
+                            if let Some(eid) = self.current_elem_id() {
+                                self.out
+                                    .stm_mcid_owners
+                                    .entry((stm_id, m))
+                                    .or_default()
+                                    .insert(eid);
+                            }
+                        } else {
+                            let pg = d
+                                .get_ref(b"Pg")
+                                .and_then(|r| self.pages.get(&ObjectIdentifier::from(r)).copied())
+                                .or(page);
+                            if let Some(pg) = pg {
+                                self.record_page_mcid(pg, m);
+                            }
+                        }
                     }
                     return;
                 }
                 if is_objr {
-                    if let Some(r) = d.get_ref(b"Obj") {
-                        self.out.linked_objs.insert(ObjectIdentifier::from(r));
-                    } else if let Some(od) = d.get::<Dict<'_>>(b"Obj")
-                        && let Some(id) = od.obj_id()
-                    {
-                        self.out.linked_objs.insert(id);
+                    let obj_id = d
+                        .get_ref(b"Obj")
+                        .map(ObjectIdentifier::from)
+                        .or_else(|| d.get::<Dict<'_>>(b"Obj").and_then(|od| od.obj_id()));
+                    if let Some(oid) = obj_id {
+                        self.out.linked_objs.insert(oid);
+                        if let Some(eid) = self.current_elem_id() {
+                            self.out.objr_owners.entry(oid).or_default().insert(eid);
+                        }
+                        if self
+                            .elem_stack
+                            .iter()
+                            .rev()
+                            .any(|f| f.role == "Link" && f.has_alt)
+                        {
+                            self.out.link_alt_objs.insert(oid);
+                        }
                     }
                     return;
                 }
@@ -254,10 +335,10 @@ impl<'a, 'p> Walker<'a, 'p> {
             }
             Object::Array(a) => {
                 for m in a.raw_iter() {
-                    if self.out.cancelled {
+                    if self.out.cancelled || self.nodes > MAX_ELEMENTS {
                         break;
                     }
-                    self.walk_maybe(m, None, page, lang, depth, cancel);
+                    self.walk_maybe(m, None, page, lang, depth + 1, cancel);
                 }
             }
             _ => {}
@@ -273,29 +354,31 @@ impl<'a, 'p> Walker<'a, 'p> {
         depth: usize,
         cancel: &CancelToken,
     ) {
-        if self.out.cancelled || depth > MAX_DEPTH {
+        if depth > MAX_DEPTH || self.check_cancel_or_limit(cancel) {
             return;
         }
-        if let Some(id) = known_id
+        let elem_id = known_id.or_else(|| elem.obj_id());
+        if known_id.is_none()
+            && let Some(id) = elem_id
             && !self.seen.insert(id)
         {
-            return;
-        }
-        self.nodes += 1;
-        if self.nodes > MAX_ELEMENTS {
-            return;
-        }
-        if self.nodes.is_multiple_of(1024) && cancel.is_cancelled() {
-            self.out.cancelled = true;
             return;
         }
 
         let page = elem
             .get_ref(b"Pg")
             .and_then(|r| self.pages.get(&ObjectIdentifier::from(r)).copied())
-            .or(inherited_page);
-        let idiomatic_lang = text(&elem, b"Lang").is_some();
-        let lang = inherited_lang || idiomatic_lang;
+            .or(inherited_page)
+            .or_else(|| {
+                elem.get_raw::<Object<'a>>(b"K").and_then(|k| {
+                    let mut seen = HashSet::new();
+                    first_descendant_page(self.xref, self.pages, k, &mut seen, 0)
+                })
+            });
+        let pg_no = page.map(|p| p + 1).unwrap_or(0);
+        let elem_lang_ok = text(&elem, b"Lang")
+            .is_some_and(|l| validate_bcp47(l.trim()));
+        let lang = inherited_lang || elem_lang_ok;
         self.out.lang_elems += 1;
         if lang {
             self.out.lang_covered += 1;
@@ -311,47 +394,98 @@ impl<'a, 'p> Walker<'a, 'p> {
         }
         let role_s = role.as_str();
 
-        if let Some(level) = heading_level(role_s) {
+        let has_alt = [b"Alt".as_slice(), b"ActualText".as_slice()]
+            .iter()
+            .any(|k| text(&elem, k).is_some_and(|t| !t.trim().is_empty()));
+
+        let parent_role = self.elem_stack.last().map(|f| f.role.as_str());
+
+        // List structure checks (PDF/UA-1 7.6 / ISO 32000-1 14.8.4.3).
+        if role_s == "L" || role_s == "LI" {
+            self.out.lists_total += 1;
+        }
+        if role_s == "LI" && parent_role != Some("L") {
+            self.out.list_issues.push(CheckInstance {
+                page: pg_no,
+                label: "LI".into(),
+                detail: Some("LI is not a direct child of L".into()),
+                bbox: None,
+                elem_ref: elem_id.map(id_str),
+            });
+        }
+        if parent_role == Some("L") && !matches!(role_s, "LI" | "L" | "Caption") {
+            self.out.list_issues.push(CheckInstance {
+                page: pg_no,
+                label: role.clone(),
+                detail: Some(format!("<{role_s}> is not a valid direct child of <L>")),
+                bbox: None,
+                elem_ref: elem_id.map(id_str),
+            });
+        }
+        if role_s == "LBody" && parent_role != Some("LI") {
+            self.out.list_issues.push(CheckInstance {
+                page: pg_no,
+                label: role.clone(),
+                detail: Some("<LBody> is not a direct child of <LI>".into()),
+                bbox: None,
+                elem_ref: elem_id.map(id_str),
+            });
+        }
+
+        // Heading checks (PDF/UA-1 7.4.2 & 7.4.4).
+        let mut pushed_heading = false;
+        if role_s == "H" {
+            self.out.has_generic_h = true;
             let text_value = heading_text(&elem).unwrap_or_default();
-            let skipped_from = if let Some(prev) = self.prev_heading {
-                if level > prev.saturating_add(1) {
+            let h_idx = self.out.headings.len();
+            self.out.headings.push(HeadingInfo {
+                level: 1,
+                page: pg_no,
+                text: text_value,
+                skipped_from: None,
+            });
+            self.heading_stack.push(h_idx);
+            pushed_heading = true;
+        } else if let Some(level) = numbered_heading_level(role_s) {
+            self.out.has_numbered_h = true;
+            let text_value = heading_text(&elem).unwrap_or_default();
+            let skipped_from = match self.prev_heading {
+                Some(prev) if level > prev.saturating_add(1) => {
                     self.out.skipped_heading_count += 1;
                     Some(prev)
-                } else {
-                    None
                 }
-            } else {
-                None
+                None if level > 1 => {
+                    self.out.skipped_heading_count += 1;
+                    Some(0)
+                }
+                _ => None,
             };
             self.prev_heading = Some(level);
+            let h_idx = self.out.headings.len();
             self.out.headings.push(HeadingInfo {
                 level,
-                page: page.map(|p| p + 1).unwrap_or(0),
+                page: pg_no,
                 text: text_value,
                 skipped_from,
             });
+            self.heading_stack.push(h_idx);
+            pushed_heading = true;
         }
 
         if role_s == "Figure" {
             self.out.figures_total += 1;
-            let index = self.out.figures_total;
-            let mut alt_ok = false;
-            for key in [b"Alt".as_slice(), b"ActualText".as_slice()] {
-                if let Some(t) = text(&elem, key)
-                    && !t.trim().is_empty()
-                {
-                    alt_ok = true;
-                    break;
-                }
-            }
-            if !alt_ok {
-                let pg = page.map(|p| p + 1).unwrap_or(0);
+            let count = self.page_figure_counts.entry(pg_no).or_insert(0);
+            let ord = *count;
+            *count += 1;
+            let display_index = ord + 1;
+            if !has_alt {
                 self.out.figures_missing_alt.push(FigureMissingAlt {
-                    page: pg,
-                    index,
+                    page: pg_no,
+                    index: ord,
+                    display_index,
                     bbox: layout_bbox(&elem),
-                    elem_ref: known_id.map(id_str),
-                    label: format!("Page {pg}, figure {index}"),
+                    elem_ref: elem_id.map(id_str),
+                    label: format!("Page {pg_no}, figure {display_index}"),
                 });
             }
         }
@@ -360,20 +494,28 @@ impl<'a, 'p> Walker<'a, 'p> {
             self.out.tables_total += 1;
             self.table_stack.push((page, false));
         }
-        if role_s == "TH" {
-            for table in self.table_stack.iter_mut() {
-                table.1 = true;
-            }
+        if role_s == "TH"
+            && let Some(table) = self.table_stack.last_mut()
+        {
+            table.1 = true;
         }
-        if role_s == "L" || role_s == "LI" {
-            self.out.lists_total += 1;
-        }
+
+        self.elem_stack.push(ElemFrame {
+            id: elem_id,
+            role,
+            has_alt,
+        });
 
         if let Some(child) = elem.get_raw::<Object<'a>>(b"K") {
             self.walk_maybe(child, None, page, lang, depth + 1, cancel);
         }
 
-        if role_s == "Table"
+        let popped = self.elem_stack.pop();
+        if pushed_heading {
+            self.heading_stack.pop();
+        }
+
+        if popped.as_ref().is_some_and(|f| f.role == "Table")
             && let Some((table_page, has_th)) = self.table_stack.pop()
             && !has_th
         {
@@ -388,7 +530,7 @@ impl<'a, 'p> Walker<'a, 'p> {
 fn scan_structure(
     pdf: &Pdf,
     page_ids: &HashMap<ObjectIdentifier, usize>,
-    catalog_lang: bool,
+    catalog_lang_valid: bool,
     cancel: &CancelToken,
 ) -> Option<Walked> {
     let xref = pdf.xref();
@@ -399,7 +541,8 @@ fn scan_structure(
         return Some(Walked::default());
     };
     let roles = tree.get::<Dict<'_>>(b"RoleMap");
-    let root_lang = catalog_lang || text(&tree, b"Lang").is_some();
+    let root_lang = catalog_lang_valid
+        || text(&tree, b"Lang").is_some_and(|l| validate_bcp47(l.trim()));
     let mut walker = Walker {
         xref,
         pages: page_ids,
@@ -409,6 +552,9 @@ fn scan_structure(
         nodes: 0,
         prev_heading: None,
         table_stack: Vec::new(),
+        elem_stack: Vec::new(),
+        heading_stack: Vec::new(),
+        page_figure_counts: HashMap::new(),
     };
     if let Some(kids) = tree.get_raw::<Object<'_>>(b"K") {
         walker.walk_maybe(kids, None, None, root_lang, 0, cancel);
@@ -418,6 +564,211 @@ fn scan_structure(
     } else {
         Some(walker.out)
     }
+}
+
+fn first_descendant_page<'a>(
+    xref: &'a XRef,
+    pages: &HashMap<ObjectIdentifier, usize>,
+    m: MaybeRef<Object<'a>>,
+    seen: &mut HashSet<ObjectIdentifier>,
+    depth: usize,
+) -> Option<usize> {
+    if depth > 16 {
+        return None;
+    }
+    let obj = match m {
+        MaybeRef::Ref(r) => {
+            let id = ObjectIdentifier::from(r);
+            if !seen.insert(id) {
+                return None;
+            }
+            xref.get::<Object<'a>>(id)?
+        }
+        MaybeRef::NotRef(o) => o,
+    };
+    match obj {
+        Object::Dict(d) => {
+            if let Some(r) = d.get_ref(b"Pg")
+                && let Some(&p) = pages.get(&ObjectIdentifier::from(r))
+            {
+                return Some(p);
+            }
+            if let Some(k) = d.get_raw::<Object<'a>>(b"K") {
+                return first_descendant_page(xref, pages, k, seen, depth + 1);
+            }
+            None
+        }
+        Object::Array(a) => {
+            for item in a.raw_iter().take(64) {
+                if let Some(p) = first_descendant_page(xref, pages, item, seen, depth + 1) {
+                    return Some(p);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+struct ParentTreeWalk<'a> {
+    xref: &'a XRef,
+    seen: HashSet<ObjectIdentifier>,
+    steps: usize,
+    cancelled: bool,
+    cancel: &'a CancelToken,
+    out: HashMap<i64, ParentTreeEntry>,
+}
+
+/// Returns `Ok(None)` when `/ParentTree` is absent, `Ok(Some(map))` when parsed, and `Err(())`
+/// when cancelled.
+fn parse_parent_tree(
+    xref: &XRef,
+    tree: &Dict<'_>,
+    cancel: &CancelToken,
+) -> Result<Option<HashMap<i64, ParentTreeEntry>>, ()> {
+    let Some(pt) = tree.get::<Dict<'_>>(b"ParentTree") else {
+        return Ok(None);
+    };
+    let mut w = ParentTreeWalk {
+        xref,
+        seen: HashSet::new(),
+        steps: 0,
+        cancelled: false,
+        cancel,
+        out: HashMap::new(),
+    };
+    read_parent_tree_node(&mut w, &pt, 0);
+    if w.cancelled {
+        Err(())
+    } else {
+        Ok(Some(w.out))
+    }
+}
+
+fn read_parent_tree_node(w: &mut ParentTreeWalk<'_>, node: &Dict<'_>, depth: usize) {
+    if w.cancelled || depth > 32 || w.steps >= MAX_ELEMENTS {
+        return;
+    }
+    w.steps += 1;
+    if w.steps.is_multiple_of(1024) && w.cancel.is_cancelled() {
+        w.cancelled = true;
+        return;
+    }
+    if let Some(id) = node.obj_id()
+        && !w.seen.insert(id)
+    {
+        return;
+    }
+    if let Some(nums) = node.get::<Array<'_>>(b"Nums") {
+        let mut it = nums.raw_iter();
+        while let Some(k) = it.next() {
+            let Some(v) = it.next() else { break };
+            if w.cancelled || w.steps >= MAX_ELEMENTS {
+                break;
+            }
+            w.steps += 1;
+            if w.steps.is_multiple_of(1024) && w.cancel.is_cancelled() {
+                w.cancelled = true;
+                return;
+            }
+            let key = match k {
+                MaybeRef::NotRef(Object::Number(n)) => n.as_i64(),
+                MaybeRef::Ref(r) => match w.xref.get::<Object<'_>>(r.into()) {
+                    Some(Object::Number(n)) => n.as_i64(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            match v {
+                MaybeRef::Ref(r) => {
+                    let rid = ObjectIdentifier::from(r);
+                    match w.xref.get::<Object<'_>>(rid) {
+                        Some(Object::Array(arr)) => {
+                            let parsed = parse_pt_array(&arr, &mut w.steps, &mut w.cancelled, w.cancel);
+                            w.out.insert(key, ParentTreeEntry::Array(parsed));
+                        }
+                        Some(Object::Dict(_)) => {
+                            w.out.insert(key, ParentTreeEntry::Elem(rid));
+                        }
+                        _ => {}
+                    }
+                }
+                MaybeRef::NotRef(Object::Array(arr)) => {
+                    let parsed = parse_pt_array(&arr, &mut w.steps, &mut w.cancelled, w.cancel);
+                    w.out.insert(key, ParentTreeEntry::Array(parsed));
+                }
+                MaybeRef::NotRef(Object::Dict(d)) => {
+                    if let Some(id) = d.obj_id() {
+                        w.out.insert(key, ParentTreeEntry::Elem(id));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(kids) = node.get::<Array<'_>>(b"Kids") {
+        for m in kids.raw_iter() {
+            if w.cancelled || w.steps >= MAX_ELEMENTS {
+                break;
+            }
+            match m {
+                MaybeRef::Ref(r) => {
+                    if let Some(d) = w.xref.get::<Dict<'_>>(r.into()) {
+                        read_parent_tree_node(w, &d, depth + 1);
+                    }
+                }
+                MaybeRef::NotRef(Object::Dict(d)) => {
+                    read_parent_tree_node(w, &d, depth + 1);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn parse_pt_array(
+    arr: &Array<'_>,
+    steps: &mut usize,
+    cancelled: &mut bool,
+    cancel: &CancelToken,
+) -> Vec<Option<ObjectIdentifier>> {
+    let budget = MAX_ELEMENTS.saturating_sub(*steps);
+    let mut out = Vec::new();
+    for item in arr.raw_iter().take(budget) {
+        *steps += 1;
+        if (*steps).is_multiple_of(1024) && cancel.is_cancelled() {
+            *cancelled = true;
+            break;
+        }
+        out.push(match item {
+            MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+            MaybeRef::NotRef(Object::Dict(d)) => d.obj_id(),
+            _ => None,
+        });
+    }
+    out
+}
+
+/// Whether the catalog carries a structurally signed `/Perms /DocMDP` certification dictionary.
+fn has_structurally_signed_doc_mdp(cat: &Dict<'_>) -> bool {
+    let Some(perms) = cat.get::<Dict<'_>>(b"Perms") else {
+        return false;
+    };
+    let Some(sig) = perms.get::<Dict<'_>>(b"DocMDP") else {
+        return false;
+    };
+    let Some(range) = sig.get::<Array<'_>>(b"ByteRange") else {
+        return false;
+    };
+    let nums: Vec<i64> = range.iter::<i64>().collect();
+    if nums.len() != 4 || nums.iter().any(|&v| v < 0) || nums[1] <= 0 || nums[3] <= 0 {
+        return false;
+    }
+    if nums[0].saturating_add(nums[1]) > nums[2] {
+        return false;
+    }
+    sig.get::<PdfString<'_>>(b"Contents")
+        .is_some_and(|c| c.as_bytes().iter().any(|&b| b != 0))
 }
 
 fn standard_role(roles: Option<&Dict<'_>>, role: &[u8]) -> Vec<u8> {
@@ -431,9 +782,8 @@ fn standard_role(roles: Option<&Dict<'_>>, role: &[u8]) -> Vec<u8> {
     current
 }
 
-fn heading_level(role: &str) -> Option<u8> {
+fn numbered_heading_level(role: &str) -> Option<u8> {
     match role {
-        "H" => Some(1),
         "H1" => Some(1),
         "H2" => Some(2),
         "H3" => Some(3),
@@ -451,11 +801,40 @@ fn heading_text(d: &Dict<'_>) -> Option<String> {
         .filter(|t| !t.trim().is_empty())
 }
 
+fn decode_content_string(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFE, 0xFF]) || bytes.starts_with(&[0xFF, 0xFE]) {
+        return decode_text(bytes);
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if (0x20..=0x7E).contains(&b) || b >= 0xA0 {
+            out.push(b as char);
+        } else if matches!(b, b'\t' | b'\n' | b'\r') {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+fn append_heading_text(buf: &mut String, piece: &str) {
+    if piece.is_empty() {
+        return;
+    }
+    if buf.len() >= 256 {
+        return;
+    }
+    buf.push_str(piece);
+}
+
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn layout_bbox(elem: &Dict<'_>) -> Option<[f32; 4]> {
     fn from_attr(d: &Dict<'_>) -> Option<[f32; 4]> {
         let bbox = d.get::<Array<'_>>(b"BBox")?;
         let v: Vec<f64> = bbox.iter::<f64>().take(4).collect();
-        if v.len() < 4 {
+        if v.len() < 4 || v.iter().any(|x| !x.is_finite()) {
             return None;
         }
         let x0 = v[0].min(v[2]);
@@ -519,6 +898,22 @@ fn pdf_version_str(v: PdfVersion) -> &'static str {
     }
 }
 
+fn strip_xml_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn xmp_attr(s: &str, key: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let kbytes = key.as_bytes();
@@ -560,6 +955,7 @@ fn xmp_attr(s: &str, key: &str) -> Option<String> {
 
 fn xmp_element_inner<'a>(s: &'a str, key: &str) -> Option<&'a str> {
     let open_tag = format!("<{key}");
+    let close = format!("</{key}>");
     let mut from = 0usize;
     while from < s.len() {
         let rel = s[from..].find(&open_tag)?;
@@ -570,8 +966,12 @@ fn xmp_element_inner<'a>(s: &'a str, key: &str) -> Option<&'a str> {
             boundary,
             Some(b'>') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'/')
         ) {
-            let open_end = s[after_name..].find('>')? + after_name + 1;
-            let close = format!("</{key}>");
+            let open_gt = s[after_name..].find('>')? + after_name;
+            if s[after_name..open_gt].trim_end().ends_with('/') {
+                from = open_gt + 1;
+                continue;
+            }
+            let open_end = open_gt + 1;
             let close_at = s[open_end..].find(&close)? + open_end;
             return Some(&s[open_end..close_at]);
         }
@@ -609,7 +1009,12 @@ fn xmp_dc_title(s: &str) -> Option<String> {
         let Some(open_end_rel) = inner[at..].find('>') else {
             break;
         };
-        let open_end = at + open_end_rel + 1;
+        let open_gt = at + open_end_rel;
+        if inner[at..open_gt].trim_end().ends_with('/') {
+            pos = open_gt + 1;
+            continue;
+        }
+        let open_end = open_gt + 1;
         let open_tag = &inner[at..open_end];
         let Some(close_rel) = inner[open_end..].find("</rdf:li>") else {
             break;
@@ -708,6 +1113,282 @@ fn xmp_pdfua(s: &str) -> Option<String> {
     Some(format!("PDF/UA-{part}"))
 }
 
+struct FormDrawnMcids {
+    id: ObjectIdentifier,
+    struct_parents: Option<i64>,
+    mcids: BTreeSet<i32>,
+}
+
+struct StreamScanCtx<'a> {
+    page_index: usize,
+    page_untagged_text: usize,
+    page_untagged_art: usize,
+    drawn_mcids: BTreeSet<i32>,
+    form_drawn_mcids: BTreeMap<(u32, i32), FormDrawnMcids>,
+    heading_mcids: &'a HashMap<(usize, i32), Vec<usize>>,
+    heading_text_bufs: &'a mut HashMap<usize, String>,
+    visited_forms: HashSet<(ObjectIdentifier, Option<i32>, bool)>,
+    op_count: usize,
+    cancelled: bool,
+    cancel: &'a CancelToken,
+}
+
+#[derive(Clone, Copy)]
+struct StreamScope {
+    stm_id: Option<ObjectIdentifier>,
+    stm_struct_parents: Option<i64>,
+    form_depth: usize,
+}
+
+fn scan_content_ops<'a>(
+    mut ops: TypedIter<'a>,
+    resources: &Resources<'a>,
+    scope: StreamScope,
+    ctx: &mut StreamScanCtx<'_>,
+) {
+    let props = &resources.properties;
+    let mut stack: Vec<Mc> = Vec::new();
+    let mut artifact_depth = 0usize;
+    let mut mcid_stack: Vec<i32> = Vec::new();
+
+    while let Some(ins) = ops.next() {
+        ctx.op_count += 1;
+        if ctx.op_count.is_multiple_of(8192) && ctx.cancel.is_cancelled() {
+            ctx.cancelled = true;
+            return;
+        }
+        match ins {
+            TypedInstruction::BeginMarkedContent(b) => {
+                let artifact = b.0.as_ref() == b"Artifact".as_slice();
+                if artifact {
+                    artifact_depth += 1;
+                }
+                stack.push(Mc {
+                    artifact,
+                    mcid: None,
+                });
+            }
+            TypedInstruction::BeginMarkedContentWithProperties(b) => {
+                let artifact = b.0.as_ref() == b"Artifact".as_slice();
+                let mcid = mcid_from_properties(props, b.1);
+                if artifact {
+                    artifact_depth += 1;
+                }
+                if let Some(m) = mcid {
+                    mcid_stack.push(m);
+                }
+                stack.push(Mc { artifact, mcid });
+            }
+            TypedInstruction::EndMarkedContent(_) => {
+                if let Some(mc) = stack.pop() {
+                    if mc.artifact {
+                        artifact_depth = artifact_depth.saturating_sub(1);
+                    }
+                    if mc.mcid.is_some() {
+                        mcid_stack.pop();
+                    }
+                }
+            }
+            TypedInstruction::ShowText(s) => {
+                handle_text_show(
+                    artifact_depth > 0,
+                    mcid_stack.last().copied(),
+                    scope.stm_id,
+                    scope.stm_struct_parents,
+                    ctx,
+                    || decode_content_string(s.0.as_bytes()),
+                );
+            }
+            TypedInstruction::NextLineAndShowText(s) => {
+                handle_text_show(
+                    artifact_depth > 0,
+                    mcid_stack.last().copied(),
+                    scope.stm_id,
+                    scope.stm_struct_parents,
+                    ctx,
+                    || {
+                        let mut piece = decode_content_string(s.0.as_bytes());
+                        if !piece.is_empty() {
+                            piece.insert(0, ' ');
+                        }
+                        piece
+                    },
+                );
+            }
+            TypedInstruction::ShowTextWithParameters(s) => {
+                handle_text_show(
+                    artifact_depth > 0,
+                    mcid_stack.last().copied(),
+                    scope.stm_id,
+                    scope.stm_struct_parents,
+                    ctx,
+                    || decode_content_string(s.2.as_bytes()),
+                );
+            }
+            TypedInstruction::ShowTexts(arr) => {
+                handle_text_show(
+                    artifact_depth > 0,
+                    mcid_stack.last().copied(),
+                    scope.stm_id,
+                    scope.stm_struct_parents,
+                    ctx,
+                    || {
+                        let mut buf = String::new();
+                        for item in arr.0.iter::<Object<'_>>() {
+                            match item {
+                                Object::String(st) => {
+                                    buf.push_str(&decode_content_string(st.as_bytes()));
+                                }
+                                Object::Number(n)
+                                    if n.as_f64() < -120.0
+                                        && !buf.ends_with(' ')
+                                        && !buf.is_empty() =>
+                                {
+                                    buf.push(' ');
+                                }
+                                _ => {}
+                            }
+                        }
+                        buf
+                    },
+                );
+            }
+            TypedInstruction::XObject(x) => {
+                let in_artifact = artifact_depth > 0;
+                let active_mcid = if in_artifact {
+                    None
+                } else {
+                    mcid_stack.last().copied()
+                };
+                if let Some(stream) = resources.get_x_object(x.0)
+                    && stream
+                        .dict()
+                        .get::<Name<'_>>(b"Subtype")
+                        .is_some_and(|s| s.as_ref() == b"Form")
+                {
+                    if in_artifact {
+                        continue;
+                    }
+                    if let Some(m) = active_mcid {
+                        record_drawn_mcid(scope.stm_id, scope.stm_struct_parents, m, ctx);
+                        continue;
+                    }
+                    if scope.form_depth < MAX_FORM_DEPTH {
+                        let fid = stream.dict().obj_id();
+                        let allowed = match fid {
+                            Some(id) => ctx.visited_forms.insert((id, active_mcid, in_artifact)),
+                            None => true,
+                        };
+                        if allowed && let Ok(decoded) = stream.decoded() {
+                            let child_res = stream
+                                .dict()
+                                .get::<Dict<'_>>(b"Resources")
+                                .map(Resources::new);
+                            let active_res = child_res.as_ref().unwrap_or(resources);
+                            let form_sp = stream.dict().get::<i64>(b"StructParents");
+                            let child_scope = StreamScope {
+                                stm_id: if form_sp.is_some() { fid } else { scope.stm_id },
+                                stm_struct_parents: form_sp.or(scope.stm_struct_parents),
+                                form_depth: scope.form_depth + 1,
+                            };
+                            scan_content_ops(
+                                TypedIter::new(&decoded),
+                                active_res,
+                                child_scope,
+                                ctx,
+                            );
+                            if ctx.cancelled {
+                                return;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if !in_artifact && active_mcid.is_none() {
+                    ctx.page_untagged_art += 1;
+                } else if let Some(m) = active_mcid {
+                    record_drawn_mcid(scope.stm_id, scope.stm_struct_parents, m, ctx);
+                }
+            }
+            TypedInstruction::StrokePath(_)
+            | TypedInstruction::CloseAndStrokePath(_)
+            | TypedInstruction::FillPathNonZero(_)
+            | TypedInstruction::FillPathNonZeroCompatibility(_)
+            | TypedInstruction::FillPathEvenOdd(_)
+            | TypedInstruction::FillAndStrokeNonZero(_)
+            | TypedInstruction::FillAndStrokeEvenOdd(_)
+            | TypedInstruction::CloseFillAndStrokeNonZero(_)
+            | TypedInstruction::CloseFillAndStrokeEvenOdd(_)
+            | TypedInstruction::Shading(_)
+            | TypedInstruction::InlineImage(_) => {
+                let in_artifact = artifact_depth > 0;
+                let active_mcid = if in_artifact {
+                    None
+                } else {
+                    mcid_stack.last().copied()
+                };
+                if !in_artifact && active_mcid.is_none() {
+                    ctx.page_untagged_art += 1;
+                } else if let Some(m) = active_mcid {
+                    record_drawn_mcid(scope.stm_id, scope.stm_struct_parents, m, ctx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn record_drawn_mcid(
+    stm_id: Option<ObjectIdentifier>,
+    stm_struct_parents: Option<i64>,
+    m: i32,
+    ctx: &mut StreamScanCtx<'_>,
+) {
+    if let Some(sid) = stm_id {
+        let entry = ctx
+            .form_drawn_mcids
+            .entry((sid.obj_number, sid.gen_number))
+            .or_insert_with(|| FormDrawnMcids {
+                id: sid,
+                struct_parents: stm_struct_parents,
+                mcids: BTreeSet::new(),
+            });
+        entry.mcids.insert(m);
+    } else {
+        ctx.drawn_mcids.insert(m);
+    }
+}
+
+fn handle_text_show(
+    in_artifact: bool,
+    active_mcid: Option<i32>,
+    stm_id: Option<ObjectIdentifier>,
+    stm_struct_parents: Option<i64>,
+    ctx: &mut StreamScanCtx<'_>,
+    extract: impl FnOnce() -> String,
+) {
+    let active_mcid = if in_artifact { None } else { active_mcid };
+    if !in_artifact && active_mcid.is_none() {
+        ctx.page_untagged_text += 1;
+    } else if let Some(m) = active_mcid {
+        record_drawn_mcid(stm_id, stm_struct_parents, m, ctx);
+        if stm_id.is_none()
+            && let Some(h_indices) = ctx.heading_mcids.get(&(ctx.page_index, m))
+        {
+            let piece = extract();
+            if !piece.is_empty() {
+                for &idx in h_indices {
+                    let buf = ctx.heading_text_bufs.entry(idx).or_default();
+                    if !buf.is_empty() && !buf.ends_with(' ') && !piece.starts_with(' ') {
+                        buf.push(' ');
+                    }
+                    append_heading_text(buf, &piece);
+                }
+            }
+        }
+    }
+}
+
 impl Inspector {
     pub fn standards(
         &self,
@@ -726,12 +1407,12 @@ impl Inspector {
 
         let xmp_bytes = catalog
             .as_ref()
-            .and_then(|c| c.get::<hayro_interpret::hayro_syntax::object::Stream<'_>>(b"Metadata"))
+            .and_then(|c| c.get::<Stream<'_>>(b"Metadata"))
             .and_then(|s| s.decoded().ok().map(|d| d.into_owned()));
         let xmp_present = xmp_bytes.is_some();
         let xmp_str = xmp_bytes
             .as_deref()
-            .map(|b| String::from_utf8_lossy(b).into_owned());
+            .map(|b| strip_xml_comments(&String::from_utf8_lossy(b)));
         let pdfa = xmp_str
             .as_deref()
             .and_then(|s| xmp_pdfa(s).or_else(|| super::pdfa_claim(s.as_bytes())));
@@ -739,21 +1420,39 @@ impl Inspector {
         let xmp_title = xmp_str.as_deref().and_then(xmp_dc_title);
         let pdf_version = pdf_version_str(pdf.version()).to_string();
 
-        let tagged_marked = catalog
+        let mark_info = catalog.as_ref().and_then(|c| c.get::<Dict<'_>>(b"MarkInfo"));
+        let mark_marked = mark_info
             .as_ref()
-            .and_then(|c| c.get::<Dict<'_>>(b"MarkInfo"))
             .and_then(|m| m.get::<bool>(b"Marked"))
             .unwrap_or(false);
-        let has_struct_tree = catalog
+        let mark_suspects = mark_info
             .as_ref()
-            .and_then(|c| c.get::<Dict<'_>>(b"StructTreeRoot"))
-            .is_some();
+            .and_then(|m| m.get::<bool>(b"Suspects"))
+            .unwrap_or(false);
+        let tagged_marked = mark_marked && !mark_suspects;
+
+        let struct_tree_dict = catalog
+            .as_ref()
+            .and_then(|c| c.get::<Dict<'_>>(b"StructTreeRoot"));
+        let has_struct_tree = struct_tree_dict.is_some();
+        let parent_tree = match struct_tree_dict
+            .as_ref()
+            .map(|t| parse_parent_tree(pdf.xref(), t, cancel))
+        {
+            Some(Ok(pt)) => pt,
+            Some(Err(())) => return Ok(None),
+            None => None,
+        };
+
         let display_doc_title = catalog
             .as_ref()
             .and_then(|c| c.get::<Dict<'_>>(b"ViewerPreferences"))
             .and_then(|v| v.get::<bool>(b"DisplayDocTitle"))
             .unwrap_or(false);
         let catalog_lang = catalog.as_ref().and_then(|c| text(c, b"Lang"));
+        let catalog_lang_valid = catalog_lang
+            .as_deref()
+            .is_some_and(|l| validate_bcp47(l.trim()));
         let info_title = pdf
             .metadata()
             .title
@@ -771,22 +1470,29 @@ impl Inspector {
                     .or_else(|| text(&d, b"OutputCondition"))
                     .or_else(|| text(&d, b"Info"))
             });
-        let accessibility_permitted = self
-            .security()
-            .is_none_or(|s| s.permissions.accessibility);
+        let security = self.security();
+        let accessibility_permitted = security.as_ref().is_none_or(|s| s.permissions.accessibility);
+        let modify_permitted = security.as_ref().is_none_or(|s| s.permissions.modify);
+        let signed = self.form_summary().2 > 0
+            || catalog
+                .as_ref()
+                .is_some_and(has_structurally_signed_doc_mdp);
 
-        let walked = match scan_structure(pdf, &self.page_ids, catalog_lang.is_some(), cancel) {
-            Some(w) => w,
-            None => return Ok(None),
-        };
+        let mut walked =
+            match scan_structure(pdf, &self.page_ids, catalog_lang_valid, cancel) {
+                Some(w) => w,
+                None => return Ok(None),
+            };
         if cancel.is_cancelled() {
             return Ok(None);
         }
 
-        let lang_coverage_pct = if catalog_lang.is_some() {
+        let lang_coverage_pct = if catalog_lang_valid {
             100
         } else if walked.lang_elems > 0 {
-            (walked.lang_covered.min(walked.lang_elems) * 100).checked_div(walked.lang_elems).unwrap_or(0) as u8
+            (walked.lang_covered.min(walked.lang_elems) * 100)
+                .checked_div(walked.lang_elems)
+                .unwrap_or(0) as u8
         } else {
             0
         };
@@ -807,10 +1513,11 @@ impl Inspector {
                 }
             })
             .collect();
-        let bad_unicode: Vec<_> = fonts.iter().filter(|f| !f.to_unicode).collect();
+        let bad_unicode: Vec<_> = fonts.iter().filter(|f| !f.unicode_mapped).collect();
         let unembedded_fonts = bad_fonts.len();
         let missing_tounicode_fonts = bad_unicode.len();
 
+        let mut pages_with_annots = 0usize;
         let mut pages_bad_tabs = Vec::new();
         let mut untagged_content_pages = Vec::new();
         let mut untagged_page_counts: Vec<(usize, usize, usize)> = Vec::new();
@@ -818,9 +1525,13 @@ impl Inspector {
         let mut untagged_artifact_ops = 0usize;
         let mut orphan_mcid_count = 0usize;
         let mut orphans: Vec<(usize, i32)> = Vec::new();
+        let mut parent_tree_issues: Vec<CheckInstance> = Vec::new();
+        let mut any_drawn_mcids = false;
+        let mut heading_text_bufs: HashMap<usize, String> = HashMap::new();
 
         let mut links_total = 0usize;
         let mut links_missing_desc = 0usize;
+        let mut links_missing_desc_uri = 0usize;
         let mut links_unlinked = 0usize;
         let mut link_missing_desc_inst = Vec::new();
         let mut link_unlinked_inst = Vec::new();
@@ -840,128 +1551,247 @@ impl Inspector {
             };
             let page_no = page_index + 1;
 
-            let tabs = page.raw().get::<Name<'_>>(b"Tabs");
-            if tabs.as_ref().map(|n| n.as_ref()) != Some(b"S".as_slice()) {
-                pages_bad_tabs.push(page_no);
+            let annots_arr = page.raw().get::<Array<'_>>(b"Annots");
+            let page_has_annots = annots_arr
+                .as_ref()
+                .is_some_and(|a| a.raw_iter().next().is_some());
+            if page_has_annots {
+                pages_with_annots += 1;
+                let tabs = page.raw().get::<Name<'_>>(b"Tabs");
+                if tabs.as_ref().map(|n| n.as_ref()) != Some(b"S".as_slice()) {
+                    pages_bad_tabs.push(page_no);
+                }
             }
 
             let resources = page.resources();
-            let props = &resources.properties;
-            let mut stack: Vec<Mc> = Vec::new();
-            let mut artifact_depth = 0usize;
-            let mut mcid_stack: Vec<i32> = Vec::new();
-            let mut drawn_mcids: HashSet<i32> = HashSet::new();
-            let mut page_untagged_text = 0usize;
-            let mut page_untagged_art = 0usize;
-            let mut ops = page.typed_operations();
-            let mut op_count = 0usize;
+            let mut scan_ctx = StreamScanCtx {
+                page_index,
+                page_untagged_text: 0,
+                page_untagged_art: 0,
+                drawn_mcids: BTreeSet::new(),
+                form_drawn_mcids: BTreeMap::new(),
+                heading_mcids: &walked.heading_mcids,
+                heading_text_bufs: &mut heading_text_bufs,
+                visited_forms: HashSet::new(),
+                op_count: 0,
+                cancelled: false,
+                cancel,
+            };
+            scan_content_ops(
+                page.typed_operations(),
+                resources,
+                StreamScope {
+                    stm_id: None,
+                    stm_struct_parents: None,
+                    form_depth: 0,
+                },
+                &mut scan_ctx,
+            );
+            if scan_ctx.cancelled {
+                return Ok(None);
+            }
 
-            while let Some(ins) = ops.next() {
-                op_count += 1;
-                if op_count.is_multiple_of(8192) && cancel.is_cancelled() {
-                    return Ok(None);
+            untagged_text_runs += scan_ctx.page_untagged_text;
+            untagged_artifact_ops += scan_ctx.page_untagged_art;
+            if scan_ctx.page_untagged_text > 0 || scan_ctx.page_untagged_art > 0 {
+                untagged_content_pages.push(page_no);
+                untagged_page_counts.push((
+                    page_no,
+                    scan_ctx.page_untagged_text,
+                    scan_ctx.page_untagged_art,
+                ));
+            }
+
+            if !scan_ctx.drawn_mcids.is_empty() {
+                any_drawn_mcids = true;
+                for &mcid in &scan_ctx.drawn_mcids {
+                    if !walked.mcid_refs.contains(&(page_index, mcid)) {
+                        orphan_mcid_count += 1;
+                        orphans.push((page_no, mcid));
+                    }
                 }
-                match ins {
-                    TypedInstruction::BeginMarkedContent(b) => {
-                        let artifact = b.0.as_ref() == b"Artifact".as_slice();
-                        if artifact {
-                            artifact_depth += 1;
+                if let Some(pt) = parent_tree.as_ref() {
+                    match page.raw().get::<i64>(b"StructParents") {
+                        Some(sp) if sp >= 0 => match pt.get(&sp) {
+                            Some(ParentTreeEntry::Array(slots)) => {
+                                let mut sorted_mcids: Vec<i32> =
+                                    scan_ctx.drawn_mcids.iter().copied().collect();
+                                sorted_mcids.sort_unstable();
+                                for mcid in sorted_mcids {
+                                    let entry = if mcid >= 0 {
+                                        slots.get(mcid as usize).copied().flatten()
+                                    } else {
+                                        None
+                                    };
+                                    let valid = entry.is_some_and(|eid| {
+                                        walked
+                                            .mcid_owners
+                                            .get(&(page_index, mcid))
+                                            .is_none_or(|owners| owners.contains(&eid))
+                                    });
+                                    if !valid {
+                                        parent_tree_issues.push(CheckInstance {
+                                            page: page_no,
+                                            label: format!("Page {page_no}"),
+                                            detail: Some(format!(
+                                                "ParentTree slot for MCID {mcid} is missing or mismatched"
+                                            )),
+                                            bbox: None,
+                                            elem_ref: None,
+                                        });
+                                    }
+                                }
+                            }
+                            _ => {
+                                parent_tree_issues.push(CheckInstance {
+                                    page: page_no,
+                                    label: format!("Page {page_no}"),
+                                    detail: Some(format!(
+                                        "ParentTree has no array for /StructParents {sp}"
+                                    )),
+                                    bbox: None,
+                                    elem_ref: None,
+                                });
+                            }
+                        },
+                        _ => {
+                            parent_tree_issues.push(CheckInstance {
+                                page: page_no,
+                                label: format!("Page {page_no}"),
+                                detail: Some("Page has marked content but no /StructParents".into()),
+                                bbox: None,
+                                elem_ref: None,
+                            });
                         }
-                        stack.push(Mc {
-                            artifact,
-                            mcid: None,
+                    }
+                }
+            }
+
+            // Verify Form XObjects with their own /StructParents (in deterministic obj-id order).
+            for FormDrawnMcids { id: stm_id, struct_parents: sp_opt, mcids } in scan_ctx.form_drawn_mcids.values() {
+                if mcids.is_empty() {
+                    continue;
+                }
+                any_drawn_mcids = true;
+                for &mcid in mcids {
+                    if !walked.stm_mcid_refs.contains(&(*stm_id, mcid))
+                        && !walked.mcid_refs.contains(&(page_index, mcid))
+                    {
+                        orphan_mcid_count += 1;
+                        orphans.push((page_no, mcid));
+                    }
+                }
+                if let (Some(pt), Some(sp)) = (parent_tree.as_ref(), *sp_opt) {
+                    if sp < 0 {
+                        parent_tree_issues.push(CheckInstance {
+                            page: page_no,
+                            label: format!("Page {page_no}"),
+                            detail: Some("Form XObject has negative /StructParents".into()),
+                            bbox: None,
+                            elem_ref: Some(id_str(*stm_id)),
+                        });
+                    } else if let Some(ParentTreeEntry::Array(slots)) = pt.get(&sp) {
+                        for &mcid in mcids {
+                            let entry = if mcid >= 0 {
+                                slots.get(mcid as usize).copied().flatten()
+                            } else {
+                                None
+                            };
+                            let valid = entry.is_some_and(|eid| {
+                                walked
+                                    .stm_mcid_owners
+                                    .get(&(*stm_id, mcid))
+                                    .is_none_or(|owners| owners.contains(&eid))
+                            });
+                            if !valid {
+                                parent_tree_issues.push(CheckInstance {
+                                    page: page_no,
+                                    label: format!("Page {page_no}"),
+                                    detail: Some(format!(
+                                        "Form XObject ParentTree slot for MCID {mcid} is missing"
+                                    )),
+                                    bbox: None,
+                                    elem_ref: Some(id_str(*stm_id)),
+                                });
+                            }
+                        }
+                    } else {
+                        parent_tree_issues.push(CheckInstance {
+                            page: page_no,
+                            label: format!("Page {page_no}"),
+                            detail: Some(format!(
+                                "ParentTree has no array for Form XObject /StructParents {sp}"
+                            )),
+                            bbox: None,
+                            elem_ref: Some(id_str(*stm_id)),
                         });
                     }
-                    TypedInstruction::BeginMarkedContentWithProperties(b) => {
-                        let artifact = b.0.as_ref() == b"Artifact".as_slice();
-                        let mcid = mcid_from_properties(props, b.1);
-                        if artifact {
-                            artifact_depth += 1;
-                        }
-                        if let Some(m) = mcid {
-                            mcid_stack.push(m);
-                        }
-                        stack.push(Mc { artifact, mcid });
-                    }
-                    TypedInstruction::EndMarkedContent(_) => {
-                        if let Some(mc) = stack.pop() {
-                            if mc.artifact {
-                                artifact_depth = artifact_depth.saturating_sub(1);
-                            }
-                            if mc.mcid.is_some() {
-                                mcid_stack.pop();
-                            }
-                        }
-                    }
-                    TypedInstruction::ShowText(_)
-                    | TypedInstruction::NextLineAndShowText(_)
-                    | TypedInstruction::ShowTextWithParameters(_)
-                    | TypedInstruction::ShowTexts(_) => {
-                        let in_artifact = artifact_depth > 0;
-                        let active_mcid = if in_artifact {
-                            None
-                        } else {
-                            mcid_stack.last().copied()
-                        };
-                        if !in_artifact && active_mcid.is_none() {
-                            untagged_text_runs += 1;
-                            page_untagged_text += 1;
-                        } else if let Some(m) = active_mcid {
-                            drawn_mcids.insert(m);
-                        }
-                    }
-                    TypedInstruction::StrokePath(_)
-                    | TypedInstruction::CloseAndStrokePath(_)
-                    | TypedInstruction::FillPathNonZero(_)
-                    | TypedInstruction::FillPathNonZeroCompatibility(_)
-                    | TypedInstruction::FillPathEvenOdd(_)
-                    | TypedInstruction::FillAndStrokeNonZero(_)
-                    | TypedInstruction::FillAndStrokeEvenOdd(_)
-                    | TypedInstruction::CloseFillAndStrokeNonZero(_)
-                    | TypedInstruction::CloseFillAndStrokeEvenOdd(_)
-                    | TypedInstruction::Shading(_)
-                    | TypedInstruction::XObject(_)
-                    | TypedInstruction::InlineImage(_) => {
-                        let in_artifact = artifact_depth > 0;
-                        let active_mcid = if in_artifact {
-                            None
-                        } else {
-                            mcid_stack.last().copied()
-                        };
-                        if !in_artifact && active_mcid.is_none() {
-                            untagged_artifact_ops += 1;
-                            page_untagged_art += 1;
-                        } else if let Some(m) = active_mcid {
-                            drawn_mcids.insert(m);
-                        }
-                    }
-                    _ => {}
                 }
             }
 
-            if page_untagged_text > 0 || page_untagged_art > 0 {
-                untagged_content_pages.push(page_no);
-                untagged_page_counts.push((page_no, page_untagged_text, page_untagged_art));
-            }
-            for mcid in drawn_mcids {
-                if !walked.mcid_refs.contains(&(page_index, mcid)) {
-                    orphan_mcid_count += 1;
-                    orphans.push((page_no, mcid));
-                }
-            }
-
-            if let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") {
+            if let Some(annots) = annots_arr {
                 for m in annots.raw_iter() {
                     let id = m.as_obj_ref().map(ObjectIdentifier::from);
                     let Some(Object::Dict(d)) = self.get(m) else {
                         continue;
                     };
                     let subtype = name(&d, b"Subtype").unwrap_or_default();
+                    let linked = id.is_some_and(|oid| walked.linked_objs.contains(&oid));
+                    if linked
+                        && let (Some(pt), Some(oid)) = (parent_tree.as_ref(), id)
+                    {
+                        match d.get::<i64>(b"StructParent") {
+                            Some(sp) if sp >= 0 => match pt.get(&sp) {
+                                Some(ParentTreeEntry::Elem(eid))
+                                    if walked
+                                        .objr_owners
+                                        .get(&oid)
+                                        .is_none_or(|owners| owners.contains(eid)) => {}
+                                _ => {
+                                    parent_tree_issues.push(CheckInstance {
+                                        page: page_no,
+                                        label: id_str(oid),
+                                        detail: Some(format!(
+                                            "Annotation /StructParent {sp} does not resolve in /ParentTree"
+                                        )),
+                                        bbox: None,
+                                        elem_ref: Some(id_str(oid)),
+                                    });
+                                }
+                            },
+                            _ => {
+                                parent_tree_issues.push(CheckInstance {
+                                    page: page_no,
+                                    label: id_str(oid),
+                                    detail: Some(
+                                        "Tagged annotation is missing /StructParent".into(),
+                                    ),
+                                    bbox: None,
+                                    elem_ref: Some(id_str(oid)),
+                                });
+                            }
+                        }
+                    }
                     match subtype.as_str() {
                         "Link" => {
                             links_total += 1;
-                            if text(&d, b"Contents").is_none() {
+                            let has_contents = text(&d, b"Contents")
+                                .is_some_and(|s| !s.trim().is_empty());
+                            let has_struct_alt =
+                                id.is_some_and(|oid| walked.link_alt_objs.contains(&oid));
+                            if !has_contents && !has_struct_alt {
                                 links_missing_desc += 1;
+                                let has_uri = d
+                                    .get::<Dict<'_>>(b"A")
+                                    .is_some_and(|a| {
+                                        name(&a, b"S").as_deref() == Some("URI")
+                                            && text(&a, b"URI")
+                                                .or_else(|| name(&a, b"URI"))
+                                                .is_some_and(|u| !u.trim().is_empty())
+                                    });
+                                if has_uri {
+                                    links_missing_desc_uri += 1;
+                                }
                                 link_missing_desc_inst.push(CheckInstance {
                                     page: page_no,
                                     label: id.map(id_str).unwrap_or_else(|| "Link".into()),
@@ -970,7 +1800,7 @@ impl Inspector {
                                     elem_ref: id.map(id_str),
                                 });
                             }
-                            if id.is_none_or(|id| !walked.linked_objs.contains(&id)) {
+                            if !linked {
                                 links_unlinked += 1;
                                 link_unlinked_inst.push(CheckInstance {
                                     page: page_no,
@@ -993,7 +1823,7 @@ impl Inspector {
                                     elem_ref: id.map(id_str),
                                 });
                             }
-                            if id.is_none_or(|id| !walked.linked_objs.contains(&id)) {
+                            if !linked {
                                 forms_unlinked += 1;
                                 form_unlinked_inst.push(CheckInstance {
                                     page: page_no,
@@ -1008,6 +1838,31 @@ impl Inspector {
                     }
                 }
             }
+        }
+
+        // Fill heading text collected from MCIDs when the heading dict had no /ActualText /Alt /T.
+        for (idx, buf) in heading_text_bufs {
+            if let Some(h) = walked.headings.get_mut(idx)
+                && h.text.is_empty()
+            {
+                let collapsed = collapse_ws(&buf);
+                if !collapsed.is_empty() {
+                    h.text = collapsed;
+                }
+            }
+        }
+
+        if has_struct_tree
+            && parent_tree.is_none()
+            && (any_drawn_mcids || !walked.linked_objs.is_empty())
+        {
+            parent_tree_issues.push(CheckInstance {
+                page: 1,
+                label: "StructTreeRoot".into(),
+                detail: Some("Missing /ParentTree number tree".into()),
+                bbox: None,
+                elem_ref: None,
+            });
         }
 
         let bad_tab_instances: Vec<CheckInstance> = pages_bad_tabs
@@ -1042,7 +1897,7 @@ impl Inspector {
                 elem_ref: None,
             })
             .collect();
-        let orphan_instances: Vec<CheckInstance> = orphans
+        let mut parent_tree_all_instances: Vec<CheckInstance> = orphans
             .iter()
             .map(|&(p, m)| CheckInstance {
                 page: p,
@@ -1052,18 +1907,40 @@ impl Inspector {
                 elem_ref: None,
             })
             .collect();
-        let heading_instances: Vec<CheckInstance> = walked
+        parent_tree_all_instances.extend(parent_tree_issues.iter().cloned());
+
+        let mixed_headings = walked.has_generic_h && walked.has_numbered_h;
+        let mut heading_instances: Vec<CheckInstance> = walked
             .headings
             .iter()
             .filter(|h| h.skipped_from.is_some())
-            .map(|h| CheckInstance {
-                page: h.page,
-                label: format!("H{}", h.level),
-                detail: Some(format!("Skipped from H{}", h.skipped_from.unwrap_or(0))),
-                bbox: None,
-                elem_ref: None,
+            .map(|h| {
+                let prev = h.skipped_from.unwrap_or(0);
+                let detail = if prev == 0 {
+                    format!("First heading is H{} (expected H1)", h.level)
+                } else {
+                    format!("Skipped from H{prev}")
+                };
+                CheckInstance {
+                    page: h.page,
+                    label: format!("H{}", h.level),
+                    detail: Some(detail),
+                    bbox: None,
+                    elem_ref: None,
+                }
             })
             .collect();
+        if mixed_headings {
+            heading_instances.push(CheckInstance {
+                page: walked.headings.first().map(|h| h.page).unwrap_or(1),
+                label: "H".into(),
+                detail: Some("Mixed <H> and numbered headings (<H1>-<H6>)".into()),
+                bbox: None,
+                elem_ref: None,
+            });
+        }
+        let heading_issue_count = walked.skipped_heading_count + usize::from(mixed_headings);
+
         let figure_instances: Vec<CheckInstance> = walked
             .figures_missing_alt
             .iter()
@@ -1108,7 +1985,7 @@ impl Inspector {
             .collect();
         let bad_unicode_instances: Vec<CheckInstance> = bad_unicode
             .iter()
-            .map(|f| font_instance(f, "No ToUnicode map".into()))
+            .map(|f| font_instance(f, "No Unicode mapping".into()))
             .collect();
 
         let mk = |id: &str,
@@ -1139,7 +2016,11 @@ impl Inspector {
             CheckSection::Claims,
             "PDF/A conformance claim",
             "XMP pdfaid",
-            if pdfa.is_some() { CheckStatus::Info } else { CheckStatus::NotApplicable },
+            if pdfa.is_some() {
+                CheckStatus::Info
+            } else {
+                CheckStatus::NotApplicable
+            },
             pdfa.clone().unwrap_or_else(|| "Not claimed".into()),
             false,
             false,
@@ -1174,6 +2055,8 @@ impl Inspector {
             },
             if tagged_marked {
                 "Marked".into()
+            } else if mark_marked && mark_suspects {
+                "Marked with Suspects".into()
             } else {
                 "Not marked".into()
             },
@@ -1234,14 +2117,21 @@ impl Inspector {
             true,
             Vec::new(),
         ));
-        let lang_ok = catalog_lang.is_some()
+        let lang_ok = catalog_lang_valid
             || (walked.lang_elems > 0 && walked.lang_covered == walked.lang_elems);
         let lang_status = if lang_ok {
             CheckStatus::Pass
+        } else if catalog_lang.is_some() && !catalog_lang_valid {
+            CheckStatus::Fail
         } else if walked.lang_covered > 0 {
             CheckStatus::Warn
         } else {
             CheckStatus::Fail
+        };
+        let lang_value = match catalog_lang.as_deref() {
+            Some(l) if catalog_lang_valid => l.to_string(),
+            Some(l) => format!("Invalid tag: {l}"),
+            None => format!("{lang_coverage_pct}% of structure elements"),
         };
         checks.push(mk(
             "document-language",
@@ -1249,9 +2139,7 @@ impl Inspector {
             "Document language is set",
             "PDF/UA-1 7.2",
             lang_status,
-            catalog_lang
-                .clone()
-                .unwrap_or_else(|| format!("{lang_coverage_pct}% of structure elements")),
+            lang_value,
             false,
             true,
             Vec::new(),
@@ -1270,6 +2158,55 @@ impl Inspector {
             "PDF/A-2 6.2.3",
             oi_status,
             output_intent.clone().unwrap_or_else(|| "None".into()),
+            false,
+            false,
+            Vec::new(),
+        ));
+        let pdfa_enc_status = if pdfa.is_none() {
+            CheckStatus::NotApplicable
+        } else if security.is_some() {
+            CheckStatus::Fail
+        } else {
+            CheckStatus::Pass
+        };
+        checks.push(mk(
+            "pdfa-no-encryption",
+            CheckSection::DocumentMetadata,
+            "PDF/A document is not encrypted",
+            "PDF/A-2 6.1.3",
+            pdfa_enc_status,
+            if pdfa.is_none() {
+                "Not applicable".into()
+            } else if security.is_some() {
+                "Encrypted".into()
+            } else {
+                "Not encrypted".into()
+            },
+            false,
+            false,
+            Vec::new(),
+        ));
+        let has_js = pdfa.is_some() && self.has_javascript();
+        let pdfa_js_status = if pdfa.is_none() {
+            CheckStatus::NotApplicable
+        } else if has_js {
+            CheckStatus::Fail
+        } else {
+            CheckStatus::Pass
+        };
+        checks.push(mk(
+            "pdfa-no-javascript",
+            CheckSection::DocumentMetadata,
+            "PDF/A document has no JavaScript",
+            "PDF/A-2 6.6.1",
+            pdfa_js_status,
+            if pdfa.is_none() {
+                "Not applicable".into()
+            } else if has_js {
+                "JavaScript present".into()
+            } else {
+                "No JavaScript".into()
+            },
             false,
             false,
             Vec::new(),
@@ -1322,8 +2259,16 @@ impl Inspector {
             CheckSection::FontsText,
             "Fonts are embedded",
             "PDF/UA-1 7.21.4.1",
-            if unembedded_fonts == 0 { CheckStatus::Pass } else { CheckStatus::Fail },
-            if unembedded_fonts == 0 { "All embedded".into() } else { format!("{unembedded_fonts} not embedded") },
+            if unembedded_fonts == 0 {
+                CheckStatus::Pass
+            } else {
+                CheckStatus::Fail
+            },
+            if unembedded_fonts == 0 {
+                "All embedded".into()
+            } else {
+                format!("{unembedded_fonts} not embedded")
+            },
             false,
             false,
             bad_font_instances,
@@ -1341,7 +2286,7 @@ impl Inspector {
             if missing_tounicode_fonts == 0 {
                 "All mapped".into()
             } else {
-                format!("{missing_tounicode_fonts} without ToUnicode")
+                format!("{missing_tounicode_fonts} without Unicode map")
             },
             false,
             false,
@@ -1349,18 +2294,23 @@ impl Inspector {
         ));
 
         // Structure.
+        let tab_status = if pages_with_annots == 0 {
+            CheckStatus::NotApplicable
+        } else if pages_bad_tabs.is_empty() {
+            CheckStatus::Pass
+        } else {
+            CheckStatus::Fail
+        };
         checks.push(mk(
             "page-tab-order",
             CheckSection::Structure,
             "Pages use structure tab order",
             "PDF/UA-1 7.18.3",
-            if pages_bad_tabs.is_empty() {
-                CheckStatus::Pass
-            } else {
-                CheckStatus::Fail
-            },
-            if pages_bad_tabs.is_empty() {
-                "All pages".into()
+            tab_status,
+            if pages_with_annots == 0 {
+                "No annotations".into()
+            } else if pages_bad_tabs.is_empty() {
+                "All annotated pages".into()
             } else {
                 format!("{} pages", pages_bad_tabs.len())
             },
@@ -1388,13 +2338,17 @@ impl Inspector {
             CheckSection::Structure,
             "Graphics are tagged or marked as artifacts",
             "PDF/UA-1 7.1",
-            if untagged_artifact_ops == 0 { CheckStatus::Pass } else { CheckStatus::Fail },
+            if untagged_artifact_ops == 0 {
+                CheckStatus::Pass
+            } else {
+                CheckStatus::Fail
+            },
             format!("{untagged_artifact_ops} untagged graphics"),
             true,
             false,
             untagged_art_instances,
         ));
-        let heading_status = if walked.skipped_heading_count > 0 {
+        let heading_status = if heading_issue_count > 0 {
             CheckStatus::Fail
         } else if walked.headings.is_empty() {
             CheckStatus::NotApplicable
@@ -1407,8 +2361,8 @@ impl Inspector {
             "Heading levels are not skipped",
             "PDF/UA-1 7.4.2",
             heading_status,
-            if walked.skipped_heading_count > 0 {
-                format!("{} skipped", walked.skipped_heading_count)
+            if heading_issue_count > 0 {
+                format!("{heading_issue_count} issues")
             } else {
                 format!("{} headings", walked.headings.len())
             },
@@ -1467,44 +2421,61 @@ impl Inspector {
             false,
             table_instances,
         ));
+        let list_status = if walked.lists_total == 0 && walked.list_issues.is_empty() {
+            CheckStatus::NotApplicable
+        } else if !walked.list_issues.is_empty() {
+            CheckStatus::Fail
+        } else {
+            CheckStatus::Pass
+        };
         checks.push(mk(
             "lists",
             CheckSection::Structure,
             "Lists use list structure",
             "PDF/UA-1 7.6",
-            if walked.lists_total == 0 {
-                CheckStatus::NotApplicable
+            list_status,
+            if !walked.list_issues.is_empty() {
+                format!("{} list structure issues", walked.list_issues.len())
             } else {
-                CheckStatus::Pass
+                format!("{} list nodes", walked.lists_total)
             },
-            format!("{} list nodes", walked.lists_total),
             false,
             false,
-            Vec::new(),
+            walked.list_issues,
         ));
+        let parent_tree_ok = orphan_mcid_count == 0 && parent_tree_issues.is_empty();
+        let parent_tree_value = if parent_tree_ok {
+            "No orphans".into()
+        } else if orphan_mcid_count > 0 && parent_tree_issues.is_empty() {
+            format!("{orphan_mcid_count} orphan MCIDs")
+        } else if orphan_mcid_count == 0 {
+            format!("{} parent tree issues", parent_tree_issues.len())
+        } else {
+            format!(
+                "{orphan_mcid_count} orphan MCIDs, {} parent tree issues",
+                parent_tree_issues.len()
+            )
+        };
         checks.push(mk(
             "parent-tree",
             CheckSection::Structure,
             "Marked content matches the structure tree",
             "PDF/UA-1 7.1",
-            if orphan_mcid_count == 0 {
+            if parent_tree_ok {
                 CheckStatus::Pass
             } else {
                 CheckStatus::Fail
             },
-            if orphan_mcid_count == 0 {
-                "No orphans".into()
-            } else {
-                format!("{orphan_mcid_count} orphan MCIDs")
-            },
+            parent_tree_value,
             true,
             false,
-            orphan_instances,
+            parent_tree_all_instances,
         ));
         let link_desc_status = if links_total == 0 {
             CheckStatus::NotApplicable
         } else if links_missing_desc > 0 {
-            CheckStatus::Fail
+            // ISO 14289-1 7.18.5: /Contents on Link annotations is a "should" recommendation.
+            CheckStatus::Warn
         } else {
             CheckStatus::Pass
         };
@@ -1522,7 +2493,7 @@ impl Inspector {
                     links_missing_desc, links_total
                 )
             },
-            false,
+            links_missing_desc_uri > 0,
             false,
             link_missing_desc_inst,
         ));
@@ -1710,6 +2681,8 @@ impl Inspector {
             lang_coverage_pct,
             output_intent,
             accessibility_permitted,
+            modify_permitted,
+            signed,
             unembedded_fonts,
             missing_tounicode_fonts,
             pages_bad_tabs,
@@ -1719,7 +2692,7 @@ impl Inspector {
             orphan_mcid_count,
             role_counts: walked.role_counts,
             headings: walked.headings,
-            skipped_heading_count: walked.skipped_heading_count,
+            skipped_heading_count: heading_issue_count,
             figures_total: walked.figures_total,
             figures_missing_alt: walked.figures_missing_alt,
             tables_total: walked.tables_total,
