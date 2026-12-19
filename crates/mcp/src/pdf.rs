@@ -1866,12 +1866,15 @@ impl Run<'_> {
                     let mut m = e.to_string();
                     if e.code == "validation_failed" {
                         m.push_str("; no file was written (pass no_scripts to set it without validation)");
+                    } else if e.code != "invalid_argument" {
+                        m.push_str("; no file was written (pass no_scripts to set the values without the document's scripts)");
                     }
                     m
                 })?;
+                let filled = report.filled.len();
                 let mut v = report.json();
                 v["values"] = v["filled"].clone();
-                v["filled"] = json!(n);
+                v["filled"] = json!(filled);
                 Ok(v)
             }
             "add" => {

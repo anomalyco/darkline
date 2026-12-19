@@ -1062,6 +1062,30 @@ globalScope.setPersistent = function () {
   return true;
 };
 
+// ---- the document's globals ----
+
+// A document-level script's global object is the document: `this.x = 1` there makes `x` a global,
+// and `var y` is `this.y`. The bundle declares each such name and binds it here, so the property
+// and the binding are one. The document's own properties and methods keep their meaning: a name
+// the document already has is never rebound (the bundle leaves them out too; this is the guard).
+const boundGlobals = Object.create(null);
+
+function docGlobal(name, get, set) {
+  if (!(name in boundGlobals) && name in doc) return;
+  boundGlobals[name] = true;
+  Object.defineProperty(doc, name, { get: get, set: set, configurable: true, enumerable: true });
+}
+
+// Every name the document object has, its prototype chain's included.
+function docMembers() {
+  const out = [];
+  for (let o = doc; o !== null; o = Object.getPrototypeOf(o)) {
+    const names = Object.getOwnPropertyNames(o);
+    for (let i = 0; i < names.length; i++) out.push(names[i]);
+  }
+  return out;
+}
+
 // ---- exports ----
 
 const docGetField = function () {
@@ -1139,6 +1163,8 @@ return {
   AFParseTime: AFParseTime,
   eMailValidate: eMailValidate,
   __mkEvent: makeEvent,
+  __docGlobal: docGlobal,
+  __docMembers: docMembers,
   __merge: mergeChange,
   __timers: timerList,
   __fireTimer: fireTimer,

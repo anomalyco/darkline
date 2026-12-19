@@ -2,6 +2,11 @@
 //! keystroke and validation actions, the `/CO` calculation cascade, each changed field's `/F`
 //! format, and one `Op::UpdateForm`. Nothing is written when a validation rejects, and the
 //! caller gets the effects and diagnostics as data.
+//!
+//! A script that throws is not a rejection: what it said is reported with the values, which are
+//! written as they would be with no scripts. Only a check that answers `event.rc = false`
+//! refuses a value. Every value the fill reports filled is in the document: one its scripts took
+//! but never wrote, or that couldn't run to their end, fails the fill instead.
 
 use std::collections::BTreeMap;
 
@@ -80,7 +85,8 @@ impl FillReport {
 /// Why a fill stopped.
 #[derive(Clone, Debug)]
 pub struct FillError {
-    /// `validation_failed`, `calculation_cycle` or `invalid_argument`.
+    /// `validation_failed`, `calculation_cycle`, `invalid_argument`, `script_error` (the scripts
+    /// couldn't run to their end) or `not_filled` (a value was taken but never written).
     pub code: &'static str,
     pub field: Option<String>,
     pub message: String,
@@ -102,9 +108,10 @@ impl FillError {
 
 impl std::fmt::Display for FillError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.field {
-            Some(field) => write!(f, "{} rejected: {}", field, self.message),
-            None => f.write_str(&self.message),
+        match (&self.field, self.code) {
+            (Some(field), "validation_failed") => write!(f, "{} rejected: {}", field, self.message),
+            (Some(field), _) => write!(f, "{} not filled: {}", field, self.message),
+            (None, _) => f.write_str(&self.message),
         }
     }
 }
@@ -143,9 +150,8 @@ pub fn fill(doc: &mut EditDoc, values: &[(String, Value)], options: &FillOptions
                 };
                 let out = session.commit_text(doc, name, &text, 2, &mut host, &answers);
                 effects.extend(out.js.effects.clone());
-                if !out.accepted {
-                    return Err(validation_error(&out.js.effects, &out.js.diagnostics, name));
-                }
+                taken(&out.js, out.accepted, name)?;
+                written(&changes, &out.js.op, f, value_of(&f.kind, &out.text))?;
                 merge(&mut changes, out.js.op);
             }
             Kind::Combo { .. } | Kind::List { .. } => {
@@ -161,18 +167,16 @@ pub fn fill(doc: &mut EditDoc, values: &[(String, Value)], options: &FillOptions
                     Some(indexes) => {
                         let (out, accepted) = session.select_choice_checked(doc, name, &indexes, &mut host, &answers);
                         effects.extend(out.effects.clone());
-                        if !accepted || has_field_error(&out.effects) {
-                            return Err(validation_error(&out.effects, &out.diagnostics, name));
-                        }
+                        taken(&out, accepted && !has_field_error(&out.effects), name)?;
+                        written(&changes, &out.op, f, Value::Choice(chosen.clone()))?;
                         merge(&mut changes, out.op);
                     }
                     None => {
                         let text = chosen.join(",");
                         let out = session.commit_text(doc, name, &text, 2, &mut host, &answers);
                         effects.extend(out.js.effects.clone());
-                        if !out.accepted {
-                            return Err(validation_error(&out.js.effects, &out.js.diagnostics, name));
-                        }
+                        taken(&out.js, out.accepted, name)?;
+                        written(&changes, &out.js.op, f, value_of(&f.kind, &out.text))?;
                         merge(&mut changes, out.js.op);
                     }
                 }
@@ -213,6 +217,46 @@ pub fn fill(doc: &mut EditDoc, values: &[(String, Value)], options: &FillOptions
 
     effects.extend(host.effects.iter().cloned());
     Ok(FillReport { filled, calculated, scripts: ScriptRun { complete: true, converged, effects, prompts: host.prompts.clone(), diagnostics: session.diagnostics().to_vec() } })
+}
+
+/// Whether one field's events took its value: they ran to their end, and no check refused it.
+fn taken(out: &crate::JsOutcome, accepted: bool, name: &str) -> Result<(), FillError> {
+    if !out.complete {
+        let message = out.diagnostics.last().cloned().unwrap_or_else(|| "its scripts did not run to their end".to_string());
+        return Err(FillError::new("script_error", Some(name.to_string()), message));
+    }
+    if accepted {
+        return Ok(());
+    }
+    if has_field_error(&out.effects) {
+        return Err(validation_error(&out.effects, &out.diagnostics, name));
+    }
+    let message = out.diagnostics.last().cloned().unwrap_or_else(|| "the value was not taken".to_string());
+    Err(FillError::new("not_filled", Some(name.to_string()), message))
+}
+
+/// Whether a value the field's events took is in their change, or was the field's already. One
+/// that's in neither was dropped on the way. A field with its own calculation may put its old
+/// value back, which is the document's doing, so it isn't held to this.
+fn written(changes: &[FieldChange], op: &Option<Op>, field: &forms::FormField, value: Value) -> Result<(), FillError> {
+    if field.actions.iter().any(|(trigger, _)| trigger == "C") {
+        return Ok(());
+    }
+    let current = changes.iter().rev().find(|c| c.field == field.field).and_then(|c| c.value.clone()).unwrap_or_else(|| field.value.clone());
+    let wrote = matches!(op, Some(Op::UpdateForm { changes, .. }) if changes.iter().any(|c| c.field == field.field && c.value.is_some()));
+    if current == value || wrote {
+        return Ok(());
+    }
+    Err(FillError::new("not_filled", Some(field.name.clone()), "the value was taken but not written"))
+}
+
+/// The value a committed text becomes in a field of `kind`, as the session commits it.
+fn value_of(kind: &Kind, text: &str) -> Value {
+    match kind {
+        Kind::Check | Kind::Radio => Value::On(if text.is_empty() || text == "Off" { None } else { Some(text.to_string()) }),
+        Kind::Combo { .. } | Kind::List { .. } => Value::Choice(if text.is_empty() { Vec::new() } else { text.split(',').map(str::to_string).collect() }),
+        _ => Value::Text(text.to_string()),
+    }
 }
 
 fn has_field_error(effects: &[reader_ops::action::ActionEffect]) -> bool {

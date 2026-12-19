@@ -1613,3 +1613,118 @@ endstream".to_string(),
     let choice = forms::fields(&doc).into_iter().find(|f| f.name == "choice").unwrap();
     assert_eq!(choice.value, Value::Choice(vec!["A".to_string()]), "rejected choice value must stay unchanged");
 }
+
+// ---------- document scripts: one that throws, and the document as their global object ----------
+
+/// A one-page form with a text field `name` (its `/AA /V` running `validate`, if any), a text
+/// field `out`, and `names` as its document scripts in that order. `xfa`: the AcroForm carries an
+/// XFA form too, as every current IRS form does.
+fn names_form(names: &[(&str, &str)], validate: Option<&str>, xfa: bool) -> Vec<u8> {
+    let tree: Vec<String> = names.iter().enumerate().map(|(i, (name, _))| format!("({name}) {} 0 R", 10 + i)).collect();
+    let mut objects = vec![
+        format!(
+            "<< /Type /Catalog /Pages 2 0 R {} /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> {} >> >>",
+            if names.is_empty() { String::new() } else { "/Names << /JavaScript 8 0 R >>".to_string() },
+            if xfa { "/XFA 9 0 R" } else { "" },
+        ),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        format!(
+            "<< /FT /Tx /T (name) /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) {} >>",
+            validate.map(|code| format!("/AA << /V {} >>", action(code))).unwrap_or_default()
+        ),
+        r#"<< /FT /Tx /T (out) /Type /Annot /Subtype /Widget /Rect [20 660 220 680] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.to_string(),
+        r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
+        format!("<< /Names [{}] >>", tree.join(" ")),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ];
+    objects.extend(names.iter().map(|(_, code)| action(code)));
+    pdf(&objects)
+}
+
+fn fill_name(doc: &mut EditDoc, value: &str) -> Result<reader_js::FillReport, reader_js::FillError> {
+    reader_js::fill(doc, &[("name".to_string(), Value::Text(value.to_string()))], &reader_js::FillOptions::default())
+}
+
+#[test]
+fn irs_opening_scripts_run_clean_and_a_documents_globals_are_its_properties() {
+    // The three document scripts every current IRS form opens with (messages shortened), then a
+    // script declaring globals both ways; the field's check reads all of them.
+    let mut doc = open(names_form(
+        &[
+            ("0100_VersChkStrings", r#"if (typeof(this.ADBE) == "undefined") this.ADBE = new Object(); ADBE.LANGUAGE = "ENU"; ADBE.Viewer_string_Title = "Viewer";"#),
+            (
+                "0100_VersChkVars",
+                r#"if (typeof(ADBE.Reader_Value_Asked) == "undefined") ADBE.Reader_Value_Asked = false; if (typeof(ADBE.Reader_Need_Version) == "undefined" || ADBE.Reader_Need_Version < 9.0) { ADBE.Reader_Need_Version = 9.0; ADBE.SYSINFO = "?p=" + app.platform + "&v=" + app.viewerVersion; }"#,
+            ),
+            (
+                "0200_VersChkCode_XFACheck",
+                r#"if (typeof(xfa_installed) == "undefined" || typeof(xfa_version) == "undefined" || xfa_version < 2.8) { if (app.alert("This form needs a newer viewer.", 1, 1) == 1) app.findComponent({cType: "Plugin", cName: "XFA", cVer: "2.8"}); }"#,
+            ),
+            ("globals", "var bar = 2; this.foo = 1; function helper() { return 40; } const K = 2; class Box { size() { return 3; } }"),
+        ],
+        Some(r#"getField("out").value = [ADBE.LANGUAGE, this.ADBE === ADBE, this.bar, foo, helper() + K, this.helper === helper, new Box().size()].join(",");"#),
+        true,
+    ));
+    let report = fill_name(&mut doc, "Robin Okafor").unwrap();
+    assert!(report.scripts.diagnostics.is_empty(), "{:?}", report.scripts.diagnostics);
+    assert!(report.scripts.prompts.is_empty(), "an XFA form whose AcroForm fills here gets no version warning: {:?}", report.scripts.prompts);
+    assert_eq!(text_value(&doc, "name"), "Robin Okafor");
+    assert_eq!(text_value(&doc, "out"), "ENU,true,2,1,42,true,3");
+}
+
+#[test]
+fn a_throwing_document_script_is_reported_once_and_costs_no_value() {
+    let mut doc = open(names_form(&[("boom", "undefinedThing.x = 1;"), ("after", r#"this.after = "ran";"#)], Some("getField(\"out\").value = after;"), false));
+    let report = fill_name(&mut doc, "Robin").unwrap();
+    assert_eq!(text_value(&doc, "name"), "Robin");
+    assert_eq!(report.filled[0].to, "Robin");
+    assert_eq!(text_value(&doc, "out"), "ran", "the script after the one that threw ran, and its global reached the field's script");
+    assert_eq!(report.scripts.diagnostics, ["document script boom: ReferenceError: Unknown identifier 'undefinedThing'."]);
+}
+
+#[test]
+fn a_field_script_that_throws_keeps_the_value_and_one_that_refuses_it_writes_nothing() {
+    let mut thrown = open(names_form(&[], Some("nope.x = 1;"), false));
+    let report = fill_name(&mut thrown, "Robin").unwrap();
+    assert_eq!(text_value(&thrown, "name"), "Robin");
+    assert!(report.scripts.diagnostics.iter().any(|d| d.contains("Unknown identifier 'nope'")), "{:?}", report.scripts.diagnostics);
+
+    let mut refused = open(names_form(&[], Some("event.rc = false;"), false));
+    let err = fill_name(&mut refused, "Robin").unwrap_err();
+    assert_eq!((err.code, err.field.as_deref()), ("validation_failed", Some("name")));
+    assert_eq!(text_value(&refused, "name"), "");
+
+    // A check that never ends is no answer: the fill fails, and nothing is written.
+    let mut stuck = open(names_form(&[], Some("while (true) {}"), false));
+    let err = fill_name(&mut stuck, "Robin").unwrap_err();
+    assert_eq!(err.code, "script_error", "{err}");
+    assert_eq!(text_value(&stuck, "name"), "");
+}
+
+#[test]
+fn document_globals_never_rebind_the_document_api_or_reach_other_objects() {
+    let mut doc = open(names_form(
+        &[
+            ("a", "function calculate() { return 1; } this.ADBE = {}; this.numPages = 100; this.after = 1;"),
+            ("b", r#"getField("out").value = [typeof this.calculate, this.numPages, typeof this.getField, ({}).ADBE === undefined, typeof ADBE, typeof after].join(",");"#),
+            ("c", "return;"),
+        ],
+        None,
+        false,
+    ));
+    let report = fill_name(&mut doc, "Robin").unwrap();
+    assert_eq!(text_value(&doc, "out"), "boolean,1,function,true,object,undefined");
+    assert_eq!(text_value(&doc, "name"), "Robin");
+    let diagnostics = &report.scripts.diagnostics;
+    assert!(diagnostics.iter().any(|d| d.starts_with("document script a: TypeError")), "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| d.starts_with("document script c: SyntaxError")), "a top-level return is refused, not run: {diagnostics:?}");
+}
+
+#[test]
+fn opening_runs_the_document_scripts_once() {
+    let mut doc = open(names_form(&[("hello", r#"app.alert("hello");"#)], None, false));
+    let report = fill_name(&mut doc, "Robin").unwrap();
+    assert_eq!(report.scripts.prompts.len(), 1, "{:?}", report.scripts.prompts);
+}

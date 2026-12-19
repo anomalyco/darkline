@@ -142,6 +142,8 @@ pub(crate) struct HostState {
     /// event is theirs: what `this.dirty` reads.
     pub unsaved: bool,
     pub user: bool,
+    /// The document scripts' labels, by the index the bundle's `catch` reports.
+    pub script_labels: Vec<String>,
 }
 
 pub(crate) type Key = (u8, u32, u8);
@@ -150,6 +152,8 @@ pub(crate) type Key = (u8, u32, u8);
 pub(crate) struct Rt<'a, 'b> {
     pub ctx: &'a mut psychoscript::HostCtx<'b>,
     pub state: &'a Rc<RefCell<HostState>>,
+    /// This call ran the document scripts already (the session's first event).
+    pub started: bool,
 }
 
 /// One document's scripts.
@@ -202,6 +206,7 @@ impl JsSession {
                 commit: None,
                 unsaved: false,
                 user: false,
+                script_labels: Vec::new(),
             })),
             bundle: None,
             module: None,
@@ -238,7 +243,13 @@ impl JsSession {
         answers: &PromptAnswers,
     ) -> JsOutcome {
         self.run(doc, host, answers, false, false, |rt| {
-            dispatch::start_document(rt.ctx, rt.state)?;
+            // Opening runs the document scripts, once: the first event of a session has run them
+            // already, and a replay with a prompt's answer runs them again.
+            if !rt.started
+                && let Err(message) = dispatch::start_document(rt.ctx, rt.state)
+            {
+                rt.state.borrow_mut().diagnostics.push(message);
+            }
             let _ = dispatch::run(
                 rt.ctx,
                 rt.state,
@@ -552,7 +563,10 @@ impl JsSession {
         let text = text.to_string();
         let fallback = text.clone();
         let js = self.run(doc, host, answers, true, false, move |rt| {
-            let Some(index) = rt.state.borrow().shadow.find(&field) else { return Ok(()) };
+            let Some(index) = rt.state.borrow().shadow.find(&field) else {
+                rt.state.borrow_mut().diagnostics.push(format!("no form field named {field:?}"));
+                return Ok(());
+            };
             if rt.state.borrow().readonly {
                 rt.state.borrow_mut().diagnostics.push("NotAllowedError: this document is certified read-only; its fields cannot change.".to_string());
                 rt.state.borrow_mut().commit = Some((false, text.clone(), 0, 0));
@@ -608,7 +622,8 @@ impl JsSession {
             .borrow()
             .commit
             .clone()
-            .unwrap_or((true, fallback, 0, 0));
+            // Never reached the commit (no such field): nothing was taken.
+            .unwrap_or((false, fallback, 0, 0));
         KeystrokeOutcome {
             accepted,
             text: value,
@@ -1010,9 +1025,14 @@ impl JsSession {
             let live = self.live.as_mut().expect("ensured above");
             let budget = if self.loaded { limits::event() } else { limits::open() };
             let result = live.enter_with(&budget, |ctx| {
-                let mut rt = Rt { ctx, state: &state };
+                let mut rt = Rt { ctx, state: &state, started: false };
+                // The document scripts run before the session's first event, whatever it is. Their
+                // failing never stops the event: its value is still committed, as with no scripts.
                 if rt.state.borrow().handlers_root.is_none() {
-                    dispatch::start_document(rt.ctx, rt.state)?;
+                    rt.started = true;
+                    if let Err(message) = dispatch::start_document(rt.ctx, rt.state) {
+                        rt.state.borrow_mut().diagnostics.push(message);
+                    }
                 }
                 body(&mut rt)
             });
@@ -1142,6 +1162,7 @@ impl JsSession {
             .map_err(|d| d.message_lossy())?;
         let state = Rc::clone(&self.state);
         let info = host_info(doc);
+        let xfa_with_fields = has_xfa(doc) && !self.state.borrow().shadow.fields.is_empty();
         let result = live.enter_with(&limits::open(), |ctx| {
             dispatch::install(ctx, &state, info)?;
             let exports = ctx
@@ -1155,6 +1176,15 @@ impl JsSession {
             .map_err(|_| "the prelude's exports could not be read".to_string())?;
             for (name, value) in pairs {
                 let _ = ctx.set_global(&name, value);
+            }
+            // A form with both an XFA form and an AcroForm (every current IRS form) opens with a
+            // version check: with no `xfa_installed`, or an `xfa_version` below 2.8, it alerts that
+            // the form needs a newer viewer before anything else. This viewer shows the AcroForm,
+            // which works, so the check gets the answer an XFA viewer gives. An XFA-only form
+            // (nothing to fill here) keeps its warning.
+            if xfa_with_fields {
+                let _ = ctx.set_global("xfa_installed", psychoscript::Val::bool(true));
+                let _ = ctx.set_global("xfa_version", psychoscript::Val::num(3.3));
             }
             let doc = ctx
                 .get_global("doc")
@@ -1181,15 +1211,17 @@ impl JsSession {
         }
         let runtime = crate::runtime();
         let actions = reader_ops::action::document_actions(doc);
-        let bundle = bundle::build(runtime, &actions);
+        let live = self.live.as_mut().ok_or("the VM is not running")?;
+        let members = live.enter_with(&limits::open(), doc_members).unwrap_or_default();
+        let bundle = bundle::build(runtime, &actions, &members);
         if !bundle.removed.is_empty() {
             self.diagnostics.extend(bundle.removed.iter().cloned());
         }
         let module = runtime
             .compile_module(&bundle.source, "document")
             .map_err(|d| d.message_lossy())?;
+        self.state.borrow_mut().script_labels = bundle.labels.clone();
         let state = Rc::clone(&self.state);
-        let live = self.live.as_mut().ok_or("the VM is not running")?;
         let result = live.enter_with(&limits::open(), |ctx| {
             let function = ctx
                 .eval_compiled(&module)
@@ -1209,6 +1241,31 @@ impl JsSession {
         self.bundle = Some(bundle);
         Ok(())
     }
+}
+
+/// The names the document object has (`__docMembers`): its API, which no document global rebinds.
+fn doc_members(ctx: &mut psychoscript::HostCtx<'_>) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let Ok(list) = ctx.get_global("__docMembers") else { return out };
+    let Ok(names) = ctx.call(list, psychoscript::Val::undefined(), &[]) else { return out };
+    let mut i = 0u32;
+    while let Ok(name) = ctx.get_index(names, i) {
+        if name.is_undefined() {
+            break;
+        }
+        if let Some(text) = ctx.text(name) {
+            out.insert(text.into_owned());
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether the document's AcroForm carries an XFA form too.
+fn has_xfa(doc: &EditDoc) -> bool {
+    let Some(catalog) = doc.catalog() else { return false };
+    let Some(form) = catalog.get(b"AcroForm").map(|f| doc.resolve(f)) else { return false };
+    form.as_dict().is_some_and(|form| form.get(b"XFA").is_some())
 }
 
 fn rejection_message(state: &Rc<RefCell<HostState>>) -> String {
