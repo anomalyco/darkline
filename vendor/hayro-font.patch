@@ -1386,7 +1386,19 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
          }));
  
          Some(kind)
-@@ -327,6 +361,34 @@
+@@ -298,7 +332,10 @@
+             if glyph.is_none() {
+                 if let Some(gid) = self.base_font.glyph_by_name(lookup) {
+                     glyph = Some(gid);
+-                } else if let Some(gid) = glyph_num_string(lookup) {
++                } else if let Some(gid) = glyph_num_string(lookup)
++                    // Patched: a glyph number (`g42`) is the PDF's font's, not a substitute's.
++                    && !self.substitute
++                {
+                     glyph = Some(GlyphId::new(gid));
+                 }
+             }
+@@ -327,6 +364,34 @@
          glyph.unwrap_or(GlyphId::NOTDEF)
      }
  
@@ -1421,7 +1433,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
      fn glyph_width(&self, code: u8) -> f32 {
          match self.widths.get(code as usize).copied() {
              Some(Width::Value(w)) => w,
-@@ -403,7 +465,8 @@
+@@ -403,7 +468,8 @@
                          if let Ok(code) = code.try_into() {
                              map.insert(code, name.as_str().to_string());
                          }
@@ -1431,7 +1443,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
                      }
                      _ => {}
                  }
-@@ -429,3 +492,22 @@
+@@ -429,3 +495,22 @@
  
      s[1..].parse::<u32>().ok()
  }

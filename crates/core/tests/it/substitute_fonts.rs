@@ -98,7 +98,8 @@ fn a_substitute_fonts_characters_keep_their_cells() {
     }
 }
 
-/// Opt-in (`READER_TEST_SYSTEM_FONT=Verdana-Bold`, or another installed family's PostScript name):
+/// Opt-in (`READER_TEST_SYSTEM_FONT=Verdana-Bold`, or the PostScript name of another installed
+/// family the standard 14 don't stand in for: not Arial, Times, Courier, nor a Sans, Serif or Mono):
 /// the system's font of that family draws it, every character with its own glyph (none hidden
 /// as `.notdef`).
 #[cfg(feature = "system-fonts")]

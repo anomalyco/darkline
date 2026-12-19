@@ -332,7 +332,10 @@ impl EmbeddedKind {
             if glyph.is_none() {
                 if let Some(gid) = self.base_font.glyph_by_name(lookup) {
                     glyph = Some(gid);
-                } else if let Some(gid) = glyph_num_string(lookup) {
+                } else if let Some(gid) = glyph_num_string(lookup)
+                    // Patched: a glyph number (`g42`) is the PDF's font's, not a substitute's.
+                    && !self.substitute
+                {
                     glyph = Some(GlyphId::new(gid));
                 }
             }
