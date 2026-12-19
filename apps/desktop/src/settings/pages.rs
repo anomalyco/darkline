@@ -130,9 +130,12 @@ fn tab_position(s: &App, k: &Kit) -> El {
 }
 
 fn appearance(s: &App, k: &Kit) -> El {
-    let dark = crate::tab::default_page_theme() == reader_core::PageTheme::Night;
+    let omarchy = crate::omarchy::available();
+    let auto = crate::config::switch("auto-dark-pages").unwrap_or(false);
+    let dark = crate::config::switch("dark-pages").unwrap_or(false);
     let switch = Switch::new(dark)
         .flat()
+        .disabled(auto)
         .label(t::dark_pages_default())
         .hide_label()
         .on_toggle(move |s: &mut App| {
@@ -142,7 +145,26 @@ fn appearance(s: &App, k: &Kit) -> El {
         .build(crate::chrome::switch_kit(k.dark))
         .key("dark-pages-switch");
     let pages = setting(k, "dark-pages", t::dark_pages_default(), Some(t::mobile_dark_pages_about()), Some(switch));
-    section(k, "appearance", None, vec![crate::theme_color::setting(k), tab_position(s, k), pages])
+    let auto_switch = Switch::new(auto)
+        .flat()
+        .label(t::auto_dark_pages())
+        .hide_label()
+        .on_toggle(move |s: &mut App| {
+            crate::config::set("auto-dark-pages", (!auto).then_some(true));
+            s.apply_page_theme_default();
+        })
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("auto-dark-pages-switch");
+    let auto_pages = setting(k, "auto-dark-pages", t::auto_dark_pages(), Some(t::auto_dark_pages_about()), Some(auto_switch));
+    let mut rows = Vec::new();
+    if !omarchy {
+        rows.push(crate::theme_color::setting(k));
+    }
+    rows.extend([tab_position(s, k), pages]);
+    if omarchy {
+        rows.push(auto_pages);
+    }
+    section(k, "appearance", None, rows)
 }
 
 /// The settings file: where it is, Show, Import… and Export…, and under it what in the file is

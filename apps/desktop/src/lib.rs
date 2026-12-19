@@ -70,6 +70,7 @@ pub mod ocr;
 // The browser prompt's states, shared by every build (src/ocr_types.rs), and its pill.
 pub mod ocr_types;
 pub mod ocr_view;
+pub mod omarchy;
 #[cfg(windows)]
 pub mod ocr_models;
 pub mod outline;
@@ -138,7 +139,8 @@ pub const WINDOW: (f32, f32) = (1180.0, 860.0);
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     launch::mark("app.view.first");
-    let dark = cx.system_dark();
+    // Omarchy's colors.toml carries the theme's mode; its palette overrides the kit it describes.
+    let dark = crate::omarchy::dark().unwrap_or_else(|| cx.system_dark());
     let insets = cx.chrome_insets();
     // The strip's width matters only while the tabs can't all have their full width.
     let fits = chrome::full_strip_w(s.tabs.len());

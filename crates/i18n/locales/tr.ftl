@@ -1194,6 +1194,10 @@ mobile-dark-pages = Koyu sayfalar
 mobile-dark-pages-about = Dosyayı değiştirmeden koyu kâğıt üzerinde açık renkli metin gösterin.
 use-dark-pages = Koyu sayfalar kullan
 dark-pages-default = Varsayılan olarak koyu sayfalar
+# Ayarlar ▸ Görünüm: Omarchy temasında, tema koyuyken koyu sayfalar kullan.
+auto-dark-pages = Koyu sayfalar temayı izlesin
+# Bu satırın açıklaması.
+auto-dark-pages-about = Omarchy teması koyuyken sayfaları varsayılan olarak koyu kullan. Kapalıyken «Varsayılan olarak koyu sayfalar» belirler.
 mobile-dim-pages = Sayfa parlaklığını azalt
 mobile-matches = Eşleşmeler
 mobile-show-matches = Tüm eşleşmeleri göster

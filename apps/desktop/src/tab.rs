@@ -22,7 +22,13 @@ pub struct OutlineRow {
 }
 
 pub fn default_page_theme() -> PageTheme {
-    PageTheme::from_dark(crate::config::switch("dark-pages").unwrap_or(false))
+    let dark_pages = crate::config::switch("dark-pages").unwrap_or(false);
+    let dark = if crate::config::switch("auto-dark-pages").unwrap_or(false) {
+        crate::omarchy::dark().unwrap_or(dark_pages)
+    } else {
+        dark_pages
+    };
+    PageTheme::from_dark(dark)
 }
 
 pub fn new_view(theme: PageTheme) -> View {

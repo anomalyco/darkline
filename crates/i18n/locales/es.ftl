@@ -1248,6 +1248,10 @@ mobile-dark-pages = Páginas oscuras
 mobile-dark-pages-about = Muestra texto claro sobre papel oscuro sin modificar el archivo.
 use-dark-pages = Usar páginas oscuras
 dark-pages-default = Páginas oscuras por defecto
+# Ajustes ▸ Apariencia: con un tema de Omarchy, usar páginas oscuras cuando el tema sea oscuro.
+auto-dark-pages = Las páginas oscuras siguen el tema
+# Descripción de esa fila.
+auto-dark-pages-about = Usar páginas oscuras por defecto cuando el tema de Omarchy sea oscuro. Si está desactivado, decide «Páginas oscuras por defecto».
 mobile-dim-pages = Atenuar páginas
 mobile-matches = Coincidencias
 mobile-show-matches = Mostrar todas las coincidencias

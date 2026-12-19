@@ -1130,6 +1130,10 @@ mobile-dark-pages = Halaman gelap
 mobile-dark-pages-about = Tampilkan teks terang pada kertas gelap tanpa mengubah berkas.
 use-dark-pages = Gunakan halaman gelap
 dark-pages-default = Halaman gelap secara default
+# Setelan ▸ Tampilan: dengan tema Omarchy, gunakan halaman gelap saat temanya gelap.
+auto-dark-pages = Halaman gelap mengikuti tema
+# Deskripsi baris tersebut.
+auto-dark-pages-about = Gunakan halaman gelap secara default saat tema Omarchy gelap. Jika mati, «Halaman gelap secara default» yang menentukan.
 mobile-dim-pages = Redupkan halaman
 mobile-matches = Hasil
 mobile-show-matches = Tampilkan semua hasil
