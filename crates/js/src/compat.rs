@@ -394,10 +394,15 @@ const KNOWN_GLOBALS: &[&str] = &[
     "xfa_version",
 ];
 
+/// The prelude's internal exports (dom.js), which the session and the bundle call. The bundle's
+/// own names are tagged so no script contains them (bundle.rs).
+const PRELUDE_INTERNALS: &[&str] = &["__mkEvent", "__merge", "__timers", "__fireTimer", "__global", "__docGlobal", "__docMembers"];
+
 pub(crate) fn is_known_global(name: &str) -> bool {
-    // `__…`: the host bridges and the bundle's own names, which no script may shadow.
+    // The host bridges and the prelude's own exports, which no script may shadow.
     name.starts_with("AF")
-        || name.starts_with("__")
+        || name.starts_with("__pdf_")
+        || PRELUDE_INTERNALS.contains(&name)
         || KNOWN_GLOBALS.contains(&name)
         || psychoscript::global_names().contains(&name)
 }

@@ -1794,9 +1794,9 @@ fn bundling_keeps_a_scripts_statements_and_the_bundles_own_names_apart() {
     let err = fill_name(&mut doc, "Robin").unwrap_err();
     assert_eq!(err.code, "validation_failed", "{err}");
 
-    let mut doc = open(names_form(&[("asi", "this.ADBE = new Object()\nfunction helper() { return 42; }\n(function () { ADBE.LANGUAGE = \"ENU\"; })()"), ("refused", "this.leaked = 1; return;"), ("broken", "function ("), ("after", r#"getField("out").value = [ADBE.LANGUAGE, helper(), "leaked" in this].join(",");"#)], None, false));
+    let mut doc = open(names_form(&[("asi", "this.ADBE = new Object()\nfunction helper() { return 42; }\n(function () { ADBE.LANGUAGE = \"ENU\"; })()"), ("refused", "this.leaked = 1; return;"), ("broken", "function ("), ("scratch", "__tmp = 2;"), ("after", r#"getField("out").value = [ADBE.LANGUAGE, helper(), "leaked" in this, __tmp].join(",");"#)], None, false));
     let report = fill_name(&mut doc, "Robin").unwrap();
-    assert_eq!(text_value(&doc, "out"), "ENU,42,false");
+    assert_eq!(text_value(&doc, "out"), "ENU,42,false,2");
     let broken = report.scripts.diagnostics.iter().filter(|d| d.contains("broken") || d.contains("NamesInit")).count();
     assert_eq!(broken, 1, "{:?}", report.scripts.diagnostics);
 }

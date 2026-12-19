@@ -262,6 +262,18 @@ fn a_document_script_that_throws_still_fills_and_says_so() {
     assert_eq!((filled["isError"].clone(), filled["structuredContent"]["filled"].clone()), (json!(false), json!(1)), "{filled}");
     assert_eq!(field(&json(&["forms", s(&mcp_out)]), "name")["value"], "Robin");
 
+    // A field read-only in the file and unlocked by the document's opening script fills, from the
+    // CLI and MCP alike.
+    let locked = d.join("locked.pdf");
+    ok(&["form", "edit", s(&syn), "--name", "name", "--read-only", "true", "-o", s(&locked)]);
+    ok(&["script", "add", s(&locked), "--name", "unlock", "--code", r#"this.getField("name").readonly = false;"#, "--in-place"]);
+    let out = d.join("unlocked.pdf");
+    ok(&["form", "fill", s(&locked), "--set", "name=Robin", "-o", s(&out)]);
+    assert_eq!(field(&json(&["forms", s(&out)]), "name")["value"], "Robin");
+    let out = d.join("unlocked-mcp.pdf");
+    let filled = mcp(&d, "forms", json!({"op": "fill", "file": s(&locked), "output": s(&out), "values": {"name": "Robin"}}));
+    assert_eq!(filled["isError"], false, "{filled}");
+
     // A check that never finishes commits nothing: the fill fails, exits non-zero and writes nothing.
     let stuck = d.join("stuck.pdf");
     ok(&["script", "field", s(&syn), "--name", "name", "--event", "validate", "--code", "while (true) {}", "-o", s(&stuck)]);

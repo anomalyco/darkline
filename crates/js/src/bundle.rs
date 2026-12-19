@@ -11,10 +11,10 @@
 //! ```text
 //! function __bundle(event) {
 //!   <every /Names/JavaScript source, in name-tree order>
-//!   var __h = [];
-//!   __h[0] = function (event) { <unique source 0> };
+//!   var __dl0h = [];
+//!   __dl0h[0] = function (event) { <unique source 0> };
 //!   …
-//!   return __h;
+//!   return __dl0h;
 //! }
 //! __bundle
 //! ```
@@ -22,7 +22,7 @@
 //! Calling `__bundle.call(doc, event)` at open runs the document scripts with `this` = the
 //! document, exactly as the reference viewer does, and gives back the handler closures; they keep
 //! the document scripts' declarations in their scope. Every later event is one direct call into
-//! `__h[n]`, with no compilation and no trampoline.
+//! `__dl0h[n]`, with no compilation and no trampoline.
 //!
 //! The document is a document-level script's global object, so its globals and the document's
 //! properties are one: `this.x = 1` makes a bare `x` resolve and `var y` is `this.y`, in every
@@ -38,8 +38,8 @@
 //! ```
 //!
 //! The bundle reaches `__docGlobal` and the error bridge through aliases made outside `__bundle`
-//! (`__dl0g`, `__dl0e`), named so no script's source contains them: a document script declaring
-//! either name can't take the bundle down with it.
+//! (`__dl0g`, `__dl0e`), and keeps its handlers in `__dl0h`, all tagged so no script's source
+//! contains them (`__dl1…` when one does): a script declaring one can't take the bundle down.
 //!
 //! Each document script runs in a `try` block of its own (`var` and function declarations still
 //! hoist to `__bundle`): one that throws is reported by name and the next one runs, and the
@@ -380,13 +380,13 @@ fn render(names: &[Piece], handlers: &[Piece], globals: &[String], tag: &str) ->
         out.push_str(&piece.source);
         out.push_str(&format!("\n}} catch ({tag}x) {{ {tag}e({i}, {tag}x); }}\n"));
     }
-    out.push_str("var __h = [];\n");
+    out.push_str(&format!("var {tag}h = [];\n"));
     for (i, piece) in handlers.iter().enumerate() {
-        out.push_str(&format!("__h[{i}] = function (event) {{\n"));
+        out.push_str(&format!("{tag}h[{i}] = function (event) {{\n"));
         out.push_str(&piece.source);
         out.push_str("\n};\n");
     }
-    out.push_str("return __h;\n}\nreturn __bundle;");
+    out.push_str(&format!("return {tag}h;\n}}\nreturn __bundle;"));
     out
 }
 
