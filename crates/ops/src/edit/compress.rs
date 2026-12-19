@@ -432,12 +432,36 @@ fn downsample(data: &[u8], w: u32, h: u32, ch: usize, nw: u32, nh: u32) -> Vec<u
     out
 }
 
+#[cfg(feature = "jpeg-encode")]
+pub(super) fn encode_jpeg(data: &[u8], w: u16, h: u16, gray: bool, quality: u8, optimize: bool) -> Option<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut jpeg, quality);
+    // With optimization, Huffman tables are counted from this image's own coefficients rather than the
+    // standard ones, as the scanner's encoder does (process/encode.rs). Over a 53-file
+    // corpus it takes 1.1% off what Balanced writes and 0.8% off Smallest, 1.6% and
+    // 1.0% of the copies it changes at all, and much more of a photographed page: 14%
+    // of a scanner's colour pages, 34% of one stored as JPEG 2000. It costs a tenth
+    // more processor time, since the coefficients are counted before they are coded.
+    enc.set_optimized_huffman_tables(optimize);
+    enc.encode(data, w, h, if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb }).ok()?;
+    Some(jpeg)
+}
+
+#[cfg(not(feature = "jpeg-encode"))]
+pub(super) fn encode_jpeg(_: &[u8], _: u16, _: u16, _: bool, _: u8, _: bool) -> Option<Vec<u8>> {
+    None
+}
+
 /// Re-encode images drawn above `max_dpi`, stored without lossy compression, or saved as JPEG
 /// finer than `quality` by more than `JPEG_MARGIN` (at their size), as an operation.
 /// Pixels are decoded one batch of pages at a time and the JPEGs go to a spill file, so memory
 /// stays bounded however many images the document has. Returns (images replaced, bytes saved).
 /// `cancel` is checked before each batch of pages: an `ErrorKind::Cancelled` error, `doc` unchanged.
+/// Without `jpeg-encode` this returns `ErrorKind::Unsupported`. Lossless reduction skips this step.
 pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max_dpi: f32, quality: u8, threads: usize, cancel: &CancelToken) -> Result<(usize, i64)> {
+    if !cfg!(feature = "jpeg-encode") {
+        return Err(Error::new(ErrorKind::Unsupported, "image recompression requires the jpeg-encode feature"));
+    }
     let stop = || if cancel.is_cancelled() { Err(Error::new(ErrorKind::Cancelled, "cancelled")) } else { Ok(()) };
     let pages: Vec<usize> = (0..insp.page_count()).collect();
     // Pass 1: placements, for the resolution each image is drawn at.
@@ -526,16 +550,7 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
                 };
                 let cc = if gray { 1 } else { 3 };
                 let small = if (nw, nh) != (width, height) { downsample(&color, width, height, cc, nw, nh) } else { color };
-                let mut jpeg = Vec::new();
-                let mut enc = jpeg_encoder::Encoder::new(&mut jpeg, quality.clamp(1, 100));
-                // Huffman tables counted from this image's own coefficients rather than the
-                // standard ones, as the scanner's encoder does (process/encode.rs). Over a 53-file
-                // corpus it takes 1.1% off what Balanced writes and 0.8% off Smallest, 1.6% and
-                // 1.0% of the copies it changes at all, and much more of a photographed page: 14%
-                // of a scanner's colour pages, 34% of one stored as JPEG 2000. It costs a tenth
-                // more processor time, since the coefficients are counted before they are coded.
-                enc.set_optimized_huffman_tables(true);
-                enc.encode(&small, nw.min(65535) as u16, nh.min(65535) as u16, if gray { jpeg_encoder::ColorType::Luma } else { jpeg_encoder::ColorType::Rgb }).ok()?;
+                let jpeg = encode_jpeg(&small, nw.min(65535) as u16, nh.min(65535) as u16, gray, quality.clamp(1, 100), true)?;
                 let (n, gn) = id.split_once(' ')?;
                 Some((Ref { src: 0, num: n.parse().ok()?, gn: gn.parse().ok()? }, nw, nh, gray, jpeg))
             })
@@ -738,7 +753,7 @@ impl Spill {
 #[cfg(test)]
 mod tests {
     // The spill file's test checks Unix permissions; elsewhere only `spilled` is used.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "jpeg-encode"))]
     use super::*;
     use std::cell::RefCell;
 
@@ -759,7 +774,7 @@ mod tests {
     }
 
     /// One page with a `side` x `side` RGB image, unfiltered, drawn 100 pt wide (so far above 72 dpi).
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "jpeg-encode"))]
     fn image_pdf(side: u32) -> Vec<u8> {
         let px: Vec<u8> = (0..side * side * 3).map(|i| (i % 251) as u8).collect();
         let mut image = format!("<< /Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n", px.len()).into_bytes();
@@ -794,7 +809,7 @@ mod tests {
     /// may be an encrypted document) to a temporary file that is this user's only from the moment
     /// it's made. Read from the file's handle as it's made, not by watching the temporary folder:
     /// a watcher misses a short-lived file in a crowded folder.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "jpeg-encode"))]
     #[test]
     fn the_image_spill_file_is_never_readable_by_others() {
         let bytes = Arc::new(Bytes::Owned(image_pdf(1600)));
