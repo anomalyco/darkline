@@ -367,7 +367,20 @@ impl EmbeddedKind {
     /// Patched: a substitute's glyph is found by the character its code's name stands for, as
     /// the PDF's encoding names it whatever flags it sets (a non-embedded font's are often
     /// wrong), then as an embedded font's would be (by name, or by code for a symbolic font).
+    /// A symbolic font's codes (Wingdings') are its program's own (PDF 9.6.6.4): found by code
+    /// first, as the font embedded draws them.
     fn lookup_substitute_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {
+        let symbolic = !self.is_non_symbolic()
+            && self
+                .font_flags
+                .as_ref()
+                .is_some_and(|f| f.contains(FontFlags::SYMBOLIC));
+        if symbolic {
+            let glyph = self.lookup_glyph(code, subtables);
+            if glyph != GlyphId::NOTDEF {
+                return glyph;
+            }
+        }
         self.code_to_name(code)
             .and_then(|name| {
                 glyph_names::get(name)
