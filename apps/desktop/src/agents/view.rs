@@ -28,7 +28,7 @@ const BUTTON: TextStyle = TextStyle::new(12.5, 500.0).lh(16.0);
 /// packages/ui/src/components/logo.tsx), at the left of a square icon: the O in the colour it's
 /// given, its inner square at the 0.2 OpenCode's app gives it (packages/app's opencode-logo.tsx),
 /// as its --icon-weak-base sits under --icon-strong-base in both themes.
-static OPENCODE_MARK: rune::Icon = rune::Icon {
+pub(super) static OPENCODE_MARK: rune::Icon = rune::Icon {
     name: "opencode-mark",
     view: 20.0,
     body: r#"<path d="M12 16H4V8H12V16Z" fill="currentColor" fill-opacity="0.2"/><path d="M12 4H4V16H12V4ZM16 20H0V0H16V20Z" fill="currentColor"/>"#,
@@ -356,8 +356,8 @@ fn running_button(k: &Kit, label: String) -> El {
         .key("agents-opencode-button")
 }
 
-fn connect(_: &mut App, _: &mut Tx) {
-    super::set_opencode(true);
+fn connect(s: &mut App, _: &mut Tx) {
+    super::connect::start(s);
 }
 
 fn disconnect(s: &mut App, _: &mut Tx) {
@@ -412,7 +412,7 @@ pub fn offer(s: &App, k: &Kit, window_w: Option<f32>) -> Option<El> {
         .description(t::agents_offer_about().to_string())
         .action(k, t::agents_connect(), true, |s: &mut App, _: &mut Tx| {
             crate::offers::answer_opencode(s);
-            super::set_opencode(true);
+            super::connect::start(s);
         })
         .on_close(|s: &mut App| crate::offers::answer_opencode(s))
         .build(k)

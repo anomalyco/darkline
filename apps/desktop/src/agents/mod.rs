@@ -7,6 +7,7 @@
 //! Nothing here runs before the first frame, or at all unless the person connected OpenCode or
 //! switched the local server on. Idle while connected: threads blocked on reads.
 
+pub mod connect;
 pub mod grid;
 pub mod live;
 pub mod local;
@@ -89,6 +90,8 @@ pub struct Agents {
     /// A session's scan: where its pages go (a tab, from this history index), and the scan row's
     /// page count before it.
     pub(crate) scanning: Option<Scanning>,
+    /// Connect OpenCode's dialog, from the press until it's closed.
+    pub connect: Option<connect::Dialog>,
 }
 
 pub(crate) struct Scanning {
@@ -204,6 +207,7 @@ pub fn set_local(on: bool) {
 pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let shown = view::line(s);
     let mut changed = opencode::news() | local::news();
+    changed |= connect::poll(s, tx);
     // Rune polls once as the window goes out of sight and once as it comes back.
     let unseen = !tx.window_visible();
     changed |= std::mem::replace(&mut s.agents.unseen, unseen) != unseen;

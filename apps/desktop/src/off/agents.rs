@@ -69,6 +69,11 @@ pub mod view {
     }
 }
 
+pub mod connect {
+    use super::*;
+    pub fn dialog(_s: &App, _k: &Kit, _still: bool, _layer: &mut Vec<El>) {}
+}
+
 pub mod live {
     use super::*;
     pub fn give_password(_s: &mut App) {}

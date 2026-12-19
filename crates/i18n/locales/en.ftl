@@ -2926,6 +2926,21 @@ agents-local-not-listening = { $app } didn’t start its MCP server in time. Ope
 # The offer to connect OpenCode, bottom right; $app is this app's name.
 agents-offer-title = Use { $app } with OpenCode
 agents-offer-about = OpenCode is on this computer. Connect it, and its agent can open, read and highlight your PDFs in this window while you watch.
+# Connect OpenCode's dialog, while it connects (after Connect, on the offer or in Settings).
+agents-connecting = Connecting to OpenCode…
+agents-connecting-about = Looking for OpenCode on this computer.
+# Connect OpenCode's dialog once connected.
+agents-connected-title = All set up
+# $app is this app's name.
+agents-connected-about = You can now talk to OpenCode and let it control { $app }.
+# Connect OpenCode's dialog when it couldn't connect; one of the reasons below, or Settings' own, follows.
+agents-connect-failed = Couldn’t connect to OpenCode
+# Connected, OpenCode's server isn't running: it connects when the server starts.
+agents-opencode-not-started = OpenCode isn’t running. Start it and it connects on its own, or try again.
+# OpenCode gave no answer in time.
+agents-connect-silent = OpenCode didn’t answer. Check that it’s running, then try again.
+agents-open-settings = Open settings
+agents-try-again = Try again
 # Edit menu: stop the agent working in the window (its later calls are refused until Resume).
 agents-stop-menu = Stop the agent
 agents-resume-menu = Resume the agent

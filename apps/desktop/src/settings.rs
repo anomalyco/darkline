@@ -130,6 +130,17 @@ pub fn open_shortcuts(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// Settings open on page `id` (Connect OpenCode's Open settings).
+pub fn open_at(s: &mut App, id: &'static str, tx: &mut Tx) {
+    if s.settings.open {
+        go(s, id, tx);
+        focus_page(s, tx);
+    } else {
+        s.settings.page = Some(id);
+        open(s, tx);
+    }
+}
+
 /// Where the keyboard goes as a page opens: Keyboard shortcuts' search (type to filter, ↓ into
 /// the list), else the page's rail item.
 fn focus_page(s: &App, tx: &mut Tx) {

@@ -152,7 +152,7 @@ pub fn refresh() {
         if super::pref(super::PREF_OPENCODE) {
             return;
         }
-        set_status(if !installed() {
+        let status = if !installed() {
             Status::NotInstalled
         } else {
             match discover().and_then(|svc| verified(&svc).ok()).and_then(|(server, _)| version(&server).ok()) {
@@ -160,7 +160,11 @@ pub fn refresh() {
                 Some(v) if !new_enough(&v) => Status::TooOld(v),
                 _ => Status::Off,
             }
-        });
+        };
+        // Connected while this looked: the follower's status is the one that holds.
+        if !super::pref(super::PREF_OPENCODE) {
+            set_status(status);
+        }
     });
 }
 
@@ -268,6 +272,14 @@ pub fn start() {
     let _ = std::thread::Builder::new().name("opencode".into()).spawn(move || run(generation));
 }
 
+/// Connect pressed: what's known of OpenCode forgotten, so the dialog (`connect`) waits for what
+/// this connection finds, then followed again from now (a follower waiting out its backoff is
+/// replaced).
+pub fn connect() {
+    set_status(Status::Unknown);
+    start();
+}
+
 /// Disconnect: close every socket; OpenCode drops the tools at once.
 pub fn stop() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -297,6 +309,10 @@ fn run(generation: u64) {
             Ok(()) => wait = Duration::from_secs(1),
             Err((status, why)) => {
                 tracing::debug!("opencode: {status:?}: {why}");
+                // A follower replaced while it looked (Try again) says nothing over the new one.
+                if !current(generation) {
+                    return;
+                }
                 set_status(status);
             }
         }
