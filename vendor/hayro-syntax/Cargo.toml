@@ -39,6 +39,7 @@ images = [
     "dep:hayro-jpeg2000",
 ]
 std = [
+    "dep:brotli-decompressor",
     "hayro-jbig2?/std",
     "hayro-jpeg2000?/std",
     "dep:rustc-hash",
@@ -66,6 +67,10 @@ required-features = ["images"]
 [[example]]
 name = "iterate"
 path = "examples/iterate.rs"
+
+[dependencies.brotli-decompressor]
+version = "5"
+optional = true
 
 [dependencies.flate2]
 version = "1"

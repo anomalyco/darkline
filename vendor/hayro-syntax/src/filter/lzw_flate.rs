@@ -5,6 +5,28 @@ use crate::object::dict::keys::{BITS_PER_COMPONENT, COLORS, COLUMNS, EARLY_CHANG
 use alloc::vec;
 use alloc::vec::Vec;
 
+pub(crate) mod brotli {
+    use super::*;
+
+    #[cfg(feature = "std")]
+    pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
+        use std::io::Read;
+
+        // Patched: support PDF 2.0 BrotliDecode (ISO/TS 32001), stopping at the decode limit.
+        let mut decoder = brotli_decompressor::Decompressor::new(data, 4096)
+            .take(crate::max_decoded_len() as u64);
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).ok()?;
+        let params = PredictorParams::from_params(params);
+        apply_predictor(decoded, &params)
+    }
+
+    #[cfg(not(feature = "std"))]
+    pub(crate) fn decode(_data: &[u8], _params: &Dict<'_>) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 pub(crate) mod flate {
     use super::*;
     use crate::filter::lzw_flate::{PredictorParams, apply_predictor};

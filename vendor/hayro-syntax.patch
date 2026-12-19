@@ -31,7 +31,15 @@ diff -ruN a/Cargo.lock b/Cargo.lock
 diff -ruN a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -58,6 +58,11 @@
+@@ -39,6 +39,7 @@
+     "dep:hayro-jpeg2000",
+ ]
+ std = [
++    "dep:brotli-decompressor",
+     "hayro-jbig2?/std",
+     "hayro-jpeg2000?/std",
+     "dep:rustc-hash",
+@@ -58,10 +59,19 @@
  name = "hayro_syntax"
  path = "src/lib.rs"
  
@@ -43,7 +51,15 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  [[example]]
  name = "iterate"
  path = "examples/iterate.rs"
-@@ -74,11 +79,14 @@
+ 
++[dependencies.brotli-decompressor]
++version = "5"
++optional = true
++
+ [dependencies.flate2]
+ version = "1"
+ features = ["zlib-rs"]
+@@ -74,11 +84,14 @@
  
  [dependencies.hayro-jbig2]
  version = "0.4.0"
@@ -58,7 +74,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  optional = true
  default-features = false
  
-@@ -97,6 +105,7 @@
+@@ -97,6 +110,7 @@
  
  [dependencies.zune-jpeg]
  version = "0.5"
@@ -930,7 +946,36 @@ diff -ruN a/src/filter/jpx.rs b/src/filter/jpx.rs
 diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 --- a/src/filter/lzw_flate.rs
 +++ b/src/filter/lzw_flate.rs
-@@ -15,14 +15,15 @@
+@@ -5,6 +5,28 @@
+ use alloc::vec;
+ use alloc::vec::Vec;
+ 
++pub(crate) mod brotli {
++    use super::*;
++
++    #[cfg(feature = "std")]
++    pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
++        use std::io::Read;
++
++        // Patched: support PDF 2.0 BrotliDecode (ISO/TS 32001), stopping at the decode limit.
++        let mut decoder = brotli_decompressor::Decompressor::new(data, 4096)
++            .take(crate::max_decoded_len() as u64);
++        let mut decoded = Vec::new();
++        decoder.read_to_end(&mut decoded).ok()?;
++        let params = PredictorParams::from_params(params);
++        apply_predictor(decoded, &params)
++    }
++
++    #[cfg(not(feature = "std"))]
++    pub(crate) fn decode(_data: &[u8], _params: &Dict<'_>) -> Option<Vec<u8>> {
++        None
++    }
++}
++
+ pub(crate) mod flate {
+     use super::*;
+     use crate::filter::lzw_flate::{PredictorParams, apply_predictor};
+@@ -15,14 +37,15 @@
          use flate2::read::{DeflateDecoder, ZlibDecoder};
          use std::io::Read;
  
@@ -948,7 +993,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -91,9 +92,12 @@
+@@ -91,9 +114,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -962,7 +1007,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +580,14 @@
+@@ -576,8 +602,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -977,7 +1022,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +711,16 @@
+@@ -701,12 +733,16 @@
  }
  
  impl PredictorParams {
@@ -998,7 +1043,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +754,37 @@
+@@ -740,26 +776,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -1042,7 +1087,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +803,14 @@
+@@ -778,10 +825,14 @@
                  );
              }
  
@@ -1058,6 +1103,36 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut writer = BitWriter::new(&mut out, bit_size)?;
  
              for in_row in data.chunks_exact(total_row_len) {
+diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
+--- a/src/filter/mod.rs
++++ b/src/filter/mod.rs
+@@ -31,6 +31,8 @@
+     LzwDecode,
+     /// DEFLATE compression (zlib/gzip).
+     FlateDecode,
++    /// Brotli compression (PDF 2.0, ISO/TS 32001).
++    BrotliDecode,
+     /// Run-length encoding compression.
+     RunLengthDecode,
+     /// CCITT Group 3 or Group 4 fax compression.
+@@ -52,6 +54,7 @@
+             ASCII85_DECODE | ASCII85_DECODE_ABBREVIATION => Some(Self::Ascii85Decode),
+             LZW_DECODE | LZW_DECODE_ABBREVIATION => Some(Self::LzwDecode),
+             FLATE_DECODE | FLATE_DECODE_ABBREVIATION => Some(Self::FlateDecode),
++            BROTLI_DECODE => Some(Self::BrotliDecode),
+             RUN_LENGTH_DECODE | RUN_LENGTH_DECODE_ABBREVIATION => Some(Self::RunLengthDecode),
+             CCITTFAX_DECODE | CCITTFAX_DECODE_ABBREVIATION => Some(Self::CcittFaxDecode),
+             JBIG2_DECODE => Some(Self::Jbig2Decode),
+@@ -84,6 +87,9 @@
+             Self::FlateDecode => lzw_flate::flate::decode(data, params)
+                 .map(FilterResult::from_data)
+                 .ok_or(DecodeFailure::StreamDecode),
++            Self::BrotliDecode => lzw_flate::brotli::decode(data, params)
++                .map(FilterResult::from_data)
++                .ok_or(DecodeFailure::StreamDecode),
+             #[cfg(feature = "images")]
+             Self::DctDecode => {
+                 dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
 diff -ruN a/src/filter/run_length.rs b/src/filter/run_length.rs
 --- a/src/filter/run_length.rs
 +++ b/src/filter/run_length.rs
@@ -1158,7 +1233,15 @@ diff -ruN a/src/object/dict.rs b/src/object/dict.rs
      key!(AUTHOR, b"Author");
      key!(AVG_WIDTH, b"AvgWidth");
  
-@@ -573,6 +574,8 @@
+@@ -442,6 +443,7 @@
+     key!(BORDER, b"Border");
+     key!(BOUNDS, b"Bounds");
+     key!(BPC, b"BPC");
++    key!(BROTLI_DECODE, b"BrotliDecode");
+     key!(BS, b"BS");
+     key!(BTN, b"Btn");
+     key!(BYTERANGE, b"ByteRange");
+@@ -573,6 +575,8 @@
      key!(E, b"E");
      key!(EARLY_CHANGE, b"EarlyChange");
      key!(EF, b"EF");

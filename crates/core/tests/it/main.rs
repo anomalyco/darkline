@@ -5,6 +5,7 @@
 //! pdf.js's test files, and non-embedded fonts drawn in another's place (#477).
 
 mod actions;
+mod brotli;
 mod cjk_and_jpx;
 mod gotor_security;
 mod limits;
