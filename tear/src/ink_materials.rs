@@ -22,7 +22,7 @@ use serde_json::Value;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 
@@ -151,12 +151,11 @@ pub struct InkMaterialsApp {
     saved: Arc<Mutex<Saved>>,
     saved_pdf: PathBuf,
     bug: bool,
-    gpu_opt: bool,
-    gpu: Option<InkGpu>,
+    gpu: Option<Arc<InkGpu>>,
 }
 
 impl InkMaterialsApp {
-    fn start(dir: PathBuf, bug: bool, gpu_opt: bool) -> Result<Self, Failure> {
+    fn start(dir: PathBuf, bug: bool, gpu: Option<Arc<InkGpu>>) -> Result<Self, Failure> {
         let pdf_path = dir.join("blank.pdf");
         let body = "1 1 1 rg 0 0 612 792 re f\n";
         let objs = [
@@ -183,8 +182,7 @@ impl InkMaterialsApp {
             saved,
             saved_pdf: dir.join("saved.pdf"),
             bug,
-            gpu_opt,
-            gpu: None,
+            gpu,
         })
     }
 
@@ -211,7 +209,6 @@ impl InkMaterialsApp {
 
 impl Drop for InkMaterialsApp {
     fn drop(&mut self) {
-        self.gpu = None;
         if let Some(join) = self.join.take() {
             let (out, ack) = channel();
             let _ = self.tx.send(Cmd::Close(out));
@@ -664,11 +661,8 @@ impl InkMaterialsApp {
         let fresh = frame.segments.iter().map(|s| s.a[3].max(s.b[3])).fold(0.0f32, f32::max);
         let rgba = reader_ink::raster(&frame, w, h);
         let metrics = metrics_of(&rgba, w, h)?;
-        let gpu = if self.gpu_opt {
-            if self.gpu.is_none() {
-                self.gpu = Some(InkGpu::start().map_err(|e| format!("GPU worker: {e}"))?);
-            }
-            let pixels = self.gpu.as_ref().ok_or("GPU renderer missing")?.render(&frame, w, h)?;
+        let gpu = if let Some(renderer) = &self.gpu {
+            let pixels = renderer.render(&frame, w, h)?;
             Some(metrics_of(&pixels, w, h)?)
         } else {
             None
@@ -677,7 +671,11 @@ impl InkMaterialsApp {
     }
 }
 
-pub struct InkMaterialsHost;
+// Recreating a Vulkan device for every trial exhausted the driver after
+// 26 runs on Linux. Keep one worker for the suite; each render clears both
+// targets, and each trial still gets its own app, PDF and signature library.
+type Worker = Arc<OnceLock<Result<Arc<InkGpu>, String>>>;
+pub struct InkMaterialsHost(Worker);
 
 impl Host for InkMaterialsHost {
     type App = InkMaterialsApp;
@@ -687,8 +685,12 @@ impl Host for InkMaterialsHost {
 
     fn open(&self, ctx: &HostCtx) -> Result<InkMaterialsApp, Failure> {
         let dir = common::trial_dir(ctx, HOST)?;
-        let gpu_opt = gpu_requested();
-        InkMaterialsApp::start(dir, ctx.bug.as_deref() == Some(BUG), gpu_opt)
+        let gpu = if gpu_requested() {
+            Some(self.0.get_or_init(|| InkGpu::start().map(Arc::new)).clone().map_err(|e| Failure::assert(HOST, e))?)
+        } else {
+            None
+        };
+        InkMaterialsApp::start(dir, ctx.bug.as_deref() == Some(BUG), gpu)
     }
 
     fn act(&self, app: &mut InkMaterialsApp, action: Action, _ctx: &HostCtx) -> Result<Snap, Failure> {
@@ -835,7 +837,8 @@ fn check_trim(r: &TrimReport) -> Result<(), Failure> {
     Ok(())
 }
 
-pub struct InkMaterials;
+#[derive(Default)]
+pub struct InkMaterials(Worker);
 
 impl Test for InkMaterials {
     type State = Model;
@@ -852,7 +855,7 @@ impl Test for InkMaterials {
     }
 
     fn hosts(&self) -> Hosts {
-        Hosts::new().host(HOST, InkMaterialsHost)
+        Hosts::new().host(HOST, InkMaterialsHost(self.0.clone()))
     }
 
     fn state(&self) -> Model {
@@ -985,5 +988,5 @@ impl Test for InkMaterials {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(InkMaterials)]
+    vec![Box::new(InkMaterials::default())]
 }

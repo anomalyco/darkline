@@ -31,6 +31,7 @@ pub(super) struct Animation {
     browser: bool,
     export: Option<Export>,
     reduced: Cell<bool>,
+    cached: Cell<bool>,
 }
 
 impl Animation {
@@ -67,6 +68,10 @@ pub(super) fn refresh(s: &mut App, replay: bool) {
         *a = Animation::default();
         return;
     }
+    if !replay && c.mode == 1 && !text.is_empty() && text == a.text {
+        return;
+    }
+    a.cached.set(false);
     let mut drawing = if c.mode == 0 {
         reader_ink::drawn(&c.strokes)
     } else {
@@ -79,23 +84,7 @@ pub(super) fn refresh(s: &mut App, replay: bool) {
     } else if c.mode == 0 {
         drawing.duration
     } else if !a.text.is_empty() && text.starts_with(&a.text) {
-        // If the pen rested between keys, keep the age of the ink on paper.
-        // Position/pressure can be refitted to the new width, but contact
-        // times belong to the original keystrokes, including their pauses.
-        let elapsed = a.elapsed().min(a.settled());
-        let mut old = a.drawing.strokes.iter().flatten();
-        let mut shift = None;
-        for p in drawing.strokes.iter_mut().flatten() {
-            if let Some(previous) = old.next() {
-                p.time = previous.time;
-            } else {
-                p.time += *shift.get_or_insert_with(|| elapsed.max(a.drawing.duration) - p.time);
-            }
-        }
-        if let Some(last) = drawing.strokes.last().and_then(|s| s.last()) {
-            drawing.duration = last.time;
-        }
-        elapsed.max(a.drawing.duration - 0.32).min(drawing.duration)
+        drawing.continue_from(&a.drawing, &a.text, text, a.elapsed().min(a.settled()))
     } else if !text.is_empty() && a.text.starts_with(text) {
         drawing.duration
     } else {
@@ -169,6 +158,14 @@ pub(super) fn layer(c: &Create) -> El {
         .size(PAD[0], PAD[1])
 }
 
+pub(crate) fn ink_cached(s: &App) -> bool {
+    s.edit
+        .sg
+        .create
+        .as_ref()
+        .is_some_and(|c| c.anim.cached.get() && c.anim.export.is_none())
+}
+
 pub(crate) fn prepare_ink(s: &App) -> Option<(Frame, bool)> {
     let c = s.edit.sg.create.as_ref()?;
     let export = c
@@ -176,7 +173,11 @@ pub(crate) fn prepare_ink(s: &App) -> Option<(Frame, bool)> {
         .export
         .as_ref()
         .is_some_and(|e| !e.submitted.replace(true));
-    Some((frame(c, c.anim.export.is_some())?, export))
+    let frame = frame(c, c.anim.export.is_some())?;
+    c.anim
+        .cached
+        .set(!export && (c.anim.reduced.get() || c.anim.time >= c.anim.settled()));
+    Some((frame, export))
 }
 
 pub(crate) fn finish_ink(s: &App) -> impl FnOnce(Option<Vec<u8>>) + Send + 'static {
@@ -257,6 +258,21 @@ pub(crate) fn position(s: &App, cx: &mut rune::Cx<App>) {
         .create
         .as_ref()
         .is_some_and(|c| c.anim.browser && !c.anim.drawing.strokes.is_empty());
+    // A replacement browser device has no canvas until the current
+    // revision is submitted again, even if the pen stopped long ago.
+    if active
+        && reader_ink_webgl::needs_preview()
+        && let Some(c) = &s.edit.sg.create
+        && let Some(material) = c.material
+    {
+        let a = &c.anim;
+        reader_ink_webgl::animate(
+            &a.drawing,
+            material,
+            ink_rgb(c.ink),
+            a.elapsed().min(a.settled()),
+        );
+    }
     let rect = active.then(|| {
         cx.layout_with("sign-pad", |r| [r[0], r[1], r[2], r[3]])
             .unwrap_or_default()

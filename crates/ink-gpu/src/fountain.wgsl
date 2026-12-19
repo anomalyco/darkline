@@ -11,8 +11,8 @@ fn fountain(p: vec2f, f: vec4f, color: vec3f) -> vec4f {
     let thickness=0.64+0.55*pool+0.18*edge+0.20*dry+0.21*(fibres-0.5);
     let dye=exp(log(max(color,vec3f(0.004)))*thickness);
     let r=max(0.36,px);
-    let g=vec2f(field(p-vec2f(r,0.)).x-field(p+vec2f(r,0.)).x,
-                field(p-vec2f(0.,r)).x-field(p+vec2f(0.,r)).x);
+    let ex=vec2f(r,0.);
+    let g=surface_gradient(p,r,vec4f(field(p-ex).r,field(p+ex).r,field(p-ex.yx).r,field(p+ex.yx).r));
     let n=normalize(vec3f(g*2.8/r,1.));
     let spec=pow(max(dot(n,normalize(vec3f(-0.43,-0.34,0.85))),0.),21.);
     let sheen=(0.07+0.24*f.z)*spec*(0.36+0.64*blot);

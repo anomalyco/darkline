@@ -10,13 +10,10 @@ pub use handwriting::supported;
 
 /// Original font notices for redistributing the derived pressure paths.
 pub const FACE_LICENCES: &[(&str, &str)] = &[
-    ("Kaushan Script", include_str!("../faces/rush-OFL.txt")),
+    ("Mr Dafoe", include_str!("../faces/rush-OFL.txt")),
     ("Dancing Script", include_str!("../faces/loop-OFL.txt")),
-    (
-        "Architects Daughter",
-        include_str!("../faces/draft-OFL.txt"),
-    ),
-    ("Caveat", include_str!("../faces/note-OFL.txt")),
+    ("Alex Brush", include_str!("../faces/draft-OFL.txt")),
+    ("Allura", include_str!("../faces/note-OFL.txt")),
     ("Playball", include_str!("../faces/flourish-OFL.txt")),
 ];
 
@@ -76,6 +73,8 @@ pub struct Drawing {
     pub strokes: Vec<Stroke>,
     /// Last contact with the paper, excluding the time the ink takes to settle.
     pub duration: f32,
+    // Number of stable paths before the replaceable terminal flourish.
+    body: usize,
 }
 
 /// Each end packs its centre, radius and wetness into a single vertex attribute.
@@ -152,6 +151,48 @@ pub fn drawn(strokes: &[Vec<[f32; 2]>]) -> Drawing {
 }
 
 impl Drawing {
+    pub fn is_typed(&self) -> bool {
+        self.body != 0
+    }
+
+    /// Carry the contact times of an already written run across a refit.
+    /// The disposable flick is not a pause before the next character.
+    pub fn continue_from(&mut self, old: &Self, prefix: &str, text: &str, elapsed: f32) -> f32 {
+        use unicode_normalization::UnicodeNormalization;
+        // Adding a combining mark can replace a glyph, including its point
+        // count. Do not transfer the old base's timestamps onto the accent.
+        if !text.nfc().take(prefix.nfc().count()).eq(prefix.nfc()) {
+            return self.duration;
+        }
+        let mut end = 0_f32;
+        for (path, prior) in self
+            .strokes
+            .iter_mut()
+            .zip(old.strokes.iter().take(old.body))
+        {
+            // The original exit may now be untrimmed before a space or stop.
+            // Copy within each strand so the extra points cannot spill over.
+            for (i, p) in path.iter_mut().enumerate() {
+                if let Some(q) = prior.get(i).or_else(|| prior.last()) {
+                    p.time = q.time;
+                    end = q.time;
+                }
+            }
+        }
+        let mut added = self.strokes.iter_mut().skip(old.body).flatten();
+        if let Some(first) = added.next() {
+            let shift = elapsed.max(end) - first.time;
+            first.time = elapsed.max(end);
+            for p in added {
+                p.time += shift;
+            }
+        }
+        if let Some(p) = self.strokes.last().and_then(|path| path.last()) {
+            self.duration = p.time;
+        }
+        elapsed.max(end - 0.32).min(self.duration)
+    }
+
     /// Clip at the moving nib rather than revealing entire sampled segments at once.
     /// The same function at duration + SETTLE is the immutable export.
     pub fn frame(&self, material: Material, color: [f32; 3], time: f32) -> Frame {
@@ -172,7 +213,7 @@ impl Drawing {
                 (1.0 - (time - p.time) / SETTLE).clamp(0.0, 1.0),
             ]
         };
-        let mut segments = Vec::new();
+        let mut segments = Vec::with_capacity(self.strokes.iter().map(Vec::len).sum());
         for stroke in &self.strokes {
             let Some(&first) = stroke.first() else {
                 continue;

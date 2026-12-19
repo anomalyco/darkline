@@ -15,7 +15,7 @@ fn blood(p: vec2f, f: vec4f, color: vec3f) -> vec4f {
     let edge = f.g;
     let radius = clamp(10.*f.x*f.x / max(0.035,edge*(2.-edge)),0.55,11.);
     let wet = f.b;
-    let slope = (adj.xz - adj.yw) * (3.7 / d);
+    let slope = surface_gradient(p, d, adj) * (3.7 / d);
     let outward = slope / max(length(slope),0.0001);
     let key = dot(outward,vec2f(-0.63,-0.7766));
     let ripple = noise(p * 0.22)-0.5;

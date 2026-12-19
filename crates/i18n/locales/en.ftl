@@ -979,7 +979,7 @@ sign-ballpoint = Ballpoint
 sign-handwriting = Handwriting
 sign-slash = Slash
 sign-cursive = Executive
-sign-print = Architectural
+sign-print = Italic
 sign-loose = Loose
 sign-vintage = Vintage
 # Button beside the pad: plays the typed signature's ink animation again.

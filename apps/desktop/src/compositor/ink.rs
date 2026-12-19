@@ -1,6 +1,6 @@
 //! Live ink on Rune's GPU pass.
 //!
-//! The ink renderer draws the 896x320 preview into its own target each frame the signing dialog
+//! The ink renderer draws the pad-resolution preview into its own target each frame the signing dialog
 //! is on screen; this blits it into the slot's pass, straight-alpha safe and in the pass's
 //! colour encoding. On save it also renders the settled 1792x640 frame in its own submission
 //! and hands that texture to the readback worker for a separate copy.
@@ -12,7 +12,6 @@ use rune::render::{CLIP_WGSL, EffectSite};
 use rune::wgpu;
 use std::collections::HashMap;
 
-const PREVIEW: [u32; 2] = [896, 320];
 const EXPORT: [u32; 2] = [1792, 640];
 const MARK_MASK: u32 = 0xFFFF_0000;
 const UNIFORM_SIZE: u64 = 80;
@@ -281,6 +280,7 @@ impl Blitter {
 #[derive(Default)]
 pub(super) struct Ink {
     preview: Option<Renderer>,
+    unit: u32,
     blit: Option<Blitter>,
     /// This frame's preview texture, sampled by the slot draw.
     source: Option<wgpu::TextureView>,
@@ -294,25 +294,30 @@ impl Ink {
     }
 
     /// Encode this frame's preview (and the settled export when saving) before Rune's pass.
-    /// Returns true when a preview was rendered for this frame's ink slot.
-    pub(super) fn prepare(&mut self, f: &mut rune::Frame<'_, App>) -> bool {
-        self.source = None;
+    /// A present slot may reuse the settled texture between UI frames.
+    pub(super) fn prepare(&mut self, f: &mut rune::Frame<'_, App>) -> Option<super::Overlay> {
         if f.rt.state.edit.sg.create.is_none() {
-            return false;
+            self.source = None;
+            return None;
         }
-        let has_slot = f.rt.instances.iter().any(|i| {
+        let slot = f.rt.instances.iter().find(|i| {
             i.params[1] == rune::render::KIND_EFFECT
                 && is_ink_mark(i.border[0] as u32 | ((i.border[1] as u32) << 16))
-        });
-        if !has_slot {
-            return false;
-        }
-        let Some((frame, save)) = sign::prepare_ink(&f.rt.state) else {
-            return false;
-        };
+        })?;
+        // Match the physical slot. A 1x pad otherwise shades four times as
+        // many pixels as it presents. Keep an exact 14:5 aspect at fractional DPI.
+        let unit = (slot.rect[2] / 14.).round().clamp(32., 64.) as u32;
         let (device, queue) = (f.device, f.queue);
         let blit = self.blit.get_or_insert_with(|| Blitter::new(device));
         blit.begin_frame();
+        if self.source.is_some() && self.unit == unit && sign::ink_cached(&f.rt.state) {
+            return Some(super::Overlay {
+                draws: true,
+                fresh: false,
+            });
+        }
+        let (frame, save) = sign::prepare_ink(&f.rt.state)?;
+        self.unit = unit;
         let renderer = self.preview.get_or_insert_with(|| Renderer::new(device));
         let texture = if save {
             // Present the exported frame itself. A separate submission lets the
@@ -331,17 +336,13 @@ impl Ink {
             );
             texture
         } else {
-            renderer.render(
-                device,
-                queue,
-                &mut *f.encoder,
-                &frame,
-                PREVIEW[0],
-                PREVIEW[1],
-            )
+            renderer.render(device, queue, &mut *f.encoder, &frame, 14 * unit, 5 * unit)
         };
         self.source = Some(texture.create_view(&wgpu::TextureViewDescriptor::default()));
-        true
+        Some(super::Overlay {
+            draws: true,
+            fresh: true,
+        })
     }
 
     pub(super) fn draw(

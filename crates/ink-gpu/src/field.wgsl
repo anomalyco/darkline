@@ -38,3 +38,15 @@ fn noise(p: vec2f) -> f32 {
     let d = hash(i + vec2f(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
+
+// Filter the normal across the union, never the coverage. The two pairs of
+// diagonal samples soften a crease without inflating hairlines or counters.
+fn surface_gradient(p: vec2f, d: f32, axial: vec4f) -> vec2f {
+    let a = vec2f(d, d);
+    let b = vec2f(d, -d);
+    let nw = field(p-a).r;
+    let se = field(p+a).r;
+    let sw = field(p-b).r;
+    let ne = field(p+b).r;
+    return 0.5*(axial.xz-axial.yw) + 0.25*vec2f(nw+sw-ne-se, nw+ne-sw-se);
+}

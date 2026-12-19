@@ -1,7 +1,6 @@
 //! Liquid bleed for the blood material: wet beads, capillary gravity drips
 //! and spatter flung off fast strokes. Every shape is a deterministic
-//! function of one point and its local neighbourhood, so typing more letters
-//! or appending to a freehand stroke never moves ink already on the pad.
+//! function of the fitted path and the contact clock, independent of frame rate.
 
 use crate::{Drawing, Point, SETTLE, Segment};
 
@@ -270,12 +269,12 @@ fn stroke_effects(take: u32, stroke: &[Point], time: f32, out: &mut Vec<Segment>
         // A rounded pool where the pen lifts.
         if started
             && last
-            && p.radius >= 1.1
+            && p.radius >= 2.2
             && unit(stress(seed ^ SALT_END)) < 0.55
             && let Some(q) = prev
         {
             let (tx, ty) = dir(p.x - q.x, p.y - q.y);
-            let br = (p.radius * 1.12 + 0.18).min(p.radius + 1.15);
+            let br = (p.radius * 1.035 + 0.06).min(p.radius + 1.15);
             let half = br * 0.28;
             let a = Node {
                 x: p.x - tx * half,
@@ -299,10 +298,10 @@ fn stroke_effects(take: u32, stroke: &[Point], time: f32, out: &mut Vec<Segment>
 
         // A sparse burst of droplets flung off a fast pass.
         if (!splattered || last && speed > 530.)
-            && p.radius >= 0.9
+            && p.radius >= 1.65
             && speed >= 210.0
             && started
-            && film.sprays.len() < 6
+            && film.sprays.len() < 3
             && film
                 .sprays
                 .iter()
@@ -409,7 +408,7 @@ fn splatter(
 ) -> bool {
     let (tx, ty) = dir(p.x - prev.x, p.y - prev.y);
     let burst = stress(seed ^ SALT_SPLAT_BURST);
-    let count = 16 + ((burst >> 8) % 10) as usize;
+    let count = 9 + ((burst >> 8) % 6) as usize;
 
     for k in 0..count {
         let h = stress(burst ^ (k as u32 + 1).wrapping_mul(0x9e37_79b9));
@@ -422,15 +421,19 @@ fn splatter(
         let (sin, cos) = ang.sin_cos();
         let (ux, uy) = (tx * cos - ty * sin, tx * sin + ty * cos);
         let dist = 6.0 + d.powf(1.35) * 27.0;
+        // Keep satellites smaller than a full stop or a dot on an i.
         let rad = if k % 8 == 0 {
-            1.05 + r * 1.8
+            0.55 + r * 0.62
         } else {
-            0.31 + r * 0.56
+            0.24 + r * 0.42
         };
         let jitter_x = (s - 0.5) * 1.6;
         let sag = 1.0 + unit(stress(h ^ 0x3c6e_f372)) * 4.2;
         let rest_x = (p.x + ux * dist + jitter_x).clamp(EDGE + rad + 0.25, W - EDGE - rad - 0.25);
         let rest_y = (p.y + uy * dist + sag).clamp(EDGE + rad + 0.25, H - EDGE - rad - 0.25);
+        if rest_y < 22. || rest_y < p.y - 11. {
+            continue;
+        }
         let ox = p.x.clamp(EDGE + rad, W - EDGE - rad);
         let oy = p.y.clamp(EDGE + rad, H - EDGE - rad);
 

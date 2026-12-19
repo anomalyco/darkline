@@ -480,9 +480,31 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, field_bind, &[]);
-            pass.draw(0..3, 0..1);
+            // The clear still covers the whole pad, including the previous
+            // keystroke. Shade only the wet footprint plus shadow/bleed taps.
+            if count != 0 {
+                let mut left = f32::INFINITY;
+                let mut top = f32::INFINITY;
+                let mut right = f32::NEG_INFINITY;
+                let mut bottom = f32::NEG_INFINITY;
+                for [x, y, r, _] in segments.iter().flat_map(|s| [s.a, s.b]) {
+                    left = left.min(x - r);
+                    top = top.min(y - r);
+                    right = right.max(x + r);
+                    bottom = bottom.max(y + r);
+                }
+                let pad = 2. + 2. * pixel;
+                let x0 = (((left - pad) / pixel) as u32).min(w);
+                let y0 = (((top - pad) / pixel) as u32).min(h);
+                let x1 = (((right + pad) / pixel).ceil() as u32).min(w);
+                let y1 = (((bottom + pad) / pixel).ceil() as u32).min(h);
+                if x1 > x0 && y1 > y0 {
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, field_bind, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+            }
         }
     }
 }

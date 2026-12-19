@@ -318,9 +318,8 @@ impl Overlays<App> for Scene3DGpu {
         let scene = self.prepare_slots(f);
         let ink = self.ink.prepare(f);
         match (scene, ink) {
-            (None, false) => None,
-            (Some(overlay), false) => Some(overlay),
-            (_, true) => Some(Overlay { draws: true, fresh: true }),
+            (Some(scene), Some(ink)) => Some(Overlay { draws: scene.draws || ink.draws, fresh: scene.fresh || ink.fresh }),
+            (scene, ink) => scene.or(ink),
         }
     }
 

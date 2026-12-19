@@ -18,7 +18,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit
 use rune_theme_opencode::icons as ic;
 
 pub(crate) mod ink;
-pub(crate) use ink::{MARK_INK, prepare_ink, finish_ink};
+pub(crate) use ink::{MARK_INK, prepare_ink, finish_ink, ink_cached};
 
 /// Dancing Script (SIL Open Font License 1.1, assets/DancingScript-OFL.txt): typed signatures'
 /// outlines. Only the outlines go into a document, never the font. The browser fetches it beside

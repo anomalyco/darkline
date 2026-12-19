@@ -394,8 +394,9 @@ impl Preview {
     }
 }
 
-/// Coalesce pointer events and keystrokes onto one display callback. The
-/// browser stops requesting frames once the last stroke has dried.
+/// Submit the changed type run in the input turn. Waiting for another rAF
+/// here costs up to one refresh interval. Coalesce pointer samples and the
+/// more expensive software paint; the drying animation shares one callback.
 pub fn animate(drawing: &Drawing, material: Material, color: [f32; 3], offset: f32) {
     PREVIEW.with_borrow_mut(|state| {
         let view = state.get_or_insert_with(Preview::new);
@@ -405,8 +406,16 @@ pub fn animate(drawing: &Drawing, material: Material, color: [f32; 3], offset: f
             color,
             origin: clock() - 1000. * f64::from(offset),
         });
-        view.queue();
+        if drawing.is_typed() && (view.web.is_some() || view.gpu.is_some()) {
+            view.draw();
+        } else {
+            view.queue();
+        }
     });
+}
+
+pub fn needs_preview() -> bool {
+    PREVIEW.with_borrow(|state| state.as_ref().is_none_or(|p| p.take.is_none()))
 }
 
 pub fn position(rect: Option<[f32; 4]>, reduced: bool) {

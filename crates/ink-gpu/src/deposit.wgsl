@@ -38,7 +38,14 @@ fn vs_deposit(@builtin(vertex_index) vertex: u32, @location(0) a: vec4f, @locati
 fn fs_deposit(frag: DepositOut) -> @location(0) vec4f {
     let ba = frag.b.xy - frag.a.xy;
     let pa = frag.p - frag.a.xy;
-    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+    // Closest point on the envelope of linearly changing discs. Projecting
+    // onto the centreline alone leaves a scallop at each pressure knot.
+    let l2 = max(dot(ba, ba), 1e-8);
+    let dr = frag.b.z - frag.a.z;
+    let cross_dist = abs(pa.x * ba.y - pa.y * ba.x);
+    let shift = dr * cross_dist * inverseSqrt(max(l2 - dr * dr, 1e-8));
+    let h = select(clamp((dot(pa, ba) + shift) / l2, 0., 1.),
+                   select(0., 1., dr > 0.), dr * dr >= l2);
     let r = mix(frag.a.z, frag.b.z, h);
     let dist = length(frag.p - (frag.a.xy + ba * h));
     let d = dist / max(r, 1e-4);

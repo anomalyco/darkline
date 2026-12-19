@@ -6,7 +6,7 @@ use crate::{Frame, Material};
 const PAD_W: f32 = 448.0;
 const PAD_H: f32 = 160.0;
 /// Watercolor wash reaches this far past the contour, in logical points.
-const WATER_BLEED: f32 = 1.5;
+const WATER_BLEED: f32 = 2.0;
 
 type Rgb = [f32; 3];
 
@@ -100,13 +100,22 @@ fn deposit(grid: &Grid, frame: &Frame, field: &mut [[f32; 4]], sdf: &mut [f32]) 
         let dy = by - ay;
         let len2 = dx * dx + dy * dy;
         let inv_len2 = if len2 > 1e-12 { 1.0 / len2 } else { 0.0 };
+        // Same tapered disc envelope as fs_deposit.
+        let dr = br - ar;
+        let contained = len2 <= dr * dr;
+        let slope = dr / (len2 - dr * dr).max(1e-8).sqrt();
         let inv_aa = 1.0 / grid.aa;
         for py in y0..y1 {
             let ly = (py as f32 + 0.5) * inv_sy;
             let row = py * grid.w;
             for px in x0..x1 {
                 let lx = (px as f32 + 0.5) * inv_sx;
-                let t = (((lx - ax) * dx + (ly - ay) * dy) * inv_len2).clamp(0.0, 1.0);
+                let cross = ((lx - ax) * dy - (ly - ay) * dx).abs();
+                let t = if contained {
+                    f32::from(dr > 0.)
+                } else {
+                    (((lx - ax) * dx + (ly - ay) * dy + slope * cross) * inv_len2).clamp(0., 1.)
+                };
                 let ox = lx - (ax + dx * t);
                 let oy = ly - (ay + dy * t);
                 let r = (ar + (br - ar) * t).max(1e-4);
@@ -158,126 +167,244 @@ impl Canvas<'_> {
         self.out[o + 3] = a;
     }
 
-    /// Heightfield gradient in logical units for one channel.
-    fn grad(&self, channel: usize, x: usize, y: usize) -> [f32; 2] {
+    fn sample(&self, i: usize, dx: f32, dy: f32, channel: usize) -> f32 {
         let g = self.grid;
-        let xm = x.saturating_sub(1);
-        let xp = (x + 1).min(g.w - 1);
-        let ym = y.saturating_sub(1);
-        let yp = (y + 1).min(g.h - 1);
-        let row = y * g.w;
-        let gx = if xp > xm {
-            (self.field[row + xp][channel] - self.field[row + xm][channel]) * g.sx
-                / (xp - xm) as f32
-        } else {
-            0.0
+        let x = ((i % g.w) as f32 + dx * g.sx).clamp(0., (g.w - 1) as f32);
+        let y = ((i / g.w) as f32 + dy * g.sy).clamp(0., (g.h - 1) as f32);
+        let (ix, iy) = (x as usize, y as usize);
+        let row = |j: usize| {
+            let a = self.field[j * g.w + ix][channel];
+            let b = self.field[j * g.w + (ix + 1).min(g.w - 1)][channel];
+            a + (b - a) * (x - ix as f32)
         };
-        let gy = if yp > ym {
-            (self.field[yp * g.w + x][channel] - self.field[ym * g.w + x][channel]) * g.sy
-                / (yp - ym) as f32
-        } else {
-            0.0
-        };
-        [gx, gy]
+        let top = row(iy);
+        top + (row((iy + 1).min(g.h - 1)) - top) * (y - iy as f32)
+    }
+
+    // Keep the stencil in logical pad points at every export resolution.
+    fn relief(&self, i: usize, d: f32, gain: f32) -> [f32; 3] {
+        let h = |x, y| self.sample(i, x, y, 0);
+        let (l, r, t, b) = (h(-d, 0.), h(d, 0.), h(0., -d), h(0., d));
+        let (nw, ne, sw, se) = (h(-d, -d), h(d, -d), h(-d, d), h(d, d));
+        [
+            (0.5 * (l - r) + 0.25 * (nw + sw - ne - se)) * gain / d,
+            (0.5 * (t - b) + 0.25 * (nw + ne - sw - se)) * gain / d,
+            0.58 * self.field[i][0] + 0.105 * (l + r + t + b),
+        ]
+    }
+
+    fn position(&self, i: usize) -> [f32; 2] {
+        let g = self.grid;
+        [
+            ((i % g.w) as f32 + 0.5) / g.sx,
+            ((i / g.w) as f32 + 0.5) / g.sy,
+        ]
+    }
+
+    fn grain(&self, x: f32, y: f32) -> f32 {
+        noise(
+            x + (self.seed & 255) as f32,
+            y + ((self.seed >> 8) & 255) as f32,
+        )
+    }
+
+    fn cell(&self, x: f32, y: f32) -> f32 {
+        hash(
+            x + (self.seed & 255) as f32,
+            y + ((self.seed >> 8) & 255) as f32,
+        )
     }
 
     fn shade_blood(&mut self, color: Rgb) {
-        let g = self.grid;
-        let body = pigment(color, 0.80, 4.9);
-        let red = ramp(0.2, 0.62, color[0] - color[1].max(color[2]));
-        let w = g.w;
-        for (i, &[h, depth, wet, coverage]) in self.field.iter().enumerate() {
-            if coverage == 0. {
-                if i >= w && self.field[i - w][0] > 0. {
-                    self.put(i, [0.2, 0.036, 0.05], self.field[i - w][0] * 0.20);
+        let px = self.grid.aa;
+        let dye = color.map(|v| v.clamp(0.002, 0.995));
+        let body = pigment(dye, 0.87, 7.37);
+        let red = ramp(0.25, 0.64, dye[0] - dye[1].max(dye[2]));
+        let shadow_color = [0.20, 0.036, 0.05];
+        for (i, &[h, edge, wet, cov]) in self.field.iter().enumerate() {
+            let shadow =
+                0.27 * self.sample(i, -0.38, -0.96, 0) + 0.17 * self.sample(i, -0.52, -1.84, 0);
+            if cov == 0. {
+                if shadow > 0. {
+                    self.put(i, shadow_color, shadow);
                 }
                 continue;
             }
-            let [gx, gy] = self.grad(0, i % w, i / w);
-            let key = (gx * 0.63 + gy * 0.7766) / (gx * gx + gy * gy + 0.000001).sqrt();
-            let side = ramp(-0.35, 0.85, key);
-            let rim = 1. - ramp(0., 0.2, depth);
-            let path = 0.09 + 0.62 * h + 0.13 * depth + 0.055 * key;
-            let index = ((path * path + 0.36 * rim) * 127.).clamp(0., 127.) as usize;
-            let mut rgb = body[index];
-            let glow = (1. - side) * (1. - rim) * (1. - ramp(0.36, 0.86, depth));
-            rgb[0] += 0.16 * red * glow;
-            rgb[2] += 0.065 * red * (0.23 + glow);
-            let width = 0.055 + 0.06 * g.aa;
-            let band = 1. - ramp(0., width * 1.65, (depth - 0.18 - 0.065 * key).abs());
-            let glint = 0.76 * band * side * (0.78 + 0.22 * wet);
-            self.put(i, mix_color(rgb, [1., 0.97, 0.97], glint), coverage);
+            let [x, y] = self.position(i);
+            let [gx, gy, dome] = self.relief(i, px.max(0.52), 3.7);
+            let radius = (10. * h * h / (edge * (2. - edge)).max(0.035)).clamp(0.55, 11.);
+            let slope2 = gx * gx + gy * gy;
+            let key = (-gx * 0.63 - gy * 0.7766) / slope2.sqrt().max(0.0001);
+            let side = ramp(-0.3, 0.87, key);
+            let ripple = self.grain(x * 0.22, y * 0.22) - 0.5;
+            let rim = 1. - ramp(0.03, 0.55 + px * 0.55, edge * radius);
+            let path =
+                (0.09 + 0.62 * dome + 0.13 * edge + 0.055 * key + 0.14 * ripple).clamp(0., 1.);
+            let index = ((5. * path * path + 1.5 * rim) * (127. / 6.5)).round() as usize;
+            let bounce = (1. - side) * (1. - rim) * (1. - ramp(0.35, 0.86, edge));
+            let mut rgb = [0, 1, 2].map(|k| {
+                let scatter = [0.055, 0.002, 0.064][k] * red + 0.02 * dye[k];
+                body[index][k] * (1. - 0.48 * rim)
+                    + scatter * (0.28 + 1.50 * bounce + 0.28 * wet)
+                    + red * [0.096, 0.006, 0.024][k] * bounce
+            });
+            let nz = 1. / (1. + slope2).sqrt();
+            let spec = |a: f32, b: f32, c: f32| {
+                let dot = 2. * nz * nz * (gx * a + gy * b + c) - c;
+                (dot / (a * a + b * b + c * c).sqrt()).max(0.)
+            };
+            let spread = 0.052 + 0.49 * px / radius;
+            let band = (edge - 0.18 - 0.065 * key - (0.10 + 0.09 * wet) * ripple) / spread;
+            let breakup = 0.31
+                + 0.88 * self.grain(x * 0.084, y * 0.084)
+                + 0.09 * self.grain(x * 0.73, y * 0.73);
+            let ribbon = (-band * band).exp() * side * breakup * 0.105 / spread;
+            let grazing = (0.022 + 0.978 * (1. - nz).powi(5)) * side * 0.48;
+            let mut light = (0.91 + 0.09 * wet)
+                * (side * (1. - edge) * 0.13
+                    + grazing
+                    + 0.78 * ribbon
+                    + 0.68 * spec(-0.62, -0.75, 0.24).powi(38)
+                    + 0.31 * spec(0.80, 0.57, 0.16).powi(50));
+            if dome > 0.58 && edge > 0.50 {
+                let (cx, cy) = ((x / 5.2).floor(), (y / 5.2).floor());
+                let cell = |d| self.cell(cx + d, cy + d);
+                let dx = x - 5.2 * (cx + 0.30 + 0.40 * cell(7.));
+                let dy = y - 5.2 * (cy + 0.30 + 0.40 * cell(-11.));
+                let dist = (dx * dx + dy * dy).sqrt();
+                let lip = 1.
+                    - ramp(
+                        0.04,
+                        0.18 + 0.45 * px,
+                        (dist - 0.25 - 0.48 * cell(12.)).abs(),
+                    );
+                let film = ramp(0.60, 0.74, dome) * ramp(0.82, 0.93, cell(0.)) * lip;
+                rgb = rgb.map(|v| v * (1. - 0.44 * film));
+                light += 0.62 * film * ((-0.6 * dx - 0.8 * dy) / dist.max(0.01)).max(0.);
+            }
+            let lit = mix_color(
+                rgb,
+                [1., 0.98, 0.98],
+                (light * (1. - 0.4 * rim)).clamp(0., 0.98),
+            );
+            let alpha = cov + (1. - cov) * shadow;
+            self.put(i, mix_color(shadow_color, lit, cov / alpha), alpha);
         }
     }
 
     fn shade_watercolor(&mut self, color: Rgb, sdf: &[f32]) {
-        let g = self.grid;
-        let c = clamp_color(color);
+        // Tabulate the same two-flux glaze as watercolor.wgsl, including
+        // removal of the white paper before compositing onto a PDF page.
+        let coat: [(Rgb, f32); 128] = std::array::from_fn(|i| {
+            let thickness = 0.12 + 1.28 * i as f32 / 127.;
+            let reflected = color.map(|v| {
+                let a = 1. - 0.54 * v.clamp(0.015, 0.998).ln() / 0.055;
+                let b = (a * a - 1.).max(0.00001).sqrt();
+                let e = (-0.055 * thickness * b).exp();
+                let den = a * (1. - e * e) + b * (1. + e * e);
+                let refl = (1. - e * e) / den;
+                let trans = 2. * b * e / den;
+                refl + trans * trans / (1. - refl)
+            });
+            let white = reflected[0].min(reflected[1]).min(reflected[2]);
+            (
+                reflected.map(|v| (v - white) / (1. - white).max(0.001)),
+                1. - white,
+            )
+        });
         for (i, (&f, &sd)) in self.field.iter().zip(sdf).enumerate() {
             if sd >= WATER_BLEED {
                 continue;
             }
-            let x = (i % g.w) as f32 / g.sx;
-            let y = (i / g.w) as f32 / g.sy;
-            let grain = tooth(x, y, self.seed);
-            let cloud = noise(
-                x * 0.125 + (self.seed & 255) as f32,
-                y * 0.125 + ((self.seed >> 8) & 255) as f32,
-            );
-            let bloom = 1. - ramp(0., 0.1, (cloud - 0.44 - 0.13 * f[2]).abs());
-            let reach = 0.32 + 0.6 * grain + 0.46 * cloud;
-            let a = 1. - ramp(0., reach, sd);
-            let rim = 1. - ramp(0., 1.18, (sd + 0.3).abs());
-            let density = 0.43 + 0.32 * cloud + 0.18 * grain + 0.15 * bloom + 0.14 * rim;
-            let ink = c.map(|v| v * (1.1 - 0.29 * rim - 0.12 * bloom));
-            self.put(i, ink, a * density);
+            let [x, y] = self.position(i);
+            let contact = 0.25
+                * (self.sample(i, -1.42, 0., 3)
+                    + self.sample(i, 1.42, 0., 3)
+                    + self.sample(i, 0., -1.42, 3)
+                    + self.sample(i, 0., 1.42, 3));
+            if f[3] + contact == 0. {
+                continue;
+            }
+            let wx = self.grain(x * 0.38, y * 0.38) - 0.5;
+            let wy = self.grain(x * 0.36 + 8., y * 0.36 + 8.) - 0.5;
+            let wet = f[2].max(self.sample(i, wx, wy, 2));
+            let dry = 1. - wet;
+            let reach = 0.46 + 0.92 * dry;
+            let stain = self.sample(i, wx * reach, wy * reach, 3);
+            let paper = 0.66 * stain + 0.23 * f[3] + 0.11 * contact;
+            let grain = 0.46 * self.grain(x * 1.73, y * 2.36)
+                + 0.34 * self.grain(x * 0.85, y * 0.39)
+                + 0.20 * self.cell((x * 3.).floor(), (y * 3.).floor());
+            let cloud = self.grain(x * 0.11 + wx * 0.38, y * 0.11 + wy * 0.38);
+            let rim = (1. - ramp(0., 0.30, (contact - 0.47).abs())) * (0.35 + 0.65 * dry);
+            let front = self.grain(
+                x * 0.147 + wx * 0.43 + cloud * 0.31,
+                y * 0.147 + wy * 0.43 + cloud * 0.31,
+            ) - 0.37
+                - 0.26 * wet;
+            let ring = (-front * front * 310.).exp() - 0.37 * ramp(0., 0.15, front);
+            let depth = 0.31 + 0.53 * cloud + 0.33 * (grain - 0.5) + 0.36 * rim + 0.24 * ring * dry;
+            let (ink, alpha) =
+                coat[((depth - 0.12) * (127. / 1.28)).round().clamp(0., 127.) as usize];
+            self.put(i, ink, alpha * paper);
         }
     }
 
     fn shade_fountain(&mut self, color: Rgb) {
-        let table = pigment(color, 0.58, 1.66);
-        let g = self.grid;
+        let table = pigment(color.map(|v| v.max(0.004)), 0.52, 1.70);
         for (i, &[h, depth, wet, cov]) in self.field.iter().enumerate() {
             if cov == 0. {
                 continue;
             }
-            let x = (i % g.w) as f32 / g.sx;
-            let y = (i / g.w) as f32 / g.sy;
-            let fibre = tooth(x, y, self.seed);
+            let [x, y] = self.position(i);
+            let pull = self.grain(x * 0.95 + 3., y * 3. + 11.);
+            let fibre = 0.7 * pull + 0.3 * self.grain(x * 3.5, y * 1.1);
+            let blot = self.grain(x * 0.165 + fibre * 0.18, y * 0.165 + fibre * 0.18);
             let edge = 1. - ramp(0.02, 0.42, depth);
-            let pool = ramp(0.22, 0.64, h);
-            let dye = 0.12 + 0.45 * pool + 0.15 * edge + 0.15 * (1. - wet) + 0.12 * fibre;
-            let gloss = wet * (1. - edge) * fibre * 0.18;
-            let rgb = mix_color(table[(dye * 127.) as usize], [0.87, 0.85, 0.89], gloss);
+            let pool = ramp(0.22, 0.64, h) * (0.68 + 0.32 * blot);
+            let dry = 1. - wet;
+            let thickness = 0.64 + 0.55 * pool + 0.18 * edge + 0.20 * dry + 0.21 * (fibre - 0.5);
+            let dye = table[((thickness - 0.52) * (127. / 1.18)).round().clamp(0., 127.) as usize];
+            let [gx, gy, _] = self.relief(i, self.grid.aa.max(0.36), 2.8);
+            let dot = (-0.43 * gx - 0.34 * gy + 0.85) / ((1. + gx * gx + gy * gy) * 1.023).sqrt();
+            let gloss = (0.07 + 0.24 * wet) * dot.max(0.).powi(21) * (0.36 + 0.64 * blot);
+            let ink =
+                [0, 1, 2].map(|j| dye[j] + [0.085, 0.042, 0.029][j] * dry * pool * pool * pull);
             self.put(
                 i,
-                rgb,
-                cov * (0.9 + 0.12 * pool + edge * (fibre - 0.5) * 0.32),
+                mix_color(ink, [0.92, 0.94, 1.], gloss),
+                cov * (0.9 + 0.12 * pool + edge * (fibre - 0.5) * 0.32).clamp(0., 1.),
             );
         }
     }
 
     fn shade_ballpoint(&mut self, color: Rgb) {
-        let g = self.grid;
         for (i, &[h, depth, wet, cov]) in self.field.iter().enumerate() {
             if cov == 0. {
                 continue;
             }
-            let x = (i % g.w) as f32 / g.sx;
-            let y = (i / g.w) as f32 / g.sy;
-            let grit = tooth(x, y, self.seed);
-            let rail = 1. - ramp(0., 0.4, (depth - 0.39).abs());
-            let pressure = ramp(0.16, 0.45, h);
-            let ink = color.map(|v| v * (1.04 - 0.15 * rail - 0.18 * pressure) + 0.06 * wet * grit);
-            self.put(
-                i,
-                ink,
-                cov * (0.56 + 0.30 * grit + 0.12 * rail + 0.15 * pressure),
-            );
+            let [x, y] = self.position(i);
+            let pressure = ramp(0.17, 0.45, h);
+            let rail = 1. - ramp(0.02, 0.38, (depth - 0.39).abs());
+            let fibre = 0.5 * (self.grain(x * 1.24, y * 3.7) + self.grain(x * 2.8, y * 0.96));
+            let grit = 0.5
+                + (self.cell((x * 3.8).floor(), (y * 3.8).floor()) - 0.5)
+                    * (1. - 0.52 * ramp(0.23, 0.7, self.grid.aa));
+            let tooth = 0.6 * fibre + 0.4 * grit;
+            let bite = ramp(0.05, 0.52, tooth + 0.19 * pressure);
+            let track = self.grain(x * 0.61 + 3., y * 0.61 + 8.);
+            let goop = pressure * pressure * ramp(0.37, 0.73, track);
+            let skip = ramp(0.69, 0.85, track) * (1. - pressure) * (1. - bite);
+            let oil = 0.76 + 0.19 * rail + 0.30 * goop + 0.08 * pressure;
+            let paste = color.map(|v| v * (1.64 - 0.77 * oil).clamp(0.56, 1.07));
+            let wax = (0.025 + 0.14 * wet) * tooth * ramp(0.44, 0.86, depth) * (0.6 + goop);
+            let opacity = (0.52 + 0.29 * bite + 0.13 * rail + 0.26 * goop + 0.08 * pressure
+                - 0.43 * skip)
+                .clamp(0., 1.);
+            self.put(i, mix_color(paste, [0.9, 0.91, 1.], wax), cov * opacity);
         }
     }
 }
-
 // One optical-depth table per frame, not three transcendental operations
 // per covered pixel. Index it with the integrated film thickness.
 fn pigment(color: Rgb, lo: f32, hi: f32) -> [Rgb; 128] {
@@ -286,24 +413,8 @@ fn pigment(color: Rgb, lo: f32, hi: f32) -> [Rgb; 128] {
     })
 }
 
-fn tooth(x: f32, y: f32, seed: u32) -> f32 {
-    let mut bits = seed
-        ^ ((x * 3.) as u32).wrapping_mul(0x9e3779b9)
-        ^ ((y * 3.) as u32).wrapping_mul(0x85ebca6b);
-    bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb352d);
-    (bits >> 8) as f32 * (1. / 16777216.)
-}
-
 fn quant(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-}
-
-fn clamp_color(c: Rgb) -> Rgb {
-    [
-        c[0].clamp(0.0, 1.0),
-        c[1].clamp(0.0, 1.0),
-        c[2].clamp(0.0, 1.0),
-    ]
 }
 
 fn mix_color(a: Rgb, b: Rgb, t: f32) -> Rgb {
