@@ -1215,7 +1215,10 @@ pub(crate) fn run(
             value: spec.value.clone(),
         });
     };
-    if let Err(thrown) = ctx.call(function, doc, &[event]) {
+    // A limit's error is no value: the session reports the limit itself.
+    if let Err(thrown) = ctx.call(function, doc, &[event])
+        && !ctx.is_fatal()
+    {
         let message = ctx.format_val(thrown);
         state.borrow_mut().diagnostics.push(message);
     }
@@ -1511,6 +1514,8 @@ fn run_document_scripts(
     };
     let handlers = match ctx.call(function, doc, &[event]) {
         Ok(handlers) => handlers,
+        // A limit ends the session, which reports it.
+        Err(_) if ctx.is_fatal() => return Ok(()),
         Err(thrown) => return Err(ctx.format_val(thrown)),
     };
     let root = ctx

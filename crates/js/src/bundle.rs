@@ -33,9 +33,13 @@
 //!
 //! ```text
 //!   var ADBE, total;
-//!   __docGlobal("ADBE", function () { return ADBE; }, function (v) { ADBE = v; });
+//!   __dl0g("ADBE", function () { return ADBE; }, function (v) { ADBE = v; });
 //!   …
 //! ```
+//!
+//! The bundle reaches `__docGlobal` and the error bridge through aliases made outside `__bundle`
+//! (`__dl0g`, `__dl0e`), named so no script's source contains them: a document script declaring
+//! either name can't take the bundle down with it.
 //!
 //! Each document script runs in a `try` block of its own (`var` and function declarations still
 //! hoist to `__bundle`): one that throws is reported by name and the next one runs, and the
@@ -235,8 +239,9 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
 
     // Each distinct handler source, prepared once; its `this.x` writes are document globals too.
     let mut handler_sources: HashMap<&str, compat::Prepared> = HashMap::new();
+    // `/Names` scripts are listed as `NamesInit` actions too; they run above, never as handlers.
     for script in &actions.scripts {
-        if script.source.trim().is_empty() || handler_sources.contains_key(script.source.as_str()) {
+        if script.trigger == ActionTrigger::NamesInit || script.source.trim().is_empty() || handler_sources.contains_key(script.source.as_str()) {
             continue;
         }
         let prepared = compat::prepare(&script.source, Place::Handler(&BTreeSet::new()));
@@ -258,6 +263,9 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
     let mut index_of: HashMap<String, usize> = HashMap::new();
     let mut by_key = HashMap::new();
     for script in &actions.scripts {
+        if script.trigger == ActionTrigger::NamesInit {
+            continue;
+        }
         let Some(prepared) = handler_sources.get(script.source.as_str()) else {
             continue;
         };
@@ -278,6 +286,13 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
         by_key.insert(key_of(script.owner, script.trigger), index);
     }
 
+    // The aliases' tag: the first `__dlN` no script contains.
+    let mut n = 0usize;
+    while names.iter().chain(unique.iter()).any(|p| p.source.contains(&format!("__dl{n}")) || p.functions.contains(&format!("__dl{n}"))) {
+        n += 1;
+    }
+    let tag = format!("__dl{n}");
+    let render = |names: &[Piece], handlers: &[Piece], globals: &[String]| render(names, handlers, globals, &tag);
     let mut source = render(&names, &unique, &globals);
     let mut labels: Vec<String> = names.iter().map(|p| p.label.clone()).collect();
     if !compiles(runtime, &source) {
@@ -305,7 +320,8 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
                     .to_string(),
             );
             labels.clear();
-            source = render(&[], &handlers, &[]);
+            // The handlers keep the document's globals: they were prepared to write them.
+            source = render(&[], &handlers, &globals);
             if !compiles(runtime, &source) {
                 by_key.clear();
                 source = render(&[], &[], &[]);
@@ -344,24 +360,25 @@ fn key_of(owner: ActionOwner, trigger: ActionTrigger) -> (u8, u32, u8) {
     (o, id, Trigger::from(trigger).key())
 }
 
-fn render(names: &[Piece], handlers: &[Piece], globals: &[String]) -> String {
+fn render(names: &[Piece], handlers: &[Piece], globals: &[String], tag: &str) -> String {
     let mut out = String::with_capacity(
-        64 + names.iter().map(|p| p.source.len() + 64).sum::<usize>()
+        128 + names.iter().map(|p| p.source.len() + p.functions.len() + 64).sum::<usize>()
             + handlers.iter().map(|p| p.source.len() + 40).sum::<usize>()
             + globals.iter().map(|g| g.len() * 4 + 80).sum::<usize>(),
     );
+    out.push_str(&format!("const {tag}g = __docGlobal, {tag}e = __pdf_script_error;\n"));
     out.push_str("function __bundle(event) {\n");
     if !globals.is_empty() {
         out.push_str(&format!("var {};\n", globals.join(", ")));
         for name in globals {
-            out.push_str(&format!("__docGlobal(\"{name}\", function () {{ return {name}; }}, function (v) {{ {name} = v; }});\n"));
+            out.push_str(&format!("{tag}g(\"{name}\", function () {{ return {name}; }}, function (v) {{ {name} = v; }});\n"));
         }
     }
     for (i, piece) in names.iter().enumerate() {
         out.push_str(&piece.functions);
         out.push_str("try {\n");
         out.push_str(&piece.source);
-        out.push_str(&format!("\n}} catch (__e) {{ __pdf_script_error({i}, __e); }}\n"));
+        out.push_str(&format!("\n}} catch ({tag}x) {{ {tag}e({i}, {tag}x); }}\n"));
     }
     out.push_str("var __h = [];\n");
     for (i, piece) in handlers.iter().enumerate() {

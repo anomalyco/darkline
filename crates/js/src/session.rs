@@ -152,8 +152,6 @@ pub(crate) type Key = (u8, u32, u8);
 pub(crate) struct Rt<'a, 'b> {
     pub ctx: &'a mut psychoscript::HostCtx<'b>,
     pub state: &'a Rc<RefCell<HostState>>,
-    /// This call ran the document scripts already (the session's first event).
-    pub started: bool,
 }
 
 /// One document's scripts.
@@ -167,7 +165,6 @@ pub struct JsSession {
     diagnostics: Vec<String>,
     /// The shadow as it was before an event that paused; the next call for that event starts here.
     paused_shadow: Option<Shadow>,
-    loaded: bool,
 }
 
 impl JsSession {
@@ -214,7 +211,6 @@ impl JsSession {
             poisoned: false,
             diagnostics: Vec::new(),
             paused_shadow: None,
-            loaded: false,
         })
     }
 
@@ -227,6 +223,14 @@ impl JsSession {
     /// Everything dropped or caught so far.
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
+    }
+
+    /// A field's read-only flag and its options as the scripts left them (an opening script may
+    /// unlock a field or fill a list). `None` for a field the session doesn't know.
+    pub fn field_state(&self, name: &str) -> Option<(bool, Vec<(String, String)>)> {
+        let st = self.state.borrow();
+        let field = &st.shadow.fields[st.shadow.find(name)?];
+        Some((field.readonly, field.options.clone()))
     }
 
     /// Whether the document is certified read-only (`/DocMDP /P = 1`).
@@ -242,14 +246,9 @@ impl JsSession {
         host: &mut dyn ActionHost,
         answers: &PromptAnswers,
     ) -> JsOutcome {
+        // The document scripts ran before this event's body if it is the session's first (`run`);
+        // they never run twice.
         self.run(doc, host, answers, false, false, |rt| {
-            // Opening runs the document scripts, once: the first event of a session has run them
-            // already, and a replay with a prompt's answer runs them again.
-            if !rt.started
-                && let Err(message) = dispatch::start_document(rt.ctx, rt.state)
-            {
-                rt.state.borrow_mut().diagnostics.push(message);
-            }
             let _ = dispatch::run(
                 rt.ctx,
                 rt.state,
@@ -622,7 +621,8 @@ impl JsSession {
             .borrow()
             .commit
             .clone()
-            // Never reached the commit (no such field): nothing was taken.
+            // Never reached the commit (no such field, or the event paused or hit a limit): nothing
+            // was taken.
             .unwrap_or((false, fallback, 0, 0));
         KeystrokeOutcome {
             accepted,
@@ -714,6 +714,11 @@ impl JsSession {
                 let field = &st.shadow.fields[index];
                 (field.field.num, field.name.clone(), field.options.clone())
             };
+            if let Some(&missing) = indices.iter().find(|&&i| i >= options.len()) {
+                rt.state.borrow_mut().diagnostics.push(format!("{name} has no option {missing}"));
+                rt.state.borrow_mut().commit = Some((false, String::new(), 0, 0));
+                return Ok(());
+            }
             let chosen: Vec<String> = indices.iter().filter_map(|&i| options.get(i).map(|(e, _)| e.clone())).collect();
             let text = chosen.join(",");
             let mut spec = Spec::new("Validate", Target::Field(name.clone())).value(text.clone());
@@ -1023,16 +1028,15 @@ impl JsSession {
             }
             let state = Rc::clone(&self.state);
             let live = self.live.as_mut().expect("ensured above");
-            let budget = if self.loaded { limits::event() } else { limits::open() };
+            // The document scripts run before the session's first event, whatever it is, with the
+            // opening budget. Their failing never stops the event: its value is still committed,
+            // as with no scripts.
+            let first = state.borrow().handlers_root.is_none();
+            let budget = if first { limits::open() } else { limits::event() };
             let result = live.enter_with(&budget, |ctx| {
-                let mut rt = Rt { ctx, state: &state, started: false };
-                // The document scripts run before the session's first event, whatever it is. Their
-                // failing never stops the event: its value is still committed, as with no scripts.
-                if rt.state.borrow().handlers_root.is_none() {
-                    rt.started = true;
-                    if let Err(message) = dispatch::start_document(rt.ctx, rt.state) {
-                        rt.state.borrow_mut().diagnostics.push(message);
-                    }
+                let mut rt = Rt { ctx, state: &state };
+                if first && let Err(message) = dispatch::start_document(rt.ctx, rt.state) {
+                    rt.state.borrow_mut().diagnostics.push(message);
                 }
                 body(&mut rt)
             });
@@ -1059,6 +1063,12 @@ impl JsSession {
                 fatal = true;
             }
             if fatal {
+                // Nothing of the event is kept: no commit, and the shadow as it was.
+                {
+                    let mut st = state.borrow_mut();
+                    st.commit = None;
+                    st.shadow = snapshot.clone();
+                }
                 self.poisoned = true;
                 let messages = state.borrow().diagnostics.clone();
                 self.diagnostics.extend(messages.iter().cloned());
@@ -1069,6 +1079,13 @@ impl JsSession {
 
             let paused = state.borrow().paused;
             if paused {
+                // A paused event's document scripts went on with a placeholder answer: when this
+                // event started them, they start again on the replay, with the real one, and
+                // ask their questions in the same order.
+                if first {
+                    state.borrow_mut().handlers_root = None;
+                }
+                state.borrow_mut().commit = None;
                 let pending = state.borrow().pending.clone();
                 let mut progress = false;
                 for (id, prompt) in &pending {
@@ -1185,6 +1202,11 @@ impl JsSession {
             if xfa_with_fields {
                 let _ = ctx.set_global("xfa_installed", psychoscript::Val::bool(true));
                 let _ = ctx.set_global("xfa_version", psychoscript::Val::num(3.3));
+                // The document is the scripts' global object: `this.xfa_installed` too.
+                if let Ok(doc) = ctx.get_global("doc") {
+                    let _ = ctx.set(doc, "xfa_installed", psychoscript::Val::bool(true));
+                    let _ = ctx.set(doc, "xfa_version", psychoscript::Val::num(3.3));
+                }
             }
             let doc = ctx
                 .get_global("doc")
@@ -1200,7 +1222,6 @@ impl JsSession {
             Ok(Err(message)) => return Err(message),
             Err(diagnostic) => return Err(diagnostic.message_lossy()),
         }
-        self.loaded = true;
         self.live = Some(live);
         Ok(())
     }

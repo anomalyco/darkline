@@ -1620,21 +1620,24 @@ endstream".to_string(),
 /// field `out`, and `names` as its document scripts in that order. `xfa`: the AcroForm carries an
 /// XFA form too, as every current IRS form does.
 fn names_form(names: &[(&str, &str)], validate: Option<&str>, xfa: bool) -> Vec<u8> {
+    form_with(names, validate.map(|code| format!("/AA << /V {} >>", action(code))).unwrap_or_default(), String::new(), xfa)
+}
+
+/// `names_form` with `name`'s and `out`'s dictionaries' extra entries given whole (`/AA << … >>`);
+/// `out` is the form's calculation order.
+fn form_with(names: &[(&str, &str)], name_extra: String, out_extra: String, xfa: bool) -> Vec<u8> {
     let tree: Vec<String> = names.iter().enumerate().map(|(i, (name, _))| format!("({name}) {} 0 R", 10 + i)).collect();
     let mut objects = vec![
         format!(
-            "<< /Type /Catalog /Pages 2 0 R {} /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> {} >> >>",
+            "<< /Type /Catalog /Pages 2 0 R {} /AcroForm << /Fields [5 0 R 6 0 R] /CO [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> {} >> >>",
             if names.is_empty() { String::new() } else { "/Names << /JavaScript 8 0 R >>".to_string() },
             if xfa { "/XFA 9 0 R" } else { "" },
         ),
         r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>"#.to_string(),
         r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
         "<< /Length 0 >>\nstream\n\nendstream".to_string(),
-        format!(
-            "<< /FT /Tx /T (name) /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) {} >>",
-            validate.map(|code| format!("/AA << /V {} >>", action(code))).unwrap_or_default()
-        ),
-        r#"<< /FT /Tx /T (out) /Type /Annot /Subtype /Widget /Rect [20 660 220 680] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>"#.to_string(),
+        format!("<< /FT /Tx /T (name) /Type /Annot /Subtype /Widget /Rect [20 700 220 720] /P 3 0 R /DA (/Helv 10 Tf 0 g) {name_extra} >>"),
+        format!("<< /FT /Tx /T (out) /Type /Annot /Subtype /Widget /Rect [20 660 220 680] /P 3 0 R /DA (/Helv 10 Tf 0 g) {out_extra} >>"),
         r#"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"#.to_string(),
         format!("<< /Names [{}] >>", tree.join(" ")),
         "<< /Length 0 >>\nstream\n\nendstream".to_string(),
@@ -1723,8 +1726,77 @@ fn document_globals_never_rebind_the_document_api_or_reach_other_objects() {
 }
 
 #[test]
-fn opening_runs_the_document_scripts_once() {
-    let mut doc = open(names_form(&[("hello", r#"app.alert("hello");"#)], None, false));
+fn the_document_scripts_run_once_whatever_the_first_event() {
+    let beeps = |effects: &[ActionEffect]| effects.iter().filter(|e| matches!(e, ActionEffect::Beep)).count();
+    let bytes = names_form(&[("hello", r#"app.alert("hello"); app.beep();"#)], None, false);
+    let mut doc = open(bytes.clone());
     let report = fill_name(&mut doc, "Robin").unwrap();
-    assert_eq!(report.scripts.prompts.len(), 1, "{:?}", report.scripts.prompts);
+    assert_eq!((report.scripts.prompts.len(), beeps(&report.scripts.effects)), (1, 1), "{report:?}");
+
+    // A focus before the document opens: the scripts ran for the focus, and opening doesn't run them again.
+    let doc = open(bytes);
+    let mut js = JsSession::new(&doc).unwrap();
+    let mut host = Host { automatic: Some(PromptAnswer::Ok), ..Host::default() };
+    let focused = js.focus(&doc, "name", &mut host, &answers());
+    let opened = js.open(&doc, &mut host, &answers());
+    assert_eq!(beeps(&focused.effects) + beeps(&opened.effects), 1, "{focused:?} {opened:?}");
+}
+
+#[test]
+fn a_prompt_in_a_document_script_is_answered_on_the_replay_of_any_first_event() {
+    // The document scripts ask first, then the field's check: an interactive host pauses on both,
+    // and the replay with both answers gives each script its own.
+    let bytes = names_form(
+        &[("boom", "undefinedThing.x = 1;"), ("ask", r#"this.ans = app.response({cQuestion: "who?"}); getField("out").value = "doc:" + this.ans;"#)],
+        Some(r#"var v = app.response({cQuestion: "val?"}); event.value = event.value + ":" + v;"#),
+        false,
+    );
+    let mut doc = open(bytes);
+    let mut js = JsSession::new(&doc).unwrap();
+    let mut host = Host::default();
+    let paused = js.commit_text(&doc, "name", "Robin", 2, &mut host, &answers());
+    assert!(!paused.js.complete && !paused.accepted, "{paused:?}");
+    assert_eq!(paused.js.pending.len(), 2, "{:?}", paused.js.pending);
+    let mut given = answers();
+    given.insert(0, PromptAnswer::Text("ALICE".into()));
+    given.insert(1, PromptAnswer::Text("V".into()));
+    let done = js.commit_text(&doc, "name", "Robin", 2, &mut host, &given);
+    assert!(done.js.complete && done.accepted, "{done:?}");
+    assert!(done.js.diagnostics.iter().any(|d| d.starts_with("document script boom:")), "{:?}", done.js.diagnostics);
+    apply(&mut doc, done.js);
+    assert_eq!((text_value(&doc, "name"), text_value(&doc, "out")), ("Robin:V".to_string(), "doc:ALICE".to_string()));
+}
+
+#[test]
+fn a_calculation_that_puts_a_filled_value_back_is_the_documents_doing_not_a_failure() {
+    let calc = action(r#"if (Number(getField("name").value) < 0) getField("name").value = ""; event.value = "clamped";"#);
+    let mut doc = open(form_with(&[], String::new(), format!("/AA << /C {calc} >>"), false));
+    let report = fill_name(&mut doc, "-10").unwrap();
+    assert_eq!((text_value(&doc, "name"), text_value(&doc, "out")), (String::new(), "clamped".to_string()), "{report:?}");
+}
+
+#[test]
+fn bundling_keeps_a_scripts_statements_and_the_bundles_own_names_apart() {
+    // A lifted function leaves its statement boundary behind (no ASI merge into a call), a script
+    // can't shadow the bundle's bridges, a refused script leaves no global, and one that doesn't
+    // parse is reported once: the field's check still runs and refuses.
+    let mut doc = open(names_form(
+        &[
+            ("asi", "this.ADBE = new Object()\nfunction helper() { return 42; }\n(function () { ADBE.LANGUAGE = \"ENU\"; })()"),
+            ("shadow", "var __docGlobal = 1; var __pdf_script_error = 2; __dl0g = 3; undefinedThing.x = 1;"),
+            ("refused", "this.leaked = 1; return;"),
+            ("broken", "function ("),
+            ("after", r#"getField("out").value = [ADBE.LANGUAGE, helper(), "leaked" in this].join(",");"#),
+        ],
+        Some("event.rc = false;"),
+        false,
+    ));
+    let err = fill_name(&mut doc, "Robin").unwrap_err();
+    assert_eq!(err.code, "validation_failed", "{err}");
+
+    let mut doc = open(names_form(&[("asi", "this.ADBE = new Object()\nfunction helper() { return 42; }\n(function () { ADBE.LANGUAGE = \"ENU\"; })()"), ("refused", "this.leaked = 1; return;"), ("broken", "function ("), ("after", r#"getField("out").value = [ADBE.LANGUAGE, helper(), "leaked" in this].join(",");"#)], None, false));
+    let report = fill_name(&mut doc, "Robin").unwrap();
+    assert_eq!(text_value(&doc, "out"), "ENU,42,false");
+    let broken = report.scripts.diagnostics.iter().filter(|d| d.contains("broken") || d.contains("NamesInit")).count();
+    assert_eq!(broken, 1, "{:?}", report.scripts.diagnostics);
 }

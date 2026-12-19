@@ -155,14 +155,15 @@ fn transform(source: &str, place: Place<'_>) -> Option<Prepared> {
     let mut declared: BTreeSet<String> = declared.into_iter().collect();
     declared.extend(scan.undeclared.iter().cloned());
     let mut functions = String::new();
-    if matches!(place, Place::Document) {
+    if matches!(place, Place::Document) && parsed.program.body.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_))) {
         (functions, out) = split_functions(&out);
     }
     Some(Prepared { source: out, this_writes: scan.this_writes, declared, undeclared: scan.undeclared, top_return: scan.top_return, functions })
 }
 
-/// A script's top-level function declarations, and the script without them (each replaced by as
-/// many newlines, so a diagnostic's line still points at the document's own line).
+/// A script's top-level function declarations, and the script without them (each replaced by `;`
+/// and as many newlines: the `;` keeps the statements on either side apart, as the declaration
+/// did, and the newlines keep a diagnostic's line on the document's own line).
 fn split_functions(source: &str) -> (String, String) {
     let allocator = Allocator::default();
     let opts = ParseOptions {
@@ -194,6 +195,7 @@ fn split_functions(source: &str) -> (String, String) {
         functions.push_str(text);
         functions.push('\n');
         rest.push_str(&source[at..start]);
+        rest.push(';');
         rest.extend(std::iter::repeat_n('\n', text.matches('\n').count()));
         at = end;
     }
@@ -385,10 +387,19 @@ const KNOWN_GLOBALS: &[&str] = &[
     "btoa",
     "structuredClone",
     "crypto",
+    "Intl",
+    // The prelude's, and what an XFA form's version check reads (session.rs).
+    "eMailValidate",
+    "xfa_installed",
+    "xfa_version",
 ];
 
 pub(crate) fn is_known_global(name: &str) -> bool {
-    name.starts_with("AF") || KNOWN_GLOBALS.contains(&name)
+    // `__…`: the host bridges and the bundle's own names, which no script may shadow.
+    name.starts_with("AF")
+        || name.starts_with("__")
+        || KNOWN_GLOBALS.contains(&name)
+        || psychoscript::global_names().contains(&name)
 }
 
 /// One scope's bindings.
