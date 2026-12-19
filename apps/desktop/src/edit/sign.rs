@@ -15,6 +15,7 @@ use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, FileDialogOptions, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, TextInput};
 use rune_theme_opencode::icons as ic;
+use std::path::Path;
 
 /// Dancing Script (SIL Open Font License 1.1, assets/DancingScript-OFL.txt): typed signatures'
 /// outlines. Only the outlines go into a document, never the font. The browser fetches it beside
@@ -102,6 +103,11 @@ pub struct Saved {
     thumb: Option<Thumb>,
 }
 
+enum Paste {
+    Waiting(f64),
+    Spinning,
+}
+
 /// The New Signature dialog.
 #[derive(Default)]
 pub struct Create {
@@ -109,6 +115,7 @@ pub struct Create {
     pub mode: usize,
     pub strokes: Vec<Vec<[f32; 2]>>,
     image: Option<Signature>,
+    paste: Option<Paste>,
     pub ink: usize,
     preview: Option<Thumb>,
     error: Option<String>,
@@ -137,6 +144,8 @@ pub struct State {
     /// The signature the next click on a page puts down.
     pub placing: Option<usize>,
     pub create: Option<Create>,
+    /// A slow clipboard or file read must not replace a later choice, even in a new dialog.
+    image_request: u64,
     /// The typed signature's text.
     pub text: TextEdit,
     grab: Option<Grab>,
@@ -211,10 +220,13 @@ fn library(s: &mut App) -> &mut Vec<Saved> {
 /// Keep the dialog's signature: its description and (for an image) its pixels, in the app's
 /// signature store (a private folder on desktop, IndexedDB in the browser).
 fn save(s: &mut App) {
+    let Some(c) = s.edit.sg.create.as_ref() else { return };
+    // A click can arrive before the spinner appears. Don't save the old preview.
+    if c.paste.is_some() {
+        return;
+    }
     // Nothing to save yet: say what's missing, under the pad, rather than grey the button.
-    if let Some(c) = s.edit.sg.create.as_ref()
-        && !ready(c, &s.edit.sg.text)
-    {
+    if !ready(c, &s.edit.sg.text) {
         let why = match c.mode {
             1 => t::sign_need_name(),
             2 => t::sign_need_image(),
@@ -223,7 +235,7 @@ fn save(s: &mut App) {
         set_error(s, why.into());
         return;
     }
-    let Some(sig) = s.edit.sg.create.as_ref().and_then(|c| current(c, &s.edit.sg.text)) else { return };
+    let Some(sig) = current(c, &s.edit.sg.text) else { return };
     if s.dirs.is_none() && cfg!(feature = "fs") {
         set_error(s, t::sign_no_folder().into());
         return;
@@ -321,25 +333,99 @@ fn draw(s: &mut App, d: &Drag) {
     }
 }
 
-fn choose_image(_s: &mut App, tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::sign_choose_image_title().into(), ..Default::default() }.filter(t::images_filter(), &["png", "jpg", "jpeg"]);
-    crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
-        let Some(path) = paths.first() else { return };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let bytes = crate::files::read(path);
-        crate::files::release(path);
-        let read = bytes.map_err(|e| e.to_string()).and_then(|b| engine::image(&name, &b).map_err(|e| e.to_string()));
-        if let Some(c) = s.edit.sg.create.as_mut() {
-            match read {
-                Ok(sig) => {
-                    c.image = Some(sig);
-                    c.error = None;
-                }
-                Err(e) => c.error = Some(t::sign_cant_use(name, e)),
-            }
+pub(crate) fn image_mode(s: &App) -> bool {
+    s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 2)
+}
+
+fn next_image_request(s: &mut App) -> u64 {
+    s.edit.sg.image_request += 1;
+    s.edit.sg.image_request
+}
+
+fn current_image_request(s: &App, request: u64) -> bool {
+    request == s.edit.sg.image_request && image_mode(s)
+}
+
+fn use_image(s: &mut App, name: &str, bytes: &[u8]) {
+    let Some(c) = s.edit.sg.create.as_mut() else { return };
+
+    match engine::image(name, bytes) {
+        Ok(sig) => {
+            c.image = Some(sig);
+            c.error = None;
+            refresh(s);
         }
-        refresh(s);
+        Err(e) => c.error = Some(t::sign_cant_use(name, e)),
+    }
+}
+
+fn use_image_file(s: &mut App, path: &Path, bytes: std::io::Result<Vec<u8>>) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+
+    match bytes {
+        Ok(bytes) => use_image(s, &name, &bytes),
+        Err(e) => set_error(s, t::sign_cant_use(name, e)),
+    }
+}
+
+fn choose_image(s: &mut App, tx: &mut Tx) {
+    let Some(c) = s.edit.sg.create.as_mut() else { return };
+    c.paste = None;
+    let request = next_image_request(s);
+    let options = FileDialogOptions { title: t::sign_choose_image_title().into(), ..Default::default() }.filter(t::images_filter(), &super::picture::KINDS);
+    crate::files::ask_open(tx, options, move |s: &mut App, paths, _tx| {
+        let Some(path) = paths.first() else { return };
+        let bytes = current_image_request(s, request).then(|| crate::files::read(path));
+        crate::files::release(path);
+
+        if let Some(bytes) = bytes {
+            use_image_file(s, path, bytes);
+        }
     });
+}
+
+pub(crate) fn paste_image(s: &mut App, tx: &mut Tx) {
+    if !image_mode(s) || !tx.focus_within("signature-dialog") {
+        return;
+    }
+
+    let request = next_image_request(s);
+    let Some(c) = s.edit.sg.create.as_mut() else { return };
+    // Keep the spinner off for quick reads, and steady if another paste takes over.
+    if c.paste.is_none() {
+        let at = tx.clock() + 0.15;
+        c.paste = Some(Paste::Waiting(at));
+        tx.wake_at(at);
+    }
+
+    tx.read_clipboard(move |s: &mut App, content, _tx| {
+        if !current_image_request(s, request) {
+            return;
+        }
+
+        let Some(c) = s.edit.sg.create.as_mut() else { return };
+        c.paste = None;
+
+        // When files are copied, the clipboard image can be a file icon.
+        if let Some(path) = content.files().iter().find(|p| super::image_pages::is_image(p)) {
+            use_image_file(s, path, crate::files::read(path));
+        } else if content.files().is_empty()
+            && let Some(image) = content.image()
+        {
+            use_image(s, "clipboard.png", image.png());
+        } else {
+            set_error(s, t::stamps_no_image().into());
+        }
+    });
+}
+
+pub(crate) fn tick(s: &mut App, now: f64) -> bool {
+    let Some(c) = s.edit.sg.create.as_mut() else { return false };
+    if let Some(Paste::Waiting(at)) = c.paste && now >= at {
+        c.paste = Some(Paste::Spinning);
+        return true;
+    }
+    false
 }
 
 // ---- Placing, moving, resizing ----
@@ -646,33 +732,55 @@ fn inks(c: &Create, k: &Kit) -> El {
     }))
 }
 
+fn paste_button(c: &Create, k: &Kit) -> El {
+    let spinning = matches!(c.paste, Some(Paste::Spinning));
+
+    crate::chrome::busy_button(t::paste(), spinning, ButtonVariant::Ghost, k)
+        // Override Loading so Paste keeps focus and a second paste can replace the first.
+        .variant(ButtonVariant::Ghost)
+        .shortcut(crate::keymap::label("paste-signature-image"))
+        .on_press(paste_image)
+        .build(k)
+        .key("sign-paste")
+}
+
 fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(c) = &s.edit.sg.create else { return };
     let modes = SegmentedControl::new(&[t::sign_draw(), t::sign_type(), t::sign_image()], Some(c.mode)).width(Some(PAD[0])).label(t::sign_from()).on_pick(|s: &mut App, i, tx: &mut Tx| {
-        if let Some(c) = s.edit.sg.create.as_mut() {
+        if let Some(c) = s.edit.sg.create.as_mut()
+            && c.mode != i
+        {
             (c.mode, c.error) = (i, None);
+            c.paste = None;
+            // Ignore an outstanding read even if the user switches straight back to Image.
+            next_image_request(s);
+            refresh(s);
         }
-        refresh(s);
         if i == 1 {
             tx.focus_when_shown("sign-text", false);
         }
     });
+
     let mut body = col().w_full().px(16.0).gap(12.0).child(modes.build(k).key("sign-mode"));
     if c.mode == 1 {
         let input = TextInput::new(&s.edit.sg.text).label(t::sign_name()).placeholder(t::sign_your_name()).width(None).on_edit(|s: &mut App| &mut s.edit.sg.text).on_change(|s: &mut App, _tx: &mut Tx| refresh(s)).on_submit(|s: &mut App, _tx: &mut Tx| save(s));
         body = body.child(input.build(k).key("sign-text"));
     }
     body = body.child(pad(c, k));
-    let mut tools = row().w_full().center_y().justify_between();
-    tools = if c.mode == 2 { tools.child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted)) } else { tools.child(inks(c, k)) };
-    tools = match c.mode {
-        0 if !c.strokes.is_empty() => tools.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
+
+    let tools = row().w_full().center_y().justify_between();
+    let tools = match c.mode {
+        0 if !c.strokes.is_empty() => tools.child(inks(c, k)).child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
             if let Some(c) = s.edit.sg.create.as_mut() {
                 c.strokes.clear();
             }
         }).build(k).key("sign-clear")),
-        2 => tools.child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image")),
-        _ => tools,
+        2 => tools
+            .gap(8.0)
+            .child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
+            .child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image"))
+            .child(paste_button(c, k)),
+        _ => tools.child(inks(c, k)),
     };
     body = body.child(tools);
     if let Some(e) = &c.error {
@@ -690,6 +798,8 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .description(t::sign_new_about())
         .width(PAD[0] + 32.0)
         .fit()
+        // At 480 × 360 the note beside the image buttons can wrap past the window's bottom.
+        .body_scrollable(c.mode == 2)
         .open(true)
         .on_close(|s: &mut App| s.edit.sg.create = None)
         .child(body)
