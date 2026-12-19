@@ -1293,13 +1293,13 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
             let Some(r) = tab.ov.shown.get(i).map(|&r| r as usize) else { return el() };
             let item = &tab.outline[r];
             let page = item.page;
-            let go = move |s: &mut App, _tx: &mut Tx| crate::outline::activate(s, r);
-            // The picked entry, or the one it's folded into.
-            let picked = bookmarks::target(s).and_then(|p| tab.ov.listed_at(p));
+            let go = move |s: &mut App, tx: &mut Tx| crate::outline::press(s, r, tx.mods());
+            // The picked entries, else the one picked or it's folded into.
+            let picked = crate::outline::picked(s, r, bookmarks::target(s).and_then(|p| tab.ov.listed_at(p)) == Some(i));
             if tab.ov.filtering() {
-                return filtered_row(tab, r, picked == Some(i), k, dark).on_press(go).key(format!("o{i}"));
+                return filtered_row(tab, r, picked, k, dark).on_press(go).key(format!("o{i}"));
             }
-            let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked == Some(i)).on_select(go);
+            let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked).on_select(go);
             if tab.ov.nested {
                 row_ = row_.avatar(disclosure(tab, r, k));
             }

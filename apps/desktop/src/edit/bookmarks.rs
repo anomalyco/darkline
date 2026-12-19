@@ -26,6 +26,10 @@ pub struct State {
     /// The `(tab_id, outline_row)` last revealed in the outline sidebar (using the visible row's
     /// stable outline index so folding/unfolding other branches never yanks the scroll position).
     pub last_revealed: Option<(u64, u32)>,
+    /// Rows picked together with Ctrl (⌘) or Shift, as file managers do (empty: just `selected`),
+    /// and where a Shift run starts.
+    pub picks: std::collections::BTreeSet<usize>,
+    pub anchor: Option<usize>,
     /// The row being renamed, and what is typed.
     pub renaming: Option<usize>,
     pub name: TextEdit,
@@ -53,6 +57,8 @@ impl Default for State {
             selected: None,
             selected_at: None,
             last_revealed: None,
+            picks: Default::default(),
+            anchor: None,
             renaming: None,
             name: TextEdit::default(),
             preview: None,
@@ -170,6 +176,7 @@ pub fn reveal_active(s: &mut App, tx: &mut rune::Tx) {
 
 fn commit(s: &mut App, items: Vec<Entry>, row: Option<usize>) {
     s.edit.ol.renaming = None;
+    s.edit.ol.picks.clear();
     if s.trace {
         let titles: Vec<&str> = outline::flatten(&items).iter().take(4).map(|(_, e)| e.title.as_str()).collect();
         eprintln!("trace: {:>7.1} ms outline set: {} entries, {titles:?}…", crate::app::process_ms(), outline::flatten(&items).len());
@@ -288,10 +295,17 @@ pub fn rename_cancel(s: &mut App) {
     s.mark_dirty();
 }
 
+/// Delete the picked rows (with their children), or the one row `target` names.
 pub fn delete(s: &mut App) {
-    let Some(i) = target(s) else { return };
+    let picks: Vec<usize> = if s.edit.ol.picks.is_empty() { target(s).into_iter().collect() } else { s.edit.ol.picks.iter().copied().collect() };
+    let Some(&i) = picks.first() else { return };
     let Some(mut items) = entries(s) else { return };
-    if outline::remove(&mut items, i).is_some() {
+    // Last first, so the rows above keep their places (a child goes before its parent).
+    let mut removed = false;
+    for &r in picks.iter().rev() {
+        removed |= outline::remove(&mut items, r).is_some();
+    }
+    if removed {
         let n = outline::flatten(&items).len();
         commit(s, items, (n > 0).then(|| i.min(n - 1)));
     }

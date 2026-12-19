@@ -205,6 +205,8 @@ pub fn activate(s: &mut App, r: usize) {
     let Some(tab) = s.tab() else { return };
     let Some(row) = tab.outline.get(r) else { return };
     let (page, top, action) = (row.page, row.top, row.action.clone());
+    s.edit.ol.picks.clear();
+    s.edit.ol.anchor = Some(r);
     if let Some(LinkTarget::SetOcgState(action)) = action
         && let Some(doc) = s.tab().and_then(|t| t.doc.clone())
     {
@@ -223,6 +225,41 @@ pub fn activate(s: &mut App, r: usize) {
     // tracking as soon as the user navigates away.
     crate::edit::bookmarks::select(s, Some(r));
     s.mark_dirty();
+}
+
+/// A press on row `r`: alone, to its destination; Ctrl (⌘ on macOS) adds it to the rows picked
+/// or takes it away, Shift picks the listed run from the anchor, neither moving the view (as the
+/// page thumbnails pick).
+pub fn press(s: &mut App, r: usize, mods: rune::Mods) {
+    if !mods.cmd && !mods.shift {
+        return activate(s, r);
+    }
+    // From the entry highlighted now: the one clicked, or the current page's.
+    let from = crate::edit::bookmarks::target(s);
+    let Some(t) = s.tabs.get(s.active) else { return };
+    let ol = &mut s.edit.ol;
+    if mods.shift {
+        let a = ol.anchor.or(from).unwrap_or(r);
+        let (lo, hi) = (a.min(r), a.max(r));
+        ol.picks = t.ov.shown.iter().map(|&x| x as usize).filter(|x| (lo..=hi).contains(x)).collect();
+        ol.anchor = Some(a);
+    } else {
+        if ol.picks.is_empty() {
+            ol.picks.extend(from);
+        }
+        if !ol.picks.remove(&r) {
+            ol.picks.insert(r);
+        }
+        ol.anchor = Some(r);
+    }
+    let row = if ol.picks.contains(&r) { Some(r) } else { ol.picks.last().copied() };
+    crate::edit::bookmarks::select(s, row);
+    s.mark_dirty();
+}
+
+/// Whether row `r` shows as picked; `listed` is the row the selection falls on otherwise.
+pub fn picked(s: &App, r: usize, listed: bool) -> bool {
+    if s.edit.ol.picks.is_empty() { listed } else { s.edit.ol.picks.contains(&r) }
 }
 
 /// The session keeps what the reader folded, per document.
