@@ -35,6 +35,13 @@ impl Swatch {
     }
 }
 
+// Keep direct manipulation visible over the old page until the replacement
+// texture set lands. Coordinates are page-local, so pinch and pan stay live.
+pub(super) enum Feedback {
+    Mark(Tool, Color, Vec<Rect>),
+    Stroke(Color, Vec<Point>),
+}
+
 impl MobileView {
     pub(super) fn swatch(&self, t: Tool) -> Swatch {
         self.colours.get(&t).copied().unwrap_or(match t {
@@ -75,12 +82,16 @@ impl MobileView {
             }
             self.edit = Some(candidate);
             self.refresh(preview);
+            for (page, rects) in areas {
+                self.mark_feedback(page, t, rects, Color::BLACK);
+            }
             return Ok(());
         }
 
         let color = self.swatch(t).pdf();
         let opacity = if t == Tool::Highlight { 0.35 } else { 1.0 };
         for (page, boxes) in group_rects(rects) {
+            let feedback = boxes.clone();
             let shape = match t {
                 Tool::Highlight => Shape::Highlight(boxes),
                 Tool::Underline => Shape::Underline(boxes),
@@ -90,8 +101,16 @@ impl MobileView {
             let (id, date) = annots::stamp();
             let markup = Markup { shape, color, opacity, ..Markup::default() };
             self.apply(Op::AddMarkup { page, markup, id, date })?;
+            self.mark_feedback(page, t, feedback, self.swatch(t).paint());
         }
         Ok(())
+    }
+
+    fn mark_feedback(&mut self, page: usize, tool: Tool, boxes: Vec<[f64; 4]>, color: Color) {
+        if self.paint.replacing(page) {
+            let rects = boxes.into_iter().map(|[a, b, c, d]| Rect::new(a as f32, b as f32, c as f32, d as f32)).collect();
+            self.feedback.push((page, Feedback::Mark(tool, color, rects)));
+        }
     }
 
     pub(super) fn ink(&mut self) -> Result<(), String> {
@@ -113,7 +132,12 @@ impl MobileView {
             }
             let sig = reader_ops::edit::sign::drawn(&[stroke], 2., [0., 105. / 255., 219. / 255.]).map_err(|e| e.to_string())?;
             let (id, date) = annots::stamp();
-            return self.apply(Op::AddSignature { page: self.target.0, rect: r, sig, id, date });
+            let page = self.target.0;
+            self.apply(Op::AddSignature { page, rect: r, sig, id, date })?;
+            if self.paint.replacing(page) {
+                self.feedback.push((page, Feedback::Stroke(rune_theme_opencode::scale("blue", self.dark_pages(), 11), std::mem::take(&mut self.stroke))));
+            }
+            return Ok(());
         }
         let points: Vec<[f64; 2]> = self.stroke.iter().map(|p| [p.x as f64, p.y as f64]).collect();
         let page = self.target.0;
@@ -121,6 +145,9 @@ impl MobileView {
         let (id, date) = annots::stamp();
         let markup = Markup { shape, color: self.swatch(Tool::Ink).pdf(), width: 2.0, ..Markup::default() };
         self.apply(Op::AddMarkup { page, markup, id, date })?;
+        if self.paint.replacing(page) {
+            self.feedback.push((page, Feedback::Stroke(self.swatch(Tool::Ink).paint(), std::mem::take(&mut self.stroke))));
+        }
         self.stroke.clear();
         Ok(())
     }

@@ -22,9 +22,11 @@ struct Shown {
 pub(super) struct Paint {
     renderer: PageRenderer,
     shown: HashMap<TileKey, Shown>,
-    // One complete old frame per edited page. Never mix two versions of a highlight,
-    // even when it crosses tile boundaries or another edit arrives before the first lands.
+    // A full frame for each edited page. Until its replacement is ready,
+    // the page and all overlays read the same revision, including on undo.
     previous: HashMap<u32, Vec<(TileKey, Shown)>>,
+    // At most one old sharp scale under the current tiles during a pinch.
+    backdrop: Option<u32>,
     /// The document and layer generation last synced, whose old cached tiles are dropped.
     revision: Option<(u64, u64)>,
 }
@@ -38,68 +40,80 @@ impl Default for Paint {
         renderer.set_spawner(|work| {
             let _ = rune::task::spawn("page-render", work);
         });
-        Self { renderer, shown: HashMap::new(), previous: HashMap::new(), revision: None }
+        Self { renderer, shown: HashMap::new(), previous: HashMap::new(), backdrop: None, revision: None }
     }
 }
 
 impl Paint {
-    pub(super) fn replacing(&self, page: usize) -> bool {
-        self.previous.contains_key(&(page as u32))
-    }
-
     pub(super) fn clear(&mut self) {
         if let Some((id, _)) = self.revision.take() {
             self.renderer.want(Vec::new());
             self.renderer.forget(id);
             self.shown.clear();
             self.previous.clear();
+            self.backdrop = None;
         }
+    }
+
+    pub(super) fn replacing(&self, page: usize) -> bool {
+        self.previous.contains_key(&(page as u32))
     }
 
     pub(super) fn replace(&mut self, doc: &Document, layout: &Layout, sizes: &[Size], kept: impl Fn(usize) -> bool) {
         let Some((old, layers)) = self.revision else { return };
-        if layers != doc.layer_generation() {
-            self.clear();
-            return;
-        }
         let id = doc.id();
-        let pairs: Vec<_> = (0..sizes.len()).filter(|&i| kept(i)).map(|i| (i, i)).collect();
+        let reusable = |i: usize| layers == doc.layer_generation() && kept(i);
+        let pairs: Vec<_> = (0..sizes.len()).filter(|&i| reusable(i)).map(|i| (i, i)).collect();
         self.renderer.replace_doc(old, id, &pairs);
-        let same_box = |i: usize| sizes.get(i).is_some_and(|s| Some(s) == layout.sizes.get(i));
+        let same_box = |i: usize| sizes.get(i).is_some_and(|s| layout.sizes.get(i) == Some(s));
         self.previous.retain(|&i, _| same_box(i as usize));
-        let pending: HashSet<_> = self.previous.keys().copied().collect();
-        for (mut key, tile) in std::mem::take(&mut self.shown) {
-            let page = key.page as usize;
-            key.doc = id;
-            if kept(page) {
-                self.shown.insert(key, tile);
-            } else if same_box(page) && !pending.contains(&key.page) {
-                self.previous.entry(key.page).or_default().push((key, tile));
+        let mut next = HashMap::with_capacity(self.shown.len());
+        let mut changed = HashMap::<u32, Vec<_>>::new();
+        for (k, tile) in self.shown.drain() {
+            let i = k.page as usize;
+            if reusable(i) {
+                next.insert(TileKey { doc: id, ..k }, tile);
+            } else if same_box(i) && !self.previous.contains_key(&k.page) {
+                changed.entry(k.page).or_default().push((k, tile));
             }
         }
-        self.revision = Some((id, layers));
+        for (page, mut old) in changed {
+            old.sort_by_key(|(k, _)| Some(k.scale_q) != self.backdrop);
+            self.previous.insert(page, old);
+        }
+        self.shown = next;
+        self.revision = Some((id, doc.layer_generation()));
     }
 
     pub(super) fn sync(&mut self, doc: &Document, layout: &Layout, scroll: [f32; 2], viewport: [f32; 2], theme: PageTheme, active: bool) -> bool {
         let rev = (doc.id(), doc.layer_generation());
-        if self.revision.is_some_and(|old| old != rev) {
+        if self.revision.is_some_and(|old| old.0 != rev.0) {
             self.clear();
         }
         self.revision = Some(rev);
+        // A layer or appearance switch can change every key at once. Do not
+        // clear the viewport before its new paper has any content.
+        if self.shown.keys().any(|k| k.theme != theme || k.layers != rev.1) {
+            let pending: HashSet<_> = self.previous.keys().copied().collect();
+            for (key, tile) in self.shown.drain() {
+                if !pending.contains(&key.page) {
+                    self.previous.entry(key.page).or_default().push((key, tile));
+                }
+            }
+            self.backdrop = None;
+        }
         let mut p = plan_themed(doc, layout, scroll, viewport, layout.scale, theme, &|_| false);
-        if p.jobs.len() > MAX_JOBS {
-            p.jobs.truncate(MAX_JOBS);
+        // Cap speculation, never the target-DPR tiles a large tablet can see.
+        let limit = MAX_JOBS.max(p.vis.len() + p.tiles.len());
+        if p.jobs.len() > limit {
+            p.jobs.truncate(limit);
             let wanted: HashSet<_> = p.jobs.iter().map(|job| job.key).collect();
             p.show.retain(|k| wanted.contains(k));
         }
-        // On the web Rune's task queue shares the input thread. Stop its chain of
-        // 512² jobs during contact and coast. Keep displaying all cached sharp tiles.
         let moving = cfg!(target_arch = "wasm32") && active;
         if cfg!(target_arch = "wasm32") {
-            // Warm the runway for a full-speed flick (~3000 pt), before speculative
-            // sharp work. Keep the previews on loan so cache pressure can't evict them.
-            let runway = layout.range(scroll[1] - 3200., scroll[1] + viewport[1] + 3200.);
-            for i in runway.take(16) {
+            let near = layout.range(scroll[1] - 3200., scroll[1] + viewport[1] + 3200.);
+            for i in near.take(16) {
                 let key = preview_key(layout, rev.0, i, rev.1).with_theme(theme);
                 if p.show.insert(key) {
                     p.jobs.push(TileJob { doc: doc.clone(), key });
@@ -107,7 +121,14 @@ impl Paint {
             }
         }
         let scale = TileKey::quantize(layout.zoom * layout.scale);
-        for (key, shown) in self.shown.extract_if(|k, _| !p.show.contains(k)) {
+        if self.backdrop == Some(scale) {
+            self.backdrop = None;
+        }
+        if self.backdrop.is_none() {
+            self.backdrop = self.shown.keys().find(|k| k.kind != TileKind::Preview && k.scale_q != scale && p.vis.contains(&(k.page as usize))).map(|k| k.scale_q);
+        }
+        let keep_old = |k: &TileKey| k.theme == theme && k.layers == rev.1 && k.kind != TileKind::Preview && Some(k.scale_q) == self.backdrop && p.vis.contains(&(k.page as usize));
+        for (key, shown) in self.shown.extract_if(|k, _| !p.show.contains(k) && !keep_old(k)) {
             if let Some(tile) = shown.lent
                 && (key.kind == TileKind::Preview || key.scale_q == scale)
             {
@@ -118,46 +139,48 @@ impl Paint {
         // Exact tiles are on loan to the view; don't render them a second time.
         p.jobs.retain(|job| self.shown.get(&job.key).is_none_or(|s| s.provisional));
         if cfg!(target_arch = "wasm32") {
-            p.jobs.retain(|job| {
-                let k = &job.key;
-                let visible = p.vis.contains(&(k.page as usize));
+            p.jobs.retain(|j| {
+                let visible = p.vis.contains(&(j.key.page as usize));
                 if moving {
-                    visible && k.kind == TileKind::Preview && !self.previous.contains_key(&k.page)
+                    visible && j.key.kind == TileKind::Preview && !self.previous.contains_key(&j.key.page)
                 } else {
-                    visible || k.kind == TileKind::Preview
+                    visible || j.key.kind == TileKind::Preview
                 }
             });
-            p.jobs.sort_by_key(|job| {
-                let visible = p.vis.contains(&(job.key.page as usize));
-                let preview = job.key.kind == TileKind::Preview;
-                // Prioritise visible paper, then the next screenful, then sharp detail.
-                match (visible, preview) {
+            p.jobs.sort_by_key(|j| {
+                let page = j.key.page as usize;
+                match (p.vis.contains(&page), j.key.kind == TileKind::Preview) {
                     (true, true) => 0,
-                    (false, true) if (p.vis.start.saturating_sub(2)..p.vis.end + 2).contains(&(job.key.page as usize)) => 1,
-                    (true, false) => 2,
-                    _ => 3,
+                    (true, false) if self.replacing(page) => 1,
+                    (false, true) if (p.vis.start.saturating_sub(1)..=p.vis.end).contains(&page) => 2,
+                    (true, false) => 3,
+                    _ => 4,
                 }
             });
-            // Do not let Rune chain an entire run of expensive renders between two frames.
-            p.jobs.retain(|job| !self.renderer.failed(&job.key) && self.renderer.get(&job.key).is_none_or(|t| t.provisional()));
-            p.jobs.truncate(1);
+            if moving {
+                p.jobs.retain(|j| !self.renderer.failed(&j.key) && !self.renderer.has(&j.key));
+                p.jobs.truncate(1);
+            }
         }
         if !p.jobs.is_empty() || self.renderer.busy() {
             self.renderer.want(p.jobs);
         }
         let mut changed = self.collect(&p.show);
+        let needed = |k: &TileKey| self.shown.get(k).is_none_or(|s| s.provisional) && !self.renderer.failed(k);
+        let pending = !moving && p.show.iter().any(needed);
         self.previous.retain(|page, _| {
-            let pending = p
-                .show
-                .iter()
-                .filter(|k| k.page == *page)
-                .any(|k| self.shown.get(k).is_none_or(|s| s.provisional) && (k.kind == TileKind::Preview || !self.renderer.failed(k)));
-            changed |= !pending;
-            pending
+            let waiting = p.show.iter().any(|k| k.page == *page && needed(k));
+            changed |= !waiting;
+            waiting
         });
-        changed
-            || self.renderer.busy()
-            || (!moving && p.show.iter().any(|k| self.shown.get(k).is_none_or(|s| s.provisional) && !self.renderer.failed(k)))
+        if let Some(old) = self.backdrop
+            && !p.tiles.iter().any(needed)
+        {
+            self.shown.retain(|k, _| k.kind == TileKind::Preview || k.scale_q != old);
+            self.backdrop = None;
+            changed = true;
+        }
+        changed || pending || self.renderer.busy()
     }
 
     fn visible(&self, page: usize, layout: &Layout, theme: PageTheme) -> impl Iterator<Item = (&TileKey, &Shown)> {
@@ -165,7 +188,10 @@ impl Paint {
         let scale = TileKey::quantize(layout.zoom * layout.scale);
         let current = self.shown.iter().filter(move |(k, _)| old.is_none() && k.page as usize == page);
         let previous = old.into_iter().flatten().map(|(k, s)| (k, s));
-        current.chain(previous).filter(move |(k, _)| k.theme == theme && (k.kind == TileKind::Preview || k.scale_q == scale))
+        let backdrop = self.shown.iter().filter(move |(k, _)| {
+            old.is_none() && k.page as usize == page && k.theme == theme && k.kind != TileKind::Preview && Some(k.scale_q) == self.backdrop
+        });
+        backdrop.chain(current.filter(move |(k, _)| k.theme == theme && (k.kind == TileKind::Preview || k.scale_q == scale))).chain(previous)
     }
 
     pub(super) fn page(&self, layout: &Layout, i: usize, zoom: f32, theme: PageTheme) -> El {

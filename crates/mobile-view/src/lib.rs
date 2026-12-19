@@ -140,6 +140,7 @@ pub struct MobileView {
     colours: std::collections::HashMap<Tool, markup::Swatch>,
     sign: signature::State,
     stroke: Vec<Point>,
+    feedback: Vec<(usize, markup::Feedback)>,
     target: (usize, Point),
     input: rune::TextEdit,
     field: Option<String>,
@@ -199,6 +200,7 @@ impl MobileView {
             colours: Default::default(),
             sign: Default::default(),
             stroke: vec![],
+            feedback: Vec::new(),
             target: (0, Point::default()),
             input: rune::TextEdit::new(""),
             field: None,
@@ -303,6 +305,8 @@ impl MobileView {
         self.flow = None;
         self.sign.pending = None;
         self.paint.clear();
+        self.feedback.clear();
+        self.page_keys.clear();
         self.page_theme_override = None;
         self.committed_field = None;
         self.doc = None;
@@ -639,6 +643,7 @@ impl MobileView {
         changed |= self.thumbnail_tick();
         if let Some(doc) = &self.doc {
             changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme(), self.gesture.active());
+            self.feedback.retain(|(page, _)| self.paint.replacing(*page));
         }
         if let Some(((page, _), _, _)) = &self.committed_field && !self.paint.replacing(*page) {
             self.committed_field = None;

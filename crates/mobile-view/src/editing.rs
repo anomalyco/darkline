@@ -30,7 +30,11 @@ impl MobileView {
         Ok(())
     }
     pub fn apply(&mut self, op: Op) -> Result<(), String> {
+        let additive = matches!(op, Op::AddMarkup { .. } | Op::AddSignature { .. });
         self.editor()?.apply(op).map_err(|e| e.to_string())?;
+        if !additive {
+            self.feedback.clear();
+        }
         if let Err(e) = self.preview_document() {
             if let Some(edit) = self.edit.as_mut() {
                 let _ = edit.undo();
@@ -48,6 +52,7 @@ impl MobileView {
             false if ed.can_redo() => ed.redo(),
             _ => return,
         };
+        self.feedback.clear();
         if let Err(e) = result.map_err(|e| e.to_string()).and_then(|_| self.preview_document()) {
             self.report(e);
         }

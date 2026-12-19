@@ -283,13 +283,32 @@ impl<H: Host> Ui<'_, H> {
                 };
                 page = page.child(hit);
             }
+            let stroke = |points: &[Point], ink| {
+                let points = points.iter().map(|p| [p.x * z, p.y * z]).collect::<Vec<_>>();
+                let stroke = rune::shape::Shape::new().stroke(points, 2. * z, on_paper(ink));
+                rune::canvas(stroke).absolute(0., 0.).size(r.width(), r.height())
+            };
+            let mark = |t: Tool, r: Rect, ink: Color| match t {
+                Tool::Underline | Tool::Strikeout => {
+                    let y = if t == Tool::Underline { r.y1 } else { (r.y0 + r.y1) * 0.5 };
+                    el().absolute(r.x0 * z, y * z - 1.).size(r.width() * z, (z * 1.5).max(1.)).fill(on_paper(ink))
+                }
+                Tool::Highlight => highlight(r, wash(ink, 0.35)),
+                _ => highlight(r, ink),
+            };
+            for (_, feedback) in s.feedback.iter().filter(|(p, _)| *p == i) {
+                match feedback {
+                    markup::Feedback::Mark(tool, ink, rects) => {
+                        for r in rects {
+                            page = page.child(mark(*tool, *r, *ink));
+                        }
+                    }
+                    markup::Feedback::Stroke(ink, points) => page = page.child(stroke(points, *ink)),
+                }
+            }
             for (_, r) in selected.iter().filter(|(p, _)| *p == i) {
                 let preview = match s.tool.filter(|_| s.marking()) {
-                    Some(t @ (Tool::Underline | Tool::Strikeout)) => {
-                        let y = if t == Tool::Underline { r.y1 } else { (r.y0 + r.y1) * 0.5 };
-                        el().absolute(r.x0 * z, y * z - 1.).size(r.width() * z, (z * 1.5).max(1.)).fill(on_paper(s.swatch(t).paint()))
-                    }
-                    Some(Tool::Highlight) => highlight(*r, wash(s.swatch(Tool::Highlight).paint(), 0.35)),
+                    Some(t @ (Tool::Underline | Tool::Strikeout | Tool::Highlight)) => mark(t, *r, s.swatch(t).paint()),
                     Some(Tool::Redact) => highlight(*r, (if night { Color::WHITE } else { Color::BLACK }).alpha(0.75)),
                     _ => highlight(*r, wash(selection, 0.3)),
                 };
@@ -310,10 +329,8 @@ impl<H: Host> Ui<'_, H> {
                 );
             }
             if i == s.target.0 && s.stroke.len() > 1 {
-                let points = s.stroke.iter().map(|p| [p.x * z, p.y * z]).collect::<Vec<_>>();
                 let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", night, 11) } else { s.swatch(Tool::Ink).paint() };
-                let stroke = rune::shape::Shape::new().stroke(points, 2. * z, on_paper(ink));
-                page = page.child(rune::canvas(stroke).absolute(0., 0.).size(r.width(), r.height()));
+                page = page.child(stroke(&s.stroke, ink));
             }
             canvas = canvas.child(self.committed(page, i, z));
         }
