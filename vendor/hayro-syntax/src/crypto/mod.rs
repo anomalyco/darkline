@@ -11,7 +11,7 @@ use crate::crypto::rc4::Rc4;
 use crate::object;
 use crate::object::dict::keys::{
     AUTH_EVENT, CF, CFM, EF_OPEN, EFF, ENCRYPT_META_DATA, FILTER, IDENTITY, LENGTH, O, OE, P, R,
-    STM_F, STR_F, U, UE, V,
+    EMBEDDED_FILES, NAMES, ROOT, STM_F, STR_F, U, UE, V,
 };
 use crate::object::{Dict, Name, ObjectIdentifier};
 use crate::sync::HashMap;
@@ -79,6 +79,7 @@ pub(crate) enum Decryptor {
 pub(crate) enum DecryptionTarget<'a> {
     String,
     Stream,
+    EmbeddedFile,
     Named(&'a [u8]),
 }
 
@@ -117,6 +118,7 @@ impl Decryptor {
                 let crypt_dict = match target {
                     DecryptionTarget::String => dict.string_filter,
                     DecryptionTarget::Stream => dict.stream_filter,
+                    DecryptionTarget::EmbeddedFile => dict.embedded_filter?,
                     DecryptionTarget::Named(name) => *dict.crypt_filters.get(name)?,
                 };
 
@@ -147,6 +149,7 @@ pub(crate) fn permissions(dict: &Dict<'_>) -> Option<u32> {
 }
 
 pub(crate) fn get(
+    trailer: &Dict<'_>,
     dict: &Dict<'_>,
     id: &[u8],
     password: &[u8],
@@ -173,11 +176,11 @@ pub(crate) fn get(
         2 => (DecryptorTag::Rc4, None),
         4 => (
             DecryptorTag::Aes128,
-            Some(DecryptorData::from_dict(dict, length).ok_or(InvalidEncryption)?),
+            Some(DecryptorData::from_dict(dict, length, trailer).ok_or(InvalidEncryption)?),
         ),
         5 | 6 => (
             DecryptorTag::Aes256,
-            Some(DecryptorData::from_dict(dict, length).ok_or(InvalidEncryption)?),
+            Some(DecryptorData::from_dict(dict, length, trailer).ok_or(InvalidEncryption)?),
         ),
         _ => {
             return Err(DecryptionError::UnsupportedAlgorithm);
@@ -335,14 +338,14 @@ pub(crate) struct DecryptorData {
     stream_filter: CryptDictionary,
     string_filter: CryptDictionary,
     crypt_filters: HashMap<Vec<u8>, CryptDictionary>,
-    /// Only embedded files are encrypted (streams and strings use the Identity filter), and
-    /// their password is asked for when one is opened (`/EFF` names a crypt filter with
-    /// `/AuthEvent /EFOpen`): the document opens without it.
+    /// /EFF defaults to /StmF. An unknown named filter cannot decode a file.
+    embedded_filter: Option<CryptDictionary>,
+    /// The page can be read without the attachment password.
     embedded_files_only: bool,
 }
 
 impl DecryptorData {
-    fn from_dict(dict: &Dict<'_>, default_length: u16) -> Option<Self> {
+    fn from_dict(dict: &Dict<'_>, default_length: u16, trailer: &Dict<'_>) -> Option<Self> {
         let mut mappings = HashMap::new();
 
         if let Some(dict) = dict.get::<Dict<'_>>(CF) {
@@ -355,23 +358,38 @@ impl DecryptorData {
             }
         }
 
-        let stm_f = *mappings
-            .get(dict.get::<Name<'_>>(STM_F)?.deref())
-            .unwrap_or(&CryptDictionary::identity(default_length));
-        let str_f = *mappings
-            .get(dict.get::<Name<'_>>(STR_F)?.deref())
-            .unwrap_or(&CryptDictionary::identity(default_length));
-        let embedded_files_only = stm_f.cfm == DecryptorTag::None
-            && str_f.cfm == DecryptorTag::None
-            && dict
-                .get::<Name<'_>>(EFF)
-                .and_then(|eff| dict.get::<Dict<'_>>(CF)?.get::<Dict<'_>>(eff.deref()))
-                .and_then(|cf| cf.get::<Name<'_>>(AUTH_EVENT))
-                .is_some_and(|event| event.deref() == EF_OPEN);
+        let stm = dict.get::<Name<'_>>(STM_F)?;
+        let str_f = dict.get::<Name<'_>>(STR_F)?;
+        let identity = CryptDictionary::identity(default_length);
+        let stream_filter = *mappings.get(stm.deref()).unwrap_or(&identity);
+        let string_filter = *mappings.get(str_f.deref()).unwrap_or(&identity);
+        let eff = dict.get::<Name<'_>>(EFF);
+        let embedded_filter = match eff.as_deref() {
+            None => Some(stream_filter),
+            Some(IDENTITY) => Some(identity),
+            Some(name) => mappings.get(name).copied(),
+        };
+        let embedded_files_only = stm.deref() == IDENTITY
+            && str_f.deref() == IDENTITY
+            && embedded_filter.is_some_and(|f| f.cfm != DecryptorTag::None)
+            && eff.and_then(|name| dict.get::<Dict<'_>>(CF)?.get::<Dict<'_>>(name.deref()))
+                .is_some_and(|cf| {
+                    if cf.contains_key(AUTH_EVENT) {
+                        return cf.get::<Name<'_>>(AUTH_EVENT).as_deref() == Some(EF_OPEN);
+                    }
+                    // Some writers omit /AuthEvent for attachment-only encryption.
+                    // Require the catalog's embedded files tree as corroboration:
+                    // the default event for an ordinary document is /DocOpen.
+                    trailer.get::<Dict<'_>>(ROOT)
+                        .and_then(|root| root.get::<Dict<'_>>(NAMES))
+                        .and_then(|names| names.get::<Dict<'_>>(EMBEDDED_FILES))
+                        .is_some()
+                });
 
         Some(Self {
-            stream_filter: stm_f,
-            string_filter: str_f,
+            stream_filter,
+            string_filter,
+            embedded_filter,
             crypt_filters: mappings,
             embedded_files_only,
         })

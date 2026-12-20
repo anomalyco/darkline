@@ -120,11 +120,11 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
  use crate::object::dict::keys::{
 -    CF, CFM, ENCRYPT_META_DATA, FILTER, IDENTITY, LENGTH, O, OE, P, R, STM_F, STR_F, U, UE, V,
 +    AUTH_EVENT, CF, CFM, EF_OPEN, EFF, ENCRYPT_META_DATA, FILTER, IDENTITY, LENGTH, O, OE, P, R,
-+    STM_F, STR_F, U, UE, V,
++    EMBEDDED_FILES, NAMES, ROOT, STM_F, STR_F, U, UE, V,
  };
  use crate::object::{Dict, Name, ObjectIdentifier};
  use crate::sync::HashMap;
-@@ -69,7 +70,9 @@
+@@ -69,17 +70,34 @@
      None,
      Rc4 { key: Vec<u8> },
      Aes128 { key: Vec<u8>, dict: DecryptorData },
@@ -135,7 +135,11 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
  }
  
  #[derive(Debug, Copy, Clone)]
-@@ -80,6 +83,20 @@
+ pub(crate) enum DecryptionTarget<'a> {
+     String,
+     Stream,
++    EmbeddedFile,
+     Named(&'a [u8]),
  }
  
  impl Decryptor {
@@ -156,7 +160,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
      pub(crate) fn decrypt(
          &self,
          id: ObjectIdentifier,
-@@ -96,7 +113,7 @@
+@@ -96,15 +114,18 @@
                  DecryptionTarget::Named(_) => None,
                  _ => decrypt_rc4(key, data, id),
              },
@@ -165,7 +169,9 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
                  let crypt_dict = match target {
                      DecryptionTarget::String => dict.string_filter,
                      DecryptionTarget::Stream => dict.stream_filter,
-@@ -105,6 +122,8 @@
++                    DecryptionTarget::EmbeddedFile => dict.embedded_filter?,
+                     DecryptionTarget::Named(name) => *dict.crypt_filters.get(name)?,
+                 };
  
                  match crypt_dict.cfm {
                      DecryptorTag::None => Some(data.to_vec()),
@@ -174,7 +180,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
                      DecryptorTag::Rc4 => decrypt_rc4(key, data, id),
                      DecryptorTag::Aes128 => decrypt_aes128(key, data, id),
                      DecryptorTag::Aes256 => decrypt_aes256(key, data),
-@@ -114,6 +133,19 @@
+@@ -114,7 +135,21 @@
      }
  }
  
@@ -192,9 +198,25 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
 +}
 +
  pub(crate) fn get(
++    trailer: &Dict<'_>,
      dict: &Dict<'_>,
      id: &[u8],
-@@ -169,8 +201,9 @@
+     password: &[u8],
+@@ -141,11 +176,11 @@
+         2 => (DecryptorTag::Rc4, None),
+         4 => (
+             DecryptorTag::Aes128,
+-            Some(DecryptorData::from_dict(dict, length).ok_or(InvalidEncryption)?),
++            Some(DecryptorData::from_dict(dict, length, trailer).ok_or(InvalidEncryption)?),
+         ),
+         5 | 6 => (
+             DecryptorTag::Aes256,
+-            Some(DecryptorData::from_dict(dict, length).ok_or(InvalidEncryption)?),
++            Some(DecryptorData::from_dict(dict, length, trailer).ok_or(InvalidEncryption)?),
+         ),
+         _ => {
+             return Err(DecryptionError::UnsupportedAlgorithm);
+@@ -169,8 +204,9 @@
          }
      };
  
@@ -206,7 +228,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
              password,
              encrypt_metadata,
              revision,
-@@ -178,16 +211,30 @@
+@@ -178,16 +214,30 @@
              &owner_string,
              permissions,
              id,
@@ -243,7 +265,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
          decryption_key.resize(16, 0);
      }
  
-@@ -203,6 +250,7 @@
+@@ -203,6 +253,7 @@
          DecryptorTag::Aes256 => Ok(Decryptor::Aes256 {
              key: decryption_key,
              dict: data.unwrap(),
@@ -251,38 +273,72 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
          }),
      }
  }
-@@ -287,6 +335,10 @@
+@@ -287,10 +338,14 @@
      stream_filter: CryptDictionary,
      string_filter: CryptDictionary,
      crypt_filters: HashMap<Vec<u8>, CryptDictionary>,
-+    /// Only embedded files are encrypted (streams and strings use the Identity filter), and
-+    /// their password is asked for when one is opened (`/EFF` names a crypt filter with
-+    /// `/AuthEvent /EFOpen`): the document opens without it.
++    /// /EFF defaults to /StmF. An unknown named filter cannot decode a file.
++    embedded_filter: Option<CryptDictionary>,
++    /// The page can be read without the attachment password.
 +    embedded_files_only: bool,
  }
  
  impl DecryptorData {
-@@ -309,11 +361,19 @@
-         let str_f = *mappings
-             .get(dict.get::<Name<'_>>(STR_F)?.deref())
-             .unwrap_or(&CryptDictionary::identity(default_length));
-+        let embedded_files_only = stm_f.cfm == DecryptorTag::None
-+            && str_f.cfm == DecryptorTag::None
-+            && dict
-+                .get::<Name<'_>>(EFF)
-+                .and_then(|eff| dict.get::<Dict<'_>>(CF)?.get::<Dict<'_>>(eff.deref()))
-+                .and_then(|cf| cf.get::<Name<'_>>(AUTH_EVENT))
-+                .is_some_and(|event| event.deref() == EF_OPEN);
+-    fn from_dict(dict: &Dict<'_>, default_length: u16) -> Option<Self> {
++    fn from_dict(dict: &Dict<'_>, default_length: u16, trailer: &Dict<'_>) -> Option<Self> {
+         let mut mappings = HashMap::new();
+ 
+         if let Some(dict) = dict.get::<Dict<'_>>(CF) {
+@@ -303,17 +358,40 @@
+             }
+         }
+ 
+-        let stm_f = *mappings
+-            .get(dict.get::<Name<'_>>(STM_F)?.deref())
+-            .unwrap_or(&CryptDictionary::identity(default_length));
+-        let str_f = *mappings
+-            .get(dict.get::<Name<'_>>(STR_F)?.deref())
+-            .unwrap_or(&CryptDictionary::identity(default_length));
++        let stm = dict.get::<Name<'_>>(STM_F)?;
++        let str_f = dict.get::<Name<'_>>(STR_F)?;
++        let identity = CryptDictionary::identity(default_length);
++        let stream_filter = *mappings.get(stm.deref()).unwrap_or(&identity);
++        let string_filter = *mappings.get(str_f.deref()).unwrap_or(&identity);
++        let eff = dict.get::<Name<'_>>(EFF);
++        let embedded_filter = match eff.as_deref() {
++            None => Some(stream_filter),
++            Some(IDENTITY) => Some(identity),
++            Some(name) => mappings.get(name).copied(),
++        };
++        let embedded_files_only = stm.deref() == IDENTITY
++            && str_f.deref() == IDENTITY
++            && embedded_filter.is_some_and(|f| f.cfm != DecryptorTag::None)
++            && eff.and_then(|name| dict.get::<Dict<'_>>(CF)?.get::<Dict<'_>>(name.deref()))
++                .is_some_and(|cf| {
++                    if cf.contains_key(AUTH_EVENT) {
++                        return cf.get::<Name<'_>>(AUTH_EVENT).as_deref() == Some(EF_OPEN);
++                    }
++                    // Some writers omit /AuthEvent for attachment-only encryption.
++                    // Require the catalog's embedded files tree as corroboration:
++                    // the default event for an ordinary document is /DocOpen.
++                    trailer.get::<Dict<'_>>(ROOT)
++                        .and_then(|root| root.get::<Dict<'_>>(NAMES))
++                        .and_then(|names| names.get::<Dict<'_>>(EMBEDDED_FILES))
++                        .is_some()
++                });
  
          Some(Self {
-             stream_filter: stm_f,
-             string_filter: str_f,
+-            stream_filter: stm_f,
+-            string_filter: str_f,
++            stream_filter,
++            string_filter,
++            embedded_filter,
              crypt_filters: mappings,
 +            embedded_files_only,
          })
      }
  }
-@@ -604,13 +664,15 @@
+@@ -604,13 +682,15 @@
  }
  
  /// Algorithm 2.A: Retrieving the file encryption key from an encrypted document in order to decrypt it (revision 6 and later)
@@ -299,7 +355,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
      // a) The UTF-8 password string shall be generated from Unicode input by processing the input string with
      // the SASLprep (Internet RFC 4013) profile of stringprep (Internet RFC 3454) using the Normalize and BiDi
      // options, and then converting to a UTF-8 representation.
-@@ -656,7 +718,7 @@
+@@ -656,7 +736,7 @@
          let cipher = AES256Cipher::new(&intermediate_owner_key).ok_or(InvalidEncryption)?;
          let zero_iv = [0_u8; 16];
  
@@ -308,7 +364,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
      } else if compute_hash_rev56(password, user_validation_salt, None, revision)? == user_hash {
          // e) Compute an intermediate user key by computing a hash using algorithm 2.B with an input string
          // consisting of the UTF-8 user password concatenated with the 8 bytes of user Key Salt. The 32-byte result
-@@ -675,7 +737,7 @@
+@@ -675,7 +755,7 @@
          let cipher = AES256Cipher::new(&intermediate_key).ok_or(InvalidEncryption)?;
          let zero_iv = [0_u8; 16];
  
@@ -317,7 +373,7 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
      } else {
          Err(DecryptionError::PasswordProtected)
      }
-@@ -686,3 +748,70 @@
+@@ -686,3 +766,70 @@
      // "b". Bytes 0-3 of the decrypted Perms entry, treated as a little-endian integer, are the user
      // permissions. They shall match the value in the P key.
  }
@@ -1396,7 +1452,26 @@ diff -ruN a/src/object/indirect.rs b/src/object/indirect.rs
 diff -ruN a/src/object/stream.rs b/src/object/stream.rs
 --- a/src/object/stream.rs
 +++ b/src/object/stream.rs
-@@ -207,6 +207,11 @@
+@@ -5,7 +5,7 @@
+ use crate::object;
+ use crate::object::Dict;
+ use crate::object::Name;
+-use crate::object::dict::keys::{DECODE_PARMS, DP, F, FILTER, IDENTITY, LENGTH, NAME, TYPE};
++use crate::object::dict::keys::{DECODE_PARMS, DP, EMBEDDED_FILE, F, FILTER, IDENTITY, LENGTH, NAME, TYPE};
+ use crate::object::{Array, ObjectIdentifier};
+ use crate::object::{Object, ObjectLike, ObjectRefLike};
+ use crate::reader::Reader;
+@@ -125,6 +125,9 @@
+             let crypt_filter = self.crypt_filter();
+             let target = match &crypt_filter {
+                 Some(name) => DecryptionTarget::Named(name),
++                None if self.dict.get::<Name<'_>>(TYPE).as_deref() == Some(EMBEDDED_FILE) => {
++                    DecryptionTarget::EmbeddedFile
++                }
+                 None => DecryptionTarget::Stream,
+             };
+ 
+@@ -207,6 +210,11 @@
  
          let data = self.raw_data();
          let filters_and_params = self.filters_and_params();
@@ -1408,7 +1483,7 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
  
          let mut current: Option<FilterResult<'a>> = None;
  
-@@ -272,7 +277,11 @@
+@@ -272,7 +280,11 @@
          let offset = r.offset();
          parse_proper(r, &dict).or_else(|| {
              r.jump(offset);
@@ -3183,7 +3258,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          };
  
 -        get(&encryption_dict, &id, password).map_err(XRefError::Encryption)
-+        get(&encryption_dict, &id, password)
++        get(trailer_dict, &encryption_dict, &id, password)
 +            .map(|d| (d, crate::crypto::permissions(&encryption_dict)))
 +            .map_err(XRefError::Encryption)
 +    } else if !repaired
