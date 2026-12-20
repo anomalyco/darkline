@@ -55,9 +55,13 @@ pub fn pill(s: &App) -> Option<String> {
 /// The fields of the file at `path` (none without a form), read on the opening worker, and
 /// whether the document has scripts anywhere (its form, pages, catalog): only then does a session
 /// start for it.
-pub fn load(path: &std::path::Path) -> (Vec<FormField>, bool) {
-    let Ok(b) = crate::files::bytes(path) else { return (vec![], false) };
-    let Ok(d) = reader_ops::edit::open(std::sync::Arc::new(b), super::document::password(path).as_deref(), None) else { return (vec![], false) };
+pub fn load(doc: &reader_core::Document, path: &std::path::Path) -> (Vec<FormField>, bool) {
+    // The form belongs to the snapshot being displayed. The path may already name another file.
+    if !doc.info().has_form {
+        return (vec![], false);
+    }
+    let Some(pdf) = doc.engine_file() else { return (vec![], false) };
+    let Ok(d) = reader_ops::edit::open_engine(pdf, super::document::password(path).as_deref(), None) else { return (vec![], false) };
     let t0 = rune::time::now();
     let actions = reader_ops::action::document_actions(&d);
     let scripts = !actions.names.is_empty() || !actions.scripts.is_empty();
@@ -531,7 +535,7 @@ fn keystroke(s: &mut App) {
 }
 
 /// Whether a focused text form field has typed text that differs from its committed value.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, feature = "fs"))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     let Some((tab_id, fi, _)) = s.edit.fm.focus else { return false };
     let Some(tab) = s.tabs.iter().find(|t| t.id == tab_id) else { return false };

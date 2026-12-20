@@ -190,7 +190,9 @@ pub fn open(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<
 pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<PageRenderer>, tx: Sender<Opened>) {
     let t0 = Instant::now();
     crate::launch::mark("doc.open.begin");
-    let result = crate::files::open_document(&path, crate::edit::document::password(&path).as_deref());
+    #[cfg(feature = "fs")]
+    let stamp = crate::files::watch::Stamp::read(&path);
+    let result = crate::files::open_tab(&path, crate::edit::document::password(&path).as_deref());
     crate::launch::mark("doc.open.done");
     let ms = t0.elapsed().as_secs_f32() * 1000.0;
     match &result {
@@ -217,7 +219,13 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         renderer.want(crate::tiles::plan_themed(doc, &layout, scroll, viewport, scale, theme, &|_| false).jobs);
         crate::launch::mark("doc.prerender.queued");
     }
-    let _ = tx.send(Opened::Doc { tab: id, result: result.map_err(|e| e.to_string()), ms });
+    let _ = tx.send(Opened::Doc {
+        tab: id,
+        result: result.map_err(|e| e.to_string()),
+        ms,
+        #[cfg(feature = "fs")]
+        stamp,
+    });
     wake();
     // Every page's size, for a long document whose sizes weren't known (one walk of the page
     // tree, beside the first renders).
@@ -226,7 +234,7 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
     {
         let sizes = doc.page_sizes();
         crate::launch::mark("doc.sizes.done");
-        let _ = tx.send(Opened::Sizes { tab: id, sizes });
+        let _ = tx.send(Opened::Sizes { tab: id, doc: doc.id(), sizes });
         wake();
     }
     // The outline can take tens of milliseconds on a big book; it waits for the first page.
@@ -236,14 +244,12 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         let _ = tx.send(Opened::Outline { tab: id, rows });
         wake();
         let t0 = Instant::now();
-        // Reading the fields opens the file a second time for editing (its cross-reference
-        // table and page tree), which a long document without a form shouldn't pay for.
-        let (fields, scripts) = if doc.info().has_form { crate::edit::forms::load(&path) } else { (Vec::new(), false) };
+        let (fields, scripts) = crate::edit::forms::load(&doc, &path);
         if !fields.is_empty() || scripts {
             if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {
                 eprintln!("trace: form: {} fields read in {:.1} ms", fields.len(), t0.elapsed().as_secs_f32() * 1000.0);
             }
-            let _ = tx.send(Opened::Form { tab: id, fields, scripts });
+            let _ = tx.send(Opened::Form { tab: id, doc: doc.id(), fields, scripts });
             wake();
         }
     }

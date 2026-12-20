@@ -442,8 +442,14 @@ pub(super) fn discard_note(s: &mut App) {
     s.edit.mk.picked = None;
 }
 
+#[cfg(feature = "fs")]
+pub(crate) fn dragging(s: &App) -> bool {
+    let mk = &s.edit.mk;
+    mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.boxing.is_some()
+}
+
 /// Whether an open note bubble has typed text that differs from its saved contents.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, feature = "fs"))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     if !s.edit.mk.note_open {
         return false;

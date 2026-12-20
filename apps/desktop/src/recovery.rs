@@ -657,9 +657,11 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
             }
         }
         Answer::Discard => {
-            discard(s, i);
-            let path = s.tabs[i].path.clone();
-            crate::edit::reload(s, i, path);
+            if !crate::edit::reload::from_disk(s, i) {
+                s.edit.error = Some(t::open_unreadable().into());
+                return;
+            }
+            s.edit.error = None;
         }
     }
     changed_settled(s, tx);
