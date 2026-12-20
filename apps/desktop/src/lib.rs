@@ -44,6 +44,7 @@ pub mod rail;
 pub mod i18n;
 pub mod image_export;
 pub mod js;
+pub mod plugins;
 pub mod keymap;
 pub mod launch;
 pub mod layers;
@@ -137,6 +138,9 @@ use rune::{AppSpec, Cx, El, PopupMenuRequest, Tx, col};
 pub const WINDOW: (f32, f32) = (1180.0, 860.0);
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    edit::sign::graph::motion(s, cx.is_reduced_motion());
+    #[cfg(target_arch = "wasm32")]
+    edit::sign::graph::position(s,cx);
     launch::mark("app.view.first");
     let dark = cx.system_dark();
     let insets = cx.chrome_insets();
@@ -335,6 +339,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             }
         })
         .on_quit(|s: &mut App, _tx: &mut Tx| {
+            s.plugins.entries.clear();
             s.save_session(true);
             recovery::flush(s);
             updater::on_quit(s.updates.restarting);
@@ -468,6 +473,7 @@ pub fn run() {
             }
         })
         .on_quit(|s: &mut App, _tx: &mut rune::Tx| {
+            s.plugins.entries.clear();
             s.save_session(true);
             recovery::flush(s);
             for t in s.tabs.iter().filter(|t| t.edit.untitled) {

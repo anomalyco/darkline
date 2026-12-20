@@ -239,6 +239,13 @@ diff -ruN a/shader/fine.wgsl b/shader/fine.wgsl
              }
              case CMD_BLUR_RECT: {
                  /// Approximation for the convolution of a gaussian filter with a rounded rectangle.
+@@ -1394,3 +1411,5 @@
+             let rgba_sep = vec4(fg.rgb * a_inv, fg.a);
+-            textureStore(output, vec2<i32>(coords), rgba_sep);
++            // A neighbouring split may save this pixel to the packed clip stack even
++            // at zero coverage. Use the same UNORM rounding on the direct store.
++            textureStore(output, vec2<i32>(coords), unpack4x8unorm(pack4x8unorm(rgba_sep)));
+         }
 diff -ruN a/shader/flatten.wgsl b/shader/flatten.wgsl
 --- a/shader/flatten.wgsl
 +++ b/shader/flatten.wgsl

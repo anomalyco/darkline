@@ -151,3 +151,35 @@ fn placed_drawn_signature_preserves_selected_ink_colour() {
     let (black_px, _) = scan_band(320, 370);
     assert!(black_px[0] <= 60 && (i32::from(black_px[2]) - i32::from(black_px[0])).abs() <= 15, "placed black signature rendered as {black_px:?}");
 }
+
+#[test]
+fn oversized_png_import_returns_an_error() {
+    for (w, h) in [(65535, 65535), (8192, 8193)] {
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            // One pixel's compressed scanline, not the enormous image the valid header declares.
+            let mut w = enc.write_header().unwrap();
+            w.write_chunk(png::chunk::IDAT, b"\x78\x9c\x63\x60\x00\x02\x00\x00\x05\x00\x01").unwrap();
+        }
+        let input = edit::ImageInput { name: "oversized.png".into(), bytes };
+        let err = edit::images_to_pdf(std::slice::from_ref(&input), edit::PageSize::Natural).err().expect("oversized PNG accepted");
+        assert!(err.to_string().contains("image too large"), "{err}");
+        let err = edit::sign::image(&input.name, &input.bytes).expect_err("oversized signature accepted");
+        assert!(err.to_string().contains("image too large"), "{err}");
+    }
+
+    // An ordinary PNG still imports losslessly, including its transparent pixel.
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, 2, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&[255, 0, 0, 255, 0, 0, 255, 0]).unwrap();
+    }
+    let d = edit::images_to_pdf(&[edit::ImageInput { name: "small.png".into(), bytes }], edit::PageSize::Fit { dpi: Some(72.0) }).unwrap();
+    assert!(red(pixel(&d, [0, 0])));
+    assert!(white(pixel(&d, [1, 0])));
+}

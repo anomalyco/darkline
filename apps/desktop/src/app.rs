@@ -278,6 +278,7 @@ pub struct App {
     pub settings: crate::settings::Settings,
     /// Document scripts: the setting, and their requests waiting for the window (src/js.rs).
     pub js: crate::js::Js,
+    pub plugins: crate::plugins::State,
     /// The offer to be the default PDF reader: its pacing.
     #[cfg(feature = "fs")]
     pub default_app: crate::default_app::Offer,
@@ -462,6 +463,7 @@ pub fn init_with(headless: bool) -> App {
         edit: Default::default(),
         settings: Default::default(),
         js: Default::default(),
+        plugins: Default::default(),
         #[cfg(feature = "fs")]
         default_app: Default::default(),
         about: Default::default(),
@@ -723,9 +725,6 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         crate::edit::stamping::sync_store(s);
         changed = true;
     }
-    if crate::edit::sign::sync_font(s) {
-        changed = true;
-    }
     // Let deferred work go once the first page is up (or after a second and a half, whatever
     // happened to it).
     if !s.released && (crate::launch::page_shown() || process_ms() > 1500.0) {
@@ -805,6 +804,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= s.drain_search();
     changed |= crate::print::poll(s, tx);
     changed |= crate::js::poll(s, tx);
+    changed |= crate::plugins::poll(s, tx);
+    changed |= crate::edit::sign::sync_font(s);
+    changed |= crate::edit::sign::graph::tick(s, tx);
     changed |= crate::about::poll(s, now, tx);
     changed |= crate::edit::replace::tick(s, tx);
     let recognised = crate::ocr::finished(s);

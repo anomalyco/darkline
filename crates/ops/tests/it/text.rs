@@ -421,3 +421,70 @@ fn pressing_return_during_text_edit_creates_a_new_line_in_runs_and_paragraphs() 
     assert_eq!(pruns[0].text, "When the cat sat", "hard line break must end the first line at Return: {pruns:?}");
     assert!(pruns[1].text.starts_with("on the mat,"), "second line must start after Return: {pruns:?}");
 }
+
+// Real PDF fixtures for the plugin query boundary.
+fn query_document(catalog: &str, annots: &str, content: &[u8], extra: &[Vec<u8>]) -> reader_core::Document {
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> {annots} >>").into_bytes(),
+        stream("", content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+    ];
+    objects.extend_from_slice(extra);
+    reader_core::Document::from_bytes(pdf(&objects), None).unwrap()
+}
+
+#[test]
+fn plugin_query_field_flags_come_from_the_field() {
+    for (kind, flags, expected) in [("Tx", 8192, "text"), ("Tx", 4, "text"), ("Sig", 0, "signature")] {
+        let field = format!("<< /T (pin) /FT /{kind} /Ff {flags} /V (1234) /Kids [7 0 R] >>").into_bytes();
+        let widget = b"<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 0 /Parent 6 0 R /Rect [72 700 172 720] /P 3 0 R >>".to_vec();
+        let doc = query_document("/AcroForm << /Fields [6 0 R] >>", "/Annots [7 0 R]", b"", &[field, widget]);
+        let context = reader_ops::plugin::context(&doc, 0, 1, &["pdf.query"]);
+        let field = &context["query"]["fields"][0];
+        assert_eq!(field["name"], "pin", "{context}");
+        assert_eq!(field["type"], expected, "{context}");
+        assert!(field["value"].is_null(), "restricted value exported: {context}");
+    }
+}
+
+#[test]
+fn plugin_query_widget_appearance_cannot_escape_its_box() {
+    let grid = b"0.5 w 200 200 m 400 200 l S 200 240 m 400 240 l S 200 280 m 400 280 l S 200 200 m 200 280 l S 300 200 m 300 280 l S 400 200 m 400 280 l S BT /F1 10 Tf 310 260 Td (20) Tj 0 -40 Td (40) Tj -100 0 Td (30) Tj ET";
+    let ap = stream("/Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /F1 5 0 R >> >>", b"BT /F1 10 Tf 138 -440 Td (SECRET) Tj ET");
+    let field = b"<< /Type /Annot /Subtype /Widget /T (pin) /FT /Tx /Ff 8196 /V (SECRET) /Rect [72 700 172 720] /P 3 0 R /AP << /N 7 0 R >> >>".to_vec();
+    let doc = query_document("/AcroForm << /Fields [6 0 R] >>", "/Annots [6 0 R]", grid, &[field, ap]);
+    let query = reader_ops::plugin::context(&doc, 0, 1, &["pdf.query"]);
+    let table = reader_ops::plugin::context(&doc, 0, 1, &["table.compute"]);
+    assert!(!query.to_string().contains("SECRET"), "appearance text exported: {query}");
+    assert!(!table.to_string().contains("SECRET"), "appearance text exported: {table}");
+    assert!(query["query"]["words"].as_array().unwrap().iter().any(|w| w["text"] == "20"));
+}
+
+#[test]
+fn plugin_query_destination_scan_is_bounded() {
+    // The destination comes after the page-wide name-pair budget. Repeated short entries keep
+    // the boundary test small; the old walker scanned every pair and resolved the target.
+    let entries = "(a) null ".repeat(10_000);
+    let catalog = format!("/Names << /Dests << /Names [{entries}(target) [3 0 R /Fit]] >> >>");
+    let link = b"<< /Type /Annot /Subtype /Link /Rect [20 20 40 40] /Dest (target) >>".to_vec();
+    let doc = query_document(&catalog, "/Annots [6 0 R]", b"", std::slice::from_ref(&link));
+    let context = reader_ops::plugin::context(&doc, 0, 1, &["pdf.query"]);
+    assert!(context["query"]["issues"].as_array().unwrap().iter().any(|i| i["message"].as_str().is_some_and(|s| s.contains("link destination target not found"))), "{context}");
+    // Both destination representations still resolve an ordinary link.
+    for catalog in ["/Dests << /target [3 0 R /Fit] >>", "/Names << /Dests << /Names [(target) [3 0 R /Fit]] >> >>"] {
+        let doc = query_document(catalog, "/Annots [6 0 R]", b"", std::slice::from_ref(&link));
+        let context = reader_ops::plugin::context(&doc, 0, 1, &["pdf.query"]);
+        assert_eq!(context["query"]["issues"], serde_json::json!([]), "{context}");
+    }
+}
+
+#[test]
+fn plugin_query_large_cover_is_bounded() {
+    let doc = query_document("", "", b"BT /F1 12 Tf 72 720 Td (A) Tj ET -1000000000 -1000000000 2000000000 2000000000 re f", &[]);
+    let context = reader_ops::plugin::context(&doc, 0, 1, &["table.compute"]);
+    assert_eq!(context["table"]["rows"], serde_json::json!([]), "{context}");
+    let (_, content) = doc.styled_page(0).unwrap();
+    assert!(content.glyphs.iter().any(|g| g.text == "A" && g.covered));
+}

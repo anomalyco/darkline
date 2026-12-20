@@ -1,6 +1,6 @@
 [package]
 name = "reader-cli"
-version = "1.2.0"
+version = "1.3.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ name = "darkline"
 path = "src/main.rs"
 
 [dependencies]
+reader-ink = { path = "../../crates/ink" }
 reader-core = { path = "../../crates/core", features = ["serde", "ocr", "system-fonts"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +29,8 @@ reader-scan = { path = "../../crates/scan", features = ["serde", "pdf"] }
 reader-export = { path = "../../crates/export", features = ["files", "serde", "json", "docx", "xlsx", "images"] }
 # `mcp`: the protocol, its limits and the framing of document content.
 reader-mcp = { path = "../../crates/mcp", features = ["pdf"] }
+# `plugin`: sandboxed plugin packages on the host instance, with explicit grants.
+reader-plugins = { path = "../../crates/plugins", features = ["engine"] }
 # The log file and the panic hook.
 reader-log = { path = "../../crates/log" }
 tracing = "0.1.44"

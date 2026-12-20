@@ -95,7 +95,7 @@ fn from_stdin() -> Result<Secret, Fail> {
 /// others may read it.
 pub fn from_file(path: &str) -> Result<Secret, Fail> {
     crate::confine::read(path)?;
-    let f = std::fs::File::open(path).map_err(|e| Fail::io(format!("the password file {path}: {}", e.kind())))?;
+    let f = crate::input::open_regular(path)?;
     let meta = f.metadata().map_err(|e| Fail::io(format!("the password file {path}: {}", e.kind())))?;
     #[cfg(unix)]
     {

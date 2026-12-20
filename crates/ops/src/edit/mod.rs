@@ -49,6 +49,8 @@ pub mod script_author;
 pub mod page_images;
 pub mod pdfa;
 pub mod picture;
+pub mod plugin;
+pub mod recipe;
 pub(crate) mod scripts;
 pub mod sign;
 pub mod split_merge;

@@ -24,6 +24,7 @@ impl AsRef<[u8]> for PixmapBytes {
 pub(crate) struct Images {
     map: HashMap<(usize, Option<[u8; 4]>), ImageData>,
     pub(crate) bytes: usize,
+    pub(crate) regions: Vec<Rect>,
 }
 
 impl Images {
@@ -164,6 +165,18 @@ impl<'a> Encoder<'a> {
         };
         let t = self.t();
         let bt = self.brush_transform();
+        // Record image paints, never glyph bitmaps tinted by the text renderer. Keep a
+        // conservative union as the last region on pages with many embedded pictures.
+        if matches!(brush, peniko::Brush::Image(_)) && self.tint.is_none() {
+            let rect = t.transform_rect_bbox(shape.bounding_box()).intersect(self.bounds);
+            if rect.width() > 0.0 && rect.height() > 0.0 {
+                if let Some(last) = self.images.regions.get_mut(9) {
+                    *last = last.union(rect);
+                } else {
+                    self.images.regions.push(rect);
+                }
+            }
+        }
         if !self.blended() {
             self.paint_shape(shape, stroke, t, &brush, bt);
             return;

@@ -537,6 +537,7 @@ impl Session {
             Op::AssignContentLayer { page, .. } => vec![whole(*page)],
             Op::AddAttachment { spec } => spec.page.map(whole).into_iter().collect(),
             Op::SetTabOrder { .. } | Op::SetMetadata { .. } | Op::SetOutline { .. } | Op::SetDests { .. } | Op::DeleteDests { .. } | Op::SetPageLabels { .. } | Op::SetOpenAction { .. } | Op::SetViewerSettings { .. } => Vec::new(),
+            Op::Group(ops) => ops.iter().flat_map(|op| self.damage(op)).collect(),
         }
     }
 

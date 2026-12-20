@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "reader-cli"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "clap",
  "flate2",
@@ -2803,10 +2803,12 @@ dependencies = [
  "png",
  "reader-core",
  "reader-export",
+ "reader-ink",
  "reader-js",
  "reader-log",
  "reader-mcp",
  "reader-ops",
+ "reader-plugins",
  "reader-scan",
  "regex",
  "schemars",
@@ -2852,7 +2854,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2869,12 +2871,17 @@ dependencies = [
  "reader-core",
  "reader-export",
  "reader-i18n",
+ "reader-ink",
+ "reader-ink-gpu",
+ "reader-ink-webgl",
  "reader-js",
  "reader-log",
  "reader-mcp",
  "reader-mobile-view",
  "reader-ocr",
  "reader-ops",
+ "reader-plugin-gpu",
+ "reader-plugins",
  "reader-render-3d",
  "reader-rune-view",
  "reader-scan",
@@ -2948,6 +2955,37 @@ dependencies = [
  "objc2-foundation",
  "wasm-bindgen",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "reader-ink"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "reader-ink-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "reader-ink",
+ "reader-plugin-gpu",
+ "rune-gpu",
+]
+
+[[package]]
+name = "reader-ink-webgl"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "reader-ink",
+ "reader-ink-gpu",
+ "rune-gpu",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -3068,6 +3106,45 @@ dependencies = [
  "usvg",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "reader-plugin-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "rune-gpu",
+]
+
+[[package]]
+name = "reader-plugins"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "crossbeam-channel",
+ "js-sys",
+ "libc",
+ "naga",
+ "png",
+ "reader-js",
+ "rune-gpu",
+ "serde",
+ "serde_json",
+ "toml 1.2.3+spec-1.1.0",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "reader-plugins-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "reader-plugins",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

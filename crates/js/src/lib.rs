@@ -23,6 +23,7 @@ pub mod compat;
 pub mod fill;
 pub mod headless;
 pub mod limits;
+pub mod plugin;
 pub mod session;
 pub mod shadow;
 pub mod web_providers;

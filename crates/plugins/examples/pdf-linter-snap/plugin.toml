@@ -1,0 +1,10 @@
+api_version = 1
+id = "pdf-linter-snap"
+name = "PDF linter snap"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "pdf.query", "ui.surface", "page.overlay", "document.edit", "storage.local"]
+
+[contributes]
+commands = ["lint-page"]
+panels = ["pdf-linter-snap"]

@@ -11,11 +11,14 @@ cargo build --release
 scripts/fetch-corpus.sh   # optional: test PDFs into corpus/
 ```
 
+With [Nix](https://nixos.org) (flakes), `nix build` makes the app and the CLI, `nix build .#cli` the CLI alone, and `nix develop` opens a shell with the toolchain.
+
 ## Run
 
 ```sh
 target/release/reader-desktop file.pdf other.pdf   # the app; READER_GPU=0 draws with CPU tiles
 target/release/darkline info file.pdf --json      # the CLI; darkline --help lists every command
+nix run . -- file.pdf                             # the app, built by Nix
 ```
 
 ## License

@@ -234,6 +234,26 @@ pub enum Op {
     SetOpenAction { action: super::catalog::OpenAction },
     /// Set how a viewer presents the document.
     SetViewerSettings { settings: super::catalog::ViewerSettings },
+    /// Several operations applied as one undo step (a plugin's effects): undo takes them all
+    /// back together and redo puts them all back.
+    Group(Vec<Op>),
+}
+
+/// Only these plugin-proposed operations may be grouped: markup, text stamps, placed vector
+/// pages and metadata. Nested groups, image stamps and the rest are refused.
+fn legal_group_item(op: &Op) -> bool {
+    matches!(op, Op::AddMarkup { .. } | Op::PlacePdfPage { .. } | Op::SetMetadata { .. }
+        | Op::AddStamp { look: super::stamps::Look::Text { .. }, .. })
+}
+
+pub(crate) fn validate_group(ops: &[Op]) -> std::result::Result<(), String> {
+    if ops.is_empty() {
+        return Err("an operation group is empty".into());
+    }
+    if ops.iter().any(|op| !legal_group_item(op)) {
+        return Err("a group may only hold plugin markup, text stamps, placed vector pages and metadata".into());
+    }
+    Ok(())
 }
 
 /// What applying an operation produced, for reports.
@@ -280,11 +300,15 @@ impl Op {
             Op::SetPageLabels { ranges } if ranges.is_empty() => Some("removing page labels"),
             Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
             Op::SetPageTransition { transition: None, .. } | Op::SetPageDuration { seconds: None, .. } => Some("removing page timing"),
+            Op::Group(ops) => ops.iter().find_map(Op::removes_data),
             _ => None,
         }
     }
 
     pub(crate) fn apply(&self, d: &mut EditDoc) -> Result<OpResult> {
+        if let Op::Group(ops) = self {
+            validate_group(ops).map_err(crate::util::invalid)?;
+        }
         if let Some(why) = self.removes_data()
             && !d.st.removes_data.iter().any(|r| r == why)
         {
@@ -400,6 +424,18 @@ impl Op {
             Op::AddStamp { page, center, width, angle, look, author, id, date } => super::stamps::add(d, *page, *center, *width, *angle, look, author, id, date).map(OpResult::Annot),
             Op::TurnStamp { page, annot, angle, date } => super::stamps::turn(d, *page, *annot, *angle, date).map(|_| OpResult::None),
             Op::StampOpacity { page, annot, opacity, date } => super::stamps::set_opacity(d, *page, *annot, *opacity, date).map(|_| OpResult::None),
+            Op::Group(ops) => {
+                let saved = d.st.clone();
+                let saved_sources = d.sources.len();
+                for op in ops {
+                    if let Err(e) = op.apply(d) {
+                        d.st = saved;
+                        d.sources.truncate(saved_sources);
+                        return Err(e);
+                    }
+                }
+                Ok(OpResult::None)
+            }
             Op::ReplaceImages(list) => {
                 for r in list {
                     let old = d.get_dict(r.image).unwrap_or_default();

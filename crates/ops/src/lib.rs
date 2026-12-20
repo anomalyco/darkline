@@ -21,7 +21,9 @@ pub mod action;
 pub mod edit;
 pub mod inspect;
 pub mod pdf;
+pub mod plugin;
 pub mod print;
+pub mod query;
 mod util;
 
 pub use reader_core::{Error, ErrorKind, Result};

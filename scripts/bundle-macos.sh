@@ -3,6 +3,9 @@
 # name and bundle id come from apps/desktop/src/brand.rs, the one place they are spelled.
 #   scripts/bundle-macos.sh               target/<profile>/<Name>.app, for this Mac
 #   scripts/bundle-macos.sh --universal   target/universal/<profile>/<Name>.app, arm64 + x86_64
+# BIN_DIR=<dir> bundles the reader-desktop built there instead of building it, and puts the .app
+# there. READER_CODESIGN_IDENTITY=none leaves the linker's ad hoc signature, for a build without
+# codesign (packaging/nix).
 # The CLI isn't in the bundle: it's a download of its own (scripts/package-cli.sh, install.sh).
 set -eu
 cd "$(dirname "$0")/.."
@@ -12,9 +15,14 @@ ROOT=$PWD
 PROFILE=${PROFILE:-dist}
 case "${1:-}" in
   "")
-    cargo build --locked --profile "$PROFILE" -p reader-desktop
-    OUT="target/$PROFILE"
-    BIN="$TARGET/$PROFILE/reader-desktop"
+    if [ -n "${BIN_DIR:-}" ]; then
+      OUT=$BIN_DIR
+      BIN="$BIN_DIR/reader-desktop"
+    else
+      cargo build --locked --profile "$PROFILE" -p reader-desktop
+      OUT="target/$PROFILE"
+      BIN="$TARGET/$PROFILE/reader-desktop"
+    fi
     ;;
   --universal)
     # Build each target sequentially so two fat-LTO links never peak RAM together and thrash swap on CI runners.
@@ -114,6 +122,10 @@ EOF
 # Ad hoc, as Deadbolt's and Hex's build jobs sign: the Release workflow's sign-macos job signs
 # with the Developer ID when it has one (.github/release/sign-macos.sh).
 IDENTITY=${READER_CODESIGN_IDENTITY:--}
+if [ "$IDENTITY" = none ]; then
+  echo "$APP"
+  exit 0
+fi
 if [ "$IDENTITY" = - ]; then
   codesign --force --sign - "$APP" >&2
 else

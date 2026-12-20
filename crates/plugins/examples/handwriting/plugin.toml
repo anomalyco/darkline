@@ -1,0 +1,24 @@
+api_version = 1
+id = "handwriting"
+name = "Handwriting"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.edit", "canvas.shader", "gpu.offscreen"]
+
+[contributes]
+signature_styles = ["handwriting"]
+
+[shader]
+tabs = ["type", "draw"]
+hands = ["rush", "loop", "draft", "note", "flourish"]
+materials = ["blood", "watercolor", "fountain", "ballpoint"]
+passes = ["deposit", "material"]
+
+[assets]
+rush = "rush.ink"
+loop = "loop.ink"
+draft = "draft.ink"
+note = "note.ink"
+flourish = "flourish.ink"
+deposit = "deposit.wgsl"
+material = "material.wgsl"
