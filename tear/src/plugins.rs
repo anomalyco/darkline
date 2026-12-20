@@ -738,15 +738,16 @@ capabilities = ["page.shader", "ui.surface"]
 
 [shader]
 passes = ["lens"]
-hands = ["Baku"]
-tabs = ["Notes"]
+hands = ["hand"]
+tabs = ["draw"]
 materials = ["Ink"]
 
 [assets]
 lens = "lens.wgsl"
+hand = "hand.wgsl"
 "#;
     let bytes: &[u8] = b"fn lens() {}";
-    let assets = assets_map(&[("lens", bytes)]);
+    let assets = assets_map(&[("lens", bytes), ("hand", bytes)]);
     let package = Package::with_assets(GRAPH, "return {};", assets.clone())
         .map_err(|f| Failure::assert("assets-with", format!("{f:?}")))?;
     expect_eq!(
@@ -764,8 +765,8 @@ lens = "lens.wgsl"
         package.manifest.shader,
         Some(ShaderGraph {
             passes: vec!["lens".into()],
-            hands: vec!["Baku".into()],
-            tabs: vec!["Notes".into()],
+            hands: vec!["hand".into()],
+            tabs: vec!["draw".into()],
             materials: vec!["Ink".into()],
         })
     );
@@ -782,7 +783,7 @@ passes = ["lens"]
 [assets]
 lens = "lens.wgsl"
 "#;
-    let min = Package::with_assets(minimal, "return {};", assets.clone())
+    let min = Package::with_assets(minimal, "return {};", assets_map(&[("lens", bytes)]))
         .map_err(|f| Failure::assert("assets-min", format!("{f:?}")))?;
     let graph = min
         .manifest
@@ -802,7 +803,12 @@ lens = "lens.wgsl"
     );
     expect_eq!(
         "assets-extra-bytes",
-        Package::with_assets(GRAPH, "return {};", assets_map(&[("lens", bytes), ("extra", bytes)])).err(),
+        Package::with_assets(
+            GRAPH,
+            "return {};",
+            assets_map(&[("lens", bytes), ("hand", bytes), ("extra", bytes)])
+        )
+        .err(),
         Some(Fault::Package)
     );
     let undeclared = GRAPH
@@ -846,9 +852,17 @@ lens = "lens.wgsl"
         Package::with_assets(&duplicate, "return {};", assets.clone()).err(),
         Some(Fault::Package)
     );
+    let bad_tab = GRAPH
+        .replace("tabs = [\"draw\"]", "tabs = [\"Notes\"]")
+        .replace("tear-assets", "tear-assets-tab");
+    expect_eq!(
+        "assets-graph-tab",
+        Package::with_assets(&bad_tab, "return {};", assets.clone()).err(),
+        Some(Fault::Package)
+    );
     let hands: Vec<String> = (0..33).map(|i| format!("h{i:02}")).collect();
     let too_many_hands = GRAPH.replace(
-        "hands = [\"Baku\"]",
+        "hands = [\"hand\"]",
         &format!(
             "hands = [{}]",
             hands.iter().map(|h| format!("\"{h}\"")).collect::<Vec<_>>().join(", ")
@@ -859,10 +873,15 @@ lens = "lens.wgsl"
         Package::with_assets(&too_many_hands, "return {};", assets.clone()).err(),
         Some(Fault::Limit)
     );
-    let huge = vec![b'x'; reader_plugins::MAX_PACKAGE_BYTES];
+    let huge = vec![b'x'; reader_plugins::MAX_ASSET_BYTES + 1];
     expect_eq!(
         "assets-size-limit",
-        Package::with_assets(GRAPH, "return {};", assets_map(&[("lens", huge.as_slice())])).err(),
+        Package::with_assets(
+            GRAPH,
+            "return {};",
+            assets_map(&[("lens", huge.as_slice()), ("hand", bytes)])
+        )
+        .err(),
         Some(Fault::Limit)
     );
     expect_eq!(
@@ -887,7 +906,13 @@ lens = "lens.wgsl"
     );
 
     let base = common::trial_dir(ctx, "plugins-assets")?;
-    let dir = write_plugin_dir(&base, "valid", GRAPH, "return {};", &[("lens.wgsl", bytes)])?;
+    let dir = write_plugin_dir(
+        &base,
+        "valid",
+        GRAPH,
+        "return {};",
+        &[("lens.wgsl", bytes), ("hand.wgsl", bytes)],
+    )?;
     let loaded = Package::from_dir(&dir).map_err(|f| Failure::assert("assets-dir-valid", format!("{f:?}")))?;
     expect_eq!(
         "assets-dir-bytes",
@@ -922,7 +947,7 @@ capabilities = ["canvas.shader"]
         Package::from_dir(&missing_dir).err(),
         Some(Fault::Package)
     );
-    let dir_as_file = write_plugin_dir(&base, "dir-asset", GRAPH, "return {};", &[])?;
+    let dir_as_file = write_plugin_dir(&base, "dir-asset", GRAPH, "return {};", &[("hand.wgsl", bytes)])?;
     std::fs::create_dir(dir_as_file.join("lens.wgsl")).map_err(|e| Failure::assert("assets-dir-dir", e.to_string()))?;
     expect_eq!(
         "assets-dir-not-file",
@@ -943,7 +968,13 @@ capabilities = ["canvas.shader"]
     );
     #[cfg(unix)]
     {
-        let symlink_dir = write_plugin_dir(&base, "symlink", GRAPH, "return {};", &[("real.wgsl", bytes)])?;
+        let symlink_dir = write_plugin_dir(
+            &base,
+            "symlink",
+            GRAPH,
+            "return {};",
+            &[("real.wgsl", bytes), ("hand.wgsl", bytes)],
+        )?;
         std::os::unix::fs::symlink("real.wgsl", symlink_dir.join("lens.wgsl"))
             .map_err(|e| Failure::assert("assets-dir-symlink", e.to_string()))?;
         expect_eq!(
@@ -1155,26 +1186,57 @@ fn context_scenario() -> Result<ApiReport, Failure> {
     let preview = full
         .get("preview")
         .ok_or_else(|| Failure::assert("context-preview", "missing preview"))?;
-    expect_keys("context-preview", preview, &["width", "height", "dpi", "pixels"])?;
-    let pw = preview.get("width").and_then(Value::as_u64).unwrap_or(99);
-    let ph = preview.get("height").and_then(Value::as_u64).unwrap_or(99);
-    if pw == 0 || ph == 0 || pw > 8 || ph > 8 {
+    expect_keys(
+        "context-preview",
+        preview,
+        &["handle", "width", "height", "scale", "dpi", "rect"],
+    )?;
+    let preview_handle = preview
+        .get("handle")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Failure::assert("context-preview-handle", "missing opaque preview handle"))?
+        .to_owned();
+    let pw = preview.get("width").and_then(Value::as_u64).unwrap_or(0);
+    let ph = preview.get("height").and_then(Value::as_u64).unwrap_or(0);
+    if pw == 0 || ph == 0 || pw.max(ph) > 1024 {
         return Err(Failure::assert(
             "context-preview-size",
             format!("unexpected preview {pw}x{ph}"),
         ));
     }
-    let pixels = preview
-        .get("pixels")
-        .and_then(Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-    if pixels == 0 || pixels > 64 {
+    let ratio = pw as f64 / ph as f64;
+    if (ratio - 612.0 / 500.0).abs() > 0.02 {
         return Err(Failure::assert(
-            "context-preview-pixels",
-            format!("unexpected pixel count {pixels}"),
+            "context-preview-aspect",
+            format!("preview aspect {ratio} does not match the page"),
         ));
     }
+    let scale = preview.get("scale").and_then(Value::as_f64).unwrap_or(0.0);
+    let dpi = preview.get("dpi").and_then(Value::as_f64).unwrap_or(0.0);
+    if !(scale > 0.0 && dpi > 0.0) {
+        return Err(Failure::assert(
+            "context-preview-scale",
+            format!("unexpected preview scale {scale} and dpi {dpi}"),
+        ));
+    }
+    let rect = preview
+        .get("rect")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let rect_numbers: Vec<f64> = rect.iter().filter_map(Value::as_f64).collect();
+    expect_eq!("context-preview-rect", rect_numbers, vec![0.0, 0.0, 612.0, 500.0]);
+    expect_eq!(
+        "resolve-preview-handle",
+        reader_ops::plugin::resolve(&doc, 7, &preview_handle),
+        Some(0)
+    );
+    expect_eq!(
+        "resolve-preview-stale",
+        reader_ops::plugin::resolve(&doc, 8, &preview_handle),
+        None::<usize>
+    );
     expect_eq!(
         "resolve-anchor",
         reader_ops::plugin::resolve(&doc, 7, &anchor_page),
@@ -1375,13 +1437,22 @@ return { controls: [{ kind: "label", text: context + "|" + text }] }; "#;
         .map_err(|fault| Failure::assert("context-invalid-start", format!("{fault:?}")))?;
     let bad_context = Event {
         action: "open".into(),
-        context: json!({ "bogus": 1 }),
+        context: json!({
+            "revision": "7",
+            "page": 1,
+            "width": 612.0,
+            "height": 500.0,
+            "bogus": 1
+        }),
         ..Event::default()
     };
+    expect_eq!("context-unknown-stripped", inst.submit(bad_context).is_ok(), true);
+    let frame =
+        poll_instance(&mut inst)?.map_err(|fault| Failure::assert("context-unknown-frame", format!("{fault:?}")))?;
     expect_eq!(
-        "context-invalid-key",
-        inst.submit(bad_context).err(),
-        Some(Fault::Protocol)
+        "context-unknown-label",
+        frame.controls.first().and_then(control_label),
+        Some("no-query/no-lines|blank".to_owned())
     );
     let bad_page = Event {
         action: "open".into(),
@@ -3799,15 +3870,19 @@ fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
             if editor.doc.history().len() != 1 {
                 return Err("proposal did not apply as one undo step".into());
             }
-            let entry = rt
+            if !rt
                 .state
                 .plugins
                 .entries
                 .get(FLOW_PROPOSAL)
-                .ok_or("missing proposal entry")?;
-            let effects = &entry.frame.as_ref().ok_or("proposal frame missing")?.effects;
-            if !effects.edits.is_empty() || effects.vector.is_some() || effects.metadata.is_some() {
-                return Err("proposal effects were not cleared after apply".into());
+                .is_some_and(|entry| entry.enabled && entry.fault.is_none())
+            {
+                return Err("proposal entry was not healthy after apply".into());
+            }
+            settle_flow(rt, FLOW_PROPOSAL)?;
+            let label = flow_label(rt, FLOW_PROPOSAL);
+            if label.as_deref() != Some("Proposal page 1") {
+                return Err(format!("proposal did not refresh with the new revision: {label:?}"));
             }
         }
         FlowAction::UndoProposal => {
@@ -3896,20 +3971,19 @@ fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
             if notes != 1 {
                 return Err(format!("overlay click did not apply its note: {list:?}"));
             }
-            let entry = rt
+            if !rt
                 .state
                 .plugins
                 .entries
                 .get(FLOW_OVERLAY)
-                .ok_or("missing overlay entry")?;
-            let effects = &entry.frame.as_ref().ok_or("overlay frame missing")?.effects;
-            if !effects.overlays.is_empty() || !effects.edits.is_empty() {
-                return Err("overlay effects were not cleared after click".into());
+                .is_some_and(|entry| entry.enabled && entry.fault.is_none())
+            {
+                return Err("overlay entry was not healthy after click".into());
             }
-            rt.invalidate();
-            rt.frame(FRAME);
-            if rt.find("plugin-overlay-1-0").is_some() {
-                return Err("overlay remained painted after click".into());
+            settle_flow(rt, FLOW_OVERLAY)?;
+            let label = flow_label(rt, FLOW_OVERLAY);
+            if label.as_deref() != Some("Overlay page 1") {
+                return Err(format!("overlay did not refresh with the new revision: {label:?}"));
             }
         }
     }
