@@ -72,6 +72,9 @@ pub struct Editor {
 #[derive(Default)]
 pub struct TabEdit {
     pub editor: Option<Editor>,
+    /// Signature presence, not validation. Set by the form worker or the first edit.
+    pub(crate) signed: bool,
+    signed_dismissed: bool,
     /// Pages selected in the sidebar (indices into the shown document).
     pub selected: BTreeSet<usize>,
     pub anchor: Option<usize>,
@@ -174,6 +177,8 @@ pub struct Edit {
     pub drop_row: Option<usize>,
     /// The unsaved-changes question is open.
     pub closing: Option<Closing>,
+    /// Saving this tab would invalidate signatures on the original.
+    signed_save: Option<u64>,
     /// Tabs the user chose "Don't Save" on during the current multi-tab window close or quit;
     /// cleared if a later tab cancels the close so those tabs stay dirty with their journals intact.
     pub(crate) discarding: Vec<u64>,
@@ -232,7 +237,7 @@ pub fn poll(s: &mut App) -> bool {
 /// new signature or stamp, the page size.
 pub fn dialog_open(s: &App) -> bool {
     let e = &s.edit;
-    e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
+    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -472,6 +477,7 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
         if s.trace {
             eprintln!("trace: editor opened for {} in {:.1} ms", tab.title, t0.elapsed().as_secs_f32() * 1000.0);
         }
+        tab.edit.signed = doc.is_signed();
         tab.edit.editor = Some(Editor { doc, base, saved: 0, rebased: false, saved_file: None, keys, ckeys, groups: Vec::new() });
     }
     tab.edit.editor.as_mut()
@@ -490,6 +496,7 @@ pub(crate) fn restore_with_saved(s: &mut App, i: usize, doc: EditDoc, saved: u64
     // edits were made, renumbering its objects.
     let Ok(base) = doc.engine_document(0) else { return false };
     let Some(tab) = s.tabs.get_mut(i) else { return false };
+    tab.edit.signed = doc.is_signed();
     tab.edit.editor = Some(Editor { doc, base, saved, rebased, saved_file, keys, ckeys, groups: Vec::new() });
     show(s, i);
     true
@@ -986,6 +993,23 @@ pub fn download_copy(s: &mut App, tx: &mut Tx) {
 
 // ---- Saving ----
 
+pub fn signed_notice(s: &App, k: &Kit) -> Option<El> {
+    use rune_kit::{IconButton, IconButtonVariant};
+    s.tab().filter(|t| t.edit.signed && !t.edit.signed_dismissed)?;
+    let words = t::signed_notice();
+    let pill = row().key("signed-notice").min_h(28.0).py(2.0).pl(12.0).pr(4.0).gap(6.0)
+        .radius(14.0).center().shrink().min_w(0.0).fill(k.c.bg_base)
+        .child(rune::text(words).font(k.ty.small_medium).color(k.c.text_muted).wrap().shrink().min_w(0.0))
+        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close())
+            .on_press(|s: &mut App| {
+                if let Some(tab) = s.tab_mut() {
+                    tab.edit.signed_dismissed = true;
+                }
+            }).build(k).key("signed-close"));
+    Some(crate::chrome::top_notice(s, pill, k))
+}
+
+
 /// Areas the document's redactions removed, where they still are: those not followed by an edit
 /// that moves pages or changes their geometry (those were checked when applied).
 fn redactions(doc: &EditDoc) -> Vec<(usize, Vec<[f64; 4]>)> {
@@ -1143,7 +1167,15 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     crate::scan::text_layers(s, i);
     let tab = &mut s.tabs[i];
     let ed = tab.edit.editor.as_ref().expect("editor");
-    let (id, texts) = (tab.id, ed.doc.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. })));
+    let id = tab.id;
+    // Save As can point back at the signed file, including through a symlink or "..".
+    // Check after committing typing, scripts and OCR, before even the redaction writer.
+    if tab.edit.signed && (over || ed.rebased || tab.damaged.is_some() || ed.doc.requires_signed_copy())
+        && (in_place || std::fs::canonicalize(&path).is_ok_and(|p| p == tab.path))
+    {
+        s.edit.signed_save = Some(id);
+        return false;
+    }
     let redacted = ed.doc.history().iter().any(|o| matches!(o, Op::Redact { .. }));
     let whole = ed.rebased || tab.damaged.is_some();
     let saved_file = ed.saved_file;
@@ -1173,11 +1205,16 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         s.close_tab_id(other);
     }
     let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return true };
-    // (A signed file is appended to: text replaced stays in it, and that's said.)
-    text_edit::saved(s, id, texts, mode == "incremental");
+    s.edit.signed_save = None;
+    text_edit::saved(s, id);
     crate::recovery::saved(s, i);
     if std::mem::take(&mut s.tabs[i].edit.untitled) {
         image_pages::forget(&s.tabs[i].path);
+    }
+    if s.tabs[i].edit.signed && mode == "rewrite" {
+        // The copy has empty signature fields. Reload its widgets and appearances too.
+        reload(s, i, path);
+        return true;
     }
     if redacted {
         // What redactions removed is gone once saved, as their confirmation says: the history
@@ -1253,6 +1290,8 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
         tab.path = path;
     }
     let n = doc.page_count();
+    tab.edit.signed = EditDoc::has_doc_mdp(&doc) || (doc.info().has_form && forms::load(&tab.path).2);
+    tab.edit.signed_dismissed = false;
     // The file written reads without repairs (or, saved over a damaged one, is checked again).
     tab.damaged = None;
     let old = tab.doc.replace(doc.clone());
@@ -1301,7 +1340,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     bookmarks::clear_selection(s);
     s.edit.ol.renaming = None;
     s.edit.ol.applied = None;
-    let (fields, scripts) = forms::load(&path);
+    let (fields, scripts, signed) = forms::load(&path);
     let rows = crate::app::outline_rows(&doc.outline());
     let sizes = Arc::new(doc.page_sizes());
     let tab = &mut s.tabs[i];
@@ -1310,6 +1349,8 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     tab.edit.selected.clear();
     tab.edit.anchor = None;
     tab.edit.fields = fields;
+    tab.edit.signed = signed;
+    tab.edit.signed_dismissed = false;
     s.agents.steps.remove(&tab.id);
     if tab.path != path {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
@@ -1360,6 +1401,16 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
 }
 
 pub fn save_as_dialog(s: &mut App, tx: &mut Tx) {
+    if s.tab().is_some_and(|t| t.edit.signed) && !commit_typing(s) {
+        return;
+    }
+    if let Some(tab) = s.tab()
+        && tab.edit.signed
+        && tab.edit.editor.as_ref().is_some_and(|e| e.rebased || e.doc.requires_signed_copy())
+    {
+        s.edit.signed_save = Some(tab.id);
+        return;
+    }
     save_as_then(s, tx, |_, _| {});
 }
 
@@ -1373,6 +1424,11 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
     let (id, name) = (tab.id, tab.path.file_name().map(|n| crate::files::pdf_file_name(&n.to_string_lossy())));
     // An untitled document's file is under the cache: the dialog starts where it likes.
     let (name, directory) = if tab.edit.untitled { (Some(crate::files::pdf_file_name(&tab.title)), None) } else { (name, tab.path.parent().map(Path::to_path_buf)) };
+    let name = if tab.edit.signed {
+        Some(t::signed_copy_name(tab.path.file_stem().unwrap_or_default().to_string_lossy()))
+    } else {
+        name
+    };
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, directory, ..Default::default() }.filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
         if let Some(i) = s.tabs.iter().position(|t| t.id == id)
@@ -1388,6 +1444,33 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
 /// "Save changes to …?" while closing a tab or the window with unsaved edits.
 pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
     use rune_kit::{Button, ButtonVariant, Dialog};
+    if let Some(id) = s.edit.signed_save
+        && let Some(tab) = s.tabs.iter().find(|t| t.id == id)
+    {
+        let cancel = |s: &mut App| {
+            s.edit.signed_save = None;
+            cancel_closing(s);
+        };
+        let actions = row().w_full().padding(16.0).gap(8.0).child(rune::el().grow(1.0))
+            .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("signed-cancel"))
+            .child(Button::new(t::save_copy()).variant(ButtonVariant::Submit).shortcut("↩")
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return };
+                    s.activate(i);
+                    save_as_then(s, tx, |s, tx| {
+                        if let Some(closing) = s.edit.closing.take() {
+                            go_on(s, closing, tx);
+                        }
+                    });
+                }).build(k).key("signed-save-copy").default_button());
+        let mut dialog = Dialog::new("signed-save", t::save_changes(&tab.title)).close_button(false)
+            .description(t::signed_save_about()).width(440.0).fit().open(true).on_close(cancel);
+        if let Some(e) = &s.edit.error {
+            dialog = dialog.child(row().w_full().px(16.0).child(crate::chrome::inline_error("signed-error", e.clone(), k).grow(1.0)));
+        }
+        dialog.child(actions).build(k, layer);
+        return;
+    }
     let Some(closing) = s.edit.closing else { return };
     // Its Save met a file another app changed: that question first (recovery::changed_dialog).
     if s.recovery.changed.is_some() {
@@ -1737,6 +1820,44 @@ mod tests {
 
     #[cfg(feature = "fs")]
     fn form_pdf() -> Vec<u8> {
+        form_with_field(b"<< /FT /Tx /T (name) /V () /Type /Annot /Subtype /Widget /Rect [20 10 120 30] /P 3 0 R >>")
+    }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn signed_text_edits_leave_the_original_and_save_a_copy() {
+        let dir = test_dir("signed");
+        let original = dir.join("original.pdf");
+        let copy = dir.join("copy.pdf");
+        let bytes = form_with_field(b"<< /FT /Sig /T (Signature) /V << /Type /Sig /SubFilter /ETSI.CAdES.detached /ByteRange [0 10 20 10] /Contents <0102> >> /Type /Annot /Subtype /Widget /Rect [20 10 120 30] /P 3 0 R >>");
+        std::fs::write(&original, &bytes).unwrap();
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.open_path(original.clone());
+        assert!(s.tabs[0].edit.signed);
+        let doc = &mut super::editor(&mut s).unwrap().doc;
+        doc.apply(Op::EditText { page: 0, index: 0, text: "New line".into(), font: None }).unwrap();
+        assert!(!save(&mut s, 0, None));
+        assert_eq!(s.edit.signed_save, Some(s.tabs[0].id));
+        assert!(s.tabs[0].edit.dirty());
+        assert!(!save(&mut s, 0, Some(original.clone())));
+        std::fs::copy(&original, &copy).unwrap();
+        assert!(save(&mut s, 0, Some(copy.clone())));
+        assert!(s.edit.signed_save.is_none());
+        assert!(!s.tabs[0].edit.dirty());
+        assert_eq!(s.tabs[0].path, copy);
+        assert!(!s.tabs[0].edit.signed);
+        super::editor(&mut s).unwrap().doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        assert!(save(&mut s, 0, None), "the rewritten copy can be saved again");
+        assert_eq!(std::fs::read(original).unwrap(), bytes);
+        let edited = edit::open(Arc::new(Bytes::Owned(std::fs::read(copy).unwrap())), None, None).unwrap();
+        assert_eq!(edited.signatures(), 0);
+        assert_eq!(edit::text::runs(&edited, 0).unwrap()[0].text, "New line");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "fs")]
+    fn form_with_field(field: &[u8]) -> Vec<u8> {
         let content = b"BT /F1 12 Tf 20 95 Td (First line of paragraph) Tj ET\nBT /F1 12 Tf 20 81 Td (Second line of paragraph) Tj ET\n";
         let content_obj = format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content));
         let objs: &[&[u8]] = &[
@@ -1744,7 +1865,7 @@ mod tests {
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 120] >>",
             b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [5 0 R] >>",
             content_obj.as_bytes(),
-            b"<< /FT /Tx /T (name) /V () /Type /Annot /Subtype /Widget /Rect [20 10 120 30] /P 3 0 R >>",
+            field,
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         ];
         let mut out = b"%PDF-1.7\n".to_vec();

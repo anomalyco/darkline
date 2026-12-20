@@ -258,13 +258,45 @@ fn saving_after_page_text_edits_rewrites_the_file_so_the_old_text_is_gone() {
     let report = d.save_to(&mut out, &reader_ops::pdf::SaveOptions::default()).unwrap();
     assert_eq!(report.mode, "rewrite", "{}", report.reason);
     assert!(!out.windows(7).any(|w| w == b"(ab) Tj"), "the old text is still in the file");
-    // Signed, it's appended to (the signatures kept) and the report says the old text stays.
-    let signed = simple_doc_with("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [<< /FT /Sig /T (s) /V << /Type /Sig >> >>] >> >>");
+    // A signature does not make a content change safe to append.
+    let signed = simple_doc_with("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [<< /FT /Sig /T (s) /V << /Type /Sig /ByteRange [0 10 20 10] /Contents <0102> >> >>] >> >>");
     let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(signed)), None, 0).unwrap()));
     d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into(), font: None }).unwrap();
-    let report = d.save_to(&mut Vec::new(), &reader_ops::pdf::SaveOptions::default()).unwrap();
-    assert_eq!(report.mode, "incremental", "{}", report.reason);
-    assert!(report.warnings.iter().any(|w| w.contains("still in the file")), "{:?}", report.warnings);
+    assert!(d.requires_signed_copy());
+    let mut copy = Vec::new();
+    let report = d.save_to(&mut copy, &Default::default()).unwrap();
+    assert_eq!(report.mode, "rewrite");
+    assert_eq!(report.signatures, 1);
+    assert!(report.reason.contains("invalidates existing digital signatures"));
+    assert!(!copy.windows(7).any(|w| w == b"(ab) Tj"));
+    let forced = reader_ops::pdf::SaveOptions { mode: reader_ops::pdf::SaveMode::Incremental, ..Default::default() };
+    let mut out = Vec::new();
+    assert!(d.save_to(&mut out, &forced).is_err());
+    assert!(out.is_empty());
+    d.undo().unwrap();
+    assert!(!d.requires_signed_copy());
+}
+
+#[test]
+fn signed_page_image_removal_requires_a_rewritten_copy() {
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>".to_vec(),
+        stream("", b"q 50 0 0 50 0 0 cm /Im Do Q"),
+        stream("/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+        b"<< /FT /Sig /T (Signed) /V << /Type /Sig /SubFilter /ETSI.CAdES.detached /ByteRange [0 10 20 10] /Contents <0102> >> >>".to_vec(),
+    ]);
+    let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(bytes)), None, 0).unwrap()));
+    d.apply(reader_ops::edit::Op::RemovePageImage { page: 0, index: 0 }).unwrap();
+    assert!(d.requires_signed_copy());
+    let mut out = Vec::new();
+    let report = d.save_to(&mut out, &Default::default()).unwrap();
+    assert_eq!(report.mode, "rewrite");
+    assert!(report.reason.contains("invalidates existing digital signatures"));
+    assert!(!out.windows(6).any(|w| w == b"/Im Do"));
+    let reopened = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(out)), None, 0).unwrap()));
+    assert_eq!(reopened.signatures(), 0);
 }
 
 #[test]

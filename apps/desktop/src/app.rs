@@ -149,7 +149,7 @@ pub enum Opened {
     /// Every page's size, for a document opened with provisional ones.
     Sizes { tab: u64, sizes: Vec<reader_core::Size> },
     /// The document's form fields, and whether it has scripts (its form's, pages' or catalog's).
-    Form { tab: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool },
+    Form { tab: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool, signed: bool },
 }
 
 pub struct App {
@@ -1030,13 +1030,14 @@ impl App {
                 tiles::sync(self);
                 return;
             }
-            Opened::Form { tab, fields, scripts } => {
+            Opened::Form { tab, fields, scripts, signed } => {
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
                     if scripts {
                         crate::js::found(t);
                     }
                     if t.edit.editor.is_none() {
                         t.edit.fields = fields;
+                        t.edit.signed = signed;
                     }
                 }
                 return;

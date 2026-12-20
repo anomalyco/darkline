@@ -759,7 +759,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // A notice about the document under the top bar, as the phones' banner: repaired, else its
     // scripts not running, else its asking to open full screen (one at a time: the next shows
     // once the one before is closed).
-    over.extend(crate::repair::notice(app, k).or_else(|| crate::js::notice(app, k)).or_else(|| crate::chrome::fullscreen_notice(app, k)));
+    over.extend(crate::repair::notice(app, k).or_else(|| crate::edit::signed_notice(app, k)).or_else(|| crate::js::notice(app, k)).or_else(|| crate::chrome::fullscreen_notice(app, k)));
     over.extend(agent);
     if side.is_none() {
         over.extend(crate::split::drop_tint(app, k));

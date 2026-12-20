@@ -53,18 +53,17 @@ pub fn pill(s: &App) -> Option<String> {
 }
 
 /// The fields of the file at `path` (none without a form), read on the opening worker, and
-/// whether the document has scripts anywhere (its form, pages, catalog): only then does a session
-/// start for it.
-pub fn load(path: &std::path::Path) -> (Vec<FormField>, bool) {
-    let Ok(b) = crate::files::bytes(path) else { return (vec![], false) };
-    let Ok(d) = reader_ops::edit::open(std::sync::Arc::new(b), super::document::password(path).as_deref(), None) else { return (vec![], false) };
+/// whether the document has scripts or digital signatures.
+pub fn load(path: &std::path::Path) -> (Vec<FormField>, bool, bool) {
+    let Ok(b) = crate::files::bytes(path) else { return (vec![], false, false) };
+    let Ok(d) = reader_ops::edit::open(std::sync::Arc::new(b), super::document::password(path).as_deref(), None) else { return (vec![], false, false) };
     let t0 = rune::time::now();
     let actions = reader_ops::action::document_actions(&d);
     let scripts = !actions.names.is_empty() || !actions.scripts.is_empty();
     if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {
         eprintln!("trace: form: scripts {} ({} found) in {:.1} ms", if scripts { "present" } else { "none" }, actions.names.len() + actions.scripts.len(), t0.elapsed().as_secs_f32() * 1000.0);
     }
-    (forms::fields(&d), scripts)
+    (forms::fields(&d), scripts, d.is_signed())
 }
 
 fn fillable(f: &FormField) -> bool {
