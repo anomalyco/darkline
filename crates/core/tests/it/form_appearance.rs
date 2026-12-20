@@ -31,3 +31,21 @@ fn push_button_caption_only_without_an_appearance() {
     req.annotations = false;
     assert!(!ink(&req));
 }
+
+#[test]
+fn choice_labels_and_selected_list_row() {
+    let doc = form(&[
+        "/FT /Ch /Ff 131072 /Rect [10 95 190 115] /Opt [[(r) (Red)] [(g) (Green)]] /V (g)",
+        "/FT /Ch /Ff 393216 /Rect [10 70 190 90] /Opt [(Red)] /V (Custom)",
+        "/FT /Ch /Ff 2097152 /Rect [10 17 190 65] /TI 1 /Opt [(Sun) (Mon) (Tue) (Wed) (Thu)] /V [(Tue)] /I [2]",
+    ]);
+    let text = doc.text_page(0).unwrap().text();
+    assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["Green", "Custom", "Mon", "Tue", "Wed"]);
+    let image = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    // Sample each row clear of the label.
+    let highlighted = |y: usize| {
+        let at = (y * 200 + 150) * 4;
+        image.data[at] < image.data[at + 2]
+    };
+    assert_eq!([highlighted(64), highlighted(79), highlighted(94)], [false, true, false]);
+}
