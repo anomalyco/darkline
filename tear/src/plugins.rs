@@ -2792,6 +2792,12 @@ impl Host for AppHost {
         let leave_busy = matches!(&action, Action::LeaveBusy { .. });
         app.run(move |rt| {
             let reply = apply_action(rt, &action, bug)?;
+            // Edits invalidate the document sample on the next host frame. Observe
+            // that revision before accepting another action, including an immediate undo.
+            if matches!(action, Action::Place { .. } | Action::Undo) {
+                rt.invalidate();
+                rt.frame(FRAME);
+            }
             if !leave_busy {
                 settle_plugins(rt)?;
             }
@@ -2875,6 +2881,15 @@ impl Model {
             can_undo: false,
             error: false,
         }
+    }
+
+    fn refresh_document(&mut self) {
+        let probe = &mut self.entries[PROBE];
+        if probe.enabled {
+            probe.runs += 1;
+            probe.label = Some(format!("Runs {} open", probe.runs));
+        }
+        self.entries[INSPECTOR].output = false;
     }
 
     fn finish_busy(&mut self) {
@@ -3541,11 +3556,13 @@ impl Test for Plugins {
             }
             Action::Place { idx } => {
                 let _ = idx;
+                s.refresh_document();
                 s.placements += 1;
                 s.history += 1;
                 s.can_undo = true;
             }
             Action::Undo => {
+                s.refresh_document();
                 s.placements = s.placements.saturating_sub(1);
                 s.history = s.history.saturating_sub(1);
                 s.can_undo = s.history > 0;
@@ -3961,7 +3978,7 @@ fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
             if rt.find("page-0").is_none() {
                 return Err("page was not visible for the overlay click".into());
             }
-            rt.try_click("page-0").map_err(|e| e.to_string())?;
+            rt.try_click("plugin-overlay-1-0").map_err(|e| e.to_string())?;
             rt.frame(FRAME);
             let list = annotations(rt)?;
             let notes = list

@@ -393,7 +393,9 @@ pub(crate) fn hover(s: &mut App, p: &PointerEvent, _tx: &mut Tx) -> bool {
     for (index, entry) in s.plugins.entries.iter().enumerate() {
         if !entry.enabled
             || entry.fault.is_some()
-            || entry.frame.is_none()
+            // Static cards must remain clickable: the pointer-down motion
+            // cannot put their own commit button back into a pending state.
+            || !entry.frame.as_ref().is_some_and(|frame|frame.effects.overlays.iter().any(|v|v.get("kind").and_then(Value::as_str)==Some("crosshair")))
             || !entry.package.manifest.has(Capability::PageOverlay)
             || entry_page(entry).is_some_and(|p| p != page as u64 + 1)
         {
