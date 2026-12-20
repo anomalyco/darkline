@@ -806,6 +806,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::js::poll(s, tx);
     changed |= crate::plugins::poll(s, tx);
     changed |= crate::edit::sign::sync_font(s);
+    changed |= crate::edit::sign::graph::tick(s, tx);
     changed |= crate::about::poll(s, now, tx);
     changed |= crate::edit::replace::tick(s, tx);
     let recognised = crate::ocr::finished(s);

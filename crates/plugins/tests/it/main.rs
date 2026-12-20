@@ -23,7 +23,7 @@ fn open() -> Event {
 #[test]
 fn an_unauthorized_effect_revokes_the_entire_reply() {
     let mut packages = bundled();
-    let inspector = packages.pop().unwrap();
+    let inspector = packages.remove(1);
     let mut neighbour = Instance::start(inspector.clone(), &inspector.manifest.capabilities).unwrap();
     for effect in [
         "edit: 'signature'",

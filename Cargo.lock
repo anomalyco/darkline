@@ -2876,6 +2876,7 @@ dependencies = [
  "reader-mobile-view",
  "reader-ocr",
  "reader-ops",
+ "reader-plugin-gpu",
  "reader-plugins",
  "reader-render-3d",
  "reader-rune-view",
@@ -3070,6 +3071,15 @@ dependencies = [
  "usvg",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "reader-plugin-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "rune-gpu",
 ]
 
 [[package]]

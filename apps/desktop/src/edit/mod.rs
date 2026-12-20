@@ -117,7 +117,7 @@ impl Panel {
         match self {
             Panel::Outline => "outline",
             Panel::Layers => "layers",
-            Panel::Pages | Panel::Changes => "",
+            Panel::Pages | Panel::Changes | Panel::Plugins => "",
         }
     }
 

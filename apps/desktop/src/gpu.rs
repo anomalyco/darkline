@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use reader_core::{Document, PageTheme};
-pub use reader_rune_view::gpu::{GpuConfig, GpuHeadlessMode, GpuHost, PageCompositor as Compositor, Scenes, effect, enabled, scene_scale, settle};
+pub use reader_rune_view::gpu::{GpuConfig, GpuHeadlessMode, GpuHost, PageCompositor as Compositor, Scenes, effect, enabled, scene_scale};
 use rune::Waker;
 use std::ops::Range;
 
@@ -75,4 +75,10 @@ impl GpuHost for App {
             crate::frames::mark("view sharp");
         }
     }
+}
+pub fn settle() {
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    reader_rune_view::gpu::settle_with(reader_plugins::retire_gpu_workers());
+    #[cfg(any(not(feature = "gpu"), target_arch = "wasm32"))]
+    reader_rune_view::gpu::settle();
 }

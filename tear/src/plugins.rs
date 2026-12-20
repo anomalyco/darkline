@@ -16,7 +16,7 @@ use reader_ops::edit::sign::Ink;
 use reader_ops::edit::{Op, annots};
 use reader_plugins::{Capability, Control, Event, Fault, Frame, Instance, Package, Snapshot, Storage};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -197,7 +197,11 @@ fn bad_output_type_package() -> Package {
 }
 
 fn oversize_output_package() -> Package {
-    let source = format!(r#"return {{ output: "{}" }};"#, "x".repeat(5000));
+    // The public output cap grew to MAX_OUTPUT_BYTES, beyond what an 8 KiB script can spell as a
+    // literal. Duplicating the largest literal still fits the source cap and trips the VM's
+    // result-unit budget, so a hostile reducer still fails closed with Fault::Limit.
+    let literal = "x".repeat(5000);
+    let source = format!(r#"const part = "{literal}"; return {{ output: part + part }};"#);
     Package::new(OUTPUT_MANIFEST, &source, None).expect("oversize output package")
 }
 
@@ -229,6 +233,12 @@ enum ApiKind {
     DenyOutput,
     BadOutputType,
     OversizeOutput,
+    Capabilities,
+    Assets,
+    Bundled,
+    Context,
+    Effects,
+    Proposals,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -543,6 +553,1228 @@ fn full_caps(package: &Package) -> Vec<Capability> {
     package.manifest.capabilities.clone()
 }
 
+fn keys_of(value: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = value
+        .as_object()
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default();
+    keys.sort();
+    keys
+}
+
+fn expect_keys(name: &str, value: &Value, expected: &[&str]) -> Result<(), Failure> {
+    let mut want: Vec<String> = expected.iter().map(|key| (*key).to_owned()).collect();
+    want.sort();
+    expect_eq!(&format!("{name}-keys"), keys_of(value), want);
+    Ok(())
+}
+
+fn assets_map(pairs: &[(&str, &[u8])]) -> BTreeMap<String, Vec<u8>> {
+    pairs
+        .iter()
+        .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
+        .collect()
+}
+
+fn write_plugin_dir(
+    base: &std::path::Path,
+    name: &str,
+    manifest: &str,
+    source: &str,
+    extras: &[(&str, &[u8])],
+) -> Result<std::path::PathBuf, Failure> {
+    let dir = base.join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| Failure::assert("asset-dir", e.to_string()))?;
+    std::fs::write(dir.join("plugin.toml"), manifest).map_err(|e| Failure::assert("asset-dir", e.to_string()))?;
+    std::fs::write(dir.join("main.js"), source).map_err(|e| Failure::assert("asset-dir", e.to_string()))?;
+    for (file, bytes) in extras {
+        std::fs::write(dir.join(file), bytes).map_err(|e| Failure::assert("asset-dir", e.to_string()))?;
+    }
+    Ok(dir)
+}
+
+fn run_frame(name: &str, package: &Package, event: Event) -> Result<Frame, Failure> {
+    let mut inst = start_instance(package, &full_caps(package))?
+        .map_err(|fault| Failure::assert(format!("{name}-start"), format!("{fault:?}")))?;
+    match submit_wait(&mut inst, event)? {
+        Ok(frame) => Ok(frame),
+        Err(fault) => Err(Failure::assert(format!("{name}-fault"), format!("{fault:?}"))),
+    }
+}
+
+fn run_fault(name: &str, package: &Package, event: Event, expected: Fault) -> Result<(), Failure> {
+    let mut inst = start_instance(package, &full_caps(package))?
+        .map_err(|fault| Failure::assert(format!("{name}-start"), format!("{fault:?}")))?;
+    let result = submit_wait(&mut inst, event.clone())?;
+    expect_eq!(&format!("{name}-fault"), result.err(), Some(expected));
+    expect_eq!(&format!("{name}-sticky"), inst.submit(event).err(), Some(expected));
+    expect_eq!(&format!("{name}-empty"), inst.poll().is_none(), true);
+    Ok(())
+}
+
+fn effects_package(caps: &[&str], contributes: &str, source: &str) -> Package {
+    let list: Vec<String> = caps.iter().map(|cap| format!("\"{cap}\"")).collect();
+    let manifest = format!(
+        "api_version = 1\nid = \"tear-effects\"\nname = \"Tear effects\"\nversion = \"1.0.0\"\nentry = \"main.js\"\ncapabilities = [{}]\n{contributes}",
+        list.join(", ")
+    );
+    Package::new(&manifest, source, None).expect("effects package")
+}
+
+fn capabilities_scenario() -> Result<ApiReport, Failure> {
+    use reader_plugins::Capability;
+    let all = [
+        (Capability::DocumentRead, "document.read", "plugins-read"),
+        (Capability::DocumentEdit, "document.edit", "plugins-edit"),
+        (Capability::UiSurface, "ui.surface", "plugins-ui"),
+        (Capability::CanvasShader, "canvas.shader", "plugins-shader"),
+        (Capability::GpuOffscreen, "gpu.offscreen", "plugins-gpu"),
+        (Capability::StorageLocal, "storage.local", "plugins-storage"),
+        (Capability::TextOutput, "output.text", "plugins-output"),
+        (Capability::ExportText, "export.text", "plugins-export-text"),
+        (
+            Capability::AnnotationsRead,
+            "annotations.read",
+            "plugins-annotations-read",
+        ),
+        (Capability::OutlineRead, "outline.read", "plugins-outline-read"),
+        (Capability::PageText, "page.text", "plugins-page-text"),
+        (Capability::LinksResolve, "links.resolve", "plugins-links-resolve"),
+        (Capability::PagePreview, "page.preview", "plugins-page-preview"),
+        (Capability::ExportImage, "export.image", "plugins-export-image"),
+        (
+            Capability::MetadataPropose,
+            "metadata.propose",
+            "plugins-metadata-propose",
+        ),
+        (Capability::OcrRequest, "ocr.request", "plugins-ocr-request"),
+        (Capability::PageShader, "page.shader", "plugins-page-shader"),
+        (Capability::PdfQuery, "pdf.query", "plugins-pdf-query"),
+        (Capability::PageOverlay, "page.overlay", "plugins-page-overlay"),
+        (Capability::VectorRecipe, "vector.recipe", "plugins-vector-recipe"),
+        (Capability::TableCompute, "table.compute", "plugins-table-compute"),
+    ];
+    for (cap, wire, key) in all {
+        expect_eq!(&format!("cap-code-{wire}"), cap.code(), wire);
+        expect_eq!(&format!("cap-display-{wire}"), cap.to_string(), wire);
+        expect_eq!(&format!("cap-key-{wire}"), cap.i18n_key(), key);
+        let encoded = serde_json::to_value(cap).map_err(|e| Failure::assert("cap-json", e.to_string()))?;
+        expect_eq!(&format!("cap-json-{wire}"), encoded, Value::String(wire.to_owned()));
+        let decoded: Capability = serde_json::from_value(Value::String(wire.to_owned()))
+            .map_err(|e| Failure::assert("cap-parse", e.to_string()))?;
+        expect_eq!(&format!("cap-parse-{wire}"), decoded, cap);
+    }
+    let wires: Vec<String> = all
+        .iter()
+        .filter(|(cap, _, _)| !matches!(cap, Capability::TextOutput))
+        .map(|(_, wire, _)| format!("\"{wire}\""))
+        .collect();
+    let manifest = format!(
+        r#"api_version = 1
+id = "tear-capabilities"
+name = "Tear capabilities"
+version = "1.0.0"
+entry = "main.js"
+capabilities = [{}]
+"#,
+        wires.join(", ")
+    );
+    let package =
+        Package::new(&manifest, "return {};", None).map_err(|f| Failure::assert("cap-manifest", format!("{f:?}")))?;
+    for (cap, wire, _) in all {
+        expect_eq!(&format!("cap-has-{wire}"), package.manifest.has(cap), true);
+    }
+    let export_manifest = r#"api_version = 1
+id = "tear-export-new"
+name = "Tear export new"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["export.text"]
+
+[contributes]
+export_actions = ["save-summary"]
+"#;
+    let exported = Package::new(export_manifest, "return {};", None)
+        .map_err(|f| Failure::assert("cap-export", format!("{f:?}")))?;
+    expect_eq!(
+        "cap-export-legacy-has",
+        exported.manifest.has(Capability::TextOutput),
+        true
+    );
+    let legacy_manifest = export_manifest
+        .replace("export.text", "output.text")
+        .replace("tear-export-new", "tear-export-old");
+    let legacy = Package::new(&legacy_manifest, "return {};", None)
+        .map_err(|f| Failure::assert("cap-legacy-export", format!("{f:?}")))?;
+    expect_eq!("cap-legacy-has-new", legacy.manifest.has(Capability::ExportText), true);
+    let duplicate = export_manifest
+        .replace("[\"export.text\"]", "[\"output.text\", \"export.text\"]")
+        .replace("tear-export-new", "tear-export-dupe");
+    expect_eq!(
+        "cap-duplicate-alias",
+        Package::new(&duplicate, "return {};", None).err(),
+        Some(Fault::Package)
+    );
+    let missing = export_manifest
+        .replace("[\"export.text\"]", "[\"ui.surface\"]")
+        .replace("tear-export-new", "tear-export-missing");
+    expect_eq!(
+        "cap-export-contribution-denied",
+        Package::new(&missing, "return {};", None).err(),
+        Some(Fault::Denied)
+    );
+    Ok(ApiReport::default())
+}
+
+fn assets_scenario(ctx: &HostCtx) -> Result<ApiReport, Failure> {
+    use reader_plugins::ShaderGraph;
+    const GRAPH: &str = r#"api_version = 1
+id = "tear-assets"
+name = "Tear assets"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["page.shader", "ui.surface"]
+
+[shader]
+passes = ["lens"]
+hands = ["Baku"]
+tabs = ["Notes"]
+materials = ["Ink"]
+
+[assets]
+lens = "lens.wgsl"
+"#;
+    let bytes: &[u8] = b"fn lens() {}";
+    let assets = assets_map(&[("lens", bytes)]);
+    let package = Package::with_assets(GRAPH, "return {};", assets.clone())
+        .map_err(|f| Failure::assert("assets-with", format!("{f:?}")))?;
+    expect_eq!(
+        "assets-manifest-name",
+        package.manifest.assets.get("lens").map(String::as_str),
+        Some("lens.wgsl")
+    );
+    expect_eq!(
+        "assets-package-bytes",
+        package.assets.get("lens").map(Vec::as_slice),
+        Some(bytes)
+    );
+    expect_eq!(
+        "assets-graph",
+        package.manifest.shader,
+        Some(ShaderGraph {
+            passes: vec!["lens".into()],
+            hands: vec!["Baku".into()],
+            tabs: vec!["Notes".into()],
+            materials: vec!["Ink".into()],
+        })
+    );
+    let minimal = r#"api_version = 1
+id = "tear-assets-min"
+name = "Tear assets minimal"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["page.shader"]
+
+[shader]
+passes = ["lens"]
+
+[assets]
+lens = "lens.wgsl"
+"#;
+    let min = Package::with_assets(minimal, "return {};", assets.clone())
+        .map_err(|f| Failure::assert("assets-min", format!("{f:?}")))?;
+    let graph = min
+        .manifest
+        .shader
+        .as_ref()
+        .ok_or_else(|| Failure::assert("assets-min-graph", "missing graph"))?;
+    expect_eq!("assets-min-passes", graph.passes.clone(), vec!["lens".to_owned()]);
+    expect_eq!(
+        "assets-min-defaults",
+        (graph.hands.len(), graph.tabs.len(), graph.materials.len()),
+        (0, 0, 0)
+    );
+    expect_eq!(
+        "assets-missing-bytes",
+        Package::with_assets(GRAPH, "return {};", BTreeMap::new()).err(),
+        Some(Fault::Package)
+    );
+    expect_eq!(
+        "assets-extra-bytes",
+        Package::with_assets(GRAPH, "return {};", assets_map(&[("lens", bytes), ("extra", bytes)])).err(),
+        Some(Fault::Package)
+    );
+    let undeclared = GRAPH
+        .replace("passes = [\"lens\"]", "passes = [\"missing\"]")
+        .replace("tear-assets", "tear-assets-missing-pass");
+    expect_eq!(
+        "assets-undeclared-pass",
+        Package::with_assets(&undeclared, "return {};", assets.clone()).err(),
+        Some(Fault::Package)
+    );
+    for (name, filename) in [
+        ("traversal", "../lens.wgsl"),
+        ("nested", "sub/lens.wgsl"),
+        ("dotfile", ".lens.wgsl"),
+    ] {
+        let manifest = GRAPH
+            .replace("lens = \"lens.wgsl\"", &format!("lens = \"{filename}\""))
+            .replace("tear-assets", &format!("tear-assets-{name}"));
+        expect_eq!(
+            &format!("assets-filename-{name}"),
+            Package::with_assets(&manifest, "return {};", assets.clone()).err(),
+            Some(Fault::Package)
+        );
+    }
+    let no_cap = GRAPH
+        .replace(
+            "capabilities = [\"page.shader\", \"ui.surface\"]",
+            "capabilities = [\"ui.surface\"]",
+        )
+        .replace("tear-assets", "tear-assets-nocap");
+    expect_eq!(
+        "assets-graph-needs-cap",
+        Package::with_assets(&no_cap, "return {};", assets.clone()).err(),
+        Some(Fault::Denied)
+    );
+    let duplicate = GRAPH
+        .replace("passes = [\"lens\"]", "passes = [\"lens\", \"lens\"]")
+        .replace("tear-assets", "tear-assets-dupe");
+    expect_eq!(
+        "assets-duplicate-pass",
+        Package::with_assets(&duplicate, "return {};", assets.clone()).err(),
+        Some(Fault::Package)
+    );
+    let hands: Vec<String> = (0..33).map(|i| format!("h{i:02}")).collect();
+    let too_many_hands = GRAPH.replace(
+        "hands = [\"Baku\"]",
+        &format!(
+            "hands = [{}]",
+            hands.iter().map(|h| format!("\"{h}\"")).collect::<Vec<_>>().join(", ")
+        ),
+    );
+    expect_eq!(
+        "assets-graph-limit",
+        Package::with_assets(&too_many_hands, "return {};", assets.clone()).err(),
+        Some(Fault::Limit)
+    );
+    let huge = vec![b'x'; reader_plugins::MAX_PACKAGE_BYTES];
+    expect_eq!(
+        "assets-size-limit",
+        Package::with_assets(GRAPH, "return {};", assets_map(&[("lens", huge.as_slice())])).err(),
+        Some(Fault::Limit)
+    );
+    expect_eq!(
+        "assets-new-without-bytes",
+        Package::new(GRAPH, "return {};", None).err(),
+        Some(Fault::Package)
+    );
+    let parsed = GRAPH.replace("entry = \"main.js\"", "entry = \"main.js\"\nsource = \"return {};\"");
+    expect_eq!(
+        "assets-parse-without-bytes",
+        Package::parse(parsed.as_bytes()).err(),
+        Some(Fault::Package)
+    );
+    let both_shader = Package {
+        shader: Some(SHADER_OK.into()),
+        ..package
+    };
+    expect_eq!(
+        "assets-graph-and-legacy-shader",
+        both_shader.validate().err(),
+        Some(Fault::Package)
+    );
+
+    let base = common::trial_dir(ctx, "plugins-assets")?;
+    let dir = write_plugin_dir(&base, "valid", GRAPH, "return {};", &[("lens.wgsl", bytes)])?;
+    let loaded = Package::from_dir(&dir).map_err(|f| Failure::assert("assets-dir-valid", format!("{f:?}")))?;
+    expect_eq!(
+        "assets-dir-bytes",
+        loaded.assets.get("lens").map(Vec::as_slice),
+        Some(bytes)
+    );
+    expect_eq!(
+        "assets-dir-passes",
+        loaded.manifest.shader.as_ref().map(|g| g.passes.clone()),
+        Some(vec!["lens".to_owned()])
+    );
+    let legacy_dir_manifest = r#"api_version = 1
+id = "tear-legacy-dir"
+name = "Tear legacy dir"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["canvas.shader"]
+"#;
+    let legacy_dir = write_plugin_dir(
+        &base,
+        "legacy",
+        legacy_dir_manifest,
+        "return {};",
+        &[("shade.wgsl", SHADER_OK.as_bytes())],
+    )?;
+    let loaded = Package::from_dir(&legacy_dir).map_err(|f| Failure::assert("assets-dir-legacy", format!("{f:?}")))?;
+    expect_eq!("assets-dir-legacy-shader", loaded.shader.as_deref(), Some(SHADER_OK));
+    expect_eq!("assets-dir-legacy-assets", loaded.assets.len(), 0);
+    let missing_dir = write_plugin_dir(&base, "missing", GRAPH, "return {};", &[])?;
+    expect_eq!(
+        "assets-dir-missing",
+        Package::from_dir(&missing_dir).err(),
+        Some(Fault::Package)
+    );
+    let dir_as_file = write_plugin_dir(&base, "dir-asset", GRAPH, "return {};", &[])?;
+    std::fs::create_dir(dir_as_file.join("lens.wgsl")).map_err(|e| Failure::assert("assets-dir-dir", e.to_string()))?;
+    expect_eq!(
+        "assets-dir-not-file",
+        Package::from_dir(&dir_as_file).err(),
+        Some(Fault::Package)
+    );
+    let traversal_dir = write_plugin_dir(
+        &base,
+        "traversal",
+        &GRAPH.replace("lens = \"lens.wgsl\"", "lens = \"../lens.wgsl\""),
+        "return {};",
+        &[],
+    )?;
+    expect_eq!(
+        "assets-dir-traversal",
+        Package::from_dir(&traversal_dir).err(),
+        Some(Fault::Package)
+    );
+    #[cfg(unix)]
+    {
+        let symlink_dir = write_plugin_dir(&base, "symlink", GRAPH, "return {};", &[("real.wgsl", bytes)])?;
+        std::os::unix::fs::symlink("real.wgsl", symlink_dir.join("lens.wgsl"))
+            .map_err(|e| Failure::assert("assets-dir-symlink", e.to_string()))?;
+        expect_eq!(
+            "assets-dir-symlink-file",
+            Package::from_dir(&symlink_dir).err(),
+            Some(Fault::Package)
+        );
+    }
+    let lens = reader_plugins::bundled()
+        .into_iter()
+        .find(|package| package.manifest.id == "reading-lens")
+        .ok_or_else(|| Failure::assert("assets-bundled-lens", "missing reading-lens package"))?;
+    lens.validate()
+        .map_err(|f| Failure::assert("assets-bundled-lens-valid", format!("{f:?}")))?;
+    let graph = lens
+        .manifest
+        .shader
+        .as_ref()
+        .ok_or_else(|| Failure::assert("assets-bundled-graph", "missing lens graph"))?;
+    expect_eq!("assets-bundled-passes", graph.passes.clone(), vec!["lens".to_owned()]);
+    expect_eq!(
+        "assets-bundled-has-cap",
+        lens.manifest.has(reader_plugins::Capability::PageShader),
+        true
+    );
+    if lens.assets.get("lens").is_none_or(|bytes| bytes.is_empty()) {
+        return Err(Failure::assert(
+            "assets-bundled-bytes",
+            "reading-lens has no lens asset bytes",
+        ));
+    }
+    expect_eq!("assets-page-lens", reader_plugins::page_lens(&lens), true);
+    let swapped = Package {
+        assets: assets_map(&[("lens", &b"fn lens() { return; }"[..])]),
+        ..lens
+    };
+    expect_eq!("assets-page-lens-program", reader_plugins::page_lens(&swapped), false);
+    let contour = reader_plugins::bundled()
+        .into_iter()
+        .find(|package| package.manifest.id == "contour")
+        .ok_or_else(|| Failure::assert("assets-bundled-contour", "missing contour package"))?;
+    contour
+        .validate()
+        .map_err(|f| Failure::assert("assets-contour-valid", format!("{f:?}")))?;
+    let graph = contour
+        .manifest
+        .shader
+        .as_ref()
+        .ok_or_else(|| Failure::assert("assets-contour-graph", "missing graph"))?;
+    expect_eq!(
+        "assets-contour-passes",
+        graph.passes.clone(),
+        vec!["deposit".to_owned(), "material".to_owned()]
+    );
+    for pass in &graph.passes {
+        if contour.assets.get(pass).is_none_or(|bytes| bytes.is_empty()) {
+            return Err(Failure::assert(
+                "assets-contour-bytes",
+                format!("missing asset bytes for {pass}"),
+            ));
+        }
+    }
+    expect_eq!("assets-contour-files", contour.manifest.assets.len(), 2);
+    Ok(ApiReport::default())
+}
+
+fn bundled_scenario() -> Result<ApiReport, Failure> {
+    let packages = reader_plugins::bundled();
+    if packages.len() < 5 {
+        return Err(Failure::assert(
+            "bundled-count",
+            format!("expected at least 5 bundled plugins, got {}", packages.len()),
+        ));
+    }
+    expect_eq!("bundled-liquid-slot", packages[0].manifest.id.as_str(), "liquid-ink");
+    expect_eq!("bundled-inspector-slot", packages[1].manifest.id.as_str(), "inspector");
+    let ids: Vec<&str> = packages.iter().map(|package| package.manifest.id.as_str()).collect();
+    for required in [
+        "liquid-ink",
+        "inspector",
+        "reading-lens",
+        "pdf-linter-snap",
+        "table-vector-lab",
+    ] {
+        if !ids.contains(&required) {
+            return Err(Failure::assert(
+                "bundled-required",
+                format!("missing bundled plugin {required}"),
+            ));
+        }
+    }
+    let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+    expect_eq!("bundled-unique", unique.len(), ids.len());
+    let context = json!({
+        "revision": "0",
+        "page": 1,
+        "width": 612.0,
+        "height": 500.0,
+        "annotations": [],
+        "outline": [],
+        "lines": [],
+        "anchor": { "page": "0:1", "links": [] },
+        "preview": { "width": 0, "height": 0, "dpi": 0.0, "pixels": [] },
+        "query": {
+            "words": [], "fonts": [], "colors": [], "paths": [], "fields": [], "tags": [],
+            "boxes": [], "images": [], "issues": [], "vertices": []
+        },
+        "table": { "rows": [], "values": [], "label": "" }
+    });
+    for package in &packages {
+        package
+            .validate()
+            .map_err(|f| Failure::assert("bundled-valid", format!("{}: {f:?}", package.manifest.id)))?;
+        let event = Event {
+            action: "open".into(),
+            document: document(),
+            context: context.clone(),
+            ..Event::default()
+        };
+        let frame = run_frame(&format!("bundled-{}", package.manifest.id), package, event)?;
+        if frame.controls.len() > reader_plugins::MAX_CONTROLS {
+            return Err(Failure::assert("bundled-controls", "bundled plugin exceeded controls"));
+        }
+    }
+    Ok(ApiReport::default())
+}
+
+fn context_scenario() -> Result<ApiReport, Failure> {
+    use reader_plugins::Capability;
+    let doc = reader_core::Document::from_bytes(common::pages_by_width(&[612, 612]), None)
+        .map_err(|e| Failure::assert("context-doc", e.to_string()))?;
+    let base = reader_ops::plugin::context(&doc, 0, 7, &[]);
+    expect_keys("context-base", &base, &["revision", "page", "width", "height"])?;
+    expect_eq!(
+        "context-base-rev",
+        base.get("revision").and_then(Value::as_str),
+        Some("7")
+    );
+    expect_eq!("context-base-page", base.get("page").and_then(Value::as_u64), Some(1));
+    expect_eq!(
+        "context-base-width",
+        base.get("width").and_then(Value::as_f64),
+        Some(612.0)
+    );
+    expect_eq!(
+        "context-base-height",
+        base.get("height").and_then(Value::as_f64),
+        Some(500.0)
+    );
+    let gates = [
+        ("annotations.read", "annotations"),
+        ("outline.read", "outline"),
+        ("page.text", "lines"),
+        ("links.resolve", "anchor"),
+        ("page.preview", "preview"),
+        ("pdf.query", "query"),
+        ("table.compute", "table"),
+    ];
+    let all: Vec<&str> = gates.iter().map(|(cap, _)| *cap).collect();
+    let full = reader_ops::plugin::context(&doc, 0, 7, &all);
+    expect_keys(
+        "context-full",
+        &full,
+        &[
+            "revision",
+            "page",
+            "width",
+            "height",
+            "annotations",
+            "outline",
+            "lines",
+            "anchor",
+            "preview",
+            "query",
+            "table",
+        ],
+    )?;
+    for (cap, key) in gates {
+        let one = reader_ops::plugin::context(&doc, 0, 7, &[cap]);
+        expect_keys(
+            &format!("context-{key}"),
+            &one,
+            &["revision", "page", "width", "height", key],
+        )?;
+    }
+    let anchor = full
+        .get("anchor")
+        .ok_or_else(|| Failure::assert("context-anchor", "missing anchor"))?;
+    expect_keys("context-anchor", anchor, &["page", "links"])?;
+    expect_eq!(
+        "context-anchor-page",
+        anchor.get("page").and_then(Value::as_str),
+        Some("7:1")
+    );
+    expect_eq!(
+        "context-anchor-links",
+        anchor.get("links").and_then(Value::as_array).map(Vec::len),
+        Some(0)
+    );
+    let preview = full
+        .get("preview")
+        .ok_or_else(|| Failure::assert("context-preview", "missing preview"))?;
+    expect_keys("context-preview", preview, &["width", "height", "dpi", "pixels"])?;
+    let pw = preview.get("width").and_then(Value::as_u64).unwrap_or(99);
+    let ph = preview.get("height").and_then(Value::as_u64).unwrap_or(99);
+    if pw == 0 || ph == 0 || pw > 8 || ph > 8 {
+        return Err(Failure::assert(
+            "context-preview-size",
+            format!("unexpected preview {pw}x{ph}"),
+        ));
+    }
+    let pixels = preview
+        .get("pixels")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if pixels == 0 || pixels > 64 {
+        return Err(Failure::assert(
+            "context-preview-pixels",
+            format!("unexpected pixel count {pixels}"),
+        ));
+    }
+    expect_eq!("resolve-plain", reader_ops::plugin::resolve(&doc, 7, "7:2"), Some(1));
+    expect_eq!("resolve-short", reader_ops::plugin::resolve(&doc, 7, "r7#p2"), Some(1));
+    expect_eq!("resolve-stale", reader_ops::plugin::resolve(&doc, 8, "7:2"), None);
+    expect_eq!("resolve-range", reader_ops::plugin::resolve(&doc, 7, "7:3"), None);
+    expect_eq!("resolve-zero", reader_ops::plugin::resolve(&doc, 7, "7:0"), None);
+    expect_eq!("resolve-malformed", reader_ops::plugin::resolve(&doc, 7, "bad"), None);
+    expect_eq!("resolve-anchor", reader_ops::plugin::resolve(&doc, 7, "7:1"), Some(0));
+
+    let content = "BT /F1 12 Tf 72 700 Td (Hello) Tj ET\n0 0 1 RG 1 w 20 20 m 120 120 l S\n";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            .to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let query_doc = reader_core::Document::from_bytes(common::pdf(&objs), None)
+        .map_err(|e| Failure::assert("context-query-doc", e.to_string()))?;
+    let query = reader_ops::query::page(&query_doc, 0);
+    expect_keys(
+        "query",
+        &query,
+        &[
+            "words", "fonts", "colors", "paths", "fields", "tags", "boxes", "images", "issues", "vertices",
+        ],
+    )?;
+    let words = query
+        .get("words")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::assert("query-words", "missing"))?;
+    if words.is_empty() {
+        return Err(Failure::assert("query-words", "no text words on the fixture page"));
+    }
+    let text = words
+        .iter()
+        .filter_map(|word| word.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !text.contains("Hello") {
+        return Err(Failure::assert(
+            "query-words-text",
+            format!("expected Hello, got {text:?}"),
+        ));
+    }
+    let paths = query
+        .get("paths")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::assert("query-paths", "missing"))?;
+    if paths.is_empty() {
+        return Err(Failure::assert("query-paths", "no vector path on the fixture page"));
+    }
+    let vertices = query
+        .get("vertices")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let flattened: Vec<Value> = paths
+        .iter()
+        .flat_map(|path| {
+            path.get("vertices")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    expect_eq!("query-flattened-vertices", vertices, flattened);
+    let table = reader_ops::query::table(&query_doc, 0);
+    expect_keys("table", &table, &["rows", "values", "label"])?;
+    if table.get("rows").and_then(Value::as_array).is_none()
+        || table.get("values").and_then(Value::as_array).is_none()
+        || table.get("label").and_then(Value::as_str).is_none()
+    {
+        return Err(Failure::assert(
+            "table-types",
+            "table rows, values and label have the wrong type",
+        ));
+    }
+    expect_eq!(
+        "table-label",
+        table.get("label").and_then(Value::as_str).map(|s| s.is_empty()),
+        Some(true)
+    );
+    let ctx = reader_ops::plugin::context(&query_doc, 0, 3, &["pdf.query", "table.compute"]);
+    expect_keys(
+        "context-query-keys",
+        &ctx,
+        &["revision", "page", "width", "height", "query", "table"],
+    )?;
+    expect_eq!(
+        "context-query-words",
+        ctx.pointer("/query/words").and_then(Value::as_array).map(Vec::len),
+        Some(words.len())
+    );
+
+    let source = r#"const c = event.context;
+const context = c === null ? "none" : (c.query ? "query" : "no-query") + "/" + (c.lines ? "lines" : "no-lines");
+const text = event.text ? event.text : "blank";
+return { controls: [{ kind: "label", text: context + "|" + text }] }; "#;
+    let signature = "[contributes]\nsignature_styles = [\"tear-context\"]\n";
+    let rich = reader_ops::plugin::context(&query_doc, 0, 9, &["pdf.query", "page.text"]);
+    // Event context/text round-trip and redaction, checked through a real worker.
+    let none = effects_package(&["ui.surface"], "", source);
+    let frame = run_frame(
+        "context-none",
+        &none,
+        Event {
+            action: "open".into(),
+            context: rich.clone(),
+            text: "Ada".into(),
+            ..Event::default()
+        },
+    )?;
+    expect_eq!(
+        "context-none-label",
+        frame.controls.first().and_then(control_label),
+        Some("none|blank".to_owned())
+    );
+    let base = effects_package(&["ui.surface", "document.read"], "", source);
+    let frame = run_frame(
+        "context-base-label",
+        &base,
+        Event {
+            action: "open".into(),
+            context: rich.clone(),
+            text: "Ada".into(),
+            ..Event::default()
+        },
+    )?;
+    expect_eq!(
+        "context-base-label-value",
+        frame.controls.first().and_then(control_label),
+        Some("no-query/no-lines|blank".to_owned())
+    );
+    let query_pkg = effects_package(&["ui.surface", "document.read", "pdf.query"], "", source);
+    let frame = run_frame(
+        "context-query-label",
+        &query_pkg,
+        Event {
+            action: "open".into(),
+            context: rich.clone(),
+            text: "Ada".into(),
+            ..Event::default()
+        },
+    )?;
+    expect_eq!(
+        "context-query-label-value",
+        frame.controls.first().and_then(control_label),
+        Some("query/no-lines|blank".to_owned())
+    );
+    let text_pkg = effects_package(&["ui.surface", "document.read", "document.edit"], signature, source);
+    let frame = run_frame(
+        "context-text-label",
+        &text_pkg,
+        Event {
+            action: "open".into(),
+            context: rich.clone(),
+            text: "Ada".into(),
+            ..Event::default()
+        },
+    )?;
+    expect_eq!(
+        "context-text-label-value",
+        frame.controls.first().and_then(control_label),
+        Some("no-query/no-lines|Ada".to_owned())
+    );
+    let text_redacted = effects_package(&["ui.surface", "document.read", "document.edit"], "", source);
+    let frame = run_frame(
+        "context-text-redacted",
+        &text_redacted,
+        Event {
+            action: "open".into(),
+            context: rich,
+            text: "Ada".into(),
+            ..Event::default()
+        },
+    )?;
+    expect_eq!(
+        "context-text-redacted-label",
+        frame.controls.first().and_then(control_label),
+        Some("no-query/no-lines|blank".to_owned())
+    );
+    let mut inst = start_instance(&base, &full_caps(&base))?
+        .map_err(|fault| Failure::assert("context-invalid-start", format!("{fault:?}")))?;
+    let bad_context = Event {
+        action: "open".into(),
+        context: json!({ "bogus": 1 }),
+        ..Event::default()
+    };
+    expect_eq!(
+        "context-invalid-key",
+        inst.submit(bad_context).err(),
+        Some(Fault::Protocol)
+    );
+    let bad_page = Event {
+        action: "open".into(),
+        context: json!({ "page": 0 }),
+        ..Event::default()
+    };
+    expect_eq!(
+        "context-invalid-page",
+        inst.submit(bad_page).err(),
+        Some(Fault::Protocol)
+    );
+    let mut text_inst = start_instance(&text_pkg, &full_caps(&text_pkg))?
+        .map_err(|fault| Failure::assert("context-long-start", format!("{fault:?}")))?;
+    let long_text = Event {
+        action: "open".into(),
+        text: "x".repeat(reader_plugins::MAX_TEXT_BYTES + 1),
+        ..Event::default()
+    };
+    expect_eq!(
+        "context-long-text",
+        text_inst.submit(long_text).err(),
+        Some(Fault::Limit)
+    );
+    expect_eq!("context-cap-code", Capability::PdfQuery.code(), "pdf.query");
+    Ok(ApiReport::default())
+}
+
+fn effects_scenario() -> Result<ApiReport, Failure> {
+    let all_caps = [
+        "ui.surface",
+        "document.edit",
+        "page.overlay",
+        "vector.recipe",
+        "metadata.propose",
+        "links.resolve",
+        "export.image",
+        "ocr.request",
+        "page.shader",
+    ];
+    let source = r#"return {
+  effects: {
+    edits: [
+      { kind: "add_highlight", rect: [10, 20, 100, 12], text: "Marked", color: 16766784 },
+      { kind: "add_stamp", rect: [10, 40, 120, 24], text: "Reviewed" }
+    ],
+    overlays: [
+      { kind: "squiggle", rect: [20, 30, 80, 4], text: "check", color: 3104237 }
+    ],
+    vector: {
+      rect: [10, 10, 100, 60],
+      items: [
+        { path: [["M", 0, 0], ["L", 10, 10], ["Z"]], fill: 16711680 },
+        { text: "V", x: 4, y: 4, size: 8, fill: 1118481 }
+      ]
+    },
+    metadata: { title: "Proposal", author: "Tear" },
+    navigate: "1:1",
+    image: true,
+    ocr: true,
+    lens: 2
+  }
+};"#;
+    let package = effects_package(&all_caps, "", source);
+    let frame = run_frame("effects-valid", &package, event("open"))?;
+    let effects = frame.effects;
+    expect_eq!("effects-edits", effects.edits.len(), 2);
+    expect_eq!(
+        "effects-edit-kind",
+        effects.edits[0].get("kind").and_then(Value::as_str),
+        Some("add_highlight")
+    );
+    expect_eq!("effects-overlays", effects.overlays.len(), 1);
+    expect_eq!(
+        "effects-overlay-kind",
+        effects.overlays[0].get("kind").and_then(Value::as_str),
+        Some("squiggle")
+    );
+    expect_eq!("effects-vector", effects.vector.is_some(), true);
+    expect_eq!(
+        "effects-metadata",
+        effects
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("title"))
+            .and_then(Value::as_str),
+        Some("Proposal")
+    );
+    expect_eq!("effects-navigate", effects.navigate.as_deref(), Some("1:1"));
+    expect_eq!("effects-image", effects.image, true);
+    expect_eq!("effects-ocr", effects.ocr, true);
+    expect_eq!("effects-lens", effects.lens, Some(2));
+    let denied = [
+        (
+            "edit",
+            r#"return { effects: { edits: [{ kind: "add_highlight", rect: [1, 1, 10, 10] }] } };"#,
+        ),
+        (
+            "overlay",
+            r#"return { effects: { overlays: [{ kind: "crosshair", rect: [1, 1, 0, 0] }] } };"#,
+        ),
+        (
+            "vector",
+            r#"return { effects: { vector: { rect: [0, 0, 50, 50], items: [{ path: [["M", 0, 0], ["L", 1, 1]], fill: 0 }] } } };"#,
+        ),
+        ("metadata", r#"return { effects: { metadata: { title: "x" } } };"#),
+        ("navigate", r#"return { effects: { navigate: "1:1" } };"#),
+        ("image", r#"return { effects: { image: true } };"#),
+        ("ocr", r#"return { effects: { ocr: true } };"#),
+        ("lens", r#"return { effects: { lens: 1 } };"#),
+    ];
+    for (name, source) in denied {
+        let package = effects_package(&[], "", source);
+        run_fault(
+            &format!("effects-denied-{name}"),
+            &package,
+            event("open"),
+            Fault::Denied,
+        )?;
+    }
+    let malformed = [
+        ("unknown", &[] as &[&str], r#"return { effects: { bogus: true } };"#),
+        (
+            "edit-kind",
+            &["document.edit"][..],
+            r#"return { effects: { edits: [{ kind: "add_nope", rect: [1, 1, 10, 10] }] } };"#,
+        ),
+        (
+            "edit-rect",
+            &["document.edit"][..],
+            r#"return { effects: { edits: [{ kind: "add_highlight", rect: [1, 1, 0, 10] }] } };"#,
+        ),
+        (
+            "overlay-rect",
+            &["page.overlay"][..],
+            r#"return { effects: { overlays: [{ kind: "card", rect: [1, 1, -1, 10] }] } };"#,
+        ),
+        (
+            "vector-path",
+            &["vector.recipe"][..],
+            r#"return { effects: { vector: { rect: [0, 0, 50, 50], items: [{ path: [["M", 0, 0], ["X", 1, 1]], fill: 0 }] } } };"#,
+        ),
+        (
+            "metadata-key",
+            &["metadata.propose"][..],
+            r#"return { effects: { metadata: { "bad key": "x" } } };"#,
+        ),
+        (
+            "navigate-empty",
+            &["links.resolve"][..],
+            r#"return { effects: { navigate: "" } };"#,
+        ),
+    ];
+    for (name, caps, source) in malformed {
+        let package = effects_package(caps, "", source);
+        run_fault(
+            &format!("effects-malformed-{name}"),
+            &package,
+            event("open"),
+            Fault::Protocol,
+        )?;
+    }
+    let edits = (0..17)
+        .map(|_| "{ kind: \"add_highlight\", rect: [1, 1, 10, 10] }")
+        .collect::<Vec<_>>()
+        .join(", ");
+    let package = effects_package(
+        &["document.edit"],
+        "",
+        &format!("return {{ effects: {{ edits: [{edits}] }} }};"),
+    );
+    run_fault("effects-limit-edits", &package, event("open"), Fault::Limit)?;
+    let overlays = (0..33)
+        .map(|_| "{ kind: \"crosshair\", rect: [1, 1, 0, 0] }")
+        .collect::<Vec<_>>()
+        .join(", ");
+    let package = effects_package(
+        &["page.overlay"],
+        "",
+        &format!("return {{ effects: {{ overlays: [{overlays}] }} }};"),
+    );
+    run_fault("effects-limit-overlays", &package, event("open"), Fault::Limit)?;
+    let items = (0..65)
+        .map(|_| r#"{"path":[["M",0,0],["L",1,1]],"fill":1}"#)
+        .collect::<Vec<_>>()
+        .join(",");
+    let package = effects_package(
+        &["vector.recipe"],
+        "",
+        &format!("return {{ effects: {{ vector: {{ rect: [0, 0, 100, 100], items: [{items}] }} }} }};"),
+    );
+    run_fault("effects-limit-vector", &package, event("open"), Fault::Limit)?;
+    let keys = (0..33).map(|i| format!("k{i}: \"x\"")).collect::<Vec<_>>().join(",");
+    let package = effects_package(
+        &["metadata.propose"],
+        "",
+        &format!("return {{ effects: {{ metadata: {{{keys}}} }} }};"),
+    );
+    run_fault("effects-limit-metadata", &package, event("open"), Fault::Limit)?;
+    let package = effects_package(&["export.text"], "", r#"return { output: "exported" };"#);
+    let frame = run_frame("effects-export-text", &package, event("open"))?;
+    expect_eq!("effects-export-text-value", frame.output.as_deref(), Some("exported"));
+    let package = effects_package(&["output.text"], "", r#"return { output: "legacy" };"#);
+    let frame = run_frame("effects-legacy-text", &package, event("open"))?;
+    expect_eq!("effects-legacy-text-value", frame.output.as_deref(), Some("legacy"));
+    let literal = "y".repeat(5000);
+    let package = effects_package(&["export.text"], "", &format!(r#"return {{ output: "{literal}" }};"#));
+    let frame = run_frame("effects-long-text", &package, event("open"))?;
+    let text = check_output("effects-long-text", &frame.output)?;
+    expect_eq!("effects-long-text-len", text.len(), 5000);
+    Ok(ApiReport::default())
+}
+
+fn proposals_scenario() -> Result<ApiReport, Failure> {
+    use std::sync::Arc;
+    let source = r#"return {
+  effects: {
+    edits: [
+      { kind: "add_highlight", rect: [20, 30, 140, 18], text: "Marked", color: 16764096 },
+      { kind: "add_note", rect: [30, 90, 24, 24], text: "A note", color: 16761415 },
+      { kind: "add_callout", rect: [40, 140, 180, 36], text: "Callout", color: 2450411 },
+      { kind: "add_stamp", rect: [40, 200, 140, 32], text: "Reviewed", color: 2039895 }
+    ],
+    vector: {
+      rect: [40, 260, 160, 80],
+      items: [
+        { path: [["M", 0, 0], ["L", 80, 0], ["L", 80, 40], ["L", 0, 40], ["Z"]], fill: 16711680, stroke: 1118481, width: 1 },
+        { text: "Plot", x: 6, y: 8, size: 12, fill: 1118481 }
+      ]
+    },
+    metadata: { title: "Proposed title", author: "Tear author" }
+  }
+};"#;
+    let package = effects_package(&["document.edit", "vector.recipe", "metadata.propose"], "", source);
+    let frame = run_frame("proposal-frame", &package, event("open"))?;
+    let effects = frame.effects;
+    let bytes = common::pages_by_width(&[612]);
+    let doc = reader_core::Document::from_bytes(bytes.clone(), None)
+        .map_err(|e| Failure::assert("proposal-doc", e.to_string()))?;
+    let op = reader_ops::edit::plugin::apply(
+        &doc,
+        0,
+        &effects.edits,
+        effects.vector.as_ref(),
+        effects.metadata.as_ref(),
+    )
+    .map_err(|e| Failure::assert("proposal-apply", e))?;
+    let mut edit_doc = reader_ops::edit::open(Arc::new(reader_ops::Bytes::Owned(bytes.clone())), None, None)
+        .map_err(|e| Failure::assert("proposal-open", e.to_string()))?;
+    edit_doc
+        .apply(op)
+        .map_err(|e| Failure::assert("proposal-edit-apply", e.to_string()))?;
+    let list = annots::list(&edit_doc, 0).map_err(|e| Failure::assert("proposal-annots", e.to_string()))?;
+    let count = |subtype: &str| list.iter().filter(|a| a.subtype == subtype).count();
+    expect_eq!("proposal-highlight", count("Highlight"), 1);
+    expect_eq!("proposal-note", count("Text"), 1);
+    expect_eq!("proposal-callout", count("FreeText"), 1);
+    expect_eq!("proposal-stamp", count("Stamp"), 1);
+    let note = list
+        .iter()
+        .find(|a| a.subtype == "Text")
+        .and_then(|a| a.markup.as_ref())
+        .and_then(|m| m.contents.as_deref());
+    expect_eq!("proposal-note-text", note, Some("A note"));
+    let meta = reader_ops::edit::get_metadata(&edit_doc, false);
+    expect_eq!("proposal-title", meta.title.as_deref(), Some("Proposed title"));
+    expect_eq!("proposal-author", meta.author.as_deref(), Some("Tear author"));
+    expect_eq!("proposal-history", edit_doc.history().len(), 1);
+    let saved = edit_doc
+        .to_bytes(&reader_ops::edit::SaveOptions {
+            new_file: true,
+            ..Default::default()
+        })
+        .map_err(|e| Failure::assert("proposal-save", e.to_string()))?;
+    let reopened = reader_core::Document::from_bytes(saved, None)
+        .map_err(|e| Failure::assert("proposal-reopen", e.to_string()))?;
+    let query = reader_ops::query::page(&reopened, 0);
+    let words = query
+        .get("words")
+        .and_then(Value::as_array)
+        .map(|words| {
+            words
+                .iter()
+                .filter_map(|word| word.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    if !words.contains("Plot") {
+        return Err(Failure::assert(
+            "proposal-vector-text",
+            format!("vector text not found after save: {words:?}"),
+        ));
+    }
+    if query
+        .get("paths")
+        .and_then(Value::as_array)
+        .is_none_or(|paths| paths.is_empty())
+    {
+        return Err(Failure::assert(
+            "proposal-vector-path",
+            "vector path not found after save",
+        ));
+    }
+    edit_doc
+        .undo()
+        .map_err(|e| Failure::assert("proposal-undo", e.to_string()))?;
+    expect_eq!("proposal-undo-history", edit_doc.can_undo(), false);
+    let undone = annots::list(&edit_doc, 0).map_err(|e| Failure::assert("proposal-undo-annots", e.to_string()))?;
+    expect_eq!("proposal-undo-clean", undone.len(), 0);
+    let undone_meta = reader_ops::edit::get_metadata(&edit_doc, false);
+    expect_eq!("proposal-undo-title", undone_meta.title, None);
+    let wrapped = json!({ "changes": { "title": "Wrapped" } });
+    let op = reader_ops::edit::plugin::apply(&doc, 0, &[], None, Some(&wrapped))
+        .map_err(|e| Failure::assert("proposal-wrap", e))?;
+    let mut wrapped_doc = reader_ops::edit::open(Arc::new(reader_ops::Bytes::Owned(bytes.clone())), None, None)
+        .map_err(|e| Failure::assert("proposal-wrap-open", e.to_string()))?;
+    wrapped_doc
+        .apply(op)
+        .map_err(|e| Failure::assert("proposal-wrap-apply", e.to_string()))?;
+    expect_eq!(
+        "proposal-wrap-title",
+        reader_ops::edit::get_metadata(&wrapped_doc, false).title.as_deref(),
+        Some("Wrapped")
+    );
+    expect_eq!(
+        "proposal-empty",
+        reader_ops::edit::plugin::apply(&doc, 0, &[], None, None).is_err(),
+        true
+    );
+    expect_eq!(
+        "proposal-bad-page",
+        reader_ops::edit::plugin::apply(&doc, 1, &effects.edits, None, None).is_err(),
+        true
+    );
+    expect_eq!(
+        "proposal-outside-edit",
+        reader_ops::edit::plugin::apply(
+            &doc,
+            0,
+            &[json!({"kind": "add_highlight", "rect": [600, 10, 40, 12]})],
+            None,
+            None
+        )
+        .is_err(),
+        true
+    );
+    expect_eq!(
+        "proposal-stamp-text",
+        reader_ops::edit::plugin::apply(
+            &doc,
+            0,
+            &[json!({"kind": "add_stamp", "rect": [10, 10, 100, 24]})],
+            None,
+            None
+        )
+        .is_err(),
+        true
+    );
+    expect_eq!(
+        "proposal-bad-metadata",
+        reader_ops::edit::plugin::apply(&doc, 0, &[], None, Some(&json!({"bogus": "x"}))).is_err(),
+        true
+    );
+    let recipe = json!({
+        "rect": [10, 10, 100, 60],
+        "items": [
+            { "path": [["M", 0, 0], ["L", 20, 20]], "stroke": 255, "width": 2 },
+            { "text": "V", "x": 4, "y": 4, "size": 8, "fill": 0 }
+        ]
+    });
+    expect_eq!(
+        "proposal-recipe-ok",
+        reader_ops::edit::recipe::stamp(&doc, 0, &recipe).is_ok(),
+        true
+    );
+    expect_eq!(
+        "proposal-recipe-page",
+        reader_ops::edit::recipe::stamp(&doc, 1, &recipe).is_err(),
+        true
+    );
+    let outside_rect = json!({
+        "rect": [600, 10, 100, 60],
+        "items": [{ "path": [["M", 0, 0], ["L", 20, 20]], "fill": 0 }]
+    });
+    expect_eq!(
+        "proposal-recipe-outside-page",
+        reader_ops::edit::recipe::stamp(&doc, 0, &outside_rect).is_err(),
+        true
+    );
+    let outside_local = json!({
+        "rect": [10, 10, 100, 60],
+        "items": [{ "path": [["M", 0, 0], ["L", 200, 10]], "fill": 0 }]
+    });
+    expect_eq!(
+        "proposal-recipe-outside-local",
+        reader_ops::edit::recipe::stamp(&doc, 0, &outside_local).is_err(),
+        true
+    );
+    let empty_items = json!({ "rect": [10, 10, 100, 60], "items": [] });
+    expect_eq!(
+        "proposal-recipe-empty",
+        reader_ops::edit::recipe::stamp(&doc, 0, &empty_items).is_err(),
+        true
+    );
+    let empty_text = json!({
+        "rect": [10, 10, 100, 60],
+        "items": [{ "text": "", "x": 0, "y": 0, "size": 8, "fill": 0 }]
+    });
+    expect_eq!(
+        "proposal-recipe-text",
+        reader_ops::edit::recipe::stamp(&doc, 0, &empty_text).is_err(),
+        true
+    );
+    Ok(ApiReport::default())
+}
+
 fn schema_scenario(kind: ApiKind) -> ApiReport {
     let mut report = ApiReport::default();
     match kind {
@@ -714,9 +1946,15 @@ selection_actions = ["quote-selection"]
     report
 }
 
-fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
+fn api_scenario(kind: ApiKind, bug: bool, ctx: &HostCtx) -> Result<ApiReport, Failure> {
     let mut report = ApiReport::default();
     match kind {
+        ApiKind::Capabilities => return capabilities_scenario(),
+        ApiKind::Assets => return assets_scenario(ctx),
+        ApiKind::Bundled => return bundled_scenario(),
+        ApiKind::Context => return context_scenario(),
+        ApiKind::Effects => return effects_scenario(),
+        ApiKind::Proposals => return proposals_scenario(),
         ApiKind::RejectCamel
         | ApiKind::RejectUnknown
         | ApiKind::RejectDuplicate
@@ -742,6 +1980,7 @@ fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
                 values: BTreeMap::from([("tag".into(), 2.0)]),
                 strokes: vec![vec![[0.2, 0.3], [0.4, 0.5], [0.6, 0.7]]],
                 document: document(),
+                ..Event::default()
             };
             match submit_wait(&mut inst, draw)? {
                 Ok(frame) => report.frames.push(snapshot_frame(&frame)),
@@ -790,6 +2029,7 @@ fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
                 values: BTreeMap::new(),
                 strokes: vec![vec![[0.2, 0.3], [0.3, 0.4]]],
                 document: document(),
+                ..Event::default()
             };
             if let Err(fault) = inst.submit(first) {
                 report.faults.push(fault);
@@ -801,6 +2041,7 @@ fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
                         values: BTreeMap::new(),
                         strokes: vec![vec![[0.15, 0.25], [0.45, 0.55], [0.75, 0.35]]],
                         document: document(),
+                        ..Event::default()
                     }
                 } else {
                     Event {
@@ -808,6 +2049,7 @@ fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
                         values: BTreeMap::new(),
                         strokes: Vec::new(),
                         document: document(),
+                        ..Event::default()
                     }
                 };
                 if let Err(fault) = inst.submit(queued) {
@@ -973,6 +2215,7 @@ fn api_scenario(kind: ApiKind, bug: bool) -> Result<ApiReport, Failure> {
                 values: BTreeMap::new(),
                 strokes: vec![vec![[0.25, 0.35], [0.55, 0.65]]],
                 document: document(),
+                ..Event::default()
             };
             if let Err(fault) = first.submit(draw) {
                 report.faults.push(fault);
@@ -1014,7 +2257,7 @@ impl Host for ApiHost {
         let Action::Api { kind } = action else {
             return Err(Failure::assert("api-host", "an app action reached the API host"));
         };
-        Ok(Reply::Api(api_scenario(kind, ctx.bug.as_deref() == Some(BUG))?))
+        Ok(Reply::Api(api_scenario(kind, ctx.bug.as_deref() == Some(BUG), ctx)?))
     }
 }
 
@@ -1034,7 +2277,7 @@ struct AppRunner {
 }
 
 impl AppRunner {
-    fn start(dir: PathBuf, bug: bool) -> Result<Self, Failure> {
+    fn start(dir: PathBuf, bug: bool, setup: fn(&mut Rt) -> Result<(), String>) -> Result<Self, Failure> {
         let pdf = dir.join("blank.pdf");
         std::fs::write(&pdf, common::pages_by_width(&[612]))
             .map_err(|e| Failure::assert("plugins/fixture", e.to_string()))?;
@@ -1042,7 +2285,7 @@ impl AppRunner {
         let (ready, built) = channel();
         let join = std::thread::Builder::new()
             .name("plugins-app".into())
-            .spawn(move || owner(pdf, rx, ready))
+            .spawn(move || owner(pdf, rx, ready, setup))
             .map_err(|e| Failure::assert("plugins-app/thread", e.to_string()))?;
         built
             .recv()
@@ -1084,7 +2327,7 @@ impl Drop for AppRunner {
     }
 }
 
-fn owner(pdf: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), String>>) {
+fn owner(pdf: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), String>>, setup: fn(&mut Rt) -> Result<(), String>) {
     reader_desktop::init_headless_process();
     let built: Result<Rt, String> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Rt, String> {
         let app = reader_desktop::build_headless_app(WINDOW);
@@ -1092,7 +2335,7 @@ fn owner(pdf: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), String>>) {
         rt.frame(FRAME);
         rt.state.open_path(pdf);
         wait_document(&mut rt)?;
-        install_fixtures(&mut rt)?;
+        setup(&mut rt)?;
         Ok(rt)
     }))
     .unwrap_or_else(|_| Err("panic starting app".into()));
@@ -1145,6 +2388,11 @@ fn wait_document(rt: &mut Rt) -> Result<(), String> {
 }
 
 fn install_fixtures(rt: &mut Rt) -> Result<(), String> {
+    // Keep the two signature fixtures (Liquid ink and Inspector) at their stable slots and
+    // replace the extra bundled tools with this suite's six fixture packages. The extra bundled
+    // tools are driven by the API suite's bundled scenario instead, so the eight installed slots
+    // this app models stay full.
+    rt.state.plugins.entries.truncate(2);
     let packages = [
         probe_package(),
         faults_package(),
@@ -1168,12 +2416,19 @@ fn install_fixtures(rt: &mut Rt) -> Result<(), String> {
 fn settle_plugins(rt: &mut Rt) -> Result<(), String> {
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        if !rt.state.plugins.entries.iter().any(|e| e.busy()) {
+        let busy = rt.state.plugins.entries.iter().any(|e| e.busy());
+        // A document reader waits for its capability-filtered sample before it runs open, so
+        // an enabled reader with no frame yet is still settling.
+        let waiting_reads = rt.state.plugins.entries.iter().any(|e| {
+            e.enabled && e.fault.is_none() && e.frame.is_none() && e.package.manifest.has(Capability::DocumentRead)
+        });
+        if !busy && !waiting_reads {
             return Ok(());
         }
         if Instant::now() >= deadline {
             return Err("plugin worker did not settle".into());
         }
+        rt.invalidate();
         rt.frame(FRAME);
         std::thread::yield_now();
     }
@@ -1424,7 +2679,7 @@ impl Host for AppHost {
 
     fn open(&self, ctx: &HostCtx) -> Result<AppRunner, Failure> {
         let dir = common::trial_dir(ctx, "plugins")?;
-        AppRunner::start(dir, ctx.bug.as_deref() == Some(BUG))
+        AppRunner::start(dir, ctx.bug.as_deref() == Some(BUG), install_fixtures)
     }
 
     fn act(&self, app: &mut AppRunner, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -1594,10 +2849,14 @@ fn check_output(name: &str, output: &Option<String>) -> Result<String, Failure> 
     let Some(text) = output else {
         return Err(Failure::assert(format!("{name}-present"), "missing output"));
     };
-    if text.is_empty() || text.len() > 4096 {
+    if text.is_empty() || text.len() > reader_plugins::MAX_OUTPUT_BYTES {
         return Err(Failure::assert(
             format!("{name}-bounded"),
-            format!("output length {} is outside 1..=4096", text.len()),
+            format!(
+                "output length {} is outside 1..={}",
+                text.len(),
+                reader_plugins::MAX_OUTPUT_BYTES
+            ),
         ));
     }
     if text.chars().any(forbidden_text_char) {
@@ -1931,6 +3190,12 @@ fn check_api(kind: ApiKind, report: &ApiReport) -> Result<(), Failure> {
         ApiKind::DenyOutput => single_fault("api-deny-output", report, Fault::Denied, false)?,
         ApiKind::BadOutputType => single_fault("api-bad-output-type", report, Fault::Protocol, false)?,
         ApiKind::OversizeOutput => single_fault("api-oversize-output", report, Fault::Limit, false)?,
+        ApiKind::Capabilities
+        | ApiKind::Assets
+        | ApiKind::Bundled
+        | ApiKind::Context
+        | ApiKind::Effects
+        | ApiKind::Proposals => {}
     }
     Ok(())
 }
@@ -2073,6 +3338,12 @@ impl Test for Plugins {
             ApiKind::DenyOutput,
             ApiKind::BadOutputType,
             ApiKind::OversizeOutput,
+            ApiKind::Capabilities,
+            ApiKind::Assets,
+            ApiKind::Bundled,
+            ApiKind::Context,
+            ApiKind::Effects,
+            ApiKind::Proposals,
         ] {
             let weight = if kind == ApiKind::Inspector { 2 } else { 1 };
             out.push(Choice::exact(Action::Api { kind }).weight(weight));
@@ -2309,6 +3580,431 @@ impl Test for Plugins {
     }
 }
 
+const FLOW_PROPOSAL: usize = 0;
+const FLOW_OVERLAY: usize = 1;
+const FLOW_DENIED: usize = 2;
+
+fn flow_proposal_package() -> Package {
+    let manifest = r#"api_version = 1
+id = "tear-proposal"
+name = "Tear proposal"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "document.edit", "ui.surface", "vector.recipe", "metadata.propose"]
+
+[contributes]
+panels = ["proposal"]
+"#;
+    let source = r#"const c = event.context;
+const page = c ? c.page : 0;
+return {
+  controls: [{ kind: "label", text: "Proposal page " + page }],
+  effects: {
+    edits: [{ kind: "add_highlight", rect: [20, 30, 140, 18], text: "Marked", color: 0xf0c419 }],
+    vector: {
+      rect: [40, 80, 120, 60],
+      items: [
+        { path: [["M", 0, 0], ["L", 60, 0], ["L", 60, 30], ["L", 0, 30], ["Z"]], fill: 0x2f6fed },
+        { text: "Lab", x: 4, y: 4, size: 10, fill: 0x111111 }
+      ]
+    },
+    metadata: { title: "Proposed title" }
+  }
+};"#;
+    Package::new(manifest, source, None).expect("flow proposal package")
+}
+
+fn flow_overlay_package() -> Package {
+    let manifest = r#"api_version = 1
+id = "tear-overlay"
+name = "Tear overlay"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "document.edit", "ui.surface", "page.overlay"]
+
+[contributes]
+panels = ["overlay"]
+"#;
+    let source = r#"const c = event.context;
+const page = c ? c.page : 0;
+return {
+  controls: [{ kind: "label", text: "Overlay page " + page }],
+  effects: {
+    overlays: [{ kind: "card", rect: [100, 100, 300, 260], text: "Click me", color: 0x2f6fed }],
+    edits: [{ kind: "add_note", rect: [30, 90, 24, 24], text: "Overlay note", color: 0x2f6fed }]
+  }
+};"#;
+    Package::new(manifest, source, None).expect("flow overlay package")
+}
+
+fn flow_denied_package() -> Package {
+    let manifest = r#"api_version = 1
+id = "tear-denied"
+name = "Tear denied"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["ui.surface", "document.edit"]
+"#;
+    let source = r#"return {
+  effects: { overlays: [{ kind: "card", rect: [10, 10, 50, 30], text: "Denied", color: 0x2f6fed }] }
+};"#;
+    Package::new(manifest, source, None).expect("flow denied package")
+}
+
+fn install_flow_fixtures(rt: &mut Rt) -> Result<(), String> {
+    rt.state.plugins.entries.truncate(0);
+    for package in [flow_proposal_package(), flow_overlay_package(), flow_denied_package()] {
+        hp::install(&mut rt.state, Ok(package));
+        if rt.state.plugins.error.is_some() {
+            return Err("flow fixture package was rejected".into());
+        }
+    }
+    if rt.state.plugins.entries.len() != 3 {
+        return Err(format!(
+            "expected 3 flow entries, got {}",
+            rt.state.plugins.entries.len()
+        ));
+    }
+    Ok(())
+}
+
+fn settle_flow(rt: &mut Rt, idx: usize) -> Result<(), String> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match rt.state.plugins.entries.get(idx) {
+            None => return Err("missing flow entry".into()),
+            Some(entry) if entry.fault.is_some() => {
+                return Err(format!("flow plugin faulted: {:?}", entry.fault));
+            }
+            Some(entry) if entry.enabled && !entry.busy() && entry.frame.is_some() => {
+                rt.invalidate();
+                rt.frame(FRAME);
+                return Ok(());
+            }
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return Err("flow plugin did not settle".into());
+        }
+        rt.invalidate();
+        rt.frame(FRAME);
+        std::thread::yield_now();
+    }
+}
+
+fn flow_label(rt: &Rt, idx: usize) -> Option<String> {
+    rt.state
+        .plugins
+        .entries
+        .get(idx)?
+        .frame
+        .as_ref()?
+        .controls
+        .iter()
+        .find_map(control_label)
+}
+
+fn annotations(rt: &Rt) -> Result<Vec<(String, Option<String>)>, String> {
+    let tab = rt.state.tab().ok_or("no tab")?;
+    let editor = tab.edit.editor.as_ref().ok_or("no editor")?;
+    let list = annots::list(&editor.doc, 0).map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|a| (a.subtype, a.markup.and_then(|m| m.contents)))
+        .collect())
+}
+
+fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
+    match action {
+        FlowAction::EnableProposal => {
+            hp::enable(&mut rt.state, FLOW_PROPOSAL);
+            settle_flow(rt, FLOW_PROPOSAL)?;
+            let entry = rt
+                .state
+                .plugins
+                .entries
+                .get(FLOW_PROPOSAL)
+                .ok_or("missing proposal entry")?;
+            if !entry.enabled || entry.fault.is_some() {
+                return Err("proposal did not enable".into());
+            }
+            let label = flow_label(rt, FLOW_PROPOSAL);
+            if label.as_deref() != Some("Proposal page 1") {
+                return Err(format!("proposal context label was {label:?}, expected page 1"));
+            }
+            let effects = &entry.frame.as_ref().ok_or("proposal frame missing")?.effects;
+            if effects.edits.len() != 1 || effects.vector.is_none() || effects.metadata.is_none() {
+                return Err("proposal frame did not carry edits, vector and metadata".into());
+            }
+        }
+        FlowAction::ApplyProposal => {
+            settle_flow(rt, FLOW_PROPOSAL)?;
+            rt.update(|s, tx| reader_desktop::settings::open_at(s, "plugins", tx));
+            rt.invalidate();
+            rt.frame(FRAME);
+            let key = "plugin-effects-tear-proposal-apply";
+            if rt.find(key).is_none() {
+                return Err("proposal Apply changes control was not rendered".into());
+            }
+            rt.try_click(key).map_err(|e| e.to_string())?;
+            rt.frame(FRAME);
+            let list = annotations(rt)?;
+            let highlights = list
+                .iter()
+                .filter(|(subtype, _)| subtype.as_str() == "Highlight")
+                .count();
+            if highlights != 1 || list.len() != 1 {
+                return Err(format!("expected one proposed highlight, got {list:?}"));
+            }
+            let tab = rt.state.tab().ok_or("no tab")?;
+            let editor = tab.edit.editor.as_ref().ok_or("no editor")?;
+            let meta = reader_ops::edit::get_metadata(&editor.doc, false);
+            if meta.title.as_deref() != Some("Proposed title") {
+                return Err(format!("proposal metadata title was {:?}", meta.title));
+            }
+            if editor.doc.history().len() != 1 {
+                return Err("proposal did not apply as one undo step".into());
+            }
+            let entry = rt
+                .state
+                .plugins
+                .entries
+                .get(FLOW_PROPOSAL)
+                .ok_or("missing proposal entry")?;
+            let effects = &entry.frame.as_ref().ok_or("proposal frame missing")?.effects;
+            if !effects.edits.is_empty() || effects.vector.is_some() || effects.metadata.is_some() {
+                return Err("proposal effects were not cleared after apply".into());
+            }
+        }
+        FlowAction::UndoProposal => {
+            reader_desktop::settings::close(&mut rt.state);
+            reader_desktop::edit::undo(&mut rt.state);
+            rt.invalidate();
+            rt.frame(FRAME);
+            let list = annotations(rt)?;
+            if !list.is_empty() {
+                return Err(format!("undo left annotations {list:?}"));
+            }
+            let tab = rt.state.tab().ok_or("no tab")?;
+            if let Some(editor) = &tab.edit.editor {
+                let meta = reader_ops::edit::get_metadata(&editor.doc, false);
+                if meta.title.is_some() {
+                    return Err(format!("undo left metadata title {:?}", meta.title));
+                }
+                if editor.doc.can_undo() {
+                    return Err("undo left the proposal in history".into());
+                }
+            }
+        }
+        FlowAction::EnableDenied => {
+            hp::enable(&mut rt.state, FLOW_DENIED);
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                match rt.state.plugins.entries.get(FLOW_DENIED) {
+                    Some(entry) if entry.fault == Some(Fault::Denied) && !entry.enabled => break,
+                    Some(entry) if entry.fault.is_some() => {
+                        return Err(format!("denied plugin fault was {:?}", entry.fault));
+                    }
+                    Some(entry) if entry.enabled && !entry.busy() && entry.frame.is_some() => {
+                        return Err("a plugin without page.overlay delivered overlays".into());
+                    }
+                    _ => {}
+                }
+                if Instant::now() >= deadline {
+                    return Err("denied plugin did not settle".into());
+                }
+                rt.invalidate();
+                rt.frame(FRAME);
+                std::thread::yield_now();
+            }
+        }
+        FlowAction::EnableOverlay => {
+            reader_desktop::settings::close(&mut rt.state);
+            hp::enable(&mut rt.state, FLOW_OVERLAY);
+            settle_flow(rt, FLOW_OVERLAY)?;
+            let entry = rt
+                .state
+                .plugins
+                .entries
+                .get(FLOW_OVERLAY)
+                .ok_or("missing overlay entry")?;
+            if !entry.enabled || entry.fault.is_some() {
+                return Err("overlay did not enable".into());
+            }
+            let label = flow_label(rt, FLOW_OVERLAY);
+            if label.as_deref() != Some("Overlay page 1") {
+                return Err(format!("overlay context label was {label:?}, expected page 1"));
+            }
+            let effects = &entry.frame.as_ref().ok_or("overlay frame missing")?.effects;
+            if effects.overlays.len() != 1 || effects.edits.len() != 1 {
+                return Err("overlay frame did not carry its overlay and edit".into());
+            }
+            rt.invalidate();
+            rt.frame(FRAME);
+            if rt.find("plugin-overlay-1-0").is_none() {
+                return Err("overlay element was not painted on the page".into());
+            }
+        }
+        FlowAction::ClickOverlay => {
+            settle_flow(rt, FLOW_OVERLAY)?;
+            rt.invalidate();
+            rt.frame(FRAME);
+            if rt.find("page-0").is_none() {
+                return Err("page was not visible for the overlay click".into());
+            }
+            rt.try_click("page-0").map_err(|e| e.to_string())?;
+            rt.frame(FRAME);
+            let list = annotations(rt)?;
+            let notes = list
+                .iter()
+                .filter(|(subtype, text)| subtype.as_str() == "Text" && text.as_deref() == Some("Overlay note"))
+                .count();
+            if notes != 1 {
+                return Err(format!("overlay click did not apply its note: {list:?}"));
+            }
+            let entry = rt
+                .state
+                .plugins
+                .entries
+                .get(FLOW_OVERLAY)
+                .ok_or("missing overlay entry")?;
+            let effects = &entry.frame.as_ref().ok_or("overlay frame missing")?.effects;
+            if !effects.overlays.is_empty() || !effects.edits.is_empty() {
+                return Err("overlay effects were not cleared after click".into());
+            }
+            rt.invalidate();
+            rt.frame(FRAME);
+            if rt.find("plugin-overlay-1-0").is_some() {
+                return Err("overlay remained painted after click".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum FlowAction {
+    EnableProposal,
+    ApplyProposal,
+    UndoProposal,
+    EnableOverlay,
+    ClickOverlay,
+    EnableDenied,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct FlowModel {
+    enabled_proposal: bool,
+    applied: bool,
+    undone: bool,
+    enabled_overlay: bool,
+    clicked: bool,
+    denied: bool,
+}
+
+impl FlowModel {
+    fn next(&self) -> Option<FlowAction> {
+        if !self.enabled_proposal {
+            Some(FlowAction::EnableProposal)
+        } else if !self.applied {
+            Some(FlowAction::ApplyProposal)
+        } else if !self.undone {
+            Some(FlowAction::UndoProposal)
+        } else if !self.enabled_overlay {
+            Some(FlowAction::EnableOverlay)
+        } else if !self.clicked {
+            Some(FlowAction::ClickOverlay)
+        } else if !self.denied {
+            Some(FlowAction::EnableDenied)
+        } else {
+            None
+        }
+    }
+}
+
+struct FlowHost;
+
+impl Host for FlowHost {
+    type App = AppRunner;
+    type Action = FlowAction;
+    type Reply = Reply;
+    type Snap = ();
+
+    fn open(&self, ctx: &HostCtx) -> Result<AppRunner, Failure> {
+        let dir = common::trial_dir(ctx, "plugins-flow")?;
+        AppRunner::start(dir, false, install_flow_fixtures)
+    }
+
+    fn act(&self, app: &mut AppRunner, action: FlowAction, _ctx: &HostCtx) -> Result<Reply, Failure> {
+        app.run(move |rt| {
+            apply_flow_action(rt, action)?;
+            Ok(Reply::Ack)
+        })
+        .map_err(|e| Failure::assert("plugins-flow", e))
+    }
+
+    fn observe(&self, _app: &AppRunner, _ctx: &HostCtx) -> Option<()> {
+        Some(())
+    }
+}
+
+struct PluginsFlow;
+
+impl Test for PluginsFlow {
+    type State = FlowModel;
+    type Action = FlowAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "plugins-flow".into(),
+            description: Some(
+                "Desktop plugin proposals and overlays end to end: context-gated proposal, explicit Apply changes button with undo, painted overlay clicked through delivery"
+                    .into(),
+            ),
+            max_steps: Some(8),
+            ..Default::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("plugins-flow", FlowHost)
+    }
+
+    fn state(&self) -> FlowModel {
+        FlowModel::default()
+    }
+
+    fn choices(&self, w: &World<'_, FlowModel>) -> Vec<Choice<FlowAction>> {
+        w.state
+            .next()
+            .map(|action| vec![Choice::exact(action)])
+            .unwrap_or_default()
+    }
+
+    fn act(&self, w: &mut World<'_, FlowModel>, action: FlowAction) -> Result<(), Failure> {
+        let model = &mut *w.state;
+        match action {
+            FlowAction::EnableProposal => model.enabled_proposal = true,
+            FlowAction::ApplyProposal => model.applied = true,
+            FlowAction::UndoProposal => model.undone = true,
+            FlowAction::EnableOverlay => model.enabled_overlay = true,
+            FlowAction::ClickOverlay => model.clicked = true,
+            FlowAction::EnableDenied => model.denied = true,
+        }
+        w.send("plugins-flow", action);
+        Ok(())
+    }
+
+    fn reply(&self, _w: &mut World<'_, FlowModel>, _sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let reply: Reply =
+            serde_json::from_value(reply).map_err(|e| Failure::assert("plugins-flow-reply", e.to_string()))?;
+        if !matches!(reply, Reply::Ack) {
+            return Err(Failure::assert("plugins-flow-ack", "expected an acknowledgement"));
+        }
+        Ok(())
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(Plugins)]
+    vec![Box::new(Plugins), Box::new(PluginsFlow)]
 }

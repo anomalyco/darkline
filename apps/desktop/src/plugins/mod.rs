@@ -3,7 +3,10 @@
 
 mod actions;
 mod controls;
+mod delivery;
 mod import;
+pub(crate) mod overlay;
+mod reads;
 pub(crate) mod settings;
 mod store;
 
@@ -27,7 +30,7 @@ const MAX_INSTALLED: usize = 8;
 // A callback may outlive the tree it was built for. Neither the vector slot nor a package
 // id distinguishes a removed and re-imported tool from the one whose permissions were shown.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Target(u64);
+pub(crate) struct Target(u64);
 
 impl Target {
     fn fresh() -> Self {
@@ -35,7 +38,7 @@ impl Target {
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
-    fn new(entry: &Entry) -> Self {
+    pub(crate) fn new(entry: &Entry) -> Self {
         entry.target
     }
 
@@ -59,6 +62,8 @@ pub struct Entry {
     instance: Option<Instance>,
     storage: Storage,
     document: Option<DocumentKey>,
+    seen: Option<(Option<DocumentKey>, u64, Option<Snapshot>)>,
+    pub(super) context: serde_json::Value,
 }
 
 impl Entry {
@@ -78,6 +83,8 @@ impl Entry {
             instance: None,
             storage: Storage::new(),
             document: None,
+            seen: None,
+            context: serde_json::Value::Null,
         }
     }
 
@@ -92,9 +99,25 @@ impl Entry {
         self.instance = None;
         self.frame = None;
         self.pixels = None;
+        self.context = serde_json::Value::Null;
         self.document = None;
         self.strokes.clear();
         self.values.clear();
+    }
+
+    // Drop pending work and anything shown for the previous snapshot, without retiring the
+    // plugin's identity or its stored data. In-flight frames must not survive a revision change.
+    // Context is dropped only when its document, revision or page key changed; a same-key
+    // snapshot update (title, selection) reuses the sampled context.
+    fn stale(&mut self, clear_context: bool) {
+        self.ticket = None;
+        self.serial = self.serial.wrapping_add(1);
+        self.instance = None;
+        self.frame = None;
+        self.pixels = None;
+        if clear_context {
+            self.context = serde_json::Value::Null;
+        }
     }
 
     fn quarantine(&mut self, fault: Fault) {
@@ -118,6 +141,8 @@ impl Entry {
             values: self.values.clone(),
             strokes: self.strokes.clone(),
             document: snapshot,
+            context: self.context.clone(),
+            text: String::new(),
         })
     }
 }
@@ -128,11 +153,12 @@ pub struct State {
     active: Option<Action>,
     save: actions::Save,
     import: import::Import,
+    reads: reads::State,
     store: store::Store,
     started: bool,
     dirty: bool,
     cursor: usize,
-    selection: Option<(u64, reader_core::Selection, String)>,
+    selection: Option<(SelectionKey, reader_core::Selection, String)>,
 }
 
 impl Default for State {
@@ -143,6 +169,7 @@ impl Default for State {
             active: None,
             save: Default::default(),
             import: Default::default(),
+            reads: Default::default(),
             store: Default::default(),
             started: false,
             dirty: false,
@@ -171,13 +198,23 @@ pub fn install(s: &mut App, package: Result<Package, Fault>) {
 }
 
 pub fn enable(s: &mut App, i: usize) {
+    let doc = current(s);
+    let rev = revision(s);
+    let view = snapshot(s, false);
+    let seen = Some((doc, rev, view.clone()));
     let Some(entry) = s.plugins.entries.get_mut(i) else {
         return;
     };
+    let sampled = needs_context(&entry.package.manifest) && view.is_some();
     entry.reset();
     entry.enabled = true;
     entry.fault = None;
-    run(s, i, "open");
+    entry.document = doc;
+    entry.seen = seen;
+    reads::refresh(s, i);
+    if !sampled {
+        run(s, i, "open");
+    }
 }
 
 pub fn disable(s: &mut App, i: usize) {
@@ -195,15 +232,34 @@ pub fn reload(s: &mut App, i: usize) {
 }
 
 pub fn remove(s: &mut App, i: usize) {
-    if (2..s.plugins.entries.len()).contains(&i) {
+    let Some(entry) = s.plugins.entries.get(i) else {
+        return;
+    };
+    if !reader_plugins::is_bundled(entry.package.manifest.id.as_str()) {
         s.plugins.entries.remove(i);
         s.plugins.dirty = true;
     }
 }
 
+/// Capabilities that receive a host-sampled event context. The legacy document snapshot
+/// remains limited to document.read; scoped read grants get only their own context fields.
+pub(super) fn needs_context(manifest: &reader_plugins::Manifest) -> bool {
+    manifest.has(Capability::DocumentRead)
+        || manifest.has(Capability::AnnotationsRead)
+        || manifest.has(Capability::OutlineRead)
+        || manifest.has(Capability::PageText)
+        || manifest.has(Capability::LinksResolve)
+        || manifest.has(Capability::PagePreview)
+        || manifest.has(Capability::PdfQuery)
+        || manifest.has(Capability::TableCompute)
+}
+
 // An edit replaces the preview document, not the open document. Use the underlying
 // document plus the tab so a reload revokes pending results but undo and redo do not.
 type DocumentKey = (u64, u64);
+
+// A selection also belongs to one edit revision: it is revoked by every change, undo and save.
+type SelectionKey = (u64, u64, u64);
 
 fn current(s: &App) -> Option<DocumentKey> {
     let tab = s.tab()?;
@@ -214,18 +270,39 @@ fn current(s: &App) -> Option<DocumentKey> {
     ))
 }
 
+fn revision(s: &App) -> u64 {
+    s.tab().map_or(0, |tab| tab.edit.rev())
+}
+
+fn selection_key(s: &App) -> Option<SelectionKey> {
+    let (tab, doc) = current(s)?;
+    Some((tab, doc, revision(s)))
+}
+
+pub(crate) fn lens(s: &App) -> Option<(&Package, u8)> {
+    s.plugins.entries.iter().find_map(|entry| {
+        if !entry.enabled || entry.fault.is_some() || !entry.package.manifest.has(Capability::PageShader) {
+            return None;
+        }
+        let lens = entry.frame.as_ref()?.effects.lens?;
+        (lens != 0).then_some((&entry.package, lens))
+    })
+}
+
 // Take a bounded excerpt from the page already in hand at pointer-up, never initiate extraction
 // (a selection can include a whole book). Recheck both its document and range on delivery.
 pub(crate) fn selection(s: &mut App, page: &reader_core::TextPage) {
-    s.plugins.selection = s.tab().and_then(|t| {
-        let sel = t.view.selection?;
+    let key = selection_key(s);
+    s.plugins.selection = key.and_then(|key| {
+        let tab = s.tab()?;
+        let sel = tab.view.selection?;
         let (a, b) = sel.range();
         if a.page != page.page || b.page != page.page {
             return None;
         }
         let end = b.index.min(page.chars.len()).min(a.index.saturating_add(256));
         let text = page.chars.get(a.index..end)?.iter().map(|c| c.c).collect::<String>();
-        Some((t.doc.as_ref()?.id(), sel, clean(&text, 1024)))
+        Some((key, sel, clean(&text, 1024)))
     });
 }
 
@@ -249,11 +326,16 @@ fn snapshot(s: &App, selection_action: bool) -> Option<Snapshot> {
         view.current_page(view.viewport)
     };
     let size = view.layout.sizes.get(page)?;
+    let key = (
+        tab.id,
+        tab.edit.editor.as_ref().map_or_else(|| doc.id(), |ed| ed.base.id()),
+        tab.edit.rev(),
+    );
     let selection = s
         .plugins
         .selection
         .as_ref()
-        .filter(|(id, sel, _)| doc.id() == *id && view.selection == Some(*sel))
+        .filter(|(k, sel, _)| key == *k && view.selection == Some(*sel))
         .map(|(_, _, text)| text.clone())
         .unwrap_or_default();
     Some(Snapshot {
@@ -289,7 +371,7 @@ pub fn run(s: &mut App, i: usize, action: &str) {
         })
         .flatten();
     let entry = &mut s.plugins.entries[i];
-    if entry.instance.is_some() && entry.document != doc {
+    if (entry.instance.is_some() || entry.document.is_some()) && entry.document != doc {
         entry.reset();
     }
     entry.serial = entry.serial.wrapping_add(1);
@@ -390,16 +472,18 @@ impl State {
                 self.entries.push(Entry::new(package));
                 self.entries.last_mut().unwrap()
             };
-            if entry.package.manifest.has(Capability::StorageLocal) {
-                entry.storage = storage;
-            }
+            entry.storage = if entry.package.manifest.has(Capability::StorageLocal) {
+                storage
+            } else {
+                Storage::new()
+            };
         }
     }
 
     fn receive(&mut self, doc: Option<DocumentKey>) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
-            if entry.instance.is_some() && entry.document != doc {
+            if (entry.instance.is_some() || entry.enabled) && entry.document != doc {
                 entry.reset();
                 entry.reopen = entry.enabled;
                 changed = true;
@@ -416,6 +500,7 @@ impl State {
                 Err(fault) => entry.quarantine(fault),
                 Ok(mut frame) => {
                     if let Some(data) = frame.storage.take()
+                        && entry.package.manifest.has(Capability::StorageLocal)
                         && data != entry.storage
                     {
                         entry.storage = data;
@@ -442,9 +527,14 @@ impl State {
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = import::poll(s);
     let doc = current(s);
-    let preview = s.tab().and_then(|t| t.doc.as_ref()).map(reader_core::Document::id);
+    let rev = revision(s);
+    let selected = selection_key(s);
     let state = &mut s.plugins;
-    if state.selection.as_ref().is_some_and(|(id, _, _)| Some(*id) != preview) {
+    if state
+        .selection
+        .as_ref()
+        .is_some_and(|(key, _, _)| selected != Some(*key))
+    {
         state.selection = None;
     }
     if !state.started && !s.headless && s.settings.open {
@@ -460,11 +550,43 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     changed |= state.save.poll();
     changed |= state.receive(doc);
+    // A new snapshot or revision revokes the old context and effects at once. Context readers
+    // rebuild their sample asynchronously; other plugins keep working without a document.
+    let sample = (doc, rev, snapshot(s, false));
+    let mut refresh = Vec::new();
+    for (i, entry) in s.plugins.entries.iter_mut().enumerate() {
+        if !entry.enabled || entry.fault.is_some() || entry.seen.as_ref() == Some(&sample) {
+            continue;
+        }
+        let context_changed = match &entry.seen {
+            Some((old_doc, old_rev, old_snapshot)) => {
+                *old_doc != doc
+                    || *old_rev != rev
+                    || old_snapshot.as_ref().map(|s| s.page) != sample.2.as_ref().map(|s| s.page)
+            }
+            None => true,
+        };
+        entry.seen = Some(sample.clone());
+        if needs_context(&entry.package.manifest) {
+            entry.stale(context_changed);
+        }
+        refresh.push(i);
+        changed = true;
+    }
+    for i in refresh {
+        reads::refresh(s, i);
+    }
+    changed |= reads::poll(s);
     // Revoke all old endpoints together, but stagger cold starts (especially module Workers)
     // across polls. The new snapshot comes from the active tab, never the old job.
+    let has_document = sample.2.is_some();
+    let state = &mut s.plugins;
     if let Some(i) = state.entries.iter().position(|e| e.reopen) {
-        run(s, i, "open");
-        changed = true;
+        let waits = needs_context(&state.entries[i].package.manifest) && has_document;
+        if !waits {
+            run(s, i, "open");
+            changed = true;
+        }
     }
     let state = &mut s.plugins;
     if state.started && state.dirty && !state.store.busy() {
@@ -483,4 +605,12 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(50));
     }
     changed
+}
+
+/// A late device fault must never disable a replacement package in the same slot.
+pub(crate) fn gpu_fault(s: &mut App, target: Target) {
+    if let Some(i) = target.index(s) {
+        s.plugins.entries[i].quarantine(Fault::Shader);
+        crate::boot::wake();
+    }
 }

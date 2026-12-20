@@ -3,7 +3,8 @@
 // binary payloads back to the page separately from the JSON frame metadata.
 //
 // Protocol (crates/plugins/src/web.rs is the page end):
-//   page -> worker: { type: "init", package: <JSON>, grants: <JSON> }
+//   page -> worker: { type: "init", package: <JSON>, grants: <JSON>,
+//                    assetMeta: <JSON>, assets: <Uint8Array> }
 //                   { type: "run", id: <u32>, event: <JSON>, storage: <JSON> }
 //   worker -> page: { type: "frame", id, frame: <JSON>, rgba?: Uint8Array, png?: Uint8Array }
 //                   { type: "fault", id, fault: <Fault code> }
@@ -12,14 +13,18 @@
 
 import init, { Engine } from "./plugins.js";
 
-const MAX_PACKAGE_JSON = 32768;
+// Keep these equal to crates/plugins/src/web.rs and crates/plugins-wasm/src/lib.rs. Package JSON
+// excludes asset bytes, which arrive as one binary Uint8Array described by assetMeta.
+const MAX_PACKAGE_JSON = 64 * 1024;
+const MAX_ASSET_BYTES = 512 * 1024;
+const MAX_ASSET_META_JSON = 16 * 1024;
 const MAX_GRANTS_JSON = 1024;
-const MAX_EVENT_JSON = 64 * 1024;
+const MAX_EVENT_JSON = 128 * 1024;
 const MAX_STORAGE_JSON = 64 * 1024;
-const MAX_FRAME_JSON = 64 * 1024;
+const MAX_FRAME_JSON = 256 * 1024;
 const MAX_TEXTURE_PIXELS = 896 * 320;
 const MAX_RGBA_BYTES = MAX_TEXTURE_PIXELS * 4;
-const MAX_PNG_BYTES = 4 * 1024 * 1024;
+const MAX_PNG_BYTES = 2 * 1024 * 1024;
 const FAULTS = new Set(["package", "denied", "limit", "script", "shader", "protocol", "unavailable"]);
 
 let boot = null;
@@ -47,10 +52,26 @@ async function handle(message) {
     if (config !== null) return;
     if (typeof message.package !== "string" || typeof message.grants !== "string") {
       config = { fault: "protocol" };
-    } else if (message.package.length > MAX_PACKAGE_JSON || message.grants.length > MAX_GRANTS_JSON) {
+    } else if (
+      (message.assetMeta !== undefined && typeof message.assetMeta !== "string") ||
+      (message.assets !== undefined && !(message.assets instanceof Uint8Array))
+    ) {
+      config = { fault: "protocol" };
+    } else if (
+      message.package.length > MAX_PACKAGE_JSON ||
+      message.grants.length > MAX_GRANTS_JSON ||
+      (message.assetMeta?.length ?? 0) > MAX_ASSET_META_JSON ||
+      (message.assets?.byteLength ?? 0) > MAX_ASSET_BYTES
+    ) {
       config = { fault: "limit" };
     } else {
-      config = { package: message.package, grants: message.grants, fault: null };
+      config = {
+        package: message.package,
+        grants: message.grants,
+        assetMeta: typeof message.assetMeta === "string" ? message.assetMeta : "[]",
+        assets: message.assets instanceof Uint8Array ? message.assets : new Uint8Array(0),
+        fault: null,
+      };
     }
     return;
   }
@@ -73,19 +94,18 @@ async function handle(message) {
     post({ type: "fault", id, fault: config.fault });
     return;
   }
-  if (
-    typeof message.event !== "string" ||
-    message.event.length > MAX_EVENT_JSON ||
-    typeof message.storage !== "string" ||
-    message.storage.length > MAX_STORAGE_JSON
-  ) {
+  if (typeof message.event !== "string" || typeof message.storage !== "string") {
+    post({ type: "fault", id, fault: "protocol" });
+    return;
+  }
+  if (message.event.length > MAX_EVENT_JSON || message.storage.length > MAX_STORAGE_JSON) {
     post({ type: "fault", id, fault: "limit" });
     return;
   }
   try {
     if (!engine) {
       await open();
-      engine = new Engine(config.package, config.grants);
+      engine = new Engine(config.package, config.grants, config.assetMeta, config.assets);
       // The page gives module load and first compile a cold-load deadline; once ready, every
       // dispatch must answer within its 250 ms watchdog.
       post({ type: "ready" });

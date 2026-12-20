@@ -12,6 +12,10 @@ use std::path::PathBuf;
 
 /// What a part of the frame besides GPU pages paints (for example 3D viewports in a host app).
 pub trait Overlays<S> {
+    /// A bounded page filter selected by the host, never a callback into a script.
+    #[cfg(feature = "gpu")]
+    fn page_lens(&self, _state: &S) -> u8 { 0 }
+
     /// Do offscreen work into `f.encoder` before Rune's own pass opens, and report whether any
     /// slot paints. Returning `None` lets the caller draw Rune's default frame.
     fn prepare(&mut self, f: &mut rune::Frame<'_, S>) -> Option<Overlay>;
@@ -964,7 +968,12 @@ mod imp {
     /// Wait for any in-flight GPU pipeline builds before process exit so driver exit handlers
     /// never tear down state while a build thread is inside the driver.
     pub fn settle() {
-        let builds = std::mem::take(&mut *BUILDS.lock().unwrap_or_else(|e| e.into_inner()));
+        settle_with(Vec::new());
+    }
+
+    /// Retire extra host pipelines under the same driver-shutdown deadline.
+    pub fn settle_with(mut builds: Vec<std::thread::JoinHandle<()>>) {
+        builds.append(&mut *BUILDS.lock().unwrap_or_else(|e| e.into_inner()));
         let t = rune::time::now();
         let n = builds.len();
         for b in builds {
@@ -1368,12 +1377,18 @@ mod imp {
                 })
                 .collect();
             let origin = shift.map_or([0.0, 0.0], |d| [-d[0], -d[1]]);
+            let mode = overlays.page_lens(&f.rt.state);
+            let lens = if (1..=4).contains(&mode) {
+                let (x, y) = f.rt.pointer.pos().unwrap_or((w as f32 * 0.5, h as f32 * 0.5));
+                [mode as f32, x, y]
+            } else { [0.; 3] };
+            let lens_changed = eng.presenter.set_lens(lens, sites.iter().map(|site| site.scene.photo_regions(site.rect)));
             eng.presenter.prepare(&eng.gpu.device, &eng.gpu.queue, view, &rects, (w, h), origin, !f.srgb_blend());
             let index: HashMap<u32, usize> = sites.iter().enumerate().map(|(n, s)| (s.index, n)).collect();
             let extra = overlays.prepare(f);
             let clear = f.rt.clear_color();
             f.prepare_ui();
-            if !rendered && shift.is_none() && extra.is_none_or(|e| !e.fresh) {
+            if !lens_changed && !rendered && shift.is_none() && extra.is_none_or(|e| !e.fresh) {
                 f.effects_unchanged();
             }
             let device = &eng.gpu.device;

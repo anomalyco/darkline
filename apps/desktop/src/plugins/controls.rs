@@ -24,7 +24,8 @@ pub(super) fn scoped(s: &App, i: usize, k: &Kit, scope: &str) -> El {
         return col();
     };
     let Some(frame) = &entry.frame else { return col() };
-    if frame.controls.is_empty() {
+    let delivery = scope != "sign" && super::delivery::present(s, i);
+    if frame.controls.is_empty() && !delivery {
         return col();
     }
     let target = Target::new(entry);
@@ -64,6 +65,9 @@ pub(super) fn scoped(s: &App, i: usize, k: &Kit, scope: &str) -> El {
     }
     if !buttons.is_empty() {
         children.push(actions_row(&prefix, &mut action_group, buttons));
+    }
+    if delivery {
+        children.push(super::delivery::controls(s, i, k));
     }
     col()
         .key(format!("{prefix}-controls"))

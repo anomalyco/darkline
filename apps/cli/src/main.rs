@@ -200,7 +200,7 @@ pub enum Command {
     Commands(meta::CommandsArgs),
     /// Print the JSON Schema of a command's output (or of a schema name such as reader.info/1).
     Schema(meta::SchemaArgs),
-    /// Run a plugin package (or the bundled liquid-ink or inspector) once on a JSON Event, with only the explicitly granted capabilities; prints reader.plugin/1, optionally saving the canvas texture as PNG.
+    /// Run a plugin package (a TOML file, a package directory with assets, or a bundled plugin id) once on a JSON Event and optional PDF page context, with only the explicitly granted capabilities; prints reader.plugin/1 with any proposal preview, optionally saving the canvas texture or text output and applying the proposal to the PDF.
     Plugin(cmd::plugin::PluginArgs),
     /// Run many commands from JSON Lines on stdin, in parallel, in one process; results stream as JSON Lines.
     Batch(batch::BatchArgs),

@@ -52,6 +52,7 @@ pub struct Gpu {
 /// A page encoded for the GPU at one scale. `Send`: build it on a worker thread.
 pub struct PageScene {
     scene: vello::Scene,
+    photos: Vec<Rect>,
     page: usize,
     theme: PageTheme,
     scale: f32,
@@ -97,7 +98,18 @@ impl PageScene {
         list.replay(&mut enc, None);
         let dropped = enc.dropped;
         let bytes = scene_bytes(&scene) + images.bytes;
-        Self { scene, page, theme: list.theme(), scale: list.scale(), size, fallback: None, bytes, dropped }
+        Self { scene, photos: images.regions, page, theme: list.theme(), scale: list.scale(), size, fallback: None, bytes, dropped }
+    }
+
+    /// Image bounds from the display list, mapped to the current page slot.
+    pub fn photo_regions(&self, slot: [f32; 4]) -> [[f32; 4]; 10] {
+        let mut regions = [[0.; 4]; 10];
+        let scale = slot[2] / (self.size.0 * self.scale);
+        for (region, r) in regions.iter_mut().zip(&self.photos) {
+            *region = [slot[0] + r.x0 as f32 * scale, slot[1] + r.y0 as f32 * scale,
+                       slot[0] + r.x1 as f32 * scale, slot[1] + r.y1 as f32 * scale];
+        }
+        regions
     }
 
     /// The page's size in points.
@@ -119,7 +131,7 @@ impl PageScene {
         let mut scene = vello::Scene::new();
         let brush = peniko::Brush::Image(ImageBrush::new(image));
         scene.fill(Fill::NonZero, Affine::IDENTITY, &brush, None, &Rect::new(0.0, 0.0, w as f64, h as f64));
-        Self { scene, page, theme: PageTheme::Original, scale, size, fallback: Some("drawn by the CPU renderer"), bytes, dropped: 0 }
+        Self { scene, photos: vec![Rect::new(0., 0., w as f64, h as f64)], page, theme: PageTheme::Original, scale, size, fallback: Some("drawn by the CPU renderer"), bytes, dropped: 0 }
     }
 
     pub fn page(&self) -> usize {

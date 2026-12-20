@@ -7,17 +7,21 @@
 #![forbid(unsafe_code)]
 
 use js_sys::{Object, Reflect, Uint8Array};
-use reader_plugins::{Capability, Engine as CoreEngine, Event, Fault, Frame, Package, Storage};
+use reader_plugins::{Capability, Engine as CoreEngine, Event, Fault, Frame, MAX_ASSETS, Package, Storage};
 use wasm_bindgen::prelude::*;
 
-const MAX_PACKAGE_BYTES: usize = 32_768;
+// Keep these equal to crates/plugins/src/web.rs and assets/web/plugins/plugin-worker.js. Package
+// JSON excludes asset bytes, which arrive as one binary Uint8Array described by assetMeta.
+const MAX_PACKAGE_JSON: usize = 64 * 1024;
+const MAX_ASSET_BYTES: usize = 512 * 1024;
+const MAX_ASSET_META_JSON: usize = 16 * 1024;
 const MAX_GRANTS_JSON: usize = 1024;
-const MAX_EVENT_JSON: usize = 64 * 1024;
+const MAX_EVENT_JSON: usize = 128 * 1024;
 const MAX_STORAGE_JSON: usize = 64 * 1024;
-const MAX_FRAME_JSON: usize = 64 * 1024;
+const MAX_FRAME_JSON: usize = 256 * 1024;
 const MAX_TEXTURE_PIXELS: usize = 896 * 320;
 const MAX_TEXTURE_RGBA_BYTES: usize = MAX_TEXTURE_PIXELS * 4;
-const MAX_TEXTURE_PNG_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TEXTURE_PNG_BYTES: usize = 2 * 1024 * 1024;
 
 fn fault_code(fault: Fault) -> &'static str {
     match fault {
@@ -48,12 +52,40 @@ pub struct Engine {
 #[wasm_bindgen]
 impl Engine {
     #[wasm_bindgen(constructor)]
-    pub fn new(package_json: &str, grants_json: &str) -> Result<Engine, JsValue> {
-        if package_json.len() > MAX_PACKAGE_BYTES || grants_json.len() > MAX_GRANTS_JSON {
+    pub fn new(package_json: &str, grants_json: &str, asset_meta: &str, assets: Uint8Array) -> Result<Engine, JsValue> {
+        if package_json.len() > MAX_PACKAGE_JSON
+            || grants_json.len() > MAX_GRANTS_JSON
+            || asset_meta.len() > MAX_ASSET_META_JSON
+        {
             return Err(js_fault(Fault::Limit));
         }
         // Internal typed worker transport, never a second format for imported packages.
-        let package: Package = serde_json::from_str(package_json).map_err(|_| js_fault(Fault::Package))?;
+        let mut package: Package = serde_json::from_str(package_json).map_err(|_| js_fault(Fault::Package))?;
+        if !package.assets.is_empty() {
+            return Err(js_fault(Fault::Protocol));
+        }
+        let layout: Vec<(String, usize)> = serde_json::from_str(asset_meta).map_err(|_| js_fault(Fault::Protocol))?;
+        if layout.len() > MAX_ASSETS {
+            return Err(js_fault(Fault::Limit));
+        }
+        let raw = assets.to_vec();
+        if raw.len() > MAX_ASSET_BYTES {
+            return Err(js_fault(Fault::Limit));
+        }
+        let mut offset = 0usize;
+        for (name, len) in layout {
+            let end = offset.checked_add(len).ok_or_else(|| js_fault(Fault::Limit))?;
+            if end > raw.len() {
+                return Err(js_fault(Fault::Protocol));
+            }
+            if package.assets.insert(name, raw[offset..end].to_vec()).is_some() {
+                return Err(js_fault(Fault::Protocol));
+            }
+            offset = end;
+        }
+        if offset != raw.len() {
+            return Err(js_fault(Fault::Protocol));
+        }
         let grants: Vec<Capability> = serde_json::from_str(grants_json).map_err(|_| js_fault(Fault::Protocol))?;
         let engine = CoreEngine::new(package, &grants).map_err(js_fault)?;
         Ok(Engine { engine })

@@ -2,14 +2,19 @@
 //! Native writes `plugins.json` on one detached thread; the browser uses IndexedDB futures.
 //! One single-slot handoff, no locks or joins: the host saves only while `!busy()`.
 
-use reader_plugins::{MAX_PACKAGE_BYTES, MAX_STORAGE_BYTES, Package, Storage, validate_storage};
+use reader_plugins::{
+    Capability, MAX_ASSETS_BYTES, MAX_PACKAGE_BYTES, MAX_STORAGE_BYTES, Package, Storage, validate_storage,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 type Loaded = Result<Vec<(Package, Storage)>, ()>;
 const VERSION: u32 = 1;
 const MAX_PACKAGES: usize = 8;
-const MAX_FILE_BYTES: usize = MAX_PACKAGES * (MAX_PACKAGE_BYTES + MAX_STORAGE_BYTES + 1024) + 1024;
+// Package assets are byte maps in JSON, so each raw byte can take five characters
+// (a three-digit number and a separator) in the serialized store.
+const MAX_FILE_BYTES: usize =
+    MAX_PACKAGES * ((MAX_PACKAGE_BYTES + MAX_ASSETS_BYTES) * 5 + MAX_STORAGE_BYTES * 5 + 1024) + 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,6 +32,11 @@ struct Saved {
 fn prepare(items: Vec<(Package, Storage)>) -> Vec<Record> {
     let mut out: Vec<Record> = Vec::new();
     for (package, storage) in items {
+        let storage = if package.manifest.has(Capability::StorageLocal) {
+            storage
+        } else {
+            Storage::new()
+        };
         if out.len() < MAX_PACKAGES
             && package.validate().is_ok()
             && validate_storage(&storage).is_ok()
@@ -57,6 +67,11 @@ fn parse_saved(bytes: &[u8]) -> Option<Vec<(Package, Storage)>> {
         if validate_storage(&storage).is_err() || items.iter().any(|(p, _)| p.manifest.id == package.manifest.id) {
             return None;
         }
+        let storage = if package.manifest.has(Capability::StorageLocal) {
+            storage
+        } else {
+            Storage::new()
+        };
         items.push((package, storage));
     }
     Some(items)

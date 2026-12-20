@@ -6,10 +6,12 @@ use crate::app::App;
 use crate::tab::{BAR_REVEAL, BAR_STRIP, Tab, View};
 use reader_core::{Granularity, PageTheme, Point, Rect, Selection};
 use reader_rune_view::PdfViewTheme;
-use reader_rune_view::render::{PageLayer, page_el, scroll_bars_el};
+use reader_rune_view::render::{PageLayer, PageLens, page_el, page_el_with_lens, scroll_bars_el};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, WheelEvent, el};
 use rune_kit::Kit;
 use std::sync::OnceLock;
+
+mod lens;
 
 /// The ground around the pages follows the window appearance.
 fn canvas(k: &Kit, dark: bool, theme: PageTheme) -> Color {
@@ -58,7 +60,7 @@ fn view_theme(k: &Kit, dark: bool, page_theme: PageTheme) -> PdfViewTheme {
 }
 
 /// Page `i` of `tab` as view `v` shows it; `focused`: the pane that takes markup and crop.
-fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme, focused: bool) -> El {
+fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme, focused: bool, side: Option<usize>) -> El {
     let l = &v.layout;
     let r = l.page_rect(i);
     let z = l.zoom;
@@ -74,8 +76,21 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
         search: &tab.search,
         theme,
     };
-    page_el(
+    // The CPU fallback only shades pages whose GPU scene is not ready; when the scene is
+    // ready the present pass applies the lens, and when the lens is off nothing is done.
+    let mode = lens::active();
+    let gpu_ready = mode != 0
+        && !grid
+        && !v.flip(i).is_some_and(|f| f.leaving)
+        && tab
+            .doc
+            .as_ref()
+            .is_some_and(|doc| ctx.gpu.is_some_and(|g| g.has_themed(doc.id(), i, v.page_theme)));
+    let cpu_lens = (mode != 0 && !gpu_ready).then_some(lens::Lens { side });
+    let lens_ref: Option<&dyn PageLens> = cpu_lens.as_ref().map(|lens| lens as &dyn PageLens);
+    page_el_with_lens(
         &ctx,
+        lens_ref,
         |root| k.elevate(root, &k.elevation.raised),
         |e| {
             // A playing video's picture over its poster, and a card where the PDF has none: page
@@ -111,7 +126,8 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
             }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
             let e = crate::edit::crop::overlay(app, i, z, k, e);
-            crate::snapshot::overlay(app, i, z, k, e)
+            let e = crate::snapshot::overlay(app, i, z, k, e);
+            crate::plugins::overlay::page(app, v, i, k, e)
         },
     )
 }
@@ -216,6 +232,9 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
             // A click opens the 3D model there, else plays a video or sound, else picks
             // the annotation there (a highlight is pressed through to the text, so dragging
             // on it selects), else follows a link.
+            if click && d.clicks <= 1 && crate::plugins::overlay::click(s, tx, p, pt) {
+                return;
+            }
             if click && d.clicks <= 1 && crate::scene3d::click(s, p, [pt.x, pt.y]) {
                 tx.focus_when_shown(crate::scene3d::view::VIEW, false);
                 return;
@@ -653,6 +672,7 @@ pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<E
 /// The pages, with the find bar and the status pill floating over them; split, two panes
 /// (split.rs).
 pub fn viewer(app: &App, k: &Kit, dark: bool) -> El {
+    lens::sync(app);
     if crate::split::shown(app) {
         return crate::split::view(app, k, dark);
     }
@@ -869,8 +889,15 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| {
+                let lens_moved = lens::pointer(side, p.x, p.y);
                 if !bar_hover(s, 1, &p, tx) {
+                    if focused {
+                        crate::plugins::overlay::hover(s, &p, tx);
+                    }
                     crate::nav::hover(s, p, tx);
+                }
+                if lens_moved {
+                    tx.live_only = false;
                 }
             })
         })
@@ -916,7 +943,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     let mut media = Vec::new();
     let theme = view_theme(k, dark, v.page_theme);
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
-        world = world.child(page(app, tab, v, i, k, &theme, focused));
+        world = world.child(page(app, tab, v, i, k, &theme, focused, side));
         // Notes, as markers of one size in every frame, whatever the zoom (the pages leave
         // them out): over the page, not in it, so its scale doesn't stretch them. Media's
         // controls the same, over every page (nothing for a page without media).

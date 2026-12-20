@@ -31,6 +31,48 @@ pub const MAX_STORAGE_BYTES: usize = 4096;
 pub const MAX_SWATCHES: usize = 16;
 /// Maximum number of numeric values in an event.
 pub const MAX_VALUES: usize = 64;
+/// Maximum UTF-8 byte length of an event's signature text.
+pub const MAX_TEXT_BYTES: usize = 256;
+/// Maximum UTF-8 byte length of exported text.
+///
+/// The script VM caps one result at 32 KiB of JSON, so 24 KiB leaves room for effects
+/// alongside a full page of plain text while staying meaningful for export.
+pub const MAX_OUTPUT_BYTES: usize = 24 * 1024;
+/// Maximum UTF-8 byte length of a navigate target.
+pub const MAX_NAVIGATE_BYTES: usize = 256;
+/// Maximum number of direct edits in one response.
+pub const MAX_EDITS: usize = 16;
+/// Maximum UTF-8 byte length of an edit's text.
+pub const MAX_EDIT_TEXT_BYTES: usize = 512;
+/// Maximum number of overlays in one response.
+pub const MAX_OVERLAYS: usize = 32;
+/// Maximum UTF-8 byte length of an overlay's text.
+pub const MAX_OVERLAY_TEXT_BYTES: usize = 256;
+/// Maximum serialized byte size of a vector recipe.
+pub const MAX_VECTOR_BYTES: usize = 16 * 1024;
+/// Maximum number of items in a vector recipe.
+pub const MAX_VECTOR_ITEMS: usize = 64;
+/// Maximum number of path commands in one vector item.
+pub const MAX_VECTOR_COMMANDS: usize = 256;
+/// Maximum UTF-8 byte length of a vector text item.
+pub const MAX_VECTOR_TEXT_BYTES: usize = 256;
+/// Maximum serialized byte size of proposed metadata.
+pub const MAX_METADATA_BYTES: usize = 4 * 1024;
+/// Maximum UTF-8 byte length of one metadata string.
+pub const MAX_METADATA_STRING_BYTES: usize = 512;
+/// Maximum serialized byte size of the host context sent with an event.
+pub const MAX_CONTEXT_BYTES: usize = 32 * 1024;
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+const MAX_CONTEXT_STRING_BYTES: usize = 2048;
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+const MAX_CONTEXT_ITEMS: usize = 1024;
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+const MAX_METADATA_ITEMS: usize = 32;
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+const MAX_JSON_DEPTH: usize = 8;
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+const MAX_COORD: f64 = 1_000_000.0;
+const MAX_LENS: u8 = 4;
 
 #[cfg(any(feature = "engine", target_arch = "wasm32"))]
 const MAX_IDENTIFIER_BYTES: usize = 64;
@@ -46,6 +88,10 @@ pub struct Event {
     pub values: BTreeMap<String, f64>,
     pub strokes: Vec<Vec<[f32; 2]>>,
     pub document: Option<Snapshot>,
+    /// Bounded, capability-filtered host sample. Never raw document bytes, paths or ids.
+    pub context: serde_json::Value,
+    /// Typed signature text, only filled by the host's signature gesture.
+    pub text: String,
 }
 
 /// A bounded description of the open document.
@@ -111,6 +157,21 @@ pub enum Edit {
     Signature,
 }
 
+/// Proposed effects a plugin can return for the host to apply after validation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Effects {
+    pub edits: Vec<serde_json::Value>,
+    pub overlays: Vec<serde_json::Value>,
+    pub vector: Option<serde_json::Value>,
+    pub metadata: Option<serde_json::Value>,
+    pub navigate: Option<String>,
+    pub image: bool,
+    pub ocr: bool,
+    #[serde(deserialize_with = "deserialize_lens")]
+    pub lens: Option<u8>,
+}
+
 /// The object a plugin script returns.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -119,8 +180,9 @@ pub struct Response {
     pub canvas: Option<Canvas>,
     pub edit: Option<Edit>,
     pub storage: Option<Storage>,
-    /// Plain text for preview. Only the host's own Copy or Save gesture can deliver it.
+    /// Plain text for preview or export. Only the host's own gesture can deliver it.
     pub output: Option<String>,
+    pub effects: Effects,
 }
 
 /// A rendered raster texture. The binary payloads stay out of band; JSON carries only metadata.
@@ -158,8 +220,9 @@ pub struct Frame {
     pub texture: Option<Texture>,
     pub edit: Option<Edit>,
     pub storage: Option<Storage>,
-    /// Plain text for preview. Only the host's own Copy or Save gesture can deliver it.
+    /// Plain text for preview or export. Only the host's own gesture can deliver it.
     pub output: Option<String>,
+    pub effects: Effects,
 }
 
 /// Validate plugin storage size, key count and text.
@@ -196,6 +259,9 @@ pub(crate) fn validate_event(event: &Event, storage: &Storage) -> Result<(), Fau
         }
     }
 
+    check_text(&event.text, MAX_TEXT_BYTES, true)?;
+    validate_context(&event.context)?;
+
     if let Some(document) = &event.document {
         validate_snapshot(document)?;
     }
@@ -225,6 +291,44 @@ pub(crate) fn validate_event(event: &Event, storage: &Storage) -> Result<(), Fau
     validate_storage(storage)
 }
 
+/// Strip host inputs the package has not been granted before either the transport or the engine
+/// sees them. Direct headless use must not depend on a host having filtered the snapshot first.
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+pub(crate) fn redact_event(manifest: &Manifest, event: &mut Event) {
+    if !manifest.has(Capability::DocumentRead) {
+        event.document = None;
+    }
+    if !(manifest.has(Capability::DocumentEdit) && !manifest.contributes.signature_styles.is_empty()) {
+        event.text.clear();
+    }
+    let Some(object) = event.context.as_object_mut() else {
+        event.context = serde_json::Value::Null;
+        return;
+    };
+    let base = manifest.has(Capability::DocumentRead);
+    let remove: Vec<String> = object
+        .keys()
+        .filter(|key| !match key.as_str() {
+            "revision" | "page" | "width" | "height" => base,
+            "annotations" => manifest.has(Capability::AnnotationsRead),
+            "outline" => manifest.has(Capability::OutlineRead),
+            "lines" => manifest.has(Capability::PageText),
+            "anchor" => manifest.has(Capability::LinksResolve),
+            "preview" => manifest.has(Capability::PagePreview),
+            "query" => manifest.has(Capability::PdfQuery),
+            "table" => manifest.has(Capability::TableCompute),
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    for key in remove {
+        object.remove(&key);
+    }
+    if object.is_empty() {
+        event.context = serde_json::Value::Null;
+    }
+}
+
 #[cfg(feature = "engine")]
 pub(crate) fn validate_response(manifest: &Manifest, response: &Response) -> Result<(), Fault> {
     surface(
@@ -233,13 +337,14 @@ pub(crate) fn validate_response(manifest: &Manifest, response: &Response) -> Res
         response.edit.as_ref(),
         response.storage.as_ref(),
         response.output.as_deref(),
+        &response.effects,
     )?;
     if let Some(canvas) = &response.canvas {
         if !manifest.has(Capability::CanvasShader) {
             return Err(Fault::Denied);
         }
         validate_canvas(canvas)?;
-    } else if response.edit.is_some() {
+    } else if response.edit.is_some() && manifest.shader.is_none() {
         return Err(Fault::Protocol);
     }
     Ok(())
@@ -254,6 +359,7 @@ pub(crate) fn validate_frame(manifest: &Manifest, frame: &Frame) -> Result<(), F
         frame.edit.as_ref(),
         frame.storage.as_ref(),
         frame.output.as_deref(),
+        &frame.effects,
     )?;
     if let Some(texture) = &frame.texture {
         if !manifest.has(Capability::CanvasShader) {
@@ -277,13 +383,15 @@ fn surface(
     edit: Option<&Edit>,
     storage: Option<&Storage>,
     output: Option<&str>,
+    effects: &Effects,
 ) -> Result<(), Fault> {
     if let Some(text) = output {
-        if !manifest.has(Capability::TextOutput) {
+        if !manifest.has(Capability::ExportText) && !manifest.has(Capability::TextOutput) {
             return Err(Fault::Denied);
         }
-        check_text(text, 4096, false)?;
+        check_text_with(text, MAX_OUTPUT_BYTES, false, true)?;
     }
+    validate_effects(manifest, effects)?;
     if controls.len() > MAX_CONTROLS {
         return Err(Fault::Limit);
     }
@@ -435,20 +543,406 @@ fn validate_identifier(value: &str) -> Result<(), Fault> {
     Ok(())
 }
 
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_context(context: &serde_json::Value) -> Result<(), Fault> {
+    if context.is_null() {
+        return Ok(());
+    }
+    let object = context.as_object().ok_or(Fault::Protocol)?;
+    const KEYS: &[&str] = &[
+        "revision",
+        "page",
+        "width",
+        "height",
+        "annotations",
+        "outline",
+        "lines",
+        "anchor",
+        "preview",
+        "query",
+        "table",
+    ];
+    if object.keys().any(|key| !KEYS.contains(&key.as_str())) {
+        return Err(Fault::Protocol);
+    }
+    let bounds = JsonBounds {
+        max_bytes: MAX_CONTEXT_BYTES,
+        max_depth: MAX_JSON_DEPTH,
+        max_items: MAX_CONTEXT_ITEMS,
+        max_string: MAX_CONTEXT_STRING_BYTES,
+        layout: true,
+    };
+    let mut bytes = 0;
+    check_json(context, &bounds, 0, &mut bytes)?;
+    if let Some(revision) = object.get("revision") {
+        let value = revision.as_str().ok_or(Fault::Protocol)?;
+        check_text(value, 64, false)?;
+    }
+    if let Some(page) = object.get("page") {
+        let value = number_value(page)?;
+        if value < 1.0 || value > MAX_COORD || value.fract() != 0.0 {
+            return Err(Fault::Protocol);
+        }
+    }
+    for key in ["width", "height"] {
+        if let Some(value) = object.get(key) {
+            let value = number_value(value)?;
+            if value <= 0.0 || value > MAX_COORD {
+                return Err(Fault::Protocol);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_effects(manifest: &Manifest, effects: &Effects) -> Result<(), Fault> {
+    if !effects.edits.is_empty() {
+        if !manifest.has(Capability::DocumentEdit) {
+            return Err(Fault::Denied);
+        }
+        if effects.edits.len() > MAX_EDITS {
+            return Err(Fault::Limit);
+        }
+        for edit in &effects.edits {
+            validate_edit(edit)?;
+        }
+    }
+    if !effects.overlays.is_empty() {
+        if !manifest.has(Capability::PageOverlay) {
+            return Err(Fault::Denied);
+        }
+        if effects.overlays.len() > MAX_OVERLAYS {
+            return Err(Fault::Limit);
+        }
+        for overlay in &effects.overlays {
+            validate_overlay(overlay)?;
+        }
+    }
+    if let Some(vector) = &effects.vector {
+        if !manifest.has(Capability::VectorRecipe) {
+            return Err(Fault::Denied);
+        }
+        validate_vector(vector)?;
+    }
+    if let Some(metadata) = &effects.metadata {
+        if !manifest.has(Capability::MetadataPropose) {
+            return Err(Fault::Denied);
+        }
+        validate_metadata(metadata)?;
+    }
+    if let Some(navigate) = &effects.navigate {
+        if !manifest.has(Capability::LinksResolve) {
+            return Err(Fault::Denied);
+        }
+        check_text(navigate, MAX_NAVIGATE_BYTES, false)?;
+    }
+    if effects.image && !manifest.has(Capability::ExportImage) {
+        return Err(Fault::Denied);
+    }
+    if effects.ocr && !manifest.has(Capability::OcrRequest) {
+        return Err(Fault::Denied);
+    }
+    if let Some(lens) = effects.lens {
+        if !manifest.has(Capability::PageShader) {
+            return Err(Fault::Denied);
+        }
+        if lens > MAX_LENS {
+            return Err(Fault::Protocol);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_edit(value: &serde_json::Value) -> Result<(), Fault> {
+    let object = json_object(value)?;
+    only_keys(object, &["kind", "rect", "text", "color"])?;
+    let kind = json_string(object.get("kind").ok_or(Fault::Protocol)?)?;
+    if !matches!(kind, "add_highlight" | "add_note" | "add_callout" | "add_stamp") {
+        return Err(Fault::Protocol);
+    }
+    validate_rect(object.get("rect").ok_or(Fault::Protocol)?, true)?;
+    if let Some(text) = object.get("text") {
+        check_text_with(json_string(text)?, MAX_EDIT_TEXT_BYTES, true, true)?;
+    }
+    if let Some(color) = object.get("color") {
+        validate_json_color(color)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_overlay(value: &serde_json::Value) -> Result<(), Fault> {
+    let object = json_object(value)?;
+    only_keys(object, &["kind", "rect", "text", "color"])?;
+    let kind = json_string(object.get("kind").ok_or(Fault::Protocol)?)?;
+    if !matches!(kind, "squiggle" | "crosshair" | "dimension" | "card") {
+        return Err(Fault::Protocol);
+    }
+    // A crosshair or point marker can have a zero side; edits and recipes cannot.
+    validate_rect(object.get("rect").ok_or(Fault::Protocol)?, false)?;
+    if let Some(text) = object.get("text") {
+        check_text_with(json_string(text)?, MAX_OVERLAY_TEXT_BYTES, true, true)?;
+    }
+    if let Some(color) = object.get("color") {
+        validate_json_color(color)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_vector(value: &serde_json::Value) -> Result<(), Fault> {
+    let bounds = JsonBounds {
+        max_bytes: MAX_VECTOR_BYTES,
+        max_depth: MAX_JSON_DEPTH,
+        max_items: MAX_VECTOR_COMMANDS,
+        max_string: MAX_VECTOR_TEXT_BYTES.max(64),
+        layout: true,
+    };
+    let mut bytes = 0;
+    check_json(value, &bounds, 0, &mut bytes)?;
+    let object = json_object(value)?;
+    only_keys(object, &["rect", "items"])?;
+    validate_rect(object.get("rect").ok_or(Fault::Protocol)?, true)?;
+    let items = object
+        .get("items")
+        .ok_or(Fault::Protocol)?
+        .as_array()
+        .ok_or(Fault::Protocol)?;
+    if items.len() > MAX_VECTOR_ITEMS {
+        return Err(Fault::Limit);
+    }
+    for item in items {
+        let item = json_object(item)?;
+        let has_path = item.contains_key("path");
+        let has_text = item.contains_key("text");
+        if has_path == has_text {
+            return Err(Fault::Protocol);
+        }
+        if has_path {
+            only_keys(item, &["path", "fill", "stroke", "width"])?;
+            validate_path(item.get("path").ok_or(Fault::Protocol)?)?;
+            if let Some(fill) = item.get("fill") {
+                validate_json_color(fill)?;
+            }
+            if let Some(stroke) = item.get("stroke") {
+                validate_json_color(stroke)?;
+            }
+            if let Some(width) = item.get("width") {
+                let width = number_value(width)?;
+                if width <= 0.0 || width > 1000.0 {
+                    return Err(Fault::Protocol);
+                }
+            }
+        } else {
+            only_keys(item, &["text", "x", "y", "size", "fill"])?;
+            let text = json_string(item.get("text").ok_or(Fault::Protocol)?)?;
+            check_text_with(text, MAX_VECTOR_TEXT_BYTES, false, true)?;
+            validate_number(item.get("x").ok_or(Fault::Protocol)?)?;
+            validate_number(item.get("y").ok_or(Fault::Protocol)?)?;
+            let size = number_value(item.get("size").ok_or(Fault::Protocol)?)?;
+            if size <= 0.0 || size > 1000.0 {
+                return Err(Fault::Protocol);
+            }
+            validate_json_color(item.get("fill").ok_or(Fault::Protocol)?)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_path(value: &serde_json::Value) -> Result<(), Fault> {
+    let commands = value.as_array().ok_or(Fault::Protocol)?;
+    if commands.is_empty() {
+        return Err(Fault::Protocol);
+    }
+    if commands.len() > MAX_VECTOR_COMMANDS {
+        return Err(Fault::Limit);
+    }
+    for command in commands {
+        let command = command.as_array().ok_or(Fault::Protocol)?;
+        let op = json_string(command.first().ok_or(Fault::Protocol)?)?;
+        let arity = match op {
+            "M" | "L" => 2,
+            "Q" => 4,
+            "C" => 6,
+            "Z" => 0,
+            _ => return Err(Fault::Protocol),
+        };
+        if command.len() != 1 + arity {
+            return Err(Fault::Protocol);
+        }
+        for coordinate in &command[1..] {
+            validate_number(coordinate)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_metadata(value: &serde_json::Value) -> Result<(), Fault> {
+    let object = json_object(value)?;
+    for key in object.keys() {
+        validate_identifier(key)?;
+    }
+    let bounds = JsonBounds {
+        max_bytes: MAX_METADATA_BYTES,
+        max_depth: MAX_JSON_DEPTH.min(4),
+        max_items: MAX_METADATA_ITEMS,
+        max_string: MAX_METADATA_STRING_BYTES,
+        layout: true,
+    };
+    let mut bytes = 0;
+    check_json(value, &bounds, 0, &mut bytes)
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+struct JsonBounds {
+    max_bytes: usize,
+    max_depth: usize,
+    max_items: usize,
+    max_string: usize,
+    layout: bool,
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn check_json(value: &serde_json::Value, bounds: &JsonBounds, depth: usize, bytes: &mut usize) -> Result<(), Fault> {
+    use serde_json::Value;
+    if depth > bounds.max_depth {
+        return Err(Fault::Limit);
+    }
+    match value {
+        Value::Null | Value::Bool(_) => add_bytes(bytes, 4, bounds.max_bytes),
+        Value::Number(number) => {
+            if !number.as_f64().is_some_and(f64::is_finite) {
+                return Err(Fault::Protocol);
+            }
+            add_bytes(bytes, 24, bounds.max_bytes)
+        }
+        Value::String(text) => {
+            check_text_with(text, bounds.max_string, true, bounds.layout)?;
+            add_bytes(bytes, text.len(), bounds.max_bytes)
+        }
+        Value::Array(items) => {
+            if items.len() > bounds.max_items {
+                return Err(Fault::Limit);
+            }
+            add_bytes(bytes, 2, bounds.max_bytes)?;
+            for item in items {
+                check_json(item, bounds, depth + 1, bytes)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => {
+            if map.len() > bounds.max_items {
+                return Err(Fault::Limit);
+            }
+            add_bytes(bytes, 2, bounds.max_bytes)?;
+            for (key, item) in map {
+                check_text(key, 64, false)?;
+                add_bytes(bytes, key.len(), bounds.max_bytes)?;
+                check_json(item, bounds, depth + 1, bytes)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn add_bytes(bytes: &mut usize, add: usize, max: usize) -> Result<(), Fault> {
+    *bytes = bytes.checked_add(add).ok_or(Fault::Limit)?;
+    if *bytes > max {
+        return Err(Fault::Limit);
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn json_object(value: &serde_json::Value) -> Result<&serde_json::Map<String, serde_json::Value>, Fault> {
+    value.as_object().ok_or(Fault::Protocol)
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn json_string(value: &serde_json::Value) -> Result<&str, Fault> {
+    value.as_str().ok_or(Fault::Protocol)
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn only_keys(object: &serde_json::Map<String, serde_json::Value>, allowed: &[&str]) -> Result<(), Fault> {
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(Fault::Protocol);
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn number_value(value: &serde_json::Value) -> Result<f64, Fault> {
+    match value {
+        serde_json::Value::Number(number) => number
+            .as_f64()
+            .filter(|number| number.is_finite())
+            .ok_or(Fault::Protocol),
+        _ => Err(Fault::Protocol),
+    }
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_number(value: &serde_json::Value) -> Result<(), Fault> {
+    let number = number_value(value)?;
+    if number.abs() > MAX_COORD {
+        return Err(Fault::Protocol);
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_rect(value: &serde_json::Value, positive: bool) -> Result<(), Fault> {
+    let rect = value.as_array().ok_or(Fault::Protocol)?;
+    if rect.len() != 4 {
+        return Err(Fault::Protocol);
+    }
+    for value in rect {
+        validate_number(value)?;
+    }
+    let width = number_value(&rect[2])?;
+    let height = number_value(&rect[3])?;
+    if width < 0.0 || height < 0.0 || (positive && (width == 0.0 || height == 0.0)) {
+        return Err(Fault::Protocol);
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "engine", target_arch = "wasm32"))]
+fn validate_json_color(value: &serde_json::Value) -> Result<(), Fault> {
+    let number = number_value(value)?;
+    if !(0.0..=16_777_215.0).contains(&number) || number.fract() != 0.0 {
+        return Err(Fault::Protocol);
+    }
+    Ok(())
+}
+
 fn check_text(value: &str, max_bytes: usize, allow_empty: bool) -> Result<(), Fault> {
+    check_text_with(value, max_bytes, allow_empty, false)
+}
+
+fn check_text_with(value: &str, max_bytes: usize, allow_empty: bool, layout: bool) -> Result<(), Fault> {
     if !allow_empty && value.is_empty() {
         return Err(Fault::Protocol);
     }
     if value.len() > max_bytes {
         return Err(Fault::Limit);
     }
-    if value.chars().any(forbidden_char) {
+    if value.chars().any(|c| forbidden_char(c, layout)) {
         return Err(Fault::Protocol);
     }
     Ok(())
 }
 
-fn forbidden_char(c: char) -> bool {
+fn forbidden_char(c: char, layout: bool) -> bool {
+    if layout && matches!(c, '\n' | '\r' | '\t') {
+        return false;
+    }
     matches!(
         c as u32,
         0x00..=0x1F
@@ -469,6 +963,17 @@ fn color<E: de::Error>(number: f64) -> Result<u32, E> {
     } else {
         Err(E::custom("expected a 24-bit RGB value"))
     }
+}
+
+// Psychoscript represents every JS number as a double, including integer lens indices.
+fn deserialize_lens<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    let Some(number) = Option::<f64>::deserialize(d)? else {
+        return Ok(None);
+    };
+    if !number.is_finite() || number.fract() != 0.0 || !(0.0..=f64::from(MAX_LENS)).contains(&number) {
+        return Err(de::Error::custom("expected a lens index from 0 to 4"));
+    }
+    Ok(Some(number as u8))
 }
 
 fn deserialize_colors<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u32>, D::Error> {

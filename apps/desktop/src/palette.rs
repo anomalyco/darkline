@@ -207,11 +207,11 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
             Item::Builtin(e) => {
                 let keys = crate::keymap::label(e.id());
                 let glyph = if e.id() == "dark-pages" {
-            icon(if s.dark_pages() { &ic::CHECK } else { &ic::APPEARANCE }, 16.0).color(c.icon_base)
-        } else {
-            e.tool.map_or_else(|| el().size(16.0, 16.0), |(_, g)| icon(g, 16.0).color(c.icon_base))
-        };
-        let name = e.name_for(s);
+                    icon(if s.dark_pages() { &ic::CHECK } else { &ic::APPEARANCE }, 16.0).color(c.icon_base)
+                } else {
+                    e.tool.map_or_else(|| el().size(16.0, 16.0), |(_, g)| icon(g, 16.0).color(c.icon_base))
+                };
+                let name = e.name_for(s);
                 row()
                     .key(format!("cmd-{}", e.id()))
                     .role("option")
@@ -223,15 +223,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
                     .center_y()
                     .radius(k.radius.md)
                     .child(glyph)
-                    .child(
-                        text(name)
-                            .font(k.ty.ui)
-                            .color(c.text_base)
-                            .truncate()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0),
-                    )
+                    .child(text(name).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
                     .child(text(e.group()).font(k.ty.small).color(c.text_faint))
                     .child(
                         text(keys)
@@ -255,25 +247,13 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
                     .center_y()
                     .radius(k.radius.md)
                     .child(icon(&ic::EXTENSIONS, 16.0).color(c.icon_base))
-                    .child(
-                        text(label)
-                            .font(k.ty.ui)
-                            .color(c.text_base)
-                            .truncate()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0),
-                    )
+                    .child(text(label).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
                     .child(text(t::plugins_title()).font(k.ty.small).color(c.text_faint))
                     .child(el().w(keys_w))
                     .on_press(move |s: &mut App, tx: &mut Tx| run_plugin(s, &action, tx))
             }
         };
-        let r = if i == at {
-            r.fill(c.pressed).focus_selected(true)
-        } else {
-            r
-        };
+        let r = if i == at { r.fill(c.pressed).focus_selected(true) } else { r };
         k.interactive(r)
     });
     let body = if empty {

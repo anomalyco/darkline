@@ -60,9 +60,7 @@ impl Instance {
         if let Some(fault) = self.fault {
             return Err(fault);
         }
-        if !self.manifest.has(Capability::DocumentRead) {
-            event.document = None;
-        }
+        protocol::redact_event(&self.manifest, &mut event);
         protocol::validate_event(&event, &self.storage)?;
         if self.busy() {
             self.pending = Some(event);

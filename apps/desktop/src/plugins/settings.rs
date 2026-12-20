@@ -73,6 +73,20 @@ fn permission(capability: Capability) -> &'static str {
         Capability::GpuOffscreen => t::plugins_gpu(),
         Capability::StorageLocal => t::plugins_storage(),
         Capability::TextOutput => t::plugins_output(),
+        Capability::AnnotationsRead => t::plugins_annotations_read(),
+        Capability::OutlineRead => t::plugins_outline_read(),
+        Capability::PageText => t::plugins_page_text(),
+        Capability::LinksResolve => t::plugins_links_resolve(),
+        Capability::PagePreview => t::plugins_page_preview(),
+        Capability::ExportText => t::plugins_export_text(),
+        Capability::ExportImage => t::plugins_export_image(),
+        Capability::MetadataPropose => t::plugins_metadata_propose(),
+        Capability::OcrRequest => t::plugins_ocr_request(),
+        Capability::PageShader => t::plugins_page_shader(),
+        Capability::PdfQuery => t::plugins_pdf_query(),
+        Capability::PageOverlay => t::plugins_page_overlay(),
+        Capability::VectorRecipe => t::plugins_vector_recipe(),
+        Capability::TableCompute => t::plugins_table_compute(),
     }
 }
 
@@ -179,7 +193,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
         has_body = true;
     }
 
-    if entry.enabled && entry.fault.is_none() && entry.frame.as_ref().is_some_and(|frame| !frame.controls.is_empty()) {
+    if entry.enabled && entry.fault.is_none() && (entry.frame.as_ref().is_some_and(|frame| !frame.controls.is_empty()) || super::delivery::present(s, i)) {
         body = body.child(super::controls::scoped(s, i, k, "settings"));
         has_body = true;
     }
@@ -213,7 +227,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
                 .key(format!("plugins-reload-{plugin_id}")),
         );
     }
-    if i >= 2 {
+    if !reader_plugins::is_bundled(plugin_id) {
         footer.push(
             Button::new(t::plugins_remove())
                 .variant(ButtonVariant::Danger)

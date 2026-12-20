@@ -1,0 +1,18 @@
+api_version = 1
+id = "contour"
+name = "Contour"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.edit", "canvas.shader", "gpu.offscreen"]
+
+[contributes]
+signature_styles = ["contour"]
+
+[shader]
+passes = ["deposit","material"]
+tabs = ["draw","type"]
+materials = ["Outline"]
+
+[assets]
+deposit = "deposit.wgsl"
+material = "material.wgsl"

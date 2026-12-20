@@ -2507,6 +2507,7 @@ dependencies = [
  "reader-mobile-view",
  "reader-ocr",
  "reader-ops",
+ "reader-plugin-gpu",
  "reader-plugins",
  "reader-render-3d",
  "reader-rune-view",
@@ -2681,6 +2682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-plugin-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "rune-gpu",
+]
+
+[[package]]
 name = "reader-plugins"
 version = "0.1.0"
 dependencies = [
@@ -2757,8 +2767,8 @@ dependencies = [
  "reader-mcp",
  "reader-mobile-view",
  "reader-ops",
- "reader-rune-view",
  "reader-plugins",
+ "reader-rune-view",
  "reader-scan",
  "serde",
  "serde_json",

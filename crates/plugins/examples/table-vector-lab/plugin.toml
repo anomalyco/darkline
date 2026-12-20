@@ -1,0 +1,10 @@
+api_version = 1
+id = "table-vector-lab"
+name = "Table vector lab"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.read", "table.compute", "ui.surface", "page.overlay", "document.edit", "vector.recipe"]
+
+[contributes]
+commands = ["table-chart"]
+panels = ["table-vector-lab"]

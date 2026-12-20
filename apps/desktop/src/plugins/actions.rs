@@ -1,6 +1,6 @@
 //! Contributions are data, never commands registered in the global keymap. Capture a
 //! generation and the viewer context when building a menu, then check both on activation.
-use super::{DocumentKey, Entry, Target, current, run};
+use super::{DocumentKey, Entry, SelectionKey, Target, current, revision, run, selection_key};
 use crate::{app::App, edit, files};
 use reader_i18n::t;
 use reader_plugins::Capability;
@@ -23,18 +23,20 @@ pub(crate) struct Action {
     pub label: String,
     target: Target,
     id: String,
+    revision: u64,
     document: Option<DocumentKey>,
-    selection: Option<(u64, reader_core::Selection)>,
+    selection: Option<(SelectionKey, reader_core::Selection)>,
 }
 
-fn selected(s: &App) -> Option<(u64, reader_core::Selection)> {
-    let (doc, range, text) = s.plugins.selection.as_ref()?;
+fn selected(s: &App) -> Option<(SelectionKey, reader_core::Selection)> {
+    let (key, range, text) = s.plugins.selection.as_ref()?;
     let tab = s.tab()?;
-    (tab.doc.as_ref()?.id() == *doc && tab.view.selection == Some(*range) && !text.is_empty()).then_some((*doc, *range))
+    (*key == selection_key(s)? && tab.view.selection == Some(*range) && !text.is_empty()).then_some((*key, *range))
 }
 
 pub(crate) fn actions(s: &App, hook: Hook) -> Vec<Action> {
     let document = current(s);
+    let rev = revision(s);
     let selection = if hook == Hook::Selection {
         let Some(range) = selected(s) else { return Vec::new() };
         Some(range)
@@ -49,7 +51,9 @@ pub(crate) fn actions(s: &App, hook: Hook) -> Vec<Action> {
             Hook::Command => ("command", &c.commands),
             Hook::Tool => ("tool", &c.tools),
             Hook::Panel => ("panel", &c.panels),
-            Hook::Export if document.is_some() && m.has(Capability::TextOutput) => ("export", &c.export_actions),
+            Hook::Export if document.is_some() && (m.has(Capability::TextOutput) || m.has(Capability::ExportText)) => {
+                ("export", &c.export_actions)
+            }
             Hook::Selection if m.has(Capability::DocumentRead) => ("selection", &c.selection_actions),
             _ => continue,
         };
@@ -66,6 +70,7 @@ pub(crate) fn actions(s: &App, hook: Hook) -> Vec<Action> {
                 label,
                 target: e.target,
                 id: id.clone(),
+                revision: rev,
                 document,
                 selection,
             });
@@ -76,7 +81,10 @@ pub(crate) fn actions(s: &App, hook: Hook) -> Vec<Action> {
 
 impl Action {
     fn resolve(&self, s: &App) -> Option<usize> {
-        if self.document != current(s) || (self.selection.is_some() && self.selection != selected(s)) {
+        if self.revision != revision(s)
+            || self.document != current(s)
+            || (self.selection.is_some() && self.selection != selected(s))
+        {
             return None;
         }
         let i = self.target.index(s)?;
@@ -172,8 +180,9 @@ pub(crate) fn panel(s: &App, k: &Kit) -> El {
 pub(super) struct Ticket {
     target: Target,
     serial: u64,
+    revision: u64,
     preview: Option<u64>,
-    selection: Option<(u64, reader_core::Selection)>,
+    selection: Option<(SelectionKey, reader_core::Selection)>,
 }
 
 impl Ticket {
@@ -182,6 +191,7 @@ impl Ticket {
         Self {
             target: e.target,
             serial: e.serial,
+            revision: revision(s),
             preview: s.tab().and_then(|t| t.doc.as_ref()).map(reader_core::Document::id),
             selection: if e.package.manifest.has(Capability::DocumentRead) {
                 selected(s)
@@ -198,7 +208,7 @@ impl Ticket {
             || e.busy()
             || e.document != current(s)
             || e.ticket != Some(self)
-            || !e.package.manifest.has(Capability::TextOutput)
+            || (!e.package.manifest.has(Capability::TextOutput) && !e.package.manifest.has(Capability::ExportText))
             || Self::for_event(s, i) != self
         {
             return None;

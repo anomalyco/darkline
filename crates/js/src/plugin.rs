@@ -35,8 +35,12 @@ const MAX_AST_DEPTH: usize = 32;
 const MAX_LOCALS: usize = 48;
 /// Elements in one array or object literal.
 const MAX_COLLECTION_ITEMS: usize = 32;
-/// Maximum static member chain length.
-const MAX_MEMBER_CHAIN: usize = 4;
+/// Maximum static and computed member chain length.
+const MAX_MEMBER_CHAIN: usize = 8;
+/// Maximum numeric array index accepted in computed member access.
+const MAX_ARRAY_INDEX: u64 = 1024;
+/// Static cost of reading a whole context sample; subpaths cost like event leaf fields.
+const CONTEXT_COST: u64 = 64;
 /// Statements in the program or one block.
 const MAX_STATEMENTS: usize = 64;
 /// Declarators in one `const`/`let` statement.
@@ -238,8 +242,31 @@ fn pre_scan(source: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Number,
+    Text,
+    Array,
+    Context,
+    ContextQuery,
+    ContextTable,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Key(&'a str),
+    Index,
+}
+
+struct Binding {
+    name: String,
+    cost: u64,
+    kind: Kind,
+}
+
 struct Validator {
-    scopes: Vec<Vec<(String, u64)>>,
+    scopes: Vec<Vec<Binding>>,
     nodes: usize,
     locals: usize,
 }
@@ -262,11 +289,11 @@ impl Validator {
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<u64> {
+    fn lookup(&self, name: &str) -> Option<(&Binding, Kind)> {
         for scope in self.scopes.iter().rev() {
-            for (bound, cost) in scope.iter().rev() {
-                if bound == name {
-                    return Some(*cost);
+            for bound in scope.iter().rev() {
+                if bound.name == name {
+                    return Some((bound, bound.kind));
                 }
             }
         }
@@ -281,7 +308,7 @@ impl Validator {
         self.scopes.pop();
     }
 
-    fn declare(&mut self, name: &str, cost: u64) -> Result<(), Failure> {
+    fn declare(&mut self, name: &str, cost: u64, kind: Kind) -> Result<(), Failure> {
         if name.is_empty() || name == "event" || self.lookup(name).is_some() {
             return Err(Failure::Script);
         }
@@ -295,7 +322,11 @@ impl Validator {
         let Some(scope) = self.scopes.last_mut() else {
             return Err(Failure::Script);
         };
-        scope.push((name.to_owned(), cost));
+        scope.push(Binding {
+            name: name.to_owned(),
+            cost,
+            kind,
+        });
         Ok(())
     }
 
@@ -382,24 +413,24 @@ impl Validator {
             if name == "event" {
                 return Err(Failure::Script);
             }
-            let cost = self.expression(init, depth + 1)?;
-            self.declare(name, cost)?;
+            let (cost, kind) = self.expression(init, depth + 1)?;
+            self.declare(name, cost, kind)?;
         }
         Ok(())
     }
 
-    fn expression(&mut self, expression: &Expression<'_>, depth: usize) -> Result<u64, Failure> {
+    fn expression(&mut self, expression: &Expression<'_>, depth: usize) -> Result<(u64, Kind), Failure> {
         if depth > MAX_AST_DEPTH {
             return Err(Failure::Limit);
         }
         self.bump()?;
         match expression {
-            Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => Ok(1),
+            Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => Ok((1, Kind::Other)),
             Expression::NumericLiteral(literal) => {
                 if !literal.value.is_finite() {
                     return Err(Failure::Script);
                 }
-                Ok(1)
+                Ok((1, Kind::Number))
             }
             Expression::StringLiteral(literal) => {
                 if literal.value.as_str().is_none() {
@@ -409,7 +440,7 @@ impl Validator {
                 if size > MAX_RESULT_UNITS {
                     Err(Failure::Limit)
                 } else {
-                    Ok(size)
+                    Ok((size, Kind::Text))
                 }
             }
             Expression::Identifier(identifier) => {
@@ -417,11 +448,14 @@ impl Validator {
                 if name == "event" {
                     return Err(Failure::Script);
                 }
-                self.lookup(name).ok_or(Failure::Script)
+                let (binding, kind) = self.lookup(name).ok_or(Failure::Script)?;
+                Ok((binding.cost, kind))
             }
-            Expression::StaticMemberExpression(_) => self.member(expression, depth),
-            Expression::ObjectExpression(object) => self.object(object, depth + 1),
-            Expression::ArrayExpression(array) => self.array(array, depth + 1),
+            Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_) => {
+                self.member(expression, depth)
+            }
+            Expression::ObjectExpression(object) => self.object(object, depth + 1).map(|cost| (cost, Kind::Other)),
+            Expression::ArrayExpression(array) => self.array(array, depth + 1).map(|cost| (cost, Kind::Array)),
             Expression::BinaryExpression(binary) => self.binary(binary, depth),
             Expression::LogicalExpression(logical) => {
                 if !matches!(
@@ -430,15 +464,31 @@ impl Validator {
                 ) {
                     return Err(Failure::Script);
                 }
-                let left = self.expression(&logical.left, depth + 1)?;
-                let right = self.expression(&logical.right, depth + 1)?;
-                Ok(left.max(right))
+                let (left, left_kind) = self.expression(&logical.left, depth + 1)?;
+                let (right, right_kind) = self.expression(&logical.right, depth + 1)?;
+                let kind = if left_kind == right_kind {
+                    left_kind
+                } else if left_kind == Kind::Other {
+                    right_kind
+                } else {
+                    left_kind
+                };
+                Ok((left.max(right), kind))
             }
             Expression::ConditionalExpression(conditional) => {
                 let _ = self.expression(&conditional.test, depth + 1)?;
-                let consequent = self.expression(&conditional.consequent, depth + 1)?;
-                let alternate = self.expression(&conditional.alternate, depth + 1)?;
-                Ok(consequent.max(alternate))
+                let (consequent, consequent_kind) = self.expression(&conditional.consequent, depth + 1)?;
+                let (alternate, alternate_kind) = self.expression(&conditional.alternate, depth + 1)?;
+                let kind = if consequent_kind == alternate_kind {
+                    consequent_kind
+                } else if consequent_kind == Kind::Other {
+                    alternate_kind
+                } else if alternate_kind == Kind::Other {
+                    consequent_kind
+                } else {
+                    Kind::Other
+                };
+                Ok((consequent.max(alternate), kind))
             }
             Expression::UnaryExpression(unary) => self.unary(unary, depth),
             Expression::CallExpression(call) => {
@@ -459,7 +509,7 @@ impl Validator {
         }
     }
 
-    fn binary(&mut self, binary: &BinaryExpression<'_>, depth: usize) -> Result<u64, Failure> {
+    fn binary(&mut self, binary: &BinaryExpression<'_>, depth: usize) -> Result<(u64, Kind), Failure> {
         if !matches!(
             binary.operator,
             BinaryOperator::Equality
@@ -477,25 +527,76 @@ impl Validator {
         ) {
             return Err(Failure::Script);
         }
-        let left = self.expression(&binary.left, depth + 1)?;
-        let right = self.expression(&binary.right, depth + 1)?;
-        add_cost(left, right)
+        let (left, left_kind) = self.expression(&binary.left, depth + 1)?;
+        let (right, right_kind) = self.expression(&binary.right, depth + 1)?;
+        let cost = add_cost(left, right)?;
+        let kind = match binary.operator {
+            BinaryOperator::Addition => {
+                if left_kind == Kind::Number && right_kind == Kind::Number {
+                    Kind::Number
+                } else if left_kind == Kind::Text || right_kind == Kind::Text {
+                    Kind::Text
+                } else {
+                    Kind::Other
+                }
+            }
+            BinaryOperator::Subtraction | BinaryOperator::Multiplication | BinaryOperator::Remainder => {
+                if left_kind == Kind::Number && right_kind == Kind::Number {
+                    Kind::Number
+                } else {
+                    Kind::Other
+                }
+            }
+            _ => Kind::Other,
+        };
+        Ok((cost, kind))
     }
 
-    fn unary(&mut self, unary: &UnaryExpression<'_>, depth: usize) -> Result<u64, Failure> {
+    fn unary(&mut self, unary: &UnaryExpression<'_>, depth: usize) -> Result<(u64, Kind), Failure> {
         if !matches!(
             unary.operator,
             UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus | UnaryOperator::LogicalNot
         ) {
             return Err(Failure::Script);
         }
-        self.expression(&unary.argument, depth + 1)?;
+        let _ = self.expression(&unary.argument, depth + 1)?;
         // The result is a boolean or a number, even when the input was a long storage string.
-        Ok(32)
+        let kind = if matches!(unary.operator, UnaryOperator::LogicalNot) {
+            Kind::Other
+        } else {
+            Kind::Number
+        };
+        Ok((32, kind))
     }
 
-    fn member(&mut self, expression: &Expression<'_>, depth: usize) -> Result<u64, Failure> {
-        let mut properties = Vec::new();
+    fn index(&mut self, expression: &Expression<'_>) -> Result<(), Failure> {
+        self.bump()?;
+        match expression {
+            Expression::NumericLiteral(literal) => {
+                if !literal.value.is_finite() || literal.value < 0.0 || literal.value.fract() != 0.0 {
+                    return Err(Failure::Script);
+                }
+                if literal.value > MAX_ARRAY_INDEX as f64 {
+                    return Err(Failure::Limit);
+                }
+                Ok(())
+            }
+            Expression::Identifier(identifier) => {
+                let name = identifier.name.as_str();
+                if name == "event" {
+                    return Err(Failure::Script);
+                }
+                match self.lookup(name) {
+                    Some((_, Kind::Number)) => Ok(()),
+                    _ => Err(Failure::Script),
+                }
+            }
+            _ => Err(Failure::Script),
+        }
+    }
+
+    fn member(&mut self, expression: &Expression<'_>, depth: usize) -> Result<(u64, Kind), Failure> {
+        let mut steps = Vec::new();
         let mut current = expression;
         let mut nested_depth = depth;
         let mut first = true;
@@ -514,71 +615,174 @@ impl Validator {
                         nested_depth += 1;
                     }
                     first = false;
-                    if properties.len() >= MAX_MEMBER_CHAIN {
+                    if steps.len() >= MAX_MEMBER_CHAIN {
                         return Err(Failure::Limit);
                     }
-                    properties.push(member.property.name.as_str().to_owned());
+                    steps.push(Step::Key(member.property.name.as_str()));
+                    current = &member.object;
+                }
+                Expression::ComputedMemberExpression(member) => {
+                    if member.optional {
+                        return Err(Failure::Script);
+                    }
+                    if !first {
+                        if nested_depth > MAX_AST_DEPTH {
+                            return Err(Failure::Limit);
+                        }
+                        self.bump()?;
+                        nested_depth += 1;
+                    }
+                    first = false;
+                    if steps.len() >= MAX_MEMBER_CHAIN {
+                        return Err(Failure::Limit);
+                    }
+                    self.index(&member.expression)?;
+                    steps.push(Step::Index);
                     current = &member.object;
                 }
                 Expression::Identifier(identifier) => {
-                    root = identifier.name.as_str().to_owned();
+                    root = identifier.name.as_str();
                     break;
                 }
                 _ => return Err(Failure::Script),
             }
         }
         self.bump()?;
-        properties.reverse();
+        steps.reverse();
 
         if root == "event" {
-            if properties.is_empty() {
+            let Some(Step::Key(first_key)) = steps.first().copied() else {
                 return Err(Failure::Script);
-            }
-            match properties[0].as_str() {
+            };
+            match first_key {
                 "action" | "points" => {
-                    if properties.len() != 1 {
+                    if steps.len() != 1 {
                         return Err(Failure::Script);
+                    }
+                }
+                "text" => {
+                    if steps.len() > 2 {
+                        return Err(Failure::Script);
+                    }
+                    if let Some(step) = steps.get(1) {
+                        match step {
+                            Step::Key(key) if safe_key(key) && safe_member(key) => {}
+                            _ => return Err(Failure::Script),
+                        }
                     }
                 }
                 "values" | "storage" => {
-                    if properties.len() > 2 {
+                    if steps.len() > 2 {
                         return Err(Failure::Script);
                     }
-                    if properties.len() == 2 && !safe_key(&properties[1]) {
-                        return Err(Failure::Script);
+                    if let Some(step) = steps.get(1) {
+                        match step {
+                            Step::Key(key) if safe_key(key) => {}
+                            _ => return Err(Failure::Script),
+                        }
                     }
                 }
                 "document" => {
-                    if properties.len() > 2 {
+                    if steps.len() > 2 {
                         return Err(Failure::Script);
                     }
-                    if properties.len() == 2
-                        && !matches!(
-                            properties[1].as_str(),
-                            "pages" | "page" | "width" | "height" | "title" | "selection"
-                        )
-                    {
-                        return Err(Failure::Script);
+                    if let Some(step) = steps.get(1) {
+                        match step {
+                            Step::Key(key)
+                                if matches!(*key, "pages" | "page" | "width" | "height" | "title" | "selection") => {}
+                            _ => return Err(Failure::Script),
+                        }
+                    }
+                }
+                "context" => {
+                    if steps.len() >= 2 {
+                        let Step::Key(key) = steps[1] else {
+                            return Err(Failure::Script);
+                        };
+                        if !matches!(
+                            key,
+                            "revision"
+                                | "page"
+                                | "width"
+                                | "height"
+                                | "annotations"
+                                | "outline"
+                                | "lines"
+                                | "anchor"
+                                | "preview"
+                                | "query"
+                                | "table"
+                        ) {
+                            return Err(Failure::Script);
+                        }
+                        for step in &steps[2..] {
+                            if let Step::Key(name) = step
+                                && (!safe_key(name) || !safe_member(name))
+                            {
+                                return Err(Failure::Script);
+                            }
+                        }
                     }
                 }
                 _ => return Err(Failure::Script),
             }
-            return Ok(match properties[0].as_str() {
+            let cost = match first_key {
                 "storage" => 4096,
-                "document" if properties.len() == 1 => 1536,
-                "document" if properties[1] == "selection" => 1024,
-                "document" if properties[1] == "title" => 256,
-                "values" if properties.len() == 1 => 6144,
+                "document" if steps.len() == 1 => 1536,
+                "document" if step_key(steps.get(1)) == Some("selection") => 1024,
+                "document" if step_key(steps.get(1)) == Some("title") => 256,
+                "values" if steps.len() == 1 => 6144,
+                "context" if steps.len() == 1 => CONTEXT_COST,
+                "context" => 32,
                 "action" => 64,
+                "text" if steps.len() == 1 => 256,
                 _ => 32,
-            });
+            };
+            let kind = match first_key {
+                "action" | "text" => {
+                    if step_key(steps.get(1)) == Some("length") {
+                        Kind::Number
+                    } else {
+                        Kind::Text
+                    }
+                }
+                "points" => Kind::Number,
+                "values" if steps.len() == 2 => Kind::Number,
+                "document" => match step_key(steps.get(1)) {
+                    Some("pages" | "page" | "width" | "height") => Kind::Number,
+                    Some("title" | "selection") => Kind::Text,
+                    _ => Kind::Other,
+                },
+                "context" => {
+                    let mut kind = Kind::Context;
+                    for step in &steps[1..] {
+                        kind = member_kind(kind, *step);
+                    }
+                    kind
+                }
+                _ => Kind::Other,
+            };
+            return Ok((cost, kind));
         }
 
-        let cost = self.lookup(&root).ok_or(Failure::Script)?;
-        if properties.is_empty() || properties.iter().any(|property| !safe_member(property)) {
+        let (cost, mut kind) = {
+            let (binding, kind) = self.lookup(root).ok_or(Failure::Script)?;
+            (binding.cost, kind)
+        };
+        if steps.is_empty() {
             return Err(Failure::Script);
         }
-        Ok(cost)
+        for step in &steps {
+            if let Step::Key(property) = step
+                && !safe_member(property)
+            {
+                return Err(Failure::Script);
+            }
+        }
+        for step in &steps {
+            kind = member_kind(kind, *step);
+        }
+        Ok((cost, kind))
     }
 
     fn object(&mut self, object: &ObjectExpression<'_>, depth: usize) -> Result<u64, Failure> {
@@ -621,7 +825,7 @@ impl Validator {
             if !seen.insert(key) {
                 return Err(Failure::Script);
             }
-            let value = self.expression(&property.value, depth + 1)?;
+            let (value, _) = self.expression(&property.value, depth + 1)?;
             cost = add_cost(cost, key_cost)?;
             cost = add_cost(cost, value)?;
         }
@@ -640,10 +844,34 @@ impl Validator {
             let Some(expression) = element.as_expression() else {
                 return Err(Failure::Script);
             };
-            let item = self.expression(expression, depth + 1)?;
+            let (item, _) = self.expression(expression, depth + 1)?;
             cost = add_cost(cost, item)?;
         }
         Ok(cost)
+    }
+}
+
+fn step_key<'a>(step: Option<&Step<'a>>) -> Option<&'a str> {
+    match step {
+        Some(Step::Key(name)) => Some(*name),
+        _ => None,
+    }
+}
+
+fn member_kind(kind: Kind, step: Step<'_>) -> Kind {
+    match (kind, step) {
+        (Kind::Context, Step::Key("query")) => Kind::ContextQuery,
+        (Kind::Context, Step::Key("table")) => Kind::ContextTable,
+        (Kind::Context, Step::Key("page" | "width" | "height")) => Kind::Number,
+        (
+            Kind::ContextQuery,
+            Step::Key(
+                "issues" | "vertices" | "words" | "paths" | "fonts" | "colors" | "fields" | "tags" | "boxes" | "images",
+            ),
+        ) => Kind::Array,
+        (Kind::ContextTable, Step::Key("rows" | "values")) => Kind::Array,
+        (Kind::Array, Step::Key("length")) => Kind::Number,
+        _ => Kind::Other,
     }
 }
 

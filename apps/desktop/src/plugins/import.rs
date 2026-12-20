@@ -1,15 +1,19 @@
 //! Bounded plugin package intake. Only the files the person explicitly selected are read:
-//! one single-file TOML package, or the flat trio `plugin.toml` / `main.js` / `shade.wgsl`.
+//! one single-file TOML package, or flat `plugin.toml` / `main.js` with an optional legacy
+//! `shade.wgsl` and any assets the manifest declares by flat file name.
 //! Plugin manifests are never used to resolve paths.
 
 use super::install;
 use crate::app::App;
 use reader_i18n::t;
-use reader_plugins::{Fault, MAX_PACKAGE_BYTES, MAX_SHADER_BYTES, MAX_SOURCE_BYTES, Package};
+use reader_plugins::{
+    Fault, MAX_ASSET_BYTES, MAX_ASSETS_BYTES, MAX_PACKAGE_BYTES, MAX_SHADER_BYTES, MAX_SOURCE_BYTES, Package,
+};
 use rune::{FileDialogOptions, FileHandle, Tx};
-#[cfg(not(target_arch = "wasm32"))]
-use std::io::Read;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+const MAX_FLAT_FILES: usize = 64;
 
 #[derive(Clone, Copy)]
 enum Selection {
@@ -35,7 +39,7 @@ pub fn import(s: &mut App, tx: &mut Tx) {
         title: t::plugins_import().trim_end_matches('…').trim_end().to_owned(),
         ..Default::default()
     }
-    .filter(t::plugins_title(), &["toml", "js", "wgsl"]);
+    .filter(t::plugins_title(), &["toml", "js", "wgsl", "*"]);
     s.plugins.import.picking = true;
     tx.pick_files(options, |s: &mut App, result, _tx| match result {
         Ok(Some(handles)) if !handles.is_empty() => {
@@ -104,17 +108,31 @@ fn start(s: &mut App, handles: Vec<FileHandle>) {
     });
 }
 
+fn flat_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
+}
+
 fn select(handles: &[FileHandle]) -> Result<Selection, Fault> {
     match handles {
         [_] => Ok(Selection::Single),
-        many if (2..=3).contains(&many.len()) => {
-            let (mut manifest, mut source, mut shader) = (false, false, false);
+        many if (2..=MAX_FLAT_FILES).contains(&many.len()) => {
+            let mut names = BTreeSet::new();
+            let (mut manifest, mut source) = (false, false);
             for handle in many {
-                match handle.name() {
-                    "plugin.toml" if !manifest => manifest = true,
-                    "main.js" if !source => source = true,
-                    "shade.wgsl" if !shader => shader = true,
-                    _ => return Err(Fault::Package),
+                let name = handle.name();
+                if !flat_name(name) || !names.insert(name.to_owned()) {
+                    return Err(Fault::Package);
+                }
+                match name {
+                    "plugin.toml" => manifest = true,
+                    "main.js" => source = true,
+                    _ => {}
                 }
             }
             if manifest && source {
@@ -127,39 +145,84 @@ fn select(handles: &[FileHandle]) -> Result<Selection, Fault> {
     }
 }
 
-fn cap(selection: Selection, name: &str) -> usize {
-    match selection {
-        Selection::Single => MAX_PACKAGE_BYTES,
-        Selection::Flat => match name {
-            "plugin.toml" => MAX_PACKAGE_BYTES,
-            "main.js" => MAX_SOURCE_BYTES,
-            "shade.wgsl" => MAX_SHADER_BYTES,
-            _ => MAX_PACKAGE_BYTES,
-        },
+#[derive(Clone, Copy)]
+enum FlatKind {
+    Manifest,
+    Source,
+    Asset,
+    LegacyShader,
+}
+
+fn validate_flat(names: &[String], declared: &BTreeMap<String, String>) -> Result<(), Fault> {
+    let files: BTreeSet<&str> = declared.values().map(String::as_str).collect();
+    for name in names {
+        if name == "plugin.toml" || name == "main.js" || files.contains(name.as_str()) {
+            continue;
+        }
+        if name == "shade.wgsl" {
+            continue;
+        }
+        return Err(Fault::Package);
+    }
+    if files.iter().any(|file| !names.iter().any(|name| name == file)) {
+        return Err(Fault::Package);
+    }
+    Ok(())
+}
+
+fn flat_kind(name: &str, declared: &BTreeMap<String, String>) -> FlatKind {
+    if name == "plugin.toml" {
+        FlatKind::Manifest
+    } else if name == "main.js" {
+        FlatKind::Source
+    } else if declared.values().any(|file| file == name) {
+        FlatKind::Asset
+    } else {
+        FlatKind::LegacyShader
+    }
+}
+
+fn flat_cap(kind: FlatKind) -> usize {
+    match kind {
+        FlatKind::Manifest => MAX_PACKAGE_BYTES,
+        FlatKind::Source => MAX_SOURCE_BYTES,
+        FlatKind::Asset => MAX_ASSET_BYTES,
+        FlatKind::LegacyShader => MAX_SHADER_BYTES,
     }
 }
 
 fn parse_files(files: Vec<(String, Vec<u8>)>) -> Result<Package, Fault> {
-    let mut total = 0usize;
-    for (_, bytes) in &files {
-        total = total.checked_add(bytes.len()).ok_or(Fault::Limit)?;
-        if total > MAX_PACKAGE_BYTES {
-            return Err(Fault::Limit);
-        }
-    }
     if files.len() == 1 {
         return Package::parse(&files[0].1);
     }
     parse_flat(files)
 }
 
+fn declared_assets(manifest: &str) -> Result<BTreeMap<String, String>, Fault> {
+    let document: toml_edit::DocumentMut = manifest.parse().map_err(|_| Fault::Package)?;
+    let Some(assets) = document.get("assets") else {
+        return Ok(BTreeMap::new());
+    };
+    let table = assets.as_table().ok_or(Fault::Package)?;
+    let mut declared = BTreeMap::new();
+    for (name, value) in table.iter() {
+        let file = value.as_str().ok_or(Fault::Package)?;
+        if !flat_name(file) || matches!(file, "plugin.toml" | "main.js") {
+            return Err(Fault::Package);
+        }
+        declared.insert(name.to_owned(), file.to_owned());
+    }
+    Ok(declared)
+}
+
 fn parse_flat(files: Vec<(String, Vec<u8>)>) -> Result<Package, Fault> {
-    let (mut manifest, mut source, mut shader) = (None, None, None);
+    let (mut manifest, mut source) = (None, None);
+    let mut extra = BTreeMap::new();
     for (name, bytes) in files {
         match name.as_str() {
             "plugin.toml" if manifest.is_none() => manifest = Some(bytes),
             "main.js" if source.is_none() => source = Some(bytes),
-            "shade.wgsl" if shader.is_none() => shader = Some(bytes),
+            _ if !extra.contains_key(&name) => { extra.insert(name,bytes); }
             _ => return Err(Fault::Package),
         }
     }
@@ -167,12 +230,39 @@ fn parse_flat(files: Vec<(String, Vec<u8>)>) -> Result<Package, Fault> {
     let source = source.ok_or(Fault::Package)?;
     let manifest = std::str::from_utf8(&manifest).map_err(|_| Fault::Package)?;
     let source = std::str::from_utf8(&source).map_err(|_| Fault::Package)?;
-    let shader = shader
-        .as_deref()
-        .map(std::str::from_utf8)
-        .transpose()
-        .map_err(|_| Fault::Package)?;
-    Package::new(manifest, source, shader)
+    let declared = declared_assets(manifest)?;
+    let mut assets = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut legacy_shader = None;
+    for (name, bytes) in extra {
+        let mut used = false;
+        for (logical, file) in &declared {
+            if file == &name {
+                assets.insert(logical.clone(), bytes.clone());
+                used = true;
+            }
+        }
+        if used {
+            seen.insert(name);
+        } else if name == "shade.wgsl" {
+            legacy_shader = Some(std::str::from_utf8(&bytes).map_err(|_| Fault::Package)?.to_owned());
+        } else {
+            return Err(Fault::Package);
+        }
+    }
+    if declared.values().any(|file| !seen.contains(file)) {
+        return Err(Fault::Package);
+    }
+    if declared.is_empty() {
+        Package::new(manifest, source, legacy_shader.as_deref())
+    } else {
+        let mut package = Package::with_assets(manifest, source, assets)?;
+        if let Some(shader) = legacy_shader {
+            package.shader = Some(shader);
+            package.validate()?;
+        }
+        Ok(package)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -205,6 +295,7 @@ fn read_native(handle: &FileHandle, cap: usize) -> Result<Vec<u8>, Fault> {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NONBLOCK);
         }
+        use std::io::Read;
         let mut file = options.open(path).map_err(|_| Fault::Package)?;
         let opened = file.metadata().map_err(|_| Fault::Package)?;
         if !opened.is_file() {
@@ -237,23 +328,74 @@ fn read_native(handle: &FileHandle, cap: usize) -> Result<Vec<u8>, Fault> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn read_native_selection(handles: Vec<FileHandle>) -> Result<Package, Fault> {
-    let selection = select(&handles)?;
-    let mut total = 0u64;
-    for handle in &handles {
-        let size = native_size(handle)?;
-        if size > cap(selection, handle.name()) as u64 {
-            return Err(Fault::Limit);
+fn account(kind: FlatKind, len: usize, text: &mut usize, assets: &mut usize) -> Result<(), Fault> {
+    match kind {
+        FlatKind::Manifest => {}
+        FlatKind::Source | FlatKind::LegacyShader => {
+            *text = text.checked_add(len).ok_or(Fault::Limit)?;
+            if *text > MAX_PACKAGE_BYTES {
+                return Err(Fault::Limit);
+            }
         }
-        total = total.checked_add(size).ok_or(Fault::Limit)?;
-        if total > MAX_PACKAGE_BYTES as u64 {
-            return Err(Fault::Limit);
+        FlatKind::Asset => {
+            *assets = assets.checked_add(len).ok_or(Fault::Limit)?;
+            if *assets > MAX_ASSETS_BYTES {
+                return Err(Fault::Limit);
+            }
         }
     }
-    let mut files = Vec::with_capacity(handles.len());
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_native_selection(handles: Vec<FileHandle>) -> Result<Package, Fault> {
+    if matches!(select(&handles)?, Selection::Single) {
+        let handle = &handles[0];
+        if native_size(handle)? > MAX_PACKAGE_BYTES as u64 {
+            return Err(Fault::Limit);
+        }
+        return Package::parse(&read_native(handle, MAX_PACKAGE_BYTES)?);
+    }
+    let manifest_handle = handles
+        .iter()
+        .find(|handle| handle.name() == "plugin.toml")
+        .ok_or(Fault::Package)?;
+    if native_size(manifest_handle)? > MAX_PACKAGE_BYTES as u64 {
+        return Err(Fault::Limit);
+    }
+    let manifest_bytes = read_native(manifest_handle, MAX_PACKAGE_BYTES)?;
+    let manifest = std::str::from_utf8(&manifest_bytes).map_err(|_| Fault::Package)?;
+    let declared = declared_assets(manifest)?;
+    let names: Vec<String> = handles.iter().map(|handle| handle.name().to_owned()).collect();
+    validate_flat(&names, &declared)?;
+    let (mut text, mut assets) = (manifest_bytes.len(), 0usize);
     for handle in &handles {
-        let bytes = read_native(handle, cap(selection, handle.name()))?;
+        if handle.name() == "plugin.toml" {
+            continue;
+        }
+        let kind = flat_kind(handle.name(), &declared);
+        let cap = flat_cap(kind);
+        let size = native_size(handle)?;
+        if size > cap as u64 {
+            return Err(Fault::Limit);
+        }
+        account(
+            kind,
+            usize::try_from(size).map_err(|_| Fault::Limit)?,
+            &mut text,
+            &mut assets,
+        )?;
+    }
+    let mut files = Vec::with_capacity(handles.len());
+    files.push(("plugin.toml".to_owned(), manifest_bytes));
+    let (mut text, mut assets) = (files[0].1.len(), 0usize);
+    for handle in &handles {
+        if handle.name() == "plugin.toml" {
+            continue;
+        }
+        let kind = flat_kind(handle.name(), &declared);
+        let bytes = read_native(handle, flat_cap(kind))?;
+        account(kind, bytes.len(), &mut text, &mut assets)?;
         files.push((handle.name().to_owned(), bytes));
     }
     parse_files(files)
@@ -274,22 +416,59 @@ fn wasm_size(handle: &FileHandle) -> Result<u64, Fault> {
 
 #[cfg(target_arch = "wasm32")]
 async fn read_wasm_selection(handles: Vec<FileHandle>) -> Result<Vec<(String, Vec<u8>)>, Fault> {
-    let selection = select(&handles)?;
-    let mut total = 0u64;
-    for handle in &handles {
-        let size = wasm_size(handle)?;
-        if size > cap(selection, handle.name()) as u64 {
+    if matches!(select(&handles)?, Selection::Single) {
+        let handle = &handles[0];
+        // Check File.size immediately before asking for arrayBuffer, and bound what comes back.
+        if wasm_size(handle)? > MAX_PACKAGE_BYTES as u64 {
             return Err(Fault::Limit);
         }
-        total = total.checked_add(size).ok_or(Fault::Limit)?;
-        if total > MAX_PACKAGE_BYTES as u64 {
+        let bytes = handle.read().await.map_err(|_| Fault::Package)?;
+        if bytes.len() > MAX_PACKAGE_BYTES {
             return Err(Fault::Limit);
         }
+        return Ok(vec![(handle.name().to_owned(), bytes)]);
+    }
+    let manifest_index = handles
+        .iter()
+        .position(|handle| handle.name() == "plugin.toml")
+        .ok_or(Fault::Package)?;
+    if wasm_size(&handles[manifest_index])? > MAX_PACKAGE_BYTES as u64 {
+        return Err(Fault::Limit);
+    }
+    let manifest_bytes = handles[manifest_index].read().await.map_err(|_| Fault::Package)?;
+    if manifest_bytes.len() > MAX_PACKAGE_BYTES {
+        return Err(Fault::Limit);
+    }
+    let manifest = std::str::from_utf8(&manifest_bytes).map_err(|_| Fault::Package)?;
+    let declared = declared_assets(manifest)?;
+    let names: Vec<String> = handles.iter().map(|handle| handle.name().to_owned()).collect();
+    validate_flat(&names, &declared)?;
+    let (mut text, mut assets) = (manifest_bytes.len(), 0usize);
+    for (index, handle) in handles.iter().enumerate() {
+        if index == manifest_index {
+            continue;
+        }
+        let kind = flat_kind(handle.name(), &declared);
+        let cap = flat_cap(kind);
+        if wasm_size(handle)? > cap as u64 {
+            return Err(Fault::Limit);
+        }
+        account(
+            kind,
+            usize::try_from(wasm_size(handle)?).map_err(|_| Fault::Limit)?,
+            &mut text,
+            &mut assets,
+        )?;
     }
     let mut files = Vec::with_capacity(handles.len());
-    for handle in &handles {
-        let cap = cap(selection, handle.name());
-        // Check File.size immediately before asking for arrayBuffer, and bound what comes back.
+    files.push(("plugin.toml".to_owned(), manifest_bytes));
+    let (mut text, mut assets) = (files[0].1.len(), 0usize);
+    for (index, handle) in handles.iter().enumerate() {
+        if index == manifest_index {
+            continue;
+        }
+        let kind = flat_kind(handle.name(), &declared);
+        let cap = flat_cap(kind);
         if wasm_size(handle)? > cap as u64 {
             return Err(Fault::Limit);
         }
@@ -297,6 +476,7 @@ async fn read_wasm_selection(handles: Vec<FileHandle>) -> Result<Vec<(String, Ve
         if bytes.len() > cap {
             return Err(Fault::Limit);
         }
+        account(kind, bytes.len(), &mut text, &mut assets)?;
         files.push((handle.name().to_owned(), bytes));
     }
     Ok(files)

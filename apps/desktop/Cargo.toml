@@ -56,6 +56,8 @@ reader-ops = { path = "../../crates/ops", default-features = false }
 # Document scripts (src/js.rs): the confined engine a scripted PDF's forms run on. A document
 # without scripts never starts it.
 reader-js = { path = "../../crates/js" }
+reader-plugins = { path = "../../crates/plugins", default-features = false }
+reader-plugin-gpu = { path = "../../crates/plugin-gpu" }
 # Scanning (src/scan): scanners, and pages processed for a document.
 reader-scan = { path = "../../crates/scan", features = ["pdf"], optional = true }
 # File ▸ Export (Markdown, text, Word, Excel) and Copy as Markdown (images saved beside the
@@ -105,6 +107,7 @@ sha2 = { version = "0.11", optional = true }
 libc = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reader-plugins = { path = "../../crates/plugins", features = ["engine"] }
 # SVG artwork placed as PDF vectors (reader-ops): off in the browser, where usvg is ~400 KB of
 # app_bg.wasm. The base dependency above keeps every other feature as the wasm build has them.
 reader-ops = { path = "../../crates/ops", default-features = false, features = ["svg"] }

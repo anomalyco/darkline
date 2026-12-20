@@ -36,7 +36,8 @@ impl Engine {
         })
     }
 
-    pub fn run(&mut self, event: Event, storage: Storage) -> Result<Frame, Fault> {
+    pub fn run(&mut self, mut event: Event, storage: Storage) -> Result<Frame, Fault> {
+        protocol::redact_event(&self.manifest, &mut event);
         protocol::validate_event(&event, &storage)?;
         let input = serde_json::json!({
             "action": event.action,
@@ -44,6 +45,12 @@ impl Engine {
             "points": event.strokes.iter().map(Vec::len).sum::<usize>(),
             "document": self.manifest.has(Capability::DocumentRead).then_some(event.document).flatten(),
             "storage": self.manifest.has(Capability::StorageLocal).then_some(storage),
+            "context": event.context,
+            "text": if self.manifest.has(Capability::DocumentEdit) {
+                event.text
+            } else {
+                String::new()
+            },
         });
         let output = self.program.run(input).map_err(fault)?;
         let response: Response = serde_json::from_value(output).map_err(|_| Fault::Protocol)?;
@@ -65,6 +72,7 @@ impl Engine {
             edit: response.edit,
             storage: response.storage,
             output: response.output,
+            effects: response.effects,
         })
     }
 }

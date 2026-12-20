@@ -17,22 +17,27 @@ use wasm_bindgen::prelude::*;
 use web_sys::{ErrorEvent, MessageEvent, Worker as BrowserWorker, WorkerOptions, WorkerType};
 use web_time::{Duration, Instant};
 
-use crate::{Capability, Event, Fault, Frame, Package, Storage};
+use crate::{Capability, Event, Fault, Frame, MAX_ASSETS, Package, Storage};
 
 const WORKER_PATH: &str = "./plugins/plugin-worker.js";
 // A worker's module load plus first engine compile gets a generous deadline; once loaded, each
 // dispatch must answer within 250 ms before the main thread retires the worker.
 const LOAD_DEADLINE: Duration = Duration::from_secs(10);
 const DISPATCH_WATCHDOG: Duration = Duration::from_millis(250);
-const MAX_PACKAGE_BYTES: usize = 32_768;
+// Package JSON carries no asset bytes (assets travel as one binary Uint8Array), so 64 KiB bounds
+// the manifest, source and legacy shader escapes; assets have their own 512 KiB total cap.
+const MAX_PACKAGE_JSON: usize = 64 * 1024;
+const MAX_ASSET_BYTES: usize = 512 * 1024;
+const MAX_ASSET_META_JSON: usize = 16 * 1024;
 const MAX_GRANTS_JSON: usize = 1024;
 const MAX_GRANTS: usize = 16;
-const MAX_EVENT_JSON: usize = 64 * 1024;
+// Mirrors the protocol's context, strokes and effect budgets, with room for JSON escaping.
+const MAX_EVENT_JSON: usize = 128 * 1024;
 const MAX_STORAGE_JSON: usize = 64 * 1024;
-const MAX_FRAME_JSON: usize = 64 * 1024;
+const MAX_FRAME_JSON: usize = 256 * 1024;
 const MAX_TEXTURE_PIXELS: usize = 896 * 320;
 const MAX_TEXTURE_RGBA_BYTES: usize = MAX_TEXTURE_PIXELS * 4;
-const MAX_TEXTURE_PNG_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TEXTURE_PNG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INBOX: usize = 8;
 
 enum Inbound {
@@ -85,16 +90,34 @@ impl Worker {
     /// Start a worker for `package` with `grants`. The worker loads its module and builds the
     /// engine on the first request; the page resolves the static same-origin worker asset relative
     /// to `document.baseURI`.
-    pub fn new(package: Package, grants: Vec<Capability>) -> Result<Self, Fault> {
+    pub fn new(mut package: Package, grants: Vec<Capability>) -> Result<Self, Fault> {
         if grants.len() > MAX_GRANTS {
             return Err(Fault::Limit);
         }
+        let assets = std::mem::take(&mut package.assets);
+        if assets.len() > MAX_ASSETS {
+            return Err(Fault::Limit);
+        }
         let package_json = serde_json::to_string(&package).map_err(|_| Fault::Package)?;
-        if package_json.len() > MAX_PACKAGE_BYTES {
+        if package_json.len() > MAX_PACKAGE_JSON {
             return Err(Fault::Limit);
         }
         let grants_json = serde_json::to_string(&grants).map_err(|_| Fault::Protocol)?;
         if grants_json.len() > MAX_GRANTS_JSON {
+            return Err(Fault::Limit);
+        }
+        let mut layout = Vec::with_capacity(assets.len());
+        let mut asset_bytes = Vec::new();
+        for (name, bytes) in &assets {
+            let total = asset_bytes.len().checked_add(bytes.len()).ok_or(Fault::Limit)?;
+            if total > MAX_ASSET_BYTES {
+                return Err(Fault::Limit);
+            }
+            layout.push((name.clone(), bytes.len()));
+            asset_bytes.extend_from_slice(bytes);
+        }
+        let asset_meta = serde_json::to_string(&layout).map_err(|_| Fault::Protocol)?;
+        if asset_meta.len() > MAX_ASSET_META_JSON {
             return Err(Fault::Limit);
         }
 
@@ -102,6 +125,9 @@ impl Worker {
         set_property(&init, "type", &JsValue::from_str("init"))?;
         set_property(&init, "package", &JsValue::from_str(&package_json))?;
         set_property(&init, "grants", &JsValue::from_str(&grants_json))?;
+        set_property(&init, "assetMeta", &JsValue::from_str(&asset_meta))?;
+        let asset_array = Uint8Array::from(asset_bytes.as_slice());
+        set_property(&init, "assets", &asset_array)?;
 
         let window = web_sys::window().ok_or(Fault::Unavailable)?;
         let document = window.document().ok_or(Fault::Unavailable)?;
@@ -167,6 +193,7 @@ impl Worker {
         if self.in_flight.is_some() {
             return Err(Fault::Unavailable);
         }
+        crate::protocol::validate_event(&event, &storage)?;
         let event_json = serde_json::to_string(&event).map_err(|_| Fault::Protocol)?;
         if event_json.len() > MAX_EVENT_JSON {
             return Err(Fault::Limit);

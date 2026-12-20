@@ -234,6 +234,9 @@ pub enum Op {
     SetOpenAction { action: super::catalog::OpenAction },
     /// Set how a viewer presents the document.
     SetViewerSettings { settings: super::catalog::ViewerSettings },
+    /// Several operations applied as one undo step (a plugin's effects): undo takes them all
+    /// back together and redo puts them all back.
+    Group(Vec<Op>),
 }
 
 /// What applying an operation produced, for reports.
@@ -280,6 +283,7 @@ impl Op {
             Op::SetPageLabels { ranges } if ranges.is_empty() => Some("removing page labels"),
             Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
             Op::SetPageTransition { transition: None, .. } | Op::SetPageDuration { seconds: None, .. } => Some("removing page timing"),
+            Op::Group(ops) => ops.iter().find_map(Op::removes_data),
             _ => None,
         }
     }
@@ -400,6 +404,18 @@ impl Op {
             Op::AddStamp { page, center, width, angle, look, author, id, date } => super::stamps::add(d, *page, *center, *width, *angle, look, author, id, date).map(OpResult::Annot),
             Op::TurnStamp { page, annot, angle, date } => super::stamps::turn(d, *page, *annot, *angle, date).map(|_| OpResult::None),
             Op::StampOpacity { page, annot, opacity, date } => super::stamps::set_opacity(d, *page, *annot, *opacity, date).map(|_| OpResult::None),
+            Op::Group(ops) => {
+                let saved = d.st.clone();
+                let saved_sources = d.sources.len();
+                for op in ops {
+                    if let Err(e) = op.apply(d) {
+                        d.st = saved;
+                        d.sources.truncate(saved_sources);
+                        return Err(e);
+                    }
+                }
+                Ok(OpResult::None)
+            }
             Op::ReplaceImages(list) => {
                 for r in list {
                     let old = d.get_dict(r.image).unwrap_or_default();

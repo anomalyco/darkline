@@ -32,6 +32,7 @@ mod p1_vector_tools;
 mod page_image_ctx;
 mod pdf3d;
 mod pdfjs;
+mod plugins;
 mod presentation;
 mod reading;
 mod redaction;

@@ -4,6 +4,8 @@
 //! moved by dragging it and resized by its corners, keeping its shape; ⌫ removes it. Each is one
 //! edit, undone like the others. Sign is in the toolbar, with its ▾ listing the signatures.
 
+pub(crate) mod graph;
+
 use reader_i18n::{Msg, msg, t};
 use reader_plugins::Capability;
 use super::markup::Tool;
@@ -110,7 +112,8 @@ pub struct Create {
     pub strokes: Vec<Vec<[f32; 2]>>,
     image: Option<Signature>,
     pub ink: usize,
-    /// Selected plugin signature style id on the Draw tab, or none for the standard pad.
+    anim: graph::Animation,
+    /// The selected package, or none for the standard pad.
     pub style: Option<String>,
     preview: Option<Thumb>,
     error: Option<String>,
@@ -235,6 +238,10 @@ fn keep(s: &mut App, sig: Signature, ready: Option<Thumb>) {
 /// signature store (a private folder on desktop, IndexedDB in the browser).
 fn save(s: &mut App) {
     let Some((mode, style)) = s.edit.sg.create.as_ref().map(|c| (c.mode, c.style.clone())) else { return };
+    if mode != 2 && s.edit.sg.create.as_ref().and_then(|c| active_style(s,c)).is_some_and(|(_,e)| e.package.manifest.shader.is_some()) {
+        graph::save(s);
+        return;
+    }
     if mode == 0 && let Some(id) = style {
         if style_index(s, &id).is_some() {
             save_plugin(s, &id);
@@ -369,12 +376,20 @@ fn style_ready(entry: &crate::plugins::Entry) -> bool {
         && manifest.has(Capability::CanvasShader)
 }
 
-fn style_entries(s: &App) -> Vec<(usize, String, String)> {
+fn supports(entry: &crate::plugins::Entry, mode: usize) -> bool {
+    if mode > 1 { return false; }
+    match &entry.package.manifest.shader {
+        None => mode == 0,
+        Some(graph) => graph.tabs.iter().any(|t| t == if mode == 0 { "draw" } else { "type" }) && graph::program(&entry.package).is_some(),
+    }
+}
+
+fn style_entries(s: &App, mode: usize) -> Vec<(usize, String, String)> {
     s.plugins
         .entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| style_ready(e))
+        .filter(|(_, e)| style_ready(e) && supports(e,mode))
         .map(|(i, e)| (i, e.package.manifest.id.clone(), e.package.manifest.name.clone()))
         .collect()
 }
@@ -389,7 +404,8 @@ fn plugin_index(s: &App, id: &str) -> Option<usize> {
 
 fn active_style<'a>(s: &'a App, c: &Create) -> Option<(usize, &'a crate::plugins::Entry)> {
     let i = style_index(s, c.style.as_deref()?)?;
-    Some((i, s.plugins.entries.get(i)?))
+    let entry = s.plugins.entries.get(i)?;
+    supports(entry,c.mode).then_some((i,entry))
 }
 
 fn clear_plugin(s: &mut App, id: &str) {
@@ -406,6 +422,7 @@ fn select_style(s: &mut App, next: Option<String>) {
     let old = c.style.clone();
     if let Some(c) = s.edit.sg.create.as_mut() {
         c.style = None;
+        c.anim = graph::Animation::default();
         c.error = None;
     }
     if let Some(id) = old {
@@ -418,6 +435,7 @@ fn select_style(s: &mut App, next: Option<String>) {
             if let Some(c) = s.edit.sg.create.as_mut() {
                 c.style = Some(id);
             }
+            refresh(s);
             return;
         }
     }
@@ -435,6 +453,7 @@ fn sync_plugins(s: &mut App) -> bool {
     let fault = plugin_index(s, &id).is_some_and(|i| s.plugins.entries[i].fault.is_some());
     if let Some(c) = s.edit.sg.create.as_mut() {
         c.style = None;
+        c.anim = graph::Animation::default();
         if fault && c.mode == 0 {
             c.error = Some(t::plugins_fault().into());
         }
@@ -452,6 +471,8 @@ fn close_create(s: &mut App) {
 
 /// The typed or imported signature, drawn as it will look.
 fn refresh(s: &mut App) {
+    graph::refresh(s, false);
+    if s.edit.sg.create.as_ref().and_then(|c|active_style(s,c)).is_some_and(|(_,e)| e.package.manifest.shader.is_some()) { return; }
     let scale = s.scale.max(1.0);
     let Some(c) = s.edit.sg.create.as_ref() else { return };
     let preview = if c.mode == 0 { None } else { current(c, &s.edit.sg.text).and_then(|sig| thumb(&sig, 96.0, scale)) };
@@ -775,6 +796,15 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
 fn pad(s: &App, c: &Create, k: &Kit) -> El {
     let paper = crate::chrome::kit(false);
     let mut p = paper_box("sign-pad", k).size(PAD[0], PAD[1]);
+    if active_style(s, c).is_some_and(|(_,e)|e.package.manifest.shader.is_some()) {
+        p = p.child(graph::layer(c)).label(t::sign_pad());
+        return if c.mode == 0 {
+            p.cursor(Cursor::Crosshair).on_drag(|s:&mut App,d:&mut Drag,_tx:&mut Tx| {
+                draw(s,d);
+                graph::refresh(s,false);
+            })
+        } else { p };
+    }
     if c.mode == 0 {
         if let Some((_, entry)) = active_style(s, c) {
             p = if let Some(px) = &entry.pixels {
@@ -860,8 +890,8 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
     });
     let mut body = col().w_full().px(16.0).gap(12.0).child(modes.build(k).key("sign-mode"));
-    if c.mode == 0 {
-        let styles = style_entries(s);
+    if c.mode < 2 {
+        let styles = style_entries(s,c.mode);
         if !styles.is_empty() {
             let active = active_style(s, c).and_then(|(i, _)| styles.iter().position(|(j, _, _)| *j == i)).map_or(0, |n| n + 1);
             let mut labels = vec![t::plugins_standard().to_string()];
@@ -870,6 +900,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             let picker = SegmentedControl::new(&labels, Some(active)).width(Some(PAD[0])).label(t::plugins_style()).on_pick(move |s: &mut App, option: usize, _tx: &mut Tx| {
                 if option == 0 {
                     select_style(s, None);
+                    refresh(s);
                 } else if let Some(id) = ids.get(option - 1) {
                     select_style(s, Some(id.clone()));
                 }
@@ -882,7 +913,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         body = body.child(input.build(k).key("sign-text"));
     }
     body = body.child(pad(s, c, k));
-    let plugin = if c.mode == 0 { active_style(s, c) } else { None };
+    let plugin = active_style(s,c);
     if let Some((idx, entry)) = plugin
         && entry.frame.as_ref().is_some_and(|f| !f.controls.is_empty())
     {
@@ -896,6 +927,16 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted))
             .child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image"));
         body = body.child(tools);
+    } else if plugin.is_some_and(|(_,e)| e.package.manifest.shader.is_some()) {
+        let mut tools=row().w_full().center_y().justify_between().child(inks(c,k));
+        tools=tools.child(Button::new(t::plugins_replay()).variant(ButtonVariant::Ghost).on_press(|s:&mut App|graph::refresh(s,true)).build(k).key("sign-replay"));
+        if c.mode==0 && !c.strokes.is_empty() {
+            tools=tools.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s:&mut App|{
+                if let Some(c)=s.edit.sg.create.as_mut(){c.strokes.clear();}
+                graph::refresh(s,false);
+            }).build(k).key("sign-clear"));
+        }
+        body=body.child(tools);
     } else if let Some((_, entry)) = plugin {
         if !entry.strokes.is_empty() || entry.pixels.is_some() {
             let id = entry.package.manifest.id.clone();
