@@ -7,10 +7,12 @@
 
 use super::{Entry, Target};
 use crate::app::App;
+use crate::background::Lane;
 use reader_core::Document;
 use rune::Waker;
 use serde_json::Value;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, PartialEq, Eq)]
 struct ContextKey {
@@ -32,7 +34,7 @@ struct Request {
 
 enum Phase {
     /// One background sample is in flight. Dropping this receiver makes a late send fail.
-    Pending(Receiver<Value>),
+    Pending { receive: Receiver<Value>, _job: Arc<Job> },
     /// The context is in `Entry::context`; `opened` is the snapshot last delivered with it,
     /// `value` lets a host clearing stale context for a snapshot-only change restore it, and
     /// `due` carries a newer snapshot waiting for one open delivery.
@@ -53,6 +55,7 @@ struct Record {
 #[derive(Default)]
 pub struct State {
     records: Vec<Record>,
+    lane: Option<Lane<Weak<Job>>>,
 }
 
 fn caps(entry: &Entry) -> Vec<String> {
@@ -90,22 +93,42 @@ fn request(s: &App, i: usize) -> Option<Request> {
     })
 }
 
-fn start(key: &ContextKey, document: &Document, waker: Option<Waker>) -> Option<Receiver<Value>> {
-    let (send, receive) = mpsc::sync_channel(1);
-    let revision = key.revision;
-    let page = key.page;
-    let caps = key.caps.clone();
-    let document = document.clone();
-    crate::background::spawn("plugin-reads", move || {
-        let strings: Vec<&str> = caps.iter().map(String::as_str).collect();
-        let value = reader_ops::plugin::context(&document, page, revision, &strings);
-        let _ = send.send(value);
-        if let Some(wake) = waker {
-            wake();
-        }
-    })
-    .ok()
-    .map(|()| receive)
+// Queue only weak handles. Changing the page drops the old PDF and its reply
+// channel immediately, even when the previous page is still being sampled.
+struct Job {
+    key: ContextKey,
+    doc: Document,
+    reply: mpsc::SyncSender<Value>,
+    wake: Option<Waker>,
+}
+
+fn start(state: &mut State, key: &ContextKey, document: &Document, waker: Option<Waker>) -> Option<Phase> {
+    if state.lane.is_none() {
+        state.lane = Some(
+            Lane::new("plugin-reads", |queued: Weak<Job>| {
+                if let Some(job) = queued.upgrade() {
+                    let caps: Vec<_> = job.key.caps.iter().map(String::as_str).collect();
+                    let value = reader_ops::plugin::context(&job.doc, job.key.page, job.key.revision, &caps);
+                    if job.reply.try_send(value).is_ok()
+                        && let Some(wake) = &job.wake
+                    {
+                        wake();
+                    }
+                }
+                true
+            })
+            .ok()?,
+        );
+    }
+    let (reply, receive) = mpsc::sync_channel(1);
+    let job = Arc::new(Job {
+        key: key.clone(),
+        doc: document.clone(),
+        reply,
+        wake: waker,
+    });
+    state.lane.as_ref()?.send(Arc::downgrade(&job));
+    Some(Phase::Pending { receive, _job: job })
 }
 
 fn cancel(s: &mut App, target: Target, i: Option<usize>) {
@@ -159,35 +182,14 @@ fn refresh_target(s: &mut App, i: usize, target: Target, request: Option<Request
     {
         entry.context = Value::Null;
     }
-    let started = start(&request.key, &request.document, s.waker.clone());
-    match started {
-        Some(receive) => {
-            s.plugins.reads.records.push(Record {
-                target,
-                key: request.key,
-                phase: Phase::Pending(receive),
-            });
-        }
-        None => {
-            // If a background slot is unavailable (not on the browser, where spawn queues one
-            // task on the page queue), sample inline once so scoped context still arrives.
-            let strings: Vec<&str> = request.key.caps.iter().map(String::as_str).collect();
-            let value =
-                reader_ops::plugin::context(&request.document, request.key.page, request.key.revision, &strings);
-            if let Some(entry) = s.plugins.entries.get_mut(i) {
-                entry.context = value.clone();
-            }
-            s.plugins.reads.records.push(Record {
-                target,
-                key: request.key,
-                phase: Phase::Ready {
-                    opened: Some(request.snapshot),
-                    value,
-                    due: None,
-                },
-            });
-            super::run(s, i, "open");
-        }
+    if let Some(phase) = start(&mut s.plugins.reads, &request.key, &request.document, s.waker.clone()) {
+        s.plugins.reads.records.push(Record {
+            target,
+            key: request.key,
+            phase,
+        });
+    } else {
+        s.plugins.entries[i].quarantine(reader_plugins::Fault::Unavailable);
     }
 }
 
@@ -233,7 +235,7 @@ pub(super) fn poll(s: &mut App) -> bool {
                 continue;
             }
             let mut result = None;
-            if let Phase::Pending(receive) = &mut records[i].phase {
+            if let Phase::Pending { receive, .. } = &mut records[i].phase {
                 match receive.try_recv() {
                     Err(TryRecvError::Empty) => {}
                     Ok(value) => result = Some(Some(value)),

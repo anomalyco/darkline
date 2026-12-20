@@ -33,7 +33,9 @@ pub(crate) fn active(s: &App) -> Option<&'static Graph> {
     let c = s.edit.sg.create.as_ref()?;
     let (_, entry) = super::active_style(s, c)?;
     let graph = c.anim.graph?;
-    if c.anim.target != Some(crate::plugins::Target::new(entry)) { return None; }
+    if c.anim.target != Some(crate::plugins::Target::new(entry)) {
+        return None;
+    }
     (entry.frame.as_ref()?.edit == Some(Edit::Signature)).then_some(graph)
 }
 
@@ -319,7 +321,11 @@ pub(crate) fn tick(s: &mut App, tx: &mut Tx) -> bool {
     };
     let a = &mut c.anim;
     if let Some(target) = a.target
-        && !s.plugins.entries.iter().any(|e| e.enabled && crate::plugins::Target::new(e) == target)
+        && !s
+            .plugins
+            .entries
+            .iter()
+            .any(|e| e.enabled && crate::plugins::Target::new(e) == target)
     {
         c.anim = Animation::default();
         c.style = None;
@@ -350,6 +356,40 @@ pub(crate) fn tick(s: &mut App, tx: &mut Tx) -> bool {
         a.start = None;
     }
     true
+}
+
+/// A worker frame replaces the gesture preview without deserializing a single point.
+/// Ignore replies from a different dialog, a cleared pad, or a previous generation.
+pub(super) fn receive(s: &mut App) -> bool {
+    let Some(c) = s.edit.sg.create.as_ref() else {
+        return false;
+    };
+    if c.mode != 0 || c.strokes.is_empty() || !c.anim.graph.is_some_and(|g| std::ptr::eq(g, &CONTOUR)) {
+        return false;
+    }
+    let Some((i, entry)) = super::active_style(s, c) else {
+        return false;
+    };
+    if entry.busy() || c.anim.target != Some(crate::plugins::Target::new(entry)) {
+        return false;
+    }
+    let Some(frame) = s.plugins.entries[i].frame.as_mut() else {
+        return false;
+    };
+    if frame.segments.is_empty() {
+        return false;
+    }
+    let Some(c) = s.edit.sg.create.as_mut() else {
+        return false;
+    };
+    c.anim.geometry = std::mem::take(&mut frame.segments);
+    c.anim.cached.set(false);
+    paint_cpu(c);
+    true
+}
+
+pub(super) fn worker_strokes(c: &Create) -> bool {
+    c.anim.graph.is_some_and(|g| std::ptr::eq(g, &CONTOUR))
 }
 
 pub(crate) fn target(s: &App) -> Option<crate::plugins::Target> {

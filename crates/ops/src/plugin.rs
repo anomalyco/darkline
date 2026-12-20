@@ -26,7 +26,6 @@ const MAX_LINE_SPANS: usize = 8;
 const MAX_LINKS: usize = 32;
 const MAX_STRING: usize = 512;
 const MAX_SPAN: usize = 128;
-const MAX_URI: usize = 512;
 /// Default preview scale: the host can crop from a 1024 px long-side handle, and the handle
 /// resolves through `resolve` to its page without exposing a path or document id.
 const PREVIEW_LONG_SIDE: f32 = 1024.0;
@@ -197,16 +196,16 @@ fn link_json(doc: &Document, rect: &[f32; 4], target: &LinkTarget, page: usize, 
         LinkTarget::Page { page: target_page, top } => {
             out.insert("kind".into(), Value::String("page".into()));
             insert_page_target(doc, &mut out, *target_page, pages, revision);
-            if let Some(top) = top && top.is_finite() {
-                    out.insert("top".into(), json!(num(*top)));
+            if let Some(top) = top
+                && top.is_finite()
+            {
+                out.insert("top".into(), json!(num(*top)));
             }
         }
-        LinkTarget::Uri(uri) => {
+        // URI actions can carry file: URLs, user information and private query
+        // strings. The host may navigate; an extension only learns the kind.
+        LinkTarget::Uri(_) => {
             out.insert("kind".into(), Value::String("uri".into()));
-            let uri = clean(uri, MAX_URI, false);
-            if !uri.is_empty() {
-                out.insert("uri".into(), Value::String(uri));
-            }
         }
         LinkTarget::Named(name) => {
             out.insert("kind".into(), Value::String("named".into()));

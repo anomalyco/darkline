@@ -216,6 +216,9 @@ impl Texture {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Frame {
+    /// Two xy-radius-time endpoints per segment. Transferred outside the JSON object.
+    #[serde(skip)]
+    pub segments: Vec<[f32; 8]>,
     pub controls: Vec<Control>,
     pub texture: Option<Texture>,
     pub edit: Option<Edit>,
@@ -361,6 +364,23 @@ pub(crate) fn validate_frame(manifest: &Manifest, frame: &Frame) -> Result<(), F
         frame.output.as_deref(),
         &frame.effects,
     )?;
+    if !frame.segments.is_empty() {
+        if frame.edit != Some(Edit::Signature) || manifest.shader.is_none() || frame.texture.is_some() {
+            return Err(Fault::Denied);
+        }
+        if frame.segments.len() > MAX_POINTS
+            || frame.segments.iter().any(|pair| {
+                pair.as_chunks::<4>().0.iter().any(|&[x, y, r, t]| {
+                    !(0.0..=448.).contains(&x)
+                        || !(0.0..=160.).contains(&y)
+                        || !(0.0..=16.).contains(&r)
+                        || !(0.0..=1.).contains(&t)
+                })
+            })
+        {
+            return Err(Fault::Protocol);
+        }
+    }
     if let Some(texture) = &frame.texture {
         if !manifest.has(Capability::CanvasShader) {
             return Err(Fault::Denied);

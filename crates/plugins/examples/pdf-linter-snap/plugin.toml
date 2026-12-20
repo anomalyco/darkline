@@ -3,7 +3,7 @@ id = "pdf-linter-snap"
 name = "PDF linter snap"
 version = "1.0.0"
 entry = "main.js"
-capabilities = ["document.read", "pdf.query", "ui.surface", "page.overlay", "document.edit", "links.resolve"]
+capabilities = ["document.read", "pdf.query", "ui.surface", "page.overlay", "document.edit", "storage.local"]
 
 [contributes]
 commands = ["lint-page"]

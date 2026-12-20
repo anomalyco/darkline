@@ -10,7 +10,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 type Loaded = Result<Vec<(Package, Storage)>, ()>;
 const VERSION: u32 = 1;
-const MAX_PACKAGES: usize = 8;
+// Eight private imports plus the bundled reducers with nonempty settings.
+const MAX_PACKAGES: usize = 16;
 // Package assets are byte maps in JSON, so each raw byte can take five characters
 // (a three-digit number and a separator) in the serialized store.
 const MAX_FILE_BYTES: usize =
@@ -28,7 +29,7 @@ struct Saved {
     version: u32,
     plugins: Vec<Record>,
 }
-/// Up to eight valid packages (bundled included), one per id, each with valid storage.
+/// Only valid packages (bundled included), one per id, each with valid storage.
 fn prepare(items: Vec<(Package, Storage)>) -> Vec<Record> {
     let mut out: Vec<Record> = Vec::new();
     for (package, storage) in items {

@@ -473,7 +473,8 @@ impl Validator {
                 } else {
                     left_kind
                 };
-                Ok((left.max(right), kind))
+                let cost = if kind == Kind::Number { 32 } else { left.max(right) };
+                Ok((cost, kind))
             }
             Expression::ConditionalExpression(conditional) => {
                 let _ = self.expression(&conditional.test, depth + 1)?;
@@ -488,7 +489,12 @@ impl Validator {
                 } else {
                     Kind::Other
                 };
-                Ok((consequent.max(alternate), kind))
+                let cost = if kind == Kind::Number {
+                    32
+                } else {
+                    consequent.max(alternate)
+                };
+                Ok((cost, kind))
             }
             Expression::UnaryExpression(unary) => self.unary(unary, depth),
             Expression::CallExpression(call) => {
@@ -529,7 +535,6 @@ impl Validator {
         }
         let (left, left_kind) = self.expression(&binary.left, depth + 1)?;
         let (right, right_kind) = self.expression(&binary.right, depth + 1)?;
-        let cost = add_cost(left, right)?;
         let kind = match binary.operator {
             BinaryOperator::Addition => {
                 if left_kind == Kind::Number && right_kind == Kind::Number {
@@ -548,6 +553,22 @@ impl Validator {
                 }
             }
             _ => Kind::Other,
+        };
+        let compare = matches!(
+            binary.operator,
+            BinaryOperator::Equality
+                | BinaryOperator::Inequality
+                | BinaryOperator::StrictEquality
+                | BinaryOperator::StrictInequality
+                | BinaryOperator::LessThan
+                | BinaryOperator::LessEqualThan
+                | BinaryOperator::GreaterThan
+                | BinaryOperator::GreaterEqualThan
+        );
+        let cost = if compare || kind == Kind::Number {
+            32
+        } else {
+            add_cost(left, right)?
         };
         Ok((cost, kind))
     }
@@ -727,7 +748,8 @@ impl Validator {
                 _ => return Err(Failure::Script),
             }
             let cost = match first_key {
-                "storage" => 4096,
+                "storage" if steps.len() == 1 => 4096,
+                "storage" => 64,
                 "document" if steps.len() == 1 => 1536,
                 "document" if step_key(steps.get(1)) == Some("selection") => 1024,
                 "document" if step_key(steps.get(1)) == Some("title") => 256,
@@ -748,6 +770,7 @@ impl Validator {
                 }
                 "points" => Kind::Number,
                 "values" if steps.len() == 2 => Kind::Number,
+                "storage" if steps.len() == 2 => Kind::Text,
                 "document" => match step_key(steps.get(1)) {
                     Some("pages" | "page" | "width" | "height") => Kind::Number,
                     Some("title" | "selection") => Kind::Text,
@@ -869,7 +892,8 @@ fn member_kind(kind: Kind, step: Step<'_>) -> Kind {
                 "issues" | "vertices" | "words" | "paths" | "fonts" | "colors" | "fields" | "tags" | "boxes" | "images",
             ),
         ) => Kind::Array,
-        (Kind::ContextTable, Step::Key("rows" | "values")) => Kind::Array,
+        (Kind::ContextTable, Step::Key("rows" | "values" | "series")) => Kind::Array,
+        (Kind::ContextTable, Step::Key("heading" | "label")) => Kind::Text,
         (Kind::Array, Step::Key("length")) => Kind::Number,
         _ => Kind::Other,
     }

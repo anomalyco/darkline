@@ -63,7 +63,7 @@ fn load_font() {
 /// The browser: the face arrived after the dialog opened; draw the typed preview now.
 #[cfg(target_arch = "wasm32")]
 pub fn sync_font(s: &mut App) -> bool {
-    let mut changed = sync_plugins(s);
+    let mut changed = sync_plugins(s) | graph::receive(s);
     if FONT_READY.swap(false, std::sync::atomic::Ordering::AcqRel)
         && s.edit.sg.create.as_ref().is_some_and(|c| c.mode == 1 && c.preview.is_none())
         && !s.edit.sg.text.text.trim().is_empty()
@@ -76,7 +76,7 @@ pub fn sync_font(s: &mut App) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sync_font(s: &mut App) -> bool {
-    sync_plugins(s)
+    sync_plugins(s) | graph::receive(s)
 }
 pub use reader_view_core::icons::SIGN;
 
@@ -802,6 +802,9 @@ fn pad(s: &App, c: &Create, k: &Kit) -> El {
             p.cursor(Cursor::Crosshair).on_drag(|s:&mut App,d:&mut Drag,_tx:&mut Tx| {
                 draw(s,d);
                 graph::refresh(s,false);
+                if let Some(id)=s.edit.sg.create.as_ref().filter(|c|graph::worker_strokes(c)).and_then(|c|c.style.clone()) {
+                    draw_plugin(s,&id,d);
+                }
             })
         } else { p };
     }
@@ -932,7 +935,10 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         tools=tools.child(Button::new(t::plugins_replay()).variant(ButtonVariant::Ghost).on_press(|s:&mut App|graph::refresh(s,true)).build(k).key("sign-replay"));
         if c.mode==0 && !c.strokes.is_empty() {
             tools=tools.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s:&mut App|{
-                if let Some(c)=s.edit.sg.create.as_mut(){c.strokes.clear();}
+                if let Some(c)=s.edit.sg.create.as_mut(){
+                    c.strokes.clear();
+                    if let Some(id)=c.style.clone(){clear_plugin(s,&id);}
+                }
                 graph::refresh(s,false);
             }).build(k).key("sign-clear"));
         }

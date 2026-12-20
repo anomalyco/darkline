@@ -68,10 +68,10 @@ impl Engine {
         if layout.len() > MAX_ASSETS {
             return Err(js_fault(Fault::Limit));
         }
-        let raw = assets.to_vec();
-        if raw.len() > MAX_ASSET_BYTES {
+        if assets.length() as usize > MAX_ASSET_BYTES {
             return Err(js_fault(Fault::Limit));
         }
+        let raw = assets.to_vec();
         let mut offset = 0usize;
         for (name, len) in layout {
             let end = offset.checked_add(len).ok_or_else(|| js_fault(Fault::Limit))?;
@@ -129,6 +129,10 @@ fn frame_to_js(frame: Frame) -> Result<JsValue, JsValue> {
     }
     let object = Object::new();
     set_property(&object, "frame", &JsValue::from_str(&metadata)).map_err(|_| js_fault(Fault::Protocol))?;
+    if !frame.segments.is_empty() {
+        let stream = js_sys::Float32Array::from(frame.segments.as_flattened());
+        set_property(&object, "segments", &stream).map_err(|_| js_fault(Fault::Protocol))?;
+    }
     if let Some(texture) = frame.texture {
         let rgba = Uint8Array::from(texture.rgba.as_slice());
         let png = Uint8Array::from(texture.png.as_slice());

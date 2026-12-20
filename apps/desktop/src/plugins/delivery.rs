@@ -110,7 +110,7 @@ fn generation(s: &App, entry: &Entry, ctx: &Context) -> bool {
         return false;
     }
     let Some(doc) = tab.doc.as_ref() else { return false };
-    if ctx.page >= doc.page_count() {
+    if ctx.page >= doc.page_count() || ctx.page != tab.view.current_page(tab.view.viewport) {
         return false;
     }
     let Ok(size) = doc.page_size(ctx.page) else {
@@ -196,6 +196,12 @@ fn any_effect(entry: &Entry, effects: &Effects) -> bool {
 fn cancel_job(state: &mut TargetState) {
     if let Some(job) = state.job.take() {
         job.cancel.cancel();
+    }
+}
+
+pub(super) fn retire(target: Target) {
+    if let Some(mut state) = states().remove(&target.0) {
+        cancel_job(&mut state);
     }
 }
 

@@ -25,8 +25,19 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum CacheKey {
-    Pixels { sig: (u64, u64), tag: u8 },
-    Solid { key: TileKey, color: [u8; 4], tag: u8, x: u32, y: u32, w: u32, h: u32 },
+    Pixels {
+        sig: (u64, u64),
+        tag: u8,
+    },
+    Solid {
+        key: TileKey,
+        color: [u8; 4],
+        tag: u8,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    },
 }
 
 struct CacheEntry {
@@ -53,7 +64,12 @@ impl Cache {
             self.bytes = self.bytes.saturating_sub(old.bytes);
         }
         self.bytes = self.bytes.saturating_add(bytes);
-        self.entries.push(CacheEntry { key, px, bytes, dynamic });
+        self.entries.push(CacheEntry {
+            key,
+            px,
+            bytes,
+            dynamic,
+        });
         while self.entries.len() > MAX_CACHE_ENTRIES || self.bytes > MAX_CACHE_BYTES {
             let old = self.entries.remove(0);
             self.bytes = self.bytes.saturating_sub(old.bytes);
@@ -87,9 +103,10 @@ struct State {
 }
 
 fn state() -> MutexGuard<'static, State> {
-    static CELL: OnceLock<()> = OnceLock::new();
-    let _ = CELL.get_or_init(|| ());
-    STATE.get_or_init(|| Mutex::new(State::default())).lock().unwrap_or_else(|e| e.into_inner())
+    STATE
+        .get_or_init(|| Mutex::new(State::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn slot(side: Option<usize>) -> usize {
@@ -162,7 +179,10 @@ impl RenderPageLens for Lens {
         let ptr = pointer_screen(&st, self.side, tile);
         let geom = geom(tile, ptr)?;
         let (math, dynamic) = classify(mode, tile, &geom)?;
-        let key = CacheKey::Pixels { sig: px.signature(), tag: math };
+        let key = CacheKey::Pixels {
+            sig: px.signature(),
+            tag: math,
+        };
         if let Some(cached) = st.cache.get(&key) {
             return Some(cached);
         }
@@ -191,7 +211,12 @@ impl RenderPageLens for Lens {
         if !matches!(math, 2 | 4) {
             let c = [rgba[0] as f32 / 255.0, rgba[1] as f32 / 255.0, rgba[2] as f32 / 255.0];
             let rgb = shade(math, c, 0.0, 0.0);
-            return Some(LensSolid::Fill(rgba_to_color([to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2]), rgba[3]])));
+            return Some(LensSolid::Fill(rgba_to_color([
+                to_byte(rgb[0]),
+                to_byte(rgb[1]),
+                to_byte(rgb[2]),
+                rgba[3],
+            ])));
         }
         let key = CacheKey::Solid {
             key: *tile.key,
@@ -214,7 +239,7 @@ impl RenderPageLens for Lens {
             return None;
         }
         let mut src = vec![0u8; len];
-        for chunk in src.chunks_exact_mut(4) {
+        for chunk in src.as_chunks_mut::<4>().0 {
             chunk.copy_from_slice(&rgba);
         }
         let mut out = vec![0u8; len];
@@ -240,7 +265,11 @@ fn pointer_screen(st: &State, side: Option<usize>, tile: &LensTile<'_>) -> [f32;
     if v.viewport[0] > 0.0 && v.viewport[1] > 0.0 && v.viewport[0].is_finite() && v.viewport[1].is_finite() {
         return [v.viewport[0] * 0.5, v.viewport[1] * 0.5];
     }
-    let pinch = if v.pinch.is_finite() && v.pinch > 0.0 { v.pinch } else { 1.0 };
+    let pinch = if v.pinch.is_finite() && v.pinch > 0.0 {
+        v.pinch
+    } else {
+        1.0
+    };
     let offset = v.offset.get();
     if tile.page < v.layout.sizes.len() {
         let r = v.layout.page_rect(tile.page);
@@ -256,8 +285,16 @@ fn pointer_screen(st: &State, side: Option<usize>, tile: &LensTile<'_>) -> [f32;
 fn geom(tile: &LensTile<'_>, pointer: [f32; 2]) -> Option<Geom> {
     let v = tile.view;
     let zoom = v.layout.zoom;
-    let pinch = if v.pinch.is_finite() && v.pinch > 0.0 { v.pinch } else { 1.0 };
-    let dpr = if tile.dpr.is_finite() && tile.dpr > 0.0 { tile.dpr } else { 1.0 };
+    let pinch = if v.pinch.is_finite() && v.pinch > 0.0 {
+        v.pinch
+    } else {
+        1.0
+    };
+    let dpr = if tile.dpr.is_finite() && tile.dpr > 0.0 {
+        tile.dpr
+    } else {
+        1.0
+    };
     let scale = tile.key.scale();
     if zoom <= 0.0 || !zoom.is_finite() || scale <= 0.0 || !scale.is_finite() || tile.page >= v.layout.sizes.len() {
         return None;
@@ -298,14 +335,17 @@ fn classify(mode: u8, tile: &LensTile<'_>, g: &Geom) -> Option<(u8, bool)> {
         }
         3 => Some((3, false)),
         4 => {
+            if tile.shown.w == 0 || tile.shown.h == 0 {
+                return None;
+            }
             let x0 = tile.shown.x as f32 + 0.5;
             let y0 = tile.shown.y as f32 + 0.5;
-            let x1 = x0 + (tile.shown.w.saturating_sub(1)) as f32;
-            let y1 = y0 + (tile.shown.h.saturating_sub(1)) as f32;
+            let x1 = x0 + (tile.shown.w - 1) as f32;
+            let y1 = y0 + (tile.shown.h - 1) as f32;
             let cx = g.ptr_x.clamp(x0, x1);
             let cy = g.ptr_y.clamp(y0, y1);
             let near = ((cx - g.ptr_x).powi(2) + (cy - g.ptr_y).powi(2)).sqrt() * g.unit;
-            if near >= 118.0 && tile.shown.w > 0 && tile.shown.h > 0 {
+            if near >= 118.0 {
                 return None;
             }
             let far = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
@@ -333,7 +373,11 @@ fn transform(mode: u8, g: &Geom, tile: &LensTile<'_>, src: &[u8], out: &mut [u8]
             if i + 4 > src.len() || i + 4 > out.len() {
                 return;
             }
-            let c = [src[i] as f32 / 255.0, src[i + 1] as f32 / 255.0, src[i + 2] as f32 / 255.0];
+            let c = [
+                src[i] as f32 / 255.0,
+                src[i + 1] as f32 / 255.0,
+                src[i + 2] as f32 / 255.0,
+            ];
             let (dx, dy) = if needs_pos {
                 let sx = tile.shown.x as f32 + x as f32 + 0.5;
                 ((sx - g.ptr_x) * g.unit, (sy - g.ptr_y) * g.unit)
@@ -355,7 +399,11 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 
 fn coverage(c: [f32; 3]) -> f32 {
@@ -370,7 +418,11 @@ fn shade(mode: u8, c: [f32; 3], dx: f32, dy: f32) -> [f32; 3] {
             [c[0], c[1] + 0.35 * shift, c[2] + 0.7 * shift]
         }
         2 | TAG_FOCUS_DIM => {
-            let s = if mode == TAG_FOCUS_DIM { 1.0 } else { smoothstep(23.0, 26.0, dy.abs()) };
+            let s = if mode == TAG_FOCUS_DIM {
+                1.0
+            } else {
+                smoothstep(23.0, 26.0, dy.abs())
+            };
             mix(c, [c[0] * 0.63, c[1] * 0.68, c[2] * 0.72], s)
         }
         3 => {
@@ -403,5 +455,10 @@ fn color_to_rgba(c: Color) -> [u8; 4] {
 
 fn rgba_to_color(c: [u8; 4]) -> Color {
     let dec = |v: u8| rune::color::srgb_decode(v as f32 / 255.0);
-    Color { r: dec(c[0]), g: dec(c[1]), b: dec(c[2]), a: c[3] as f32 / 255.0 }
+    Color {
+        r: dec(c[0]),
+        g: dec(c[1]),
+        b: dec(c[2]),
+        a: c[3] as f32 / 255.0,
+    }
 }

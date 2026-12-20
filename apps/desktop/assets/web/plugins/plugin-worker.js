@@ -121,6 +121,15 @@ async function handle(message) {
       post({ type: "fault", id, fault: "protocol" });
       return;
     }
+    if (result.segments !== undefined) {
+      const segments = result.segments;
+      if (hasRgba || !(segments instanceof Float32Array) || segments.length > 8192 || segments.length % 8 !== 0) {
+        post({ type: "fault", id, fault: "protocol" });
+        return;
+      }
+      post({type: "frame", id, frame: result.frame, segments}, [segments.buffer]);
+      return;
+    }
     if (!hasRgba) {
       post({ type: "frame", id, frame: result.frame });
       return;

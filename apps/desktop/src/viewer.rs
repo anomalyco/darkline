@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::tab::{BAR_REVEAL, BAR_STRIP, Tab, View};
 use reader_core::{Granularity, PageTheme, Point, Rect, Selection};
 use reader_rune_view::PdfViewTheme;
-use reader_rune_view::render::{PageLayer, PageLens, page_el, page_el_with_lens, scroll_bars_el};
+use reader_rune_view::render::{PageLayer, PageLens, page_el_with_lens, scroll_bars_el};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, WheelEvent, el};
 use rune_kit::Kit;
 use std::sync::OnceLock;
@@ -60,6 +60,7 @@ fn view_theme(k: &Kit, dark: bool, page_theme: PageTheme) -> PdfViewTheme {
 }
 
 /// Page `i` of `tab` as view `v` shows it; `focused`: the pane that takes markup and crop.
+#[allow(clippy::too_many_arguments)]
 fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme, focused: bool, side: Option<usize>) -> El {
     let l = &v.layout;
     let r = l.page_rect(i);

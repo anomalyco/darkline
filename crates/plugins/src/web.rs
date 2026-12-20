@@ -30,7 +30,7 @@ const MAX_PACKAGE_JSON: usize = 64 * 1024;
 const MAX_ASSET_BYTES: usize = 512 * 1024;
 const MAX_ASSET_META_JSON: usize = 16 * 1024;
 const MAX_GRANTS_JSON: usize = 1024;
-const MAX_GRANTS: usize = 16;
+const MAX_GRANTS: usize = 24;
 // Mirrors the protocol's context, strokes and effect budgets, with room for JSON escaping.
 const MAX_EVENT_JSON: usize = 128 * 1024;
 const MAX_STORAGE_JSON: usize = 64 * 1024;
@@ -164,7 +164,8 @@ impl Worker {
         let error_handler: &Function = on_error.as_js_value().unchecked_ref();
         browser_worker.set_onerror(Some(error_handler));
 
-        if browser_worker.post_message(&init).is_err() {
+        let transfer = js_sys::Array::of1(&asset_array.buffer());
+        if browser_worker.post_message_with_transfer(&init, &transfer).is_err() {
             browser_worker.set_onmessage(None);
             browser_worker.set_onerror(None);
             browser_worker.terminate();
@@ -377,6 +378,15 @@ fn parse_frame(value: &JsValue) -> Result<Frame, Fault> {
         return Err(Fault::Limit);
     }
     let mut frame: Frame = serde_json::from_str(&metadata).map_err(|_| Fault::Protocol)?;
+    if let Some(array) = property(value, "segments") {
+        let stream = array.dyn_into::<js_sys::Float32Array>().map_err(|_| Fault::Protocol)?;
+        let count = stream.length() as usize;
+        if count > crate::MAX_POINTS * 8 || !count.is_multiple_of(8) {
+            return Err(Fault::Limit);
+        }
+        frame.segments.resize(count / 8, [0.; 8]);
+        stream.copy_to(frame.segments.as_flattened_mut());
+    }
     if let Some(texture) = frame.texture.as_mut() {
         let width = texture.width as usize;
         let height = texture.height as usize;

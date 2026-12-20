@@ -148,6 +148,11 @@ pub fn table(doc: &Document, page: usize) -> Value {
         return empty();
     };
 
+    // Bound the candidate grid before building the intersection graph, not just
+    // the exported JSON. Dense CAD pages may have millions of parallel rulings.
+    if tp.words.len() > 8192 || tp.lines.len() > 2048 {
+        return empty();
+    }
     let mut words = Vec::new();
     for w in &tp.words {
         let text = tp.text_range(w.chars.clone());
@@ -379,14 +384,34 @@ fn truncate_bytes(s: &str, max: usize) -> String {
 }
 
 fn pack_table(rows: Vec<Vec<String>>, label: String) -> Value {
-    // Top object (2) + keys rows/values/label (4+6+5) + rows and values array overheads (2+2).
+    // Object, keys and array overheads, including one comparable series for a chart.
     let mut budget = Budget {
-        used: 21,
+        used: 36,
         max: TABLE_BUDGET,
     };
     let label = truncate_bytes(&label, 160.min(budget.remaining()));
     budget.used += label.len();
 
+    // Never plot adjacent cells with unrelated units as if they were one series.
+    let mut series = Vec::new();
+    let mut heading = String::new();
+    for column in 0..24 {
+        let samples: Vec<f64> = rows
+            .iter()
+            .take(32)
+            .filter_map(|row| row.get(column).and_then(|v| parse_number(v)))
+            .collect();
+        if samples.len() >= 2 {
+            if let Some(title) = rows.first().and_then(|row| row.get(column))
+                && parse_number(title).is_none()
+            {
+                heading = truncate_bytes(title, 24);
+            }
+            series = samples;
+            budget.used += heading.len() + 24 * series.len();
+            break;
+        }
+    }
     let mut kept_rows: Vec<Vec<String>> = Vec::new();
     for row in rows.into_iter().take(32) {
         let row_start = budget.used;
@@ -426,6 +451,8 @@ fn pack_table(rows: Vec<Vec<String>>, label: String) -> Value {
     json!({
         "rows": kept_rows,
         "values": values,
+        "series": series,
+        "heading": heading,
         "label": label,
     })
 }
@@ -889,7 +916,7 @@ fn merge_segs(mut segs: Vec<(f64, f64, f64)>, tol: f64) -> Vec<(f64, f64, f64)> 
 fn detect_ruled_table(words: &[TWord], rules: &[reader_core::Rect]) -> Option<TableHit> {
     let mut h_raw = Vec::new();
     let mut v_raw = Vec::new();
-    for r in rules {
+    for r in rules.iter().take(1024) {
         let x0 = r.x0 as f64;
         let y0 = r.y0 as f64;
         let x1 = r.x1 as f64;
@@ -923,6 +950,7 @@ fn detect_ruled_table(words: &[TWord], rules: &[reader_core::Rect]) -> Option<Ta
     }
     let mut seen = vec![false; n];
     let mut best: Option<TableHit> = None;
+    let mut cells_left = 1536usize;
     for start in 0..n {
         if seen[start] {
             continue;
@@ -958,9 +986,10 @@ fn detect_ruled_table(words: &[TWord], rules: &[reader_core::Rect]) -> Option<Ta
         }
         let rows_n = ys.len() - 1;
         let cols_n = xs.len() - 1;
-        if rows_n < 2 || cols_n < 2 {
+        if rows_n < 2 || cols_n < 2 || rows_n * cols_n > cells_left {
             continue;
         }
+        cells_left -= rows_n * cols_n;
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut nonempty = 0usize;
         for r in 0..rows_n {

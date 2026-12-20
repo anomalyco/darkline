@@ -222,7 +222,9 @@ fn parse_flat(files: Vec<(String, Vec<u8>)>) -> Result<Package, Fault> {
         match name.as_str() {
             "plugin.toml" if manifest.is_none() => manifest = Some(bytes),
             "main.js" if source.is_none() => source = Some(bytes),
-            _ if !extra.contains_key(&name) => { extra.insert(name,bytes); }
+            _ if !extra.contains_key(&name) => {
+                extra.insert(name, bytes);
+            }
             _ => return Err(Fault::Package),
         }
     }

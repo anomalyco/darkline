@@ -66,7 +66,19 @@ impl Engine {
             }
             None => None,
         };
+        let segments = if response.edit == Some(crate::Edit::Signature)
+            && self
+                .manifest
+                .shader
+                .as_ref()
+                .is_some_and(|g| g.tabs.iter().any(|t| t == "draw"))
+        {
+            pack_strokes(&event.strokes)
+        } else {
+            Vec::new()
+        };
         Ok(Frame {
+            segments,
             controls: response.controls,
             texture,
             edit: response.edit,
@@ -75,4 +87,34 @@ impl Engine {
             effects: response.effects,
         })
     }
+}
+
+/// The worker owns the allocation until the frame is transferred. A tap has one
+/// zero-length capsule; a pen lift never connects two strokes.
+fn pack_strokes(strokes: &[Vec<[f32; 2]>]) -> Vec<[f32; 8]> {
+    let len: usize = strokes
+        .iter()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.len().saturating_sub(1).max(1))
+        .sum();
+    let mut result = Vec::with_capacity(len);
+    for stroke in strokes {
+        let Some(&first) = stroke.first() else { continue };
+        let mut previous = first;
+        for &next in &stroke[usize::from(stroke.len() > 1)..] {
+            let i = result.len();
+            result.push([
+                previous[0] * 448.,
+                previous[1] * 160.,
+                1.55,
+                i as f32 / len as f32,
+                next[0] * 448.,
+                next[1] * 160.,
+                1.55,
+                (i + 1) as f32 / len as f32,
+            ]);
+            previous = next;
+        }
+    }
+    result
 }

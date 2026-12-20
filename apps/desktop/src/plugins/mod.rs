@@ -27,6 +27,13 @@ use std::time::Duration;
 
 const MAX_INSTALLED: usize = 8;
 
+fn installed(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .filter(|entry| !reader_plugins::is_bundled(&entry.package.manifest.id))
+        .count()
+}
+
 // A callback may outlive the tree it was built for. Neither the vector slot nor a package
 // id distinguishes a removed and re-imported tool from the one whose permissions were shown.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +100,7 @@ impl Entry {
     }
 
     fn reset(&mut self) {
+        delivery::retire(self.target);
         self.target = Target::fresh();
         self.ticket = None;
         self.reopen = false;
@@ -110,6 +118,7 @@ impl Entry {
     // Context is dropped only when its document, revision or page key changed; a same-key
     // snapshot update (title, selection) reuses the sampled context.
     fn stale(&mut self, clear_context: bool) {
+        delivery::retire(self.target);
         self.ticket = None;
         self.serial = self.serial.wrapping_add(1);
         self.instance = None;
@@ -183,7 +192,7 @@ pub fn install(s: &mut App, package: Result<Package, Fault>) {
     let state = &mut s.plugins;
     if let Ok(package) = package
         && package.validate().is_ok()
-        && state.entries.len() < MAX_INSTALLED
+        && installed(&state.entries) < MAX_INSTALLED
         && !state
             .entries
             .iter()
@@ -236,6 +245,7 @@ pub fn remove(s: &mut App, i: usize) {
         return;
     };
     if !reader_plugins::is_bundled(entry.package.manifest.id.as_str()) {
+        delivery::retire(entry.target);
         s.plugins.entries.remove(i);
         s.plugins.dirty = true;
     }
@@ -466,7 +476,7 @@ impl State {
                 }
                 entry
             } else {
-                if self.entries.len() >= MAX_INSTALLED {
+                if installed(&self.entries) >= MAX_INSTALLED {
                     break;
                 }
                 self.entries.push(Entry::new(package));
@@ -485,6 +495,9 @@ impl State {
         for entry in &mut self.entries {
             if (entry.instance.is_some() || entry.enabled) && entry.document != doc {
                 entry.reset();
+                // Keep the new generation alive while its snapshot is in flight. Leaving
+                // this unset would retire the just-started sampler again on every wake.
+                entry.document = doc;
                 entry.reopen = entry.enabled;
                 changed = true;
             }
@@ -567,8 +580,22 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             None => true,
         };
         entry.seen = Some(sample.clone());
-        if needs_context(&entry.package.manifest) {
+        let manifest = &entry.package.manifest;
+        if needs_context(manifest) {
             entry.stale(context_changed);
+        } else if context_changed
+            && [
+                Capability::ExportImage,
+                Capability::OcrRequest,
+                Capability::VectorRecipe,
+                Capability::MetadataPropose,
+                Capability::DocumentEdit,
+            ]
+            .iter()
+            .any(|&cap| manifest.has(cap))
+        {
+            entry.stale(true);
+            entry.reopen = true;
         }
         refresh.push(i);
         changed = true;
@@ -581,12 +608,13 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // across polls. The new snapshot comes from the active tab, never the old job.
     let has_document = sample.2.is_some();
     let state = &mut s.plugins;
-    if let Some(i) = state.entries.iter().position(|e| e.reopen) {
-        let waits = needs_context(&state.entries[i].package.manifest) && has_document;
-        if !waits {
-            run(s, i, "open");
-            changed = true;
-        }
+    if let Some(i) = state
+        .entries
+        .iter()
+        .position(|e| e.reopen && !(needs_context(&e.package.manifest) && has_document))
+    {
+        run(s, i, "open");
+        changed = true;
     }
     let state = &mut s.plugins;
     if state.started && state.dirty && !state.store.busy() {
@@ -594,6 +622,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             state
                 .entries
                 .iter()
+                // A bundled package is already in the executable. Never serialize
+                // or copy its binary assets on every unrelated setting change.
+                .filter(|e| !reader_plugins::is_bundled(&e.package.manifest.id) || !e.storage.is_empty())
                 .map(|e| (e.package.clone(), e.storage.clone()))
                 .collect(),
         );
