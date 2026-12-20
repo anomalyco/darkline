@@ -145,4 +145,5 @@ vello = { path = "vendor/vello" }
 # past the segments buffer), so too-small buffers or corrupt data end a frame wrong in
 # milliseconds instead of keeping the GPU busy. Spell out workgroupUniformLoad (a barrier on
 # either side of the shared read), which Rune's shader compiler doesn't implement.
+# Match the packed clip stack rounding at the RGBA8 store across adjacent split pages.
 vello_shaders = { path = "vendor/vello_shaders" }
