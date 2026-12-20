@@ -346,7 +346,7 @@ fn truncate_bytes(s: &str, max: usize) -> String {
 fn pack_table(rows: Vec<Vec<String>>, label: String) -> Value {
     // Object, keys and array overheads, including one comparable series for a chart.
     let mut budget = Budget {
-        used: 36,
+        used: 52,
         max: TABLE_BUDGET,
     };
     let label = truncate_bytes(&label, 160.min(budget.remaining()));
@@ -355,6 +355,7 @@ fn pack_table(rows: Vec<Vec<String>>, label: String) -> Value {
     // Never plot adjacent cells with unrelated units as if they were one series.
     let mut series = Vec::new();
     let mut heading = String::new();
+    let mut labels = Vec::new();
     for column in 0..24 {
         let samples: Vec<f64> = rows
             .iter()
@@ -367,11 +368,34 @@ fn pack_table(rows: Vec<Vec<String>>, label: String) -> Value {
             {
                 heading = truncate_bytes(title, 24);
             }
+            for (index, row) in rows
+                .iter()
+                .take(32)
+                .filter(|row| row.get(column).and_then(|v| parse_number(v)).is_some())
+                .enumerate()
+            {
+                let key = row.first().map(|v| v.trim()).unwrap_or("");
+                let label = if column != 0 && !key.is_empty() && key.is_ascii() {
+                    truncate_bytes(key, 11)
+                } else {
+                    (index + 1).to_string()
+                };
+                budget.used += label.len();
+                labels.push(label);
+            }
             series = samples;
             budget.used += heading.len() + 24 * series.len();
             break;
         }
     }
+    // Use the first five categories consistently for the bounded chart preview.
+    let peak = series.iter().take(5).copied().fold(0.0f64, f64::max);
+    let ratios: Vec<_> = series
+        .iter()
+        .take(5)
+        .map(|v| if peak > 0. { v.max(0.) / peak } else { 0. })
+        .collect();
+    budget.used += 24 * ratios.len();
     let mut kept_rows: Vec<Vec<String>> = Vec::new();
     for row in rows.into_iter().take(32) {
         let row_start = budget.used;
@@ -412,6 +436,8 @@ fn pack_table(rows: Vec<Vec<String>>, label: String) -> Value {
         "rows": kept_rows,
         "values": values,
         "series": series,
+        "labels": labels,
+        "ratios": ratios,
         "heading": heading,
         "label": label,
     })
@@ -1002,7 +1028,10 @@ fn missing_link_issue<'a>(pdf: &Pdf, xref: &XRef, d: &Dict<'a>, t: Affine) -> Op
     }
     let rect = annot_rect(d, t)?;
     let message = match name {
-        Some(name) => format!("Missing reference: link destination {} not found",truncate_bytes(&name,64)),
+        Some(name) => format!(
+            "Missing reference: link destination {} not found",
+            truncate_bytes(&name, 64)
+        ),
         None => "Missing reference: link destination not found".to_string(),
     };
     Some(Issue { rect, message })

@@ -890,7 +890,7 @@ fn inks(c: &Create, k: &Kit) -> El {
             .padding(2.0)
             .radius(12.0)
             .border(2.0, ring)
-            .child(super::markup::swatch(ink_color(i), 16.0, k))
+            .child(super::markup::swatch(ink_color(i), 16.0, k).border(1.0, if i==0 {k.c.text_faint} else {k.c.border_base}))
             .on_press(move |s: &mut App| {
                 if let Some(c) = s.edit.sg.create.as_mut() {
                     c.ink = i;

@@ -183,6 +183,8 @@ fn refresh_target(s: &mut App, i: usize, target: Target, request: Option<Request
         entry.context = Value::Null;
     }
     if let Some(phase) = start(&mut s.plugins.reads, &request.key, &request.document, s.waker.clone()) {
+        // A request is busy from sampling until its reducer has acknowledged the page.
+        s.plugins.entries[i].reopen = true;
         s.plugins.reads.records.push(Record {
             target,
             key: request.key,

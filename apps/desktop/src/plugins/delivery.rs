@@ -41,6 +41,7 @@ enum JobKind {
 
 enum JobResult {
     Done,
+    #[cfg(not(target_arch = "wasm32"))]
     Image(Vec<u8>),
     Cancelled,
     Failed,
@@ -277,29 +278,23 @@ fn settle_job(state: &mut TargetState) {
             state.consumed = Some((serial, previous | bit));
             state.note = None;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         JobResult::Image(bytes) => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if !job.cancel.is_cancelled() {
-                    let ok = job
-                        .dest
-                        .as_ref()
-                        .is_some_and(|dest| crate::files::write(dest, &bytes).is_ok());
-                    if ok {
-                        let previous = consumed_mask(state, serial);
-                        state.consumed = Some((serial, previous | IMAGE));
-                        state.note = None;
-                    } else {
-                        state.note = Some(Note {
-                            serial,
-                            kind: NoteKind::ImageFailed,
-                        });
-                    }
+            if !job.cancel.is_cancelled() {
+                let ok = job
+                    .dest
+                    .as_ref()
+                    .is_some_and(|dest| crate::files::write(dest, &bytes).is_ok());
+                if ok {
+                    let previous = consumed_mask(state, serial);
+                    state.consumed = Some((serial, previous | IMAGE));
+                    state.note = None;
+                } else {
+                    state.note = Some(Note {
+                        serial,
+                        kind: NoteKind::ImageFailed,
+                    });
                 }
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = (job, bytes);
             }
         }
         JobResult::Failed => {
@@ -972,12 +967,6 @@ fn finish_direct(target: Target, serial: u64, kind: JobKind, result: JobResult) 
             let previous = consumed_mask(state, serial);
             state.consumed = Some((serial, previous | bit));
             state.note = None;
-        }
-        JobResult::Image(_) => {
-            state.note = Some(Note {
-                serial,
-                kind: NoteKind::ImageFailed,
-            });
         }
         JobResult::Failed => {
             let kind = if kind == JobKind::Image {
