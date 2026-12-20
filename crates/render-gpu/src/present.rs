@@ -10,7 +10,7 @@ const SHADER: &str = r#"
 // rect: where the draw lands (target pixels); dst: the target size, then the target's origin in src;
 // flags.x: 1 to encode linear light; clip: the rounded rectangle it's cut to (x0 y0 x1 y1, target
 // pixels) with corner radii (top left, top right, bottom right, bottom left).
-struct U { rect: vec4<f32>, dst: vec4<f32>, flags: vec4<f32>, clip: vec4<f32>, radii: vec4<f32>, images: array<vec4<f32>, 10> };
+struct U { rect: vec4<f32>, dst: vec4<f32>, flags: vec4<f32>, clip: vec4<f32>, radii: vec4<f32>, images: array<vec4<f32>, 10>, scale: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var src: texture_2d<f32>;
 
@@ -46,7 +46,7 @@ fn clip_cover(p: vec2<f32>) -> f32 {
             if box.z == box.x { break; }
             if all(pos.xy >= box.xy) && all(pos.xy < box.zw) { photo = true; break; }
         }
-        if !photo { color = lens(color, pos.xy, u.flags.zw, u.flags.y); }
+        if !photo { color = lens(color, pos.xy / u.scale.x, u.flags.zw, u.flags.y); }
     }
     let rgb = select(color, to_linear(color), u.flags.x > 0.5);
     let a = c.a * clip_cover(pos.xy);
@@ -60,7 +60,7 @@ const STRIDE: u64 = 256;
 /// Copies rectangles of a texture (`TARGET_FORMAT`, one texel per target pixel) into a
 /// render pass, premultiplied, encoding to linear light when the target expects it.
 pub struct Presenter {
-    lens: [f32; 3],
+    lens: [f32; 4],
     regions: Vec<[[f32; 4]; 10]>,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -78,7 +78,7 @@ impl Presenter {
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(240) },
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(256) },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -91,11 +91,11 @@ impl Presenter {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("present"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("present"), source: wgpu::ShaderSource::Wgsl(format!("{LENS}\n{SHADER}").into()) });
-        Self { lens: [0.; 3], regions: Vec::new(), layout, pipeline_layout, shader, pipelines: HashMap::new(), uniforms: None, bind: None }
+        Self { lens: [0.; 4], regions: Vec::new(), layout, pipeline_layout, shader, pipelines: HashMap::new(), uniforms: None, bind: None }
     }
 
     /// Set per-frame lens state. No image data or page bytes cross the plugin boundary.
-    pub fn set_lens(&mut self, lens: [f32; 3], regions: impl Iterator<Item = [[f32; 4]; 10]>) -> bool {
+    pub fn set_lens(&mut self, lens: [f32; 4], regions: impl Iterator<Item = [[f32; 4]; 10]>) -> bool {
         let changed = lens != self.lens;
         self.lens = lens;
         self.regions.clear();
@@ -120,6 +120,7 @@ impl Presenter {
             let offset = i * STRIDE as usize;
             data[offset..offset + 80].copy_from_slice(as_bytes(&u));
             if let Some(regions) = self.regions.get(i) {
+                data[offset + 240..offset + 244].copy_from_slice(&self.lens[3].max(0.1).to_ne_bytes());
                 for (dst, value) in data[offset + 80..offset + 240].as_chunks_mut::<4>().0.iter_mut().zip(regions.iter().flatten()) {
                     dst.copy_from_slice(&value.to_ne_bytes());
                 }
@@ -137,7 +138,7 @@ impl Presenter {
             label: Some("present"),
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(240) }) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(256) }) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
             ],
         }));

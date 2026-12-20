@@ -1037,22 +1037,23 @@ fn bundled_scenario() -> Result<ApiReport, Failure> {
     }
     let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
     expect_eq!("bundled-unique", unique.len(), ids.len());
-    let context = json!({
-        "revision": "0",
-        "page": 1,
-        "width": 612.0,
-        "height": 500.0,
-        "annotations": [],
-        "outline": [],
-        "lines": [],
-        "anchor": { "page": "0:1", "links": [] },
-        "preview": { "width": 0, "height": 0, "dpi": 0.0, "pixels": [] },
-        "query": {
-            "words": [], "fonts": [], "colors": [], "paths": [], "fields": [], "tags": [],
-            "boxes": [], "images": [], "issues": [], "vertices": []
-        },
-        "table": { "rows": [], "values": [], "label": "" }
-    });
+    let sample_doc = reader_core::Document::from_bytes(common::pages_by_width(&[612]), None)
+        .map_err(|e| Failure::assert("bundled-doc", e.to_string()))?;
+    let context = reader_ops::plugin::context(
+        &sample_doc,
+        0,
+        0,
+        &[
+            "document.read",
+            "annotations.read",
+            "outline.read",
+            "page.text",
+            "links.resolve",
+            "page.preview",
+            "pdf.query",
+            "table.compute",
+        ],
+    );
     for package in &packages {
         package
             .validate()
@@ -1133,16 +1134,24 @@ fn context_scenario() -> Result<ApiReport, Failure> {
         .get("anchor")
         .ok_or_else(|| Failure::assert("context-anchor", "missing anchor"))?;
     expect_keys("context-anchor", anchor, &["page", "links"])?;
-    expect_eq!(
-        "context-anchor-page",
-        anchor.get("page").and_then(Value::as_str),
-        Some("7:1")
-    );
+    let anchor_page = anchor
+        .get("page")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Failure::assert("context-anchor-page", "missing opaque anchor"))?
+        .to_owned();
     expect_eq!(
         "context-anchor-links",
         anchor.get("links").and_then(Value::as_array).map(Vec::len),
         Some(0)
     );
+    let second = reader_ops::plugin::context(&doc, 1, 7, &["links.resolve"]);
+    let second_anchor = second
+        .pointer("/anchor/page")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Failure::assert("context-second-anchor", "missing opaque page-2 anchor"))?
+        .to_owned();
     let preview = full
         .get("preview")
         .ok_or_else(|| Failure::assert("context-preview", "missing preview"))?;
@@ -1166,13 +1175,27 @@ fn context_scenario() -> Result<ApiReport, Failure> {
             format!("unexpected pixel count {pixels}"),
         ));
     }
-    expect_eq!("resolve-plain", reader_ops::plugin::resolve(&doc, 7, "7:2"), Some(1));
-    expect_eq!("resolve-short", reader_ops::plugin::resolve(&doc, 7, "r7#p2"), Some(1));
-    expect_eq!("resolve-stale", reader_ops::plugin::resolve(&doc, 8, "7:2"), None);
-    expect_eq!("resolve-range", reader_ops::plugin::resolve(&doc, 7, "7:3"), None);
-    expect_eq!("resolve-zero", reader_ops::plugin::resolve(&doc, 7, "7:0"), None);
-    expect_eq!("resolve-malformed", reader_ops::plugin::resolve(&doc, 7, "bad"), None);
-    expect_eq!("resolve-anchor", reader_ops::plugin::resolve(&doc, 7, "7:1"), Some(0));
+    expect_eq!(
+        "resolve-anchor",
+        reader_ops::plugin::resolve(&doc, 7, &anchor_page),
+        Some(0)
+    );
+    expect_eq!(
+        "resolve-second",
+        reader_ops::plugin::resolve(&doc, 7, &second_anchor),
+        Some(1)
+    );
+    expect_eq!(
+        "resolve-stale",
+        reader_ops::plugin::resolve(&doc, 8, &second_anchor),
+        None::<usize>
+    );
+    expect_eq!(
+        "resolve-malformed",
+        reader_ops::plugin::resolve(&doc, 7, "bad"),
+        None::<usize>
+    );
+    expect_eq!("resolve-empty", reader_ops::plugin::resolve(&doc, 7, ""), None::<usize>);
 
     let content = "BT /F1 12 Tf 72 700 Td (Hello) Tj ET\n0 0 1 RG 1 w 20 20 m 120 120 l S\n";
     let objs = [
@@ -1398,6 +1421,14 @@ fn effects_scenario() -> Result<ApiReport, Failure> {
         "ocr.request",
         "page.shader",
     ];
+    let anchor_doc = reader_core::Document::from_bytes(common::pages_by_width(&[612]), None)
+        .map_err(|e| Failure::assert("effects-anchor-doc", e.to_string()))?;
+    let anchor = reader_ops::plugin::context(&anchor_doc, 0, 0, &["links.resolve"])
+        .pointer("/anchor/page")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Failure::assert("effects-anchor", "missing opaque anchor"))?
+        .to_owned();
     let source = r#"return {
   effects: {
     edits: [
@@ -1415,13 +1446,14 @@ fn effects_scenario() -> Result<ApiReport, Failure> {
       ]
     },
     metadata: { title: "Proposal", author: "Tear" },
-    navigate: "1:1",
+    navigate: "__ANCHOR__",
     image: true,
     ocr: true,
     lens: 2
   }
-};"#;
-    let package = effects_package(&all_caps, "", source);
+};"#
+    .replace("__ANCHOR__", &anchor);
+    let package = effects_package(&all_caps, "", &source);
     let frame = run_frame("effects-valid", &package, event("open"))?;
     let effects = frame.effects;
     expect_eq!("effects-edits", effects.edits.len(), 2);
@@ -1446,7 +1478,7 @@ fn effects_scenario() -> Result<ApiReport, Failure> {
             .and_then(Value::as_str),
         Some("Proposal")
     );
-    expect_eq!("effects-navigate", effects.navigate.as_deref(), Some("1:1"));
+    expect_eq!("effects-navigate", effects.navigate.as_deref(), Some(anchor.as_str()));
     expect_eq!("effects-image", effects.image, true);
     expect_eq!("effects-ocr", effects.ocr, true);
     expect_eq!("effects-lens", effects.lens, Some(2));
@@ -1464,7 +1496,6 @@ fn effects_scenario() -> Result<ApiReport, Failure> {
             r#"return { effects: { vector: { rect: [0, 0, 50, 50], items: [{ path: [["M", 0, 0], ["L", 1, 1]], fill: 0 }] } } };"#,
         ),
         ("metadata", r#"return { effects: { metadata: { title: "x" } } };"#),
-        ("navigate", r#"return { effects: { navigate: "1:1" } };"#),
         ("image", r#"return { effects: { image: true } };"#),
         ("ocr", r#"return { effects: { ocr: true } };"#),
         ("lens", r#"return { effects: { lens: 1 } };"#),
@@ -1478,6 +1509,9 @@ fn effects_scenario() -> Result<ApiReport, Failure> {
             Fault::Denied,
         )?;
     }
+    let denied_navigate = format!(r#"return {{ effects: {{ navigate: "{anchor}" }} }};"#);
+    let package = effects_package(&[], "", &denied_navigate);
+    run_fault("effects-denied-navigate", &package, event("open"), Fault::Denied)?;
     let malformed = [
         ("unknown", &[] as &[&str], r#"return { effects: { bogus: true } };"#),
         (
@@ -1669,7 +1703,7 @@ fn proposals_scenario() -> Result<ApiReport, Failure> {
     let undone = annots::list(&edit_doc, 0).map_err(|e| Failure::assert("proposal-undo-annots", e.to_string()))?;
     expect_eq!("proposal-undo-clean", undone.len(), 0);
     let undone_meta = reader_ops::edit::get_metadata(&edit_doc, false);
-    expect_eq!("proposal-undo-title", undone_meta.title, None);
+    expect_eq!("proposal-undo-title", undone_meta.title, None::<String>);
     let wrapped = json!({ "changes": { "title": "Wrapped" } });
     let op = reader_ops::edit::plugin::apply(&doc, 0, &[], None, Some(&wrapped))
         .map_err(|e| Failure::assert("proposal-wrap", e))?;

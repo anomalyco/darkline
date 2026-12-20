@@ -336,6 +336,7 @@ pub fn sync_panel(s: &mut App) -> bool {
     }
     let desired = match s.edit.preferred_panel {
         Panel::Layers if layered => Panel::Layers,
+        Panel::Plugins if crate::plugins::has_panels(s) => Panel::Plugins,
         Panel::Outline if outlined => Panel::Outline,
         _ => Panel::Pages,
     };

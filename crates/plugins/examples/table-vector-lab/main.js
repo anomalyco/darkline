@@ -35,7 +35,7 @@ const y3 = base - a3 * unit;
 const cx = 36;
 const rh = h + 30;
 const cy = (ctx.height ?? 792) > rh + 80 ? (ctx.height ?? 792) - rh - 56 : 36;
-const call = {kind: "add_callout", rect: [cx, cy > 44 ? cy - 36 : cy + rh + 6, 200, 30], text: "Table: " + heading + " peak " + max + " at " + wf + "%", color: color};
+const call = {kind: "add_callout", rect: [cx, cy + 12, 200, 30], text: "Table: " + heading + " peak " + max + " at " + wf + "%", color: color};
 const overlays = [
   {kind: "card", rect: [cx, cy, 260, rh], text: heading + " · " + (t.rows ? t.rows.length : 0) + " rows", color: color},
   {kind: "dimension", rect: [cx, cy, 260, rh], text: "Chart", color: 0x2b6cb0}
@@ -55,15 +55,15 @@ const recipe = {
 };
 const effects = event.action === "callout"
   ? {overlays: overlays, edits: [call]}
-  : {overlays: overlays, vector: recipe, edits: [call]};
+  : {overlays: overlays, vector: recipe};
 return {
   controls: [
     {kind: "label", text: "Table chart · " + wf + "%"},
     {kind: "slider", id: "height", label: "Chart height", min: 60, max: 180, value: h},
     {kind: "slider", id: "whatif", label: "What-if %", min: 50, max: 150, value: wf},
     {kind: "swatches", id: "color", label: "Chart colour", colors: [0x2f6fed, 0x0f9d76, 0xd97706, 0x8b3dff], value: color},
-    {kind: "button", id: "insert-chart", label: "Insert chart"},
-    {kind: "button", id: "callout", label: "Add callout"}
+    {kind: "button", id: "insert-chart", label: "Preview chart"},
+    {kind: "button", id: "callout", label: "Preview callout"}
   ],
   effects: effects
 };

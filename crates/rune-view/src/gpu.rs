@@ -1379,9 +1379,12 @@ mod imp {
             let origin = shift.map_or([0.0, 0.0], |d| [-d[0], -d[1]]);
             let mode = overlays.page_lens(&f.rt.state);
             let lens = if (1..=4).contains(&mode) {
-                let (x, y) = f.rt.pointer.pos().unwrap_or((w as f32 * 0.5, h as f32 * 0.5));
-                [mode as f32, x, y]
-            } else { [0.; 3] };
+                // Rune tracks the cursor in window points. Page sites and the fragment
+                // position are device pixels, including at fractional display scales.
+                let scale = host.active_zoom_scale(&f.rt.state).map_or(1., |(_, scale)| scale).max(0.1);
+                let (x, y) = f.rt.pointer.pos().unwrap_or((w as f32 * 0.5 / scale, h as f32 * 0.5 / scale));
+                [mode as f32, x, y, scale]
+            } else { [0.; 4] };
             let lens_changed = eng.presenter.set_lens(lens, sites.iter().map(|site| site.scene.photo_regions(site.rect)));
             eng.presenter.prepare(&eng.gpu.device, &eng.gpu.queue, view, &rects, (w, h), origin, !f.srgb_blend());
             let index: HashMap<u32, usize> = sites.iter().enumerate().map(|(n, s)| (s.index, n)).collect();
