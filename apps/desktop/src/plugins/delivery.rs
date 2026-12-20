@@ -479,7 +479,7 @@ pub(super) fn controls(s: &App, i: usize, k: &Kit) -> El {
                             if let Some(i) = target.index(s)
                                 && s.plugins.entries[i].serial == press_serial
                             {
-                                commit(s, i, Some(press_serial), tx);
+                                commit(s, i, press_serial, tx);
                             }
                         })
                         .build(k)
@@ -593,17 +593,13 @@ pub(super) fn controls(s: &App, i: usize, k: &Kit) -> El {
 }
 
 /// Commit edits, a vector recipe and metadata as one operation on the current document.
-pub(super) fn apply(s: &mut App, i: usize, tx: &mut Tx) {
-    commit(s, i, None, tx);
-}
-
-fn commit(s: &mut App, i: usize, expected_serial: Option<u64>, _tx: &mut Tx) {
+fn commit(s: &mut App, i: usize, expected_serial: u64, _tx: &mut Tx) {
     let (target, serial, page, edits, vector, metadata) = {
         let Some(entry) = s.plugins.entries.get(i) else { return };
         if !entry.enabled || entry.fault.is_some() || entry.busy() {
             return;
         }
-        if expected_serial.is_some_and(|serial| entry.serial != serial) {
+        if entry.serial != expected_serial {
             return;
         }
         let Some(frame) = entry.frame.as_ref() else { return };

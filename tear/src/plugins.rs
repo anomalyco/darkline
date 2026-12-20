@@ -3981,12 +3981,24 @@ fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
             rt.try_click("plugin-overlay-1-0").map_err(|e| e.to_string())?;
             rt.frame(FRAME);
             let list = annotations(rt)?;
+            if !list.is_empty() {
+                return Err(format!("a page-overlay click accepted pending edits: {list:?}"));
+            }
+            if rt.state.tab().and_then(|tab| tab.edit.editor.as_ref()).is_some_and(|editor| editor.doc.can_undo()) {
+                return Err("a page-overlay click created an undo step".into());
+            }
+            rt.update(|s, tx| reader_desktop::settings::open_at(s, "plugins", tx));
+            rt.invalidate();
+            rt.frame(FRAME);
+            rt.try_click("plugin-effects-tear-overlay-apply").map_err(|e| e.to_string())?;
+            rt.frame(FRAME);
+            let list = annotations(rt)?;
             let notes = list
                 .iter()
                 .filter(|(subtype, text)| subtype.as_str() == "Text" && text.as_deref() == Some("Overlay note"))
                 .count();
             if notes != 1 {
-                return Err(format!("overlay click did not apply its note: {list:?}"));
+                return Err(format!("explicit overlay acceptance did not apply its note: {list:?}"));
             }
             if !rt
                 .state
@@ -4083,7 +4095,7 @@ impl Test for PluginsFlow {
         TestInfo {
             id: "plugins-flow".into(),
             description: Some(
-                "Desktop plugin proposals and overlays end to end: context-gated proposal, explicit Apply changes button with undo, painted overlay clicked through delivery"
+                "Desktop plugin proposals and overlays end to end: context-gated proposal, explicit Apply changes button with undo, painted overlay never grants consent"
                     .into(),
             ),
             max_steps: Some(8),

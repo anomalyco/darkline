@@ -222,7 +222,7 @@ mod imp {
     use rune::{El, Waker};
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
     /// Effect slot tag prefix: `MARK | page`.
@@ -236,6 +236,9 @@ mod imp {
 
     /// The GPU path failed (no adapter, shaders that don't build): pages fall back to tiles.
     static FAILED: AtomicBool = AtomicBool::new(false);
+    // A target can outlive a closed document. Heap addresses are recyclable, so every newly
+    // installed scene gets a process-wide identity; copied cache entries keep that identity.
+    static NEXT_SCENE_ID: AtomicUsize = AtomicUsize::new(1);
 
     fn trace_ms() -> f64 {
         static START: OnceLock<rune::time::Instant> = OnceLock::new();
@@ -336,6 +339,7 @@ mod imp {
     #[derive(Clone, Default)]
     struct Entry {
         scene: Option<Arc<PageScene>>,
+        scene_id: usize,
         wanted: f32,
         layers: u64,
         cpu_only: bool,
@@ -645,6 +649,10 @@ mod imp {
         }
 
         pub fn get_themed(&self, doc: u64, page: usize, theme: PageTheme) -> Option<Arc<PageScene>> {
+            self.get_themed_with_id(doc, page, theme).map(|(scene, _)| scene)
+        }
+
+        fn get_themed_with_id(&self, doc: u64, page: usize, theme: PageTheme) -> Option<(Arc<PageScene>, usize)> {
             if FAILED.load(Ordering::Relaxed) || self.ready.load(Ordering::Acquire) == CPU_FOR_NOW {
                 return None;
             }
@@ -652,7 +660,7 @@ mod imp {
             if st.failed.contains(&(doc, theme)) {
                 return None;
             }
-            st.map.get(&SceneKey { doc, page, theme }).and_then(|e| e.scene.clone())
+            st.map.get(&SceneKey { doc, page, theme }).and_then(|e| e.scene.clone().map(|scene| (scene, e.scene_id)))
         }
 
         pub fn draws_themed(&self, doc: u64, page: usize, theme: PageTheme) -> bool {
@@ -783,7 +791,10 @@ mod imp {
                     && job.layers >= e.layers
                 {
                     match scene {
-                        Some(s) => e.scene = Some(s),
+                        Some(s) => {
+                            e.scene_id = NEXT_SCENE_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1)).expect("scene identities exhausted");
+                            e.scene = Some(s);
+                        }
                         None if e.stale => (e.cpu_only, e.scene) = (true, None),
                         None => e.cpu_only = true,
                     }
@@ -809,10 +820,11 @@ mod imp {
         rect: [f32; 4],
         clip: [f32; 4],
         scene: Arc<PageScene>,
+        scene_id: usize,
         key: SceneKey,
     }
-    // A freed scene's address can be reused when switching paper. The trailing bool records
-    // whether the site was actually visible in `eng.target` (non-empty clipped intersection), so
+    // The trailing bool records whether the site was actually visible in `eng.target`
+    // (non-empty clipped intersection), so
     // a heavy scene scrolling in from clipped-out still runs `render_complete` + `presize`.
     type Drawn = ((usize, PageTheme), [f32; 4], [f32; 4], bool);
 
@@ -821,7 +833,7 @@ mod imp {
         renderer: Renderer,
         presenter: Presenter,
         target: Option<(wgpu::Texture, wgpu::TextureView)>,
-        /// What the target shows: `((scene_ptr, theme), device_rect, clip_rect, visible)` per slot.
+        /// What the target shows: `((scene_id, theme), device_rect, clip_rect, visible)` per slot.
         /// Including `clip_rect` ensures sub-rect widget moves or resizes re-render cleanly.
         drawn: Vec<Drawn>,
         unchecked: bool,
@@ -1207,8 +1219,8 @@ mod imp {
                         continue;
                     }
                     let key = SceneKey { doc: inst.uv[0] as u64, page: inst.uv[1] as usize, theme: PageTheme::from_dark(inst.uv[2] != 0.0) };
-                    if let Some(scene) = scenes.get_themed(key.doc, key.page, key.theme) {
-                        sites.push(Site { index: i as u32, rect: inst.rect, clip: inst.clip, scene, key });
+                    if let Some((scene, scene_id)) = scenes.get_themed_with_id(key.doc, key.page, key.theme) {
+                        sites.push(Site { index: i as u32, rect: inst.rect, clip: inst.clip, scene, scene_id, key });
                     }
                 }
             }
@@ -1239,7 +1251,7 @@ mod imp {
             }
             let drawn: Vec<Drawn> = sites
                 .iter()
-                .map(|s| ((Arc::as_ptr(&s.scene) as usize, s.key.theme), s.rect, s.clip, clipped_bounds(s.rect, s.clip, (w, h)).is_some()))
+                .map(|s| ((s.scene_id, s.key.theme), s.rect, s.clip, clipped_bounds(s.rect, s.clip, (w, h)).is_some()))
                 .collect();
             let view = &eng.target.as_ref().unwrap().1;
             if self.clock.is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_millis(500)) {
@@ -1480,6 +1492,58 @@ mod imp {
             for (name, case) in cases {
                 eprintln!("case: {name}");
                 case();
+            }
+        }
+
+        #[test]
+        fn a_closed_documents_drawn_identity_is_not_reused() {
+            use super::{Document, PageTheme, Scenes};
+            use std::sync::{Arc, mpsc};
+            use std::time::Duration;
+
+            fn pdf(color: &str) -> Vec<u8> {
+                let content = format!("{color} rg 0 0 200 200 re f\n");
+                let objects = [
+                    "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R >>".to_string(),
+                    format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+                ];
+                let mut bytes = String::from("%PDF-1.4\n");
+                let mut offsets = Vec::new();
+                for (i, object) in objects.iter().enumerate() {
+                    offsets.push(bytes.len());
+                    bytes.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+                }
+                let xref = bytes.len();
+                bytes.push_str("xref\n0 5\n0000000000 65535 f \n");
+                for offset in offsets {
+                    bytes.push_str(&format!("{offset:010} 00000 n \n"));
+                }
+                bytes.push_str(&format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
+                bytes.into_bytes()
+            }
+
+            let scenes = Scenes::new_with_headless(false, true).expect("GPU scenes enabled");
+            let (tx, rx) = mpsc::channel();
+            scenes.set_waker(Arc::new(move || { let _ = tx.send(()); }));
+            let files = [pdf("1 0 0"), pdf("0 0 1")];
+            let mut drawn = None;
+            for n in 0..64 {
+                let doc = Document::from_bytes(files[n % 2].clone(), None).unwrap();
+                scenes.want(&doc, [0], 1.0);
+                let (scene, id) = loop {
+                    if let Some(scene) = scenes.get_themed_with_id(doc.id(), 0, PageTheme::Original) {
+                        break scene;
+                    }
+                    rx.recv_timeout(Duration::from_secs(5)).expect("page scene worker");
+                };
+                if let Some(previous) = drawn {
+                    assert_ne!(id, previous, "a new document would reuse the previous target's pixels on open {n}");
+                }
+                drawn = Some(id);
+                drop(scene);
+                scenes.forget(doc.id());
             }
         }
 

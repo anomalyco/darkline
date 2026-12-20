@@ -197,6 +197,35 @@ fn mcp_never_reads_its_own_transport_as_a_file() {
     assert!(m.alive());
 }
 
+/// A FIFO inside the allowed root must not occupy one of MCP's bounded workers.
+#[cfg(unix)]
+#[test]
+fn plugin_file_inputs_reject_special_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("sec-plugin-fifo");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let pdf = fixture(&dir);
+    let fifo = dir.join("input.fifo");
+    let path = std::ffi::CString::new(s(&fifo)).unwrap();
+    // SAFETY: the path is a live, NUL-terminated string.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let args = json!({"package": "inspector", "event": "{\"action\":\"open\"}", "grants": ["document.read", "ui.surface", "output.text"]});
+    let mut m = Mcp::start(&[], &dir);
+    for input in [
+        json!({"pdf": s(&fifo)}),
+        json!({"file": s(&fifo)}),
+        json!({"pdf": s(&pdf), "password_file": s(&fifo)}),
+    ] {
+        let mut call = args.clone();
+        call.as_object_mut().unwrap().extend(input.as_object().unwrap().clone());
+        let r = m.call("plugin", call).expect("a special file occupied an MCP worker");
+        assert!(r["isError"] == true && r.to_string().contains("not a regular file"), "{r}");
+    }
+    let r = m.call("commands", json!({})).expect("ordinary tools must still answer");
+    assert_eq!(r["isError"], false, "{r}");
+    assert!(m.alive());
+}
+
 fn mcp_reads_and_writes_stay_inside_the_root() {
     let dir = tmp("sec-root");
     let root = dir.join("root");

@@ -903,6 +903,7 @@ fn page_fields_and_link_issues(pdf: &Pdf, page: usize, issues: &mut Vec<Issue>) 
     let xref = pdf.xref();
     let mut fields = Vec::new();
     let mut seen_fields = HashSet::new();
+    let mut destinations = None;
     for m in annots.raw_iter().take(1024) {
         let d = match m {
             MaybeRef::Ref(r) => match xref.get::<Dict<'_>>(ObjectIdentifier::from(r)) {
@@ -929,7 +930,7 @@ fn page_fields_and_link_issues(pdf: &Pdf, page: usize, issues: &mut Vec<Issue>) 
                 if issues.len() >= MAX_ISSUES {
                     continue;
                 }
-                if let Some(issue) = missing_link_issue(pdf, xref, &d, t) {
+                if let Some(issue) = missing_link_issue(pdf, &d, t, &mut destinations) {
                     issues.push(issue);
                 }
             }
@@ -958,12 +959,15 @@ fn widget_field<'a>(d: &Dict<'a>, t: Affine) -> Option<(String, Value)> {
     if chain.is_empty() {
         return None;
     }
+    // A separate widget is not a field dictionary. Its stray field keys must not shadow the
+    // terminal field's type or value. A merged child field has its own partial name.
+    let field_chain = if chain.len() > 1 && !d.contains_key(b"T") { &chain[1..] } else { &chain[..] };
     let root_key = chain
         .last()
         .and_then(|c| c.obj_id())
         .map(|id| format!("{} {}", id.obj_number, id.gen_number));
     let mut parts = Vec::new();
-    for c in chain.iter().rev() {
+    for c in field_chain.iter().rev() {
         if let Some(s) = c.get::<PdfString<'a>>(b"T") {
             let part = decode_text(&s);
             if !part.is_empty() {
@@ -972,8 +976,8 @@ fn widget_field<'a>(d: &Dict<'a>, t: Affine) -> Option<(String, Value)> {
         }
     }
     let name = parts.join(".");
-    let ff = chain.iter().find_map(|c| c.get::<i32>(b"Ff")).unwrap_or(0);
-    let ft = chain
+    let ff = field_chain.iter().find_map(|c| c.get::<i32>(b"Ff")).unwrap_or(0);
+    let ft = field_chain
         .iter()
         .find_map(|c| c.get::<Name<'a>>(b"FT"))
         .map(|n| n.as_str().to_string())
@@ -988,12 +992,16 @@ fn widget_field<'a>(d: &Dict<'a>, t: Affine) -> Option<(String, Value)> {
         "Sig" => "signature",
         _ => "unknown",
     };
-    let password = kind == "text" && ff & (1 << 13) != 0;
-    let no_export = ff & 4 != 0;
-    let value = if password || no_export || kind == "signature" {
+    // Malformed child dictionaries can also invent a /T or change /FT. Restrictions anywhere
+    // in the field chain still withhold the value from plugins.
+    let restricted = chain.iter().any(|c| {
+        c.get::<i32>(b"Ff").is_some_and(|f| f & ((1 << 13) | 4) != 0)
+            || c.get::<Name<'a>>(b"FT").is_some_and(|n| n.as_str() == "Sig")
+    });
+    let value = if restricted {
         Value::Null
     } else {
-        chain
+        field_chain
             .iter()
             .find_map(|c| c.get::<Object<'a>>(b"V"))
             .and_then(pdf_value)
@@ -1050,7 +1058,9 @@ fn annot_rect<'a>(d: &Dict<'a>, t: Affine) -> Option<[f32; 4]> {
     Some(round4(x0, y0, x1, y1))
 }
 
-fn missing_link_issue<'a>(pdf: &Pdf, xref: &XRef, d: &Dict<'a>, t: Affine) -> Option<Issue> {
+fn missing_link_issue<'a>(pdf: &'a Pdf, d: &Dict<'a>, t: Affine, destinations: &mut Option<Destinations<'a>>) -> Option<Issue> {
+    // There is nowhere to report an issue without a rectangle. Do not resolve its target.
+    let rect = annot_rect(d, t)?;
     let (dest, name) = if let Some(o) = d.get::<Object<'a>>(b"Dest") {
         let name = dest_name(&o);
         (Some(o), name)
@@ -1063,10 +1073,9 @@ fn missing_link_issue<'a>(pdf: &Pdf, xref: &XRef, d: &Dict<'a>, t: Affine) -> Op
         let name = dest.as_ref().and_then(dest_name);
         (dest, name)
     };
-    if dest.as_ref().is_some_and(|o| dest_resolves(pdf, xref, o, 0)) {
+    if dest.as_ref().is_some_and(|o| destinations.get_or_insert_with(|| Destinations::new(pdf)).resolves(o, 0)) {
         return None;
     }
-    let rect = annot_rect(d, t)?;
     let message = match name {
         Some(name) => format!(
             "Missing reference: link destination {} not found",
@@ -1085,122 +1094,122 @@ fn dest_name(o: &Object<'_>) -> Option<String> {
     }
 }
 
-fn dest_resolves(pdf: &Pdf, xref: &XRef, o: &Object<'_>, depth: usize) -> bool {
-    if depth > 4 {
-        return false;
-    }
-    match o {
-        Object::Array(a) => {
-            let mut it = a.raw_iter();
-            match it.next() {
-                Some(MaybeRef::Ref(r)) => {
-                    let id = ObjectIdentifier::from(r);
-                    xref.get::<Dict<'_>>(id)
-                        .and_then(|d| d.get::<Name<'_>>(b"Type").map(|n| n.as_str() == "Page"))
-                        .unwrap_or(false)
-                }
-                Some(MaybeRef::NotRef(Object::Number(n))) => (n.as_f64().max(0.0) as usize) < pdf.pages().len(),
-                Some(MaybeRef::NotRef(Object::Dict(d))) => {
-                    d.get::<Name<'_>>(b"Type").is_some_and(|n| n.as_str() == "Page")
-                }
-                _ => false,
-            }
-        }
-        Object::Dict(d) => d
-            .get::<Object<'_>>(b"D")
-            .is_some_and(|inner| dest_resolves(pdf, xref, &inner, depth + 1)),
-        Object::Name(n) => named_dest_exists(pdf, xref, n.as_ref(), depth + 1),
-        Object::String(s) => named_dest_exists(pdf, xref, s.as_bytes(), depth + 1),
-        _ => false,
-    }
+// One work budget for all links on the page, including destination aliases and name pairs.
+// Keep the parsed dictionaries too: even a direct lookup must not reparse a large /Dests map
+// for each annotation.
+struct Destinations<'a> {
+    pdf: &'a Pdf,
+    xref: &'a XRef,
+    legacy: Option<Dict<'a>>,
+    tree: Option<Dict<'a>>,
+    remaining: usize,
 }
 
-fn named_dest_exists(pdf: &Pdf, xref: &XRef, key: &[u8], depth: usize) -> bool {
-    if depth > 4 {
-        return false;
+impl<'a> Destinations<'a> {
+    fn new(pdf: &'a Pdf) -> Self {
+        let xref = pdf.xref();
+        let cat = xref.get::<Dict<'a>>(xref.root_id());
+        let legacy = cat.as_ref().and_then(|c| c.get::<Dict<'a>>(b"Dests"));
+        let tree = cat.and_then(|c| c.get::<Dict<'a>>(b"Names"))
+            .and_then(|n| n.get::<Dict<'a>>(b"Dests"));
+        Self { pdf, xref, legacy, tree, remaining: 10_000 }
     }
-    let Some(cat) = xref.get::<Dict<'_>>(xref.root_id()) else {
-        return false;
-    };
-    if let Some(names) = cat.get::<Dict<'_>>(b"Names")
-        && let Some(tree) = names.get::<Dict<'_>>(b"Dests")
-    {
-        let mut seen = HashSet::new();
-        let mut budget = 10_000usize;
-        if name_tree_has(pdf, xref, &tree, key, depth, &mut seen, &mut budget) {
+
+    fn charge(&mut self) -> bool {
+        if self.remaining == 0 {
+            return false;
+        }
+        self.remaining -= 1;
+        true
+    }
+
+    fn resolves(&mut self, o: &Object<'_>, depth: usize) -> bool {
+        if depth > 4 || !self.charge() {
+            return false;
+        }
+        match o {
+            Object::Array(a) => {
+                match a.raw_iter().next() {
+                    Some(MaybeRef::Ref(r)) => self.xref.get::<Dict<'_>>(ObjectIdentifier::from(r))
+                        .and_then(|d| d.get::<Name<'_>>(b"Type").map(|n| n.as_str() == "Page"))
+                        .unwrap_or(false),
+                    Some(MaybeRef::NotRef(Object::Number(n))) => (n.as_f64().max(0.0) as usize) < self.pdf.pages().len(),
+                    Some(MaybeRef::NotRef(Object::Dict(d))) => d.get::<Name<'_>>(b"Type").is_some_and(|n| n.as_str() == "Page"),
+                    _ => false,
+                }
+            }
+            Object::Dict(d) => d.get::<Object<'_>>(b"D").is_some_and(|inner| self.resolves(&inner, depth + 1)),
+            Object::Name(n) => self.named(n.as_ref(), depth + 1),
+            Object::String(s) => self.named(s.as_bytes(), depth + 1),
+            _ => false,
+        }
+    }
+
+    fn named(&mut self, key: &[u8], depth: usize) -> bool {
+        if depth > 4 || !self.charge() {
+            return false;
+        }
+        if let Some(tree) = self.tree.clone()
+            && self.name_tree_has(&tree, key, depth, &mut HashSet::new())
+        {
             return true;
         }
+        // Dict::entries() sorts every key. A name destination is an indexed lookup, not a scan.
+        self.legacy.as_ref().and_then(|d| d.get::<Object<'a>>(key))
+            .is_some_and(|o| self.resolves(&o, depth + 1))
     }
-    if let Some(dests) = cat.get::<Dict<'_>>(b"Dests") {
-        for (k, v) in dests.entries() {
-            if k.as_ref() == key {
-                let o = match v {
-                    MaybeRef::Ref(r) => xref.get::<Object<'_>>(ObjectIdentifier::from(r)),
-                    MaybeRef::NotRef(o) => Some(o),
-                };
-                if o.is_some_and(|o| dest_resolves(pdf, xref, &o, depth + 1)) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
 
-fn name_tree_has(
-    pdf: &Pdf,
-    xref: &XRef,
-    node: &Dict<'_>,
-    key: &[u8],
-    depth: usize,
-    seen: &mut HashSet<ObjectIdentifier>,
-    budget: &mut usize,
-) -> bool {
-    if depth > 32 || *budget == 0 {
-        return false;
-    }
-    *budget -= 1;
-    if let Some(id) = node.obj_id()
-        && !seen.insert(id)
-    {
-        return false;
-    }
-    if let Some(names) = node.get::<Array<'_>>(b"Names") {
-        let mut it = names.raw_iter();
-        while let (Some(k), Some(v)) = (it.next(), it.next()) {
-            if *budget == 0 {
-                return false;
-            }
-            let Some(k) = (match k {
-                MaybeRef::Ref(r) => xref.get::<Object<'_>>(ObjectIdentifier::from(r)),
-                MaybeRef::NotRef(o) => Some(o),
-            }) else {
-                continue;
-            };
-            let kb: Vec<u8> = match &k {
-                Object::String(s) => s.as_bytes().to_vec(),
-                Object::Name(n) => n.as_ref().to_vec(),
-                _ => continue,
-            };
-            if kb.as_slice() == key {
-                let o = match v {
-                    MaybeRef::Ref(r) => xref.get::<Object<'_>>(ObjectIdentifier::from(r)),
+    fn name_tree_has(&mut self, node: &Dict<'a>, key: &[u8], depth: usize, seen: &mut HashSet<ObjectIdentifier>) -> bool {
+        if depth > 32 || !self.charge() {
+            return false;
+        }
+        if let Some(id) = node.obj_id()
+            && !seen.insert(id)
+        {
+            return false;
+        }
+        if let Some(names) = node.get::<Array<'a>>(b"Names") {
+            let mut it = names.raw_iter();
+            while self.charge() {
+                let (Some(k), Some(v)) = (it.next(), it.next()) else { break };
+                let Some(k) = (match k {
+                    MaybeRef::Ref(r) => self.xref.get::<Object<'a>>(ObjectIdentifier::from(r)),
                     MaybeRef::NotRef(o) => Some(o),
+                }) else { continue };
+                let matches = match &k {
+                    Object::String(s) => s.as_bytes() == key,
+                    Object::Name(n) => n.as_ref() == key,
+                    _ => false,
                 };
-                if o.is_some_and(|o| dest_resolves(pdf, xref, &o, depth + 1)) {
+                if matches {
+                    let o = match v {
+                        MaybeRef::Ref(r) => self.xref.get::<Object<'a>>(ObjectIdentifier::from(r)),
+                        MaybeRef::NotRef(o) => Some(o),
+                    };
+                    if o.is_some_and(|o| self.resolves(&o, depth + 1)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if self.remaining > 0
+            && let Some(kids) = node.get::<Array<'a>>(b"Kids")
+        {
+            let mut it = kids.raw_iter();
+            while self.charge() {
+                let Some(kid) = it.next() else { break };
+                let kid = match kid {
+                    MaybeRef::Ref(r) => self.xref.get::<Dict<'a>>(ObjectIdentifier::from(r)),
+                    MaybeRef::NotRef(Object::Dict(d)) => Some(d),
+                    _ => None,
+                };
+                if kid.is_some_and(|d| self.name_tree_has(&d, key, depth + 1, seen)) {
                     return true;
                 }
             }
         }
+        false
     }
-    if let Some(kids) = node.get::<Array<'_>>(b"Kids") {
-        for kid in kids.iter::<Dict<'_>>() {
-            if name_tree_has(pdf, xref, &kid, key, depth + 1, seen, budget) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[derive(Clone)]

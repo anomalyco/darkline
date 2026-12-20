@@ -1800,3 +1800,27 @@ fn bundling_keeps_a_scripts_statements_and_the_bundles_own_names_apart() {
     let broken = report.scripts.diagnostics.iter().filter(|d| d.contains("broken") || d.contains("NamesInit")).count();
     assert_eq!(broken, 1, "{:?}", report.scripts.diagnostics);
 }
+
+#[test]
+fn plugin_result_budgets_survive_mixed_logical_and_conditional_types() {
+    use reader_js::plugin::{Failure, Program};
+
+    let repeated = |name: &str| (1..=32).map(|i| format!("a{i}:{name}")).collect::<Vec<_>>().join(",");
+    let logical = format!(
+        "const s=0||\"{}\";const s1=s+s,s2=s1+s1,s3=s2+s2,s4=s3+s3;\
+         const s5=s4+s4,s6=s5+s5,s7=s6+s6;const o1={{{}}};\
+         const o2={{p:o1,q:o1,r:o1}};return {{u:o2,v:o2}};",
+        "A".repeat(3800),
+        repeated("s7")
+    );
+    let conditional = format!(
+        "const s=\"{}\";const a={{a:s,b:s,c:s}};const b=true?a:0;\
+         const c={{{}}};const d=true?c:0;return {{{}}};",
+        "A".repeat(2000),
+        repeated("b"),
+        repeated("d")
+    );
+    for source in [logical, conditional] {
+        assert!(matches!(Program::compile(&source), Err(Failure::Limit)));
+    }
+}

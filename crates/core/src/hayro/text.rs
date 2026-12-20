@@ -250,29 +250,46 @@ impl Collect {
         }
         self.fills += 1;
         let cell = |v: f64| (v / COVER_CELL).floor() as i32;
-        for cx in cell(b.x0)..=cell(b.x1) {
-            for cy in cell(b.y0)..=cell(b.y1) {
-                let Some(ids) = self.cells.get(&(cx, cy)) else { continue };
-                for &i in ids {
-                    if self.stamp[i] == self.fills || self.out.glyphs[i].covered {
-                        continue;
+        let (x0, y0, x1, y1) = (cell(b.x0), cell(b.y0), cell(b.x1), cell(b.y1));
+        let mut cover_ids = |ids: &[usize]| {
+            for &i in ids {
+                if self.stamp[i] == self.fills || self.out.glyphs[i].covered {
+                    continue;
+                }
+                self.stamp[i] = self.fills;
+                let g = self.out.glyphs[i].quad.bbox();
+                let gb = KRect::new(g.x0 as f64, g.y0 as f64, g.x1 as f64, g.y1 as f64);
+                let area = gb.area().max(1e-6);
+                let over = if rect {
+                    b.intersect(gb).area()
+                } else if b.contains(gb.origin()) && b.contains(kurbo::Point::new(gb.x1, gb.y1)) && kurbo::Shape::winding(&shape, gb.center()) != 0 {
+                    area
+                } else {
+                    0.0
+                };
+                if over > 0.0 {
+                    self.painted[i] += over as f32;
+                    if self.painted[i] as f64 >= 0.8 * area {
+                        self.out.glyphs[i].covered = true;
                     }
-                    self.stamp[i] = self.fills;
-                    let g = self.out.glyphs[i].quad.bbox();
-                    let gb = KRect::new(g.x0 as f64, g.y0 as f64, g.x1 as f64, g.y1 as f64);
-                    let area = gb.area().max(1e-6);
-                    let over = if rect {
-                        b.intersect(gb).area()
-                    } else if b.contains(gb.origin()) && b.contains(kurbo::Point::new(gb.x1, gb.y1)) && kurbo::Shape::winding(&shape, gb.center()) != 0 {
-                        area
-                    } else {
-                        0.0
-                    };
-                    if over > 0.0 {
-                        self.painted[i] += over as f32;
-                        if self.painted[i] as f64 >= 0.8 * area {
-                            self.out.glyphs[i].covered = true;
-                        }
+                }
+            }
+        };
+        let area = (i64::from(x1) - i64::from(x0) + 1) as u64;
+        let area = area.saturating_mul((i64::from(y1) - i64::from(y0) + 1) as u64);
+        // A fill may extend billions of points beyond the page. Visit at most the occupied
+        // cells, not every point of an attacker-controlled bounding box.
+        if area > self.cells.len() as u64 {
+            for (&(cx, cy), ids) in &self.cells {
+                if (x0..=x1).contains(&cx) && (y0..=y1).contains(&cy) {
+                    cover_ids(ids);
+                }
+            }
+        } else {
+            for cx in x0..=x1 {
+                for cy in y0..=y1 {
+                    if let Some(ids) = self.cells.get(&(cx, cy)) {
+                        cover_ids(ids);
                     }
                 }
             }
@@ -371,6 +388,14 @@ impl<'a> Device<'a> for Collect {
             .unwrap_or(if vertical { 1000.0 } else { 500.0 }) as f64;
             let em = if matches!(&**g, Glyph::Type3(_)) { em } else { 1.0 };
             let q = if vertical { column_quad(t, column.map_or(kurbo::Vec2::new(500.0, 880.0), |c| c.0), advance) } else { quad(t, 0.0, DESCENT * em, advance, ASCENT * em) };
+            // Form appearances can place text outside their /BBox. Such text is clipped
+            // from the page, and must not escape a widget's text-export region.
+            if self.clips.last().is_some_and(|clip| {
+                let b = q.bbox();
+                clip.intersect(KRect::new(b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64)).area() <= 0.0
+            }) {
+                continue;
+            }
             let [a, b, c, d, ..] = t.as_coeffs();
             let size = ((a * d - b * c).abs().sqrt() * 1000.0 * em) as f32;
             let text = match g.as_unicode() {

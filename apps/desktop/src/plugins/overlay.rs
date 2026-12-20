@@ -393,8 +393,8 @@ pub(crate) fn hover(s: &mut App, p: &PointerEvent, _tx: &mut Tx) -> bool {
     for (index, entry) in s.plugins.entries.iter().enumerate() {
         if !entry.enabled
             || entry.fault.is_some()
-            // Static cards must remain clickable: the pointer-down motion
-            // cannot put their own commit button back into a pending state.
+            // Only crosshairs follow the pointer. Static previews must not keep
+            // replacing the proposal shown by the host's review controls.
             || !entry.frame.as_ref().is_some_and(|frame|frame.effects.overlays.iter().any(|v|v.get("kind").and_then(Value::as_str)==Some("crosshair")))
             || !entry.package.manifest.has(Capability::PageOverlay)
             || entry_page(entry).is_some_and(|p| p != page as u64 + 1)
@@ -423,68 +423,9 @@ pub(crate) fn hover(s: &mut App, p: &PointerEvent, _tx: &mut Tx) -> bool {
     took
 }
 
-fn hit(overlay: &Overlay, pt: Point, zoom: f32, size: Size) -> bool {
-    let Some(rect) = clamp_rect(overlay.rect, size) else {
-        return false;
-    };
-    let pad = 6.0 / zoom.max(0.01);
-    let (px, py) = (pt.x, pt.y);
-    let [x0, y0, w, h] = rect;
-    // The crosshair follows every pointer. Treating its rectangle (or the interior
-    // of a measurement) as a button would turn ordinary page clicks into edits.
-    match overlay.kind {
-        Kind::Crosshair | Kind::Dimension => false,
-        Kind::Squiggle => px >= x0 && px <= x0 + w && (py - (y0 + h - (h * 0.30).clamp(1.0, 3.0))).abs() <= pad,
-        Kind::Card => {
-            overlay.text.as_ref().is_some_and(|t| !t.trim().is_empty())
-                && px >= x0
-                && px <= x0 + w
-                && py >= y0
-                && py <= y0 + h
-        }
-    }
-}
-
-/// A click on a plugin overlay applies that plugin's proposed effects through the host's
-/// delivery gate. Returns true when the click was consumed.
-pub(crate) fn click(s: &mut App, tx: &mut Tx, page: usize, pt: Point) -> bool {
-    let zoom = s.tab().map_or(1.0, |t| t.view.layout.zoom);
-    let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else {
-        return false;
-    };
-    let mut hit_entry = None;
-    for (index, entry) in visible(s, page).rev() {
-        let Some(frame) = &entry.frame else { continue };
-        if entry.busy()
-            || (frame.effects.edits.is_empty() && frame.effects.vector.is_none())
-            || frame.effects.metadata.is_some()
-        {
-            continue;
-        }
-        if frame
-            .effects
-            .overlays
-            .iter()
-            .take(32)
-            .filter_map(parse)
-            .any(|overlay| hit(&overlay, pt, zoom, size))
-        {
-            hit_entry = Some(index);
-            break;
-        }
-    }
-    let Some(i) = hit_entry else { return false };
-    // Keep the clicked point in the event values for the next pointer run.
-    let snap = s
-        .plugins
-        .entries
-        .get(i)
-        .map(|entry| snapped(entry, pt, zoom))
-        .unwrap_or(pt);
-    if let Some(entry) = s.plugins.entries.get_mut(i) {
-        entry.values.insert("cursorX".into(), f64::from(snap.x));
-        entry.values.insert("cursorY".into(), f64::from(snap.y));
-    }
-    super::delivery::apply(s, i, tx);
-    true
+/// Plugin-controlled page graphics are previews, not consent controls. In particular, an
+/// invisible squiggle or a card over a document link must never accept pending edits.
+/// Leave page clicks to the viewer; the host-owned Apply changes button commits the proposal.
+pub(crate) fn click(_s: &mut App, _tx: &mut Tx, _page: usize, _pt: Point) -> bool {
+    false
 }

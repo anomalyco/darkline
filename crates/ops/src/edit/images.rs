@@ -32,6 +32,10 @@ struct Decoded {
     smask: Option<Vec<u8>>,
 }
 
+// The decoder's allocation limit excludes the caller's output buffer. 256 MiB still admits
+// large scans and photos, while also bounding the copies needed to split off an alpha mask.
+const PNG_MAX_DECODED_BYTES: usize = 256 << 20;
+
 fn jpeg(b: &[u8]) -> Option<Decoded> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return None;
@@ -93,7 +97,8 @@ fn png(b: &[u8]) -> Option<std::result::Result<Decoded, String>> {
         let mut dec = png::Decoder::new(std::io::Cursor::new(b));
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut r = dec.read_info().map_err(|e| e.to_string())?;
-        let mut buf = vec![0; r.output_buffer_size().ok_or("image too large")?];
+        let len = r.output_buffer_size().filter(|&n| n <= PNG_MAX_DECODED_BYTES).ok_or("image too large")?;
+        let mut buf = vec![0; len];
         let info = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
         buf.truncate(info.buffer_size());
         let dpi = r.info().pixel_dims.and_then(|p| (p.unit == png::Unit::Meter && p.xppu > 0).then_some(p.xppu as f64 * 0.0254));

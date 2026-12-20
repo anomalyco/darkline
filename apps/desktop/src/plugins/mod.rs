@@ -605,6 +605,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             entry.stale(context_changed);
         } else if context_changed
             && [
+                Capability::PageOverlay,
                 Capability::ExportImage,
                 Capability::OcrRequest,
                 Capability::VectorRecipe,

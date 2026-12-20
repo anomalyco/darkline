@@ -247,6 +247,7 @@ enum Kind {
     Number,
     Text,
     Array,
+    EmptyObject,
     Context,
     ContextQuery,
     ContextTable,
@@ -454,7 +455,10 @@ impl Validator {
             Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_) => {
                 self.member(expression, depth)
             }
-            Expression::ObjectExpression(object) => self.object(object, depth + 1).map(|cost| (cost, Kind::Other)),
+            Expression::ObjectExpression(object) => self.object(object, depth + 1).map(|cost| {
+                let kind = if object.properties.is_empty() { Kind::EmptyObject } else { Kind::Other };
+                (cost, kind)
+            }),
             Expression::ArrayExpression(array) => self.array(array, depth + 1).map(|cost| (cost, Kind::Array)),
             Expression::BinaryExpression(binary) => self.binary(binary, depth),
             Expression::LogicalExpression(logical) => {
@@ -466,13 +470,7 @@ impl Validator {
                 }
                 let (left, left_kind) = self.expression(&logical.left, depth + 1)?;
                 let (right, right_kind) = self.expression(&logical.right, depth + 1)?;
-                let kind = if left_kind == right_kind {
-                    left_kind
-                } else if left_kind == Kind::Other {
-                    right_kind
-                } else {
-                    left_kind
-                };
+                let kind = joined_kind(left_kind, right_kind);
                 let cost = if kind == Kind::Number { 32 } else { left.max(right) };
                 Ok((cost, kind))
             }
@@ -480,15 +478,7 @@ impl Validator {
                 let _ = self.expression(&conditional.test, depth + 1)?;
                 let (consequent, consequent_kind) = self.expression(&conditional.consequent, depth + 1)?;
                 let (alternate, alternate_kind) = self.expression(&conditional.alternate, depth + 1)?;
-                let kind = if consequent_kind == alternate_kind {
-                    consequent_kind
-                } else if consequent_kind == Kind::Other {
-                    alternate_kind
-                } else if alternate_kind == Kind::Other {
-                    consequent_kind
-                } else {
-                    Kind::Other
-                };
+                let kind = joined_kind(consequent_kind, alternate_kind);
                 let cost = if kind == Kind::Number {
                     32
                 } else {
@@ -878,6 +868,20 @@ fn step_key<'a>(step: Option<&Step<'a>>) -> Option<&'a str> {
     match step {
         Some(Step::Key(name)) => Some(*name),
         _ => None,
+    }
+}
+
+fn joined_kind(left: Kind, right: Kind) -> Kind {
+    if left == right {
+        return left;
+    }
+    // A mixed branch must not turn a string or object into a statically numeric
+    // value: that would erase its expansion cost before VM result copy-out.
+    // Empty object defaults preserve only the host's known context shape.
+    match (left, right) {
+        (kind @ (Kind::Context | Kind::ContextQuery | Kind::ContextTable), Kind::EmptyObject)
+        | (Kind::EmptyObject, kind @ (Kind::Context | Kind::ContextQuery | Kind::ContextTable)) => kind,
+        _ => Kind::Other,
     }
 }
 
