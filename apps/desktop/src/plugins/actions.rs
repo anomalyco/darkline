@@ -60,7 +60,7 @@ pub(crate) fn actions(s: &App, hook: Hook) -> Vec<Action> {
         for id in ids {
             let mut title = id.replace(['-', '_'], " ");
             title[..1].make_ascii_uppercase(); // Validated ASCII identifiers.
-            let label = if title == m.name {
+            let label = if title.eq_ignore_ascii_case(&m.name) {
                 title
             } else {
                 format!("{}: {title}", m.name)
@@ -139,7 +139,7 @@ pub(crate) fn panel(s: &App, k: &Kit) -> El {
         .gap(12.)
         .scroll(ScrollSpec::default());
     for a in &panels {
-        if active.is_some_and(|active| active.key == a.key) {
+        if active.is_some_and(|active| active.target == a.target && (active.key == a.key || !active.key.starts_with("plugin:panel:"))) {
             continue;
         }
         let item = a.clone();

@@ -174,6 +174,9 @@ fn ser_ops<S: serde::Serializer>(ops: &[Op], s: S) -> std::result::Result<S::Ok,
     use serde::ser::SerializeSeq;
     let mut seq = s.serialize_seq(Some(ops.len()))?;
     for op in ops {
+        if let Op::Group(ops) = op {
+            super::ops::validate_group(ops).map_err(serde::ser::Error::custom)?;
+        }
         let png = match op {
             Op::AddSignature { sig, .. } => match &sig.ink {
                 Ink::Image { png } => Some(crate::util::b64::encode(png)),
@@ -199,6 +202,9 @@ fn de_ops<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<Op>
             }
             if let (Some(p), Op::AddStamp { look: super::stamps::Look::Image { png, .. }, .. }) = (&e.png, &mut e.op) {
                 *png = crate::util::b64::decode(p).ok_or_else(|| serde::de::Error::custom("a stamp's image isn't base64"))?;
+            }
+            if let Op::Group(ops) = &e.op {
+                super::ops::validate_group(ops).map_err(serde::de::Error::custom)?;
             }
             Ok(e.op)
         })

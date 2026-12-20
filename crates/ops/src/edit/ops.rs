@@ -239,6 +239,23 @@ pub enum Op {
     Group(Vec<Op>),
 }
 
+/// Only these plugin-proposed operations may be grouped: markup, text stamps, placed vector
+/// pages and metadata. Nested groups, image stamps and the rest are refused.
+fn legal_group_item(op: &Op) -> bool {
+    matches!(op, Op::AddMarkup { .. } | Op::PlacePdfPage { .. } | Op::SetMetadata { .. }
+        | Op::AddStamp { look: super::stamps::Look::Text { .. }, .. })
+}
+
+pub(crate) fn validate_group(ops: &[Op]) -> std::result::Result<(), String> {
+    if ops.is_empty() {
+        return Err("an operation group is empty".into());
+    }
+    if ops.iter().any(|op| !legal_group_item(op)) {
+        return Err("a group may only hold plugin markup, text stamps, placed vector pages and metadata".into());
+    }
+    Ok(())
+}
+
 /// What applying an operation produced, for reports.
 #[derive(Clone, Debug, Default)]
 pub enum OpResult {
@@ -289,6 +306,9 @@ impl Op {
     }
 
     pub(crate) fn apply(&self, d: &mut EditDoc) -> Result<OpResult> {
+        if let Op::Group(ops) = self {
+            validate_group(ops).map_err(crate::util::invalid)?;
+        }
         if let Some(why) = self.removes_data()
             && !d.st.removes_data.iter().any(|r| r == why)
         {

@@ -92,7 +92,10 @@ fn color(overlay: &Overlay, k: &Kit) -> Color {
 
 /// The page an entry's frame belongs to (1-based in the event context), when known.
 fn entry_page(entry: &super::Entry) -> Option<u64> {
-    entry.context.get("page").and_then(Value::as_u64)
+    entry.context.get("page").and_then(Value::as_u64).or_else(|| {
+        let (_, _, snapshot) = entry.seen.as_ref()?;
+        Some(snapshot.as_ref()?.page as u64)
+    })
 }
 
 fn visible(s: &App, page: usize) -> impl DoubleEndedIterator<Item = (usize, &super::Entry)> {
@@ -104,7 +107,7 @@ fn visible(s: &App, page: usize) -> impl DoubleEndedIterator<Item = (usize, &sup
                 .frame
                 .as_ref()
                 .is_some_and(|frame| !frame.effects.overlays.is_empty())
-            && entry_page(entry).is_none_or(|p| p == page as u64 + 1)
+            && entry_page(entry) == Some(page as u64 + 1)
     })
 }
 
@@ -425,13 +428,18 @@ fn hit(overlay: &Overlay, pt: Point, zoom: f32, size: Size) -> bool {
     let pad = 6.0 / zoom.max(0.01);
     let (px, py) = (pt.x, pt.y);
     let [x0, y0, w, h] = rect;
+    // The crosshair follows every pointer. Treating its rectangle (or the interior
+    // of a measurement) as a button would turn ordinary page clicks into edits.
     match overlay.kind {
-        Kind::Crosshair | Kind::Dimension if w <= 0.0 || h <= 0.0 => {
-            let cx = if w > 0.0 { x0 + w * 0.5 } else { x0 };
-            let cy = if h > 0.0 { y0 + h * 0.5 } else { y0 };
-            (px - cx).abs() <= pad || (py - cy).abs() <= pad
+        Kind::Crosshair | Kind::Dimension => false,
+        Kind::Squiggle => px >= x0 && px <= x0 + w && (py - (y0 + h - (h * 0.30).clamp(1.0, 3.0))).abs() <= pad,
+        Kind::Card => {
+            overlay.text.as_ref().is_some_and(|t| !t.trim().is_empty())
+                && px >= x0
+                && px <= x0 + w
+                && py >= y0
+                && py <= y0 + h
         }
-        _ => px >= x0 - pad && px <= x0 + w + pad && py >= y0 - pad && py <= y0 + h + pad,
     }
 }
 
@@ -445,6 +453,12 @@ pub(crate) fn click(s: &mut App, tx: &mut Tx, page: usize, pt: Point) -> bool {
     let mut hit_entry = None;
     for (index, entry) in visible(s, page).rev() {
         let Some(frame) = &entry.frame else { continue };
+        if entry.busy()
+            || (frame.effects.edits.is_empty() && frame.effects.vector.is_none())
+            || frame.effects.metadata.is_some()
+        {
+            continue;
+        }
         if frame
             .effects
             .overlays

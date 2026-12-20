@@ -141,6 +141,7 @@ pub struct State {
     pub menu_open: bool,
     /// The signature the next click on a page puts down.
     pub placing: Option<usize>,
+    plugin_placement: Option<(u64, u64)>,
     pub create: Option<Create>,
     /// The typed signature's text.
     pub text: TextEdit,
@@ -230,14 +231,24 @@ fn keep(s: &mut App, sig: Signature, ready: Option<Thumb>) {
         lib.push(saved);
         lib.len() - 1
     };
+    let from_plugin = s.edit.sg.create.as_ref().and_then(|c| active_style(s,c)).is_some();
     close_create(s);
     start_placing(s, pos);
+    if from_plugin {
+        s.edit.sg.plugin_placement = s.tab().and_then(|t| Some((t.doc.as_ref()?.id(), t.edit.rev())));
+    }
 }
 
 /// Keep the dialog's signature: its description and (for an image) its pixels, in the app's
 /// signature store (a private folder on desktop, IndexedDB in the browser).
 fn save(s: &mut App) {
     let Some((mode, style)) = s.edit.sg.create.as_ref().map(|c| (c.mode, c.style.clone())) else { return };
+    if s.edit.sg.create.as_ref().and_then(|c| active_style(s,c)).is_some()
+        && s.tab().and_then(|t|t.doc.as_ref()).is_none_or(|doc|reader_ops::edit::plugin::reject_protected(doc).is_err())
+    {
+        set_error(s,t::plugins_failed().into());
+        return;
+    }
     if mode != 2 && s.edit.sg.create.as_ref().and_then(|c| active_style(s,c)).is_some_and(|(_,e)| e.package.manifest.shader.is_some()) {
         graph::save(s);
         return;
@@ -547,12 +558,20 @@ fn choose_image(_s: &mut App, tx: &mut Tx) {
 fn start_placing(s: &mut App, i: usize) {
     s.edit.sg.menu_open = false;
     s.edit.sg.placing = Some(i);
+    s.edit.sg.plugin_placement = None;
     s.edit.mk.picked = None;
 }
 
 /// Put the signature being placed on page `page`, centred on `pt`, and pick it.
 fn place(s: &mut App, page: usize, pt: [f64; 2]) {
     let Some(i) = s.edit.sg.placing.take() else { return };
+    if let Some(key) = s.edit.sg.plugin_placement.take()
+        && s.tab().is_none_or(|t|t.doc.as_ref().is_none_or(|d|
+            (d.id(), t.edit.rev()) != key || reader_ops::edit::plugin::reject_protected(d).is_err()))
+    {
+        s.plugins.error = Some(t::plugins_stale().into());
+        return;
+    }
     let Some(sig) = s.edit.sg.library.as_ref().and_then(|l| l.get(i)).map(|x| x.sig.clone()) else { return };
     let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else { return };
     let aspect = sig.size[0] as f64 / sig.size[1].max(1e-3) as f64;

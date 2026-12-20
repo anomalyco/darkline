@@ -39,9 +39,9 @@ enum JobKind {
     Ocr,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum JobResult {
     Done,
+    Image(Vec<u8>),
     Cancelled,
     Failed,
 }
@@ -51,8 +51,11 @@ struct Job {
     kind: JobKind,
     revision: String,
     document: Option<super::DocumentKey>,
+    page: usize,
     cancel: CancelToken,
     rx: Receiver<JobResult>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dest: Option<crate::files::Target>,
 }
 
 #[derive(Default)]
@@ -197,6 +200,7 @@ fn cancel_job(state: &mut TargetState) {
     if let Some(job) = state.job.take() {
         job.cancel.cancel();
     }
+    state.note = None;
 }
 
 pub(super) fn retire(target: Target) {
@@ -226,20 +230,24 @@ fn consumed_mask(state: &TargetState, serial: u64) -> u8 {
 fn prune(s: &App, states: &mut BTreeMap<u64, TargetState>) {
     let doc = super::current(s);
     let revision = s.tab().map(|tab| tab.edit.rev().to_string());
-    let live: BTreeMap<u64, u64> = s
+    let page = s.tab().map(|tab| tab.view.current_page(tab.view.viewport));
+    let live: BTreeMap<u64, (u64, bool)> = s
         .plugins
         .entries
         .iter()
         .filter(|entry| entry.enabled && entry.fault.is_none())
-        .map(|entry| (entry.target.0, entry.serial))
+        .map(|entry| (entry.target.0, (entry.serial, entry.busy())))
         .collect();
     for (key, state) in states.iter_mut() {
-        let Some(&serial) = live.get(key) else {
+        let Some(&(serial, busy)) = live.get(key) else {
             cancel_job(state);
             continue;
         };
         let stale_job = state.job.as_ref().is_some_and(|job| {
-            job.serial != serial || job.document != doc || revision.as_deref() != Some(job.revision.as_str())
+            busy || job.serial != serial
+                || job.document != doc
+                || revision.as_deref() != Some(job.revision.as_str())
+                || page != Some(job.page)
         });
         if stale_job {
             cancel_job(state);
@@ -254,20 +262,45 @@ fn prune(s: &App, states: &mut BTreeMap<u64, TargetState>) {
 
 fn settle_job(state: &mut TargetState) {
     let Some(job) = state.job.as_ref() else { return };
-    let (serial, kind) = (job.serial, job.kind);
     let result = match job.rx.try_recv() {
         Ok(result) => Some(result),
         Err(TryRecvError::Empty) => None,
         Err(TryRecvError::Disconnected) => Some(JobResult::Failed),
     };
     let Some(result) = result else { return };
-    state.job = None;
+    let Some(job) = state.job.take() else { return };
+    let (serial, kind) = (job.serial, job.kind);
     match result {
         JobResult::Done => {
             let bit = if kind == JobKind::Image { IMAGE } else { OCR };
             let previous = consumed_mask(state, serial);
             state.consumed = Some((serial, previous | bit));
             state.note = None;
+        }
+        JobResult::Image(bytes) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if !job.cancel.is_cancelled() {
+                    let ok = job
+                        .dest
+                        .as_ref()
+                        .is_some_and(|dest| crate::files::write(dest, &bytes).is_ok());
+                    if ok {
+                        let previous = consumed_mask(state, serial);
+                        state.consumed = Some((serial, previous | IMAGE));
+                        state.note = None;
+                    } else {
+                        state.note = Some(Note {
+                            serial,
+                            kind: NoteKind::ImageFailed,
+                        });
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (job, bytes);
+            }
         }
         JobResult::Failed => {
             let kind = if kind == JobKind::Image {
@@ -277,7 +310,7 @@ fn settle_job(state: &mut TargetState) {
             };
             state.note = Some(Note { serial, kind });
         }
-        JobResult::Cancelled => {}
+        JobResult::Cancelled => state.note = None,
     }
 }
 
@@ -785,8 +818,10 @@ fn start_image(
                 kind: JobKind::Image,
                 revision,
                 document,
+                page,
                 cancel: cancel.clone(),
                 rx,
+                dest: Some(dest),
             });
         }
         let spawned = crate::background::spawn("plugin-image", move || {
@@ -803,10 +838,7 @@ fn start_image(
                     if cancel.is_cancelled() {
                         JobResult::Cancelled
                     } else {
-                        match crate::files::write(&dest, &bytes) {
-                            Ok(()) => JobResult::Done,
-                            Err(_) => JobResult::Failed,
-                        }
+                        JobResult::Image(bytes)
                     }
                 }
                 Err(e) if e.kind == reader_core::ErrorKind::Cancelled || cancel.is_cancelled() => JobResult::Cancelled,
@@ -899,16 +931,21 @@ fn recognize(s: &mut App, target: Target, i: usize, serial: u64) {
             kind: JobKind::Ocr,
             revision,
             document: document_key,
+            page,
             cancel: cancel.clone(),
             rx,
+            #[cfg(not(target_arch = "wasm32"))]
+            dest: None,
         });
     }
     let spawned = crate::background::spawn("plugin-ocr", move || {
         recognizer.recognize(&doc, page, &cancel);
         let result = if cancel.is_cancelled() {
             JobResult::Cancelled
-        } else {
+        } else if doc.ocr_page(page).is_some() {
             JobResult::Done
+        } else {
+            JobResult::Failed
         };
         let _ = tx.send(result);
         crate::ocr::wake();
@@ -936,6 +973,12 @@ fn finish_direct(target: Target, serial: u64, kind: JobKind, result: JobResult) 
             state.consumed = Some((serial, previous | bit));
             state.note = None;
         }
+        JobResult::Image(_) => {
+            state.note = Some(Note {
+                serial,
+                kind: NoteKind::ImageFailed,
+            });
+        }
         JobResult::Failed => {
             let kind = if kind == JobKind::Image {
                 NoteKind::ImageFailed
@@ -959,10 +1002,7 @@ fn dismiss(s: &mut App, target: Target, i: usize) {
         frame.effects = Effects::default();
     }
     let mut map = states();
-    if let Some(state) = map.get_mut(&target.0) {
-        cancel_job(state);
-        state.note = None;
-        state.consumed = None;
-        state.fallback = None;
+    if let Some(mut state) = map.remove(&target.0) {
+        cancel_job(&mut state);
     }
 }

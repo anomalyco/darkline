@@ -51,6 +51,12 @@ enum Cmd {
 /// recipe's paths and text as a true native PDF Form XObject filling `rect`, upright in page space
 /// whatever the page's rotation or crop. Out-of-bounds recipes and malformed items are refused.
 pub fn stamp(doc: &Document, page: usize, recipe: &Value) -> Result<crate::edit::Op, String> {
+    super::plugin::reject_protected(doc)?;
+    stamp_after_policy(doc, page, recipe)
+}
+
+/// The recipe operation after the caller already ran [`super::plugin::reject_protected`].
+pub(crate) fn stamp_after_policy(doc: &Document, page: usize, recipe: &Value) -> Result<crate::edit::Op, String> {
     if page >= doc.page_count() {
         return Err(format!(
             "page {} is outside a {}-page document",

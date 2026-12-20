@@ -29,7 +29,14 @@ enum CacheKey {
         sig: (u64, u64),
         tag: u8,
     },
-    Solid {
+    DynamicPixels {
+        sig: (u64, u64),
+        tag: u8,
+        pane: Option<usize>,
+        cursor: (u32, u32),
+        scale: u32,
+    },
+    DynamicSolid {
         key: TileKey,
         color: [u8; 4],
         tag: u8,
@@ -37,6 +44,9 @@ enum CacheKey {
         y: u32,
         w: u32,
         h: u32,
+        pane: Option<usize>,
+        cursor: (u32, u32),
+        scale: u32,
     },
 }
 
@@ -148,7 +158,7 @@ pub(super) fn active() -> u8 {
 /// lenses and a disabled lens do no work. Returns whether the view must rebuild.
 pub(super) fn pointer(side: Option<usize>, x: f32, y: f32) -> bool {
     let mode = ACTIVE.load(Ordering::Relaxed);
-    if !(2..=4).contains(&mode) || !x.is_finite() || !y.is_finite() {
+    if !matches!(mode, 2 | 4) || !x.is_finite() || !y.is_finite() {
         return false;
     }
     let mut st = state();
@@ -179,9 +189,20 @@ impl RenderPageLens for Lens {
         let ptr = pointer_screen(&st, self.side, tile);
         let geom = geom(tile, ptr)?;
         let (math, dynamic) = classify(mode, tile, &geom)?;
-        let key = CacheKey::Pixels {
-            sig: px.signature(),
-            tag: math,
+        let key = if dynamic {
+            let (pane, cursor, scale) = dynamic_key(self.side, tile, &geom);
+            CacheKey::DynamicPixels {
+                sig: px.signature(),
+                tag: math,
+                pane,
+                cursor,
+                scale,
+            }
+        } else {
+            CacheKey::Pixels {
+                sig: px.signature(),
+                tag: math,
+            }
         };
         if let Some(cached) = st.cache.get(&key) {
             return Some(cached);
@@ -218,7 +239,8 @@ impl RenderPageLens for Lens {
                 rgba[3],
             ])));
         }
-        let key = CacheKey::Solid {
+        let (pane, cursor, scale) = dynamic_key(self.side, tile, &geom);
+        let key = CacheKey::DynamicSolid {
             key: *tile.key,
             color: rgba,
             tag: math,
@@ -226,6 +248,9 @@ impl RenderPageLens for Lens {
             y: tile.shown.y,
             w: tile.shown.w,
             h: tile.shown.h,
+            pane,
+            cursor,
+            scale,
         };
         if let Some(cached) = st.cache.get(&key) {
             return Some(LensSolid::Pixels(cached));
@@ -310,6 +335,12 @@ fn geom(tile: &LensTile<'_>, pointer: [f32; 2]) -> Option<Geom> {
         ptr_y: local_y * scale / zoom,
         unit: zoom * pinch * dpr / scale,
     })
+}
+
+fn dynamic_key(side: Option<usize>, tile: &LensTile<'_>, g: &Geom) -> (Option<usize>, (u32, u32), u32) {
+    let cursor_x = (tile.shown.x as f32 - g.ptr_x) * g.unit;
+    let cursor_y = (tile.shown.y as f32 - g.ptr_y) * g.unit;
+    (side, (cursor_x.to_bits(), cursor_y.to_bits()), g.unit.to_bits())
 }
 
 /// The transform for a tile, or None when the lens leaves every pixel of it unchanged.

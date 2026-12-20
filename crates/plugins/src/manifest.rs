@@ -287,14 +287,15 @@ impl Manifest {
             if lists.iter().any(|list| list.len() > MAX_GRAPH_ENTRIES) {
                 return Err(Fault::Limit);
             }
+            let mut seen_passes = HashSet::new();
             for pass in &shader.passes {
-                if !self.assets.contains_key(pass) {
+                if !self.assets.contains_key(pass) || !seen_passes.insert(pass.as_str()) {
                     return Err(Fault::Package);
                 }
             }
             let mut graph_chars = 0usize;
             for hand in &shader.hands {
-                if !valid_asset_name(hand) {
+                if !valid_asset_name(hand) || !self.assets.contains_key(hand) {
                     return Err(Fault::Package);
                 }
                 graph_chars = graph_chars.checked_add(hand.len()).ok_or(Fault::Limit)?;
@@ -418,18 +419,18 @@ impl Package {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_dir(dir: &std::path::Path) -> Result<Self, Fault> {
         let metadata = std::fs::symlink_metadata(dir).map_err(|_| Fault::Package)?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() || reparse_point(&metadata) {
             return Err(Fault::Package);
         }
 
-        let manifest_bytes = read_regular(&dir.join("plugin.toml"), MAX_PACKAGE_BYTES)?;
+        let manifest_bytes = read_bounded_file(&dir.join("plugin.toml"), MAX_PACKAGE_BYTES)?;
         let mut text_total = manifest_bytes.len();
         let manifest_toml = std::str::from_utf8(&manifest_bytes).map_err(|_| Fault::Package)?;
         let manifest: Manifest = toml::from_str(manifest_toml).map_err(|_| Fault::Package)?;
         manifest.validate()?;
 
         let remaining = MAX_PACKAGE_BYTES.checked_sub(text_total).ok_or(Fault::Limit)?;
-        let source_bytes = read_regular(&dir.join("main.js"), remaining.min(MAX_SOURCE_BYTES))?;
+        let source_bytes = read_bounded_file(&dir.join("main.js"), remaining.min(MAX_SOURCE_BYTES))?;
         text_total = text_total.checked_add(source_bytes.len()).ok_or(Fault::Limit)?;
         if text_total > MAX_PACKAGE_BYTES {
             return Err(Fault::Limit);
@@ -442,7 +443,7 @@ impl Package {
         let mut assets_total = 0usize;
         for (name, filename) in &manifest.assets {
             let remaining = MAX_ASSETS_BYTES.checked_sub(assets_total).ok_or(Fault::Limit)?;
-            let bytes = read_regular(&dir.join(filename), remaining.min(MAX_ASSET_BYTES))?;
+            let bytes = read_bounded_file(&dir.join(filename), remaining.min(MAX_ASSET_BYTES))?;
             assets_total = assets_total.checked_add(bytes.len()).ok_or(Fault::Limit)?;
             assets.insert(name.clone(), bytes);
         }
@@ -456,7 +457,7 @@ impl Package {
             match std::fs::symlink_metadata(&path) {
                 Ok(_) => {
                     let remaining = MAX_PACKAGE_BYTES.checked_sub(text_total).ok_or(Fault::Limit)?;
-                    let bytes = read_regular(&path, remaining.min(MAX_SHADER_BYTES))?;
+                    let bytes = read_bounded_file(&path, remaining.min(MAX_SHADER_BYTES))?;
                     shader = Some(String::from_utf8(bytes).map_err(|_| Fault::Package)?);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -538,11 +539,25 @@ fn check_asset_limits(lengths: impl Iterator<Item = usize>) -> Result<(), Fault>
     Ok(())
 }
 
+#[cfg(all(not(target_arch = "wasm32"), windows))]
+fn reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
+fn reparse_point(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Read one regular file up to `cap` bytes without following symlinks or Windows
+/// reparse points, and without blocking on special files.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_regular(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Fault> {
+pub fn read_bounded_file(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Fault> {
     use std::io::Read;
     let metadata = std::fs::symlink_metadata(path).map_err(|_| Fault::Package)?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
+    if metadata.file_type().is_symlink() || !metadata.is_file() || reparse_point(&metadata) {
         return Err(Fault::Package);
     }
     if metadata.len() > cap as u64 {
@@ -550,7 +565,7 @@ fn read_regular(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Fault> {
     }
     let mut file = open_nofollow(path).map_err(|_| Fault::Package)?;
     let opened = file.metadata().map_err(|_| Fault::Package)?;
-    if !opened.is_file() {
+    if opened.file_type().is_symlink() || !opened.is_file() || reparse_point(&opened) {
         return Err(Fault::Package);
     }
     if opened.len() > cap as u64 {
@@ -571,15 +586,9 @@ fn read_regular(path: &std::path::Path, cap: usize) -> Result<Vec<u8>, Fault> {
 #[cfg(all(not(target_arch = "wasm32"), unix))]
 fn open_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const O_NOFOLLOW: i32 = 0o400000;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    const O_NOFOLLOW: i32 = 0x100;
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
-    const O_NOFOLLOW: i32 = 0;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
 }
 

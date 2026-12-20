@@ -479,6 +479,8 @@ pub fn run(a: &PluginArgs, g: &Global) -> Result<(), Fail> {
         }
         grants.push(c);
     }
+    // Validate grants before opening the PDF, prompting for a password or sampling a page.
+    reader_plugins::authorize(&package, &grants).map_err(fault)?;
     let apply_from_output = a.apply.as_deref() == Some("");
     let apply_target = match a.apply.as_deref() {
         None => None,

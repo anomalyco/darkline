@@ -45,7 +45,6 @@ return {
     {kind: "slider", id: "sensitivity", label: "Sensitivity", min: 0, max: 1, value: sens},
     {kind: "slider", id: "issue", label: "Issue", min: 0, max: last > 0 ? last : 1, value: idx},
     {kind: "toggle", id: "dimensions", label: "Dimensions", value: dimsOn},
-    {kind: "button", id: "fix", label: "Fix issue"},
     {kind: "button", id: "origin", label: "Set origin"},
     {kind: "button", id: "reset", label: "Reset origin"}
   ],

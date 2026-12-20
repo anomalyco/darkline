@@ -54,7 +54,7 @@ pub fn apply(
         ops.push(edit_op(page, page_size, value)?);
     }
     if let Some(recipe) = vector.filter(|v| !v.is_null()) {
-        ops.push(super::recipe::stamp(doc, page, recipe).map_err(|e| format!("vector recipe: {e}"))?);
+        ops.push(super::recipe::stamp_after_policy(doc, page, recipe).map_err(|e| format!("vector recipe: {e}"))?);
     }
     if let Some(meta) = metadata.filter(|v| !v.is_null())
         && let Some(op) = metadata_op(meta)?
@@ -69,7 +69,7 @@ pub fn apply(
 }
 
 /// Refuse signed and encrypted documents. Fail closed when the PDF structure can't be inspected.
-fn reject_protected(doc: &reader_core::Document) -> Result<(), String> {
+pub fn reject_protected(doc: &reader_core::Document) -> Result<(), String> {
     if doc.is_encrypted() {
         return Err("encrypted documents can't be edited by a plugin".into());
     }
@@ -270,7 +270,15 @@ fn rgb_f32(color: u32) -> [f32; 3] {
 }
 
 fn metadata_op(value: &Value) -> Result<Option<Op>, String> {
-    let map = value.as_object().ok_or("metadata must be an object")?;
+    let obj = value.as_object().ok_or("metadata must be an object")?;
+    let map = if let Some(changes) = obj.get("changes") {
+        if obj.len() != 1 {
+            return Err("metadata must be flat fields or {changes: {...}}".into());
+        }
+        changes.as_object().ok_or("metadata changes must be an object")?
+    } else {
+        obj
+    };
     if map.len() > MAX_METADATA_FIELDS {
         return Err(format!(
             "too many metadata fields ({}; at most {MAX_METADATA_FIELDS})",
@@ -293,7 +301,7 @@ fn metadata_op(value: &Value) -> Result<Option<Op>, String> {
         if total > MAX_METADATA_BYTES {
             return Err("metadata is too large".into());
         }
-        changes.push((key, val));
+        changes.push((key.to_string(), val));
     }
     if changes.is_empty() {
         Ok(None)
@@ -306,7 +314,7 @@ fn metadata_op(value: &Value) -> Result<Option<Op>, String> {
     }
 }
 
-fn metadata_key(raw: &str) -> Result<String, String> {
+fn metadata_key(raw: &str) -> Result<&'static str, String> {
     if raw.is_empty()
         || raw.len() > MAX_METADATA_KEY_BYTES
         || !raw
@@ -316,12 +324,17 @@ fn metadata_key(raw: &str) -> Result<String, String> {
         return Err(format!("metadata field `{raw}` is not a usable key"));
     }
     let key = raw.to_ascii_lowercase().replace('-', "_");
-    Ok(match key.as_str() {
-        "title" | "author" | "subject" | "keywords" | "creator" | "producer" => key,
-        "creation_date" | "creationdate" => "creation_date".to_string(),
-        "modification_date" | "modificationdate" | "moddate" => "modification_date".to_string(),
-        _ => raw.to_string(),
-    })
+    match key.as_str() {
+        "title" => Ok("title"),
+        "author" => Ok("author"),
+        "subject" => Ok("subject"),
+        "keywords" => Ok("keywords"),
+        "creator" => Ok("creator"),
+        "producer" => Ok("producer"),
+        "creation_date" | "creationdate" => Ok("creation_date"),
+        "modification_date" | "modificationdate" | "moddate" => Ok("modification_date"),
+        _ => Err(format!("unknown metadata field `{raw}`")),
+    }
 }
 
 fn check_text(text: &str, max_bytes: usize) -> Result<(), String> {

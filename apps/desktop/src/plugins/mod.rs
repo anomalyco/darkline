@@ -73,6 +73,12 @@ pub struct Entry {
     pub(super) context: serde_json::Value,
 }
 
+impl Drop for Entry {
+    fn drop(&mut self) {
+        delivery::retire(self.target);
+    }
+}
+
 impl Entry {
     fn new(package: Package) -> Self {
         Self {

@@ -52,7 +52,7 @@ impl Layout {
 
 /// Copy `texture` to packed, straight RGBA8 bytes in a submission of its own and pass them to
 /// `done` once: `None` when the texture is not a copyable `Rgba8Unorm` target, the buffer
-/// cannot map, or the device is lost. Native waits for the copy before returning; the browser
+/// cannot map, or the device is lost. Native polls on a dedicated worker; the browser
 /// resolves it through the event loop, so `done` may run before or after this returns.
 pub fn capture(
     device: &wgpu::Device,
@@ -129,9 +129,25 @@ pub fn capture(
     queue.submit(Some(encoder.finish()));
     #[cfg(not(target_arch = "wasm32"))]
     {
-        // Native map completion runs through poll; waiting here leaves no callback behind. On
-        // the browser the map promise settles from the event loop and poll must not block.
-        let _ = wgpu::health::poll(device, wgpu::PollType::wait_indefinitely());
-        deliver(&slot, None);
+        // A lost device must not hold the compositor or leave a late callback
+        // attached to another dialog. The bounded waiter owns its device reference.
+        let gpu = device.clone();
+        let pending = Arc::clone(&slot);
+        if std::thread::Builder::new()
+            .name("signature-export".into())
+            .spawn(move || {
+                let _ = wgpu::health::poll(
+                    &gpu,
+                    wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(std::time::Duration::from_secs(2)),
+                    },
+                );
+                deliver(&pending, None);
+            })
+            .is_err()
+        {
+            deliver(&slot, None);
+        }
     }
 }

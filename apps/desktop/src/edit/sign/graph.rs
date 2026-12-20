@@ -393,5 +393,7 @@ pub(super) fn worker_strokes(c: &Create) -> bool {
 }
 
 pub(crate) fn target(s: &App) -> Option<crate::plugins::Target> {
-    s.edit.sg.create.as_ref()?.anim.target
+    let a = &s.edit.sg.create.as_ref()?.anim;
+    active(s)?;
+    a.software.is_none().then_some(a.target).flatten()
 }

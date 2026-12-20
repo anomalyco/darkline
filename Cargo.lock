@@ -3089,6 +3089,7 @@ dependencies = [
  "bytemuck",
  "crossbeam-channel",
  "js-sys",
+ "libc",
  "naga",
  "png",
  "reader-js",

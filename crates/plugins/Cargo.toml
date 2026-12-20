@@ -24,6 +24,9 @@ reader-js = { path = "../js", optional = true }
 png = { version = "0.18", optional = true }
 naga = { version = "30", features = ["wgsl-in"], optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crossbeam-channel = "0.5"
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = ["metal-backend", "metal-wgsl-compiler", "wgsl-compiler"], optional = true }

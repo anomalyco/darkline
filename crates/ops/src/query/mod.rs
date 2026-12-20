@@ -6,12 +6,13 @@
 //! walking PDF structures or doing geometry themselves, and bounded to the plugin protocol's
 //! context budget.
 
-use crate::inspect::Inspector;
-use crate::util::r2;
+use crate::util::{decode_text, r2};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::BfString;
 use hayro_interpret::hayro_syntax::Pdf;
-use hayro_interpret::hayro_syntax::object::{Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect as PdfRect};
+use hayro_interpret::hayro_syntax::object::{
+    Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Rect as PdfRect, String as PdfString,
+};
 use hayro_interpret::hayro_syntax::xref::XRef;
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::{
@@ -21,7 +22,7 @@ use hayro_interpret::{
 use kurbo::{Affine, BezPath, PathEl, Rect as KRect, Shape};
 use reader_core::Document;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 const MAX_PATHS: usize = 512;
 const MAX_VERTICES: usize = 2048;
@@ -65,53 +66,12 @@ pub fn page(doc: &Document, page: usize) -> Value {
     let mut collected = collect_page(doc, &pdf, page);
 
     // Structure roles for this page, appended to the marked-content tags seen in the stream.
-    let page_ids: HashMap<ObjectIdentifier, usize> = pdf
-        .pages()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| p.raw().obj_id().map(|id| (id, i)))
-        .collect();
-    let mut role_tags: HashMap<usize, Vec<String>> = HashMap::new();
-    collect_structure_tags(&pdf, &page_ids, &mut role_tags);
-    if let Some(roles) = role_tags.get(&page) {
-        for role in roles {
-            if !collected.tags.iter().any(|t| t == role) && collected.tags.len() < MAX_TAGS {
-                collected.tags.push(role.clone());
-            }
-        }
-    }
+    collect_structure_tags(&pdf, page, &mut collected.tags);
     if collected.tags.len() > MAX_TAGS {
         collected.tags.truncate(MAX_TAGS);
     }
 
-    let mut fields = Vec::new();
-    if let Some(insp) = Inspector::from_document(doc) {
-        for f in insp.form().fields.into_iter().take(128) {
-            if let Some(w) = f.widgets.iter().find(|w| w.page == Some(page + 1)) {
-                fields.push(json!({
-                    "name": f.name,
-                    "type": f.kind,
-                    "value": f.value,
-                    "rect": rect_xywh(w.rect),
-                }));
-            }
-        }
-        if let Ok(links) = insp.links(page) {
-            for link in links {
-                let missing = link.action.kind == "goto" && link.action.dest.as_ref().is_none_or(|d| d.page.is_none());
-                if missing {
-                    let message = match link.action.dest.as_ref().and_then(|d| d.name.as_ref()) {
-                        Some(name) => format!("Missing reference: link destination {name} not found"),
-                        None => "Missing reference: link destination not found".to_string(),
-                    };
-                    collected.issues.push(Issue {
-                        rect: link.rect,
-                        message,
-                    });
-                }
-            }
-        }
-    }
+    let fields = page_fields_and_link_issues(&pdf, page, &mut collected.issues);
 
     let paths: Vec<Vec<[f32; 2]>> = collected.paths;
     let images: Vec<Value> = collected
@@ -467,8 +427,6 @@ struct ImageOut {
     dpi: f64,
 }
 
-struct Stop;
-
 #[derive(Default)]
 struct Collected {
     paths: Vec<Vec<[f32; 2]>>,
@@ -481,14 +439,22 @@ struct Collected {
     /// Opaque-ish fills seen so far, in draw order (page-space bounds, RGBA8).
     fills: Vec<(KRect, [u8; 4])>,
     calls: u64,
+    /// Set at the call bound; later device callbacks are cheap no-ops (no unwinding, which
+    /// aborts on wasm32's panic=abort).
+    stopped: bool,
 }
 
 impl Collected {
-    fn charge(&mut self) {
+    fn charge(&mut self) -> bool {
+        if self.stopped {
+            return false;
+        }
         self.calls += 1;
         if self.calls > MAX_CALLS {
-            std::panic::resume_unwind(Box::new(Stop));
+            self.stopped = true;
+            return false;
         }
+        true
     }
 }
 
@@ -533,7 +499,9 @@ fn base_name(dict: &Dict<'_>) -> String {
 
 impl<'a> Device<'a> for Collected {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
-        self.charge();
+        if !self.charge() {
+            return;
+        }
         let color = paint_rgba(&props.paint);
         if let Some(c) = color {
             self.colors.insert(pack_rgb(c));
@@ -589,7 +557,9 @@ impl<'a> Device<'a> for Collected {
     fn pop_transparency_group(&mut self) {}
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
-        self.charge();
+        if !self.charge() {
+            return;
+        }
         let color = paint_rgba(&props.paint);
         if let Some(c) = color {
             self.colors.insert(pack_rgb(c));
@@ -673,7 +643,9 @@ impl<'a> Device<'a> for Collected {
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
-        self.charge();
+        if !self.charge() {
+            return;
+        }
         let (w, h) = (image.width(), image.height());
         let t = props.transform;
         let p = |x: f64, y: f64| -> (f64, f64) {
@@ -718,6 +690,9 @@ impl<'a> Device<'a> for Collected {
     }
 
     fn begin_marked_content(&mut self, tag: &[u8], _properties: Option<&Dict<'_>>) {
+        if self.stopped {
+            return;
+        }
         let tag = String::from_utf8_lossy(tag).into_owned();
         if !tag.is_empty() && !self.tags.contains(&tag) && self.tags.len() < MAX_TAGS {
             self.tags.push(tag);
@@ -781,11 +756,10 @@ fn page_boxes(pdf: &Pdf, page: usize) -> Vec<Value> {
     out
 }
 
-fn collect_structure_tags(
-    pdf: &Pdf,
-    page_ids: &HashMap<ObjectIdentifier, usize>,
-    tags: &mut HashMap<usize, Vec<String>>,
-) {
+fn collect_structure_tags(pdf: &Pdf, page: usize, tags: &mut Vec<String>) {
+    let Some(current_page) = pdf.pages().get(page).and_then(|p| p.raw().obj_id()) else {
+        return;
+    };
     let xref = pdf.xref();
     let Some(root) = xref.get::<Dict<'_>>(xref.root_id()) else {
         return;
@@ -796,7 +770,7 @@ fn collect_structure_tags(
     let mut seen = HashSet::new();
     let mut budget = 50_000usize;
     if let Some(k) = tree.get_raw::<Object<'_>>(b"K") {
-        walk_struct(xref, k, None, page_ids, &mut seen, 0, &mut budget, tags);
+        walk_struct(xref, k, current_page, false, &mut seen, 0, &mut budget, tags);
     }
 }
 
@@ -804,12 +778,12 @@ fn collect_structure_tags(
 fn walk_struct<'a>(
     xref: &'a XRef,
     m: MaybeRef<Object<'a>>,
-    inherited_page: Option<usize>,
-    page_ids: &HashMap<ObjectIdentifier, usize>,
+    current_page: ObjectIdentifier,
+    inherited: bool,
     seen: &mut HashSet<ObjectIdentifier>,
     depth: usize,
     budget: &mut usize,
-    tags: &mut HashMap<usize, Vec<String>>,
+    tags: &mut Vec<String>,
 ) {
     if depth > 64 || *budget == 0 {
         return;
@@ -830,20 +804,19 @@ fn walk_struct<'a>(
     };
     match obj {
         Object::Dict(d) => {
-            let page = d
-                .get_ref(b"Pg")
-                .and_then(|r| page_ids.get(&ObjectIdentifier::from(r)).copied())
-                .or(inherited_page);
-            if let Some(role) = d.get::<Name<'_>>(b"S").map(|n| n.as_str().to_string())
-                && let Some(pg) = page
+            let on_page = match d.get_ref(b"Pg") {
+                Some(r) => ObjectIdentifier::from(r) == current_page,
+                None => inherited,
+            };
+            if on_page
+                && let Some(role) = d.get::<Name<'_>>(b"S").map(|n| n.as_str().to_string())
+                && tags.len() < MAX_TAGS
+                && !tags.contains(&role)
             {
-                let list = tags.entry(pg).or_default();
-                if list.len() < MAX_TAGS && !list.contains(&role) {
-                    list.push(role);
-                }
+                tags.push(role);
             }
             if let Some(k) = d.get_raw::<Object<'a>>(b"K") {
-                walk_struct(xref, k, page, page_ids, seen, depth + 1, budget, tags);
+                walk_struct(xref, k, current_page, on_page, seen, depth + 1, budget, tags);
             }
         }
         Object::Array(a) => {
@@ -851,11 +824,314 @@ fn walk_struct<'a>(
                 if *budget == 0 {
                     break;
                 }
-                walk_struct(xref, item, inherited_page, page_ids, seen, depth + 1, budget, tags);
+                walk_struct(xref, item, current_page, inherited, seen, depth + 1, budget, tags);
             }
         }
         _ => {}
     }
+}
+
+fn page_fields_and_link_issues(pdf: &Pdf, page: usize, issues: &mut Vec<Issue>) -> Vec<Value> {
+    let Some(p) = pdf.pages().get(page) else {
+        return vec![];
+    };
+    let p = p.detached();
+    let t = p.initial_transform(true).to_kurbo();
+    let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else {
+        return vec![];
+    };
+    let xref = pdf.xref();
+    let mut fields = Vec::new();
+    let mut seen_fields = HashSet::new();
+    for m in annots.raw_iter().take(1024) {
+        let d = match m {
+            MaybeRef::Ref(r) => match xref.get::<Dict<'_>>(ObjectIdentifier::from(r)) {
+                Some(d) => d,
+                None => continue,
+            },
+            MaybeRef::NotRef(Object::Dict(d)) => d,
+            _ => continue,
+        };
+        let subtype = d.get::<Name<'_>>(b"Subtype").map(|n| n.as_str().to_string());
+        match subtype.as_deref() {
+            Some("Widget") => {
+                if fields.len() >= 128 {
+                    continue;
+                }
+                let Some((key, field)) = widget_field(&d, t) else {
+                    continue;
+                };
+                if seen_fields.insert(key) {
+                    fields.push(field);
+                }
+            }
+            Some("Link") => {
+                if issues.len() >= MAX_ISSUES {
+                    continue;
+                }
+                if let Some(issue) = missing_link_issue(pdf, xref, &d, t) {
+                    issues.push(issue);
+                }
+            }
+            _ => {}
+        }
+    }
+    fields
+}
+
+fn widget_field<'a>(d: &Dict<'a>, t: Affine) -> Option<(String, Value)> {
+    let mut chain: Vec<Dict<'a>> = Vec::new();
+    let mut current = Some(d.clone());
+    let mut seen = HashSet::new();
+    while let Some(c) = current {
+        if chain.len() >= 32 {
+            break;
+        }
+        if let Some(id) = c.obj_id()
+            && !seen.insert(id)
+        {
+            break;
+        }
+        chain.push(c.clone());
+        current = c.get::<Dict<'a>>(b"Parent");
+    }
+    if chain.is_empty() {
+        return None;
+    }
+    let root_key = chain
+        .last()
+        .and_then(|c| c.obj_id())
+        .map(|id| format!("{} {}", id.obj_number, id.gen_number));
+    let mut parts = Vec::new();
+    for c in chain.iter().rev() {
+        if let Some(s) = c.get::<PdfString<'a>>(b"T") {
+            let part = decode_text(&s);
+            if !part.is_empty() {
+                parts.push(part);
+            }
+        }
+    }
+    let name = parts.join(".");
+    let ff = chain.iter().find_map(|c| c.get::<i32>(b"Ff")).unwrap_or(0);
+    let ft = chain
+        .iter()
+        .find_map(|c| c.get::<Name<'a>>(b"FT"))
+        .map(|n| n.as_str().to_string())
+        .unwrap_or_default();
+    let kind = match ft.as_str() {
+        "Tx" => "text",
+        "Btn" if ff & (1 << 16) != 0 => "button",
+        "Btn" if ff & (1 << 15) != 0 => "radio",
+        "Btn" => "checkbox",
+        "Ch" if ff & (1 << 17) != 0 => "combo",
+        "Ch" => "list",
+        "Sig" => "signature",
+        _ => "unknown",
+    };
+    let password = kind == "text" && ff & (1 << 13) != 0;
+    let no_export = ff & 4 != 0;
+    let value = if password || no_export || kind == "signature" {
+        Value::Null
+    } else {
+        chain
+            .iter()
+            .find_map(|c| c.get::<Object<'a>>(b"V"))
+            .and_then(pdf_value)
+            .unwrap_or(Value::Null)
+    };
+    let rect = annot_rect(d, t)?;
+    let key = root_key.unwrap_or_else(|| format!("name:{name}"));
+    Some((
+        key,
+        json!({
+            "name": name,
+            "type": kind,
+            "value": value,
+            "rect": rect,
+        }),
+    ))
+}
+
+fn pdf_value(o: Object<'_>) -> Option<Value> {
+    match o {
+        Object::String(s) => Some(Value::String(decode_text(&s))),
+        Object::Name(n) => Some(Value::String(String::from_utf8_lossy(n.as_ref()).into_owned())),
+        Object::Array(a) => Some(Value::Array(a.iter::<Object<'_>>().filter_map(pdf_value).collect())),
+        Object::Number(n) => Some(json!(n.as_f64())),
+        Object::Boolean(b) => Some(Value::Bool(b)),
+        _ => None,
+    }
+}
+
+fn annot_rect<'a>(d: &Dict<'a>, t: Affine) -> Option<[f32; 4]> {
+    let a = d.get::<Array<'a>>(b"Rect")?;
+    let v: Vec<f64> = a.iter::<f64>().take(4).collect();
+    if v.len() < 4 || !v.iter().all(|n| n.is_finite()) {
+        return None;
+    }
+    let r = [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])];
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for (x, y) in [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])] {
+        let q = t * kurbo::Point::new(x, y);
+        x0 = x0.min(q.x);
+        y0 = y0.min(q.y);
+        x1 = x1.max(q.x);
+        y1 = y1.max(q.y);
+    }
+    Some(round4(x0, y0, x1, y1))
+}
+
+fn missing_link_issue<'a>(pdf: &Pdf, xref: &XRef, d: &Dict<'a>, t: Affine) -> Option<Issue> {
+    let (dest, name) = if let Some(o) = d.get::<Object<'a>>(b"Dest") {
+        let name = dest_name(&o);
+        (Some(o), name)
+    } else {
+        let a = d.get::<Dict<'a>>(b"A")?;
+        if a.get::<Name<'a>>(b"S").is_none_or(|s| s.as_str() != "GoTo") {
+            return None;
+        }
+        let dest = a.get::<Object<'a>>(b"D");
+        let name = dest.as_ref().and_then(dest_name);
+        (dest, name)
+    };
+    if dest.as_ref().is_some_and(|o| dest_resolves(pdf, xref, o, 0)) {
+        return None;
+    }
+    let rect = annot_rect(d, t)?;
+    let message = match name {
+        Some(name) => format!("Missing reference: link destination {} not found",truncate_bytes(&name,64)),
+        None => "Missing reference: link destination not found".to_string(),
+    };
+    Some(Issue { rect, message })
+}
+
+fn dest_name(o: &Object<'_>) -> Option<String> {
+    match o {
+        Object::Name(n) => Some(String::from_utf8_lossy(n.as_ref()).into_owned()),
+        Object::String(s) => Some(decode_text(s)),
+        _ => None,
+    }
+}
+
+fn dest_resolves(pdf: &Pdf, xref: &XRef, o: &Object<'_>, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    match o {
+        Object::Array(a) => {
+            let mut it = a.raw_iter();
+            match it.next() {
+                Some(MaybeRef::Ref(r)) => {
+                    let id = ObjectIdentifier::from(r);
+                    xref.get::<Dict<'_>>(id)
+                        .and_then(|d| d.get::<Name<'_>>(b"Type").map(|n| n.as_str() == "Page"))
+                        .unwrap_or(false)
+                }
+                Some(MaybeRef::NotRef(Object::Number(n))) => (n.as_f64().max(0.0) as usize) < pdf.pages().len(),
+                Some(MaybeRef::NotRef(Object::Dict(d))) => {
+                    d.get::<Name<'_>>(b"Type").is_some_and(|n| n.as_str() == "Page")
+                }
+                _ => false,
+            }
+        }
+        Object::Dict(d) => d
+            .get::<Object<'_>>(b"D")
+            .is_some_and(|inner| dest_resolves(pdf, xref, &inner, depth + 1)),
+        Object::Name(n) => named_dest_exists(pdf, xref, n.as_ref(), depth + 1),
+        Object::String(s) => named_dest_exists(pdf, xref, s.as_bytes(), depth + 1),
+        _ => false,
+    }
+}
+
+fn named_dest_exists(pdf: &Pdf, xref: &XRef, key: &[u8], depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    let Some(cat) = xref.get::<Dict<'_>>(xref.root_id()) else {
+        return false;
+    };
+    if let Some(names) = cat.get::<Dict<'_>>(b"Names")
+        && let Some(tree) = names.get::<Dict<'_>>(b"Dests")
+    {
+        let mut seen = HashSet::new();
+        let mut budget = 10_000usize;
+        if name_tree_has(pdf, xref, &tree, key, depth, &mut seen, &mut budget) {
+            return true;
+        }
+    }
+    if let Some(dests) = cat.get::<Dict<'_>>(b"Dests") {
+        for (k, v) in dests.entries() {
+            if k.as_ref() == key {
+                let o = match v {
+                    MaybeRef::Ref(r) => xref.get::<Object<'_>>(ObjectIdentifier::from(r)),
+                    MaybeRef::NotRef(o) => Some(o),
+                };
+                if o.is_some_and(|o| dest_resolves(pdf, xref, &o, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn name_tree_has(
+    pdf: &Pdf,
+    xref: &XRef,
+    node: &Dict<'_>,
+    key: &[u8],
+    depth: usize,
+    seen: &mut HashSet<ObjectIdentifier>,
+    budget: &mut usize,
+) -> bool {
+    if depth > 32 || *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    if let Some(id) = node.obj_id()
+        && !seen.insert(id)
+    {
+        return false;
+    }
+    if let Some(names) = node.get::<Array<'_>>(b"Names") {
+        let mut it = names.raw_iter();
+        while let (Some(k), Some(v)) = (it.next(), it.next()) {
+            if *budget == 0 {
+                return false;
+            }
+            let Some(k) = (match k {
+                MaybeRef::Ref(r) => xref.get::<Object<'_>>(ObjectIdentifier::from(r)),
+                MaybeRef::NotRef(o) => Some(o),
+            }) else {
+                continue;
+            };
+            let kb: Vec<u8> = match &k {
+                Object::String(s) => s.as_bytes().to_vec(),
+                Object::Name(n) => n.as_ref().to_vec(),
+                _ => continue,
+            };
+            if kb.as_slice() == key {
+                let o = match v {
+                    MaybeRef::Ref(r) => xref.get::<Object<'_>>(ObjectIdentifier::from(r)),
+                    MaybeRef::NotRef(o) => Some(o),
+                };
+                if o.is_some_and(|o| dest_resolves(pdf, xref, &o, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(kids) = node.get::<Array<'_>>(b"Kids") {
+        for kid in kids.iter::<Dict<'_>>() {
+            if name_tree_has(pdf, xref, &kid, key, depth + 1, seen, budget) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[derive(Clone)]

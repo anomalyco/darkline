@@ -268,53 +268,9 @@ fn parse_flat(files: Vec<(String, Vec<u8>)>) -> Result<Package, Fault> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn native_size(handle: &FileHandle) -> Result<u64, Fault> {
-    if let Some(path) = handle.path() {
-        let meta = std::fs::metadata(path).map_err(|_| Fault::Package)?;
-        if !meta.is_file() {
-            return Err(Fault::Package);
-        }
-        Ok(meta.len())
-    } else {
-        handle.size().ok_or(Fault::Limit)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn read_native(handle: &FileHandle, cap: usize) -> Result<Vec<u8>, Fault> {
     if let Some(path) = handle.path() {
-        let meta = std::fs::metadata(path).map_err(|_| Fault::Package)?;
-        if !meta.is_file() {
-            return Err(Fault::Package);
-        }
-        if meta.len() > cap as u64 {
-            return Err(Fault::Limit);
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        use std::io::Read;
-        let mut file = options.open(path).map_err(|_| Fault::Package)?;
-        let opened = file.metadata().map_err(|_| Fault::Package)?;
-        if !opened.is_file() {
-            return Err(Fault::Package);
-        }
-        if opened.len() > cap as u64 {
-            return Err(Fault::Limit);
-        }
-        let mut bytes = Vec::with_capacity((opened.len() as usize).min(cap));
-        file.by_ref()
-            .take((cap as u64).saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|_| Fault::Package)?;
-        if bytes.len() > cap {
-            return Err(Fault::Limit);
-        }
-        Ok(bytes)
+        reader_plugins::read_bounded_file(path, cap)
     } else {
         let size = handle.size().ok_or(Fault::Limit)?;
         if size > cap as u64 {
@@ -352,42 +308,17 @@ fn account(kind: FlatKind, len: usize, text: &mut usize, assets: &mut usize) -> 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_native_selection(handles: Vec<FileHandle>) -> Result<Package, Fault> {
     if matches!(select(&handles)?, Selection::Single) {
-        let handle = &handles[0];
-        if native_size(handle)? > MAX_PACKAGE_BYTES as u64 {
-            return Err(Fault::Limit);
-        }
-        return Package::parse(&read_native(handle, MAX_PACKAGE_BYTES)?);
+        return Package::parse(&read_native(&handles[0], MAX_PACKAGE_BYTES)?);
     }
     let manifest_handle = handles
         .iter()
         .find(|handle| handle.name() == "plugin.toml")
         .ok_or(Fault::Package)?;
-    if native_size(manifest_handle)? > MAX_PACKAGE_BYTES as u64 {
-        return Err(Fault::Limit);
-    }
     let manifest_bytes = read_native(manifest_handle, MAX_PACKAGE_BYTES)?;
     let manifest = std::str::from_utf8(&manifest_bytes).map_err(|_| Fault::Package)?;
     let declared = declared_assets(manifest)?;
     let names: Vec<String> = handles.iter().map(|handle| handle.name().to_owned()).collect();
     validate_flat(&names, &declared)?;
-    let (mut text, mut assets) = (manifest_bytes.len(), 0usize);
-    for handle in &handles {
-        if handle.name() == "plugin.toml" {
-            continue;
-        }
-        let kind = flat_kind(handle.name(), &declared);
-        let cap = flat_cap(kind);
-        let size = native_size(handle)?;
-        if size > cap as u64 {
-            return Err(Fault::Limit);
-        }
-        account(
-            kind,
-            usize::try_from(size).map_err(|_| Fault::Limit)?,
-            &mut text,
-            &mut assets,
-        )?;
-    }
     let mut files = Vec::with_capacity(handles.len());
     files.push(("plugin.toml".to_owned(), manifest_bytes));
     let (mut text, mut assets) = (files[0].1.len(), 0usize);
