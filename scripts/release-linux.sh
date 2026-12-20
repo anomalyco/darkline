@@ -95,7 +95,9 @@ for bin in "$gnu/$CLI" "$gnu/reader-desktop"; do
     exit 1
   fi
 done
-if strings "$gnu/$CLI" | grep -q wgpu; then
+# naga (pure-Rust WGSL validator for CLI plugins) embeds gfx-rs/wgpu URLs and extension names;
+# check for actual wgpu runtime / rune_gpu symbols rather than the bare substring.
+if strings "$gnu/$CLI" | grep -qE 'wgpu_core|wgpu_hal|rune_gpu|wgpu::'; then
   echo "$CLI has the app (wgpu) in it." >&2
   exit 1
 fi
