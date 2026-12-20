@@ -39,6 +39,27 @@ const TABLE_BUDGET: usize = 4 * 1024;
 /// Images below this effective resolution are reported as low-dpi issues.
 const LOW_DPI: f64 = 150.0;
 
+/// The text layer also contains widget appearances, including fields marked NoExport.
+/// Treat all widgets as separate from page text; only the field query can return values.
+/// If a malformed or oversized annotation list cannot be covered, withhold the text.
+pub fn widget_regions(doc: &Document, page: usize) -> Option<Vec<reader_core::Rect>> {
+    if doc.form_fields(page) == 0 {
+        return Some(Vec::new());
+    }
+    let pdf = doc.engine_pdf()?;
+    let p = pdf.pages().get(page)?.detached();
+    let t = p.initial_transform(true).to_kurbo();
+    let annots = p.raw().get::<Array<'_>>(b"Annots")?;
+    let mut regions = Vec::new();
+    for d in annots.iter::<Dict<'_>>().take(1024) {
+        if d.get::<Name<'_>>(b"Subtype").is_some_and(|n| n.as_str() == "Widget") {
+            let [x0, y0, x1, y1] = annot_rect(&d, t)?;
+            regions.push(reader_core::Rect::new(x0, y0, x1, y1));
+        }
+    }
+    (regions.len() == doc.form_fields(page)).then_some(regions)
+}
+
 /// A structural report of one page (0-based index).
 pub fn page(doc: &Document, page: usize) -> Value {
     let empty = || {
@@ -104,6 +125,9 @@ pub fn page(doc: &Document, page: usize) -> Value {
 /// order, and a caption label.
 pub fn table(doc: &Document, page: usize) -> Value {
     let empty = || json!({ "rows": [], "values": [], "label": "" });
+    let Some(regions) = widget_regions(doc, page) else {
+        return empty();
+    };
     let Ok((tp, content)) = doc.styled_page(page) else {
         return empty();
     };
@@ -115,6 +139,9 @@ pub fn table(doc: &Document, page: usize) -> Value {
     }
     let mut words = Vec::new();
     for w in &tp.words {
+        if regions.iter().any(|r| r.intersects(&w.bbox)) {
+            continue;
+        }
         let text = tp.text_range(w.chars.clone());
         let text = text.trim();
         if text.is_empty() {
@@ -132,6 +159,9 @@ pub fn table(doc: &Document, page: usize) -> Value {
 
     let mut lines = Vec::new();
     for line in &tp.lines {
+        if regions.iter().any(|r| r.intersects(&line.bbox)) {
+            continue;
+        }
         let mut ws = Vec::new();
         for wi in line.words.clone() {
             let Some(w) = tp.words.get(wi) else { continue };
@@ -178,8 +208,12 @@ pub fn table(doc: &Document, page: usize) -> Value {
 
 fn page_words(doc: &Document, page: usize) -> Vec<Value> {
     let Ok(tp) = doc.text_page(page) else { return vec![] };
+    let Some(regions) = widget_regions(doc, page) else {
+        return vec![];
+    };
     tp.words
         .iter()
+        .filter(|w| !regions.iter().any(|r| r.intersects(&w.bbox)))
         .filter_map(|w| {
             let text = tp.text_range(w.chars.clone());
             let text = text.trim();
@@ -973,7 +1007,7 @@ fn widget_field<'a>(d: &Dict<'a>, t: Affine) -> Option<(String, Value)> {
             "name": name,
             "type": kind,
             "value": value,
-            "rect": rect,
+            "rect": rect_xywh(rect),
         }),
     ))
 }
@@ -982,7 +1016,13 @@ fn pdf_value(o: Object<'_>) -> Option<Value> {
     match o {
         Object::String(s) => Some(Value::String(decode_text(&s))),
         Object::Name(n) => Some(Value::String(String::from_utf8_lossy(n.as_ref()).into_owned())),
-        Object::Array(a) => Some(Value::Array(a.iter::<Object<'_>>().filter_map(pdf_value).collect())),
+        Object::Array(a) => Some(Value::Array(
+            a.iter::<Object<'_>>()
+                .take(32)
+                .filter(|item| !matches!(item, Object::Array(_)))
+                .filter_map(pdf_value)
+                .collect(),
+        )),
         Object::Number(n) => Some(json!(n.as_f64())),
         Object::Boolean(b) => Some(Value::Bool(b)),
         _ => None,

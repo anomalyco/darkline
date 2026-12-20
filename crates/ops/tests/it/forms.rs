@@ -931,3 +931,19 @@ fn an_edit_of_a_picture_buttons_box_and_border_keeps_its_picture() {
     assert!(coloured(&b, [50.0, 20.0, 150.0, 140.0]) > 100, "the picture isn't drawn in its new box");
     assert_eq!(coloured(&b, [10.0, 150.0, 30.0, 190.0]), 0, "the picture spilled outside its new box");
 }
+
+#[test]
+fn plugin_page_text_does_not_republish_private_widget_values() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 500 700] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (public) /Rect [20 20 250 60] /V (public-value) >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (private) /Rect [20 75 250 115] /Ff 4 /V (private-value) >>",
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let snapshot = reader_ops::plugin::context(&doc, 0, 1, &["pdf.query", "page.text", "table.compute"]);
+    assert_eq!(snapshot["query"]["fields"][0]["value"], "public-value");
+    assert!(snapshot["query"]["fields"][1]["value"].is_null());
+    assert!(!snapshot.to_string().contains("private-value"));
+}

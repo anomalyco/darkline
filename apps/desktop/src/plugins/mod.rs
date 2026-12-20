@@ -317,6 +317,15 @@ pub(crate) fn selection(s: &mut App, page: &reader_core::TextPage) {
             return None;
         }
         let end = b.index.min(page.chars.len()).min(a.index.saturating_add(256));
+        let regions = reader_ops::query::widget_regions(tab.doc.as_ref()?, page.page)?;
+        if !regions.is_empty()
+            && page
+                .range_rects(a.index..end)
+                .iter()
+                .any(|r| regions.iter().any(|b| b.intersects(r)))
+        {
+            return None;
+        }
         let text = page.chars.get(a.index..end)?.iter().map(|c| c.c).collect::<String>();
         Some((key, sel, clean(&text, 1024)))
     });

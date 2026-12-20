@@ -1689,7 +1689,7 @@ fn proposals_scenario() -> Result<ApiReport, Failure> {
     vector: {
       rect: [40, 260, 160, 80],
       items: [
-        { path: [["M", 0, 0], ["L", 80, 0], ["L", 80, 40], ["L", 0, 40], ["Z"]], fill: 16711680, stroke: 1118481, width: 1 },
+        { path: [["M", 1, 1], ["L", 79, 1], ["L", 79, 39], ["L", 1, 39], ["Z"]], fill: 16711680, stroke: 1118481, width: 1 },
         { text: "Plot", x: 6, y: 8, size: 12, fill: 1118481 }
       ]
     },
@@ -1830,7 +1830,7 @@ fn proposals_scenario() -> Result<ApiReport, Failure> {
     let recipe = json!({
         "rect": [10, 10, 100, 60],
         "items": [
-            { "path": [["M", 0, 0], ["L", 20, 20]], "stroke": 255, "width": 2 },
+            { "path": [["M", 1, 1], ["L", 20, 20]], "stroke": 255, "width": 2 },
             { "text": "V", "x": 4, "y": 4, "size": 8, "fill": 0 }
         ]
     });

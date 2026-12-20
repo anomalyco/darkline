@@ -297,8 +297,14 @@ fn annotation_json(doc: &Document, page: usize, revision: u64, a: &PageAnnot) ->
 
 fn lines_json(doc: &Document, page: usize, revision: u64) -> Vec<Value> {
     let Ok(tp) = doc.text_page(page) else { return Vec::new() };
+    let Some(regions) = crate::query::widget_regions(doc, page) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for (line_index, line) in tp.lines.iter().enumerate().take(MAX_LINES) {
+        if regions.iter().any(|r| r.intersects(&line.bbox)) {
+            continue;
+        }
         let text = clean(&tp.text_range(line.chars.clone()), MAX_STRING, false);
         if text.trim().is_empty() {
             continue;
