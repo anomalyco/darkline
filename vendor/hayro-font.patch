@@ -1367,7 +1367,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
      strip_subset_prefix,
  };
  use hayro_cmap::BfString;
-@@ -46,7 +46,95 @@
+@@ -46,7 +46,109 @@
      Symbol,
  }
  
@@ -1375,6 +1375,20 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
 +/// [`StandardFont`]'s order.
 +#[cfg(all(feature = "external-fonts", not(feature = "embed-fonts")))]
 +static EXTERNAL: std::sync::OnceLock<[crate::FontData; 14]> = std::sync::OnceLock::new();
++
++// A Differences array can name the same character differently from the bundled
++// font and its metrics. Keep the original name for text extraction.
++fn standard_name(name: &str) -> &str {
++    match name {
++        "verticalbar" => "bar",
++        "overscore" => "macron",
++        "mu1" => "mu",
++        "middot" => "periodcentered",
++        "nonbreakingspace" => "space",
++        "softhyphen" => "hyphen",
++        _ => normalized_glyph_name(name),
++    }
++}
 +
  impl StandardFont {
 +    /// Its place in `assets/`'s packed order (`install_standard_fonts`).
@@ -1463,7 +1477,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
      /// Return the postscrit name of the font.
      pub fn postscript_name(&self) -> &'static str {
          match self {
-@@ -101,6 +189,17 @@
+@@ -101,6 +203,17 @@
          (Arc::new(data), 0)
      }
  
@@ -1481,7 +1495,36 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
      pub(crate) fn code_to_name(&self, code: u8) -> Option<&'static str> {
          match self {
              Self::Symbol => symbol::get(code),
-@@ -258,13 +357,13 @@
+@@ -117,7 +230,7 @@
+             return Some(250.0);
+         }
+ 
+-        name = normalized_glyph_name(name);
++        name = standard_name(name);
+ 
+         match self {
+             Self::Helvetica => metrics::HELVETICA.get(name).copied(),
+@@ -247,24 +360,28 @@
+     fn lookup_glyph(&self, code: u8) -> GlyphId {
+         self.code_to_ps_name(code)
+             .and_then(|c| {
+-                self.program.glyph_by_name(c).or_else(|| {
+-                    // If the font doesn't have a POST table, try to map via unicode instead.
+-                    glyph_names::get(c)
+-                        .and_then(|c| c.chars().next())
+-                        .and_then(|c| self.program.cmap_glyph(c))
++                let lookup = |name: &str| {
++                    self.program.glyph_by_name(name).or_else(|| {
++                        let ch = glyph_names::get(name)?.chars().next()?;
++                        self.program.cmap_glyph(ch)
++                    })
++                };
++                lookup(c).or_else(|| {
++                    let alias = standard_name(c);
++                    if alias == c { None } else { lookup(alias) }
+                 })
+             })
+             .unwrap_or(GlyphId::NOTDEF)
      }
  
      // The substitute font might have different metrics than the standard font it
@@ -1498,7 +1541,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
          };
  
          // From my experiments: Most PDF viewers, if they detect a font is a
-@@ -275,7 +374,7 @@
+@@ -275,7 +392,7 @@
          let expected_width = if self.fallback {
              match self.widths.get(code as usize).copied() {
                  Some(Width::Value(w)) => w,
@@ -1507,7 +1550,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
              }
          } else if let Some(w) = self
              .code_to_ps_name(code)
-@@ -283,10 +382,10 @@
+@@ -283,10 +400,10 @@
          {
              w
          } else {
@@ -1520,7 +1563,7 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
      }
  
      pub(crate) fn glyph_width(&self, code: u8) -> Option<f32> {
-@@ -402,3 +501,50 @@
+@@ -402,3 +519,50 @@
      Courier,
      Times,
  }
