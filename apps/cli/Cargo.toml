@@ -12,6 +12,7 @@ name = "darkline"
 path = "src/main.rs"
 
 [dependencies]
+reader-ink = { path = "../../crates/ink" }
 reader-core = { path = "../../crates/core", features = ["serde", "ocr", "system-fonts"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }

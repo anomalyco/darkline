@@ -55,6 +55,9 @@ impl Target {
 }
 
 pub struct Entry {
+    // Resolve the read-only graph and pressure tables once per generation, not on
+    // every layout, animation frame and keystroke.
+    pub(crate) signature_graph: std::sync::OnceLock<Option<&'static reader_plugin_gpu::Graph>>,
     target: Target,
     ticket: Option<actions::Ticket>,
     serial: u64,
@@ -84,6 +87,7 @@ impl Entry {
         Self {
             package,
             target: Target::fresh(),
+            signature_graph: Default::default(),
             serial: 0,
             ticket: None,
             reopen: false,
@@ -108,6 +112,7 @@ impl Entry {
     fn reset(&mut self) {
         delivery::retire(self.target);
         self.target = Target::fresh();
+        self.signature_graph.take();
         self.ticket = None;
         self.reopen = false;
         self.instance = None;

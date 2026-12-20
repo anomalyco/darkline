@@ -603,9 +603,16 @@ pub fn run(a: &PluginArgs, g: &Global) -> Result<(), Fail> {
         }
         pdf_state = Some(PdfState { input, page });
     }
+    let save_ink = (a.output.is_some() && !apply_from_output && reader_plugins::handwriting_tables(&package).is_some())
+        .then(|| (package.clone(), event.clone()));
     let mut instance = Instance::start(package, &grants).map_err(fault)?;
     instance.submit(event).map_err(fault)?;
-    let frame = wait(&mut instance)?;
+    let mut frame = wait(&mut instance)?;
+    if let Some((package, event)) = save_ink
+        && frame.edit == Some(Edit::Signature)
+    {
+        frame.texture = Some(handwriting(&package, &event)?);
+    }
     let storage = instance.storage().clone();
     let frame_has_output = frame.texture.is_some() || frame.output.is_some();
     if apply_from_output && frame_has_output {
@@ -716,4 +723,53 @@ pub fn run(a: &PluginArgs, g: &Global) -> Result<(), Fail> {
         }
     }
     Ok(())
+}
+
+// The headless equivalent of the pad's Save gesture. The reducer has already approved
+// this generation. Consume its declared tables and render exactly the settled take.
+fn handwriting(package: &Package, event: &Event) -> Result<Texture, Fail> {
+    use reader_ink::{Material, Style};
+    use reader_ops::edit::sign;
+    let tables = reader_plugins::handwriting_tables(package).ok_or_else(|| fault(Fault::Package))?;
+    let option = |key: &str, default: usize, max: usize| {
+        let value = event.values.get(key).copied().unwrap_or(default as f64);
+        if value.fract() != 0. || value < 0. || value >= max as f64 {
+            return Err(Fail::usage(format!("invalid {key} index")));
+        }
+        Ok(value as usize)
+    };
+    let material = Material::ALL[option("material", 2, 4)?];
+    let hand = Style::ALL[option("hand", 0, 5)?];
+    let drawing = if event.text.trim().is_empty() {
+        let strokes: Vec<Vec<_>> = event
+            .strokes
+            .iter()
+            .map(|stroke| stroke.iter().map(|[x, y]| [x * 448., y * 160.]).collect())
+            .collect();
+        reader_ink::drawn(&strokes)
+    } else {
+        reader_ink::shape(&tables, &event.text, hand)
+    };
+    if drawing.strokes.is_empty() {
+        return Err(Fail::usage("provide a supported signature in text or strokes"));
+    }
+    let color = if material == Material::Blood {
+        [0.78, 0.008, 0.093]
+    } else {
+        [30. / 255., 33. / 255., 33. / 255.]
+    };
+    let frame = drawing.frame(material, color, drawing.duration + reader_ink::SETTLE);
+    let rgba = reader_ink::raster(&frame, 1792, 640);
+    let sign::Ink::Image { png } = sign::texture(1792, 640, &rgba).map_err(Fail::from)?.ink else {
+        return Err(fault(Fault::Protocol));
+    };
+    let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+    Ok(Texture {
+        width,
+        height,
+        origin: [0, 0],
+        rgba: Vec::new(),
+        png,
+    })
 }

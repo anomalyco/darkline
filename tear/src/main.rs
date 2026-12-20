@@ -22,6 +22,7 @@ mod mobile_view;
 mod editing;
 mod extensionless;
 mod forms;
+mod ink_materials;
 mod journal;
 mod layers;
 mod media;
@@ -52,7 +53,7 @@ mod vertical_tabs;
 mod whats_new;
 
 fn main() {
-    let tests = [desktop_ui::tests(), mobile_view::tests(), editing::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), forms::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), vertical_tabs::tests(), whats_new::tests()].into_iter().flatten().collect();
+    let tests = [desktop_ui::tests(), mobile_view::tests(), editing::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), vertical_tabs::tests(), whats_new::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);

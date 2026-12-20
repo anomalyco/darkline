@@ -2803,6 +2803,7 @@ dependencies = [
  "png",
  "reader-core",
  "reader-export",
+ "reader-ink",
  "reader-js",
  "reader-log",
  "reader-mcp",
@@ -2870,6 +2871,9 @@ dependencies = [
  "reader-core",
  "reader-export",
  "reader-i18n",
+ "reader-ink",
+ "reader-ink-gpu",
+ "reader-ink-webgl",
  "reader-js",
  "reader-log",
  "reader-mcp",
@@ -2951,6 +2955,37 @@ dependencies = [
  "objc2-foundation",
  "wasm-bindgen",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "reader-ink"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "reader-ink-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "reader-ink",
+ "reader-plugin-gpu",
+ "rune-gpu",
+]
+
+[[package]]
+name = "reader-ink-webgl"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "reader-ink",
+ "reader-ink-gpu",
+ "rune-gpu",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

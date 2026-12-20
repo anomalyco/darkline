@@ -33,6 +33,7 @@ pub fn bundled() -> Vec<Package> {
         )
         .expect("valid chart editor"),
         contour(),
+        handwriting(),
     ]
 }
 
@@ -70,5 +71,75 @@ fn contour() -> Package {
 }
 
 pub fn is_bundled(id: &str) -> bool {
-    matches!(id, "liquid-ink" | "inspector" | "reading-lens" | "pdf-linter-snap" | "table-vector-lab" | "contour")
+    matches!(
+        id,
+        "liquid-ink"
+            | "inspector"
+            | "reading-lens"
+            | "pdf-linter-snap"
+            | "table-vector-lab"
+            | "contour"
+            | "handwriting"
+    )
+}
+
+fn handwriting() -> Package {
+    Package::with_assets(
+        include_str!("../examples/handwriting/plugin.toml"),
+        include_str!("../examples/handwriting/main.js"),
+        [
+            (
+                "rush".into(),
+                include_bytes!("../examples/handwriting/rush.ink").to_vec(),
+            ),
+            (
+                "loop".into(),
+                include_bytes!("../examples/handwriting/loop.ink").to_vec(),
+            ),
+            (
+                "draft".into(),
+                include_bytes!("../examples/handwriting/draft.ink").to_vec(),
+            ),
+            (
+                "note".into(),
+                include_bytes!("../examples/handwriting/note.ink").to_vec(),
+            ),
+            (
+                "flourish".into(),
+                include_bytes!("../examples/handwriting/flourish.ink").to_vec(),
+            ),
+            (
+                "deposit".into(),
+                include_bytes!("../examples/handwriting/deposit.wgsl").to_vec(),
+            ),
+            (
+                "material".into(),
+                include_bytes!("../examples/handwriting/material.wgsl").to_vec(),
+            ),
+        ]
+        .into(),
+    )
+    .expect("valid handwriting package")
+}
+
+pub fn handwriting_tables(package: &Package) -> Option<[&[u8]; 5]> {
+    let shader = package.manifest.shader.as_ref()?;
+    let [deposit, material] = shader.passes.as_slice() else {
+        return None;
+    };
+    if package.assets.get(deposit)?.as_slice() != include_bytes!("../examples/handwriting/deposit.wgsl")
+        || package.assets.get(material)?.as_slice() != include_bytes!("../examples/handwriting/material.wgsl")
+        || !package.manifest.has(crate::Capability::GpuOffscreen)
+    {
+        return None;
+    }
+    if shader.materials != ["blood", "watercolor", "fountain", "ballpoint"] {
+        return None;
+    }
+    let names: &[String; 5] = shader.hands.as_slice().try_into().ok()?;
+    Some(
+        names
+            .each_ref()
+            .map(|name| package.assets.get(name).map_or(&[][..], Vec::as_slice)),
+    )
 }

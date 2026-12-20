@@ -49,6 +49,7 @@ agents = ["dep:reader-mcp", "dep:base64", "scanner", "fs"]
 updates = ["threads", "fs", "dep:sha2"]
 
 [dependencies]
+reader-ink = { path = "../../crates/ink" }
 reader-view-core = { path = "../../crates/view-core" }
 reader-core = { path = "../../crates/core", default-features = false, features = ["serde"] }
 # Editing (src/edit): operations, previews, saving.
@@ -58,6 +59,7 @@ reader-ops = { path = "../../crates/ops", default-features = false }
 reader-js = { path = "../../crates/js" }
 reader-plugins = { path = "../../crates/plugins", default-features = false }
 reader-plugin-gpu = { path = "../../crates/plugin-gpu" }
+reader-ink-gpu = { path = "../../crates/ink-gpu" }
 # Scanning (src/scan): scanners, and pages processed for a document.
 reader-scan = { path = "../../crates/scan", features = ["pdf"], optional = true }
 # File ▸ Export (Markdown, text, Word, Excel) and Copy as Markdown (images saved beside the
@@ -126,6 +128,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750
 # and launch queue, through pwa.js (src/pwa.rs): the versions Rune uses.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reader-mobile-view = { path = "../../crates/mobile-view" }
+reader-ink-webgl = { path = "../../crates/ink-webgl" }
 wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
 js-sys = "0.3"

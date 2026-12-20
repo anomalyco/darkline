@@ -9,7 +9,7 @@ mod reference;
 
 pub use manifest::*;
 pub use protocol::*;
-pub use reference::{bundled, is_bundled, page_lens};
+pub use reference::{bundled, handwriting_tables, is_bundled, page_lens};
 
 #[cfg(feature = "engine")]
 mod canvas;

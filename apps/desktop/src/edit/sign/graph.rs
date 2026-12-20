@@ -1,6 +1,7 @@
 //! The selected package supplies an ordered graph and a reducer's signature grant.
 //! Shape at input time. Animation and export hold no worker or document handles.
 use super::{App, Create, El, PAD, Pixels, Tx, el, engine, ink_rgb, set_error, t};
+use reader_ink::{Drawing, SETTLE};
 use reader_plugin_gpu::{Frame, Graph};
 use reader_plugins::{Capability, Edit, Package};
 use rune::time::{Instant, now};
@@ -17,7 +18,11 @@ static CONTOUR: Graph = Graph {
     entries: &["fs_outline"],
 };
 
-pub(super) fn program(package: &Package) -> Option<&'static Graph> {
+pub(super) fn program(entry: &crate::plugins::Entry) -> Option<&'static Graph> {
+    *entry.signature_graph.get_or_init(|| register(&entry.package))
+}
+
+fn register(package: &Package) -> Option<&'static Graph> {
     let shader = package.manifest.shader.as_ref()?;
     if !package.manifest.has(Capability::GpuOffscreen) || shader.passes.len() != 2 {
         return None;
@@ -26,7 +31,17 @@ pub(super) fn program(package: &Package) -> Option<&'static Graph> {
         &package.assets.get(&shader.passes[0])?[..],
         &package.assets.get(&shader.passes[1])?[..],
     ];
-    [&CONTOUR].into_iter().find(|g| g.matches(&passes))
+    if CONTOUR.matches(&passes) {
+        return Some(&CONTOUR);
+    }
+    // Intern the exact registered tables. This binds the trusted fast shaper to
+    // the same bytes without rescanning 310 KiB at every text input or replay.
+    let faces = reader_plugins::handwriting_tables(package)?;
+    reader_ink::registered(&faces).then_some(&reader_ink_gpu::GRAPH)
+}
+
+pub(super) fn handwriting(entry: &crate::plugins::Entry) -> bool {
+    program(entry).is_some_and(|graph| std::ptr::eq(graph, &reader_ink_gpu::GRAPH))
 }
 
 pub(crate) fn active(s: &App) -> Option<&'static Graph> {
@@ -51,6 +66,11 @@ pub(super) struct Animation {
     graph: Option<&'static Graph>,
     target: Option<crate::plugins::Target>,
     geometry: Vec<[f32; 8]>,
+    drawing: Option<Drawing>,
+    text: String,
+    offset: f32,
+    #[cfg(target_arch = "wasm32")]
+    browser: bool,
     start: Option<Instant>,
     duration: f32,
     clock: [f32; 3],
@@ -62,12 +82,16 @@ pub(super) struct Animation {
 
 pub(crate) struct Geometry<'a> {
     data: &'a [[f32; 8]],
+    shaped: Option<reader_ink::Frame>,
     color: [f32; 3],
     clock: [f32; 3],
 }
 
 impl Geometry<'_> {
     pub(crate) fn frame(&self) -> Frame<'_> {
+        if let Some(shaped) = &self.shaped {
+            return reader_ink_gpu::bind(shaped, self.clock);
+        }
         Frame {
             segments: self.data,
             material: 0,
@@ -150,12 +174,77 @@ pub(super) fn refresh(s: &mut App, replay: bool) {
     let Some(c) = s.edit.sg.create.as_ref() else { return };
     let selected = super::active_style(s, c);
     let target = selected.map(|(_, entry)| crate::plugins::Target::new(entry));
-    let graph = selected.and_then(|(_, entry)| program(&entry.package));
+    let graph = selected.and_then(|(_, entry)| program(entry));
+    let shaped = selected.filter(|(_, entry)| handwriting(entry)).map(|_| {
+        let text = if c.mode == 1 { s.edit.sg.text.text.trim() } else { "" };
+        let drawing = if c.mode == 0 {
+            reader_ink::drawn(&c.strokes)
+        } else {
+            let drawing = reader_ink::typed(text, c.hand);
+            if !text.is_empty() && drawing.strokes.is_empty() {
+                return None;
+            }
+            drawing
+        };
+        Some((drawing, text.to_owned()))
+    });
     let Some(c) = s.edit.sg.create.as_mut() else { return };
     let Some(graph) = graph else {
         c.anim = Animation::default();
         return;
     };
+    if let Some(shaped) = shaped {
+        c.error = None;
+        let Some((mut drawing, text)) = shaped else {
+            c.anim = Animation::default();
+            c.error = Some(t::sign_ink_error().into());
+            return;
+        };
+        let a = &c.anim;
+        let offset = if replay {
+            0.
+        } else if c.mode == 0 {
+            drawing.duration
+        } else if let Some(old) = &a.drawing
+            && !a.text.is_empty()
+            && text.starts_with(&a.text)
+        {
+            let elapsed = a.start.map_or(a.clock[0], |start| {
+                (a.offset + start.elapsed().as_secs_f32()).min(a.duration)
+            });
+            drawing.continue_from(old, &a.text, &text, elapsed)
+        } else if !text.is_empty() && a.text.starts_with(&text) {
+            drawing.duration
+        } else {
+            0.
+        };
+        let software = s.headless
+            || (!cfg!(target_arch = "wasm32") && (rune::gpu_ready_instant().is_none() || !crate::gpu::enabled()));
+        let duration = drawing.duration + SETTLE;
+        let animate = !software && !drawing.strokes.is_empty();
+        c.anim = Animation {
+            graph: Some(graph),
+            target,
+            text,
+            offset,
+            duration,
+            start: animate.then(now),
+            clock: [if animate { offset } else { duration }, 0., 0.],
+            software: software.then(Pixels::new),
+            drawing: Some(drawing),
+            ..Default::default()
+        };
+        #[cfg(target_arch = "wasm32")]
+        // Selecting a hand/material also prepares an empty pad. Creating the browser
+        // surface on the first character instead cost 95–104 ms on the timed paths.
+        if !software && let (Some(drawing), Some(material)) = (&c.anim.drawing, c.material) {
+            c.anim.browser = true;
+            reader_ink_webgl::animate(drawing, material, ink_rgb(c.ink), offset);
+        }
+        paint_cpu(c);
+        crate::boot::wake();
+        return;
+    }
     let geometry = contours(c, s.edit.sg.text.text.trim());
     let software =
         s.headless || rune::gpu_ready_instant().is_none() || (!cfg!(target_arch = "wasm32") && !crate::gpu::enabled());
@@ -175,6 +264,10 @@ pub(super) fn refresh(s: &mut App, replay: bool) {
 }
 
 fn raster(c: &Create, w: u32, h: u32) -> Vec<u8> {
+    if let (Some(drawing), Some(material)) = (&c.anim.drawing, c.material) {
+        let frame = drawing.frame(material, ink_rgb(c.ink), c.anim.duration);
+        return reader_ink::raster(&frame, w, h);
+    }
     let mut rgba = vec![0u8; w as usize * h as usize * 4];
     let scale = w as f32 / PAD[0];
     let color = ink_rgb(c.ink).map(|v| (v * 255.).round() as u8);
@@ -208,6 +301,10 @@ fn paint_cpu(c: &Create) {
 
 pub(super) fn layer(c: &Create) -> El {
     let a = &c.anim;
+    #[cfg(target_arch = "wasm32")]
+    if a.browser {
+        return el().key("sign-preview").absolute(0., 0.).size(PAD[0], PAD[1]);
+    }
     let layer = if let Some(px) = &a.software {
         el().pixels(px)
     } else {
@@ -241,6 +338,11 @@ pub(crate) fn prepare_ink(s: &App) -> Option<(Geometry<'_>, bool)> {
     Some((
         Geometry {
             data: &a.geometry,
+            shaped: a
+                .drawing
+                .as_ref()
+                .zip(c.material)
+                .map(|(drawing, material)| drawing.frame(material, ink_rgb(c.ink), clock[0])),
             color: ink_rgb(c.ink),
             clock,
         },
@@ -271,7 +373,7 @@ pub(super) fn save(s: &mut App) {
         return;
     }
     let Some(c) = s.edit.sg.create.as_mut() else { return };
-    if c.anim.geometry.is_empty() {
+    if c.anim.geometry.is_empty() && c.anim.drawing.as_ref().is_none_or(|d| d.strokes.is_empty()) {
         let message = if c.mode == 1 {
             t::sign_need_name()
         } else {
@@ -288,6 +390,13 @@ pub(super) fn save(s: &mut App) {
             receive,
             submitted: Cell::new(false),
         });
+        #[cfg(target_arch = "wasm32")]
+        if c.anim.browser
+            && let (Some(drawing), Some(material)) = (&c.anim.drawing, c.material)
+        {
+            let settled = drawing.frame(material, ink_rgb(c.ink), c.anim.duration);
+            reader_ink_webgl::export(&settled, finish_ink(s));
+        }
         crate::boot::wake();
     }
 }
@@ -343,11 +452,15 @@ pub(crate) fn tick(s: &mut App, tx: &mut Tx) -> bool {
         }
         tx.wake_after(remaining);
     }
+    #[cfg(target_arch = "wasm32")]
+    if a.browser {
+        return false;
+    }
     let Some(start) = a.start else { return false };
     let time = if a.reduced.get() {
         a.duration
     } else {
-        start.elapsed().as_secs_f32().min(a.duration)
+        (a.offset + start.elapsed().as_secs_f32()).min(a.duration)
     };
     a.clock = [time, time - a.clock[0], a.clock[2] + 1.];
     if time < a.duration {
@@ -396,4 +509,39 @@ pub(crate) fn target(s: &App) -> Option<crate::plugins::Target> {
     let a = &s.edit.sg.create.as_ref()?.anim;
     active(s)?;
     a.software.is_none().then_some(a.target).flatten()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn position(s: &App, cx: &mut rune::Cx<App>) {
+    if s.edit.sg.create.is_none() {
+        reader_ink_webgl::release();
+        return;
+    }
+    let active = s
+        .edit
+        .sg
+        .create
+        .as_ref()
+        .is_some_and(|c| c.anim.browser && c.anim.drawing.as_ref().is_some_and(|d| !d.strokes.is_empty()));
+    // A replacement browser device has no canvas until the current
+    // revision is submitted again, even if the pen stopped long ago.
+    if active
+        && reader_ink_webgl::needs_preview()
+        && let Some(c) = &s.edit.sg.create
+        && let Some(material) = c.material
+        && let Some(drawing) = &c.anim.drawing
+    {
+        let a = &c.anim;
+        reader_ink_webgl::animate(
+            drawing,
+            material,
+            ink_rgb(c.ink),
+            (a.offset + a.start.map_or(0., |t| t.elapsed().as_secs_f32())).min(a.duration),
+        );
+    }
+    let rect = active.then(|| {
+        cx.layout_with("sign-pad", |r| [r[0], r[1], r[2], r[3]])
+            .unwrap_or_default()
+    });
+    reader_ink_webgl::position(rect, cx.is_reduced_motion());
 }

@@ -4846,3 +4846,21 @@ plugins-vector-recipe = Propose vector graphics for you to confirm
 plugins-table-compute = Compute tables from page content
 plugins-image-failed = Couldn’t save the image. Choose another file and try again.
 plugins-ocr-failed = Couldn’t recognize text on this page. Try again.
+# Type's ink material (a row of choices): ordinary vector ink, or a live effect painted as fountain pen, ballpoint, watercolour or liquid blood.
+sign-material = Material
+sign-plain = Plain
+sign-blood = Liquid blood
+sign-watercolor = Watercolor
+sign-fountain = Fountain pen
+sign-ballpoint = Ballpoint
+# Type's handwriting style (a row of choices): slashing calligraphy, connected cursive, drafting print, relaxed, or vintage script.
+sign-handwriting = Handwriting
+sign-slash = Slash
+sign-cursive = Executive
+sign-print = Italic
+sign-loose = Loose
+sign-vintage = Vintage
+# Button beside the pad: plays the typed signature's ink animation again.
+sign-replay = Replay
+# Under the pad when the live ink effect couldn't be made; Standard is the built-in signature style.
+sign-ink-error = Couldn’t create the ink effect. Choose Standard instead.

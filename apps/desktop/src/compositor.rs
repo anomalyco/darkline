@@ -54,6 +54,8 @@ impl rune::Compositor<App> for Compositor {
 
     fn render(&mut self, f: &mut rune::Frame<'_, App>) {
         self.watchdog.check(f);
+        #[cfg(target_arch="wasm32")]
+        if f.rt.state.edit.sg.create.is_some() { reader_ink_webgl::attach(f.device,f.queue); }
         #[cfg(feature = "gpu")]
         if let Some(pages) = self.pages.as_mut() {
             pages.render_frame(f, &mut self.scene);
@@ -64,6 +66,8 @@ impl rune::Compositor<App> for Compositor {
 
     fn release_gpu(&mut self) {
         self.watchdog.lost = true;
+        #[cfg(target_arch="wasm32")]
+        reader_ink_webgl::release();
         #[cfg(feature = "gpu")]
         if let Some(pages) = self.pages.as_mut() {
             pages.release_gpu();
