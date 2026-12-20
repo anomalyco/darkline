@@ -115,8 +115,12 @@ pub struct State {
     pub mark: Tool,
     /// The drawing tool Drawing starts with: the last one used.
     pub pen: Tool,
-    /// The colours in use (indices into the six): marks, notes and text boxes; and drawings.
+    /// The colours in use (indices into the six): highlights, notes and text boxes; underlines
+    /// and strike-throughs, each its own (red underlines beside yellow highlights, without
+    /// re-picking); and drawings.
     pub color: usize,
+    pub underline: usize,
+    pub strike: usize,
     pub ink: usize,
     /// What a new rectangle is filled with (an index into the fills), none for its outline alone.
     pub fill: Option<usize>,
@@ -157,6 +161,25 @@ pub struct State {
     pub focus_note: bool,
 }
 
+impl State {
+    /// The colour mark `t` is made in: Underline's and Strike-through's own, else Highlight's.
+    pub fn color_of(&self, t: Tool) -> usize {
+        match t {
+            Tool::Underline => self.underline,
+            Tool::StrikeOut => self.strike,
+            _ => self.color,
+        }
+    }
+
+    pub fn set_color(&mut self, t: Tool, i: usize) {
+        match t {
+            Tool::Underline => self.underline = i,
+            Tool::StrikeOut => self.strike = i,
+            _ => self.color = i,
+        }
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -164,6 +187,8 @@ impl Default for State {
             mark: Tool::Highlight,
             pen: Tool::Ink,
             color: 0,
+            underline: 0,
+            strike: 0,
             ink: BLACK,
             fill: None,
             width: WIDTH,
@@ -307,7 +332,12 @@ pub fn busy(s: &App) -> bool {
 fn markup(s: &App, shape: Shape) -> Markup {
     // Drawings, and text boxes (typed as a pen would write), take the drawing colour.
     let lines = matches!(shape, Shape::Ink(_) | Shape::Square(_) | Shape::Circle(_) | Shape::Arrow(..) | Shape::Line { .. });
-    let i = if lines || matches!(shape, Shape::FreeText { .. }) { s.edit.mk.ink } else { s.edit.mk.color };
+    let i = match shape {
+        _ if lines || matches!(shape, Shape::FreeText { .. }) => s.edit.mk.ink,
+        Shape::Underline(_) => s.edit.mk.underline,
+        Shape::StrikeOut(_) => s.edit.mk.strike,
+        _ => s.edit.mk.color,
+    };
     let mut m = mark(shape, i);
     if lines {
         m.width = s.edit.mk.width;
@@ -448,7 +478,13 @@ pub(super) fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
 /// A colour from the strip's swatches: the picked annotation takes it, or the selected text is
 /// highlighted in it.
 fn pick_color(s: &mut App, i: usize) {
-    s.edit.mk.color = i;
+    // A picked underline or strike-through's colour becomes its kind's, as a highlight's does.
+    let kind = match picked_annot(s).and_then(|(_, a)| a.markup).map(|m| m.shape) {
+        Some(Shape::Underline(_)) => Tool::Underline,
+        Some(Shape::StrikeOut(_)) => Tool::StrikeOut,
+        _ => Tool::Highlight,
+    };
+    s.edit.mk.set_color(kind, i);
     s.edit.mk.color_open = false;
     if super::text_box::restyle(s, None, Some(rgb(color(i, false))), None) {
         s.edit.mk.ink = i;
