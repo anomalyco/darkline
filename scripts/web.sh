@@ -111,6 +111,34 @@ fi
 sed "s|%OCR_MODEL_BASE%|https://anoma.ly/release/$LOWER/files/|g" \
   "$web/ocr/ocr-storage.js" > "$out/ocr/ocr-storage.js"
 cp "$web/ocr/ocr-worker.js" "$web/ocr/ocr-bridge.js" "$out/ocr/"
+# Local plugin engine: a separate module loaded only inside one dedicated Web Worker per enabled
+# plugin (crates/plugins-wasm), so app_bg.wasm carries neither the plugin VM nor its shader
+# compiler. The worker's linear memory is capped at 64 MiB at link time so one plugin cannot
+# exhaust the tab; a worker is retired on fault or timeout and the next enable builds a fresh one.
+plugins_profile=plugins-wasm
+plugins_dir=$plugins_profile
+if $dev; then
+  plugins_profile=dev
+  plugins_dir=debug
+fi
+mkdir -p "$out/plugins"
+# As above for web-dev, use the release compiler's stack accounting in the worker.
+CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false RUSTFLAGS="-C link-arg=--max-memory=67108864" "$cargo" build -p reader-plugins-wasm --target wasm32-unknown-unknown --profile "$plugins_profile"
+bindgen=(--target web --out-dir "$out/plugins" --out-name plugins --no-typescript)
+$dev || $names || bindgen+=(--remove-name-section)
+wasm-bindgen "${bindgen[@]}" "$TARGET/wasm32-unknown-unknown/$plugins_dir/reader_plugins_wasm.wasm"
+if $opt; then
+  "$wasm_opt" -O3 ${keep[@]+"${keep[@]}"} --enable-bulk-memory \
+    --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types \
+    --enable-exception-handling --enable-multivalue --enable-mutable-globals \
+    "$out/plugins/plugins_bg.wasm" -o "$out/plugins/plugins_bg.wasm.opt"
+  if [ "$(wc -c < "$out/plugins/plugins_bg.wasm.opt")" -lt "$(wc -c < "$out/plugins/plugins_bg.wasm")" ]; then
+    mv "$out/plugins/plugins_bg.wasm.opt" "$out/plugins/plugins_bg.wasm"
+  else
+    rm "$out/plugins/plugins_bg.wasm.opt"
+  fi
+fi
+cp "$web/plugins/"* "$out/plugins/"
 cp apps/desktop/assets/icon/favicon.svg "$icons/icon-16.png" "$icons/icon-32.png" "$icons/apple-touch-icon.png" \
   "$icons/icon-192.png" "$icons/icon-512.png" "$icons/icon-maskable-192.png" "$icons/icon-maskable-512.png" "$out/"
 cp "$web/boot.js" "$web/notice.js" "$web/pwa.js" "$web/drive.js" "$out/"

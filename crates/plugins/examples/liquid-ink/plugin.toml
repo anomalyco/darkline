@@ -1,0 +1,9 @@
+api_version = 1
+id = "liquid-ink"
+name = "Liquid ink"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["document.edit", "ui.surface", "canvas.shader", "gpu.offscreen"]
+
+[contributes]
+signature_styles = ["liquid-ink"]

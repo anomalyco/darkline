@@ -107,6 +107,8 @@ pub enum Panel {
     Changes,
     /// The document's layers (layers.rs), listed only when it has some.
     Layers,
+    /// A plugin's panel (plugins), listed only when an enabled plugin contributes one.
+    Plugins,
 }
 
 impl Panel {
@@ -115,7 +117,7 @@ impl Panel {
         match self {
             Panel::Outline => "outline",
             Panel::Layers => "layers",
-            Panel::Pages | Panel::Changes => "",
+            Panel::Pages | Panel::Changes | Panel::Plugins => "",
         }
     }
 
@@ -334,6 +336,7 @@ pub fn sync_panel(s: &mut App) -> bool {
     }
     let desired = match s.edit.preferred_panel {
         Panel::Layers if layered => Panel::Layers,
+        Panel::Plugins if crate::plugins::has_panels(s) => Panel::Plugins,
         Panel::Outline if outlined => Panel::Outline,
         _ => Panel::Pages,
     };
@@ -351,10 +354,12 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
     // F6's region for the pages and the outline.
     let mut side = col().key("sidebar").role("navigation").label(t::sidebar()).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0);
     {
-        // Pages and Outline; Layers for a document that has some; comparing, the changes. Each
-        // with its icon for where the words don't fit, and its command's shortcut.
+        // Pages and Outline; Layers for a document that has some; comparing, the changes;
+        // Plugins while one is enabled with a panel. Each with its icon for where the words
+        // don't fit, and its command's shortcut.
         let comparing = crate::compare::active(s);
         let layered = crate::layers::available(s);
+        let plugin_panels = crate::plugins::has_panels(s);
         let mut panels: Vec<(Panel, &str, &'static rune::Icon, &str)> = vec![(Panel::Pages, t::pages(), &ic::FILE_DOCUMENT, "pages"), (Panel::Outline, t::outline(), &ic::BULLET_LIST, "outline")];
         if layered {
             panels.push((Panel::Layers, t::layers(), &crate::layers::ICON, "layers"));
@@ -362,32 +367,40 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
         if comparing {
             panels.push((Panel::Changes, t::changes(), &ic::REVIEW, ""));
         }
+        if plugin_panels {
+            panels.push((Panel::Plugins, t::plugins_title(), &ic::EXTENSIONS, ""));
+        }
         let shown = match s.edit.panel {
             _ if outline.is_none() => Panel::Pages,
             Panel::Changes if comparing => Panel::Changes,
             Panel::Layers if layered => Panel::Layers,
+            Panel::Plugins if plugin_panels => Panel::Plugins,
             _ => Panel::Outline,
         };
         let picked = panels.iter().position(|p| p.0 == shown).unwrap_or(0);
-        let mut order = [Panel::Pages; 4];
-        for (o, p) in order.iter_mut().zip(&panels) {
-            *o = p.0;
-        }
-        let last = panels.len() - 1;
         let labels: Vec<&str> = panels.iter().map(|p| p.1).collect();
         let tabs = |labels: &[&str]| {
             let mut pick = SegmentedControl::new(labels, Some(picked)).width(Some(crate::chrome::SIDEBAR_W - 16.0)).label(t::sidebar());
             for (i, p) in panels.iter().enumerate().filter(|(_, p)| !p.3.is_empty()) {
                 pick = pick.shortcut(i, crate::keymap::label(p.3));
             }
-            pick.on_pick(move |s: &mut App, i, _tx: &mut Tx| show_panel(s, order[i.min(last)]))
+            let order: Vec<Panel> = panels.iter().map(|p| p.0).collect();
+            pick.on_pick(move |s: &mut App, i, tx: &mut Tx| {
+                let Some(&panel) = order.get(i.min(order.len().saturating_sub(1))) else { return };
+                if panel == Panel::Plugins {
+                    crate::plugins::open_panel(s, tx);
+                } else {
+                    show_panel(s, panel);
+                }
+            })
         };
         // Words, each tab as wide as its own needs, where they all read whole; where they
         // wouldn't (three tabs in German), icons for all, each named in its tooltip and to
         // assistive technology.
         let mut pick = tabs(&labels);
         if !pick.labels_fit(k) {
-            pick = tabs(&["", "", "", ""][..labels.len()]);
+            let blank = vec![""; labels.len()];
+            pick = tabs(&blank);
             for (i, p) in panels.iter().enumerate() {
                 pick = pick.icon(i, p.2).help(i, p.1);
             }

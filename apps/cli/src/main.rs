@@ -200,6 +200,8 @@ pub enum Command {
     Commands(meta::CommandsArgs),
     /// Print the JSON Schema of a command's output (or of a schema name such as reader.info/1).
     Schema(meta::SchemaArgs),
+    /// Run a plugin package (a TOML file, a package directory with assets, or a bundled plugin id) once on a JSON Event and optional PDF page context, with only the explicitly granted capabilities; prints reader.plugin/1 with any proposal preview, optionally saving the canvas texture or text output and applying the proposal to the PDF.
+    Plugin(cmd::plugin::PluginArgs),
     /// Run many commands from JSON Lines on stdin, in parallel, in one process; results stream as JSON Lines.
     Batch(batch::BatchArgs),
     /// Serve every command as a tool over the Model Context Protocol (JSON-RPC on stdio).
@@ -280,6 +282,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::AccessibilityRepair(a) => cmd::standards::repair(a, g),
         Command::Scan(a) => cmd::scan::run(a, g),
         Command::Redact(a) => cmd::redact::run(a, g),
+        Command::Plugin(a) => cmd::plugin::run(a, g),
         Command::Commands(a) => meta::commands(a, g),
         Command::Schema(a) => meta::schema(a, g),
         Command::Batch(a) => batch::run(a, g),

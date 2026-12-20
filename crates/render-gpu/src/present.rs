@@ -4,11 +4,13 @@
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
+// Fuse a vetted lens into the existing copy: no full-window intermediate or extra pass.
+const LENS: &str = include_str!("../../plugins/examples/reading-lens/lens.wgsl");
 const SHADER: &str = r#"
 // rect: where the draw lands (target pixels); dst: the target size, then the target's origin in src;
 // flags.x: 1 to encode linear light; clip: the rounded rectangle it's cut to (x0 y0 x1 y1, target
 // pixels) with corner radii (top left, top right, bottom right, bottom left).
-struct U { rect: vec4<f32>, dst: vec4<f32>, flags: vec4<f32>, clip: vec4<f32>, radii: vec4<f32> };
+struct U { rect: vec4<f32>, dst: vec4<f32>, flags: vec4<f32>, clip: vec4<f32>, radii: vec4<f32>, images: array<vec4<f32>, 10>, scale: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var src: texture_2d<f32>;
 
@@ -36,7 +38,17 @@ fn clip_cover(p: vec2<f32>) -> f32 {
     let dim = vec2<i32>(textureDimensions(src));
     let xy = clamp(vec2<i32>(floor(pos.xy + u.dst.zw)), vec2<i32>(0), dim - 1);
     let c = textureLoad(src, xy, 0);
-    let rgb = select(c.rgb, to_linear(c.rgb), u.flags.x > 0.5);
+    var color = c.rgb;
+    if u.flags.y > 0.0 {
+        var photo = false;
+        for (var i = 0; i < 10; i++) {
+            let box = u.images[i];
+            if box.z == box.x { break; }
+            if all(pos.xy >= box.xy) && all(pos.xy < box.zw) { photo = true; break; }
+        }
+        if !photo { color = lens(color, pos.xy / u.scale.x, u.flags.zw, u.flags.y); }
+    }
+    let rgb = select(color, to_linear(color), u.flags.x > 0.5);
     let a = c.a * clip_cover(pos.xy);
     return vec4<f32>(rgb * a, a);
 }
@@ -48,6 +60,8 @@ const STRIDE: u64 = 256;
 /// Copies rectangles of a texture (`TARGET_FORMAT`, one texel per target pixel) into a
 /// render pass, premultiplied, encoding to linear light when the target expects it.
 pub struct Presenter {
+    lens: [f32; 4],
+    regions: Vec<[[f32; 4]; 10]>,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     shader: wgpu::ShaderModule,
@@ -64,7 +78,7 @@ impl Presenter {
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(80) },
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(256) },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -76,8 +90,19 @@ impl Presenter {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("present"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("present"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-        Self { layout, pipeline_layout, shader, pipelines: HashMap::new(), uniforms: None, bind: None }
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("present"), source: wgpu::ShaderSource::Wgsl(format!("{LENS}\n{SHADER}").into()) });
+        Self { lens: [0.; 4], regions: Vec::new(), layout, pipeline_layout, shader, pipelines: HashMap::new(), uniforms: None, bind: None }
+    }
+
+    /// Set per-frame lens state. No image data or page bytes cross the plugin boundary.
+    pub fn set_lens(&mut self, lens: [f32; 4], regions: impl Iterator<Item = [[f32; 4]; 10]>) -> bool {
+        let changed = lens != self.lens;
+        self.lens = lens;
+        self.regions.clear();
+        if lens[0] != 0. {
+            self.regions.extend(regions);
+        }
+        changed
     }
 
     /// Set up the next draws: `src` is the rendered texture; `rects` are where each draw
@@ -90,9 +115,16 @@ impl Presenter {
         let mut data = vec![0u8; n * STRIDE as usize];
         for (i, (r, clip)) in rects.iter().enumerate() {
             let (c, k) = (clip.rect, clip.radii);
-            let u: [f32; 20] = [r[0], r[1], r[2], r[3], target.0 as f32, target.1 as f32, origin[0], origin[1], if linear { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0,
+            let u: [f32; 20] = [r[0], r[1], r[2], r[3], target.0 as f32, target.1 as f32, origin[0], origin[1], if linear { 1.0 } else { 0.0 }, self.lens[0], self.lens[1], self.lens[2],
                 c[0], c[1], c[2], c[3], k[0], k[1], k[2], k[3]];
-            data[i * STRIDE as usize..i * STRIDE as usize + 80].copy_from_slice(as_bytes(&u));
+            let offset = i * STRIDE as usize;
+            data[offset..offset + 80].copy_from_slice(as_bytes(&u));
+            if let Some(regions) = self.regions.get(i) {
+                data[offset + 240..offset + 244].copy_from_slice(&self.lens[3].max(0.1).to_ne_bytes());
+                for (dst, value) in data[offset + 80..offset + 240].as_chunks_mut::<4>().0.iter_mut().zip(regions.iter().flatten()) {
+                    dst.copy_from_slice(&value.to_ne_bytes());
+                }
+            }
         }
         match &self.uniforms {
             Some((buf, cap)) if *cap >= n => queue.write_buffer(buf, 0, &data),
@@ -106,7 +138,7 @@ impl Presenter {
             label: Some("present"),
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(80) }) },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(256) }) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
             ],
         }));

@@ -1,6 +1,6 @@
 [package]
 name = "reader-desktop"
-version = "1.2.0"
+version = "1.3.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,7 +21,7 @@ path = "src/main.rs"
 # can't do: `--no-default-features`.
 default = ["gpu", "threads", "fs", "system-fonts", "ocr-native", "printing", "scanner", "agents", "updates"]
 # The optional GPU page renderer, switched on at run time (`READER_GPU=1`, see src/gpu.rs).
-gpu = ["reader-rune-view/gpu"]
+gpu = ["reader-rune-view/gpu", "reader-plugins/gpu"]
 # A pseudo-language beside the real ones (accented, longer), to find words that are cut short.
 pseudo = ["reader-i18n/pseudo"]
 # Count allocations by what they're for (reader_core::memtag), printed with READER_TRACE. For
@@ -49,6 +49,7 @@ agents = ["dep:reader-mcp", "dep:base64", "scanner", "fs"]
 updates = ["threads", "fs", "dep:sha2"]
 
 [dependencies]
+reader-ink = { path = "../../crates/ink" }
 reader-view-core = { path = "../../crates/view-core" }
 reader-core = { path = "../../crates/core", default-features = false, features = ["serde"] }
 # Editing (src/edit): operations, previews, saving.
@@ -56,6 +57,9 @@ reader-ops = { path = "../../crates/ops", default-features = false }
 # Document scripts (src/js.rs): the confined engine a scripted PDF's forms run on. A document
 # without scripts never starts it.
 reader-js = { path = "../../crates/js" }
+reader-plugins = { path = "../../crates/plugins", default-features = false }
+reader-plugin-gpu = { path = "../../crates/plugin-gpu" }
+reader-ink-gpu = { path = "../../crates/ink-gpu" }
 # Scanning (src/scan): scanners, and pages processed for a document.
 reader-scan = { path = "../../crates/scan", features = ["pdf"], optional = true }
 # File ▸ Export (Markdown, text, Word, Excel) and Copy as Markdown (images saved beside the
@@ -105,6 +109,7 @@ sha2 = { version = "0.11", optional = true }
 libc = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reader-plugins = { path = "../../crates/plugins", features = ["engine"] }
 # SVG artwork placed as PDF vectors (reader-ops): off in the browser, where usvg is ~400 KB of
 # app_bg.wasm. The base dependency above keeps every other feature as the wasm build has them.
 reader-ops = { path = "../../crates/ops", default-features = false, features = ["svg"] }
@@ -123,6 +128,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750
 # and launch queue, through pwa.js (src/pwa.rs): the versions Rune uses.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reader-mobile-view = { path = "../../crates/mobile-view" }
+reader-ink-webgl = { path = "../../crates/ink-webgl" }
 wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
 js-sys = "0.3"

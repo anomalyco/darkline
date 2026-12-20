@@ -6,10 +6,12 @@ use crate::app::App;
 use crate::tab::{BAR_REVEAL, BAR_STRIP, Tab, View};
 use reader_core::{Granularity, PageTheme, Point, Rect, Selection};
 use reader_rune_view::PdfViewTheme;
-use reader_rune_view::render::{PageLayer, page_el, scroll_bars_el};
+use reader_rune_view::render::{PageLayer, PageLens, page_el_with_lens, scroll_bars_el};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, WheelEvent, el};
 use rune_kit::Kit;
 use std::sync::OnceLock;
+
+mod lens;
 
 /// The ground around the pages follows the window appearance.
 fn canvas(k: &Kit, dark: bool, theme: PageTheme) -> Color {
@@ -58,7 +60,8 @@ fn view_theme(k: &Kit, dark: bool, page_theme: PageTheme) -> PdfViewTheme {
 }
 
 /// Page `i` of `tab` as view `v` shows it; `focused`: the pane that takes markup and crop.
-fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme, focused: bool) -> El {
+#[allow(clippy::too_many_arguments)]
+fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme, focused: bool, side: Option<usize>) -> El {
     let l = &v.layout;
     let r = l.page_rect(i);
     let z = l.zoom;
@@ -74,8 +77,21 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
         search: &tab.search,
         theme,
     };
-    page_el(
+    // The CPU fallback only shades pages whose GPU scene is not ready; when the scene is
+    // ready the present pass applies the lens, and when the lens is off nothing is done.
+    let mode = lens::active();
+    let gpu_ready = mode != 0
+        && !grid
+        && !v.flip(i).is_some_and(|f| f.leaving)
+        && tab
+            .doc
+            .as_ref()
+            .is_some_and(|doc| ctx.gpu.is_some_and(|g| g.has_themed(doc.id(), i, v.page_theme)));
+    let cpu_lens = (mode != 0 && !gpu_ready).then_some(lens::Lens { side });
+    let lens_ref: Option<&dyn PageLens> = cpu_lens.as_ref().map(|lens| lens as &dyn PageLens);
+    page_el_with_lens(
         &ctx,
+        lens_ref,
         |root| k.elevate(root, &k.elevation.raised),
         |e| {
             // A playing video's picture over its poster, and a card where the PDF has none: page
@@ -111,7 +127,8 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
             }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
             let e = crate::edit::crop::overlay(app, i, z, k, e);
-            crate::snapshot::overlay(app, i, z, k, e)
+            let e = crate::snapshot::overlay(app, i, z, k, e);
+            crate::plugins::overlay::page(app, v, i, k, e)
         },
     )
 }
@@ -216,6 +233,9 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
             // A click opens the 3D model there, else plays a video or sound, else picks
             // the annotation there (a highlight is pressed through to the text, so dragging
             // on it selects), else follows a link.
+            if click && d.clicks <= 1 && crate::plugins::overlay::click(s, tx, p, pt) {
+                return;
+            }
             if click && d.clicks <= 1 && crate::scene3d::click(s, p, [pt.x, pt.y]) {
                 tx.focus_when_shown(crate::scene3d::view::VIEW, false);
                 return;
@@ -223,6 +243,7 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
             if click && d.clicks <= 1 && (crate::media::click(s, p, [pt.x, pt.y]) || crate::edit::markup::click(s, p, [pt.x as f64, pt.y as f64]) || crate::nav::follow(s, tx, d.x, d.y)) {
                 return;
             }
+            crate::plugins::selection(s, &tp);
             offer_primary(s, tx);
         }
     }
@@ -652,6 +673,7 @@ pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<E
 /// The pages, with the find bar and the status pill floating over them; split, two panes
 /// (split.rs).
 pub fn viewer(app: &App, k: &Kit, dark: bool) -> El {
+    lens::sync(app);
     if crate::split::shown(app) {
         return crate::split::view(app, k, dark);
     }
@@ -868,8 +890,15 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| {
+                let lens_moved = lens::pointer(side, p.x, p.y);
                 if !bar_hover(s, 1, &p, tx) {
+                    if focused {
+                        crate::plugins::overlay::hover(s, &p, tx);
+                    }
                     crate::nav::hover(s, p, tx);
+                }
+                if lens_moved {
+                    tx.live_only = false;
                 }
             })
         })
@@ -915,7 +944,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     let mut media = Vec::new();
     let theme = view_theme(k, dark, v.page_theme);
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
-        world = world.child(page(app, tab, v, i, k, &theme, focused));
+        world = world.child(page(app, tab, v, i, k, &theme, focused, side));
         // Notes, as markers of one size in every frame, whatever the zoom (the pages leave
         // them out): over the page, not in it, so its scale doesn't stretch them. Media's
         // controls the same, over every page (nothing for a page without media).
@@ -1159,5 +1188,175 @@ mod tests {
         step(&mut rt);
         assert!(rt.presented("thumbs").is_some(), "thumbnails viewport mounts");
         assert!(rt.presented("scroll-bar").is_some(), "thumbnails sidebar has a kit scroll bar");
+    }
+
+    fn overlay_app() -> App {
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [80 650 280 680] /Dest [5 0 R /Fit] >>",
+        ];
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj {object} endobj\n", i + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(format!("trailer << /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        let doc = reader_core::Document::from_bytes(bytes, None).unwrap();
+        assert!(matches!(doc.links(0)[0].target, reader_core::LinkTarget::Page { page: 2, .. }));
+        let viewport = [800.0, 600.0];
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init_headless();
+        (app.viewport, app.canvas, app.scale) = (viewport, viewport, 1.0);
+        let mut tab = Tab::new(1, std::path::PathBuf::from("overlay.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, viewport, 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, viewport);
+        tab.view.apply_scroll(viewport, 1.0);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn overlay_runtime(app: App) -> rune::Runtime<App> {
+        rune::Runtime::new(
+            app,
+            |s: &App, _: &mut rune::Cx<App>| {
+                let k = crate::chrome::kit(false);
+                rune::col().w_full().h_full().child(if s.settings.open {
+                    crate::plugins::panel(s, k)
+                } else {
+                    pane(s, k, false, None)
+                })
+            },
+            (800.0, 600.0),
+            rune::Env::new(false, 1.0),
+        )
+    }
+
+    fn overlay_install(rt: &mut rune::Runtime<App>, kind: &str, edits: bool) -> usize {
+        let extra = if edits { r#", "document.edit", "ui.surface""# } else { "" };
+        let contributes = if edits { "\n[contributes]\npanels = [\"review\"]" } else { "" };
+        let manifest = format!(
+            "api_version = 1\nid = \"overlay-audit\"\nname = \"Overlay audit\"\nversion = \"1.0.0\"\nentry = \"main.js\"\ncapabilities = [\"page.overlay\"{extra}]{contributes}"
+        );
+        let rect = if kind == "squiggle" { [80, 120, 200, 8] } else { [80, 112, 200, 30] };
+        let overlay = if kind == "squiggle" {
+            serde_json::json!({"kind":kind,"rect":rect,"color":0xFFFFFF})
+        } else {
+            serde_json::json!({"kind":kind,"rect":rect,"text":"Continue","color":0xFFFFFF})
+        };
+        let proposed = if edits {
+            vec![serde_json::json!({"kind":"add_note","rect":[100,300,80,40],"text":"Overlay audit note"})]
+        } else {
+            Vec::new()
+        };
+        let source = format!("return {};", serde_json::json!({"effects":{"overlays":[overlay],"edits":proposed}}));
+        let package = reader_plugins::Package::new(&manifest, &source, None).unwrap();
+        let i = rt.state.plugins.entries.len();
+        rt.update(move |s, _| {
+            crate::plugins::install(s, Ok(package));
+            assert_eq!(s.plugins.entries.len(), i + 1);
+            crate::plugins::enable(s, i);
+        });
+        overlay_wait(rt, i);
+        i
+    }
+
+    fn overlay_wait(rt: &mut rune::Runtime<App>, i: usize) {
+        while rt.state.plugins.entries[i].busy() {
+            rt.update(|s, tx| { crate::plugins::poll(s, tx); });
+            std::thread::yield_now();
+        }
+        let entry = &rt.state.plugins.entries[i];
+        assert!(entry.enabled && entry.fault.is_none(), "real plugin failed: {:?}", entry.fault);
+        assert!(entry.frame.is_some(), "worker returned a frame");
+    }
+
+    fn overlay_history(s: &App) -> usize {
+        s.tab().unwrap().edit.editor.as_ref().map_or(0, |ed| ed.doc.history().len())
+    }
+
+    fn overlay_page_click_does_not_accept(kind: &str) {
+        let mut rt = overlay_runtime(overlay_app());
+        let i = overlay_install(&mut rt, kind, true);
+        rt.frame(0.0);
+        assert!(rt.presented("plugin-overlays-0").is_some(), "the actual page draws the proposal");
+        assert_eq!(overlay_history(&rt.state), 0);
+        let v = view(&rt.state);
+        let r = v.layout.page_rect(0);
+        let (x, y) = (r.x0 + 120.0 * v.layout.zoom - v.scroll[0], r.y0 + 126.0 * v.layout.zoom - v.scroll[1]);
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        eprintln!("{kind}: after page click, history={}, current_page={}, pending_edits={}",
+            overlay_history(&rt.state), view(&rt.state).current_page(rt.state.viewport) + 1,
+            rt.state.plugins.entries[i].frame.as_ref().unwrap().effects.edits.len());
+        assert_eq!(overlay_history(&rt.state), 0, "page content is not consent to plugin edits");
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 2, "the covered document link is followed");
+
+        // The same real proposal can still be accepted from its host-owned review control.
+        rt.update(|s, tx| {
+            s.go_to_page(0, None);
+            crate::plugins::poll(s, tx);
+            s.settings.open = true;
+        });
+        overlay_wait(&mut rt, i);
+        rt.frame(0.0);
+        let (r, _) = rt.presented("plugin-effects-overlay-audit-apply").expect("host Apply changes button");
+        let (x, y) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert_eq!(overlay_history(&rt.state), 1, "explicit host acceptance commits once");
+        rt.update(|s, _| crate::edit::undo(s));
+        assert_eq!(overlay_history(&rt.state), 0, "one undo removes the proposal");
+    }
+
+    #[test]
+    fn plugin_overlay_card_cannot_accept_edits_from_a_page_click() {
+        overlay_page_click_does_not_accept("card");
+    }
+
+    #[test]
+    fn plugin_overlay_squiggle_cannot_accept_edits_from_a_page_click() {
+        overlay_page_click_does_not_accept("squiggle");
+    }
+
+    #[test]
+    fn plugin_overlay_only_frame_is_revoked_on_page_change() {
+        let mut rt = overlay_runtime(overlay_app());
+        let i = overlay_install(&mut rt, "card", false);
+        rt.frame(0.0);
+        assert!(rt.presented("plugin-overlays-0").is_some());
+        rt.update(|s, tx| {
+            s.go_to_page(2, None);
+            crate::plugins::poll(s, tx);
+        });
+        rt.frame(0.0);
+        let stale_drawn = rt.presented("plugin-overlays-2").is_some();
+        eprintln!("overlay-only: page={}, old_frame_present={}, overlay_drawn={stale_drawn}",
+            view(&rt.state).current_page(rt.state.viewport) + 1, rt.state.plugins.entries[i].frame.is_some());
+        assert!(!stale_drawn, "page one's frame must not be drawn on page three");
+        assert!(rt.state.plugins.entries[i].frame.is_none(), "the old frame is revoked before reopening");
+        overlay_wait(&mut rt, i);
+        rt.frame(0.0);
+        assert!(rt.presented("plugin-overlays-2").is_some(), "a fresh run may draw on the new page");
+        assert_eq!(overlay_history(&rt.state), 0);
     }
 }

@@ -35,6 +35,27 @@ pub struct Input {
     inspector: OnceLock<Result<Inspector, Fail>>,
 }
 
+/// Open a named input, not a stream. Check the descriptor too: a path can be replaced after
+/// metadata, and a blocking FIFO open would permanently occupy an MCP worker.
+/// The caller applies confinement first (or owns the temporary file).
+pub(crate) fn open_regular(name: &str) -> Result<std::fs::File, Fail> {
+    let io = |e: std::io::Error| Fail::io(format!("{name}: {e}")).file(name);
+    let check = |meta: std::fs::Metadata| {
+        if meta.is_file() { Ok(()) } else { Err(Fail::usage(format!("{name}: not a regular file")).file(name)) }
+    };
+    check(std::fs::metadata(name).map_err(io)?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(name).map_err(io)?;
+    check(file.metadata().map_err(io)?)?;
+    Ok(file)
+}
+
 impl Input {
     pub fn open(name: &str, password: Option<&str>) -> Result<Arc<Input>, Fail> {
         if name == "-" && crate::secret::stdin_is_password() {
@@ -61,7 +82,7 @@ impl Input {
             std::io::stdin().read_to_end(&mut v).map_err(|e| Fail::io(format!("reading stdin: {e}")))?;
             Bytes::Owned(v)
         } else {
-            Bytes::open(name).map_err(|e| Fail::from(e).hint("check the path; globs need quotes so the shell doesn't expand them"))?
+            Bytes::from_file(open_regular(name)?, name).map_err(|e| Fail::from(e).hint("check the path; globs need quotes so the shell doesn't expand them"))?
         };
         let input = Arc::new(Input { name: name.to_string(), bytes: Arc::new(bytes), password: password.map(|p| zeroize::Zeroizing::new(p.to_string())), doc: OnceLock::new(), inspector: OnceLock::new() });
         if let Some(k) = cache_key
@@ -83,7 +104,7 @@ impl Input {
                     return Document::from_engine(insp.engine_pdf()).map_err(|e| Fail::from(e).file(&self.name));
                 }
                 let pw = self.password.as_deref().map(String::as_str);
-                if self.name == "-" { Document::from_bytes(self.bytes.as_ref().as_ref().to_vec(), pw) } else { Document::open_with_password(&self.name, pw) }.map_err(|e| Fail::from(e).file(&self.name))
+                if self.name == "-" { Document::from_bytes(self.bytes.as_ref().as_ref().to_vec(), pw) } else { Document::open_file(open_regular(&self.name)?, &self.name, pw) }.map_err(|e| Fail::from(e).file(&self.name))
             })
             .as_ref()
             .map_err(Clone::clone)
@@ -101,7 +122,7 @@ impl Input {
             return Ok(DocRef::Owned(Document::from_engine(pdf).map_err(|e| Fail::from(e).file(&self.name))?));
         }
         let pw = self.password.as_deref().map(String::as_str);
-        let fresh = if self.name == "-" { Document::from_bytes(self.bytes.as_ref().as_ref().to_vec(), pw) } else { Document::open_with_password(&self.name, pw) }.map_err(|e| Fail::from(e).file(&self.name))?;
+        let fresh = if self.name == "-" { Document::from_bytes(self.bytes.as_ref().as_ref().to_vec(), pw) } else { Document::open_file(open_regular(&self.name)?, &self.name, pw) }.map_err(|e| Fail::from(e).file(&self.name))?;
         Ok(DocRef::Owned(fresh))
     }
 

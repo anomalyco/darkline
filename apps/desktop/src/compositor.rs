@@ -19,6 +19,8 @@ use rune::wgpu;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod ink;
+
 pub use reader_rune_view::gpu::{Overlay, Overlays, draw_ui};
 
 /// The window's compositor.
@@ -26,8 +28,9 @@ pub struct Compositor {
     /// The GPU page engine, when the feature is built in and `READER_GPU` allows it.
     #[cfg(feature = "gpu")]
     pages: Option<crate::gpu::Compositor>,
-    /// The 3D half.
+    /// The 3D viewports and live ink overlays.
     scene: Scene3DGpu,
+    watchdog: Watchdog,
 }
 
 /// The compositor `main` attaches on every build.
@@ -38,6 +41,7 @@ pub fn compositor(trace: bool) -> Compositor {
         #[cfg(feature = "gpu")]
         pages,
         scene: Scene3DGpu::new(trace),
+        watchdog: Watchdog::default(),
     }
 }
 
@@ -49,6 +53,9 @@ impl rune::Compositor<App> for Compositor {
     }
 
     fn render(&mut self, f: &mut rune::Frame<'_, App>) {
+        self.watchdog.check(f);
+        #[cfg(target_arch="wasm32")]
+        if f.rt.state.edit.sg.create.is_some() { reader_ink_webgl::attach(f.device,f.queue); }
         #[cfg(feature = "gpu")]
         if let Some(pages) = self.pages.as_mut() {
             pages.render_frame(f, &mut self.scene);
@@ -58,6 +65,9 @@ impl rune::Compositor<App> for Compositor {
     }
 
     fn release_gpu(&mut self) {
+        self.watchdog.lost = true;
+        #[cfg(target_arch="wasm32")]
+        reader_ink_webgl::release();
         #[cfg(feature = "gpu")]
         if let Some(pages) = self.pages.as_mut() {
             pages.release_gpu();
@@ -127,7 +137,9 @@ pub struct Scene3DGpu {
     /// edit that hands the tab another document uploads again.
     scenes: HashMap<AnnotKey, (u64, GpuScene)>,
     targets: HashMap<AnnotKey, Target3D>,
-    /// A viewport's pixels were painted into the frame's pass.
+    /// The signing dialog's live ink.
+    ink: ink::Ink,
+    /// A viewport's or ink slot's pixels were painted into the frame's pass.
     drew: bool,
     /// Trace the first viewport's pipeline build with `READER_TRACE`.
     trace: bool,
@@ -149,6 +161,7 @@ impl Scene3DGpu {
         self.presenter = None;
         self.scenes.clear();
         self.targets.clear();
+        self.ink.release();
         self.key = None;
         self.drew = false;
     }
@@ -156,12 +169,6 @@ impl Scene3DGpu {
     /// Render the 3D slots of this frame into their targets, inside the frame's encoder, after
     /// which `blit` paints them.
     fn prepare_slots(&mut self, f: &mut rune::Frame<'_, App>) -> Option<Overlay> {
-        if self.key != Some(f.device_key()) {
-            self.release();
-            self.key = Some(f.device_key());
-        }
-        self.drew = false;
-
         // The common frame, of a document without 3D: nothing is open and nothing is held. No
         // scan of the instances, no allocation, no GPU call.
         let held = !self.scenes.is_empty() || !self.targets.is_empty();
@@ -304,11 +311,74 @@ impl Scene3DGpu {
 }
 
 impl Overlays<App> for Scene3DGpu {
+    #[cfg(feature = "gpu")]
+    fn page_lens(&self, state: &App) -> u8 {
+        crate::plugins::lens(state).filter(|(p, _)| reader_plugins::page_lens(p)).map_or(0, |(_, mode)| mode)
+    }
+
+
     fn prepare(&mut self, f: &mut rune::Frame<'_, App>) -> Option<Overlay> {
-        self.prepare_slots(f)
+        if self.key != Some(f.device_key()) {
+            self.release();
+            self.key = Some(f.device_key());
+        }
+        self.drew = false;
+        let scene = self.prepare_slots(f);
+        let ink = self.ink.prepare(f);
+        match (scene, ink) {
+            (Some(scene), Some(ink)) => Some(Overlay { draws: scene.draws || ink.draws, fresh: scene.fresh || ink.fresh }),
+            (scene, ink) => scene.or(ink),
+        }
     }
 
     fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>, site: &EffectSite<'_>) -> bool {
+        if ink::is_ink_mark(site.mark) {
+            let drew = self.ink.draw(device, queue, pass, site);
+            self.drew |= drew;
+            return drew;
+        }
         self.blit(device, queue, pass, site)
+    }
+}
+
+// Check a completion fence on the window queue, never the live texture. Only one
+// outstanding probe, at most four a second. A device loss belongs to the generation
+// that submitted the work, even if another plugin is enabled before recovery.
+#[derive(Default)]
+struct Watchdog {
+    lost: bool,
+    previous: [Option<crate::plugins::Target>; 2],
+    fence: Option<(rune::time::Instant, Arc<std::sync::atomic::AtomicBool>)>,
+}
+
+impl Watchdog {
+    fn check(&mut self, f: &mut rune::Frame<'_,App>) {
+        use std::sync::atomic::{AtomicBool,Ordering};
+        use std::time::Duration;
+        let active = [
+            crate::edit::sign::graph::target(&f.rt.state),
+            f.rt.state.plugins.entries.iter().find(|e| e.enabled &&
+                e.frame.as_ref().and_then(|frame|frame.effects.lens).is_some_and(|mode|mode>0)
+                && reader_plugins::page_lens(&e.package)).map(crate::plugins::Target::new),
+        ];
+        let stalled = self.fence.as_ref().is_some_and(|(start,done)|
+            start.elapsed() > Duration::from_secs(2) && !done.load(Ordering::Acquire));
+        if std::mem::take(&mut self.lost) || stalled {
+            for previous in self.previous.into_iter().flatten() {
+                crate::plugins::gpu_fault(&mut f.rt.state, previous);
+            }
+            self.fence=None;
+            self.previous=[None,None];
+            return;
+        }
+        if active != self.previous {
+            self.fence=None;
+            self.previous=active;
+        }
+        if active == [None,None] || self.fence.as_ref().is_some_and(|(start,done)|
+            start.elapsed() < Duration::from_millis(250) || !done.load(Ordering::Acquire)) { return; }
+        let done=Arc::new(AtomicBool::new(false));
+        self.fence=Some((rune::time::now(),done.clone()));
+        f.queue.on_submitted_work_done(move ||done.store(true,Ordering::Release));
     }
 }

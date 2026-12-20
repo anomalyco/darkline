@@ -96,6 +96,7 @@ pub const META: &[CmdMeta] = &[
     m("print", "render", true, false, &["write"]),
     m("scan", "transform", true, true, &["scan-event", "scan-devices", "scan-status"]),
     CmdMeta { name: "redact", category: "transform", writes: true, streams: false, experimental: true, outputs: &["write"] },
+    m("plugin", "agent", true, false, &["plugin"]),
     m("commands", "agent", false, false, &["commands"]),
     m("schema", "agent", false, false, &[]),
     m("batch", "agent", false, true, &["batch"]),
@@ -157,6 +158,7 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "render" => schema_for!(cmd::render::Rendered),
         "write" => schema_for!(crate::write::WriteReport),
         "repair" => schema_for!(cmd::repair::RepairDoc),
+        "plugin" => schema_for!(cmd::plugin::PluginDoc),
         "error" => schema_for!(ErrorSchema),
         "batch" => schema_for!(crate::batch::BatchResult),
         "commands" => schema_for!(CommandsDoc),
@@ -184,7 +186,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "standards", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "batch", "commands", "error",
+    "textdiff", "write", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "error",
 ];
 
 /// `reader.error/1`, on stderr.

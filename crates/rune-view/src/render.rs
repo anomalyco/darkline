@@ -5,7 +5,7 @@ use crate::theme::PdfViewTheme;
 use crate::tiles::{Shown, preview_key, solid_color};
 use crate::view::{BAR_W, BAR_W_HOT, Search, View};
 use reader_core::{Document, PageRenderer, PageTheme, Rect, TileKey, TileKind};
-use rune::{Color, El, Spring, el};
+use rune::{Color, El, Pixels, Spring, el};
 use std::collections::HashMap;
 
 /// Place an element at an absolute rectangle inside its parent.
@@ -28,13 +28,78 @@ pub fn show(e: El, s: &Shown) -> El {
 
 /// One bitmap tile placed on its page at the current zoom.
 pub fn bitmap(key: &TileKey, s: &Shown, zoom: f32) -> El {
+    bitmap_lensed(key, s, zoom, None)
+}
+
+fn bitmap_lensed(key: &TileKey, s: &Shown, zoom: f32, lens: Option<LensDraw<'_>>) -> El {
     let k = zoom / key.scale();
     // Layer generation is part of the key so new tiles paint over old ones during layer toggles.
     let name = match key.kind {
         TileKind::Tile { col, row } => format!("t{}-{col}-{row}-{}", key.scale_q, key.layers),
         TileKind::Preview => "preview".into(),
     };
-    show(el().key(name).absolute(s.x as f32 * k, s.y as f32 * k).size(s.w as f32 * k, s.h as f32 * k), s)
+    let e = el().key(name).absolute(s.x as f32 * k, s.y as f32 * k).size(s.w as f32 * k, s.h as f32 * k);
+    show_lensed(e, key, s, lens)
+}
+
+/// A CPU page filter (the desktop host's fallback for a page lens when the GPU scene is absent).
+pub trait PageLens {
+    /// Filter one bitmap tile or preview, or return None to draw it unchanged.
+    fn pixels(&self, px: &Pixels, tile: &LensTile<'_>) -> Option<Pixels>;
+    /// Filter a solid tile: a fill colour, or pixels where the filter varies across the tile.
+    fn solid(&self, color: Color, tile: &LensTile<'_>) -> Option<LensSolid>;
+}
+
+/// The filtered form of a solid tile.
+pub enum LensSolid {
+    Fill(Color),
+    Pixels(Pixels),
+}
+
+/// Context for one tile or preview the CPU page filter sees.
+pub struct LensTile<'a> {
+    pub page: usize,
+    pub key: &'a TileKey,
+    pub shown: &'a Shown,
+    pub view: &'a View,
+    pub dpr: f32,
+}
+
+#[derive(Clone, Copy)]
+struct LensDraw<'a> {
+    lens: &'a dyn PageLens,
+    page: usize,
+    view: &'a View,
+    dpr: f32,
+}
+
+fn show_lensed(e: El, key: &TileKey, s: &Shown, lens: Option<LensDraw<'_>>) -> El {
+    if let Some(draw) = lens {
+        let tile = LensTile {
+            page: draw.page,
+            key,
+            shown: s,
+            view: draw.view,
+            dpr: draw.dpr,
+        };
+        match &s.px {
+            Some(px) => {
+                if let Some(px) = draw.lens.pixels(px, &tile) {
+                    return e.pixels(&px);
+                }
+                return e.pixels(px);
+            }
+            None => {
+                if let Some(out) = draw.lens.solid(s.solid, &tile) {
+                    return match out {
+                        LensSolid::Fill(color) => e.fill(color),
+                        LensSolid::Pixels(px) => e.pixels(&px),
+                    };
+                }
+            }
+        }
+    }
+    show(e, s)
 }
 
 /// Apply [`PdfViewTheme`] paper border and drop shadow to a page element.
@@ -80,7 +145,19 @@ pub fn page_el(
     before_highlights: impl FnOnce(El) -> El,
     after_highlights: impl FnOnce(El) -> El,
 ) -> El {
+    page_el_with_lens(ctx, None, decorate_root, before_highlights, after_highlights)
+}
+
+/// Like [`page_el`], with an optional CPU filter for pages whose GPU scene is not ready.
+pub fn page_el_with_lens(
+    ctx: &PageLayer<'_>,
+    lens: Option<&dyn PageLens>,
+    decorate_root: impl FnOnce(El) -> El,
+    before_highlights: impl FnOnce(El) -> El,
+    after_highlights: impl FnOnce(El) -> El,
+) -> El {
     let v = ctx.view;
+    let draw_lens = lens.map(|lens| LensDraw { lens, page: ctx.page, view: v, dpr: ctx.scale });
     let l = &v.layout;
     let i = ctx.page;
     let r = l.page_rect(i);
@@ -97,15 +174,15 @@ pub fn page_el(
     let id = doc.id();
     let generation = doc.layer_generation();
     let pk = preview_key(l, id, i, generation).with_theme(v.page_theme);
-    let preview = ctx.tiles.get(&pk).or_else(|| {
+    let preview = ctx.tiles.get(&pk).map(|s| (&pk, s)).or_else(|| {
         ctx.tiles
             .iter()
             .filter(|(k, _)| k.doc == id && k.theme == v.page_theme && k.page as usize == i && k.kind == TileKind::Preview)
             .max_by_key(|(k, _)| (k.layers, k.scale_q))
-            .map(|(_, s)| s)
     });
-    if let Some(s) = preview {
-        e = e.child(show(el().absolute(0.0, 0.0).size(r.width(), r.height()), s));
+    if let Some((k, s)) = preview {
+        let el = el().absolute(0.0, 0.0).size(r.width(), r.height());
+        e = e.child(show_lensed(el, k, s, draw_lens));
     } else if ctx.renderer.failed(&pk) {
         let mut msg = rune::text(ctx.theme.page_failed_label.clone()).color(if night { Color::srgb(0xbcbcc2) } else { ctx.theme.muted_text });
         if let Some(font) = ctx.theme.ui_font {
@@ -130,7 +207,7 @@ pub fn page_el(
         })
     });
     for (k, s) in tiles {
-        e = e.child(bitmap(k, s, z));
+        e = e.child(bitmap_lensed(k, s, z, draw_lens));
     }
     // The GPU draws the page here once its scene is ready (over the preview); not in the grid.
     if !grid

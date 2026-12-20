@@ -1,0 +1,16 @@
+api_version = 1
+id = "reading-lens"
+name = "Reading lens"
+version = "1.0.0"
+entry = "main.js"
+capabilities = ["page.shader", "ui.surface", "storage.local"]
+
+[contributes]
+commands = ["daltonize", "focus-band", "coverage", "blueprint", "reset-lens"]
+panels = ["lenses"]
+
+[shader]
+passes = ["lens"]
+
+[assets]
+lens = "lens.wgsl"
