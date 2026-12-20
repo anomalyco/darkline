@@ -302,11 +302,11 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
-@@ -0,0 +1,650 @@
+@@ -0,0 +1,666 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
 +//! polygon, ink, highlight, underline, strikeout, squiggly, a note's icon, free text), and form
-+//! fields from their values (text and combo box fields, check boxes and radio buttons, with their
++//! fields from their values (text and combo box fields, push buttons, check boxes and radio buttons, with their
 +//! background and border). Each is a small content stream in default user space, interpreted
 +//! with the form's resources (`/DR`) or, for fonts it lacks, the standard ones.
 +//!
@@ -899,8 +899,16 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +                out.resources = res;
 +            }
 +        }
-+        b"Tx" | b"Ch" if ft.as_slice() == b"Tx" || ff & COMBO != 0 => {
-+            let value = match inherited(d, b"V") {
++        b"Btn" | b"Tx" | b"Ch" if ft.as_slice() != b"Ch" || ff & COMBO != 0 => {
++            let button = ft.as_slice() == b"Btn";
++            let value = if button {
++                // A push button's normal caption is on the widget, not the field's /V.
++                mk.as_ref().filter(|m| m.get::<i32>(b"TP").unwrap_or(0) != 1)
++                    .and_then(|m| m.get::<Object<'_>>(b"CA"))
++            } else {
++                inherited(d, b"V")
++            };
++            let value = match value {
 +                Some(Object::String(t)) => decode(t.as_bytes()),
 +                Some(Object::Array(a)) => a.iter::<hayro_syntax::object::String<'_>>().next().map(|t| decode(t.as_bytes())).unwrap_or_default(),
 +                Some(Object::Name(n)) => decode(n.as_ref()),
@@ -914,8 +922,16 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +                out.resources = res;
 +                let multiline = ft.as_slice() == b"Tx" && ff & MULTILINE != 0;
 +                let size = if da.size > 0.0 { da.size } else if multiline { 12.0 } else { ((h - 2.0 * pad) * 0.7).clamp(1.0, 12.0) };
-+                let m = Measure { font, size };
-+                let q = inherited_number(d, b"Q").map(|q| q as i32).or_else(|| form.as_ref().and_then(|f| f.get::<i32>(b"Q".as_slice()))).unwrap_or(0);
++                let mut m = Measure { font, size };
++                // Even a fixed /DA size may clip the ends of a long caption.
++                if button {
++                    let width = m.width(&codes(&value));
++                    if width > w - 2.0 * pad && width > 0.0 {
++                        m.size *= (w - 2.0 * pad).max(1.0) / width;
++                    }
++                }
++                let size = m.size;
++                let q = if button { 1 } else { inherited_number(d, b"Q").map(|q| q as i32).or_else(|| form.as_ref().and_then(|f| f.get::<i32>(b"Q".as_slice()))).unwrap_or(0) };
 +                let text = if ft.as_slice() == b"Tx" && ff & PASSWORD != 0 { value.chars().map(|_| '*').collect() } else { value };
 +                let inner = w - 2.0 * pad;
 +                let _ = writeln!(s, "{bw} {bw} {} {} re W n BT /{} {size} Tf {}", w - 2.0 * bw, h - 2.0 * bw, String::from_utf8_lossy(&name), da.color);

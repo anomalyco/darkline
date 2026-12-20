@@ -9,6 +9,7 @@
 mod actions;
 mod cjk_and_jpx;
 mod fonts_text;
+mod form_appearance;
 mod gotor_security;
 mod knockout_and_clips;
 mod limits;
