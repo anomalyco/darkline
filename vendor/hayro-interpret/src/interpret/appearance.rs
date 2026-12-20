@@ -379,19 +379,14 @@ fn parse_da(da: &[u8]) -> Da {
     out
 }
 
-/// A text string's characters (UTF-16 with its byte order mark, else PDFDocEncoding as Latin-1).
+/// UTF-16BE with its byte order mark, else approximate PDFDocEncoding by Latin-1 except for the euro.
 fn decode(b: &[u8]) -> String {
     if b.starts_with(&[0xFE, 0xFF]) {
         let units: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         char::decode_utf16(units).map(|c| c.unwrap_or('?')).collect()
     } else {
-        b.iter().map(|&c| c as char).collect()
+        b.iter().map(|&c| if c == 0xA0 { '€' } else { c as char }).collect()
     }
-}
-
-/// Characters as a simple font's codes (Latin-1; others as `?`).
-fn codes(t: &str) -> Vec<u8> {
-    t.chars().map(|c| if (c as u32) < 0x100 && (c >= ' ' || c == '\t') { c as u8 } else { b'?' }).collect()
 }
 
 fn pdf_string(codes: &[u8], s: &mut String) {
@@ -450,6 +445,20 @@ struct Measure<'a> {
 }
 
 impl Measure<'_> {
+    /// WinAnsi puts the euro at 0x80, not PDFDocEncoding's 0xA0. Check the
+    /// resolved font, since a different encoding or /Differences can remap it.
+    fn codes(&self, text: &str) -> Vec<u8> {
+        let euro = text.contains('€') && self.font.as_ref().is_some_and(|font| {
+            matches!(font.glyph(font.map_code(0x80), 0x80),
+                hayro_font::FontGlyph::Outline(g) if g.as_unicode() == Some(hayro_cmap::BfString::Char('€')))
+        });
+        text.chars().map(|c| match c {
+            '€' if euro => 0x80,
+            '\t' | ' '..='ÿ' => c as u8,
+            _ => b'?',
+        }).collect()
+    }
+
     fn width(&self, codes: &[u8]) -> f32 {
         self.scaled(self.advances(0.0, codes))
     }
@@ -475,7 +484,7 @@ impl Measure<'_> {
 /// measurer for it.
 fn da_font<'a>(da: &Da, dr: Option<Dict<'a>>, context: &mut Context<'a>) -> (Option<Dict<'a>>, Vec<u8>, Option<TextStateFont<'a>>) {
     let in_dr = dr.as_ref().and_then(|r| r.get::<Dict<'a>>(b"Font".as_slice())).and_then(|f| f.get::<Dict<'a>>(da.font.as_slice()));
-    // A simple font only: the codes written are Latin-1.
+    // A simple font only: the codes written are single bytes.
     let simple = in_dr.as_ref().is_some_and(|f| matches!(f.get::<Name<'_>>(b"Subtype".as_slice()).as_deref(), Some(b"Type1" | b"TrueType" | b"MMType1")));
     if simple && let (Some(dr), Some(f)) = (dr, in_dr) {
         let font = context.resolve_font(&f);
@@ -497,7 +506,7 @@ fn wrap(text: &str, width: f32, m: &Measure<'_>) -> Vec<String> {
         let mut line = String::new();
         let mut advances = 0.0;
         for word in para.split(' ') {
-            let word_codes = codes(word);
+            let word_codes = m.codes(word);
             if line.is_empty() {
                 line.push_str(word);
                 advances = m.advances(0.0, &word_codes);
@@ -544,7 +553,7 @@ fn free_text<'a>(d: &Dict<'a>, r: kurbo::Rect, context: &mut Context<'a>, out: &
     let inner = r.width() as f32 - 2.0 * pad;
     let mut y = r.y1 as f32 - pad - size * 0.8;
     for line in wrap(&text, inner, &m) {
-        let c = codes(&line);
+        let c = m.codes(&line);
         let x = r.x0 as f32 + pad + match q { 1 => (inner - m.width(&c)) / 2.0, 2 => inner - m.width(&c), _ => 0.0 };
         let _ = write!(s, "1 0 0 1 {x} {y} Tm ");
         pdf_string(&c, s);
@@ -666,7 +675,7 @@ fn widget<'a>(d: &Dict<'a>, r: kurbo::Rect, context: &mut Context<'a>, out: &mut
                 let mut m = Measure { font, size };
                 // Even a fixed /DA size may clip the ends of a long caption.
                 if button {
-                    let width = m.width(&codes(&value));
+                    let width = m.width(&m.codes(&value));
                     if width > w - 2.0 * pad && width > 0.0 {
                         m.size *= (w - 2.0 * pad).max(1.0) / width;
                     }
@@ -695,7 +704,7 @@ fn widget<'a>(d: &Dict<'a>, r: kurbo::Rect, context: &mut Context<'a>, out: &mut
                     // One character a cell.
                     let cell = w / max_len as f32;
                     let y = (h - size * 0.78) / 2.0 + size * 0.1;
-                    for (i, c) in codes(&text).into_iter().take(max_len as usize).enumerate() {
+                    for (i, c) in m.codes(&text).into_iter().take(max_len as usize).enumerate() {
                         let x = cell * i as f32 + (cell - m.width(&[c])) / 2.0;
                         let _ = write!(s, "1 0 0 1 {x} {y} Tm ");
                         pdf_string(&[c], &mut s);
@@ -705,7 +714,7 @@ fn widget<'a>(d: &Dict<'a>, r: kurbo::Rect, context: &mut Context<'a>, out: &mut
                     let lines = if list { rows } else if multiline { wrap(&text, inner, &m) } else { vec![text.replace(['\r', '\n'], " ")] };
                     let mut y = if list { h - pad - size * 0.95 } else if multiline { h - pad - size * 0.8 } else { (h - size * 0.78) / 2.0 + size * 0.1 };
                     for line in lines {
-                        let c = codes(&line);
+                        let c = m.codes(&line);
                         let x = pad + match q { 1 => (inner - m.width(&c)) / 2.0, 2 => inner - m.width(&c), _ => 0.0 };
                         let _ = write!(s, "1 0 0 1 {x} {y} Tm ");
                         pdf_string(&c, &mut s);

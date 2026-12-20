@@ -49,3 +49,11 @@ fn choice_labels_and_selected_list_row() {
     };
     assert_eq!([highlighted(64), highlighted(79), highlighted(94)], [false, true, false]);
 }
+
+#[test]
+fn win_ansi_amount_from_pdf_doc_encoding_and_utf16() {
+    for value in ["<A0313030>", "<FEFF20AC003100300030>"] {
+        let doc = form(&[&format!("/FT /Tx /Rect [10 50 190 80] /V {value}")]);
+        assert_eq!(doc.text_page(0).unwrap().text().trim(), "€100");
+    }
+}
