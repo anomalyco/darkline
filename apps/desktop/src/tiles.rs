@@ -186,10 +186,12 @@ pub fn layers_changed(s: &mut App, doc: u64) {
 /// Bring requests and shown pixels in line with the active tab's camera (and, split, the
 /// other pane's). Returns true when what the view shows changed.
 pub fn sync(s: &mut App) -> bool {
-    sync_view(s, None)
+    sync_view(s, false, None)
 }
 
-fn sync_view(s: &mut App, uncovered: Option<&mut Vec<TileKey>>) -> bool {
+/// `uncapped_grid` lifts the grid's upload cap of 12 per frame: a handoff shows the whole
+/// replacement at once, so every cell it waited for goes up together.
+fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKey>>) -> bool {
     crate::launch::mark("app.sync.first");
     let (vw, vh) = (s.viewport[0], s.viewport[1]);
     let scale = s.scale;
@@ -333,7 +335,7 @@ fn sync_view(s: &mut App, uncovered: Option<&mut Vec<TileKey>>) -> bool {
     // window's first frame takes none: it's up in a few ms, where the first page's tiles take
     // ~35 ms more to upload on an integrated GPU; they show the frame after.
     let first = s.headless || rune::is_headless() || crate::launch::first_frame();
-    let (mut budget, mut more) = (if !first { 0 } else if grid && uncovered.is_none() { 12 } else { usize::MAX }, false);
+    let (mut budget, mut more) = (if !first { 0 } else if grid && !uncapped_grid { 12 } else { usize::MAX }, false);
     // A page still showing another zoom's tiles keeps them until its new ones have all landed
     // exact, up to 150 ms (DESIGN.md: keep the current view while the next gets ready), then they
     // go up together. One by one, some first as provisional resamples over the sharp old ones,
@@ -593,7 +595,7 @@ pub fn handoff(s: &mut App) {
         return;
     }
     let mut missing = Vec::new();
-    sync_view(s, Some(&mut missing));
+    sync_view(s, true, Some(&mut missing));
     if missing.is_empty() {
         return;
     }
@@ -607,8 +609,7 @@ pub fn handoff(s: &mut App) {
     }) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    missing.clear();
-    sync_view(s, Some(&mut missing));
+    sync_view(s, true, None);
 }
 
 /// After a jump (End, Go to Page, a link, Back, a search hit...): `sync`, then, while a page now

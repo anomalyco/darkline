@@ -1,6 +1,8 @@
 //! Opening the first document on the touch surface: Home stays up until every page visible
 //! in the new viewport has its whole-page preview, then the document appears already covered.
-//! Covers both the file-open bytes path and reopening from recents at its saved page.
+//! Covers the file-open bytes path, with an empty and a filled recent list, and reopening
+//! the second recent at its saved page. While Home stays up it must not move: opening adds or
+//! reorders a recent, and showing that early pushed Home's buttons down for two frames.
 //! --plant-bug presents the document immediately before its previews are ready; the checks
 //! must catch the bare paper frame.
 use crate::common;
@@ -14,6 +16,8 @@ const HOST: &str = "mobile-open-frames";
 const BUG: &str = "mobile-open-blank-page";
 const PHONE: (f32, f32) = (390., 844.);
 const FRAME: f64 = 1. / 60.;
+const GUIDE: &str = "guide.pdf";
+const OTHER: &str = "notes.pdf";
 
 type Window = Runtime<MobileView>;
 
@@ -21,6 +25,8 @@ type Window = Runtime<MobileView>;
 enum Action {
     OpenFile,
     Close,
+    OpenOther,
+    CloseOther,
     OpenRecent,
     CloseRecent,
 }
@@ -34,9 +40,9 @@ impl Test for Suite {
         TestInfo {
             id: HOST.into(),
             description: Some(
-                "First open from file bytes and from recents keeps Home until every visible page has its whole preview, then never shows bare paper or a partial page".into(),
+                "First open from file bytes and from recents keeps Home, unmoved, until every visible page has its whole preview, then never shows bare paper or a partial page".into(),
             ),
-            max_steps: Some(4),
+            max_steps: Some(6),
             bug: Some(BUG.into()),
             ..Default::default()
         }
@@ -51,8 +57,10 @@ impl Test for Suite {
         match *w.state {
             0 => vec![Choice::exact(Action::OpenFile)],
             1 => vec![Choice::exact(Action::Close)],
-            2 => vec![Choice::exact(Action::OpenRecent)],
-            3 => vec![Choice::exact(Action::CloseRecent)],
+            2 => vec![Choice::exact(Action::OpenOther)],
+            3 => vec![Choice::exact(Action::CloseOther)],
+            4 => vec![Choice::exact(Action::OpenRecent)],
+            5 => vec![Choice::exact(Action::CloseRecent)],
             _ => Vec::new(),
         }
     }
@@ -116,14 +124,14 @@ impl Host for Suite {
     }
 }
 
-fn fixture() -> Vec<u8> {
+fn fixture(title: &str) -> Vec<u8> {
     let stream = |dict: &str, body: &str| format!("<< {dict} /Length {} >>\nstream\n{body}\nendstream", body.len());
     // Eight rows of an RGB 8x8 image: bright warm left half, blue right half.
     let image = stream(
         "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode",
         &format!("{}>", "CC4020CC4020CC4020CC40202060D02060D02060D02060D0".repeat(8)),
     );
-    let page0 = stream("", "0.2 0.3 0.5 rg BT /F1 20 Tf 32 520 Td (Text page) Tj ET 0.8 0.2 0.2 rg 40 80 120 40 re f");
+    let page0 = stream("", &format!("0.2 0.3 0.5 rg BT /F1 20 Tf 32 520 Td ({title}) Tj ET 0.8 0.2 0.2 rg 40 80 120 40 re f"));
     let page1 = stream("", "q 300 0 0 420 60 100 cm /Photo Do Q 0.1 0.1 0.1 rg BT /F1 18 Tf 32 540 Td (Photo page) Tj ET");
     let res = "<< /Font << /F1 5 0 R >> /XObject << /Photo 6 0 R >> >>";
     common::pdf(&[
@@ -138,18 +146,21 @@ fn fixture() -> Vec<u8> {
     ])
 }
 
+type Placed = (&'static str, Option<String>, Option<String>, [i32; 4]);
+
 #[derive(Default)]
 struct Seen {
     canvas: bool,
     home: bool,
+    /// The view still had work in flight, such as a preview rendering on another thread.
+    busy: bool,
     pages: Vec<(usize, bool)>,
+    /// Every element on screen with what it says and where, to a tenth of a point.
+    layout: Vec<Placed>,
 }
 
 fn present(rt: &mut Window, now: &mut f64, poll: bool) -> Seen {
-    if poll {
-        let mut tx = Tx::default();
-        rt.state.poll(*now, &mut tx);
-    }
+    let busy = poll && rt.state.poll(*now, &mut Tx::default());
     rt.invalidate();
     let snap = rt.frame_snapshot(FRAME).snapshot;
     rt.settle_all();
@@ -180,7 +191,12 @@ fn present(rt: &mut Window, now: &mut f64, poll: bool) -> Seen {
         pages.push((page, covered));
     }
     pages.sort_by_key(|p| p.0);
-    Seen { canvas, home, pages }
+    let layout = elements
+        .iter()
+        .filter(|e| !e.exiting)
+        .map(|e| (e.role, e.label.clone(), e.text.clone(), e.rect.map(|v| (v * 10.).round() as i32)))
+        .collect();
+    Seen { canvas, home, busy, pages, layout }
 }
 
 fn check_frame(seen: &Seen, when: &str) -> Result<(), String> {
@@ -214,10 +230,41 @@ fn setup(rt: &mut Window, now: &mut f64) -> Result<(), String> {
     Ok(())
 }
 
-fn wait_reveal(rt: &mut Window, now: &mut f64, what: &str) -> Result<(), String> {
-    for _ in 0..180 {
+/// Home as it stands before an open, once its own transitions have settled.
+fn settled_home(rt: &mut Window, now: &mut f64) -> Result<Vec<Placed>, String> {
+    let mut last = present(rt, now, true);
+    for _ in 0..60 {
         let seen = present(rt, now, true);
+        if seen.home && !seen.canvas && seen.layout == last.layout {
+            return Ok(seen.layout);
+        }
+        last = seen;
+    }
+    Err("Home did not settle before opening".into())
+}
+
+fn check_home(seen: &Seen, before: &[Placed], when: &str) -> Result<(), String> {
+    if seen.canvas || seen.layout == before {
+        return Ok(());
+    }
+    let moved = seen.layout.iter().find(|e| !before.contains(e)).or_else(|| before.iter().find(|e| !seen.layout.contains(e)));
+    Err(format!("{when}: Home changed while the document was opening: {moved:?}"))
+}
+
+fn wait_reveal(rt: &mut Window, now: &mut f64, what: &str, before: &[Placed]) -> Result<(), String> {
+    // The previews render on other threads, which a loaded machine can hold back for longer
+    // than any fixed number of frames. Count only the frames with nothing left in flight.
+    let (mut idle, mut frames) = (0, 0);
+    while idle < 180 && frames < 100_000 {
+        frames += 1;
+        let seen = present(rt, now, true);
+        if seen.busy {
+            std::thread::yield_now();
+        } else {
+            idle += 1;
+        }
         check_frame(&seen, what)?;
+        check_home(&seen, before, what)?;
         if seen.canvas {
             return Ok(());
         }
@@ -239,16 +286,18 @@ fn close_home(rt: &mut Window, now: &mut f64) -> Result<(), String> {
     Err("closing the document did not return to Home".into())
 }
 
-fn open_file(rt: &mut Window, now: &mut f64, planted: bool) -> Result<(), String> {
-    let bytes = fixture();
+fn open_file(rt: &mut Window, now: &mut f64, planted: bool, name: &str) -> Result<(), String> {
+    let bytes = fixture(name);
+    let before = settled_home(rt, now)?;
     rt.state.hold_home = !planted;
-    rt.state.open_bytes("guide.pdf", bytes)?;
+    rt.state.open_bytes(name, bytes)?;
     let first = present(rt, now, false);
     check_frame(&first, "first frame after open")?;
+    check_home(&first, &before, "first frame after open")?;
     if !planted && !first.home {
         return Err("open switched away from Home before its previews were ready".into());
     }
-    wait_reveal(rt, now, "open")?;
+    wait_reveal(rt, now, "open", &before)?;
     for _ in 0..6 {
         let seen = present(rt, now, true);
         check_frame(&seen, "settled open")?;
@@ -262,18 +311,21 @@ fn open_file(rt: &mut Window, now: &mut f64, planted: bool) -> Result<(), String
 }
 
 fn open_recent(rt: &mut Window, now: &mut f64, planted: bool, saved: Option<(usize, [f32; 2], f32)>) -> Result<(), String> {
-    let entry = rt.state.recent_files().first().cloned().ok_or("no recent file")?;
-    if entry.name != "guide.pdf" {
-        return Err(format!("unexpected recent file {}", entry.name));
+    // The second row: reopening it moves it to the top of the list.
+    let names: Vec<_> = rt.state.recent_files().iter().map(|f| f.name.clone()).collect();
+    if names != [OTHER, GUIDE] {
+        return Err(format!("unexpected recent files {names:?}"));
     }
+    let before = settled_home(rt, now)?;
     rt.state.hold_home = !planted;
-    rt.try_click_by_role("button", "guide.pdf").map_err(|e| e.to_string())?;
+    rt.try_click_by_role("button", GUIDE).map_err(|e| e.to_string())?;
     let first = present(rt, now, false);
     check_frame(&first, "first frame after recent open")?;
+    check_home(&first, &before, "first frame after recent open")?;
     if !planted && !first.home {
         return Err("recent open switched away from Home before its previews were ready".into());
     }
-    wait_reveal(rt, now, "recent open")?;
+    wait_reveal(rt, now, "recent open", &before)?;
     if let Some((page, scroll, zoom)) = saved {
         if rt.state.page() != page {
             return Err(format!("recent open landed on page {}, not {page}", rt.state.page()));
@@ -291,7 +343,7 @@ fn open_recent(rt: &mut Window, now: &mut f64, planted: bool, saved: Option<(usi
 
 fn step(rt: &mut Window, action: Action, now: &mut f64, planted: bool, saved: &mut Option<(usize, [f32; 2], f32)>) -> Result<(), String> {
     match action {
-        Action::OpenFile => open_file(rt, now, planted),
+        Action::OpenFile => open_file(rt, now, planted, GUIDE),
         Action::Close => {
             if rt.state.page() != 1 {
                 return Err(format!("expected page 2 before closing, got {}", rt.state.page()));
@@ -300,6 +352,14 @@ fn step(rt: &mut Window, action: Action, now: &mut f64, planted: bool, saved: &m
             close_home(rt, now)?;
             if rt.state.recent_files().len() != 1 {
                 return Err("closing did not keep the recent file".into());
+            }
+            Ok(())
+        }
+        Action::OpenOther => open_file(rt, now, planted, OTHER),
+        Action::CloseOther => {
+            close_home(rt, now)?;
+            if rt.state.recent_files().len() != 2 {
+                return Err("closing did not keep both recent files".into());
             }
             Ok(())
         }

@@ -255,7 +255,9 @@ pub struct MobileView {
     paint: render::Paint,
     /// A host rendering between frames can keep Home visible until the first previews land.
     pub hold_home: bool,
-    opening: bool,
+    /// While held, the Home recents as they were when the open began. Opening reorders or
+    /// adds a row; shown at once, it pushes Home's buttons down for the frames before the reveal.
+    opening: Option<Vec<recents::RecentFile>>,
     requests: std::collections::VecDeque<(Request, Option<u64>)>,
     recents: recents::Recents,
     pub insets: [f32; 4],
@@ -330,7 +332,7 @@ impl MobileView {
             gesture: Default::default(),
             paint: Default::default(),
             hold_home: false,
-            opening: false,
+            opening: None,
             requests: Default::default(),
             recents: Default::default(),
             insets: [0.; 4],
@@ -438,7 +440,7 @@ impl MobileView {
         self.flow = st.flow;
     }
     fn reset_active_doc(&mut self) {
-        self.opening = false;
+        self.opening = None;
         self.paint.clear();
         self.put_doc(Stashed::default());
         self.chrome = true;
@@ -1004,7 +1006,7 @@ impl MobileView {
         self.base = Some(doc.clone());
         self.refresh(doc);
         self.relayout(1.);
-        self.opening = self.hold_home && from_home;
+        self.opening = (self.hold_home && from_home).then(|| self.recent_files().to_vec());
         Ok(())
     }
     fn close(&mut self) {
@@ -1410,8 +1412,8 @@ impl MobileView {
         changed |= self.thumbnail_tick();
         if let Some(doc) = &self.doc {
             changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme(), self.gesture.active());
-            if self.opening && self.visible().all(|page| self.paint.preview_ready(doc, &self.layout, page, self.page_theme())) {
-                self.opening = false;
+            if self.opening.is_some() && self.visible().all(|page| self.paint.preview_ready(doc, &self.layout, page, self.page_theme())) {
+                self.opening = None;
                 changed = true;
             }
             self.feedback.retain(|(page, _)| self.paint.replacing(*page));
