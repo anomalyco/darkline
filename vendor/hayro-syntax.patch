@@ -1232,7 +1232,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -41,6 +147,150 @@
+@@ -41,6 +147,142 @@
          apply_predictor(decoded, &params)
      }
  
@@ -1298,17 +1298,9 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +
 +        /// Begin decoding at the first row.
 +        pub fn reader(&self) -> FlateReader<'_> {
-+            let mut input = self.file.reader(self.range.clone());
-+            // Avoid breaking a long inflate into short reads with a 32 KiB
-+            // dictionary copy at each boundary. Large BufReader reads bypass
-+            // the positional reader's own buffer. Keep small streams lean.
-+            if self.stride > 64 * 1024 && self.range.len() > self.stride {
-+                let buffer = self.stride.saturating_mul(8).min(1 << 20);
-+                input = Box::new(std::io::BufReader::with_capacity(buffer, input));
-+            }
 +            FlateReader {
 +                source: self,
-+                decoder: flate2::bufread::ZlibDecoder::new(input),
++                decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
 +                previous: Vec::new(),
 +                limit: crate::max_decoded_len() as u64,
 +            }
@@ -1383,7 +1375,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
      /// TODO: Rewrite this in idiomatic Rust.
      mod fallback {
-@@ -91,9 +341,12 @@
+@@ -91,9 +333,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -1397,7 +1389,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +829,14 @@
+@@ -576,8 +821,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -1412,7 +1404,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +960,16 @@
+@@ -701,12 +952,16 @@
  }
  
  impl PredictorParams {
@@ -1433,7 +1425,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +1003,37 @@
+@@ -740,26 +995,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -1477,7 +1469,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +1052,14 @@
+@@ -778,10 +1044,14 @@
                  );
              }
  
