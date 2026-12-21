@@ -261,7 +261,22 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
 diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 --- a/src/function/type4.rs
 +++ b/src/function/type4.rs
-@@ -244,12 +244,13 @@
+@@ -199,8 +199,12 @@
+         };
+     }
+ 
+-    fn bf(cond: bool) -> f32 {
+-        (cond as i32) as f32
++    macro_rules! compare {
++        ($op:tt) => {
++            let rhs = arg_stack.pop()?;
++            let lhs = arg_stack.pop()?;
++            arg_stack.push(Argument::Bool(lhs.as_f32() $op rhs.as_f32()))?;
++        };
+     }
+ 
+     for op in procedure {
+@@ -244,12 +248,13 @@
                  one_f!(|n: f32| n.floor());
              }
              PostScriptOp::Idiv => {
@@ -281,7 +296,61 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
              }
              PostScriptOp::Ln => {
                  one_f!(|n: f32| n.ln());
-@@ -409,12 +410,23 @@
+@@ -267,7 +272,8 @@
+                 one_f!(|n: f32| -n);
+             }
+             PostScriptOp::Round => {
+-                one_f!(|n: f32| n.round());
++                // PostScript breaks half ties towards positive infinity.
++                one_f!(|n: f32| if n.fract() == -0.5 { n.ceil() } else { n.round() });
+             }
+             PostScriptOp::Sin => {
+                 one_f!(|n: f32| n.to_radians().sin());
+@@ -282,7 +288,10 @@
+                 one_f!(|n: f32| n.trunc());
+             }
+             PostScriptOp::And => {
+-                two_f!(|n1: f32, n2: f32| (n1 as i32 & n2 as i32) as f32);
++                four!(
++                    |n1: f32, n2: f32| (n1 as i32 & n2 as i32) as f32,
++                    |b1: bool, b2: bool| b1 && b2
++                );
+             }
+             PostScriptOp::Bitshift => {
+                 two_f!(|n1: f32, n2: f32| {
+@@ -297,25 +306,25 @@
+                 });
+             }
+             PostScriptOp::Eq => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 == n2));
++                compare!(==);
+             }
+             PostScriptOp::False => {
+                 zero!(Argument::Bool(false));
+             }
+             PostScriptOp::Ge => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 >= n2));
++                compare!(>=);
+             }
+             PostScriptOp::Gt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 > n2));
++                compare!(>);
+             }
+             PostScriptOp::Le => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 <= n2));
++                compare!(<=);
+             }
+             PostScriptOp::Lt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 < n2));
++                compare!(<);
+             }
+             PostScriptOp::Ne => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 != n2));
++                compare!(!=);
+             }
+             PostScriptOp::Not => {
+                 let arg = arg_stack.pop()?;
+@@ -409,12 +418,23 @@
      Some(())
  }
  
@@ -307,7 +376,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      let mut stack = ParseStack::new();
  
      let mut ops = vec![];
-@@ -429,7 +441,7 @@
+@@ -429,7 +449,7 @@
  
              break;
          } else if r.peek_byte()? == b'{' {
@@ -316,6 +385,32 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          } else {
              let op = PostScriptOp::from_reader(r, &mut stack)?;
              ops.push(op);
+@@ -707,8 +727,7 @@
+         op_impl("3.2 round", &[3.0]);
+         op_impl("6.5 round", &[7.0]);
+         op_impl("-4.8 round", &[-5.0]);
+-        // TODO: This rounding doesn't match the PS spec.
+-        // op_impl("-6.5 round", &[-6.0]);
++        op_impl("-6.5 round", &[-6.0]);
+         op_impl("99 round", &[99.0]);
+     }
+ 
+@@ -738,6 +757,7 @@
+ 
+     #[test]
+     fn op_and() {
++        op_impl("true true and not", &[0.0]);
+         op_impl("true true and", &[1.0]);
+         op_impl("true false and", &[0.0]);
+         op_impl("false true and", &[0.0]);
+@@ -754,6 +774,7 @@
+ 
+     #[test]
+     fn op_eq() {
++        op_impl("4 4 eq not", &[0.0]);
+         op_impl("4.0 4 eq", &[1.0]);
+         op_impl("-2.0 -3 eq", &[0.0]);
+     }
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
