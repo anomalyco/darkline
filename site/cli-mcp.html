@@ -235,6 +235,18 @@ irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex</c
       </dl>
     </section>
     <section>
+      <h2>Signing</h2>
+      <p><code>darkline sign</code> signs a copy with a certificate from a file, the macOS Keychain, the Windows certificate store or a smart card, and leaves the original untouched. Signing is offline unless you name a timestamp server. For long term signatures, revocation data comes from CRL and OCSP files you provide, and nothing is fetched for it.</p>
+<pre><code><span class="c"># Sign a copy for long term validation</span>
+darkline sign contract.pdf --p12 me.p12 --password-file key.txt \
+  --pades b-lt --tsa https://timestamp.example \
+  --crl issuer.crl --ocsp signer.ocsp -o contract-signed.pdf
+
+<span class="c"># Check every signature, and get the exact signed version</span>
+darkline verify contract-signed.pdf --json
+darkline verify contract-signed.pdf --signed-version 1 -o as-signed.pdf</code></pre>
+    </section>
+    <section>
       <h2>Many files at once</h2>
       <p><code>darkline batch</code> reads jobs as JSON Lines and runs them in parallel in one process, opening each document once.</p>
 <pre><code><span class="c"># What every command takes and prints</span>
