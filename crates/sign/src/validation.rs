@@ -20,14 +20,18 @@ pub fn vri_key(contents: &[u8]) -> String {
     hex::encode_upper(Sha1::digest(contents))
 }
 
-pub fn check_crls(crls: &[Vec<u8>]) -> Result<()> {
-    if crls.is_empty() || crls.len() > 64 || crls.iter().map(Vec::len).sum::<usize>() > 32 << 20 {
-        return Err("provide up to 64 DER revocation lists, at most 32 MiB in total".into());
+pub fn check_evidence(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Result<()> {
+    parse_evidence(crls, ocsps).map(drop)
+}
+
+fn parse_evidence(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Result<Vec<super::ocsp::Response>> {
+    if !(1..=64).contains(&(crls.len() + ocsps.len())) || crls.iter().chain(ocsps).map(Vec::len).sum::<usize>() > 32 << 20 {
+        return Err("provide up to 64 DER revocation files, at most 32 MiB in total".into());
     }
     for bytes in crls {
         webpki::BorrowedCertRevocationList::from_der(bytes)?;
     }
-    Ok(())
+    ocsps.iter().map(|raw| super::ocsp::parse(raw)).collect()
 }
 
 fn collect(token: &ContentInfo, certs: &mut Vec<Certificate>) -> Result<Certificate> {
@@ -59,6 +63,7 @@ fn collect(token: &ContentInfo, certs: &mut Vec<Certificate>) -> Result<Certific
 pub(super) struct Evidence<'a> {
     pub intermediates: &'a [CertificateDer<'static>],
     pub crls: &'a [Vec<u8>],
+    pub ocsps: &'a [super::ocsp::Response],
 }
 
 impl Evidence<'_> {
@@ -79,6 +84,15 @@ impl Evidence<'_> {
         usage: &'static Oid,
     ) -> std::result::Result<(), webpki::Error> {
         let lists: Vec<webpki::CertRevocationList<'_>> = self.crls.iter().filter_map(|raw| current_crl(raw, at)).collect();
+        let verify = |options: Option<webpki::RevocationOptions<'_>>| {
+            end.verify_for_usage(
+                webpki::ALL_VERIFICATION_ALGS, anchors, chain, at,
+                webpki::KeyUsage::required_if_present(usage.as_bytes()), options, None,
+            )
+        };
+        if lists.is_empty() && !self.ocsps.is_empty() {
+            return super::ocsp::check(&verify(None)?, self.ocsps, &lists, at);
+        }
         let mut refs = lists.iter().collect::<Vec<_>>();
         let mut result = Err(webpki::Error::UnknownRevocationStatus);
         // webpki uses the first authoritative list per certificate. Give overlapping
@@ -91,19 +105,15 @@ impl Evidence<'_> {
             refs.swap(0, i);
             let options = webpki::RevocationOptionsBuilder::new(&refs)
                 .map_err(|_| webpki::Error::UnknownRevocationStatus)?
-                .with_expiration_policy(webpki::ExpirationPolicy::Enforce)
-                .build();
-            let checked = end
-                .verify_for_usage(
-                    webpki::ALL_VERIFICATION_ALGS,
-                    anchors,
-                    chain,
-                    at,
-                    webpki::KeyUsage::required_if_present(usage.as_bytes()),
-                    Some(options),
-                    None,
-                )
-                .map(drop);
+                .with_expiration_policy(webpki::ExpirationPolicy::Enforce);
+            let checked = if self.ocsps.is_empty() {
+                verify(Some(options.build())).map(drop)
+            } else {
+                // webpki still validates every applicable CRL. Require positive
+                // evidence for every remaining certificate on the returned path.
+                let partial = options.with_status_policy(webpki::UnknownStatusPolicy::Allow).build();
+                verify(Some(partial)).and_then(|path| super::ocsp::check(&path, self.ocsps, &lists, at))
+            };
             refs.swap(0, i);
             if matches!(checked, Err(webpki::Error::CertRevoked)) {
                 return checked;
@@ -130,17 +140,17 @@ fn current_crl(raw: &[u8], at: UnixTime) -> Option<webpki::CertRevocationList<'_
 
 /// Only a complete issuer path with fresh, signed status evidence can be
 /// archived. A local self-signed test identity cannot supply that evidence.
-pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], server: &TimestampServer) -> Result<Vec<Vec<u8>>> {
-    check_crls(crls)?;
+pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], ocsps: &[Vec<u8>], server: &TimestampServer) -> Result<Vec<Vec<u8>>> {
+    let ocsps = parse_evidence(crls, ocsps)?;
     let token = ContentInfo::from_der(cms)?;
     let data = signed_data(&token)?;
     let info = data.signer_infos.0.get(0).ok_or("missing CMS signer")?;
     let attrs = info.unsigned_attrs.as_ref().ok_or("missing timestamp")?;
     let timestamp = require(attrs, STAMP)?.decode_as::<ContentInfo>()?;
-    let evidence = Evidence { crls, ..Evidence::default() };
+    let evidence = Evidence { crls, ocsps: &ocsps, ..Evidence::default() };
     let (at, _, covered) = verify_signature_timestamp(&timestamp, info.signature.as_bytes(), server.root.as_ref(), evidence)?;
     if !covered {
-        return Err("missing current issuer revocation list for the timestamp chain".into());
+        return Err("missing current revocation evidence for the timestamp chain".into());
     }
 
     let mut certs = Vec::new();
@@ -163,7 +173,11 @@ pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], server: &TimestampServer) 
         }
         let authority = issuer.tbs_certificate();
         if authority.get_extension::<KeyUsage>()?.is_some_and(|(_, usage)| !usage.crl_sign()) {
-            return Err("issuer is not authorized to sign revocation lists".into());
+            let name = authority.subject().to_der()?;
+            let subject = AnyRef::from_der(&name)?.value();
+            if crls.iter().filter_map(|raw| current_crl(raw, at)).any(|list| list.issuer() == subject) {
+                return Err("issuer is not authorized to sign revocation lists".into());
+            }
         }
         if super::verify::self_signed(issuer)? {
             root = Some(webpki::anchor_from_trusted_cert(&CertificateDer::from(issuer.to_der()?))?.to_owned());

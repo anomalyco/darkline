@@ -192,7 +192,7 @@ their entries.
 - **Ready when:** a two-column paper is read column by column with no running head or page number spoken; the highlight stays on the spoken word over 50 pages; playback continues locked and in the background with no gap over 300 ms between paragraphs.
 
 #### Certificate signatures
-- **Additional revocation sources, deferred 2026-12-21.** Long-term signing accepts local issuer CRLs. Add OCSP and network retrieval when explicit per-service consent, response validation and offline interoperability fixtures are available.
+- **Additional revocation sources, deferred 2026-12-21.** Long-term signing accepts local CRLs and issuer-signed OCSP responses. Add delegated responders with authorization checks and interoperability fixtures. Network retrieval also needs explicit per-service consent.
 - **Mobile signing, deferred 2026-12-21.** Resume when system identity pickers and hardware-backed signing are requested on the phones. Signed macOS releases use system token integration; revisit a separate helper if a device needs third-party PKCS#11 middleware.
 - **Post-quantum signatures, deferred 2026-12-21.** Revisit when PDF standards and the major validators support them.
 
