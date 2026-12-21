@@ -462,7 +462,7 @@ impl Revision {
     }
 }
 
-fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision, Vec<u8>)> {
+fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision)> {
     check_pending(doc)?;
     if options.certify.is_some_and(|level| !(1..=3).contains(&level) || doc.is_signed()) {
         return Err(invalid("certify only an unsigned PDF with permission level 1, 2 or 3"));
@@ -499,8 +499,11 @@ fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision
     }
     // Never repeat a hardware operation to grow a reservation: a second PIN
     // prompt could authorize another signature.
-    let capacity = if options.timestamp.is_some() { 160 << 10 } else { 32 << 10 };
-    let mut revision = Revision::reserve(doc, value, body, capacity)?;
+    let capacity = options.identity.detached_capacity(options.timestamp.is_some()).map_err(|e| invalid(e.to_string()))?;
+    Ok((name, Revision::reserve(doc, value, body, capacity)?))
+}
+
+fn seal(doc: &EditDoc, revision: &mut Revision, options: &Options<'_>) -> Result<Vec<u8>> {
     let src = &doc.sources[0];
     src.will_need(src.data());
     let cms = options
@@ -513,7 +516,7 @@ fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision
         )
         .map_err(|e| invalid(e.to_string()))?;
     revision.fill(&cms)?;
-    Ok((name, revision, cms))
+    Ok(cms)
 }
 
 /// For in-memory documents, including browser file handles. Check the exact
@@ -523,7 +526,8 @@ pub fn sign_bytes(doc: EditDoc, options: Options<'_>) -> Result<Vec<u8>> {
 }
 
 fn signed_bytes(mut doc: EditDoc, options: &Options<'_>) -> Result<(String, Vec<u8>)> {
-    let (name, revision, cms) = prepare(&mut doc, options)?;
+    let (name, mut revision) = prepare(&mut doc, options)?;
+    let cms = seal(&doc, &mut revision, options)?;
     let base = doc.sources[0].data();
     let mut bytes = Vec::with_capacity(base.len() + revision.update.len());
     bytes.extend_from_slice(base);
@@ -536,6 +540,22 @@ fn signed_bytes(mut doc: EditDoc, options: &Options<'_>) -> Result<(String, Vec<
     Ok((name, bytes))
 }
 
+// The provider (including any PIN request) stays on the caller's thread.
+// Only data I/O runs concurrently. Join it even if signing or read-back
+// failed, before the temporary file can be published or removed.
+fn alongside_io<T>(bytes: usize, disk: impl FnOnce() -> std::io::Result<()> + Send, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    if bytes < 1 << 20 {
+        disk().map_err(io)?;
+        return work();
+    }
+    reader_core::par::scope(|scope| {
+        let task = scope.spawn(disk);
+        let result = work();
+        task.join().map_err(|_| io(std::io::Error::other("signed copy I/O interrupted")))?.map_err(io)?;
+        result
+    })
+}
+
 /// Publish only a new file. A failed signing operation, timestamp or read-back
 /// leaves no partial output and never replaces an existing document.
 pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<(String, u64)> {
@@ -546,24 +566,30 @@ pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<
     let result = (|| {
         let (name, end) = if options.long_term.is_some() {
             let (name, bytes) = signed_bytes(doc, &options)?;
-            file.write_all(&bytes).map_err(io)?;
+            file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(io)?;
             (name, bytes.len() as u64)
         } else {
-            let (name, revision, _) = prepare(&mut doc, &options)?;
-            let base = doc.sources[0].data();
-            for chunk in base.chunks(1 << 20) {
-                file.write_all(chunk).map_err(io)?;
-                doc.sources[0].release(chunk);
-            }
+            let (name, mut revision) = prepare(&mut doc, &options)?;
+            let source = doc.source(0);
+            let base = source.data();
+            alongside_io(
+                base.len(),
+                || {
+                    for chunk in base.chunks(1 << 20) {
+                        file.write_all(chunk)?;
+                        source.release(chunk);
+                    }
+                    Ok(())
+                },
+                || seal(&doc, &mut revision, &options),
+            )?;
             file.write_all(&revision.update).map_err(io)?;
             let end = (base.len() + revision.update.len()) as u64;
             // A mapped input may change during hardware authorization. Verify
             // the saved copy, not a second reading of the mapped source.
-            doc.check_written(&tmp, Some(base.len() as u64), None)?;
-            verify::check_copy(&tmp, &name, end, &options)?;
+            alongside_io(base.len(), || file.sync_all(), || verify::check_copy(&tmp, &doc, &name, end, &options))?;
             (name, end)
         };
-        file.sync_all().map_err(io)?;
         drop(file);
         durable::publish_new(&tmp, path).map_err(io)?;
         Ok((name, end))

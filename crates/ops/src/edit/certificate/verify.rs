@@ -102,8 +102,12 @@ pub fn verify(doc: &EditDoc, trust: &Trust) -> Result<Vec<SignatureReport>> {
     Ok(reports)
 }
 
-pub(super) fn check_copy(path: &Path, field: &str, length: u64, options: &Options<'_>) -> Result<()> {
+pub(super) fn check_copy(path: &Path, original: &EditDoc, field: &str, length: u64, options: &Options<'_>) -> Result<()> {
     let doc = open_for_verification(Arc::new(Bytes::open(path)?), None)?;
+    let last = crate::pdf::Source::check_parsed(&doc.sources[0].pdf, original.expected_pages()).map_err(invalid)?;
+    if last < original.source(0).data().len() as u64 {
+        return Err(invalid("the signed copy is missing its incremental cross-reference data"));
+    }
     check_new(&doc, field, length, options)
 }
 

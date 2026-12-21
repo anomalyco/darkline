@@ -206,7 +206,10 @@ impl Test for Signatures {
             PickPem => m.provider = Provider::Pem,
             Local => m.provider = Provider::Local,
             WrongPassword => m.bad_password = true,
-            Certify(level) => m.certify = Some(level),
+            Certify(level) => {
+                m.failed = false;
+                m.certify = Some(level);
+            }
             Unlock => m.bad_password = false,
             Reason => m.reason = true,
             ToggleTimestamp => {

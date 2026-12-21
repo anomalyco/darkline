@@ -96,6 +96,20 @@ fn attribute(oid: Oid, value: Any) -> der::Result<Attribute> {
 }
 
 impl Identity {
+    /// Reserve once, before asking a device to sign. The leaf bounds the
+    /// issuer/serial and the RSA signature separately. The remaining CMS
+    /// headers, SHA-2 attributes and EC signatures fit in the extra 2 KiB.
+    pub fn detached_capacity(&self, timestamp: bool) -> Result<usize> {
+        const MAX_CHAIN: usize = 32 << 10;
+        let leaf = usize::try_from(self.cert.encoded_len()?)?;
+        let mut size = leaf.saturating_mul(3).saturating_add(2048);
+        for cert in &self.chain {
+            size = size.saturating_add(usize::try_from(cert.encoded_len()?)?);
+        }
+        // Keep the full response limit for the optional RFC 3161 token.
+        Ok(size.min(MAX_CHAIN).next_multiple_of(1024) + if timestamp { 128 << 10 } else { 0 })
+    }
+
     /// Detached CAdES for the two PDF byte ranges. PAdES puts signing time in /M only.
     pub fn detached(
         &self,

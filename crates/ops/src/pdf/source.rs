@@ -112,7 +112,13 @@ impl Source {
     pub fn check(bytes: Arc<Bytes>, password: Option<&str>, pages: Option<usize>) -> std::result::Result<u64, String> {
         let data: PdfData = bytes.clone().into();
         let pdf = Pdf::new_with_password(data, password.unwrap_or("")).map_err(|e| format!("doesn't read back ({e:?})"))?;
-        let b = bytes.as_ref().as_ref();
+        Self::check_parsed(&pdf, pages)
+    }
+
+    /// Signing already opens the output to verify its CMS. Check the same
+    /// parsed file rather than reading and opening the saved revision twice.
+    pub(crate) fn check_parsed(pdf: &Pdf, pages: Option<usize>) -> std::result::Result<u64, String> {
+        let b = pdf.data().as_ref();
         let decode = |n: u32, g: u16| pdf.xref().get::<Stream<'_>>(Self::oid(n, g)).and_then(|s| s.decoded().ok().map(|d| d.into_owned()));
         if !b.trim_ascii_end().ends_with(b"%%EOF") {
             return Err("doesn't end with %%EOF".into());

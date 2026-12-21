@@ -1067,26 +1067,29 @@ impl EditDoc {
 
     /// Read back what a save wrote, before it replaces anything: the cross-reference data parses
     /// (an update's is the one at the end), and it gives the pages this document has.
-    pub(crate) fn check_written(&self, file: &Path, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
+    fn check_written(&self, file: &Path, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
         self.check_bytes(Arc::new(crate::util::Bytes::open(file)?), appended_to, password)
     }
 
-    fn check_bytes(&self, bytes: Arc<crate::util::Bytes>, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
-        let bad = |why: String| Error::new(ErrorKind::Io, format!("not saved: the written file {why}"));
+    pub(crate) fn expected_pages(&self) -> Option<usize> {
         // With the page list unchanged, the pages the engine reads too: one that isn't an object of
         // its own, or is listed twice, isn't in `page_count`, and a save that would drop it is
         // refused.
         let unlisted = if self.st.pages.is_none() && self.sources.len() == 1 { self.sources[0].engine_pages().saturating_sub(self.source_pages(0).len()) } else { 0 };
         // A document made from nothing (images, a scan, blank pages) has no source to count its
         // pages from: the page tree the edits built is what must read back with them.
-        let pages = if self.st.root.is_some() {
+        if self.st.root.is_some() {
             Some(self.page_count())
         } else if !self.sources.is_empty() {
             Some(self.page_count() + unlisted)
         } else {
             None
-        };
-        let last = Source::check(bytes, password, pages).map_err(bad)?;
+        }
+    }
+
+    fn check_bytes(&self, bytes: Arc<crate::util::Bytes>, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
+        let bad = |why: String| Error::new(ErrorKind::Io, format!("not saved: the written file {why}"));
+        let last = Source::check(bytes, password, self.expected_pages()).map_err(bad)?;
         if appended_to.is_some_and(|len| last < len) {
             return Err(bad("ends without the update's cross-reference data".into()));
         }
