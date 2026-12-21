@@ -127,6 +127,19 @@ pub struct FieldChange {
     pub options: Option<Vec<(String, String)>>,
 }
 
+impl FieldChange {
+    // A successful write_value checked the field kind. A formatted appearance can
+    // accompany that value; an appearance alone can redraw even a signature widget.
+    pub(crate) fn is_fill(&self) -> bool {
+        matches!(self, Self {
+            field: _, value: Some(_), formatted: _,
+            display: None, readonly: None, required: None,
+            text_color: None, fill_color: None, stroke_color: None, text_size: None,
+            caption: None, options: None,
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Widget {
     pub annot: Ref,
@@ -1178,6 +1191,25 @@ pub fn certification(d: &EditDoc) -> Option<u8> {
     Some(p.clamp(1.0, 3.0) as u8)
 }
 
+// A script can calculate fields other than the one being filled. Only rely
+// on the certification level alone when there are no additional restrictions
+// (a signature field's /Lock or another transform such as /FieldMDP).
+pub(crate) fn only_doc_mdp(d: &EditDoc) -> bool {
+    let Some(Obj::Dict(perms)) = d.catalog().and_then(|c| d.dget(&c, b"Perms")) else { return false };
+    let Some(Obj::Dict(cert)) = d.dget(&perms, b"DocMDP") else { return false };
+    let Some(Obj::Array(refs)) = d.dget(&cert, b"Reference") else { return false };
+    if refs.len() != 1 {
+        return false;
+    }
+    for f in fields(d).iter().filter(|f| f.kind == Kind::Signature) {
+        let Some(Obj::Dict(value)) = inherited(d, f.field, b"V") else { continue };
+        if inherited(d, f.field, b"Lock").is_some() || (value.has(b"Reference") && value != cert) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether `sig` looks like a real signature: a `/ByteRange` of four non-negative integers whose
 /// two ranges are non-empty and do not overlap, and a `/Contents` string with at least one
 /// non-zero byte (hex strings are zero-padded, so unsigned placeholders are all zero).
@@ -1233,7 +1265,7 @@ pub fn set(d: &mut EditDoc, values: &[(Ref, Value)]) -> Result<()> {
     }
     if let Some(p) = cat.get(b"Perms").cloned() {
         let mut perms = d.resolve(&p).as_dict().cloned().unwrap_or_default();
-        let had = perms.remove(b"UR3").is_some() | perms.remove(b"UR").is_some();
+        let had = strip_usage_rights(&mut perms);
         match (had, perms.0.is_empty(), p) {
             (false, _, _) => {}
             (true, true, _) => {
@@ -1247,6 +1279,10 @@ pub fn set(d: &mut EditDoc, values: &[(Ref, Value)]) -> Result<()> {
         d.set(cat_ref, Obj::Dict(cat));
     }
     Ok(())
+}
+
+pub(crate) fn strip_usage_rights(perms: &mut Dict) -> bool {
+    perms.remove(b"UR3").is_some() | perms.remove(b"UR").is_some()
 }
 
 /// Whether a field above `r` carries `key`: then a cleared value must be written empty here,

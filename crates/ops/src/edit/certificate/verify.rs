@@ -10,7 +10,7 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 mod changes;
 pub use changes::{Changes, FieldLock};
 
-#[derive(Clone, serde::Serialize, schemars::JsonSchema)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct SignatureReport {
     pub field: String,
     pub document_timestamp: bool,

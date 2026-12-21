@@ -1,6 +1,8 @@
 //! Show both versions as read-only page images. The signed version never runs
 //! scripts, follows links, enters history or becomes a target for Save.
-use super::{Outcome, Problem, back, snapshot};
+#[cfg(any(feature = "fs", not(target_arch = "wasm32")))]
+use super::snapshot;
+use super::{Outcome, Problem, back};
 use crate::{app::App, chrome};
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_i18n::t;
@@ -16,6 +18,26 @@ pub(super) struct Page {
     pictures: [Option<Pixels>; 2],
 }
 
+#[cfg(all(not(feature = "fs"), target_arch = "wasm32"))]
+pub(super) fn open(s: &mut App) {
+    let Some(tab) = s.tab() else { return };
+    let page = tab.view.current_page(s.viewport);
+    let path = tab.path.clone();
+    let Some(st) = &mut s.signatures.state else { return };
+    let Some(index) = st.selected else { return };
+    st.inspect(path, super::Inspection::Revision { index, page });
+}
+
+#[cfg(all(not(feature = "fs"), target_arch = "wasm32"))]
+pub(super) fn show(st: &mut super::State, bytes: Vec<u8>, password: Option<Zeroizing<String>>, page: usize) {
+    let current = st.doc.clone();
+    st.work(move || {
+        let signed = Document::from_bytes(bytes, password.as_ref().map(|p| p.as_str())).map_err(|_| Problem::Preview)?;
+        render(signed, &current, page)
+    });
+}
+
+#[cfg(any(feature = "fs", not(target_arch = "wasm32")))]
 pub(super) fn open(s: &mut App) {
     let Some(tab) = s.tab() else { return };
     let page = tab.view.current_page(s.viewport);

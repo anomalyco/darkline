@@ -3,20 +3,27 @@
 use crate::{app::App, chrome, edit, files};
 use reader_core::Document;
 use reader_i18n::t;
-use reader_ops::edit::{
-    self as ops,
-    certificate::{self, Identity, Options, Placement, SignatureReport, Trust},
-};
+use reader_ops::edit::certificate::{self, SignatureReport};
+#[cfg(not(target_arch = "wasm32"))]
+use reader_ops::edit::certificate::{Identity, Options, Placement, Trust};
 use rune::{El, FileDialogOptions, FileHandle, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, TextInput};
+#[cfg(target_arch = "wasm32")]
+use serde_json::json;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{path::Path, sync::Mutex};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         mpsc::{self, Receiver},
     },
 };
 use zeroize::{Zeroize, Zeroizing};
+
+#[cfg(target_arch = "wasm32")]
+#[path = "sign_bridge.rs"]
+mod bridge;
 
 // Share the native inspection screens, including the read-only signed revision.
 #[path = "signatures/preview.rs"]
@@ -36,9 +43,13 @@ struct State {
     revision: u64,
     doc: Document,
     session: Arc<()>,
+    #[cfg(target_arch = "wasm32")]
+    worker: bridge::Session,
     signing: bool,
     reports: Vec<SignatureReport>,
     root: Option<PathBuf>,
+    #[cfg(target_arch = "wasm32")]
+    root_bytes: Option<Arc<Zeroizing<Vec<u8>>>>,
     selected: Option<usize>,
     certificate: bool,
     copied: Option<&'static str>,
@@ -83,6 +94,7 @@ struct Choice {
     label: String,
     issuer: String,
     fingerprint: String,
+    #[cfg(not(target_arch = "wasm32"))]
     key: Arc<Mutex<Identity>>,
 }
 
@@ -100,12 +112,28 @@ enum Input {
 }
 
 enum Outcome {
-    Reports(Vec<SignatureReport>, Option<PathBuf>),
+    Reports(Vec<SignatureReport>, Option<Picked>),
+    #[cfg(target_arch = "wasm32")]
+    Revision {
+        bytes: Vec<u8>,
+        password: Option<Zeroizing<String>>,
+        page: usize,
+    },
     Page(preview::Page),
     Picked(Input, Picked),
-    Loaded { choices: Vec<Choice>, fields: Vec<String>, can_certify: bool },
+    Loaded {
+        choices: Vec<Choice>,
+        fields: Vec<String>,
+        can_certify: bool,
+    },
     Signed(FileHandle, Vec<u8>),
     Failure(String),
+}
+
+#[cfg(target_arch = "wasm32")]
+enum Inspection {
+    Verify(Option<Picked>),
+    Revision { index: usize, page: usize },
 }
 
 #[derive(Clone, Copy)]
@@ -124,6 +152,62 @@ impl State {
 
     fn selected(&self) -> Option<&SignatureReport> {
         self.reports.get(self.selected?)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn request(&mut self, job: impl AsyncFnOnce(u32) -> Result<Outcome, Problem> + 'static) {
+        if self.job.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.job = Some(rx);
+        self.problem = None;
+        // Only the dialog owns the worker. Closing it cancels even an in-flight request.
+        let id = self.worker.id();
+        let session = Arc::downgrade(&self.session);
+        wasm_bindgen_futures::spawn_local(async move {
+            if session.upgrade().is_none() {
+                return;
+            }
+            let result = job(id).await;
+            if session.upgrade().is_some() && tx.send(result).is_ok() {
+                crate::boot::wake();
+            }
+        });
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn inspect(&mut self, path: PathBuf, op: Inspection) {
+        let doc = self.doc.clone();
+        let (meta, root) = match &op {
+            Inspection::Verify(file) => (json!({"op": "verify"}), file.as_ref().map(|f| f.bytes.clone())),
+            Inspection::Revision { index, .. } => (json!({"op": "revision", "index": index}), self.root_bytes.clone()),
+        };
+        self.request(async move |id| {
+            let source = doc.engine_file();
+            let held;
+            let pdf = match source.as_ref() {
+                Some(pdf) => pdf.data().as_ref(),
+                None => {
+                    // After Save the viewer can still display an overlay for Undo.
+                    // The browser file table owns the exact saved revision.
+                    held = files::read(&path).map_err(|_| Problem::Read)?;
+                    &held
+                }
+            };
+            let password = edit::document::password(&path).map(Zeroizing::new);
+            let secret = password.as_ref().map_or(&[][..], |p| p.as_bytes());
+            let data = root.as_ref().map_or(&[][..], |b| b.as_slice());
+            let bytes = bridge::request(id, meta, pdf, data, &[], secret).await.map_err(|e| match e.as_str() {
+                "root" => Problem::Root,
+                _ if matches!(op, Inspection::Revision { .. }) => Problem::Preview,
+                _ => Problem::Read,
+            })?;
+            match op {
+                Inspection::Verify(file) => Ok(Outcome::Reports(serde_json::from_slice(&bytes).map_err(|_| Problem::Read)?, file)),
+                Inspection::Revision { page, .. } => Ok(Outcome::Revision { bytes, password, page }),
+            }
+        });
     }
 
     fn work(&mut self, job: impl FnOnce() -> Result<Outcome, Problem> + Send + 'static) {
@@ -184,9 +268,13 @@ fn begin(s: &mut App, signing: bool) {
         revision: tab.edit.rev(),
         doc,
         session: Arc::new(()),
+        #[cfg(target_arch = "wasm32")]
+        worker: bridge::Session::new(),
         signing,
         reports: Vec::new(),
         root: None,
+        #[cfg(target_arch = "wasm32")]
+        root_bytes: None,
         selected: None,
         certificate: false,
         copied: None,
@@ -218,8 +306,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     match result {
         Ok(Outcome::Reports(reports, root)) => {
             st.reports = reports;
-            st.root = root;
+            #[cfg(target_arch = "wasm32")]
+            {
+                st.root_bytes = root.as_ref().map(|file| file.bytes.clone());
+            }
+            st.root = root.map(|file| PathBuf::from(file.name));
         }
+        #[cfg(target_arch = "wasm32")]
+        Ok(Outcome::Revision { bytes, password, page }) => preview::show(st, bytes, password, page),
         Ok(Outcome::Page(rendered)) => {
             st.preview = Some(rendered);
             s.signatures.zoom.reset();
@@ -258,10 +352,14 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-fn snapshot(doc: &Document, path: &Path) -> Result<ops::EditDoc, Problem> {
+#[cfg(not(target_arch = "wasm32"))]
+fn snapshot(doc: &Document, path: &Path) -> Result<reader_ops::edit::EditDoc, Problem> {
     let password = edit::document::password(path).map(Zeroizing::new);
-    let pdf = doc.engine_file().ok_or(Problem::Read)?;
-    ops::open_engine(pdf, password.as_ref().map(|pw| pw.as_str()), None).map_err(|_| Problem::Read)
+    let Some(pdf) = doc.engine_file() else {
+        let bytes = files::bytes(path).map_err(|_| Problem::Read)?;
+        return reader_ops::edit::open(Arc::new(bytes), password.as_deref().map(String::as_str), None).map_err(|_| Problem::Read);
+    };
+    reader_ops::edit::open_engine(pdf, password.as_ref().map(|pw| pw.as_str()), None).map_err(|_| Problem::Read)
 }
 
 fn check_with(s: &mut App, root: Option<Picked>) {
@@ -270,15 +368,19 @@ fn check_with(s: &mut App, root: Option<Picked>) {
     }
     let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
     let Some(st) = &mut s.signatures.state else { return };
+    #[cfg(target_arch = "wasm32")]
+    st.inspect(path, Inspection::Verify(root));
+    #[cfg(not(target_arch = "wasm32"))]
     let doc = st.doc.clone();
+    #[cfg(not(target_arch = "wasm32"))]
     st.work(move || {
-        let (trust, name) = match root {
-            Some(file) => (Trust::from_der(&file.bytes).map_err(|_| Problem::Root)?, Some(PathBuf::from(file.name))),
-            None => (Trust::default(), None),
+        let trust = match &root {
+            Some(file) => Trust::from_der(&file.bytes).map_err(|_| Problem::Root)?,
+            None => Trust::default(),
         };
         let pdf = snapshot(&doc, &path)?;
         let reports = certificate::verify(&pdf, &trust).map_err(|_| Problem::Read)?;
-        Ok(Outcome::Reports(reports, name))
+        Ok(Outcome::Reports(reports, root))
     });
 }
 
@@ -337,7 +439,9 @@ fn pick(s: &mut App, tx: &mut Tx, kind: Input) {
         s.signatures.form.error = None;
         let finish = move |read: std::io::Result<Vec<u8>>| {
             let outcome = match read.map(Zeroizing::new) {
-                Ok(bytes) if bytes.len() <= LIMIT => Ok(Outcome::Picked(kind, Picked { name, bytes: Arc::new(bytes) })),
+                Ok(bytes) if !bytes.is_empty() && bytes.len() <= LIMIT => {
+                    Ok(Outcome::Picked(kind, Picked { name, bytes: Arc::new(bytes) }))
+                }
                 _ if matches!(kind, Input::Root) => Err(Problem::Root),
                 _ => Ok(Outcome::Failure(t::cert_open_failed().into())),
             };
@@ -351,6 +455,65 @@ fn pick(s: &mut App, tx: &mut Tx, kind: Input) {
     });
 }
 
+#[cfg(target_arch = "wasm32")]
+async fn signing_request(
+    id: u32,
+    doc: &reader_ops::edit::EditDoc,
+    meta: serde_json::Value,
+    data: &[u8],
+    key: &[u8],
+    secret: &[u8],
+) -> Result<Vec<u8>, String> {
+    let pdf = certificate::browser_input(doc).map_err(t::cert_failure)?;
+    bridge::request(id, meta, &pdf, data, key, secret).await.map_err(|error| match error.as_str() {
+        "no_identities" => t::cert_no_eligible().into(),
+        "credentials" => t::cert_open_failed().into(),
+        "read" => t::cert_failure(t::open_unreadable()),
+        _ => t::cert_failure(error),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn loaded(bytes: &[u8]) -> Result<Outcome, Problem> {
+    #[derive(serde::Deserialize)]
+    struct Certificate {
+        name: String,
+        issuer: String,
+        expires: String,
+        fingerprint: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Loaded {
+        choices: Vec<Certificate>,
+        fields: Vec<String>,
+        can_certify: bool,
+    }
+
+    let Loaded { choices, fields, can_certify } = serde_json::from_slice(bytes).map_err(|_| Problem::Read)?;
+    if choices.is_empty() {
+        return Ok(Outcome::Failure(t::cert_no_eligible().into()));
+    }
+    let choices = choices
+        .into_iter()
+        .map(|id| Choice {
+            label: format!("{} · {:.12}", id.name, id.fingerprint),
+            issuer: t::cert_issuer(id.issuer, edit::document::day_text(&id.expires)),
+            fingerprint: id.fingerprint,
+        })
+        .collect();
+    Ok(Outcome::Loaded { choices, fields, can_certify })
+}
+
+fn signing_document(s: &App) -> Result<reader_ops::edit::EditDoc, String> {
+    let tab = s.tab().ok_or_else(|| t::open_unreadable().to_owned())?;
+    if !tab.edit.dirty() && tab.doc.as_ref().is_some_and(|doc| doc.engine_file().is_none()) {
+        let bytes = files::bytes(&tab.path).map_err(t::cert_failure)?;
+        return reader_ops::edit::open(Arc::new(bytes), None, None).map_err(t::cert_failure);
+    }
+    tab.edit.editor.as_ref().map(|ed| ed.doc.clone()).ok_or_else(|| t::open_unreadable().to_owned())
+}
+
 fn load(s: &mut App, tx: &mut Tx) {
     if !active(s) {
         return;
@@ -359,13 +522,29 @@ fn load(s: &mut App, tx: &mut Tx) {
     let Some(file) = &s.signatures.form.file else {
         return pick(s, tx, if pem { Input::Certificates } else { Input::Archive });
     };
-    let Some(doc) = s.tab().and_then(|t| t.edit.editor.as_ref()).map(|ed| ed.doc.clone()) else { return };
+    let doc = match signing_document(s) {
+        Ok(doc) => doc,
+        Err(error) => {
+            s.signatures.form.error = Some(error);
+            return;
+        }
+    };
     let bytes = file.bytes.clone();
     let form = &mut s.signatures.form;
     let Some(st) = &mut s.signatures.state else { return };
     let key = form.key.as_ref().map(|f| f.bytes.clone());
     let password = Zeroizing::new(form.secret.text.clone());
     form.error = None;
+    #[cfg(target_arch = "wasm32")]
+    st.request(async move |id| {
+        let meta = json!({"op": "load", "pem": pem});
+        let key = key.as_ref().map_or(&[][..], |b| b.as_slice());
+        match signing_request(id, &doc, meta, &bytes, key, password.as_bytes()).await {
+            Ok(result) => loaded(&result),
+            Err(message) => Ok(Outcome::Failure(message)),
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
     st.work(move || {
         let ids = if pem {
             Identity::from_pem(&bytes, key.as_ref().map(|b| b.as_slice()), &password)
@@ -412,28 +591,51 @@ fn save(s: &mut App, tx: &mut Tx) {
                 return;
             }
         };
-        let Some(doc) = s.tab().and_then(|t| t.edit.editor.as_ref()).map(|ed| ed.doc.clone()) else { return };
+        let doc = match signing_document(s) {
+            Ok(doc) => doc,
+            Err(error) => {
+                s.signatures.form.error = Some(error);
+                return;
+            }
+        };
         let Some(st) = &mut s.signatures.state else { return };
         let form = &mut s.signatures.form;
         let Some(choice) = form.choices.get(form.identity) else { return };
+        #[cfg(target_arch = "wasm32")]
+        let fingerprint = choice.fingerprint.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let key = choice.key.clone();
-        let placement = match form.field.checked_sub(1) {
-            Some(i) => Placement::Field(form.fields[i].clone()),
-            None => Placement::Invisible,
-        };
-        let show_details = form.field > 0 && form.details;
+        let field = form.field.checked_sub(1).map(|i| form.fields[i].clone());
+        let show_details = field.is_some() && form.details;
         let certify = form.certify;
         let reason = form.reason.text.clone();
         let location = form.location.text.clone();
         form.error = None;
         form.menu = None;
+        #[cfg(target_arch = "wasm32")]
+        st.request(async move |id| {
+            let meta = json!({
+                "op": "sign",
+                "fingerprint": fingerprint,
+                "field": field,
+                "details": show_details,
+                "certify": certify,
+                "reason": reason,
+                "location": location,
+            });
+            Ok(match signing_request(id, &doc, meta, &[], &[], &[]).await {
+                Ok(bytes) => Outcome::Signed(target, bytes),
+                Err(message) => Outcome::Failure(message),
+            })
+        });
+        #[cfg(not(target_arch = "wasm32"))]
         st.work(move || {
             let identity = key.lock().map_err(|_| Problem::Read)?;
             let options = Options {
                 identity: &identity,
                 pin: None,
                 timestamp: None,
-                placement,
+                placement: field.map_or(Placement::Invisible, Placement::Field),
                 appearance: None,
                 reason: &reason,
                 location: &location,
@@ -640,6 +842,11 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
             Button::new(t::back())
                 .variant(ButtonVariant::Ghost)
                 .on_press(|s: &mut App| {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(st) = &mut s.signatures.state {
+                        // Going back discards the unlocked identities before choosing another file.
+                        st.worker = bridge::Session::new();
+                    }
                     s.signatures.form = Form::default();
                 })
                 .build(k)

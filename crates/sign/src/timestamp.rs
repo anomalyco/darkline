@@ -1,6 +1,6 @@
 //! RFC 3161 / RFC 5816. A successful HTTP request alone says nothing about what
 //! was stamped or by whom. Authenticate the entire response before embedding it.
-use super::{Oid, Result, Timestamp, detached::*};
+use super::{Oid, Result, Timestamp, detached::*, validation::Evidence};
 use cms::{
     cert::CertificateChoices,
     content_info::ContentInfo,
@@ -135,7 +135,7 @@ impl Timestamp for TimestampServer {
             return Err("the server rejected the timestamp request".into());
         }
         let token = response.token.ok_or("missing timestamp token")?;
-        verify(&token, Expected::Request(&query), self.root.as_ref())?;
+        verify(&token, Expected::Request(&query), self.root.as_ref(), Evidence::default())?;
         Ok(token)
     }
 }
@@ -299,11 +299,17 @@ pub(crate) fn verify_signature_timestamp(
     token: &ContentInfo,
     signature: &[u8],
     root: Option<&CertificateDer<'_>>,
-) -> Result<(UnixTime, String)> {
-    verify(token, Expected::Signature(signature), root)
+    evidence: Evidence<'_>,
+) -> Result<(UnixTime, String, bool)> {
+    verify(token, Expected::Signature(signature), root, evidence)
 }
 
-fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&CertificateDer<'_>>) -> Result<(UnixTime, String)> {
+fn verify(
+    token: &ContentInfo,
+    expected: Expected<'_>,
+    root: Option<&CertificateDer<'_>>,
+    evidence: Evidence<'_>,
+) -> Result<(UnixTime, String, bool)> {
     let data = signed_data(token)?;
     let content = &data.encap_content_info;
     if content.econtent_type != TST_INFO || data.signer_infos.0.len() != 1 {
@@ -356,6 +362,7 @@ fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&Certificate
         leaf = Some((der, tbs.subject()));
     }
     let (leaf, subject) = leaf.ok_or("timestamp signing certificate not found")?;
+    evidence.extend_chain(&mut chain);
     let cert = webpki::EndEntityCert::try_from(&leaf)?;
     let anchor = root.map(webpki::anchor_from_trusted_cert).transpose()?;
     // An old timestamp can outlive the TSA certificate. For a live response also
@@ -370,8 +377,13 @@ fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&Certificate
                 webpki::KeyUsage::required_if_present(TIME_STAMPING.as_bytes()),
                 None,
                 None,
-            )
-            .map(drop)
+            )?;
+            // Missing coverage prevents LT; a verified revocation invalidates the timestamp itself.
+            match evidence.check_revocation(&cert, roots, &chain, at, &TIME_STAMPING) {
+                Ok(()) => Ok(true),
+                Err(webpki::Error::CertRevoked) => Err(webpki::Error::CertRevoked),
+                Err(_) => Ok(false),
+            }
         };
         // A saved timestamp carries no server URL. Try the preset's pin on reopen,
         // but never fall back from an explicitly chosen root.
@@ -393,14 +405,14 @@ fn verify(token: &ContentInfo, expected: Expected<'_>, root: Option<&Certificate
     if issued.as_secs() > now.as_secs() + 300 || (live && issued.as_secs() + 300 < now.as_secs()) {
         return Err("timestamp is inconsistent with the system clock".into());
     }
-    check_path(issued)?;
+    let covered = check_path(issued)?;
     if live && now != issued {
         check_path(now)?;
     }
     verify_signature(&cert, signer, &attrs.to_der()?)?;
     // A saved token carries a signer certificate, not the server URL used to fetch it.
     let provider = subject.common_name().ok().flatten().map(String::from).unwrap_or_else(|| subject.to_string());
-    Ok((issued, provider))
+    Ok((issued, provider, covered))
 }
 
 pub(crate) fn verify_signature(cert: &webpki::EndEntityCert<'_>, signer: &SignerInfo, attrs: &[u8]) -> Result<()> {
@@ -472,7 +484,7 @@ pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Tru
         if padding.iter().any(|&byte| byte != 0) {
             return Err("unexpected data after timestamp".into());
         }
-        let (time, provider) = verify(&token, Expected::Document(parts), trust.timestamp.as_ref())?;
+        let (time, provider, _) = verify(&token, Expected::Document(parts), trust.timestamp.as_ref(), trust.evidence())?;
         let date = der::DateTime::from_unix_duration(Duration::from_secs(time.as_secs()))?;
         Ok((date.to_string(), provider))
     })();

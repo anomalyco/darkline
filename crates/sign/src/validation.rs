@@ -2,14 +2,15 @@
 //! being present in a DSS does not make it a trust anchor.
 use super::{
     Certificate, Oid, Result, TimestampServer, issued_by,
-    timestamp::{require, signed_data},
+    timestamp::{require, signed_data, verify_signature_timestamp},
 };
 use cms::{cert::CertificateChoices, content_info::ContentInfo, signed_data::SignerIdentifier};
-use der::{Decode, Encode};
+use der::{AnyRef, Decode, Encode};
+use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime};
 use sha1::{Digest, Sha1};
 use x509_cert::{
-    crl::CertificateList,
     ext::pkix::{KeyUsage, SubjectKeyIdentifier},
+    time::Time,
 };
 
 const STAMP: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.14");
@@ -52,87 +53,141 @@ fn collect(token: &ContentInfo, certs: &mut Vec<Certificate>) -> Result<Certific
     leaf.ok_or_else(|| "missing signing certificate".into())
 }
 
+/// The same offline evidence can serve several signatures, each at its own
+/// authenticated time. Only caller-supplied trust stores provide anchors.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Evidence<'a> {
+    pub intermediates: &'a [CertificateDer<'static>],
+    pub crls: &'a [Vec<u8>],
+}
+
+impl Evidence<'_> {
+    pub fn extend_chain(&self, chain: &mut Vec<CertificateDer<'static>>) {
+        for cert in self.intermediates {
+            if !chain.contains(cert) {
+                chain.push(cert.clone());
+            }
+        }
+    }
+
+    pub fn check_revocation(
+        &self,
+        end: &webpki::EndEntityCert<'_>,
+        anchors: &[TrustAnchor<'_>],
+        chain: &[CertificateDer<'_>],
+        at: UnixTime,
+        usage: &'static Oid,
+    ) -> std::result::Result<(), webpki::Error> {
+        let lists: Vec<webpki::CertRevocationList<'_>> = self.crls.iter().filter_map(|raw| current_crl(raw, at)).collect();
+        let mut refs = lists.iter().collect::<Vec<_>>();
+        let mut result = Err(webpki::Error::UnknownRevocationStatus);
+        // webpki uses the first authoritative list per certificate. Give overlapping
+        // lists a turn first so an earlier one cannot mask a revocation. Leave
+        // distribution point matching and the entire chain check to webpki.
+        for i in 0..lists.len() {
+            if i != 0 && !lists[..i].iter().any(|list| list.issuer() == lists[i].issuer()) {
+                continue;
+            }
+            refs.swap(0, i);
+            let options = webpki::RevocationOptionsBuilder::new(&refs)
+                .map_err(|_| webpki::Error::UnknownRevocationStatus)?
+                .with_expiration_policy(webpki::ExpirationPolicy::Enforce)
+                .build();
+            let checked = end
+                .verify_for_usage(
+                    webpki::ALL_VERIFICATION_ALGS,
+                    anchors,
+                    chain,
+                    at,
+                    webpki::KeyUsage::required_if_present(usage.as_bytes()),
+                    Some(options),
+                    None,
+                )
+                .map(drop);
+            refs.swap(0, i);
+            if matches!(checked, Err(webpki::Error::CertRevoked)) {
+                return checked;
+            }
+            if i == 0 || checked.is_err() {
+                result = checked;
+            }
+        }
+        result
+    }
+}
+
+fn current_crl(raw: &[u8], at: UnixTime) -> Option<webpki::CertRevocationList<'_>> {
+    let crl = webpki::BorrowedCertRevocationList::from_der(raw).ok()?;
+    // webpki enforces nextUpdate only after choosing a list, and does not
+    // expose thisUpdate. Read just the v2 header, not all revoked entries.
+    let list = AnyRef::from_der(raw).ok()?.decode_as::<Vec<AnyRef<'_>>>().ok()?;
+    let fields = list.first()?.decode_as::<Vec<AnyRef<'_>>>().ok()?;
+    let [_, _, _, this, next, ..] = fields.as_slice() else { return None };
+    let start = this.decode_as::<Time>().ok()?.to_unix_duration().as_secs();
+    let end = next.decode_as::<Time>().ok()?.to_unix_duration().as_secs();
+    (start..end).contains(&at.as_secs()).then(|| crl.into())
+}
+
 /// Only a complete issuer path with fresh, signed status evidence can be
 /// archived. A local self-signed test identity cannot supply that evidence.
 pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], server: &TimestampServer) -> Result<Vec<Vec<u8>>> {
-    check_evidence(&ContentInfo::from_der(cms)?, crls, server.root.as_ref(), crate::now().duration_since(std::time::UNIX_EPOCH)?)
-}
-
-pub(super) fn check_evidence(
-    token: &ContentInfo,
-    crls: &[Vec<u8>],
-    root: Option<&rustls_pki_types::CertificateDer<'_>>,
-    now: std::time::Duration,
-) -> Result<Vec<Vec<u8>>> {
     check_crls(crls)?;
-    let data = signed_data(token)?;
-    let attrs = data.signer_infos.0.get(0).and_then(|s| s.unsigned_attrs.as_ref()).ok_or("missing timestamp")?;
+    let token = ContentInfo::from_der(cms)?;
+    let data = signed_data(&token)?;
+    let info = data.signer_infos.0.get(0).ok_or("missing CMS signer")?;
+    let attrs = info.unsigned_attrs.as_ref().ok_or("missing timestamp")?;
     let timestamp = require(attrs, STAMP)?.decode_as::<ContentInfo>()?;
+    let evidence = Evidence { crls, ..Evidence::default() };
+    let (at, _, covered) = verify_signature_timestamp(&timestamp, info.signature.as_bytes(), server.root.as_ref(), evidence)?;
+    if !covered {
+        return Err("missing current issuer revocation list for the timestamp chain".into());
+    }
+
     let mut certs = Vec::new();
-    let signer = collect(token, &mut certs)?;
-    let tsa = collect(&timestamp, &mut certs)?;
-    if let Some(root) = root {
+    let signer = collect(&token, &mut certs)?;
+    collect(&timestamp, &mut certs)?;
+    if let Some(root) = &server.root {
         let cert = Certificate::from_der(root.as_ref())?;
         if !certs.contains(&cert) {
             certs.push(cert);
         }
     }
-    for mut cert in [signer, tsa] {
-        let mut depth = 0;
-        loop {
-            let tbs = cert.tbs_certificate();
-            if tbs.issuer() == tbs.subject() && depth > 0 {
-                break;
-            }
-            depth += 1;
-            if depth > 12 {
-                return Err("issuer path too long for long-term validation".into());
-            }
-            let issuer = certs
-                .iter()
-                .find(|candidate| issued_by(&cert, candidate).unwrap_or(false))
-                .ok_or("long-term signing needs the complete certificate chains, including the issuing roots")?;
-            let authority = issuer.tbs_certificate();
-            if authority.get_extension::<KeyUsage>()?.is_some_and(|(_, usage)| !usage.crl_sign()) {
-                return Err("issuer is not authorized to sign revocation lists".into());
-            }
-            let mut covered = false;
-            for raw in crls {
-                let list: CertificateList = CertificateList::from_der(raw)?;
-                let info = &list.tbs_cert_list;
-                if &info.issuer != authority.subject() {
-                    continue;
-                }
-                if info.signature != list.signature_algorithm
-                    || info.this_update.to_unix_duration() > now
-                    || info.next_update.is_none_or(|next| next.to_unix_duration() < now)
-                    || info.crl_extensions.iter().flatten().any(|e| e.critical || e.extn_id == Oid::new_unwrap("2.5.29.28"))
-                {
-                    return Err("supply a current, complete issuer revocation list".into());
-                }
-                let spki = authority.subject_public_key_info();
-                let key = spki.subject_public_key.as_bytes().ok_or("invalid issuer key")?;
-                let key_alg = der::Any::encode_from(&spki.algorithm)?;
-                let sig_alg = der::Any::encode_from(&list.signature_algorithm)?;
-                let signature = list.signature.as_bytes().ok_or("invalid revocation list signature")?;
-                let signed = info.to_der()?;
-                if !webpki::ALL_VERIFICATION_ALGS.iter().any(|alg| {
-                    alg.signature_alg_id().as_ref() == sig_alg.value()
-                        && alg.public_key_alg_id().as_ref() == key_alg.value()
-                        && alg.verify_signature(key, &signed, signature).is_ok()
-                }) {
-                    return Err("could not authenticate issuer revocation list".into());
-                }
-                if info.revoked_certificates.iter().flatten().any(|entry| &entry.serial_number == tbs.serial_number()) {
-                    return Err("a certificate in the signing or timestamp chain has been revoked".into());
-                }
-                covered = true;
-            }
-            if !covered {
-                return Err("missing issuer revocation list for the signing or timestamp chain".into());
-            }
-            cert = issuer.clone();
+    // At creation we check coverage of the local identity's chain, not
+    // whether a future reader trusts it. Its root never enters reader trust.
+    let mut child = &signer;
+    let mut chain = Vec::new();
+    let mut root = None;
+    while let Some(issuer) = certs.iter().find(|issuer| issued_by(child, issuer).unwrap_or(false)) {
+        if chain.len() >= 12 {
+            return Err("issuer path too long for long-term validation".into());
+        }
+        let authority = issuer.tbs_certificate();
+        if authority.get_extension::<KeyUsage>()?.is_some_and(|(_, usage)| !usage.crl_sign()) {
+            return Err("issuer is not authorized to sign revocation lists".into());
+        }
+        if super::verify::self_signed(issuer)? {
+            root = Some(webpki::anchor_from_trusted_cert(&CertificateDer::from(issuer.to_der()?))?.to_owned());
+            break;
+        }
+        chain.push(CertificateDer::from(issuer.to_der()?));
+        child = issuer;
+    }
+    let system;
+    let anchors = if let Some(root) = &root {
+        std::slice::from_ref(root)
+    } else {
+        system = super::Trust::new(None, None)?;
+        system.signer_roots().ok_or("missing signer roots")?.0
+    };
+    let der = CertificateDer::from(signer.to_der()?);
+    let end = webpki::EndEntityCert::try_from(&der)?;
+    let mut result = Err(webpki::Error::UnknownIssuer);
+    for usage in super::check_usage(&signer, None)? {
+        result = evidence.check_revocation(&end, anchors, &chain, at, usage);
+        if !matches!(result, Err(webpki::Error::RequiredEkuNotFoundContext(_))) {
+            break;
         }
     }
+    result.map_err(|e| format!("could not verify long-term signer revocation evidence ({e})"))?;
     certs.iter().map(|c| c.to_der().map_err(Into::into)).collect()
 }

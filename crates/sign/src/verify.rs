@@ -41,7 +41,7 @@ impl Trust {
     /// An explicit root replaces the system store. Load once per inspection so
     /// every signature in a document is checked against the same roots.
     pub fn new(signer: Option<&Path>, timestamp: Option<&Path>) -> Result<Self> {
-        let mut trust = if let Some(path) = signer {
+        let trust = if let Some(path) = signer {
             Self::from_der(&std::fs::read(path)?)?
         } else {
             #[cfg(not(target_arch = "wasm32"))]
@@ -54,12 +54,17 @@ impl Trust {
             let roots = Vec::new();
             Self { signer: Some(Roots::System(roots)), ..Self::default() }
         };
+        trust.with_timestamp_root(timestamp)
+    }
+
+    /// A timestamp root is independent of the decision to check signer trust.
+    pub fn with_timestamp_root(mut self, timestamp: Option<&Path>) -> Result<Self> {
         if let Some(path) = timestamp {
             let root = certificate(&std::fs::read(path)?)?.into_owned();
             webpki::anchor_from_trusted_cert(&root)?;
-            trust.timestamp = Some(root);
+            self.timestamp = Some(root);
         }
-        Ok(trust)
+        Ok(self)
     }
 
     /// A signer root provided in memory, as DER or PEM.
@@ -93,7 +98,7 @@ fn certificate(bytes: &[u8]) -> Result<CertificateDer<'_>> {
     Ok(if bytes.first() == Some(&0x30) { CertificateDer::from_slice(bytes) } else { CertificateDer::from_pem_slice(bytes)? })
 }
 
-#[derive(Clone, Serialize, JsonSchema)]
+#[derive(Clone, Serialize, serde::Deserialize, JsonSchema)]
 pub struct CertificateInfo {
     pub subject: String,
     pub common_name: Option<String>,
@@ -103,7 +108,7 @@ pub struct CertificateInfo {
     pub not_after: String,
 }
 
-#[derive(Clone, Serialize, JsonSchema)]
+#[derive(Clone, Serialize, serde::Deserialize, JsonSchema)]
 pub struct Verification {
     pub integrity: String,
     /// Whether the signed content digest differed. Unknown if this check could not run.
@@ -339,15 +344,18 @@ fn check(
 
     // Only a separately authenticated timestamp can replace the signer's claimed time.
     let mut at = None;
+    let evidence = trust.evidence();
+    let mut timestamp_covered = false;
     if let Some(unsigned) = &signer.unsigned_attrs
         && unsigned.iter().any(|a| a.oid == SIGNATURE_TIMESTAMP)
     {
         let stamp = (|| -> Result<_> {
             let token = require(unsigned, SIGNATURE_TIMESTAMP)?.decode_as::<ContentInfo>()?;
-            verify_signature_timestamp(&token, signer.signature.as_bytes(), trust.timestamp.as_ref())
+            verify_signature_timestamp(&token, signer.signature.as_bytes(), trust.timestamp.as_ref(), evidence)
         })();
         match stamp {
-            Ok((when, provider)) => {
+            Ok((when, provider, covered)) => {
+                timestamp_covered = covered;
                 report.timestamp = "valid".into();
                 report.timestamp_time = Some(DateTime::from_unix_duration(Duration::from_secs(when.as_secs()))?.to_string());
                 report.timestamp_provider = Some(provider);
@@ -388,21 +396,10 @@ fn check(
     report.certificate_time_source = Some(source.into());
     report.certificate_valid =
         Some((valid.not_before.to_unix_duration().as_secs()..=valid.not_after.to_unix_duration().as_secs()).contains(&when.as_secs()));
-    let Some(roots) = &trust.signer else { return allowed.map(drop) };
+    let Some((anchors, source)) = trust.signer_roots() else { return allowed.map(drop) };
     report.trust = "untrusted".into();
     let allowed = allowed.inspect_err(|_| report.trust_reason = Some("invalid_usage".into()))?;
-    let (anchors, source) = match roots {
-        Roots::System(anchors) => (anchors.as_slice(), "system_root"),
-        Roots::Explicit(anchor) => (std::slice::from_ref(anchor), "explicit_root"),
-    };
-    for cert in &trust.intermediates {
-        if !chain.contains(cert) {
-            chain.push(cert.clone());
-        }
-    }
-    let lists: Vec<webpki::CertRevocationList<'_>> =
-        trust.crls.iter().filter_map(|bytes| webpki::BorrowedCertRevocationList::from_der(bytes).ok().map(Into::into)).collect();
-    let refs = lists.iter().collect::<Vec<_>>();
+    evidence.extend_chain(&mut chain);
     let mut failure = None;
     for usage in allowed {
         match end.verify_for_usage(
@@ -418,33 +415,13 @@ fn check(
                 report.trust = "trusted".into();
                 report.trust_reason = Some(source.into());
                 if !trust.crls.is_empty() {
-                    report.revocation = "unknown".into();
-                }
-                if let Ok(builder) = webpki::RevocationOptionsBuilder::new(&refs) {
-                    let revocation = builder.with_expiration_policy(webpki::ExpirationPolicy::Enforce).build();
-                    match end.verify_for_usage(
-                        webpki::ALL_VERIFICATION_ALGS,
-                        anchors,
-                        &chain,
-                        trusted_time,
-                        webpki::KeyUsage::required_if_present(usage.as_bytes()),
-                        Some(revocation),
-                        None,
-                    ) {
+                    match evidence.check_revocation(&end, anchors, &chain, trusted_time, usage) {
                         Ok(_) => {
                             report.revocation = "good".into();
-                            report.ltv = cades
-                                && at.is_some()
-                                && super::validation::check_evidence(
-                                    &token,
-                                    &trust.crls,
-                                    trust.timestamp.as_ref(),
-                                    Duration::from_secs(trusted_time.as_secs()),
-                                )
-                                .is_ok();
+                            report.ltv = cades && timestamp_covered;
                         }
                         Err(webpki::Error::CertRevoked) => report.revocation = "revoked".into(),
-                        Err(_) => {}
+                        Err(_) => report.revocation = "unknown".into(),
                     }
                 }
                 return Ok(());
@@ -468,8 +445,21 @@ fn check(
     Ok(())
 }
 
+impl Trust {
+    pub(super) fn evidence(&self) -> super::validation::Evidence<'_> {
+        super::validation::Evidence { intermediates: &self.intermediates, crls: &self.crls }
+    }
+
+    pub(super) fn signer_roots(&self) -> Option<(&[TrustAnchor<'static>], &'static str)> {
+        Some(match self.signer.as_ref()? {
+            Roots::System(anchors) => (anchors.as_slice(), "system_root"),
+            Roots::Explicit(anchor) => (std::slice::from_ref(anchor), "explicit_root"),
+        })
+    }
+}
+
 // A matching subject and issuer alone also occurs during CA key rollover.
-fn self_signed(cert: &Certificate) -> Result<bool> {
+pub(super) fn self_signed(cert: &Certificate) -> Result<bool> {
     let tbs = cert.tbs_certificate();
     if tbs.subject() != tbs.issuer() || tbs.signature() != cert.signature_algorithm() {
         return Ok(false);

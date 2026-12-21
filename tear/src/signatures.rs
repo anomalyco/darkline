@@ -34,7 +34,11 @@ fn form() -> Vec<u8> {
         let y = 150 + i * 60;
         objects.push(format!("<< /Type /Annot /Subtype /Widget /P 3 0 R /FT /Sig /T ({name}) /Rect [10 {y} 210 {}] >>", y + 50));
     }
-    objects.push("<< /Type /Annot /Subtype /Widget /P 3 0 R /FT /Tx /T (Comment) /Rect [10 100 210 130] /DA (/Helv 11 Tf 0 g) >>".into());
+    objects.push(
+        "<< /Type /Annot /Subtype /Widget /P 3 0 R /FT /Tx /T (Comment) /Rect [10 100 210 130] /DA (/Helv 11 Tf 0 g)
+            /AA << /F << /S /JavaScript /JS (event.value = 'Note: ' + event.value;) >>
+                   /V << /S /JavaScript /JS (if (event.value == 'Require') this.getField('Comment').required = true;) >> >> >>".into(),
+    );
     pdf(&objects)
 }
 
@@ -47,6 +51,8 @@ struct Sign {
     trust_fixture: bool,
     archive: bool,
     change: usize,
+    #[serde(default)]
+    edit: usize,
     #[serde(default)]
     reference: usize,
 }
@@ -123,6 +129,7 @@ impl Test for Suite {
                 ("trust_fixture", g::boolean()),
                 ("archive", g::frequency(vec![(15, g::constant(false)), (1, g::constant(true))])),
                 ("change", g::int(0, n as i64 + 1)),
+                ("edit", g::int(0, 3)),
                 ("reference", g::int(0, 3)),
             ]),
         )]
@@ -221,7 +228,7 @@ impl Host for Suite {
         app.copies.push(bytes);
         let latest = &app.copies[n];
         if let Some(level) = model.certification {
-            check_edit(latest, level, sign.change.is_multiple_of(2))?;
+            check_edit(latest, level, sign.edit)?;
         }
         let doc = open(latest)?;
         expect_eq!("certification", forms::certification(&doc), model.certification);
@@ -297,18 +304,30 @@ impl Session {
 
 // Branch from, rather than replace, the live copy. The certification policy
 // governs a form fill from P2, but a new comment only from P3.
-fn check_edit(bytes: &[u8], level: u8, annotate: bool) -> Result<(), Failure> {
+fn check_edit(bytes: &[u8], level: u8, edit: usize) -> Result<(), Failure> {
     let mut doc = open(bytes)?;
-    let op = if annotate {
+    let annotate = edit == 0;
+    let permitted = if annotate {
         let markup = edit::annots::Markup { shape: edit::annots::Shape::Note([260.0, 100.0]), ..Default::default() };
-        Op::AddMarkup { page: 0, markup, id: "review".into(), date: "D:20261220000000Z".into() }
-    } else {
+        ok("annotate", doc.apply(Op::AddMarkup { page: 0, markup, id: "review".into(), date: "D:20261220000000Z".into() }))?;
+        level == 3
+    } else if edit == 1 {
         let field =
             forms::fields(&doc).into_iter().find(|f| f.name == "Comment").ok_or_else(|| Failure::assert("missing-field", "Comment"))?;
-        Op::SetFields { values: vec![(field.field, forms::Value::Text("Accepted".into()))] }
+        ok("fill", doc.apply(Op::SetFields { values: vec![(field.field, forms::Value::Text("Accepted".into()))] }))?;
+        level >= 2
+    } else {
+        // The format script draws a value; changing a field flag is authoring.
+        let value = if edit == 2 { "Accepted" } else { "Require" };
+        let fill = reader_js::fill(&mut doc, &[("Comment".into(), forms::Value::Text(value.into()))], &Default::default());
+        if level == 1 {
+            expect_eq!("read-only-script", fill.is_err(), true);
+            return Ok(());
+        }
+        ok("scripted-fill", fill)?;
+        edit == 2
     };
-    let result = doc.apply(op).and_then(|_| doc.to_bytes(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() }));
-    let permitted = if annotate { level == 3 } else { level >= 2 };
+    let result = doc.to_bytes(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() });
     expect_eq!("certified-edit", result.is_ok(), permitted);
     if let Ok(copy) = result {
         expect_eq!("edit-preserves-revision", copy.starts_with(bytes), true);

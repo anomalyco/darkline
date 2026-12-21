@@ -9,7 +9,7 @@ use hayro_interpret::hayro_syntax::object::{Array, Dict as PdfDict, Name, String
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[derive(Clone, serde::Serialize, schemars::JsonSchema)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct FieldLock {
     /// Lock (the signature field) or FieldMDP (a signature reference).
     pub source: String,
@@ -82,7 +82,7 @@ fn restrictions(sig: &PdfDict<'_>, lock: Option<&PdfDict<'_>>, report: &mut Sign
     }
 }
 
-#[derive(Clone, Default, serde::Serialize, schemars::JsonSchema)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct Changes {
     pub later_revisions: usize,
     /// New approval signatures, by field name.
@@ -162,10 +162,19 @@ fn updates(src: &Source, end: usize, signed_xref: u64) -> Option<(usize, HashSet
             return None;
         }
         let mut section = parse::section(bytes, offset, &decode)?;
-        if let Some(Obj::Int(hybrid)) = section.trailer.get(b"XRefStm") {
-            section.entries.extend(parse::section(bytes, u64::try_from(*hybrid).ok()?, &decode)?.entries);
+        // In a hybrid revision the table can list the supplemental xref
+        // stream itself. Its entries still describe ordinary document edits.
+        let mut xref = section.stream.then_some(offset);
+        if !section.stream && let Some(Obj::Int(hybrid)) = section.trailer.get(b"XRefStm") {
+            let hybrid = u64::try_from(*hybrid).ok()?;
+            let supplement = parse::section(bytes, hybrid, &decode)?;
+            if !supplement.stream {
+                return None;
+            }
+            xref = Some(hybrid);
+            section.entries.extend(supplement.entries);
         }
-        updated.extend(section.entries.into_iter().filter(|&(_, _, pos)| pos != offset).map(|(num, gn, _)| Ref { src: 0, num, gn }));
+        updated.extend(section.entries.into_iter().filter(|&(_, _, pos)| Some(pos) != xref).map(|(num, gn, _)| Ref { src: 0, num, gn }));
         let Obj::Int(prev) = section.trailer.get(b"Prev")? else { return None };
         let prev = u64::try_from(*prev).ok()?;
         if prev == signed_xref {
@@ -202,10 +211,10 @@ fn compare(old: &EditDoc, new: &EditDoc, count: usize, mut updated: HashSet<Ref>
     let mut old_form = form(old, &mut before);
     diff.take_ref(after.get(b"AcroForm"));
     let mut new_form = form(new, &mut after);
-    diff.changes.other |= before != after || old.sources[0].trailer.info != new.sources[0].trailer.info;
 
     let mut additions = HashSet::new();
     let mut new_signature = false;
+    let mut filled = false;
     if old_form != new_form || !diff.remaining.is_empty() {
         let mut base: HashMap<_, _> = forms::fields(old).into_iter().map(|f| (f.field, f)).collect();
         for f in forms::fields(new) {
@@ -230,10 +239,12 @@ fn compare(old: &EditDoc, new: &EditDoc, count: usize, mut updated: HashSet<Ref>
                 if sig.name(b"SubFilter") == Some(b"ETSI.RFC3161") {
                     diff.changes.document_timestamps.push(f.name);
                 } else {
+                    diff.approval(&sig);
                     new_signature |= prev.is_none();
                     diff.changes.signatures.push(f.name);
                 }
             } else {
+                filled |= f.kind.is_fillable() && prev.as_ref().is_some_and(|p| p.value != f.value);
                 diff.changes.other |= prev.is_none() || !f.kind.is_fillable();
                 diff.changes.form_fields.push(f.name);
             }
@@ -251,8 +262,11 @@ fn compare(old: &EditDoc, new: &EditDoc, count: usize, mut updated: HashSet<Ref>
         diff.changes.other |= old_form != new_form;
         diff.pages(&additions);
     }
+    if filled {
+        diff.usage_rights(&mut before, &mut after);
+    }
     let mut changes = diff.changes;
-    changes.other |= !diff.remaining.is_empty();
+    changes.other |= before != after || old.sources[0].trailer.info != new.sources[0].trailer.info || !diff.remaining.is_empty();
     let locks = &report.field_locks;
     for name in changes.form_fields.iter().chain(&changes.signatures) {
         if locks.iter().any(|lock| lock.locks(name)) {
@@ -299,8 +313,90 @@ struct Diff<'a> {
 }
 
 impl Diff<'_> {
+    // Match exactly what forms::set removes on a fill, whether /Perms is
+    // direct or edited in place. Keep /DocMDP and all other entries intact.
+    fn usage_rights(&mut self, before: &mut Dict, after: &mut Dict) {
+        let Some(Obj::Dict(mut perms)) = self.old.dget(before, b"Perms") else { return };
+        let Some(Obj::Dict(current)) = self.new.dget(after, b"Perms") else { return };
+        if before.get(b"Perms").and_then(Obj::as_ref) == after.get(b"Perms").and_then(Obj::as_ref)
+            && perms.has(b"DocMDP") && forms::strip_usage_rights(&mut perms) && perms == current
+        {
+            self.take_ref(after.get(b"Perms"));
+            before.remove(b"Perms");
+            after.remove(b"Perms");
+        }
+    }
+
     fn take_ref(&mut self, obj: Option<&Obj>) -> bool {
         obj.and_then(Obj::as_ref).is_some_and(|r| self.remaining.remove(&r))
+    }
+
+    // Signature and comment dictionaries point back into the document
+    // (/Data, /P, /Parent). Only claim new objects in known roles, never
+    // walk those graphs or absorb a change to an existing shared object.
+    fn take_new(&mut self, obj: Option<&Obj>) {
+        if let Some(Obj::Ref(r)) = obj && self.remaining.contains(r) && self.old.get(*r).is_none() {
+            self.remaining.remove(r);
+        }
+    }
+
+    fn strings(&mut self, dict: &Dict, keys: &[&[u8]]) {
+        for key in keys {
+            if let Some(Obj::Ref(r)) = dict.get(key) && matches!(self.new.get(*r), Some(Obj::Str(_))) {
+                self.take_new(dict.get(key));
+            }
+        }
+    }
+
+    fn approval(&mut self, sig: &Dict) {
+        self.strings(sig, &[b"Reason", b"Location", b"ContactInfo", b"Name", b"M"]);
+        if let Some(Obj::Dict(build)) = self.new.dget(sig, b"Prop_Build")
+            && let Some(Obj::Dict(app)) = self.new.dget(&build, b"App")
+            && app.name(b"Name").is_some()
+        {
+            self.take_new(sig.get(b"Prop_Build"));
+            self.take_new(build.get(b"App"));
+        }
+        let Some(Obj::Array(refs)) = self.new.dget(sig, b"Reference") else { return };
+        for item in &refs {
+            let Obj::Dict(reference) = self.new.resolve(item) else { return };
+            if reference.name(b"TransformMethod") != Some(b"FieldMDP")
+                || reference.get(b"Data").and_then(Obj::as_ref) != self.new.root()
+            {
+                return;
+            }
+            let Some(Obj::Dict(params)) = self.new.dget(&reference, b"TransformParams") else { return };
+            match params.name(b"Action") {
+                Some(b"All") => {}
+                Some(b"Include" | b"Exclude") => {
+                    let Some(Obj::Array(fields)) = self.new.dget(&params, b"Fields") else { return };
+                    if !fields.iter().all(|f| matches!(f, Obj::Str(_))) {
+                        return;
+                    }
+                    self.take_new(params.get(b"Fields"));
+                }
+                _ => return,
+            }
+            self.take_new(reference.get(b"TransformParams"));
+            self.take_new(Some(item));
+        }
+        if !refs.is_empty() {
+            self.take_new(sig.get(b"Reference"));
+        }
+    }
+
+    fn comment(&mut self, item: &Obj, annot: &Dict) {
+        self.strings(annot, &[b"Contents", b"T", b"Subj", b"M", b"CreationDate", b"NM"]);
+        if let Some(Obj::Array(color)) = self.new.dget(annot, b"C")
+            && matches!(color.len(), 0 | 1 | 3 | 4) && color.iter().all(|v| v.as_f64().is_some())
+        {
+            self.take_new(annot.get(b"C"));
+        }
+        if let Some(Obj::Dict(popup)) = self.new.dget(annot, b"Popup")
+            && popup.name(b"Subtype") == Some(b"Popup") && popup.get(b"Parent") == Some(item)
+        {
+            self.take_new(annot.get(b"Popup"));
+        }
     }
 
     // Follow only updated dependencies (e.g. the new appearance's fonts).
@@ -381,6 +477,9 @@ impl Diff<'_> {
                         self.changes.annotations = true;
                         if let Obj::Dict(annot) = self.new.resolve(&item) {
                             self.take_tree(annot.get(b"AP"));
+                            if annot.name(b"Subtype") == Some(b"Text") {
+                                self.comment(&item, &annot);
+                            }
                         }
                     }
                 }

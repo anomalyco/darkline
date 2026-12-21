@@ -57,12 +57,13 @@ pub fn run(a: &SignaturesArgs, g: &Global, strict: bool) -> Result<(), Fail> {
     for path in a.trust_root.iter().chain(&a.timestamp_root) {
         confine::read(path)?;
     }
-    let trust = if !strict && a.trust_root.is_none() && a.timestamp_root.is_none() {
-        Trust::default()
+    let timestamp_root = a.timestamp_root.as_deref().map(Path::new);
+    let trust = if !strict && a.trust_root.is_none() {
+        Trust::default().with_timestamp_root(timestamp_root)
     } else {
-        Trust::new(a.trust_root.as_deref().map(Path::new), a.timestamp_root.as_deref().map(Path::new))
-            .map_err(|e| Fail::usage(format!("verification root: {e}")))?
-    };
+        Trust::new(a.trust_root.as_deref().map(Path::new), timestamp_root)
+    }
+    .map_err(|e| Fail::usage(format!("verification root: {e}")))?;
     let password = a.password.get()?;
     let input = Input::open(&a.file, password)?;
     let signatures = certificate::verify_bytes(input.bytes.clone(), password, &trust).map_err(|e| Fail::from(e).file(&a.file))?;

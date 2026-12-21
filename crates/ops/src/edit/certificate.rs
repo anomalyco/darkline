@@ -151,6 +151,17 @@ fn check_pending(doc: &EditDoc) -> Result<()> {
     Ok(())
 }
 
+/// Send a saved snapshot to the browser worker. Preserve the same preflight
+/// as native signing before flattening any pending edits into a new revision.
+#[cfg(target_arch = "wasm32")]
+pub fn browser_input(doc: &EditDoc) -> Result<std::borrow::Cow<'_, [u8]>> {
+    check_pending(doc)?;
+    if !doc.st.objs.is_empty() || doc.st.info.is_some() || doc.has_overlay() {
+        return doc.to_bytes(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() }).map(std::borrow::Cow::Owned);
+    }
+    Ok(std::borrow::Cow::Borrowed(doc.sources[0].data()))
+}
+
 fn visible_widget(doc: &EditDoc, w: &forms::Widget) -> bool {
     let Some(page) = w.page.and_then(|i| doc.page(i).ok()) else {
         return false;
@@ -162,11 +173,19 @@ fn visible_widget(doc: &EditDoc, w: &forms::Widget) -> bool {
 
 fn widget(doc: &mut EditDoc, page: usize, rect: [f64; 4]) -> Result<Ref> {
     let pr = doc.page(page)?;
-    let geom = PageGeom::of(doc, pr);
     let mut a = Dict::new();
     a.set("Type", Obj::name(b"Annot"));
     a.set("Subtype", Obj::name(b"Widget"));
-    a.set("Rect", rect_obj(geom.user_rect(rect)));
+    // Keep invisible fields out of page tab order and the structure tree.
+    // The zero rectangle is in PDF coordinates, independent of crop and rotation.
+    if rect == [0.0; 4] {
+        a.set("Rect", rect_obj(rect));
+        a.set("F", Obj::Int(4 | 128));
+        let r = doc.add(Obj::Dict(a));
+        set_normal(doc, r, forms::form_xobject(1.0, 1.0, String::new(), None, &[]))?;
+        return Ok(r);
+    }
+    a.set("Rect", rect_obj(PageGeom::of(doc, pr).user_rect(rect)));
     a.set("F", Obj::Int(4 | 128));
     a.set("P", pr);
     let r = doc.add(Obj::Dict(a));

@@ -3823,6 +3823,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-sign-wasm"
+version = "0.1.0"
+dependencies = [
+ "reader-core",
+ "reader-ops",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "zeroize",
+]
+
+[[package]]
 name = "reader-view-core"
 version = "1.0.0"
 dependencies = [

@@ -22,6 +22,9 @@ fn sign_twice_and_detect_changed_page_text() {
     let signed = run_stdin(&args, b"fixture\n");
     assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
     let original_revision = fs::read(&first).unwrap();
+    // Choosing only a timestamp root must not opt inspection into signer trust.
+    let inspected = json(&["signatures", s(&first), "--timestamp-root", s(&keys.join("test.pem"))]);
+    assert_eq!(inspected["signatures"][0]["trust"], "not_checked");
     ok(&["sign", "--pem", s(&keys.join("test.pem")), s(&first), "-o", s(&second)]);
     let mut bytes = fs::read(&second).unwrap();
     assert!(bytes.starts_with(&original_revision), "second signing rewrote the first revision");
