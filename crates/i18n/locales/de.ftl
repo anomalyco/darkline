@@ -3320,3 +3320,17 @@ sig-diff-locked = Geänderte gesperrte Felder
 sig-diff-content = Seiteninhalt
 sig-diff-evidence = Prüfdaten
 sig-diff-other = Weitere Änderungen
+
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX-Integration
+synctex-enabled-about = Erlaubt LaTeX-Editoren, zu Zeilen in diesem PDF und zurück zur Quelle zu springen.
+synctex-editor = TeX-Editor
+synctex-editor-about = Befehlspfad oder Voreinstellung (nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = Editor-Argumente
+synctex-editor-args-about = Optionale Argumente mit den Platzhaltern %file, %line und %column.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = Zur TeX-Quelle springen
+synctex-no-editor = Kein TeX-Editor konfiguriert. Wähle in den Einstellungen einen Editor.
+synctex-editor-failed = Der TeX-Editor konnte nicht geöffnet werden ({ $error }). Prüfe die Editor-Einstellung.
+synctex-no-match = Keine TeX-Quelle passt zu dieser Stelle auf der Seite.

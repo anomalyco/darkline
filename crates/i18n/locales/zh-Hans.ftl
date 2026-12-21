@@ -3086,3 +3086,17 @@ sig-diff-locked = 已更改的锁定字段
 sig-diff-content = 页面内容
 sig-diff-evidence = 验证依据
 sig-diff-other = 其他更改
+
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX 集成
+synctex-enabled-about = 允许 LaTeX 编辑器跳转到此 PDF 的对应行，并从 PDF 跳回源代码。
+synctex-editor = TeX 编辑器
+synctex-editor-about = 命令路径或预设（nvim、zed、vscode、cursor、emacs、sublime）。
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = 编辑器参数
+synctex-editor-args-about = 支持 %file、%line 和 %column 占位符的可选参数。
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = 跳转到 TeX 源码
+synctex-no-editor = 未配置 TeX 编辑器。请在设置中选择编辑器。
+synctex-editor-failed = 无法打开 TeX 编辑器（{ $error }）。请检查编辑器设置。
+synctex-no-match = 页面上该位置没有对应的 TeX 源码。

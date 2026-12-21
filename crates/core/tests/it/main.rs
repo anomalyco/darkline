@@ -21,6 +21,7 @@ mod ocr_merge;
 mod page_order;
 mod shading;
 mod substitute_fonts;
+mod synctex;
 mod syntax_brotli_and_encrypted_xref;
 mod transition;
 mod truncated;

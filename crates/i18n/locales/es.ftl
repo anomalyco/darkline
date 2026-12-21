@@ -3324,3 +3324,17 @@ sig-diff-locked = Campos bloqueados modificados
 sig-diff-content = Contenido de página
 sig-diff-evidence = Datos de validación
 sig-diff-other = Otros cambios
+
+synctex-section = SyncTeX
+synctex-enabled = Integración con SyncTeX
+synctex-enabled-about = Permite a los editores de LaTeX saltar a líneas en este PDF y volver al código fuente.
+synctex-editor = Editor de TeX
+synctex-editor-about = Ruta del comando o ajuste predefinido (nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = Argumentos del editor
+synctex-editor-args-about = Argumentos opcionales con los marcadores %file, %line y %column.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = Ir al código fuente TeX
+synctex-no-editor = No hay ningún editor de TeX configurado. Elige un editor en Ajustes.
+synctex-editor-failed = No se pudo abrir el editor de TeX ({ $error }). Revisa la configuración del editor.
+synctex-no-match = Ningún código fuente TeX coincide con ese punto de la página.

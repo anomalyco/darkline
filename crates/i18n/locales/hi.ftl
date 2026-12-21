@@ -3306,3 +3306,17 @@ sig-diff-locked = बदले गए लॉक किए हुए फ़ील
 sig-diff-content = पृष्ठ की सामग्री
 sig-diff-evidence = सत्यापन के प्रमाण
 sig-diff-other = अन्य बदलाव
+
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX एकीकरण
+synctex-enabled-about = LaTeX संपादकों को इस PDF की पंक्तियों पर जाने और स्रोत पर लौटने की अनुमति दें।
+synctex-editor = TeX संपादक
+synctex-editor-about = कमांड पथ या प्रीसेट (nvim, zed, vscode, cursor, emacs, sublime)।
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = संपादक तर्क
+synctex-editor-args-about = %file, %line, और %column प्लेसहोल्डर के साथ वैकल्पिक तर्क।
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = TeX स्रोत पर जाएँ
+synctex-no-editor = कोई TeX संपादक कॉन्फ़िगर नहीं है। सेटिंग्स में संपादक चुनें।
+synctex-editor-failed = TeX संपादक नहीं खुल सका ({ $error })। संपादक सेटिंग जाँचें।
+synctex-no-match = पृष्ठ के उस स्थान से कोई TeX स्रोत मेल नहीं खाता।

@@ -3104,3 +3104,17 @@ sig-diff-locked = 변경된 잠긴 필드
 sig-diff-content = 페이지 내용
 sig-diff-evidence = 검증 자료
 sig-diff-other = 기타 변경 사항
+
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX 연동
+synctex-enabled-about = LaTeX 편집기에서 이 PDF의 줄로 이동하고 다시 소스로 돌아갈 수 있게 합니다.
+synctex-editor = TeX 편집기
+synctex-editor-about = 명령 경로 또는 프리셋(nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = 편집기 인수
+synctex-editor-args-about = %file, %line, %column 자리표시자를 사용하는 선택적 인수입니다.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = TeX 소스로 이동
+synctex-no-editor = 설정된 TeX 편집기가 없습니다. 설정에서 편집기를 지정하세요.
+synctex-editor-failed = TeX 편집기를 열 수 없습니다({ $error }). 편집기 설정을 확인하세요.
+synctex-no-match = 페이지의 해당 위치와 일치하는 TeX 소스가 없습니다.

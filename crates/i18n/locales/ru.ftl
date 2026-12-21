@@ -3500,3 +3500,17 @@ sig-diff-locked = Изменённые заблокированные поля
 sig-diff-content = Содержимое страницы
 sig-diff-evidence = Данные проверки
 sig-diff-other = Другие изменения
+
+synctex-section = SyncTeX
+synctex-enabled = Интеграция SyncTeX
+synctex-enabled-about = Позволяет редакторам LaTeX переходить к строкам в этом PDF и обратно к исходнику.
+synctex-editor = Редактор TeX
+synctex-editor-about = Путь к команде или пресет (nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = Аргументы редактора
+synctex-editor-args-about = Необязательные аргументы с подстановками %file, %line и %column.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = Перейти к исходнику TeX
+synctex-no-editor = Редактор TeX не настроен. Выберите редактор в Настройках.
+synctex-editor-failed = Не удалось открыть редактор TeX ({ $error }). Проверьте настройку редактора.
+synctex-no-match = В этой точке страницы нет соответствия в исходнике TeX.

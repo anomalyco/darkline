@@ -61,6 +61,10 @@ const KNOWN: &[(&str, Kind)] = &[
     ("updates.download", Kind::Switch),
     // `quit`, `ask` or `now`: when a downloaded update installs (src/updater).
     ("updates.install", Kind::Text),
+    // SyncTeX integration (src/synctex): IPC socket and inverse-search TeX editor.
+    ("synctex.enabled", Kind::Switch),
+    ("synctex.editor", Kind::Text),
+    ("synctex.editor-args", Kind::List),
 ];
 
 #[derive(Clone, Copy, PartialEq)]

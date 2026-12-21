@@ -5036,3 +5036,18 @@ sig-diff-locked = Locked fields changed
 sig-diff-content = Page content
 sig-diff-evidence = Validation evidence
 sig-diff-other = Other changes
+
+# SyncTeX forward/inverse search and auto-reload (desktop Settings and page menu).
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX integration
+synctex-enabled-about = Allow LaTeX editors to jump to lines in this PDF and jump back to source.
+synctex-editor = TeX editor
+synctex-editor-about = Command path or preset (nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = Editor arguments
+synctex-editor-args-about = Optional arguments with %file, %line, and %column placeholders.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = Jump to TeX source
+synctex-no-editor = No TeX editor is configured. Choose an editor in Settings.
+synctex-editor-failed = Couldn’t open the TeX editor ({ $error }). Check the editor setting.
+synctex-no-match = No TeX source matches that spot on the page.

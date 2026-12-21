@@ -91,6 +91,8 @@ pub enum Command {
     Labels(cmd::inspect::LabelsArgs),
     /// Standards conformance claims and accessibility checks: rule codes, pass/fail/warn/review counts, page instances.
     Standards(cmd::standards::StandardsArgs),
+    /// SyncTeX forward and inverse search between TeX sources and PDFs (plus live jump to the desktop app with --open).
+    Synctex(cmd::synctex::SynctexArgs),
     // Text
     /// Text per page: plain, Markdown, JSON (lines and words with boxes) or hOCR; --layout keeps the page's columns.
     Text(cmd::text::TextArgs),
@@ -242,6 +244,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Destinations(a) => cmd::inspect::destinations(a, g),
         Command::Labels(a) => cmd::inspect::labels(a, g),
         Command::Standards(a) => cmd::standards::standards(a, g),
+        Command::Synctex(a) => cmd::synctex::run(a, g),
         Command::Text(a) => cmd::text::run(a, g),
         Command::Words(a) => cmd::text::words(a, g),
         Command::Export(a) => cmd::export::run(a, g),
@@ -346,6 +349,11 @@ pub fn run_captured(argv: &[String], defaults: &Global) -> (u8, out::Captured) {
 }
 
 fn main() -> ExitCode {
+    // Fast path for `synctex ...`: avoids constructing the full 50-command clap tree
+    // and tracing subscriber on latency-critical editor forward/inverse sync invocations.
+    if let Some(code) = cmd::synctex::try_fast_main() {
+        return code;
+    }
     // The app's log folder, `cli.log`, opened only once there's something to say: a run that
     // goes well writes nothing. Stderr is the CLI's own messages; `READER_LOG` adds logs.
     reader_log::init(reader_log::Config {

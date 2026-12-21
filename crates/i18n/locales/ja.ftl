@@ -3113,3 +3113,17 @@ sig-diff-locked = 変更されたロック済みフィールド
 sig-diff-content = ページ内容
 sig-diff-evidence = 検証データ
 sig-diff-other = その他の変更
+
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX 連携
+synctex-enabled-about = LaTeX エディタから PDF の該当行へジャンプし、PDF からソースへ戻る連携を有効にします。
+synctex-editor = TeX エディタ
+synctex-editor-about = コマンドパスまたはプリセット（nvim、zed、vscode、cursor、emacs、sublime）。
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = エディタ引数
+synctex-editor-args-about = %file、%line、%column プレースホルダを使う任意の引数。
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = TeX ソースへジャンプ
+synctex-no-editor = TeX エディタが設定されていません。設定でエディタを指定してください。
+synctex-editor-failed = TeX エディタを開けませんでした（{ $error }）。エディタ設定を確認してください。
+synctex-no-match = ページ上のその位置に対応する TeX ソースが見つかりません。

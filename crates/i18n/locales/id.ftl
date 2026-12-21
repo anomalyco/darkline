@@ -3103,3 +3103,17 @@ sig-diff-locked = Bidang terkunci yang berubah
 sig-diff-content = Konten halaman
 sig-diff-evidence = Bukti validasi
 sig-diff-other = Perubahan lain
+
+synctex-section = SyncTeX
+synctex-enabled = Integrasi SyncTeX
+synctex-enabled-about = Izinkan editor LaTeX melompat ke baris di PDF ini dan kembali ke sumbernya.
+synctex-editor = Editor TeX
+synctex-editor-about = Jalur perintah atau prasetel (nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = Argumen editor
+synctex-editor-args-about = Argumen opsional dengan placeholder %file, %line, dan %column.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = Lompat ke sumber TeX
+synctex-no-editor = Belum ada editor TeX yang diatur. Pilih editor di Pengaturan.
+synctex-editor-failed = Tidak dapat membuka editor TeX ({ $error }). Periksa pengaturan editor.
+synctex-no-match = Tidak ada sumber TeX yang cocok dengan titik tersebut di halaman.

@@ -3654,3 +3654,17 @@ sig-diff-locked = الحقول المقفلة التي تغيّرت
 sig-diff-content = محتوى الصفحة
 sig-diff-evidence = أدلة التحقق
 sig-diff-other = تغييرات أخرى
+
+synctex-section = SyncTeX
+synctex-enabled = تكامل SyncTeX
+synctex-enabled-about = السماح لمحررات LaTeX بالانتقال إلى السطور في ملف PDF والعودة إلى المصدر.
+synctex-editor = محرر TeX
+synctex-editor-about = مسار الأمر أو إعداد مسبق (nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = وسائط المحرر
+synctex-editor-args-about = وسائط اختيارية باستخدام %file و%line و%column.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = الانتقال إلى مصدر TeX
+synctex-no-editor = لم يتم إعداد محرر TeX. اختر محررًا في الإعدادات.
+synctex-editor-failed = تعذّر فتح محرر TeX ({ $error }). تحقّق من إعداد المحرر.
+synctex-no-match = لا يوجد مصدر TeX مطابق لهذا الموضع في الصفحة.

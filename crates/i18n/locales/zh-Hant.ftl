@@ -3102,3 +3102,17 @@ sig-diff-locked = 已變更的鎖定欄位
 sig-diff-content = 頁面內容
 sig-diff-evidence = 驗證依據
 sig-diff-other = 其他變更
+
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX 整合
+synctex-enabled-about = 允許 LaTeX 編輯器跳轉到此 PDF 的對應行，並從 PDF 跳回原始碼。
+synctex-editor = TeX 編輯器
+synctex-editor-about = 指令路徑或預設（nvim、zed、vscode、cursor、emacs、sublime）。
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = 編輯器參數
+synctex-editor-args-about = 支援 %file、%line 與 %column 預留位置的選用參數。
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = 跳轉到 TeX 原始碼
+synctex-no-editor = 未設定 TeX 編輯器。請在設定中選擇編輯器。
+synctex-editor-failed = 無法開啟 TeX 編輯器（{ $error }）。請檢查編輯器設定。
+synctex-no-match = 頁面上該位置沒有對應的 TeX 原始碼。

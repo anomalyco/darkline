@@ -3295,3 +3295,17 @@ sig-diff-locked = Değişen kilitli alanlar
 sig-diff-content = Sayfa içeriği
 sig-diff-evidence = Doğrulama verileri
 sig-diff-other = Diğer değişiklikler
+
+synctex-section = SyncTeX
+synctex-enabled = SyncTeX entegrasyonu
+synctex-enabled-about = LaTeX düzenleyicilerinin bu PDF’deki satırlara atlamasına ve kaynağa dönmesine izin verir.
+synctex-editor = TeX düzenleyicisi
+synctex-editor-about = Komut yolu veya ön ayar (nvim, zed, vscode, cursor, emacs, sublime).
+synctex-editor-placeholder = nvim, zed, vscode, cursor, emacs, sublime…
+synctex-editor-args = Düzenleyici argümanları
+synctex-editor-args-about = %file, %line ve %column yer tutucularıyla isteğe bağlı argümanlar.
+synctex-editor-args-placeholder = +%line -- %file
+synctex-jump-to-source = TeX kaynağına atla
+synctex-no-editor = Yapılandırılmış TeX düzenleyicisi yok. Ayarlar’dan bir düzenleyici seçin.
+synctex-editor-failed = TeX düzenleyicisi açılamadı ({ $error }). Düzenleyici ayarını kontrol edin.
+synctex-no-match = Sayfadaki bu nokta için eşleşen TeX kaynağı yok.
