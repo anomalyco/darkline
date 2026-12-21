@@ -55,10 +55,16 @@ enum Problem {
     Preview,
 }
 
+fn revision(tab: &crate::tab::Tab) -> Option<&Document> {
+    match tab.edit.editor.as_ref().and_then(edit::Editor::saved_pdf) {
+        Some(Ok(doc)) => Some(doc),
+        _ => tab.doc.as_ref(),
+    }
+}
+
 impl State {
     fn current(&self, s: &App) -> bool {
-        s.tab()
-            .is_some_and(|t| self.tab == t.id && self.revision == t.edit.rev() && t.doc.as_ref().is_some_and(|d| d.id() == self.doc.id()))
+        s.tab().is_some_and(|t| self.tab == t.id && self.revision == t.edit.rev() && revision(t).is_some_and(|d| d.id() == self.doc.id()))
     }
 
     fn selected(&self) -> Option<&SignatureReport> {
@@ -150,7 +156,7 @@ fn begin(s: &mut App, field: Option<String>) {
         return;
     }
     let Some(tab) = s.tab() else { return };
-    let Some(doc) = tab.doc.clone() else { return };
+    let Some(doc) = revision(tab).cloned() else { return };
     let mut st = State {
         tab: tab.id,
         revision: tab.edit.rev(),

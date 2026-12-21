@@ -59,6 +59,10 @@ pub struct Editor {
     /// The file as the last save left it (its length and modified time): an update may be
     /// appended over that save's own update, never over another program's write.
     saved_file: Option<(u64, i128)>,
+    /// The exact revision for certificate operations at the clean point. Keep the preview and
+    /// undo history on their original object numbers: a rewrite can renumber even form widgets.
+    #[cfg(feature = "fs")]
+    saved_pdf: Option<reader_core::Result<Document>>,
     /// `EditDoc::page_keys` of what the tab shows: pages whose key an edit keeps keep their
     /// rendered pixels.
     keys: Vec<u64>,
@@ -72,6 +76,9 @@ pub struct Editor {
 #[derive(Default)]
 pub struct TabEdit {
     pub editor: Option<Editor>,
+    /// A failed signing dialog waiting for its tab to return to the foreground.
+    #[cfg(feature = "fs")]
+    signing_retry: Option<Box<sign::certificate::State>>,
     /// Signature presence, not validation. Set by the form worker or the first edit.
     pub(crate) signed: bool,
     signed_dismissed: bool,
@@ -515,7 +522,7 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
             eprintln!("trace: editor opened for {} in {:.1} ms", tab.title, t0.elapsed().as_secs_f32() * 1000.0);
         }
         tab.edit.signed = doc.is_signed();
-        tab.edit.editor = Some(Editor { doc, base, saved: 0, rebased: false, saved_file: None, keys, ckeys, groups: Vec::new() });
+        tab.edit.editor = Some(Editor::new(doc, base, keys, ckeys));
     }
     tab.edit.editor.as_mut()
 }
@@ -534,12 +541,34 @@ pub(crate) fn restore_with_saved(s: &mut App, i: usize, doc: EditDoc, saved: u64
     let Ok(base) = doc.engine_document(0) else { return false };
     let Some(tab) = s.tabs.get_mut(i) else { return false };
     tab.edit.signed = doc.is_signed();
-    tab.edit.editor = Some(Editor { doc, base, saved, rebased, saved_file, keys, ckeys, groups: Vec::new() });
+    tab.edit.editor = Some(Editor { saved, rebased, saved_file, ..Editor::new(doc, base, keys, ckeys) });
     show(s, i);
     true
 }
 
 impl Editor {
+    fn new(doc: EditDoc, base: Document, keys: Vec<u64>, ckeys: Vec<u64>) -> Self {
+        Self {
+            doc, base, keys, ckeys, saved: 0, rebased: false, saved_file: None, groups: Vec::new(),
+            #[cfg(feature = "fs")]
+            saved_pdf: None,
+        }
+    }
+
+    #[cfg(feature = "fs")]
+    pub(crate) fn saved_pdf(&self) -> Option<&reader_core::Result<Document>> {
+        self.saved_pdf.as_ref().filter(|_| self.doc.state_mark() == self.saved)
+    }
+
+    #[cfg(feature = "fs")]
+    pub(crate) fn signature_edit(&self, path: &Path) -> reader_core::Result<(EditDoc, Document)> {
+        match self.saved_pdf() {
+            Some(Ok(doc)) => Ok((open_edit(doc, path)?, doc.clone())),
+            Some(Err(e)) => Err(e.clone()),
+            None => Ok((self.doc.clone(), self.base.clone())),
+        }
+    }
+
     /// The file now holds this state (a save wrote it, `rewritten` when it wrote every object
     /// rather than appending; `file` is the file as it was left, for a later append): it's the
     /// clean point from here, and undo back to it makes the tab clean again.
@@ -761,6 +790,8 @@ pub(crate) fn show(s: &mut App, i: usize) {
     ed.ckeys = ckeys;
     ed.keys = keys;
     tab.edit.fields = forms::fields(&ed.doc);
+    #[cfg(feature = "fs")]
+    forms::refresh_targets(ed, &tab.path, &mut tab.edit.fields);
     let old = tab.doc.replace(doc.clone());
     // Another document: its annotations may have moved, so the 3D viewport and the page's model
     // cache are for a file that is no longer on screen.
@@ -1268,6 +1299,12 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         // The file as this save left it, appended or whole: the next save over it knows it as
         // its own (`EditDoc::file_fits`), not another app's.
         ed.mark_saved(mode == "rewrite", file_stamp(&path));
+        #[cfg(feature = "fs")]
+        {
+            // Capture it now, never by re-reading a potentially replaced path at signing time.
+            ed.saved_pdf = Some(crate::files::open_document(&path, document::password(&path).as_deref()));
+            forms::refresh_targets(ed, &path, &mut tab.edit.fields);
+        }
     }
     if tab.path != path {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
@@ -1766,7 +1803,7 @@ mod tests {
         let doc = edit::open(Arc::new(Bytes::Owned(edit::blank_pdf(200.0, 300.0))), None, None).unwrap();
         let base = doc.engine_document(0).unwrap();
         let (keys, ckeys) = (doc.page_keys(), doc.content_keys());
-        TabEdit { editor: Some(Editor { doc, base, saved: 0, rebased: false, saved_file: None, keys, ckeys, groups: Vec::new() }), ..Default::default() }
+        TabEdit { editor: Some(Editor::new(doc, base, keys, ckeys)), ..Default::default() }
     }
 
     /// Save As over a file another tab shows: that tab closes when it's clean (one file, one tab;

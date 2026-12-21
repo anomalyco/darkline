@@ -70,6 +70,27 @@ pub fn load(doc: &reader_core::Document, path: &std::path::Path) -> (Vec<FormFie
     (fields(&d), scripts, d.is_signed())
 }
 
+/// The saved revision decides which signatures are allowed. Keep the editor's field and
+/// annotation references for subsequent edits; signable field names are unique.
+#[cfg(feature = "fs")]
+pub(super) fn refresh_targets(ed: &super::Editor, path: &std::path::Path, fields: &mut [FormField]) {
+    let Some(Ok(saved)) = ed.saved_pdf() else { return };
+    if !fields.iter().any(|f| f.kind == Kind::Signature) {
+        return;
+    }
+    let Ok(doc) = super::open_edit(saved, path) else { return };
+    let targets: std::collections::HashMap<_, _> = self::fields(&doc).into_iter()
+        .filter(|f| f.kind == Kind::Signature)
+        .map(|f| (f.name, f.widgets))
+        .collect();
+    for f in fields.iter_mut().filter(|f| f.kind == Kind::Signature) {
+        let widgets = targets.get(&f.name);
+        for (i, widget) in f.widgets.iter_mut().enumerate() {
+            widget.signable = widgets.and_then(|w| w.get(i)).is_some_and(|w| w.signable);
+        }
+    }
+}
+
 /// A visible widget can take input for filling, signing or inspecting a signature.
 fn interactive(s: &App, fi: usize, wi: usize) -> bool {
     field(s, fi).is_some_and(|f| f.widgets.get(wi).is_some_and(|w| f.accepts_input(w)))

@@ -18,7 +18,7 @@ use std::sync::{
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Default)]
-pub(super) struct State {
+pub(in crate::edit) struct State {
     tab: Option<u64>,
     revision: u64,
     target: Option<String>,
@@ -180,14 +180,34 @@ pub(super) fn placed(s: &mut App, page: usize, rect: [f64; 4]) {
     st.placed = Some((page, rect));
 }
 
+// Keep the retry with the document it belongs to, including when the user switches
+// tabs just after a failure arrives. A PIN must be entered again.
+fn keep_retry(s: &mut App) {
+    let mut retry = std::mem::take(&mut s.edit.sg.cert);
+    retry.clear_secret();
+    if let Some(origin) = s.tabs.iter_mut().find(|t| Some(t.id) == retry.tab) {
+        origin.edit.signing_retry = Some(Box::new(retry));
+    }
+}
+
 pub(super) fn poll(s: &mut App) -> super::Poll {
+    if !s.edit.sg.cert.active()
+        && let Some(retry) = s.tab_mut().and_then(|t| t.edit.signing_retry.take())
+    {
+        s.edit.sg.cert = *retry;
+        return super::Poll::Changed;
+    }
     let tab = s.tab().map(|t| t.id);
     let st = &mut s.edit.sg.cert;
     if st.active() && st.tab != tab && !st.saving() {
         if st.placing {
             s.edit.sg.placing = None;
         }
-        close(s);
+        if !st.choices.is_empty() && st.error.is_some() && !st.placing {
+            keep_retry(s);
+        } else {
+            close(s);
+        }
         return super::Poll::Changed;
     }
     let Some(job) = &st.job else { return super::Poll::Idle };
@@ -236,10 +256,10 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
             }
         }
         Err(e) if !st.choices.is_empty() => {
-            // Saving is an action failure. Keep it visible even if the user
-            // switched tabs while the signing provider was waiting for a PIN.
-            s.edit.error = Some(t::cert_failure(e));
-            close(s);
+            st.error = Some(t::cert_failure(e));
+            if st.tab != tab {
+                keep_retry(s);
+            }
             return super::Poll::SaveFailed;
         }
         Err(e) => {
@@ -248,6 +268,37 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
         }
     }
     super::Poll::Changed
+}
+
+pub(crate) fn error_pill(s: &App, k: &Kit) -> Option<El> {
+    let tab = s.tabs.iter().find(|t| t.edit.signing_retry.is_some())?;
+    let id = tab.id;
+    let title = tab.edit.signing_retry.as_ref()?.error.clone()?;
+    let fix = Button::new(t::img_export_try_again())
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App| {
+            if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
+                s.activate(i);
+            }
+        })
+        .build(k)
+        .key("cert-retry");
+    Some(crate::chrome::error_pill(
+        crate::chrome::Failed {
+            key: "cert-error-pill",
+            title,
+            about: Some(tab.title.clone()),
+            fix: Some(fix),
+            details: None,
+            close: |s| {
+                if let Some(t) = s.tabs.iter_mut().find(|t| t.edit.signing_retry.is_some()) {
+                    t.edit.signing_retry = None;
+                }
+            },
+        },
+        k,
+    ))
 }
 
 fn selected_file(k: &Kit, path: &Path, pick: fn(&mut App, &mut Tx)) -> El {
@@ -379,10 +430,19 @@ fn find_tokens(s: &mut App) {
     }
 }
 
+fn signing_document(s: &mut App) -> Option<reader_ops::edit::EditDoc> {
+    let tab = s.tab()?;
+    match tab.edit.editor.as_ref()?.signature_edit(&tab.path) {
+        Ok((doc, _)) => Some(doc),
+        Err(e) => {
+            s.edit.sg.cert.error = Some(t::cert_failure(e));
+            None
+        }
+    }
+}
+
 fn load(s: &mut App, tx: &mut Tx) {
-    let Some(doc) = s.tab().and_then(|t| t.edit.editor.as_ref()).map(|ed| ed.doc.clone()) else {
-        return;
-    };
+    let Some(doc) = signing_document(s) else { return };
     let st = &mut s.edit.sg.cert;
     if st.job.is_some() {
         return;
@@ -502,9 +562,7 @@ fn save(s: &mut App, tx: &mut Tx) {
             s.edit.sg.cert.error = Some(t::cert_changed().to_string());
             return;
         }
-        let Some(doc) = tab.edit.editor.as_ref().map(|ed| ed.doc.clone()) else {
-            return;
-        };
+        let Some(doc) = signing_document(s) else { return };
         let sg = &mut s.edit.sg;
         let st = &mut sg.cert;
         if st.tab != Some(id) || st.job.is_some() {
@@ -971,7 +1029,7 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else {
         source(st, k)
     };
-    if let Some(e) = &st.error {
+    if !ready && let Some(e) = &st.error {
         body = body.child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full());
     }
     let mut actions = row().w_full().gap(8.0).center_y();
@@ -996,6 +1054,10 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     let working = busy && st.store != Store::Opening;
     actions = actions.child(crate::chrome::busy_button(label, working, ButtonVariant::Submit, k).on_press(act).build(k).key("cert-ok"));
+    // Signing options can scroll. Keep a failed save in view beside the retry action.
+    if ready && let Some(e) = &st.error {
+        actions = col().w_full().gap(8.0).child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full()).child(actions);
+    }
     Dialog::new("certificate", t::cert_title())
         .description(match &st.target {
             Some(name) => t::cert_about_field(name, &tab.title),

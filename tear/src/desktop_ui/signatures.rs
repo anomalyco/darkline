@@ -12,6 +12,7 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 const HOST: &str = "desktop-ui-signatures";
 const BUG: &str = "desktop-ui-signed-copy-in-background";
 const ORIGINAL: &str = "approval.pdf";
+const FILLED: &str = "filled.pdf";
 const COPY: &str = "approved.pdf";
 const REASON: &str = "Reviewed";
 
@@ -19,6 +20,7 @@ pub(super) struct Signatures;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub(super) enum Action {
+    FillAndSave,
     Sign,
     SignField,
     PickFile,
@@ -32,6 +34,7 @@ pub(super) enum Action {
     Certify(u8),
     ToggleTimestamp,
     CancelSave,
+    FailSave(bool),
     SaveCopy,
     CancelSigning,
     SwitchTab,
@@ -79,6 +82,9 @@ pub(super) struct Model {
     bad_password: bool,
     reason: bool,
     timestamp: bool,
+    failed: bool,
+    rewritten: bool,
+    appended: bool,
     saved: bool,
     on_copy: bool,
     root: bool,
@@ -172,6 +178,13 @@ impl Test for Signatures {
             ],
             Screen::Version => vec![Choice::exact(TurnPage).weight(3), Choice::exact(Back).weight(4)],
         };
+        if m.screen == Screen::Document && ((!m.saved && !m.rewritten) || (m.on_copy && !m.appended && matches!(m.certify, Some(2 | 3)))) {
+            choices.push(Choice::exact(FillAndSave).weight(6));
+        }
+        if m.screen == Screen::Options && !m.timestamp && !m.failed {
+            choices.push(Choice::exact(FailSave(false)).weight(3));
+            choices.push(Choice::exact(FailSave(true)).weight(2));
+        }
         if matches!(m.screen, Screen::List | Screen::Details | Screen::Certificate) {
             choices.push(Choice::exact(HideSignatures));
             if m.saved {
@@ -185,6 +198,10 @@ impl Test for Signatures {
         use Action::*;
         let m = &mut *w.state;
         match action {
+            FillAndSave if m.on_copy => m.appended = true,
+            FillAndSave => m.rewritten = true,
+            FailSave(_) => m.failed = true,
+            ChangeIdentity => m.failed = false,
             Sign | SignField => m.field = matches!(action, SignField),
             PickPem => m.provider = Provider::Pem,
             Local => m.provider = Provider::Local,
@@ -192,12 +209,16 @@ impl Test for Signatures {
             Certify(level) => m.certify = Some(level),
             Unlock => m.bad_password = false,
             Reason => m.reason = true,
-            ToggleTimestamp => m.timestamp = !m.timestamp,
+            ToggleTimestamp => {
+                m.failed = false;
+                m.timestamp = !m.timestamp;
+            }
             SaveCopy => {
+                m.failed = false;
                 m.saved = true;
                 m.on_copy = true;
             }
-            CancelSigning => *m = Model::default(),
+            CancelSigning => *m = Model { rewritten: m.rewritten, ..Default::default() },
             SwitchTab => {
                 m.on_copy = !m.on_copy;
                 m.root = false;
@@ -211,8 +232,8 @@ impl Test for Signatures {
         m.screen = match action {
             Sign | SignField | CancelPicker => Screen::Source,
             PickFile | PickPem | Local | ChangeIdentity | WrongPassword => Screen::Credentials,
-            Unlock | Reason | Certify(_) | ToggleTimestamp | CancelSave => Screen::Options,
-            SaveCopy | CancelSigning | SwitchTab | Close | HideSignatures => Screen::Document,
+            Unlock | Reason | Certify(_) | ToggleTimestamp | CancelSave | FailSave(_) => Screen::Options,
+            FillAndSave | SaveCopy | CancelSigning | SwitchTab | Close | HideSignatures => Screen::Document,
             ShowSignatures | Toolbar => Screen::List,
             InspectRow | InspectField => Screen::Details,
             ViewCertificate | ChooseRoot | ClearRoot => Screen::Certificate,
@@ -227,14 +248,17 @@ impl Test for Signatures {
 
 fn approval() -> Vec<u8> {
     let mut pdf = Pdf::new();
-    pdf.str(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] >> >>");
+    pdf.str(1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R 9 0 R] >> >>");
     pdf.str(2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
-    pdf.str(3, page(600.0, 800.0, 7, 5, &[8]));
+    pdf.str(3, page(600.0, 800.0, 7, 5, &[8, 9]));
     pdf.str(4, page(600.0, 800.0, 7, 6, &[]));
     pdf.str(5, stream(&page_text("Approval"), ""));
     pdf.str(6, stream(&page_text("Appendix"), ""));
     pdf.str(7, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     pdf.str(8, "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Approval) /Rect [60 550 300 630] /P 3 0 R /F 4 >>");
+    pdf.str(9, "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Off /Rect [60 490 82 512] /P 3 0 R /F 4 /AS /Off /AP << /N << /Yes 10 0 R /Off 11 0 R >> >> >>");
+    pdf.str(10, stream("0 g 2 2 18 18 re f", "/Type /XObject /Subtype /Form /BBox [0 0 22 22]"));
+    pdf.str(11, stream("", "/Type /XObject /Subtype /Form /BBox [0 0 22 22]"));
     pdf.finish()
 }
 
@@ -338,6 +362,24 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path) -> Result<(), String> {
     use Action::*;
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/cli/tests/fixtures/signing");
     match a {
+        FillAndSave => {
+            let i = field_index(&rt.state, "agree").ok_or("missing checkbox")?;
+            click(rt, &format!("form-{i}-0"))?;
+            if !rt.state.tab().is_some_and(|t| t.edit.dirty()) {
+                return Err("form change not applied".into());
+            }
+            if rt.state.active == 0 {
+                super::key(rt, Key::Text("s".into()), Mods { shift: true, ..super::primary_mod() });
+                choose(rt, FileDialogKind::Save, "pdf", Some(dir.join(FILLED)))?;
+            } else {
+                command(rt, "save")?;
+            }
+            command(rt, "undo")?;
+            if !rt.state.tab().is_some_and(|t| t.edit.dirty()) {
+                return Err("undo did not leave the saved form".into());
+            }
+            command(rt, "redo")
+        }
         Sign => command(rt, "sign-with-a-certificate"),
         SignField | InspectField => {
             let i = field_index(&rt.state, "Approval").ok_or("missing Approval field")?;
@@ -372,12 +414,34 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path) -> Result<(), String> {
             click(rt, &format!("cert-purpose-option-{level}"))
         }
         ToggleTimestamp => click(rt, "cert-add-time"),
-        CancelSave | SaveCopy => {
+        CancelSave | FailSave(_) | SaveCopy => {
             if rt.find("cert-service").is_some() {
                 return Err("timestamp must be off for an offline save".into());
             }
             click(rt, "cert-ok")?;
-            choose(rt, FileDialogKind::Save, "pdf", matches!(a, SaveCopy).then(|| dir.join(COPY)))?;
+            let path = match a {
+                SaveCopy => Some(dir.join(COPY)),
+                FailSave(true) => {
+                    // Switch documents as soon as the picker dispatches the save.
+                    let other = dir.join("other.pdf");
+                    std::fs::write(&other, approval()).map_err(|e| e.to_string())?;
+                    rt.resolve_file_dialog(Some(dir.join(ORIGINAL))).map_err(|e| e.to_string())?;
+                    rt.frame(FRAME);
+                    rt.state.open_path(other);
+                    settle(rt);
+                    until(rt, |rt| rt.find("cert-error-pill").is_some())?;
+                    click(rt, "cert-retry")?;
+                    rt.state.close_tab(1);
+                    settle(rt);
+                    return Ok(());
+                }
+                FailSave(false) => Some(dir.join(ORIGINAL)),
+                _ => None,
+            };
+            choose(rt, FileDialogKind::Save, "pdf", path)?;
+            if matches!(a, FailSave(_)) {
+                until(rt, |rt| rt.find("cert-error").is_some())?;
+            }
             if matches!(a, SaveCopy) {
                 until(rt, |rt| rt.state.tabs.len() == 2)?;
             }
@@ -432,13 +496,14 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
     if s.tabs.len() != 1 + usize::from(m.saved) || s.active != usize::from(m.on_copy) {
         return Err(format!("{} tabs, active {}; expected saved={}, on copy={}", s.tabs.len(), s.active, m.saved, m.on_copy));
     }
-    for (tab, file) in s.tabs.iter().zip([ORIGINAL, COPY]) {
+    let source = if m.rewritten { FILLED } else { ORIGINAL };
+    for (tab, file) in s.tabs.iter().zip([source, COPY]) {
         if tab.path != dir.join(file) || tab.edit.dirty() || tab.doc.as_ref().map(|d| d.page_count()) != Some(2) {
             return Err(format!("expected clean two-page {file}, got {}", tab.path.display()));
         }
         let widget = tab.edit.fields.iter().find(|f| f.name == "Approval").and_then(|f| f.widgets.first()).ok_or("no approval widget")?;
         let signed = file == COPY && m.field;
-        let signable = !signed && (file == ORIGINAL || m.certify != Some(1));
+        let signable = !signed && (file == source || m.certify != Some(1));
         if widget.signed != signed || widget.signable != signable {
             return Err(format!("{file}: expected signed={signed}, got signed={} signable={}", widget.signed, widget.signable));
         }
@@ -447,6 +512,10 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
         return Err("original changed or copy published at the wrong step".into());
     }
     if matches!(action, Action::SaveCopy) {
+        let bytes = std::fs::read(dir.join(COPY)).map_err(|e| e.to_string())?;
+        if !bytes.starts_with(&std::fs::read(dir.join(source)).map_err(|e| e.to_string())?) {
+            return Err("signature did not cover the saved file".into());
+        }
         let pdf = s.tab().and_then(|t| t.doc.as_ref()).and_then(|doc| doc.engine_file()).ok_or("copy did not open")?;
         let doc = edit::open_engine(pdf, None, None).map_err(|e| e.to_string())?;
         let reports = certificate::verify(&doc, &certificate::Trust::default()).map_err(|e| e.to_string())?;
@@ -478,7 +547,7 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
         ("cert-local-name", screen == Credentials && m.provider == Provider::Local),
         ("cert-secret", screen == Credentials && m.provider != Provider::Local),
         ("cert-key-row", screen == Credentials && m.provider == Provider::Pem),
-        ("cert-error", m.bad_password),
+        ("cert-error", m.bad_password || m.failed),
         ("cert-purpose-row", screen == Options),
         ("cert-reason", screen == Options),
         ("cert-field-row", screen == Options && !m.field),
