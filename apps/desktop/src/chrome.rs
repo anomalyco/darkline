@@ -894,7 +894,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                     crate::reading::images::save_page_image(s, hit, tx);
                 }
             }
-            "paste-image" => crate::edit::picture::paste_at(edit_at, tx),
+            "paste-image" => crate::edit::picture::paste_at(s, edit_at, tx),
             "take-snapshot" => crate::snapshot::open(s),
             "width" => s.fit(Fit::Width),
             "page" => s.fit(Fit::Page),

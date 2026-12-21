@@ -1299,8 +1299,6 @@ impl App {
             // The pointer is over no widget of the tab now showing: whatever the old one had
             // hovered gets no Mouse Exit for a page it isn't on.
             self.edit.fm.hover = None;
-            // An image picked was the other tab's: ⌫ or ⌘C here would take this one's at its place.
-            crate::edit::picture::reset(self);
             crate::default_app::acted(self);
             if was {
                 crate::split::left(self);

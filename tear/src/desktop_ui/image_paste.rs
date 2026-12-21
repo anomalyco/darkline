@@ -1,7 +1,6 @@
 //! Copying an image in one document and pasting it into another, through the real app on Rune's
-//! headless Runtime: ⌘C (Ctrl+C) on a picked image, ⌘V with no field focused (Rune's root paste,
-//! answered as the system's clipboard would), Edit ▸ Paste (a clipboard read), tab switches, text
-//! copies, undo and redo. The system's clipboard is the model's: it holds the image copied when it
+//! headless Runtime: ⌘C (Ctrl+C) on a picked image, ⌘V and Edit ▸ Paste (a clipboard read), Rune's
+//! root paste (the browser's ⌘V, macOS's Edit ▸ Paste), tab switches, text copies, undo and redo. The system's clipboard is the model's: it holds the image copied when it
 //! took the write, someone else's text, or nothing; a write it turns down is answered as the
 //! platform does (`edit::picture::refused`). After every step each document's images (every one
 //! the fixture's 3 × 2 pixels), its undo and redo, the image kept and what's picked are checked.
@@ -84,10 +83,12 @@ pub(super) enum Action {
     Copy { took: bool },
     /// Another app copies words.
     Foreign,
-    /// ⌘V, the system's clipboard answering with what it holds.
+    /// ⌘V: a clipboard read, answered with what it holds (nothing readable: empty).
     Paste { sys: Sys },
-    /// Edit ▸ Paste: a clipboard read, answered with what it holds (nothing readable: empty).
+    /// Edit ▸ Paste: the same read.
     MenuPaste { sys: Sys },
+    /// Rune's root paste, answered as the system's clipboard does (nothing readable: no answer).
+    RootPaste { sys: Sys },
     Undo,
     Redo,
 }
@@ -114,10 +115,18 @@ pub(super) struct Model {
 }
 
 impl Model {
+    /// The tab an image was picked on: another one shows nothing picked.
+    fn shown(&self) -> Option<Picked> {
+        self.picked.filter(|p| match p {
+            Picked::Original => self.active == A,
+            Picked::Pasted(t, _) => *t == self.active,
+        })
+    }
+
     fn present(&self, p: Picked) -> bool {
         match p {
-            Picked::Original => self.active == A,
-            Picked::Pasted(t, n) => t == self.active && self.pasted[t].contains(&n),
+            Picked::Original => true,
+            Picked::Pasted(t, n) => self.pasted[t].contains(&n),
         }
     }
 
@@ -268,7 +277,7 @@ fn snap_of(rt: &mut Rt) -> Result<Snap, String> {
         undo: [ed(A).0, ed(B).0],
         redo: [ed(A).1, ed(B).1],
         kept: s.edit.pi.clip.as_ref().map(|c| c.1),
-        picked: s.edit.pi.picked.as_ref().map(|p| match p.1 {
+        picked: picture::current(s).map(|p| match p.1 {
             Pick::Drawn(_) => "drawn".into(),
             Pick::Added(_) => "added".into(),
         }),
@@ -311,10 +320,13 @@ fn apply(rt: &mut Rt, action: Action, bug: bool) -> Result<Snap, String> {
             rt.state.activate(to);
         }
         Action::PickOriginal => {
-            // As a press with Edit text on the image: the tool's editor open, the page's image
-            // (drawn first: pastes go after it) picked.
+            // A press with Edit text in the middle of the page, which its image covers (images
+            // pasted there are the select tool's: Edit text picks the page's own).
             markup::set_tool(&mut rt.state, Tool::Text);
-            rt.state.edit.pi.picked = Some((0, Pick::Drawn(0)));
+            settle(rt);
+            let (x, y) = rt.find("page-0").ok_or("image.pdf's page isn't shown")?;
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
         }
         Action::Unpick => rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() }),
         Action::SelectAll => rt.state.select_all(),
@@ -338,29 +350,38 @@ fn apply(rt: &mut Rt, action: Action, bug: bool) -> Result<Snap, String> {
             }
         }
         Action::Foreign => {}
-        Action::Paste { sys } => hiding(rt, bug, |rt| {
-            mod_key(rt, 'v');
+        Action::Paste { sys } | Action::MenuPaste { sys } => hiding(rt, bug, |rt| {
+            if matches!(action, Action::Paste { .. }) {
+                mod_key(rt, 'v');
+            } else {
+                let c = reader_desktop::commands::by_id("paste").ok_or("no Edit ▸ Paste")?;
+                if !c.is_enabled(&rt.state) {
+                    return Err("Edit ▸ Paste isn't offered with a document shown".into());
+                }
+                rt.update(|s, tx| c.run(s, tx));
+                rt.frame(FRAME);
+            }
+            let pastes = rt.take_paste_requests();
+            if !pastes.is_empty() {
+                return Err(format!("{action:?} went to Rune's paste ({} requests), not a clipboard read", pastes.len()));
+            }
+            let reqs = rt.take_clipboard_read_requests();
+            let [req] = reqs.as_slice() else { return Err(format!("{action:?} read the clipboard {} times", reqs.len())) };
+            rt.complete_clipboard_read(req.id, content(sys)?);
+            rt.frame(FRAME);
+            Ok(())
+        })?,
+        Action::RootPaste { sys } => hiding(rt, bug, |rt| {
+            rt.update(|_, tx| tx.request_paste());
+            rt.frame(FRAME);
             let reqs = rt.take_paste_requests();
-            let [req] = reqs.as_slice() else { return Err(format!("⌘V asked for {} pastes", reqs.len())) };
+            let [req] = reqs.as_slice() else { return Err(format!("the root paste asked for {} pastes", reqs.len())) };
             if req.target.is_some() {
-                return Err(format!("⌘V went to a field: {:?}", req.target));
+                return Err(format!("the paste went to a field: {:?}", req.target));
             }
             // An empty clipboard answers nothing (Rune's PasteEmpty): no handler hears it.
             let answer = if sys == Sys::Nothing { None } else { Some(content(sys)?) };
             rt.complete_paste(req.id, answer);
-            rt.frame(FRAME);
-            Ok(())
-        })?,
-        Action::MenuPaste { sys } => hiding(rt, bug, |rt| {
-            let c = reader_desktop::commands::by_id("paste").ok_or("no Edit ▸ Paste")?;
-            if !c.is_enabled(&rt.state) {
-                return Err("Edit ▸ Paste isn't offered with a document shown".into());
-            }
-            rt.update(|s, tx| c.run(s, tx));
-            rt.frame(FRAME);
-            let reqs = rt.take_clipboard_read_requests();
-            let [req] = reqs.as_slice() else { return Err(format!("Edit ▸ Paste read the clipboard {} times", reqs.len())) };
-            rt.complete_clipboard_read(req.id, content(sys)?);
             rt.frame(FRAME);
             Ok(())
         })?,
@@ -428,6 +449,7 @@ impl Test for ImagePaste {
             Choice::exact(Action::Foreign).weight(1),
             Choice::exact(Action::Paste { sys }).weight(4),
             Choice::exact(Action::MenuPaste { sys }).weight(2),
+            Choice::exact(Action::RootPaste { sys }).weight(2),
             Choice::exact(Action::Undo).weight(2),
             Choice::exact(Action::Redo).weight(1),
         ];
@@ -440,7 +462,7 @@ impl Test for ImagePaste {
         if m.selection[m.active] {
             out.push(Choice::exact(Action::Deselect).weight(2));
         }
-        if m.picked.is_some() {
+        if m.shown().is_some() {
             out.push(Choice::exact(Action::Unpick).weight(1));
         }
         out
@@ -450,11 +472,8 @@ impl Test for ImagePaste {
         let m = &mut *w.state;
         let t = m.active;
         match action {
-            Action::Switch => {
-                m.active = 1 - t;
-                // What was picked was the other tab's.
-                m.picked = None;
-            }
+            // What's picked stays the tab's it was picked on.
+            Action::Switch => m.active = 1 - t,
             Action::PickOriginal => m.picked = Some(Picked::Original),
             Action::Unpick => m.picked = None,
             Action::SelectAll => m.selection[t] = true,
@@ -464,7 +483,7 @@ impl Test for ImagePaste {
                     // The text, which the system's clipboard takes; the image kept goes.
                     m.kept = None;
                     m.sys = Sys::Text;
-                } else if m.picked.is_some_and(|p| m.present(p)) {
+                } else if m.shown().is_some_and(|p| m.present(p)) {
                     m.kept = Some(!took);
                     if took {
                         m.sys = Sys::Ours;
@@ -474,7 +493,7 @@ impl Test for ImagePaste {
             Action::Foreign => m.sys = Sys::Text,
             // The system's image first; else the one kept, when the system's clipboard answered
             // with something else after refusing it. Nothing readable: Rune hears no paste.
-            Action::Paste { sys } => {
+            Action::RootPaste { sys } => {
                 let lands = match sys {
                     Sys::Ours => true,
                     Sys::Text => m.kept == Some(true),
@@ -483,7 +502,7 @@ impl Test for ImagePaste {
                 m.paste(lands);
             }
             // A read always answers: nothing readable falls back to the image kept.
-            Action::MenuPaste { sys } => {
+            Action::Paste { sys } | Action::MenuPaste { sys } => {
                 let lands = match sys {
                     Sys::Ours => true,
                     Sys::Text => m.kept == Some(true),
@@ -533,7 +552,7 @@ impl Test for ImagePaste {
         if snap.kept != m.kept {
             return fail("kept", format!("the image kept should be {:?}", m.kept));
         }
-        let picked = m.picked.map(|p| match p {
+        let picked = m.shown().map(|p| match p {
             Picked::Original => "drawn".to_string(),
             Picked::Pasted(..) => "added".to_string(),
         });

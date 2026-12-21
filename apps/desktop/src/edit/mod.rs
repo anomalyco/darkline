@@ -1940,7 +1940,7 @@ mod tests {
         // Picked in the first (the Edit text tool's pick of an image the page draws), copied.
         s.activate(0);
         super::editor(&mut s).unwrap();
-        s.edit.pi.picked = Some((0, Pick::Drawn(0)));
+        picture::pick(&mut s, 0, Pick::Drawn(0));
         assert!(crate::commands::by_id("copy-picked-image").unwrap().is_enabled(&s));
         picture::copy(&mut s, &mut tx);
         assert_eq!(crate::reading::images::pill(&s).as_deref(), Some(t::image_copied()));
@@ -1951,7 +1951,7 @@ mod tests {
         assert_eq!((info.width, info.height), (3, 2));
         // Pasted in the second, as ⌘V does with no field focused. The pick was the first's.
         s.activate(1);
-        assert_eq!(s.edit.pi.picked, None);
+        assert!(picture::current(&s).is_none());
         assert!(s.tabs[1].edit.signed);
         picture::on_paste(&mut s, &rune::ClipboardContent::default(), &mut tx);
         let added = |s: &App| edit::picture::placed(&s.tabs[1].edit.editor.as_ref().unwrap().doc, 0).unwrap();

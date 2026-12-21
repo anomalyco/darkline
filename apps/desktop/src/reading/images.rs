@@ -173,14 +173,17 @@ fn png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     png_at(w, h, rgba, None)
 }
 
-/// PNG recording `dpi` when given: a paste (`edit::picture`) places it at that size.
-fn png_at(w: u32, h: u32, rgba: &[u8], dpi: Option<f32>) -> Option<Vec<u8>> {
+/// PNG recording `dpi` (across, down) when given: a paste (`edit::picture`) places it at that size.
+fn png_at(w: u32, h: u32, rgba: &[u8], dpi: Option<[f32; 2]>) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    if let Some(ppm) = dpi.filter(|d| d.is_finite()).map(|d| (d / 0.0254).round() as u32).filter(|&p| p > 0) {
-        enc.set_pixel_dims(Some(png::PixelDimensions { xppu: ppm, yppu: ppm, unit: png::Unit::Meter }));
+    let ppm = |d: f32| Some((d / 0.0254).round()).filter(|p| p.is_finite() && *p >= 1.0).map(|p| p as u32);
+    if let Some([x, y]) = dpi
+        && let (Some(xppu), Some(yppu)) = (ppm(x), ppm(y))
+    {
+        enc.set_pixel_dims(Some(png::PixelDimensions { xppu, yppu, unit: png::Unit::Meter }));
     }
     enc.write_header().ok()?.write_image_data(rgba).ok()?;
     Some(out)
@@ -409,7 +412,8 @@ fn put(s: &mut App, bytes: Vec<u8>, tx: &mut Tx) -> bool {
     let Some(image) = rune::ClipboardImage::from_png(bytes.to_vec()) else { return false };
     crate::edit::picture::remember(s, bytes.clone());
     tx.copy_rich_then(rune::ClipboardContent::default().with_image(image), move |s: &mut App, done, _tx| {
-        if done.is_err() {
+        // Superseded is a newer copy, which the clipboard holds: only a write turned down counts.
+        if matches!(done, Err(rune::CopyError::Failed(_))) {
             crate::edit::picture::refused(s, &bytes);
         }
     });
@@ -492,7 +496,8 @@ pub fn page_image_png(doc: &Document, hit: &PageImageHit, scale: f32) -> Option<
         && let Ok(Some((_, PixelData::Raw { width, height, channels, data }))) = insp.extract_image(hit.page, &hit.info.id, ExtractMode::Decoded, Some(MAX_COPY_RAW_PIXELS))
     {
         // Its resolution on the page, so a paste is the size it was here.
-        let dpi = width as f32 * 72.0 / (hit.visible_bbox[2] - hit.visible_bbox[0]);
+        let b = hit.visible_bbox;
+        let dpi = [width as f32 * 72.0 / (b[2] - b[0]), height as f32 * 72.0 / (b[3] - b[1])];
         return png_at(width, height, &rgba(channels, &data), Some(dpi));
     }
     let r = Rect::new(hit.visible_bbox[0], hit.visible_bbox[1], hit.visible_bbox[2], hit.visible_bbox[3]);
@@ -500,7 +505,7 @@ pub fn page_image_png(doc: &Document, hit: &PageImageHit, scale: f32) -> Option<
     let render_scale = dpi_scale.max(scale.max(1.0) * 2.0).max(300.0 / 72.0);
     let b = render_rect(doc, hit.page, r, render_scale)?;
     // `render_rect` may lower the scale: the bitmap's own width says what it was.
-    png_at(b.width, b.height, &b.data, Some(b.width as f32 * 72.0 / r.width().max(1.0)))
+    png_at(b.width, b.height, &b.data, Some([b.width as f32 * 72.0 / r.width().max(1.0), b.height as f32 * 72.0 / r.height().max(1.0)]))
 }
 
 /// Copy `hit` onto the clipboard as PNG (runs inside the menu-click user gesture so browser
