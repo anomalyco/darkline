@@ -1250,6 +1250,10 @@ mobile-dark-pages = Pagine scure
 mobile-dark-pages-about = Mostra il testo chiaro su carta scura senza modificare il file.
 use-dark-pages = Usa pagine scure
 dark-pages-default = Pagine scure per impostazione predefinita
+# Impostazioni ▸ Aspetto: con un tema Omarchy, usa pagine scure quando il tema è scuro.
+auto-dark-pages = Le pagine scure seguono il tema
+# Descrizione di quella riga.
+auto-dark-pages-about = Usa le pagine scure per impostazione predefinita quando il tema Omarchy è scuro. Se disattivato, decide «Pagine scure per impostazione predefinita».
 mobile-dim-pages = Attenua pagine
 mobile-matches = Risultati
 mobile-show-matches = Mostra tutti i risultati

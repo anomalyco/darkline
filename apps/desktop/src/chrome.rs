@@ -13,40 +13,71 @@ use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconBut
 use reader_i18n::t;
 use rune_theme_opencode::icons as ic;
 
-/// Kits by theme colour (Black and white first), appearance and blending, each built when first asked for.
-type Kits = [[[std::sync::OnceLock<Kit>; 2]; 2]; 1 + crate::theme_color::ALL.len()];
-
-const fn kits() -> Kits {
-    [const { [const { [const { std::sync::OnceLock::new() }; 2] }; 2] }; 1 + crate::theme_color::ALL.len()]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct KitKey {
+    kind: u8,
+    colour: usize,
+    dark: bool,
+    srgb: bool,
+    theme: u64,
 }
 
-/// The theme's kit for an appearance, in the theme colour chosen (`theme_color`): built once
-/// each, then shared.
+/// Builds a kit once per theme colour, appearance, blending, kind and Omarchy theme revision,
+/// then shares it. A new Omarchy theme swaps the revision and builds fresh kits; the old ones
+/// stay leaked, a few KB per switch, since views may still hold their references for a frame.
+fn cached(kind: u8, dark: bool, build: impl FnOnce() -> Kit) -> &'static Kit {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<KitKey, &'static Kit>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = KitKey {
+        kind,
+        colour: crate::theme_color::chosen(),
+        dark,
+        srgb: rune::theme::blends_srgb(),
+        theme: crate::omarchy::generation(),
+    };
+    if let Some(kit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return kit;
+    }
+    let kit: &'static Kit = Box::leak(Box::new(build()));
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = cache.get(&key) {
+        return existing;
+    }
+    cache.insert(key, kit);
+    kit
+}
+
+/// The theme's kit for an appearance, in the theme colour chosen (`theme_color`) or, when the
+/// desktop's Omarchy theme has this appearance, in that theme's palette. Built once each.
 pub fn kit(dark: bool) -> &'static Kit {
-    static KITS: Kits = kits();
-    let srgb = rune::theme::blends_srgb();
-    let colour = crate::theme_color::chosen();
-    KITS[colour][dark as usize][srgb as usize].get_or_init(|| {
+    cached(0, dark, || {
         let mut k = rune_theme_opencode::kit(dark).clone();
+        let omarchy = crate::omarchy::apply_kit(&mut k, dark);
         // A theme colour in place of the primary button's (OpenCode's Submit: near-black in light,
         // near-white in dark), white on it; Black and white keeps it. Its sheen is light's 20% white in dark
         // too: dark's 60%, made for a near-white fill, washed the colour out under the white words.
-        if let Some((fill, ink)) = crate::theme_color::primary(colour, dark) {
-            let c = &mut k.c;
-            (c.bg_icon_button_contrast, c.submit_fg, c.submit_icon) = (fill, ink, ink);
-            c.submit_highlight = Color::WHITE.alpha(0.2);
+        // Omarchy's palette supplies both its own accent and the ink over it instead.
+        if !omarchy {
+            let colour = crate::theme_color::chosen();
+            if let Some((fill, ink)) = crate::theme_color::primary(colour, dark) {
+                let c = &mut k.c;
+                (c.bg_icon_button_contrast, c.submit_fg, c.submit_icon) = (fill, ink, ink);
+                c.submit_highlight = Color::WHITE.alpha(0.2);
+            }
+            // A theme colour's accent in place of Rune's blue (msg-bot's --accent: 5.5:1 or more on
+            // every surface), so the selection, focus rings and the current page's ring are the
+            // colour's too; Black and white's neutral one (`theme_color`). The focus ring takes it too:
+            // the theme's border-focus is a light blue under the 3:1 a focus indicator needs.
+            if let Some(accent) = crate::theme_color::accent(colour, dark) {
+                let c = &mut k.c;
+                (c.bg_accent, c.text_accent, c.icon_accent, c.border_focus) = (accent, accent, accent, accent);
+            }
         }
         // Segments sized to their labels when an equal share would cut one (a long translation),
         // and popovers that close on Escape wherever focus is.
         (k.segments_fit_labels, k.popover_escape) = (true, true);
-        // A theme colour's accent in place of Rune's blue (msg-bot's --accent: 5.5:1 or more on
-        // every surface), so the selection, focus rings and the current page's ring are the
-        // colour's too; Black and white's neutral one (`theme_color`). The focus ring takes it too:
-        // the theme's border-focus is a light blue under the 3:1 a focus indicator needs.
-        if let Some(accent) = crate::theme_color::accent(colour, dark) {
-            let c = &mut k.c;
-            (c.bg_accent, c.text_accent, c.icon_accent, c.border_focus) = (accent, accent, accent, accent);
-        }
         // A checked box in the primary button's colours, not the kit's neutral grey, which read
         // as disabled; its unchecked edge is a 3:1+ grey in both appearances (0x70 in dark on
         // #242424, 0x8A in light on #FAFAFA) instead of the faint border-weak.
@@ -70,9 +101,7 @@ pub fn kit(dark: bool) -> &'static Kit {
 /// one is chosen), as a checked box is (`kit`), not the kit's accent, which is for selection and
 /// focus.
 pub fn switch_kit(dark: bool) -> &'static Kit {
-    static KITS: Kits = kits();
-    let srgb = rune::theme::blends_srgb();
-    KITS[crate::theme_color::chosen()][dark as usize][srgb as usize].get_or_init(|| {
+    cached(1, dark, || {
         let mut k = kit(dark).clone();
         k.c.bg_accent = k.c.bg_icon_button_contrast;
         k.c.knob_on = k.c.submit_fg;
@@ -84,9 +113,7 @@ pub fn switch_kit(dark: bool) -> &'static Kit {
 /// and button a capsule, its radius half its height, so inside a capsule one inset larger all
 /// round each item is concentric with it (`R_inner = R_outer − inset`).
 pub fn capsule_kit(dark: bool) -> &'static Kit {
-    static KITS: Kits = kits();
-    let srgb = rune::theme::blends_srgb();
-    KITS[crate::theme_color::chosen()][dark as usize][srgb as usize].get_or_init(|| {
+    cached(2, dark, || {
         let mut k = kit(dark).clone();
         let mut icons = k.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(&k));
         let mut buttons = k.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(&k));
@@ -104,12 +131,11 @@ pub fn capsule_kit(dark: bool) -> &'static Kit {
 /// The kit a toggle that's on is built with (the active tool, reading mode): with a theme colour,
 /// its accent's words and icon over a wash of it (msg-bot's checked option); Black and white, `kit` itself.
 pub fn on_kit(dark: bool) -> &'static Kit {
-    static KITS: Kits = kits();
     let colour = crate::theme_color::chosen();
-    if colour == 0 {
+    if colour == 0 && !crate::omarchy::applies(dark) {
         return kit(dark);
     }
-    KITS[colour][dark as usize][rune::theme::blends_srgb() as usize].get_or_init(|| {
+    cached(3, dark, || {
         let mut k = kit(dark).clone();
         let c = &mut k.c;
         (c.text_base, c.text_muted, c.icon_base, c.icon_muted, c.pressed) = (c.text_accent, c.text_accent, c.icon_accent, c.icon_accent, c.bg_accent.alpha(0.14));
@@ -119,7 +145,7 @@ pub fn on_kit(dark: bool) -> &'static Kit {
 
 /// A spinner's colour: the theme colour's accent, else (Black and white) `muted`.
 pub fn progress(k: &Kit, muted: Color) -> Color {
-    if crate::theme_color::chosen() == 0 { muted } else { k.c.text_accent }
+    if crate::theme_color::chosen() == 0 && !crate::omarchy::available() { muted } else { k.c.text_accent }
 }
 
 /// The titlebar the window declares (`App::titlebar`), as OpenCode (Rune) does for top tabs:

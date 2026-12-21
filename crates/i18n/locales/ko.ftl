@@ -1131,6 +1131,10 @@ mobile-dark-pages = 어두운 페이지
 mobile-dark-pages-about = 파일을 변경하지 않고 어두운 용지에 밝은 글자로 표시합니다.
 use-dark-pages = 어두운 페이지 사용
 dark-pages-default = 기본으로 어두운 페이지 사용
+# 설정 ▸ 모양: Omarchy 테마가 어두울 때 페이지를 어둡게 표시합니다.
+auto-dark-pages = 페이지가 테마를 따름
+# 이 행의 설명입니다.
+auto-dark-pages-about = Omarchy 테마가 어두울 때 기본적으로 어두운 페이지를 사용합니다. 꺼져 있으면 «기본으로 어두운 페이지 사용»을 따릅니다.
 mobile-dim-pages = 페이지 어둡게
 mobile-matches = 일치 항목
 mobile-show-matches = 모든 일치 항목 보기

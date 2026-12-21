@@ -1215,6 +1215,10 @@ mobile-dark-pages = Dunkle Seiten
 mobile-dark-pages-about = Hellen Text auf dunklem Papier anzeigen, ohne die Datei zu ändern.
 use-dark-pages = Dunkle Seiten verwenden
 dark-pages-default = Standardmäßig dunkle Seiten
+# Einstellungen ▸ Erscheinungsbild: Mit einem Omarchy-Design dunkle Seiten verwenden, wenn das Design dunkel ist.
+auto-dark-pages = Dunkle Seiten folgen dem Design
+# Beschreibung dieser Zeile.
+auto-dark-pages-about = Standardmäßig dunkle Seiten verwenden, wenn das Omarchy-Design dunkel ist. Wenn aus, entscheidet „Standardmäßig dunkle Seiten“.
 mobile-dim-pages = Seiten abdunkeln
 mobile-matches = Treffer
 mobile-show-matches = Alle Treffer zeigen

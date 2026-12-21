@@ -1131,6 +1131,10 @@ mobile-dark-pages = ダークページ
 mobile-dark-pages-about = ファイルを変更せずに、暗い用紙に明るい文字で表示します。
 use-dark-pages = ダークページを使う
 dark-pages-default = 常に暗いページで開く
+# 設定 ▸ 外観: Omarchy テーマでは、テーマがダークのときにページを暗くします。
+auto-dark-pages = ページをテーマに合わせる
+# この行の説明。
+auto-dark-pages-about = Omarchy テーマがダークのとき、ページを既定でダークにします。オフのときは「常に暗いページで開く」に従います。
 mobile-dim-pages = ページの明るさを抑える
 mobile-matches = 一致した箇所
 mobile-show-matches = 一致した箇所をすべて表示

@@ -1132,7 +1132,7 @@ fn table() -> Vec<Command> {
     }
     // The theme colours, Auto first, from the palette (and keys of one's own, in Settings).
     for (n, set) in (0u8..).zip(SET_COLOUR) {
-        list.push(Command { title: Title::Colour(n), ..key(Global, Msg::EMPTY, Keys::NONE, set).listed() });
+        list.push(Command { title: Title::Colour(n), ..key(Global, Msg::EMPTY, Keys::NONE, set).listed().when(|_| !crate::omarchy::available()) });
     }
     list
 }

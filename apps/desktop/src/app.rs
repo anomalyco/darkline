@@ -356,8 +356,11 @@ pub fn app_dirs() -> Option<AppDirs> {
 /// at once (the language, reading style, toolbar, agents and shortcuts).
 pub fn reload_config(s: &mut App) {
     let before = agents_prefs();
+    let omarchy_changed = crate::omarchy::reload();
     if crate::config::reload() {
         apply_config(s, before);
+    } else if omarchy_changed {
+        s.apply_page_theme_default();
     }
 }
 
@@ -720,6 +723,10 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     if crate::store::take_config_changed() {
         reload_config(s);
+        changed = true;
+    }
+    if !s.headless && crate::omarchy::poll(tx) {
+        s.apply_page_theme_default();
         changed = true;
     }
     if crate::store::take_blobs_ready() {
