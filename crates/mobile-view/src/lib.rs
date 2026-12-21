@@ -253,6 +253,9 @@ pub struct MobileView {
     search: search::Search,
     gesture: gesture::Gesture,
     paint: render::Paint,
+    /// A host rendering between frames can keep Home visible until the first previews land.
+    pub hold_home: bool,
+    opening: bool,
     requests: std::collections::VecDeque<(Request, Option<u64>)>,
     recents: recents::Recents,
     pub insets: [f32; 4],
@@ -326,6 +329,8 @@ impl MobileView {
             search: Default::default(),
             gesture: Default::default(),
             paint: Default::default(),
+            hold_home: false,
+            opening: false,
             requests: Default::default(),
             recents: Default::default(),
             insets: [0.; 4],
@@ -433,6 +438,7 @@ impl MobileView {
         self.flow = st.flow;
     }
     fn reset_active_doc(&mut self) {
+        self.opening = false;
         self.paint.clear();
         self.put_doc(Stashed::default());
         self.chrome = true;
@@ -944,6 +950,7 @@ impl MobileView {
         if !tablet && self.dirty() {
             return Err("Save your changes before opening another document".into());
         }
+        let from_home = self.doc.is_none();
         self.remember_position(true);
         if !tablet {
             self.pages.clear();
@@ -997,6 +1004,7 @@ impl MobileView {
         self.base = Some(doc.clone());
         self.refresh(doc);
         self.relayout(1.);
+        self.opening = self.hold_home && from_home;
         Ok(())
     }
     fn close(&mut self) {
@@ -1402,6 +1410,10 @@ impl MobileView {
         changed |= self.thumbnail_tick();
         if let Some(doc) = &self.doc {
             changed |= self.paint.sync(doc, &self.layout, self.scroll, self.viewport, self.page_theme(), self.gesture.active());
+            if self.opening && self.visible().all(|page| self.paint.preview_ready(doc, &self.layout, page, self.page_theme())) {
+                self.opening = false;
+                changed = true;
+            }
             self.feedback.retain(|(page, _)| self.paint.replacing(*page));
         }
         if let Some(((page, _), _, _)) = &self.committed_field && !self.paint.replacing(*page) {

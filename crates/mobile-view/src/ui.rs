@@ -53,7 +53,11 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let [w, h] = s.viewport;
         let mut root = el().key("mobile-board").w_full().h_full().clip_soft(0.);
-        if let Some(doc) = &s.doc {
+        if s.opening && s.doc.is_some() {
+            // The normal renderer is already feeding the final layout, including a recent
+            // document's restored scroll. Don't expose bare sheets between those jobs.
+            root = root.child(self.home().inert());
+        } else if let Some(doc) = &s.doc {
             root = root.child(if s.reading {
                 self.read(doc)
             } else {
