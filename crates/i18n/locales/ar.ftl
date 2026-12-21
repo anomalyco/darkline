@@ -350,6 +350,7 @@ markup-line-width = سُمك الخط
 markup-redact = حجب
 markup-edit-text = تحرير النص
 markup-text-size = الحجم
+markup-text-font = الخط
 markup-text-box = مربع نص
 markup-move-left = انقل لليسار
 markup-move-right = انقل لليمين

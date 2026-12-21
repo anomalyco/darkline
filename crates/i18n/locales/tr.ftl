@@ -306,6 +306,7 @@ markup-line-width = Çizgi kalınlığı
 markup-redact = Karart
 markup-edit-text = Metni Düzenle
 markup-text-size = Boyut
+markup-text-font = Yazı tipi
 markup-text-box = Metin kutusu
 markup-move-left = Sola taşı
 markup-move-right = Sağa taşı

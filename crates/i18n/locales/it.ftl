@@ -333,6 +333,7 @@ markup-line-width = Spessore linea
 markup-redact = Oscura
 markup-edit-text = Modifica testo
 markup-text-size = Dimensione
+markup-text-font = Font
 markup-text-box = Casella di testo
 markup-move-left = Sposta a sinistra
 markup-move-right = Sposta a destra

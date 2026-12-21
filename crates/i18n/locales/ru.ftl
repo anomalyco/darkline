@@ -329,6 +329,7 @@ markup-line-width = Толщина линии
 markup-redact = Скрыть
 markup-edit-text = Изменить текст
 markup-text-size = Размер
+markup-text-font = Шрифт
 markup-text-box = Текстовое поле
 markup-move-left = Сдвинуть влево
 markup-move-right = Сдвинуть вправо

@@ -292,6 +292,7 @@ markup-line-width = 線の太さ
 markup-redact = 墨消し
 markup-edit-text = テキストを編集
 markup-text-size = サイズ
+markup-text-font = フォント
 markup-text-box = テキストボックス
 markup-move-left = 左へ移動
 markup-move-right = 右へ移動

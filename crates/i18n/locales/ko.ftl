@@ -292,6 +292,7 @@ markup-line-width = 선 두께
 markup-redact = 가리기
 markup-edit-text = 텍스트 편집
 markup-text-size = 크기
+markup-text-font = 글꼴
 markup-text-box = 텍스트 상자
 markup-move-left = 왼쪽으로 이동
 markup-move-right = 오른쪽으로 이동

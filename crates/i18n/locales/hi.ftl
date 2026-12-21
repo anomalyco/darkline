@@ -303,6 +303,7 @@ markup-line-width = रेखा की मोटाई
 markup-redact = रिडैक्ट करें
 markup-edit-text = टेक्स्ट संपादित करें
 markup-text-size = आकार
+markup-text-font = फ़ॉन्ट
 markup-text-box = टेक्स्ट बॉक्स
 markup-move-left = बाएँ ले जाएँ
 markup-move-right = दाएँ ले जाएँ

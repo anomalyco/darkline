@@ -292,6 +292,7 @@ markup-line-width = Ketebalan garis
 markup-redact = Redaksi
 markup-edit-text = Edit teks
 markup-text-size = Ukuran
+markup-text-font = Font
 markup-text-box = Kotak teks
 markup-move-left = Pindahkan ke kiri
 markup-move-right = Pindahkan ke kanan

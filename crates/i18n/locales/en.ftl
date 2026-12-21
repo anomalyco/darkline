@@ -613,6 +613,8 @@ markup-redact = Redact
 markup-edit-text = Edit text
 # A picked text box's strip: its text's size in points, from presets.
 markup-text-size = Size
+# A text box's menu and options: its font family.
+markup-text-font = Font
 # The field a text box is typed in where it sits, for screen readers.
 markup-text-box = Text box
 # Arrow keys on a picked annotation: moves it a point (ten with Shift).

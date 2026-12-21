@@ -1,6 +1,6 @@
 //! The toolbar's tool group, between the page number and the layout: the tools as labelled
-//! buttons (Highlight ▾, Note, Draw ▾, Edit text, Add text, Sign ▾, Stamp ▾ by default), the ▾
-//! menus beside four of them, the ⋯ menu after Find (Insert after page n, Pages, Add, Document, then Customize toolbar…,
+//! buttons (Highlight ▾, Note, Draw ▾, Edit text, Add text ▾, Sign ▾, Stamp ▾ by default), the ▾
+//! menus beside five of them, the ⋯ menu after Find (Insert after page n, Pages, Add, Document, then Customize toolbar…,
 //! Settings… and All commands…), and customising the group: Customize toolbar… (⋯, View, a right-click on the
 //! toolbar) shows a grid of every tool to drag into the group, out of it or along it, or click to
 //! add, with Reset to default. Only the group changes; the ends stay. Each tool is a command with a tool id in the
@@ -85,9 +85,9 @@ fn items(s: &App) -> Vec<&'static Command> {
 /// is worked out from these without reading the layout back. The group sits in the middle, so it
 /// has what's left of twice the wider end.
 fn tool_w(k: &Kit, e: &Command, labels: bool) -> f32 {
-    // Highlight, Draw, Sign and Stamp have a 28 pt ▾, their words 4 from it rather than 14
-    // (`tool_button`).
-    let arrow = if matches!(e.tool, Some(("highlight" | "draw" | "sign" | "stamps", _))) { if labels { 18.0 } else { 28.0 } } else { 0.0 };
+    // Highlight, Draw, Add text, Sign and Stamp have a 28 pt ▾, their words 4 from it rather than
+    // 14 (`tool_button`).
+    let arrow = if matches!(e.tool, Some(("highlight" | "draw" | "text-box" | "sign" | "stamps", _))) { if labels { 18.0 } else { 28.0 } } else { 0.0 };
     arrow + if labels { button_w(k, label(e), true) + 2.0 } else { 30.0 }
 }
 
@@ -99,8 +99,8 @@ fn button_w(k: &Kit, words: &str, icon: bool) -> f32 {
     words + 2.0 * m.padding_x + if icon { m.icon + 6.0 } else { 0.0 }
 }
 
-/// The toolbar's ends with the group's words or without: the sidebar, page, signatures and Read buttons on
-/// the left; page layout, zoom, Find, Notes and ⋯ on the right (chrome::toolbar).
+/// The toolbar's ends with the group's words or without. The left holds the sidebar, page,
+/// signatures, Read, Undo and Redo. The right holds page layout, zoom, Find, Notes and ⋯.
 fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
     let zoom = s.tab().map_or(1.0, |t| t.view.zoom());
     ends_as(s, k, labels, crate::chrome::narrow_frame(s), zoom)
@@ -122,7 +122,10 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         (false, false) => 30.0,
     };
     let signatures = if cfg!(feature = "fs") && s.tab().is_some_and(|t| t.edit.signed) { 30.0 } else { 0.0 };
-    let lead = 6.0 + 30.0 + button_w(k, &format!("{n} / {n}"), false) + 2.0 + signatures + read;
+    let reading = s.tab().is_some_and(|t| t.reading.on);
+    let history = if reading { 0.0 } else { 60.0 };
+    let lead =
+        6.0 + 30.0 + button_w(k, &format!("{n} / {n}"), false) + 2.0 + signatures + read + history;
     // Page layout, Find and ⋯, with zoom out and in and Notes when there's room; the zoom between.
     let notes = match crate::edit::notes::count(s) {
         _ if narrow => 0.0,
@@ -218,6 +221,7 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     let arrow = match id {
         "sign" => Some(crate::edit::sign::arrow(s, k, joined)),
         "stamps" => Some(crate::edit::stamping::arrow(s, k, joined)),
+        "text-box" => Some(markup::text_box_arrow(s, k, joined)),
         "highlight" | "draw" => Some(options(s, k, id, joined).build(k, &mut Vec::new())),
         _ => None,
     };
@@ -237,7 +241,7 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
 
 /// A labelled dropdown tool that is on: its pressed capsule spans the tool and its ▾ together.
 pub(crate) fn joined_pill(s: &App, k: &Kit, id: &str) -> bool {
-    matches!(id, "sign" | "stamps" | "highlight" | "draw") && markup::pressed(s, id) && labels(s, k)
+    matches!(id, "sign" | "stamps" | "text-box" | "highlight" | "draw") && markup::pressed(s, id) && labels(s, k)
 }
 
 /// A button in a joined pill paints no surface of its own: the row's capsule is the only fill,

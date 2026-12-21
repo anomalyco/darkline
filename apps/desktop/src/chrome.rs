@@ -594,9 +594,9 @@ pub fn narrow_frame(s: &App) -> bool {
     s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, kit(false))
 }
 
-/// The frame's one toolbar: the sidebar toggle and the page at its leading end; the tool group
-/// in the middle (`tools.rs`); layout, zoom, Find and ⋯ at its trailing end. Empty space moves
-/// the window, as the band above does; a right-click customises the group.
+/// The toolbar starts with the sidebar toggle, page, Read, Undo and Redo. The tool group
+/// sits in the middle (`tools.rs`), with layout, zoom, Find and ⋯ at the trailing end.
+/// Empty space moves the window, and a right-click customises the group.
 pub fn toolbar(s: &App, k: &Kit) -> El {
     let c = &k.c;
     // A narrow frame (a small window with the sidebar open) drops zoom − and + (the zoom's menu
@@ -656,10 +656,39 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         if !narrow {
             lead = lead.child(crate::reading::view::toggle(s, k, crate::tools::labels(s, k)));
         }
+        let reading = tab.reading.on;
+        if !reading {
+            use reader_view_core::icons;
+
+            let can_undo = crate::edit::can_undo(s);
+            let can_redo = crate::edit::can_redo(s);
+            let undo_help = can_undo
+                .then(crate::agents::undo_title_now)
+                .flatten()
+                .unwrap_or_else(|| t::undo().to_string());
+            lead = lead
+                .child(
+                    tool(&icons::UNDO, &undo_help, crate::keymap::label("undo"))
+                        .label(undo_help)
+                        .disabled(!can_undo)
+                        .on_press(crate::edit::undo)
+                        .build(k)
+                        .key("undo")
+                        .preserve_focus_on_press(true),
+                )
+                .child(
+                    tool(&icons::REDO, t::redo(), crate::keymap::label("redo"))
+                        .label(t::redo())
+                        .disabled(!can_redo)
+                        .on_press(crate::edit::redo)
+                        .build(k)
+                        .key("redo")
+                        .preserve_focus_on_press(true),
+                );
+        }
         // "Saved 14:32" after a save, until the next edit (recovery.rs).
         lead = lead.children(crate::recovery::receipt(s, k));
         // Reading mode: no tools, no page layout or zoom: Aa, Find and ⋯.
-        let reading = tab.reading.on;
         group = Some(if reading { (el(), Vec::new()) } else { crate::tools::group(s, k) });
         let pct = t::zoom_percent(format_args!("{:.0}", tab.view.zoom() * 100.0));
         if reading {
@@ -1911,6 +1940,81 @@ mod tests {
     fn press_key(rt: &mut rune::Runtime<App>, key: rune::Key) {
         rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn toolbar_undo_and_redo_buttons_reverse_and_reapply_edits() {
+        use crate::edit::{apply, can_redo, can_undo};
+        use reader_ops::edit::Op;
+
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            col()
+                .w_full()
+                .h_full()
+                .child(toolbar(s, kit(false)).w(s.canvas[0]))
+        }
+        fn press(rt: &mut rune::Runtime<App>, key: &str) {
+            let (x, y) = rt.find(key).expect("history button");
+            click(rt, x, y);
+        }
+        fn widths(s: &App) -> [f32; 2] {
+            let sizes = &s.tab().unwrap().view.layout.sizes;
+            [sizes[0].w, sizes[1].w]
+        }
+
+        let mut rt = rune::Runtime::new(
+            test_app_with_outline(),
+            view,
+            (1200.0, 800.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("undo").is_some() && rt.find("redo").is_some());
+        for key in ["undo", "redo"] {
+            press(&mut rt, key);
+            assert!(!can_undo(&rt.state) && !can_redo(&rt.state));
+            assert_eq!(widths(&rt.state), [600.0, 600.0]);
+        }
+
+        // Rotate different pages so the visible page sizes identify each step.
+        for page in [0, 1] {
+            rt.update(|s, _| {
+                let op = Op::Rotate {
+                    pages: vec![page],
+                    degrees: 90,
+                    absolute: false,
+                };
+                apply(s, op).expect("rotate page");
+            });
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(widths(&rt.state), [800.0, 800.0]);
+        assert!(can_undo(&rt.state) && !can_redo(&rt.state));
+        press(&mut rt, "undo");
+        assert_eq!(widths(&rt.state), [800.0, 600.0]);
+        assert!(can_undo(&rt.state) && can_redo(&rt.state));
+        press(&mut rt, "undo");
+        assert_eq!(widths(&rt.state), [600.0, 600.0]);
+        assert!(!can_undo(&rt.state) && can_redo(&rt.state));
+        press(&mut rt, "redo");
+        assert_eq!(widths(&rt.state), [800.0, 600.0]);
+        assert!(can_undo(&rt.state) && can_redo(&rt.state));
+        press(&mut rt, "redo");
+        assert_eq!(widths(&rt.state), [800.0, 800.0]);
+        assert!(can_undo(&rt.state) && !can_redo(&rt.state));
+
+        rt.update(|s, _| s.tab_mut().unwrap().reading.on = true);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("undo").is_none() && rt.find("redo").is_none());
+        rt.update(|s, _| s.tab_mut().unwrap().reading.on = false);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("undo").is_some() && rt.find("redo").is_some());
+        press(&mut rt, "text-box-arrow");
+        assert_eq!(rt.state.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours"]);
+        rt.update(|s, _| s.canvas = [380.0, 800.0]);
+        rt.frame(1.0 / 60.0);
+        assert!(narrow_frame(&rt.state));
+        assert!(rt.find("undo").is_some() && rt.find("redo").is_some());
     }
 
     /// The toolbar page field and inline bookmark rename must close when focus leaves them,

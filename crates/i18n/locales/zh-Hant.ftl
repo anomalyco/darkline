@@ -292,6 +292,7 @@ markup-line-width = 線條粗細
 markup-redact = 塗黑
 markup-edit-text = 編輯文字
 markup-text-size = 大小
+markup-text-font = 字型
 markup-text-box = 文字方塊
 markup-move-left = 左移
 markup-move-right = 右移

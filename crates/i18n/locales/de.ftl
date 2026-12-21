@@ -321,6 +321,7 @@ markup-line-width = Linienstärke
 markup-redact = Schwärzen
 markup-edit-text = Text bearbeiten
 markup-text-size = Größe
+markup-text-font = Schrift
 markup-text-box = Textfeld
 markup-move-left = Nach links verschieben
 markup-move-right = Nach rechts verschieben

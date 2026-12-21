@@ -333,6 +333,7 @@ markup-line-width = Grosor de línea
 markup-redact = Redactar
 markup-edit-text = Editar texto
 markup-text-size = Tamaño
+markup-text-font = Fuente
 markup-text-box = Cuadro de texto
 markup-move-left = Mover a la izquierda
 markup-move-right = Mover a la derecha

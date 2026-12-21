@@ -20,6 +20,10 @@ fn doc() -> Vec<u8> {
         "<< /Type /Annot /Subtype /Square /Rect [40 240 140 340] /C [0 0 1] /IC [1 0 0] /BS << /W 2 >> /F 4 /P 3 0 R /AP << /N 6 0 R >> >>".to_string(),
         format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{ap}\nendstream", ap.len()),
     ];
+    pdf(&objs)
+}
+
+fn pdf(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -182,4 +186,73 @@ fn oversized_png_import_returns_an_error() {
     let d = edit::images_to_pdf(&[edit::ImageInput { name: "small.png".into(), bytes }], edit::PageSize::Fit { dpi: Some(72.0) }).unwrap();
     assert!(red(pixel(&d, [0, 0])));
     assert!(white(pixel(&d, [1, 0])));
+}
+
+#[test]
+fn free_text_font_family_round_trips_and_changes_layout() {
+    use reader_ops::edit::{FontSpec, StandardFont};
+    use reader_ops::pdf::Obj;
+
+    let times = FontSpec::Standard(StandardFont::TimesRoman);
+    let courier = FontSpec::Standard(StandardFont::Courier);
+    // Inherited resources, a subset in a nested form, and a second style of the first family.
+    let source = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] /Resources << /Font << /A << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >> >> /XObject << /X 4 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /B << /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Courier-Bold >> /C << /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >> >> >> /Length 0 >>\nstream\n\nendstream".into(),
+    ]);
+    assert_eq!(annots::page_font_families(&open(&source), 0), [Some(times.clone()), Some(courier.clone())]);
+
+    // The same narrow letters have progressively longer advances in these three families.
+    let text = "iiiiiiiiii";
+    let metrics = [None, Some(&times), Some(&courier)].map(|font| {
+        let preview = annots::text_box_preview_with_font(text, [0.0, 0.0, 250.0, 40.0], 26.0, font).unwrap();
+        assert!(!preview.glyphs.is_empty());
+        let fit = annots::text_box_fit_with_font(text, [0.0, 0.0, 54.0, 36.0], 26.0, font).unwrap();
+        (preview.width, fit)
+    });
+    for pair in metrics.windows(2) {
+        assert!(pair[0].0 < pair[1].0 && pair[0].1 > pair[1].1, "{metrics:?}");
+    }
+
+    let mut fonts = vec![(times, "/TiRo "), (courier, "/Cour ")];
+    if std::env::var_os("READER_TEST_SYSTEM_FONTS").is_some()
+        && let Some(font) = ["Georgia", "Arial"].map(|name| FontSpec::System(name.into())).into_iter().find(annots::text_box_font_available)
+    {
+        fonts.push((font, "/Helv "));
+    }
+    let mut d = open(&edit::blank_pdf(300.0, 400.0));
+    for (i, (font, _)) in fonts.iter().enumerate() {
+        let y = 20.0 + 50.0 * i as f64;
+        let shape = Shape::FreeText { rect: [20.0, y, 280.0, y + 35.0], size: 20.0, align: None, border_color: None, fill_color: None, font: Some(font.clone()), fit: false };
+        let markup = Markup { shape, contents: Some("Visible ink".into()), ..Markup::default() };
+        let (id, date) = annots::stamp();
+        d.apply(Op::AddMarkup { page: 0, markup, id, date }).unwrap();
+    }
+    let bytes = d.to_bytes(&SaveOptions::default()).unwrap();
+    let saved = open(&bytes);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let pixels = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let boxes = annots::list(&saved, 0).unwrap();
+    assert_eq!(boxes.len(), fonts.len());
+    for (i, (a, (expected, resource))) in boxes.into_iter().zip(fonts).enumerate() {
+        let Shape::FreeText { font, .. } = a.markup.unwrap().shape else { panic!() };
+        assert_eq!(font.as_ref(), Some(&expected));
+        let dict = saved.get_dict(a.annot).unwrap();
+        assert!(matches!(dict.get(b"DA"), Some(Obj::Str(da)) if da.starts_with(resource.as_bytes())));
+        if matches!(expected, FontSpec::System(_)) {
+            assert!(dict.has(b"ReaderFontFamily"));
+            let ap = saved.dget(&dict, b"AP").unwrap();
+            let normal = saved.dget(ap.as_dict().unwrap(), b"N").unwrap();
+            let res = saved.dget(normal.as_dict().unwrap(), b"Resources").unwrap();
+            let faces = saved.dget(res.as_dict().unwrap(), b"Font").unwrap();
+            assert!(faces.as_dict().unwrap().iter().any(|(_, face)| saved.resolve(face).as_dict().is_some_and(|f| f.name(b"Subtype") == Some(b"Type0"))));
+        } else {
+            assert!(!dict.has(b"ReaderFontFamily"));
+        }
+        let row = pixels.width as usize * 4;
+        let y = 20 + 50 * i;
+        assert!(pixels.data[y * row..(y + 35) * row].as_chunks::<4>().0.iter().any(|p| p[0] < 160));
+    }
 }

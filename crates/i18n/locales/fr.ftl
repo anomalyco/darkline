@@ -333,6 +333,7 @@ markup-line-width = Épaisseur du trait
 markup-redact = Masquer
 markup-edit-text = Modifier le texte
 markup-text-size = Taille
+markup-text-font = Police
 markup-text-box = Zone de texte
 markup-move-left = Déplacer à gauche
 markup-move-right = Déplacer à droite
