@@ -10,8 +10,17 @@
 //! the host talks to it over a channel, so the tests see a live window and the app sees its own
 //! thread. Everything checked here is read from the app after each step: no bridge, no mock.
 //!
+//! Start tabs (`+` and ⌘T, a group chip's `+`): one at most, the start screen in it, a file opened
+//! from it (a recent file's card, Open…, a drop) taking its place and group, never in the session.
+//! Idle time on the frame clock: with Auto-save at its default (off) no file is written unasked.
+//! Save as's and New tab's chords on every platform, in the app and the browser: none the system,
+//! AltGr or another command keeps, and in the browser off macOS none Edge's Web Capture takes.
+//!
 //! --plant-bug moves a layer's state without telling the view (state, links and render work are
-//! left as they were); the checks that pass clean runs must fail.
+//! left as they were); the checks that pass clean runs must fail. The other planted bugs, by
+//! --bug-name: `desktop-ui-start-tab-kept` (a file picked on a Start tab opens beside it),
+//! `desktop-ui-autosave-unasked` (Auto-save on by default) and `desktop-ui-save-as-web-capture`
+//! (the browser's Save as first on Ctrl+Shift+S).
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -30,6 +39,9 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, T
 
 /// Planted in this host, not in the app: a layer moves without the view being told.
 const BUG: &str = "desktop-ui-layer-invalidation";
+const BUG_START_KEPT: &str = "desktop-ui-start-tab-kept";
+const BUG_AUTOSAVE: &str = "desktop-ui-autosave-unasked";
+const BUG_WEB_CAPTURE: &str = "desktop-ui-save-as-web-capture";
 const HOST: &str = "desktop-ui";
 /// Steps after the first two opens. Small on purpose: 1000 runs stay inside a few minutes.
 const MAX_STEPS: usize = 20;
@@ -262,6 +274,25 @@ pub struct Snap {
     pub popup: bool,
     pub ui: Option<Ui>,
     pub burger_menu: Option<BurgerMenuSnap>,
+    /// Alt+Tab and a tap of Alt (`Action::AltTab`): a menu was open before it, the ≡ menu after
+    /// Alt+Tab away, after coming back with Alt down, and after a tap of Alt alone.
+    pub alt_tab: Option<[bool; 4]>,
+    /// The start screen is in view (no tab, or a Start tab).
+    pub start_view: bool,
+    /// The files the session keeps, in order.
+    pub session: Vec<String>,
+    /// The tab groups, in order: id and folded.
+    pub groups: Vec<(u64, bool)>,
+    pub vertical: bool,
+    /// The window has room for one side panel (`edit::notes::cramped`): opening the sidebar
+    /// closes the notes.
+    pub cramped: bool,
+    /// forms_js.pdf's bytes on disk, hashed: written only when the person saves.
+    pub forms_disk: u64,
+    /// `Action::Shortcuts`: what's wrong with Save as's and New tab's chords.
+    pub shortcuts: Option<Vec<String>>,
+    /// The auto-save test's own (autosave.rs).
+    pub auto: Option<autosave::AutoSnap>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -277,6 +308,8 @@ pub struct BurgerMenuSnap {
 pub struct TabSnap {
     pub id: u64,
     pub path: String,
+    pub start: bool,
+    pub group: Option<u64>,
     pub pages: usize,
     pub current: usize,
     pub zoom: f32,
@@ -395,6 +428,8 @@ fn tab_snap(s: &App, t: &reader_desktop::tab::Tab) -> TabSnap {
     TabSnap {
         id: t.id,
         path: t.path.to_string_lossy().into_owned(),
+        start: t.start,
+        group: t.group,
         pages,
         current,
         zoom: t.view.zoom(),
@@ -429,7 +464,83 @@ fn snap(rt: &Runtime<App>) -> Snap {
         popup: s.popup.is_some() || s.own_menu.is_some() || s.custom.menu.is_some() || s.layout_open,
         ui: None,
         burger_menu: None,
+        alt_tab: None,
+        start_view: rt.find("empty").is_some(),
+        session: s.session().tabs.iter().map(|t| t.path.to_string_lossy().into_owned()).collect(),
+        groups: s.tab_groups.iter().map(|g| (g.id, g.collapsed)).collect(),
+        vertical: s.tab_layout.vertical,
+        cramped: edit::notes::cramped(s),
+        forms_disk: TRIAL.with(|d| disk_hash(&d.borrow().join(name(FORMS)))),
+        shortcuts: None,
+        auto: None,
     }
+}
+
+thread_local! {
+    /// The trial's folder, on the app's thread (`owner`): its fixtures.
+    static TRIAL: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+}
+
+fn disk_hash(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::fs::read(path).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+/// What's wrong with Save as's and New tab's default chords, on every platform, in the app and
+/// in the browser (`commands::save_as_keys`): one the system or AltGr keeps, one another command
+/// hears at the same time, and in a browser off macOS a first chord Edge's Web Capture takes
+/// (Ctrl+Shift+S). Open stays ⌘O, the Open dialog's, apart from New tab.
+fn shortcut_problems(bug: Option<&str>) -> Vec<String> {
+    use reader_desktop::commands::{self, save_as_keys};
+    use reader_desktop::keymap;
+    use reader_desktop::rune::{Chord, KeyPlatform};
+    let mut out = Vec::new();
+    let (Some(save_as), Some(new_tab), Some(open)) = (commands::by_id("save-as"), commands::by_id("new-tab"), commands::by_id("open")) else {
+        return vec!["save-as, new-tab or open is missing".into()];
+    };
+    let capture: Chord = "ctrl+shift+s".parse().expect("a chord");
+    for web in [false, true] {
+        for p in [KeyPlatform::Mac, KeyPlatform::Windows, KeyPlatform::Linux] {
+            let keys = if web && bug == Some(BUG_WEB_CAPTURE) { save_as_keys(false) } else { save_as_keys(web) };
+            let chords = keymap::parse(keys.on(p)).unwrap_or_default();
+            let at = format!("{p:?}{}", if web { " (browser)" } else { "" });
+            let Some(first) = chords.first() else {
+                out.push(format!("{at}: Save as has no chord"));
+                continue;
+            };
+            if p == KeyPlatform::Mac && first.to_string() != "mod+shift+s" {
+                out.push(format!("{at}: Save as is {first}, not ⇧⌘S"));
+            }
+            if web && p != KeyPlatform::Mac && first.same_keys(&capture, p) {
+                out.push(format!("{at}: Save as shows {first} first, which Edge's Web Capture takes"));
+            }
+            let new_chords = keymap::defaults(new_tab, p);
+            if new_chords.first().map(|c| c.to_string()).as_deref() != Some("mod+t") {
+                out.push(format!("{at}: New tab is {new_chords:?}, not mod+t"));
+            }
+            if keymap::defaults(open, p).first().map(|c| c.to_string()).as_deref() != Some("mod+o") {
+                out.push(format!("{at}: Open isn't mod+o"));
+            }
+            for (cmd, list) in [(save_as, &chords), (new_tab, &new_chords)] {
+                for ch in list {
+                    if let Some(who) = keymap::reserved(ch, p) {
+                        out.push(format!("{at}: {} {ch} is the system's ({who})", cmd.id()));
+                    }
+                    if let Some(why) = keymap::types_instead(ch, p) {
+                        out.push(format!("{at}: {} {ch} types ({why})", cmd.id()));
+                    }
+                    for other in commands::all().iter().filter(|c| c.is_command() && c.id() != cmd.id()) {
+                        if keymap::defaults(other, p).iter().any(|k| k.same_keys(ch, p)) && keymap::clash(other, cmd, ch, p) {
+                            out.push(format!("{at}: {} {ch} is also {}'s", cmd.id(), other.id()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 const UI_KEYS: [&str; 15] = ["tabs", "toolbar", "document", "thumbs", "outline", "layers", "notes", "notes-head", "l0", "l1", "l2", "l3", "l4", "app-menu", "layers-reset"];
@@ -528,13 +639,31 @@ fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+/// Text recognition's model files, empty, as crates/ocr/scripts/fetch-models.sh names them: the
+/// app finds them in place and fetches nothing (a trial never touches the network), and none
+/// loads, so on Linux there's no recogniser (macOS has Vision).
+fn placeholder_models(dir: &Path) -> PathBuf {
+    let models = dir.join("ocr-models");
+    for line in include_str!("../../crates/ocr/scripts/fetch-models.sh").lines() {
+        let mut w = line.strip_prefix("fetch PP-OCRv6_small_").unwrap_or_default().split_whitespace();
+        if let (Some(kind), Some(file)) = (w.next(), w.next()) {
+            let folder = models.join(format!("PP-OCRv6_small_{kind}"));
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = std::fs::write(folder.join(file), b"");
+        }
+    }
+    models
+}
+
 fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
+    TRIAL.with(|d| *d.borrow_mut() = dir.clone());
     // Rune's folders (config, data, cache, state, logs) under this trial's own root, and pages on
     // the CPU. Both are read by the app while it starts, on this thread.
     // SAFETY: tear runs one trial at a time in this process, and this thread is it.
     unsafe {
         std::env::set_var("RUNE_DIRS_ROOT", dir.join("dirs"));
         std::env::set_var("READER_GPU", "0");
+        std::env::set_var("READER_OCR_MODELS", placeholder_models(&dir));
     }
     reader_desktop::init_headless_process();
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -543,6 +672,11 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
         rt.frame(FRAME);
         rt
     }));
+    // Settings are the process's, read once: every trial starts from the defaults it checks
+    // (another suite may have switched these in this process).
+    for key in [reader_desktop::edit::autosave::SETTING, "recent-files", "reopen-documents"] {
+        reader_desktop::config::set(key, None::<bool>);
+    }
     let mut rt = match built {
         Ok(rt) => rt,
         Err(payload) => {
@@ -612,7 +746,23 @@ pub enum Action {
     ScriptCancel,
     Ui,
     BurgerMenu,
+    /// Alt+Tab away and back the way Windows reports it, then a tap of Alt alone (#561).
+    AltTab,
     Escape,
+    /// The tab strip's `+` (or ⌘T, `key`): a Start tab.
+    NewTab { key: bool },
+    /// On a Start tab: a fixture opened as Open… and a drop open it, or (`card`) the first recent
+    /// file's card pressed.
+    StartOpen { fixture: u8, card: bool },
+    /// The tab in view put in a group (a new one, if it has none), the group folded, then its
+    /// chip's `+` pressed: a Start tab in it, the group unfolded.
+    GroupNewTab,
+    /// Tabs across the top or down the side (⌘⇧V).
+    Vertical,
+    /// Five seconds of the frame clock with no input.
+    Idle,
+    /// Save as's and New tab's chords checked (`shortcut_problems`).
+    Shortcuts,
 }
 
 fn settle(rt: &mut Rt) {
@@ -644,6 +794,20 @@ fn primary_mod() -> Mods {
 
 fn mod_key(rt: &mut Rt, ch: char) {
     key(rt, Key::Text(ch.to_string()), primary_mod());
+}
+
+/// Press `k`, first letting a folded tab rail peek open when it's there and not `k` (the rail
+/// draws its `+` and groups' `+` only open).
+fn press(rt: &mut Rt, k: &str) -> Result<(), String> {
+    if rt.find(k).is_none() && rt.state.tab_layout.vertical {
+        rt.state.rail.peek = true;
+        settle(rt);
+    }
+    rt.try_click(k).map_err(|e| e.to_string())?;
+    settle(rt);
+    rt.state.rail.peek = false;
+    settle(rt);
+    Ok(())
 }
 
 fn field_index(app: &App, name: &str) -> Option<usize> {
@@ -686,6 +850,14 @@ fn prime_links(rt: &mut Rt) -> Result<usize, String> {
 fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<Snap, String> {
     match action {
         Action::Open { fixture } => {
+            // A second launch sends its caller's directory and file, including for a tab
+            // that's already open. The same model checks both opening and reactivation.
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                let launch = reader_desktop::rune::LaunchArgs::new(vec!["--".into(), name(*fixture).into()], Some(dir.to_owned()));
+                reader_desktop::boot::open_args(&mut rt.state, launch);
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
             rt.state.open_path(dir.join(name(*fixture)));
             settle(rt);
         }
@@ -953,9 +1125,127 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             });
             return Ok(out);
         }
+        Action::AltTab => {
+            use reader_desktop::rune::{PhysicalInput, PhysicalKeyCode};
+            let (alt, none) = (Mods { alt: true, ..Mods::default() }, Mods::default());
+            let alt_key = |pressed: bool| PhysicalInput::Key { key: PhysicalKeyCode::AltLeft, mods: if pressed { alt } else { none }, pressed, repeat: false, text: None, consumed_mods: Default::default() };
+            let before = snap(rt).popup;
+            let focus = rt.core().focused_key().map(|k| k.to_string());
+            rt.window_focus(true);
+            rt.frame(FRAME);
+            // Away: Alt down, the switcher takes the Tab, Windows clears the modifiers, then the
+            // window hears it lost focus.
+            rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+            rt.physical_with_fallback(alt_key(true), None);
+            rt.frame(FRAME);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+            rt.window_focus(false);
+            settle(rt);
+            let mut away = rt.state.own_menu.is_some();
+            // The same within one frame, the view waiting to be built: Rune queues the modifiers
+            // for the frame, after the window heard it lost focus.
+            rt.window_focus(true);
+            settle(rt);
+            rt.invalidate();
+            rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+            rt.physical_with_fallback(alt_key(true), None);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+            rt.window_focus(false);
+            settle(rt);
+            away |= rt.state.own_menu.is_some();
+            // Back with Alt still down from the switcher, then its release.
+            rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+            rt.window_focus(true);
+            rt.frame(FRAME);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+            rt.physical_with_fallback(alt_key(false), None);
+            settle(rt);
+            let back = rt.state.own_menu.is_some();
+            // A tap of Alt alone, in Windows' order: the ≡ menu, which Escape closes.
+            let mut tap = false;
+            if !before && !away && !back {
+                for pressed in [true, false] {
+                    rt.physical_with_fallback(PhysicalInput::Modifiers(if pressed { alt } else { none }), None);
+                    rt.physical_with_fallback(alt_key(pressed), None);
+                    rt.frame(FRAME);
+                }
+                settle(rt);
+                tap = rt.state.own_menu.is_some();
+                if tap {
+                    rt.key(KeyEvent { key: Key::Escape, mods: none });
+                    settle(rt);
+                }
+            }
+            // The keys back where they were, as the menu's button took them.
+            rt.update(|_, tx| match focus {
+                Some(k) => tx.focus(k, false),
+                None => tx.blur(),
+            });
+            settle(rt);
+            let mut out = snap(rt);
+            out.alt_tab = Some([before, away, back, tap]);
+            return Ok(out);
+        }
         Action::Escape => {
             rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
             settle(rt);
+        }
+        Action::NewTab { key: true } => {
+            mod_key(rt, 't');
+            settle(rt);
+        }
+        Action::NewTab { key: false } => press(rt, "new-tab")?,
+        Action::StartOpen { fixture, card } => {
+            if bug == Some(BUG_START_KEPT) {
+                // The planted fault: the file opens with another tab in view, the Start tab left.
+                if let Some(i) = rt.state.tabs.iter().position(|t| !t.start) {
+                    rt.state.activate(i);
+                }
+            }
+            if *card {
+                rt.try_click("recent-0").map_err(|e| e.to_string())?;
+            } else {
+                rt.state.open_path(dir.join(name(*fixture)));
+            }
+            settle(rt);
+        }
+        Action::GroupNewTab => {
+            let id = rt.state.tab().ok_or("no tab")?.id;
+            if rt.state.tab().is_some_and(|t| t.group.is_none()) {
+                reader_desktop::groups::new_group(&mut rt.state, id);
+                settle(rt);
+            }
+            let gid = rt.state.tab().and_then(|t| t.group).ok_or("no group")?;
+            if !rt.state.tab_groups.iter().any(|g| g.id == gid && g.collapsed) {
+                reader_desktop::groups::toggle_group(&mut rt.state, gid);
+                settle(rt);
+            }
+            press(rt, &format!("open-in-{gid}"))?;
+        }
+        Action::Vertical => {
+            let mut m = primary_mod();
+            m.shift = true;
+            key(rt, Key::Text("v".into()), m);
+            settle(rt);
+        }
+        Action::Idle => {
+            let planted = bug == Some(BUG_AUTOSAVE);
+            if planted {
+                // The planted fault: Auto-save on without the person turning it on.
+                reader_desktop::config::set(reader_desktop::edit::autosave::SETTING, Some(true));
+            }
+            for _ in 0..5 {
+                rt.frame(1.0);
+            }
+            settle(rt);
+            if planted {
+                reader_desktop::config::set(reader_desktop::edit::autosave::SETTING, None::<bool>);
+            }
+        }
+        Action::Shortcuts => {
+            let mut out = snap(rt);
+            out.shortcuts = Some(shortcut_problems(bug));
+            return Ok(out);
         }
     }
     let mut out = snap(rt);
@@ -1005,12 +1295,22 @@ pub struct Model {
     pub lock_expect: Option<bool>,
     pub steps: u32,
     pub last: Snap,
+    /// The fixtures closed, latest first (the start screen's recent files).
+    pub recent: Vec<u8>,
+    /// The tab groups, in order: id and folded.
+    pub groups: Vec<(u64, bool)>,
+    pub vertical: bool,
+    /// forms_js.pdf's bytes as the trial wrote them, hashed (first seen).
+    pub forms_disk: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TabM {
     pub id: u64,
     pub path: String,
+    /// A Start tab: no file (`path` empty).
+    pub start: bool,
+    pub group: Option<u64>,
     pub pages: usize,
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
@@ -1137,25 +1437,64 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
     m.per_row_expect = None;
     m.lock_expect = None;
     match a {
-        Action::Open { fixture } => {
+        Action::Open { fixture } | Action::StartOpen { fixture, .. } => {
             let f = *fixture;
             if f > DECK {
                 return Err(Failure::assert("open", "no such fixture"));
             }
-            if let Some(i) = m.tabs.iter().position(|t| t.path.ends_with(name(f))) {
-                m.active = i;
-                return Ok(());
+            if let Action::StartOpen { card: true, .. } = a
+                && m.recent.first() != Some(&f)
+            {
+                return Err(Failure::assert("open", "the first recent file's card is another"));
             }
-            let id = m.next_id;
-            m.next_id += 1;
-            m.tabs.push(TabM { id, path: name(f).to_string(), pages: pages(f), ..TabM::default() });
-            m.active = m.tabs.len() - 1;
-            if f == FORMS && m.values.is_empty() {
-                m.values.insert("qty".into(), "2".into());
-                m.values.insert("agree".into(), String::new());
-                m.values.insert("total".into(), "4".into());
+            // From a Start tab the file takes it, in its place and group; one already open comes
+            // forward and the Start tab goes.
+            let start = m.active_tab().filter(|t| t.start).map(|t| t.id);
+            if let Some(i) = m.tabs.iter().position(|t| !t.start && t.path.ends_with(name(f))) {
+                m.active = i;
+                if let Some(j) = start.and_then(|id| m.tabs.iter().position(|t| t.id == id)) {
+                    remove_tab(m, j);
+                }
+            } else {
+                let tab = |id, group| TabM { id, group, path: name(f).to_string(), pages: pages(f), ..TabM::default() };
+                match start.and_then(|id| m.tabs.iter().position(|t| t.id == id)) {
+                    Some(j) => {
+                        m.tabs[j] = tab(m.tabs[j].id, m.tabs[j].group);
+                        m.active = j;
+                        // The id counter moves on as a new tab's would (untitled cache files).
+                        m.next_id += 1;
+                    }
+                    None => {
+                        let id = m.next_id;
+                        m.next_id += 1;
+                        m.tabs.push(tab(id, None));
+                        m.active = m.tabs.len() - 1;
+                    }
+                }
+                if f == FORMS && m.values.is_empty() {
+                    m.values.insert("qty".into(), "2".into());
+                    m.values.insert("agree".into(), String::new());
+                    m.values.insert("total".into(), "4".into());
+                }
             }
         }
+        Action::NewTab { .. } => new_start_tab(m, None),
+        Action::GroupNewTab => {
+            let a = m.active;
+            let gid = match m.tabs.get(a).ok_or_else(|| Failure::assert("group", "no tab"))?.group {
+                Some(g) => g,
+                None => {
+                    let g = (1..).find(|g| !m.groups.iter().any(|x| x.0 == *g)).unwrap_or(1);
+                    m.tabs[a].group = Some(g);
+                    m.groups.push((g, false));
+                    g
+                }
+            };
+            new_start_tab(m, Some(gid));
+        }
+        Action::Vertical => m.vertical = !m.vertical,
+        // Auto-save is off by default: idle time writes nothing.
+        Action::Idle | Action::Shortcuts => {}
         Action::Activate { index } | Action::ClickTab { index } => m.active = *index as usize,
         Action::Close { index } => {
             let i = *index as usize;
@@ -1182,8 +1521,17 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
                 remove_tab(m, i);
             }
         }
-        Action::Sidebar => m.sidebar = !m.sidebar,
+        Action::Sidebar => {
+            // A narrow window (the tab rail beside it) has room for one side panel.
+            if !m.sidebar && m.last.cramped {
+                m.notes = false;
+            }
+            m.sidebar = !m.sidebar;
+        }
         Action::Panel { panel } => {
+            if !m.sidebar && m.last.cramped {
+                m.notes = false;
+            }
             m.sidebar = true;
             m.panel = match *panel {
                 0 => "pages",
@@ -1210,7 +1558,13 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             m.pin = Some((t.id, r, None));
             m.page_expect = Some(p);
         }
-        Action::Notes => m.notes = !m.notes,
+        Action::Notes => {
+            m.notes = !m.notes;
+            // As the sidebar's: one side panel where the window is narrow.
+            if m.notes && m.last.cramped {
+                m.sidebar = false;
+            }
+        }
         Action::Layer { row } => {
             let row = *row as usize;
             let Some(l) = m.layers.as_mut() else { return Err(Failure::assert("layer", "no layers read")) };
@@ -1406,8 +1760,11 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             None => m.lock_expect = Some(false),
         },
         Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
-        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu => {}
+        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu | Action::AltTab => {}
     }
+    // A group none of the tabs is in goes (`App::prune_tab_groups`).
+    let used: Vec<u64> = m.tabs.iter().filter_map(|t| t.group).collect();
+    m.groups.retain(|g| used.contains(&g.0));
     resolve_panel(m);
     Ok(())
 }
@@ -1419,6 +1776,10 @@ fn resolve_panel(m: &mut Model) {
     let Some(id) = m.active_tab().map(|t| t.id) else { return };
     if m.override_tab.is_some_and(|t| t != id) {
         m.override_tab = None;
+    }
+    // A Start tab has no document: the panel stays as it was (`edit::sync_panel`).
+    if m.active_tab().is_some_and(|t| t.start) {
+        return;
     }
     let f = m.active_fixture();
     if m.panel == "layers" && f != Some(LAYERS) {
@@ -1439,8 +1800,49 @@ fn resolve_panel(m: &mut Model) {
     .into();
 }
 
+/// `+`, ⌘T or a group's `+` (`App::new_start_tab`): the one Start tab, made at the end if there's
+/// none, joined to `group` (`groups::set_group`, to the end of its run of tabs), unfolded, shown.
+fn new_start_tab(m: &mut Model, group: Option<u64>) {
+    let id = match m.tabs.iter().find(|t| t.start) {
+        Some(t) => t.id,
+        None => {
+            let id = m.next_id;
+            m.next_id += 1;
+            m.tabs.push(TabM { id, start: true, ..TabM::default() });
+            id
+        }
+    };
+    if let Some(g) = group {
+        let i = m.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+        if m.tabs[i].group != Some(g) {
+            let n = m.tabs.len();
+            let end = m.tabs.iter().position(|t| t.group == Some(g)).map_or(n.saturating_sub(1), |start| {
+                let end = start + m.tabs[start..].iter().take_while(|t| t.group == Some(g)).count();
+                end - usize::from(i < end)
+            });
+            if n > 1 {
+                let tab = m.tabs.remove(i);
+                m.tabs.insert(end.min(n - 1), tab);
+            }
+            if let Some(t) = m.tabs.iter_mut().find(|t| t.id == id) {
+                t.group = Some(g);
+            }
+        }
+        if let Some(x) = m.groups.iter_mut().find(|x| x.0 == g) {
+            x.1 = false;
+        }
+    }
+    m.active = m.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+}
+
 fn remove_tab(m: &mut Model, i: usize) {
     let forms = fixture_of(&m.tabs[i].path) == Some(FORMS);
+    // A file's tab closed goes first among the recent files; a Start tab has none.
+    if let Some(f) = fixture_of(&m.tabs[i].path).filter(|_| !m.tabs[i].start) {
+        m.recent.retain(|r| *r != f);
+        m.recent.insert(0, f);
+        m.recent.truncate(5);
+    }
     m.tabs.remove(i);
     if m.active >= m.tabs.len() {
         m.active = m.tabs.len().saturating_sub(1);
@@ -1487,6 +1889,15 @@ fn verify_state(m: &Model, s: &Snap) -> Result<(), Failure> {
         if got.id != want.id || !got.path.ends_with(&want.path) {
             return Err(fail("state/tabs", format!("{}, the model has {} {}", got.path, want.id, want.path)));
         }
+        if got.start != want.start || got.group != want.group {
+            return Err(fail("start/tab", format!("tab {} start {} group {:?}, the model start {} group {:?}", got.id, got.start, got.group, want.start, want.group)));
+        }
+        if want.start {
+            if got.pages != 0 || !got.path.is_empty() || got.dirty {
+                return Err(fail("start/tab", format!("Start tab {} has {} pages at {:?} (dirty {})", got.id, got.pages, got.path, got.dirty)));
+            }
+            continue;
+        }
         if got.pages != want.pages {
             return Err(fail("state/pages", format!("{} has {} pages, the model {}", want.path, got.pages, want.pages)));
         }
@@ -1506,6 +1917,27 @@ fn verify_state(m: &Model, s: &Snap) -> Result<(), Failure> {
     }
     if m.active != s.active {
         return Err(fail("state/active", format!("active {}, the model {}", s.active, m.active)));
+    }
+    if m.tabs.iter().filter(|t| t.start).count() > 1 {
+        return Err(fail("start/one", "more than one Start tab"));
+    }
+    let start_now = m.tabs.get(m.active).is_none_or(|t| t.start);
+    if s.start_view != start_now {
+        return Err(fail("start/view", format!("start screen shown {}, the model {start_now}", s.start_view)));
+    }
+    // The session keeps the files open, never a Start tab.
+    let kept: Vec<&str> = m.tabs.iter().filter(|t| !t.start).map(|t| t.path.as_str()).collect();
+    if s.session.len() != kept.len() || s.session.iter().zip(&kept).any(|(got, want)| !got.ends_with(want)) {
+        return Err(fail("start/session", format!("session [{}], the model [{}]", unfold(&s.session), kept.join(", "))));
+    }
+    if s.groups != m.groups || s.vertical != m.vertical {
+        return Err(fail("groups/state", format!("groups {:?} vertical {}, the model {:?} {}", s.groups, s.vertical, m.groups, m.vertical)));
+    }
+    // Auto-save is off unless switched on: nothing writes the form's file but a save.
+    if let Some(h) = m.forms_disk
+        && s.forms_disk != h
+    {
+        return Err(fail("autosave/unasked", "forms_js.pdf was written though nobody saved it"));
     }
     if s.sidebar != m.sidebar || s.panel != m.panel || s.notes != m.notes {
         return Err(fail("state/panels", format!("sidebar {} {} notes {}, the model {} {} {}", s.sidebar, s.panel, s.notes, m.sidebar, m.panel, m.notes)));
@@ -1626,6 +2058,23 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
             return Err(fail("ui/layers", format!("the first layer row is missing: find [{}]", unfold(&ui.find))));
         }
     }
+    // Alt+Tab away or back never opens the ≡ menu; a tap of Alt alone does, off macOS (#561).
+    if let (Action::AltTab, Some([false, away, back, tap])) = (a, s.alt_tab) {
+        if away || back {
+            return Err(fail("alt-tab/menu", format!("the ≡ menu opened on Alt+Tab (away {away}, back {back})")));
+        }
+        if tap == cfg!(target_os = "macos") {
+            return Err(fail("alt-tap/menu", format!("a tap of Alt alone: menu {tap}")));
+        }
+        if s.popup {
+            return Err(fail("alt-tap/close", "Escape left the ≡ menu open"));
+        }
+    }
+    if let (Action::Shortcuts, Some(p)) = (a, &s.shortcuts)
+        && !p.is_empty()
+    {
+        return Err(fail("shortcuts/save-as", unfold(p)));
+    }
     if let (Action::BurgerMenu, Some(bm)) = (a, &s.burger_menu) {
         let cmd_key = |id: &str| {
             reader_desktop::commands::all()
@@ -1695,7 +2144,7 @@ impl Test for DesktopUi {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "desktop-ui".into(),
-            description: Some("The desktop app through Rune's headless runtime: tabs, zoom, scroll, page moves and Back, sidebar panels and notes, layers with their links and generation, scripted forms with validation, calculation, undo/redo and an alert, keys, and closing tabs with unsaved changes".into()),
+            description: Some("The desktop app through Rune's headless runtime: tabs, zoom, scroll, page moves and Back, sidebar panels and notes, layers with their links and generation, scripted forms with validation, calculation, undo/redo and an alert, keys, and closing tabs with unsaved changes; Start tabs (+, the key, a group's +) and the file that takes one's place, never in the session; idle time writing nothing with Auto-save off; Save as's and New tab's chords".into()),
             max_steps: Some(MAX_STEPS as u32),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -1735,6 +2184,30 @@ impl Test for DesktopUi {
         }
         let active = m.active_fixture();
         let mut c = Vec::new();
+        // A Start tab: a file opened from it (Open…, a drop, a recent file's card), the tabs, or
+        // another `+`, which keeps the one.
+        if m.active_tab().is_some_and(|t| t.start) {
+            for f in 0..4u8 {
+                c.push(Choice::exact(StartOpen { fixture: f, card: false }).weight(4));
+                c.push(Choice::exact(Open { fixture: f }).weight(1));
+            }
+            if let Some(&f) = m.recent.first() {
+                c.push(Choice::exact(StartOpen { fixture: f, card: true }).weight(6));
+            }
+            c.push(Choice::exact(NewTab { key: true }).weight(1));
+            c.push(Choice::exact(NewTab { key: false }).weight(1));
+            if m.tabs.len() > 1 {
+                let other = (m.active + 1) % m.tabs.len();
+                c.push(Choice::exact(Activate { index: other as u8 }).weight(3));
+                c.push(Choice::exact(ClickTab { index: other as u8 }).weight(2));
+            }
+            c.push(Choice::exact(Close { index: m.active as u8 }).weight(3));
+            c.push(Choice::exact(Vertical).weight(1));
+            c.push(Choice::exact(Idle).weight(1));
+            c.push(Choice::exact(Shortcuts).weight(1));
+            c.push(Choice::exact(AltTab).weight(1));
+            return c;
+        }
         // Opening a file that's already open brings its tab forward; it must not open a second.
         if let Some(f) = active {
             c.push(Choice::exact(Open { fixture: f }).weight(2));
@@ -1787,6 +2260,14 @@ impl Test for DesktopUi {
         c.push(Choice::exact(Notes).weight(3));
         c.push(Choice::exact(Ui).weight(5));
         c.push(Choice::exact(BurgerMenu).weight(4));
+        c.push(Choice::exact(AltTab).weight(3));
+        // Start tabs, the tab rail, idle time and the chords.
+        c.push(Choice::exact(NewTab { key: true }).weight(3));
+        c.push(Choice::exact(NewTab { key: false }).weight(3));
+        c.push(Choice::exact(GroupNewTab).weight(2));
+        c.push(Choice::exact(Vertical).weight(2));
+        c.push(Choice::exact(Idle).weight(if m.forms_dirty() { 4 } else { 1 }));
+        c.push(Choice::exact(Shortcuts).weight(1));
         if active == Some(LAYERS) {
             c.push(Choice::exact(Panel { panel: 2 }).weight(5));
             if m.last.tabs.get(m.active).is_some_and(|t| t.per_row == 1) {
@@ -1888,6 +2369,8 @@ impl Test for DesktopUi {
         {
             w.state.layers = Some(LayerM::from(l));
         }
+        // The form's file as the trial wrote it, first seen.
+        w.state.forms_disk.get_or_insert(s.forms_disk);
         verify(w.state, &a, &s)?;
         // Another tab or another page lets the pin go: the highlight follows the page again.
         if let Some((id, _, at)) = w.state.pin
@@ -1925,7 +2408,7 @@ impl Host for DesktopHost {
     }
 
     fn act(&self, app: &mut Desktop, action: Action, ctx: &HostCtx) -> Result<Snap, Failure> {
-        let bug = ctx.bug.as_deref().filter(|b| *b == BUG).map(str::to_string);
+        let bug = ctx.bug.clone();
         let dir = app.dir.clone();
         app.run(move |rt| apply(rt, &action, bug.as_deref(), &dir)).map_err(|e| Failure::assert("desktop-ui", e))
     }
@@ -2655,8 +3138,18 @@ impl Test for SplitClip {
     }
 }
 
+mod autosave;
+mod image_paste;
+mod launch_prefs;
+mod markup_ux;
+mod ocr_page;
+mod outline_picks;
+mod page_frames;
+mod print_orientation;
+mod present_frame;
 mod signatures;
+mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip)]
+    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(print_orientation::Printing), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(wheel_glide::WheelGlide), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx)]
 }

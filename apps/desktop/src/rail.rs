@@ -54,7 +54,7 @@ pub fn leading(s: &App, k: &Kit, menu: El) -> El {
     let toggle = IconButton::new(if s.tab_layout.vertical { &TOP } else { &SIDE })
         .variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large)
         .help(orientation_label(s)).shortcut(crate::keymap::label("toggle-vertical-tabs"))
-        .on_press(|s: &mut App, _: &mut Tx| groups::toggle_vertical(s))
+        .on_press(groups::toggle_vertical)
         .build(k).key("tabs-orientation").preserve_focus_on_press(true);
     let mut buttons = row().center_y().gap(2.0).child(menu).child(toggle);
     if s.tab_layout.vertical {
@@ -69,7 +69,7 @@ pub fn leading(s: &App, k: &Kit, menu: El) -> El {
 
 pub fn context(s: &mut App, p: PointerPress, _: &mut Tx) {
     let rows = Rows::new().item(Item::new("orientation", orientation_label(s)).shortcut_of("toggle-vertical-tabs")).done();
-    crate::own_menu::open(s, t::tabs(), rows, p, |s, _, _| groups::toggle_vertical(s));
+    crate::own_menu::open(s, t::tabs(), rows, p, |s, _, tx| groups::toggle_vertical(s, tx));
 }
 
 pub fn open_in(_: &mut App, group: u64, tx: &mut Tx) {
@@ -213,9 +213,10 @@ fn header(s: &App, k: &Kit, g: &TabGroup, count: usize, active: bool, vertical: 
     let dot = el().size(8.0, 8.0).radius(4.0).fill(accent);
     if compact { return (chip.justify_center().child(dot), length); }
     let fold = if !g.collapsed { &ic::CHEVRON_DOWN } else if rtl() { &ic::CHEVRON_LEFT } else { &ic::CHEVRON_RIGHT };
+    // As the strip's `+`: a Start tab, here in the group; the file picked from it stays in it.
     let plus = IconButton::new(&ic::PLUS).variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Small).help(t::open_in_group())
-        .on_press(move |s: &mut App, tx: &mut Tx| open_in(s, id, tx))
+        .control_size(ControlSize::Small).help(t::new_tab_in_group())
+        .on_press(move |s: &mut App| s.new_start_tab(Some(id)))
         .build(k).key(format!("open-in-{id}")).preserve_focus_on_press(true);
     chip = chip.px(5.0).child(icon(fold, 14.0).color(k.c.icon_muted)).child(dot)
         .child(text(name.clone()).font(k.ty.small_medium).color(k.c.text_strong).truncate().min_w(0.0).grow(1.0).shrink());

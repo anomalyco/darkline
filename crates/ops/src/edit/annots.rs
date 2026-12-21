@@ -32,7 +32,8 @@ pub enum Shape {
     /// A text box: the markup's `contents` set in `rect`, wrapped at its width, `size` points
     /// high, in the markup's colour (Helvetica; letters it lacks in a font of the system's).
     /// `align`: 0 left, 1 centre, 2 right (`/Q`); `border_color` and `fill_color` draw its frame
-    /// and its background.
+    /// and its background. `fit`: the text is set to fit `rect`, at `size` or as much smaller as
+    /// its lines need to fit its width and height (`text_box_fit`).
     FreeText {
         rect: [f64; 4],
         size: f64,
@@ -45,6 +46,8 @@ pub enum Shape {
         /// The font its text is set in; none is Helvetica.
         #[serde(default)]
         font: Option<super::fonts::FontSpec>,
+        #[serde(default)]
+        fit: bool,
     },
     /// A squiggly underline over each line of marked text.
     Squiggly(Vec<[f64; 4]>),
@@ -58,6 +61,14 @@ pub enum Shape {
     PolyLine(Vec<[f64; 2]>),
     /// An insertion caret (`/Caret`), an inverted V at its rectangle's top.
     Caret([f64; 4]),
+}
+
+/// Points along the ellipse inscribed in `r`, for one turned: with 128 of them each side bows
+/// 0.045 points from the curve on an ellipse 300 points across (r(1 − cos(π/128))), under a
+/// fifth of a pixel at 400%.
+fn ellipse_points(r: &[f64; 4]) -> Vec<[f64; 2]> {
+    let (c, h) = ([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0], [(r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0]);
+    (0..128).map(|i| (i as f64 * std::f64::consts::TAU / 128.0).sin_cos()).map(|(sn, cs)| [c[0] + h[0] * cs, c[1] + h[1] * sn]).collect()
 }
 
 /// What a line's end draws (`/LE`).
@@ -121,10 +132,71 @@ impl Shape {
             Shape::Polygon(pts) => Shape::Polygon(pts.iter().map(p).collect()),
             Shape::PolyLine(pts) => Shape::PolyLine(pts.iter().map(p).collect()),
             Shape::PressureInk(st) => Shape::PressureInk(st.iter().map(|s| s.iter().map(|q| [q[0] + d[0], q[1] + d[1], q[2]]).collect()).collect()),
-            Shape::FreeText { rect, size, align, border_color, fill_color, font } => {
-                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone() }
+            Shape::FreeText { rect, size, align, border_color, fill_color, font, fit } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone(), fit: *fit }
             }
         })
+    }
+
+    /// The shape turned `deg` degrees clockwise as shown (page space, y down) about the middle of
+    /// its points: a rectangle becomes the polygon of its corners and an ellipse a polygon along
+    /// it, as a `/Square` or `/Circle` can't turn. None for what has no points to turn: text
+    /// marks, notes, text boxes, carets.
+    pub fn rotated(&self, deg: f64) -> Option<Shape> {
+        if !deg.is_finite() {
+            return None;
+        }
+        let pts: Vec<[f64; 2]> = match self {
+            Shape::Ink(st) => st.iter().flatten().copied().collect(),
+            Shape::PressureInk(st) => st.iter().flatten().map(|q| [q[0], q[1]]).collect(),
+            Shape::Square(r) => vec![[r[0], r[1]], [r[2], r[3]]],
+            Shape::Circle(r) => ellipse_points(r),
+            Shape::Arrow(a, b) | Shape::Line { from: a, to: b, .. } => vec![*a, *b],
+            Shape::Polygon(p) | Shape::PolyLine(p) => p.clone(),
+            _ => return None,
+        };
+        if deg % 360.0 == 0.0 {
+            return Some(self.clone());
+        }
+        let (lo, hi) = pts.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let (sn, cs) = deg.to_radians().sin_cos();
+        let t = |p: &[f64; 2]| {
+            let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
+            [c[0] + dx * cs - dy * sn, c[1] + dx * sn + dy * cs]
+        };
+        Some(match self {
+            Shape::Ink(st) => Shape::Ink(st.iter().map(|s| s.iter().map(t).collect()).collect()),
+            Shape::PressureInk(st) => Shape::PressureInk(st.iter().map(|s| s.iter().map(|q| {
+                let p = t(&[q[0], q[1]]);
+                [p[0], p[1], q[2]]
+            }).collect()).collect()),
+            Shape::Square(r) => Shape::Polygon([[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]].iter().map(t).collect()),
+            Shape::Circle(r) => Shape::Polygon(ellipse_points(r).iter().map(t).collect()),
+            Shape::Polygon(p) => Shape::Polygon(p.iter().map(t).collect()),
+            Shape::PolyLine(p) => Shape::PolyLine(p.iter().map(t).collect()),
+            other => {
+                let [a, b] = other.ends()?;
+                other.with_ends(t(&a), t(&b))?
+            }
+        })
+    }
+
+    /// A line's or an arrow's ends: its start (an arrow's tail) and its end.
+    pub fn ends(&self) -> Option<[[f64; 2]; 2]> {
+        match self {
+            Shape::Arrow(a, b) | Shape::Line { from: a, to: b, .. } => Some([*a, *b]),
+            _ => None,
+        }
+    }
+
+    /// A line or an arrow with its ends at `a` and `b`, its endings kept.
+    pub fn with_ends(&self, a: [f64; 2], b: [f64; 2]) -> Option<Shape> {
+        match self {
+            Shape::Arrow(..) => Some(Shape::Arrow(a, b)),
+            Shape::Line { start_end, end_end, .. } => Some(Shape::Line { from: a, to: b, start_end: *start_end, end_end: *end_end }),
+            _ => None,
+        }
     }
 
     /// The shape stretched from rectangle `from` to `to` (page space): its points mapped across;
@@ -151,8 +223,8 @@ impl Shape {
                 let p = m(&[q[0], q[1]]);
                 [p[0], p[1], q[2]]
             }).collect()).collect()),
-            Shape::FreeText { rect, size, align, border_color, fill_color, font } => {
-                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone() }
+            Shape::FreeText { rect, size, align, border_color, fill_color, font, fit } => {
+                Shape::FreeText { rect: r(rect), size: *size, align: *align, border_color: *border_color, fill_color: *fill_color, font: font.clone(), fit: *fit }
             }
         })
     }
@@ -461,6 +533,51 @@ fn wrap(set: &mut Setter, text: &str, size: f64, width: f64) -> Result<Vec<Strin
     Ok(lines)
 }
 
+/// The least size a box's text is set at to fit it, in points: small, still readable. Text that
+/// doesn't fit at it runs over the box rather than losing a character.
+pub const FIT_MIN: f64 = 4.0;
+
+/// The size `text` is set at in a box that fits `rect`: `size` when its lines fit the box's width
+/// and height at it, else the largest tenth of a point below it, down to `FIT_MIN`, at which they
+/// do (a tenth so the box shown as typed and the saved one agree to the point).
+fn fit_size(set: &mut Setter, text: &str, rect: [f64; 4], size: f64) -> Result<f64> {
+    let (w, h) = (rect[2] - rect[0] - 2.0 * TEXT_PAD, rect[3] - rect[1] - 2.0 * TEXT_PAD);
+    let mut fits = |s: f64| -> Result<bool> {
+        let lines = wrap(set, text, s, w)?;
+        if lines.len() as f64 * s * 1.2 > h + 1e-6 {
+            return Ok(false);
+        }
+        for l in &lines {
+            if set.line(l).map_err(no_font)?.width * s / 1000.0 > w + 1e-6 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if size <= FIT_MIN || fits(size)? {
+        return Ok(size);
+    }
+    // The tenths below it, from the least: none fitting, the least.
+    let (least, most) = ((FIT_MIN * 10.0).ceil() as i64, (size * 10.0).ceil() as i64 - 1);
+    if most < least || !fits(least as f64 / 10.0)? {
+        return Ok(FIT_MIN);
+    }
+    // `lo` fits, `hi` doesn't (the size given, past the last tenth).
+    let (mut lo, mut hi) = (least, most.saturating_add(1));
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid as f64 / 10.0)? { lo = mid } else { hi = mid }
+    }
+    Ok(lo as f64 / 10.0)
+}
+
+/// The size `text` is set at in a text box that fits `rect` at `size` points or less (Helvetica,
+/// as `text_box_preview` sets it). Fails on a character no font has, as saving would.
+pub fn text_box_fit(text: &str, rect: [f64; 4], size: f64) -> Result<f64> {
+    let mut set = Setter::new(text, &helvetica, &helvetica_width, None);
+    fit_size(&mut set, text, rect, size)
+}
+
 /// A text box as it will be drawn, worked out while it's typed (`text_box_preview`).
 #[derive(Clone, Debug, Default)]
 pub struct TextBoxPreview {
@@ -622,7 +739,34 @@ pub fn bounds(m: &Markup) -> [f64; 4] {
         }
         Shape::Polygon(pts) | Shape::PolyLine(pts) => {
             pts.iter().for_each(|p| add(*p));
-            m.width / 2.0 + 1.0
+            let closed = matches!(m.shape, Shape::Polygon(_));
+            // Miter joins (0 j, PDF default miter limit 10) can extend past half the stroke width.
+            let mut max_reach = m.width / 2.0;
+            if pts.len() >= 3 && m.width > 0.0 {
+                let n = pts.len();
+                for i in 0..n {
+                    if !closed && (i == 0 || i + 1 == n) {
+                        continue;
+                    }
+                    let prev = pts[(i + n - 1) % n];
+                    let curr = pts[i];
+                    let next = pts[(i + 1) % n];
+                    let (ax, ay) = (prev[0] - curr[0], prev[1] - curr[1]);
+                    let (bx, by) = (next[0] - curr[0], next[1] - curr[1]);
+                    let (la, lb) = (ax.hypot(ay), bx.hypot(by));
+                    if la > 1e-6 && lb > 1e-6 {
+                        let cos_t = ((ax * bx + ay * by) / (la * lb)).clamp(-1.0, 1.0);
+                        let sin_half = ((1.0 - cos_t) / 2.0).max(0.0).sqrt();
+                        if sin_half > 1e-6 {
+                            let ratio = 1.0 / sin_half;
+                            if ratio <= 10.0 {
+                                max_reach = max_reach.max((m.width / 2.0) * ratio);
+                            }
+                        }
+                    }
+                }
+            }
+            max_reach + 1.0
         }
         Shape::PressureInk(strokes) => {
             strokes.iter().flatten().for_each(|p| add([p[0], p[1]]));
@@ -820,7 +964,9 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, ba
                 }
             }
         }
-        Shape::FreeText { rect, size, align, border_color, fill_color, .. } => {
+        Shape::FreeText { rect, size, align, border_color, fill_color, fit, .. } => {
+            let text = m.contents.as_deref().unwrap_or("");
+            let size = &if *fit { fit_size(set, text, *rect, *size)? } else { *size };
             // Its background and frame first, then the words over them.
             if let Some([fr, fg, fb]) = fill_color {
                 let _ = writeln!(s, "{fr:.3} {fg:.3} {fb:.3} rg");
@@ -835,7 +981,7 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, ba
                 s.push_str("S\n");
             }
             let avail = rect[2] - rect[0] - 2.0 * TEXT_PAD;
-            let lines = wrap(set, m.contents.as_deref().unwrap_or(""), *size, avail)?;
+            let lines = wrap(set, text, *size, avail)?;
             // The text's directions in user space, from the page-space top-left.
             let base = [rect[0] + TEXT_PAD, rect[1] + TEXT_PAD + size * 0.8];
             let o = u(base);
@@ -862,6 +1008,16 @@ fn appearance(m: &Markup, u: &dyn Fn([f64; 2]) -> [f64; 2], set: &mut Setter, ba
         }
     }
     Ok(s)
+}
+
+/// A text box's default appearance: its font, `size` and colour.
+fn free_text_da(font: &Option<super::fonts::FontSpec>, size: f64, color: [f64; 3]) -> Obj {
+    let [r, g, b] = color.map(|c| c.clamp(0.0, 1.0));
+    let name = match font {
+        Some(super::fonts::FontSpec::Standard(f)) => standard_resource(*f),
+        _ => "Helv",
+    };
+    Obj::Str(format!("/{name} {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes())
 }
 
 /// A dash pattern for a stroke's width line (`/BS /D`'s numbers), empty when solid.
@@ -946,6 +1102,8 @@ fn color_of(d: &EditDoc, a: &Dict) -> Option<[f64; 3]> {
 /// A text box's frame colour: ours (the standard ones have no `/C` of their own for a frame,
 /// whose `/C` is the background).
 const BORDER_COLOR: &[u8] = b"ReaderBorderColor";
+/// A text box set to fit its rectangle: the size it was given, the most its text is set at.
+const FIT_SIZE: &[u8] = b"ReaderFitSize";
 
 fn numbers(d: &EditDoc, o: &Obj) -> Vec<f64> {
     d.resolve(o).as_array().map(|a| a.iter().filter_map(|x| d.resolve(x).as_f64()).collect()).unwrap_or_default()
@@ -1002,10 +1160,11 @@ fn markup_of(d: &EditDoc, g: &PageGeom, a: &Dict) -> Option<Markup> {
                 return None;
             }
             let words: Vec<&str> = da.split_whitespace().collect();
-            let size = words.windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0).unwrap_or(12.0);
+            let fit = d.dget(a, FIT_SIZE).and_then(|s| s.as_f64()).filter(|s| s.is_finite() && *s > 0.0);
+            let size = fit.or_else(|| words.windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse::<f64>().ok()).filter(|s| *s > 0.0)).unwrap_or(12.0);
             let align = d.dget(a, b"Q").and_then(|q| q.as_f64()).map(|q| q.clamp(0.0, 2.0) as u8);
             let font = words.first().and_then(|w| w.strip_prefix('/')).and_then(standard_by_resource).filter(|f| *f != super::fonts::StandardFont::Helvetica).map(super::fonts::FontSpec::Standard);
-            Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C"), font }
+            Shape::FreeText { rect, size, align, border_color: color_key(d, a, BORDER_COLOR), fill_color: color_key(d, a, b"C"), font, fit: fit.is_some() }
         }
         b"Square" => {
             let h = width / 2.0;
@@ -1203,7 +1362,7 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let rect = g.user_rect(bounds(m));
     // A note keeps the icon it was given (another app's Comment, Key, Help …).
     let icon = base.get(b"Name").cloned().filter(|_| matches!(m.shape, Shape::Note(_)));
-    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"Open", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE] {
+    for k in [b"QuadPoints".as_slice(), b"InkList", b"L", b"LE", b"Vertices", b"AP", b"Name", b"Open", b"BS", b"RD", b"IC", b"AS", b"Border", b"DA", b"Q", BORDER_COLOR, PRESSURE, FIT_SIZE] {
         base.remove(k);
     }
     base.set("Type", Obj::name(b"Annot"));
@@ -1292,13 +1451,14 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
             base.set(PRESSURE, Obj::Array(strokes.iter().map(|st| Obj::Array(st.iter().map(|p| real(pressed(p[2]))).collect())).collect()));
             base.set("BS", Obj::Dict(bs));
         }
-        Shape::FreeText { size, align, border_color, fill_color, font, .. } => {
-            let [r, g, b] = m.color.map(|c| c.clamp(0.0, 1.0));
-            let name = match font {
-                Some(super::fonts::FontSpec::Standard(f)) => standard_resource(*f),
-                _ => "Helv",
-            };
-            base.set("DA", Obj::Str(format!("/{name} {size:.2} Tf {r:.3} {g:.3} {b:.3} rg").into_bytes()));
+        Shape::FreeText { size, align, border_color, fill_color, font, fit, .. } => {
+            base.set("DA", free_text_da(font, *size, m.color));
+            // The size a box set to fit was given (`/DA` has the size it's drawn at, below).
+            if *fit {
+                base.set(FIT_SIZE, real(*size));
+            } else {
+                base.remove(FIT_SIZE);
+            }
             match fill_color {
                 Some(c) => base.set("C", Obj::Array(c.iter().map(|v| real(v.clamp(0.0, 1.0))).collect())),
                 None => {
@@ -1338,6 +1498,12 @@ fn build(d: &mut EditDoc, page: Ref, m: &Markup, mut base: Dict, date: &str) -> 
     let mut set = Setter::new(m.contents.as_deref().unwrap_or(""), &encode, &width, None);
     if let Some(f) = &text_font {
         seed_text_font(&mut set, f)?;
+    }
+    // A box set to fit names the size its words are drawn at, so a reader that draws it again
+    // from `/DA` fits it too.
+    if let Shape::FreeText { rect, size, font, fit: true, .. } = &m.shape {
+        let now = fit_size(&mut set, m.contents.as_deref().unwrap_or(""), *rect, *size)?;
+        base.set("DA", free_text_da(font, now, m.color));
     }
     let base_name = if embedded { "Helv".to_string() } else { standard_resource(base_std).to_string() };
     let content = appearance(m, &u, &mut set, &base_name)?.into_bytes();

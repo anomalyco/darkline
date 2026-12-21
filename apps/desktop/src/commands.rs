@@ -43,6 +43,8 @@ enum Needs {
     Quit,
     /// The browser's text recognition, asked for (src/ocr_web.rs); a desktop's is automatic.
     WebOcr,
+    /// A desktop's own text recognition (src/ocr.rs), for a page the person asks to recognise.
+    NativeOcr,
     /// The browser's Google Drive files (src/drive).
     Drive,
 }
@@ -56,6 +58,7 @@ impl Needs {
             Needs::Agents => cfg!(feature = "agents"),
             Needs::Quit => !cfg!(target_arch = "wasm32"),
             Needs::WebOcr => cfg!(all(not(feature = "ocr-native"), target_arch = "wasm32")),
+            Needs::NativeOcr => cfg!(feature = "ocr-native"),
             Needs::Drive => cfg!(target_arch = "wasm32"),
         }
     }
@@ -203,6 +206,16 @@ fn save_as(s: &mut App, tx: &mut Tx) {
         return;
     }
     crate::edit::save_as_dialog(s, tx);
+}
+
+/// Save as's chords, in the browser (`web`) or the app: ⇧⌘S on macOS, Ctrl+Shift+S elsewhere,
+/// with Shift+Alt+S beside it off macOS (as Dark pages' and Split view's go there). In a browser
+/// off macOS Shift+Alt+S comes first: Edge keeps Ctrl+Shift+S for its Web Capture on Windows and
+/// Linux, so the page never hears it there (other browsers pass it on: it stays as the second).
+/// Ctrl+Alt+S would be AltGr+S on Windows, which types on many layouts (`keymap.rs`); F12 is
+/// Outline on Windows and the browser's developer tools.
+pub const fn save_as_keys(web: bool) -> Keys {
+    if web { per("mod+shift+s", "shift+alt+s, ctrl+shift+s", "shift+alt+s, ctrl+shift+s") } else { per("mod+shift+s", "ctrl+shift+s, shift+alt+s", "ctrl+shift+s, shift+alt+s") }
 }
 
 fn drive_save_as(_s: &mut App, _: &mut Tx) {
@@ -684,6 +697,8 @@ fn table() -> Vec<Command> {
     #[allow(unused_mut)]
     let mut list = vec![
         item("File", msg::OPEN, same("mod+o"), |_, tx| open_dialog(tx)),
+        // A Start tab, as the tab strip's +: its recent files, Open… and a place to drop PDFs.
+        item("File", msg::MOBILE_NEW_TAB, same("mod+t"), |s, _| s.new_start_tab(None)).id_("new-tab"),
         // The files closed last, a submenu the menus fill (`menu.rs`); from the palette or a key,
         // the ≡ menu opens on it.
         plain("File", msg::OPEN_RECENT, crate::chrome::open_recent).when(|s| !s.recent.is_empty()),
@@ -707,12 +722,15 @@ fn table() -> Vec<Command> {
         plain("File", msg::DRIVE_MENU_SAVE_AS, drive_save_as).when(drive_save_as_offered).doc().needs(Needs::Drive),
         // In All commands while Drive is connected: forgets its kept sign-in.
         plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
-        item("File", msg::SAVE_AS, same("mod+shift+s"), save_as).doc(),
+        item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).doc(),
         plain("File", msg::SAVE_AS_PDFA, crate::edit::pdfa::open).id_("save-as-pdfa").keywords_(msg::KW_PDFA).when(has_document).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
         // The browser's text recognition, which waits to be asked (src/ocr_web.rs).
         plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).doc().needs(Needs::WebOcr),
         plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).doc().needs(Needs::WebOcr),
+        // A desktop's recognition is automatic, for scans; this reads the page in view whole when
+        // it draws an image, whatever text it has (a screenshot, a text layer that reads as nonsense).
+        plain("File", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).when(crate::ocr::can_recognize_page).doc().needs(Needs::NativeOcr),
         separator("File"),
         plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE),
         plain("File", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).tool("encrypt", &ic::LOCK),
@@ -747,6 +765,15 @@ fn table() -> Vec<Command> {
         item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y, ctrl+shift+z", "ctrl+y, ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(crate::edit::can_redo),
         separator("Edit").popup_only_(),
         item("Edit", msg::COPY, same("mod+c"), |s, _| s.copy()).popup_only_().when(copies_pages),
+        // A text box copied here (edit/text_box.rs), else an image on the page in view
+        // (edit/picture.rs). ⌘V reads the clipboard on purpose, so an image kept here pastes even
+        // when the system's clipboard reads back nothing; the browser serves ⌘V with its own paste
+        // event instead (Rune's root paste: no permission prompt). A focused field takes ⌘V first
+        // either way.
+        #[cfg(not(target_arch = "wasm32"))]
+        item("Edit", msg::PASTE, same("mod+v"), crate::edit::text_box::paste_command).popup_only_().when(crate::edit::picture::pastes),
+        #[cfg(target_arch = "wasm32")]
+        plain("Edit", msg::PASTE, crate::edit::text_box::paste_command).popup_only_().system_(same("mod+v")).when(crate::edit::picture::pastes),
         item("Edit", msg::COPY_AS_MARKDOWN, per("mod+alt+c", "ctrl+shift+c", "ctrl+shift+c"), copy_markdown).after_("copy:").when(|s| copies_pages(s) || crate::reading::copy::selected(s).is_some()).doc(),
         item("Edit", msg::TAKE_SNAPSHOT, per("ctrl+cmd+4", "ctrl+shift+a", "ctrl+shift+a"), |s, _| crate::snapshot::open(s)).after_("copy:").id_("take-snapshot").tool("snapshot", &crate::tools::SNAPSHOT).when(has_document).doc(),
         item("Edit", msg::SELECT_ALL, same("mod+a"), select_all).popup_only_().when(has_document),
@@ -876,7 +903,7 @@ fn table() -> Vec<Command> {
         separator("View"),
         // Tab strip position and tab groups. The titles of the toggles follow the window's state
         // (`title_for`), so the menu and the palette always say what picking one does now.
-        dynamic_item("View", Title::Vertical, same("mod+shift+v"), |s, _| crate::groups::toggle_vertical(s)).id_("toggle-vertical-tabs").sub_only(msg::TABS),
+        dynamic_item("View", Title::Vertical, same("mod+shift+v"), crate::groups::toggle_vertical).id_("toggle-vertical-tabs").sub_only(msg::TABS),
         dynamic("View", Title::TabRail, |s, _| crate::groups::toggle_pin(s)).id_("toggle-tab-rail").sub_only(msg::TABS).when(|s| s.tab_layout.vertical),
         plain("View", msg::NEW_TAB_GROUP, |s, _| {
             if let Some(id) = s.tab().map(|t| t.id) {
@@ -1053,9 +1080,12 @@ fn table() -> Vec<Command> {
         key(Outline, msg::UNFOLD_OR_CHILD, same("right"), |s, _| bookmarks::fold(s, true, false)).id_("outline-unfold"),
         key(Outline, msg::FOLD_ALL_INSIDE, same("alt+left"), |s, _| bookmarks::fold(s, false, true)).instead(&["back"]).id_("outline-fold-all"),
         key(Outline, msg::UNFOLD_ALL_INSIDE, same("alt+right"), |s, _| bookmarks::fold(s, true, true)).instead(&["forward"]).id_("outline-unfold-all"),
+        key(Outline, msg::ADD_ENTRY_ABOVE, same("shift+up"), |s, tx| crate::outline::extend(s, tx, false)).id_("outline-extend-up"),
+        key(Outline, msg::ADD_ENTRY_BELOW, same("shift+down"), |s, tx| crate::outline::extend(s, tx, true)).id_("outline-extend-down"),
         // What's picked on the page, and the tools.
         key(TextEdit, msg::SELECTION_MENU, per("", "shift+f10, contextmenu", "shift+f10, contextmenu"), |s, _| crate::edit::markup::typing_menu_from_keys(s)).when(crate::edit::text_box::typing).listed().menu_key().instead(&["selection-menu", "picked-menu"]).id_("text-box-menu"),
         key(Picked, msg::SELECTION_MENU, per("", "shift+f10, contextmenu", "shift+f10, contextmenu"), |s, _| crate::edit::markup::menu_from_keys(s)).listed().menu_key().instead(&["selection-menu"]).id_("picked-menu"),
+        key(Picked, msg::IMAGE_COPY, same("mod+c"), crate::edit::picture::copy).when(crate::edit::picture::picked_image).instead(&["copy"]).id_("copy-picked-image"),
         key(Picked, msg::DELETE_SELECTED, same("backspace, delete"), |s, _| crate::edit::markup::delete_selected(s)).instead(&["delete-pages", "remove-last-mark"]).id_("delete-selected"),
         key(Picked, msg::MARKUP_EDIT_TEXT, same("enter"), |s, _| crate::edit::markup::edit_picked(s)).when(crate::edit::markup::picked_text_box).instead(&["grid-open", "apply-crop", "place-text-box", "choose", "scan-next-page", "stamp-place-middle"]).id_("edit-text-box"),
         // A point at a time, ten with Shift.
@@ -1068,6 +1098,9 @@ fn table() -> Vec<Command> {
         key(Picked, msg::MARKUP_MOVE_UP, same("shift+up"), |s, _| crate::edit::markup::nudge(s, [0.0, -10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-up-far"),
         key(Picked, msg::MARKUP_MOVE_DOWN, same("shift+down"), |s, _| crate::edit::markup::nudge(s, [0.0, 10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-down-far"),
         key(Markup, msg::ADD_TEXT_BOX, same("enter"), |s, _| crate::edit::markup::place_in_view(s)).when(crate::edit::markup::boxing).instead(&["grid-open", "choose", "scan-next-page"]).id_("place-text-box"),
+        // A picked text box copied, to paste into this document or another (Edit ▸ Paste,
+        // edit/text_box.rs); a focused field keeps ⌘C.
+        key(Picked, msg::COPY, same("mod+c"), crate::edit::text_box::copy).when(crate::edit::text_box::copies).instead(&["copy"]).id_("copy-text-box"),
         // A stamp (or signature) picked: Option or Alt with the arrows resizes it, R turns one placed
         // here; one waiting to be placed goes in the middle with Return.
         key(Picked, msg::PICKED_GROW, same("alt+right, alt+up"), |s, _| crate::edit::stamping::grow(s, 1.05)).when(crate::edit::stamping::picked_movable).instead(&["forward", "previous-page", "outline-unfold-all"]).id_("picked-grow"),
