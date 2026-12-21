@@ -814,6 +814,7 @@ impl EditDoc {
         }
         if let Some(Obj::Dict(perms)) = self.dget(&cat, b"Perms")
             && let Some(mdp) = perms.get(b"DocMDP")
+            && !matches!(mdp, Obj::Null)
             && !matches!(mdp, Obj::Ref(r) if values.contains(r))
         {
             info.fields += 1;
@@ -870,7 +871,7 @@ impl EditDoc {
         info.signed && !self.decide(&SaveOptions::default(), &info).0
     }
 
-    fn save_plan(&self, o: &SaveOptions, replaces_original: impl FnOnce() -> bool) -> Result<(bool, SaveReport)> {
+    pub(crate) fn save_plan(&self, o: &SaveOptions, replaces_original: impl FnOnce() -> bool) -> Result<(bool, SaveReport)> {
         let info = self.input_signatures();
         let (incremental, mut reason) = self.decide(o, &info);
         if info.signed && !incremental {
@@ -1061,7 +1062,7 @@ impl EditDoc {
 
     /// Read back what a save wrote, before it replaces anything: the cross-reference data parses
     /// (an update's is the one at the end), and it gives the pages this document has.
-    fn check_written(&self, file: &Path, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
+    pub(crate) fn check_written(&self, file: &Path, appended_to: Option<u64>, password: Option<&str>) -> Result<()> {
         self.check_bytes(Arc::new(crate::util::Bytes::open(file)?), appended_to, password)
     }
 
@@ -1196,7 +1197,12 @@ impl EditDoc {
 
     /// The update section: changed objects with their numbers, new and foreign objects
     /// reachable from them with fresh numbers. Returns the end position.
-    fn write_incremental(&self, mut w: impl Write, start: u64, report: &mut SaveReport) -> Result<u64> {
+    fn write_incremental(&self, w: impl Write, start: u64, report: &mut SaveReport) -> Result<u64> {
+        self.write_update(w, start, report, None)
+    }
+
+    pub(crate) fn write_update(&self, mut w: impl Write, start: u64, report: &mut SaveReport, reserved: Option<(Ref, &[u8], &mut u64)>) -> Result<u64> {
+        let mut reserved = reserved;
         let base = &self.sources[0];
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, e.to_string());
         let mut changed: Vec<Ref> = self.st.objs.keys().filter(|r| r.src == 0).copied().collect();
@@ -1224,8 +1230,12 @@ impl EditDoc {
         }
         while let Some(r) = m.queue.pop_front() {
             let num = m.map[&r];
-            let o = self.get(r).unwrap_or(Obj::Null);
-            self.emit(&mut wr, &mut m, num, 0, o, None)?;
+            if let Some((id, body, offset)) = &mut reserved && *id == r {
+                **offset = wr.plain_object(num, 0, body).map_err(io)?;
+            } else {
+                let o = self.get(r).unwrap_or(Obj::Null);
+                self.emit(&mut wr, &mut m, num, 0, o, None)?;
+            }
             written += 1;
         }
         let mut t = Dict::new();

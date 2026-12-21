@@ -179,6 +179,8 @@ pub struct Edit {
     pub closing: Option<Closing>,
     /// Saving this tab would invalidate signatures on the original.
     signed_save: Option<u64>,
+    /// The deferred close and any remaining tabs in the group being closed.
+    after_signing: Option<(Closing, Vec<u64>)>,
     /// Tabs the user chose "Don't Save" on during the current multi-tab window close or quit;
     /// cleared if a later tab cancels the close so those tabs stay dirty with their journals intact.
     pub(crate) discarding: Vec<u64>,
@@ -228,16 +230,47 @@ pub struct Edit {
 
 /// Work finished off the main thread (a compressed copy, a stamp's preview, the fonts a text edit
 /// can use). True when the view changed.
-pub fn poll(s: &mut App) -> bool {
-    document::poll(s) | stamps::poll(s) | bookmarks::poll(s) | text_edit::poll(s) | replace::poll(s) | crop::poll(s) | flatten::poll(s) | split_merge::poll(s) | impose::poll(s) | watermarks::poll(s) | pdfa::poll(s) | greyscale::poll(s) | accessibility::poll(s)
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let signing = sign::poll(s);
+    let sign_changed = signing != sign::Poll::Idle;
+    if sign_changed && !sign::saving(s) && let Some((closing, queue)) = s.edit.after_signing.take() {
+        // Keep the document and the error on screen after a failed save.
+        if signing == sign::Poll::SaveFailed {
+            s.edit.discarding.clear();
+            if closing == Closing::Quit {
+                crate::updater::view::quit_cancelled(s);
+                tx.cancel_quit();
+            }
+        } else {
+            if matches!(closing, Closing::Tab(_)) {
+                s.rail.closing = queue;
+            }
+            go_on(s, closing, tx);
+        }
+    }
+    sign_changed
+        | document::poll(s)
+        | stamps::poll(s)
+        | bookmarks::poll(s)
+        | text_edit::poll(s)
+        | replace::poll(s)
+        | crop::poll(s)
+        | flatten::poll(s)
+        | split_merge::poll(s)
+        | impose::poll(s)
+        | watermarks::poll(s)
+        | pdfa::poll(s)
+        | greyscale::poll(s)
+        | accessibility::poll(s)
 }
 
-/// The document dialogs, over everything else.
-/// One of the editing dialogs is open: stamps, a document operation, the redaction question, a
-/// new signature or stamp, the page size.
+/// A document dialog owns the keyboard.
 pub fn dialog_open(s: &App) -> bool {
+    if crate::signatures::active(s) {
+        return true;
+    }
     let e = &s.edit;
-    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || e.sg.create.is_some() || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
+    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -448,6 +481,16 @@ fn open_bytes(path: &Path) -> reader_core::Result<Arc<Bytes>> {
     crate::files::bytes(path).map(Arc::new)
 }
 
+/// Keep the fields, including signature targets, on the same snapshot as the
+/// editor and the displayed pages even if another app replaces the file.
+fn open_edit(doc: &Document, path: &Path) -> reader_core::Result<EditDoc> {
+    let password = document::password(path);
+    match doc.engine_file() {
+        Some(pdf) => edit::open_engine(pdf, password.as_deref(), Some(path)),
+        None => open_bytes(path).and_then(|b| edit::open(b, password.as_deref(), Some(path))),
+    }
+}
+
 /// The active tab's editor, opened on its first edit.
 pub(crate) fn editor(s: &mut App) -> Option<&mut Editor> {
     editor_at(s, s.active)
@@ -459,13 +502,7 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
     if tab.edit.editor.is_none() {
         let base = tab.doc.clone()?;
         let t0 = rune::time::now();
-        // The file the tab shows, as read for it: not read again.
-        let password = document::password(&tab.path);
-        let doc = match base.engine_file() {
-            Some(pdf) => edit::open_engine(pdf, password.as_deref(), Some(&tab.path)),
-            None => open_bytes(&tab.path).and_then(|b| edit::open(b, password.as_deref(), Some(&tab.path))),
-        };
-        let doc = match doc {
+        let doc = match open_edit(&base, &tab.path) {
             Ok(d) => d,
             Err(e) => {
                 s.edit.error = Some(t::cant_edit(&tab.title, e));
@@ -723,7 +760,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
     let ocr_pairs: Vec<(usize, usize)> = ckeys.iter().enumerate().filter_map(|(j, k)| cfirst.get(k).map(|&p| (p, j))).collect();
     ed.ckeys = ckeys;
     ed.keys = keys;
-    tab.edit.fields = edit::forms::fields(&ed.doc);
+    tab.edit.fields = forms::fields(&ed.doc);
     let old = tab.doc.replace(doc.clone());
     // Another document: its annotations may have moved, so the 3D viewport and the page's model
     // cache are for a file that is no longer on screen.
@@ -1087,11 +1124,10 @@ enum Unsaved {
     Failed(String),
 }
 
-/// Whether any active inline editor (form field, text edit, text box, or note) holds typed text
-/// that has not been committed to the document yet.
+/// Whether an inline edit or a signature in progress must hold off an automatic restart.
 #[cfg(any(test, feature = "updates"))]
 pub(crate) fn has_uncommitted(s: &App) -> bool {
-    forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || markup::has_uncommitted(s)
+    sign::dialog_open(s) || forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || markup::has_uncommitted(s)
 }
 
 /// What's being typed into a form field, a text edit, a text box or a note, taken into the
@@ -1290,7 +1326,7 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
         tab.path = path;
     }
     let n = doc.page_count();
-    tab.edit.signed = EditDoc::has_doc_mdp(&doc) || (doc.info().has_form && forms::load(&tab.path).2);
+    tab.edit.signed = EditDoc::has_doc_mdp(&doc) || (doc.info().has_form && forms::load(&doc, &tab.path).2);
     tab.edit.signed_dismissed = false;
     // The file written reads without repairs (or, saved over a damaged one, is checked again).
     tab.damaged = None;
@@ -1340,7 +1376,7 @@ pub(crate) fn reload(s: &mut App, i: usize, path: PathBuf) {
     bookmarks::clear_selection(s);
     s.edit.ol.renaming = None;
     s.edit.ol.applied = None;
-    let (fields, scripts, signed) = forms::load(&path);
+    let (fields, scripts, signed) = forms::load(&doc, &path);
     let rows = crate::app::outline_rows(&doc.outline());
     let sizes = Arc::new(doc.page_sizes());
     let tab = &mut s.tabs[i];
@@ -1525,22 +1561,41 @@ fn finish_discards(s: &mut App) {
     }
 }
 
-/// Closing tab `i` with unsaved changes asks first: true when it asked (or blocked on an
-/// uncommitted edit that refused to commit).
+/// Repeated requests while waiting for a provider need only one continuation. A
+/// window close includes its tabs, and a quit includes the window.
+fn defer_for_signing(s: &mut App, request: Closing) -> bool {
+    if !sign::saving(s) {
+        return false;
+    }
+    let closing = match (s.edit.after_signing.take().map(|(action, _)| action), request) {
+        (Some(Closing::Quit), _) | (_, Closing::Quit) => Closing::Quit,
+        (Some(Closing::Window), _) | (_, Closing::Window) => Closing::Window,
+        (_, tab) => tab,
+    };
+    // A group close clears its queue when a tab stays open without a save prompt.
+    // Keep it with the signing job so only a successful save resumes the group.
+    s.edit.after_signing = Some((closing, std::mem::take(&mut s.rail.closing)));
+    true
+}
+
+/// Closing tab `i` with unsaved changes asks first. True if blocked or deferred.
 pub fn ask_before_closing(s: &mut App, i: usize) -> bool {
     if i == s.active && !commit_typing(s) {
         return true;
     }
-    match s.tabs.get(i) {
-        Some(t) if t.edit.dirty() => {
-            s.edit.closing = Some(Closing::Tab(t.id));
-            if i != s.active {
-                s.activate(i);
-            }
-            true
-        }
-        _ => false,
+    let Some(tab) = s.tabs.get(i) else { return false };
+    let closing = Closing::Tab(tab.id);
+    let dirty = tab.edit.dirty();
+    if defer_for_signing(s, closing) {
+        return true;
     }
+    if dirty {
+        s.edit.closing = Some(closing);
+        if i != s.active {
+            s.activate(i);
+        }
+    }
+    dirty
 }
 
 /// The window's close button: commit active typing, then ask when any tab has unsaved changes.
@@ -1548,7 +1603,7 @@ pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
     if s.edit.closing.is_none() {
         s.edit.discarding.clear();
     }
-    if !commit_typing(s) {
+    if !commit_typing(s) || defer_for_signing(s, Closing::Window) {
         return rune::CloseResponse::Defer;
     }
     match next_unsaved(s) {
@@ -1572,6 +1627,9 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
     }
     if !commit_typing(s) {
         crate::updater::view::quit_cancelled(s);
+        return rune::QuitResponse::Defer;
+    }
+    if defer_for_signing(s, Closing::Quit) {
         return rune::QuitResponse::Defer;
     }
     match next_unsaved(s) {
@@ -1651,6 +1709,9 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
 /// Closing or quitting goes on after the tab it asked about is saved or let go: the next edited
 /// tab is asked about, or the tab, the window or the app closes.
 pub fn go_on(s: &mut App, closing: Closing, tx: &mut Tx) {
+    if defer_for_signing(s, closing) {
+        return;
+    }
     match closing {
         Closing::Tab(id) => {
             s.close_tab_id(id);
@@ -1948,7 +2009,7 @@ mod tests {
         let mut s = crate::app::init_headless();
         s.tabs.clear();
         s.open_path(path.clone());
-        let fields = forms::load(&path).0;
+        let fields = forms::load(s.tabs[0].doc.as_ref().unwrap(), &path).0;
         s.tabs[0].edit.fields = fields;
         let id = s.tabs[0].id;
         assert!(!s.tabs[0].edit.dirty());
