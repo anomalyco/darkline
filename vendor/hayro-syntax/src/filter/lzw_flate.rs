@@ -209,9 +209,17 @@ pub(crate) mod flate {
 
         /// Begin decoding at the first row.
         pub fn reader(&self) -> FlateReader<'_> {
+            let mut input = self.file.reader(self.range.clone());
+            // Avoid breaking a long inflate into short reads with a 32 KiB
+            // dictionary copy at each boundary. Large BufReader reads bypass
+            // the positional reader's own buffer. Keep small streams lean.
+            if self.stride > 64 * 1024 && self.range.len() > self.stride {
+                let buffer = self.stride.saturating_mul(8).min(1 << 20);
+                input = Box::new(std::io::BufReader::with_capacity(buffer, input));
+            }
             FlateReader {
                 source: self,
-                decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
+                decoder: flate2::bufread::ZlibDecoder::new(input),
                 previous: Vec::new(),
                 limit: crate::max_decoded_len() as u64,
             }
