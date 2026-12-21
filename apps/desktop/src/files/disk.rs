@@ -32,6 +32,21 @@ pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
     Document::open_with_password(path, password)
 }
 
+/// A tab must outlive an in-place rewrite. Mapping the file would let a truncation change the
+/// pages under the renderer or fault on a later read, even before the watcher hears about it.
+pub(crate) fn tab_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{ErrorKind, Read};
+    let file = reader_ops::pdf::durable::open_nofollow(path)?;
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(len).map_err(|_| ErrorKind::FileTooLarge)?).map_err(|_| ErrorKind::OutOfMemory)?;
+    file.take(len).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != len {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    Ok(bytes)
+}
+
 /// Quick inspection of `path`'s leading bytes to classify an open failure.
 pub fn probe(path: &Path) -> super::Probe {
     use std::io::{ErrorKind, Read};
@@ -205,9 +220,16 @@ pub fn path_of(target: &Target) -> PathBuf {
     target.clone()
 }
 
+/// Windows' own recent files (Quick access, the jump list) learn of no file chosen here while
+/// the app keeps none itself (recents.rs). Elsewhere the flag does nothing.
+fn recents(mut options: FileDialogOptions) -> FileDialogOptions {
+    options.add_to_recent &= crate::recents::enabled();
+    options
+}
+
 /// The system's Save dialog; `then` when a place was chosen.
 pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Target, &mut Tx) + 'static) {
-    tx.save_file(options, move |s: &mut App, result, tx| {
+    tx.save_file(recents(options), move |s: &mut App, result, tx| {
         if let Ok(Some(path)) = result {
             then(s, path, tx);
         }
@@ -216,7 +238,7 @@ pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut 
 
 /// The system's folder picker; `then` when a folder was chosen.
 pub fn ask_folder(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, PathBuf, &mut Tx) + 'static) {
-    tx.open_folder(options, move |s: &mut App, result, tx| {
+    tx.open_folder(recents(options), move |s: &mut App, result, tx| {
         if let Ok(Some(path)) = result {
             then(s, path, tx);
         }
@@ -231,7 +253,7 @@ pub fn is_pdf_file(path: &Path) -> bool {
 
 /// The system's Open dialog; `then` with the files chosen (none when it was cancelled).
 pub fn ask_open(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Vec<PathBuf>, &mut Tx) + 'static) {
-    tx.open_files(super::native_open_options(options), move |s: &mut App, result, tx| then(s, result.ok().flatten().unwrap_or_default(), tx));
+    tx.open_files(recents(super::native_open_options(options)), move |s: &mut App, result, tx| then(s, result.ok().flatten().unwrap_or_default(), tx));
 }
 
 /// Files dropped on the window come by path (`on_drop_files`, in main.rs).
@@ -239,11 +261,11 @@ pub fn drop_target(root: El) -> El {
     root
 }
 
-pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let written = WRITTEN.with(|w| std::mem::take(&mut *w.borrow_mut()));
     let any = !written.is_empty();
     for (result, on_done) in written {
         on_done(s, result);
     }
-    any
+    any | super::watch::poll(s, tx)
 }

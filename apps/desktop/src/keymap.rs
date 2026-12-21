@@ -265,6 +265,7 @@ impl Layer {
             Dialog => {
                 s.edit.closing.is_some()
                     || s.recovery.offer
+                    || s.recovery.changed.is_some()
                     || s.recovery.failed.is_some()
                     || s.recovery.result.is_some()
                     || s.about.open
@@ -274,6 +275,7 @@ impl Layer {
                     || crate::media::asking(s)
                     || crate::edit::dialog_open(s)
                     || crate::groups::dialog_open(s)
+                    || crate::print::dialog_open(s)
                     || crate::js::dialog_open(s)
                     || s.pending_gotor.is_some()
             }
@@ -374,6 +376,8 @@ impl Layer {
             Media if crate::media::escape(s, tx) => {}
             // With nothing else to close, Esc stops the agent at work (as ⌘. does).
             Global if crate::agents::working(s) => crate::agents::stop(s),
+            // Several outline rows picked: back to the one highlighted, as file managers do.
+            Outline if crate::outline::unpick(s) => {}
             Recording | ShortcutList | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,
         }
         Esc::Done
@@ -409,6 +413,11 @@ impl Layer {
 /// What's open now, top first.
 pub fn stack(s: &App, tx: &Tx) -> Vec<Layer> {
     ORDER.into_iter().filter(|l| l.open(s, tx)).collect()
+}
+
+/// A dialog, menu, the palette or Settings is up: the document's own work waits for it.
+pub(crate) fn document_blocked(s: &App, tx: &Tx) -> bool {
+    ORDER.into_iter().any(|layer| layer.blocks() && layer.open(s, tx))
 }
 
 // ---- Dispatch ----
@@ -804,10 +813,13 @@ const RESERVED: &[(KeyPlatform, &str, Msg)] = &[
 
 /// A tap of Alt alone opens the ≡ menu on Windows and Linux, as F10 does (the menu command):
 /// Alt down from nothing, then up with no key between (`run` lets go of it), no other modifier,
-/// and no pane moved alone by it (a synced split's Alt). True when it opened.
-pub fn alt_tap(s: &mut App, m: rune::Mods, tx: &mut Tx) -> bool {
+/// and no pane moved alone by it (a synced split's Alt), all while the window has the keys. The
+/// menu opens on the next frame (`alt_menu`), not here: leaving with Alt+Tab, Windows clears the
+/// modifiers just before the window hears it lost focus, which looked like a tap (#561), and
+/// within one frame Rune hands them over only after it. True when it was a tap.
+pub fn alt_tap(s: &mut App, m: rune::Mods) -> bool {
     let before = std::mem::replace(&mut s.last_mods, m);
-    if KeyPlatform::current() == KeyPlatform::Mac {
+    if KeyPlatform::current() == KeyPlatform::Mac || !s.window_focused {
         return false;
     }
     let alt_only = rune::Mods { alt: true, ..Default::default() };
@@ -817,6 +829,25 @@ pub fn alt_tap(s: &mut App, m: rune::Mods, tx: &mut Tx) -> bool {
     }
     let moved = s.split.as_ref().is_some_and(|sp| sp.adjusted);
     if !(std::mem::take(&mut s.alt_tap) && before == alt_only && m == rune::Mods::default() && !moved) {
+        return false;
+    }
+    s.alt_menu = true;
+    true
+}
+
+/// The window gained or lost the keys (`App::on_focus`): Alt let go or still down across it is
+/// no tap. The next change starts from the modifiers Rune holds now, so Alt held over from the
+/// switcher isn't one either.
+pub fn alt_focus(s: &mut App, focused: bool, tx: &Tx) {
+    s.window_focused = focused;
+    s.alt_tap = false;
+    s.alt_menu = false;
+    s.last_mods = tx.mods();
+}
+
+/// The ≡ menu for a tap of Alt the window kept the keys past (`alt_tap`), from `app::poll`.
+pub fn alt_menu(s: &mut App, tx: &mut Tx) -> bool {
+    if !(std::mem::take(&mut s.alt_menu) && s.window_focused) {
         return false;
     }
     match commands::by_id("menu").and_then(|c| c.action()) {
@@ -1049,5 +1080,66 @@ mod tests {
         }
         // German Ctrl+Shift+0 types "=": the chord it is, Linux's Automatic layout, over Zoom In's "mod+equal".
         assert_eq!(runs(KeyPlatform::Linux, '=', true, Some('0'), K::Digit0), Some("automatic-layout"));
+    }
+
+    /// Alt+Tab on Windows opened the ≡ menu (#561): the switcher takes the Tab, and Windows
+    /// clears the modifiers just before the window hears it lost focus, which looked like a tap.
+    /// The keys in the order Rune's hosts send them; a tap of Alt alone still opens the menu.
+    #[test]
+    fn alt_tab_away_or_back_is_no_tap() {
+        use rune::{PhysicalInput, PhysicalKeyCode};
+        crate::init_headless_process();
+        let (alt, none) = (rune::Mods { alt: true, ..Default::default() }, rune::Mods::default());
+        let alt_key = |pressed: bool| PhysicalInput::Key { key: PhysicalKeyCode::AltLeft, mods: if pressed { alt } else { none }, pressed, repeat: false, text: None, consumed_mods: Default::default() };
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(true, 1.0));
+        let step = |rt: &mut rune::Runtime<App>| rt.frame(1.0 / 60.0);
+        rt.window_focus(true);
+        step(&mut rt);
+        // Alt down, the Tab to the switcher, then the window let go: modifiers cleared, focus lost.
+        rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+        rt.physical_with_fallback(alt_key(true), None);
+        step(&mut rt);
+        rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+        rt.window_focus(false);
+        step(&mut rt);
+        assert!(rt.state.own_menu.is_none(), "Alt+Tab away opened the menu");
+        // The same within one frame, the view waiting to be built: Rune queues the modifiers for
+        // the frame, after the window heard it lost focus.
+        rt.window_focus(true);
+        step(&mut rt);
+        rt.invalidate();
+        rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+        rt.physical_with_fallback(alt_key(true), None);
+        rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+        rt.window_focus(false);
+        step(&mut rt);
+        step(&mut rt);
+        assert!(rt.state.own_menu.is_none(), "a quick Alt+Tab away opened the menu");
+        // Back with Alt still down from the switcher, then its release.
+        rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+        rt.window_focus(true);
+        step(&mut rt);
+        rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+        rt.physical_with_fallback(alt_key(false), None);
+        step(&mut rt);
+        assert!(rt.state.own_menu.is_none(), "Alt+Tab back opened the menu");
+        // A tap: Windows sends the modifiers before each key, macOS and X11 after.
+        for windows in [true, false] {
+            for pressed in [true, false] {
+                let mods = PhysicalInput::Modifiers(if pressed { alt } else { none });
+                if windows {
+                    rt.physical_with_fallback(mods, None);
+                    rt.physical_with_fallback(alt_key(pressed), None);
+                } else {
+                    rt.physical_with_fallback(alt_key(pressed), None);
+                    rt.physical_with_fallback(mods, None);
+                }
+                step(&mut rt);
+            }
+            assert_eq!(rt.state.own_menu.is_some(), KeyPlatform::current() != KeyPlatform::Mac, "a tap of Alt alone (Windows' order: {windows})");
+            rt.key(KeyEvent { key: Key::Escape, mods: none });
+            step(&mut rt);
+            assert!(rt.state.own_menu.is_none());
+        }
     }
 }

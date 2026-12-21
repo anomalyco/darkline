@@ -34,10 +34,15 @@ pub fn new_view(theme: PageTheme) -> View {
 pub struct Tab {
     pub id: u64,
     pub path: PathBuf,
+    /// A Start tab (`+`, ⌘T): no file yet, the start screen in its place (start.rs). A file
+    /// opened from it takes the tab (`App::open_path`); it's never kept with the session.
+    pub start: bool,
     /// The tab group it belongs to (`App::tab_groups`), if any.
     pub group: Option<u64>,
     pub title: String,
     pub doc: Option<Document>,
+    #[cfg(feature = "fs")]
+    pub(crate) inbox: Option<std::sync::Arc<crate::files::watch::Inbox>>,
     pub error: Option<String>,
     /// `error` in words (`chrome::Failure`), and whether its Details are open.
     pub failure: Option<crate::chrome::Failure>,
@@ -86,9 +91,12 @@ impl Tab {
         Self {
             id,
             path,
+            start: false,
             group: None,
             title,
             doc: None,
+            #[cfg(feature = "fs")]
+            inbox: None,
             error: None,
             failure: None,
             details: false,
@@ -111,6 +119,11 @@ impl Tab {
             pending_remote_dest: None,
             approved_gotor: HashSet::new(),
         }
+    }
+
+    /// A Start tab: no file, the start screen, called New tab.
+    pub fn start(id: u64) -> Self {
+        Self { start: true, title: reader_i18n::t::mobile_new_tab().into(), ..Self::new(id, PathBuf::new()) }
     }
 
     /// Keep both cameras in step, including the one behind an inactive split.

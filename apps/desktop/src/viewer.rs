@@ -168,15 +168,11 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     // A press on the pages outside the model open in its place: back to reading.
     if d.phase == Phase::Down {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(tab) = s.tab_mut() {
-            tab.view.stop_notch();
-        }
         crate::scene3d::press_outside(s);
     }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
-    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt) {
+    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt, mods.shift) {
         return;
     }
     let Some(tab) = s.tab() else { return };
@@ -262,32 +258,117 @@ fn offer_primary(s: &App, tx: &mut rune::Tx) {
     tx.offer_primary_selection(move |_: &App| doc.selection_text(&sel).unwrap_or_default());
 }
 
-/// The page canvas has its own camera, so Rune's viewport autoscroll doesn't reach it.
-/// Use the same dead zone and speed curve, stepping on held frames even at a still pointer.
-#[cfg(windows)]
-fn autoscroll(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
-    // Drag scratch is f32. Keep fractional seconds separate even after days of uptime.
+// ---- Scrolling while dragging ----
+//
+// The page canvas has its own camera, so Rune's viewport autoscroll doesn't reach it. One curve
+// for every scroll a drag makes: a selection, a text mark, a redaction, a drawing, a text box or
+// anything moved held near or past the pages' edge, and Windows' middle button held off its
+// anchor. Still until the pointer is past where it starts, then GENTLE, rising smoothly to MOST
+// as it goes further: half a page of a 792-point page a second at 100%, never pages at a time.
+// It steps on held frames, the pointer still, the drag's end following it.
+
+/// The speeds, in view points a second.
+const GENTLE: f32 = 60.0;
+pub const MOST: f32 = 390.0;
+/// How far inside the pages' edge a drag starts them scrolling, and how much further (on past the
+/// edge) it reaches MOST, in view points. Further in, the pointer rests.
+const EDGE_START: f32 = 16.0;
+const EDGE_RAMP: f32 = 64.0;
+/// A drag's distance from where it was pressed before the edge scrolls: a press near the edge and
+/// a click's jitter don't.
+const EDGE_DRAG: f32 = 4.0;
+
+/// The speed for a pointer `depth` view points past where scrolling starts, reaching MOST at
+/// `span`: none at or before it, GENTLE just past it, then a smoothstep to MOST.
+fn ramp(depth: f32, span: f32) -> f32 {
+    if depth.is_nan() || depth <= 0.0 {
+        return 0.0;
+    }
+    let t = (depth / span).min(1.0);
+    GENTLE + (MOST - GENTLE) * t * t * (3.0 - 2.0 * t)
+}
+
+/// The edge scroll's speed along one axis for a pointer at `p` (view points from the pages'
+/// start) of `len`: toward the start negative, toward the end positive, none between.
+pub fn edge_speed(p: f32, len: f32) -> f32 {
+    let (near, far) = (EDGE_START - p, p - (len - EDGE_START));
+    if near > 0.0 { -ramp(near, EDGE_RAMP) } else if far > 0.0 { ramp(far, EDGE_RAMP) } else { 0.0 }
+}
+
+/// The pages scrolled `v` (view points a second) for the time since the last held frame, and the
+/// next frame asked for while they still move. The drag's scratch keeps when that was (f32: whole
+/// and fractional seconds apart, even after days of uptime); none: it starts now. `camera`: the
+/// drag only moves the pages (the middle button's), so a frame that doesn't needn't build the
+/// view; a drag that also draws or selects does.
+fn scroll_held(s: &mut App, d: &mut Drag, tx: &mut rune::Tx, v: [f32; 2], camera: bool) {
+    if v == [0.0, 0.0] {
+        d.set_data_xy([0.0, 0.0]);
+        d.set_data_rect([0.0; 4]);
+        if camera {
+            tx.live_only();
+        }
+        return;
+    }
     let now = tx.clock();
     let [seconds, fraction] = d.data_xy();
-    let dt = (now - f64::from(seconds) - f64::from(fraction)).clamp(0.0, 0.05) as f32;
+    let dt = if seconds == 0.0 && fraction == 0.0 { 0.0 } else { (now - f64::from(seconds) - f64::from(fraction)).clamp(0.0, 0.05) as f32 };
     d.set_data_xy([now.trunc() as f32, now.fract() as f32]);
+    // The view snaps to the device pixel: what a frame's step leaves over goes with the next
+    // (`data_rect`), so the pages keep the curve's speed (3.2 points a frame, snapped alone,
+    // went 3, under 50 view points a second short), and a step under half a pixel (slow, or a
+    // fast display) adds up until it moves them rather than being lost.
+    let [cx, cy, ..] = d.data_rect();
+    let step = [v[0] * dt + cx, v[1] * dt + cy];
+    let before = s.tab().map_or([0.0; 2], |t| t.view.scroll);
+    let moved = dt > 0.0 && s.pan(step[0], step[1]);
+    let (after, end) = s.tab().map_or(([0.0; 2], [0.0; 2]), |t| {
+        let l = &t.view.layout;
+        (t.view.scroll, [(l.width - s.viewport[0]).max(0.0), (l.height - s.viewport[1]).max(0.0)])
+    });
+    // Toward an end the pages have reached (to the device pixel the view snaps to), nothing goes on.
+    let px = 1.0 / s.scale.max(0.1);
+    let stopped = |a: usize| v[a] == 0.0 || (v[a] < 0.0 && after[a] <= 0.0) || (v[a] > 0.0 && after[a] >= end[a] - px);
+    let left = |a: usize| if stopped(a) { 0.0 } else { step[a] - (after[a] - before[a]) };
+    d.set_data_rect([left(0), left(1), 0.0, 0.0]);
+    if !moved && camera {
+        tx.live_only();
+    }
+    if !(stopped(0) && stopped(1)) {
+        tx.drag_repeat_next_frame();
+    }
+}
+
+/// A primary drag on the pages near or past their edge: the pages scroll toward it (`ramp`),
+/// before the drag's own handler hears it, so what it drags reaches the pointer on every frame.
+/// Nothing on the press or release, for a drag cancelled, with the window in the background, or a
+/// drawing or stamp turned by its handle (which goes by the angle).
+fn edge_scroll(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    let on = d.phase == Phase::Move
+        && !d.cancelled()
+        && s.window_focused
+        && d.dx.hypot(d.dy) >= EDGE_DRAG
+        && crate::edit::markup::edge_scrolls(s)
+        && s.tab().is_some_and(|t| t.doc.is_some() && !t.view.layout.is_empty() && t.view.pinch == 1.0);
+    let v = if on { [edge_speed(d.x, s.viewport[0]), edge_speed(d.y, s.viewport[1])] } else { [0.0, 0.0] };
+    if d.phase == Phase::Move {
+        scroll_held(s, d, tx, v, false);
+    }
+}
+
+/// Windows' middle button held: the pages scroll toward the pointer, by its distance from where
+/// it was pressed, past a still circle, on the edge scroll's curve.
+#[cfg(windows)]
+fn autoscroll(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    /// The still circle's radius, and how much further the pointer goes to reach MOST.
+    const STILL: f32 = 16.0;
+    const SPAN: f32 = 160.0;
     if d.phase != Phase::Move {
+        d.set_data_xy([0.0, 0.0]);
         tx.set_cursor((d.phase == Phase::Down).then_some(Cursor::AllScroll));
         return;
     }
-    let speed = |x: f32| if x.abs() <= 15.0 { 0.0 } else { x.signum() * (0.04 * x.abs().powf(2.2)).min(100_000.0) };
-    let (vx, vy) = (speed(d.dx), speed(d.dy));
-    if vx == 0.0 && vy == 0.0 {
-        tx.live_only();
-        return;
-    }
-    let before = s.tab().map(|t| t.view.scroll);
-    if dt == 0.0 || !s.pan(vx * dt, vy * dt) {
-        tx.live_only();
-    }
-    if dt == 0.0 || before != s.tab().map(|t| t.view.scroll) {
-        tx.drag_repeat_next_frame();
-    }
+    let speed = |x: f32| x.signum() * ramp(x.abs() - STILL, SPAN);
+    scroll_held(s, d, tx, [speed(d.dx), speed(d.dy)], true);
 }
 
 /// Hold Space and drag, or drag with the middle button off Windows: the pages follow the hand, as in
@@ -772,7 +853,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     notes.extend(crate::edit::forms::pill(app));
     notes.extend(crate::scan::pill(app));
     notes.extend(crate::reading::images::pill(app));
-    #[cfg(windows)]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "ocr-native"))]
     notes.extend(crate::ocr_models::pill());
     // An agent's pill is the lowest, an overlay of its own (it leaves fading: `agents::view::pill`).
     let agent = crate::agents::view::pill(app, k, foot);
@@ -828,14 +909,18 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
                 return true;
             }
     // Shift turns a mouse wheel sideways (macOS has already made it dx itself); a tilt or
-    // horizontal wheel and a trackpad bring dx. A trackpad's gestures go as `Tab::wheel`
-    // has them; a mouse wheel stops at the ends.
+    // horizontal wheel and a trackpad bring dx. A notched mouse wheel's steps glide there
+    // (`View::notch`; under Reduce Motion they land at once); a trackpad's gestures go as
+    // `Tab::wheel` has them; a mouse wheel stops at the ends.
     let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
-    let notch = cfg!(target_arch = "wasm32") && e.notch && !e.touch && !e.momentum;
-    if notch {
+    let moved = if View::glides(&e) {
         tx.wake_after(std::time::Duration::ZERO);
-    }
-    let moved = if notch || (e.precise && !e.notch && !e.touch) { s.wheel(&e, -dx, -dy) } else { s.pan(-dx, -dy) };
+        s.notch(-dx, -dy, tx.clock())
+    } else if e.precise && !e.notch && !e.touch {
+        s.wheel(&e, -dx, -dy)
+    } else {
+        s.pan(-dx, -dy)
+    };
     if !moved {
         tx.live_only();
     }
@@ -905,6 +990,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             }
             let button = tx.button();
             if !pan_drag(s, d, button, tx) && button == PointerButton::Primary {
+                edge_scroll(s, d, tx);
                 on_drag(s, d, tx);
             }
         })
@@ -941,7 +1027,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
         });
-    let Some((tab, v)) = shown else {
+    let Some((tab, v)) = shown.filter(|(tab, _)| !tab.start) else {
         return body.child(crate::start::view(app, k, None));
     };
     if let Some(err) = &tab.error {
@@ -1420,5 +1506,110 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.presented("plugin-overlays-2").is_some(), "a fresh run may draw on the new page");
         assert_eq!(overlay_history(&rt.state), 0);
+    }
+
+    /// The pane alone in a headless runtime, as the scroll bar tests have it.
+    fn pane_rt(app: App) -> rune::Runtime<App> {
+        let mut rt = rune::Runtime::new(app, |s: &App, _: &mut rune::Cx<App>| rune::col().w_full().h_full().child(pane(s, crate::chrome::kit(false), false, None)), (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    /// A frame, and the app's settling in it (`app::poll` glides a notch there).
+    fn frame(rt: &mut rune::Runtime<App>) {
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            crate::app::settle(s, tx);
+        });
+    }
+
+    /// A wheel event over the pages, and the frame that takes it.
+    fn wheel_at(rt: &mut rune::Runtime<App>, e: WheelEvent) {
+        rt.pointer_move(400.0, 300.0);
+        rt.wheel_event(e.at(400.0, 300.0));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn notch(rt: &mut rune::Runtime<App>, dy: f32) {
+        wheel_at(rt, WheelEvent::new(0.0, dy).notch(true));
+    }
+
+    /// #491: a notched mouse wheel glides on every platform, not only in the browser: a quarter
+    /// of the way on its own frame, then a frame at a time, never past where it goes, landing
+    /// exactly there and asking for no more frames.
+    #[test]
+    fn a_wheel_notch_glides_and_lands_exactly() {
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        notch(&mut rt, -100.0);
+        assert_eq!(view(&rt.state).scroll[1], 25.0);
+        let mut ys = Vec::new();
+        while view(&rt.state).notching() {
+            frame(&mut rt);
+            ys.push(view(&rt.state).scroll[1]);
+            assert!(ys.len() < 60, "the glide never landed: {ys:?}");
+        }
+        assert!(ys.len() > 2 && ys.windows(2).all(|w| w[0] <= w[1]) && ys.iter().all(|y| *y <= 100.0), "{ys:?}");
+        assert_eq!(view(&rt.state).scroll[1], 100.0);
+    }
+
+    /// Reduce Motion: a notch lands at once, with no frame of glide; a precision touchpad's
+    /// scroll never glides.
+    #[test]
+    fn reduced_motion_and_a_trackpad_land_at_once() {
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        rt.state.reduced_motion.set(true);
+        notch(&mut rt, -100.0);
+        assert!(!view(&rt.state).notching());
+        assert_eq!(view(&rt.state).scroll[1], 100.0);
+        rt.state.reduced_motion.set(false);
+        wheel_at(&mut rt, WheelEvent::new(0.0, -40.0).precise(true));
+        assert!(!view(&rt.state).notching());
+        assert_eq!(view(&rt.state).scroll[1], 140.0);
+    }
+
+    /// A jump to a page or a zoom while a notch glides: the view stays where they put it.
+    #[test]
+    fn a_jump_or_a_zoom_ends_a_glide() {
+        for zoom in [false, true] {
+            let mut rt = pane_rt(app([800.0, 600.0]));
+            notch(&mut rt, -100.0);
+            frame(&mut rt);
+            if zoom { rt.state.zoom_step(true) } else { rt.state.go_to_page(9, None) }
+            let at = view(&rt.state).scroll;
+            for _ in 0..20 {
+                frame(&mut rt);
+            }
+            assert!(!view(&rt.state).notching() && view(&rt.state).scroll == at, "zoom {zoom}: {at:?} became {:?}", view(&rt.state).scroll);
+        }
+    }
+
+    /// Synced panes: the other follows every frame of a glide, not only where it lands.
+    #[test]
+    fn the_synced_pane_follows_every_frame_of_a_glide() {
+        let mut s = app([800.0, 600.0]);
+        let mut second = Tab::new(2, std::path::PathBuf::from("other.pdf"));
+        second.doc = s.tabs[0].doc.clone();
+        second.view.layout = s.tabs[0].view.layout.clone();
+        (second.view.placed, second.view.viewport) = (true, s.viewport);
+        s.tabs.push(second);
+        crate::split::open_with(&mut s, 2);
+        crate::split::arrange(&mut s);
+        crate::split::toggle_sync(&mut s);
+        assert!(crate::split::synced(&s) && crate::split::two(&s));
+        let other = |s: &App| crate::split::other_view(s).map(|(_, v)| v.scroll[1]);
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let from = view(&rt.state).scroll[1];
+        rt.update(|s, tx| {
+            s.notch(0.0, 100.0, tx.clock());
+        });
+        let mut frames = 0;
+        while view(&rt.state).notching() {
+            frame(&mut rt);
+            frames += 1;
+            assert_eq!(other(&rt.state), Some(view(&rt.state).scroll[1]), "frame {frames}");
+            assert!(frames < 60);
+        }
+        assert!(frames > 2 && view(&rt.state).scroll[1] == from + 100.0, "{frames} frames from {from} to {}", view(&rt.state).scroll[1]);
     }
 }

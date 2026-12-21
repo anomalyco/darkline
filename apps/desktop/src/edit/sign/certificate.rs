@@ -103,6 +103,10 @@ impl State {
         self.tab.is_some()
     }
 
+    pub(super) fn is_for(&self, tab: u64) -> bool {
+        self.tab == Some(tab)
+    }
+
     pub(super) fn visible(&self, s: &App) -> bool {
         !self.placing && s.tab().is_some_and(|t| self.tab == Some(t.id))
     }
@@ -604,7 +608,7 @@ fn save(s: &mut App, tx: &mut Tx) {
         st.work(move || {
             let timestamp = url.map(|url| TimestampServer::new(&url, root.as_deref())).transpose().map_err(|e| e.to_string())?;
             let long_term =
-                if timestamp.is_some() && !crls.is_empty() { Some(LongTerm { crls: read_crls(&crls)?, archive }) } else { None };
+                if timestamp.is_some() && !crls.is_empty() { Some(LongTerm { crls: read_crls(&crls)?, ocsps: vec![], archive }) } else { None };
             let identity = key.lock().map_err(|e| e.to_string())?;
             let pin = (!pin.is_empty()).then_some(pin.as_str());
             let options = Options {

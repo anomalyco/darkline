@@ -111,12 +111,21 @@ pub fn file_args(extra: &[String]) -> Vec<&str> {
         }
     }
     files.extend(extra.iter().skip(end + 1).map(String::as_str));
+    files.retain(|a| !file_uri(a.as_ref()));
     files
+}
+
+// On Linux Rune also delivers local file URIs, decoded, to on_open_files. Don't add
+// a second tab for the literal URI from the command line or a forwarded launch.
+fn file_uri(arg: &std::ffi::OsStr) -> bool {
+    cfg!(target_os = "linux") && arg.to_str().and_then(|s| rune::clipboard::uri_list::file_path(s.as_bytes())).is_some()
 }
 
 /// Only ordinary window launches share a session. Rune tools and scripts run independently;
 /// Explorer passes `--` before the path, so a file named like an option is still a file.
-#[cfg(windows)]
+/// Claim before restoring tabs: Rune serializes socket/pipe ownership and queues launches
+/// that arrive before the window registers its argument handler.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn primary() -> bool {
     if rune::is_headless() || std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a.as_encoded_bytes().starts_with(b"--")) {
         return true;
@@ -132,25 +141,24 @@ pub fn primary() -> bool {
     rune::single_instance(id)
 }
 
-#[cfg(windows)]
-pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs, tx: &mut rune::Tx) {
+#[cfg(any(windows, target_os = "linux"))]
+pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) {
     let cwd = launch.cwd.unwrap_or_default();
     let mut files = false;
     for arg in launch.args {
         if !files && arg == "--" {
             files = true;
-        } else if files || !arg.as_encoded_bytes().starts_with(b"--") {
+        } else if !file_uri(&arg) && (files || !arg.as_encoded_bytes().starts_with(b"--")) {
             app.open_path(cwd.join(arg));
         }
     }
-    tx.focus_window("main");
 }
 
 /// Called first thing in `main` (not for headless runs, which open synchronously).
 pub fn start(session_on: bool) {
     let args: Vec<PathBuf> = file_args(rune::extra_args()).into_iter().map(|a| std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a))).collect();
     let sess: Option<Session> = if session_on {
-        crate::app::app_dirs().and_then(|d| session::load(d.state())).or_else(session::load_web)
+        crate::app::app_dirs().and_then(|d| session::load_for_launch(d.state())).or_else(session::load_web)
     } else {
         None
     };
@@ -159,12 +167,33 @@ pub fn start(session_on: bool) {
         let _ = WINDOW_SIZE.set(w.size_points());
     }
     let view = sess.as_ref().and_then(|s| s.view.clone());
+    let sidebar = sess.as_ref().is_some_and(|s| s.sidebar);
+    let (mut tabs, active) = plan(sess.as_ref(), args, view.as_ref());
+    let renderer = Arc::new(crate::background::page_renderer(RENDER_BUDGET));
+    let (tx, rx) = channel();
+    let split = sess.as_ref().and_then(|s| s.split.clone());
+    if let Some(t) = tabs.get_mut(active) {
+        t.started = true;
+        // In a split, the first page renders for its pane.
+        let guess = viewport_guess(sidebar, sess.as_ref().map(|s| s.tab_layout).unwrap_or_default());
+        let viewport = split.as_ref().filter(|sp| sp.tabs[sp.focus.min(1)] == active).map_or(guess, |sp| crate::split::guess(guess, sp));
+        open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess(), crate::tab::default_page_theme())), renderer.clone(), tx.clone());
+    }
+    let sidebar_panel = sess.as_ref().map(|s| s.sidebar_panel.clone()).unwrap_or_default();
+    let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
+    let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
+    let (recent, recent_meta, folds, reading, tab_layout, tab_groups) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading, s.tab_layout, s.tab_groups)).unwrap_or_default();
+    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
+}
+
+/// The tabs a launch shows, in order, and the one in front: the session's (none when they don't
+/// reopen, `session::for_launch`), then each file the launch was given that isn't among them, in
+/// the view last used (`session::LastView`). The last file given comes to the front.
+fn plan(sess: Option<&Session>, args: Vec<PathBuf>, view: Option<&crate::session::LastView>) -> (Vec<BootTab>, usize) {
     let mut tabs: Vec<BootTab> = Vec::new();
     let mut active = 0;
-    let mut sidebar = false;
     let mut next = 1u64;
-    if let Some(s) = &sess {
-        sidebar = s.sidebar;
+    if let Some(s) = sess {
         for t in &s.tabs {
             tabs.push(BootTab {
                 id: next,
@@ -183,29 +212,14 @@ pub fn start(session_on: bool) {
         match tabs.iter().position(|t| t.path == a) {
             Some(i) => active = i,
             None => {
-                // Opened anew: in the view last used (`session::LastView`).
-                let (fit, restore) = view.as_ref().map_or((Fit::Width, None), |v| (v.fit(), Some(v.restore())));
+                let (fit, restore) = view.map_or((Fit::Width, None), |v| (v.fit(), Some(v.restore())));
                 tabs.push(BootTab { id: next, group: None, path: a, fit, restore, started: false, second: None });
                 next += 1;
                 active = tabs.len() - 1;
             }
         }
     }
-    let renderer = Arc::new(crate::background::page_renderer(RENDER_BUDGET));
-    let (tx, rx) = channel();
-    let split = sess.as_ref().and_then(|s| s.split.clone());
-    if let Some(t) = tabs.get_mut(active) {
-        t.started = true;
-        // In a split, the first page renders for its pane.
-        let guess = viewport_guess(sidebar, sess.as_ref().map(|s| s.tab_layout).unwrap_or_default());
-        let viewport = split.as_ref().filter(|sp| sp.tabs[sp.focus.min(1)] == active).map_or(guess, |sp| crate::split::guess(guess, sp));
-        open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess(), crate::tab::default_page_theme())), renderer.clone(), tx.clone());
-    }
-    let sidebar_panel = sess.as_ref().map(|s| s.sidebar_panel.clone()).unwrap_or_default();
-    let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
-    let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
-    let (recent, recent_meta, folds, reading, tab_layout, tab_groups) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading, s.tab_layout, s.tab_groups)).unwrap_or_default();
-    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
+    (tabs, active)
 }
 
 type Prerender = (Fit, Option<Restore>, [f32; 2], f32, PageTheme);
@@ -222,7 +236,9 @@ pub fn open(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<
 pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<PageRenderer>, tx: Sender<Opened>) {
     let t0 = Instant::now();
     crate::launch::mark("doc.open.begin");
-    let result = crate::files::open_document(&path, crate::edit::document::password(&path).as_deref());
+    #[cfg(feature = "fs")]
+    let stamp = crate::files::watch::Stamp::read(&path);
+    let result = crate::files::open_tab(&path, crate::edit::document::password(&path).as_deref());
     crate::launch::mark("doc.open.done");
     let ms = t0.elapsed().as_secs_f32() * 1000.0;
     match &result {
@@ -249,7 +265,13 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         renderer.want(crate::tiles::plan_themed(doc, &layout, scroll, viewport, scale, theme, &|_| false).jobs);
         crate::launch::mark("doc.prerender.queued");
     }
-    let _ = tx.send(Opened::Doc { tab: id, result: result.map_err(|e| e.to_string()), ms });
+    let _ = tx.send(Opened::Doc {
+        tab: id,
+        result: result.map_err(|e| e.to_string()),
+        ms,
+        #[cfg(feature = "fs")]
+        stamp,
+    });
     wake();
     // Every page's size, for a long document whose sizes weren't known (one walk of the page
     // tree, beside the first renders).
@@ -258,7 +280,7 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
     {
         let sizes = doc.page_sizes();
         crate::launch::mark("doc.sizes.done");
-        let _ = tx.send(Opened::Sizes { tab: id, sizes });
+        let _ = tx.send(Opened::Sizes { tab: id, doc: doc.id(), sizes });
         wake();
     }
     // The outline can take tens of milliseconds on a big book; it waits for the first page.
@@ -287,12 +309,55 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
 
 #[cfg(test)]
 mod tests {
+    use crate::session::{SavedSplit, SavedTab, Session, for_launch};
+    use std::path::PathBuf;
+
     /// Security (H-2): Windows' open command passes the file after `--`; from there every
     /// argument is a file, even one named like an option.
     #[test]
     fn after_a_double_dash_every_argument_is_a_file() {
         let args = ["--flag", "a.pdf", "--", "--window-script", "-b.pdf"].map(String::from);
         assert_eq!(super::file_args(&args), ["a.pdf", "--window-script", "-b.pdf"]);
+    }
+
+    fn saved() -> Session {
+        let tab = |p: &str| SavedTab { path: PathBuf::from(p), zoom: 1.0, fit: "width".into(), ..Default::default() };
+        Session { version: crate::session::VERSION, active: 1, tabs: vec![tab("/a.pdf"), tab("/b.pdf")], split: Some(SavedSplit { tabs: [0, 1], ratio: 0.5, ..Default::default() }), recent: vec![PathBuf::from("/c.pdf")], ..Default::default() }
+    }
+
+    fn paths(tabs: &[super::BootTab]) -> Vec<&str> {
+        tabs.iter().map(|t| t.path.to_str().unwrap()).collect()
+    }
+
+    /// #529: by default a launch brings back the tabs left open (and their split), a file it's
+    /// given joining them; with Reopen documents on launch off it shows only the files it's given
+    /// (none: the start screen), and the files closed last stay listed. #522: with Keep recent
+    /// files off, none are.
+    #[test]
+    fn launch_reopens_the_session_only_when_asked() {
+        let d = || PathBuf::from("/d.pdf");
+        crate::config::with_test("version = 1\n", || {
+            let s = for_launch(saved());
+            assert!(s.split.is_some());
+            assert_eq!(s.recent.len(), 1);
+            let (tabs, active) = super::plan(Some(&s), vec![d()], None);
+            assert_eq!((paths(&tabs), active), (vec!["/a.pdf", "/b.pdf", "/d.pdf"], 2));
+            let (tabs, active) = super::plan(Some(&s), Vec::new(), None);
+            assert_eq!((paths(&tabs), active), (vec!["/a.pdf", "/b.pdf"], 1));
+        });
+        crate::config::with_test("version = 1\nreopen-documents = false\n", || {
+            let s = for_launch(saved());
+            assert!(s.split.is_none());
+            assert_eq!(s.recent, [PathBuf::from("/c.pdf")]);
+            assert!(super::plan(Some(&s), Vec::new(), None).0.is_empty());
+            let (tabs, active) = super::plan(Some(&s), vec![d(), PathBuf::from("/a.pdf")], None);
+            assert_eq!((paths(&tabs), active), (vec!["/d.pdf", "/a.pdf"], 1));
+        });
+        crate::config::with_test("version = 1\nrecent-files = false\n", || {
+            let s = for_launch(saved());
+            assert_eq!(s.tabs.len(), 2);
+            assert!(s.recent.is_empty() && s.recent_meta.is_empty());
+        });
     }
 
 }

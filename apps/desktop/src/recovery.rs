@@ -117,6 +117,7 @@ fn send(s: &mut App, job: Job) {
 
 struct OpenLog {
     log: journal::Log,
+    tab: Option<u64>,
     base_hash: String,
     base_len: usize,
     appended: bool,
@@ -140,9 +141,12 @@ fn worker(rx: Receiver<Job>, results: Sender<(u64, u64, bool)>) {
                 let base_data = doc.source(0).data();
                 let base_len = base_data.len();
                 let base_hash = journal::Identity::from_bytes(&path, base_data, 0).hash;
+                let tab = watch.map(|(id, _)| id);
                 let mut synced = false;
                 if replace.is_none()
+                    && tab.is_some()
                     && let Some(open) = logs.get_mut(&path)
+                    && open.tab == tab
                     && open.appended == appended
                     && open.base_len == base_len
                     && open.base_hash == base_hash
@@ -163,7 +167,7 @@ fn worker(rx: Receiver<Job>, results: Sender<(u64, u64, bool)>) {
                     Journal::of_saved(&doc, &path, appended, &dir).map_err(|e| e.to_string()).and_then(|j| {
                         let file = dir.join(journal::file_name(j.document_path()));
                         let log = journal::Log::create(&file, &j, doc.marks(), None).map_err(|e| reader_log::chain(&e))?;
-                        logs.insert(path.clone(), OpenLog { log, base_hash, base_len, appended, file: file.clone() });
+                        logs.insert(path.clone(), OpenLog { log, tab, base_hash, base_len, appended, file: file.clone() });
                         Ok(file)
                     })
                 };
@@ -328,6 +332,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     }
     let now = Instant::now();
     let mut jobs = Vec::new();
+    let mut requeue = Vec::new();
     let r = &mut s.recovery;
     if let Some(rx) = &r.write_rx {
         while let Ok((id, rev, ok)) = rx.try_recv() {
@@ -378,12 +383,19 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 });
                 (w.in_flight, w.since, w.first) = (Some(rev), None, None);
             } else {
-                jobs.push(Job::Remove { dir: dir.clone(), path: tab.path.clone() });
+                if let Some(other_id) = s.tabs.iter().find(|t| t.id != tab.id && t.path == tab.path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc))).map(|t| t.id) {
+                    requeue.push(other_id);
+                } else {
+                    jobs.push(Job::Remove { dir: dir.clone(), path: tab.path.clone() });
+                }
                 (w.written, w.in_flight, w.since, w.first) = (rev, None, None, None);
             }
         } else {
             tx.wake_after(at - now);
         }
+    }
+    for other_id in requeue {
+        s.recovery.tabs.remove(&other_id);
     }
     for j in jobs {
         send(s, j);
@@ -491,6 +503,7 @@ fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
         Some(Op::Rotate { pages, .. } | Op::Uncrop { pages } | Op::Resize { pages, .. }) => pages.clone(),
         Some(Op::Crop { boxes }) => boxes.iter().map(|b| b.0).collect(),
         Some(Op::Stamp { items, .. }) => items.iter().map(|i| i.0).collect(),
+        Some(Op::RepeatStamp { page, pages: p, .. }) => std::iter::once(*page).chain(p.iter().copied()).collect(),
         Some(Op::Redact { areas, .. }) => areas.iter().map(|a| a.0).collect(),
         Some(Op::DeleteAnnots { items }) => items.iter().map(|i| i.0).collect(),
         Some(
@@ -553,15 +566,23 @@ pub fn result_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
 }
 
 /// Tab `i` was saved to its file: its journal goes and the toolbar says when.
+/// Remove the journal for `path` unless another open tab for the same file still has dirty
+/// journaled edits, in which case clear its watch entry so it re-writes the journal cleanly.
+fn remove_or_requeue(s: &mut App, id: u64, path: PathBuf) {
+    if let Some(other_id) = s.tabs.iter().find(|t| t.id != id && t.path == path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc))).map(|t| t.id) {
+        s.recovery.tabs.remove(&other_id);
+    } else if let Some(dir) = dir(s) {
+        send(s, Job::Remove { dir, path });
+    }
+}
+
 pub fn saved(s: &mut App, i: usize) {
     let Some(tab) = s.tabs.get(i) else { return };
     let (id, path) = (tab.id, tab.path.clone());
     s.recovery.saved.insert(id, now());
     s.recovery.failed = None;
     s.recovery.tabs.remove(&id);
-    if let Some(dir) = dir(s) {
-        send(s, Job::Remove { dir, path });
-    }
+    remove_or_requeue(s, id, path);
 }
 
 /// Saving tab `i` failed: the file is as it was and the edits stay (journaled); the dialog says
@@ -651,15 +672,23 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
         }
         Answer::Over => {
             if !crate::edit::save_over(s, i) {
-                // Why, under the question (edit.error), which stays.
+                // Why, under the question (edit.error), which stays; if save_over instead opened
+                // the signed-copy prompt or an inline commit error (no edit.error), dismiss this
+                // modal so that prompt is visible.
                 s.recovery.failed = None;
+                if s.edit.error.is_none() {
+                    changed_cancel(s);
+                }
                 return;
             }
         }
         Answer::Discard => {
-            discard(s, i);
             let path = s.tabs[i].path.clone();
-            crate::edit::reload(s, i, path);
+            if !crate::edit::reload::from_disk(s, i, path) {
+                s.edit.error = Some(t::open_unreadable().into());
+                return;
+            }
+            s.edit.error = None;
         }
     }
     changed_settled(s, tx);
@@ -719,9 +748,7 @@ pub fn discard(s: &mut App, i: usize) {
     let Some(tab) = s.tabs.get(i) else { return };
     let (id, path) = (tab.id, tab.path.clone());
     s.recovery.tabs.remove(&id);
-    if let Some(dir) = dir(s) {
-        send(s, Job::Remove { dir, path });
-    }
+    remove_or_requeue(s, id, path);
 }
 
 /// Journal tab `i`'s edits now rather than after a quiet second, and say when it's on disk: a
@@ -894,7 +921,17 @@ pub(crate) fn local_datetime(secs: u64) -> (i32, u32, u32, u32, u32) {
         }
         utc_datetime(secs)
     }
-    #[cfg(not(any(unix, windows)))]
+    // The browser's own time zone (the system's), as its `Date` keeps it: the page has no other.
+    // UTC as worked out here for a time `Date` can't hold.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let d = js_sys::Date::new(&(secs as f64 * 1000.0).into());
+        if d.get_time().is_nan() {
+            return utc_datetime(secs);
+        }
+        (d.get_full_year() as i32, d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes())
+    }
+    #[cfg(not(any(unix, windows, target_arch = "wasm32")))]
     {
         utc_datetime(secs)
     }
@@ -991,6 +1028,27 @@ mod tests {
         assert_eq!(s.recovery.write_rx.as_ref().unwrap().try_recv().unwrap(), (1, 1, false));
         #[cfg(feature = "scanner")]
         assert!(ack_rx.try_recv().unwrap().is_err(), "failed journal write must not ack Ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #529: a launch that reopens no tabs (and keeps no recent files) still offers back the
+    /// unsaved changes a crash left: their journals are found on their own, not through the session.
+    #[test]
+    fn crash_journals_are_offered_without_reopening_tabs() {
+        let dir = temp_dir("no-reopen");
+        let pdf_path = dir.join("doc.pdf");
+        std::fs::write(&pdf_path, edit::blank_pdf(200.0, 300.0)).unwrap();
+        let mut doc = edit::open(Arc::new(Bytes::open(&pdf_path).unwrap()), None, Some(&pdf_path)).unwrap();
+        doc.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        Journal::of(&doc, 0).unwrap().write(&dir).unwrap();
+        crate::config::with_test("version = 1\nreopen-documents = false\nrecent-files = false\n", || {
+            let saved = crate::session::Session { tabs: vec![crate::session::SavedTab { path: pdf_path.clone(), ..Default::default() }], ..Default::default() };
+            assert!(crate::session::for_launch(saved).tabs.is_empty());
+            let found = scan(&dir);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].journal.document_path(), pdf_path.as_path());
+            assert_eq!(found[0].journal.edits(), 1);
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
