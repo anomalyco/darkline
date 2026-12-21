@@ -2980,6 +2980,7 @@ cert-open-windows = 인증서 관리자 열기
 cert-check-again = 다시 확인
 cert-store-failed = 인증서 관리자를 열 수 없습니다. 직접 열어 보세요.
 cert-changed = 문서가 변경되었습니다. 서명 대화상자를 다시 열어 문서를 검토하세요.
+cert-encrypted = 암호로 보호된 PDF에는 서명할 수 없습니다. 암호를 제거한 다음 사본에 서명하세요.
 cert-about-field = ‘{ $name }’ 사본의 ‘{ $field }’ 필드에 서명합니다.
 cert-time-privacy = 서버에 서명의 해시를 보냅니다. 보관용 타임스탬프를 추가하면 문서의 해시도 보냅니다. PDF는 이 기기에 남습니다.
 

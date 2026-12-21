@@ -2989,6 +2989,7 @@ cert-open-windows = 証明書マネージャーを開く
 cert-check-again = もう一度確認
 cert-store-failed = 証明書マネージャーを開けませんでした。手動で開いてみてください。
 cert-changed = 文書が変更されました。署名ダイアログをもう一度開いて、文書を確認してください。
+cert-encrypted = パスワードで保護された PDF には署名できません。パスワードを削除してから、コピーに署名してください。
 cert-about-field = 「{ $name }」のコピーの「{ $field }」フィールドに署名します。
 cert-time-privacy = 署名のハッシュをサーバーに送信します。アーカイブタイムスタンプには文書のハッシュも送信します。PDF はこの端末に残ります。
 

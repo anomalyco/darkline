@@ -53,7 +53,7 @@ impl TimestampServer {
     pub fn new(url: &str, root: Option<&Path>) -> Result<Self> {
         let uri = Self::parse(url).ok_or("use an HTTP or HTTPS timestamp URL without credentials")?;
         let root = match root {
-            Some(path) => Some(CertificateDer::from_pem_file(path)?),
+            Some(path) => Some(CertificateDer::from_pem_slice(&super::file::read(path)?)?),
             None if uri.host().is_some_and(|host| host.eq_ignore_ascii_case("timestamp.digicert.com")) => Some(DIGICERT_G4.clone()),
             None => None,
         };

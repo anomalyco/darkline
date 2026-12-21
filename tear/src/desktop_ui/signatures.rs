@@ -3,9 +3,11 @@
 use super::{Desktop, FRAME, Pdf, Rt, Snap, field_index, page, page_text, settle, stream};
 use crate::common;
 use reader_desktop::rune::{FileDialogKind, Key, KeyEvent, Mods, Tx};
+use reader_ops::Bytes;
 use reader_ops::edit::{self, certificate};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
@@ -15,6 +17,9 @@ const ORIGINAL: &str = "approval.pdf";
 const FILLED: &str = "filled.pdf";
 const COPY: &str = "approved.pdf";
 const REASON: &str = "Reviewed";
+// A right-to-left mark flips a paragraph shown with automatic direction. The PDF keeps
+// what was typed; the panel shows the reason without it.
+const TYPED_REASON: &str = "\u{200F}Reviewed";
 
 pub(super) struct Signatures;
 
@@ -50,6 +55,10 @@ pub(super) enum Action {
     TurnPage,
     Back,
     Close,
+    // Fixed sequences from the trial's first step, each ending the trial: a failed save
+    // re-placed and then left for another tab; an encrypted document asked to be signed.
+    RetryAfterPlacing,
+    EncryptedRefused,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -89,6 +98,7 @@ pub(super) struct Model {
     on_copy: bool,
     root: bool,
     second_page: bool,
+    scenario: Option<Action>,
 }
 
 impl Test for Signatures {
@@ -118,6 +128,9 @@ impl Test for Signatures {
     fn choices(&self, w: &World<'_, Model>) -> Vec<Choice<Action>> {
         use Action::*;
         let m = &*w.state;
+        if m.scenario.is_some() {
+            return Vec::new();
+        }
         let mut choices = match m.screen {
             Screen::Document if !m.saved => {
                 vec![Choice::exact(Sign).weight(4), Choice::exact(SignField).weight(5), Choice::exact(ShowSignatures).weight(2)]
@@ -191,6 +204,9 @@ impl Test for Signatures {
                 choices.push(Choice::exact(SwitchTab));
             }
         }
+        if m.screen == Screen::Document && !m.saved && !m.rewritten && !m.failed {
+            choices.extend([RetryAfterPlacing, EncryptedRefused].map(Choice::exact));
+        }
         choices
     }
 
@@ -230,6 +246,7 @@ impl Test for Signatures {
             ClearRoot | Close | HideSignatures => m.root = false,
             ViewVersion => m.second_page = false,
             TurnPage => m.second_page = !m.second_page,
+            RetryAfterPlacing | EncryptedRefused => m.scenario = Some(action),
             _ => {}
         }
         m.screen = match action {
@@ -243,6 +260,7 @@ impl Test for Signatures {
             ViewVersion | TurnPage => Screen::Version,
             Back if m.screen == Screen::Details => Screen::List,
             Back => Screen::Details,
+            RetryAfterPlacing | EncryptedRefused => Screen::Document,
         };
         w.send(HOST, (action, *w.state));
         Ok(())
@@ -291,7 +309,11 @@ impl Host for Signatures {
         let dir = app.dir.clone();
         let planted = ctx.bug.as_deref() == Some(BUG);
         app.run(move |rt| {
-            perform(rt, action, &dir)?;
+            match action {
+                Action::RetryAfterPlacing => retry_after_placing(rt, &dir)?,
+                Action::EncryptedRefused => encrypted_refused(rt, &dir)?,
+                _ => perform(rt, action, &dir)?,
+            }
             if planted && matches!(action, Action::SaveCopy) {
                 // The copy opened, but the user is still looking at the unsigned original.
                 rt.state.activate(0);
@@ -411,7 +433,7 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path) -> Result<(), String> {
             until(rt, |rt| rt.find("cert-error").is_some() || rt.find("cert-reason").is_some())
         }
         ChangeIdentity => click(rt, "cert-back"),
-        Reason => type_into(rt, "cert-reason", REASON),
+        Reason => type_into(rt, "cert-reason", TYPED_REASON),
         Certify(level) => {
             click(rt, "cert-purpose-trigger")?;
             click(rt, &format!("cert-purpose-option-{level}"))
@@ -490,11 +512,17 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path) -> Result<(), String> {
         Back if rt.find("signature-split").is_some() => click(rt, "signature-version-tools/signature-back"),
         Back => click(rt, "signature-back"),
         Close => click(rt, "signature-close"),
+        RetryAfterPlacing | EncryptedRefused => Err("a fixed sequence runs on its own".into()),
     }
 }
 
 fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
     use Screen::*;
+    match m.scenario {
+        Some(Action::RetryAfterPlacing) => return check_retry(rt, dir),
+        Some(Action::EncryptedRefused) => return check_encrypted(rt, dir),
+        _ => {}
+    }
     let s = &rt.state;
     if s.tabs.len() != 1 + usize::from(m.saved) || s.active != usize::from(m.on_copy) {
         return Err(format!("{} tabs, active {}; expected saved={}, on copy={}", s.tabs.len(), s.active, m.saved, m.on_copy));
@@ -531,7 +559,7 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
             || report.later_revision != Some(false)
             || report.doc_mdp != m.certify
             || (report.field == "Approval") != m.field
-            || report.reason.as_deref().unwrap_or_default() != if m.reason { REASON } else { "" }
+            || report.reason.as_deref().unwrap_or_default() != if m.reason { TYPED_REASON } else { "" }
         {
             return Err(format!(
                 "expected {m:?}, got field {} permission {:?} reason {:?} coverage {}",
@@ -594,6 +622,114 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
     }
     if rt.file_dialog().is_some() || s.edit.error.is_some() {
         return Err(format!("unexpected picker or action failure: {:?}", s.edit.error));
+    }
+    Ok(())
+}
+
+// ---- Fixed sequences ----
+
+const OTHER: &str = "other.pdf";
+const SECRET: &str = "secret.pdf";
+const SIGNED: &str = "signed.pdf";
+const PASSWORD: &str = "let-in";
+
+// A failed save keeps its retry with its document, also when the signature is being
+// placed again at the moment the person switches to another tab.
+fn retry_after_placing(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    perform(rt, Action::Sign, dir)?;
+    perform(rt, Action::PickFile, dir)?;
+    perform(rt, Action::Unlock, dir)?;
+    // The open original can't be replaced by its signed copy: the save fails.
+    click(rt, "cert-ok")?;
+    choose(rt, FileDialogKind::Save, "pdf", Some(dir.join(ORIGINAL)))?;
+    until(rt, |rt| rt.find("cert-error").is_some())?;
+    click(rt, "cert-details")?;
+    click(rt, "cert-ok")?;
+    until(rt, |rt| !rt.elements().iter().any(|e| !e.exiting && e.path.contains("cert-ok")))?;
+    let other = dir.join(OTHER);
+    std::fs::write(&other, approval()).map_err(|e| e.to_string())?;
+    rt.state.open_path(other);
+    settle(rt);
+    if rt.find("cert-error-pill").is_none() {
+        return Err("switching tabs while placing dropped the failed save's retry".into());
+    }
+    rt.state.activate(0);
+    settle(rt);
+    Ok(())
+}
+
+// An encrypted document is refused before any certificate, PIN or server is asked for:
+// the appended signature couldn't keep its encryption.
+fn encrypted_refused(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    let secret = dir.join(SECRET);
+    let plain = edit::open(Arc::new(Bytes::Owned(approval())), None, None).map_err(|e| e.to_string())?;
+    let options = edit::SaveOptions {
+        mode: edit::SaveMode::Rewrite,
+        new_file: true,
+        encrypt: Some(edit::EncryptOptions {
+            user_password: PASSWORD.into(),
+            owner_password: PASSWORD.into(),
+            print: true,
+            print_high_quality: true,
+            modify: true,
+            copy: true,
+            annotate: true,
+            fill_forms: true,
+            accessibility: true,
+            assemble: true,
+            encrypt_metadata: true,
+        }),
+        ..Default::default()
+    };
+    plain.save(&secret, false, &options).map_err(|e| e.to_string())?;
+    rt.state.open_path(secret);
+    until(rt, |rt| rt.find("open-pw").is_some())?;
+    type_into(rt, "open-pw", PASSWORD)?;
+    click(rt, "open-pw-ok")?;
+    until(rt, |rt| rt.state.tab().is_some_and(|t| t.doc.is_some()))?;
+    command(rt, "sign-with-a-certificate")?;
+    if rt.find("cert-ok").is_some() || rt.file_dialog().is_some() {
+        return Err("the encrypted document reached the signing steps".into());
+    }
+    if rt.find("cert-error").is_none() {
+        return Err("the encrypted document was refused without saying why".into());
+    }
+    click(rt, "cert-cancel")
+}
+
+fn clean_tab(t: &reader_desktop::tab::Tab, dir: &Path, file: &str) -> bool {
+    t.path == dir.join(file) && !t.edit.dirty() && t.doc.as_ref().is_some_and(|d| d.page_count() == 2)
+}
+
+fn check_tabs(rt: &Rt, dir: &Path, files: &[&str], active: usize) -> Result<(), String> {
+    let s = &rt.state;
+    if s.tabs.len() != files.len() || s.active != active || !s.tabs.iter().zip(files).all(|(t, f)| clean_tab(t, dir, f)) {
+        return Err(format!("{} tabs, active {}; expected {files:?}, active {active}", s.tabs.len(), s.active));
+    }
+    if std::fs::read(dir.join(ORIGINAL)).map_err(|e| e.to_string())? != approval() {
+        return Err("the original changed".into());
+    }
+    if rt.file_dialog().is_some() || s.edit.error.is_some() {
+        return Err(format!("unexpected picker or action failure: {:?}", s.edit.error));
+    }
+    Ok(())
+}
+
+fn check_retry(rt: &Rt, dir: &Path) -> Result<(), String> {
+    check_tabs(rt, dir, &[ORIGINAL, OTHER], 0)?;
+    if dir.join(COPY).exists() || rt.find("cert-error-pill").is_some() || rt.find("cert-secret").is_some() {
+        return Err("a copy appeared, or the retry stayed a pill or kept its PIN".into());
+    }
+    if rt.find("cert-cancel").is_none() || rt.find("cert-error").is_none() {
+        return Err("the retry did not come back with its document".into());
+    }
+    Ok(())
+}
+
+fn check_encrypted(rt: &Rt, dir: &Path) -> Result<(), String> {
+    check_tabs(rt, dir, &[ORIGINAL, SECRET], 1)?;
+    if dir.join(SIGNED).exists() || rt.find("cert-cancel").is_some() {
+        return Err("the encrypted document was signed or its dialog left open".into());
     }
     Ok(())
 }

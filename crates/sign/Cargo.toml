@@ -48,6 +48,9 @@ rustls-native-certs = "0.8"
 ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 rustls-webpki = { version = "0.103", features = ["aws-lc-rs"], optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 cryptoki = "0.12"
 cryptoki-sys = "0.5"

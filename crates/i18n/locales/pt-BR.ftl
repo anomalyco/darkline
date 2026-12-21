@@ -3245,6 +3245,7 @@ cert-open-windows = Abrir Gerenciador de Certificados
 cert-check-again = Verificar novamente
 cert-store-failed = Não foi possível abrir o gerenciador de certificados. Tente abri-lo manualmente.
 cert-changed = O documento foi alterado. Reabra a caixa de diálogo de assinatura para revisá-lo.
+cert-encrypted = Não é possível assinar um PDF protegido por senha. Remova a senha e depois assine uma cópia.
 cert-about-field = Assine o campo “{ $field }” em uma cópia de “{ $name }”.
 cert-time-privacy = O servidor recebe um hash da assinatura e, para o carimbo de arquivamento, um hash do documento. O PDF fica neste dispositivo.
 

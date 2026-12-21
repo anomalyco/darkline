@@ -6,7 +6,7 @@ use crate::common::{ok, pdf, trial_dir};
 use reader_ops::Bytes;
 use reader_ops::edit::{
     self, EditDoc, Op, SaveMode, SaveOptions,
-    certificate::{self, Identity, LongTerm, Options, Placement, Source, Trust},
+    certificate::{self, Identity, LongTerm, Options, Placement, Source, TimestampServer, Trust},
     forms,
 };
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,64 @@ fn open(bytes: &[u8]) -> Result<EditDoc, Failure> {
     ok("reopen", edit::open(Arc::new(Bytes::Owned(bytes.to_vec())), None, None))
 }
 
+fn check_credential_files(dir: &Path, certificates: &Path) -> Result<(), Failure> {
+    let oversized = dir.join("oversized.pem");
+    ok("copy-root", fs::copy(certificates, &oversized))?;
+    ok(
+        "size-root",
+        ok(
+            "open-root",
+            fs::OpenOptions::new().write(true).open(&oversized),
+        )?
+        .set_len((16 << 20) + 1),
+    )?;
+    for (path, error) in [
+        (dir, "not a regular file"),
+        (oversized.as_path(), "exceeds 16 MiB"),
+    ] {
+        for (label, result) in [
+            (
+                "pkcs12-input",
+                Source::Pkcs12(path.into()).identities("").map(drop),
+            ),
+            (
+                "pem-input",
+                Source::Pem {
+                    certificates: path.into(),
+                    key: None,
+                }
+                .identities("")
+                .map(drop),
+            ),
+            (
+                "private-key-input",
+                Source::Pem {
+                    certificates: certificates.into(),
+                    key: Some(path.into()),
+                }
+                .identities("")
+                .map(drop),
+            ),
+            ("signer-root-input", Trust::new(Some(path), None).map(drop)),
+            (
+                "timestamp-root-input",
+                Trust::default().with_timestamp_root(Some(path)).map(drop),
+            ),
+            (
+                "timestamp-server-root-input",
+                TimestampServer::new("http://timestamp.invalid", Some(path)).map(drop),
+            ),
+        ] {
+            expect_eq!(
+                label,
+                result.is_err_and(|e| e.to_string().contains(error)),
+                true
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Host for Suite {
     type App = Session;
     type Action = (Sign, bool, Model);
@@ -172,10 +230,12 @@ impl Host for Suite {
 
     fn open(&self, ctx: &HostCtx) -> Result<Session, Failure> {
         let certificates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/cli/tests/fixtures/signing/test.pem");
+        let dir = trial_dir(ctx, HOST)?;
+        check_credential_files(&dir, &certificates)?;
         let root = ok("fixture-root", Trust::new(Some(&certificates), None))?;
         let source = Source::Pem { certificates, key: None };
         let identity = ok("identity", source.identities(""))?.pop().ok_or_else(|| Failure::assert("identity", "missing fixture"))?;
-        Ok(Session { dir: trial_dir(ctx, HOST)?, identity, root, copies: vec![form()] })
+        Ok(Session { dir, identity, root, copies: vec![form()] })
     }
 
     fn act(&self, app: &mut Session, (sign, accepted, model): Self::Action, ctx: &HostCtx) -> Result<(), Failure> {
@@ -234,6 +294,7 @@ impl Host for Suite {
         expect_eq!("certification", forms::certification(&doc), model.certification);
         expect_eq!("available-fields", certificate::unsigned_fields(&doc), model.available());
         app.check(&doc, &model, sign.trust_fixture, None, ctx.bug.as_deref() == Some(BUG))?;
+        check_redrawn(latest, &model)?;
 
         // Change a single digit without shifting offsets. The page affects all signatures;
         // a reason affects that revision and those following it, never earlier ones.
@@ -302,9 +363,51 @@ impl Session {
     }
 }
 
+// A later revision that rotates every page through the page-tree node they inherit from,
+// or frees the page's content stream (a freed object reads as null in the current
+// revision), redraws the page: under a certification that is forbidden.
+fn check_redrawn(latest: &[u8], model: &Model) -> Result<(), Failure> {
+    let src = ok("source", reader_ops::pdf::Source::open(Arc::new(Bytes::Owned(latest.to_vec())), None, 0))?;
+    let prev = src.trailer.startxref.ok_or_else(|| Failure::assert("startxref", "missing"))?;
+    let (size, at) = (src.trailer.size, latest.len());
+    let tail = |xref: usize| format!("trailer\n<< /Size {size} /Root 1 0 R /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n");
+    let mut rotated = latest.to_vec();
+    rotated.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /Rotate 90 >>\nendobj\n");
+    let xref = rotated.len();
+    rotated.extend_from_slice(format!("xref\n2 1\n{at:010} 00000 n\r\n{}", tail(xref)).as_bytes());
+    let mut freed = latest.to_vec();
+    freed.extend_from_slice(format!("xref\n4 1\n0000000000 65535 f\r\n{}", tail(at)).as_bytes());
+    for bytes in [rotated, freed] {
+        let reports = ok("verify-redrawn", certificate::verify(&open(&bytes)?, &Trust::default()))?;
+        expect_eq!("redrawn-count", reports.len(), model.fields.len());
+        for report in &reports {
+            let changes = report.changes.as_ref().ok_or_else(|| Failure::assert("redrawn-changes", &report.field))?;
+            expect_eq!("redrawn-page", changes.page_content, true);
+            expect_eq!("redrawn-permissions", changes.permissions.as_str(), if report.doc_mdp.is_some() { "forbidden" } else { "unrestricted" });
+        }
+    }
+    Ok(())
+}
+
+// A certification whose /P is present but not 1, 2 or 3 (here 4, written in place of the
+// signer's level) grants no edit: not the most permissive level the value is closest to.
+fn check_malformed_level(bytes: &[u8], level: u8) -> Result<(), Failure> {
+    let written = format!("/TransformParams<</Type/TransformParams/P {level}/");
+    let at = bytes.windows(written.len()).position(|w| w == written.as_bytes()).ok_or_else(|| Failure::assert("certification-level", &written))?;
+    let mut malformed = bytes.to_vec();
+    malformed[at + written.len() - 2] = b'4';
+    let mut doc = open(&malformed)?;
+    expect_eq!("malformed-level", forms::certification(&doc), Some(1));
+    let field = forms::fields(&doc).into_iter().find(|f| f.name == "Comment").ok_or_else(|| Failure::assert("missing-field", "Comment"))?;
+    ok("malformed-fill", doc.apply(Op::SetFields { values: vec![(field.field, forms::Value::Text("Accepted".into()))] }))?;
+    expect_eq!("malformed-fill-refused", doc.requires_signed_copy(), true);
+    Ok(())
+}
+
 // Branch from, rather than replace, the live copy. The certification policy
 // governs a form fill from P2, but a new comment only from P3.
 fn check_edit(bytes: &[u8], level: u8, edit: usize) -> Result<(), Failure> {
+    check_malformed_level(bytes, level)?;
     let mut doc = open(bytes)?;
     let annotate = edit == 0;
     let permitted = if annotate {

@@ -89,3 +89,5 @@ hayro-cmap = { path = "../vendor/hayro-cmap" }
 hayro-jpeg2000 = { path = "../vendor/hayro-jpeg2000" }
 hayro-jbig2 = { path = "../vendor/hayro-jbig2" }
 zune-jpeg = { path = "../vendor/zune-jpeg" }
+p12-keystore = { path = "../vendor/p12-keystore" }
+pkcs12 = { path = "../vendor/pkcs12" }

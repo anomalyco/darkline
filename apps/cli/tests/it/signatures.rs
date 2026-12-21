@@ -1,6 +1,115 @@
 use crate::common::*;
 use std::{fs, path::Path};
 
+#[cfg(unix)]
+#[test]
+fn certificate_inputs_reject_special_files() {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+    let dir = tmp("signature-special-files");
+    let input = fixture(&dir);
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing");
+    let pem = keys.join("test.pem");
+    let fifo = dir.join("identity.fifo");
+    let path = std::ffi::CString::new(s(&fifo)).unwrap();
+    // SAFETY: the path is a live, NUL-terminated string.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+
+    let mut accepted = Vec::new();
+    for args in [
+        vec!["certs", "list", "--pem", s(&fifo)],
+        vec!["certs", "list", "--pem", s(&pem), "--key", s(&fifo)],
+        vec!["signatures", s(&input), "--trust-root", s(&fifo)],
+        vec!["signatures", s(&input), "--timestamp-root", s(&fifo)],
+    ] {
+        let path = fifo.clone();
+        let bytes = fs::read(&pem).unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.write_all(&bytes).unwrap();
+        });
+        let output = run(&args);
+        // The rejecting implementation never opens the FIFO. Give the writer
+        // a reader before joining it; the small fixture fits in the pipe.
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        writer.join().unwrap();
+        drop(reader);
+        if output.status.success()
+            || !String::from_utf8_lossy(&output.stderr).contains("not a regular file")
+        {
+            accepted.push(format!(
+                "{args:?}: status {:?}, stderr {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
+    let path = fifo.clone();
+    let bytes = fs::read(&pem).unwrap();
+    let writer = std::thread::spawn(move || {
+        let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.write_all(&bytes).unwrap();
+    });
+    // Construction reads the local root but never sends a timestamp request.
+    let result = reader_ops::edit::certificate::TimestampServer::new(
+        "http://timestamp.invalid",
+        Some(&fifo),
+    );
+    let reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    writer.join().unwrap();
+    drop(reader);
+    if !result.is_err_and(|e| e.to_string().contains("not a regular file")) {
+        accepted.push("timestamp server root".into());
+    }
+    assert!(
+        accepted.is_empty(),
+        "special files were not rejected: {accepted:#?}"
+    );
+}
+
+#[test]
+fn verification_roots_reject_oversized_files() {
+    let dir = tmp("signature-root-size");
+    let input = fixture(&dir);
+    let pem = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing/test.pem");
+    let oversized = dir.join("root.pem");
+    fs::copy(pem, &oversized).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized)
+        .unwrap()
+        .set_len((16 << 20) + 1)
+        .unwrap();
+    let mut accepted = Vec::new();
+    for flag in ["--trust-root", "--timestamp-root"] {
+        let output = run(&["signatures", s(&input), flag, s(&oversized)]);
+        if output.status.success()
+            || !String::from_utf8_lossy(&output.stderr).contains("exceeds 16 MiB")
+        {
+            accepted.push(flag);
+        }
+    }
+    let result = reader_ops::edit::certificate::TimestampServer::new(
+        "http://timestamp.invalid",
+        Some(&oversized),
+    );
+    if !result.is_err_and(|e| e.to_string().contains("exceeds 16 MiB")) {
+        accepted.push("timestamp server root");
+    }
+    assert!(
+        accepted.is_empty(),
+        "oversized roots were not rejected: {accepted:?}"
+    );
+}
+
 fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
@@ -113,5 +222,65 @@ fn certify_then_collect_four_approvals() {
     assert_eq!(signatures.iter().filter(|sig| sig["later_revision"] == true).count(), 4, "{report}");
     for fingerprint in fingerprints {
         assert!(signatures.iter().any(|sig| sig["fingerprint"] == fingerprint && sig["integrity"] == "valid"), "{report}");
+    }
+}
+
+/// The offset of the last cross-reference section, which a later revision's /Prev names.
+fn last_xref(bytes: &[u8]) -> u64 {
+    let text = String::from_utf8_lossy(bytes);
+    let at = text.trim_end().rfind("startxref").expect("a startxref");
+    text[at + 9..].trim().lines().next().and_then(|n| n.trim().parse().ok()).expect("a startxref offset")
+}
+
+/// Under DocMDP 2 a later revision may not redraw a page, whether it moves a box the page
+/// inherits from its page-tree node or frees the page's content stream (a freed object reads
+/// as null in the current revision), and whether the freeing section is a table or a stream.
+#[test]
+fn later_revisions_that_redraw_pages_are_forbidden() {
+    let d = tmp("signatures-redrawn-pages");
+    let base = d.join("base.pdf");
+    fs::write(
+        &base,
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 612 792] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream_obj("", b"BT /F1 24 Tf 72 700 Td (Hello World) Tj ET"),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ]),
+    )
+    .unwrap();
+    let signed = d.join("signed.pdf");
+    let pem = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing/test.pem");
+    ok(&["sign", "--pem", s(&pem), "--certify", "2", s(&base), "-o", s(&signed)]);
+    let bytes = fs::read(&signed).unwrap();
+    let prev = last_xref(&bytes);
+    let at = bytes.len();
+    assert!(at < 65536, "the signed revision fits the stream's two offset bytes");
+
+    let mut inherited = bytes.clone();
+    inherited.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 612 400] >>\nendobj\n");
+    let xref = inherited.len();
+    inherited.extend_from_slice(format!("xref\n2 1\n{at:010} 00000 n\r\ntrailer\n<< /Size 9 /Root 1 0 R /Prev {prev} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+
+    let mut table = bytes.clone();
+    table.extend_from_slice(format!("xref\n4 1\n0000000000 65535 f\r\ntrailer\n<< /Size 9 /Root 1 0 R /Prev {prev} >>\nstartxref\n{at}\n%%EOF\n").as_bytes());
+
+    // A type 0 row frees object 4; the stream lists itself as object 9.
+    let mut stream = bytes.clone();
+    stream.extend_from_slice(format!("9 0 obj\n<< /Type /XRef /Size 10 /Root 1 0 R /Prev {prev} /W [1 2 1] /Index [4 1 9 1] /Length 8 >>\nstream\n").as_bytes());
+    stream.extend_from_slice(&[0, 0, 0, 0, 1, (at >> 8) as u8, at as u8, 0]);
+    stream.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+
+    for (name, file) in [("inherited", inherited), ("table", table), ("stream", stream)] {
+        let path = d.join(format!("{name}.pdf"));
+        fs::write(&path, file).unwrap();
+        let out = run(&["signatures", s(&path), "--json"]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let sig = &report["signatures"][0];
+        assert_eq!(sig["integrity"], "valid", "{name}: {report}");
+        assert_eq!(sig["changes"]["page_content"], true, "{name}: {report}");
+        assert_eq!(sig["changes"]["permissions"], "forbidden", "{name}: {report}");
+        assert!(!out.status.success(), "{name}: {report}");
     }
 }

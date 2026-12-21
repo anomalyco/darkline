@@ -2962,6 +2962,7 @@ cert-open-windows = 打开证书管理器
 cert-check-again = 重新检查
 cert-store-failed = 无法打开证书管理器。请尝试手动打开。
 cert-changed = 文档已更改。请重新打开签名对话框以检查文档。
+cert-encrypted = 受密码保护的 PDF 无法签名。请先移除密码，再为副本签名。
 cert-about-field = 在“{ $name }”的副本中为“{ $field }”字段签名。
 cert-time-privacy = 服务器会收到签名的哈希值。添加归档时间戳时，还会发送文档的哈希值。PDF 保留在本设备上。
 

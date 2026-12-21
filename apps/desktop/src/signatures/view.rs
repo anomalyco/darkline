@@ -99,9 +99,17 @@ pub(crate) fn panel(s: &App, k: &Kit) -> Option<El> {
 }
 
 // A field or certificate subject can be arbitrary text. Keep it separate from
-// verification statuses, even when it includes line breaks or bidi overrides.
+// verification statuses, even when it includes line breaks or bidi format controls:
+// a directional mark (U+061C, U+200E, U+200F) flips a value shown with automatic
+// direction, as an override does, and zero-width characters hide where it starts.
 fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control() && !matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(2048).collect()
+    s.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c as u32, 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff)
+        })
+        .take(2048)
+        .collect()
 }
 
 fn field_name(report: &SignatureReport, i: usize) -> String {

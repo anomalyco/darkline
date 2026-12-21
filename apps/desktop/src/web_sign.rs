@@ -56,6 +56,8 @@ struct State {
     preview: Option<preview::Page>,
     problem: Option<Problem>,
     job: Option<Receiver<Result<Outcome, Problem>>>,
+    // The document can't be signed: the dialog says why and offers only Cancel.
+    refused: bool,
 }
 
 #[derive(Default)]
@@ -254,11 +256,12 @@ fn begin(s: &mut App, signing: bool) {
         return;
     }
     close(s);
+    let mut refused = false;
     if signing {
         edit::markup::set_tool(s, edit::markup::Tool::Select);
-        if edit::editor(s).is_none() {
-            return;
-        }
+        let Some(editor) = edit::editor(s) else { return };
+        // As on the desktop: an appended update can't keep the file's encryption.
+        refused = editor.doc.source(0).trailer.encrypted;
     }
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
@@ -281,6 +284,7 @@ fn begin(s: &mut App, signing: bool) {
         preview: None,
         problem: changed.then_some(Problem::Changed),
         job: None,
+        refused,
     });
     if !signing && !changed {
         check_with(s, None);
@@ -832,8 +836,15 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
     let form = &s.signatures.form;
     let ready = !form.choices.is_empty();
     let busy = st.job.is_some();
-    let mut body = if ready { details(form, k, layer) } else { source(form, k) };
-    if let Some(words) = form.error.as_deref().or_else(|| st.problem.map(|_| t::cert_open_failed())) {
+    let mut body = if st.refused {
+        col().w_full()
+    } else if ready {
+        details(form, k, layer)
+    } else {
+        source(form, k)
+    };
+    let refusal = st.refused.then(t::cert_encrypted);
+    if let Some(words) = refusal.or(form.error.as_deref()).or_else(|| st.problem.map(|_| t::cert_open_failed())) {
         body = body.child(chrome::inline_error("web-sign-error", words.to_owned(), k).w_full());
     }
     let mut actions = row().w_full().gap(8.0).center_y();
@@ -862,8 +873,10 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
     };
     actions = actions
         .child(el().grow(1.0))
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("web-sign-cancel"))
-        .child(chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(action).build(k).key("web-sign-ok"));
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("web-sign-cancel"));
+    if !st.refused {
+        actions = actions.child(chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(action).build(k).key("web-sign-ok"));
+    }
     Dialog::new("web-sign", t::cert_title())
         .description(t::cert_about(&tab.title))
         .width(480.0)

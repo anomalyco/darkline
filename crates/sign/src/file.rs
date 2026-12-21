@@ -19,9 +19,27 @@ fn check_size(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    let check = |meta: std::fs::Metadata| -> Result<()> {
+        if !meta.is_file() {
+            return Err("not a regular file".into());
+        }
+        if meta.len() > MAX_FILE as u64 {
+            return Err("certificate file exceeds 16 MiB".into());
+        }
+        Ok(())
+    };
+    check(std::fs::metadata(path)?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // A path can become a FIFO after metadata. Never block an inspection
+    // worker on opening it, and check the descriptor before reading.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    check(file.metadata()?)?;
     let mut bytes = Zeroizing::new(Vec::new());
-    std::fs::File::open(path)?.take((MAX_FILE + 1) as u64).read_to_end(&mut bytes)?;
+    file.take((MAX_FILE + 1) as u64).read_to_end(&mut bytes)?;
     check_size(&bytes)?;
     Ok(bytes)
 }

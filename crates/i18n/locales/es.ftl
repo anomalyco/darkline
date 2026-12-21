@@ -3200,6 +3200,7 @@ cert-open-windows = Abrir el Administrador de certificados
 cert-check-again = Volver a comprobar
 cert-store-failed = No se pudo abrir el administrador de certificados. Intenta abrirlo manualmente.
 cert-changed = El documento ha cambiado. Vuelve a abrir el cuadro de diálogo de firma para revisarlo.
+cert-encrypted = No se puede firmar un PDF protegido con contraseña. Elimina su contraseña y luego firma una copia.
 cert-about-field = Firma el campo «{ $field }» en una copia de «{ $name }».
 cert-time-privacy = El servidor recibe un resumen de la firma y, para un sello de archivo, otro del documento. El PDF se queda en este dispositivo.
 

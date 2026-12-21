@@ -3171,6 +3171,7 @@ cert-open-windows = Sertifika Yöneticisi’ni aç
 cert-check-again = Tekrar kontrol et
 cert-store-failed = Sertifika yöneticisi açılamadı. Elle açmayı deneyin.
 cert-changed = Belge değişti. Belgeyi gözden geçirmek için imzalama iletişim kutusunu yeniden açın.
+cert-encrypted = Parola korumalı bir PDF imzalanamaz. Parolasını kaldırın, ardından bir kopyasını imzalayın.
 cert-about-field = “{ $name }” belgesinin bir kopyasında “{ $field }” alanını imzalayın.
 cert-time-privacy = Sunucuya imzanın özeti, arşiv zaman damgası için de belgenin özeti gönderilir. PDF bu cihazda kalır.
 

@@ -2979,6 +2979,7 @@ cert-open-windows = Buka Pengelola Sertifikat
 cert-check-again = Periksa lagi
 cert-store-failed = Pengelola sertifikat tidak dapat dibuka. Coba buka secara manual.
 cert-changed = Dokumen telah berubah. Buka kembali dialog tanda tangan untuk meninjau dokumen.
+cert-encrypted = PDF yang dilindungi kata sandi tidak dapat ditandatangani. Hapus kata sandinya, lalu tandatangani salinannya.
 cert-about-field = Tandatangani kolom “{ $field }” pada salinan “{ $name }”.
 cert-time-privacy = Server menerima hash tanda tangan dan, untuk stempel waktu arsip, hash dokumen. PDF tetap di perangkat ini.
 

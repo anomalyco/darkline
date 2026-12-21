@@ -840,17 +840,20 @@ impl EditDoc {
     /// form fills and annotation changes at their respective DocMDP levels. Page content
     /// changes aren't permitted at any level, even if the signed bytes survive an append.
     fn permitted_update(&self) -> bool {
-        fn permitted(op: &Op, level: u8, scripted: &mut bool) -> bool {
+        fn permitted(op: &Op, level: u8, fills: &mut bool) -> bool {
             match op {
-                Op::SetFields { .. } => level >= 2,
+                Op::SetFields { .. } => {
+                    *fills = true;
+                    level >= 2
+                }
                 Op::UpdateForm { changes, .. } => {
-                    *scripted = true;
+                    *fills = true;
                     level >= 2 && !changes.is_empty() && changes.iter().all(|change| change.is_fill())
                 }
                 Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::AddStamp { .. }
                 | Op::TurnStamp { .. } | Op::StampOpacity { .. } | Op::SetAnnotRect { .. }
                 | Op::AddSignature { .. } => level == 3,
-                Op::Group(ops) => ops.iter().all(|op| permitted(op, level, scripted)),
+                Op::Group(ops) => ops.iter().all(|op| permitted(op, level, fills)),
                 _ => false,
             }
         }
@@ -860,9 +863,9 @@ impl EditDoc {
         if self.history.is_empty() {
             return self.st.objs.is_empty();
         }
-        let mut scripted = false;
-        crate::edit::forms::certification(self).is_some_and(|level| self.history.iter().all(|op| permitted(op, level, &mut scripted)))
-            && (!scripted || crate::edit::forms::only_doc_mdp(self))
+        let mut fills = false;
+        crate::edit::forms::certification(self).is_some_and(|level| self.history.iter().all(|op| permitted(op, level, &mut fills)))
+            && (!fills || crate::edit::forms::only_doc_mdp(self))
     }
 
     // Check the input, even if the edit removed signature fields from the overlay.

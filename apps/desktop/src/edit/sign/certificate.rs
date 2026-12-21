@@ -50,6 +50,8 @@ pub(in crate::edit) struct State {
     archive: bool,
     menu: Option<&'static str>,
     error: Option<String>,
+    // The document can't be signed: the dialog says why and offers only Cancel.
+    refused: bool,
     missing_pin: bool,
     bad_password: bool,
     invalid_url: bool,
@@ -154,13 +156,23 @@ fn begin(s: &mut App, target: Option<String>) {
         return;
     }
     super::super::markup::set_tool(s, super::Tool::Select);
-    if super::super::editor(s).is_none() {
-        return;
+    let Some(editor) = super::super::editor(s) else { return };
+    // Signing appends to the file, and an appended update can't keep its encryption.
+    // Refuse before a PIN, a token or a timestamp server is asked for anything.
+    let refused = editor.doc.source(0).trailer.encrypted;
+    if !refused {
+        library(s);
     }
-    library(s);
     if let Some(tab) = s.tab() {
-        s.edit.sg.cert =
-            State { tab: Some(tab.id), revision: tab.edit.rev(), show_details: target.is_some(), target, ..Default::default() };
+        s.edit.sg.cert = State {
+            tab: Some(tab.id),
+            revision: tab.edit.rev(),
+            show_details: target.is_some(),
+            target,
+            refused,
+            error: refused.then(|| t::cert_encrypted().into()),
+            ..Default::default()
+        };
     }
 }
 
@@ -200,10 +212,13 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
     let tab = s.tab().map(|t| t.id);
     let st = &mut s.edit.sg.cert;
     if st.active() && st.tab != tab && !st.saving() {
+        // Leaving ends a placement, including one re-placing a failed save: that
+        // retry, error and choices included, still goes with its document.
         if st.placing {
+            st.placing = false;
             s.edit.sg.placing = None;
         }
-        if !st.choices.is_empty() && st.error.is_some() && !st.placing {
+        if !st.choices.is_empty() && st.error.is_some() {
             keep_retry(s);
         } else {
             close(s);
@@ -1022,7 +1037,9 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let ready = !st.choices.is_empty();
     let busy = st.job.is_some();
     let unlocking = !st.tokens.is_empty();
-    let mut body = if ready {
+    let mut body = if st.refused {
+        col().w_full()
+    } else if ready {
         details(s, k, layer)
     } else if unlocking {
         unlock(st, k, layer)
@@ -1053,7 +1070,9 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         (if pick { t::stamps_choose_file() } else { t::scan_continue() }, load)
     };
     let working = busy && st.store != Store::Opening;
-    actions = actions.child(crate::chrome::busy_button(label, working, ButtonVariant::Submit, k).on_press(act).build(k).key("cert-ok"));
+    if !st.refused {
+        actions = actions.child(crate::chrome::busy_button(label, working, ButtonVariant::Submit, k).on_press(act).build(k).key("cert-ok"));
+    }
     // Signing options can scroll. Keep a failed save in view beside the retry action.
     if ready && let Some(e) = &st.error {
         actions = col().w_full().gap(8.0).child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full()).child(actions);

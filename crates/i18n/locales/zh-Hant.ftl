@@ -2978,6 +2978,7 @@ cert-open-windows = 開啟憑證管理員
 cert-check-again = 再次檢查
 cert-store-failed = 無法開啟憑證管理員。請嘗試手動開啟。
 cert-changed = 文件已變更。請重新開啟簽署對話框以檢查文件。
+cert-encrypted = 受密碼保護的 PDF 無法簽署。請先移除密碼，再簽署副本。
 cert-about-field = 在「{ $name }」的副本中簽署「{ $field }」欄位。
 cert-time-privacy = 伺服器會收到簽章的雜湊值。加入封存時間戳記時，也會傳送文件的雜湊值。PDF 會留在此裝置上。
 

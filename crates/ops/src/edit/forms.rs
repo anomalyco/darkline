@@ -1182,18 +1182,19 @@ pub fn certification(d: &EditDoc) -> Option<u8> {
         .get(b"TransformParams")
         .map(|t| d.resolve(t))
         .and_then(|t| t.as_dict().cloned())?;
-    let p = params
-        .get(b"P")
-        .map(|p| d.resolve(p))
-        .and_then(|p| p.as_f64())
-        .filter(|p| p.is_finite())
-        .unwrap_or(2.0);
+    // /P defaults to 2 only when it is absent. A present value outside 1..=3 (4, a string) is
+    // the verifier's "unknown": it grants nothing, rather than the default or the clamped 3.
+    let p = match params.get(b"P").map(|p| d.resolve(p)) {
+        None | Some(Obj::Null) => 2.0,
+        Some(p) => p.as_f64().filter(|p| p.is_finite() && *p < 4.0).unwrap_or(1.0),
+    };
     Some(p.clamp(1.0, 3.0) as u8)
 }
 
-// A script can calculate fields other than the one being filled. Only rely
-// on the certification level alone when there are no additional restrictions
-// (a signature field's /Lock or another transform such as /FieldMDP).
+// A fill can change a field another signature locks, and a script can calculate
+// fields other than the one being filled. Only rely on the certification level
+// alone when there are no additional restrictions (a signature field's /Lock or
+// another transform such as /FieldMDP).
 pub(crate) fn only_doc_mdp(d: &EditDoc) -> bool {
     let Some(Obj::Dict(perms)) = d.catalog().and_then(|c| d.dget(&c, b"Perms")) else { return false };
     let Some(Obj::Dict(cert)) = d.dget(&perms, b"DocMDP") else { return false };

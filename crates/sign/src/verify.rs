@@ -42,7 +42,7 @@ impl Trust {
     /// every signature in a document is checked against the same roots.
     pub fn new(signer: Option<&Path>, timestamp: Option<&Path>) -> Result<Self> {
         let trust = if let Some(path) = signer {
-            Self::from_der(&std::fs::read(path)?)?
+            Self::from_der(&super::file::read(path)?)?
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             let roots = rustls_native_certs::load_native_certs()
@@ -60,7 +60,7 @@ impl Trust {
     /// A timestamp root is independent of the decision to check signer trust.
     pub fn with_timestamp_root(mut self, timestamp: Option<&Path>) -> Result<Self> {
         if let Some(path) = timestamp {
-            let root = certificate(&std::fs::read(path)?)?.into_owned();
+            let root = certificate(&super::file::read(path)?)?.into_owned();
             webpki::anchor_from_trusted_cert(&root)?;
             self.timestamp = Some(root);
         }

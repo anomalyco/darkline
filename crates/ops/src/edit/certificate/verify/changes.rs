@@ -137,7 +137,7 @@ pub(super) fn describe(doc: &EditDoc, sig: &PdfDict<'_>, lock: Option<&PdfDict<'
     if let Some(original_sig) = &entry.sig {
         restrictions(original_sig, entry.lock.as_ref(), report);
     }
-    let Some((count, updated)) = updates(src, end, xref) else {
+    let Some((count, updated, freed)) = updates(src, end, xref) else {
         report.coverage = "trailing_data".into();
         report.trailing_bytes = Some((length - end) as u64);
         return true;
@@ -145,18 +145,45 @@ pub(super) fn describe(doc: &EditDoc, sig: &PdfDict<'_>, lock: Option<&PdfDict<'
     report.coverage = "signed_revision".into();
     report.later_revision = Some(true);
     report.trailing_bytes = Some(0);
-    report.changes = Some(compare(&signed, doc, count, updated, report));
+    report.changes = Some(compare(&signed, doc, count, updated, &freed, report));
     true
 }
 
-fn updates(src: &Source, end: usize, signed_xref: u64) -> Option<(usize, HashSet<Ref>)> {
+// A later revision can free an object a page still uses: the reader here keeps
+// resolving the signed revision's copy, but a conforming one reads null, so a
+// page's /Contents disappears without any object being rewritten. Count it as
+// changed wherever the current revision still refers to it. Freeing an object
+// nothing refers to any more (a removed comment) changes nothing. The walk runs
+// only for revisions that free objects.
+fn still_referenced(doc: &EditDoc, freed: &HashSet<u32>) -> Vec<Ref> {
+    if freed.is_empty() {
+        return vec![];
+    }
+    let mut found = vec![];
+    let mut seen = HashSet::new();
+    let mut todo: Vec<Ref> = std::iter::once(doc.sources[0].root()).chain(doc.sources[0].trailer.info).collect();
+    while let Some(r) = todo.pop() {
+        if !seen.insert(r) {
+            continue;
+        }
+        if freed.contains(&r.num) {
+            found.push(r);
+        }
+        if let Some(obj) = doc.get(r) {
+            obj.refs(&mut todo);
+        }
+    }
+    found
+}
+
+fn updates(src: &Source, end: usize, signed_xref: u64) -> Option<(usize, HashSet<Ref>, HashSet<u32>)> {
     let bytes = src.data();
     let mut offset = src.trailer.startxref?;
     if revision_xref(bytes)? != offset {
         return None;
     }
     let decode = |n, g| src.decoded(n, g);
-    let mut updated = HashSet::new();
+    let (mut updated, mut freed) = (HashSet::new(), HashSet::new());
     for count in 1..=1000 {
         if offset < end as u64 {
             return None;
@@ -173,12 +200,14 @@ fn updates(src: &Source, end: usize, signed_xref: u64) -> Option<(usize, HashSet
             }
             xref = Some(hybrid);
             section.entries.extend(supplement.entries);
+            section.freed.extend(supplement.freed);
         }
+        freed.extend(section.freed);
         updated.extend(section.entries.into_iter().filter(|&(_, _, pos)| Some(pos) != xref).map(|(num, gn, _)| Ref { src: 0, num, gn }));
         let Obj::Int(prev) = section.trailer.get(b"Prev")? else { return None };
         let prev = u64::try_from(*prev).ok()?;
         if prev == signed_xref {
-            return Some((count, updated));
+            return Some((count, updated, freed));
         }
         if prev >= offset {
             return None;
@@ -188,7 +217,7 @@ fn updates(src: &Source, end: usize, signed_xref: u64) -> Option<(usize, HashSet
     None
 }
 
-fn compare(old: &EditDoc, new: &EditDoc, count: usize, mut updated: HashSet<Ref>, report: &SignatureReport) -> Changes {
+fn compare(old: &EditDoc, new: &EditDoc, count: usize, mut updated: HashSet<Ref>, freed: &HashSet<u32>, report: &SignatureReport) -> Changes {
     // Some writers repeat previous xref entries. A new offset alone also
     // doesn't imply a changed object (for example a reserialized catalog).
     updated.retain(|&r| {
@@ -198,6 +227,7 @@ fn compare(old: &EditDoc, new: &EditDoc, count: usize, mut updated: HashSet<Ref>
         }
         matches!(after, Obj::Stream(_)) && old.sources[0].raw(r.num, r.gn) != new.sources[0].raw(r.num, r.gn)
     });
+    updated.extend(still_referenced(new, freed));
     let mut diff = Diff { old, new, remaining: updated, changes: Changes { later_revisions: count, ..Default::default() } };
     let mut before = old.catalog().unwrap_or_default();
     let mut after = new.catalog().unwrap_or_default();
@@ -453,6 +483,7 @@ impl Diff<'_> {
 
     fn pages(&mut self, additions: &HashSet<Ref>) {
         self.changes.page_content = self.old.sources[0].page_refs() != self.new.sources[0].page_refs();
+        let mut nodes = HashSet::new();
         for &r in self.new.sources[0].page_refs() {
             if self.remaining.is_empty() {
                 break;
@@ -470,6 +501,23 @@ impl Diff<'_> {
             for key in [b"Contents".as_slice(), b"Resources"] {
                 let value = self.new.key(r, key);
                 self.changes.page_content |= self.take_tree(value.as_ref());
+            }
+            // A page inherits /MediaBox, /CropBox, /Rotate and /Resources from the
+            // page-tree nodes above it: a change there redraws every page below.
+            // The list of pages itself (/Kids) was compared above.
+            let mut parent = self.new.key(r, b"Parent").and_then(|p| p.as_ref());
+            for _ in 0..64 {
+                let Some(node) = parent.filter(|&node| nodes.insert(node)) else { break };
+                if self.remaining.remove(&node) {
+                    let mut before = self.old.get_dict(node).unwrap_or_default();
+                    let mut after = self.new.get_dict(node).unwrap_or_default();
+                    before.remove(b"Kids");
+                    after.remove(b"Kids");
+                    self.changes.page_content |= before != after;
+                }
+                let resources = self.new.key(node, b"Resources");
+                self.changes.page_content |= self.take_tree(resources.as_ref());
+                parent = self.new.key(node, b"Parent").and_then(|p| p.as_ref());
             }
             if let Some(Obj::Array(items)) = annots.map(|a| self.new.resolve(&a)) {
                 for item in items {

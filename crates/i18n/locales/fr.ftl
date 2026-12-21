@@ -3291,6 +3291,7 @@ cert-open-windows = Ouvrir le Gestionnaire de certificats
 cert-check-again = Relancer la recherche
 cert-store-failed = Impossible d’ouvrir le gestionnaire de certificats. Essayez de l’ouvrir manuellement.
 cert-changed = Le document a été modifié. Rouvrez la boîte de dialogue de signature pour le vérifier.
+cert-encrypted = Un PDF protégé par mot de passe ne peut pas être signé. Supprimez son mot de passe, puis signez une copie.
 cert-about-field = Signez le champ « { $field } » dans une copie de « { $name } ».
 cert-time-privacy = Le serveur reçoit une empreinte de la signature et, pour un horodatage d’archivage, une empreinte du document. Le PDF reste sur cet appareil.
 

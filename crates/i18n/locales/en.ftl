@@ -4906,6 +4906,8 @@ cert-open-windows = Open Certificate Manager
 cert-check-again = Check again
 cert-store-failed = Couldn’t open the certificate manager. Try opening it manually.
 cert-changed = The document changed. Reopen the signing dialog to review it.
+# A refusal: signing appends to the file, and an encrypted one would be written decrypted.
+cert-encrypted = A password-protected PDF can’t be signed. Remove its password, then sign a copy.
 cert-about-field = Sign “{ $field }” in a copy of “{ $name }”.
 cert-time-privacy = The server receives a hash of the signature and, for an archive timestamp, a hash of the document. The PDF stays on this device.
 

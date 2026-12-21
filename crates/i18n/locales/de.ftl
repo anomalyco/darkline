@@ -3196,6 +3196,7 @@ cert-open-windows = Zertifikatverwaltung öffnen
 cert-check-again = Erneut prüfen
 cert-store-failed = Die Zertifikatverwaltung konnte nicht geöffnet werden. Versuche, sie manuell zu öffnen.
 cert-changed = Das Dokument wurde geändert. Öffne den Signaturdialog erneut, um es zu prüfen.
+cert-encrypted = Ein passwortgeschütztes PDF kann nicht signiert werden. Entferne das Passwort und signiere dann eine Kopie.
 cert-about-field = Das Feld „{ $field }“ in einer Kopie von „{ $name }“ signieren.
 cert-time-privacy = Der Server erhält einen Hashwert der Signatur und für einen Archivzeitstempel zusätzlich einen des Dokuments. Die PDF bleibt auf diesem Gerät.
 
