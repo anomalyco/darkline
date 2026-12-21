@@ -109,7 +109,17 @@ diff -ruN a/src/context.rs b/src/context.rs
  }
  
  /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
-@@ -91,7 +101,9 @@
+@@ -66,6 +76,9 @@
+     pub(crate) ocg_state: OcgState,
+     nesting_depth: u32,
+     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
++    /// Patched: the catalog's /AcroForm, read once a context: its /Fields can hold thousands of
++    /// references, scanned again for every widget drawn without an appearance.
++    pub(crate) acro_form: core::cell::OnceCell<Option<Dict<'a>>>,
+ }
+ 
+ impl<'a> Context<'a> {
+@@ -91,7 +104,9 @@
          state: State<'a>,
          nesting_depth: u32,
      ) -> Self {
@@ -120,6 +130,14 @@ diff -ruN a/src/context.rs b/src/context.rs
              let root_ref = xref.root_id();
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
+@@ -112,6 +127,7 @@
+             ocg_state,
+             nesting_depth,
+             glyph_scratch: Vec::new(),
++            acro_form: core::cell::OnceCell::new(),
+         }
+     }
+ 
 diff -ruN a/src/device.rs b/src/device.rs
 --- a/src/device.rs
 +++ b/src/device.rs
@@ -2785,7 +2803,7 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +}
 +
 +fn acro_form<'a>(context: &Context<'a>) -> Option<Dict<'a>> {
-+    context.xref.get::<Dict<'a>>(context.xref.root_id())?.get::<Dict<'a>>(b"AcroForm".as_slice())
++    context.acro_form.get_or_init(|| context.xref.get::<Dict<'a>>(context.xref.root_id())?.get::<Dict<'a>>(b"AcroForm".as_slice())).clone()
 +}
 +
 +/// A text measurer for a font of `resources` (or the standard ones), in points at `size`.

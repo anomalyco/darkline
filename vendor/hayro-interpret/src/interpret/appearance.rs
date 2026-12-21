@@ -435,7 +435,7 @@ fn inherited_number(d: &Dict<'_>, key: &[u8]) -> Option<f64> {
 }
 
 fn acro_form<'a>(context: &Context<'a>) -> Option<Dict<'a>> {
-    context.xref.get::<Dict<'a>>(context.xref.root_id())?.get::<Dict<'a>>(b"AcroForm".as_slice())
+    context.acro_form.get_or_init(|| context.xref.get::<Dict<'a>>(context.xref.root_id())?.get::<Dict<'a>>(b"AcroForm".as_slice())).clone()
 }
 
 /// A text measurer for a font of `resources` (or the standard ones), in points at `size`.

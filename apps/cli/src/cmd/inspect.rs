@@ -1,7 +1,7 @@
 //! Structure reports: outline, links, annotations, forms, attachments, fonts, layers.
 
 use crate::Global;
-use crate::input::{Common, Docs, Input, parse_pages};
+use crate::input::{Common, Docs, parse_pages};
 use crate::out::{Fail, line, note, print_json, schema};
 use clap::Args;
 use reader_core::{Point, Rect};
@@ -9,14 +9,42 @@ use reader_ops::inspect::{Annotation, Attachment, Field, FontInfo, Layer, LayerC
 use schemars::JsonSchema;
 use serde::Serialize;
 
+/// A page's characters by the height of their centres: what [`text_under`] looks areas up in (a
+/// page of 4,000 links read each of its characters 4,000 times).
+struct Centres(Vec<(f32, u32)>);
+
+impl Centres {
+    fn of(tp: &reader_core::TextPage) -> Centres {
+        let mut v: Vec<(f32, u32)> = tp.chars.iter().enumerate().map(|(i, c)| (c.quad.bbox().center().y, i as u32)).filter(|c| !c.0.is_nan()).collect();
+        v.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        Centres(v)
+    }
+
+    /// The characters whose centres are as high as one of `rects`, in reading order.
+    fn near(&self, rects: &[Rect]) -> Vec<u32> {
+        let mut out: Vec<u32> = rects
+            .iter()
+            .flat_map(|r| {
+                let from = self.0.partition_point(|c| c.0 < r.y0);
+                let to = self.0.partition_point(|c| c.0 <= r.y1);
+                self.0[from..to.max(from)].iter().map(|c| c.1)
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 /// The text whose characters' centres fall inside `areas`, in reading order.
-pub fn text_under(input: &Input, page: usize, areas: &[[f32; 4]]) -> Option<String> {
-    let tp = input.doc().ok()?.text_page(page).ok()?;
+fn text_under(tp: &reader_core::TextPage, centres: &Centres, areas: &[[f32; 4]]) -> Option<String> {
     let rects: Vec<Rect> = areas.iter().map(|a| Rect::new(a[0] - 0.5, a[1] - 0.5, a[2] + 0.5, a[3] + 0.5)).collect();
     let inside = |p: Point| rects.iter().any(|r| r.contains(p));
     let mut s = String::new();
     let mut last_line = None;
-    for (i, c) in tp.chars.iter().enumerate() {
+    for i in centres.near(&rects) {
+        let i = i as usize;
+        let c = &tp.chars[i];
         if !inside(c.quad.bbox().center()) {
             continue;
         }
@@ -126,9 +154,10 @@ pub fn links(a: &LinksArgs, g: &Global) -> Result<(), Fail> {
         let pages = a.common.pages(input)?;
         let per = crate::out::par_map(&pages, g.threads, |&p| -> Result<Vec<Link>, Fail> {
             let mut v = insp.links(p)?;
-            if !a.no_text {
+            if !a.no_text && !v.is_empty() && let Some(tp) = input.doc().ok().and_then(|d| d.text_page(p).ok()) {
+                let centres = Centres::of(&tp);
                 for l in &mut v {
-                    l.text = text_under(input, p, &[l.rect]);
+                    l.text = text_under(&tp, &centres, &[l.rect]);
                 }
             }
             Ok(v)
@@ -208,6 +237,8 @@ pub fn annotations(a: &AnnotationsArgs, g: &Global) -> Result<(), Fail> {
                     }
                 }
             }
+            let marks = v.iter().any(|x| matches!(x.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly"));
+            let text = marks.then(|| input.doc().ok()?.text_page(p).ok()).flatten().map(|tp| (Centres::of(&tp), tp));
             for x in &mut v {
                 if matches!(x.subtype.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly") {
                     let areas: Vec<[f32; 4]> = if x.quads.is_empty() {
@@ -219,7 +250,7 @@ pub fn annotations(a: &AnnotationsArgs, g: &Global) -> Result<(), Fail> {
                             [xs.iter().cloned().fold(f32::INFINITY, f32::min), ys.iter().cloned().fold(f32::INFINITY, f32::min), xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max), ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max)]
                         }).collect()
                     };
-                    x.text = text_under(input, p, &areas);
+                    x.text = text.as_ref().and_then(|(centres, tp)| text_under(tp, centres, &areas));
                 }
                 if a.no_raw {
                     x.raw = serde_json::Value::Null;

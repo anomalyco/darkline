@@ -76,6 +76,9 @@ pub struct Context<'a> {
     pub(crate) ocg_state: OcgState,
     nesting_depth: u32,
     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
+    /// Patched: the catalog's /AcroForm, read once a context: its /Fields can hold thousands of
+    /// references, scanned again for every widget drawn without an appearance.
+    pub(crate) acro_form: core::cell::OnceCell<Option<Dict<'a>>>,
 }
 
 impl<'a> Context<'a> {
@@ -124,6 +127,7 @@ impl<'a> Context<'a> {
             ocg_state,
             nesting_depth,
             glyph_scratch: Vec::new(),
+            acro_form: core::cell::OnceCell::new(),
         }
     }
 
