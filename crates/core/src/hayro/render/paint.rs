@@ -1,6 +1,6 @@
 use super::Renderer;
 use hayro_interpret::Paint;
-use hayro_interpret::encode::{EncodedShadingType, texture_dimensions};
+use hayro_interpret::encode::{EncodedShadingPattern, EncodedShadingType, texture_dimensions};
 use hayro_interpret::gradient::SvgGradientKind;
 use hayro_interpret::color::{AlphaColor as HayroColor, ColorComponents};
 use hayro_interpret::pattern::{Pattern, ShadingPattern};
@@ -24,6 +24,56 @@ impl Renderer<'_> {
             self.theme.paint(rgba, false, self.is_highlight())
         };
         AlphaColor::from_rgba8(r, g, b, a)
+    }
+
+    fn sampled_texture(&self, encoded: &EncodedShadingPattern, bbox: Rect) -> (Pixmap, Affine) {
+        let (width, height) = texture_dimensions(bbox, 1.0);
+        let len = width as usize * height as usize;
+        let workers = usize::from(self.ctx.render_settings().num_threads);
+        let theme = self.theme;
+        let cancel = self.global.guard.cancel.as_ref();
+        let (image, transform) = if matches!(encoded.shading_type, EncodedShadingType::FunctionBased(_)) {
+            let (rows, dx, transform) = encoded.texture_rows(bbox, 1.0);
+            let rows: Vec<_> = rows.collect();
+            let mut image = vec![AlphaColor::<Srgb>::TRANSPARENT.premultiply().to_rgba8(); len];
+            let band = rows.len().div_ceil(workers.max(1));
+            crate::par::scope(|scope| {
+                let mut bands = rows.chunks(band).zip(image.chunks_mut(band * width as usize));
+                let draw = |(rows, pixels): (&[Point], &mut [vello_cpu::color::PremulRgba8])| {
+                    let mut shade = theme.texture_mapper();
+                    for (&start, row) in rows.iter().zip(pixels.chunks_exact_mut(width as usize)) {
+                        if cancel.is_some_and(crate::CancelToken::is_cancelled) {
+                            break;
+                        }
+                        let mut dst = row.iter_mut();
+                        encoded.sample_row(start, dx, width as usize, |sample| {
+                            *dst.next().unwrap() = shade(sample).premultiply().to_rgba8();
+                        });
+                    }
+                };
+                let first = bands.next().unwrap();
+                for part in bands {
+                    scope.spawn(move || draw(part));
+                }
+                draw(first);
+            });
+            (image, transform)
+        } else {
+            let mut image = Vec::with_capacity(len);
+            let mut shade = theme.texture_mapper();
+            let (_, _, transform) = encoded.sample_texture(bbox, 1.0, |sample| {
+                image.push(shade(sample).premultiply().to_rgba8());
+            });
+            (image, transform)
+        };
+        let may_have_transparency = image.iter().any(|pixel| pixel.a != 255);
+        let pixmap = Pixmap::from_parts(
+            bytemuck::cast_vec(image),
+            width as u16,
+            height as u16,
+            PixelMetadata { may_have_transparency, ..Default::default() },
+        );
+        (pixmap, transform)
     }
 
     #[must_use]
@@ -118,28 +168,8 @@ impl Renderer<'_> {
 
                             PaintType::Gradient(gradient)
                         } else {
-                            let (width, height) = texture_dimensions(bbox, 1.0);
-                            let mut image = Vec::with_capacity(width as usize * height as usize);
-                            let mut may_have_transparency = false;
-                            let mut shade_pixel = self.theme.texture_mapper();
-                            let (width, height, transform) =
-                                encoded.sample_texture(bbox, 1.0, |sample| {
-                                    let pixel = shade_pixel(sample).premultiply().to_rgba8();
-                                    may_have_transparency |= pixel.a != 255;
-                                    image.push(pixel);
-                                });
+                            let (pixmap, transform) = self.sampled_texture(&encoded, bbox);
                             paint_transform = path_transform.inverse() * transform;
-
-                            let pixmap = Pixmap::from_parts(
-                                bytemuck::cast_vec(image),
-                                width as u16,
-                                height as u16,
-                                PixelMetadata {
-                                    may_have_transparency,
-                                    ..Default::default()
-                                },
-                            );
-
                             let image = Image {
                                 image: ImageSource::Pixmap(Arc::new(pixmap)),
                                 sampler: ImageSampler {
