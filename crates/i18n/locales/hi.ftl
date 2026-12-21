@@ -1530,6 +1530,7 @@ more-document = दस्तावेज़
 tool-options = { $name } विकल्प
 pen = पेन
 show-tool-labels = टूल के नाम दिखाएँ
+large-toolbar-icons = बड़े आइकन
 search-commands = कमांड खोजें
 no-commands = कोई कमांड मेल नहीं खाता
 rotate = घुमाएँ

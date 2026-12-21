@@ -1462,6 +1462,7 @@ more-document = Dokumen
 tool-options = Opsi { $name }
 pen = Pena
 show-tool-labels = Tampilkan nama alat
+large-toolbar-icons = Ikon besar
 search-commands = Cari perintah
 no-commands = Tidak ada perintah yang cocok
 rotate = Putar

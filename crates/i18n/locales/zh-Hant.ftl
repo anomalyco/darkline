@@ -1462,6 +1462,7 @@ more-document = 文件
 tool-options = { $name }選項
 pen = 筆
 show-tool-labels = 顯示工具名稱
+large-toolbar-icons = 大圖示
 search-commands = 搜尋指令
 no-commands = 沒有符合的指令
 rotate = 旋轉

@@ -1700,6 +1700,7 @@ more-document = المستند
 tool-options = خيارات { $name }
 pen = قلم
 show-tool-labels = إظهار أسماء الأدوات
+large-toolbar-icons = أيقونات كبيرة
 search-commands = البحث في الأوامر
 no-commands = لا يوجد أمر مطابق
 rotate = تدوير

@@ -1598,6 +1598,7 @@ more-document = Documento
 tool-options = Opzioni di { $name }
 pen = Penna
 show-tool-labels = Mostra i nomi degli strumenti
+large-toolbar-icons = Icone grandi
 search-commands = Cerca comandi
 no-commands = Nessun comando corrisponde
 rotate = Ruota

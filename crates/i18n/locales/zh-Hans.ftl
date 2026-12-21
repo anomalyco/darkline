@@ -1462,6 +1462,7 @@ more-document = 文稿
 tool-options = { $name }选项
 pen = 笔
 show-tool-labels = 显示工具名称
+large-toolbar-icons = 大图标
 search-commands = 搜索命令
 no-commands = 没有匹配的命令
 rotate = 旋转

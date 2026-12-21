@@ -1462,6 +1462,7 @@ more-document = 문서
 tool-options = { $name } 옵션
 pen = 펜
 show-tool-labels = 도구 이름 표시
+large-toolbar-icons = 큰 아이콘
 search-commands = 명령 검색
 no-commands = 일치하는 명령이 없습니다
 rotate = 회전

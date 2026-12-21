@@ -1619,6 +1619,7 @@ more-document = Документ
 tool-options = Параметры: { $name }
 pen = Перо
 show-tool-labels = Показывать названия инструментов
+large-toolbar-icons = Крупные значки
 search-commands = Поиск команд
 no-commands = Нет подходящих команд
 rotate = Повернуть

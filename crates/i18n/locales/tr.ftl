@@ -1533,6 +1533,7 @@ more-document = Belge
 tool-options = { $name } seçenekleri
 pen = Kalem
 show-tool-labels = Araç Adlarını Göster
+large-toolbar-icons = Büyük simgeler
 search-commands = Komut ara
 no-commands = Eşleşen komut yok
 rotate = Döndür

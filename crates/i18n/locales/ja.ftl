@@ -1462,6 +1462,7 @@ more-document = 書類
 tool-options = { $name }のオプション
 pen = ペン
 show-tool-labels = ツール名を表示
+large-toolbar-icons = 大きいアイコン
 search-commands = コマンドを検索
 no-commands = 一致するコマンドはありません
 rotate = 回転

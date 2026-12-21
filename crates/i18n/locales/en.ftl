@@ -547,6 +547,8 @@ tool-options = { $name } options
 pen = Pen
 # Checkbox in the customiser, and an item of the toolbar's right-click menu: shows each tool's name beside its icon.
 show-tool-labels = Show tool labels
+# Checkbox in the customiser, and an item of the toolbar's right-click menu: draws toolbar icons at a larger size for high-resolution screens.
+large-toolbar-icons = Large icons
 # The command palette's search field, empty.
 search-commands = Search commands
 # The command palette when nothing matches what's typed.
