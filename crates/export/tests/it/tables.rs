@@ -435,3 +435,54 @@ fn single_rule_total_row_stays_in_stream_table() {
     }
     let _ = std::fs::remove_file(&path);
 }
+
+fn two_rule_pdf(first_rule: f32, last: (f32, &str, &str)) -> Vec<u8> {
+    let mut c = format!("30 {first_rule} m 450 {first_rule} l S\n30 621 m 450 621 l S\n");
+    for (y, name, value) in [
+        (700.0, "Metric", "Value"), (678.0, "Price earnings", "42.50"),
+        (656.0, "Price book", "5.20"), (634.0, "Sharpe ratio", "1.25"), last,
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, name);
+        text_at_size(&mut c, 10.0, 390.0, y, value);
+    }
+    page_pdf(&c)
+}
+
+#[test]
+fn internal_rules_keep_the_outer_rows() {
+    let (doc, path) = open_temp("internal-rules", &two_rule_pdf(667.0, (612.0, "Dividend yield", "0.50%")));
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    let mut lines = md.lines().filter(|line| line.starts_with("| ") && !line.starts_with("| ---"));
+    for label in ["Metric", "Price earnings", "Price book", "Sharpe ratio", "Dividend yield"] {
+        assert!(lines.next().unwrap().starts_with(&format!("| {label} |")), "{md}");
+    }
+
+    #[cfg(feature = "xlsx")]
+    for (tables, range) in [(Tables::Auto, "A1:B5"), (Tables::Stream, "A1:B5"), (Tables::Lattice, "A1:B2")] {
+        let opts = Options { format: Format::Xlsx, tables, ..Default::default() };
+        let mut bytes = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut bytes).unwrap();
+        assert_eq!(report.tables.len(), 1);
+        let (sheet, _) = xlsx_parts(&bytes);
+        assert!(sheet.contains(&format!("dimension ref=\"{range}\"")), "{tables:?}: {sheet}");
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn header_underline_does_not_count_as_a_body_divider() {
+    // Same spacing and columns. Only the first rule's position changes the boundary.
+    for (rule, label, in_table) in [(667.0, "Invoice ID", false), (689.0, "Total", true)] {
+        let (doc, path) = open_temp("second-rule", &two_rule_pdf(rule, (606.0, label, "10054")));
+        let opts = Options { tables: Tables::Stream, ..Default::default() };
+        let mut buf = Vec::new();
+        export(&doc, &[0], &opts, None, &CancelToken::new(), &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert!(md.contains("| Sharpe ratio | 1.25 |") && md.contains(label), "{md}");
+        assert_eq!(md.contains(&format!("| {label} | 10054 |")), in_table, "{md}");
+        let _ = std::fs::remove_file(path);
+    }
+}

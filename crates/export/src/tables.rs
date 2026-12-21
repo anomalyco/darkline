@@ -706,16 +706,24 @@ fn one_header(mut rows: Vec<Vec<String>>, header_rows: usize) -> Vec<Vec<String>
 
 /// Page-level bounds passed into table scans.
 struct Scan<'a> {
+    auto: bool,
     page_w: f32,
     cancel: &'a CancelToken,
     scan_ops: &'a mut usize,
 }
 
+struct Aligned {
+    excluded: Vec<bool>,
+    used: Vec<bool>,
+    tables: Vec<Found>,
+}
+
 /// Tables between horizontal rules of one width (booktabs' top, middle and bottom rules).
-fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut [bool], out: &mut Vec<Found>, scan: &mut Scan<'_>) -> Result<()> {
+fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut [bool], out: &mut Vec<Found>, scan: &mut Scan<'_>) -> Result<Option<Aligned>> {
     let mut free: Vec<Seg> = hs.iter().zip(h_used).filter(|(s, u)| !**u && s.b - s.a >= 60.0).map(|(s, _)| *s).collect();
     free.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut taken = vec![false; free.len()];
+    let mut aligned = None;
     for i in 0..free.len() {
         if taken[i] {
             continue;
@@ -858,6 +866,30 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             }
             continue;
         }
+        // Two rules may enclose only the middle of a table. Prefer the longer aligned
+        // table only when it preserves every enclosed row and continues on both sides.
+        if scan.auto && run.len() == 2 && !captioned && filled == grid_rows.len()
+            && words.len() >= mine.len() + 2 * cols.len()
+        {
+            let candidates = aligned.get_or_insert_with(|| {
+                let excluded: Vec<bool> = words.iter().map(|w| used[w.idx] || code.get(w.line).copied().unwrap_or(false)).collect();
+                let mut tables = Vec::new();
+                let mut claimed = excluded.clone();
+                stream(hs, words, &mut claimed, &mut tables);
+                *scan.scan_ops = scan.scan_ops.saturating_add(words.len());
+                Aligned { excluded, used: claimed, tables }
+            });
+            if candidates.tables.iter().any(|t| {
+                t.bbox.y0 < top && t.bbox.y1 > bottom && t.bbox.x0 >= region.x0 && t.bbox.x1 <= region.x1
+                    && t.rows.len() >= grid_rows.len() + 2
+                    && t.rows[1..t.rows.len() - 1].windows(grid_rows.len()).any(|window| window == grid_rows)
+            }) {
+                for &j in &run {
+                    taken[j] = true;
+                }
+                continue;
+            }
+        }
         // A label centred down a band of rows between two rules (attention's "(A)" beside its four)
         // is the band's: its first row's, where its group starts.
         let mut grid_rows = grid_rows;
@@ -943,7 +975,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         spans.extend(across.iter().map(|&(r, c, n)| CellSpan { row: r - flat, col: c, rows: 1, cols: n }));
         out.push(Found { bbox: region, rows: grid_rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans, widths: Vec::new(), chars: Vec::new() });
     }
-    Ok(())
+    Ok(aligned)
 }
 
 /// A header row's columns: one from each phrase's start (words closer than half their height
@@ -1037,7 +1069,7 @@ fn run_on<'a>(cols: &[(f32, f32)], region: &Rect, end: Option<f32>, hs: &[Seg], 
 }
 
 /// Borderless tables: three rows or more that split into short cells at the same places.
-fn stream(tp: &TextPage, hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
+fn stream(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>) {
     let free: Vec<&Word> = words.iter().enumerate().filter(|(k, _)| !used[*k]).map(|(_, w)| w).collect();
     if free.is_empty() {
         return;
@@ -1090,6 +1122,7 @@ fn stream(tp: &TextPage, hs: &[Seg], words: &[Word], used: &mut [bool], out: &mu
         let mut starts: Vec<f32> = cells[i][1..].iter().take(32).map(|c| c.0).collect();
         let mut col_spans: Vec<(f32, f32)> = cells[i].iter().take(32).map(|c| (c.0, c.1)).collect();
         let col_matches = |s: &(f32, f32), x0: f32, x1: f32| (x0 <= s.1 + 0.5 * gap && x1 >= s.0 - 0.5 * gap) || (x0 - s.0).abs() < gap * 1.5;
+        let mut crossed_body_rule = false;
         let mut pitches: Vec<f32> = Vec::new();
         let mut groups: Vec<usize> = Vec::new();
         let mut wrapped: Vec<usize> = Vec::new();
@@ -1142,15 +1175,19 @@ fn stream(tp: &TextPage, hs: &[Seg], words: &[Word], used: &mut [bool], out: &mu
                     || (cells[i].iter().any(|c| !figure(&c.2))
                         && row_fills_cols(j)
                         && cells[j].iter().any(|c| figure(&c.2))));
+            // Two body rules may enclose the last rows of a section. Allow half a
+            // line of extra spacing across the second rule. A header underline
+            // doesn't count, so a spaced total below the body still belongs.
             let total_rule = j > i + 1
                 && gap_y <= 1.8 * size
-                && ref_pitch.is_none_or(|rp| pitch <= rp * 1.8)
+                && ref_pitch.is_none_or(|rp| pitch <= rp * 1.8 && (!crossed_body_rule || pitch <= rp + 0.5 * size))
                 && row_fills_cols(j)
                 && cells[j].iter().any(|c| figure(&c.2));
             let big_gap = gap_y > 3.5 * size || ref_pitch.is_some_and(|rp| gap_y > 2.5 * size && pitch > rp * 2.5);
             if (has_rule && !header_rule && !total_rule) || big_gap {
                 break;
             }
+            crossed_body_rule |= has_rule && !header_rule;
             if tabular(&cells[j]) {
                 for c in &cells[j][1..] {
                     if starts.len() < 32 && !starts.iter().any(|&s| (s - c.0).abs() < 0.25 * gap) {
@@ -1400,7 +1437,6 @@ fn stream(tp: &TextPage, hs: &[Seg], words: &[Word], used: &mut [bool], out: &mu
                 for w in &mine {
                     used[w.idx] = true;
                 }
-                let _ = tp;
                 // The header's cells' extents, each by the column nearest it.
                 let mut extent: Vec<Option<(f32, f32)>> = vec![None; anchors.len()];
                 for (x, x1, _) in &cells[keyed[0]] {
@@ -1532,6 +1568,7 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
     let words = words(tp);
     let mut used = vec![false; words.len()];
     let mut out = Vec::new();
+    let mut aligned = None;
     let hs = if !rules.is_empty() {
         let boxes = checkboxes(rules, cancel, scan_ops)?;
         // Drop non-finite rule rectangles before clustering/merging (T14-001/T14-002 guard).
@@ -1541,7 +1578,7 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
             let vs = merge(rules.iter().filter(|r| r.width() < r.height()).map(|r| Seg { at: (r.x0 + r.x1) / 2.0, a: r.y0, b: r.y1 }).collect());
             let h_used = lattice(&hs, &vs, &words, &mut used, &mut out, cancel, scan_ops)?;
             ruled_heads(&hs, &words, &mut used, &mut out);
-            hybrid(&hs, &h_used, &words, code, &mut used, &mut out, &mut Scan { page_w: tp.size.w, cancel, scan_ops })?;
+            aligned = hybrid(&hs, &h_used, &words, code, &mut used, &mut out, &mut Scan { auto: mode == Tables::Auto, page_w: tp.size.w, cancel, scan_ops })?;
         }
         hs
     } else {
@@ -1555,8 +1592,14 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
                 code_words[k] = true;
             }
         }
-        stream(tp, &hs, &words, &mut used, &mut out);
-        *scan_ops = scan_ops.saturating_add(words.len());
+        // The probe already ran the alignment pass unless a later ruled table took words.
+        if let Some(probe) = aligned.filter(|p| p.excluded == used) {
+            used = probe.used;
+            out.extend(probe.tables);
+        } else {
+            stream(&hs, &words, &mut used, &mut out);
+            *scan_ops = scan_ops.saturating_add(words.len());
+        }
     }
     // Each word a cell holds, by the table whose box holds it: every character in one cell or in
     // the flow, never both (a line across a table's edge gave its words to the cells and stayed a
