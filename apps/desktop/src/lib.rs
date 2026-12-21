@@ -228,7 +228,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     settings::screen(s, k, cx.layout_with("root", |r| (r[2], r[3])).unwrap_or_default(), &mut layer);
     // Under every dialog: the offer to be the PDF reader (default_app.rs).
     layer.extend(default_app::toast(s, k, cx.layout_with("root", |r| r[2])));
-    layer.extend(edit::text_edit::toast(s, k, cx.layout_with("root", |r| r[2])));
     layer.extend(agents::view::offer(s, k, cx.layout_with("root", |r| r[2])));
     let width = cx.layout_with("root", |r| r[2]);
     layer.extend(updater::view::toast(s, k, width).or_else(|| whats_new::toast(s, k, width)));
@@ -369,6 +368,10 @@ pub fn run() {
     // window's, so it costs a launch one look at the arguments.
     if std::env::args_os().nth(1).is_some_and(|a| a == "--mcp") {
         std::process::exit(agents::local::bridge());
+    }
+    #[cfg(windows)]
+    if !boot::primary() {
+        return;
     }
     reader_core::memtag::set(reader_core::memtag::Tag::Ui);
     launch::start();
@@ -513,7 +516,7 @@ pub fn run() {
     let app = if cfg!(target_os = "macos") { menu::items(None).into_iter().fold(app, rune::App::menu_item) } else { app };
     // Minimised, the working set goes back to Windows (rest.rs).
     #[cfg(windows)]
-    let app = app.on_visibility(rest::on_visibility);
+    let app = app.on_visibility(rest::on_visibility).on_open_args(boot::open_args);
     // To put the user's changed shortcuts in the menu bar (`menu::refresh`).
     menu::set_handle(app.handle());
     app.run();

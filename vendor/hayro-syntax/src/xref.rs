@@ -1441,7 +1441,7 @@ fn get_decryptor(
             vec![]
         };
 
-        get(&encryption_dict, &id, password)
+        get(trailer_dict, &encryption_dict, &id, password)
             .map(|d| (d, crate::crypto::permissions(&encryption_dict)))
             .map_err(XRefError::Encryption)
     } else if !repaired

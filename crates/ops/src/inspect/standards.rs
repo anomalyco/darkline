@@ -145,6 +145,21 @@ pub struct StandardsReport {
 struct Mc {
     artifact: bool,
     mcid: Option<i32>,
+    lang: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ContentStream {
+    Page(usize),
+    Form(ObjectIdentifier),
+}
+
+/// One MCID can contain several text runs with different marked-content languages.
+/// Graphics alone need no language. A Link can label several annotations with its text.
+struct ContentItem {
+    lang: bool,
+    link: Option<ObjectIdentifier>,
+    text_covered: Option<bool>,
 }
 
 enum ParentTreeEntry {
@@ -166,14 +181,14 @@ struct Walked {
     table_bad_pages: Vec<usize>,
     lists_total: usize,
     list_issues: Vec<CheckInstance>,
-    mcid_refs: HashSet<(usize, i32)>,
+    mcid_refs: HashMap<(ContentStream, i32), ContentItem>,
     mcid_owners: HashMap<(usize, i32), HashSet<ObjectIdentifier>>,
-    stm_mcid_refs: HashSet<(ObjectIdentifier, i32)>,
     stm_mcid_owners: HashMap<(ObjectIdentifier, i32), HashSet<ObjectIdentifier>>,
     heading_mcids: HashMap<(usize, i32), Vec<usize>>,
     linked_objs: HashSet<ObjectIdentifier>,
     objr_owners: HashMap<ObjectIdentifier, HashSet<ObjectIdentifier>>,
     link_alt_objs: HashSet<ObjectIdentifier>,
+    link_owners: HashMap<ObjectIdentifier, ObjectIdentifier>,
     form_alt_objs: HashSet<ObjectIdentifier>,
     lang_elems: usize,
     lang_covered: usize,
@@ -185,6 +200,7 @@ struct ElemFrame {
     role: String,
     has_alt: bool,
     has_nonempty_alt: bool,
+    own_lang: bool,
 }
 
 struct Walker<'a, 'p> {
@@ -215,8 +231,18 @@ impl<'a, 'p> Walker<'a, 'p> {
         self.elem_stack.last().and_then(|f| f.id)
     }
 
-    fn record_page_mcid(&mut self, pg: usize, m: i32) {
-        self.out.mcid_refs.insert((pg, m));
+    fn enclosing_link(&self) -> Option<ObjectIdentifier> {
+        self.elem_stack.iter().rev().find(|f| f.role == "Link")
+            .or_else(|| self.elem_stack.iter().rev().find(|f| f.role == "Reference"))?.id
+    }
+
+    fn record_mcid(&mut self, stream: ContentStream, m: i32, lang: bool) {
+        let item = ContentItem { lang, link: self.enclosing_link(), text_covered: None };
+        self.out.mcid_refs.insert((stream, m), item);
+    }
+
+    fn record_page_mcid(&mut self, pg: usize, m: i32, lang: bool) {
+        self.record_mcid(ContentStream::Page(pg), m, lang);
         if let Some(eid) = self.current_elem_id() {
             self.out.mcid_owners.entry((pg, m)).or_default().insert(eid);
         }
@@ -272,7 +298,7 @@ impl<'a, 'p> Walker<'a, 'p> {
         match k {
             Object::Number(n) => {
                 if let Some(pg) = page {
-                    self.record_page_mcid(pg, n.as_i64() as i32);
+                    self.record_page_mcid(pg, n.as_i64() as i32, lang);
                 }
             }
             Object::Dict(d) => {
@@ -285,7 +311,7 @@ impl<'a, 'p> Walker<'a, 'p> {
                     if let Some(m) = d.get::<i32>(b"MCID") {
                         if let Some(stm_ref) = d.get_ref(b"Stm") {
                             let stm_id = ObjectIdentifier::from(stm_ref);
-                            self.out.stm_mcid_refs.insert((stm_id, m));
+                            self.record_mcid(ContentStream::Form(stm_id), m, lang);
                             if let Some(eid) = self.current_elem_id() {
                                 self.out
                                     .stm_mcid_owners
@@ -299,7 +325,7 @@ impl<'a, 'p> Walker<'a, 'p> {
                                 .and_then(|r| self.pages.get(&ObjectIdentifier::from(r)).copied())
                                 .or(page);
                             if let Some(pg) = pg {
-                                self.record_page_mcid(pg, m);
+                                self.record_page_mcid(pg, m, lang);
                             }
                         }
                     }
@@ -312,6 +338,16 @@ impl<'a, 'p> Walker<'a, 'p> {
                         .or_else(|| d.get::<Dict<'_>>(b"Obj").and_then(|od| od.obj_id()));
                     if let Some(oid) = obj_id {
                         self.out.linked_objs.insert(oid);
+                        if let Some(link) = self.enclosing_link() {
+                            self.out.link_owners.insert(oid, link);
+                        }
+                        // Annotation descriptions and form labels are text too (UA-1 7.2).
+                        if let Some(obj) = d.get::<Dict<'_>>(b"Obj")
+                            && (text(&obj, b"Contents").is_some() || text(&obj, b"TU").is_some())
+                        {
+                            self.out.lang_elems += 1;
+                            self.out.lang_covered += usize::from(self.elem_stack.last().is_some_and(|f| f.own_lang));
+                        }
                         if let Some(eid) = self.current_elem_id() {
                             self.out.objr_owners.entry(oid).or_default().insert(eid);
                         }
@@ -389,10 +425,6 @@ impl<'a, 'p> Walker<'a, 'p> {
         let elem_lang_ok = lang_tag(&elem)
             .is_some_and(|l| validate_rfc3066(&l));
         let lang = inherited_lang || elem_lang_ok;
-        self.out.lang_elems += 1;
-        if lang {
-            self.out.lang_covered += 1;
-        }
 
         let role_bytes = elem
             .get::<Name<'_>>(b"S")
@@ -407,6 +439,10 @@ impl<'a, 'p> Walker<'a, 'p> {
         let has_nonempty_alt = text(&elem, b"Alt").is_some_and(|t| !t.trim().is_empty());
         let has_alt = has_nonempty_alt
             || text(&elem, b"ActualText").is_some_and(|t| !t.trim().is_empty());
+        if has_alt || text(&elem, b"E").is_some_and(|t| !t.trim().is_empty()) {
+            self.out.lang_elems += 1;
+            self.out.lang_covered += usize::from(lang);
+        }
 
         let parent_role = self.elem_stack.last().map(|f| f.role.as_str());
 
@@ -519,6 +555,7 @@ impl<'a, 'p> Walker<'a, 'p> {
             role,
             has_alt,
             has_nonempty_alt,
+            own_lang: elem_lang_ok,
         });
 
         if let Some(child) = elem.get_raw::<Object<'a>>(b"K") {
@@ -868,15 +905,23 @@ fn layout_bbox(elem: &Dict<'_>) -> Option<[f32; 4]> {
     }
 }
 
-fn mcid_from_properties(props: &Dict<'_>, obj: &Object<'_>) -> Option<i32> {
+fn marked_properties<'a>(props: &Dict<'a>, obj: &Object<'a>) -> Option<Dict<'a>> {
     match obj {
-        Object::Dict(d) => d.get::<i32>(b"MCID"),
-        Object::Name(n) => {
-            let key: &[u8] = n.as_ref();
-            props
-                .get::<Dict<'_>>(key)
-                .and_then(|d| d.get::<i32>(b"MCID"))
-        }
+        Object::Dict(d) => Some(d.clone()),
+        Object::Name(n) => props.get::<Dict<'_>>(n.as_ref()),
+        _ => None,
+    }
+}
+
+// PDF/UA-2 8.2.5.20: annotations for a single Link must agree on the target.
+fn structure_target(d: &Dict<'_>) -> Option<ObjectIdentifier> {
+    let action = d.get::<Dict<'_>>(b"A");
+    let dest = d.get::<Array<'_>>(b"SD")
+        .or_else(|| action.as_ref()?.get::<Array<'_>>(b"SD"))
+        .or_else(|| d.get::<Array<'_>>(b"Dest"))
+        .or_else(|| action.as_ref()?.get::<Array<'_>>(b"D"))?;
+    match dest.raw_iter().next()? {
+        MaybeRef::Ref(r) => Some(r.into()),
         _ => None,
     }
 }
@@ -1219,6 +1264,8 @@ struct FormDrawnMcids {
 
 struct StreamScanCtx<'a> {
     page_index: usize,
+    items: &'a mut HashMap<(ContentStream, i32), ContentItem>,
+    text_links: &'a mut HashSet<ObjectIdentifier>,
     page_untagged_text: usize,
     page_untagged_art: usize,
     drawn_mcids: BTreeSet<i32>,
@@ -1264,18 +1311,22 @@ fn scan_content_ops<'a>(
                 stack.push(Mc {
                     artifact,
                     mcid: None,
+                    lang: stack.last().is_some_and(|mc| mc.lang),
                 });
             }
             TypedInstruction::BeginMarkedContentWithProperties(b) => {
                 let artifact = b.0.as_ref() == b"Artifact".as_slice();
-                let mcid = mcid_from_properties(props, b.1);
+                let properties = marked_properties(props, b.1);
+                let mcid = properties.as_ref().and_then(|d| d.get::<i32>(b"MCID"));
+                let lang = stack.last().is_some_and(|mc| mc.lang)
+                    || properties.as_ref().and_then(lang_tag).is_some_and(|l| validate_rfc3066(&l));
                 if artifact {
                     artifact_depth += 1;
                 }
                 if let Some(m) = mcid {
                     mcid_stack.push(m);
                 }
-                stack.push(Mc { artifact, mcid });
+                stack.push(Mc { artifact, mcid, lang });
             }
             TypedInstruction::EndMarkedContent(_) => {
                 if let Some(mc) = stack.pop() {
@@ -1291,9 +1342,10 @@ fn scan_content_ops<'a>(
                 handle_text_show(
                     artifact_depth > 0,
                     mcid_stack.last().copied(),
-                    scope.stm_id,
-                    scope.stm_struct_parents,
+                    scope,
+                    stack.last().is_some_and(|mc| mc.lang),
                     ctx,
+                    || has_glyphs(s.0.as_bytes()),
                     || decode_content_string(s.0.as_bytes()),
                 );
             }
@@ -1301,9 +1353,10 @@ fn scan_content_ops<'a>(
                 handle_text_show(
                     artifact_depth > 0,
                     mcid_stack.last().copied(),
-                    scope.stm_id,
-                    scope.stm_struct_parents,
+                    scope,
+                    stack.last().is_some_and(|mc| mc.lang),
                     ctx,
+                    || has_glyphs(s.0.as_bytes()),
                     || {
                         let mut piece = decode_content_string(s.0.as_bytes());
                         if !piece.is_empty() {
@@ -1317,9 +1370,10 @@ fn scan_content_ops<'a>(
                 handle_text_show(
                     artifact_depth > 0,
                     mcid_stack.last().copied(),
-                    scope.stm_id,
-                    scope.stm_struct_parents,
+                    scope,
+                    stack.last().is_some_and(|mc| mc.lang),
                     ctx,
+                    || has_glyphs(s.2.as_bytes()),
                     || decode_content_string(s.2.as_bytes()),
                 );
             }
@@ -1327,9 +1381,10 @@ fn scan_content_ops<'a>(
                 handle_text_show(
                     artifact_depth > 0,
                     mcid_stack.last().copied(),
-                    scope.stm_id,
-                    scope.stm_struct_parents,
+                    scope,
+                    stack.last().is_some_and(|mc| mc.lang),
                     ctx,
+                    || arr.0.iter::<Object<'_>>().any(|o| matches!(o, Object::String(s) if has_glyphs(s.as_bytes()))),
                     || {
                         let mut buf = String::new();
                         for item in arr.0.iter::<Object<'_>>() {
@@ -1457,20 +1512,34 @@ fn record_drawn_mcid(
     }
 }
 
+// Text operands contain font codes, not necessarily PDF text strings. A CID
+// such as <0001> can paint a glyph even when the heading decoder drops it.
+fn has_glyphs(bytes: &[u8]) -> bool {
+    bytes.iter().any(|b| !b.is_ascii_whitespace())
+}
+
 fn handle_text_show(
     in_artifact: bool,
     active_mcid: Option<i32>,
-    stm_id: Option<ObjectIdentifier>,
-    stm_struct_parents: Option<i64>,
+    scope: StreamScope,
+    marked_lang: bool,
     ctx: &mut StreamScanCtx<'_>,
+    has_text: impl FnOnce() -> bool,
     extract: impl FnOnce() -> String,
 ) {
     let active_mcid = if in_artifact { None } else { active_mcid };
     if !in_artifact && active_mcid.is_none() {
         ctx.page_untagged_text += 1;
     } else if let Some(m) = active_mcid {
-        record_drawn_mcid(stm_id, stm_struct_parents, m, ctx);
-        if stm_id.is_none()
+        record_drawn_mcid(scope.stm_id, scope.stm_struct_parents, m, ctx);
+        let stream = scope.stm_id.map_or(ContentStream::Page(ctx.page_index), ContentStream::Form);
+        if let Some(item) = ctx.items.get_mut(&(stream, m)) && has_text() {
+            *item.text_covered.get_or_insert(true) &= item.lang || marked_lang;
+            if let Some(link) = item.link {
+                ctx.text_links.insert(link);
+            }
+        }
+        if scope.stm_id.is_none()
             && let Some(h_indices) = ctx.heading_mcids.get(&(ctx.page_index, m))
         {
             let piece = extract();
@@ -1515,6 +1584,7 @@ impl Inspector {
             .as_deref()
             .and_then(|s| xmp_pdfa(s).or_else(|| super::pdfa_claim(s.as_bytes())));
         let pdfua = xmp_str.as_deref().and_then(xmp_pdfua);
+        let is_pdfua2 = pdfua.as_deref() == Some("PDF/UA-2");
         let xmp_title = xmp_str.as_deref().and_then(xmp_dc_title);
         let pdf_version = pdf_version_str(pdf.version()).to_string();
 
@@ -1588,16 +1658,6 @@ impl Inspector {
             return Ok(None);
         }
 
-        let lang_coverage_pct = if catalog_lang_valid {
-            100
-        } else if walked.lang_elems > 0 {
-            (walked.lang_covered.min(walked.lang_elems) * 100)
-                .checked_div(walked.lang_elems)
-                .unwrap_or(0) as u8
-        } else {
-            0
-        };
-
         let all_pages: Vec<usize> = (0..page_count).collect();
         let fonts = self.fonts(&all_pages);
         if cancel.is_cancelled() {
@@ -1630,6 +1690,9 @@ impl Inspector {
         let mut any_drawn_mcids = false;
         let mut heading_text_bufs: HashMap<usize, String> = HashMap::new();
 
+        let mut text_links = HashSet::new();
+        let mut link_targets = HashMap::new();
+        let mut link_candidates = Vec::new();
         let mut links_total = 0usize;
         let mut links_missing_desc = 0usize;
         let mut links_missing_desc_uri = 0usize;
@@ -1667,6 +1730,8 @@ impl Inspector {
             let resources = page.resources();
             let mut scan_ctx = StreamScanCtx {
                 page_index,
+                items: &mut walked.mcid_refs,
+                text_links: &mut text_links,
                 page_untagged_text: 0,
                 page_untagged_art: 0,
                 drawn_mcids: BTreeSet::new(),
@@ -1706,7 +1771,7 @@ impl Inspector {
             if !scan_ctx.drawn_mcids.is_empty() {
                 any_drawn_mcids = true;
                 for &mcid in &scan_ctx.drawn_mcids {
-                    if !walked.mcid_refs.contains(&(page_index, mcid)) {
+                    if !scan_ctx.items.contains_key(&(ContentStream::Page(page_index), mcid)) {
                         orphan_mcid_count += 1;
                         orphans.push((page_no, mcid));
                     }
@@ -1775,8 +1840,8 @@ impl Inspector {
                 }
                 any_drawn_mcids = true;
                 for &mcid in mcids {
-                    if !walked.stm_mcid_refs.contains(&(*stm_id, mcid))
-                        && !walked.mcid_refs.contains(&(page_index, mcid))
+                    if !scan_ctx.items.contains_key(&(ContentStream::Form(*stm_id), mcid))
+                        && !scan_ctx.items.contains_key(&(ContentStream::Page(page_index), mcid))
                     {
                         orphan_mcid_count += 1;
                         orphans.push((page_no, mcid));
@@ -1880,8 +1945,20 @@ impl Inspector {
                                 .is_some_and(|s| !s.trim().is_empty());
                             let has_struct_alt =
                                 id.is_some_and(|oid| walked.link_alt_objs.contains(&oid));
+                            let link = id.and_then(|oid| walked.link_owners.get(&oid).copied());
+                            if is_pdfua2 && let Some(link) = link
+                                && let Some(target) = structure_target(&d)
+                                && *link_targets.entry(link).or_insert(target) != target
+                            {
+                                link_unlinked_inst.push(CheckInstance {
+                                    page: page_no,
+                                    label: id_str(link),
+                                    detail: Some("Annotations in one Link have different destinations".into()),
+                                    bbox: None,
+                                    elem_ref: Some(id_str(link)),
+                                });
+                            }
                             if !has_contents && !has_struct_alt {
-                                links_missing_desc += 1;
                                 let has_uri = d
                                     .get::<Dict<'_>>(b"A")
                                     .is_some_and(|a| {
@@ -1890,16 +1967,7 @@ impl Inspector {
                                                 .or_else(|| name(&a, b"URI"))
                                                 .is_some_and(|u| !u.trim().is_empty())
                                     });
-                                if has_uri {
-                                    links_missing_desc_uri += 1;
-                                }
-                                link_missing_desc_inst.push(CheckInstance {
-                                    page: page_no,
-                                    label: id.map(id_str).unwrap_or_else(|| "Link".into()),
-                                    detail: Some("Missing description".into()),
-                                    bbox: None,
-                                    elem_ref: id.map(id_str),
-                                });
+                                link_candidates.push((page_no, id, link, has_uri));
                             }
                             if !linked {
                                 links_unlinked += 1;
@@ -1956,6 +2024,35 @@ impl Inspector {
                 }
             }
         }
+
+        // A Link can span pages, so wait until all its text has been seen.
+        for (page, id, link, has_uri) in link_candidates {
+            if is_pdfua2 && link.is_some_and(|l| text_links.contains(&l)) {
+                continue;
+            }
+            links_missing_desc += 1;
+            links_missing_desc_uri += usize::from(has_uri);
+            link_missing_desc_inst.push(CheckInstance {
+                page,
+                label: id.map(id_str).unwrap_or_else(|| "Link".into()),
+                detail: Some("Missing description".into()),
+                bbox: None,
+                elem_ref: id.map(id_str),
+            });
+        }
+        for covered in walked.mcid_refs.values().filter_map(|item| item.text_covered) {
+            walked.lang_elems += 1;
+            walked.lang_covered += usize::from(covered);
+        }
+        let lang_coverage_pct = if catalog_lang_valid {
+            100
+        } else if walked.lang_elems > 0 {
+            (walked.lang_covered.min(walked.lang_elems) * 100)
+                .checked_div(walked.lang_elems)
+                .unwrap_or(0) as u8
+        } else {
+            0
+        };
 
         // Fill heading text collected from MCIDs when the heading dict had no /ActualText /Alt /T.
         for (idx, buf) in heading_text_bufs {
@@ -2125,7 +2222,6 @@ impl Inspector {
             instances,
         };
 
-        let is_pdfua2 = pdfua.as_deref() == Some("PDF/UA-2");
         let mut checks: Vec<StandardCheck> = Vec::new();
 
         // Claims: information only, never a pass.
@@ -2249,7 +2345,7 @@ impl Inspector {
         let lang_value = match catalog_lang.as_deref() {
             Some(l) if catalog_lang_valid => l.to_string(),
             Some(l) => format!("Invalid tag: {l}"),
-            None => format!("{lang_coverage_pct}% of structure elements"),
+            None => format!("{lang_coverage_pct}% of text items"),
         };
         checks.push(mk(
             "document-language",
@@ -2601,7 +2697,7 @@ impl Inspector {
             "links-description",
             CheckSection::Structure,
             "Links have a description",
-            "PDF/UA-1 7.18.5",
+            if is_pdfua2 { "PDF/UA-2 8.2.5.20" } else { "PDF/UA-1 7.18.5" },
             link_desc_status,
             if links_total == 0 {
                 "No links".into()
@@ -2617,7 +2713,7 @@ impl Inspector {
         ));
         let link_struct_status = if links_total == 0 {
             CheckStatus::NotApplicable
-        } else if links_unlinked > 0 {
+        } else if !link_unlinked_inst.is_empty() {
             CheckStatus::Fail
         } else {
             CheckStatus::Pass
@@ -2625,11 +2721,13 @@ impl Inspector {
         checks.push(mk(
             "links-structure",
             CheckSection::Structure,
-            "Links are in the structure tree",
-            "PDF/UA-1 7.18.5",
+            if is_pdfua2 { "Links are tagged with consistent destinations" } else { "Links are in the structure tree" },
+            if is_pdfua2 { "PDF/UA-2 8.2.5.20" } else { "PDF/UA-1 7.18.5" },
             link_struct_status,
             if links_total == 0 {
                 "No links".into()
+            } else if link_unlinked_inst.len() > links_unlinked {
+                format!("{} link structure issues", link_unlinked_inst.len())
             } else {
                 format!(
                     "{} of {} links not in structure",
