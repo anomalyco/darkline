@@ -44,13 +44,9 @@ pub struct State {
     pub removes_data: Vec<String>,
     /// The outline was replaced (`Op::SetOutline`): source 0's is the document's whole outline.
     pub outline_set: bool,
-    /// Page text was changed (`Op::EditText`, `Op::EditBlock`): saved by rewriting, so the text
-    /// replaced is gone from the file, but a signed document's appended to (its signatures kept,
-    /// the text replaced recoverable, as the save report warns).
+    /// Rewrite by default so replaced page text is no longer recoverable.
     pub text_changed: bool,
-    /// An image was replaced or removed (`Op::ReplacePageImage`, `Op::RemovePageImage`,
-    /// `Op::RemoveImage`): saved by rewriting like page text, so the old image's bytes are gone
-    /// from the file; a signed document is appended to instead, as its signatures stay valid.
+    /// Likewise for replaced or removed images.
     pub images_changed: bool,
 }
 
@@ -134,7 +130,7 @@ pub struct SaveReport {
     pub bytes: u64,
     /// Objects written.
     pub objects: usize,
-    /// Signature fields with a value (an incremental save keeps them valid; a rewrite doesn't).
+    /// Signatures detected in the input. This is not a validity or trust check.
     pub signatures: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duplicates_merged: Option<usize>,
@@ -246,6 +242,13 @@ enum Prepared<'a> {
     Plain(Obj),
     Stream(Dict, StreamBuf<'a>, Option<u16>),
     Missing,
+}
+
+#[derive(Default)]
+struct Signatures {
+    fields: usize,
+    signed: bool,
+    append_only: bool,
 }
 
 impl EditDoc {
@@ -746,13 +749,41 @@ impl EditDoc {
         }
     }
 
+    /// A certification may be present even in a document with no form fields.
+    pub fn has_doc_mdp(doc: &reader_core::Document) -> bool {
+        use hayro_interpret::hayro_syntax::object::{Dict, String as PdfString};
+        let Some(pdf) = doc.engine_pdf() else { return false };
+        let xref = pdf.xref();
+        xref.get::<Dict<'_>>(xref.root_id())
+            .and_then(|cat| cat.get::<Dict<'_>>(b"Perms"))
+            .and_then(|perms| perms.get::<Dict<'_>>(b"DocMDP"))
+            .is_some_and(|sig| sig.get::<PdfString<'_>>(b"Contents")
+                .map_or_else(|| sig.contains_key(b"ByteRange"), |v| v.as_bytes().iter().any(|&b| b != 0)))
+    }
+
     /// Signatures: signature fields that carry a value (their type their own or inherited from a
     /// parent), and a certification (/Perms /DocMDP) whose signature isn't one of those.
     pub fn signatures(&self) -> usize {
-        let Some(cat) = self.catalog() else { return 0 };
-        let mut n = 0;
+        self.signature_info().fields
+    }
+
+    /// A signature field can already hold a placeholder before signing.
+    pub fn is_signed(&self) -> bool {
+        self.signature_info().signed
+    }
+
+    fn signature_info(&self) -> Signatures {
+        // A reserved, zero-filled /Contents is not a digital signature, whether
+        // referenced by a field or by /Perms. Keep AppendOnly separate from presence.
+        let populated = |value: &Dict| match self.dget(value, b"Contents") {
+            Some(Obj::Str(bytes)) => bytes.iter().any(|&b| b != 0),
+            _ => value.has(b"ByteRange"),
+        };
+        let mut info = Signatures::default();
+        let Some(cat) = self.catalog() else { return info };
         let mut values: HashSet<Ref> = HashSet::new();
         if let Some(Obj::Dict(af)) = self.dget(&cat, b"AcroForm") {
+            info.append_only = matches!(self.dget(&af, b"SigFlags"), Some(Obj::Int(flags)) if flags & 2 != 0);
             let mut stack: Vec<(Obj, bool)> = self.dget(&af, b"Fields").and_then(|f| f.as_array().cloned()).unwrap_or_default().into_iter().map(|f| (f, false)).collect();
             let mut seen = HashSet::new();
             while let Some((f, parent_sig)) = stack.pop() {
@@ -769,8 +800,9 @@ impl EditDoc {
                     Some(ft) => ft == b"Sig",
                     None => parent_sig,
                 };
-                if sig && d.has(b"V") {
-                    n += 1;
+                if sig && let Some(Obj::Dict(value)) = self.dget(&d, b"V") {
+                    info.fields += 1;
+                    info.signed |= populated(&value);
                     if let Some(Obj::Ref(v)) = d.get(b"V") {
                         values.insert(*v);
                     }
@@ -784,9 +816,10 @@ impl EditDoc {
             && let Some(mdp) = perms.get(b"DocMDP")
             && !matches!(mdp, Obj::Ref(r) if values.contains(r))
         {
-            n += 1;
+            info.fields += 1;
+            info.signed |= self.resolve(mdp).as_dict().is_some_and(populated);
         }
-        n
+        info
     }
 
     // ---- Saving ----
@@ -802,8 +835,58 @@ impl EditDoc {
         }
     }
 
+    /// A certification's permissions are advisory, not verification. Only allow known
+    /// form fills and annotation changes at their respective DocMDP levels. Page content
+    /// changes aren't permitted at any level, even if the signed bytes survive an append.
+    fn permitted_update(&self) -> bool {
+        fn permitted(op: &Op, level: u8) -> bool {
+            match op {
+                Op::SetFields { .. } => level >= 2,
+                Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::AddStamp { .. }
+                | Op::TurnStamp { .. } | Op::StampOpacity { .. } | Op::SetAnnotRect { .. }
+                | Op::AddSignature { .. } => level == 3,
+                Op::Group(ops) => ops.iter().all(|op| permitted(op, level)),
+                _ => false,
+            }
+        }
+        if self.unrecorded || self.st.text_changed || self.st.images_changed {
+            return false;
+        }
+        if self.history.is_empty() {
+            return self.st.objs.is_empty();
+        }
+        crate::edit::forms::certification(self)
+            .is_some_and(|level| self.history.iter().all(|op| permitted(op, level)))
+    }
+
+    // Check the input, even if the edit removed signature fields from the overlay.
+    fn input_signatures(&self) -> Signatures {
+        self.sources.first().map(|s| Self::open(s.clone()).signature_info()).unwrap_or_default()
+    }
+
+    /// Does saving the current edits require a separate copy to protect a signed original?
+    pub fn requires_signed_copy(&self) -> bool {
+        let info = self.input_signatures();
+        info.signed && !self.decide(&SaveOptions::default(), &info).0
+    }
+
+    fn save_plan(&self, o: &SaveOptions, replaces_original: impl FnOnce() -> bool) -> Result<(bool, SaveReport)> {
+        let info = self.input_signatures();
+        let (incremental, mut reason) = self.decide(o, &info);
+        if info.signed && !incremental {
+            reason.push_str("; rewriting invalidates existing digital signatures");
+            if replaces_original() {
+                return Err(Error::new(ErrorKind::Unsupported, format!("{reason}: save a separate copy")));
+            }
+        }
+        if matches!(o.mode, SaveMode::Incremental) && !incremental {
+            return Err(Error::new(ErrorKind::Unsupported, format!("can't append an update: {reason}")));
+        }
+        Ok((incremental, SaveReport { reason, signatures: info.fields, ..Default::default() }))
+    }
+
     /// Decide incremental or rewrite, and why.
-    fn decide(&self, o: &SaveOptions) -> (bool, String) {
+    fn decide(&self, o: &SaveOptions, info: &Signatures) -> (bool, String) {
         if o.linearize {
             return (false, "linearized".into());
         }
@@ -834,31 +917,28 @@ impl EditDoc {
         if base.trailer.startxref.is_none() {
             return (false, "the file's cross-reference data is damaged, so nothing can be appended to it".into());
         }
+        if info.signed && !self.permitted_update() {
+            return (false, "the edits are not known to be permitted by the signature".into());
+        }
         match o.mode {
             SaveMode::Rewrite => return (false, "a rewrite was asked for".into()),
             SaveMode::Incremental => return (true, "an incremental update was asked for".into()),
             SaveMode::Auto => {}
         }
-        let signed = self.signatures() > 0;
+        if info.signed {
+            return (true, "the signed bytes are retained; signature validity has not been checked".into());
+        }
+        if info.append_only && info.fields > 0 {
+            return (true, "the signature form requests append-only saving".into());
+        }
         if self.st.text_changed {
-            return if signed {
-                (true, "the document is signed: appending keeps the signatures valid (the page text replaced stays in the file)".into())
-            } else {
-                (false, "page text changed: written whole, so the text replaced is gone from the file".into())
-            };
+            return (false, "page text changed: written whole, so the text replaced is gone from the file".into());
         }
         if self.st.images_changed {
-            return if signed {
-                (true, "the document is signed: appending keeps the signatures valid (the image replaced or removed stays in the file)".into())
-            } else {
-                (false, "an image was replaced or removed: written whole, so the old image is gone from the file".into())
-            };
+            return (false, "an image was replaced or removed: written whole, so the old image is gone from the file".into());
         }
-        if o.new_file && !signed {
+        if o.new_file {
             return (false, "a new file (save as): written compactly".into());
-        }
-        if signed {
-            return (true, "the document is signed: appending keeps the signatures valid".into());
         }
         let sections = base.sections();
         let (dead, n) = super::parse::dead_bytes(base.data(), &sections);
@@ -895,12 +975,13 @@ impl EditDoc {
         if in_place && !self.file_fits(path, o.saved_file) {
             return Err(changed(path));
         }
-        let (incremental, reason) = self.decide(o);
-        if matches!(o.mode, SaveMode::Incremental) && !incremental {
-            return Err(Error::new(ErrorKind::Unsupported, format!("can't append an update: {reason}")));
-        }
+        // A different destination can already contain a byte-identical copy.
+        let (incremental, mut report) = self.save_plan(o, || {
+            in_place || self.sources[0].path.as_deref().is_some_and(|source| {
+                source == path || std::fs::canonicalize(source).is_ok_and(|p| std::fs::canonicalize(path).is_ok_and(|target| target == p))
+            })
+        })?;
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("{}: {e}", path.display()));
-        let mut report = SaveReport { reason, signatures: self.signatures(), ..Default::default() };
         super::durable::sweep(path);
         // Made new, 0600, under a random name: nothing planted beside the file is written through.
         let (tmp, f) = super::durable::create_beside(path, "save").map_err(io)?;
@@ -1020,13 +1101,9 @@ impl EditDoc {
     /// descriptor from private copies (`private`), never the descriptor's file itself.
     pub fn save_into(&self, file: &std::fs::File, holds_base: bool, o: &SaveOptions) -> Result<SaveReport> {
         use std::io::{Seek, SeekFrom};
-        let (incremental, reason) = self.decide(o);
-        if matches!(o.mode, SaveMode::Incremental) && !incremental {
-            return Err(Error::new(ErrorKind::Unsupported, format!("can't append an update: {reason}")));
-        }
+        let (incremental, mut report) = self.save_plan(o, || holds_base)?;
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("the file: {e}"));
         let password = o.encrypt.as_ref().map(|e| e.user_password.as_str());
-        let mut report = SaveReport { reason, signatures: self.signatures(), ..Default::default() };
         let mut f = file;
         if incremental && holds_base {
             let base = self.sources[0].data();
@@ -1101,11 +1178,7 @@ impl EditDoc {
 
     /// Write to any sink (stdout, memory, a counting sink for --dry-run).
     pub fn save_to(&self, w: impl Write, o: &SaveOptions) -> Result<SaveReport> {
-        let (incremental, reason) = self.decide(o);
-        if matches!(o.mode, SaveMode::Incremental) && !incremental {
-            return Err(Error::new(ErrorKind::Unsupported, format!("can't append an update: {reason}")));
-        }
-        let mut report = SaveReport { reason, signatures: self.signatures(), ..Default::default() };
+        let (incremental, mut report) = self.save_plan(o, || false)?;
         if incremental {
             // A sink can't be appended to: copy the original first.
             let mut w = std::io::BufWriter::with_capacity(1 << 20, w);
@@ -1202,8 +1275,74 @@ impl EditDoc {
         }
     }
 
-    /// Every reachable object, renumbered from 1 and streamed in breadth-first order.
+    // Rewriting changes offsets: carrying over a signature's /ByteRange can even
+    // point past EOF. Leave the fields fillable, not displaying a stale signature.
+    fn clear_signatures(&mut self) -> Result<()> {
+        fn clear(d: &mut EditDoc, obj: &mut Obj, inherited: bool, depth: usize, seen: &mut HashSet<Ref>) -> Result<()> {
+            if depth > 128 || seen.len() > 100_000 {
+                return Err(Error::new(ErrorKind::Unsupported, "signature field tree too large"));
+            }
+            match obj {
+                Obj::Ref(r) if seen.insert(*r) => {
+                    if let Some(mut field) = d.get(*r) {
+                        clear(d, &mut field, inherited, depth + 1, seen)?;
+                        d.set(*r, field);
+                    }
+                }
+                Obj::Array(fields) => {
+                    for field in fields {
+                        clear(d, field, inherited, depth + 1, seen)?;
+                    }
+                }
+                Obj::Dict(field) => {
+                    let sig = field.name(b"FT").map_or(inherited, |ft| ft == b"Sig");
+                    if sig {
+                        field.remove(b"V");
+                        field.remove(b"DV");
+                        field.remove(b"AP");
+                    }
+                    if let Some(kids) = field.get_mut(b"Kids") {
+                        clear(d, kids, sig, depth + 1, seen)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        if let Some(root) = self.root() && let Some(mut cat) = self.catalog() {
+            if let Some(Obj::Dict(mut form)) = self.dget(&cat, b"AcroForm") {
+                if let Some(fields) = form.get_mut(b"Fields") {
+                    clear(self, fields, false, 0, &mut HashSet::new())?;
+                }
+                form.remove(b"SigFlags");
+                cat.set("AcroForm", Obj::Dict(form));
+            }
+            if let Some(Obj::Dict(mut perms)) = self.dget(&cat, b"Perms") {
+                perms.remove(b"DocMDP");
+                perms.remove(b"UR");
+                perms.remove(b"UR3");
+                if perms.0.is_empty() {
+                    cat.remove(b"Perms");
+                } else {
+                    cat.set("Perms", Obj::Dict(perms));
+                }
+            }
+            self.set(root, Obj::Dict(cat));
+        }
+        Ok(())
+    }
+
     fn write_full(&self, w: impl Write, o: &SaveOptions, report: &mut SaveReport) -> Result<u64> {
+        if report.signatures > 0 && self.input_signatures().signed {
+            let mut copy = self.clone();
+            copy.clear_signatures()?;
+            return copy.write_objects(w, o, report);
+        }
+        self.write_objects(w, o, report)
+    }
+
+    /// Every reachable object, renumbered from 1 and streamed in breadth-first order.
+    fn write_objects(&self, w: impl Write, o: &SaveOptions, report: &mut SaveReport) -> Result<u64> {
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, e.to_string());
         if o.pdfa && o.encrypt.is_some() {
             return Err(Error::new(ErrorKind::Unsupported, "PDF/A cannot be encrypted"));

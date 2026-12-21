@@ -24,7 +24,7 @@ use reader_ops::edit::Op;
 use reader_ops::edit::text::{self as engine, Coverage, Grow, Preview, Run};
 use rune::shape::Shape;
 use rune::{Color, Drag, El, Icon, Phase, TextEdit, Tx, canvas, el, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Toast};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -139,8 +139,6 @@ pub struct State {
     /// Paragraphs let to overlap what's below them, marked until saved: each one's tab, page and
     /// area, and the history it was made at (undone, it isn't marked).
     pub overlaps: Vec<(u64, usize, [f64; 4], usize)>,
-    /// After saving a signed file with text changed: that its old text is still in it.
-    pub notice: bool,
 }
 
 struct Linger {
@@ -803,12 +801,10 @@ pub fn cancel(s: &mut App) {
     s.edit.error = None;
 }
 
-/// A tab saved (`tab`, the edits it had): what was marked till saved isn't, and a signed file
-/// appended to with its text changed says the old text stays in it.
-pub fn saved(s: &mut App, tab: u64, text_changed: bool, appended: bool) {
+/// Clear the overlap marks for the saved tab.
+pub fn saved(s: &mut App, tab: u64) {
     s.edit.te.overlaps.retain(|o| o.0 != tab);
     s.edit.te.offer = None;
-    s.edit.te.notice = text_changed && appended;
 }
 
 // ---- Drawing ----
@@ -1119,17 +1115,4 @@ pub fn hint(s: &App) -> Option<String> {
     }
     let click = if cfg!(target_os = "macos") { t::text_click_block_mac().into() } else { t::text_click_block(crate::i18n::keycap("Alt")) };
     Some(s.edit.te.note.clone().unwrap_or(click))
-}
-
-/// After saving a signed file whose text was changed: that it was appended to, the old text still
-/// in it.
-pub fn toast(s: &App, k: &Kit, window_w: Option<f32>) -> Option<El> {
-    if !s.edit.te.notice {
-        return None;
-    }
-    let toast = Toast::new("text-saved-signed", t::text_saved_signed()).icon(k, &rune_theme_opencode::icons::LOCK).description(t::text_saved_signed_about()).on_close(|s: &mut App| s.edit.te.notice = false).build(k);
-    Some(match window_w.filter(|w| *w <= 600.0) {
-        Some(w) => toast.w((w - 32.0).max(0.0)).pin(Some(16.0), None, None, Some(16.0)),
-        None => toast.pin(None, None, Some(32.0), Some(48.0)),
-    })
 }

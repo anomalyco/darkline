@@ -114,6 +114,38 @@ pub fn file_args(extra: &[String]) -> Vec<&str> {
     files
 }
 
+/// Only ordinary window launches share a session. Rune tools and scripts run independently;
+/// Explorer passes `--` before the path, so a file named like an option is still a file.
+#[cfg(windows)]
+pub fn primary() -> bool {
+    if rune::is_headless() || std::env::args_os().skip(1).take_while(|a| a != "--").any(|a| a.as_encoded_bytes().starts_with(b"--")) {
+        return true;
+    }
+    let id = crate::brand::BUNDLE_ID;
+    // Portable copies and isolated profiles keep their own tabs.
+    if let Some(root) = std::env::var_os(rune::dirs::ROOT_ENV) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        root.hash(&mut hash);
+        return rune::single_instance(&format!("{id}.{:016x}", hash.finish()));
+    }
+    rune::single_instance(id)
+}
+
+#[cfg(windows)]
+pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs, tx: &mut rune::Tx) {
+    let cwd = launch.cwd.unwrap_or_default();
+    let mut files = false;
+    for arg in launch.args {
+        if !files && arg == "--" {
+            files = true;
+        } else if files || !arg.as_encoded_bytes().starts_with(b"--") {
+            app.open_path(cwd.join(arg));
+        }
+    }
+    tx.focus_window("main");
+}
+
 /// Called first thing in `main` (not for headless runs, which open synchronously).
 pub fn start(session_on: bool) {
     let args: Vec<PathBuf> = file_args(rune::extra_args()).into_iter().map(|a| std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a))).collect();
@@ -238,12 +270,16 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         let t0 = Instant::now();
         // Reading the fields opens the file a second time for editing (its cross-reference
         // table and page tree), which a long document without a form shouldn't pay for.
-        let (fields, scripts) = if doc.info().has_form { crate::edit::forms::load(&path) } else { (Vec::new(), false) };
-        if !fields.is_empty() || scripts {
+        let (fields, scripts, signed) = if doc.info().has_form {
+            crate::edit::forms::load(&path)
+        } else {
+            (Vec::new(), false, reader_ops::edit::EditDoc::has_doc_mdp(&doc))
+        };
+        if !fields.is_empty() || scripts || signed {
             if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {
                 eprintln!("trace: form: {} fields read in {:.1} ms", fields.len(), t0.elapsed().as_secs_f32() * 1000.0);
             }
-            let _ = tx.send(Opened::Form { tab: id, fields, scripts });
+            let _ = tx.send(Opened::Form { tab: id, fields, scripts, signed });
             wake();
         }
     }

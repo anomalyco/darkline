@@ -304,15 +304,8 @@ fn plain_text_pdf(msg: &str) -> Vec<u8> {
     )
 }
 
-fn encrypt_pdf(
-    plain: Vec<u8>,
-    user_password: &str,
-    owner_password: &str,
-    object_streams: Option<bool>,
-) -> Vec<u8> {
-    use reader_ops::edit::{EncryptOptions, SaveMode, SaveOptions};
-    let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(plain)), None, None).unwrap();
-    let enc = EncryptOptions {
+fn encrypt_options(user_password: &str, owner_password: &str) -> reader_ops::edit::EncryptOptions {
+    reader_ops::edit::EncryptOptions {
         user_password: user_password.into(),
         owner_password: owner_password.into(),
         print: true,
@@ -324,7 +317,18 @@ fn encrypt_pdf(
         accessibility: true,
         assemble: true,
         encrypt_metadata: true,
-    };
+    }
+}
+
+fn encrypt_pdf(
+    plain: Vec<u8>,
+    user_password: &str,
+    owner_password: &str,
+    object_streams: Option<bool>,
+) -> Vec<u8> {
+    use reader_ops::edit::{SaveMode, SaveOptions};
+    let doc = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(plain)), None, None).unwrap();
+    let enc = encrypt_options(user_password, owner_password);
     doc.to_bytes(&SaveOptions {
         mode: SaveMode::Rewrite,
         object_streams,
@@ -395,51 +399,62 @@ fn encrypted_pdf_with_empty_user_password_and_damaged_xref_opens_cleanly() {
     assert!(text.contains("Empty Password XRef"), "unexpected decrypted text: {text:?}");
 }
 
-#[test]
-fn attachment_only_efopen_pdf_with_damaged_xref_opens_without_password() {
-    let content = "BT /F1 14 Tf 20 60 Td (Attachment Only XRef) Tj ET";
-    let hex = |b: u8, n: usize| -> String { (0..n).map(|_| format!("{b:02x}")).collect() };
-    let objs = [
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
-        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
-        format!(
-            "<< /Filter /Standard /V 5 /R 6 /Length 256 /P -4 /O <{}> /U <{}> /OE <{}> /UE <{}> /Perms <{}> /CF << /StdCF << /CFM /AESV3 /Length 32 /AuthEvent /EFOpen >> >> /StmF /Identity /StrF /Identity /EFF /StdCF >>",
-            hex(0x11, 48),
-            hex(0x22, 48),
-            hex(0x33, 32),
-            hex(0x44, 32),
-            hex(0x55, 16),
-        )
-        .into_bytes(),
-    ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, body) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(body);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for off in offsets {
-        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R /Encrypt 6 0 R /ID [<{id}> <{id}>] >>\nstartxref\n12\n%%EOF\n",
-            objs.len() + 1,
-            id = hex(0x66, 16)
-        )
-        .as_bytes(),
-    );
+/// A clear page and an encrypted attachment, with or without the /AuthEvent that
+/// pdf.js's encrypted-attachment.pdf omits. Exercise both /Crypt and implicit /EFF.
+fn attachment_pdf(ef_open: bool) -> Vec<u8> {
+    use super::cjk_and_jpx::{obj, stream};
+    use reader_ops::pdf::{Obj, crypt::Encryptor, obj::{Identity, write_dict}};
 
-    let doc = Document::from_bytes(out, None).expect("EFOpen attachment-only PDF with damaged xref must open");
-    assert_eq!(doc.page_count(), 1);
-    let text = doc.text_page(0).unwrap().text();
-    assert!(text.contains("Attachment Only XRef"), "unexpected text: {text:?}");
+    let writer = Encryptor::new(&encrypt_options("secret", "owner")).unwrap();
+    let mut dict = writer.dict().clone();
+    let Some(Obj::Dict(cf)) = dict.get_mut(b"CF") else { unreachable!() };
+    let Some(Obj::Dict(filter)) = cf.get_mut(b"StdCF") else { unreachable!() };
+    if ef_open {
+        filter.set("AuthEvent", Obj::name(b"EFOpen"));
+    } else {
+        filter.remove(b"AuthEvent");
+    }
+    dict.set("StmF", Obj::name(b"Identity"));
+    dict.set("StrF", Obj::name(b"Identity"));
+    dict.set("EFF", Obj::name(b"StdCF"));
+    let mut encryption = Vec::new();
+    write_dict(&mut encryption, &dict, &mut Identity, &[]);
+    let data = writer.encrypt(b"attachment contents");
+    let mut out = assemble_pdf("1.7", &[
+        obj("<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a) << /Type /Filespec /F (a) /EF << /F 7 0 R >> >>] >> >> >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"BT /F1 14 Tf 20 60 Td (Attachment Only XRef) Tj ET"),
+        obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        encryption,
+        stream("/Type /EmbeddedFile /Filter [/Crypt] /DecodeParms [<< /Name /StdCF >>]", &data),
+        stream("/Type /EmbeddedFile", &data),
+    ]);
+    let at = out.windows(5).rposition(|w| w == b"/Root").unwrap();
+    out.splice(at..at, b"/Encrypt 6 0 R /ID [<66> <66>] ".iter().copied());
+    out
+}
+
+#[test]
+fn attachment_only_pdf_with_damaged_xref_opens_without_password() {
+    use hayro_interpret::hayro_syntax::{Pdf, object::{ObjectIdentifier, Stream}};
+
+    for ef_open in [true, false] {
+        let broken = corrupt_startxref(&attachment_pdf(ef_open));
+        let doc = Document::from_bytes(broken.clone(), None).unwrap();
+        assert_eq!(doc.page_count(), 1);
+        assert!(doc.text_page(0).unwrap().text().contains("Attachment Only XRef"));
+        let image = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        assert!(image.data.iter().any(|&c| c < 128));
+
+        let locked = Pdf::new(broken.clone()).unwrap();
+        let unlocked = Pdf::new_with_password(broken, "secret").unwrap();
+        for n in [7, 8] {
+            let id = ObjectIdentifier::new(n, 0);
+            assert!(locked.xref().get::<Stream<'_>>(id).unwrap().raw_data().is_empty());
+            assert_eq!(&*unlocked.xref().get::<Stream<'_>>(id).unwrap().raw_data(), b"attachment contents");
+        }
+    }
 }
 
 #[test]

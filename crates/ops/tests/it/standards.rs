@@ -1123,3 +1123,54 @@ fn verapdf_false_positive_regressions_475() {
     assert_eq!(fig_fail.figures_missing_alt.len(), 2);
     assert_eq!(status(&fig_fail, "figures-alt"), CheckStatus::Fail);
 }
+
+#[test]
+fn language_follows_text_not_containers_or_neighbouring_spans() {
+    let inspect = |tail: &str, label: &str| {
+        standards(&build(&[
+            b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /DE << /Lang (de-DE) >> >> >> >>".to_vec(),
+            stream("", format!("/P <</MCID 0>> BDC /Span /DE BDC BT (Hallo) Tj ET EMC {tail} EMC /P <</MCID 1>> BDC BT (Hi) Tj ET EMC").as_bytes()),
+            b"<< /Type /StructTreeRoot /K 6 0 R >>".to_vec(),
+            format!("<< /S /Document /Pg 3 0 R /K [7 0 R 8 0 R] {label} >>").into_bytes(),
+            b"<< /S /P /K 0 >>".to_vec(),
+            b"<< /S /P /Lang (en) /K 1 >>".to_vec(),
+        ]))
+    };
+    let covered = inspect("/Span <</Lang (fr)>> BDC BT (Salut) Tj ET EMC", "");
+    assert_eq!(status(&covered, "document-language"), CheckStatus::Pass);
+    assert_eq!(covered.lang_coverage_pct, 100);
+    let mixed = inspect("BT (Missing) Tj ET", "");
+    assert_eq!(status(&mixed, "document-language"), CheckStatus::Warn);
+    assert_eq!(mixed.lang_coverage_pct, 50);
+    for key in ["Alt", "ActualText", "E"] {
+        assert_eq!(status(&inspect("", &format!("/{key} (Missing)")), "document-language"), CheckStatus::Warn);
+    }
+}
+
+#[test]
+fn ua2_link_text_names_its_own_annotations_but_targets_must_agree() {
+    let inspect = |part: u8, second: u8, content: &[u8]| {
+        standards(&build(&[
+            b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /Metadata 9 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [7 0 R 8 0 R] >>".to_vec(),
+            stream("", content),
+            b"<< /Type /StructTreeRoot /K 6 0 R >>".to_vec(),
+            b"<< /S /Link /Pg 3 0 R /K [10 0 R << /Type /OBJR /Obj 7 0 R >> << /Type /OBJR /Obj 8 0 R >>] >>".to_vec(),
+            b"<< /Subtype /Link /SD [6 0 R /Fit] /Dest [3 0 R /Fit] >>".to_vec(),
+            format!("<< /Subtype /Link /A << /S /GoTo /SD [{second} 0 R /Fit] >> >>").into_bytes(),
+            stream("/Type /Metadata /Subtype /XML", format!("<pdfuaid:part>{part}</pdfuaid:part>").as_bytes()),
+            b"<< /Type /StructElem /S /Reference /P 6 0 R /K 0 >>".to_vec(),
+        ]))
+    };
+    let text = b"/Link <</MCID 0>> BDC BT [<000100020003>] TJ ET EMC";
+    let pass = inspect(2, 6, text);
+    assert_eq!(status(&pass, "links-description"), CheckStatus::Pass);
+    assert_eq!(status(&pass, "links-structure"), CheckStatus::Pass);
+    assert_eq!(pass.links_missing_desc, 0);
+    assert_eq!(status(&inspect(2, 5, text), "links-structure"), CheckStatus::Fail);
+    assert_eq!(status(&inspect(1, 6, text), "links-description"), CheckStatus::Warn);
+    assert_eq!(status(&inspect(2, 6, b"/Link <</MCID 0>> BDC 0 0 5 5 re f EMC"), "links-description"), CheckStatus::Warn);
+}
