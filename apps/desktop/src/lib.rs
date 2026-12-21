@@ -295,7 +295,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let layer: Vec<El> = layer.into_iter().map(|e| chrome::overlay(e, s.keyed)).collect();
     launch::mark("app.view.built");
     // The window lays out in the interface's language's direction (the pages keep the PDF's).
-    rune_kit::root(root, layer).dir(i18n::direction())
+    // ⌘V with no field focused: Rune hands the root's handler what the clipboard holds.
+    rune_kit::root(root, layer).dir(i18n::direction()).on_paste_content(edit::picture::on_paste)
 }
 
 

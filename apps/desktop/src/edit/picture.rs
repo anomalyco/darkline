@@ -5,6 +5,12 @@
 //! into place, resized by its corners with its shape kept, or removed with ⌫. Each step is one
 //! edit, undone like the others; saving is an incremental update.
 //!
+//! Copy and paste carry an image between documents: ⌘C on a picked image copies it as Copy image
+//! does (`reading::images::copy_page_image`), and ⌘V with no field focused (Rune's root paste), Edit ▸
+//! Paste or a page's Paste puts the clipboard's image on the page in view, or where pressed, the
+//! same way as a dropped one. The image copied last is kept here too, for where the system's
+//! clipboard refused it or can't be read (a headless run, a browser without the permission).
+//!
 //! The Edit text tool picks the images the page itself draws the same way, under any annotation (see
 //! `reader_ops::edit::page_images`); one clipped with other drawing is picked to be removed, with
 //! a pill saying why it can't move.
@@ -66,6 +72,8 @@ pub struct State {
     drop_over: Option<usize>,
     cache: Cache<Placed>,
     drawn: Cache<PageImage>,
+    /// The image copied last (PNG), and whether the system's clipboard refused it.
+    pub clip: Option<(Arc<Vec<u8>>, bool)>,
 }
 
 /// Page `page`'s images from `cache`, read with `read` when the document shown is new.
@@ -111,13 +119,14 @@ pub fn pill(s: &App) -> Option<String> {
 /// Put the image in file `path` on page `page`, centred on `at` (page space), and pick it.
 fn insert(s: &mut App, page: usize, at: [f64; 2], path: &Path) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let bytes = match crate::files::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            s.edit.error = Some(t::cant_read(name, e));
-            return;
-        }
-    };
+    match crate::files::read(path) {
+        Ok(b) => insert_bytes(s, page, at, name, b),
+        Err(e) => s.edit.error = Some(t::cant_read(name, e)),
+    }
+}
+
+/// Put image `bytes` (PNG or JPEG) named `name` on page `page`, centred on `at`, and pick it.
+fn insert_bytes(s: &mut App, page: usize, at: [f64; 2], name: String, bytes: Vec<u8>) {
     let natural = match engine::natural_size(&name, &bytes) {
         Ok(n) => n,
         Err(e) => {
@@ -150,19 +159,92 @@ pub fn add_dialog(s: &mut App, tx: &mut Tx) {
     }
     let options = FileDialogOptions { title: t::add_image_title().into(), ..Default::default() }.filter(t::images_filter(), &KINDS);
     crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
-        let viewport = s.viewport;
-        let Some(tab) = s.tab_mut() else { return };
-        let page = tab.view.current_page(viewport);
-        let Some(size) = tab.view.layout.sizes.get(page).copied() else { return };
-        // The middle of what shows of the page, else of the page.
-        let l = &tab.view.layout;
-        let top = (tab.view.scroll[1] - l.tops[page]) / l.zoom;
-        let mid_y = (top + viewport[1] / l.zoom / 2.0).clamp(0.0, size.h);
+        let Some((page, [x, y])) = middle(s) else { return };
         for (n, p) in paths.iter().enumerate() {
-            insert(s, page, [size.w as f64 / 2.0 + 18.0 * n as f64, mid_y as f64 + 18.0 * n as f64], p);
+            insert(s, page, [x + 18.0 * n as f64, y + 18.0 * n as f64], p);
             crate::files::release(p);
         }
     });
+}
+
+/// The page in view and the middle of what shows of it (page space).
+fn middle(s: &App) -> Option<(usize, [f64; 2])> {
+    let tab = s.tab()?;
+    let page = tab.view.current_page(s.viewport);
+    let size = tab.view.layout.sizes.get(page).copied()?;
+    let l = &tab.view.layout;
+    let top = (tab.view.scroll[1] - l.tops[page]) / l.zoom;
+    let mid_y = (top + s.viewport[1] / l.zoom / 2.0).clamp(0.0, size.h);
+    Some((page, [size.w as f64 / 2.0, mid_y as f64]))
+}
+
+/// The picked image, with no text selected (⌘C copies the selection then).
+pub fn picked_image(s: &App) -> bool {
+    s.edit.pi.picked.is_some() && !crate::export::has_selection(s)
+}
+
+/// ⌘C on the picked image: Copy image's, of the image the page draws there.
+pub fn copy(s: &mut App, tx: &mut Tx) {
+    let Some((page, what)) = s.edit.pi.picked.clone() else { return };
+    let rect = match what {
+        Pick::Added(id) => placed(s, page).iter().find(|p| p.id == id).map(|p| p.rect),
+        Pick::Drawn(_) => picked_drawn(s, page).map(|p| p.rect),
+    };
+    let Some(r) = rect.map(|r| r.map(|v| v as f32)) else { return };
+    // The one drawn closest to the picked box, of those under its middle.
+    let mid = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+    let Some(hits) = crate::reading::images::hits(s, page) else { return };
+    let off = |h: &&reader_ops::inspect::PageImageHit| h.visible_bbox.iter().zip(r).map(|(a, b)| (a - b).abs()).sum::<f32>();
+    if let Some(hit) = hits.iter().filter(|h| h.contains(mid)).min_by(|a, b| off(a).total_cmp(&off(b))) {
+        crate::reading::images::copy_page_image(s, hit, tx);
+    }
+}
+
+/// Keep `png`, just copied, for a paste the system's clipboard can't serve; `refused` marks it
+/// when that clipboard turned the write down.
+pub(crate) fn remember(s: &mut App, png: Arc<Vec<u8>>) {
+    s.edit.pi.clip = Some((png, false));
+}
+
+pub fn refused(s: &mut App, png: &Arc<Vec<u8>>) {
+    if let Some(c) = s.edit.pi.clip.as_mut().filter(|c| Arc::ptr_eq(&c.0, png)) {
+        c.1 = true;
+    }
+}
+
+/// A paste can put an image on the page in view: a document shown as pages, nothing modal over it.
+pub fn can_paste(s: &App, tx: &Tx) -> bool {
+    s.tab().is_some_and(|t| t.doc.is_some() && !t.reading.shows()) && !crate::keymap::document_blocked(s, tx)
+}
+
+/// Edit ▸ Paste and a page's Paste (`at`: where it was pressed): the clipboard read on purpose.
+pub fn paste_at(at: Option<(usize, [f64; 2])>, tx: &mut Tx) {
+    tx.read_clipboard(move |s: &mut App, content, tx| paste(s, at, content, tx));
+}
+
+/// ⌘V with no field focused (the root's paste): the image in the middle of the page in view.
+pub fn on_paste(s: &mut App, content: &rune::ClipboardContent, tx: &mut Tx) {
+    paste(s, None, content, tx);
+}
+
+/// What the clipboard holds as an image, on the page: the system's image or image file first (a
+/// screenshot, a picture copied in another app since), else the one copied here when the system's
+/// clipboard gave nothing or refused it.
+fn paste(s: &mut App, at: Option<(usize, [f64; 2])>, content: &rune::ClipboardContent, tx: &mut Tx) {
+    if !can_paste(s, tx) {
+        return;
+    }
+    let Some((page, at)) = at.or_else(|| middle(s)) else { return };
+    if let Some(img) = content.image() {
+        return insert_bytes(s, page, at, "clipboard.png".into(), img.png().to_vec());
+    }
+    let image = |p: &&PathBuf| p.extension().is_some_and(|x| KINDS.contains(&x.to_string_lossy().to_lowercase().as_str()));
+    if let Some(p) = content.files().iter().find(image) {
+        return insert(s, page, at, p);
+    }
+    if let Some((png, _)) = s.edit.pi.clip.clone().filter(|c| c.1 || content.is_empty()) {
+        insert_bytes(s, page, at, "clipboard.png".into(), png.to_vec());
+    }
 }
 
 /// Page `i` takes dropped images (at zoom `z`), and draws the picked one's frame.

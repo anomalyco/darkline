@@ -1299,6 +1299,8 @@ impl App {
             // The pointer is over no widget of the tab now showing: whatever the old one had
             // hovered gets no Mouse Exit for a page it isn't on.
             self.edit.fm.hover = None;
+            // An image picked was the other tab's: ⌫ or ⌘C here would take this one's at its place.
+            crate::edit::picture::reset(self);
             crate::default_app::acted(self);
             if was {
                 crate::split::left(self);
@@ -1824,6 +1826,8 @@ impl App {
         if sel.is_empty() {
             return;
         }
+        // The text is what's copied now: a paste no longer falls back to an image copied before.
+        self.edit.pi.clip = None;
         let (tx, rx) = channel();
         self.copy_rx = Some(rx);
         let waker = self.waker.clone();
@@ -1844,6 +1848,8 @@ impl App {
         if sel.is_empty() {
             return;
         }
+        // The text is what's copied now: a paste no longer falls back to an image copied before.
+        self.edit.pi.clip = None;
         let (tx, rx) = channel();
         self.copy_rx = Some(rx);
         let waker = self.waker.clone();
