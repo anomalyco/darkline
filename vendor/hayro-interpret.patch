@@ -2568,7 +2568,20 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
      let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
  
      context.save_state();
-@@ -493,36 +647,48 @@
+@@ -463,11 +617,7 @@
+             }
+             TypedInstruction::DashPattern(p) => {
+                 context.stroke_props_mut().dash_offset = p.1.as_f32();
+-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
+-                context.stroke_props_mut().dash_array =
+-                    p.0.iter::<f32>()
+-                        .map(|n| if n == 0.0 { 0.01 } else { n })
+-                        .collect();
++                context.stroke_props_mut().dash_array = p.0.iter::<f32>().collect();
+             }
+             TypedInstruction::RenderingIntent(_) => {
+                 // Ignore for now.
+@@ -493,36 +643,48 @@
                  // 1. A Name that references an entry in the Resources/Properties dictionary
                  // 2. An inline property-list dictionary
  
@@ -2641,7 +2654,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -556,13 +722,14 @@
+@@ -556,13 +718,14 @@
              TypedInstruction::EndText(_) => {
                  let has_outline = context.text_state().clip_paths.segments().next().is_some();
  
@@ -2657,7 +2670,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
-@@ -573,17 +740,23 @@
+@@ -573,17 +736,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -2683,7 +2696,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -754,4 +927,7 @@
+@@ -754,4 +923,7 @@
      while context.num_states() > num_states {
          context.restore_state(device);
      }
@@ -2740,6 +2753,19 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          }
          "D" => {
              let arr = dict.get::<Array<'_>>(key)?;
+@@ -375,11 +386,7 @@
+             let dash_phase = iter.next()?.into_number()?.as_f32();
+ 
+             context.stroke_props_mut().dash_offset = dash_phase;
+-            context.stroke_props_mut().dash_array = dash_array
+-                .iter::<f32>()
+-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
+-                .map(|n| if n == 0.0 { 0.01 } else { n })
+-                .collect();
++            context.stroke_props_mut().dash_array = dash_array.iter::<f32>().collect();
+         }
+         "Type" => {}
+         _ => {}
 diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
 --- a/src/interpret/text.rs
 +++ b/src/interpret/text.rs

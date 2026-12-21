@@ -81,8 +81,9 @@ impl Renderer<'_> {
         &mut self,
         paint: &Paint<'_>,
         path_bbox: impl Fn() -> Rect,
-        is_stroke: bool,
+        stroke_coverage: Option<f32>,
     ) -> Option<BezPath> {
+        let is_stroke = stroke_coverage.is_some();
         let mut paint_transform = Affine::IDENTITY;
         // A native gradient's: the path transform's inverse and the gradient's device transform.
         let mut gradient_at = None;
@@ -202,6 +203,16 @@ impl Renderer<'_> {
             Some((inverse, gradient)) => self.ctx.set_gradient_transform(inverse, gradient),
             None => self.ctx.set_paint_transform(paint_transform),
         }
+        // Apply geometric coverage after theme and transfer conversion, including
+        // image patterns, gradients and knockout shape passes.
+        let paint = match stroke_coverage {
+            Some(alpha) if alpha < 1.0 => match paint {
+                PaintType::Solid(c) => PaintType::Solid(c.multiply_alpha(alpha)),
+                PaintType::Gradient(g) => PaintType::Gradient(g.multiply_alpha(alpha)),
+                PaintType::Image(i) => PaintType::Image(i.multiply_alpha(alpha)),
+            },
+            _ => paint,
+        };
         self.ctx.set_paint(paint);
 
         clip_path

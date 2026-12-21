@@ -80,3 +80,27 @@ fn calculator_boolean_results_and_half_ties_choose_the_right_color() {
         assert_eq!(px(&b, 70, 4), [0, 0, 255], "{expr}");
     }
 }
+
+#[test]
+fn unresolved_dashes_cover_only_the_ink_fraction() {
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 60] /Resources << >> /Contents 4 0 R >>"),
+        stream("", b"6 w [.01 .03] .007 d 0 55 m 64 55 l S
+            [.01 .02 .01] 0 d 0 45 m 64 45 l S
+            [0 .02] 0 d 0 35 m 64 35 l S
+            1 J 0 25 m 64 25 l S
+            0 J [8 8] 0 d 0 15 m 64 15 l S
+            [] 0 d 0 5 m 64 5 l S"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let gray = |x, y| px(&b, x, y)[0];
+    assert!((190..=192).contains(&gray(12, 5)));
+    assert!((127..=128).contains(&gray(12, 15)));
+    assert_eq!(gray(12, 25), 255);
+    assert_eq!(gray(12, 35), 0);
+    assert_eq!((gray(4, 45), gray(12, 45)), (0, 255));
+    assert_eq!(gray(12, 55), 0);
+}
