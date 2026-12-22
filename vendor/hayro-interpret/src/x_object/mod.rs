@@ -1,8 +1,10 @@
 mod decode;
+pub use decode::ImageRows;
 mod form;
 mod image;
 pub(crate) mod soft_mask;
 
+pub use form::IsolatedForm;
 pub(crate) use form::FormXObject;
 pub(crate) use image::ImageXObject;
 
@@ -42,7 +44,7 @@ impl<'a> XObject<'a> {
                 cache,
                 transfer_function,
             )?)),
-            FORM => Some(Self::FormXObject(FormXObject::new(stream)?)),
+            FORM => Some(Self::FormXObject(FormXObject::new_in(stream, cache)?)),
             _ => None,
         }
     }

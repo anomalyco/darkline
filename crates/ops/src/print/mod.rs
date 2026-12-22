@@ -261,15 +261,11 @@ fn write_job(doc: &EditDoc, o: &PrintOptions, out: Out) -> Result<PrintReport> {
     let t = reader_core::par::Instant::now();
     let layers = Layers::read(&d);
     let refs = d.pages();
-    let turns: Vec<i32> = match &d.st.pages {
-        Some(picks) => picks.iter().map(|p| p.rotate).collect(),
-        None => vec![0; refs.len()],
-    };
     let mut kids = Vec::with_capacity(o.pages.len());
     let mut hidden_layers = Vec::new();
     for (i, &p) in o.pages.iter().enumerate() {
         d.relax(i);
-        let (page, needs_image) = build_page(&mut d, refs[p], turns[p], o, &layers, &mut report);
+        let (page, needs_image) = build_page(&mut d, refs[p], o, &layers, &mut report);
         kids.push((d.add(Obj::Dict(page)), 1));
         if needs_image && !o.drawn_by_us {
             hidden_layers.push(i);
@@ -399,9 +395,8 @@ fn pages_node(d: &mut EditDoc, kids: &[(Ref, i64)]) -> Ref {
 }
 
 /// The output page for source page `page`, and whether it must print as an image.
-fn build_page(d: &mut EditDoc, page: Ref, turn: i32, o: &PrintOptions, layers: &Layers, report: &mut PrintReport) -> (Dict, bool) {
-    let mut g = PageGeom::of(d, page);
-    g.rotate = (g.rotate + turn).rem_euclid(360) / 90 * 90;
+fn build_page(d: &mut EditDoc, page: Ref, o: &PrintOptions, layers: &Layers, report: &mut PrintReport) -> (Dict, bool) {
+    let g = PageGeom::of(d, page);
     let pd = d.get_dict(page).unwrap_or_default();
     let unit = d.dget(&pd, b"UserUnit").and_then(|u| u.as_f64()).filter(|u| *u > 0.0 && *u <= 75_000.0).unwrap_or(1.0);
     let (w, h) = g.size();
@@ -494,7 +489,7 @@ fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &
     };
     let state = match d.resolve(&normal) {
         Obj::Stream(_) => None,
-        Obj::Dict(states) => Some(appearance_state(ad, &states)?),
+        Obj::Dict(states) => Some(appearance_state(d, ad, &states)?),
         _ => return None,
     };
     let form = match state {
@@ -542,12 +537,23 @@ fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &
 
 /// The state an appearance state subdictionary's normal appearance comes from, picked in the same
 /// order as the renderer (hayro-interpret): `/AS`, the only state that isn't `Off`, `Off`, then
-/// the first state by name.
-fn appearance_state(ad: &Dict, states: &Dict) -> Option<Vec<u8>> {
-    if let Some(name) = ad.name(b"AS")
+/// the first state by name; a check box or radio button that's off prints its `Off` state or
+/// nothing, never its on state (the blank W-9's boxes have only `/N << /1 ... >>`).
+fn appearance_state(d: &EditDoc, ad: &Dict, states: &Dict) -> Option<Vec<u8>> {
+    let current = d.dget(ad, b"AS");
+    let current = current.as_ref().and_then(Obj::as_name);
+    if let Some(name) = current
         && states.has(name)
     {
         return Some(name.to_vec());
+    }
+    if current.is_none_or(|n| n == b"Off") {
+        let flags = field_entry(d, ad, b"Ff").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
+        // A button that isn't a push button (Ff bit 17).
+        if field_entry(d, ad, b"FT").as_ref().and_then(Obj::as_name) == Some(b"Btn".as_slice()) && flags & (1 << 16) == 0 {
+            let value = if current.is_none() { field_entry(d, ad, b"V").and_then(|v| v.as_name().map(<[u8]>::to_vec)) } else { None };
+            return value.filter(|v| states.has(v)).or_else(|| states.has(b"Off").then(|| b"Off".to_vec()));
+        }
     }
     let mut off = None;
     let mut on = Vec::new();
@@ -563,6 +569,17 @@ fn appearance_state(ad: &Dict, states: &Dict) -> Option<Vec<u8>> {
     }
     on.sort();
     off.or_else(|| on.into_iter().next())
+}
+
+/// A field entry of widget `w`: its own, else its parents' (written inline or as references).
+fn field_entry(d: &EditDoc, w: &Dict, key: &[u8]) -> Option<Obj> {
+    if let Some(v) = d.dget(w, key) {
+        return Some(v);
+    }
+    match w.get(b"Parent")? {
+        Obj::Dict(p) => field_entry(d, p, key),
+        p => forms::inherited(d, p.as_ref()?, key),
+    }
 }
 
 /// A Sound annotation's standard icon (ISO 32000-2 12.5.6.16) as a form XObject: its `/Name`,

@@ -70,6 +70,25 @@ diff -ruN a/src/color/icc.rs b/src/color/icc.rs
      }
  
      pub(super) fn new_from_src_profile(
+diff -ruN a/src/color/mod.rs b/src/color/mod.rs
+--- a/src/color/mod.rs
++++ b/src/color/mod.rs
+@@ -271,6 +271,15 @@
+         ColorSpaceType::new_from_name(name).map(|c| Self(Arc::new(c)))
+     }
+ 
++    pub(crate) fn device_kind(&self) -> Option<u8> {
++        match self.0.as_ref() {
++            ColorSpaceType::DeviceGray(_) => Some(1),
++            ColorSpaceType::DeviceRgb(_) => Some(3),
++            ColorSpaceType::DeviceCmyk(_) => Some(4),
++            _ => None,
++        }
++    }
++
+     /// Return the device gray color space.
+     pub(crate) fn device_gray() -> Self {
+         Self(Arc::new(ColorSpaceType::DeviceGray(DeviceGray)))
 diff -ruN a/src/context.rs b/src/context.rs
 --- a/src/context.rs
 +++ b/src/context.rs
@@ -104,7 +123,20 @@ diff -ruN a/src/context.rs b/src/context.rs
 diff -ruN a/src/device.rs b/src/device.rs
 --- a/src/device.rs
 +++ b/src/device.rs
-@@ -25,6 +25,30 @@
+@@ -7,6 +7,12 @@
+ 
+ /// A trait for a device that can be used to process PDF drawing instructions.
+ pub trait Device<'a> {
++    /// The isolated group's layer is open, but the form clip has not yet been
++    /// installed. Return true if the device supplied the group's contents itself.
++    fn draw_isolated(&mut self, _form: &crate::IsolatedForm<'_, 'a>) -> bool {
++        false
++    }
++
+     /// Draw a path.
+     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode);
+     /// Push a new clip path to the clip stack.
+@@ -25,6 +31,30 @@
          mask: Option<SoftMask<'a>>,
          blend_mode: BlendMode,
      );
@@ -135,6 +167,361 @@ diff -ruN a/src/device.rs b/src/device.rs
      /// Draw a run of positioned glyphs.
      fn draw_glyph_run(
          &mut self,
+diff -ruN a/src/encode.rs b/src/encode.rs
+--- a/src/encode.rs
++++ b/src/encode.rs
+@@ -96,17 +96,102 @@
+     pub fn sample(&self, pos: Point) -> [f32; 4] {
+         self.shading_type
+             .eval(pos, self.background_color, &self.color_space)
+-            .map(|v| {
+-                let mut components = v.components();
+-                components[3] *= self.opacity;
++            .map(|v| self.finish(v))
++            .unwrap_or([0.0; 4])
++    }
+ 
+-                if let Some(tf) = &self.transfer_function {
+-                    return tf.apply(&AlphaColor::new(components)).components();
+-                }
++    fn finish(&self, color: AlphaColor) -> [f32; 4] {
++        let mut components = color.components();
++        components[3] *= self.opacity;
++        if let Some(tf) = &self.transfer_function {
++            return tf.apply(&AlphaColor::new(components)).components();
++        }
++        components
++    }
+ 
+-                components
+-            })
+-            .unwrap_or([0.0, 0.0, 0.0, 0.0])
++    /// First sample of each row, horizontal step and texture transform. Advance
++    /// incrementally even when sampling rows in parallel: reassociating these
++    /// additions can move a coordinate across a calculator's branch boundary.
++    pub fn texture_rows(
++        &self,
++        bbox: Rect,
++        scale: f32,
++    ) -> (impl Iterator<Item = Point> + use<>, kurbo::Vec2, Affine) {
++        let (_, height) = texture_dimensions(bbox, scale);
++        let inv_scale = 1.0 / scale as f64;
++        let (dx, dy) = x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
++        let mut point = self.base_transform
++            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
++            * Point::new(bbox.x0, bbox.y0);
++        let rows = (0..height).map(move |_| {
++            let start = point;
++            point += dy;
++            start
++        });
++        (
++            rows,
++            dx,
++            Affine::translate((bbox.x0, bbox.y0)) * Affine::scale(inv_scale),
++        )
++    }
++
++    /// Sample one row of the grid returned by [`Self::texture_rows`].
++    pub fn sample_row(
++        &self,
++        mut point: Point,
++        dx: kurbo::Vec2,
++        width: usize,
++        mut f: impl FnMut([f32; 4]),
++    ) {
++        let EncodedShadingType::FunctionBased(shading) = &self.shading_type else {
++            for _ in 0..width {
++                f(self.sample(point));
++                point += dx;
++            }
++            return;
++        };
++
++        let channels = shading.function.num_outputs();
++        if channels == 0 {
++            for _ in 0..width {
++                f(self.sample(point));
++                point += dx;
++            }
++            return;
++        }
++        let mut input = Vec::with_capacity(width * 2);
++        let mut output = Vec::with_capacity(width * channels);
++        let mut remaining = width;
++        while remaining > 0 {
++            if !shading.domain.contains(point) {
++                f(self.finish(self.background_color));
++                point += dx;
++                remaining -= 1;
++                continue;
++            }
++            input.clear();
++            while remaining > 0 && shading.domain.contains(point) {
++                input.extend([point.x as f32, point.y as f32]);
++                point += dx;
++                remaining -= 1;
++            }
++            output.resize(input.len() / 2 * channels, 0.0);
++            if shading.function.eval_pairs(&input, &mut output).is_some() {
++                for components in output.chunks_exact(channels) {
++                    f(self.finish(self.color_space.to_rgba(components, 1.0)));
++                }
++            } else {
++                // One invalid sample must not blank the rest of the span.
++                for pair in input.chunks_exact(2) {
++                    let components = &mut output[..channels];
++                    let color = shading
++                        .function
++                        .eval(pair, components)
++                        .map(|()| self.finish(self.color_space.to_rgba(components, 1.0)));
++                    f(color.unwrap_or([0.0; 4]));
++                }
++            }
++        }
+     }
+ 
+     /// Sample the shading on a pixel grid covering `bbox`, with `scale`
+@@ -125,32 +210,11 @@
+         mut f: impl FnMut([f32; 4]),
+     ) -> (u32, u32, Affine) {
+         let (width, height) = texture_dimensions(bbox, scale);
+-        let inv_scale = 1.0 / scale as f64;
+-
+-        let (x_advance, y_advance) =
+-            x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
+-
+-        let mut start_point = self.base_transform
+-            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
+-            * Point::new(bbox.x0, bbox.y0);
+-
+-        for _ in 0..height {
+-            let mut point = start_point;
+-
+-            for _ in 0..width {
+-                f(self.sample(point));
+-
+-                point += x_advance;
+-            }
+-
+-            start_point += y_advance;
++        let (rows, dx, transform) = self.texture_rows(bbox, scale);
++        for start in rows {
++            self.sample_row(start, dx, width as usize, &mut f);
+         }
+-
+-        (
+-            width,
+-            height,
+-            Affine::translate((bbox.x0, bbox.y0)) * Affine::scale(inv_scale),
+-        )
++        (width, height, transform)
+     }
+ 
+     /// Rasterize the shading into a straight (non-premultiplied) RGBA8
+@@ -226,6 +290,18 @@
+                     function: function.clone(),
+                 })
+             }
++            ShadingType::LatticeMesh { lattice, function } => {
++                let mut samples = FxHashMap::default();
++                lattice.for_each_triangle(self.matrix, |a, b, c| {
++                    sample_triangle(&mut samples, &Triangle::new(a.clone(), b.clone(), c.clone()));
++                });
++                base_transform = Affine::IDENTITY;
++
++                EncodedShadingType::Sampled(EncodedSampledShading {
++                    samples: Arc::new(samples),
++                    function: function.clone(),
++                })
++            }
+             ShadingType::CoonsPatchMesh { patches, function } => {
+                 let mut triangles = vec![];
+                 for patch in patches {
+@@ -351,19 +427,22 @@
+             Triangle::new(v0, v1, v2)
+         };
+ 
+-        let bbox = t.bounding_box();
++        sample_triangle(&mut map, &t);
++    }
+ 
+-        for y in (bbox.y0.floor() as u16)..(bbox.y1.ceil() as u16) {
+-            for x in (bbox.x0.floor() as u16)..(bbox.x1.ceil() as u16) {
+-                let point = Point::new(x as f64, y as f64);
+-                if t.contains_point(point) {
+-                    map.insert((x, y), t.interpolate(point));
+-                }
++    map
++}
++
++fn sample_triangle(map: &mut FxHashMap<(u16, u16), ColorComponents>, t: &Triangle) {
++    let bbox = t.bounding_box();
++    for y in (bbox.y0.floor() as u16)..(bbox.y1.ceil() as u16) {
++        for x in (bbox.x0.floor() as u16)..(bbox.x1.ceil() as u16) {
++            let point = Point::new(x as f64, y as f64);
++            if t.contains_point(point) {
++                map.insert((x, y), t.interpolate(point));
+             }
+         }
+     }
+-
+-    map
+ }
+ 
+ fn encode_function_shading(domain: &[f32; 4], function: &ShadingFunction) -> EncodedShadingType {
+@@ -555,3 +634,151 @@
+         (None, None) => None,
+     }
+ }
++
++#[derive(Debug)]
++pub(crate) struct Product {
++    pub(crate) a: u16,
++    pub(crate) b: u16,
++    pub(crate) add: u16,
++    pub(crate) dest: u16,
++    pub(crate) bias: f32,
++    pub(crate) divisor: f32,
++    pub(crate) reciprocal: f32,
++}
++
++impl Product {
++    #[inline(always)]
++    fn run(&self, regs: &mut [[f32; 128]]) {
++        let a = &regs[self.a as usize];
++        let b = &regs[self.b as usize];
++        let c = &regs[self.add as usize];
++        // n/d < 2^22: rounding the reciprocal and multiply introduces
++        // < 1/2 unit of absolute error. Rounding to nearest with the
++        // binary32 unit-spacing binade therefore gives floor or ceil.
++        // A single masked correction restores the nonnegative remainder.
++        regs[self.dest as usize] = std::array::from_fn(|i| {
++            let n = a[i] * b[i] + self.bias + c[i];
++            let q = (n * self.reciprocal + 8388608.0) - 8388608.0;
++            let r = n - q * self.divisor;
++            if r < 0.0 { r + self.divisor } else { r }
++        });
++    }
++}
++
++// Consecutive reduced squares that alternate two registers can keep
++// both values live across instructions. A centred residue is sufficient
++// until either register escapes: all operations here preserve congruence.
++#[derive(Debug)]
++pub(crate) struct SquareChain {
++    biases: Vec<f32>,
++}
++
++impl SquareChain {
++    pub(crate) fn compile(terms: &[Product]) -> Option<Self> {
++        let first = terms.first()?;
++        let d = first.divisor;
++        let mut x = first.a;
++        let mut y = first.add;
++        if x == y || terms.len() <= 2 {
++            return None;
++        }
++        for t in terms {
++            if t.a != x || t.b != x || t.add != y || t.dest != y || t.divisor != d {
++                return None;
++            }
++            std::mem::swap(&mut x, &mut y);
++        }
++        Some(Self { biases: terms[2..].iter().map(|t| t.bias).collect() })
++    }
++
++    #[inline(always)]
++    fn run(&self, terms: &[Product], regs: &mut [[f32; 128]]) {
++        // The first two reductions establish |x|, |y| <= d-1, even
++        // when the incoming integers were larger than the modulus.
++        terms[0].run(regs);
++        terms[1].run(regs);
++        let t = &terms[2];
++        let d = t.divisor;
++        let inv = t.reciprocal;
++        // Leave enough vector registers for both live inputs and the
++        // products. A 128-wide packet spills on 128-bit NEON.
++        const WIDTH: usize = if cfg!(target_arch = "aarch64") {
++            64
++        } else {
++            128
++        };
++        let last = terms.last().unwrap();
++        for base in (0..128).step_by(WIDTH) {
++            let mut x = *regs[t.a as usize][base..].first_chunk::<WIDTH>().unwrap();
++            let mut y = *regs[t.add as usize][base..].first_chunk::<WIDTH>().unwrap();
++            // Product::compile proved (d-1)^2 + bias + (d-1) + d <= 2^24
++            // for these terms. Signed intermediates obey the same magnitude
++            // bound. The rounded quotient is within one of the true quotient,
++            // so the next integral residue is again strictly between -d and d.
++            for &bias in &self.biases {
++                let next = std::array::from_fn(|i| {
++                    let n = x[i].mul_add(x[i], y[i] + bias);
++                    let q = (n * inv).round_ties_even();
++                    q.mul_add(-d, n)
++                });
++                y = x;
++                x = next;
++            }
++            let canonical = |r: f32| if r < 0.0 { r + d } else { r + 0.0 };
++            regs[last.dest as usize][base..base + WIDTH].copy_from_slice(&x.map(canonical));
++            regs[last.a as usize][base..base + WIDTH].copy_from_slice(&y.map(canonical));
++        }
++    }
++}
++
++/// A packet of independently evaluated, range-checked integer expressions.
++/// Render backends can inline the entire packet into their native SIMD
++/// dispatch without requiring a target-specific build of the interpreter.
++pub struct ModularSpan<'a> {
++    pub(crate) terms: &'a [Product],
++    pub(crate) chain: Option<&'a SquareChain>,
++    pub(crate) regs: &'a mut [[f32; 128]],
++}
++
++type Kernel = fn(ModularSpan<'_>);
++thread_local! {
++    static KERNEL: std::cell::Cell<Kernel> = const {std::cell::Cell::new(|span| span.eval())};
++}
++
++impl ModularSpan<'_> {
++    /// Install a vectorized evaluator for this worker only, restoring the
++    /// previous one on return or unwind.
++    pub fn with_kernel(kernel: Kernel, draw: impl FnOnce()) {
++        struct Restore(Kernel);
++        impl Drop for Restore {
++            fn drop(&mut self) {
++                KERNEL.set(self.0);
++            }
++        }
++        let _restore = Restore(KERNEL.replace(kernel));
++        draw();
++    }
++
++    pub(crate) fn dispatch(self) {
++        KERNEL.get()(self);
++    }
++
++    /// Evaluate using the CPU features enabled at the call site.
++    #[inline(always)]
++    pub fn eval(self) {
++        for term in self.terms {
++            term.run(self.regs);
++        }
++    }
++
++    /// Like `eval`, for workers with native fused multiply-add and
++    /// vector rounding. Other workers avoid scalar library calls.
++    #[inline(always)]
++    pub fn eval_fma(self) {
++        if let Some(chain) = self.chain {
++            chain.run(self.terms, self.regs);
++        } else {
++            self.eval();
++        }
++    }
++}
 diff -ruN a/src/font/mod.rs b/src/font/mod.rs
 --- a/src/font/mod.rs
 +++ b/src/font/mod.rs
@@ -220,6 +607,23 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
                  let num_outputs = function.num_outputs();
  
                  (FunctionType::Type3(function), num_outputs)
+@@ -150,6 +161,16 @@
+             return None;
+         }
+ 
++        // A failed speculative operation (e.g. idiv in an untaken arm)
++        // retries with the exact per-sample control flow below.
++        if input.len() > num_inputs
++            && let FunctionType::Type4(f) = &repr.function_type
++            && let Some(range) = &repr.range
++            && f.eval_span(input, output, &repr.domain, range).is_some()
++        {
++            return Some(());
++        }
++
+         let mut clamped = [0.0; MAX_COMPONENTS];
+         let clamped = &mut clamped[..num_inputs];
+ 
 diff -ruN a/src/function/type0.rs b/src/function/type0.rs
 --- a/src/function/type0.rs
 +++ b/src/function/type0.rs
@@ -258,31 +662,1554 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
              .collect::<Option<Vec<_>>>()?;
  
          let num_outputs = functions.first().map(Function::num_outputs)?;
+diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
+--- a/src/function/type4/batch.rs
++++ b/src/function/type4/batch.rs
+@@ -0,0 +1,245 @@
++//! Run the stack machine once on symbolic operands. Shuffles become aliases,
++//! arithmetic works on arrays of samples, and compatible branches join with
++//! per-lane selects. A dynamic stack shape leaves the original program intact.
++use super::{ArgumentsStack, Math, PostScriptOp, STACK_SIZE, shuffle};
++use crate::function::Interval;
++use std::array;
++
++type Reg = u16;
++type Stack = ArgumentsStack<Slot, STACK_SIZE>;
++const LANES: usize = 64;
++
++#[derive(Clone, Copy, Default)]
++struct Slot {
++    reg: Option<Reg>,
++    value: f32,
++    boolean: bool,
++}
++
++impl Slot {
++    fn literal(value: f32, boolean: bool) -> Self {
++        Self {
++            reg: None,
++            value,
++            boolean,
++        }
++    }
++
++    fn register(reg: Reg, boolean: bool) -> Self {
++        Self {
++            reg: Some(reg),
++            value: 0.0,
++            boolean,
++        }
++    }
++
++    fn constant(self) -> Option<f32> {
++        self.reg.is_none().then_some(self.value)
++    }
++}
++
++#[derive(Debug, Clone, Copy)]
++enum Instruction {
++    Load(f32, Reg),
++    Apply(Math, Reg, Reg, Reg),
++    Select(Reg, Reg, Reg, Reg),
++}
++
++#[derive(Debug)]
++pub(super) struct Program {
++    code: Vec<Instruction>,
++    registers: usize,
++    outputs: Vec<Reg>,
++}
++
++impl Program {
++    pub(super) fn lower(ops: &[PostScriptOp], domain: &[Interval], outputs: usize) -> Option<Self> {
++        let mut compiler = Compiler::default();
++        let mut stack = Stack::new();
++        for _ in domain {
++            let reg = compiler.allocate(&stack)?;
++            stack.push(Slot::register(reg, false))?;
++        }
++        compiler.walk(ops, &mut stack)?;
++        let start = stack.len().checked_sub(outputs)?;
++        let outputs = stack.items()[start..]
++            .iter()
++            .map(|&v| compiler.hold(&stack, v))
++            .collect::<Option<_>>()?;
++        Some(Self {
++            code: compiler.code,
++            registers: compiler.registers,
++            outputs,
++        })
++    }
++
++    pub(super) fn eval(
++        &self,
++        input: &[f32],
++        output: &mut [f32],
++        domain: &[Interval],
++        range: &[Interval],
++    ) -> Option<()> {
++        let mut regs = vec![[0.0; LANES]; self.registers];
++        for (src, dst) in input
++            .chunks(LANES * domain.len())
++            .zip(output.chunks_mut(LANES * range.len()))
++        {
++            for (sample, values) in src.chunks_exact(domain.len()).enumerate() {
++                for (i, v) in values.iter().enumerate() {
++                    regs[i][sample] = domain[i].clamp(*v);
++                }
++            }
++            // Inactive lanes must not spuriously fail checked operations.
++            let samples = src.len() / domain.len();
++            if samples < LANES {
++                for input in &mut regs[..domain.len()] {
++                    let first = input[0];
++                    input[samples..].fill(first);
++                }
++            }
++            for &instruction in &self.code {
++                match instruction {
++                    Instruction::Load(value, out) => regs[out as usize].fill(value),
++                    Instruction::Apply(op, a, b, out) => {
++                        regs[out as usize] = op.apply(&regs[a as usize], &regs[b as usize])?;
++                    }
++                    Instruction::Select(test, yes, no, out) => {
++                        let test = &regs[test as usize];
++                        let yes = &regs[yes as usize];
++                        let no = &regs[no as usize];
++                        regs[out as usize] =
++                            array::from_fn(|i| if test[i] != 0.0 { yes[i] } else { no[i] });
++                    }
++                }
++            }
++            for (sample, values) in dst.chunks_exact_mut(range.len()).enumerate() {
++                for (i, v) in values.iter_mut().enumerate() {
++                    *v = range[i].clamp(regs[self.outputs[i] as usize][sample]);
++                }
++            }
++        }
++        Some(())
++    }
++}
++
++#[derive(Default)]
++struct Compiler {
++    code: Vec<Instruction>,
++    registers: usize,
++    // Registers still needed across an instruction or the other arm of a branch.
++    held: Vec<Reg>,
++}
++
++impl Compiler {
++    // Reuse dead slots as we go. Scratch space depends on live values, not
++    // program length. A register number that doesn't fit falls back to scalar.
++    fn allocate(&mut self, stack: &Stack) -> Option<Reg> {
++        let reg = (0..=Reg::MAX)
++            .find(|r| !self.held.contains(r) && !stack.items().iter().any(|s| s.reg == Some(*r)))?;
++        self.registers = self.registers.max(reg as usize + 1);
++        Some(reg)
++    }
++
++    fn hold(&mut self, stack: &Stack, v: Slot) -> Option<Reg> {
++        let reg = match v.reg {
++            Some(r) => r,
++            None => {
++                let r = self.allocate(stack)?;
++                self.code.push(Instruction::Load(v.value, r));
++                r
++            }
++        };
++        self.held.push(reg);
++        Some(reg)
++    }
++
++    fn walk(&mut self, ops: &[PostScriptOp], stack: &mut Stack) -> Option<()> {
++        for op in ops {
++            match op {
++                PostScriptOp::Number(n) => stack.push(Slot::literal(n.as_f64() as f32, false))?,
++                PostScriptOp::True => stack.push(Slot::literal(1.0, true))?,
++                PostScriptOp::False => stack.push(Slot::literal(0.0, true))?,
++                PostScriptOp::Math(op) => {
++                    let b = *stack.last()?;
++                    let a = if op.unary() {
++                        b
++                    } else {
++                        *stack.at(stack.len().checked_sub(2)?)?
++                    };
++                    let op = op.typed(a.boolean || b.boolean);
++                    let result = if let (Some(x), Some(y)) = (a.constant(), b.constant()) {
++                        Slot::literal(op.apply(&[x], &[y])?[0], op.boolean())
++                    } else {
++                        let mark = self.held.len();
++                        let x = self.hold(stack, a)?;
++                        let y = self.hold(stack, b)?;
++                        let dest = self.allocate(stack)?;
++                        self.code.push(Instruction::Apply(op, x, y, dest));
++                        self.held.truncate(mark);
++                        Slot::register(dest, op.boolean())
++                    };
++                    stack.pop()?;
++                    if !op.unary() {
++                        stack.pop()?;
++                    }
++                    stack.push(result)?;
++                }
++                PostScriptOp::If(branches) => {
++                    let test = stack.pop()?;
++                    if let Some(value) = test.constant() {
++                        self.walk(
++                            if value != 0.0 {
++                                &branches.0
++                            } else {
++                                &branches.1
++                            },
++                            stack,
++                        )?;
++                    } else {
++                        self.branch(test, &branches.0, &branches.1, stack)?;
++                    }
++                }
++                _ => shuffle(op, stack, Slot::constant)?,
++            }
++        }
++        Some(())
++    }
++
++    fn branch(
++        &mut self,
++        test: Slot,
++        yes: &[PostScriptOp],
++        no: &[PostScriptOp],
++        stack: &mut Stack,
++    ) -> Option<()> {
++        let mark = self.held.len();
++        let cond = self.hold(stack, test)?;
++        self.held.extend(stack.items().iter().filter_map(|v| v.reg));
++        let mut left = Box::new(stack.clone());
++        self.walk(yes, &mut left)?;
++        self.held.extend(left.items().iter().filter_map(|v| v.reg));
++        self.walk(no, stack)?;
++        if left.len() != stack.len() {
++            return None;
++        }
++        for (i, &a) in left.items().iter().enumerate() {
++            let b = *stack.at(i)?;
++            if a.boolean != b.boolean {
++                return None;
++            }
++            if a.reg == b.reg && a.value.to_bits() == b.value.to_bits() {
++                continue;
++            }
++            let temps = self.held.len();
++            let x = self.hold(stack, a)?;
++            let y = self.hold(stack, b)?;
++            let dest = self.allocate(stack)?;
++            self.code.push(Instruction::Select(cond, x, y, dest));
++            self.held.truncate(temps);
++            stack.items_mut()[i] = Slot::register(dest, a.boolean);
++        }
++        self.held.truncate(mark);
++        Some(())
++    }
++}
 diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 --- a/src/function/type4.rs
 +++ b/src/function/type4.rs
-@@ -244,12 +244,13 @@
-                 one_f!(|n: f32| n.floor());
+@@ -4,20 +4,59 @@
+ use hayro_syntax::reader::Reader;
+ use hayro_syntax::reader::{ReaderContext, ReaderExt};
+ use std::array;
+-use std::ops::Rem;
++use std::sync::OnceLock;
++
++mod batch;
++#[derive(Debug)]
++enum Program {
++    Regions(regions::Plan),
++    Batch(batch::Program),
++}
+ 
+-/// A type 4 function (postscript function).
+ #[derive(Debug)]
+ pub(crate) struct Type4 {
+     program: Vec<PostScriptOp>,
++    // Most uses (e.g. transfer functions) supply one sample at a time.
++    // Only lower when a caller actually has a span to sample.
++    compiled: OnceLock<Option<Program>>,
+ }
+ 
+ impl Type4 {
+-    /// Create a new type 4 function.
+     pub(crate) fn new(stream: &Stream<'_>) -> Option<Self> {
+-        Some(Self {
+-            program: parse_procedure(&stream.decoded_data().ok()?)?,
+-        })
++        Some(Self::from_ops(parse_procedure(
++            &stream.decoded_data().ok()?,
++        )?))
++    }
++
++    fn from_ops(program: Vec<PostScriptOp>) -> Self {
++        Self {
++            program,
++            compiled: OnceLock::new(),
++        }
++    }
++
++    pub(super) fn eval_span(
++        &self,
++        input: &[f32],
++        output: &mut [f32],
++        domain: &[super::Interval],
++        range: &[super::Interval],
++    ) -> Option<()> {
++        match self
++            .compiled
++            .get_or_init(|| {
++                regions::Plan::lower(&self.program, domain, range.len())
++                    .map(Program::Regions)
++                    .or_else(|| {
++                        batch::Program::lower(&self.program, domain, range.len())
++                            .map(Program::Batch)
++                    })
++            })
++            .as_ref()?
++        {
++            Program::Regions(plan) => plan.eval(input, output, domain, range),
++            Program::Batch(plan) => plan.eval(input, output, domain, range),
++        }
+     }
+ 
+     /// Evaluate the function with the given input.
+@@ -80,6 +119,7 @@
+     }
+ }
+ 
++#[derive(Clone)]
+ struct ArgumentsStack<T: Default, const C: usize> {
+     stack: [T; C],
+     len: usize,
+@@ -154,267 +194,1040 @@
+     }
+ }
+ 
+-type InterpreterStack = ArgumentsStack<Argument, 100>;
++const STACK_SIZE: usize = 100;
++type InterpreterStack = ArgumentsStack<Argument, STACK_SIZE>;
+ type ParseStack = ArgumentsStack<Vec<PostScriptOp>, 2>;
+ 
+-fn eval_inner(procedure: &[PostScriptOp], arg_stack: &mut InterpreterStack) -> Option<()> {
+-    macro_rules! zero {
+-        ($eval:expr) => {
+-            arg_stack.push($eval);
+-        };
++// Both machines use the same shuffles. Only the scalar machine can resolve
++// a sample-dependent count, index or rotation.
++fn shuffle<T: Copy + Default>(
++    op: &PostScriptOp,
++    stack: &mut ArgumentsStack<T, STACK_SIZE>,
++    value: impl Fn(T) -> Option<f32>,
++) -> Option<()> {
++    match op {
++        PostScriptOp::Copy => {
++            let n = value(stack.pop()?)? as u32 as usize;
++            let start = stack.len().checked_sub(n)?;
++            for i in start..stack.len() {
++                stack.push(*stack.at(i)?)?;
++            }
++        }
++        PostScriptOp::Dup => stack.push(*stack.last()?)?,
++        PostScriptOp::Exch => {
++            let b = stack.pop()?;
++            let a = stack.pop()?;
++            stack.push(b)?;
++            stack.push(a)?;
++        }
++        PostScriptOp::Index => {
++            let n = value(stack.pop()?)? as u32 as usize;
++            let index = stack.len().checked_sub(n)?.checked_sub(1)?;
++            stack.push(*stack.at(index)?)?;
++        }
++        PostScriptOp::Pop => {
++            stack.pop()?;
++        }
++        PostScriptOp::Roll => {
++            let j = value(stack.pop()?)? as i32;
++            let n = value(stack.pop()?)? as u32 as usize;
++            let start = stack.len().checked_sub(n)?;
++            if n != 0 {
++                stack.items_mut()[start..].rotate_right(j.rem_euclid(n as i32) as usize);
++            }
++        }
++        _ => return None,
+     }
++    Some(())
++}
+ 
+-    macro_rules! one_f {
+-        ($eval:expr) => {
+-            let n1 = arg_stack.pop()?;
+-            arg_stack.push(Argument::Float($eval(n1.as_f32())));
++fn eval_inner(procedure: &[PostScriptOp], stack: &mut InterpreterStack) -> Option<()> {
++    for op in procedure {
++        let result = match op {
++            PostScriptOp::Number(n) => Argument::Float(n.as_f64() as f32),
++            PostScriptOp::True => Argument::Bool(true),
++            PostScriptOp::False => Argument::Bool(false),
++            PostScriptOp::Math(op) => {
++                let b = stack.pop()?;
++                let a = if op.unary() { b } else { stack.pop()? };
++                let op = op.typed(matches!(a, Argument::Bool(_)) || matches!(b, Argument::Bool(_)));
++                let [value] = op.apply(&[a.as_f32()], &[b.as_f32()])?;
++                if op.boolean() {
++                    Argument::Bool(value != 0.0)
++                } else {
++                    Argument::Float(value)
++                }
++            }
++            PostScriptOp::If(branches) => {
++                let branch = if stack.pop()?.as_bool() {
++                    &branches.0
++                } else {
++                    &branches.1
++                };
++                eval_inner(branch, stack)?;
++                continue;
++            }
++            _ => {
++                shuffle(op, stack, |v| Some(v.as_f32()))?;
++                continue;
++            }
+         };
++        stack.push(result)?;
+     }
++    Some(())
++}
+ 
+-    macro_rules! two_f {
+-        ($eval:expr) => {
+-            let n2 = arg_stack.pop()?;
+-            let n1 = arg_stack.pop()?;
+-            arg_stack.push(Argument::Float($eval(n1.as_f32(), n2.as_f32())));
+-        };
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++enum Math {
++    Abs,
++    Atan,
++    Add,
++    Ceiling,
++    Cos,
++    Cvi,
++    Cvr,
++    Div,
++    Exp,
++    Floor,
++    Idiv,
++    Ln,
++    Log,
++    Mod,
++    Mul,
++    Neg,
++    Round,
++    Sin,
++    Sqrt,
++    Sub,
++    Truncate,
++    And,
++    Bitshift,
++    Eq,
++    Ge,
++    Gt,
++    Le,
++    Lt,
++    Ne,
++    Not,
++    Or,
++    Xor,
++    BoolAnd,
++    BoolNot,
++    BoolOr,
++    BoolXor,
++}
++
++impl Math {
++    fn unary(self) -> bool {
++        use Math::*;
++        matches!(
++            self,
++            Abs | Ceiling
++                | Cos
++                | Cvi
++                | Cvr
++                | Floor
++                | Ln
++                | Log
++                | Neg
++                | Round
++                | Sin
++                | Sqrt
++                | Truncate
++                | Not
++                | BoolNot
++        )
++    }
++
++    fn typed(self, logical: bool) -> Self {
++        if !logical {
++            return self;
++        }
++        match self {
++            Self::And => Self::BoolAnd,
++            Self::Not => Self::BoolNot,
++            Self::Or => Self::BoolOr,
++            Self::Xor => Self::BoolXor,
++            op => op,
++        }
+     }
+ 
+-    macro_rules! four {
+-        ($eval_f:expr, $eval_b:expr) => {
+-            let n2 = arg_stack.pop()?;
+-            let n1 = arg_stack.pop()?;
+-
+-            let res = match (n1, n2) {
+-                (Argument::Float(f1), Argument::Float(f2)) => Argument::Float($eval_f(f1, f2)),
+-                (Argument::Float(_), Argument::Bool(f2)) => {
+-                    Argument::Bool($eval_b(n1.as_bool(), f2))
++    fn boolean(self) -> bool {
++        use Math::*;
++        matches!(
++            self,
++            Eq | Ge | Gt | Le | Lt | Ne | BoolAnd | BoolNot | BoolOr | BoolXor
++        )
++    }
++
++    // Dispatch once for all lanes. The interpreter uses the same kernels with N = 1.
++    #[inline]
++    fn apply<const N: usize>(self, a: &[f32; N], b: &[f32; N]) -> Option<[f32; N]> {
++        use Math::*;
++        macro_rules! lanes {
++            ($i:ident, $expr:expr) => {
++                array::from_fn(|$i| $expr)
++            };
++        }
++        Some(match self {
++            Abs => lanes!(i, b[i].abs()),
++            Add => lanes!(i, a[i] + b[i]),
++            Atan => lanes!(i, {
++                let angle = a[i].atan2(b[i]).to_degrees() % 360.0;
++                if angle < 0.0 { angle + 360.0 } else { angle }
++            }),
++            Ceiling => lanes!(i, b[i].ceil()),
++            Cos => lanes!(i, b[i].to_radians().cos()),
++            Cvi | Truncate => lanes!(i, b[i].trunc()),
++            Cvr => *b,
++            Div => lanes!(i, a[i] / b[i]),
++            Exp => lanes!(i, a[i].powf(b[i])),
++            Floor => lanes!(i, b[i].floor()),
++            Idiv => {
++                // Zero and MIN / -1 must fail the evaluation, not panic.
++                let mut values = [0.0; N];
++                for i in 0..N {
++                    values[i] = (a[i] as i32).checked_div(b[i] as i32)? as f32;
+                 }
+-                (Argument::Bool(f1), Argument::Float(_)) => {
+-                    Argument::Bool($eval_b(f1, n2.as_bool()))
++                values
++            }
++            Ln => lanes!(i, b[i].ln()),
++            Log => lanes!(i, b[i].log10()),
++            Mod => remainder(a, b),
++            Mul => lanes!(i, a[i] * b[i]),
++            Neg => lanes!(i, -b[i]),
++            // PostScript breaks half ties towards positive infinity.
++            Round => lanes!(
++                i,
++                if b[i].fract() == -0.5 {
++                    b[i].ceil()
++                } else {
++                    b[i].round()
+                 }
+-                (Argument::Bool(f1), Argument::Bool(f2)) => Argument::Bool($eval_b(f1, f2)),
+-            };
+-
+-            arg_stack.push(res);
+-        };
++            ),
++            Sin => lanes!(i, b[i].to_radians().sin()),
++            Sqrt => lanes!(i, b[i].sqrt()),
++            Sub => lanes!(i, a[i] - b[i]),
++            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f32),
++            Bitshift => lanes!(i, {
++                let num = a[i] as u32;
++                let shift = b[i] as i32;
++                if shift >= 0 {
++                    num.wrapping_shl(shift as u32) as f32
++                } else {
++                    num.wrapping_shr(shift.unsigned_abs()) as f32
++                }
++            }),
++            Eq => lanes!(i, u8::from(a[i] == b[i]) as f32),
++            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f32),
++            Gt => lanes!(i, u8::from(a[i] > b[i]) as f32),
++            Le => lanes!(i, u8::from(a[i] <= b[i]) as f32),
++            Lt => lanes!(i, u8::from(a[i] < b[i]) as f32),
++            Ne => lanes!(i, u8::from(a[i] != b[i]) as f32),
++            Not => lanes!(i, (!(b[i] as i32)) as f32),
++            Or => lanes!(i, (a[i] as i32 | b[i] as i32) as f32),
++            Xor => lanes!(i, (a[i] as i32 ^ b[i] as i32) as f32),
++            BoolAnd => lanes!(i, u8::from(a[i] != 0.0 && b[i] != 0.0) as f32),
++            BoolNot => lanes!(i, u8::from(b[i] == 0.0) as f32),
++            BoolOr => lanes!(i, u8::from(a[i] != 0.0 || b[i] != 0.0) as f32),
++            BoolXor => lanes!(i, u8::from((a[i] != 0.0) ^ (b[i] != 0.0)) as f32),
++        })
+     }
++}
+ 
+-    fn bf(cond: bool) -> f32 {
+-        (cond as i32) as f32
++// For a quotient with at most 28 integer bits, division in f64 cannot
++// round across an integer: a nonintegral ratio of f32 mantissas near an
++// integer is at least 2^-24 away, and the rounding error is < 2^-25.
++// The truncated quotient times the divisor fits in 28 + 24 bits, so the
++// subtraction is exact too. This avoids a scalar library call per lane.
++fn remainder<const N: usize>(a: &[f32; N], b: &[f32; N]) -> [f32; N] {
++    if N > 1 {
++        let q: [f64; N] = array::from_fn(|i| f64::from(a[i]) / f64::from(b[i]));
++        if (0..N).all(|i| q[i].abs() < f64::from(1 << 28) && b[i].is_finite()) {
++            return array::from_fn(|i| {
++                let product = f64::from(q[i] as i32) * f64::from(b[i]);
++                ((f64::from(a[i]) - product) as f32).copysign(a[i])
++            });
++        }
+     }
++    array::from_fn(|i| a[i] % b[i])
++}
+ 
+-    for op in procedure {
+-        match op {
+-            PostScriptOp::Number(n) => arg_stack.push(Argument::Float(n.as_f64() as f32))?,
+-            PostScriptOp::Abs => {
+-                one_f!(|n: f32| n.abs());
+-            }
+-            PostScriptOp::Add => {
+-                two_f!(|n1: f32, n2: f32| n1 + n2);
+-            }
+-            PostScriptOp::Atan => {
+-                two_f!(|n1: f32, n2: f32| {
+-                    let mut res = n1.atan2(n2).to_degrees() % 360.0;
+-                    if res < 0.0 {
+-                        res += 360.0;
+-                    }
++// Numeric straight-line regions between stack joins. Interning expressions
++// drops shuffles and common subexpressions before comparing adjacent regions:
++// two ways of spelling the same stack manipulation make the same loop body.
++// The ordinary batch compiler handles dynamic shapes, nested conditionals,
++// boolean stack values and operations that can fail (even if their result dies).
++mod regions {
++    use super::{ArgumentsStack, Math, PostScriptOp as Op, STACK_SIZE, shuffle};
++    use crate::function::Interval;
++    use rustc_hash::FxHashMap;
++    use std::array;
++
++    type Reg = u16;
++    type Stack = ArgumentsStack<Reg, STACK_SIZE>;
++    const LANES: usize = 16;
++    type Values = [f32; LANES];
++
++    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
++    enum Expr {
++        Input(Reg),
++        Literal(u32),
++        Apply(Math, Reg, Reg),
++        Select(Reg, Reg, Reg),
++    }
++
++    #[derive(Default)]
++    struct Builder {
++        nodes: Vec<Expr>,
++        ids: FxHashMap<Expr, Reg>,
++    }
++
++    impl Builder {
++        fn intern(&mut self, e: Expr) -> Option<Reg> {
++            if let Some(&r) = self.ids.get(&e) {
++                return Some(r);
++            }
++            let r = Reg::try_from(self.nodes.len()).ok()?;
++            self.nodes.push(e);
++            self.ids.insert(e, r);
++            Some(r)
++        }
+ 
+-                    res
+-                });
+-            }
+-            PostScriptOp::Ceiling => {
+-                one_f!(|n: f32| n.ceil());
+-            }
+-            PostScriptOp::Cos => {
+-                one_f!(|n: f32| n.to_radians().cos());
+-            }
+-            PostScriptOp::Cvi => {
+-                one_f!(|n: f32| n.trunc());
++        fn literal(&self, r: Reg) -> Option<f32> {
++            match self.nodes[r as usize] {
++                Expr::Literal(bits) => Some(f32::from_bits(bits)),
++                _ => None,
              }
-             PostScriptOp::Idiv => {
+-            PostScriptOp::Cvr => {
+-                one_f!(|n: f32| n);
+-            }
+-            PostScriptOp::Div => {
+-                two_f!(|n1: f32, n2: f32| n1 / n2);
+-            }
+-            PostScriptOp::Exp => {
+-                two_f!(|n1: f32, n2: f32| n1.powf(n2));
+-            }
+-            PostScriptOp::Floor => {
+-                one_f!(|n: f32| n.floor());
+-            }
+-            PostScriptOp::Idiv => {
 -                two_f!(|n1: f32, n2: f32| {
 -                    let n1 = n1 as i32;
 -                    let n2 = n2 as i32;
--
++        }
+ 
 -                    (n1 / n2) as f32
 -                });
-+                let n2 = arg_stack.pop()?;
-+                let n1 = arg_stack.pop()?;
-+                // PostScript `idiv` truncates to integers; a zero divisor is undefined and
-+                // `i32::MIN / -1` overflows. Either must refuse the evaluation, not panic: a
-+                // function's stream is untrusted.
-+                let quotient = (n1.as_f32() as i32).checked_div(n2.as_f32() as i32)?;
-+                arg_stack.push(Argument::Float(quotient as f32))?;
+-            }
+-            PostScriptOp::Ln => {
+-                one_f!(|n: f32| n.ln());
+-            }
+-            PostScriptOp::Log => {
+-                one_f!(|n: f32| n.log10());
+-            }
+-            PostScriptOp::Mod => {
+-                two_f!(|n1: f32, n2: f32| n1.rem(n2));
+-            }
+-            PostScriptOp::Mul => {
+-                two_f!(|n1: f32, n2: f32| n1 * n2);
+-            }
+-            PostScriptOp::Neg => {
+-                one_f!(|n: f32| -n);
+-            }
+-            PostScriptOp::Round => {
+-                one_f!(|n: f32| n.round());
+-            }
+-            PostScriptOp::Sin => {
+-                one_f!(|n: f32| n.to_radians().sin());
+-            }
+-            PostScriptOp::Sqrt => {
+-                one_f!(|n: f32| n.sqrt());
+-            }
+-            PostScriptOp::Sub => {
+-                two_f!(|n1: f32, n2: f32| n1 - n2);
+-            }
+-            PostScriptOp::Truncate => {
+-                one_f!(|n: f32| n.trunc());
+-            }
+-            PostScriptOp::And => {
+-                two_f!(|n1: f32, n2: f32| (n1 as i32 & n2 as i32) as f32);
+-            }
+-            PostScriptOp::Bitshift => {
+-                two_f!(|n1: f32, n2: f32| {
+-                    let num = n1 as u32;
+-                    let shift = n2 as i32;
++        fn apply(&mut self, op: Math, mut a: Reg, mut b: Reg) -> Option<Reg> {
++            use Math::*;
++            if op == Idiv {
++                return None;
++            }
++            if let (Some(x), Some(y)) = (self.literal(a), self.literal(b)) {
++                return self.intern(Expr::Literal(op.apply(&[x], &[y])?[0].to_bits()));
++            }
++            let op = match op {
++                Gt | Ge => {
++                    std::mem::swap(&mut a, &mut b);
++                    if op == Gt { Lt } else { Le }
++                }
++                Add | Mul | Eq | Ne if b < a => {
++                    std::mem::swap(&mut a, &mut b);
++                    op
++                }
++                _ => op,
++            };
++            self.intern(Expr::Apply(op, a, b))
++        }
+ 
+-                    if shift >= 0 {
+-                        (num << shift) as f32
+-                    } else {
+-                        (num >> -shift) as f32
++        fn walk(&mut self, ops: &[Op], stack: &mut Stack) -> Option<()> {
++            for op in ops {
++                match op {
++                    Op::Number(n) => {
++                        stack.push(self.intern(Expr::Literal((n.as_f64() as f32).to_bits()))?)?
+                     }
+-                });
+-            }
+-            PostScriptOp::Eq => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 == n2));
+-            }
+-            PostScriptOp::False => {
+-                zero!(Argument::Bool(false));
+-            }
+-            PostScriptOp::Ge => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 >= n2));
++                    Op::Math(m) if !m.boolean() => {
++                        let b = stack.pop()?;
++                        let a = if m.unary() { b } else { stack.pop()? };
++                        stack.push(self.apply(*m, a, b)?)?;
++                    }
++                    _ => shuffle(op, stack, |r| self.literal(r))?,
++                }
              }
-             PostScriptOp::Ln => {
-                 one_f!(|n: f32| n.ln());
-@@ -409,12 +410,23 @@
-     Some(())
+-            PostScriptOp::Gt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 > n2));
++            Some(())
++        }
++
++        fn block(&mut self, ops: &[Op], inputs: usize) -> Option<Block> {
++            self.nodes.clear();
++            self.ids.clear();
++            let mut stack = Stack::new();
++            for i in 0..inputs {
++                stack.push(self.intern(Expr::Input(i as Reg))?)?;
+             }
+-            PostScriptOp::Le => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 <= n2));
++            if let [head @ .., Op::Math(cmp), Op::If(arms)] = ops {
++                if !cmp.boolean() || cmp.unary() {
++                    return None;
++                }
++                self.walk(head, &mut stack)?;
++                let b = stack.pop()?;
++                let a = stack.pop()?;
++                let cond = self.apply(*cmp, a, b)?;
++                let mut yes = stack.clone();
++                self.walk(&arms.0, &mut yes)?;
++                self.walk(&arms.1, &mut stack)?;
++                if stack.len() != yes.len() {
++                    return None;
++                }
++                for (dst, &src) in stack.items_mut().iter_mut().zip(yes.items()) {
++                    if *dst != src {
++                        *dst = self.intern(Expr::Select(cond, src, *dst))?;
++                    }
++                }
++            } else {
++                self.walk(ops, &mut stack)?;
+             }
+-            PostScriptOp::Lt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 < n2));
++
++            // Mark backwards; no recursion on expression depth. Keep input
++            // indices fixed, including inputs whose only use is a pop.
++            let mut live = vec![false; self.nodes.len()];
++            for &r in stack.items() {
++                live[r as usize] = true;
++            }
++            for (i, e) in self.nodes.iter().enumerate().rev() {
++                if live[i] {
++                    match *e {
++                        Expr::Apply(_, a, b) => {
++                            live[a as usize] = true;
++                            live[b as usize] = true;
++                        }
++                        Expr::Select(c, a, b) => {
++                            live[c as usize] = true;
++                            live[a as usize] = true;
++                            live[b as usize] = true;
++                        }
++                        _ => {}
++                    }
++                }
+             }
+-            PostScriptOp::Ne => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 != n2));
++            // A shuffle count may also be a live literal. Hoist literals
++            // before arithmetic so their first syntactic use doesn't matter.
++            let mut regs: Vec<Reg> = (0..self.nodes.len()).map(|i| i as Reg).collect();
++            let mut literals: Vec<_> = self
++                .nodes
++                .iter()
++                .enumerate()
++                .filter_map(|(i, &e)| match e {
++                    Expr::Literal(bits) if live[i] => Some((bits, i)),
++                    _ => None,
++                })
++                .collect();
++            literals.sort_unstable();
++            let mut code = Vec::new();
++            for (bits, i) in literals {
++                regs[i] = (inputs + code.len()) as Reg;
++                code.push(Expr::Literal(bits));
++            }
++            for (i, &e) in self.nodes.iter().enumerate().skip(inputs) {
++                if live[i] && !matches!(e, Expr::Literal(_)) {
++                    regs[i] = (inputs + code.len()) as Reg;
++                    let read = |r: Reg| regs[r as usize];
++                    code.push(match e {
++                        Expr::Apply(m @ (Math::Add | Math::Mul | Math::Eq | Math::Ne), a, b)
++                            if read(b) < read(a) =>
++                        {
++                            Expr::Apply(m, read(b), read(a))
++                        }
++                        Expr::Apply(m, a, b) => Expr::Apply(m, read(a), read(b)),
++                        Expr::Select(c, a, b) => Expr::Select(read(c), read(a), read(b)),
++                        _ => unreachable!(),
++                    });
++                }
+             }
+-            PostScriptOp::Not => {
+-                let arg = arg_stack.pop()?;
++            let outputs = stack.items().iter().map(|&r| regs[r as usize]).collect();
++            Some(Block {
++                inputs,
++                code,
++                outputs,
++            })
++        }
++    }
+ 
+-                let res = match arg {
+-                    Argument::Float(f) => Argument::Float(!(f as i32) as f32),
+-                    Argument::Bool(b) => Argument::Bool(!b),
++    #[derive(Debug, PartialEq, Eq, Hash)]
++    struct Block {
++        inputs: usize,
++        code: Vec<Expr>,
++        outputs: Vec<Reg>,
++    }
++
++    impl Block {
++        // Prove that this slot is only ever copied or increased by a
++        // positive integer, and that it feeds no other output or guard.
++        // A cycle of the other registers then repeats the same increments.
++        fn counter(&self, slot: usize) -> bool {
++            let mut depends = vec![false; self.inputs];
++            depends[slot] = true;
++            for &e in &self.code {
++                let reads = |r: Reg| depends[r as usize];
++                let dependent = match e {
++                    Expr::Apply(Math::Add, a, b) if reads(a) && b as usize >= self.inputs => {
++                        let Expr::Literal(bits) = self.code[b as usize - self.inputs] else {
++                            return false;
++                        };
++                        let d = f32::from_bits(bits);
++                        if !(d > 0.0 && d.fract() == 0.0) {
++                            return false;
++                        }
++                        true
++                    }
++                    Expr::Apply(_, a, b) if reads(a) || reads(b) => return false,
++                    Expr::Select(c, a, b) => {
++                        if reads(c) || reads(a) != reads(b) {
++                            return false;
++                        }
++                        reads(a)
++                    }
++                    _ => false,
+                 };
+-
+-                arg_stack.push(res);
++                depends.push(dependent);
+             }
+-            PostScriptOp::Or => {
+-                four!(
+-                    |n1: f32, n2: f32| ((n1 as i32) | (n2 as i32)) as f32,
+-                    |b1: bool, b2: bool| b1 || b2
+-                );
++            self.outputs
++                .iter()
++                .enumerate()
++                .all(|(i, &r)| depends[r as usize] == (i == slot))
++        }
++
++        #[inline]
++        fn execute(&self, regs: &mut [Values], temp: &mut [Values]) -> Option<()> {
++            for (i, e) in self.code.iter().enumerate() {
++                let r = |v: Reg| &regs[v as usize];
++                regs[self.inputs + i] = match *e {
++                    Expr::Input(_) => unreachable!(),
++                    Expr::Literal(bits) => [f32::from_bits(bits); LANES],
++                    Expr::Apply(m, a, b) => m.apply(r(a), r(b))?,
++                    Expr::Select(c, a, b) => {
++                        // Resolve all three registers first. A conditional
++                        // bounds check inside the select forces scalar branches
++                        // instead of a vector blend for every lane.
++                        let (cond, yes, no) = (r(c), r(a), r(b));
++                        array::from_fn(|i| if cond[i] != 0.0 { yes[i] } else { no[i] })
++                    }
++                };
+             }
+-            PostScriptOp::True => {
+-                zero!(Argument::Bool(true));
++            // Labels can be a permutation, so read all before writing.
++            for (i, &r) in self.outputs.iter().enumerate() {
++                if i != r as usize {
++                    temp[i] = regs[r as usize];
++                }
+             }
+-            PostScriptOp::Xor => {
+-                four!(
+-                    |n1: f32, n2: f32| ((n1 as i32) ^ (n2 as i32)) as f32,
+-                    |b1: bool, b2: bool| b1 ^ b2
+-                );
++            for (i, &r) in self.outputs.iter().enumerate() {
++                if i != r as usize {
++                    regs[i] = temp[i];
++                }
+             }
+-            PostScriptOp::If(p) => {
+-                let cond = arg_stack.pop()?.as_bool();
++            Some(())
++        }
++    }
+ 
+-                if cond {
+-                    eval_inner(p, arg_stack)?;
++    // Brent's power-of-two checkpoints, independently per sample. Refill
++    // finished lanes from the span: a slow sample must not keep all of its
++    // neighbours running. No history table or convergence tolerance.
++    struct Loop<'a> {
++        blocks: &'a [Block],
++        count: usize,
++        counters: &'a [usize],
++        varying: &'a [usize],
++    }
++
++    impl Loop<'_> {
++        fn run(
++            &self,
++            data: &mut [f32],
++            stride: usize,
++            regs: &mut [Values],
++            temp: &mut [Values],
++        ) -> Option<()> {
++            let n = self.blocks[0].inputs;
++            let mut saved = vec![[0.0f32; LANES]; n];
++            let mut jobs = [usize::MAX; LANES];
++            let mut end = [0u64; LANES];
++            let mut checkpoint = [0u64; LANES];
++            let mut period = [1u64; LANES];
++            let mut next = 0;
++            let mut live = 0;
++            let mut step = 0;
++            let mut changed = [0u32; LANES];
++            loop {
++                for i in 0..LANES {
++                    if jobs[i] != usize::MAX {
++                        if step < end[i] && changed[i] == 0 {
++                            let length = step - checkpoint[i];
++                            let cycles = (end[i] - step) / length;
++                            // All intervening sums must be exact, not just
++                            // the last. Monotone integers up to 2^24 are.
++                            let final_value = |r: usize| {
++                                let base = saved[r][i] as f64;
++                                let now = regs[r][i] as f64;
++                                let last = now + (now - base) * cycles as f64;
++                                (base.is_sign_positive()
++                                    && base.fract() == 0.0
++                                    && last <= (1 << 24) as f64)
++                                    .then_some(last as f32)
++                            };
++                            if cycles != 0
++                                && self.counters.iter().all(|&r| final_value(r).is_some())
++                            {
++                                for &r in self.counters {
++                                    let base = saved[r][i] as f64;
++                                    let now = regs[r][i] as f64;
++                                    regs[r][i] = (now + (now - base) * cycles as f64) as f32;
++                                }
++                                end[i] -= cycles * length;
++                            }
++                        }
++                        if step == end[i] {
++                            let offset = jobs[i];
++                            for r in 0..n {
++                                data[offset + r] = regs[r][i];
++                            }
++                            live -= 1;
++                            jobs[i] = usize::MAX;
++                        } else if step - checkpoint[i] == period[i] {
++                            checkpoint[i] = step;
++                            period[i] *= 2;
++                            for r in 0..n {
++                                saved[r][i] = regs[r][i];
++                            }
++                        }
++                    }
++                    if jobs[i] == usize::MAX && next < data.len() {
++                        jobs[i] = next;
++                        live += 1;
++                        end[i] = step + self.count as u64;
++                        checkpoint[i] = step;
++                        period[i] = 1;
++                        for r in 0..n {
++                            regs[r][i] = data[next + r];
++                            saved[r][i] = regs[r][i];
++                        }
++                        next += stride;
++                    }
+                 }
++                if live == 0 {
++                    return Some(());
++                }
++                for block in self.blocks {
++                    block.execute(regs, temp)?;
++                }
++                changed.fill(0);
++                for &r in self.varying {
++                    for i in 0..LANES {
++                        changed[i] |= regs[r][i].to_bits() ^ saved[r][i].to_bits();
++                    }
++                }
++                step += 1;
+             }
+-            PostScriptOp::IfElse(p1, p2) => {
+-                let cond = arg_stack.pop()?.as_bool();
++        }
++    }
+ 
+-                if cond {
+-                    eval_inner(p1, arg_stack)?;
+-                } else {
+-                    eval_inner(p2, arg_stack)?;
++    // Fuse a bounded integer dot-product term with its reduction. Every
++    // intermediate (including the nearest multiple) must be exactly
++    // representable in binary32. Otherwise keep the ordinary f32 operations.
++    use crate::encode::{ModularSpan, Product, SquareChain};
++    impl Product {
++        fn compile(
++            block: &Block,
++            bounds: &mut [Option<(f32, bool)>],
++            map: &mut [Reg],
++        ) -> Option<Self> {
++            let n = block.inputs;
++            if block.outputs.len() != n {
++                return None;
++            }
++            let expr = |r: Reg| block.code.get((r as usize).checked_sub(n)?).copied();
++            let (&last, rest) = block.outputs.split_last()?;
++            let Expr::Apply(Math::Mod, sum, divisor) = expr(last)? else {
++                return None;
++            };
++            let Expr::Literal(bits) = expr(divisor)? else {
++                return None;
++            };
++            let divisor = f32::from_bits(bits);
++            // Collect a product, an addend and optional constant bias in
++            // any order. The range proof below licenses reassociation only
++            // for these integers. Reject a shared subtree rather than
++            // expanding its DAG into a potentially exponential sum.
++            let mut todo = vec![sum];
++            let mut mul = None;
++            let mut add = None;
++            let mut bias = -0.0f32;
++            let mut visited = vec![false; block.code.len()];
++            while let Some(r) = todo.pop() {
++                if (r as usize) < n {
++                    if add.replace(r).is_some() {
++                        return None;
++                    }
++                    continue;
+                 }
+-            }
+-            PostScriptOp::Copy => {
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let start = arg_stack.len().checked_sub(n)?;
+-                for i in start..arg_stack.len() {
+-                    arg_stack.push(*arg_stack.at(i)?);
++                if std::mem::replace(&mut visited[r as usize - n], true) {
++                    return None;
++                }
++                match expr(r)? {
++                    Expr::Apply(Math::Add, a, b) => todo.extend([a, b]),
++                    Expr::Apply(Math::Mul, a, b) if mul.is_none() => mul = Some((a, b)),
++                    Expr::Literal(bits) => {
++                        let k = f32::from_bits(bits);
++                        if !(k >= 0.0 && k.fract() == 0.0) {
++                            return None;
++                        }
++                        bias += k;
++                    }
++                    _ => return None,
+                 }
+             }
+-            PostScriptOp::Dup => {
+-                arg_stack.push(*arg_stack.last()?);
++            let (a, b) = mul?;
++            let add = add?;
++            let upper = |r: Reg| match bounds.get(r as usize)? {
++                Some((x, true)) => Some(*x as f64),
++                _ => None,
++            };
++            let max = upper(a)? * upper(b)? + upper(add)? + bias as f64;
++            if !(divisor > 0.0
++                && divisor.fract() == 0.0
++                && max + divisor as f64 <= (1 << 24) as f64
++                && max < (1 << 22) as f64 * divisor as f64)
++            {
++                return None;
++            }
++            let mut free = [true; STACK_SIZE];
++            for &r in rest {
++                if r as usize >= n || !free[r as usize] {
++                    return None;
++                }
++                free[r as usize] = false;
+             }
+-            PostScriptOp::Exch => {
+-                let n2 = arg_stack.pop()?;
+-                let n1 = arg_stack.pop()?;
++            let dest = map[free.iter().position(|&v| v)?];
++            let product = Self {
++                a: map[a as usize],
++                b: map[b as usize],
++                add: map[add as usize],
++                dest,
++                bias,
++                divisor,
++                reciprocal: divisor.recip(),
++            };
++            let mut next = [0; STACK_SIZE];
++            let mut maxima = [None; STACK_SIZE];
++            for (i, &r) in rest.iter().enumerate() {
++                next[i] = map[r as usize];
++                maxima[i] = bounds[r as usize];
++            }
++            next[n - 1] = dest;
++            maxima[n - 1] = Some((divisor - 1.0, true));
++            map.copy_from_slice(&next[..n]);
++            bounds.copy_from_slice(&maxima[..n]);
++            Some(product)
++        }
++    }
+ 
+-                arg_stack.push(n2);
+-                arg_stack.push(n1);
++    #[derive(Debug)]
++    enum Stage {
++        Run {
++            blocks: Vec<Block>,
++            count: usize,
++            counters: Vec<usize>,
++            varying: Vec<usize>,
++        },
++        Products {
++            terms: Vec<Product>,
++            chain: Option<SquareChain>,
++            order: Vec<Reg>,
++        },
++    }
++
++    #[derive(Debug)]
++    pub(super) struct Plan {
++        stages: Vec<Stage>,
++        registers: usize,
++        outputs: usize,
++    }
++
++    impl Plan {
++        pub(super) fn lower(ops: &[Op], domain: &[Interval], outputs: usize) -> Option<Self> {
++            // Short scalar expressions already have a zero-shuffle batch
++            // implementation. A repeated region needs at least two joins.
++            if ops
++                .iter()
++                .filter(|op| matches!(op, Op::If(_) | Op::Math(Math::Mod)))
++                .nth(1)
++                .is_none()
++            {
++                return None;
++            }
++            let mut builder = Builder::default();
++            let mut stages = Vec::new();
++            let mut n = domain.len();
++            let mut registers = n;
++            let mut bounds = domain
++                .iter()
++                .map(|d| {
++                    if d.min >= 0.0 && d.min <= d.max && d.max.is_finite() {
++                        Some((d.max, false))
++                    } else {
++                        None
++                    }
++                })
++                .collect::<Vec<_>>();
++            let mut start = 0;
++            let mut optimized = false;
++            for (i, op) in ops.iter().enumerate() {
++                if !matches!(op, Op::If(_) | Op::Math(Math::Mod)) && i + 1 != ops.len() {
++                    continue;
++                }
++                let block = builder.block(&ops[start..=i], n)?;
++                registers = registers.max(n + block.code.len()).max(block.outputs.len());
++                start = i + 1;
++                if matches!(op, Op::Math(Math::Mod)) {
++                    let mut initial = Vec::new();
++                    let order = match stages.last_mut() {
++                        Some(Stage::Products { order, .. }) => order,
++                        _ => {
++                            initial = (0..n as Reg).collect::<Vec<_>>();
++                            &mut initial
++                        }
++                    };
++                    if let Some(term) = Product::compile(&block, &mut bounds, order) {
++                        optimized = true;
++                        if let Some(Stage::Products { terms, .. }) = stages.last_mut() {
++                            terms.push(term);
++                        } else {
++                            stages.push(Stage::Products {
++                                terms: vec![term],
++                                chain: None,
++                                order: initial,
++                            });
++                        }
++                        continue;
++                    }
++                }
++                let mut limits = bounds;
++                for e in &block.code {
++                    let bound = (|| {
++                        let (max, integer) = match *e {
++                            Expr::Literal(bits) => {
++                                let x = f32::from_bits(bits);
++                                (x, x.fract() == 0.0)
++                            }
++                            Expr::Apply(op, a, b) => {
++                                let (x, ix) = limits[a as usize]?;
++                                let (y, iy) = limits[b as usize]?;
++                                match op {
++                                    Math::Cvi | Math::Truncate => (x.trunc(), true),
++                                    Math::Add => (x + y, ix && iy),
++                                    Math::Mul => (x * y, ix && iy),
++                                    Math::Mod
++                                        if b as usize >= n
++                                            && matches!(
++                                                block.code[b as usize - n],
++                                                Expr::Literal(_)
++                                            )
++                                            && y > 0.0 =>
++                                    {
++                                        (y, ix && iy)
++                                    }
++                                    _ => return None,
++                                }
++                            }
++                            _ => return None,
++                        };
++                        (max >= 0.0 && max.is_finite()).then_some((max, integer))
++                    })();
++                    limits.push(bound);
++                }
++                bounds = block.outputs.iter().map(|&r| limits[r as usize]).collect();
++                n = block.outputs.len();
++                stages.push(Stage::Run {
++                    blocks: vec![block],
++                    count: 1,
++                    counters: vec![],
++                    varying: vec![],
++                });
+             }
+-            PostScriptOp::Index => {
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let n = arg_stack.len().checked_sub(n + 1)?;
+-
+-                arg_stack.push(*arg_stack.at(n)?);
++            if n < outputs {
++                return None;
+             }
+-            PostScriptOp::Pop => {
+-                arg_stack.pop()?;
++            // Find the next identical stack transition, then verify complete
++            // periods structurally. Consume each candidate as one straight-line
++            // region even on a mismatch, so near repeats cannot cause quadratic
++            // compilation. Only equal-width joins can be loop back edges.
++            fn step(stage: &Stage) -> Option<&Block> {
++                match stage {
++                    Stage::Run { blocks, .. } if blocks[0].inputs == blocks[0].outputs.len() => {
++                        Some(&blocks[0])
++                    }
++                    _ => None,
++                }
+             }
+-            PostScriptOp::Roll => {
+-                let j = arg_stack.pop()?.as_f32() as i32;
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let trimmed_n = arg_stack.len().checked_sub(n)?;
+-
+-                let target = &mut arg_stack.items_mut()[trimmed_n..];
+-
+-                if target.is_empty() {
++            let mut periods = vec![1; stages.len()];
++            let mut next = FxHashMap::default();
++            for (i, stage) in stages.iter().enumerate().rev() {
++                if let Some(block) = step(stage) {
++                    if let Some(j) = next.insert(block, i) {
++                        periods[i] = j - i;
++                    }
++                } else {
++                    next.clear();
++                }
++            }
++            drop(next);
++            let mut merged = Vec::new();
++            let mut it = stages.into_iter();
++            while let Some(stage) = it.next() {
++                let Stage::Run { mut blocks, .. } = stage else {
++                    merged.push(stage);
+                     continue;
++                };
++                let mut count = 1;
++                if blocks[0].inputs == blocks[0].outputs.len() {
++                    let period = periods[periods.len() - it.len() - 1];
++                    for part in it.by_ref().take(period - 1) {
++                        let Stage::Run { blocks: more, .. } = part else {
++                            unreachable!()
++                        };
++                        blocks.extend(more);
++                    }
++                    while it
++                        .as_slice()
++                        .get(..blocks.len())
++                        .is_some_and(|s| s.iter().zip(&blocks).all(|(a, b)| step(a) == Some(b)))
++                    {
++                        it.by_ref().take(blocks.len()).for_each(drop);
++                        count += 1;
++                    }
+                 }
++                optimized |= count > 1;
++                let (counters, varying) = (0..blocks[0].inputs)
++                    .filter(|&r| count > 1 && blocks.iter().any(|b| b.outputs[r] as usize != r))
++                    .partition(|&r| blocks.iter().all(|b| b.counter(r)));
++                merged.push(Stage::Run {
++                    blocks,
++                    count,
++                    counters,
++                    varying,
++                });
++            }
++            for stage in &mut merged {
++                if let Stage::Products { terms, chain, .. } = stage {
++                    *chain = SquareChain::compile(terms);
++                }
++            }
++            optimized.then_some(Self {
++                stages: merged,
++                registers,
++                outputs,
++            })
++        }
+ 
+-                if j >= 0 {
+-                    let shift = j as usize % target.len();
+-                    target.rotate_right(shift);
+-                } else {
+-                    let shift = (-j) as usize % target.len();
+-                    target.rotate_left(shift);
++        pub(super) fn eval(
++            &self,
++            input: &[f32],
++            output: &mut [f32],
++            domain: &[Interval],
++            range: &[Interval],
++        ) -> Option<()> {
++            let mut regs = vec![[0.0; LANES]; self.registers];
++            let stride = self.registers.min(STACK_SIZE);
++            let mut temp = vec![[0.0; LANES]; stride];
++            // Bound the work queue even when callers submit an entire image.
++            let mut data = vec![0.0; (input.len() / domain.len()).min(128 * LANES) * stride];
++            for (src, dst) in input
++                .chunks(domain.len() * 128 * LANES)
++                .zip(output.chunks_mut(range.len() * 128 * LANES))
++            {
++                let data = &mut data[..src.len() / domain.len() * stride];
++                for (row, values) in src
++                    .chunks_exact(domain.len())
++                    .zip(data.chunks_exact_mut(stride))
++                {
++                    for (j, &v) in row.iter().enumerate() {
++                        values[j] = domain[j].clamp(v);
++                    }
++                }
++                let mut n = domain.len();
++                for stage in &self.stages {
++                    if let Stage::Run {
++                        blocks,
++                        count,
++                        counters,
++                        varying,
++                    } = stage
++                        && *count > 1
++                    {
++                        Loop {
++                            blocks,
++                            count: *count,
++                            counters,
++                            varying,
++                        }
++                        .run(data, stride, &mut regs, &mut temp)?;
++                        continue;
++                    }
++                    if let Stage::Products { terms, order, chain } = stage {
++                        let mut wide = vec![[0.0; 128]; n];
++                        for batch in data.chunks_mut(stride * 128) {
++                            for (i, values) in batch.chunks_exact(stride).enumerate() {
++                                for r in 0..n {
++                                    wide[r][i] = values[r];
++                                }
++                            }
++                            ModularSpan {
++                                terms,
++                                chain: chain.as_ref(),
++                                regs: &mut wide,
++                            }
++                            .dispatch();
++                            for (i, values) in batch.chunks_exact_mut(stride).enumerate() {
++                                for (r, &src) in order.iter().enumerate() {
++                                    values[r] = wide[src as usize][i];
++                                }
++                            }
++                        }
++                        continue;
++                    }
++                    let mut outputs = n;
++                    for batch in data.chunks_mut(stride * LANES) {
++                        for (i, values) in batch.chunks_exact(stride).enumerate() {
++                            for r in 0..n {
++                                regs[r][i] = values[r];
++                            }
++                        }
++                        if let Stage::Run { blocks, .. } = stage {
++                            for block in blocks {
++                                block.execute(&mut regs, &mut temp)?;
++                                outputs = block.outputs.len();
++                            }
++                        }
++                        for (i, values) in batch.chunks_exact_mut(stride).enumerate() {
++                            for r in 0..outputs {
++                                values[r] = regs[r][i];
++                            }
++                        }
++                    }
++                    n = outputs;
++                }
++                for (values, row) in data
++                    .chunks_exact(stride)
++                    .zip(dst.chunks_exact_mut(range.len()))
++                {
++                    for (j, v) in row.iter_mut().enumerate() {
++                        *v = range[j].clamp(values[n - self.outputs + j]);
++                    }
+                 }
+             }
++            Some(())
+         }
+     }
+-
+-    Some(())
  }
  
 +/// The deepest nested `{ ... }` procedure a type 4 function may contain. A legitimate
@@ -307,7 +2234,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      let mut stack = ParseStack::new();
  
      let mut ops = vec![];
-@@ -429,7 +441,7 @@
+@@ -429,7 +1242,7 @@
  
              break;
          } else if r.peek_byte()? == b'{' {
@@ -316,10 +2243,201 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          } else {
              let op = PostScriptOp::from_reader(r, &mut stack)?;
              ops.push(op);
+@@ -440,44 +1253,12 @@
+ }
+ 
+ #[derive(Debug, Clone, PartialEq)]
+-pub(super) enum PostScriptOp {
++enum PostScriptOp {
+     Number(Number),
+-    Abs,
+-    Add,
+-    Atan,
+-    Ceiling,
+-    Cos,
+-    Cvi,
+-    Cvr,
+-    Div,
+-    Exp,
+-    Floor,
+-    Idiv,
+-    Ln,
+-    Log,
+-    Mod,
+-    Mul,
+-    Neg,
+-    Round,
+-    Sin,
+-    Sqrt,
+-    Sub,
+-    Truncate,
+-    And,
+-    Bitshift,
+-    Eq,
+-    False,
+-    Ge,
+-    Gt,
+-    Le,
+-    Lt,
+-    Ne,
+-    Not,
+-    Or,
++    Math(Math),
+     True,
+-    Xor,
+-    If(Vec<Self>),
+-    IfElse(Vec<Self>, Vec<Self>),
++    False,
++    If(Box<(Vec<Self>, Vec<Self>)>),
+     Copy,
+     Dup,
+     Exch,
+@@ -494,45 +1275,45 @@
+         } else {
+             let op = r.read::<content::Operator<'_>>(&ReaderContext::dummy())?;
+             match op.as_ref() {
+-                b"abs" => Self::Abs,
+-                b"add" => Self::Add,
+-                b"atan" => Self::Atan,
+-                b"ceiling" => Self::Ceiling,
+-                b"cos" => Self::Cos,
+-                b"cvi" => Self::Cvi,
+-                b"cvr" => Self::Cvr,
+-                b"div" => Self::Div,
+-                b"exp" => Self::Exp,
+-                b"floor" => Self::Floor,
+-                b"idiv" => Self::Idiv,
+-                b"ln" => Self::Ln,
+-                b"log" => Self::Log,
+-                b"mod" => Self::Mod,
+-                b"mul" => Self::Mul,
+-                b"neg" => Self::Neg,
+-                b"round" => Self::Round,
+-                b"sin" => Self::Sin,
+-                b"sqrt" => Self::Sqrt,
+-                b"sub" => Self::Sub,
+-                b"truncate" => Self::Truncate,
+-                b"and" => Self::And,
+-                b"bitshift" => Self::Bitshift,
+-                b"eq" => Self::Eq,
++                b"abs" => Self::Math(Math::Abs),
++                b"add" => Self::Math(Math::Add),
++                b"atan" => Self::Math(Math::Atan),
++                b"ceiling" => Self::Math(Math::Ceiling),
++                b"cos" => Self::Math(Math::Cos),
++                b"cvi" => Self::Math(Math::Cvi),
++                b"cvr" => Self::Math(Math::Cvr),
++                b"div" => Self::Math(Math::Div),
++                b"exp" => Self::Math(Math::Exp),
++                b"floor" => Self::Math(Math::Floor),
++                b"idiv" => Self::Math(Math::Idiv),
++                b"ln" => Self::Math(Math::Ln),
++                b"log" => Self::Math(Math::Log),
++                b"mod" => Self::Math(Math::Mod),
++                b"mul" => Self::Math(Math::Mul),
++                b"neg" => Self::Math(Math::Neg),
++                b"round" => Self::Math(Math::Round),
++                b"sin" => Self::Math(Math::Sin),
++                b"sqrt" => Self::Math(Math::Sqrt),
++                b"sub" => Self::Math(Math::Sub),
++                b"truncate" => Self::Math(Math::Truncate),
++                b"and" => Self::Math(Math::And),
++                b"bitshift" => Self::Math(Math::Bitshift),
++                b"eq" => Self::Math(Math::Eq),
+                 b"false" => Self::False,
+-                b"ge" => Self::Ge,
+-                b"gt" => Self::Gt,
+-                b"le" => Self::Le,
+-                b"lt" => Self::Lt,
+-                b"ne" => Self::Ne,
+-                b"not" => Self::Not,
+-                b"or" => Self::Or,
++                b"ge" => Self::Math(Math::Ge),
++                b"gt" => Self::Math(Math::Gt),
++                b"le" => Self::Math(Math::Le),
++                b"lt" => Self::Math(Math::Lt),
++                b"ne" => Self::Math(Math::Ne),
++                b"not" => Self::Math(Math::Not),
++                b"or" => Self::Math(Math::Or),
+                 b"true" => Self::True,
+-                b"xor" => Self::Xor,
+-                b"if" => Self::If(stack.pop()?),
++                b"xor" => Self::Math(Math::Xor),
++                b"if" => Self::If(Box::new((stack.pop()?, Vec::new()))),
+                 b"ifelse" => {
+                     let s = stack.pop()?;
+                     let f = stack.pop()?;
+-                    Self::IfElse(f, s)
++                    Self::If(Box::new((f, s)))
+                 }
+                 b"copy" => Self::Copy,
+                 b"dup" => Self::Dup,
+@@ -584,11 +1365,14 @@
+         assert_eq!(
+             parsed,
+             vec![
+-                PostScriptOp::If(vec![PostScriptOp::Dup, PostScriptOp::Exch]),
+-                PostScriptOp::IfElse(
++                PostScriptOp::If(Box::new((
++                    vec![PostScriptOp::Dup, PostScriptOp::Exch],
++                    vec![]
++                ))),
++                PostScriptOp::If(Box::new((
+                     vec![PostScriptOp::Number(Number::from_i32(0))],
+                     vec![PostScriptOp::Number(Number::from_i32(1))]
+-                )
++                )))
+             ]
+         );
+     }
+@@ -597,7 +1381,7 @@
+         let procedure = format!("{{{prog}}}");
+         let procedure = parse_procedure(procedure.as_bytes()).unwrap();
+ 
+-        let type4 = Type4 { program: procedure };
++        let type4 = Type4::from_ops(procedure);
+         let stack = type4.run(&[]).unwrap();
+         let res = stack.items().iter().map(|i| i.as_f32()).collect::<Vec<_>>();
+ 
+@@ -707,8 +1491,7 @@
+         op_impl("3.2 round", &[3.0]);
+         op_impl("6.5 round", &[7.0]);
+         op_impl("-4.8 round", &[-5.0]);
+-        // TODO: This rounding doesn't match the PS spec.
+-        // op_impl("-6.5 round", &[-6.0]);
++        op_impl("-6.5 round", &[-6.0]);
+         op_impl("99 round", &[99.0]);
+     }
+ 
+@@ -738,6 +1521,7 @@
+ 
+     #[test]
+     fn op_and() {
++        op_impl("true true and not", &[0.0]);
+         op_impl("true true and", &[1.0]);
+         op_impl("true false and", &[0.0]);
+         op_impl("false true and", &[0.0]);
+@@ -754,6 +1538,7 @@
+ 
+     #[test]
+     fn op_eq() {
++        op_impl("4 4 eq not", &[0.0]);
+         op_impl("4.0 4 eq", &[1.0]);
+         op_impl("-2.0 -3 eq", &[0.0]);
+     }
+@@ -890,7 +1675,7 @@
+             ],
+             range: None,
+             num_outputs: 3,
+-            function_type: FunctionType::Type4(Type4 { program: procedure }),
++            function_type: FunctionType::Type4(Type4::from_ops(procedure)),
+         }));
+ 
+         let res = type4.eval_one(&[-10.0, -2.0, 6.0]).unwrap();
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
-@@ -0,0 +1,735 @@
+@@ -0,0 +1,748 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
 +//! polygon, ink, highlight, underline, strikeout, squiggly, a note's icon, free text), and form
@@ -728,6 +2846,19 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +    s.push(')');
 +}
 +
++/// Whether `d` is a check box or radio button: a button field that isn't a push button.
++pub(super) fn check_or_radio(d: &Dict<'_>) -> bool {
++    inherited_bytes(d, b"FT").as_deref() == Some(b"Btn") && inherited_number(d, b"Ff").unwrap_or(0.0) as u32 & PUSHBUTTON == 0
++}
++
++/// A button field's value (`/V`, a state name), from the widget or its field.
++pub(super) fn field_value<'a>(d: &Dict<'a>) -> Option<Name<'a>> {
++    match inherited(d, b"V")? {
++        Object::Name(n) => Some(n),
++        _ => None,
++    }
++}
++
 +/// The value of `key` on the field or the nearest ancestor that has it.
 +fn inherited<'a>(d: &Dict<'a>, key: &[u8]) -> Option<Object<'a>> {
 +    let mut cur = Some(d.clone());
@@ -1066,7 +3197,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  use crate::pattern::{Pattern, ShadingPattern};
  use crate::shading::Shading;
  use crate::util::RectExt;
-@@ -15,14 +16,15 @@
+@@ -15,18 +16,21 @@
  use bitflags::bitflags;
  use hayro_syntax::content::TypedIter;
  use hayro_syntax::content::ops::TypedInstruction;
@@ -1084,7 +3215,13 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  pub(crate) mod path;
  pub(crate) mod stack;
  pub(crate) mod state;
-@@ -94,24 +96,37 @@
+ pub(crate) mod text;
++mod stream;
++pub use stream::{ContentStream, StreamDevice};
+ 
+ const ANNOTATION_HIDDEN: u32 = 1 << 1;
+ const ANNOTATION_NO_VIEW: u32 = 1 << 5;
+@@ -94,24 +98,37 @@
      pub warning_sink: WarningSinkFn,
      /// Which parts of a page should be rendered.
      pub render_content: RenderContent,
@@ -1128,7 +3265,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -124,6 +139,9 @@
+@@ -124,6 +141,9 @@
          const PAGE = 1 << 0;
          /// The annotations of the page.
          const ANNOTATIONS = 1 << 1;
@@ -1138,7 +3275,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
      }
  }
  
-@@ -156,8 +174,24 @@
+@@ -156,8 +176,24 @@
      if render_content.contains(RenderContent::ANNOTATIONS)
          && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
      {
@@ -1165,7 +3302,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -174,76 +208,195 @@
+@@ -174,76 +210,207 @@
          return;
      }
  
@@ -1376,8 +3513,9 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  }
  
 +/// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
-+/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
-+/// flattener picks in the same order, so a page prints as it is shown.
++/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name; a check box or
++/// radio button that's off shows its `Off` state or nothing. The print flattener picks in the
++/// same order, so a page prints as it is shown.
  fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
      match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
          Object::Stream(stream) => Some(stream),
@@ -1394,10 +3532,21 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  }
  
 +fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>> {
-+    if let Some(name) = annot.get::<Name<'a>>(AS) {
-+        if states.contains_key(name.as_ref()) {
-+            return Some(name);
-+        }
++    let current = annot.get::<Name<'a>>(AS);
++    if let Some(name) = &current
++        && states.contains_key(name.as_ref())
++    {
++        return current;
++    }
++    // A check box or radio button that's off (its `/AS` is `Off`, or it has none and its field's
++    // `/V` isn't one of its states) is drawn with its `Off` appearance, or not at all when it has
++    // none: never with its on state (ISO 32000-1 12.7.4.2.3). The blank W-9's boxes have only
++    // `/N << /1 ... >>`.
++    if current.as_ref().is_none_or(|n| n.as_ref() == b"Off") && appearance::check_or_radio(annot) {
++        let value = if current.is_none() { appearance::field_value(annot) } else { None };
++        return value
++            .filter(|v| states.contains_key(v.as_ref()))
++            .or_else(|| states.keys().find(|k| k.as_ref() == b"Off"));
 +    }
 +    let mut off = None;
 +    let mut on = Vec::new();
@@ -1418,15 +3567,57 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  /// Interpret the instructions from `ops` and render them into the device.
  pub fn interpret<'a>(
      mut ops: TypedIter<'_>,
-@@ -252,6 +405,7 @@
+@@ -252,11 +419,35 @@
      device: &mut impl Device<'a>,
  ) {
      let num_states = context.num_states();
+-    let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
 +    let ocg_scope = context.ocg_state.push_scope();
-     let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
++    let mut font_dict_cache = FxHashMap::default();
  
      context.save_state();
-@@ -493,36 +647,48 @@
+ 
+     while let Some(op) = ops.next() {
++        dispatch(op, resources, context, device, &mut font_dict_cache);
++    }
++
++    // A path object, including a pending `W` or `W*`, can't continue beyond the content
++    // stream it starts in.
++    context.path_mut().truncate(0);
++    *(context.clip_mut()) = None;
++
++    while context.num_states() > num_states {
++        context.restore_state(device);
++    }
++
++    // Whatever this stream left open, including an unclosed `BDC`, ends here.
++    context.ocg_state.pop_scope(ocg_scope);
++}
++
++fn dispatch<'a, 'b>(
++    op: TypedInstruction<'_, 'b>,
++    resources: &Resources<'a>,
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++    font_dict_cache: &mut FxHashMap<Name<'b>, Dict<'a>>,
++) {
+         match op {
+             TypedInstruction::SaveState(_) => context.save_state(),
+             TypedInstruction::StrokeColorDeviceRgb(s) => {
+@@ -463,11 +654,7 @@
+             }
+             TypedInstruction::DashPattern(p) => {
+                 context.stroke_props_mut().dash_offset = p.1.as_f32();
+-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
+-                context.stroke_props_mut().dash_array =
+-                    p.0.iter::<f32>()
+-                        .map(|n| if n == 0.0 { 0.01 } else { n })
+-                        .collect();
++                context.stroke_props_mut().dash_array = p.0.iter::<f32>().collect();
+             }
+             TypedInstruction::RenderingIntent(_) => {
+                 // Ignore for now.
+@@ -493,36 +680,48 @@
                  // 1. A Name that references an entry in the Resources/Properties dictionary
                  // 2. An inline property-list dictionary
  
@@ -1499,7 +3690,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -556,13 +722,14 @@
+@@ -556,13 +755,14 @@
              TypedInstruction::EndText(_) => {
                  let has_outline = context.text_state().clip_paths.segments().next().is_some();
  
@@ -1515,7 +3706,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
-@@ -573,17 +740,23 @@
+@@ -573,17 +773,23 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -1541,14 +3732,50 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -754,4 +927,7 @@
-     while context.num_states() > num_states {
-         context.restore_state(device);
-     }
-+
-+    // Whatever this stream left open, including an unclosed `BDC`, ends here.
-+    context.ocg_state.pop_scope(ocg_scope);
+@@ -694,7 +900,7 @@
+             }
+             TypedInstruction::Shading(s) => {
+                 if !context.ocg_state.is_visible() {
+-                    continue;
++                    return;
+                 }
+ 
+                 let transfer_function = context.compositing().transfer_function.clone();
+@@ -744,14 +950,4 @@
+             }
+             _ => {}
+         }
+-    }
+-
+-    // A path object, including a pending `W` or `W*`, can't continue beyond the content
+-    // stream it starts in.
+-    context.path_mut().truncate(0);
+-    *(context.clip_mut()) = None;
+-
+-    while context.num_states() > num_states {
+-        context.restore_state(device);
+-    }
  }
+diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
+--- a/src/interpret/path.rs
++++ b/src/interpret/path.rs
+@@ -114,6 +114,16 @@
+     let stroke_props = context.stroke_props().clone();
+     let props = context.draw_props(true);
+ 
++    // LineTo nudges coincident endpoints to give a stroker a tangent. For
++    // a lone undashed point keep its exact endpoint: only a round cap paints
++    // it, and even the nudge itself can be visible under a large transform.
++    if path.is_none() && stroke_props.dash_array.is_empty()
++        && let [PathEl::MoveTo(p), PathEl::LineTo(_)] = context.path().elements()
++        && p == context.last_point()
++    {
++        let point = *p;
++        context.path_mut().elements_mut()[1] = PathEl::LineTo(point);
++    }
+     let path = path.unwrap_or(context.path());
+     let draw_mode = DrawMode::Stroke(stroke_props);
+ 
 diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
 --- a/src/interpret/state.rs
 +++ b/src/interpret/state.rs
@@ -1598,6 +3825,477 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          }
          "D" => {
              let arr = dict.get::<Array<'_>>(key)?;
+@@ -375,11 +386,7 @@
+             let dash_phase = iter.next()?.into_number()?.as_f32();
+ 
+             context.stroke_props_mut().dash_offset = dash_phase;
+-            context.stroke_props_mut().dash_array = dash_array
+-                .iter::<f32>()
+-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
+-                .map(|n| if n == 0.0 { 0.01 } else { n })
+-                .collect();
++            context.stroke_props_mut().dash_array = dash_array.iter::<f32>().collect();
+         }
+         "Type" => {}
+         _ => {}
+diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
+--- a/src/interpret/stream.rs
++++ b/src/interpret/stream.rs
+@@ -0,0 +1,454 @@
++use super::{dispatch, text::TextRenderingMode};
++use crate::{
++    Context, Device, DrawProps, StrokeProps,
++    font::{FontGlyph, OutlineGlyph, UNITS_PER_EM},
++};
++use hayro_syntax::{
++    content::{TypedIter, ops::TypedInstruction as Op},
++    object::{Name, Object},
++    page::Resources,
++};
++use kurbo::{Affine, BezPath, PathEl};
++use rustc_hash::FxHashMap;
++
++/// A transactional, immediate paint target. Returning false discards the
++/// whole pass; the caller must then use ordinary interpretation.
++pub trait StreamDevice<'a>: Device<'a> {
++    /// Whether the device can still accept this stream.
++    fn supported(&self) -> bool;
++    /// Consume independent point strokes under a common graphics state.
++    fn points(&mut self, ops: &mut TypedIter<'_>, props: DrawProps<'a>, stroke: &StrokeProps);
++    /// Accumulate complete subpaths into one pending nonzero stroke mask.
++    fn stroke_chunk(&mut self, path: &BezPath, props: DrawProps<'a>, stroke: &StrokeProps) -> bool;
++    /// Draw simple horizontal text using reusable metrics and outlines.
++    fn glyph(&mut self, glyph: &OutlineGlyph, id: u128, transform: Affine, color: [u8; 4]);
++}
++
++/// Interpretation state for one page. Only the unfinished instruction is
++/// retained across decode buffers; graphics and text state live in Context.
++#[derive(Default)]
++pub struct ContentStream {
++    pending: Vec<u8>,
++    started: bool,
++    command_tail: bool,
++    stroking: bool,
++    font: Option<Vec<u8>>,
++    letters: Vec<Option<Letter>>,
++}
++
++struct Letter {
++    id: u128,
++    glyph: OutlineGlyph,
++    fit: Affine,
++    width: f32,
++}
++
++impl ContentStream {
++    /// Continue a page on a decoded block or finish it with an empty block.
++    /// Use a fresh context and discard it together with the device on failure.
++    pub fn push<'a>(
++        &mut self,
++        block: &[u8],
++        resources: &Resources<'a>,
++        ctx: &mut Context<'a>,
++        device: &mut impl StreamDevice<'a>,
++    ) -> bool {
++        if !self.started {
++            ctx.save_state();
++            self.started = true;
++        }
++        if self.command_tail {
++            if self.pending.len() + block.len() > hayro_syntax::content::stream::BLOCK_SIZE {
++                return false;
++            }
++            self.pending.extend_from_slice(block);
++            return true;
++        }
++        let last = block.is_empty();
++        let mut buf = std::mem::take(&mut self.pending);
++        buf.extend_from_slice(block);
++        let mut ops = TypedIter::new(&buf);
++        let mut fonts = FxHashMap::default();
++        loop {
++            // An indivisible subpath is for the ordinary band renderer.
++            if !device.supported()
++                || size_of_val(ctx.path().elements()) > hayro_syntax::content::stream::BLOCK_SIZE
++            {
++                return false;
++            }
++            if !self.stroking
++                && let Some(font) = &self.font
++                && let Some((size, matrix, text)) = ops.positioned_text(font)
++            {
++                let state = ctx.text_state_mut();
++                state.font_size = size;
++                state.text_matrix = Affine::new(matrix);
++                state.text_line_matrix = state.text_matrix;
++                if !self.show(text.as_bytes(), ctx, device) {
++                    return false;
++                }
++                continue;
++            }
++            let start = ops.offset();
++            let Some(op) = ops.next_complete(last) else {
++                // Invalid path operators stop the normal iterator. Never
++                // recover by resuming in the middle of such a path.
++                if !last && ops.offset() != start {
++                    return false;
++                }
++                break;
++            };
++            if self.stroking
++                && !matches!(
++                    op,
++                    Op::MoveTo(_)
++                        | Op::RectPath(_)
++                        | Op::LineTo(_)
++                        | Op::ClosePath(_)
++                        | Op::CubicTo(_)
++                        | Op::CubicStartTo(_)
++                        | Op::CubicEndTo(_)
++                        | Op::StrokePath(_)
++                )
++            {
++                return false;
++            }
++            match &op {
++                Op::Fallback(name) if name.as_ref() == b"BI" => return false,
++                Op::InlineImage(_)
++                | Op::XObject(_)
++                | Op::Shading(_)
++                | Op::SetGraphicsState(_)
++                | Op::BeginMarkedContentWithProperties(_)
++                | Op::TextRenderingMode(_) => return false,
++                Op::RestoreState(_) => self.font = None,
++                Op::MoveTo(_) | Op::RectPath(_) => {
++                    // A moveto finishes the preceding subpath. Speculate on
++                    // an undashed stroke, but apply no paint until S. A fill,
++                    // clip or state change instead restarts from the source.
++                    if size_of_val(ctx.path().elements())
++                        >= hayro_syntax::content::stream::BLOCK_SIZE / 2
++                    {
++                        if ctx.clip_mut().is_some()
++                            || !ctx.stroke_props().dash_array.is_empty()
++                            || !device.stroke_chunk(
++                                ctx.path(),
++                                ctx.draw_props(true),
++                                ctx.stroke_props(),
++                            )
++                        {
++                            return false;
++                        }
++                        self.stroking = true;
++                        ctx.path_mut().truncate(0);
++                    }
++                }
++                // The normal opaque batch ends on a stroked rectangle. Keep
++                // that boundary: subsequent text is tinted by the command
++                // renderer, with different rounding at antialiased edges.
++                Op::StrokePath(_) | Op::CloseAndStrokePath(_)
++                    if !self.stroking && crate::context::path_as_rect(ctx.path()).is_some() =>
++                {
++                    buf.drain(..start);
++                    self.pending = buf;
++                    self.command_tail = true;
++                    return true;
++                }
++                Op::StrokePath(_) => {
++                    let point = matches!(ctx.path().elements(),[PathEl::MoveTo(p),PathEl::LineTo(_)] if p==ctx.last_point())
++                        && ctx.stroke_props().dash_array.is_empty();
++                    dispatch(op, resources, ctx, device, &mut fonts);
++                    self.stroking = false;
++                    if point && device.supported() {
++                        device.points(&mut ops, ctx.draw_props(true), ctx.stroke_props());
++                    }
++                    continue;
++                }
++                Op::TextFont(t) => {
++                    let name = t.0;
++                    if self.font.as_deref() == Some(t.0.as_ref()) {
++                        ctx.text_state_mut().font_size = t.1.as_f32();
++                        continue;
++                    }
++                    self.font = None;
++                    dispatch(op, resources, ctx, device, &mut fonts);
++                    if let Some(dict) = &ctx.text_state().font_dict
++                        && matches!(
++                            dict.get::<Name<'_>>(b"Subtype").as_deref(),
++                            Some(b"Type1" | b"TrueType")
++                        )
++                        && matches!(
++                            ctx.text_state().font,
++                            Some(super::state::TextStateFont::Font(_))
++                        )
++                    {
++                        self.font = Some(name.to_vec());
++                        self.letters.clear();
++                        self.letters.resize_with(256, || None);
++                    }
++                    continue;
++                }
++                Op::ShowText(s) if self.font.is_some() => {
++                    if !self.show(s.0.as_bytes(), ctx, device) {
++                        return false;
++                    }
++                    continue;
++                }
++                Op::ShowTexts(s) if self.font.is_some() => {
++                    for obj in s.0.iter::<Object<'_>>() {
++                        match obj {
++                            Object::String(text) => {
++                                if !self.show(text.as_bytes(), ctx, device) {
++                                    return false;
++                                }
++                            }
++                            Object::Number(n) => ctx.text_state_mut().apply_adjustment(n.as_f32()),
++                            _ => {}
++                        }
++                    }
++                    continue;
++                }
++                _ => {}
++            }
++            let starts_path = matches!(
++                op,
++                Op::MoveTo(_)
++                    | Op::LineTo(_)
++                    | Op::CubicTo(_)
++                    | Op::CubicStartTo(_)
++                    | Op::CubicEndTo(_)
++            );
++            dispatch(op, resources, ctx, device, &mut fonts);
++            if starts_path && !last && !ctx.path().elements().is_empty() {
++                let n = segments(&buf[ops.offset()..], ctx);
++                ops.advance(n);
++            }
++        }
++        let consumed = ops.offset();
++        if last {
++            return !self.stroking && device.supported();
++        }
++        // A single unusually long operand (e.g. an inline image) needs
++        // the full parser. Don't keep reparsing an ever-growing prefix.
++        if consumed == 0 && buf.len() >= hayro_syntax::content::stream::BLOCK_SIZE {
++            return false;
++        }
++        buf.drain(..consumed);
++        self.pending = buf;
++        true
++    }
++
++    /// Whether a command-rendered suffix remains after decoding.
++    pub fn has_tail(&self) -> bool {
++        self.command_tail
++    }
++
++    /// Continue from the first unbatched operator, with the same graphics
++    /// stack and unfinished path, after committing the streamed surface.
++    pub fn finish<'a>(
++        self,
++        resources: &Resources<'a>,
++        ctx: &mut Context<'a>,
++        device: &mut impl Device<'a>,
++    ) {
++        if !self.command_tail {
++            return;
++        }
++        let mut ops = TypedIter::new(&self.pending);
++        let mut fonts = FxHashMap::default();
++        while let Some(op) = ops.next() {
++            dispatch(op, resources, ctx, device, &mut fonts);
++        }
++        while ctx.num_states() > 1 {
++            ctx.restore_state(device);
++        }
++    }
++
++    fn show<'a>(
++        &mut self,
++        bytes: &[u8],
++        ctx: &mut Context<'a>,
++        device: &mut impl StreamDevice<'a>,
++    ) -> bool {
++        // A fused run may already be proven blank at every phase. Keep
++        // the same font/paint eligibility without cloning a graphics state.
++        if bytes.is_empty() {
++            return ctx.fill_paint().pattern.is_none() && ctx.text_state().font.is_some();
++        }
++        let props = ctx.draw_props(false);
++        let crate::Paint::Color(paint) = &props.paint else {
++            return false;
++        };
++        let color = paint.to_rgba().to_rgba8();
++        let state = ctx.text_state_mut();
++        debug_assert!(matches!(state.render_mode, TextRenderingMode::Fill));
++        let Some(font) = &state.font else {
++            return false;
++        };
++        for &b in bytes {
++            let code = u32::from(b);
++            let slot = &mut self.letters[usize::from(b)];
++            if slot.is_none() {
++                let id = font.map_code(code);
++                let FontGlyph::Outline(glyph) = font.glyph(id, code) else {
++                    return false;
++                };
++                *slot = Some(Letter {
++                    id: glyph.identifier().cache_key(),
++                    glyph,
++                    fit: font.glyph_fit(id, code),
++                    width: font.code_advance(code).x as f32,
++                });
++            }
++            let letter = slot.as_ref().unwrap();
++            let t =
++                state.full_transform() * Affine::scale(1. / f64::from(UNITS_PER_EM)) * letter.fit;
++            device.glyph(&letter.glyph, letter.id, props.transform * t, color);
++            let word = if b == 32 { state.word_space } else { 0. };
++            let dx = (letter.width / UNITS_PER_EM * state.font_size + state.char_space + word)
++                * (state.horizontal_scaling / 100.);
++            state.text_matrix *= Affine::translate((f64::from(dx), 0.));
++        }
++        true
++    }
++}
++
++// After a moveto the common case is a long run of numeric path segments.
++// Keep the current point in the loop and append directly to the existing path.
++// Commit only complete, whitespace-delimited segments. The typed iterator
++// handles comments, odd numbers, malformed arities and split instructions.
++fn segments(data: &[u8], ctx: &mut Context<'_>) -> usize {
++    use kurbo::Point;
++
++    #[inline(always)]
++    fn space(b: u8) -> bool {
++        matches!(b, 0 | 9 | 10 | 12 | 13 | 32)
++    }
++
++    #[inline(always)]
++    fn skip(s: &mut &[u8]) -> Option<u8> {
++        while space(*s.first()?) {
++            *s = &s[1..];
++        }
++        s.first().copied()
++    }
++
++    #[inline(always)]
++    fn digits(s: &mut &[u8], mut value: u64) -> u64 {
++        // With four ASCII digits, adding 0x46 and subtracting 0x30
++        // both leave each high bit clear. Combine two digit pairs at once.
++        while let Some(group) = s.first_chunk::<4>() {
++            let v = u32::from_le_bytes(*group);
++            if ((v.wrapping_add(0x46464646) | v.wrapping_sub(0x30303030)) & 0x80808080) != 0 {
++                break;
++            }
++            let d = v - 0x30303030;
++            let pairs = (d.wrapping_mul(10) + (d >> 8)) & 0x00ff00ff;
++            value = value
++                .wrapping_mul(10000)
++                .wrapping_add(u64::from((pairs & 255) * 100 + (pairs >> 16)));
++            *s = &s[4..];
++        }
++        while let Some(&b @ b'0'..=b'9') = s.first() {
++            value = value.wrapping_mul(10).wrapping_add(u64::from(b - b'0'));
++            *s = &s[1..];
++        }
++        value
++    }
++
++    #[inline(always)]
++    fn number(s: &mut &[u8]) -> Option<f64> {
++        let sign = skip(s)?;
++        if sign == b'-' || sign == b'+' {
++            *s = &s[1..];
++        }
++        let start = s.len();
++        let mut mantissa = digits(s, 0);
++        let whole = start - s.len();
++        let decimal = s.first() == Some(&b'.');
++        let mut places = 0;
++        if decimal {
++            *s = &s[1..];
++            let dot = s.len();
++            mantissa = digits(s, mantissa);
++            places = dot - s.len();
++        }
++        // Match Number::read_simple, including integer vs real negative zero.
++        if !(1..=18).contains(&(whole + places)) || !space(*s.first()?) {
++            return None;
++        }
++        let divisor = [
++            1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
++            1e16, 1e17, 1e18,
++        ][places];
++        let v = mantissa as f64 / divisor;
++        Some(if sign == b'-' && (decimal || mantissa != 0) {
++            -v
++        } else {
++            v
++        })
++    }
++
++    #[inline(always)]
++    fn point(s: &mut &[u8]) -> Option<Point> {
++        Some(Point::new(number(s)?, number(s)?))
++    }
++
++    let mut last = *ctx.last_point();
++    let mut start = *ctx.sub_path_start();
++    let path = ctx.path_mut();
++    let mut committed = data;
++    let mut s = data;
++    while size_of_val(path.elements()) <= hayro_syntax::content::stream::BLOCK_SIZE {
++        if skip(&mut s) == Some(b'h') && s.get(1).is_some_and(|b| space(*b)) {
++            if path.elements().last() != Some(&PathEl::ClosePath) && !path.is_empty() {
++                path.close_path();
++                last = start;
++            }
++            s = &s[1..];
++            committed = s;
++            continue;
++        }
++        let Some(a) = point(&mut s) else { break };
++        let mut op = skip(&mut s);
++        if op == Some(b'l') && s.get(1).is_some_and(|b| space(*b)) {
++            let mut p = a;
++            if p == last {
++                p.x += 0.0001;
++            }
++            path.line_to(p);
++            last = a;
++        } else if op == Some(b'm') && s.get(1).is_some_and(|b| space(*b)) {
++            // Leave the chunk boundary to the speculative stroker above.
++            if size_of_val(path.elements()) >= hayro_syntax::content::stream::BLOCK_SIZE / 2 {
++                break;
++            }
++            path.move_to(a);
++            start = a;
++            last = a;
++        } else {
++            let Some(b) = point(&mut s) else { break };
++            op = skip(&mut s);
++            if matches!(op, Some(b'v' | b'y')) && s.get(1).is_some_and(|b| space(*b)) {
++                if op == Some(b'v') {
++                    path.curve_to(last, a, b);
++                } else {
++                    path.curve_to(a, b, b);
++                }
++                last = b;
++            } else {
++                let Some(c) = point(&mut s) else { break };
++                if skip(&mut s) != Some(b'c') || !s.get(1).is_some_and(|b| space(*b)) {
++                    break;
++                }
++                path.curve_to(a, b, c);
++                last = c;
++            }
++        }
++        s = &s[1..];
++        committed = s;
++    }
++    *ctx.sub_path_start_mut() = start;
++    *ctx.last_point_mut() = last;
++    data.len() - committed.len()
++}
 diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
 --- a/src/interpret/text.rs
 +++ b/src/interpret/text.rs
@@ -1630,7 +4328,7 @@ diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -51,9 +51,11 @@
+@@ -51,9 +51,12 @@
  pub use device::*;
  pub use function::{Function, TransferFunction};
  pub use hayro_cmap;
@@ -1641,6 +4339,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +pub use ocg::OcgVisibility;
  pub use types::*;
  pub use util::{RectExt, TransformExt};
++pub use x_object::IsolatedForm;
  pub use x_object::soft_mask::*;
 diff -ruN a/src/ocg.rs b/src/ocg.rs
 --- a/src/ocg.rs
@@ -2180,7 +4879,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 diff -ruN a/src/pattern.rs b/src/pattern.rs
 --- a/src/pattern.rs
 +++ b/src/pattern.rs
-@@ -2,7 +2,7 @@
+@@ -2,12 +2,12 @@
  
  use crate::cache::Cache;
  use crate::color::{Color, ColorSpace};
@@ -2189,7 +4888,48 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
  use crate::device::Device;
  use crate::font::GlyphRun;
  use crate::interpret::state::{ActiveTransferFunction, State};
-@@ -221,6 +221,14 @@
+ use crate::shading::Shading;
+-use crate::util::{Float32Ext, RectExt, hash128};
++use crate::util::{RectExt, hash128};
+ use crate::x_object::soft_mask::SoftMask;
+ use crate::{BlendMode, CacheKey, ClipPath, DrawMode, DrawProps, Image, ImageDrawProps};
+ use crate::{FillRule, InterpreterSettings, Paint, interpret};
+@@ -129,7 +129,6 @@
+ #[derive(Clone)]
+ pub struct TilingPattern<'a> {
+     cache_key: u128,
+-    ctx_bbox: Rect,
+     /// The bbox of the tiling pattern.
+     pub bbox: Rect,
+     /// The step in the x direction.
+@@ -166,7 +165,8 @@
+         let x_step = dict.get::<f32>(X_STEP)?;
+         let y_step = dict.get::<f32>(Y_STEP)?;
+ 
+-        if x_step.is_nearly_zero() || y_step.is_nearly_zero() || bbox.is_zero_area() {
++        if !x_step.is_finite() || !y_step.is_finite() || x_step == 0.0 || y_step == 0.0
++            || !bbox.is_finite() || bbox.is_zero_area() {
+             return None;
+         }
+ 
+@@ -176,8 +176,6 @@
+             .map(Affine::new)
+             .unwrap_or_default();
+ 
+-        let ctx_bbox = ctx.bbox();
+-
+         let fill = ctx.fill_paint();
+         let fill_cs = fill
+             .color_space
+@@ -201,7 +199,6 @@
+             y_step,
+             matrix,
+             opacity: 1.0,
+-            ctx_bbox,
+             is_color,
+             stream,
+             stroke_paint,
+@@ -221,12 +218,20 @@
          initial_transform: Affine,
          is_stroke: bool,
      ) -> Option<()> {
@@ -2204,7 +4944,15 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
          let state = State::new(initial_transform);
  
          let mut context = Context::new_with(
-@@ -272,10 +280,20 @@
+             state.ctm,
+-            // TODO: bbox?
+-            (initial_transform * self.ctx_bbox.to_path(0.1)).bounding_box(),
++            // This stream starts in cell coordinates, even for nested patterns.
++            initial_transform.transform_rect_bbox(self.bbox),
+             &self.cache,
+             self.xref,
+             self.settings.clone(),
+@@ -272,10 +277,21 @@
              )
          });
  
@@ -2219,12 +4967,431 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
 +
          hash128(&(
              self.cache_key,
++            self.nesting_depth,
              self.matrix.cache_key(),
              self.opacity.to_bits(),
 +            ocg_fingerprint,
              colors,
          ))
      }
+diff -ruN a/src/shading.rs b/src/shading.rs
+--- a/src/shading.rs
++++ b/src/shading.rs
+@@ -59,6 +59,22 @@
+         }
+     }
+ 
++    pub(crate) fn eval_pairs(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
++        match self {
++            Self::Single(function) => function.eval(input, output),
++            Self::Multiple(functions) => {
++                let mut channel = vec![0.0; input.len() / 2];
++                for (i, function) in functions.iter().enumerate() {
++                    function.eval(input, &mut channel)?;
++                    for (pixel, &v) in output.chunks_exact_mut(functions.len()).zip(&channel) {
++                        pixel[i] = v;
++                    }
++                }
++                Some(())
++            }
++        }
++    }
++
+     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
+         let mut bounds = vec![];
+ 
+@@ -115,6 +131,13 @@
+         /// An optional function used for calculating the sampled color values.
+         function: Option<ShadingFunction>,
+     },
++    /// A regular triangle mesh, replayed in row order.
++    LatticeMesh {
++        /// The row source and vertex layout.
++        lattice: Lattice,
++        /// Optional mapping from interpolated values to colour components.
++        function: Option<ShadingFunction>,
++    },
+     /// A coons-patch-mesh shading.
+     CoonsPatchMesh {
+         /// The patches that make up the shading.
+@@ -231,31 +254,28 @@
+                 }
+             }
+             5 => {
+-                let stream = stream?;
+-                let stream_data = stream.decoded_data().ok()?;
+-                let bp_coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
+-                let bp_comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
+                 let function = read_function(dict, &color_space);
+-                let decode = dict
+-                    .get::<Array<'_>>(DECODE)?
+-                    .iter::<f32>()
+-                    .collect::<Vec<_>>();
+-                let vertices_per_row = dict.get::<u32>(VERTICES_PER_ROW)?;
+-
+-                let (triangles, bounds) = read_lattice_triangles(
+-                    stream_data.as_ref(),
+-                    bp_coord,
+-                    bp_comp,
+-                    function.is_some(),
+-                    vertices_per_row,
+-                    &decode,
+-                )?;
+-                mesh_bounds = bounds;
+-
+-                ShadingType::TriangleMesh {
+-                    triangles,
+-                    function,
+-                }
++                let stream = stream?;
++                let mut lattice = Lattice::new(stream, function.is_some())?;
++                // The bounds pass validates the whole stream before a device paints
++                // anything. A zlib header alone doesn't rule out raw DEFLATE or a
++                // damaged checksum; retry with the usual recovery decoder.
++                // A group and its mask can paint the very same indirect mesh.
++                // Cache only its validated extent, never the expanded data.
++                let key = crate::util::hash128(&("lattice bounds", cache_key, hayro_syntax::max_decoded_len()));
++                mesh_bounds = match cache.get_or_insert_with(key, || {
++                    Some((lattice.bounds().ok()?, lattice.texture.clone()))
++                }) {
++                    Some((bounds, texture)) => {
++                        lattice.texture = texture;
++                        bounds
++                    }
++                    None => {
++                        lattice.source = LatticeSource::packed(stream)?;
++                        lattice.bounds().ok()?
++                    }
++                };
++                ShadingType::LatticeMesh { lattice, function }
+             }
+             6 => {
+                 let stream = stream?;
+@@ -659,6 +679,7 @@
+ }
+ 
+ /// Common interpolation functions used across different shading types.
++#[derive(Debug)]
+ struct InterpolationHelpers {
+     bp_coord: u8,
+     bp_comp: u8,
+@@ -837,67 +858,269 @@
+     }
+ }
+ 
+-fn read_lattice_triangles(
+-    data: &[u8],
+-    bp_cord: u8,
+-    bp_comp: u8,
+-    has_function: bool,
+-    vertices_per_row: u32,
+-    decode: &[f32],
+-) -> Option<(Vec<Triangle>, Option<kurbo::Rect>)> {
+-    let mut lattices = vec![];
+-    let mut bounds = None;
+-
+-    let ([x_min, x_max, y_min, y_max], decode) = split_decode(decode)?;
+-    let mut reader = BitReader::new(data);
+-    let helpers = InterpolationHelpers::new(bp_cord, bp_comp, x_min, x_max, y_min, y_max);
++// Share a weak device texture along with the validated bounds. The
++// device owns the pixels; the interpreter need not depend on its type.
++type WeakTexture = std::sync::Weak<dyn std::any::Any + Send + Sync>;
+ 
+-    let mut read_single = |reader: &mut BitReader<'_>| -> Option<TriangleVertex> {
+-        let point = helpers.read_point(reader)?;
+-        let colors = helpers.read_colors(reader, has_function, decode)?;
+-        reader.align();
+-        extend_bounds(&mut bounds, kurbo::Rect::from_points(point, point));
++/// Type 5 vertices are byte-aligned, even with non-byte component widths.
++/// Keep the packed source so a pattern can be used under several transforms.
++#[derive(Debug)]
++pub struct Lattice {
++    source: LatticeSource,
++    texture: Arc<std::sync::Mutex<Option<(u128, WeakTexture)>>>,
++    helpers: InterpolationHelpers,
++    colors: Vec<f32>,
++    vertex_bytes: usize,
++    row_bytes: usize,
++}
+ 
+-        Some(TriangleVertex {
+-            flag: 0,
+-            point,
+-            colors,
+-        })
+-    };
++#[derive(Debug)]
++enum LatticeSource {
++    Flate(hayro_syntax::FlateRows),
++    Packed(hayro_syntax::PdfData, std::ops::Range<usize>),
++}
+ 
+-    'outer: loop {
+-        let mut single_row = vec![];
++impl LatticeSource {
++    fn packed(stream: &Stream<'_>) -> Option<Self> {
++        let (file, range) = stream.shared_data().ok()?;
++        Some(Self::Packed(file, range))
++    }
++}
+ 
+-        for _ in 0..vertices_per_row {
+-            let Some(next) = read_single(&mut reader) else {
+-                break 'outer;
+-            };
++impl Lattice {
++    fn new(stream: &Stream<'_>, has_function: bool) -> Option<Self> {
++        let dict = stream.dict();
++        let columns = dict.get::<u32>(VERTICES_PER_ROW)? as usize;
++        let coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
++        let comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
++        if columns < 2 || !(1..=32).contains(&coord) || !(1..=32).contains(&comp) {
++            return None;
++        }
++        let decode = dict.get::<Array<'_>>(DECODE)?.iter::<f32>().collect::<Vec<_>>();
++        let ([x0, x1, y0, y1], colors) = split_decode(&decode)?;
++        let colors = if has_function { colors.get(..2)? } else { colors };
++        let count = colors.len() / 2;
++        let bits = count.checked_mul(comp as usize)?.checked_add(2 * coord as usize)?;
++        let vertex_bytes = bits.div_ceil(8);
++        let row_bytes = vertex_bytes.checked_mul(columns)?;
++        // Bound expanded rows too, including components that spill out of SmallVec.
++        let vertex = size_of::<TriangleVertex>().checked_add(count.checked_mul(size_of::<f32>())?)?;
++        if count == 0 || columns.checked_mul(vertex)?.checked_mul(2)? > hayro_syntax::max_decoded_len() {
++            return None;
++        }
++        let source = match stream.flate_rows(row_bytes) {
++            Some(rows) => LatticeSource::Flate(rows),
++            None => LatticeSource::packed(stream)?,
++        };
++        Some(Self {
++            source,
++            texture: Default::default(),
++            helpers: InterpolationHelpers::new(coord, comp, x0, x1, y0, y1),
++            colors: colors.to_vec(),
++            vertex_bytes,
++            row_bytes,
++        })
++    }
+ 
+-            single_row.push(next);
++    /// Reuse the last texture while the device still holds it. The key
++    /// must include the sample grid and every colour mapping parameter.
++    pub fn texture<T: Send + Sync + 'static>(
++        &self,
++        key: impl std::hash::Hash,
++        paint: impl FnOnce() -> Option<Arc<T>>,
++    ) -> Option<Arc<T>> {
++        // Painting through a stencil can lower the row decoder's limit
++        // after construction. A truncated texture is only valid at that limit.
++        let key = crate::util::hash128(&(key, hayro_syntax::max_decoded_len()));
++        if let Some((old, weak)) = &*self.texture.lock().unwrap()
++            && *old == key
++            && let Some(pixels) = weak.upgrade()
++            && let Ok(pixels) = pixels.downcast::<T>()
++        {
++            return Some(pixels);
+         }
++        let pixels = paint()?;
++        let weak = Arc::downgrade(&pixels);
++        *self.texture.lock().unwrap() = Some((key, weak));
++        Some(pixels)
++    }
+ 
+-        lattices.push(single_row);
++    fn rows(&self, mut visit: impl FnMut(&[u8]) -> Option<()>) -> std::io::Result<()> {
++        match &self.source {
++            LatticeSource::Flate(source) => {
++                let mut reader = source.reader();
++                let mut row = vec![0; self.row_bytes];
++                while reader.read_row(&mut row)? {
++                    if visit(&row).is_none() {
++                        break;
++                    }
++                }
++            }
++            LatticeSource::Packed(file, range) => {
++                for row in file.as_ref()[range.clone()].chunks_exact(self.row_bytes) {
++                    if visit(row).is_none() {
++                        break;
++                    }
++                }
++            }
++        }
++        Ok(())
+     }
+ 
+-    let mut triangles = vec![];
++    // `sh` clips to the actual mesh before asking the device for a texture.
++    // Scan coordinates alone; /Decode can cover a much larger rectangle.
++    fn bounds(&self) -> std::io::Result<Option<kurbo::Rect>> {
++        let h = &self.helpers;
++        // Interpolation is monotone, including descending Decode intervals.
++        // The extrema of the unsigned samples suffice for finite coordinates.
++        if h.bp_coord == 16
++            && [(h.x_min, h.x_max), (h.y_min, h.y_max)].into_iter().all(|(a, b)| ((b - a) * h.coord_max).is_finite())
++        {
++            let mut min = [u16::MAX; 2];
++            let mut max = [0; 2];
++            self.rows(|row| {
++                // A constant stride lets LLVM vectorize the min/max reductions.
++                let mut scan = |stride| {
++                    for v in row.chunks_exact(stride) {
++                        let xy = [u16::from_be_bytes([v[0], v[1]]), u16::from_be_bytes([v[2], v[3]])];
++                        for i in 0..2 {
++                            min[i] = min[i].min(xy[i]);
++                            max[i] = max[i].max(xy[i]);
++                        }
++                    }
++                };
++                match self.vertex_bytes {
++                    7 => scan(7),
++                    stride => scan(stride),
++                }
++                Some(())
++            })?;
++            let point = |[x, y]: [u16; 2]| {
++                Point::new(
++                    h.interpolate_coord(x.into(), h.x_min, h.x_max) as f64,
++                    h.interpolate_coord(y.into(), h.y_min, h.y_max) as f64,
++                )
++            };
++            return Ok((min[0] <= max[0]).then(|| kurbo::Rect::from_points(point(min), point(max))));
++        }
++        let mut bounds = None;
++        self.rows(|row| {
++            for vertex in row.chunks_exact(self.vertex_bytes) {
++                let p = self.helpers.read_point(&mut BitReader::new(vertex))?;
++                extend_bounds(&mut bounds, kurbo::Rect::from_points(p, p));
++            }
++            Some(())
++        })?;
++        Ok(bounds)
++    }
+ 
+-    for i in 0..lattices.len().saturating_sub(1) {
+-        for j in 0..(vertices_per_row as usize).saturating_sub(1) {
+-            triangles.push(Triangle::new(
+-                lattices[i][j].clone(),
+-                lattices[i + 1][j].clone(),
+-                lattices[i][j + 1].clone(),
+-            ));
++    /// Deliver device-space triangles in painting order. Transform each vertex
++    /// once and borrow it for both cells on each side of its row.
++    pub fn for_each_triangle(
++        &self,
++        transform: Affine,
++        mut visit: impl FnMut(&TriangleVertex, &TriangleVertex, &TriangleVertex),
++    ) {
++        let mut prev = Vec::new();
++        let mut curr = Vec::new();
++        let _ = self.rows(|row| {
++            self.decode_row(row, transform, &mut curr)?;
++            for (ab, cd) in prev.windows(2).zip(curr.windows(2)) {
++                visit(&ab[0], &cd[0], &ab[1]);
++                visit(&cd[1], &cd[0], &ab[1]);
++            }
++            std::mem::swap(&mut prev, &mut curr);
++            Some(())
++        });
++    }
++
++    fn decode_row(&self, row: &[u8], transform: Affine, dst: &mut Vec<TriangleVertex>) -> Option<()> {
++        dst.clear();
++        dst.reserve_exact(self.row_bytes / self.vertex_bytes);
++        let h = &self.helpers;
++        if h.bp_coord == 16
++            && h.bp_comp == 8
++            && let [r0, r1, g0, g1, b0, b1] = self.colors[..]
++        {
++            for &[a, b, c, d, r, g, blue] in row.as_chunks::<7>().0 {
++                let x = h.interpolate_coord(u16::from_be_bytes([a, b]).into(), h.x_min, h.x_max);
++                let y = h.interpolate_coord(u16::from_be_bytes([c, d]).into(), h.y_min, h.y_max);
++                dst.push(TriangleVertex {
++                    flag: 0,
++                    point: transform * Point::new(x as f64, y as f64),
++                    colors: smallvec![
++                        h.interpolate_comp(r.into(), r0, r1),
++                        h.interpolate_comp(g.into(), g0, g1),
++                        h.interpolate_comp(blue.into(), b0, b1)
++                    ],
++                });
++            }
++        } else {
++            for vertex in row.chunks_exact(self.vertex_bytes) {
++                let mut reader = BitReader::new(vertex);
++                dst.push(TriangleVertex {
++                    flag: 0,
++                    point: transform * h.read_point(&mut reader)?,
++                    colors: h.read_colors(&mut reader, false, &self.colors)?,
++                });
++            }
++        }
++        Some(())
++    }
+ 
+-            triangles.push(Triangle::new(
+-                lattices[i + 1][j + 1].clone(),
+-                lattices[i + 1][j].clone(),
+-                lattices[i][j + 1].clone(),
+-            ));
++    /// Storage for a two-row worker, including packed input and any
++    /// components spilling out of the inline vertex. Return None when
++    /// triangle ordinals would not fit in the high word of a pixel.
++    pub fn worker_bytes(&self) -> Option<usize> {
++        let limit = match &self.source {
++            LatticeSource::Flate(_) => hayro_syntax::max_decoded_len(),
++            LatticeSource::Packed(_, range) => range.len(),
++        };
++        if limit / self.vertex_bytes > u32::MAX as usize / 2 {
++            return None;
+         }
++        let vertex = size_of::<TriangleVertex>() + self.colors.len() / 2 * size_of::<f32>();
++        // Two input rows and one more per queued pair (the adjacent
++        // pair holds the other row). Include the producer in the budget.
++        let decoded = (self.row_bytes / self.vertex_bytes * vertex).checked_mul(2)?;
++        decoded.checked_add(self.row_bytes.checked_mul(3)?)
++    }
++
++    /// Submit adjacent packed rows in order, with a one-based triangle
++    /// ordinal. Returning false stops the forward-only decoder.
++    pub fn row_pairs(&self, mut visit: impl FnMut(u32, Arc<[u8]>, Arc<[u8]>) -> bool) {
++        let mut previous = None;
++        let mut first = 1u32;
++        let _ = self.rows(|bytes| {
++            let next: Arc<[u8]> = bytes.into();
++            if let Some(prior) = previous.replace(next.clone()) {
++                if !visit(first, prior, next) {
++                    return None;
++                }
++                first = first.checked_add(u32::try_from(2 * (self.row_bytes / self.vertex_bytes - 1)).ok()?)?;
++            }
++            Some(())
++        });
+     }
+ 
+-    Some((triangles, bounds))
++    /// Decode a packed pair on the raster worker, reusing its vertex buffers.
++    pub fn pair_triangles(
++        &self,
++        transform: Affine,
++        pair: [&[u8]; 2],
++        rows: &mut [Vec<TriangleVertex>; 2],
++        mut visit: impl FnMut(&TriangleVertex, &TriangleVertex, &TriangleVertex),
++    ) {
++        for (row, bytes) in rows.iter_mut().zip(pair) {
++            if bytes.len() != self.row_bytes || self.decode_row(bytes, transform, row).is_none() {
++                return;
++            }
++        }
++        for (ab, cd) in rows[0].windows(2).zip(rows[1].windows(2)) {
++            visit(&ab[0], &cd[0], &ab[1]);
++            visit(&cd[1], &cd[0], &ab[1]);
++        }
++    }
+ }
+ 
+ fn read_coons_patch_mesh(
 diff -ruN a/src/types.rs b/src/types.rs
 --- a/src/types.rs
 +++ b/src/types.rs
@@ -2258,7 +5425,23 @@ diff -ruN a/src/types.rs b/src/types.rs
      /// Return the underlying stream object.
      ///
      /// This allows you to get access to the raw encoded image data, without doing any decoding.
-@@ -101,6 +117,13 @@
+@@ -76,7 +92,14 @@
+ /// A raster image.
+ pub struct RasterImage<'a>(pub(crate) ImageXObject<'a>);
+ 
+-impl RasterImage<'_> {
++pub use crate::x_object::ImageRows;
++
++impl<'a> RasterImage<'a> {
++    /// Opaque, single-Flate images can be colour-converted one scanline at a time.
++    pub fn flate_rows(&self) -> Option<ImageRows<'_, 'a>> {
++        ImageRows::new(&self.0)
++    }
++
+     /// Perform some operation with the RGB and alpha channel of the image.
+     ///
+     /// The second argument allows you to give the image decoder a hint for
+@@ -101,6 +124,13 @@
          self.0.stream()
      }
  
@@ -2275,7 +5458,85 @@ diff -ruN a/src/types.rs b/src/types.rs
 diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 --- a/src/x_object/decode/image.rs
 +++ b/src/x_object/decode/image.rs
-@@ -164,7 +164,10 @@
+@@ -20,6 +20,77 @@
+     ImageDecoder::new(obj, target_dimension)?.decode()
+ }
+ 
++/// A scanline source for opaque images. Decode arrays, colour conversion and
++/// transfer functions are the same as for a full image, with a one-row context.
++pub struct ImageRows<'a, 'b> {
++    source: hayro_syntax::FlateRows,
++    decoder: ImageDecoder<'a, 'b>,
++    stride: usize,
++}
++
++impl<'a, 'b> ImageRows<'a, 'b> {
++    pub(crate) fn new(obj: &'a ImageXObject<'b>) -> Option<Self> {
++        if obj.has_mask() {
++            return None;
++        }
++        let dict = obj.stream.dict();
++        let bpc = dict.get::<u8>(BPC).or_else(|| dict.get(BITS_PER_COMPONENT));
++        let empty = hayro_syntax::object::stream::FilterResult {
++            data: std::borrow::Cow::Owned(Vec::new()),
++            image_data: None,
++        };
++        let mut ctx = super::context_for_data(obj, empty, bpc)?;
++        ctx.height = 1;
++        let samples = (ctx.width as usize).checked_mul(ctx.color_space.num_components() as usize)?;
++        let stride = samples.checked_mul(ctx.bits_per_component as usize)?.div_ceil(8);
++        let limit = hayro_syntax::max_decoded_len();
++        if samples > limit || (ctx.width as usize).checked_mul(3)? > limit {
++            return None;
++        }
++        // Packed samples are still subject to the full expansion guard.
++        if ctx.bits_per_component < 8 && samples.checked_mul(obj.height() as usize)? > limit {
++            return None;
++        }
++        let source = obj.stream.flate_rows(stride)?;
++        if !source.fits_image(obj.width(), obj.height()) {
++            return None;
++        }
++        let decoder = ImageDecoder {
++            obj,
++            ctx,
++            target_dimension: None,
++            color_key_mask: None,
++            decoded_color_key_mask: None,
++        };
++        Some(Self { source, decoder, stride })
++    }
++
++    /// Total packed scanline bytes, excluding predictor tags.
++    pub fn packed_len(&self) -> u64 {
++        (self.stride as u64).saturating_mul(u64::from(self.decoder.obj.height()))
++    }
++
++    /// Visit each converted row in order. The callback borrows the colour data
++    /// so its allocation can go straight back into the inflater.
++    pub fn for_each(mut self, mut visit: impl FnMut(&ImageData)) -> Option<()> {
++        let mut reader = self.source.reader();
++        let decoder = &mut self.decoder;
++        let mut row = vec![0; self.stride];
++        for _ in 0..decoder.obj.height() {
++            reader.read_image_row(&mut row, decoder.obj.width())?;
++            decoder.ctx.decoded.data = std::borrow::Cow::Owned(row);
++            let image = decoder.decode_image()?;
++            visit(&image);
++            row = match image {
++                ImageData::Rgb(i) => i.data,
++                ImageData::Luma(i) => i.data,
++            };
++            row.resize(self.stride, 0);
++        }
++        Some(())
++    }
++}
++
+ struct ImageDecoder<'a, 'b> {
+     obj: &'a ImageXObject<'b>,
+     ctx: DecodeContext<'b>,
+@@ -164,7 +235,10 @@
              .convert_in_place(&mut decoded)
              .is_none()
          {
@@ -2287,7 +5548,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
              self.ctx.color_space.convert(&decoded, &mut output)?;
              decoded = output;
          }
-@@ -198,7 +201,11 @@
+@@ -198,7 +272,11 @@
          // still be returned (see PDFJS-19611).
          let dict = self.obj.stream.dict();
  
@@ -2300,7 +5561,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
              let mut data = self
                  .ctx
                  .decoded
-@@ -206,6 +213,15 @@
+@@ -206,6 +284,15 @@
                  .as_mut()
                  .and_then(|image| image.alpha.take())?;
              fix_image_length(&mut data, self.ctx.width, &mut self.ctx.height, 0, 1)?;
@@ -2316,7 +5577,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
  
              Some(LumaData {
                  data,
-@@ -221,7 +237,7 @@
+@@ -221,7 +308,7 @@
          {
              let obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
  
@@ -2325,7 +5586,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
          } else if self.color_key_mask.is_some() {
              self.decoded_color_key_mask
                  .take()
-@@ -245,7 +261,7 @@
+@@ -245,7 +332,7 @@
          self.ctx.color_space.convert_values(&matte, &mut matte_rgb);
  
          let mask_obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
@@ -2334,7 +5595,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
  
          Some((alpha, matte_rgb))
      }
-@@ -260,7 +276,7 @@
+@@ -260,7 +347,7 @@
              num_components,
              self.ctx.bits_per_component,
          )?;
@@ -2621,7 +5882,43 @@ diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
 diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
 --- a/src/x_object/decode/mod.rs
 +++ b/src/x_object/decode/mod.rs
-@@ -111,6 +111,34 @@
+@@ -2,6 +2,7 @@
+ mod mask;
+ 
+ pub(crate) use image::{DecodedImage, decode_image};
++pub use image::ImageRows;
+ pub(crate) use mask::{DecodedMask, decode_mask};
+ 
+ use crate::InterpreterWarning;
+@@ -33,8 +34,8 @@
+     let dict_bpc = dict
+         .get::<u8>(BPC)
+         .or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
+-    let color_space = obj.color_space.clone();
+-    let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
++    let color_space = &obj.color_space;
++    let is_indexed = color_space.as_ref().is_some_and(|cs| cs.is_indexed());
+ 
+     let decode_params = ImageDecodeParams {
+         is_indexed,
+@@ -51,6 +52,16 @@
+         .map_err(|_| (obj.warning_sink)(InterpreterWarning::ImageDecodeFailure))
+         .ok()?;
+ 
++    context_for_data(obj, decoded, dict_bpc)
++}
++
++fn context_for_data<'a>(
++    obj: &ImageXObject<'a>,
++    decoded: FilterResult<'a>,
++    dict_bpc: Option<u8>,
++) -> Option<DecodeContext<'a>> {
++    let dict = obj.stream.dict();
++    let color_space = obj.color_space.clone();
+     let (mut scale_x, mut scale_y) = (1.0, 1.0);
+ 
+     let (width, height) = decoded
+@@ -111,6 +122,34 @@
      })
  }
  
@@ -2656,7 +5953,7 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
  #[must_use]
  fn fix_image_length<T: Copy>(
      image: &mut Vec<T>,
-@@ -119,17 +147,32 @@
+@@ -119,17 +158,32 @@
      filler: T,
      num_components: usize,
  ) -> Option<()> {
@@ -2692,7 +5989,7 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
          }
      }
  
-@@ -150,7 +193,6 @@
+@@ -150,7 +204,6 @@
  ) -> Option<Vec<u8>> {
      let source_max = 2.0_f32.powi(bits_per_component as i32) - 1.0;
      let num_components = color_space.num_components() as usize;
@@ -2700,7 +5997,7 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
      let ranges = color_space.component_ranges();
      let indexed_hival = color_space.indexed_hival();
  
-@@ -187,10 +229,18 @@
+@@ -187,10 +240,18 @@
              Some(if bits_per_component == 8 {
                  decode_8bit_samples(data, num_components, &lut)
              } else {
@@ -2720,7 +6017,7 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
                      num_components,
                      bits_per_component,
                      &lut,
-@@ -198,11 +248,19 @@
+@@ -198,11 +259,19 @@
              })
          }
          1..16 => {
@@ -2741,7 +6038,7 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
                  num_components,
                  bits_per_component,
                  |value, index| {
-@@ -330,15 +388,21 @@
+@@ -330,15 +399,21 @@
      num_components: usize,
      bits_per_component: u8,
  ) -> Option<Vec<u16>> {
@@ -2769,7 +6066,124 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
 diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 --- a/src/x_object/form.rs
 +++ b/src/x_object/form.rs
-@@ -15,6 +15,8 @@
+@@ -1,29 +1,141 @@
+ use super::xobject_oc;
++use crate::CacheKey;
++use crate::cache::Cache;
+ use crate::context::Context;
+ use crate::device::Device;
++use crate::util::hash128;
+ use crate::{ClipPath, FillRule, interpret};
+ use hayro_syntax::content::TypedIter;
++use hayro_syntax::content::ops::TypedInstruction;
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Stream;
+ use hayro_syntax::object::dict::keys::*;
+ use hayro_syntax::page::Resources;
+ use kurbo::{Affine, Rect, Shape};
++use rustc_hash::FxHashMap;
+ use std::borrow::Cow;
++use std::sync::{Arc, Mutex};
++
++/// A form's content stream: the file's bytes, or decoded once and shared by its placements.
++pub(crate) enum FormContent<'a> {
++    Decoded(Cow<'a, [u8]>),
++    Shared(Arc<[u8]>),
++}
++
++impl AsRef<[u8]> for FormContent<'_> {
++    fn as_ref(&self) -> &[u8] {
++        match self {
++            Self::Decoded(bytes) => bytes,
++            Self::Shared(bytes) => bytes,
++        }
++    }
++}
++
++/// Bytes the form contents of a document keep at most (`FormContents`).
++const FORM_CONTENT_BYTES: usize = 32 << 20;
++/// What a form kept costs besides its bytes: its entry and allocation.
++const FORM_ENTRY_BYTES: usize = 128;
++
++/// Patched: the decoded content of the document's forms, the least recently drawn dropped
++/// past `FORM_CONTENT_BYTES`. A form is decoded at every placement otherwise: a page placing
++/// one 3,125 times inflated the same stream each time, 18% of its drawing thread.
++#[derive(Default)]
++struct FormContents {
++    /// By stream: the bytes, the decode limit they were decoded within, and when last used.
++    forms: FxHashMap<u128, (Arc<[u8]>, usize, u64)>,
++    bytes: usize,
++    clock: u64,
++}
++
++impl FormContents {
++    /// The bytes kept for `key`, if they were decoded within `limit`: a decode within it now
++    /// gives the same bytes (one past it, even in a filter's intermediate stage, fails).
++    fn get(&mut self, key: u128, limit: usize) -> Option<Arc<[u8]>> {
++        self.clock += 1;
++        let (bytes, within, used) = self.forms.get_mut(&key)?;
++        if *within > limit {
++            return None;
++        }
++        *used = self.clock;
++        Some(bytes.clone())
++    }
++
++    fn insert(&mut self, key: u128, bytes: Arc<[u8]>, limit: usize) {
++        let cost = bytes.len() + FORM_ENTRY_BYTES;
++        // One form past a quarter of the store would push out most of the others.
++        if cost > FORM_CONTENT_BYTES / 4 {
++            return;
++        }
++        self.clock += 1;
++        if let Some((old, ..)) = self.forms.insert(key, (bytes, limit, self.clock)) {
++            self.bytes -= old.len() + FORM_ENTRY_BYTES;
++        }
++        self.bytes += cost;
++        if self.bytes > FORM_CONTENT_BYTES {
++            // Down to three quarters at once, so a sweep is paid for by many insertions.
++            let mut by_use: Vec<(u64, u128)> = self.forms.iter().map(|(k, (.., used))| (*used, *k)).collect();
++            by_use.sort_unstable();
++            for (_, k) in by_use {
++                if self.bytes <= FORM_CONTENT_BYTES / 4 * 3 {
++                    break;
++                }
++                if let Some((bytes, ..)) = self.forms.remove(&k) {
++                    self.bytes -= bytes.len() + FORM_ENTRY_BYTES;
++                }
++            }
++            self.forms.shrink_to_fit();
++        }
++    }
++}
++
++/// The decoded content of `stream`, kept in `cache` for the document's other placements of it.
++fn decoded_content<'a>(stream: &Stream<'a>, cache: &Cache) -> Option<FormContent<'a>> {
++    // A key of the document's own: an indirect stream's object number.
++    if stream.dict().obj_id().is_none() {
++        return stream.decoded_data().ok().map(FormContent::Decoded);
++    }
++    const FORMS: u128 = 0x6861_7972_6f2d_666f_726d_2d63_6f6e_7465;
++    let forms = cache.get_or_insert_with(FORMS, || Some(Arc::new(Mutex::new(FormContents::default()))))?;
++    let key = stream.cache_key();
++    let limit = hayro_syntax::max_decoded_len();
++    if let Some(bytes) = forms.lock().unwrap().get(key, limit) {
++        return Some(FormContent::Shared(bytes));
++    }
++    match stream.decoded_data().ok()? {
++        // Unfiltered: the file's own bytes, nothing to keep.
++        Cow::Borrowed(bytes) => Some(FormContent::Decoded(Cow::Borrowed(bytes))),
++        Cow::Owned(bytes) => {
++            let bytes: Arc<[u8]> = bytes.into();
++            forms.lock().unwrap().insert(key, bytes.clone(), limit);
++            Some(FormContent::Shared(bytes))
++        }
++    }
++}
+ 
+ pub(crate) struct FormXObject<'a> {
+-    pub(crate) decoded: Cow<'a, [u8]>,
++    pub(crate) decoded: FormContent<'a>,
      pub(crate) matrix: Affine,
      pub(crate) bbox: [f32; 4],
      is_transparency_group: bool,
@@ -2778,14 +6192,37 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
      pub(crate) dict: Dict<'a>,
      pub(crate) resources: Option<Resources<'a>>,
  }
-@@ -31,12 +33,17 @@
+ 
+ impl<'a> FormXObject<'a> {
+     pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
++        Self::with_content(stream, FormContent::Decoded(stream.decoded_data().ok()?))
++    }
++
++    /// Patched: as `new`, the content decoded once for the document's placements of it.
++    pub(crate) fn new_in(stream: &Stream<'a>, cache: &Cache) -> Option<Self> {
++        Self::with_content(stream, decoded_content(stream, cache)?)
++    }
++
++    fn with_content(stream: &Stream<'a>, decoded: FormContent<'a>) -> Option<Self> {
+         let dict = stream.dict();
+ 
+-        let decoded = stream.decoded_data().ok()?;
+         let resources = dict.get(RESOURCES).map(Resources::new);
+ 
+         let matrix = Affine::new(
+@@ -31,12 +143,22 @@
                  .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
          );
          let bbox = dict.get::<[f32; 4]>(BBOX)?;
 -        let is_transparency_group = dict.get::<Dict<'_>>(GROUP).is_some();
 +        let group = dict.get::<Dict<'_>>(GROUP);
 +        let is_transparency_group = group.is_some();
-+        let flag = |key| group.as_ref().and_then(|g| g.get::<bool>(key)).unwrap_or(false);
++        let flag = |key| {
++            group
++                .as_ref()
++                .and_then(|g| g.get::<bool>(key))
++                .unwrap_or(false)
++        };
 +        let (isolated, knockout) = (flag(I), flag(K));
  
          Some(Self {
@@ -2797,7 +6234,7 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
              bbox,
              dict: dict.clone(),
              resources,
-@@ -57,15 +64,37 @@
+@@ -57,15 +179,37 @@
              return;
          }
  
@@ -2839,30 +6276,258 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
          let iter = TypedIter::new(self.decoded.as_ref());
  
          context.path_mut().truncate(0);
-@@ -74,10 +103,12 @@
+@@ -73,37 +217,51 @@
+         context.pre_concat_affine(self.matrix);
          context.push_root_transform();
  
++        let [x0, y0, x1, y1] = self.bbox.map(f64::from);
++        let bounds = Rect::new(x0, y0, x1, y1);
          if self.is_transparency_group {
 -            device.push_transparency_group(
++            let mask = context
++                .compositing_mut()
++                .soft_mask
++                .take()
++                .map(|m| m.for_group(context.ctm().transform_rect_bbox(bounds)));
 +            device.push_group(
                  context.fill_paint().alpha,
-                 std::mem::take(&mut context.compositing_mut().soft_mask),
+-                std::mem::take(&mut context.compositing_mut().soft_mask),
++                mask,
                  std::mem::take(&mut context.compositing_mut().blend_mode),
 +                self.isolated,
 +                self.knockout,
              );
  
              context.fill_paint_mut().alpha = 1.0;
-@@ -111,11 +142,5 @@
+             context.stroke_paint_mut().alpha = 1.0;
+         }
+ 
+-        device.push_clip_path(&ClipPath {
+-            path: context.ctm()
+-                * Rect::new(
+-                    self.bbox[0] as f64,
+-                    self.bbox[1] as f64,
+-                    self.bbox[2] as f64,
+-                    self.bbox[3] as f64,
+-                )
+-                .to_path(0.1),
+-            fill: FillRule::NonZero,
+-        });
+-
+-        interpret(
+-            iter,
+-            self.resources.as_ref().unwrap_or(resources),
+-            context,
+-            device,
+-        );
+-
+-        device.pop_clip();
++        let handled = self.isolated
++            && !self.knockout
++            && self.dict.obj_id().is_some()
++            && self.resources.as_ref().is_some_and(|resources| {
++                device.draw_isolated(&IsolatedForm {
++                    form: self,
++                    context,
++                    resources,
++                    bounds,
++                    transform: context.ctm(),
++                })
++            });
++        if !handled {
++            device.push_clip_path(&ClipPath {
++                path: context.ctm() * bounds.to_path(0.1),
++                fill: FillRule::NonZero,
++            });
++            interpret(
++                iter,
++                self.resources.as_ref().unwrap_or(resources),
++                context,
++                device,
++            );
++            device.pop_clip();
++        }
+ 
+         if self.is_transparency_group {
+             device.pop_transparency_group();
+@@ -111,11 +269,176 @@
  
          context.pop_root_transform();
          context.restore_state(device);
--
++    }
++}
+ 
 -        if has_oc {
 -            context.ocg_state.end_marked_content();
--        }
--
++/// An indirect, self-contained transparency group after its external opacity,
++/// blend and soft mask have been taken by the caller's transparency layer.
++pub struct IsolatedForm<'b, 'a> {
++    form: &'b FormXObject<'a>,
++    resources: &'b Resources<'a>,
++    context: &'b Context<'a>,
++    /// The form-space clip.
++    pub bounds: Rect,
++    /// Form space to the enclosing device.
++    pub transform: Affine,
++}
++
++impl<'a> IsolatedForm<'_, 'a> {
++    /// Identity of the source and inherited state, excluding the raster transform.
++    /// Reject state that cannot be compared without keeping interpreter objects alive.
++    pub fn source_key(&self) -> Option<u128> {
++        let ctx = self.context;
++        let text = ctx.text_state();
++        if text.font.is_some()
++            || text.font_dict.is_some()
++            || text.clip_shown
++            || !text.clip_paths.is_empty()
++            || ctx.compositing().transfer_function.is_some()
++        {
++            return None;
+         }
++        let mut colors = Vec::new();
++        for paint in [ctx.fill_paint(), ctx.stroke_paint()] {
++            if paint.pattern.is_some() {
++                return None;
++            }
++            colors.push((
++                paint.color_space.device_kind()?,
++                paint.color.iter().map(|c| c.to_bits()).collect::<Vec<_>>(),
++            ));
++        }
++        let stroke = ctx.stroke_props();
++        Some(hash128(&(
++            self.form.dict.obj_id()?,
++            ctx.nesting_depth(),
++            ctx.settings
++                .ocg_visibility
++                .as_ref()
++                .map(|v| v.fingerprint()),
++            colors,
++            (
++                stroke.line_width.to_bits(),
++                stroke.line_cap as u8,
++                stroke.line_join as u8,
++                stroke.miter_limit.to_bits(),
++                stroke.dash_offset.to_bits(),
++                stroke
++                    .dash_array
++                    .iter()
++                    .map(|c| c.to_bits())
++                    .collect::<Vec<_>>(),
++            ),
++            (
++                text.char_space.to_bits(),
++                text.word_space.to_bits(),
++                text.horizontal_scaling.to_bits(),
++                text.leading.to_bits(),
++                text.font_size.to_bits(),
++                text.rise.to_bits(),
++                text.render_mode as u8,
++                text.text_matrix.cache_key(),
++                text.text_line_matrix.cache_key(),
++            ),
++        )))
++    }
+ 
 -        context.end_nested_interpretation();
++    /// Evaluate the group on an independent transparent surface. The caller supplies
++    /// the form-space clip when compositing, so antialiased edges aren't clipped twice.
++    pub fn interpret(&self, device: &mut impl Device<'a>, transform: Affine, target: Rect) {
++        let mut state = self.context.snapshot();
++        state.ctm = transform;
++        let mut ctx = Context::new_with(
++            transform,
++            target,
++            &self.context.interpreter_cache,
++            self.context.xref,
++            self.context.settings.clone(),
++            state,
++            self.context.nesting_depth(),
++        );
++        interpret(
++            TypedIter::new(self.form.decoded.as_ref()),
++            self.resources,
++            &mut ctx,
++            device,
++        );
++    }
++
++    /// Estimate calls and path work without expanding the form DAG. Only follow
++    /// indirect forms with their own resources. This is a planning hint, never
++    /// a replacement for charging actual draws (including cache hits).
++    pub fn exceeds_work(&self, calls: u64, segments: u64, mut check: impl FnMut()) -> bool {
++        type Work = (u64, u64);
++        fn count(
++            form: &FormXObject<'_>,
++            depth: u32,
++            limit: Work,
++            seen: &mut FxHashMap<u128, Work>,
++            check: &mut impl FnMut(),
++            cache: &Cache,
++        ) -> Work {
++            let Some(resources) = &form.resources else {
++                return (1, 0);
++            };
++            if depth >= crate::context::MAX_NESTED_INTERPRETATION_DEPTH {
++                return (0, 0);
++            }
++            let mut iter = TypedIter::new(form.decoded.as_ref());
++            let mut work: Work = (1, 0);
++            while let Some(op) = iter.next() {
++                use TypedInstruction::*;
++                check();
++                match op {
++                    RectPath(_) => work.1 += 5,
++                    MoveTo(_) | LineTo(_) | CubicTo(_) | CubicStartTo(_) | CubicEndTo(_)
++                    | ClosePath(_) => work.1 += 1,
++                    XObject(x) => {
++                        let Some(stream) = resources.get_x_object(x.0) else {
++                            continue;
++                        };
++                        let dict = stream.dict();
++                        if dict.obj_id().is_none()
++                            || !dict
++                                .get::<hayro_syntax::object::Name<'_>>(SUBTYPE)
++                                .is_some_and(|name| name.as_ref() == FORM)
++                        {
++                            continue;
++                        }
++                        let key = stream.cache_key();
++                        let child = if let Some(&n) = seen.get(&key) {
++                            n
++                        } else {
++                            // A back edge must not decode the entire active chain again.
++                            seen.insert(key, (0, 0));
++                            let n = FormXObject::new_in(&stream, cache)
++                                .map_or((0, 0), |f| count(&f, depth + 1, limit, seen, check, cache));
++                            seen.insert(key, n);
++                            n
++                        };
++                        work.0 = work.0.saturating_add(child.0);
++                        work.1 = work.1.saturating_add(child.1);
++                    }
++                    _ => {}
++                }
++                if work.0 > limit.0 || work.1 > limit.1 {
++                    break;
++                }
++            }
++            work
++        }
++        let mut seen = FxHashMap::default();
++        if let Some(id) = self.form.dict.obj_id() {
++            seen.insert(hash128(&id), (0, 0));
++        }
++        let work = count(
++            self.form,
++            self.context.nesting_depth(),
++            (calls, segments),
++            &mut seen,
++            &mut check,
++            &self.context.interpreter_cache.object_cache,
++        );
++        work.0 > calls || work.1 > segments
      }
  }
 diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
@@ -2947,7 +6612,18 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
          let mut soft_mask = std::mem::take(&mut context.compositing_mut().soft_mask);
          let blend_mode = std::mem::take(&mut context.compositing_mut().blend_mode);
  
-@@ -193,20 +229,19 @@
+@@ -168,7 +204,9 @@
+ 
+         device.push_transparency_group(
+             context.fill_paint().alpha,
+-            std::mem::take(&mut soft_mask),
++            soft_mask.map(|m| m.for_group(transform.transform_rect_bbox(Rect::new(
++                0.0, 0.0, f64::from(self.width), f64::from(self.height),
++            )))),
+             blend_mode,
+         );
+ 
+@@ -193,20 +231,19 @@
              },
          );
          device.pop_transparency_group();
@@ -2974,10 +6650,30 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
      }
  
      pub(crate) fn decoded_image(
+@@ -232,7 +269,7 @@
+         &self.stream
+     }
+ 
+-    fn has_mask(&self) -> bool {
++    pub(crate) fn has_mask(&self) -> bool {
+         let dict = self.stream.dict();
+ 
+         dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)
 diff -ruN a/src/x_object/mod.rs b/src/x_object/mod.rs
 --- a/src/x_object/mod.rs
 +++ b/src/x_object/mod.rs
-@@ -12,6 +12,7 @@
+@@ -1,8 +1,10 @@
+ mod decode;
++pub use decode::ImageRows;
+ mod form;
+ mod image;
+ pub(crate) mod soft_mask;
+ 
++pub use form::IsolatedForm;
+ pub(crate) use form::FormXObject;
+ pub(crate) use image::ImageXObject;
+ 
+@@ -12,6 +14,7 @@
  use crate::context::Context;
  use crate::device::Device;
  use crate::interpret::state::ActiveTransferFunction;
@@ -2985,7 +6681,16 @@ diff -ruN a/src/x_object/mod.rs b/src/x_object/mod.rs
  use hayro_syntax::object::Dict;
  use hayro_syntax::object::Name;
  use hayro_syntax::object::Stream;
-@@ -64,10 +65,12 @@
+@@ -41,7 +44,7 @@
+                 cache,
+                 transfer_function,
+             )?)),
+-            FORM => Some(Self::FormXObject(FormXObject::new(stream)?)),
++            FORM => Some(Self::FormXObject(FormXObject::new_in(stream, cache)?)),
+             _ => None,
+         }
+     }
+@@ -64,10 +67,12 @@
          return false;
      };
  
@@ -3005,7 +6710,11 @@ diff -ruN a/src/x_object/mod.rs b/src/x_object/mod.rs
 diff -ruN a/src/x_object/soft_mask.rs b/src/x_object/soft_mask.rs
 --- a/src/x_object/soft_mask.rs
 +++ b/src/x_object/soft_mask.rs
-@@ -50,6 +50,13 @@
+@@ -47,15 +47,30 @@
+ impl Hash for Repr<'_> {
+     fn hash<H: Hasher>(&self, state: &mut H) {
+         self.dict_key.hash(state);
++        self.nesting_depth.hash(state);
          self.parent_resources_key.hash(state);
          self.root_transform.cache_key().hash(state);
          self.bbox.cache_key().hash(state);
@@ -3019,3 +6728,90 @@ diff -ruN a/src/x_object/soft_mask.rs b/src/x_object/soft_mask.rs
      }
  }
  
+ /// A soft mask.
+-#[derive(Clone, Hash)]
+-pub struct SoftMask<'a>(Rc<Repr<'a>>);
++#[derive(Clone)]
++pub struct SoftMask<'a>(Rc<Repr<'a>>, Option<kurbo::Rect>);
++
++impl Hash for SoftMask<'_> {
++    fn hash<H: Hasher>(&self, state: &mut H) {
++        self.0.hash(state);
++        self.1.map(|r| r.cache_key()).hash(state);
++    }
++}
+ 
+ impl Debug for SoftMask<'_> {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+@@ -115,29 +130,53 @@
+             .is_none()
+             .then(|| parent_resources.cache_key());
+ 
+-        Some(Self(Rc::new(Repr {
+-            dict_key: dict.cache_key(),
+-            parent_resources_key,
+-            group,
+-            mask_type,
+-            root_transform: context.ctm(),
+-            transfer_function,
+-            bbox: context.bbox(),
+-            interpreter_cache: context.interpreter_cache.clone(),
+-            settings: context.settings.clone(),
+-            xref: context.xref,
+-            background,
+-            parent_resources,
+-            nesting_depth,
+-        })))
++        Some(Self(
++            Rc::new(Repr {
++                dict_key: dict.cache_key(),
++                parent_resources_key,
++                group,
++                mask_type,
++                root_transform: context.ctm(),
++                transfer_function,
++                bbox: context.bbox(),
++                interpreter_cache: context.interpreter_cache.clone(),
++                settings: context.settings.clone(),
++                xref: context.xref,
++                background,
++                parent_resources,
++                nesting_depth,
++            }),
++            None,
++        ))
++    }
++
++    // A form's layer opens before its clip. Its mask cannot affect anything
++    // outside the group, even when the mask's own BBox spans the whole page.
++    pub(crate) fn for_group(mut self, bounds: kurbo::Rect) -> Self {
++        self.1 = Some(bounds);
++        self
+     }
+ 
+     /// Interpret the contents of the mask into the given device.
+     pub fn interpret(&self, device: &mut impl Device<'a>) {
+-        let state = State::new(self.0.root_transform);
++        self.interpret_in(device, self.0.bbox, Affine::IDENTITY);
++    }
++
++    /// Bounds of the mask group in device space, including the form matrix.
++    pub fn bounds(&self) -> kurbo::Rect {
++        let [x0, y0, x1, y1] = self.0.group.bbox.map(f64::from);
++        let bounds = (self.0.root_transform * self.0.group.matrix)
++            .transform_rect_bbox(kurbo::Rect::new(x0, y0, x1, y1));
++        self.1.map_or(bounds, |group| bounds.intersect(group))
++    }
++
++    /// Draw a device-space window into a translated target.
++    pub fn interpret_in(&self, device: &mut impl Device<'a>, bbox: kurbo::Rect, offset: Affine) {
++        let root = offset * self.0.root_transform;
++        let state = State::new(root);
+         let mut ctx = Context::new_with(
+-            self.0.root_transform,
+-            self.0.bbox,
++            root,
++            bbox,
+             &self.0.interpreter_cache,
+             self.0.xref,
+             self.0.settings.clone(),

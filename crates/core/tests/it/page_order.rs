@@ -117,3 +117,168 @@ fn pages_are_the_same_in_any_order_and_in_parallel() {
         }
     }
 }
+
+#[test]
+fn comments_separate_reference_tokens_in_kids_and_contents() {
+    let text = "BT /F1 12 Tf 20 20 Td (Third) Tj ET";
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3% first\r0 R 4 0% second\r\nR 5 % third\n0 % more\n% still more\rR] /Count 3 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 250] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6% font\n0 R >> >> /Contents [7 0% text\nR] >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    assert_eq!(doc.page_count(), 3);
+    assert_eq!(doc.page_size(1).unwrap().h, 250.0);
+    assert_eq!(doc.text_page(2).unwrap().text().trim(), "Third");
+}
+
+#[test]
+fn deep_page_tree_keeps_inheritance_and_leaves_middle_pages_unread() {
+    // The last page used to trigger a full walk past 64 levels. Each remaining
+    // subtree shrinks by one, including the final single-page /Pages node.
+    let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
+    for i in 0..70 {
+        let node = 2 + i * 2;
+        let parent = if i == 0 { String::new() } else { format!("/Parent {} 0 R", node - 2) };
+        let next = if i == 69 { String::new() } else { format!("{} 0 R", node + 2) };
+        let attrs = match i {
+            0 => "/MediaBox [0 0 100 200] /Resources << /Font << /F1 142 0 R >> >>",
+            18 => "/Rotate 90",
+            53 => "/MediaBox [0 0 300 400]",
+            _ => "",
+        };
+        objs.push(format!("<< /Type /Pages {parent} /Kids [{} 0 R {next}] /Count {} {attrs} >>", node + 1, 70 - i));
+        objs.push(format!("<< /Type /Page /Parent {node} 0 R /Contents 143 0 R >>"));
+    }
+    let text = "BT /F1 12 Tf 20 20 Td (Inherited) Tj ET";
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+    objs.push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()));
+    let doc = Document::from_bytes(pdf(&objs), None).unwrap();
+    assert_eq!(doc.page_count(), 70);
+    assert!(!doc.has_media_on_page(0));
+    assert!(!doc.page_sizes_known());
+    for (i, w, h) in [(69, 400., 300.), (18, 200., 100.), (17, 100., 200.), (53, 400., 300.), (52, 200., 100.)] {
+        let size = doc.page_size(i).unwrap();
+        assert_eq!((size.w, size.h), (w, h));
+    }
+    assert_eq!(doc.text_page(69).unwrap().text().trim(), "Inherited");
+    assert!(!doc.has_media());
+    assert!(!doc.page_sizes_known());
+    assert_eq!(doc.page_sizes().len(), 70);
+}
+
+#[test]
+fn shared_page_subtrees_keep_each_parents_inherited_values() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 6 >>".into(),
+        "<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 3 /MediaBox [0 0 100 200] >>".into(),
+        "<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 3 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Pages /Kids [7 0 R] /Count 1 /Rotate 90 >>".into(),
+        "<< /Type /Pages /Kids [8 0 R] /Count 2 /Rotate 90 >>".into(),
+        "<< /Type /Pages /Kids [9 0 R] /Count 1 >>".into(),
+        "<< /Type /Pages /Kids [9 0 R 10 0 R] /Count 2 >>".into(),
+        "<< /Type /Page >>".into(),
+        "<< /Type /Page /Rotate 0 >>".into(),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let sizes: Vec<_> = doc.page_sizes().iter().map(|s| (s.w, s.h)).collect();
+    assert_eq!(sizes, [(200., 100.), (200., 100.), (100., 200.), (400., 300.), (400., 300.), (300., 400.)]);
+}
+
+/// A 300-level tree (each node a page and the next node) kept in two object streams behind a
+/// cross-reference stream big enough to be read in place, then an update in a classic table
+/// replacing page 7's text: pages in their order, inherited sizes and rotations, the update.
+fn deep_tree_in_object_streams() -> Vec<u8> {
+    const N: usize = 300;
+    let (node, page, content) = (|k: usize| 10 + k, |k: usize| 10 + N + k, |k: usize| 10 + 2 * N + k);
+    let (nodes_stream, pages_stream, xref_obj) = (5usize, 6usize, 7usize);
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut normal = std::collections::BTreeMap::new();
+    let mut put = |out: &mut Vec<u8>, num: usize, body: &str| {
+        normal.insert(num, out.len());
+        out.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+    };
+    put(&mut out, 1, &format!("<< /Type /Catalog /Pages {} 0 R >>", node(0)));
+    put(&mut out, 3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    for k in 0..N {
+        let s = format!("BT /F1 12 Tf 20 20 Td (Page {}) Tj ET", k + 1);
+        put(&mut out, content(k), &format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len()));
+    }
+    let objstm = |objs: Vec<(usize, String)>| {
+        let (mut head, mut body) = (String::new(), String::new());
+        for (num, o) in &objs {
+            head.push_str(&format!("{num} {} ", body.len()));
+            body.push_str(o);
+            body.push('\n');
+        }
+        format!("<< /Type /ObjStm /N {} /First {} /Length {} >>\nstream\n{head}{body}\nendstream", objs.len(), head.len(), head.len() + body.len())
+    };
+    let nodes: Vec<_> = (0..N)
+        .map(|k| {
+            let kids = if k + 1 < N { format!("[{} 0 R {} 0 R]", page(k), node(k + 1)) } else { format!("[{} 0 R]", page(k)) };
+            let attrs = match k {
+                0 => "/MediaBox [0 0 200 300] /Resources << /Font << /F1 3 0 R >> >>",
+                100 => "/Rotate 90",
+                250 => "/MediaBox [0 0 400 500]",
+                _ => "",
+            };
+            (node(k), format!("<< /Type /Pages /Kids {kids} /Count {} {attrs} >>", N - k))
+        })
+        .collect();
+    let pages: Vec<_> = (0..N)
+        .map(|k| {
+            let own = if k == 50 { "/MediaBox [0 0 111 222]" } else { "" };
+            (page(k), format!("<< /Type /Page /Parent {} 0 R /Contents {} 0 R {own} >>", node(k), content(k)))
+        })
+        .collect();
+    let mut packed = std::collections::BTreeMap::new();
+    for (stream, objs) in [(nodes_stream, nodes), (pages_stream, pages)] {
+        for (i, (num, _)) in objs.iter().enumerate() {
+            packed.insert(*num, (stream, i));
+        }
+        put(&mut out, stream, &objstm(objs));
+    }
+    // 70,000 rows, most free: past the size read in place.
+    let size = 70_000usize;
+    let at = out.len();
+    let mut rows = Vec::with_capacity(size * 7);
+    for num in 0..size {
+        let (t, a, b) = match (normal.get(&num), packed.get(&num)) {
+            (Some(&o), _) => (1u8, o as u32, 0u16),
+            (_, Some(&(s, i))) => (2, s as u32, i as u16),
+            _ => (0, 0, 0),
+        };
+        rows.push(t);
+        rows.extend_from_slice(&a.to_be_bytes());
+        rows.extend_from_slice(&b.to_be_bytes());
+    }
+    out.extend_from_slice(format!("{xref_obj} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n", rows.len()).as_bytes());
+    out.extend_from_slice(&rows);
+    out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    // The update: page 7's content stream again, in a table whose /Prev is the stream.
+    let s = "BT /F1 12 Tf 20 20 Td (Updated) Tj ET";
+    let replaced = out.len();
+    out.extend_from_slice(format!("{} 0 obj\n<< /Length {} >>\nstream\n{s}\nendstream\nendobj\n", content(6), s.len()).as_bytes());
+    let table = out.len();
+    out.extend_from_slice(format!("xref\n{} 1\n{replaced:010} 00000 n\r\ntrailer\n<< /Size {size} /Root 1 0 R /Prev {at} >>\nstartxref\n{table}\n%%EOF\n", content(6)).as_bytes());
+    out
+}
+
+#[test]
+fn deep_page_tree_in_object_streams_keeps_order_and_inheritance() {
+    let doc = Document::from_bytes(deep_tree_in_object_streams(), None).unwrap();
+    assert_eq!(doc.page_count(), 300);
+    // The last page first: read through the index of the object streams' nodes.
+    for (i, w, h) in [(299, 500., 400.), (0, 200., 300.), (50, 111., 222.), (99, 200., 300.), (100, 300., 200.), (249, 300., 200.), (250, 500., 400.)] {
+        let size = doc.page_size(i).unwrap();
+        assert_eq!((size.w, size.h), (w, h), "page {}", i + 1);
+    }
+    for (i, text) in [(299, "Page 300"), (6, "Updated"), (150, "Page 151"), (0, "Page 1")] {
+        assert_eq!(doc.text_page(i).unwrap().text().trim(), text);
+    }
+}

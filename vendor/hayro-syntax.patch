@@ -111,6 +111,573 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  optional = true
  default-features = false
  
+diff -ruN a/src/content/blank.rs b/src/content/blank.rs
+--- a/src/content/blank.rs
++++ b/src/content/blank.rs
+@@ -0,0 +1,184 @@
++//! Text that a reader may skip because it is known to leave no ink.
++
++use std::cell::{Cell, RefCell};
++use std::hash::{Hash, Hasher};
++use std::rc::Rc;
++use std::vec::Vec;
++
++use super::ops::TypedInstruction;
++
++thread_local! {
++    static INSTALLED: RefCell<Option<Rc<BlankText>>> = const { RefCell::new(None) };
++}
++
++/// Characters known to leave no ink, for the fused text objects a reader reads on this thread
++/// ([`super::TypedIter::positioned_text`]).
++///
++/// A renderer installs one for a pass over a page's own content ([`BlankText::install`]): a pass
++/// that draws no form, pattern, soft mask or Type 3 glyph, whose content would read under the
++/// same marks. It marks a character of the run being drawn ([`BlankText::mark`]) once it has
++/// proven that the glyph, drawn with that run's font, size and text matrix, leaves no ink at any
++/// position. Typed iterators created on the thread meanwhile read a later run of only marked
++/// characters as an empty string. A mark holds only while nothing read since could change how a
++/// glyph is drawn: any operator other than path construction and painting, text positioning and
++/// text showing starts afresh (a transform, a clip, a colour, a line style, a font, a horizontal
++/// scaling).
++///
++/// Drawing a 381 km map at 1,000 px, 1.4 million labels a few hundredths of a pixel high cost a
++/// third of the page; most of them are now read as nothing.
++#[derive(Default)]
++pub struct BlankText {
++    epoch: Cell<u64>,
++    font: RefCell<Vec<u8>>,
++    /// The run being drawn, as a slot of `runs`.
++    current: Cell<Option<usize>>,
++    /// Runs and their marks, each in the slot its hash picks. A run displaced by another only
++    /// loses its marks: it's drawn again, never skipped wrongly.
++    runs: RefCell<Vec<Option<(u64, Run, [u64; 4])>>>,
++}
++
++/// A run's size and its text matrix's linear part.
++#[derive(Hash, PartialEq, Eq, Clone, Copy)]
++struct Run(u32, [u64; 4]);
++
++const SLOTS: usize = 1024;
++
++#[derive(Default)]
++struct RunHasher(u64);
++
++impl Hasher for RunHasher {
++    fn finish(&self) -> u64 {
++        self.0
++    }
++
++    fn write(&mut self, bytes: &[u8]) {
++        for b in bytes {
++            self.write_u64(u64::from(*b));
++        }
++    }
++
++    fn write_u64(&mut self, word: u64) {
++        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
++    }
++
++    fn write_u32(&mut self, word: u32) {
++        self.write_u64(u64::from(word));
++    }
++
++    fn write_usize(&mut self, word: usize) {
++        self.write_u64(word as u64);
++    }
++}
++
++/// Keeps a [`BlankText`] installed on this thread until dropped.
++pub struct Installed {
++    blank: Rc<BlankText>,
++    previous: Option<Rc<BlankText>>,
++}
++
++impl Installed {
++    /// The installed marks.
++    pub fn blank(&self) -> &BlankText {
++        &self.blank
++    }
++}
++
++impl Drop for Installed {
++    fn drop(&mut self) {
++        let previous = self.previous.take();
++        INSTALLED.with(|i| *i.borrow_mut() = previous);
++    }
++}
++
++impl BlankText {
++    /// Install a fresh set of marks on this thread.
++    pub fn install() -> Installed {
++        let blank = Rc::new(Self::default());
++        let previous = INSTALLED.with(|i| i.borrow_mut().replace(blank.clone()));
++        Installed { blank, previous }
++    }
++
++    pub(crate) fn installed() -> Option<Rc<Self>> {
++        INSTALLED.with(|i| i.borrow().clone())
++    }
++
++    /// Mark character `code` of the run being drawn as leaving no ink.
++    pub fn mark(&self, code: u8) {
++        if let Some(slot) = self.current.get()
++            && let Some((_, _, marks)) = &mut self.runs.borrow_mut()[slot]
++        {
++            marks[usize::from(code >> 6)] |= 1 << (code & 63);
++        }
++    }
++
++    /// An operator was read: unless it only builds or paints a path, positions text or shows
++    /// it, it may change how glyphs are drawn.
++    #[inline]
++    pub(crate) fn read(&self, op: &TypedInstruction<'_, '_>) {
++        use TypedInstruction as I;
++        self.current.set(None);
++        if !matches!(
++            op,
++            I::MoveTo(_)
++                | I::LineTo(_)
++                | I::CubicTo(_)
++                | I::CubicStartTo(_)
++                | I::CubicEndTo(_)
++                | I::ClosePath(_)
++                | I::RectPath(_)
++                | I::StrokePath(_)
++                | I::CloseAndStrokePath(_)
++                | I::FillPathNonZero(_)
++                | I::FillPathNonZeroCompatibility(_)
++                | I::FillPathEvenOdd(_)
++                | I::FillAndStrokeNonZero(_)
++                | I::FillAndStrokeEvenOdd(_)
++                | I::CloseFillAndStrokeNonZero(_)
++                | I::CloseFillAndStrokeEvenOdd(_)
++                | I::EndPath(_)
++                | I::CharacterSpacing(_)
++                | I::WordSpacing(_)
++                | I::TextLeading(_)
++                | I::TextRise(_)
++                | I::BeginText(_)
++                | I::EndText(_)
++                | I::NextLine(_)
++                | I::NextLineAndSetLeading(_)
++                | I::SetTextMatrix(_)
++                | I::NextLineUsingLeading(_)
++                | I::ShowText(_)
++                | I::NextLineAndShowText(_)
++                | I::ShowTextWithParameters(_)
++                | I::ShowTexts(_)
++        ) {
++            self.epoch.set(self.epoch.get() + 1);
++        }
++    }
++
++    /// A fused text object is about to be drawn: whether all of `text` is marked for it.
++    pub(crate) fn run(&self, font: &[u8], size: f32, matrix: &[f64; 6], text: &[u8]) -> bool {
++        if *self.font.borrow() != font {
++            self.epoch.set(self.epoch.get() + 1);
++            *self.font.borrow_mut() = font.to_vec();
++        }
++        let epoch = self.epoch.get();
++        let run = Run(size.to_bits(), [0, 1, 2, 3].map(|i| matrix[i].to_bits()));
++        let mut hasher = RunHasher::default();
++        (epoch, run).hash(&mut hasher);
++        let slot = hasher.finish() as usize % SLOTS;
++        let mut runs = self.runs.borrow_mut();
++        if runs.is_empty() {
++            runs.resize(SLOTS, None);
++        }
++        self.current.set(Some(slot));
++        match &mut runs[slot] {
++            Some((e, r, marks)) if *e == epoch && *r == run => {
++                text.iter().all(|&c| marks[usize::from(c >> 6)] & (1 << (c & 63)) != 0)
++            }
++            entry => {
++                *entry = Some((epoch, run, [0; 4]));
++                text.is_empty()
++            }
++        }
++    }
++}
+\ No newline at end of file
+diff -ruN a/src/content/mod.rs b/src/content/mod.rs
+--- a/src/content/mod.rs
++++ b/src/content/mod.rs
+@@ -30,8 +30,15 @@
+ ```
+ */
+ 
++#[cfg(feature = "std")]
++mod blank;
+ #[allow(missing_docs)]
+ pub mod ops;
++#[cfg(feature = "unsafe")]
++pub mod stream;
++
++#[cfg(feature = "std")]
++pub use blank::{BlankText, Installed};
+ 
+ use crate::content::ops::TypedInstruction;
+ use crate::object;
+@@ -394,29 +401,238 @@
+     }
+ }
+ 
++// A numeric path instruction need not pass through a stack of general
++// objects. Speculate on a copy: unusual numbers, comments, escaped names
++// and recovery from malformed operand counts all use the original parser.
++fn numeric<'a, 'b>(reader: &mut Reader<'a>) -> Option<TypedInstruction<'b, 'a>> {
++    let mut r = reader.clone();
++    r.skip_white_spaces();
++    let mut args = [Number::ZERO; 6];
++    let mut n = 0;
++    while matches!(r.peek_byte()?, b'0'..=b'9' | b'.' | b'-' | b'+') {
++        *args.get_mut(n)? = Number::read_simple(&mut r)?;
++        n += 1;
++        r.skip_white_spaces();
++    }
++    let op = r.read_byte()?;
++    let [x, y, a, b, c, d] = args;
++    if r.peek_byte().is_some_and(is_regular_character) {
++        let instruction = match (n, op, r.read_byte()?) {
++            (4, b'r', b'e') => ops::RectPath(x, y, a, b).into(),
++            (2, b'T', b'd') => ops::NextLine(x, y).into(),
++            (6, b'T', b'm') => ops::SetTextMatrix(x, y, a, b, c, d).into(),
++            (0, b'B', b'T') => ops::BeginText.into(),
++            (0, b'E', b'T') => ops::EndText.into(),
++            (3, b'r', b'g') => ops::NonStrokeColorDeviceRgb(x, y, a).into(),
++            _ => return None,
++        };
++        if is_regular_character(r.peek_byte()?) {
++            return None;
++        }
++        reader.jump(r.offset());
++        return Some(instruction);
++    }
++    if !is_white_space_character(r.peek_byte()?) {
++        return None;
++    }
++    let instruction = match (n, op) {
++        (2, b'm') => ops::MoveTo(x, y).into(),
++        (2, b'l') => ops::LineTo(x, y).into(),
++        (4, b'v') => ops::CubicStartTo(x, y, a, b).into(),
++        (4, b'y') => ops::CubicEndTo(x, y, a, b).into(),
++        (6, b'c') => ops::CubicTo(x, y, a, b, c, d).into(),
++        (0, b'h') => ops::ClosePath.into(),
++        (0, b'f') => ops::FillPathNonZero.into(),
++        (0, b'S') => ops::StrokePath.into(),
++        _ => return None,
++    };
++    reader.jump(r.offset());
++    Some(instruction)
++}
++
+ /// An iterator over PDF content streams that provide access to the instructions
+ /// in a typed fashion.
+ #[derive(Clone)]
+ pub struct TypedIter<'a> {
+     untyped: UntypedIter<'a>,
++    #[cfg(feature = "std")]
++    blank: Option<alloc::rc::Rc<BlankText>>,
+ }
+ 
+ impl<'a> TypedIter<'a> {
+     /// Create a new typed iterator.
+     pub fn new(data: &'a [u8]) -> Self {
+-        Self {
+-            untyped: UntypedIter::new(data),
+-        }
++        Self::from_untyped(UntypedIter::new(data))
+     }
+ 
+     pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {
+-        Self { untyped }
++        Self {
++            untyped,
++            #[cfg(feature = "std")]
++            blank: BlankText::installed(),
++        }
+     }
+ 
+     /// Return the next typed instruction.
+     #[allow(clippy::should_implement_trait)]
+     pub fn next(&mut self) -> Option<TypedInstruction<'_, 'a>> {
+-        let op = self.untyped.next()?;
++        self.next_complete(true)
++    }
++
++    /// Position of the next instruction, including its leading whitespace.
++    #[inline]
++    pub fn offset(&self) -> usize {
++        self.untyped.reader.offset()
++    }
++
++    /// A positioned text object reusing the selected simple font. Fuse the
++    /// common sequence into a single read, leaving split instructions,
++    /// adjustments, multiple strings and font changes for normal dispatch.
++    pub fn positioned_text(&mut self, font: &[u8]) -> Option<(f32, [f64; 6], object::String<'a>)> {
++        fn token(r: &mut Reader<'_>, op: &[u8]) -> Option<()> {
++            r.skip_white_spaces();
++            r.forward_tag(op)?;
++            (!is_regular_character(r.peek_byte()?)).then_some(())
++        }
++        fn number(r: &mut Reader<'_>) -> Option<Number> {
++            r.skip_white_spaces();
++            Number::read_simple(r)
++        }
++
++        let mut r = self.untyped.reader.clone();
++        token(&mut r, b"BT")?;
++        r.skip_white_spaces();
++        if r.read_without_context::<Name<'_>>()?.as_ref() != font {
++            return None;
++        }
++        let size = number(&mut r)?.as_f32();
++        token(&mut r, b"Tf")?;
++        let a = number(&mut r)?.as_f64();
++        let b = number(&mut r)?.as_f64();
++        r.skip_white_spaces();
++        let matrix = if r.peek_byte() == Some(b'T') {
++            token(&mut r, b"Td")?;
++            [1., 0., 0., 1., a, b]
++        } else {
++            let mut m = [a, b, 0., 0., 0., 0.];
++            for v in &mut m[2..] {
++                *v = number(&mut r)?.as_f64();
++            }
++            token(&mut r, b"Tm")?;
++            m
++        };
++        r.skip_white_spaces();
++        let array = r.forward_tag(b"[").is_some();
++        r.skip_white_spaces();
++        let text = r.read_without_context::<object::String<'_>>()?;
++        if array {
++            r.skip_white_spaces();
++            r.forward_tag(b"]")?;
++            token(&mut r, b"TJ")?;
++        } else {
++            token(&mut r, b"Tj")?;
++        }
++        token(&mut r, b"ET")?;
++        #[cfg(feature = "std")]
++        let text = match &self.blank {
++            Some(blank) if blank.run(font, size, &matrix, text.as_bytes()) => {
++                Reader::new(b"()").read_without_context::<object::String<'_>>()?
++            }
++            _ => text,
++        };
++        self.untyped.reader.jump(r.offset());
++        Some((size, matrix, text))
++    }
++
++    /// Split a possible run at tentative stroke boundaries. These are
++    /// speculative: an S might be inside a string or a different operator.
++    /// Only a contiguous prefix accepted by `points` can be committed.
++    pub fn point_parts(&self, workers: usize) -> Vec<&'a [u8]> {
++        let r = &self.untyped.reader;
++        let mut rest = &r.data[r.offset..];
++        let mut parts = Vec::new();
++        let stride = rest.len().div_ceil(workers.max(1));
++        while rest.len() > stride {
++            let Some(pos) = rest[stride..].iter().position(|&b| b == b'S') else {
++                break;
++            };
++            let end = stride + pos + 1;
++            if end >= rest.len() {
++                break;
++            }
++            parts.push(&rest[..=end]);
++            rest = &rest[end..];
++        }
++        parts.push(rest);
++        parts
++    }
++
++    /// Advance past a prefix validated by a parallel reader.
++    pub fn advance(&mut self, bytes: usize) {
++        let r = &mut self.untyped.reader;
++        r.jump(r.offset().saturating_add(bytes).min(r.len()));
++    }
++
++    /// Read a run of independently stroked coincident line segments. Leave
++    /// the first different or incomplete instruction for normal dispatch.
++    #[inline]
++    pub fn points(&mut self, mut emit: impl FnMut(f64, f64)) -> usize {
++        fn pair(r: &mut Reader<'_>, op: u8) -> Option<(f64, f64)> {
++            r.skip_white_spaces();
++            let x = Number::read_simple(r)?.as_f64();
++            r.skip_white_spaces();
++            let y = Number::read_simple(r)?.as_f64();
++            r.skip_white_spaces();
++            (r.read_byte()? == op && is_white_space_character(r.peek_byte()?)).then_some((x, y))
++        }
++        let mut count = 0;
++        let mut r = self.untyped.reader.clone();
++        while let Some(p) = pair(&mut r, b'm') {
++            if pair(&mut r, b'l') != Some(p) {
++                break;
++            }
++            r.skip_white_spaces();
++            if r.read_byte() != Some(b'S') || !r.peek_byte().is_some_and(is_white_space_character) {
++                break;
++            }
++            self.untyped.reader.jump(r.offset());
++            count += 1;
++            emit(p.0, p.1);
++        }
++        count
++    }
++
++    /// A block boundary may bisect any operand, escape or operator. Commit
++    /// only instructions whose operator has a following delimiter.
++    pub fn next_complete(&mut self, last: bool) -> Option<TypedInstruction<'_, 'a>> {
++        let op = Self::complete(&mut self.untyped, last);
++        #[cfg(feature = "std")]
++        if let (Some(blank), Some(op)) = (&self.blank, &op) {
++            blank.read(op);
++        }
++        op
++    }
++
++    fn complete<'s>(u: &'s mut UntypedIter<'a>, last: bool) -> Option<TypedInstruction<'s, 'a>> {
++        let start = u.reader.offset();
++        if !last && let Some(op) = numeric(&mut u.reader) {
++            return Some(op);
++        }
++        u.stack.clear();
++        let op = read_instruction(&mut u.reader, &mut u.stack);
++        // BI without its terminating EI may leave the reader at ID, in
++        // the payload rather than at EOF. Never dispatch those bytes as
++        // content. The full decoder handles inline images and recovery.
++        if !last && (op.is_none() || u.reader.at_end() || op.as_deref() == Some(&b"BI"[..])) {
++            u.reader.jump(start);
++            return None;
++        }
++        u.operator = op;
++        let op = Instruction {
++            operands: &u.stack,
++            operator: u.operator.as_ref()?,
++        };
++
+         // TODO: Explore whether dispatching can be made more efficient.
+         match TypedInstruction::dispatch(&op) {
+             Some(op) => Some(op),
+diff -ruN a/src/content/stream.rs b/src/content/stream.rs
+--- a/src/content/stream.rs
++++ b/src/content/stream.rs
+@@ -0,0 +1,111 @@
++//! Sequential access to large page contents, without populating the page cache.
++
++use crate::{
++    Filter, PdfData,
++    object::{Array, Stream},
++    page::Page,
++};
++use alloc::vec::Vec;
++use core::ops::Range;
++use std::io::Read;
++
++/// Decode work unit. Hold only a few blocks, even when a page is made
++/// up of hundreds of megabytes of operators.
++pub const BLOCK_SIZE: usize = 1024 * 1024;
++
++/// A list of unencrypted, file-backed content ranges. The reader is created
++/// where inflation runs, so neither the page nor a borrowed decoder has to
++/// cross threads.
++pub struct Contents {
++    file: PdfData,
++    parts: Vec<(Range<usize>, bool)>,
++    limit: usize,
++}
++
++impl Contents {
++    /// Use the regular decoder for predictors, encryption and filter chains.
++    /// The size test only selects a pipeline; it never limits the page.
++    pub fn for_page(page: &Page<'_>, threshold: usize) -> Option<Self> {
++        let file = page.xref().file_data()?;
++        if file.as_ref().len() < threshold {
++            return None;
++        }
++        let mut parts = Vec::new();
++        let mut size = 0usize;
++        let mut add = |stream: Stream<'_>| {
++            let dict = stream.dict();
++            if dict.ctx().xref().needs_decryption(dict.ctx())
++                || dict.contains_key(b"F")
++                || dict.contains_key(b"DP")
++                || dict.contains_key(b"DecodeParms")
++            {
++                return None;
++            }
++            let compressed = match stream.filters().as_slice() {
++                [] if !dict.contains_key(b"Filter") => false,
++                [Filter::FlateDecode] => true,
++                _ => return None,
++            };
++            let bytes = stream.raw_data();
++            let start = (bytes.as_ptr() as usize).checked_sub(file.as_ref().as_ptr() as usize)?;
++            let range = start..start.checked_add(bytes.len())?;
++            file.as_ref().get(range.clone())?;
++            size = size.checked_add(range.len())?;
++            parts.push((range, compressed));
++            Some(())
++        };
++        if let Some(stream) = page.raw().get::<Stream<'_>>(b"Contents") {
++            add(stream)?;
++        } else {
++            let array = page.raw().get::<Array<'_>>(b"Contents")?;
++            for item in array.raw_iter() {
++                add(item.resolve(page.raw().ctx())?.into_stream()?)?;
++            }
++        }
++        (size >= threshold).then(|| Self {
++            file: file.clone(),
++            parts,
++            limit: crate::max_decoded_len(),
++        })
++    }
++
++    /// Feed blocks in stream order, including the separating space between
++    /// array members. Return false on damaged input so the caller can discard
++    /// its speculative output and retry with ordinary stream recovery.
++    pub fn read(&self, mut consume: impl FnMut(&[u8]) -> bool) -> bool {
++        let mut buf = alloc::vec![0; BLOCK_SIZE];
++        for (index, (range, compressed)) in self.parts.iter().enumerate() {
++            if index != 0 && !consume(b" ") {
++                return false;
++            }
++            let input = self.file.reader(range.clone());
++            let mut reader: Box<dyn Read + '_> = if *compressed {
++                Box::new(flate2::bufread::ZlibDecoder::new(input).take(self.limit as u64))
++            } else {
++                Box::new(input)
++            };
++            let mut filled = 0;
++            loop {
++                match reader.read(&mut buf[filled..]) {
++                    Ok(0) => {
++                        if filled > 0 && !consume(&buf[..filled]) {
++                            return false;
++                        }
++                        break;
++                    }
++                    Ok(n) => {
++                        filled += n;
++                        if filled == buf.len() {
++                            if !consume(&buf) {
++                                return false;
++                            }
++                            filled = 0;
++                        }
++                    }
++                    Err(_) => return false,
++                }
++            }
++        }
++        true
++    }
++}
 diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
 --- a/src/crypto/mod.rs
 +++ b/src/crypto/mod.rs
@@ -444,6 +1011,77 @@ diff -ruN a/src/crypto/mod.rs b/src/crypto/mod.rs
 +        assert!(matches!(r, Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))));
 +    }
 +}
+diff -ruN a/src/data.rs b/src/data.rs
+--- a/src/data.rs
++++ b/src/data.rs
+@@ -13,6 +13,8 @@
+ pub struct PdfData {
+     #[cfg(feature = "std")]
+     inner: Arc<dyn AsRef<[u8]> + Send + Sync>,
++    #[cfg(feature = "unsafe")]
++    read_at: Option<Arc<ReadAt>>,
+     #[cfg(not(feature = "std"))]
+     inner: Arc<dyn AsRef<[u8]>>,
+ }
+@@ -32,7 +34,11 @@
+ #[cfg(feature = "std")]
+ impl<T: AsRef<[u8]> + Send + Sync + 'static> From<Arc<T>> for PdfData {
+     fn from(data: Arc<T>) -> Self {
+-        Self { inner: data }
++        Self {
++            inner: data,
++            #[cfg(feature = "unsafe")]
++            read_at: None,
++        }
+     }
+ }
+ 
+@@ -47,6 +53,45 @@
+     fn from(data: Vec<u8>) -> Self {
+         Self {
+             inner: Arc::new(data),
++            #[cfg(feature = "unsafe")]
++            read_at: None,
++        }
++    }
++}
++
++#[cfg(feature = "unsafe")]
++type ReadAt = dyn Fn(&mut [u8], u64) -> std::io::Result<usize> + Send + Sync;
++
++#[cfg(feature = "unsafe")]
++impl PdfData {
++    /// Supply positional reads of the same bytes for sequential decoding. This
++    /// avoids faulting a large mapped file into the working set in its entirety.
++    pub fn with_read_at(
++        mut self,
++        read: impl Fn(&mut [u8], u64) -> std::io::Result<usize> + Send + Sync + 'static,
++    ) -> Self {
++        self.read_at = Some(Arc::new(read));
++        self
++    }
++
++    pub(crate) fn reader(&self, range: core::ops::Range<usize>) -> Box<dyn std::io::BufRead + '_> {
++        use std::io::{BufReader, Read};
++
++        struct At<'a>(&'a ReadAt, u64);
++        impl Read for At<'_> {
++            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
++                let n = (self.0)(buf, self.1)?;
++                self.1 += n as u64;
++                Ok(n)
++            }
++        }
++
++        match &self.read_at {
++            Some(read) => {
++                let input = At(read.as_ref(), range.start as u64).take(range.len() as u64);
++                Box::new(BufReader::with_capacity(64 * 1024, input))
++            }
++            None => Box::new(&self.as_ref()[range]),
+         }
+     }
+ }
 diff -ruN a/src/filter/ascii_85.rs b/src/filter/ascii_85.rs
 --- a/src/filter/ascii_85.rs
 +++ b/src/filter/ascii_85.rs
@@ -1143,8 +1781,14 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  pub(crate) mod flate {
      use super::*;
      use crate::filter::lzw_flate::{PredictorParams, apply_predictor};
-@@ -15,14 +120,15 @@
-         use flate2::read::{DeflateDecoder, ZlibDecoder};
+@@ -12,17 +117,20 @@
+ 
+     #[cfg(feature = "unsafe")]
+     pub(crate) fn decode(data: &[u8], params: &Dict<'_>) -> Option<Vec<u8>> {
+-        use flate2::read::{DeflateDecoder, ZlibDecoder};
++        // The stream slice already implements BufRead. The Read adapters
++        // would allocate a 32 KiB buffer and copy all the compressed bytes.
++        use flate2::bufread::{DeflateDecoder, ZlibDecoder};
          use std::io::Read;
  
 +        // Patched: stop at the decode limit.
@@ -1161,7 +1805,892 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -91,9 +197,12 @@
+@@ -41,6 +149,884 @@
+         apply_predictor(decoded, &params)
+     }
+ 
++    #[cfg(all(
++        feature = "unsafe",
++        target_pointer_width = "64",
++        not(target_arch = "wasm32")
++    ))]
++    // Speculate only on dynamic blocks. Each piece must end on the exact bit
++    // where the next worker started; guessing a header inside a code or literal
++    // cannot make it into the output. A symbol above 255 indexes the preceding
++    // 32 KiB window. Copying symbols also propagates references through matches.
++    mod parallel {
++        std::thread_local! {
++            pub(super) static CHECK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
++                const { std::cell::RefCell::new(None) };
++        }
++        use crate::PdfData;
++        use std::collections::VecDeque;
++        use std::io::Read;
++        use std::ops::Range;
++        use std::sync::{Arc, Mutex, mpsc};
++        use std::thread;
++
++        const WINDOW: usize = 1 << 15;
++        // Schedule by input offset, never by untrusted image dimensions.
++        // These are workspace sizes, not format limits: a block that does
++        // not fit, or runs of highly compressed blocks, go to zlib-rs.
++        const STEP: usize = 112 * 1024;
++        const LOOK: usize = 40 * 1024;
++        const USUAL: usize = 384 * 1024;
++        const MAX: usize = 2 * 1024 * 1024;
++
++        struct Bits<'a> {
++            bytes: &'a [u8],
++            pos: usize,
++        }
++
++        impl Bits<'_> {
++            #[inline(always)]
++            fn peek(&self) -> Option<u64> {
++                let word = self.bytes.get(self.pos / 8..)?.first_chunk::<8>()?;
++                Some(u64::from_le_bytes(*word) >> (self.pos % 8))
++            }
++
++            #[inline(always)]
++            fn take(&mut self, n: usize) -> Option<usize> {
++                let bits = self.peek()?;
++                self.pos += n;
++                Some(bits as usize & ((1 << n) - 1))
++            }
++        }
++
++        // RFC 1951 canonical codes in wire order. Require a complete tree:
++        // degenerate alphabets can use the normal reader. Double the previous
++        // lookup table at each depth, then install codes of that length.
++        // Entries pack the base value, extra-bit count and total bit count.
++        fn table(
++            lengths: &[u8],
++            dst: &mut [u32],
++            base: impl Fn(usize) -> (usize, usize),
++        ) -> Option<usize> {
++            let mut counts = [0usize; 16];
++            for &len in lengths {
++                counts[usize::from(len)] += 1;
++            }
++            let max = counts.iter().rposition(|&n| n != 0)?;
++            let size = 1 << max;
++            if max == 0 || size > dst.len() {
++                return None;
++            }
++            let mut next = [0usize; 16];
++            let mut code = 0;
++            for i in 1..=max {
++                code *= 2;
++                next[i] = code;
++                code += counts[i];
++            }
++            if code != size {
++                return None;
++            }
++            let mut order = [0u16; 286];
++            let mut starts = [0; 16];
++            for n in 2..=max {
++                starts[n] = starts[n - 1] + counts[n - 1];
++            }
++            for (i, &len) in lengths.iter().enumerate() {
++                if len != 0 {
++                    let pos = &mut starts[usize::from(len)];
++                    order[*pos] = i as u16;
++                    *pos += 1;
++                }
++            }
++            let mut pos = 0;
++            for n in 1..=max {
++                let half = 1 << (n - 1);
++                dst.copy_within(..half, half);
++                for &sym in &order[pos..starts[n]] {
++                    let (value, extra) = base(sym as usize);
++                    let index = next[n].reverse_bits() >> (usize::BITS - n as u32);
++                    next[n] += 1;
++                    dst[index] = ((value << 16) | (extra << 8) | (n + extra)) as u32;
++                }
++                pos = starts[n];
++            }
++            Some(size - 1)
++        }
++
++        fn lengths(bits: &mut Bits<'_>, out: &mut [u8; 316]) -> Option<(usize, usize)> {
++            let hlit = bits.take(5)? + 257;
++            let hdist = bits.take(5)? + 1;
++            let hclen = bits.take(4)? + 4;
++            if hlit > 286 || hdist > 30 {
++                return None;
++            }
++            let mut alphabet = [0u8; 19];
++            for &i in &[
++                16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
++            ][..hclen]
++            {
++                alphabet[i] = bits.take(3)? as u8;
++            }
++            let mut codes = [0; 128];
++            let mask = table(&alphabet, &mut codes, |i| (i, 0))?;
++            let mut i = 0usize;
++            let end = hlit + hdist;
++            while i < end {
++                let code = codes[bits.peek()? as usize & mask];
++                bits.pos += (code & 255) as usize;
++                let (value, count) = match code >> 16 {
++                    16 => (out[i.checked_sub(1)?], 3 + bits.take(2)?),
++                    17 => (0, 3 + bits.take(3)?),
++                    18 => (0, 11 + bits.take(7)?),
++                    n => (n as u8, 1),
++                };
++                out.get_mut(i..i + count)?.fill(value);
++                i += count;
++            }
++            (i == end && out[256] != 0).then_some((hlit, end))
++        }
++
++        // Look for a full-window dynamic block. Test 48 bit positions at
++        // once: BTYPE=10 and HDIST=29 (last distance code covers 32768).
++        fn locate(data: &[u8]) -> Option<usize> {
++            for at in (0..LOOK.min(data.len().saturating_sub(8))).step_by(6) {
++                let v = u64::from_le_bytes(*data[at..].first_chunk::<8>()?);
++                let mut candidates = !((v >> 1) | (v >> 9))
++                    & (v >> 2)
++                    & (v >> 8)
++                    & (v >> 10)
++                    & (v >> 11)
++                    & (v >> 12)
++                    & ((1 << 48) - 1);
++                while candidates != 0 {
++                    let bit = candidates.trailing_zeros() as usize;
++                    candidates &= candidates - 1;
++                    let pos = at * 8 + bit;
++                    let mut b = Bits {
++                        bytes: data,
++                        pos: pos + 3,
++                    };
++                    let bits = b.peek()? >> 10;
++                    let count = 4 + ((bits & 15) as usize);
++                    let mut code = Bits {
++                        bytes: data,
++                        pos: pos + 17,
++                    }
++                    .peek()?;
++                    // A complete code-length tree occupies all 128 leaves
++                    // at depth seven. Reject most false starts before building it.
++                    let mut left = 128i32;
++                    for _ in 0..count {
++                        let n = code & 7;
++                        if n != 0 {
++                            left -= 128 >> n;
++                        }
++                        code >>= 3;
++                    }
++                    if left != 0 {
++                        continue;
++                    }
++                    let mut lens = [0; 316];
++                    if let Some((n, end)) = lengths(&mut b, &mut lens) {
++                        let complete = |ls: &[u8]| {
++                            ls.iter()
++                                .filter(|&&n| n != 0)
++                                .map(|&n| 32768u32 >> n)
++                                .sum::<u32>()
++                                == 32768
++                        };
++                        if complete(&lens[..n]) && complete(&lens[n..end]) {
++                            return Some(pos);
++                        }
++                    }
++                }
++            }
++            None
++        }
++
++        type Overflow = Arc<Mutex<Vec<(Vec<u16>, Vec<u8>)>>>;
++
++        struct Scratch {
++            input: Vec<u8>,
++            symbols: Vec<u16>,
++            lit: Vec<u32>,
++            dist: Vec<u32>,
++            window: Vec<u8>,
++            spare: Overflow,
++            small: Option<(Vec<u16>, Vec<u8>)>,
++        }
++
++        // RFC 1951 §3.2.5: length codes get four bases per extra bit,
++        // distances get two. Keep 0..=256 for literals and end-of-block;
++        // a match of length three starts at table value 257.
++        fn literal(i: usize) -> (usize, usize) {
++            match i {
++                0..=264 => (i, 0),
++                285 => (256 + 258 - 2, 0),
++                _ => {
++                    let extra = (i - 261) / 4;
++                    (257 + ((4 + ((i - 261) % 4)) << extra), extra)
++                }
++            }
++        }
++
++        fn distance(i: usize) -> (usize, usize) {
++            if i < 4 {
++                return (i + 1, 0);
++            }
++            let extra = i / 2 - 1;
++            (1 + ((2 + i % 2) << extra), extra)
++        }
++
++        impl Scratch {
++            fn new(spare: Overflow) -> Self {
++                let mut symbols = vec![0; WINDOW + USUAL + 258];
++                for (i, s) in symbols[..WINDOW].iter_mut().enumerate() {
++                    *s = (i + 256) as u16;
++                }
++                Self {
++                    input: vec![0; STEP + LOOK + 16],
++                    symbols,
++                    lit: vec![0; 32768],
++                    dist: vec![0; 32768],
++                    window: alphabet(),
++                    spare,
++                    small: None,
++                }
++            }
++
++            fn expand(
++                &mut self,
++                source: &PdfData,
++                range: Range<usize>,
++                offset: usize,
++            ) -> Option<Piece> {
++                let n = (range.len() - offset).min(STEP + LOOK);
++                let start = range.start + offset;
++                source
++                    .reader(start..start + n)
++                    .read_exact(&mut self.input[..n])
++                    .ok()?;
++                let bytes = &self.input[..n + 16];
++                let first = if offset == 0 {
++                    16
++                } else {
++                    locate(&bytes[..n])?
++                };
++                let mut bits = Bits { bytes, pos: first };
++                let mut written = WINDOW;
++                let mut checkpoints = VecDeque::new();
++                let mut entries = 0;
++                loop {
++                    let header = bits.take(3)?;
++                    if header >> 1 != 2 {
++                        return None;
++                    }
++                    let mut lens = [0; 316];
++                    let (nl, end) = lengths(&mut bits, &mut lens)?;
++                    let lm = table(&lens[..nl], &mut self.lit, literal)?;
++                    let dm = table(&lens[nl..end], &mut self.dist, distance)?;
++                    // An unproductive sequence of very long Huffman codes is
++                    // cheaper to decode with the regular two-level tables.
++                    entries += lm + dm + 2;
++                    if entries > 2 * (n + written) {
++                        return None;
++                    }
++                    // Keep the next symbol in a register while loading the
++                    // following word. A length and distance, including extras,
++                    // use at most 48 bits; peek supplies at least 57. Padding
++                    // aids lookahead only: verify the block end against n below.
++                    let mut hold = bits.peek()? as usize;
++                    loop {
++                        if written + 258 > self.symbols.len() {
++                            if written >= WINDOW + MAX {
++                                return None;
++                            }
++                            // Large runs can span many scanlines. Share overflow
++                            // buffers across the pool, never wait for it while a
++                            // preceding job might need this worker's window.
++                            let (mut large, bytes) = self.spare.lock().ok()?.pop()?;
++                            large[..written].copy_from_slice(&self.symbols[..written]);
++                            self.small = Some((std::mem::replace(&mut self.symbols, large), bytes));
++                        }
++                        let bits0 = hold;
++                        let pos = bits.pos;
++                        let ahead =
++                            u64::from_le_bytes(*bytes.get(pos / 8 + 8..)?.first_chunk::<8>()?) as usize;
++                        let avail = 64 - (pos & 7);
++                        let l = self.lit[bits0 & lm] as usize;
++                        let sym = l >> 16;
++                        let lbits = l & 255;
++                        bits.pos += lbits;
++                        if sym < 256 {
++                            self.symbols[written] = sym as u16;
++                            written += 1;
++                            hold = (bits0 >> lbits) | (ahead << (avail - lbits));
++                            continue;
++                        }
++                        if sym == 256 {
++                            break;
++                        }
++                        let extra = (l >> 8) & 255;
++                        let len = sym - 254 + ((bits0 >> (lbits - extra)) & ((1 << extra) - 1));
++                        let rest = bits0 >> lbits;
++                        let d = self.dist[rest & dm] as usize;
++                        let dbits = d & 255;
++                        let de = (d >> 8) & 255;
++                        let back = (d >> 16) + ((rest >> (dbits - de)) & ((1 << de) - 1));
++                        bits.pos += dbits;
++                        hold = (rest >> dbits) | (ahead << (avail - lbits - dbits));
++                        if offset == 0 && back > written - WINDOW {
++                            return None;
++                        }
++                        let from = written - back;
++                        // At least 258 slots remain. Short non-repeating
++                        // matches can copy one vector and commit just len.
++                        if len <= 8 && len <= back {
++                            self.symbols.copy_within(from..from + 8, written);
++                        } else if len <= back {
++                            self.symbols.copy_within(from..from + len, written);
++                        } else {
++                            for j in 0..len {
++                                self.symbols[written + j] = self.symbols[from + j];
++                            }
++                        }
++                        written += len;
++                    }
++                    if bits.pos > n * 8 {
++                        return None;
++                    }
++                    checkpoints.push_back((written - WINDOW, offset + bits.pos / 8));
++                    if header & 1 != 0 {
++                        let trailer = bytes[..n].get(bits.pos.div_ceil(8)..)?.first_chunk::<4>()?;
++                        return Some(Piece {
++                            start: offset * 8 + first,
++                            end: offset * 8 + bits.pos,
++                            len: written - WINDOW,
++                            trailer: Some(u32::from_be_bytes(*trailer)),
++                            checkpoints,
++                        });
++                    }
++                    if bits.pos >= STEP * 8 && (bits.peek()? & 0x1f06) == 0x1d04 {
++                        // A compressed offset alone says nothing about available
++                        // history (there may be empty blocks). Don't seed the
++                        // next worker until all 32 KiB are real decoded bytes.
++                        if offset == 0 && written - WINDOW < WINDOW {
++                            return None;
++                        }
++                        return Some(Piece {
++                            start: offset * 8 + first,
++                            end: offset * 8 + bits.pos,
++                            len: written - WINDOW,
++                            trailer: None,
++                            checkpoints,
++                        });
++                    }
++                }
++            }
++        }
++
++        struct Piece {
++            start: usize,
++            end: usize,
++            len: usize,
++            trailer: Option<u32>,
++            checkpoints: VecDeque<(usize, usize)>,
++        }
++
++        // Independent Adler-32 contribution, starting with both sums zero.
++        // 5552 bytes is the largest group safe for the running u32 sum.
++        // Accumulate 32 columns in parallel, then weight their final sums.
++        fn checksum(bytes: &[u8]) -> (u32, u32) {
++            let (mut a, mut b) = (0u32, 0u32);
++            for block in bytes.chunks(5552) {
++                let (groups, tail) = block.as_chunks::<32>();
++                let mut sum = [0u16; 32];
++                let mut weighted = [0u32; 32];
++                for group in groups {
++                    for i in 0..32 {
++                        weighted[i] += u32::from(sum[i]);
++                        sum[i] += u16::from(group[i]);
++                    }
++                }
++                b += a * (groups.len() as u32 * 32);
++                for i in 0..32 {
++                    b += weighted[i] * 32 + u32::from(sum[i]) * (32 - i as u32);
++                    a += u32::from(sum[i]);
++                }
++                for &v in tail {
++                    a += u32::from(v);
++                    b += a;
++                }
++                a %= 65521;
++                b %= 65521;
++            }
++            (a, b)
++        }
++
++        fn resolve(out: &mut [u8], symbols: &[u16], history: &[u8]) {
++            let map: &[u8; 65536] = history.try_into().unwrap();
++            for (d, &v) in out.iter_mut().zip(symbols) {
++                *d = map[usize::from(v)];
++            }
++        }
++
++        // All u16 indices are safe, with literals mapping to themselves.
++        // The following WINDOW entries are supplied by the preceding job.
++        fn alphabet() -> Vec<u8> {
++            let mut dict = vec![0; 65536];
++            for (i, byte) in dict[..256].iter_mut().enumerate() {
++                *byte = i as u8;
++            }
++            dict
++        }
++
++        struct History {
++            end: usize,
++            window: Vec<u8>,
++        }
++
++        struct Job {
++            offset: usize,
++            before: mpsc::Receiver<History>,
++            after: mpsc::Sender<History>,
++            result: mpsc::Sender<Output>,
++            buf: Vec<u8>,
++        }
++
++        struct Output {
++            data: Vec<u8>,
++            sum: (u32, u32),
++            piece: Piece,
++            spill: Option<(Vec<u16>, Vec<u8>)>,
++        }
++
++        impl Job {
++            fn run(mut self, scratch: &mut Scratch, file: &PdfData, range: Range<usize>) -> Option<()> {
++                let piece = scratch.expand(file, range, self.offset)?;
++                if let Some((_, bytes)) = &mut scratch.small {
++                    std::mem::swap(bytes, &mut self.buf);
++                }
++                let symbols = &scratch.symbols[WINDOW..WINDOW + piece.len];
++                // Only the last window is serial. Pass it down the chain
++                // before resolving the rest of this job and its checksum.
++                let History { end, window } = self.before.recv().ok()?;
++                if end != piece.start {
++                    return None;
++                }
++                self.buf.resize(piece.len, 0);
++                let split = piece.len.saturating_sub(WINDOW);
++                resolve(&mut self.buf[split..], &symbols[split..], &window);
++                if piece.trailer.is_none() {
++                    let mut next = std::mem::take(&mut scratch.window);
++                    let count = piece.len.min(WINDOW);
++                    next[256..256 + WINDOW - count].copy_from_slice(&window[256 + count..256 + WINDOW]);
++                    next[256 + WINDOW - count..256 + WINDOW].copy_from_slice(&self.buf[split..]);
++                    self.after
++                        .send(History {
++                            end: piece.end,
++                            window: next,
++                        })
++                        .ok()?;
++                }
++                resolve(&mut self.buf[..split], &symbols[..split], &window);
++                scratch.window = window;
++                let sum = checksum(&self.buf);
++                let spill = scratch
++                    .small
++                    .take()
++                    .map(|(small, bytes)| (std::mem::replace(&mut scratch.symbols, small), bytes));
++                let _ = self.result.send(Output {
++                    data: self.buf,
++                    sum,
++                    piece,
++                    spill,
++                });
++                Some(())
++            }
++        }
++
++        // A fixed number of in-flight pieces, each with a one-shot result.
++        // Jobs enter the shared queue in order, so a job can only wait on
++        // one already running. Failure drops its window sender, waking its
++        // successor; dropping the pool closes the queue and joins every worker.
++        pub(super) struct Pool {
++            pub(super) check: std::rc::Rc<dyn Fn()>,
++            workers: Vec<thread::JoinHandle<()>>,
++            spare: Overflow,
++            jobs: Option<mpsc::Sender<Job>>,
++            pending: VecDeque<mpsc::Receiver<Output>>,
++            history: Option<mpsc::Receiver<History>>,
++            next: usize,
++            length: usize,
++            current: Option<Output>,
++            used: usize,
++            a: u32,
++            b: u32,
++            consumed: usize,
++        }
++
++        impl Drop for Pool {
++            fn drop(&mut self) {
++                self.jobs.take();
++                self.pending.clear();
++                self.history.take();
++                for worker in self.workers.drain(..) {
++                    let _ = worker.join();
++                }
++            }
++        }
++
++        impl Pool {
++            pub(super) fn new(file: &PdfData, range: Range<usize>) -> Option<Self> {
++                if range.len() < STEP * 4 || file.as_ref()[range.start] != 0x78 {
++                    return None;
++                }
++                let check = CHECK.with_borrow(Clone::clone)?;
++                let threads = thread::available_parallelism()
++                    .ok()?
++                    .get()
++                    .saturating_sub(1)
++                    .min(8);
++                if threads < 2
++                    || range.len() < STEP * threads * 2
++                    || range.len().checked_mul(8).is_none()
++                {
++                    return None;
++                }
++                let (jobs, queue) = mpsc::channel::<Job>();
++                let queue = Arc::new(Mutex::new(queue));
++                let (start, history) = mpsc::channel();
++                start
++                    .send(History {
++                        end: 16,
++                        window: alphabet(),
++                    })
++                    .ok()?;
++                let spare: Overflow = Arc::new(Mutex::new(
++                    (0..2)
++                        .map(|_| (vec![0; WINDOW + MAX + 258], Vec::with_capacity(MAX + 258)))
++                        .collect(),
++                ));
++                let mut pool = Self {
++                    check,
++                    spare: spare.clone(),
++                    workers: Vec::new(),
++                    jobs: Some(jobs),
++                    pending: VecDeque::new(),
++                    history: Some(history),
++                    next: 0,
++                    length: range.len(),
++                    current: None,
++                    used: 0,
++                    a: 1,
++                    b: 0,
++                    consumed: 2,
++                };
++
++                for _ in 0..threads {
++                    let spare = spare.clone();
++                    let queue = queue.clone();
++                    let file = file.clone();
++                    let range = range.clone();
++                    pool.workers.push(
++                        thread::Builder::new()
++                            .spawn(move || {
++                                let mut scratch = Scratch::new(spare);
++                                loop {
++                                    let Ok(job) = queue.lock().unwrap().recv() else {
++                                        break;
++                                    };
++                                    if job.run(&mut scratch, &file, range.clone()).is_none() {
++                                        break;
++                                    }
++                                }
++                            })
++                            .ok()?,
++                    );
++                }
++                for _ in 0..threads + 2 {
++                    pool.schedule(Vec::with_capacity(USUAL))?;
++                }
++                Some(pool)
++            }
++
++            fn schedule(&mut self, buf: Vec<u8>) -> Option<()> {
++                if self.next >= self.length {
++                    return Some(());
++                }
++                let (tx, rx) = mpsc::channel();
++                let (result, ready) = mpsc::channel();
++                if self.jobs
++                    .as_ref()?
++                    .send(Job {
++                        offset: self.next,
++                        before: self.history.replace(rx)?,
++                        after: tx,
++                        result,
++                        buf,
++                    })
++                    .is_err()
++                {
++                    // The final block can precede trailing bytes. Workers
++                    // beyond it have already exited; still drain ready results.
++                    self.next = self.length;
++                    return Some(());
++                }
++                self.pending.push_back(ready);
++                self.next += STEP;
++                Some(())
++            }
++
++            fn advance(&mut self) -> Option<()> {
++                if let Some(output) = self.current.take() {
++                    if output.piece.trailer.is_some() {
++                        return None;
++                    }
++                    let buf = if let Some((large, small)) = output.spill {
++                        self.spare.lock().ok()?.push((large, output.data));
++                        small
++                    } else {
++                        output.data
++                    };
++                    self.schedule(buf)?;
++                }
++                let output = self.pending.pop_front()?.recv().ok()?;
++                self.b = (self.b + self.a * (output.data.len() % 65521) as u32 + output.sum.1) % 65521;
++                self.a = (self.a + output.sum.0) % 65521;
++                if let Some(trailer) = output.piece.trailer
++                    && trailer != (self.b << 16 | self.a)
++                {
++                    return None;
++                }
++                self.used = 0;
++                self.current = Some(output);
++                Some(())
++            }
++
++            pub(super) fn read(&mut self, mut out: &mut [u8]) -> Option<usize> {
++                while !out.is_empty() {
++                    if self
++                        .current
++                        .as_ref()
++                        .is_none_or(|c| c.data.len() == self.used)
++                    {
++                        self.advance()?;
++                    }
++                    let current = self.current.as_mut()?;
++                    let n = out.len().min(current.data.len() - self.used);
++                    out[..n].copy_from_slice(&current.data[self.used..self.used + n]);
++                    self.used += n;
++                    out = &mut out[n..];
++                    // Consume each boundary once, even for one-byte rows
++                    // following a long sequence of empty blocks.
++                    while let Some(&(end, pos)) = current.piece.checkpoints.front() {
++                        if end >= self.used {
++                            break;
++                        }
++                        self.consumed = pos;
++                        current.piece.checkpoints.pop_front();
++                    }
++                }
++                Some(self.consumed)
++            }
++        }
++    }
++
++    /// A replayable row source. A shading outlives its stream dictionary; retain
++    /// the file and byte range rather than copying the (possibly very large) stream.
++    #[cfg(feature = "unsafe")]
++    #[derive(Debug)]
++    pub struct FlateRows {
++        file: crate::PdfData,
++        range: core::ops::Range<usize>,
++        stride: usize,
++        predictor: Option<(BytesPerPixel, bool)>,
++    }
++
++    #[cfg(feature = "unsafe")]
++    impl FlateRows {
++        pub(crate) fn new(
++            file: crate::PdfData,
++            range: core::ops::Range<usize>,
++            params: &Dict<'_>,
++            stride: usize,
++        ) -> Option<Self> {
++            // Raw DEFLATE and damaged streams need the ordinary decoder's fallbacks.
++            let &[cmf, flg] = file.as_ref().get(range.clone())?.first_chunk::<2>()?;
++            if cmf & 15 != 8 || cmf >> 4 > 7 || flg & 32 != 0 || !u16::from_be_bytes([cmf, flg]).is_multiple_of(31) {
++                return None;
++            }
++            if stride == 0 || stride > crate::max_decoded_len() || stride > range.len().saturating_mul(258 * 4) {
++                return None;
++            }
++            let p = PredictorParams::from_params(params);
++            let predictor = match p.predictor {
++                1 => None,
++                2 if p.bits_per_component == 8 => Some(false),
++                10..=15 if matches!(p.bits_per_component, 1 | 2 | 4 | 8 | 16) => Some(true),
++                _ => return None,
++            };
++            let predictor = if let Some(png) = predictor {
++                if p.row_length_in_bytes()? != stride {
++                    return None;
++                }
++                Some((BytesPerPixel::from_row_len(stride, p.bits_per_pixel().div_ceil(8))?, png))
++            } else {
++                None
++            };
++            Some(Self { file, range, stride, predictor })
++        }
++
++        /// Reject impossible dimensions before planning a reduction. A DEFLATE
++        /// length/distance pair emits at most 258 bytes for at least two bits.
++        pub fn fits_image(&self, width: u32, height: u32) -> bool {
++            let bytes = (self.stride as u64).saturating_mul(u64::from(height));
++            let input = self.range.len() as u64;
++            if bytes > crate::max_decoded_len() as u64 {
++                return self.row_cost(width).saturating_mul(u64::from(height)) <= input;
++            }
++            bytes <= input.saturating_mul(258 * 4)
++        }
++
++        fn row_cost(&self, width: u32) -> u64 {
++            u64::from(width).max(self.stride.div_ceil(3) as u64)
++        }
++
++        /// Allow bounded speculative inflation during a synchronous image
++        /// reduction. Opt in only on the rendering thread; nested scopes and
++        /// cancellation restore the previous setting even on unwind.
++        pub fn parallel_reduction<T>(_check: impl Fn() + 'static, run: impl FnOnce() -> T) -> T {
++            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++            let _reset = {
++                struct Reset(Option<std::rc::Rc<dyn Fn()>>);
++                impl Drop for Reset {
++                    fn drop(&mut self) {
++                        parallel::CHECK.replace(self.0.take());
++                    }
++                }
++                Reset(parallel::CHECK.replace(Some(std::rc::Rc::new(_check))))
++            };
++            run()
++        }
++
++        /// Begin decoding at the first row.
++        pub fn reader(&self) -> FlateReader<'_> {
++            FlateReader {
++                source: self,
++                decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
++                #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++                parallel: if self.predictor.is_none() {
++                    parallel::Pool::new(&self.file, self.range.clone())
++                } else {
++                    None
++                },
++                #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++                emitted: 0,
++                previous: Vec::new(),
++                limit: crate::max_decoded_len() as u64,
++            }
++        }
++    }
++
++    /// A forward-only Flate decoder retaining at most one predictor row.
++    #[cfg(feature = "unsafe")]
++    pub struct FlateReader<'a> {
++        source: &'a FlateRows,
++        decoder: flate2::bufread::ZlibDecoder<Box<dyn std::io::BufRead + 'a>>,
++        #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++        parallel: Option<parallel::Pool>,
++        #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++        emitted: u64,
++        previous: Vec<u8>,
++        limit: u64,
++    }
++
++    #[cfg(feature = "unsafe")]
++    impl FlateReader<'_> {
++        /// Read one complete row within the usual stream limit.
++        /// `false` is the end of the rows or the budget. On a format error,
++        /// the caller can retry with the ordinary decoder's recovery paths.
++        pub fn read_row(&mut self, row: &mut [u8]) -> std::io::Result<bool> {
++            match self.read(row, 0) {
++                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
++                result => result,
++            }
++        }
++
++        /// For immediate reduction only: past the ordinary stream budget allow
++        /// one RGB pixel per *consumed* input byte. Thus a large file can be
++        /// reduced in strips but neither dimensions nor trailing padding give
++        /// a small compressed bomb unbounded work. Never retain these pixels.
++        pub fn read_image_row(&mut self, row: &mut [u8], width: u32) -> Option<()> {
++            self.read(row, self.source.row_cost(width)).ok()?.then_some(())
++        }
++
++        fn read(&mut self, row: &mut [u8], width: u64) -> std::io::Result<bool> {
++            use std::io::Read;
++            let stride = self.source.stride;
++            if row.len() != stride {
++                return Ok(false);
++            }
++            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++            if let Some(pool) = self.parallel.as_mut() {
++                let end = self.emitted.saturating_add(stride as u64);
++                let cost = (end / stride as u64).saturating_mul(width);
++                if end > self.limit && (width == 0 || cost > self.source.range.len() as u64) {
++                    return Ok(false);
++                }
++                // Only complete blocks count towards the expansion allowance.
++                // If that lower bound is inconclusive, or a seam fails to
++                // validate, replay through the usual decoder at this row.
++                if let Some(consumed) = pool.read(row)
++                    && (end <= self.limit || cost <= consumed as u64)
++                {
++                    self.emitted = end;
++                    return Ok(true);
++                }
++                let check = pool.check.clone();
++                self.parallel = None;
++                // Replay can span gigabytes. Reuse the caller's row, checking
++                // for cancellation at least as often as normal reduction.
++                let mut remaining = self.emitted;
++                while remaining != 0 {
++                    check();
++                    let n = remaining.min(stride as u64).min(64 * 1024) as usize;
++                    self.decoder.read_exact(&mut row[..n])?;
++                    remaining -= n as u64;
++                }
++            }
++            let png = matches!(self.source.predictor, Some((_, true)));
++            let bytes = stride as u64 + u64::from(png);
++            let end = self.decoder.total_out().saturating_add(bytes);
++            if end > self.limit {
++                let rows = end / bytes;
++                if width == 0 || rows.saturating_mul(width) > self.source.range.len() as u64 {
++                    return Ok(false);
++                }
++            }
++            let mut tag = [1]; // TIFF horizontal differencing is PNG Sub for 8-bit components.
++            if png {
++                self.decoder.read_exact(&mut tag)?;
++            }
++            self.decoder.read_exact(row)?;
++            if end > self.limit && (end / bytes) * width > self.decoder.total_in() {
++                return Ok(false);
++            }
++            if let Some((bpp, _)) = self.source.predictor {
++                if let Some(filter) = RowFilter::from_u8(tag[0]) {
++                    png::unfilter(filter, bpp, &self.previous, row);
++                }
++                if png {
++                    self.previous.clear();
++                    self.previous.extend_from_slice(row);
++                }
++            }
++            Ok(true)
++        }
++    }
++
+     /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
+     /// TODO: Rewrite this in idiomatic Rust.
+     mod fallback {
+@@ -91,9 +1077,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -1175,7 +2704,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +685,14 @@
+@@ -576,8 +1565,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -1190,7 +2719,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +816,16 @@
+@@ -701,12 +1696,16 @@
  }
  
  impl PredictorParams {
@@ -1211,7 +2740,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +859,37 @@
+@@ -740,26 +1739,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -1255,7 +2784,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +908,14 @@
+@@ -778,10 +1788,14 @@
                  );
              }
  
@@ -1274,7 +2803,16 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
 --- a/src/filter/mod.rs
 +++ b/src/filter/mod.rs
-@@ -31,6 +31,8 @@
+@@ -11,6 +11,8 @@
+ #[cfg(feature = "images")]
+ mod jpx;
+ mod lzw_flate;
++#[cfg(feature = "unsafe")]
++pub use lzw_flate::flate::{FlateReader, FlateRows};
+ mod png;
+ mod run_length;
+ 
+@@ -31,6 +33,8 @@
      LzwDecode,
      /// DEFLATE compression (zlib/gzip).
      FlateDecode,
@@ -1283,7 +2821,7 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
      /// Run-length encoding compression.
      RunLengthDecode,
      /// CCITT Group 3 or Group 4 fax compression.
-@@ -52,6 +54,7 @@
+@@ -52,6 +56,7 @@
              ASCII85_DECODE | ASCII85_DECODE_ABBREVIATION => Some(Self::Ascii85Decode),
              LZW_DECODE | LZW_DECODE_ABBREVIATION => Some(Self::LzwDecode),
              FLATE_DECODE | FLATE_DECODE_ABBREVIATION => Some(Self::FlateDecode),
@@ -1291,7 +2829,7 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
              RUN_LENGTH_DECODE | RUN_LENGTH_DECODE_ABBREVIATION => Some(Self::RunLengthDecode),
              CCITTFAX_DECODE | CCITTFAX_DECODE_ABBREVIATION => Some(Self::CcittFaxDecode),
              JBIG2_DECODE => Some(Self::Jbig2Decode),
-@@ -84,6 +87,9 @@
+@@ -84,6 +89,9 @@
              Self::FlateDecode => lzw_flate::flate::decode(data, params)
                  .map(FilterResult::from_data)
                  .ok_or(DecodeFailure::StreamDecode),
@@ -1393,6 +2931,15 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 diff -ruN a/src/object/dict.rs b/src/object/dict.rs
 --- a/src/object/dict.rs
 +++ b/src/object/dict.rs
+@@ -281,7 +281,7 @@
+     })
+ }
+ 
+-fn parse_dict_with<'a, F>(
++pub(crate) fn parse_dict_with<'a, F>(
+     r: &mut Reader<'a>,
+     ctx: &ReaderContext<'a>,
+     start_tag: Option<&[u8]>,
 @@ -414,6 +414,7 @@
      key!(ASCII85_DECODE, b"ASCII85Decode");
      key!(ASCII85_DECODE_ABBREVIATION, b"A85");
@@ -1449,6 +2996,48 @@ diff -ruN a/src/object/indirect.rs b/src/object/indirect.rs
          r.skip::<ObjectIdentifier>(false)?;
          r.skip_white_spaces_and_comments();
          r.skip::<T>(false)?;
+diff -ruN a/src/object/ref.rs b/src/object/ref.rs
+--- a/src/object/ref.rs
++++ b/src/object/ref.rs
+@@ -43,25 +43,30 @@
+     }
+ }
+ 
++// ISO 32000-2, 7.2: comments separate tokens just like white space. The R must
++// itself be a whole token, not the start of another keyword.
++fn reference_marker(r: &mut Reader<'_>) -> Option<()> {
++    r.forward_tag(b"R")?;
++    (!r.peek_byte().is_some_and(crate::trivia::is_regular_character)).then_some(())
++}
++
+ impl Skippable for ObjRef {
+     fn skip(r: &mut Reader<'_>, _: bool) -> Option<()> {
+         r.skip::<u32>(false)?;
+-        r.skip_white_spaces();
++        r.skip_white_spaces_and_comments();
+         r.skip::<i32>(false)?;
+-        r.skip_white_spaces();
+-        r.forward_tag(b"R")?;
+-
+-        Some(())
++        r.skip_white_spaces_and_comments();
++        reference_marker(r)
+     }
+ }
+ 
+ impl Readable<'_> for ObjRef {
+     fn read(r: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+         let obj_ref = r.read_without_context::<u32>()?;
+-        r.skip_white_spaces();
++        r.skip_white_spaces_and_comments();
+         let gen_num = r.read_without_context::<i32>()?;
+-        r.skip_white_spaces();
+-        r.forward_tag(b"R")?;
++        r.skip_white_spaces_and_comments();
++        reference_marker(r)?;
+ 
+         Some(Self::new(obj_ref, gen_num))
+     }
 diff -ruN a/src/object/stream.rs b/src/object/stream.rs
 --- a/src/object/stream.rs
 +++ b/src/object/stream.rs
@@ -1471,7 +3060,53 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
                  None => DecryptionTarget::Stream,
              };
  
-@@ -207,6 +210,11 @@
+@@ -162,6 +165,45 @@
+         self.filters_and_params().filters
+     }
+ 
++    #[cfg(feature = "unsafe")]
++    fn file_range(&self) -> Option<(crate::PdfData, core::ops::Range<usize>)> {
++        let file = self.dict.ctx().xref().file_data()?;
++        let start = (self.data.as_ptr() as usize).checked_sub(file.as_ref().as_ptr() as usize)?;
++        let range = start..start.checked_add(self.data.len())?;
++        file.as_ref().get(range.clone())?;
++        Some((file.clone(), range))
++    }
++
++    /// Retain packed data beyond the lifetime of a stream dictionary, sharing
++    /// the file rather than copying an unfiltered stream into another buffer.
++    #[cfg(feature = "unsafe")]
++    pub fn shared_data(&self) -> Result<(crate::PdfData, core::ops::Range<usize>), DecodeFailure> {
++        let bytes = self.decoded_data()?;
++        if matches!(bytes, Cow::Borrowed(_)) && let Some(slice) = self.file_range() {
++            return Ok(slice);
++        }
++        let len = bytes.len();
++        Ok((bytes.into_owned().into(), 0..len))
++    }
++
++    /// Restartable scanlines for a single, file-backed Flate stream. Other filter
++    /// chains, encrypted streams and external file references keep the normal decoder.
++    #[cfg(feature = "unsafe")]
++    pub fn flate_rows(&self, stride: usize) -> Option<crate::FlateRows> {
++        let ctx = self.dict.ctx();
++        if ctx.xref().needs_decryption(ctx)
++            || matches!(self.dict.get::<Object<'_>>(F), Some(Object::String(_) | Object::Dict(_)))
++        {
++            return None;
++        }
++        let filters = self.filters_and_params();
++        if filters.filters.as_slice() != [Filter::FlateDecode] {
++            return None;
++        }
++        let (file, range) = self.file_range()?;
++        crate::FlateRows::new(file, range, &filters.params[0], stride)
++    }
++
+     /// Return the decoded data of the stream.
+     ///
+     /// Note that the result of this method will not be cached, so calling it multiple
+@@ -207,6 +249,11 @@
  
          let data = self.raw_data();
          let filters_and_params = self.filters_and_params();
@@ -1483,7 +3118,7 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
  
          let mut current: Option<FilterResult<'a>> = None;
  
-@@ -272,7 +280,11 @@
+@@ -272,7 +319,11 @@
          let offset = r.offset();
          parse_proper(r, &dict).or_else(|| {
              r.jump(offset);
@@ -1496,68 +3131,201 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
          })
      }
  }
+@@ -334,7 +385,7 @@
+     }
+ }
+ 
+-fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
++pub(crate) fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
+     let length = dict.get::<u32>(LENGTH)?;
+ 
+     r.skip_white_spaces_and_comments();
 diff -ruN a/src/page.rs b/src/page.rs
 --- a/src/page.rs
 +++ b/src/page.rs
-@@ -10,13 +10,13 @@
- use crate::object::dict::keys::*;
- use crate::object::{MaybeRef, Object};
- use crate::reader::ReaderContext;
--use crate::sync::{FxHashSet, OnceLock};
+@@ -4,19 +4,24 @@
+ use crate::object::Array;
+ use crate::object::Dict;
+ use crate::object::Name;
 +use crate::object::ObjRef;
+ use crate::object::Rect;
+ use crate::object::Stream;
+ use crate::object::array::ArrayIter;
+ use crate::object::dict::keys::*;
++use crate::object::dict::parse_dict_with;
+ use crate::object::{MaybeRef, Object};
+-use crate::reader::ReaderContext;
+-use crate::sync::{FxHashSet, OnceLock};
++use crate::reader::{Readable, Reader, ReaderContext, ReaderExt};
 +use crate::sync::{Arc, FxHashMap, FxHashSet, Mutex, MutexExt, OnceLock, Weak};
  use crate::transform::Transform;
  use crate::util::FloatExt;
++use core::sync::atomic::{AtomicU32, Ordering};
  use crate::xref::XRef;
++use alloc::boxed::Box;
++use alloc::collections::BTreeMap;
  use alloc::vec;
  use alloc::vec::Vec;
 -use core::ops::Deref;
++use smallvec::SmallVec;
  
  /// Attributes that can be inherited.
  #[derive(Debug, Clone)]
-@@ -40,22 +40,78 @@
+@@ -24,7 +29,7 @@
+     media_box: Option<Rect>,
+     crop_box: Option<Rect>,
+     rotate: Option<i32>,
+-    resources: Dict<'a>,
++    resources: Option<Dict<'a>>,
+ }
+ 
+ impl PagesContext<'_> {
+@@ -33,29 +38,186 @@
+             media_box: None,
+             crop_box: None,
+             rotate: None,
+-            resources: Dict::empty(),
++            resources: None,
+         }
+     }
+ }
  
  /// A structure holding the pages of a PDF document.
  pub struct Pages<'a> {
 -    pages: Vec<Page<'a>>,
      xref: &'a XRef,
--}
 +    ctx: ReaderContext<'a>,
 +    /// The root of a page tree whose `/Count` is trusted: pages are resolved on demand, by
 +    /// descending the tree along the kids' counts. `None` when the tree was walked up front.
 +    root: Option<Dict<'a>>,
 +    /// One slot per page (`/Count` of them), filled on first use.
-+    slots: Vec<OnceLock<Option<Page<'a>>>>,
++    slots: Slots<'a>,
 +    /// Every page, from walking the whole tree: up front for a tree whose counts can't be
 +    /// trusted, or later when a lookup found them contradicted.
 +    walked: OnceLock<Vec<Page<'a>>>,
-+    /// Page-tree nodes already read during lookups, by where their dictionary sits in the
-+    /// file's bytes (stable, and unique per object; direct and indirect alike).
-+    nodes: Mutex<FxHashMap<usize, Arc<Node<'a>>>>,
++    /// Disjoint ranges still to split, keyed by first page. A split leaves only
++    /// unvisited subtrees here; single-page targets go straight into their slots.
++    branches: Mutex<BTreeMap<usize, (usize, Target<'a>)>>,
++    /// Unary paths can be referenced from several positions. Cache only
++    /// overrides on the path itself, never the first caller's inherited values.
++    chains: Mutex<FxHashMap<u64, Target<'a>>>,
 +    /// Set by `settle`: from then on the pages keep their places.
 +    settled: OnceLock<()>,
++    /// Patched: the page-tree nodes kept in object streams, read in one pass by the first lookup
++    /// that goes deeper than a tree with two kids per node could (`deeper`). `None` inside when
++    /// the pass can't be used; then the nodes are read one by one.
++    index: OnceLock<Option<NodeIndex>>,
 +}
 +
-+/// A kid in a page-tree node: an indirect object, or an index into `Node::direct`.
-+#[derive(Clone, Copy)]
-+enum Kid {
++/// Patched: per page, where the counts lead (`targets`) and the page read from there (`pages`),
++/// each allocated a chunk at a time when one of its pages is first needed. All at open, a
++/// 1,000,000-page document's slots were 48 MB and 10-40 ms; a descent to its last page sets
++/// every page's target on the way but reads one page.
++struct Slots<'a> {
++    len: usize,
++    targets: Chunked<OnceLock<Target<'a>>>,
++    // A pointer, not a full Page, per page.
++    pages: Chunked<OnceLock<Option<Box<Page<'a>>>>>,
++}
++
++impl Slots<'_> {
++    fn new(len: usize) -> Self {
++        Self { len, targets: Chunked::new(len), pages: Chunked::new(len) }
++    }
++
++    /// Whether every page has been read.
++    fn all_read(&self) -> bool {
++        self.pages.chunks.iter().all(|c| c.get().is_some_and(|c| c.iter().all(|s| s.get().is_some())))
++    }
++}
++
++struct Chunked<T> {
++    len: usize,
++    chunks: Box<[OnceLock<Box<[T]>>]>,
++}
++
++const CHUNK: usize = 1 << 12;
++
++impl<T: Default> Chunked<T> {
++    fn new(len: usize) -> Self {
++        Self { len, chunks: (0..len.div_ceil(CHUNK)).map(|_| OnceLock::new()).collect() }
++    }
++
++    fn get(&self, index: usize) -> Option<&T> {
++        if index >= self.len {
++            return None;
++        }
++        let first = index - index % CHUNK;
++        let chunk = self.chunks[index / CHUNK].get_or_init(|| (first..self.len.min(first + CHUNK)).map(|_| T::default()).collect());
++        chunk.get(index - first)
++    }
++
++    /// The element when its chunk is there (without allocating it).
++    fn peek(&self, index: usize) -> Option<&T> {
++        self.chunks.get(index / CHUNK)?.get()?.get(index % CHUNK)
++    }
++}
++
++struct Target<'a> {
++    kid: Kid<'a>,
++    inherited: Arc<PagesContext<'a>>,
++}
++
++#[derive(Clone)]
++enum Kid<'a> {
 +    Ref(ObjRef),
-+    Direct(u32),
++    /// A dictionary already read, and the object it is when it's one (not one written in place).
++    Direct(Dict<'a>, Option<ObjRef>),
 +}
 +
-+/// A page-tree node's kids, read once, so finding a page is a binary search per level.
-+struct Node<'a> {
-+    kids: Vec<Kid>,
-+    direct: Vec<Dict<'a>>,
-+    /// Pages up to and including each kid; empty when every kid is a page.
-+    ends: Vec<u32>,
++type Children<'a> = SmallVec<[(Kid<'a>, usize); 4]>;
++
++/// A page-tree node or a page, as a descent meets it: its dictionary (and the object it is,
++/// unless written in place), or what the index says.
++enum Node<'a> {
++    Dict(Dict<'a>, Option<ObjRef>),
++    /// A dictionary that isn't a page-tree node (a page): read when it's the one asked for.
++    Leaf(ObjRef),
++    /// A page-tree node in the index: its place there and its object number.
++    Indexed(u32, u32),
 +}
++
++/// The page-tree nodes found in a document's object streams (`Pages::index_nodes`): what a
++/// descent needs of each, without the decoded streams.
++struct NodeIndex {
++    /// By object number, what the pass found in the object stream the table places it in:
++    /// `UNREAD` (read it as usual), `NOT_DICT`, `LEAF`, or `NODE` plus its place in `nodes`.
++    kinds: Vec<AtomicU32>,
++    nodes: Vec<IndexedNode>,
++    kids: Vec<ObjRef>,
++    /// Inherited attributes, for the nodes that set any (`/Resources` excepted: a node with
++    /// them is read as usual).
++    attrs: Vec<(Option<Rect>, Option<Rect>, Option<i32>)>,
++    /// Whether the table was the rebuilt one; a repair after the pass makes it stale.
++    repaired: bool,
+ }
+ 
++const UNREAD: u32 = 0;
++const NOT_DICT: u32 = 1;
++const LEAF: u32 = 2;
++const NODE: u32 = 3;
++
++/// 16 bytes: a tree as deep as it has pages has one per page.
++struct IndexedNode {
++    /// `/Count`; `NONE` without one. Past `u32` a count is as good as none: it exceeds any
++    /// trusted root's (`MAX_LAZY_PAGES`), which a descent rejects alike.
++    count: u32,
++    /// Where its kids are in `NodeIndex::kids`; `NONE` as the length without `/Kids`.
++    kids: (u32, u32),
++    /// Its place in `NodeIndex::attrs`; `NONE` when it sets none.
++    attrs: u32,
++}
++
++const NONE: u32 = u32::MAX;
 +
 +/// More pages than this in `/Count` is not believed.
 +const MAX_LAZY_PAGES: usize = 1 << 24;
-+/// A deeper tree than this is treated as malformed.
-+const MAX_TREE_DEPTH: usize = 64;
- 
++
  impl<'a> Pages<'a> {
 -    /// Create a new `Pages` object.
 +    /// Create a new `Pages` object. When the root's `/Count` agrees with its kids, no page is
@@ -1568,37 +3336,44 @@ diff -ruN a/src/page.rs b/src/page.rs
          xref: &'a XRef,
      ) -> Option<Self> {
 +        if let Some(count) = trusted_count(pages_dict, ctx, xref) {
++            let root = Target {
++                kid: Kid::Direct(pages_dict.clone(), pages_dict.obj_id().map(|id| ObjRef::new(id.obj_number, id.gen_number))),
++                inherited: Arc::new(PagesContext::new()),
++            };
 +            return Some(Self {
 +                xref,
 +                ctx: ctx.clone(),
 +                root: Some(pages_dict.clone()),
-+                slots: (0..count).map(|_| OnceLock::new()).collect(),
++                slots: Slots::new(count),
 +                walked: OnceLock::new(),
-+                nodes: Mutex::new(FxHashMap::default()),
++                branches: Mutex::new(BTreeMap::from([(0, (count, root))])),
++                chains: Mutex::new(FxHashMap::default()),
 +                settled: OnceLock::new(),
++                index: OnceLock::new(),
 +            });
 +        }
 +
          let mut pages = vec![];
-         let pages_ctx = PagesContext::new();
-         resolve_pages(pages_dict, &mut pages, pages_ctx, ctx)?;
+-        let pages_ctx = PagesContext::new();
+-        resolve_pages(pages_dict, &mut pages, pages_ctx, ctx)?;
++        resolve_pages(pages_dict, &mut pages, ctx)?;
 +        // Walked because the counts couldn't be trusted (not merely a very large tree).
 +        if node_count(pages_dict) != Some(pages.len()) {
 +            xref.note_page_tree(false);
 +        }
-+
-+        Some(Self::from_walk(pages, ctx, xref))
-+    }
  
 -        Some(Self { pages, xref })
++        Some(Self::from_walk(pages, ctx, xref))
++    }
++
 +    fn from_walk(pages: Vec<Page<'a>>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Self {
 +        let walked = OnceLock::new();
 +        let _ = walked.set(pages);
-+        Self { xref, ctx: ctx.clone(), root: None, slots: Vec::new(), walked, nodes: Mutex::new(FxHashMap::default()), settled: OnceLock::new() }
++        Self { xref, ctx: ctx.clone(), root: None, slots: Slots::new(0), walked, branches: Mutex::new(BTreeMap::new()), chains: Mutex::new(FxHashMap::default()), settled: OnceLock::new(), index: OnceLock::new() }
      }
  
      /// Create a new `Pages` object by bruteforce-searching.
-@@ -76,22 +132,273 @@
+@@ -76,41 +238,656 @@
          if pages.is_empty() {
              return None;
          }
@@ -1616,7 +3391,7 @@ diff -ruN a/src/page.rs b/src/page.rs
 +    /// The number of pages. For a lazily read tree this is its `/Count`; it changes only if a
 +    /// later lookup finds the tree contradicting its counts (then the whole tree is walked).
 +    pub fn len(&self) -> usize {
-+        self.walked.get().map_or(self.slots.len(), Vec::len)
++        self.walked.get().map_or(self.slots.len, Vec::len)
 +    }
 +
 +    /// Whether the document has no pages.
@@ -1629,13 +3404,28 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        if let Some(walked) = self.walked.get() {
 +            return walked.get(index);
 +        }
-+        let root = self.root.as_ref()?;
-+        let slot = self.slots.get(index)?;
-+        match slot.get_or_init(|| self.lookup(root, index)) {
++        let slot = self.slots.pages.get(index)?;
++        match slot.get_or_init(|| self.lookup(index).map(Box::new)) {
 +            Some(page) => Some(page),
 +            // The tree contradicts its counts: walk it, as for an untrusted tree.
 +            None => self.walk().get(index),
 +        }
++    }
++
++    /// A leaf dictionary without retaining a Page for it. For queries over
++    /// settled trees that only need dictionary keys, e.g. annotation discovery.
++    pub fn page_dict(&self, index: usize) -> Option<Dict<'a>> {
++        if self.settled.get().is_none() || self.walked.get().is_some() {
++            return self.get(index).map(|p| p.raw().clone());
++        }
++        if index >= self.slots.len {
++            return None;
++        }
++        if let Some(page) = self.slots.pages.peek(index).and_then(OnceLock::get) {
++            return page.as_ref().map(|p| p.raw().clone());
++        }
++        // Unreadable settled slots are blank pages.
++        Some(self.descend(index).map(|(dict, _)| dict).unwrap_or_default())
 +    }
 +
 +    /// Patched: the pages keep their places from now on. Until then (while the document is
@@ -1650,50 +3440,30 @@ diff -ruN a/src/page.rs b/src/page.rs
 +    }
 +
 +    /// Page `index` by the kids' counts; once settled, a blank page where they lead nowhere.
-+    fn lookup(&self, root: &Dict<'a>, index: usize) -> Option<Page<'a>> {
-+        match self.descend(root, index) {
-+            Ok(page) => Some(page),
++    fn lookup(&self, index: usize) -> Option<Page<'a>> {
++        match self.descend(index) {
++            Ok((dict, ctx)) => Page::new(&dict, &ctx, &self.ctx, false),
 +            Err(ctx) if self.settled.get().is_some() => Page::new(&Dict::empty(), &ctx, &self.ctx, false),
 +            Err(_) => None,
 +        }
 +    }
 +
-+    /// Whether every page has been read (`iter` and `resolve_all` then cost nothing).
++    /// Whether every page has been read.
 +    pub fn is_resolved(&self) -> bool {
-+        self.walked.get().is_some() || self.slots.iter().all(|s| s.get().is_some())
++        self.walked.get().is_some() || self.slots.all_read()
 +    }
 +
-+    /// Read every page by walking the tree once (cheaper than looking each page up).
++    /// Use the same incremental index as individual lookups: a shared page
++    /// listed twice must keep both positions, even during a whole-document pass.
 +    pub fn resolve_all(&self) {
 +        if self.is_resolved() {
 +            return;
 +        }
-+        let Some(root) = &self.root else { return };
-+        // The counts followed through the whole tree: the pages a lookup each would find. The
-+        // walk below may find others (it reads a page listed twice once: bug_1506.pdf's 4 pages
-+        // are 2), so it is no substitute for lookups made already, or to come once settled.
-+        let mut pages = vec![];
-+        if self.counted(root, PagesContext::new(), 0, &mut pages).is_some() && pages.len() == self.slots.len() {
-+            for (slot, page) in self.slots.iter().zip(pages) {
-+                let _ = slot.set(Some(page));
++        for i in 0..self.slots.len {
++            let _ = self.get(i);
++            if self.walked.get().is_some() {
++                break;
 +            }
-+            return;
-+        }
-+        if self.settled.get().is_some() {
-+            for i in 0..self.slots.len() {
-+                let _ = self.get(i);
-+            }
-+            return;
-+        }
-+        let mut pages = vec![];
-+        let _ = resolve_pages(root, &mut pages, PagesContext::new(), &self.ctx);
-+        if pages.len() == self.slots.len() {
-+            for (slot, page) in self.slots.iter().zip(pages) {
-+                let _ = slot.set(Some(page));
-+            }
-+        } else {
-+            self.xref.note_page_tree(false);
-+            let _ = self.walked.set(pages);
 +        }
 +    }
 +
@@ -1709,109 +3479,467 @@ diff -ruN a/src/page.rs b/src/page.rs
 +            self.xref.note_page_tree(false);
 +            let mut pages = vec![];
 +            if let Some(root) = &self.root {
-+                let _ = resolve_pages(root, &mut pages, PagesContext::new(), &self.ctx);
++                let _ = resolve_pages(root, &mut pages, &self.ctx);
 +            }
 +            pages
 +        })
 +    }
 +
-+    fn load_kid(&self, node: &Node<'a>, kid: Kid) -> Option<Dict<'a>> {
++    fn load_kid(&self, kid: &Kid<'a>) -> Option<Dict<'a>> {
 +        match kid {
-+            Kid::Ref(id) => self.xref.get_with::<Dict<'a>>(id.into(), &self.ctx),
-+            Kid::Direct(i) => node.direct.get(i as usize).cloned(),
++            Kid::Ref(id) => self.xref.get_with((*id).into(), &self.ctx),
++            Kid::Direct(dict, _) => Some(dict.clone()),
 +        }
 +    }
 +
-+    /// A node's kids and their page counts, read on its first lookup. `None` when a kid's count
-+    /// is missing or the kids add up to more than the node's `/Count` allows.
-+    fn node(&self, dict: &Dict<'a>) -> Option<Arc<Node<'a>>> {
-+        let id = dict.data().as_ptr() as usize;
-+        if let Some(n) = self.nodes.get().get(&id) {
-+            return Some(n.clone());
-+        }
-+        let count = node_count(dict)?;
-+        let mut node = Node { kids: Vec::new(), direct: Vec::new(), ends: Vec::new() };
-+        for kid in dict.get::<Array<'a>>(KIDS)?.raw_iter() {
-+            let kid = match kid {
-+                MaybeRef::Ref(r) => Kid::Ref(r),
-+                MaybeRef::NotRef(o) => {
-+                    node.direct.push(o.into_dict().unwrap_or_default());
-+                    Kid::Direct(node.direct.len() as u32 - 1)
-+                }
-+            };
-+            node.kids.push(kid);
-+        }
-+        // As many kids as pages: every kid is a page (checked as each is read).
-+        if node.kids.len() != count {
-+            let mut end = 0u32;
-+            for &kid in &node.kids {
-+                // An unreadable kid holds no pages, as in the full walk.
-+                end += match self.load_kid(&node, kid) {
-+                    Some(d) if is_pages_node(&d) => u32::try_from(node_count(&d)?).ok()?,
-+                    Some(_) => 1,
-+                    None => 0,
-+                };
-+                node.ends.push(end);
++    /// The index, while it describes the table (a repair since makes it stale; a table can be
++    /// repaired once). Nodes already taken from it keep what it said, as a dictionary already
++    /// read keeps its entries.
++    fn index(&self) -> Option<&NodeIndex> {
++        self.index.get()?.as_ref().filter(|index| index.repaired || !self.xref.is_repaired())
++    }
++
++    /// A kid as a descent needs it: from the index when the pass read it, else its dictionary.
++    fn load_node(&self, kid: &Kid<'a>) -> Option<Node<'a>> {
++        if let Kid::Ref(r) = kid
++            && r.gen_number == 0
++            && let Some(index) = self.index()
++        {
++            match index.kinds.get(r.obj_number as usize).map_or(UNREAD, |k| k.load(Ordering::Relaxed)) {
++                UNREAD => {}
++                NOT_DICT => return None,
++                LEAF => return Some(Node::Leaf(*r)),
++                k => return Some(Node::Indexed(k - NODE, r.obj_number)),
 +            }
-+            if end as usize != count {
++        }
++        match kid {
++            Kid::Ref(r) => self.load_kid(kid).map(|dict| Node::Dict(dict, Some(*r))),
++            Kid::Direct(dict, r) => Some(Node::Dict(dict.clone(), *r)),
++        }
++    }
++
++    /// A node's own dictionary (read now for one the index describes).
++    fn node_dict(&self, node: &Node<'a>) -> Option<Dict<'a>> {
++        match node {
++            Node::Dict(dict, _) => Some(dict.clone()),
++            Node::Leaf(r) => self.load_kid(&Kid::Ref(*r)),
++            Node::Indexed(_, n) => self.load_kid(&Kid::Ref(ObjRef::new(*n, 0))),
++        }
++    }
++
++    fn indexed(&self, at: u32) -> Option<(&NodeIndex, &IndexedNode)> {
++        let index = self.index.get()?.as_ref()?;
++        Some((index, index.nodes.get(at as usize)?))
++    }
++
++    fn is_pages(&self, node: &Node<'a>) -> bool {
++        match node {
++            Node::Dict(dict, _) => is_pages_node(dict),
++            Node::Leaf(_) => false,
++            Node::Indexed(..) => true,
++        }
++    }
++
++    fn count(&self, node: &Node<'a>) -> Option<usize> {
++        match node {
++            Node::Indexed(at, _) => Some(self.indexed(*at)?.1.count).filter(|&c| c != NONE).map(|c| c as usize),
++            _ => node_count(&self.node_dict(node)?),
++        }
++    }
++
++    fn attributes(&self, node: &Node<'a>) -> PagesContext<'a> {
++        if let Node::Indexed(at, _) = node {
++            let Some((index, node)) = self.indexed(*at) else { return PagesContext::new() };
++            let Some(&(media_box, crop_box, rotate)) = index.attrs.get(node.attrs as usize) else {
++                return PagesContext::new();
++            };
++            return PagesContext { media_box, crop_box, rotate, resources: None };
++        }
++        self.node_dict(node).map_or_else(PagesContext::new, |dict| PagesContext::attributes(&dict))
++    }
++
++    /// A node's identity, for chains: the object it is, the same whether read from its
++    /// dictionary or from the index (which may arrive in the middle of a chain); where its bytes
++    /// are for one written in place.
++    fn node_id(node: &Node<'a>) -> u64 {
++        let object = |r: ObjRef| (1 << 63) | (u64::from(r.gen_number as u32) << 32) | u64::from(r.obj_number);
++        match node {
++            Node::Dict(_, Some(r)) | Node::Leaf(r) => object(*r),
++            Node::Dict(dict, None) => dict.data().as_ptr() as usize as u64,
++            Node::Indexed(_, n) => object(ObjRef::new(*n, 0)),
++        }
++    }
++
++    /// A node as a kid that leads back to it, holding its dictionary when it is a page-tree node:
++    /// what a chain ends on must stay what it was when the chain was taken, also should the table
++    /// be repaired since (then the same reference may read another object).
++    fn as_kid(&self, node: Node<'a>) -> Option<Kid<'a>> {
++        match node {
++            Node::Dict(dict, r) => Some(Kid::Direct(dict, r)),
++            Node::Leaf(r) => Some(Kid::Ref(r)),
++            Node::Indexed(_, n) => {
++                let r = ObjRef::new(n, 0);
++                Some(Kid::Direct(self.load_kid(&Kid::Ref(r))?, Some(r)))
++            }
++        }
++    }
++
++    /// A level more of one lookup's descent. Past the depth a tree with two kids per node has
++    /// for this many pages (that tree's bit length and 8 more), the tree is too deep to read one
++    /// node at a time: read every page-tree node in the object streams in one pass. The last page
++    /// of 1,000,000 a level apart (2,228 object streams, 500 MB decoded) took 1.6-2.6 s and kept
++    /// 700 MB read node by node (every object stream decoded and cached); 190 ms on 10 cores and
++    /// 64 MB in one pass, then 100 ms down the index.
++    fn deeper(&self, depth: &mut usize) {
++        *depth += 1;
++        if *depth == (usize::BITS - self.slots.len.leading_zeros()) as usize + 8 {
++            let _ = self.index.get_or_init(|| self.index_nodes());
++        }
++    }
++
++    /// Read every page-tree node in the document's object streams (`XRef::each_in_object_streams`),
++    /// keeping what a descent needs of each. A node whose kids, count or inherited attributes
++    /// need another object (a reference, `/Resources`, a kid written in place) is left to be
++    /// read as usual. `None` when object numbers are too sparse for a slot each, or when reading
++    /// repaired the table.
++    fn index_nodes(&self) -> Option<NodeIndex> {
++        // A slot per object number, 4 bytes each: up to twice the objects there are, or 4 MB.
++        let top = self.xref.max_object_number()? as usize;
++        if top > self.xref.len().saturating_mul(2).max(1 << 20) {
++            return None;
++        }
++        // All of it within what one decoded stream may take; past that, read nodes as usual.
++        let budget = crate::max_decoded_len();
++        let held = core::sync::atomic::AtomicUsize::new(top.saturating_add(1).saturating_mul(size_of::<AtomicU32>()));
++        if held.load(Ordering::Relaxed) > budget {
++            return None;
++        }
++        let kinds: Vec<AtomicU32> = (0..=top).map(|_| AtomicU32::new(UNREAD)).collect();
++        let found = Mutex::new((Vec::new(), Vec::new(), Vec::new()));
++        let repaired = self.xref.is_repaired();
++        let complete = self.xref.each_in_object_streams(&|members, data, ctx| {
++            let mut nodes = Vec::new();
++            for &(n, offset) in members {
++                let mut r = Reader::new(data);
++                r.jump(offset);
++                // A dictionary cut short reads as none: a stream that may have been cut at the
++                // decode limit isn't handed over (`each_in_object_streams`).
++                let kind = match classify(&mut r, ctx) {
++                    None => NOT_DICT,
++                    Some(Class::Leaf) => LEAF,
++                    Some(Class::Read) => continue,
++                    Some(Class::Node(node)) => {
++                        nodes.push((n, node));
++                        continue;
++                    }
++                };
++                if let Some(k) = kinds.get(n as usize) {
++                    k.store(kind, Ordering::Relaxed);
++                }
++            }
++            if nodes.is_empty() {
++                return true;
++            }
++            let size: usize = nodes.iter().map(|(_, node)| size_of::<IndexedNode>() + size_of::<ObjRef>() * node.kids.as_ref().map_or(0, Vec::len) + node.attrs.map_or(0, |_| size_of::<(Option<Rect>, Option<Rect>, Option<i32>)>())).sum();
++            if held.fetch_add(size, Ordering::Relaxed).saturating_add(size) > budget {
++                return false;
++            }
++            let mut found = found.get();
++            let (all, kids, attrs) = &mut *found;
++            for (n, node) in nodes {
++                let Some(kind) = u32::try_from(all.len()).ok().and_then(|at| at.checked_add(NODE)) else { return false };
++                let (Ok(from), Ok(len)) = (u32::try_from(kids.len()), u32::try_from(node.kids.as_ref().map_or(0, Vec::len))) else { return false };
++                let span = (from, if node.kids.is_some() { len.min(NONE - 1) } else { NONE });
++                kids.extend(node.kids.into_iter().flatten());
++                let a = match node.attrs {
++                    Some(a) => {
++                        attrs.push(a);
++                        u32::try_from(attrs.len() - 1).unwrap_or(NONE)
++                    }
++                    None => NONE,
++                };
++                let count = node.count.map_or(NONE, |c| u32::try_from(c).unwrap_or(NONE));
++                all.push(IndexedNode { count, kids: span, attrs: a });
++                if let Some(k) = kinds.get(n as usize) {
++                    k.store(kind, Ordering::Relaxed);
++                }
++            }
++            true
++        });
++        if !complete || repaired != self.xref.is_repaired() {
++            return None;
++        }
++        #[cfg(feature = "std")]
++        let (nodes, kids, attrs) = found.into_inner().unwrap_or_else(|e| e.into_inner());
++        #[cfg(not(feature = "std"))]
++        let (nodes, kids, attrs) = found.into_inner();
++        Some(NodeIndex { kinds, nodes, kids, attrs, repaired })
++    }
++
++    /// Partition a node's range before publishing any of it. For a flat node
++    /// defer reading the children themselves (a /Pages kid may also span one page).
++    fn children(&self, node: &Node<'a>, count: usize, index: usize) -> Option<Children<'a>> {
++        let mut kids: Children<'a> = match node {
++            Node::Indexed(at, _) => {
++                let (all, node) = self.indexed(*at)?;
++                let (from, len) = node.kids;
++                if len == NONE {
++                    return None;
++                }
++                all.kids.get(from as usize..(from as usize + len as usize))?.iter().map(|r| (Kid::Ref(*r), 1)).collect()
++            }
++            _ => self.node_dict(node)?.get::<Array<'a>>(KIDS)?.raw_iter().map(|item| {
++                let kid = match item {
++                    MaybeRef::Ref(r) => Kid::Ref(r),
++                    MaybeRef::NotRef(o) => Kid::Direct(o.into_dict().unwrap_or_default(), None),
++                };
++                (kid, 1)
++            }).collect(),
++        };
++        if kids.len() != count {
++            let mut end = 0usize;
++            for (kid, len) in &mut kids {
++                let Some(d) = self.load_node(kid) else {
++                    *len = 0;
++                    continue;
++                };
++                if self.is_pages(&d) {
++                    *len = self.count(&d)?;
++                }
++                let start = end;
++                end = end.checked_add(*len)?;
++                if end > count {
++                    return None;
++                }
++                // Carry the selected dictionary down; don't parse it twice.
++                if (start..end).contains(&index)
++                    && let Node::Dict(d, r) = d
++                {
++                    *kid = Kid::Direct(d, r);
++                }
++            }
++            if end != count {
 +                return None;
 +            }
 +        }
-+        let node = Arc::new(node);
-+        self.nodes.get().insert(id, node.clone());
-+        Some(node)
++        Some(kids)
 +    }
 +
-+    /// Find page `index` by its kids' counts. When the tree contradicts them, the attributes
-+    /// inherited down to where it did.
-+    fn descend(&self, root: &Dict<'a>, mut index: usize) -> Result<Page<'a>, PagesContext<'a>> {
-+        let mut dict = root.clone();
-+        let mut ctx = PagesContext::new();
-+        for _ in 0..MAX_TREE_DEPTH {
-+            // Not `PageTreeFrame::new`: reading `/Kids` scans the whole array, which made each
-+            // lookup in a flat 50k-page tree cost 0.3 ms. The node holds the kids already.
-+            ctx = inherit(&dict, ctx);
-+            let Some(node) = self.node(&dict) else { return Err(ctx) };
-+            let (kid, before) = if node.ends.is_empty() {
-+                (node.kids.get(index).copied(), 0)
-+            } else {
-+                let j = node.ends.partition_point(|&e| e as usize <= index);
-+                (node.kids.get(j).copied(), if j == 0 { 0 } else { node.ends[j - 1] as usize })
++    /// The path to the last page can be as long as the document. Discard
++    /// ancestors as we go, sharing inherited values until an override. Unrelated
++    /// lookups can read already indexed leaves without waiting for this descent.
++    fn target(&self, index: usize) -> Result<&Target<'a>, Arc<PagesContext<'a>>> {
++        let Some(slot) = self.slots.targets.get(index) else { return Err(Arc::new(PagesContext::new())) };
++        if let Some(target) = slot.get() {
++            return Ok(target);
++        }
++        let mut branches = self.branches.get();
++        if let Some(target) = slot.get() {
++            return Ok(target);
++        }
++        // Every slot not yet assigned belongs to exactly one pending range. Hold the one this
++        // page is in while splitting it (rather than putting each piece back and finding it
++        // again, a million times down a tree that deep), and return what's left of it should the
++        // descent stop.
++        let Some(&start) = branches.range(..=index).next_back().map(|(start, _)| start) else {
++            return Err(Arc::new(PagesContext::new()));
++        };
++        let Some((count, target)) = branches.remove(&start) else { return Err(Arc::new(PagesContext::new())) };
++        let mut range = (start, count, target);
++        let mut depth = 0;
++        loop {
++            let (start, count, target) = range;
++            self.deeper(&mut depth);
++            let stop = |branches: &mut BTreeMap<_, _>, target: Target<'a>, ctx| {
++                branches.insert(start, (count, target));
++                Err(ctx)
 +            };
-+            let Some(kid) = kid.and_then(|k| self.load_kid(&node, k)) else { return Err(ctx) };
-+            index -= before;
-+            if !is_pages_node(&kid) {
-+                // A flat node's kid must be a page; any node's leaf is the page asked for.
-+                return Page::new(&kid, &ctx, &self.ctx, false).ok_or(ctx);
++            let Some(node) = self.load_node(&target.kid) else {
++                let ctx = target.inherited.clone();
++                return stop(&mut branches, target, ctx);
++            };
++            let ctx = self.attributes(&node).over(&target.inherited);
++            let Some(kids) = self.children(&node, count, index - start) else { return stop(&mut branches, target, ctx) };
++            // Strictly smaller ranges cannot cycle. Collapse equal-range
++            // edges with the same cycle check as single-page subtrees.
++            if count > 1 && kids.iter().any(|(_, len)| *len == count) {
++                match self.chain(node, count, &target.inherited, &mut depth) {
++                    Ok(jump) => range = (start, count, jump),
++                    Err(ctx) => return stop(&mut branches, target, ctx),
++                }
++                continue;
 +            }
-+            if node.ends.is_empty() {
++            let mut first = start;
++            let mut next = None;
++            for (kid, len) in kids {
++                if len == 0 {
++                    continue;
++                }
++                let child = Target { kid, inherited: ctx.clone() };
++                if len == 1 {
++                    if let Some(s) = self.slots.targets.get(first) {
++                        let _ = s.set(child);
++                    }
++                } else if (first..first + len).contains(&index) {
++                    next = Some((first, len, child));
++                } else {
++                    branches.insert(first, (len, child));
++                }
++                first += len;
++            }
++            match next {
++                Some(next) => range = next,
++                None => return slot.get().ok_or(ctx),
++            }
++        }
++    }
++
++    /// Compress a chain of nodes with the same count to its first branch
++    /// or leaf. Memoize every suffix, so a repeated subtree costs one walk
++    /// even when reached through different parents.
++    fn chain(&self, mut node: Node<'a>, count: usize, parent: &Arc<PagesContext<'a>>, depth: &mut usize) -> Result<Target<'a>, Arc<PagesContext<'a>>> {
++        let mut chains = self.chains.get();
++        let mut seen = FxHashSet::default();
++        let mut path = Vec::new();
++        let mut ctx = parent.clone();
++        let (end, mut overrides) = loop {
++            self.deeper(depth);
++            let id = Self::node_id(&node);
++            if let Some(jump) = chains.get(&id) {
++                break (jump.kid.clone(), jump.inherited.clone());
++            }
++            if !seen.insert(id) {
 +                return Err(ctx);
 +            }
-+            dict = kid;
++            let Some(kids) = self.children(&node, count, 0) else { return Err(self.attributes(&node).over(&ctx)) };
++            let Some((kid, _)) = kids.into_iter().find(|(_, len)| *len == count) else {
++                let Some(end) = self.as_kid(node) else { return Err(ctx) };
++                break (end, Arc::new(PagesContext::new()));
++            };
++            let attrs = self.attributes(&node);
++            ctx = attrs.over(&ctx);
++            path.push((id, (!attrs.is_empty()).then(|| Box::new(attrs))));
++            let Some(child) = self.load_node(&kid) else { return Err(ctx) };
++            if !self.is_pages(&child) {
++                if count != 1 {
++                    return Err(ctx);
++                }
++                break (kid, Arc::new(PagesContext::new()));
++            }
++            if self.count(&child) != Some(count) {
++                return Err(ctx);
++            }
++            node = child;
++        };
++        for (id, attrs) in path.into_iter().rev() {
++            if let Some(attrs) = attrs {
++                overrides = overrides.over(&Arc::new(*attrs));
++            }
++            chains.insert(id, Target { kid: end.clone(), inherited: overrides.clone() });
 +        }
-+        Err(ctx)
++        Ok(Target { kid: end, inherited: overrides.over(parent) })
 +    }
 +
-+    /// Every page under `dict`, in order, as `descend` finds each. `None` where the tree
-+    /// contradicts the counts (then each page is looked up on its own).
-+    fn counted(&self, dict: &Dict<'a>, ctx: PagesContext<'a>, depth: usize, out: &mut Vec<Page<'a>>) -> Option<()> {
-+        if depth == MAX_TREE_DEPTH {
-+            return None;
++    fn descend(&self, index: usize) -> Result<(Dict<'a>, Arc<PagesContext<'a>>), Arc<PagesContext<'a>>> {
++        let target = self.target(index)?;
++        let ctx = &target.inherited;
++        let Some(node) = self.load_node(&target.kid) else { return Err(ctx.clone()) };
++        if !self.is_pages(&node) {
++            return self.node_dict(&node).map(|dict| (dict, ctx.clone())).ok_or_else(|| ctx.clone());
 +        }
-+        let ctx = inherit(dict, ctx);
-+        let node = self.node(dict)?;
-+        for &kid in &node.kids {
-+            match self.load_kid(&node, kid) {
-+                Some(kid) if !is_pages_node(&kid) => out.push(Page::new(&kid, &ctx, &self.ctx, false)?),
-+                // In a flat node every kid is a page.
-+                _ if node.ends.is_empty() => return None,
-+                Some(kid) => self.counted(&kid, ctx.clone(), depth + 1, out)?,
-+                // An unreadable kid holds no pages, as `node` counts it.
-+                None => {}
-+            }
++        if self.count(&node) != Some(1) {
++            return Err(ctx.clone());
 +        }
-+        Some(())
++        let jump = self.chain(node, 1, ctx, &mut 0)?;
++        let Some(leaf) = self.load_kid(&jump.kid) else { return Err(jump.inherited) };
++        Ok((leaf, jump.inherited))
 +    }
+ }
+ 
+-impl<'a> Deref for Pages<'a> {
+-    type Target = [Page<'a>];
++/// What the index keeps of an object in an object stream.
++enum Class {
++    /// Not a page-tree node.
++    Leaf,
++    Node(ClassNode),
++    /// A node that needs another object to be read: left to be read as usual.
++    Read,
++}
+ 
+-    fn deref(&self) -> &Self::Target {
+-        &self.pages
++struct ClassNode {
++    count: Option<usize>,
++    kids: Option<Vec<ObjRef>>,
++    attrs: Option<(Option<Rect>, Option<Rect>, Option<i32>)>,
++}
++
++/// The object at `r` as the index keeps it (`None`: not a dictionary): what `is_pages_node`,
++/// `node_count`, the kids and `PagesContext::attributes` read from it, when it holds them
++/// itself. Parsed as `Dict` parses (`parse_dict_with`), only without a `Dict`'s map: 4,000,000
++/// of those were most of the pass.
++fn classify<'b>(r: &mut Reader<'b>, ctx: &ReaderContext<'b>) -> Option<Class> {
++    // TYPE, COUNT, KIDS, MEDIA_BOX, CROP_BOX, ROTATE, RESOURCES.
++    let mut at = [None; 7];
++    // The last of a repeated key counts, as in `Dict`.
++    let data = parse_dict_with(r, ctx, Some(b"<<"), b">>", |name, offset, _| {
++        let i = match name.as_ref() {
++            b"Type" => 0,
++            b"Count" => 1,
++            b"Kids" => 2,
++            b"MediaBox" => 3,
++            b"CropBox" => 4,
++            b"Rotate" => 5,
++            b"Resources" => 6,
++            _ => return Some(()),
++        };
++        at[i] = Some(offset);
++        Some(())
++    })?;
++    fn raw<'b, T: Readable<'b>>(data: &'b [u8], at: Option<usize>, ctx: &ReaderContext<'b>) -> Option<MaybeRef<T>> {
++        Reader::new(data.get(at?..)?).read_with_context::<MaybeRef<T>>(ctx)
++    }
++    match raw::<Name<'_>>(data, at[0], ctx) {
++        Some(MaybeRef::NotRef(ty)) if ty.as_ref() == PAGES => {}
++        Some(MaybeRef::Ref(_)) => return Some(Class::Read),
++        _ => return Some(Class::Leaf),
++    }
++    fn direct<T>(value: Option<MaybeRef<T>>) -> Result<Option<T>, ()> {
++        match value {
++            None => Ok(None),
++            Some(MaybeRef::NotRef(v)) => Ok(Some(v)),
++            Some(MaybeRef::Ref(_)) => Err(()),
++        }
++    }
++    let read = || -> Result<ClassNode, ()> {
++        if at[6].is_some() {
++            return Err(());
++        }
++        let count = direct(raw::<i64>(data, at[1], ctx))?.and_then(|c| usize::try_from(c).ok());
++        let kids = match direct(raw::<Array<'_>>(data, at[2], ctx))? {
++            Some(kids) => Some(kids.raw_iter().map(|k| match k {
++                MaybeRef::Ref(r) => Ok(r),
++                MaybeRef::NotRef(_) => Err(()),
++            }).collect::<Result<Vec<_>, ()>>()?),
++            None => None,
++        };
++        // A rectangle reads its first four numbers, resolving any reference among them.
++        let rect = |at: Option<usize>| -> Result<Option<Rect>, ()> {
++            if let Some(MaybeRef::NotRef(array)) = raw::<Array<'_>>(data, at, ctx)
++                && array.raw_iter().take(4).any(|item| matches!(item, MaybeRef::Ref(_)))
++            {
++                return Err(());
++            }
++            direct(raw::<Rect>(data, at, ctx))
++        };
++        let media_box = rect(at[3])?;
++        let crop_box = rect(at[4])?;
++        let rotate = direct(raw::<i32>(data, at[5], ctx))?;
++        let attrs = (media_box.is_some() || crop_box.is_some() || rotate.is_some()).then_some((media_box, crop_box, rotate));
++        Ok(ClassNode { count, kids, attrs })
++    };
++    Some(read().map_or(Class::Read, Class::Node))
 +}
 +
 +impl<'a> core::ops::Index<usize> for Pages<'a> {
@@ -1819,42 +3947,60 @@ diff -ruN a/src/page.rs b/src/page.rs
 +
 +    fn index(&self, index: usize) -> &Self::Output {
 +        self.get(index).expect("page index out of range")
-+    }
+     }
+ }
+ 
++/// The attributes a page-tree node passes down to its pages.
++fn inherit<'a>(dict: &Dict<'a>, parent: &Arc<PagesContext<'a>>) -> Arc<PagesContext<'a>> {
++    PagesContext::attributes(dict).over(parent)
 +}
 +
-+/// The attributes a page-tree node passes down to its pages.
-+fn inherit<'a>(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> PagesContext<'a> {
-+    ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
-+    ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
-+    ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
-+    if let Some(resources) = dict.get::<Dict<'a>>(RESOURCES) {
-+        ctx.resources = resources;
++impl<'a> PagesContext<'a> {
++    fn attributes(dict: &Dict<'a>) -> Self {
++        Self {
++            media_box: dict.get::<Rect>(MEDIA_BOX),
++            crop_box: dict.get::<Rect>(CROP_BOX),
++            rotate: dict.get::<i32>(ROTATE),
++            resources: dict.get::<Dict<'a>>(RESOURCES),
++        }
 +    }
-+    ctx
++
++    fn is_empty(&self) -> bool {
++        self.media_box.is_none() && self.crop_box.is_none() && self.rotate.is_none() && self.resources.is_none()
++    }
++
++    fn over(&self, parent: &Arc<Self>) -> Arc<Self> {
++        if self.is_empty() {
++            return parent.clone();
++        }
++        Arc::new(Self {
++            media_box: self.media_box.or(parent.media_box),
++            crop_box: self.crop_box.or(parent.crop_box),
++            rotate: self.rotate.or(parent.rotate),
++            resources: self.resources.clone().or_else(|| parent.resources.clone()),
++        })
++    }
 +}
 +
 +fn is_pages_node(dict: &Dict<'_>) -> bool {
 +    dict.get::<Name<'_>>(TYPE).as_deref() == Some(PAGES)
- }
- 
--impl<'a> Deref for Pages<'a> {
--    type Target = [Page<'a>];
++}
++
 +fn node_count(dict: &Dict<'_>) -> Option<usize> {
 +    usize::try_from(dict.get::<i64>(COUNT)?).ok()
 +}
- 
--    fn deref(&self) -> &Self::Target {
--        &self.pages
 +/// The root's `/Count`, when it is believable and its kids' counts add up to it.
 +fn trusted_count<'a>(root: &Dict<'a>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Option<usize> {
 +    let count = node_count(root)?;
 +    if count == 0 || count > MAX_LAZY_PAGES || count > xref.len() {
 +        return None;
-     }
++    }
 +    let kids = root.get::<Array<'a>>(KIDS)?;
-+    // A flat tree (every kid a page) is checked page by page as it is read.
++    // A flat tree (every kid a page) is checked page by page as it is read; a root that lists
++    // itself among them isn't (cyclic_page_tree.pdf), wherever it does.
 +    if kids.raw_iter().count() == count {
-+        return Some(count);
++        let me = root.obj_id();
++        return kids.raw_iter().all(|kid| !matches!(kid, MaybeRef::Ref(r) if Some(r.into()) == me)).then_some(count);
 +    }
 +    let mut n_kids = 0;
 +    let mut sum = 0usize;
@@ -1867,17 +4013,65 @@ diff -ruN a/src/page.rs b/src/page.rs
 +            MaybeRef::Ref(id) => xref.get_with::<Dict<'a>>(id.into(), ctx),
 +            MaybeRef::NotRef(object) => object.into_dict(),
 +        };
-+        sum += match &dict {
++        sum = sum.checked_add(match &dict {
 +            Some(d) if is_pages_node(d) => node_count(d)?,
 +            Some(_) => 1,
 +            None => 0,
-+        };
++        })?;
 +    }
 +    (sum == count).then_some(count)
++}
++
+ struct PageTreeFrame<'a> {
+     kids: ArrayIter<'a>,
+-    ctx: PagesContext<'a>,
++    ctx: Arc<PagesContext<'a>>,
  }
  
- struct PageTreeFrame<'a> {
-@@ -191,7 +498,10 @@
+ impl<'a> PageTreeFrame<'a> {
+-    fn new(dict: &Dict<'a>, mut ctx: PagesContext<'a>) -> Option<Self> {
+-        ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
+-        ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
+-        ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
+-        if let Some(resources) = dict.get::<Dict<'a>>(RESOURCES) {
+-            ctx.resources = resources;
+-        }
+-
++    fn new(dict: &Dict<'a>, parent: &Arc<PagesContext<'a>>) -> Option<Self> {
+         Some(Self {
+             kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(),
+-            ctx,
++            ctx: inherit(dict, parent),
+         })
+     }
+ }
+@@ -118,7 +895,6 @@
+ fn resolve_pages<'a>(
+     pages_dict: &Dict<'a>,
+     entries: &mut Vec<Page<'a>>,
+-    ctx: PagesContext<'a>,
+     reader_ctx: &ReaderContext<'a>,
+ ) -> Option<()> {
+     let mut visited = FxHashSet::default();
+@@ -127,7 +903,7 @@
+         visited.insert(id);
+     }
+ 
+-    let mut stack = vec![PageTreeFrame::new(pages_dict, ctx)?];
++    let mut stack = vec![PageTreeFrame::new(pages_dict, &Arc::new(PagesContext::new()))?];
+ 
+     while let Some(frame) = stack.last_mut() {
+         let Some(kid) = frame.kids.next() else {
+@@ -155,7 +931,7 @@
+ 
+         match dict.get::<Name<'_>>(TYPE).as_deref() {
+             Some(PAGES) => {
+-                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone()) {
++                if let Some(child) = PageTreeFrame::new(&dict, &frame.ctx) {
+                     stack.push(child);
+                 }
+             }
+@@ -191,7 +967,10 @@
      media_box: Rect,
      crop_box: Rect,
      rotation: Rotation,
@@ -1889,7 +4083,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      resources: Resources<'a>,
      ctx: ReaderContext<'a>,
  }
-@@ -209,7 +519,7 @@
+@@ -209,7 +988,7 @@
              return None;
          }
  
@@ -1898,7 +4092,16 @@ diff -ruN a/src/page.rs b/src/page.rs
  
          let crop_box = dict
              .get::<Rect>(CROP_BOX)
-@@ -240,11 +550,28 @@
+@@ -231,7 +1010,7 @@
+ 
+         let resources = Resources::new(
+             dict.get::<Dict<'a>>(RESOURCES)
+-                .unwrap_or_else(|| ctx.resources.clone()),
++                .or_else(|| ctx.resources.clone()).unwrap_or_default(),
+         );
+ 
+         Some(Self {
+@@ -240,11 +1019,28 @@
              crop_box,
              rotation,
              page_streams: OnceLock::new(),
@@ -1927,7 +4130,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      fn operations_impl(&self) -> Option<UntypedIter<'_>> {
          let stream = self.page_stream()?;
          let iter = UntypedIter::new(stream);
-@@ -254,36 +581,49 @@
+@@ -254,36 +1050,49 @@
  
      /// Return the decoded content stream of the page.
      pub fn page_stream(&self) -> Option<&[u8]> {
@@ -2001,7 +4204,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      }
  
      /// Get the resources of the page.
-@@ -312,13 +652,13 @@
+@@ -312,13 +1121,13 @@
      }
  
      /// Return the base dimensions of the page (same as `intersected_crop_box`, but with special
@@ -2017,7 +4220,7 @@ diff -ruN a/src/page.rs b/src/page.rs
          } else {
              (
                  crop_box.width().max(1.0) as f32,
-@@ -495,6 +835,15 @@
+@@ -495,6 +1304,15 @@
      y1: 297.0 * POINTS_PER_MM,
  };
  
@@ -2033,7 +4236,7 @@ diff -ruN a/src/page.rs b/src/page.rs
  pub(crate) mod cached {
      use crate::page::Pages;
      use crate::reader::ReaderContext;
-@@ -537,7 +886,51 @@
+@@ -537,7 +1355,51 @@
          }
  
          pub(crate) fn get(&self) -> &Pages<'_> {
@@ -2363,7 +4566,13 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  use crate::trivia::is_white_space_character;
  use crate::util::findr_needle;
  use crate::{PdfData, object};
-@@ -45,143 +45,132 @@
+@@ -40,148 +40,137 @@
+ 
+ /// Parse the "root" xref from the PDF.
+ pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<XRef, XRefError> {
+-    let mut xref_map = FxHashMap::default();
++    let mut xref_map = Entries::default();
+     let xref_pos = find_last_xref_pos(data.as_ref()).ok_or(XRefError::Unknown)?;
      let trailer =
          populate_xref_impl(data.as_ref(), xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
  
@@ -2395,7 +4604,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
      if let Some(xref_input) = xref_input {
 -        XRef::new(data.clone(), xref_map, xref_input, true, password).ok()
-+        XRef::new(data.clone(), xref_map, xref_input, true, password)
++        XRef::new(data.clone(), Entries::from_map(xref_map), xref_input, true, password)
      } else {
 -        None
 +        Err(XRefError::Unknown)
@@ -2603,7 +4812,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                          }
                      }
                      Some(EntryType::ObjStream(obj_num, idx)) => {
-@@ -217,57 +206,142 @@
+@@ -217,57 +206,144 @@
                                      }
                                  }
                              {
@@ -2763,16 +4972,27 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +    /// 0: no repair, 1: walked, 2: searched.
 +    page_tree: Mutex<u8>,
 +    truncated: Mutex<bool>,
++    /// Patched: `MapRepr::repaired`, readable without the map's lock (it only ever turns on).
++    repaired: core::sync::atomic::AtomicBool,
 +}
 +
  /// An xref table.
  #[derive(Debug, Clone)]
  pub struct XRef(Inner);
-@@ -288,18 +362,21 @@
+@@ -275,7 +351,7 @@
+ impl XRef {
+     fn new(
+         data: PdfData,
+-        xref_map: XrefMap,
++        xref_map: Entries,
+         input: XRefInput<'_>,
+         repaired: bool,
+         password: &[u8],
+@@ -288,18 +364,21 @@
          let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
              data: Arc::new(Data::new(data)),
              map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
-+            noted: Arc::new(Noted::default()),
++            noted: Arc::new(Noted { repaired: repaired.into(), ..Noted::default() }),
              decryptor: Arc::new(Decryptor::None),
 +            permissions: None,
              has_ocgs: false,
@@ -2791,7 +5011,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
              match input {
                  XRefInput::TrailerDictData(trailer_dict_data) => {
                      let mut r = Reader::new(trailer_dict_data);
-@@ -308,9 +385,9 @@
+@@ -308,9 +387,9 @@
                          .read_with_context::<Dict<'_>>(&ReaderContext::new(&xref, false))
                          .ok_or(XRefError::Unknown)?;
  
@@ -2803,7 +5023,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
              }
          };
  
-@@ -319,6 +396,7 @@
+@@ -319,6 +398,7 @@
              Inner::Some(r) => {
                  let mutable = Arc::make_mut(r);
                  mutable.decryptor = Arc::new(decryptor.clone());
@@ -2811,7 +5031,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
              }
          }
  
-@@ -372,6 +450,7 @@
+@@ -372,6 +452,7 @@
                  let mutable = Arc::make_mut(r);
                  mutable.trailer_data = trailer_data;
                  mutable.decryptor = Arc::new(decryptor);
@@ -2819,7 +5039,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                  mutable.has_ocgs = has_ocgs;
                  mutable.metadata = Arc::new(metadata);
              }
-@@ -380,10 +459,78 @@
+@@ -380,10 +461,78 @@
          Ok(xref)
      }
  
@@ -2835,10 +5055,10 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +        let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
 +            data: Arc::new(Data::new(data)),
 +            map: Arc::new(RwLock::new(MapRepr {
-+                xref_map,
++                xref_map: Entries::from_map(xref_map),
 +                repaired: true,
 +            })),
-+            noted: Arc::new(Noted::default()),
++            noted: Arc::new(Noted { repaired: true.into(), ..Noted::default() }),
 +            decryptor: Arc::new(Decryptor::None),
 +            permissions: None,
 +            has_ocgs: false,
@@ -2898,7 +5118,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn len(&self) -> usize {
          match &self.0 {
              Inner::Dummy => 0,
-@@ -391,6 +538,82 @@
+@@ -391,6 +540,199 @@
          }
      }
  
@@ -2934,6 +5154,123 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +            Inner::Dummy => None,
 +            Inner::Some(r) => r.decryptor.file_key(),
 +        }
++    }
++
++    /// Patched: whether the table is the one rebuilt by scanning the file.
++    pub(crate) fn is_repaired(&self) -> bool {
++        match &self.0 {
++            Inner::Dummy => false,
++            Inner::Some(r) => r.noted.repaired.load(core::sync::atomic::Ordering::Acquire),
++        }
++    }
++
++    /// Patched: the highest object number in the table.
++    pub(crate) fn max_object_number(&self) -> Option<u32> {
++        match &self.0 {
++            Inner::Dummy => None,
++            Inner::Some(r) => r.map.get().xref_map.max_object_number(),
++        }
++    }
++
++    /// Patched: every object stream the table names decoded once, on as many threads as there
++    /// are cores, and dropped after (none goes in the decoded-stream cache): `f` gets each
++    /// stream's objects that the table places there, as their numbers and where they start in the
++    /// decoded data (with the context to read them in). `false` when reading them repaired the table, so they may not be its
++    /// objects any more. A pass over a whole document's object streams, for a structure that
++    /// can't be read object by object in time (a page tree a million levels deep).
++    pub(crate) fn each_in_object_streams(&self, f: &EachObjectStream<'_>) -> bool {
++        let Inner::Some(repr) = &self.0 else { return false };
++        let overlaid = |id: &ObjectIdentifier| repr.overlay.as_ref().is_some_and(|o| o.map.contains_key(id));
++        let (streams, repaired) = {
++            let map = repr.map.get();
++            let streams: Vec<u32> = map
++                .xref_map
++                .object_streams()
++                .into_iter()
++                .filter(|&s| {
++                    let id = ObjectIdentifier::new(s, 0);
++                    matches!(map.xref_map.get(&id), Some(EntryType::Normal(_))) && !overlaid(&id)
++                })
++                .collect();
++            (streams, map.repaired)
++        };
++        let stop = core::sync::atomic::AtomicBool::new(false);
++        // `cap`: what one stream may decode to. A stream that reaches it may have been cut short
++        // there: left to be read as usual.
++        let read = |s: u32, cap: usize| {
++            let id = ObjectIdentifier::new(s, 0);
++            let mut ctx = ReaderContext::new(self, false);
++            ctx.set_obj_number(id);
++            // Read with no side effect, since this pass reads streams nothing may ever ask for:
++            // a stream not where the table says, or whose dictionary holds a reference (reading
++            // that may read another object, cache its stream, or repair the table), or whose
++            // `/Length` is wrong (a repair to note), is left to be read as usual.
++            let Some(EntryType::Normal(offset)) = repr.map.get().xref_map.get(&id) else { return };
++            let mut r = Reader::new(repr.data.get().as_ref());
++            r.jump(offset);
++            r.skip_white_spaces();
++            if r.read_without_context::<ObjectIdentifier>() != Some(id) {
++                return;
++            }
++            r.skip_white_spaces_and_comments();
++            let Some(dict) = r.read_with_context::<Dict<'_>>(&ctx) else { return };
++            if dict.data().contains(&b'R') {
++                return;
++            }
++            let Some(stream) = object::stream::parse_proper(&mut r, &dict) else { return };
++            let Some(object_stream) = ObjectStream::new(&stream).filter(|o| o.data.len() < cap) else { return };
++            // As `get_with` finds them: where the table says, with the number it names.
++            let members: Vec<(u32, usize)> = {
++                let map = repr.map.get();
++                object_stream
++                    .offsets
++                    .iter()
++                    .enumerate()
++                    .filter_map(|(i, &(n, offset))| {
++                        let id = ObjectIdentifier::new(n, 0);
++                        let placed = map.xref_map.get(&id) == Some(EntryType::ObjStream(s, i as u32));
++                        (n != s && placed && !overlaid(&id)).then_some((n, offset?))
++                    })
++                    .collect()
++            };
++            let mut ctx = ctx;
++            ctx.set_in_object_stream(true);
++            if !f(&members, &object_stream.data, &ctx) {
++                stop.store(true, core::sync::atomic::Ordering::Relaxed);
++            }
++        };
++        let done = |stop: &core::sync::atomic::AtomicBool| !stop.load(core::sync::atomic::Ordering::Relaxed) && repr.map.get().repaired == repaired;
++        #[cfg(feature = "std")]
++        {
++            // One per core (none where there are no threads: the browser build), taking streams
++            // in turn, all of them together decoding no more than one stream may.
++            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(streams.len());
++            if threads > 1 {
++                let next = core::sync::atomic::AtomicUsize::new(0);
++                let cap = (crate::max_decoded_len() / threads).max(1);
++                std::thread::scope(|scope| {
++                    for _ in 0..threads {
++                        scope.spawn(|| {
++                            crate::with_max_decoded_len(cap, || {
++                                while !stop.load(core::sync::atomic::Ordering::Relaxed)
++                                    && let Some(&s) = streams.get(next.fetch_add(1, core::sync::atomic::Ordering::Relaxed))
++                                {
++                                    read(s, cap);
++                                }
++                            })
++                        });
++                    }
++                });
++                return done(&stop);
++            }
++        }
++        for &s in &streams {
++            if stop.load(core::sync::atomic::Ordering::Relaxed) {
++                break;
++            }
++            read(s, crate::max_decoded_len());
++        }
++        done(&stop)
 +    }
 +
 +    /// What reading the file has needed repairing so far (`Repair`).
@@ -2981,19 +5318,42 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn trailer_data(&self) -> &TrailerData {
          match &self.0 {
              Inner::Dummy => unreachable!(),
-@@ -476,8 +699,9 @@
+@@ -422,16 +764,16 @@
+         match &self.0 {
+             Inner::Dummy => unimplemented!(),
+             Inner::Some(r) => {
+-                let locked = r.map.get();
+-                let mut elements = locked
+-                    .xref_map
++                // Every entry once, the last section's where several name one object.
++                let entries = r.map.get().xref_map.to_map();
++                let mut elements = entries
+                     .iter()
+                     .map(|(id, e)| {
+                         let offset = match e {
+                             EntryType::Normal(o) => (*o, 0),
+                             EntryType::ObjStream(id, index) => {
+                                 if let Some(EntryType::Normal(offset)) =
+-                                    locked.xref_map.get(&ObjectIdentifier::new(*id, 0))
++                                    entries.get(&ObjectIdentifier::new(*id, 0))
+                                 {
+                                     (*offset, *index)
+                                 } else {
+@@ -476,9 +818,11 @@
              return;
          }
  
 -        let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password);
 -        locked.xref_map = xref_map;
 +        if let Ok((xref_map, _)) = fallback_xref_map(r.data.get(), &r.password) {
-+            locked.xref_map = xref_map;
++            locked.xref_map = Entries::from_map(xref_map);
 +        }
          locked.repaired = true;
++        r.noted.repaired.store(true, core::sync::atomic::Ordering::Release);
      }
  
-@@ -532,6 +756,26 @@
+     #[inline]
+@@ -532,11 +876,31 @@
              return None;
          };
  
@@ -3020,7 +5380,13 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          // The flag must describe the map this entry came from.
          let (entry, was_repaired) = {
              let locked = repr.map.get();
-@@ -568,7 +812,10 @@
+             // References to undefined objects are treated as null.
+-            (*locked.xref_map.get(&id)?, locked.repaired)
++            (locked.xref_map.get(&id)?, locked.repaired)
+         };
+ 
+         let mut r = Reader::new(repr.data.get().as_ref());
+@@ -568,7 +932,10 @@
                  // Generation number is implicitly 0.
                  let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num, 0);
  
@@ -3032,7 +5398,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                      return None;
                  }
  
-@@ -583,7 +830,10 @@
+@@ -583,7 +950,10 @@
  
                  ctx.parent_chain_push(id);
  
@@ -3044,7 +5410,266 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
                  if object_stream.obj_number(index) == Some(id.obj_number) {
                      return object_stream.get(index, &ctx);
-@@ -683,11 +933,15 @@
+@@ -639,7 +1009,11 @@
+     finder.jump(pos);
+     finder.forward_tag(needle)?;
+     finder.skip_white_spaces_and_comments();
+-    finder.read_without_context::<i32>()?.try_into().ok()
++    // File offsets can exceed the signed 32-bit range. Parse the integer token
++    // directly so neither a fractional value nor an overflow can be rounded.
++    let token = finder.skip::<usize>(false)?;
++    let offset = core::str::from_utf8(token).ok()?.parse::<usize>().ok()?;
++    (offset < data.len()).then_some(offset)
+ }
+ 
+ /// A type of xref entry.
+@@ -655,10 +1029,244 @@
+ 
+ type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
+ 
++/// What `XRef::each_in_object_streams` hands each object stream's objects to: their numbers and
++/// offsets, the decoded data, the context to read them in. `false` stops the pass.
++#[cfg(feature = "std")]
++pub(crate) type EachObjectStream<'f> = dyn for<'b> Fn(&[(u32, usize)], &'b [u8], &ReaderContext<'b>) -> bool + Sync + 'f;
++#[cfg(not(feature = "std"))]
++pub(crate) type EachObjectStream<'f> = dyn for<'b> Fn(&[(u32, usize)], &'b [u8], &ReaderContext<'b>) -> bool + 'f;
++
++/// Patched: the cross-reference entries, section by section in the order they were read (`/Prev`
++/// first): the last section naming an object wins, as in one map filled in that order. A big
++/// cross-reference stream is read in place (`Rows`) rather than hashed.
++#[derive(Debug, Clone, Default)]
++pub(crate) struct Entries {
++    layers: Vec<Layer>,
++}
++
++#[derive(Debug, Clone)]
++enum Layer {
++    Map(XrefMap),
++    Rows(Arc<Rows>),
++}
++
++impl Entries {
++    fn from_map(map: XrefMap) -> Self {
++        Self { layers: vec![Layer::Map(map)] }
++    }
++
++    /// Room for a section declaring `size` objects in the map its entries go in: the objects not
++    /// in already, within what one map was reserved before (`MAX_RESERVE`), counting every map's.
++    fn reserve(&mut self, size: usize) {
++        let held: usize = self.layers.iter().map(|layer| match layer {
++            Layer::Map(map) => map.capacity(),
++            Layer::Rows(_) => 0,
++        }).sum();
++        let more = size.saturating_sub(self.len()).min(MAX_RESERVE.saturating_sub(held));
++        self.map().reserve(more);
++    }
++
++    /// The map the next entries go in: a new one after a section read in place.
++    fn map(&mut self) -> &mut XrefMap {
++        if !matches!(self.layers.last(), Some(Layer::Map(_))) {
++            self.layers.push(Layer::Map(XrefMap::default()));
++        }
++        let last = self.layers.len() - 1;
++        match &mut self.layers[last] {
++            Layer::Map(map) => map,
++            Layer::Rows(_) => unreachable!("a map was just pushed"),
++        }
++    }
++
++    fn get(&self, id: &ObjectIdentifier) -> Option<EntryType> {
++        self.layers.iter().rev().find_map(|layer| match layer {
++            Layer::Map(map) => map.get(id).copied(),
++            Layer::Rows(rows) => rows.get(*id),
++        })
++    }
++
++    /// The objects in use; an object several sections name counts once per section.
++    fn len(&self) -> usize {
++        self.layers.iter().map(|layer| match layer {
++            Layer::Map(map) => map.len(),
++            Layer::Rows(rows) => rows.used,
++        }).sum()
++    }
++
++    /// The object streams the entries name (each once).
++    fn object_streams(&self) -> Vec<u32> {
++        let mut out = Vec::new();
++        let mut push = |s: u32| {
++            if out.last() != Some(&s) {
++                out.push(s);
++            }
++        };
++        for layer in &self.layers {
++            match layer {
++                Layer::Map(map) => map.values().for_each(|e| {
++                    if let EntryType::ObjStream(s, _) = e {
++                        push(*s);
++                    }
++                }),
++                Layer::Rows(rows) => rows.streams(&mut push),
++            }
++        }
++        out.sort_unstable();
++        out.dedup();
++        out
++    }
++
++    /// The highest object number the entries name.
++    fn max_object_number(&self) -> Option<u32> {
++        self.layers.iter().filter_map(|layer| match layer {
++            Layer::Map(map) => map.keys().map(|id| id.obj_number).max(),
++            Layer::Rows(rows) => rows.subsections.iter().filter(|s| s.1 > 0).map(|s| s.0 + (s.1 - 1)).max(),
++        }).max()
++    }
++
++    /// Every entry in one map (for a pass over all objects).
++    fn to_map(&self) -> XrefMap {
++        let mut out = XrefMap::default();
++        for layer in &self.layers {
++            match layer {
++                Layer::Map(map) => out.extend(map.iter().map(|(k, v)| (*k, *v))),
++                Layer::Rows(rows) => rows.each(|id, e| {
++                    out.insert(id, e);
++                }),
++            }
++        }
++        out
++    }
++}
++
++/// A big cross-reference stream's decoded rows, read where they are: 4,003,257 entries hashed
++/// took 430 ms and about 200 MB to open; their rows are 36 MB, and a lookup decodes one.
++#[derive(Debug)]
++struct Rows {
++    data: Vec<u8>,
++    widths: [u8; 3],
++    /// Bytes per row.
++    width: usize,
++    /// Each subsection's first object number, row count and first row, in `/Index` order.
++    subsections: Vec<(u32, u32, usize)>,
++    /// Whether the subsections ascend without overlapping (a binary search finds the one row).
++    ascending: bool,
++    /// Rows in use (not free).
++    used: usize,
++}
++
++/// A cross-reference stream with at least this many rows is read in place (`Rows`); smaller ones
++/// (incremental updates, mostly) are hashed with the sections around them.
++const ROWS_IN_PLACE: u64 = 1 << 16;
++
++impl Rows {
++    /// The rows of `data`, checked as reading them into a map would: one malformed row makes the
++    /// whole stream unusable.
++    fn new(mut data: Vec<u8>, [f1_len, f2_len, f3_len]: [u8; 3], index: &[(u32, u32)]) -> Option<Self> {
++        let width = usize::from(f1_len != 0) + usize::from(f2_len) + usize::from(f3_len);
++        let mut subsections = Vec::with_capacity(index.len());
++        let mut row = 0usize;
++        for &(start, count) in index {
++            // Every object number must fit.
++            if count > 0 {
++                start.checked_add(count - 1)?;
++            }
++            subsections.push((start, count, row));
++            row = row.checked_add(usize::try_from(count).ok()?)?;
++        }
++        // `xref_stream_row`'s checks, on the bytes directly (a third of the time through a
++        // `Reader`, on 36 MB of rows): a known type, and numbers that fit where they go.
++        let fits = |field: &[u8], bytes: usize| field.len() <= size_of::<u64>() && (field.len() <= bytes || field[..field.len() - bytes].iter().all(|&b| b == 0));
++        let (t, f2) = (usize::from(f1_len != 0), usize::from(f2_len));
++        let check = |rows: &[u8]| -> Option<usize> {
++            let mut used = 0;
++            for r in rows.chunks_exact(width) {
++                let (a, b) = (&r[t..t + f2], &r[t + f2..]);
++                match if t == 0 { 1 } else { r[0] } {
++                    0 => {}
++                    1 if fits(a, size_of::<usize>()) && fits(b, 4) => used += 1,
++                    2 if fits(a, 4) && fits(b, 4) => used += 1,
++                    _ => return None,
++                }
++            }
++            Some(used)
++        };
++        let rows = data.get(..row.checked_mul(width)?)?;
++        // A million rows and more on every core (4,003,257: 10 ms on one).
++        #[cfg(feature = "std")]
++        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(row >> 18);
++        #[cfg(not(feature = "std"))]
++        let threads = 1;
++        let used = if threads > 1 {
++            #[cfg(feature = "std")]
++            {
++                let part = row.div_ceil(threads) * width;
++                std::thread::scope(|scope| {
++                    let parts: Vec<_> = rows.chunks(part).map(|p| scope.spawn(move || check(p))).collect();
++                    parts.into_iter().map(|p| p.join().ok().flatten()).sum::<Option<usize>>()
++                })?
++            }
++            #[cfg(not(feature = "std"))]
++            check(rows)?
++        } else {
++            check(rows)?
++        };
++        let ascending = subsections.windows(2).all(|w| u64::from(w[0].0) + u64::from(w[0].1) <= u64::from(w[1].0));
++        // A stream decoded as usual may run past its rows: keep only them.
++        data.truncate(row * width);
++        data.shrink_to_fit();
++        Some(Self { data, widths: [f1_len, f2_len, f3_len], width, subsections, ascending, used })
++    }
++
++    fn entry(&self, (start, _, first): (u32, u32, usize), obj_number: u32) -> Option<(ObjectIdentifier, EntryType)> {
++        let at = (first + (obj_number - start) as usize) * self.width;
++        let [f1_len, f2_len, f3_len] = self.widths;
++        xref_stream_row(&mut Reader::new(self.data.get(at..at + self.width)?), obj_number, f1_len, f2_len, f3_len).flatten()
++    }
++
++    fn get(&self, id: ObjectIdentifier) -> Option<EntryType> {
++        let n = id.obj_number;
++        let holds = |&&(start, count, _): &&(u32, u32, usize)| n >= start && u64::from(n - start) < u64::from(count);
++        let hit = |sub: &(u32, u32, usize)| self.entry(*sub, n).filter(|(key, _)| *key == id).map(|(_, e)| e);
++        if self.ascending {
++            let i = self.subsections.partition_point(|&(start, _, _)| start <= n);
++            return self.subsections[..i].last().filter(holds).and_then(hit);
++        }
++        // Overlapping subsections: the last one naming the object wins.
++        self.subsections.iter().rev().filter(holds).find_map(hit)
++    }
++
++    /// The object stream of each compressed object's row, in row order.
++    fn streams(&self, push: &mut impl FnMut(u32)) {
++        let [f1_len, f2_len, _] = self.widths;
++        let t = usize::from(f1_len != 0);
++        if t == 0 {
++            return;
++        }
++        for r in self.data.chunks_exact(self.width) {
++            if r[0] == 2
++                && let Some(s) = xref_stream_num(&r[1..1 + usize::from(f2_len)])
++            {
++                push(s);
++            }
++        }
++    }
++
++    fn each(&self, mut f: impl FnMut(ObjectIdentifier, EntryType)) {
++        for &sub in &self.subsections {
++            for i in 0..sub.1 {
++                if let Some((id, e)) = self.entry(sub, sub.0 + i) {
++                    f(id, e);
++                }
++            }
++        }
++    }
++}
++
+ /// Representation of a proper xref table.
+ #[derive(Debug)]
+ struct MapRepr {
+-    xref_map: XrefMap,
++    xref_map: Entries,
+     repaired: bool,
+ }
+ 
+@@ -683,11 +1291,15 @@
  struct SomeRepr {
      data: Arc<Data>,
      map: Arc<RwLock<MapRepr>>,
@@ -3060,7 +5685,42 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  #[derive(Debug, Clone)]
-@@ -741,6 +995,159 @@
+@@ -708,14 +1320,14 @@
+ impl XRefEntry {
+     pub(crate) fn read(data: &[u8]) -> Option<Self> {
+         #[inline(always)]
+-        fn parse_u32(data: &[u8]) -> Option<u32> {
+-            let mut accum = 0_u32;
++        fn parse_decimal(data: &[u8]) -> Option<usize> {
++            let mut accum = 0usize;
+ 
+             for byte in data {
+                 accum = accum.checked_mul(10)?;
+ 
+                 match *byte {
+-                    b'0'..=b'9' => accum = accum.checked_add((*byte - b'0') as u32)?,
++                    b'0'..=b'9' => accum = accum.checked_add((*byte - b'0') as usize)?,
+                     _ => return None,
+                 }
+             }
+@@ -723,8 +1335,8 @@
+             Some(accum)
+         }
+ 
+-        let offset = parse_u32(&data[0..10])? as usize;
+-        let gen_number = i32::try_from(parse_u32(&data[11..16])?).ok()?;
++        let offset = parse_decimal(&data[0..10])?;
++        let gen_number = i32::try_from(parse_decimal(&data[11..16])?).ok()?;
+ 
+         let used = data[17] == b'n';
+ 
+@@ -736,21 +1348,174 @@
+     }
+ }
+ 
+-fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap) -> Option<&'a [u8]> {
++fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut Entries) -> Option<&'a [u8]> {
+     let mut visited = BTreeSet::new();
      populate_xref_impl_inner(data, pos, xref_map, &mut visited)
  }
  
@@ -3220,27 +5880,311 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  /// Maximum number of allowed xref `Prev` pointers before we abort.
  const MAX_XREF_CHAIN_DEPTH: usize = 256;
  
-@@ -821,6 +1228,11 @@
-         populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
+ fn populate_xref_impl_inner<'a>(
+     data: &'a [u8],
+     pos: usize,
+-    xref_map: &mut XrefMap,
++    xref_map: &mut Entries,
+     visited: &mut BTreeSet<usize>,
+ ) -> Option<&'a [u8]> {
+-    if !visited.insert(pos) {
++    if pos >= data.len() || !visited.insert(pos) {
+         return None;
+     }
+ 
+@@ -796,7 +1561,7 @@
+ fn populate_from_xref_table<'a>(
+     data: &'a [u8],
+     reader: &mut Reader<'a>,
+-    insert_map: &mut XrefMap,
++    insert_map: &mut Entries,
+     visited: &mut BTreeSet<usize>,
+ ) -> Option<&'a [u8]> {
+     let trailer = {
+@@ -810,17 +1575,23 @@
+ 
+     let mut max_obj = 0;
+ 
+-    if let Some(prev) = trailer.get::<i32>(PREV) {
++    if let Some(prev) = trailer.get::<i64>(PREV) {
+         // First insert the entries from any previous xref tables.
+-        populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
++        populate_xref_impl_inner(data, usize::try_from(prev).ok()?, insert_map, visited)?;
+     }
+ 
+     // In hybrid files, entries in `XRefStm` should have higher priority, therefore we insert them
+     // after looking at `PREV`.
+-    if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
+-        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
++    if let Some(xref_stm) = trailer.get::<i64>(XREF_STM) {
++        populate_xref_impl_inner(data, usize::try_from(xref_stm).ok()?, insert_map, visited)?;
      }
  
 +    // Size the map once for the whole table instead of growing it (-30% on 334k objects).
 +    if let Some(size) = trailer.get::<u32>(SIZE) {
-+        insert_map.reserve((size as usize).saturating_sub(insert_map.len()).min(MAX_RESERVE));
++        insert_map.reserve(size as usize);
 +    }
++    let insert_map = insert_map.map();
 +
      while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
          reader.skip_white_spaces();
  
-@@ -862,6 +1274,7 @@
+@@ -849,16 +1620,16 @@
+ fn populate_from_xref_stream<'a>(
+     data: &'a [u8],
+     reader: &mut Reader<'a>,
+-    insert_map: &mut XrefMap,
++    insert_map: &mut Entries,
+     visited: &mut BTreeSet<usize>,
+ ) -> Option<&'a [u8]> {
+     let stream = reader
+         .read_with_context::<IndirectObject<Stream<'_>>>(&ReaderContext::dummy())?
+         .get();
+ 
+-    if let Some(prev) = stream.dict().get::<i32>(PREV) {
++    if let Some(prev) = stream.dict().get::<i64>(PREV) {
+         // First insert the entries from any previous xref tables.
+-        let _ = populate_xref_impl_inner(data, prev as usize, insert_map, visited)?;
++        let _ = populate_xref_impl_inner(data, usize::try_from(prev).ok()?, insert_map, visited)?;
      }
  
      let size = stream.dict().get::<u32>(SIZE)?;
-+    insert_map.reserve((size as usize).saturating_sub(insert_map.len()).min(MAX_RESERVE));
+@@ -869,28 +1640,31 @@
+         return None;
+     }
  
-     let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
+-    let xref_data = stream.decoded_data().ok()?;
+-    let mut xref_reader = Reader::new(xref_data.as_ref());
++    let index: Vec<(u32, u32)> = match stream.dict().get::<Array<'_>>(INDEX) {
++        Some(arr) => arr.iter::<(u32, u32)>().collect(),
++        None => vec![(0, size)],
++    };
++    let rows = index.iter().try_fold(0u64, |sum, &(_, n)| sum.checked_add(u64::from(n)))?;
++    let width = u64::from(f1_len != 0) + u64::from(f2_len) + u64::from(f3_len);
++    let xref_data = match rows.checked_mul(width).and_then(|n| usize::try_from(n).ok()).and_then(|size| inflate_sized(&stream, size)) {
++        Some(data) => alloc::borrow::Cow::Owned(data),
++        None => stream.decoded_data().ok()?,
++    };
  
-@@ -1012,7 +1425,11 @@
+-    if let Some(arr) = stream.dict().get::<Array<'_>>(INDEX) {
+-        let iter = arr.iter::<(u32, u32)>();
++    if rows >= ROWS_IN_PLACE {
++        let rows = Rows::new(xref_data.into_owned(), [f1_len, f2_len, f3_len], &index)?;
++        insert_map.layers.push(Layer::Rows(Arc::new(rows)));
++        return Some(stream.dict().data());
++    }
+ 
+-        for (start, num_elements) in iter {
+-            xref_stream_subsection(
+-                &mut xref_reader,
+-                start,
+-                num_elements,
+-                f1_len,
+-                f2_len,
+-                f3_len,
+-                insert_map,
+-            )?;
+-        }
+-    } else {
++    insert_map.reserve(size as usize);
++    let insert_map = insert_map.map();
++    let mut xref_reader = Reader::new(xref_data.as_ref());
++    for (start, num_elements) in index {
+         xref_stream_subsection(
+             &mut xref_reader,
+-            0,
+-            size,
++            start,
++            num_elements,
+             f1_len,
+             f2_len,
+             f3_len,
+@@ -901,24 +1675,48 @@
+     Some(stream.dict().data())
+ }
+ 
+-fn xref_stream_num(data: &[u8]) -> Option<u32> {
+-    Some(match data.len() {
+-        0 => return None,
+-        1 => u8::from_be(data[0]) as u32,
+-        2 => u16::from_be_bytes(data[0..2].try_into().ok()?) as u32,
+-        3 => u32::from_be_bytes([0, data[0], data[1], data[2]]),
+-        4 => u32::from_be_bytes(data[0..4].try_into().ok()?),
+-        8 => {
+-            if let Ok(num) = u32::try_from(u64::from_be_bytes(data[0..8].try_into().ok()?)) {
+-                return Some(num);
+-            } else {
+-                return None;
+-            }
+-        }
+-        _n => {
++/// Patched: a plain Flate stream inflated straight into a buffer of the size its rows take, rather
++/// than one doubled as it fills (36 MB of rows: 55 ms to 40 ms on an M4). `None`, to decode it as
++/// usual, for any other stream or one that doesn't end exactly there.
++fn inflate_sized(stream: &Stream<'_>, size: usize) -> Option<Vec<u8>> {
++    #[cfg(feature = "unsafe")]
++    {
++        use crate::object::dict::keys::{DECODE_PARMS, DP, F};
++        let dict = stream.dict();
++        let raw = stream.raw_data();
++        // Deflate expands at most 1032 times (258 bytes per 2 bits): a size no input could
++        // reach isn't reserved.
++        if stream.filters().as_slice() != [crate::filter::Filter::FlateDecode]
++            || [DECODE_PARMS, DP, F].iter().any(|k| dict.contains_key(k))
++            || size > crate::max_decoded_len()
++            || size > raw.len().saturating_mul(258 * 4)
++        {
+             return None;
+         }
+-    })
++        let mut out = Vec::new();
++        out.try_reserve_exact(size).ok()?;
++        let mut inflate = flate2::Decompress::new(true);
++        let status = inflate.decompress_vec(&raw, &mut out, flate2::FlushDecompress::Finish).ok()?;
++        (status == flate2::Status::StreamEnd).then_some(out)
++    }
++    #[cfg(not(feature = "unsafe"))]
++    {
++        let _ = (stream, size);
++        None
++    }
++}
++
++// The second field is a file offset for an ordinary object but an object
++// number for a compressed one. Narrow only after distinguishing the two.
++fn xref_stream_uint(data: &[u8]) -> Option<u64> {
++    let mut bytes = [0; 8];
++    let start = bytes.len().checked_sub(data.len())?;
++    bytes[start..].copy_from_slice(data);
++    Some(u64::from_be_bytes(bytes))
++}
++
++fn xref_stream_num(data: &[u8]) -> Option<u32> {
++    u32::try_from(xref_stream_uint(data)?).ok()
+ }
+ 
+ fn xref_stream_subsection<'a>(
+@@ -931,65 +1729,67 @@
+     insert_map: &mut XrefMap,
+ ) -> Option<()> {
+     for i in 0..num_elements {
+-        let f_type = if f1_len == 0 {
+-            1
+-        } else {
+-            // We assume a length of 1.
+-            xref_reader.read_bytes(1)?[0]
+-        };
+-
+         let obj_number = start.checked_add(i)?;
++        if let Some((id, entry)) = xref_stream_row(xref_reader, obj_number, f1_len, f2_len, f3_len)? {
++            insert_map.insert(id, entry);
++        }
++    }
+ 
+-        match f_type {
+-            // We don't care about free objects.
+-            0 => {
+-                xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
+-            }
+-            1 => {
+-                let offset = if f2_len > 0 {
+-                    let data = xref_reader.read_bytes(f2_len as usize)?;
+-                    xref_stream_num(data)?
+-                } else {
+-                    0
+-                };
++    Some(())
++}
+ 
+-                let gen_number = if f3_len > 0 {
+-                    let data = xref_reader.read_bytes(f3_len as usize)?;
+-                    xref_stream_num(data)?
+-                } else {
+-                    0
+-                };
++/// One row of a cross-reference stream: `None` when it's malformed (the whole stream is then
++/// unusable), `Some(None)` for a free object.
++#[inline]
++fn xref_stream_row(
++    xref_reader: &mut Reader<'_>,
++    obj_number: u32,
++    f1_len: u8,
++    f2_len: u8,
++    f3_len: u8,
++) -> Option<Option<(ObjectIdentifier, EntryType)>> {
++    let f_type = if f1_len == 0 {
++        1
++    } else {
++        // We assume a length of 1.
++        xref_reader.read_bytes(1)?[0]
++    };
+ 
+-                insert_map.insert(
+-                    ObjectIdentifier::new(obj_number, gen_number as i32),
+-                    EntryType::Normal(offset as usize),
+-                );
+-            }
+-            2 => {
+-                let obj_stream_number = {
+-                    let data = xref_reader.read_bytes(f2_len as usize)?;
+-                    xref_stream_num(data)?
+-                };
+-                let gen_number = 0;
+-                let index = if f3_len > 0 {
+-                    let data = xref_reader.read_bytes(f3_len as usize)?;
+-                    xref_stream_num(data)?
+-                } else {
+-                    0
+-                };
++    match f_type {
++        // We don't care about free objects.
++        0 => {
++            xref_reader.skip_bytes(f2_len as usize + f3_len as usize)?;
++            Some(None)
++        }
++        1 => {
++            let field = xref_reader.read_bytes(f2_len as usize)?;
++            let offset = usize::try_from(xref_stream_uint(field)?).ok()?;
++
++            let gen_number = if f3_len > 0 {
++                let data = xref_reader.read_bytes(f3_len as usize)?;
++                xref_stream_num(data)?
++            } else {
++                0
++            };
+ 
+-                insert_map.insert(
+-                    ObjectIdentifier::new(obj_number, gen_number),
+-                    EntryType::ObjStream(obj_stream_number, index),
+-                );
+-            }
+-            _ => {
+-                return None;
+-            }
++            Some(Some((ObjectIdentifier::new(obj_number, gen_number as i32), EntryType::Normal(offset))))
+         }
+-    }
++        2 => {
++            let obj_stream_number = {
++                let data = xref_reader.read_bytes(f2_len as usize)?;
++                xref_stream_num(data)?
++            };
++            let index = if f3_len > 0 {
++                let data = xref_reader.read_bytes(f3_len as usize)?;
++                xref_stream_num(data)?
++            } else {
++                0
++            };
+ 
+-    Some(())
++            Some(Some((ObjectIdentifier::new(obj_number, 0), EntryType::ObjStream(obj_stream_number, index))))
++        }
++        _ => None,
++    }
+ }
+ 
+ fn read_xref_table_trailer<'a>(
+@@ -1012,7 +1812,11 @@
      reader.read_with_context::<Dict<'_>>(ctx)
  }
  
@@ -3253,7 +6197,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
          let id = if let Some(id) = trailer_dict
              .get::<Array<'_>>(ID)
-@@ -1024,9 +1441,17 @@
+@@ -1024,9 +1828,17 @@
              vec![]
          };
  
@@ -3273,6 +6217,33 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  }
  
+@@ -1125,6 +1937,17 @@
+     }
+ }
+ 
++#[cfg(feature = "unsafe")]
++impl XRef {
++    /// Backing storage shared by restartable stream readers.
++    pub(crate) fn file_data(&self) -> Option<&PdfData> {
++        match &self.0 {
++            Inner::Some(r) => Some(r.data.get()),
++            Inner::Dummy => None,
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1144,7 +1967,7 @@
+             .as_bytes(),
+         );
+ 
+-        let mut xref_map = FxHashMap::default();
++        let mut xref_map = Entries::default();
+         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
+         let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map);
+     }
 diff -ruN a/tests/limits.rs b/tests/limits.rs
 --- a/tests/limits.rs
 +++ b/tests/limits.rs
