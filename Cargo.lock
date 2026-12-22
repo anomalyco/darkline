@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "reader-cli"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
  "clap",
  "flate2",
@@ -3374,6 +3374,7 @@ dependencies = [
  "reader-mcp",
  "reader-ops",
  "reader-plugins",
+ "reader-release",
  "reader-scan",
  "regex",
  "schemars",
@@ -3382,6 +3383,7 @@ dependencies = [
  "sha2",
  "similar",
  "tracing",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]
@@ -3394,6 +3396,7 @@ dependencies = [
  "blake3",
  "bytemuck",
  "fearless_simd 1.3.0",
+ "flate2",
  "fontique",
  "getrandom 0.4.3",
  "hayro-interpret",
@@ -3420,10 +3423,9 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
  "base64 0.22.1",
- "ed25519-dalek",
  "embed-resource",
  "js-sys",
  "kurbo",
@@ -3448,6 +3450,7 @@ dependencies = [
  "reader-ops",
  "reader-plugin-gpu",
  "reader-plugins",
+ "reader-release",
  "reader-render-3d",
  "reader-rune-view",
  "reader-scan",
@@ -3712,6 +3715,20 @@ dependencies = [
  "reader-plugins",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "reader-release"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "flate2",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
