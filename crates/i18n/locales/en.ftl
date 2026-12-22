@@ -927,6 +927,11 @@ stamp-bates = Bates
 # Stamp's styles: a large faint text across the page, or a stamp at an edge.
 stamp-watermark = Watermark
 stamp-stamp = Stamp
+stamp-protective = Repeat across every page and save a copy as an image-only PDF
+stamp-protective-losses = In the copy, you can’t search text, follow links or fill in forms. Digital signatures are removed.
+stamp-protective-invalid = Enter one line of visible text, up to 100 characters.
+stamp-protective-failed = Couldn’t save the watermarked copy
+stamp-protective-preview-failed = Couldn’t preview the watermark. Try different text.
 # Page number formats, drawn on the pages: $n is the page's number, $pages how many there are.
 stamp-format-page = Page { $n }
 stamp-format-of = { $n } of { $pages }

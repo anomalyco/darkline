@@ -174,6 +174,46 @@ fn svg_and_pdf_artwork_place_as_vectors() {
 }
 
 #[test]
+fn protective_export_lightens_dark_pages_without_adding_margins() {
+    let d = tmp("protective-tall");
+    let base = d.join("tall.pdf");
+    let copy = d.join("copy.pdf");
+    let image = d.join("copy.png");
+    let pdf = pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 61 7000] /Resources <<>> /Contents 4 0 R >>".to_vec(),
+        stream_obj("", b"0.25098 g 0 0 61 7000 re f\n"),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 144] /Resources <<>> >>".to_vec(),
+    ]);
+    std::fs::write(&base, &pdf).unwrap();
+    ok(&["watermark", s(&base), "--protective", "-t", "COPY", "-o", s(&copy)]);
+    assert_eq!(std::fs::read(&base).unwrap(), pdf);
+    ok(&["render", s(&copy), "-p", "1", "--dpi", "144", "-o", s(&image)]);
+    let px = pixels(&image);
+    assert_eq!(px.len(), 122 * 14000);
+    assert!(px[122 * 10][0] < 100 && px[122 * 13990][0] < 100);
+    assert!(px[122 * 100..122 * 13900].iter().any(|p| p[0] > 90));
+    let light = d.join("light.png");
+    ok(&["render", s(&copy), "-p", "2", "--dpi", "144", "-o", s(&light)]);
+    assert!(pixels(&light).iter().any(|p| p[0] < 225));
+}
+
+#[test]
+fn protective_watermark_covers_a_narrow_receipt() {
+    let d = tmp("protective-receipt");
+    let base = d.join("receipt.pdf");
+    let copy = d.join("copy.pdf");
+    let image = d.join("copy.png");
+    ok(&["create", "-o", s(&base), "--size", "140x900"]);
+    ok(&["watermark", s(&base), "--protective", "-t", "COPY", "-o", s(&copy)]);
+    ok(&["render", s(&copy), "--dpi", "72", "-o", s(&image)]);
+    for band in pixels(&image).chunks(140 * 300) {
+        assert!(band.iter().any(|p| p[0] < 225));
+    }
+}
+
+#[test]
 fn invisible_text_spacing_and_stamp_positions() {
     let d = tmp("author-extras-text");
     let base = d.join("base.pdf");

@@ -2,9 +2,11 @@
 //! its alpha channel as a soft mask). The same pages go into an existing document's page tree in
 //! place ([`insert`], `Op::InsertImages`), so an incremental update appends just them.
 
-use crate::pdf::{Data, Dict, EditDoc, Obj, StreamObj};
+use super::{FontSpec, StandardFont, fonts, new_blank};
+use crate::pdf::{Data, Dict, EditDoc, Obj, Ref, StreamObj};
 use crate::util::invalid;
-use reader_core::Result;
+use reader_core::{Bitmap, CancelToken, Document, PixelRect, RenderRequest, Result, Size};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub struct ImageInput {
     pub name: String,
@@ -154,6 +156,10 @@ fn image_page(doc: &mut EditDoc, name: &str, bytes: &[u8], size: PageSize, paren
             (w, h, (w - dw) / 2.0, (h - dh) / 2.0, dw, dh)
         }
     };
+    Ok(place_image(doc, parent, im, [pw, ph], [x, y, dw, dh]))
+}
+
+fn place_image(doc: &mut EditDoc, parent: Ref, im: Ref, [pw, ph]: [f64; 2], [x, y, dw, dh]: [f64; 4]) -> Ref {
     let content = format!("q {} 0 0 {} {} {} cm /Im0 Do Q\n", fmt(dw), fmt(dh), fmt(x), fmt(y));
     let contents = super::stamp::new_stream(doc, content.as_bytes());
     let mut xo = Dict::new();
@@ -169,7 +175,7 @@ fn image_page(doc: &mut EditDoc, name: &str, bytes: &[u8], size: PageSize, paren
     page.set("Rotate", Obj::Int(0));
     page.set("Resources", Obj::Dict(res));
     page.set("Contents", contents);
-    Ok(doc.add(Obj::Dict(page)))
+    doc.add(Obj::Dict(page))
 }
 
 /// Pages made from `images` (`PageSize::Natural`), inserted before page `at` (0-based; the page
@@ -241,6 +247,163 @@ pub fn images_to_pdf(images: &[ImageInput], size: PageSize) -> Result<EditDoc> {
     new_document(images.len(), |doc, i, parent| image_page(doc, &images[i].name, &images[i].bytes, size, parent))
 }
 
+/// Reuse this seed for preview and export. A fixed seed still varies opacity by page and cell.
+pub fn protective_seed() -> u64 {
+    getrandom::u64().unwrap_or_default()
+}
+
+pub fn valid_protective_text(text: &str) -> bool {
+    text.chars().take(101).count() <= 100 && !text.trim().is_empty() && !text.chars().any(char::is_control)
+}
+
+/// Render every displayed page at 150 dpi into a fresh, image-only document.
+pub fn protective_watermark(doc: &Document, text: &str, seed: u64) -> Result<EditDoc> {
+    let mut export = ProtectiveExport::new(doc.clone(), text.to_owned(), seed)?;
+    loop {
+        if let Some(copy) = export.step()? {
+            return Ok(copy);
+        }
+    }
+}
+
+/// One page per step so a single-threaded viewer can yield between renders.
+pub struct ProtectiveExport {
+    doc: Document,
+    text: String,
+    seed: u64,
+    out: EditDoc,
+    parent: Ref,
+    pages: Vec<Ref>,
+    bytes: usize,
+}
+
+impl ProtectiveExport {
+    pub fn new(doc: Document, text: String, seed: u64) -> Result<Self> {
+        if doc.page_count() == 0 {
+            return Err(invalid("the document has no pages"));
+        }
+        let mut out = EditDoc::blank();
+        let parent = out.add(Obj::Null);
+        Ok(Self { doc, text, seed, out, parent, pages: Vec::new(), bytes: 0 })
+    }
+
+    /// Stop on error or when the completed document is returned.
+    pub fn step(&mut self) -> Result<Option<EditDoc>> {
+        let page = self.pages.len();
+        let b = protective_preview(&self.doc, page, 150.0 / 72.0, &self.text, self.seed)?;
+        let mut jpeg = Vec::new();
+        jpeg_encoder::Encoder::new(&mut jpeg, 90)
+            .encode(&b.data, b.width as u16, b.height as u16, jpeg_encoder::ColorType::Rgba)
+            .map_err(|e| invalid(format!("JPEG: {e}")))?;
+        self.bytes += jpeg.len();
+        if self.bytes > 512 << 20 {
+            return Err(invalid("the watermarked images exceed 512 MiB"));
+        }
+
+        // Pixel dimensions round up independently. Keep the original displayed page size.
+        let size = self.doc.page_size(page)?;
+        let (w, h) = (f64::from(size.w), f64::from(size.h));
+        let (im, _) = image_object(&mut self.out, "page.jpg", &jpeg)?;
+        self.pages.push(place_image(&mut self.out, self.parent, im, [w, h], [0.0, 0.0, w, h]));
+        if self.pages.len() < self.doc.page_count() {
+            return Ok(None);
+        }
+        let out = std::mem::replace(&mut self.out, EditDoc::blank());
+        Ok(Some(finish_document(out, self.parent, std::mem::take(&mut self.pages))))
+    }
+}
+
+/// Render one displayed page with a protective mark, before JPEG encoding.
+pub fn protective_preview(doc: &Document, page: usize, scale: f32, text: &str, seed: u64) -> Result<Bitmap> {
+    if !valid_protective_text(text) {
+        return Err(invalid("enter one line of visible watermark text, up to 100 characters"));
+    }
+    let request = RenderRequest::page(page, scale);
+    let mask = pattern(doc.page_size(page)?, &request, text.trim(), seed)?;
+    let mut b = doc.render(&request, &CancelToken::new())?;
+    if b.truncated || (b.width, b.height) != (mask.width, mask.height) {
+        return Err(invalid("could not render the complete page for watermarking"));
+    }
+    let mut changed = false;
+    for (dst, src) in b.data.as_chunks_mut::<4>().0.iter_mut().zip(mask.data.as_chunks::<4>().0) {
+        let a = u16::from(src[3]);
+        if a == 0 {
+            continue;
+        }
+        // Choose the more contrasting ink (white or dark grey) at each covered pixel.
+        let luma = 54 * u16::from(dst[0]) + 183 * u16::from(dst[1]) + 19 * u16::from(dst[2]);
+        let ink = if luma < 160 * 256 { 255 } else { 64 };
+        for c in &mut dst[..3] {
+            let value = ((u16::from(*c) * (255 - a) + ink * a + 127) / 255) as u8;
+            changed |= value != *c;
+            *c = value;
+        }
+    }
+    if !changed {
+        return Err(invalid("the watermark is not visible on this page"));
+    }
+    Ok(b)
+}
+
+// shortcut: the unblurred mask can cover QR codes; clear detected regions when Rust barcode detection is available.
+fn pattern(page_size: Size, request: &RenderRequest, text: &str, seed: u64) -> Result<Bitmap> {
+    let (width, height) = RenderRequest::full_pixels(page_size, request.scale);
+    // shortcut: full-page buffers limit renders to 16 MP; composite in tiles for larger pages.
+    let valid_size = request.scale > 0.0 && page_size.w > 0.0 && page_size.h > 0.0;
+    if !valid_size || !RenderRequest::fits(width, height) || width * height > 16_000_000 {
+        return Err(invalid("invalid watermark scale or page larger than 16 megapixels"));
+    }
+    // Lay out in points, not rounded pixels. Only the scratch PDF has a 14,400-point side limit.
+    let mut unit = 1.0_f32;
+    while page_size.w.max(page_size.h) / unit > 14_400.0 {
+        unit *= 2.0;
+    }
+    let (w, h) = (f64::from(page_size.w / unit), f64::from(page_size.h / unit));
+    let mut scratch = new_blank(1, [w.ceil().max(3.0), h.ceil().max(3.0)])?;
+    let id = scratch.page(0)?;
+    let font = FontSpec::Standard(StandardFont::Helvetica);
+    let advance = fonts::measure(&font, text, 1.0)?;
+    if !advance.is_finite() || advance <= 0.0 {
+        return Err(invalid("the watermark needs visible text"));
+    }
+    let (sin, cos) = 25.0_f64.to_radians().sin_cos();
+    // Fit whole rotated labels, including room for ascenders and descenders, in each cell.
+    let cell_w = advance * cos + 2.0;
+    let cell_h = advance * sin + 2.0;
+    let size = (w * 28.0 / 1240.0).min(w / cell_w).min(h / (3.0 * cell_h));
+    let columns = (w / (size * cell_w)).floor().clamp(1.0, 20.0) as usize;
+    let rows = (h / (size * cell_h)).floor().clamp(3.0, 10.0) as usize;
+    let half = advance * size / 2.0;
+    for row in 0..rows {
+        let y = (row as f64 + 0.5) * h / rows as f64;
+        for column in 0..columns {
+            let mut hash = DefaultHasher::new();
+            (seed, request.page, row * columns + column).hash(&mut hash);
+            let sample = hash.finish() as u32;
+            let x = (column as f64 + 0.5) * w / columns as f64;
+            let place = fonts::LinePlace {
+                origin: [x - half * cos + size * 0.25 * sin, y + half * sin + size * 0.25 * cos],
+                rotate: 25.0,
+                color: [0.0; 3],
+                opacity: 0.40 + 0.32 * f64::from(sample) / f64::from(u32::MAX),
+                under: false,
+                invisible: false,
+                letter_spacing: 0.0,
+                ocg: None,
+            };
+            fonts::draw_line(&mut scratch, id, &font, text, size, &place)?;
+        }
+    }
+    let overlay = Document::from_bytes(scratch.to_bytes(&Default::default())?, None)?;
+    let mut req = RenderRequest::page(0, request.scale * unit).region(PixelRect::new(0, 0, width, height));
+    req.background = [0; 4];
+    let mask = overlay.render(&req, &CancelToken::new())?;
+    if mask.truncated {
+        return Err(invalid("could not render the complete watermark"));
+    }
+    Ok(mask)
+}
+
 /// A new document of `n` pages made by `make(doc, i, parent)`.
 pub(crate) fn new_document(n: usize, mut make: impl FnMut(&mut EditDoc, usize, crate::pdf::Ref) -> Result<crate::pdf::Ref>) -> Result<EditDoc> {
     let mut doc = EditDoc::blank();
@@ -249,9 +412,13 @@ pub(crate) fn new_document(n: usize, mut make: impl FnMut(&mut EditDoc, usize, c
     for i in 0..n {
         refs.push(make(&mut doc, i, pages_id)?);
     }
+    Ok(finish_document(doc, pages_id, refs))
+}
+
+fn finish_document(mut doc: EditDoc, pages_id: Ref, refs: Vec<Ref>) -> EditDoc {
     // Its pages, for operations that name them (a scan's text layer) before it's ever saved.
-    doc.st.base_pages = Some(refs.clone());
-    let kids: Vec<Obj> = refs.into_iter().map(Obj::Ref).collect();
+    let kids: Vec<Obj> = refs.iter().copied().map(Obj::Ref).collect();
+    doc.st.base_pages = Some(refs);
     let mut pages = Dict::new();
     pages.set("Type", Obj::name(b"Pages"));
     pages.set("Count", Obj::Int(kids.len() as i64));
@@ -263,7 +430,7 @@ pub(crate) fn new_document(n: usize, mut make: impl FnMut(&mut EditDoc, usize, c
     let root = doc.add(Obj::Dict(cat));
     doc.st.root = Some(root);
     doc.freeze_initial();
-    Ok(doc)
+    doc
 }
 
 pub(crate) fn fmt(v: f64) -> String {

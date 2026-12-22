@@ -109,7 +109,7 @@ pub(crate) fn target(w: &WriteOpts, name: &str, all: &[String], many: bool) -> R
     }
     let out = w.output.clone().ok_or_else(|| Fail::usage("say where to write: -o OUT.pdf (or -o - for stdout, or --in-place)"))?;
     if many && !out.contains("{stem}") {
-        return Err(Fail::usage("several inputs need {stem} in -o (e.g. -o 'out/{stem}.pdf') or --in-place"));
+        return Err(Fail::usage("several inputs need {stem} in -o (e.g. -o 'out/{stem}.pdf')"));
     }
     let out = out.replace("{stem}", &stem(name));
     check_not_input(&out, all)?;

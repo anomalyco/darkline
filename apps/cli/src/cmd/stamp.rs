@@ -139,6 +139,14 @@ pub struct StampArgs {
     /// (default 0.5).
     #[arg(long)]
     pub scale: Option<f64>,
+    /// Repeat literal text (up to 100 characters) across every page of a new image-only PDF.
+    #[arg(long, requires = "output", conflicts_with_all = [
+        "in_place", "incremental", "diagonal", "annotation", "standard", "word", "image",
+        "keep_background", "name", "date", "border", "width", "at", "invisible", "letter_spacing",
+        "layer", "position", "size", "font", "font_file", "font_index", "color", "opacity",
+        "rotate", "margin", "offset", "under", "pages", "watermark_image", "scale"
+    ])]
+    pub protective: bool,
     /// A stamp annotation (movable in any reader, its words as outlines) instead of text in the page.
     #[arg(long)]
     pub annotation: bool,
@@ -207,7 +215,18 @@ pub fn stamp(a: &StampArgs, g: &Global) -> Result<(), Fail> {
     if a.annotation || a.standard.is_some() || a.image.is_some() {
         return stamp_annotation(a, g);
     }
-    let text = a.text.clone().unwrap_or_default();
+    let text = a.text.as_deref().unwrap_or_default();
+    if a.protective {
+        return edit_each("stamp", &a.files, g, |_, doc| {
+            // The new image-only document has no source from which edit_each can retain encryption.
+            let encrypt = reader_ops::pdf::crypt::kept(doc.source(0)).map_err(Fail::from)?;
+            let source = doc.engine_document(0).map_err(Fail::from)?;
+            *doc = edit::protective_watermark(&source, text, edit::protective_seed()).map_err(Fail::from)?;
+            let options = edit::SaveOptions { encrypt, no_overwrite: true, ..Default::default() };
+            let warning = "Image-only copy: no searchable text, active links, fillable forms or digital signatures.";
+            Ok((options, serde_json::json!({"protective": true}), vec![warning.into()]))
+        });
+    }
     let mut spec = if a.diagonal { a.look.spec(Anchor::Center, 72.0, "gray", 0.25, 45.0)? } else { a.look.spec(Anchor::Center, 36.0, "red", 0.5, 0.0)? };
     // Without --annotation, --at places the text itself (it used to be read for annotations only).
     spec.origin = a.at.as_deref().map(at_point).transpose()?;
@@ -216,7 +235,7 @@ pub fn stamp(a: &StampArgs, g: &Global) -> Result<(), Fail> {
     edit_each("stamp", &a.files, g, |input, doc| {
         let n = doc.page_count();
         let pages = parse_pages(&a.look.pages, n, false)?;
-        let items = edit::stamp_labels(&text, &pages, n, &crate::cmd::edit::stem(&input.name));
+        let items = edit::stamp_labels(text, &pages, n, &crate::cmd::edit::stem(&input.name));
         let mut spec = spec.clone();
         spec.ocg = a.layer.as_deref().map(|l| edit::layers::find_layer(doc, l).map_err(Fail::from)).transpose()?;
         let boxes = match doc.apply(edit::Op::Stamp { items: items.clone(), spec: spec.clone() }).map_err(Fail::from)? {

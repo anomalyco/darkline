@@ -134,17 +134,20 @@ pub mod view {
         s.tabs.iter().any(|t| t.edit.dirty())
     }
 
-    /// The page's news, what leaving it would lose, and the reload Update now is waiting to do.
-    pub fn poll(s: &mut App, _: &mut Tx) -> bool {
-        let changed = super::refresh();
-        s.updates.load_dismissed();
-        let writing = crate::files::writing() || crate::store::writing();
-        let unsaved = any_unsaved(s) || crate::drive::has_unsaved();
-        let dirty = unsaved || writing;
+    pub(crate) fn set_dirty(s: &mut App, dirty: bool) {
         if dirty != s.updates.dirty {
             s.updates.dirty = dirty;
             pwa::call("setDirty", &[dirty.into()]);
         }
+    }
+
+    /// The page's news, what leaving it would lose, and the reload Update now is waiting to do.
+    pub fn poll(s: &mut App, _: &mut Tx) -> bool {
+        let changed = super::refresh();
+        s.updates.load_dismissed();
+        let writing = crate::edit::stamps::saving(s) || crate::files::writing() || crate::store::writing();
+        let unsaved = any_unsaved(s) || crate::drive::has_unsaved();
+        set_dirty(s, unsaved || writing);
         if s.updates.reload && !writing {
             // The page reloads; if it can't now (a newer build began downloading meanwhile), Update
             // now is there again once that one is ready. Recheck unsaved changes right before
