@@ -270,6 +270,7 @@ reset-to-default = 回復預設值
 page-layout = 頁面版面
 pages-per-row = 每列頁數
 pages-per-row-auto = 自動
+page-by-page = 逐頁
 colour = 顏色
 colour-yellow = 黃色
 colour-green = 綠色

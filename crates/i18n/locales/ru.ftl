@@ -307,6 +307,7 @@ reset-to-default = Вернуть по умолчанию
 page-layout = Макет страницы
 pages-per-row = Страниц в ряд
 pages-per-row-auto = Авто
+page-by-page = Постранично
 colour = Цвет
 colour-yellow = Жёлтый
 colour-green = Зелёный

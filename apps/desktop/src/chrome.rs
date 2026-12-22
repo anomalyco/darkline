@@ -721,7 +721,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         if reading {
             trail = trail.child(crate::reading::view::aa_button(s, tk));
         } else {
-        trail = trail.min_w(crate::tools::trail_w(s, tk)).children(crate::edit::markup::width_button(s, tk)).child(crate::arrange::button(s, tk));
+        trail = trail.min_w(crate::tools::trail_w(s, tk)).children(crate::edit::markup::width_button(s, tk)).child(crate::arrange::paged_button(s, tk)).child(crate::arrange::button(s, tk));
         if !narrow {
             trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(tk).key("zoom-out").preserve_focus_on_press(true));
         }

@@ -638,7 +638,9 @@ fn show_tab(s: &mut App, i: usize) {
 
 /// A screen of the page view, or of reading mode's column.
 fn screen(s: &mut App, tx: &mut Tx, down: bool) {
-    if crate::reading::active(s) {
+    if crate::arrange::paged(s) {
+        crate::arrange::turn(s, down);
+    } else if crate::reading::active(s) {
         tx.scroll_page("reading", if down { 1 } else { -1 });
     } else {
         let h = s.viewport[1] - 40.0;
@@ -664,6 +666,9 @@ fn by_page(s: &mut App, next: bool) {
     let reading = crate::reading::active(s);
     let now = if reading { crate::reading::current_page(s).unwrap_or(0) } else { tab.view.current_page(viewport) };
     let n = tab.view.layout.len();
+    if !reading && crate::arrange::paged(s) {
+        return crate::arrange::turn(s, next);
+    }
     let to = if next { (now + 1).min(n.saturating_sub(1)) } else { now.saturating_sub(1) };
     if reading { crate::reading::go(s, to, None) } else { s.go_to_page(to, None) }
 }
@@ -986,10 +991,10 @@ fn table() -> Vec<Command> {
         // while held, so it pages when let go), Home and End to the ends; ⌘↑ and ⌘↓ on macOS
         // (Safari, Finder).
         key(Document, msg::SCROLL_UP, same("up"), |s, _| {
-            s.scroll_by(0.0, -LINE);
+            if crate::arrange::paged(s) { crate::arrange::turn(s, false) } else { s.scroll_by(0.0, -LINE); }
         }).when(on_pages),
         key(Document, msg::SCROLL_DOWN, same("down"), |s, _| {
-            s.scroll_by(0.0, LINE);
+            if crate::arrange::paged(s) { crate::arrange::turn(s, true) } else { s.scroll_by(0.0, LINE); }
         }).when(on_pages),
         key(Document, msg::SCROLL_LEFT, same("left"), |s, _| {
             s.scroll_by(-LINE, 0.0);

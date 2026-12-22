@@ -311,6 +311,7 @@ reset-to-default = Ripristina predefiniti
 page-layout = Layout pagina
 pages-per-row = Pagine per riga
 pages-per-row-auto = Automatico
+page-by-page = Pagina per pagina
 colour = Colore
 colour-yellow = Giallo
 colour-green = Verde

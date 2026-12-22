@@ -281,6 +281,7 @@ reset-to-default = डिफ़ॉल्ट पर रीसेट करें
 page-layout = पृष्ठ लेआउट
 pages-per-row = प्रति पंक्ति पृष्ठ
 pages-per-row-auto = स्वचालित
+page-by-page = पृष्ठ दर पृष्ठ
 colour = रंग
 colour-yellow = पीला
 colour-green = हरा

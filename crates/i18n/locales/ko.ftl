@@ -270,6 +270,7 @@ reset-to-default = 기본값으로 복원
 page-layout = 페이지 레이아웃
 pages-per-row = 줄당 페이지 수
 pages-per-row-auto = 자동
+page-by-page = 한 페이지씩
 colour = 색상
 colour-yellow = 노란색
 colour-green = 초록색

@@ -270,6 +270,7 @@ reset-to-default = 恢复默认
 page-layout = 页面布局
 pages-per-row = 每行页面数
 pages-per-row-auto = 自动
+page-by-page = 逐页
 colour = 颜色
 colour-yellow = 黄色
 colour-green = 绿色

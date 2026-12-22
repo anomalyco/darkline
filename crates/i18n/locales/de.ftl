@@ -299,6 +299,7 @@ reset-to-default = Auf Standard zurücksetzen
 page-layout = Seitenlayout
 pages-per-row = Seiten pro Zeile
 pages-per-row-auto = Automatisch
+page-by-page = Seite für Seite
 colour = Farbe
 colour-yellow = Gelb
 colour-green = Grün

@@ -270,6 +270,7 @@ reset-to-default = Atur ulang ke default
 page-layout = Tata letak halaman
 pages-per-row = Halaman per baris
 pages-per-row-auto = Otomatis
+page-by-page = Halaman per halaman
 colour = Warna
 colour-yellow = Kuning
 colour-green = Hijau

@@ -918,6 +918,9 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     // (`View::notch`; under Reduce Motion they land at once); a trackpad's gestures go as
     // `Tab::wheel` has them; a mouse wheel stops at the ends.
     let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
+    if crate::arrange::paged_wheel(s, e.precise && !e.notch, -dy) {
+        return true;
+    }
     let moved = if View::glides(&e) {
         tx.wake_after(std::time::Duration::ZERO);
         s.notch(-dx, -dy, tx.clock())
@@ -1061,7 +1064,11 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     // springs back on the render thread (`Tab::wheel`).
     world = world.size(l.width, (l.height - v.origin_y).max(1.0)).live_offset(v.offset.smooth(crate::tab::RETURN)).live_scale(&v.scale);
     let height = if focused { app.viewport[1] } else { v.viewport[1] };
-    let vis = l.range(v.scroll[1] - 1.0, v.scroll[1] + height / v.pinch.min(1.0) + 1.0);
+    let mut vis = l.range(v.scroll[1] - 1.0, v.scroll[1] + height / v.pinch.min(1.0) + 1.0);
+    // Page by page: that page alone, not the end of the one before it or the next one's top.
+    if let Some(p) = crate::arrange::paged_page(tab, [v.viewport[0], height]) {
+        vis = p..p + 1;
+    }
     if l.arrange.grid() {
         world = world.children(vis.clone().filter_map(|i| grid_selection(tab, v, i, k)));
     }

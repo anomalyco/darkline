@@ -284,6 +284,7 @@ reset-to-default = Varsayılana Sıfırla
 page-layout = Sayfa Düzeni
 pages-per-row = Satır başına sayfa
 pages-per-row-auto = Otomatik
+page-by-page = Sayfa sayfa
 colour = Renk
 colour-yellow = Sarı
 colour-green = Yeşil

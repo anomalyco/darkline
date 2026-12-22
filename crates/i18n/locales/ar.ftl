@@ -328,6 +328,7 @@ reset-to-default = إعادة تعيين إلى الافتراضي
 page-layout = تخطيط الصفحة
 pages-per-row = عدد الصفحات في الصف
 pages-per-row-auto = تلقائي
+page-by-page = صفحة بصفحة
 colour = اللون
 colour-yellow = أصفر
 colour-green = أخضر

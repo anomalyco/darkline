@@ -574,6 +574,8 @@ page-layout = Page layout
 pages-per-row = Pages per row
 # First option in the pages per row control: zooming out switches to more pages per row automatically.
 pages-per-row-auto = Auto
+# Tooltip of the toolbar button beside Page layout: one page on screen at a time, a scroll turns to the next, as slides.
+page-by-page = Page by page
 ## Markup mode: its row of annotation tools (each a tooltip; short), colours and notes.
 
 # Tooltip of the colour swatch, and its popover's name.

@@ -270,6 +270,7 @@ reset-to-default = デフォルトに戻す
 page-layout = ページレイアウト
 pages-per-row = 1行あたりのページ数
 pages-per-row-auto = 自動
+page-by-page = 1ページずつ
 colour = カラー
 colour-yellow = イエロー
 colour-green = グリーン

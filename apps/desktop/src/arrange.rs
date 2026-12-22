@@ -8,6 +8,7 @@ use reader_i18n::t;
 use crate::app::App;
 use crate::layout::Arrange;
 use crate::tab::{Fit, Place};
+use rune::time::Instant;
 use rune::{El, Icon, Tx, col, el, row, text};
 use rune_kit::{Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl};
 
@@ -19,10 +20,89 @@ pub static GRID: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="2.5" y="1.5" width="4.5" height="6" rx="0.75" fill="none" stroke="currentColor"/><rect x="9" y="1.5" width="4.5" height="6" rx="0.75" fill="none" stroke="currentColor"/><rect x="2.5" y="8.5" width="4.5" height="6" rx="0.75" fill="none" stroke="currentColor"/><rect x="9" y="8.5" width="4.5" height="6" rx="0.75" fill="none" stroke="currentColor"/>"#,
 };
+/// Page by page: one page, with the next under it.
+pub static PAGED: Icon = Icon { name: "page-paged", view: 16.0, body: r#"<rect x="3.5" y="1.5" width="9" height="10" rx="1" fill="none" stroke="currentColor"/><path d="M3.5 14.5H12.5" fill="none" stroke="currentColor"/>"# };
 /// Page 1 on its own on the right, as a book's cover.
 pub static COVER: Icon = Icon { name: "page-cover", view: 16.0, body: r#"<rect x="8.5" y="3.5" width="6" height="9" rx="1" fill="none" stroke="currentColor"/><path d="M1.5 3.5H7.5M1.5 12.5H7.5" fill="none" stroke="currentColor" stroke-dasharray="1.5 1.5"/>"# };
 /// Two pages read from the right.
 pub static R2L: Icon = Icon { name: "page-r2l", view: 16.0, body: r#"<rect x="1.5" y="6.5" width="6" height="8" rx="1" fill="none" stroke="currentColor"/><rect x="8.5" y="6.5" width="6" height="8" rx="1" fill="none" stroke="currentColor"/><path d="M12.5 3H3.5M5.5 1L3.5 3L5.5 5" fill="none" stroke="currentColor" stroke-linejoin="round"/>"# };
+
+/// Page by page, as a slideshow: one page fitted in the view, the rest hidden, and a scroll turns
+/// to the next or the one before it instead of moving the pages.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Paged {
+    /// The page shown, while it's in view (the scroll can't reach the last page's top when it's
+    /// shorter than the view); otherwise the view's current page is.
+    page: Option<usize>,
+    /// A trackpad's scroll so far towards a turn (infinite once it turned), and when it came.
+    wheel: f32,
+    wheel_at: Option<Instant>,
+}
+
+pub fn paged(s: &App) -> bool {
+    s.tab().is_some_and(|t| t.paged.is_some())
+}
+
+/// The page page by page shows, if it's on.
+pub fn paged_page(tab: &crate::tab::Tab, viewport: [f32; 2]) -> Option<usize> {
+    let p = tab.paged?;
+    let v = &tab.view;
+    Some(p.page.filter(|&i| v.layout.range(v.scroll[1], v.scroll[1] + viewport[1]).contains(&i)).unwrap_or_else(|| v.current_page(viewport)))
+}
+
+/// The toolbar's button: page by page on (one page per row, locked, fitted) or off (as it was).
+pub fn toggle_paged(s: &mut App) {
+    let viewport = s.viewport;
+    let Some(tab) = s.tab_mut().filter(|t| !t.view.layout.is_empty()) else { return };
+    let page = tab.view.current_page(viewport);
+    if tab.paged.take().is_some() {
+        s.mark_dirty();
+        return;
+    }
+    tab.paged = Some(Paged::default());
+    (tab.view.zoomed_from, tab.view.per_row_locked) = (None, true);
+    show(s, page);
+}
+
+/// Page by page: the next page or the one before it.
+pub fn turn(s: &mut App, next: bool) {
+    let Some(tab) = s.tab() else { return };
+    let (Some(now), n) = (paged_page(tab, s.viewport), tab.view.layout.len()) else { return };
+    show(s, if next { (now + 1).min(n.saturating_sub(1)) } else { now.saturating_sub(1) });
+}
+
+/// `page` alone, fitted: pages of other sizes (a cover, a fold-out) each fill the view.
+fn show(s: &mut App, page: usize) {
+    to(s, 1, 0.0, Fit::Page, None, Some(page), None);
+    if let Some(t) = s.tab_mut() {
+        // A turn is a cut, as a slide's: no pages gliding to the new fit.
+        t.view.flips.clear();
+        // Nor a wheel's glide from before the button carrying on under it.
+        t.view.stop_notch();
+        if let Some(p) = &mut t.paged {
+            p.page = Some(page);
+        }
+    }
+}
+
+/// Page by page, a scroll (`d`, content points, down positive) turns the page: a mouse wheel's
+/// notch one page, a trackpad's swipe one once it has gone 40 points, then no more until it
+/// rests for 250 ms (its momentum would run through several). False when it's off.
+pub fn paged_wheel(s: &mut App, precise: bool, d: f32) -> bool {
+    let Some(p) = s.tab_mut().and_then(|t| t.paged.as_mut()) else { return false };
+    let now = Instant::now();
+    if p.wheel_at.is_none_or(|at| now.saturating_duration_since(at).as_millis() > 250) {
+        p.wheel = 0.0;
+    }
+    p.wheel += d;
+    p.wheel_at = Some(now);
+    if d == 0.0 || (precise && !(p.wheel.is_finite() && p.wheel.abs() >= 40.0)) {
+        return true;
+    }
+    p.wheel = f32::INFINITY;
+    turn(s, d > 0.0);
+    true
+}
 
 /// The active tab's pages per row (1 without a document).
 pub fn per_row(s: &App) -> u8 {
@@ -49,6 +129,7 @@ fn nearest(n: u8, scale: f32) -> u8 {
 /// fits the spread. Locking the count already shown moves nothing.
 pub fn set(s: &mut App, n: u8) {
     let Some(tab) = s.tab_mut() else { return };
+    tab.paged = None;
     if tab.view.layout.is_empty() || (tab.view.layout.arrange.per_row == n && tab.view.per_row_locked) {
         return;
     }
@@ -74,6 +155,7 @@ pub fn set(s: &mut App, n: u8) {
 pub fn set_auto(s: &mut App) {
     let viewport = s.viewport;
     let Some(tab) = s.tab_mut() else { return };
+    tab.paged = None;
     if tab.view.layout.is_empty() || !tab.view.per_row_locked {
         return;
     }
@@ -353,6 +435,19 @@ fn popover(s: &App, k: &Kit) -> Popover {
 
 pub fn button(s: &App, k: &Kit) -> El {
     popover(s, k).build(k, &mut Vec::new())
+}
+
+/// Page by page's button, beside Page Layout.
+pub fn paged_button(s: &App, k: &Kit) -> El {
+    IconButton::new(&PAGED)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .help(t::page_by_page())
+        .pressed(paged(s))
+        .on_press(toggle_paged)
+        .build(k)
+        .key("page-by-page")
+        .preserve_focus_on_press(true)
 }
 
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
