@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "embed-resource",
  "js-sys",
@@ -3528,6 +3528,7 @@ dependencies = [
  "serde_json",
  "tear-host",
  "tear-pbt",
+ "zip",
 ]
 
 [[package]]
