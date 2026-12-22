@@ -33,11 +33,11 @@ retry_hdiutil() {
 }
 
 # Read-write first, to mark the volume as having a custom icon, then compressed.
-retry_hdiutil create -quiet -fs HFS+ -format UDRW -volname "$NAME" -srcfolder "$stage" "$work/rw.dmg"
+retry_hdiutil create -quiet -ov -fs HFS+ -format UDRW -volname "$NAME" -srcfolder "$stage" "$work/rw.dmg"
 retry_hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$work/mnt" "$work/rw.dmg"
 SetFile -a C "$work/mnt"
 rm -rf "$work/mnt/.fseventsd"
 sync
 retry_hdiutil detach -quiet "$work/mnt" || hdiutil detach -quiet -force "$work/mnt"
 rm -f "$dmg"
-retry_hdiutil convert -quiet "$work/rw.dmg" -format UDZO -o "$dmg"
+retry_hdiutil convert -quiet -ov "$work/rw.dmg" -format UDZO -o "$dmg"

@@ -163,7 +163,7 @@ jobs:
   build-windows-arm64:
     name: Build Windows arm64
     needs: plan
-    runs-on: blacksmith-32vcpu-windows-2025
+    runs-on: windows-11-arm
     timeout-minutes: 120
     env:
       READER_VERSION: ${{ needs.plan.outputs.release-version }}
@@ -435,7 +435,7 @@ jobs:
       - name: Publish to Anomaly Release service and mirror to GitHub Releases
         if: needs.plan.outputs.channel != 'check'
         env:
-          RELEASE_PARALLEL: "8"
+          CHANNEL: ${{ needs.plan.outputs.channel }}
           GH_TOKEN: ${{ github.token }}
         run: |
           # Publish desktop and CLI to Anomaly's release service in parallel while uploading the
@@ -446,7 +446,7 @@ jobs:
           bash .github/release/release-service.sh publish cli "$RUNNER_TEMP/dist" "$NOTES_URL" &
           pid_cli=$!
           pid_gh=""
-          if [ "${{ needs.plan.outputs.channel }}" = "stable" ]; then
+          if [ "$CHANNEL" = stable ]; then
             PUBLISH_DRAFT_ONLY=1 bash .github/release/publish-github-release.sh "$RUNNER_TEMP/dist" &
             pid_gh=$!
           fi
@@ -457,7 +457,7 @@ jobs:
             wait "$pid_gh" || rc=$?
           fi
           [ "$rc" = 0 ] || exit "$rc"
-          if [ "${{ needs.plan.outputs.channel }}" = "stable" ]; then
+          if [ "$CHANNEL" = stable ]; then
             PUBLISH_FINALIZE_ONLY=1 bash .github/release/publish-github-release.sh "$RUNNER_TEMP/dist"
           fi
       - name: Verify tagging on check run

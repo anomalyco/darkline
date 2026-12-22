@@ -66,20 +66,26 @@ jobs:
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
           echo "artifact-name=$artifact_name" >> "$GITHUB_OUTPUT"
           # Security (#1842): only reuse artifacts produced by a completed successful push run of
-          # deploy.yml on the protected dev branch — never PRs, forks, or shared actions/cache.
-          artifact_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=dev&event=push&status=success&per_page=20" \
-            --jq '.workflow_runs[].id' | while read -r run_id; do
-              id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=10" \
-                --jq --arg name "$artifact_name" '.artifacts[] | select(.name == $name and .expired == false) | .id' | head -n 1)
-              if [ -n "$id" ]; then
-                echo "$id"
-                break
-              fi
-            done)
+          # deploy.yml on the protected dev branch of this repository — never PRs, forks, other
+          # branches, workflow_dispatch or shared actions/cache. Any lookup failure rebuilds.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=dev&event=push&status=success&per_page=20" \
+            --jq ".workflow_runs[] | select(.head_branch == \"dev\" and .event == \"push\" and .conclusion == \"success\" and .head_repository.full_name == \"$GITHUB_REPOSITORY\") | .id") || runs=""
+          artifact_id=""
+          artifact_run=""
+          for run_id in $runs; do
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" \
+              --jq ".artifacts[] | select(.name == \"$artifact_name\" and .expired == false) | .id" | head -n 1) || id=""
+            if [ -n "$id" ]; then
+              artifact_id=$id
+              artifact_run=$run_id
+              break
+            fi
+          done
           if [ -n "$artifact_id" ]; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
             echo "artifact-id=$artifact_id" >> "$GITHUB_OUTPUT"
-            echo "Reusing verified dev web-app artifact $artifact_name (id=$artifact_id)."
+            echo "artifact-run=$artifact_run" >> "$GITHUB_OUTPUT"
+            echo "Reusing verified dev web-app artifact $artifact_name (id=$artifact_id, run=$artifact_run)."
           else
             echo "hit=false" >> "$GITHUB_OUTPUT"
             echo "No matching dev web-app artifact $artifact_name; building fresh."
@@ -89,6 +95,9 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ steps.reuse.outputs.artifact-id }}
+          run-id: ${{ steps.reuse.outputs.artifact-run }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
           path: ${{ runner.temp }}/reused-web
       - name: Install Linux build dependencies
         if: steps.reuse.outputs.hit != 'true'
