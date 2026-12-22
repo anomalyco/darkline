@@ -7,7 +7,12 @@
 //! 1-bit soft mask drawn many times, its mask decoded for every draw (issue16263.pdf, #468: a
 //! slide's 40 arrows took 0.9 s), which must still draw each mask at its own size.
 
+use reader_core::display::Sink;
+use reader_core::display::vello_cpu::kurbo::{Affine, BezPath, Rect, Stroke};
+use reader_core::display::vello_cpu::peniko::{BlendMode, Fill, ImageQuality};
+use reader_core::display::vello_cpu::{ImageSource, PaintType, Pixmap, Tint};
 use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
+use std::sync::Arc;
 
 fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -302,6 +307,63 @@ fn image_reduction_preserves_fine_rules_at_fractional_origins_and_extents() {
     }
 }
 
+/// The image paints a display list sets: each pixmap with the quality it's sampled at.
+#[derive(Default)]
+struct Images(Vec<(ImageQuality, Arc<Pixmap>)>);
+
+impl Sink for Images {
+    fn set_paint(&mut self, p: &PaintType) {
+        if let PaintType::Image(i) = p
+            && let ImageSource::Pixmap(pixmap) = &i.image
+        {
+            self.0.push((i.sampler.quality, pixmap.clone()));
+        }
+    }
+    fn set_transform(&mut self, _: Affine) {}
+    fn set_fill_rule(&mut self, _: Fill) {}
+    fn set_paint_transform(&mut self, _: Affine) {}
+    fn set_stroke(&mut self, _: &Stroke) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+    fn set_tint(&mut self, _: Option<Tint>) {}
+    fn set_aliasing_threshold(&mut self, _: Option<u8>) {}
+    fn reset_state(&mut self) {}
+    fn fill_path(&mut self, _: &BezPath) {}
+    fn stroke_path(&mut self, _: &BezPath) {}
+    fn fill_rect(&mut self, _: &Rect) {}
+    fn push_clip_path(&mut self, _: &BezPath) {}
+    fn push_clip_rect(&mut self, _: &Rect) {}
+    fn pop_clip(&mut self) {}
+    fn push_layer(&mut self, _: Option<&BezPath>, _: Option<BlendMode>, _: Option<f32>) {}
+    fn pop_layer(&mut self) {}
+}
+
+// #505: with a soft mask the same reduction was resized to whole pixels and then filtered again
+// where it was drawn, spreading the rule over two columns. It goes on the device grid as the
+// opaque image does, drawn 1:1 from premultiplied pixels that never exceed their alpha.
+#[test]
+fn a_soft_masked_image_reduction_stays_sharp_and_premultiplied() {
+    let mut data = vec![255; 128 * 32 * 3];
+    for row in data.as_chunks_mut::<{ 128 * 3 }>().0 {
+        row[63 * 3..64 * 3].fill(0);
+    }
+    // White fading in over the left quarter, opaque at the rule.
+    let alpha: Vec<u8> = (0..128 * 32).map(|i| (i % 128 * 8).min(255) as u8).collect();
+    let image = stream("/Type /XObject /Subtype /Image /Width 128 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Interpolate true /SMask 6 0 R", &data);
+    let mask = stream("/Type /XObject /Subtype /Image /Width 128 /Height 32 /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate true", &alpha);
+    let doc = Document::from_bytes(page("/XObject << /Im 5 0 R >>", "32 0 0 8 0.5 40 cm /Im Do", vec![image, mask]), None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let ink = 255 - px(&b, 16, 44)[0];
+    assert!(ink >= 50, "rule under a soft mask: {ink}");
+
+    let mut images = Images::default();
+    doc.display_list(0, 1.0, Default::default()).unwrap().replay(&mut images, None);
+    let [(quality, pixmap)] = &images.0[..] else { panic!("{} image paints", images.0.len()) };
+    assert_eq!(*quality, ImageQuality::Low, "drawn 1:1");
+    let pixels = pixmap.data_as_u8_slice().as_chunks::<4>().0;
+    assert!(pixels.iter().all(|&[r, g, b, a]| r <= a && g <= a && b <= a), "colour above alpha");
+    assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255), "no partial alpha");
+}
+
 #[test]
 fn image_reduction_handles_bilevel_cmyk_and_masked_edges() {
     let image = |dict: &str, data: &[u8]| stream(&format!("/Type /XObject /Subtype /Image /Width 32 /Height 32 {dict}"), data);
@@ -329,4 +391,131 @@ fn image_reduction_handles_bilevel_cmyk_and_masked_edges() {
     }
     assert_eq!(px(&b, 100, 50), [0; 3]);
     assert_eq!(px(&b, 100, 90), [255; 3]);
+}
+
+#[test]
+fn a_translated_luminosity_mask_keeps_its_background_outside_the_group() {
+    let mask = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 30 40] /Matrix [1 0 0 1 10 0] /Group << /S /Transparency /CS /DeviceGray >> /Resources << >>",
+        b"1 g 0 0 30 40 re f",
+    );
+    let b = render(page(
+        "/ExtGState << /M << /SMask << /S /Luminosity /BC [0.25] /G 5 0 R >> >> >>",
+        "q 1 0 0 1 70 60 cm /M gs 0 0 100 100 re W n 1 0 0 rg 0 0 100 100 re f Q",
+        vec![mask],
+    ));
+    assert!(near(px(&b, 90, 80), RED));
+    assert!(near(px(&b, 75, 80), [255, 191, 191]));
+    assert!(near(px(&b, 130, 80), [255, 191, 191]));
+    assert_eq!(px(&b, 65, 80), [255; 3]);
+}
+
+#[test]
+fn a_subpixel_stencil_keeps_phase_holes_and_the_backdrop() {
+    // Period 3/4 px; the hole leaves the first and last quarters of each
+    // period painted. Three adjacent pixels see 9/16, 6/16, 9/16 red.
+    let pattern = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 2 /BBox [0 0 4 4] /XStep 4 /YStep 4 /Matrix [0.1875 0 0 0.125 0 0] /Resources << >>",
+        b"0 0 4 4 re 1 0 2 4 re f*",
+    );
+    let b = render(page(
+        "/ColorSpace << /C [/Pattern /DeviceRGB] >> /Pattern << /P 5 0 R >>",
+        "0 0 1 rg 0 0 200 160 re f /C cs 1 0 0 /P scn 0 0 200 160 re 60 40 80 80 re f*",
+        vec![pattern],
+    ));
+    assert!(near(px(&b, 0, 80), [143, 0, 112]));
+    assert!(near(px(&b, 1, 80), [96, 0, 159]));
+    assert!(near(px(&b, 2, 80), [143, 0, 112]));
+    assert_eq!(px(&b, 80, 80), [0, 0, 255]);
+}
+
+#[test]
+fn isolated_reuse_separates_inherited_ink_and_composites_each_placement() {
+    let tile = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency /I true >> /Resources << >>",
+        b"0 0 20 20 re f",
+    );
+    let b = render(page(
+        "/XObject << /F 5 0 R >> /ExtGState << /D << /BM /Difference >> >>",
+        "1 g 0 0 200 160 re f 1 0 0 rg /F Do 1 0 0 1 30 0 cm /F Do 1 0 0 1 30 0 cm q /D gs /F Do Q \
+         1 0 0 1 30 0 cm 0 0 1 rg /F Do 1 0 0 1 30 0 cm 1 0 0 rg 0 0 10 20 re W n /F Do",
+        vec![tile],
+    ));
+    assert!(near(px(&b, 40, 10), RED));
+    assert!(near(px(&b, 70, 10), [0, 255, 255]));
+    assert!(near(px(&b, 100, 10), [0, 0, 255]));
+    assert!(near(px(&b, 125, 10), RED));
+    assert!(near(px(&b, 135, 10), [255; 3]));
+}
+
+#[test]
+fn a_sheared_subpixel_cell_integrates_both_partial_periods() {
+    // In the first pixel the red spans have total width 5/8 - y/2 from
+    // y=0 to 1/4, then 3/8 from y=1/2 to 3/4. Their area is 15/64.
+    let pattern = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [0.75 0 0.25 0.5 0 0] /Resources << >>",
+        b"1 0 0 rg 0 0 0.5 0.5 re f",
+    );
+    let parent = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 12 12] /XStep 12 /YStep 12 /Resources << /Pattern << /S 6 0 R >> >>",
+        b"/Pattern cs /S scn 0 0 12 12 re f",
+    );
+    let b = render(page(
+        "/Pattern << /P 5 0 R >>",
+        "0 0 1 rg 0 0 200 160 re f /Pattern cs /P scn 0 0 200 160 re f",
+        vec![parent, pattern],
+    ));
+    assert!(near(px(&b, 0, 0), [60, 0, 195]));
+    assert!(near(px(&b, 1, 0), [72, 0, 183]));
+}
+
+#[test]
+fn a_tiny_parent_period_samples_only_its_window_of_the_child() {
+    let parent = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources << /Pattern << /S 6 0 R >> >>",
+        b"/Pattern cs /S scn 0 0 1 1 re f",
+    );
+    let child = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << >>",
+        b"1 0 0 rg 0 0 1 1 re f",
+    );
+    let b = render(page("/Pattern << /P 5 0 R >>", "/Pattern cs /P scn 0 0 200 160 re f", vec![parent, child]));
+    assert!(near(px(&b, 90, 90), RED));
+}
+
+#[test]
+fn a_diagonal_cell_clip_through_a_corner_still_clips_the_child_to_a_triangle() {
+    let parent = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 -1000 80 1000] /XStep 1000 /YStep 2000 /Matrix [1 -1 1 1 0 160] /Resources << /Pattern << /S 6 0 R >> >>",
+        b"/Pattern cs /S scn 0 -1000 80 2000 re f",
+    );
+    let child = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [0.5 0 0 0.5 0 0] /Resources << >>",
+        b"1 0 0 rg 0 0 1 1 re f",
+    );
+    let b = render(page("/Pattern << /P 5 0 R >>", "/Pattern cs /P scn 0 0 200 160 re f", vec![parent, child]));
+    assert!(near(px(&b, 10, 150), RED));
+    assert_eq!(px(&b, 150, 10), [255; 3]);
+}
+
+#[test]
+fn an_optional_full_size_pattern_texture_cannot_discard_a_compact_display_list() {
+    // At 40x the fill spans 8000 x 6400 pixels, but the diagonal only needs
+    // a ten-pixel texture. Trying the area integrator must not cancel recording.
+    let pattern = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Matrix [0.024 0 0 0.024 0 0] /Resources << >>",
+        b"0 0 m 10 10 l S",
+    );
+    let bytes = page("/Pattern << /P 5 0 R >>", "/Pattern cs /P scn 0 0 200 160 re f", vec![pattern]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    assert!(doc.display_list(0, 40., Default::default()).is_some());
+}
+
+#[test]
+fn a_zero_length_stroke_paints_only_a_round_cap() {
+    let b = render(page("", "1 0 0 RG 20 w 0 J 40 80 m 40 80 l S 1 J 100 80 m 100 80 l S 2 J 160 80 m 160 80 l S", vec![]));
+    assert_eq!(px(&b, 40, 80), [255; 3]);
+    assert_eq!(px(&b, 100, 80), RED);
+    assert_eq!(px(&b, 108, 88), [255; 3]);
+    assert_eq!(px(&b, 160, 80), [255; 3]);
 }

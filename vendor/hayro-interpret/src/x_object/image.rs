@@ -204,7 +204,9 @@ impl<'a> ImageXObject<'a> {
 
         device.push_transparency_group(
             context.fill_paint().alpha,
-            std::mem::take(&mut soft_mask),
+            soft_mask.map(|m| m.for_group(transform.transform_rect_bbox(Rect::new(
+                0.0, 0.0, f64::from(self.width), f64::from(self.height),
+            )))),
             blend_mode,
         );
 
@@ -267,7 +269,7 @@ impl<'a> ImageXObject<'a> {
         &self.stream
     }
 
-    fn has_mask(&self) -> bool {
+    pub(crate) fn has_mask(&self) -> bool {
         let dict = self.stream.dict();
 
         dict.contains_key(SMASK_IN_DATA) || dict.contains_key(SMASK) || dict.contains_key(MASK)

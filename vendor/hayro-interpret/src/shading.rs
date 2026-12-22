@@ -59,6 +59,22 @@ impl ShadingFunction {
         }
     }
 
+    pub(crate) fn eval_pairs(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+        match self {
+            Self::Single(function) => function.eval(input, output),
+            Self::Multiple(functions) => {
+                let mut channel = vec![0.0; input.len() / 2];
+                for (i, function) in functions.iter().enumerate() {
+                    function.eval(input, &mut channel)?;
+                    for (pixel, &v) in output.chunks_exact_mut(functions.len()).zip(&channel) {
+                        pixel[i] = v;
+                    }
+                }
+                Some(())
+            }
+        }
+    }
+
     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
         let mut bounds = vec![];
 
@@ -113,6 +129,13 @@ pub enum ShadingType {
         /// The triangles making up the shading.
         triangles: Vec<Triangle>,
         /// An optional function used for calculating the sampled color values.
+        function: Option<ShadingFunction>,
+    },
+    /// A regular triangle mesh, replayed in row order.
+    LatticeMesh {
+        /// The row source and vertex layout.
+        lattice: Lattice,
+        /// Optional mapping from interpolated values to colour components.
         function: Option<ShadingFunction>,
     },
     /// A coons-patch-mesh shading.
@@ -231,31 +254,28 @@ impl Shading {
                 }
             }
             5 => {
-                let stream = stream?;
-                let stream_data = stream.decoded_data().ok()?;
-                let bp_coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
-                let bp_comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
                 let function = read_function(dict, &color_space);
-                let decode = dict
-                    .get::<Array<'_>>(DECODE)?
-                    .iter::<f32>()
-                    .collect::<Vec<_>>();
-                let vertices_per_row = dict.get::<u32>(VERTICES_PER_ROW)?;
-
-                let (triangles, bounds) = read_lattice_triangles(
-                    stream_data.as_ref(),
-                    bp_coord,
-                    bp_comp,
-                    function.is_some(),
-                    vertices_per_row,
-                    &decode,
-                )?;
-                mesh_bounds = bounds;
-
-                ShadingType::TriangleMesh {
-                    triangles,
-                    function,
-                }
+                let stream = stream?;
+                let mut lattice = Lattice::new(stream, function.is_some())?;
+                // The bounds pass validates the whole stream before a device paints
+                // anything. A zlib header alone doesn't rule out raw DEFLATE or a
+                // damaged checksum; retry with the usual recovery decoder.
+                // A group and its mask can paint the very same indirect mesh.
+                // Cache only its validated extent, never the expanded data.
+                let key = crate::util::hash128(&("lattice bounds", cache_key, hayro_syntax::max_decoded_len()));
+                mesh_bounds = match cache.get_or_insert_with(key, || {
+                    Some((lattice.bounds().ok()?, lattice.texture.clone()))
+                }) {
+                    Some((bounds, texture)) => {
+                        lattice.texture = texture;
+                        bounds
+                    }
+                    None => {
+                        lattice.source = LatticeSource::packed(stream)?;
+                        lattice.bounds().ok()?
+                    }
+                };
+                ShadingType::LatticeMesh { lattice, function }
             }
             6 => {
                 let stream = stream?;
@@ -659,6 +679,7 @@ fn read_free_form_triangles(
 }
 
 /// Common interpolation functions used across different shading types.
+#[derive(Debug)]
 struct InterpolationHelpers {
     bp_coord: u8,
     bp_comp: u8,
@@ -837,67 +858,269 @@ where
     }
 }
 
-fn read_lattice_triangles(
-    data: &[u8],
-    bp_cord: u8,
-    bp_comp: u8,
-    has_function: bool,
-    vertices_per_row: u32,
-    decode: &[f32],
-) -> Option<(Vec<Triangle>, Option<kurbo::Rect>)> {
-    let mut lattices = vec![];
-    let mut bounds = None;
+// Share a weak device texture along with the validated bounds. The
+// device owns the pixels; the interpreter need not depend on its type.
+type WeakTexture = std::sync::Weak<dyn std::any::Any + Send + Sync>;
 
-    let ([x_min, x_max, y_min, y_max], decode) = split_decode(decode)?;
-    let mut reader = BitReader::new(data);
-    let helpers = InterpolationHelpers::new(bp_cord, bp_comp, x_min, x_max, y_min, y_max);
+/// Type 5 vertices are byte-aligned, even with non-byte component widths.
+/// Keep the packed source so a pattern can be used under several transforms.
+#[derive(Debug)]
+pub struct Lattice {
+    source: LatticeSource,
+    texture: Arc<std::sync::Mutex<Option<(u128, WeakTexture)>>>,
+    helpers: InterpolationHelpers,
+    colors: Vec<f32>,
+    vertex_bytes: usize,
+    row_bytes: usize,
+}
 
-    let mut read_single = |reader: &mut BitReader<'_>| -> Option<TriangleVertex> {
-        let point = helpers.read_point(reader)?;
-        let colors = helpers.read_colors(reader, has_function, decode)?;
-        reader.align();
-        extend_bounds(&mut bounds, kurbo::Rect::from_points(point, point));
+#[derive(Debug)]
+enum LatticeSource {
+    Flate(hayro_syntax::FlateRows),
+    Packed(hayro_syntax::PdfData, std::ops::Range<usize>),
+}
 
-        Some(TriangleVertex {
-            flag: 0,
-            point,
-            colors,
+impl LatticeSource {
+    fn packed(stream: &Stream<'_>) -> Option<Self> {
+        let (file, range) = stream.shared_data().ok()?;
+        Some(Self::Packed(file, range))
+    }
+}
+
+impl Lattice {
+    fn new(stream: &Stream<'_>, has_function: bool) -> Option<Self> {
+        let dict = stream.dict();
+        let columns = dict.get::<u32>(VERTICES_PER_ROW)? as usize;
+        let coord = dict.get::<u8>(BITS_PER_COORDINATE)?;
+        let comp = dict.get::<u8>(BITS_PER_COMPONENT)?;
+        if columns < 2 || !(1..=32).contains(&coord) || !(1..=32).contains(&comp) {
+            return None;
+        }
+        let decode = dict.get::<Array<'_>>(DECODE)?.iter::<f32>().collect::<Vec<_>>();
+        let ([x0, x1, y0, y1], colors) = split_decode(&decode)?;
+        let colors = if has_function { colors.get(..2)? } else { colors };
+        let count = colors.len() / 2;
+        let bits = count.checked_mul(comp as usize)?.checked_add(2 * coord as usize)?;
+        let vertex_bytes = bits.div_ceil(8);
+        let row_bytes = vertex_bytes.checked_mul(columns)?;
+        // Bound expanded rows too, including components that spill out of SmallVec.
+        let vertex = size_of::<TriangleVertex>().checked_add(count.checked_mul(size_of::<f32>())?)?;
+        if count == 0 || columns.checked_mul(vertex)?.checked_mul(2)? > hayro_syntax::max_decoded_len() {
+            return None;
+        }
+        let source = match stream.flate_rows(row_bytes) {
+            Some(rows) => LatticeSource::Flate(rows),
+            None => LatticeSource::packed(stream)?,
+        };
+        Some(Self {
+            source,
+            texture: Default::default(),
+            helpers: InterpolationHelpers::new(coord, comp, x0, x1, y0, y1),
+            colors: colors.to_vec(),
+            vertex_bytes,
+            row_bytes,
         })
-    };
+    }
 
-    'outer: loop {
-        let mut single_row = vec![];
+    /// Reuse the last texture while the device still holds it. The key
+    /// must include the sample grid and every colour mapping parameter.
+    pub fn texture<T: Send + Sync + 'static>(
+        &self,
+        key: impl std::hash::Hash,
+        paint: impl FnOnce() -> Option<Arc<T>>,
+    ) -> Option<Arc<T>> {
+        // Painting through a stencil can lower the row decoder's limit
+        // after construction. A truncated texture is only valid at that limit.
+        let key = crate::util::hash128(&(key, hayro_syntax::max_decoded_len()));
+        if let Some((old, weak)) = &*self.texture.lock().unwrap()
+            && *old == key
+            && let Some(pixels) = weak.upgrade()
+            && let Ok(pixels) = pixels.downcast::<T>()
+        {
+            return Some(pixels);
+        }
+        let pixels = paint()?;
+        let weak = Arc::downgrade(&pixels);
+        *self.texture.lock().unwrap() = Some((key, weak));
+        Some(pixels)
+    }
 
-        for _ in 0..vertices_per_row {
-            let Some(next) = read_single(&mut reader) else {
-                break 'outer;
+    fn rows(&self, mut visit: impl FnMut(&[u8]) -> Option<()>) -> std::io::Result<()> {
+        match &self.source {
+            LatticeSource::Flate(source) => {
+                let mut reader = source.reader();
+                let mut row = vec![0; self.row_bytes];
+                while reader.read_row(&mut row)? {
+                    if visit(&row).is_none() {
+                        break;
+                    }
+                }
+            }
+            LatticeSource::Packed(file, range) => {
+                for row in file.as_ref()[range.clone()].chunks_exact(self.row_bytes) {
+                    if visit(row).is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // `sh` clips to the actual mesh before asking the device for a texture.
+    // Scan coordinates alone; /Decode can cover a much larger rectangle.
+    fn bounds(&self) -> std::io::Result<Option<kurbo::Rect>> {
+        let h = &self.helpers;
+        // Interpolation is monotone, including descending Decode intervals.
+        // The extrema of the unsigned samples suffice for finite coordinates.
+        if h.bp_coord == 16
+            && [(h.x_min, h.x_max), (h.y_min, h.y_max)].into_iter().all(|(a, b)| ((b - a) * h.coord_max).is_finite())
+        {
+            let mut min = [u16::MAX; 2];
+            let mut max = [0; 2];
+            self.rows(|row| {
+                // A constant stride lets LLVM vectorize the min/max reductions.
+                let mut scan = |stride| {
+                    for v in row.chunks_exact(stride) {
+                        let xy = [u16::from_be_bytes([v[0], v[1]]), u16::from_be_bytes([v[2], v[3]])];
+                        for i in 0..2 {
+                            min[i] = min[i].min(xy[i]);
+                            max[i] = max[i].max(xy[i]);
+                        }
+                    }
+                };
+                match self.vertex_bytes {
+                    7 => scan(7),
+                    stride => scan(stride),
+                }
+                Some(())
+            })?;
+            let point = |[x, y]: [u16; 2]| {
+                Point::new(
+                    h.interpolate_coord(x.into(), h.x_min, h.x_max) as f64,
+                    h.interpolate_coord(y.into(), h.y_min, h.y_max) as f64,
+                )
             };
-
-            single_row.push(next);
+            return Ok((min[0] <= max[0]).then(|| kurbo::Rect::from_points(point(min), point(max))));
         }
-
-        lattices.push(single_row);
+        let mut bounds = None;
+        self.rows(|row| {
+            for vertex in row.chunks_exact(self.vertex_bytes) {
+                let p = self.helpers.read_point(&mut BitReader::new(vertex))?;
+                extend_bounds(&mut bounds, kurbo::Rect::from_points(p, p));
+            }
+            Some(())
+        })?;
+        Ok(bounds)
     }
 
-    let mut triangles = vec![];
-
-    for i in 0..lattices.len().saturating_sub(1) {
-        for j in 0..(vertices_per_row as usize).saturating_sub(1) {
-            triangles.push(Triangle::new(
-                lattices[i][j].clone(),
-                lattices[i + 1][j].clone(),
-                lattices[i][j + 1].clone(),
-            ));
-
-            triangles.push(Triangle::new(
-                lattices[i + 1][j + 1].clone(),
-                lattices[i + 1][j].clone(),
-                lattices[i][j + 1].clone(),
-            ));
-        }
+    /// Deliver device-space triangles in painting order. Transform each vertex
+    /// once and borrow it for both cells on each side of its row.
+    pub fn for_each_triangle(
+        &self,
+        transform: Affine,
+        mut visit: impl FnMut(&TriangleVertex, &TriangleVertex, &TriangleVertex),
+    ) {
+        let mut prev = Vec::new();
+        let mut curr = Vec::new();
+        let _ = self.rows(|row| {
+            self.decode_row(row, transform, &mut curr)?;
+            for (ab, cd) in prev.windows(2).zip(curr.windows(2)) {
+                visit(&ab[0], &cd[0], &ab[1]);
+                visit(&cd[1], &cd[0], &ab[1]);
+            }
+            std::mem::swap(&mut prev, &mut curr);
+            Some(())
+        });
     }
 
-    Some((triangles, bounds))
+    fn decode_row(&self, row: &[u8], transform: Affine, dst: &mut Vec<TriangleVertex>) -> Option<()> {
+        dst.clear();
+        dst.reserve_exact(self.row_bytes / self.vertex_bytes);
+        let h = &self.helpers;
+        if h.bp_coord == 16
+            && h.bp_comp == 8
+            && let [r0, r1, g0, g1, b0, b1] = self.colors[..]
+        {
+            for &[a, b, c, d, r, g, blue] in row.as_chunks::<7>().0 {
+                let x = h.interpolate_coord(u16::from_be_bytes([a, b]).into(), h.x_min, h.x_max);
+                let y = h.interpolate_coord(u16::from_be_bytes([c, d]).into(), h.y_min, h.y_max);
+                dst.push(TriangleVertex {
+                    flag: 0,
+                    point: transform * Point::new(x as f64, y as f64),
+                    colors: smallvec![
+                        h.interpolate_comp(r.into(), r0, r1),
+                        h.interpolate_comp(g.into(), g0, g1),
+                        h.interpolate_comp(blue.into(), b0, b1)
+                    ],
+                });
+            }
+        } else {
+            for vertex in row.chunks_exact(self.vertex_bytes) {
+                let mut reader = BitReader::new(vertex);
+                dst.push(TriangleVertex {
+                    flag: 0,
+                    point: transform * h.read_point(&mut reader)?,
+                    colors: h.read_colors(&mut reader, false, &self.colors)?,
+                });
+            }
+        }
+        Some(())
+    }
+
+    /// Storage for a two-row worker, including packed input and any
+    /// components spilling out of the inline vertex. Return None when
+    /// triangle ordinals would not fit in the high word of a pixel.
+    pub fn worker_bytes(&self) -> Option<usize> {
+        let limit = match &self.source {
+            LatticeSource::Flate(_) => hayro_syntax::max_decoded_len(),
+            LatticeSource::Packed(_, range) => range.len(),
+        };
+        if limit / self.vertex_bytes > u32::MAX as usize / 2 {
+            return None;
+        }
+        let vertex = size_of::<TriangleVertex>() + self.colors.len() / 2 * size_of::<f32>();
+        // Two input rows and one more per queued pair (the adjacent
+        // pair holds the other row). Include the producer in the budget.
+        let decoded = (self.row_bytes / self.vertex_bytes * vertex).checked_mul(2)?;
+        decoded.checked_add(self.row_bytes.checked_mul(3)?)
+    }
+
+    /// Submit adjacent packed rows in order, with a one-based triangle
+    /// ordinal. Returning false stops the forward-only decoder.
+    pub fn row_pairs(&self, mut visit: impl FnMut(u32, Arc<[u8]>, Arc<[u8]>) -> bool) {
+        let mut previous = None;
+        let mut first = 1u32;
+        let _ = self.rows(|bytes| {
+            let next: Arc<[u8]> = bytes.into();
+            if let Some(prior) = previous.replace(next.clone()) {
+                if !visit(first, prior, next) {
+                    return None;
+                }
+                first = first.checked_add(u32::try_from(2 * (self.row_bytes / self.vertex_bytes - 1)).ok()?)?;
+            }
+            Some(())
+        });
+    }
+
+    /// Decode a packed pair on the raster worker, reusing its vertex buffers.
+    pub fn pair_triangles(
+        &self,
+        transform: Affine,
+        pair: [&[u8]; 2],
+        rows: &mut [Vec<TriangleVertex>; 2],
+        mut visit: impl FnMut(&TriangleVertex, &TriangleVertex, &TriangleVertex),
+    ) {
+        for (row, bytes) in rows.iter_mut().zip(pair) {
+            if bytes.len() != self.row_bytes || self.decode_row(bytes, transform, row).is_none() {
+                return;
+            }
+        }
+        for (ab, cd) in rows[0].windows(2).zip(rows[1].windows(2)) {
+            visit(&ab[0], &cd[0], &ab[1]);
+            visit(&cd[1], &cd[0], &ab[1]);
+        }
+    }
 }
 
 fn read_coons_patch_mesh(

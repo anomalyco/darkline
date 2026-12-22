@@ -3,7 +3,7 @@
 use crate::backend::{Backend, DocInfo, PageContent};
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::{Rect, Size};
-use crate::hayro::{Bytes, HayroBackend};
+use crate::hayro::HayroBackend;
 use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, OcgStateOp, SetOcgStateAction};
 use crate::ocr::{OcrPage, OcrRegion, Recognizer};
 use crate::outline::OutlineItem;
@@ -88,7 +88,7 @@ struct Inner {
     /// Each page's annotations, as read once (`Document::annots`): a document never changes, and
     /// an edit shows a new one.
     annots: Mutex<HashMap<usize, Arc<[crate::outline::PageAnnot]>>>,
-    has_media: bool,
+    has_media: std::sync::OnceLock<bool>,
     media: Mutex<HashMap<usize, MediaEntry>>,
     index: TextIndex,
     /// BLAKE3 of the file's bytes, for the OCR cache (worked out on first use, or in the
@@ -168,10 +168,10 @@ impl Document {
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("{name}: {e}"));
         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).map_err(io)?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-        let read = |file: &mut std::fs::File| -> Result<Bytes> {
+        let read = |file: &mut std::fs::File| -> Result<hayro_interpret::hayro_syntax::PdfData> {
             let mut v = Vec::with_capacity(len.min(MAP_ABOVE) as usize);
             std::io::Read::read_to_end(file, &mut v).map_err(io)?;
-            Ok(Bytes::Owned(v))
+            Ok(v.into())
         };
         // A small file is read (a file cut short underneath a mapping faults: SIGBUS, a crash);
         // a big one is memory-mapped, so a 500 MB scan opens without reading it, or read when it
@@ -183,7 +183,7 @@ impl Document {
             // can fault, the same trade every mmap-based reader makes.
             #[allow(unsafe_code)]
             match unsafe { memmap2::Mmap::map(&file) } {
-                Ok(m) => Bytes::Mapped(m),
+                Ok(m) => crate::hayro::mapped_data(m, file),
                 Err(_) => read(&mut file)?,
             }
         };
@@ -193,7 +193,7 @@ impl Document {
 
     /// Open from bytes (stdin, network).
     pub fn from_bytes(bytes: Vec<u8>, password: Option<&str>) -> Result<Self> {
-        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(Bytes::Owned(bytes), password))?;
+        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(bytes.into(), password))?;
         Ok(Self::from_backend(Box::new(backend)))
     }
 
@@ -220,7 +220,6 @@ impl Document {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let pages = backend.page_count();
-        let has_media = backend.has_media();
         Document {
             inner: Arc::new(Inner {
                 backend,
@@ -231,7 +230,7 @@ impl Document {
                 regions: Mutex::new(HashMap::new()),
                 ocr: Mutex::new(HashMap::new()),
                 annots: Mutex::new(HashMap::new()),
-                has_media,
+                has_media: std::sync::OnceLock::new(),
                 media: Mutex::new(HashMap::new()),
                 index: TextIndex::new(pages),
                 #[cfg(feature = "ocr")]
@@ -501,9 +500,10 @@ impl Document {
     }
 
     /// Whether the document contains any playable audio or video (Sound, Movie, Screen or
-    /// RichMedia annotations, or sound/rendition actions). Computed once at open; O(1).
+    /// RichMedia annotations, or sound/rendition actions). The first query may visit every page; opening
+    /// a document or asking about one page need not pay for that scan.
     pub fn has_media(&self) -> bool {
-        self.inner.has_media
+        *self.inner.has_media.get_or_init(|| self.inner.backend.has_media())
     }
 
     /// The document's media on `page`, read once and kept (a page without media is remembered

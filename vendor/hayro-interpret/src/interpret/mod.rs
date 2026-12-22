@@ -29,6 +29,8 @@ pub(crate) mod path;
 pub(crate) mod stack;
 pub(crate) mod state;
 pub(crate) mod text;
+mod stream;
+pub use stream::{ContentStream, StreamDevice};
 
 const ANNOTATION_HIDDEN: u32 = 1 << 1;
 const ANNOTATION_NO_VIEW: u32 = 1 << 5;
@@ -362,8 +364,9 @@ fn draw_image_appearance<'a>(
 }
 
 /// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
-/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name. The print
-/// flattener picks in the same order, so a page prints as it is shown.
+/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name; a check box or
+/// radio button that's off shows its `Off` state or nothing. The print flattener picks in the
+/// same order, so a page prints as it is shown.
 fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
     match annot.get::<Dict<'_>>(AP)?.get::<Object<'_>>(N)? {
         Object::Stream(stream) => Some(stream),
@@ -376,10 +379,21 @@ fn appearance_stream<'a>(annot: &Dict<'a>) -> Option<Stream<'a>> {
 }
 
 fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>> {
-    if let Some(name) = annot.get::<Name<'a>>(AS) {
-        if states.contains_key(name.as_ref()) {
-            return Some(name);
-        }
+    let current = annot.get::<Name<'a>>(AS);
+    if let Some(name) = &current
+        && states.contains_key(name.as_ref())
+    {
+        return current;
+    }
+    // A check box or radio button that's off (its `/AS` is `Off`, or it has none and its field's
+    // `/V` isn't one of its states) is drawn with its `Off` appearance, or not at all when it has
+    // none: never with its on state (ISO 32000-1 12.7.4.2.3). The blank W-9's boxes have only
+    // `/N << /1 ... >>`.
+    if current.as_ref().is_none_or(|n| n.as_ref() == b"Off") && appearance::check_or_radio(annot) {
+        let value = if current.is_none() { appearance::field_value(annot) } else { None };
+        return value
+            .filter(|v| states.contains_key(v.as_ref()))
+            .or_else(|| states.keys().find(|k| k.as_ref() == b"Off"));
     }
     let mut off = None;
     let mut on = Vec::new();
@@ -406,11 +420,34 @@ pub fn interpret<'a>(
 ) {
     let num_states = context.num_states();
     let ocg_scope = context.ocg_state.push_scope();
-    let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
+    let mut font_dict_cache = FxHashMap::default();
 
     context.save_state();
 
     while let Some(op) = ops.next() {
+        dispatch(op, resources, context, device, &mut font_dict_cache);
+    }
+
+    // A path object, including a pending `W` or `W*`, can't continue beyond the content
+    // stream it starts in.
+    context.path_mut().truncate(0);
+    *(context.clip_mut()) = None;
+
+    while context.num_states() > num_states {
+        context.restore_state(device);
+    }
+
+    // Whatever this stream left open, including an unclosed `BDC`, ends here.
+    context.ocg_state.pop_scope(ocg_scope);
+}
+
+fn dispatch<'a, 'b>(
+    op: TypedInstruction<'_, 'b>,
+    resources: &Resources<'a>,
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+    font_dict_cache: &mut FxHashMap<Name<'b>, Dict<'a>>,
+) {
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
             TypedInstruction::StrokeColorDeviceRgb(s) => {
@@ -617,11 +654,7 @@ pub fn interpret<'a>(
             }
             TypedInstruction::DashPattern(p) => {
                 context.stroke_props_mut().dash_offset = p.1.as_f32();
-                // kurbo apparently cannot properly deal with offsets that are exactly 0.
-                context.stroke_props_mut().dash_array =
-                    p.0.iter::<f32>()
-                        .map(|n| if n == 0.0 { 0.01 } else { n })
-                        .collect();
+                context.stroke_props_mut().dash_array = p.0.iter::<f32>().collect();
             }
             TypedInstruction::RenderingIntent(_) => {
                 // Ignore for now.
@@ -867,7 +900,7 @@ pub fn interpret<'a>(
             }
             TypedInstruction::Shading(s) => {
                 if !context.ocg_state.is_visible() {
-                    continue;
+                    return;
                 }
 
                 let transfer_function = context.compositing().transfer_function.clone();
@@ -917,17 +950,4 @@ pub fn interpret<'a>(
             }
             _ => {}
         }
-    }
-
-    // A path object, including a pending `W` or `W*`, can't continue beyond the content
-    // stream it starts in.
-    context.path_mut().truncate(0);
-    *(context.clip_mut()) = None;
-
-    while context.num_states() > num_states {
-        context.restore_state(device);
-    }
-
-    // Whatever this stream left open, including an unclosed `BDC`, ends here.
-    context.ocg_state.pop_scope(ocg_scope);
 }

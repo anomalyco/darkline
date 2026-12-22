@@ -82,7 +82,7 @@ pub fn set_waker(w: rune::Waker) {
 /// The viewer's size before the first layout: the window as it opens, less the chrome.
 pub fn viewport_guess(sidebar: bool, tabs: reader_core::tabs::TabLayout) -> [f32; 2] {
     let (w, h) = window_size();
-    crate::chrome::viewport_in((w - crate::rail::reserved(tabs, w), h), sidebar, false)
+    crate::chrome::viewport_in((w - crate::rail::reserved(tabs, w), h), sidebar, false, crate::tools::large_icons_configured())
 }
 
 /// The display scale the first frame is planned for (Rune reports the real one on the first
@@ -264,6 +264,12 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         // pipelines are in and their scenes recorded (src/gpu.rs).
         renderer.want(crate::tiles::plan_themed(doc, &layout, scroll, viewport, scale, theme, &|_| false).jobs);
         crate::launch::mark("doc.prerender.queued");
+    }
+    // The tab menu needs an exact answer synchronously. Check dictionaries
+    // here on the open worker, after queuing the first view, without filling
+    // the page cache or blocking the UI on its first context menu.
+    if let Some(doc) = &doc {
+        let _ = doc.has_media();
     }
     let _ = tx.send(Opened::Doc {
         tab: id,
