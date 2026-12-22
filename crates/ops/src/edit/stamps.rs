@@ -414,17 +414,12 @@ pub fn draw(look: &Look) -> Result<Drawn> {
             Ok(Drawn { size: [w, h], content: s, image: None, opacity: None })
         }
         Look::Image { png, opacity, .. } => {
-            let (pw, ph, _) = sign::decode_png(png)?;
+            let (pw, ph, rgba) = sign::decode_png(png)?;
             // At 150 dpi, as a signature's image starts, at most 220 points wide.
             let k = (72.0 / 150.0f32).min(220.0 / pw as f32);
             let size = [pw as f32 * k, ph as f32 * k];
-            let sig = sign::Signature { ink: sign::Ink::Image { png: png.clone() }, size, color: [0.0; 3] };
-            let (content, image) = sign::content(&sig)?;
-            let image = image.map(|o| match o {
-                Obj::Stream(s) => *s,
-                _ => unreachable!(),
-            });
-            Ok(Drawn { size, content, image, opacity: (*opacity < 1.0).then_some(*opacity) })
+            let (content, image) = sign::image_content(size, (pw, ph, rgba));
+            Ok(Drawn { size, content, image: Some(image), opacity: (*opacity < 1.0).then_some(*opacity) })
         }
     }
 }
@@ -509,10 +504,14 @@ pub fn add(d: &mut EditDoc, page: usize, center: [f64; 2], width: f64, angle: f6
     if !(width.is_finite() && width > 0.0 && angle.is_finite() && center.iter().all(|v| v.is_finite())) {
         return Err(invalid("a stamp needs a place, a size and an angle"));
     }
-    let drawn = draw(look)?;
+    add_drawn(d, page, center, width, angle, look, &draw(look)?, author, id, date)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_drawn(d: &mut EditDoc, page: usize, center: [f64; 2], width: f64, angle: f64, look: &Look, drawn: &Drawn, author: &str, id: &str, date: &str) -> Result<Ref> {
     let pr = d.page(page)?;
     let g = PageGeom::of(d, pr);
-    let ap = appearance(d, &drawn, angle, g.rotate);
+    let ap = appearance(d, drawn, angle, g.rotate);
     let apr = d.add(ap);
     let size = [drawn.size[0] as f64, drawn.size[1] as f64];
     let k = width / size[0];
@@ -787,32 +786,17 @@ pub fn set_opacity(d: &mut EditDoc, page: usize, annot: Ref, opacity: f64, date:
 /// `look` drawn on its own, `height` pixels tall (RGBA, transparent around it): the library's
 /// pictures and what placing shows.
 pub fn render(look: &Look, height: u32) -> Result<(u32, u32, Vec<u8>)> {
-    let drawn = draw(look)?;
-    let (w, h) = (drawn.size[0] as f64, drawn.size[1] as f64);
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {w:.2} {h:.2}] >>"),
-        "<< /Type /Page /Parent 2 0 R >>".into(),
-    ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    let mut d = super::open(std::sync::Arc::new(crate::Bytes::Owned(out)), None, None)?;
-    add(&mut d, 0, [w / 2.0, h / 2.0], w, 0.0, look, "", "preview", "D:20260101000000Z")?;
-    let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
-    let mut req = reader_core::RenderRequest::page(0, height as f32 / h as f32);
-    req.background = [0, 0, 0, 0];
-    let b = doc.render_complete(&req, &reader_core::CancelToken::new())?;
+    let (_, b) = preview(look, reader_core::PageTheme::Original, |_| height)?;
     Ok((b.width, b.height, b.data))
+}
+
+/// Choose the pixel height from the filled stamp's size in points without laying it out again.
+pub fn preview(look: &Look, theme: reader_core::PageTheme, height: impl FnOnce([f32; 2]) -> u32) -> Result<([f32; 2], reader_core::Bitmap)> {
+    let drawn = draw(look)?;
+    let b = sign::preview(drawn.size, height(drawn.size), [0; 4], theme, |d, w, h| {
+        add_drawn(d, 0, [w / 2.0, h / 2.0], w, 0.0, look, &drawn, "", "preview", "D:20260101000000Z")
+    })?;
+    Ok((drawn.size, b))
 }
 
 // ---- Making image stamps ----

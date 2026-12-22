@@ -778,6 +778,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if crate::store::take_blobs_ready() {
         crate::edit::sign::sync_store(s);
         crate::edit::stamping::sync_store(s);
+        s.edit.placement.invalidate();
         changed = true;
     }
     // Let deferred work go once the first page is up (or after a second and a half, whatever
@@ -929,6 +930,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= settle(s, tx);
     // The other pane of a split, the same.
     changed |= crate::split::poll(s, tx);
+    changed |= crate::edit::placement::poll(s, tx);
     changed |= crate::compare::poll(s, tx);
     changed |= crate::overlay::poll(s);
     // The pages are where this frame has them: what the Edit tool's pointer is over, told again.

@@ -620,11 +620,37 @@ fn start_placing(s: &mut App, i: usize) {
     let Some(id) = s.edit.sg.library.as_ref().and_then(|lib| lib.get(i)).map(|sv| sv.id.clone()) else {
         return;
     };
+    if !super::elements::commit(s) {
+        s.edit.sg.menu_open = false;
+        return;
+    }
     set_last_used(s, Some(id));
-    s.edit.sg.menu_open = false;
+    super::measure::close(s);
+    super::markup::set_tool(s, Tool::Select);
     s.edit.sg.placing = Some(i);
-    s.edit.sg.plugin_placement = None;
-    s.edit.mk.picked = None;
+}
+
+#[cfg(test)]
+pub(super) fn arm_for_test(s: &mut App, sig: Signature) {
+    s.edit.sg.library = Some(vec![Saved { id: "test-sig".into(), sig, thumb: None }]);
+    start_placing(s, 0);
+}
+
+pub(super) fn dimensions([w, h]: [f32; 2], size: reader_core::Size) -> [f64; 2] {
+    let aspect = w.max(1e-3) as f64 / h.max(1e-3) as f64;
+    let h = HEIGHT.min(size.h as f64).min(MAX_W.min(size.w as f64) / aspect);
+    [h * aspect, h]
+}
+
+pub(super) fn artwork(sg: &State) -> Option<&Signature> {
+    #[cfg(feature = "fs")]
+    if placing_details(sg) { return None; }
+    Some(&sg.library.as_ref()?.get(sg.placing?)?.sig)
+}
+
+pub(super) fn preview(sig: &Signature, theme: reader_core::PageTheme, height: u32) -> Option<Pixels> {
+    let (w, h, data) = engine::render_on(sig, height, [0; 4], theme).ok()?;
+    Some(Pixels::from_rgba(w, h, data))
 }
 
 /// Put the signature being placed on page `page`, centred on `pt`, and pick it.
@@ -639,29 +665,24 @@ fn place(s: &mut App, page: usize, pt: [f64; 2]) {
     }
     let artwork = placing.and_then(|i| s.edit.sg.library.as_ref()?.get(i)).map(|x| x.sig.clone());
     let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else { return };
-    let aspect = artwork.as_ref().map_or(1.0, |sig| sig.size[0] as f64 / sig.size[1].max(1e-3) as f64);
-    let (mut w, mut h) = (HEIGHT * aspect, HEIGHT);
-    if w > MAX_W {
-        (w, h) = (MAX_W, MAX_W / aspect);
-    }
+    let dims = dimensions(artwork.as_ref().map_or([1.0; 2], |sig| sig.size), size);
+    #[cfg(feature = "fs")]
+    let dims = if placing_details(&s.edit.sg) {
+        let w = if artwork.is_some() { 264.0 } else { 160.0 };
+        let scale = (size.w as f64 / w).min(size.h as f64 / 60.0).min(1.0);
+        [w * scale, 60.0 * scale]
+    } else {
+        dims
+    };
+    let rect = super::placement::bounds(size, pt, dims);
     #[cfg(feature = "fs")]
     if s.edit.sg.cert.placing {
-        if s.edit.sg.cert.show_details {
-            (w, h) = (if artwork.is_some() { 264.0 } else { 160.0 }, 60.0);
-        }
-        let scale = (size.w as f64 / w).min(size.h as f64 / h).min(1.0);
-        (w, h) = (w * scale, h * scale);
-    }
-    let x = (pt[0] - w / 2.0).clamp(0.0, (size.w as f64 - w).max(0.0));
-    let y = (pt[1] - h / 2.0).clamp(0.0, (size.h as f64 - h).max(0.0));
-    #[cfg(feature = "fs")]
-    if s.edit.sg.cert.placing {
-        certificate::placed(s, page, [x, y, x + w, y + h]);
+        certificate::placed(s, page, rect);
         return;
     }
     let Some(sig) = artwork else { return };
     let (id, date) = annots::stamp();
-    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddSignature { page, rect: [x, y, x + w, y + h], sig, id, date }) {
+    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddSignature { page, rect, sig, id, date }) {
         s.edit.mk.tool = Tool::Select;
         s.edit.mk.picked = Some((page, r));
     }
@@ -852,8 +873,10 @@ pub fn frames(subtype: &str) -> bool {
     subtype == "Stamp"
 }
 
-pub fn cursor(s: &App) -> Option<Cursor> {
-    placing(s).then_some(Cursor::Crosshair)
+// A certificate with signer details has a different footprint from the artwork alone.
+#[cfg(feature = "fs")]
+pub(super) fn placing_details(sg: &State) -> bool {
+    sg.cert.placing && sg.cert.show_details
 }
 
 /// The signatures' menu is open (its Esc is the menu's).
@@ -890,11 +913,15 @@ pub fn place_middle(s: &mut App) {
 
 /// Another tool armed: nothing waits to be placed.
 pub fn reset(s: &mut App) {
+    let was_placing = placing(s);
     #[cfg(feature = "fs")]
     if s.edit.sg.cert.placing { certificate::close(s); }
     let sg = &mut s.edit.sg;
     (sg.placing, sg.menu_open, sg.grab) = (None, false, None);
     sg.plugin_placement = None;
+    if was_placing {
+        s.edit.placement.invalidate();
+    }
 }
 
 // ---- Sign's ▾, its menu and the dialog ----

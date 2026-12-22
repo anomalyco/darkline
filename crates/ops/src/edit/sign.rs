@@ -367,26 +367,29 @@ pub(crate) fn content(sig: &Signature) -> Result<(String, Option<Obj>)> {
             Ok((s, None))
         }
         Ink::Image { png } => {
-            let (w, ih, rgba) = decode_png(png)?;
-            let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
-            let alpha: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|c| c[3]).collect();
-            let image = |cs: &[u8], data: &[u8]| {
-                let mut d = Dict::new();
-                d.set("Type", Obj::name(b"XObject"));
-                d.set("Subtype", Obj::name(b"Image"));
-                d.set("Width", Obj::Int(w as i64));
-                d.set("Height", Obj::Int(ih as i64));
-                d.set("ColorSpace", Obj::name(cs));
-                d.set("BitsPerComponent", Obj::Int(8));
-                d.set("Filter", Obj::name(b"FlateDecode"));
-                StreamObj { dict: d, data: Data::Bytes(crate::pdf::write::deflate(data, 6).into()) }
-            };
-            let mut im = image(b"DeviceRGB", &rgb);
-            im.dict.set("SMask", Obj::Stream(Box::new(image(b"DeviceGray", &alpha))));
-            let _ = writeln!(s, "q {} 0 0 {} 0 0 cm /Im0 Do Q", num(sig.size[0]), num(h));
-            Ok((s, Some(Obj::Stream(Box::new(im)))))
+            let (body, image) = image_content(sig.size, decode_png(png)?);
+            Ok((body, Some(Obj::Stream(Box::new(image)))))
         }
     }
+}
+
+pub(super) fn image_content([width, height]: [f32; 2], (w, ih, rgba): (u32, u32, Vec<u8>)) -> (String, StreamObj) {
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
+    let alpha: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|c| c[3]).collect();
+    let image = |cs: &[u8], data: &[u8]| {
+        let mut d = Dict::new();
+        d.set("Type", Obj::name(b"XObject"));
+        d.set("Subtype", Obj::name(b"Image"));
+        d.set("Width", Obj::Int(w as i64));
+        d.set("Height", Obj::Int(ih as i64));
+        d.set("ColorSpace", Obj::name(cs));
+        d.set("BitsPerComponent", Obj::Int(8));
+        d.set("Filter", Obj::name(b"FlateDecode"));
+        StreamObj { dict: d, data: Data::Bytes(crate::pdf::write::deflate(data, 6).into()) }
+    };
+    let mut im = image(b"DeviceRGB", &rgb);
+    im.dict.set("SMask", Obj::Stream(Box::new(image(b"DeviceGray", &alpha))));
+    (format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", num(width), num(height)), im)
 }
 
 /// The appearance stream: the signature in its box, turned against the page's rotation so it
@@ -480,10 +483,36 @@ pub fn set_rect(d: &mut EditDoc, page: usize, annot: Ref, rect: [f64; 4], date: 
 
 /// `sig` drawn on its own, `height` pixels tall (RGBA, on white): what it looks like placed.
 pub fn render(sig: &Signature, height: u32) -> Result<(u32, u32, Vec<u8>)> {
-    let (w, h) = (sig.size[0] as f64, sig.size[1] as f64);
+    render_on(sig, height, [255; 4], reader_core::PageTheme::Original)
+}
+
+/// Use transparent paper for an impression over a page, so the line underneath stays visible.
+pub fn render_on(sig: &Signature, height: u32, background: [u8; 4], theme: reader_core::PageTheme) -> Result<(u32, u32, Vec<u8>)> {
+    let b = preview(sig.size, height, background, theme, |d, w, h| {
+        add(d, 0, [0.0, 0.0, w, h], sig, "preview", "D:20260101000000Z")
+    })?;
+    Ok((b.width, b.height, b.data))
+}
+
+pub(super) fn preview(
+    [w, h]: [f32; 2], height: u32, background: [u8; 4], theme: reader_core::PageTheme,
+    place: impl FnOnce(&mut EditDoc, f64, f64) -> Result<Ref>,
+) -> Result<reader_core::Bitmap> {
+    let mut req = reader_core::RenderRequest::page(0, height as f32 / h);
+    req.background = background;
+    req.theme = theme;
+    // A black-and-white image filling the whole page looks like a scan to the night
+    // renderer. Give the impression room on the page and render just its rectangle.
+    let [pw, ph] = if theme == reader_core::PageTheme::Night {
+        req.region = Some(req.resolved_region(reader_core::Size { w, h }));
+        req.display_list = false;
+        [2.0 * w, 2.0 * h]
+    } else {
+        [w, h]
+    };
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {w:.2} {h:.2}] >>"),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {pw:.2} {ph:.2}] >>"),
         "<< /Type /Page /Parent 2 0 R >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -499,8 +528,7 @@ pub fn render(sig: &Signature, height: u32) -> Result<(u32, u32, Vec<u8>)> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
     let mut d = super::open(std::sync::Arc::new(crate::Bytes::Owned(out)), None, None)?;
-    add(&mut d, 0, [0.0, 0.0, w, h], sig, "preview", "D:20260101000000Z")?;
+    place(&mut d, w as f64, h as f64)?;
     let doc = reader_core::Document::from_bytes(d.to_bytes(&Default::default())?, None)?;
-    let b = doc.render_complete(&reader_core::RenderRequest::page(0, height as f32 / h as f32), &reader_core::CancelToken::new())?;
-    Ok((b.width, b.height, b.data))
+    doc.render_complete(&req, &reader_core::CancelToken::new())
 }

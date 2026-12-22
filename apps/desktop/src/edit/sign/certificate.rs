@@ -557,7 +557,10 @@ fn save(s: &mut App, tx: &mut Tx) {
         crate::reading::leave(s);
         crate::arrange::leave_grid(s);
         super::super::crop::close(s);
+        super::super::measure::close(s);
+        super::super::stamping::reset(s);
         crate::snapshot::close(s);
+        s.edit.placement.invalidate();
         s.edit.sg.placing = s.edit.sg.cert.artwork.checked_sub(1);
         s.edit.sg.cert.placing = true;
         return;

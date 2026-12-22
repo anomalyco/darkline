@@ -96,6 +96,7 @@ serde_json = "1"
 toml_edit = "0.25"
 # Reading mode's figures (src/reading/images.rs) and agents' page images (src/agents/live.rs).
 png = "0.18"
+pic-scale = { version = "0.7.12", default-features = false }
 # Agents' images and OpenCode auth (src/agents/).
 base64 = { version = "0.22", optional = true }
 # Passwords wiped from memory when dropped (edit/document.rs).
@@ -138,7 +139,11 @@ js-sys = "0.3"
 rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["web-browser", "web-video"] }
 # The document's own bytes as one Blob the element streams from (media/web_source.rs), and the
 # object URL that owns them until a frame after the clip leaves the tree.
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "Response"] }
+web-sys = { version = "0.3", features = [
+    "Blob", "BlobPropertyBag", "Url", "Window", "Headers", "Request", "RequestInit", "RequestMode",
+    "RequestCredentials", "RequestRedirect", "Response", "css", "MediaQueryList", "Document", "HtmlElement",
+    "HtmlCanvasElement", "CanvasRenderingContext2d", "ImageData", "CssStyleDeclaration",
+] }
 
 # Windows system calls, local time for the "Saved 14:32" receipt
 # (src/recovery.rs), whether a process runs (src/print), and agents' same-user checks and pipe

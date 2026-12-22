@@ -23,6 +23,7 @@ pub mod page_commands;
 pub mod pages;
 pub mod pdfa;
 pub mod picture;
+pub(crate) mod placement;
 pub mod redact;
 pub(crate) mod reload;
 pub mod replace;
@@ -237,6 +238,7 @@ pub struct Edit {
     pub sp: stamping::State,
     /// What the Edit tool has picked of the page's own: text, a table's cell.
     pub el: elements::State,
+    pub(crate) placement: placement::State,
     /// A line of text being edited.
     pub te: text_edit::State,
     /// A text box being typed in.

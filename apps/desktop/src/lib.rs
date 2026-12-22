@@ -237,11 +237,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Nothing fades, scales or slides in (DESIGN.md); leaving keeps its motion.
         .instant_entrances()
         .on_button(nav::on_button)
-        .child(chrome::tab_bar(s, k, insets, strip_w))
+        .child(chrome::tab_bar(s, k, insets, strip_w));
+    let with_viewer = |cx: &Cx<App>| {
         // Changing tab orientation replaces the body's parent. An exiting copy would
         // paint its old paper over the live page while the GPU slot has already moved.
-        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::titlebar_h(text_scale)), viewer::viewer(s, k, dark)).transition(rune::Transition::none()));
-    let root = files::drop_target(root);
+        let body = rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::titlebar_h(text_scale)), viewer::viewer(s, k, dark));
+        files::drop_target(root.child(body.transition(rune::Transition::none())))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = with_viewer(cx);
     // Linux has no native pop-up menus: Rune hands them over and rune-kit draws them.
     let mut layer = Vec::new();
     // Settings' screen, over the document below the titlebar and under every dialog.
@@ -313,6 +317,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         })
         .build(k, &mut layer);
     }
+    // The browser's preview canvas must yield to menus and dialogs.
+    #[cfg(target_arch = "wasm32")]
+    let root = {
+        s.edit.placement.window_layer.set(!layer.is_empty());
+        with_viewer(cx)
+    };
     let layer: Vec<El> = layer.into_iter().map(|e| chrome::overlay(e, s.keyed)).collect();
     launch::mark("app.view.built");
     // The window lays out in the interface's language's direction (the pages keep the PDF's).
