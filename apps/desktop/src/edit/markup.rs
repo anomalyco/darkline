@@ -280,6 +280,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
     s.edit.te.note = None;
     super::sign::reset(s);
     super::stamping::reset(s);
+    s.edit.placement.reset_tool();
     s.edit.mk.tool = t;
     s.edit.mk.picked = None;
     s.edit.mk.handling = None;
@@ -299,7 +300,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
 /// Whether a press on the pages goes to a tool (armed, or a signature or stamp waiting to be
 /// placed) rather than to links and form fields.
 pub fn busy(s: &App) -> bool {
-    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::sign::placing(s) || super::stamping::placing(s)
+    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::placement::active(s)
 }
 
 // ---- Acting ----
@@ -583,10 +584,10 @@ pub(crate) fn dragging(s: &App) -> bool {
     mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.boxing.is_some()
 }
 
-/// A drag on the pages scrolls them at their edge (`viewer::edge_scroll`): not while a drawing or a
-/// stamp is turned by its handle, which follows the pointer's angle about its middle.
+/// A drag scrolls the pages at their edge except when placing a signature or stamp or turning a handle.
 pub fn edge_scrolls(s: &App) -> bool {
-    !matches!(s.edit.mk.handling, Some((Handle::Turn, _))) && !super::stamping::turning(s)
+    !super::placement::active(s) && !s.edit.placement.pressed
+        && !matches!(s.edit.mk.handling, Some((Handle::Turn, _))) && !super::stamping::turning(s)
 }
 
 /// Whether an open note bubble has typed text that differs from its saved contents.
@@ -762,6 +763,11 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
 /// The viewer's drag: drawing, placing notes and text boxes, picking and moving annotations.
 /// False leaves it to the text selection (the text marks, and a press off anything movable).
 pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
+    // A signature or stamp goes down on press. Its drag must not select text or follow a link.
+    if std::mem::take(&mut s.edit.placement.pressed) && d.phase != Phase::Down {
+        s.edit.placement.pressed = d.phase == Phase::Move;
+        return true;
+    }
     let Some(tab) = s.tab() else {
         if d.phase == Phase::Up {
             s.edit.mk.handling = None;
@@ -777,7 +783,12 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
     // The editor opens for a tool, or a press on an annotation (found in the shown document's
     // listing, `hit`): opening it reads the file again, 17–49 ms on a 756- to 1,310-page document,
     // which a press that only selects text shouldn't pay. A save closes it.
-    let under = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y)).0;
+    let world = Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y);
+    let under = tab.view.layout.page_at_point(world);
+    // A press in the gutter owns its whole drag, even if released on the paper.
+    if super::placement::active(s) && (d.phase != Phase::Down || !tab.view.layout.page_rect(under).contains(world)) {
+        return true;
+    }
     if d.phase == Phase::Down && tab.edit.editor.is_none() {
         if !busy(s) && page_point(s, under, d).and_then(|pt| hit(s, under, pt)).is_none() {
             return false;
@@ -798,7 +809,12 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
         _ => under,
     };
     let Some(pt) = page_point(s, page, d) else { return false };
+    let placing = super::placement::active(s);
     if super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d) {
+        if placing {
+            s.edit.placement = Default::default();
+            s.edit.placement.pressed = true;
+        }
         return true;
     }
     let tool = s.edit.mk.tool;
@@ -1033,9 +1049,9 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
     }
 }
 
-/// The pointer over the pages: a crosshair while a tool puts something down.
+/// The pointer over the pages: the placement preview or a crosshair for drawing.
 pub fn cursor(s: &App) -> Option<Cursor> {
-    if let Some(c) = super::stamping::cursor(s).or_else(|| super::sign::cursor(s)) {
+    if let Some(c) = super::placement::cursor(s).or_else(|| super::stamping::cursor(s)) {
         return Some(c);
     }
     let mk = &s.edit.mk;
@@ -1075,7 +1091,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
 pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
     let h = (|| {
         let tab = s.tab()?;
-        if s.edit.mk.tool != Tool::Select || tab.doc.is_none() || super::text_box::typing(s) {
+        if s.edit.mk.tool != Tool::Select || super::placement::active(s) || tab.doc.is_none() || super::text_box::typing(s) {
             return None;
         }
         let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
@@ -1897,7 +1913,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     // What an agent is working on, over everything on the page but the strips.
     e = crate::agents::view::pointers(s, i, z, paper, e);
     e = crate::reading::view::page_mark(s, i, z, k, e);
-    e
+    e.children(super::placement::overlay(s, i))
 }
 
 /// An arrow from `a` to `b` (view space): its line and its open head, `head` long (as the file's,

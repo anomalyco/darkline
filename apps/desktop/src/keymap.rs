@@ -297,7 +297,7 @@ impl Layer {
             TextSelection => tab.is_some_and(|t| t.view.selection.is_some()),
             Snapshot => s.snapshot.on,
             Crop => s.edit.cr.on,
-            Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s),
+            Sign => crate::edit::placement::active(s),
             Markup => crate::edit::markup::armed(s),
             SplitChooser => crate::split::choosing(s),
             Scan => crate::scan::shown(s),
@@ -421,6 +421,14 @@ pub(crate) fn document_blocked(s: &App, tx: &Tx) -> bool {
     ORDER.into_iter().any(|layer| layer.blocks() && layer.open(s, tx))
 }
 
+/// These layers take pointer input away from the page, including keyboard-opened menus.
+pub(crate) fn covers_page(s: &App, tx: &Tx) -> bool {
+    use Layer::*;
+    document_blocked(s, tx)
+        || (crate::split::choosing(s) && !crate::split::two(s))
+        || [Customize, Scene3D, Presentation].into_iter().any(|layer| layer.open(s, tx))
+}
+
 // ---- Dispatch ----
 
 /// No ⌘, Ctrl, Alt or logo key held.
@@ -493,6 +501,9 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     let found = stack.iter().enumerate().find_map(|(i, &layer)| {
         let page = !layer.has_part();
         let hears = match phase {
+            // Closing the library restores focus to its trigger. Give the placement shortcut
+            // first refusal there, or Return opens the library again.
+            Phase::First if layer == Layer::Sign && ["sign-arrow", "tool-sign", "stamps-arrow", "tool-stamps"].iter().any(|key| tx.focus_within(key)) => true,
             // A part of the window's: with focus in it. The page's: what has modifiers.
             Phase::First => if page { !bare } else { layer.reaches(s, tx) },
             // The control passed it on: the page's keys without modifiers.
@@ -505,6 +516,10 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     });
     let Some(c) = found else { return false };
     s.keyed = true;
+    // Holding Return to choose a signature or stamp must not also place it.
+    if c.layer() == Layer::Sign && tx.key_repeat() {
+        return true;
+    }
     if c.on_release() {
         // Run when it's let go, unless it was used meanwhile (Space held to pan: `s.space`).
         s.held = Some((c, ev.key.clone()));

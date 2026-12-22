@@ -21,7 +21,7 @@ pub const HEADER: f32 = 28.0;
 const LINE: f32 = 1.0;
 const GRIP: f32 = 8.0;
 /// The sync button's hit area, and the small icon button drawn at its middle.
-const BUTTON: f32 = 28.0;
+pub(crate) const BUTTON: f32 = 28.0;
 const BUTTON_FACE: f32 = 20.0;
 /// The narrowest pane side by side and the shortest stacked; a window without room for two
 /// shows the focused pane alone.
@@ -303,6 +303,8 @@ pub fn focus(s: &mut App, side: usize) {
     if !swap(s) {
         return;
     }
+    // Pointer coordinates belong to the old pane even when both show the same tab.
+    s.edit.placement = Default::default();
     s.reveal_tab = true;
     s.goto_open = false;
     crate::edit::bookmarks::clear_selection(s);

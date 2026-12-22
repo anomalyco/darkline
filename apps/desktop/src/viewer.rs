@@ -812,6 +812,8 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
         }
         None => over.extend(app.tab().and_then(|t| scroll_bars(t, &t.view, k, dark))),
     }
+    #[cfg(target_arch = "wasm32")]
+    let bars = over.len();
     over.extend(crate::tools::grid_el(app, k));
     // Where the action happens: the pages selected in the sidebar get their strip; Drawing and
     // redaction their pill.
@@ -850,8 +852,10 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     notes.extend(crate::print::pill(app));
     notes.extend(crate::edit::picture::pill(app));
     notes.extend(crate::edit::crop::pill(app));
-    notes.extend(crate::edit::sign::hint(app));
-    notes.extend(crate::edit::stamping::hint(app));
+    if crate::edit::placement::show_hint(app) {
+        notes.extend(crate::edit::sign::hint(app));
+        notes.extend(crate::edit::stamping::hint(app));
+    }
     notes.extend(crate::edit::text_edit::hint(app));
     notes.extend(crate::nav::pill(app));
     notes.extend(crate::compare::pill(app));
@@ -874,7 +878,12 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
         #[cfg(feature = "fs")]
         crate::edit::sign::certificate::error_pill(app, k),
         crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
-    over.extend(crate::chrome::pills(&notes, below, foot, k));
+    #[cfg(target_arch = "wasm32")]
+    let errors = !below.is_empty();
+    let pills = crate::chrome::pills(&notes, below, foot, k);
+    #[cfg(target_arch = "wasm32")]
+    let passive = bars + usize::from(pills.is_some());
+    over.extend(pills);
     over.extend(capsule);
     over.extend(crate::snapshot::bar(app, k));
     over.extend(panel);
@@ -886,6 +895,8 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     if side.is_none() {
         over.extend(crate::split::drop_tint(app, k));
     }
+    #[cfg(target_arch = "wasm32")]
+    crate::edit::placement::controls(app, errors || over.len() > passive);
     let shown = app.tab().map(|t| (t, &t.view));
     let key = side.map_or_else(|| "canvas".to_string(), |side| format!("pane-body-{side}"));
     // Reading mode: the column where the pages were (the page view stays up while the first
@@ -905,12 +916,19 @@ pub fn other_pane(app: &App, k: &Kit, dark: bool, side: usize) -> El {
     rune::col().key(format!("pane-body-{side}")).grow(1.0).w_full().min_h(0.0).child(pages(app, k, dark, Some(side), shown, false).dir(rune::Direction::Ltr)).children(bars)
 }
 
+// A live scroll skips the post-input poll. Move or hide the impression in this frame too.
+fn live_scroll(s: &mut App, tx: &mut rune::Tx) {
+    if s.in_other.is_some() || !crate::edit::placement::poll(s, tx) {
+        tx.live_only();
+    }
+}
+
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     if e.mods.cmd {
                 s.pinch(-e.dy / 200.0, [e.x, e.y]);
                 tx.wake_after(std::time::Duration::from_millis(60));
-                tx.live_only();
+                live_scroll(s, tx);
                 return true;
             }
     // Shift turns a mouse wheel sideways (macOS has already made it dx itself); a tilt or
@@ -927,7 +945,7 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
         s.pan(-dx, -dy)
     };
     if !moved {
-        tx.live_only();
+        live_scroll(s, tx);
     }
     true
 }
@@ -938,7 +956,7 @@ fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
         s.commit_pinch();
     } else {
         tx.wake_after(std::time::Duration::from_millis(60));
-        tx.live_only();
+        live_scroll(s, tx);
     }
     true
 }
@@ -994,7 +1012,13 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
                 return;
             }
             let button = tx.button();
-            if !pan_drag(s, d, button, tx) && button == PointerButton::Primary {
+            if pan_drag(s, d, button, tx) {
+                if d.phase != Phase::Move {
+                    let inside = d.x >= 0.0 && d.x < s.viewport[0] && d.y >= 0.0 && d.y < s.viewport[1];
+                    let at = (d.phase == Phase::Up && !d.cancelled() && inside).then(|| Point::new(d.x, d.y));
+                    crate::edit::placement::hover(s, at, tx);
+                }
+            } else if button == PointerButton::Primary {
                 edge_scroll(s, d, tx);
                 on_drag(s, d, tx);
             }
@@ -1024,6 +1048,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
                     }
                     crate::nav::hover(s, p, tx);
                 }
+                if focused && !p.pressing {
+                    crate::edit::placement::hover(s, Some(Point::new(p.x, p.y)), tx);
+                }
                 if lens_moved {
                     tx.live_only = false;
                 }
@@ -1031,6 +1058,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
+            if focused && !inside {
+                crate::edit::placement::hover(s, None, tx);
+            }
         });
     let Some((tab, v)) = shown.filter(|(tab, _)| !tab.start) else {
         return body.child(crate::start::view(app, k, None));
@@ -1051,6 +1081,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         _ if v.bar_press.is_some() || v.bar_hover.is_some() => Cursor::Default,
         _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) { Cursor::Pointer } else { Cursor::Text },
         _ if app.panning.is_some() => Cursor::Grabbing,
+        _ if let Some(c) = crate::edit::placement::cursor(app) => c,
         _ if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) && snap_cursor.is_none() && crop_cursor.is_none() => Cursor::Pointer,
         _ if crate::media::hovering(app) && app.space.is_none() && snap_cursor.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
         _ => snap_cursor.or(crop_cursor).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
@@ -1087,6 +1118,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         world = world.child(el().key("media").absolute(0.0, 0.0).size(l.width, (l.height - v.origin_y).max(1.0)).children(media));
     }
     body = body.child(world);
+    if focused { body = body.children(crate::edit::placement::resume(app)); }
     body
 }
 
