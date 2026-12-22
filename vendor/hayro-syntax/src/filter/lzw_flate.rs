@@ -158,7 +158,7 @@ pub(crate) mod flate {
     // where the next worker started; guessing a header inside a code or literal
     // cannot make it into the output. A symbol above 255 indexes the preceding
     // 32 KiB window. Copying symbols also propagates references through matches.
-    mod parallel {
+    pub(crate) mod parallel {
         std::thread_local! {
             pub(super) static CHECK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
                 const { std::cell::RefCell::new(None) };
@@ -348,6 +348,7 @@ pub(crate) mod flate {
         type Overflow = Arc<Mutex<Vec<(Vec<u16>, Vec<u8>)>>>;
 
         struct Scratch {
+            step: usize,
             input: Vec<u8>,
             symbols: Vec<u16>,
             lit: Vec<u32>,
@@ -380,13 +381,14 @@ pub(crate) mod flate {
         }
 
         impl Scratch {
-            fn new(spare: Overflow) -> Self {
-                let mut symbols = vec![0; WINDOW + USUAL + 258];
+            fn new(spare: Overflow, step: usize, capacity: usize) -> Self {
+                let mut symbols = vec![0; WINDOW + capacity + 258];
                 for (i, s) in symbols[..WINDOW].iter_mut().enumerate() {
                     *s = (i + 256) as u16;
                 }
                 Self {
-                    input: vec![0; STEP + LOOK + 16],
+                    step,
+                    input: vec![0; step + LOOK + 16],
                     symbols,
                     lit: vec![0; 32768],
                     dist: vec![0; 32768],
@@ -402,7 +404,7 @@ pub(crate) mod flate {
                 range: Range<usize>,
                 offset: usize,
             ) -> Option<Piece> {
-                let n = (range.len() - offset).min(STEP + LOOK);
+                let n = (range.len() - offset).min(self.step + LOOK);
                 let start = range.start + offset;
                 source
                     .reader(start..start + n)
@@ -508,7 +510,7 @@ pub(crate) mod flate {
                             checkpoints,
                         });
                     }
-                    if bits.pos >= STEP * 8 && (bits.peek()? & 0x1f06) == 0x1d04 {
+                    if bits.pos >= self.step * 8 && (bits.peek()? & 0x1f06) == 0x1d04 {
                         // A compressed offset alone says nothing about available
                         // history (there may be empty blocks). Don't seed the
                         // next worker until all 32 KiB are real decoded bytes.
@@ -651,20 +653,20 @@ pub(crate) mod flate {
         // Jobs enter the shared queue in order, so a job can only wait on
         // one already running. Failure drops its window sender, waking its
         // successor; dropping the pool closes the queue and joins every worker.
-        pub(super) struct Pool {
-            pub(super) check: std::rc::Rc<dyn Fn()>,
+        pub(crate) struct Pool {
             workers: Vec<thread::JoinHandle<()>>,
             spare: Overflow,
             jobs: Option<mpsc::Sender<Job>>,
             pending: VecDeque<mpsc::Receiver<Output>>,
             history: Option<mpsc::Receiver<History>>,
             next: usize,
+            step: usize,
             length: usize,
             current: Option<Output>,
             used: usize,
             a: u32,
             b: u32,
-            consumed: usize,
+            pub(super) consumed: usize,
         }
 
         impl Drop for Pool {
@@ -679,18 +681,43 @@ pub(crate) mod flate {
         }
 
         impl Pool {
-            pub(super) fn new(file: &PdfData, range: Range<usize>) -> Option<Self> {
-                if range.len() < STEP * 4 || file.as_ref()[range.start] != 0x78 {
+            pub(crate) fn content(file: &PdfData, range: Range<usize>) -> Option<Self> {
+                // Only a 32 KiB zlib window with a valid check and no preset dictionary.
+                if range.len() < 2 * 1024 * 1024
+                    || !matches!(file.as_ref()[range.start + 1], 0x01 | 0x5e | 0x9c | 0xda)
+                {
                     return None;
                 }
+                Self::new(file, range, true)
+            }
+
+            pub(super) fn image(
+                file: &PdfData,
+                range: Range<usize>,
+            ) -> Option<(Self, std::rc::Rc<dyn Fn()>)> {
                 let check = CHECK.with_borrow(Clone::clone)?;
+                Some((Self::new(file, range, false)?, check))
+            }
+
+            fn new(file: &PdfData, range: Range<usize>, content: bool) -> Option<Self> {
+                // Page operators can expand more than tenfold for many consecutive
+                // pieces. Halve the input step and give each worker room for 16x
+                // expansion instead of competing for the two image overflow slots.
+                let (workers, step, capacity, overflow) = if content {
+                    (4, STEP / 2, 896 * 1024, 0)
+                } else {
+                    (8, STEP, USUAL, 2)
+                };
+                if range.len() < step * 4 || file.as_ref()[range.start] != 0x78 {
+                    return None;
+                }
                 let threads = thread::available_parallelism()
                     .ok()?
                     .get()
                     .saturating_sub(1)
-                    .min(8);
+                    .min(workers);
                 if threads < 2
-                    || range.len() < STEP * threads * 2
+                    || range.len() < step * threads * 2
                     || range.len().checked_mul(8).is_none()
                 {
                     return None;
@@ -705,18 +732,18 @@ pub(crate) mod flate {
                     })
                     .ok()?;
                 let spare: Overflow = Arc::new(Mutex::new(
-                    (0..2)
+                    (0..overflow)
                         .map(|_| (vec![0; WINDOW + MAX + 258], Vec::with_capacity(MAX + 258)))
                         .collect(),
                 ));
                 let mut pool = Self {
-                    check,
                     spare: spare.clone(),
                     workers: Vec::new(),
                     jobs: Some(jobs),
                     pending: VecDeque::new(),
                     history: Some(history),
                     next: 0,
+                    step,
                     length: range.len(),
                     current: None,
                     used: 0,
@@ -733,7 +760,7 @@ pub(crate) mod flate {
                     pool.workers.push(
                         thread::Builder::new()
                             .spawn(move || {
-                                let mut scratch = Scratch::new(spare);
+                                let mut scratch = Scratch::new(spare, step, capacity);
                                 loop {
                                     let Ok(job) = queue.lock().unwrap().recv() else {
                                         break;
@@ -747,7 +774,7 @@ pub(crate) mod flate {
                     );
                 }
                 for _ in 0..threads + 2 {
-                    pool.schedule(Vec::with_capacity(USUAL))?;
+                    pool.schedule(Vec::with_capacity(capacity))?;
                 }
                 Some(pool)
             }
@@ -775,15 +802,12 @@ pub(crate) mod flate {
                     return Some(());
                 }
                 self.pending.push_back(ready);
-                self.next += STEP;
+                self.next += self.step;
                 Some(())
             }
 
             fn advance(&mut self) -> Option<()> {
                 if let Some(output) = self.current.take() {
-                    if output.piece.trailer.is_some() {
-                        return None;
-                    }
                     let buf = if let Some((large, small)) = output.spill {
                         self.spare.lock().ok()?.push((large, output.data));
                         small
@@ -805,13 +829,19 @@ pub(crate) mod flate {
                 Some(())
             }
 
-            pub(super) fn read(&mut self, mut out: &mut [u8]) -> Option<usize> {
+            // A short read means a verified end of stream. None invalidates the
+            // entire request, including any bytes copied before a failed seam.
+            pub(crate) fn read(&mut self, mut out: &mut [u8]) -> Option<usize> {
+                let requested = out.len();
                 while !out.is_empty() {
                     if self
                         .current
                         .as_ref()
                         .is_none_or(|c| c.data.len() == self.used)
                     {
+                        if self.current.as_ref().is_some_and(|c| c.piece.trailer.is_some()) {
+                            break;
+                        }
                         self.advance()?;
                     }
                     let current = self.current.as_mut()?;
@@ -829,7 +859,7 @@ pub(crate) mod flate {
                         current.piece.checkpoints.pop_front();
                     }
                 }
-                Some(self.consumed)
+                Some(requested - out.len())
             }
         }
     }
@@ -918,7 +948,7 @@ pub(crate) mod flate {
                 decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
                 #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
                 parallel: if self.predictor.is_none() {
-                    parallel::Pool::new(&self.file, self.range.clone())
+                    parallel::Pool::image(&self.file, self.range.clone())
                 } else {
                     None
                 },
@@ -936,7 +966,7 @@ pub(crate) mod flate {
         source: &'a FlateRows,
         decoder: flate2::bufread::ZlibDecoder<Box<dyn std::io::BufRead + 'a>>,
         #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
-        parallel: Option<parallel::Pool>,
+        parallel: Option<(parallel::Pool, std::rc::Rc<dyn Fn()>)>,
         #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
         emitted: u64,
         previous: Vec<u8>,
@@ -970,7 +1000,7 @@ pub(crate) mod flate {
                 return Ok(false);
             }
             #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
-            if let Some(pool) = self.parallel.as_mut() {
+            if let Some((pool, check)) = self.parallel.as_mut() {
                 let end = self.emitted.saturating_add(stride as u64);
                 let cost = (end / stride as u64).saturating_mul(width);
                 if end > self.limit && (width == 0 || cost > self.source.range.len() as u64) {
@@ -979,13 +1009,13 @@ pub(crate) mod flate {
                 // Only complete blocks count towards the expansion allowance.
                 // If that lower bound is inconclusive, or a seam fails to
                 // validate, replay through the usual decoder at this row.
-                if let Some(consumed) = pool.read(row)
-                    && (end <= self.limit || cost <= consumed as u64)
+                if pool.read(row) == Some(stride)
+                    && (end <= self.limit || cost <= pool.consumed as u64)
                 {
                     self.emitted = end;
                     return Ok(true);
                 }
-                let check = pool.check.clone();
+                let check = check.clone();
                 self.parallel = None;
                 // Replay can span gigabytes. Reuse the caller's row, checking
                 // for cancellation at least as often as normal reduction.

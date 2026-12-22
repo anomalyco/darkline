@@ -72,9 +72,19 @@ impl Contents {
     /// Feed blocks in stream order, including the separating space between
     /// array members. Return false on damaged input so the caller can discard
     /// its speculative output and retry with ordinary stream recovery.
-    pub fn read(&self, mut consume: impl FnMut(&[u8]) -> bool) -> bool {
+    pub fn read(&self, consume: impl FnMut(&[u8]) -> bool) -> bool {
+        self.read_impl(false, consume)
+    }
+
+    /// Like read, with bounded Deflate workers for large streams. Empty slices
+    /// are cancellation checkpoints during serial replay, not end of input.
+    pub fn read_parallel(&self, consume: impl FnMut(&[u8]) -> bool) -> bool {
+        self.read_impl(true, consume)
+    }
+
+    fn read_impl(&self, _parallel: bool, mut consume: impl FnMut(&[u8]) -> bool) -> bool {
         let mut buf = alloc::vec![0; BLOCK_SIZE];
-        for (index, (range, compressed)) in self.parts.iter().enumerate() {
+        'parts: for (index, (range, compressed)) in self.parts.iter().enumerate() {
             if index != 0 && !consume(b" ") {
                 return false;
             }
@@ -84,6 +94,36 @@ impl Contents {
             } else {
                 Box::new(input)
             };
+            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
+            if _parallel
+                && *compressed
+                && let Some(mut pool) = crate::filter::FlatePool::content(&self.file, range.clone())
+            {
+                let mut emitted = 0;
+                while emitted < self.limit {
+                    let n = buf.len().min(self.limit - emitted);
+                    let Some(count) = pool.read(&mut buf[..n]) else {
+                        // Replay only complete blocks already delivered. A failed
+                        // partial read is overwritten by the serial decoder.
+                        drop(pool);
+                        while emitted > 0 {
+                            let skip = buf.len().min(emitted);
+                            if !consume(&[]) || reader.read_exact(&mut buf[..skip]).is_err() {
+                                return false;
+                            }
+                            emitted -= skip;
+                        }
+                        break;
+                    };
+                    if count != 0 && !consume(&buf[..count]) {
+                        return false;
+                    }
+                    emitted += count;
+                    if count < n || emitted == self.limit {
+                        continue 'parts;
+                    }
+                }
+            }
             let mut filled = 0;
             loop {
                 match reader.read(&mut buf[filled..]) {
@@ -91,7 +131,7 @@ impl Contents {
                         if filled > 0 && !consume(&buf[..filled]) {
                             return false;
                         }
-                        break;
+                        continue 'parts;
                     }
                     Ok(n) => {
                         filled += n;

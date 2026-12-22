@@ -959,6 +959,9 @@ mod sequential {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pipeline(input, parallel, |block| {
                 guard.check_cancelled();
+                if block.is_empty() {
+                    return true; // Decoder replay checkpoint, not the interpreter's final flush.
+                }
                 surface.split = cfg!(feature = "threads") && block.len() >= 256 * 1024;
                 stream.push(block, res, &mut context, &mut surface)
             }) && stream.push(&[], res, &mut context, &mut surface)
@@ -998,7 +1001,7 @@ mod sequential {
         if parallel {
             return std::thread::scope(|scope| {
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                let producer = scope.spawn(move || input.read(|bytes| tx.send(bytes.to_vec()).is_ok()));
+                let producer = scope.spawn(move || input.read_parallel(|bytes| tx.send(bytes.to_vec()).is_ok()));
                 for block in rx {
                     if !consume(&block) {
                         return false;
