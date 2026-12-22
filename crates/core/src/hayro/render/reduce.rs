@@ -133,7 +133,8 @@ pub(super) fn streamed(
         };
         #[cfg(feature = "threads")]
         if oversized {
-            hayro_interpret::hayro_syntax::FlateRows::parallel_reduction(|| rows.for_each(visit))?;
+            let cancel = guard.clone();
+            hayro_interpret::hayro_syntax::FlateRows::parallel_reduction(move || cancel.check_cancelled(), || rows.for_each(visit))?;
             return Some(out);
         }
         rows.for_each(visit)?;

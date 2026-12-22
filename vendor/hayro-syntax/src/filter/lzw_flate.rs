@@ -160,7 +160,8 @@ pub(crate) mod flate {
     // 32 KiB window. Copying symbols also propagates references through matches.
     mod parallel {
         std::thread_local! {
-            pub(super) static ENABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            pub(super) static CHECK: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
+                const { std::cell::RefCell::new(None) };
         }
         use crate::PdfData;
         use std::collections::VecDeque;
@@ -415,7 +416,7 @@ pub(crate) mod flate {
                 };
                 let mut bits = Bits { bytes, pos: first };
                 let mut written = WINDOW;
-                let mut checkpoints = Vec::new();
+                let mut checkpoints = VecDeque::new();
                 let mut entries = 0;
                 loop {
                     let header = bits.take(3)?;
@@ -496,7 +497,7 @@ pub(crate) mod flate {
                     if bits.pos > n * 8 {
                         return None;
                     }
-                    checkpoints.push((written - WINDOW, offset + bits.pos / 8));
+                    checkpoints.push_back((written - WINDOW, offset + bits.pos / 8));
                     if header & 1 != 0 {
                         let trailer = bytes[..n].get(bits.pos.div_ceil(8)..)?.first_chunk::<4>()?;
                         return Some(Piece {
@@ -508,6 +509,12 @@ pub(crate) mod flate {
                         });
                     }
                     if bits.pos >= STEP * 8 && (bits.peek()? & 0x1f06) == 0x1d04 {
+                        // A compressed offset alone says nothing about available
+                        // history (there may be empty blocks). Don't seed the
+                        // next worker until all 32 KiB are real decoded bytes.
+                        if offset == 0 && written - WINDOW < WINDOW {
+                            return None;
+                        }
                         return Some(Piece {
                             start: offset * 8 + first,
                             end: offset * 8 + bits.pos,
@@ -525,7 +532,7 @@ pub(crate) mod flate {
             end: usize,
             len: usize,
             trailer: Option<u32>,
-            checkpoints: Vec<(usize, usize)>,
+            checkpoints: VecDeque<(usize, usize)>,
         }
 
         // Independent Adler-32 contribution, starting with both sums zero.
@@ -645,6 +652,7 @@ pub(crate) mod flate {
         // one already running. Failure drops its window sender, waking its
         // successor; dropping the pool closes the queue and joins every worker.
         pub(super) struct Pool {
+            pub(super) check: std::rc::Rc<dyn Fn()>,
             workers: Vec<thread::JoinHandle<()>>,
             spare: Overflow,
             jobs: Option<mpsc::Sender<Job>>,
@@ -672,9 +680,10 @@ pub(crate) mod flate {
 
         impl Pool {
             pub(super) fn new(file: &PdfData, range: Range<usize>) -> Option<Self> {
-                if !ENABLED.get() || file.as_ref()[range.start] != 0x78 || range.len() < STEP * 4 {
+                if range.len() < STEP * 4 || file.as_ref()[range.start] != 0x78 {
                     return None;
                 }
+                let check = CHECK.with_borrow(Clone::clone)?;
                 let threads = thread::available_parallelism()
                     .ok()?
                     .get()
@@ -701,6 +710,7 @@ pub(crate) mod flate {
                         .collect(),
                 ));
                 let mut pool = Self {
+                    check,
                     spare: spare.clone(),
                     workers: Vec::new(),
                     jobs: Some(jobs),
@@ -748,7 +758,7 @@ pub(crate) mod flate {
                 }
                 let (tx, rx) = mpsc::channel();
                 let (result, ready) = mpsc::channel();
-                self.jobs
+                if self.jobs
                     .as_ref()?
                     .send(Job {
                         offset: self.next,
@@ -757,7 +767,13 @@ pub(crate) mod flate {
                         result,
                         buf,
                     })
-                    .ok()?;
+                    .is_err()
+                {
+                    // The final block can precede trailing bytes. Workers
+                    // beyond it have already exited; still drain ready results.
+                    self.next = self.length;
+                    return Some(());
+                }
                 self.pending.push_back(ready);
                 self.next += STEP;
                 Some(())
@@ -798,16 +814,19 @@ pub(crate) mod flate {
                     {
                         self.advance()?;
                     }
-                    let current = self.current.as_ref()?;
+                    let current = self.current.as_mut()?;
                     let n = out.len().min(current.data.len() - self.used);
                     out[..n].copy_from_slice(&current.data[self.used..self.used + n]);
                     self.used += n;
                     out = &mut out[n..];
-                    for &(end, pos) in &current.piece.checkpoints {
+                    // Consume each boundary once, even for one-byte rows
+                    // following a long sequence of empty blocks.
+                    while let Some(&(end, pos)) = current.piece.checkpoints.front() {
                         if end >= self.used {
                             break;
                         }
                         self.consumed = pos;
+                        current.piece.checkpoints.pop_front();
                     }
                 }
                 Some(self.consumed)
@@ -878,16 +897,16 @@ pub(crate) mod flate {
         /// Allow bounded speculative inflation during a synchronous image
         /// reduction. Opt in only on the rendering thread; nested scopes and
         /// cancellation restore the previous setting even on unwind.
-        pub fn parallel_reduction<T>(run: impl FnOnce() -> T) -> T {
+        pub fn parallel_reduction<T>(_check: impl Fn() + 'static, run: impl FnOnce() -> T) -> T {
             #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
             let _reset = {
-                struct Reset(bool);
+                struct Reset(Option<std::rc::Rc<dyn Fn()>>);
                 impl Drop for Reset {
                     fn drop(&mut self) {
-                        parallel::ENABLED.set(self.0);
+                        parallel::CHECK.replace(self.0.take());
                     }
                 }
-                Reset(parallel::ENABLED.replace(true))
+                Reset(parallel::CHECK.replace(Some(std::rc::Rc::new(_check))))
             };
             run()
         }
@@ -966,10 +985,16 @@ pub(crate) mod flate {
                     self.emitted = end;
                     return Ok(true);
                 }
+                let check = pool.check.clone();
                 self.parallel = None;
-                let mut prefix = self.decoder.by_ref().take(self.emitted);
-                if std::io::copy(&mut prefix, &mut std::io::sink())? != self.emitted {
-                    return Ok(false);
+                // Replay can span gigabytes. Reuse the caller's row, checking
+                // for cancellation at least as often as normal reduction.
+                let mut remaining = self.emitted;
+                while remaining != 0 {
+                    check();
+                    let n = remaining.min(stride as u64).min(64 * 1024) as usize;
+                    self.decoder.read_exact(&mut row[..n])?;
+                    remaining -= n as u64;
                 }
             }
             let png = matches!(self.source.predictor, Some((_, true)));
