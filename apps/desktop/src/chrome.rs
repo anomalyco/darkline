@@ -640,13 +640,17 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
     // A narrow frame (a small window with the sidebar open) drops zoom − and + (the zoom's menu
     // and ⌘− ⌘+ stay) and Notes (in ⋯), and the page number gives way before Find and ⋯ do.
     let narrow = narrow_frame(s);
-    // The ends share what the group leaves, so the group sits in the middle.
-    // The leading end clips what doesn't fit; its padding keeps a focused control's ring inside.
-    // The trailing end keeps its buttons' width (`tools::trail_w`): at `w(0)` its least width
-    // is none, and its buttons would spill back over the group and the page.
-    let mut lead = row().gap(2.0).center_y().w(0.0).grow(1.0).shrink().min_w(0.0).py(4.0).pl(4.0).clip_soft(0.0);
-    let mut trail = row().gap(2.0).center_y().w(0.0).grow(1.0).justify_end();
+    // `lead` and `trail` size to their own buttons; equal flexible spacers flank the tool group
+    // so it stays centered in the open space between them rather than standing off after Read
+    // while the wider trailing controls crowd it. `lead` keeps 4 pt padding all round for focus
+    // rings inside its soft clip, paired with a matching 4 pt pad on the trailing side of the
+    // tool group so the visible gaps on both sides stay equal to the pixel.
+    let mut lead = row().gap(2.0).center_y().shrink().min_w(0.0).py(4.0).px(4.0).clip_soft(0.0);
+    let mut trail = row().gap(2.0).center_y().justify_end();
+    let mut receipt = None;
+    let mut width_btn = None;
     let mut group = None;
+    let mut rest = None;
     if let Some(tab) = s.tab()
         && tab.doc.is_some()
     {
@@ -713,15 +717,25 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                 lead = lead.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
             }
         }
-        // "Saved 14:32" after a save, until the next edit (recovery.rs).
-        lead = lead.children(crate::recovery::receipt(s, k));
+        // "Saved 14:32" after a save, until the next edit (recovery.rs): lives in the left spacer
+        // so saving doesn't shift the centered tool group.
+        receipt = crate::recovery::receipt(s, k);
         // Reading mode: no tools, no page layout or zoom: Aa, Find and ⋯.
-        group = Some(if reading { (el(), Vec::new()) } else { crate::tools::group(s, tk) });
+        if reading {
+            rest = Some(Vec::new());
+        } else {
+            let (g, r) = crate::tools::group(s, tk);
+            group = Some(g);
+            rest = Some(r);
+        }
         let pct = t::zoom_percent(format_args!("{:.0}", tab.view.zoom() * 100.0));
         if reading {
             trail = trail.child(crate::reading::view::aa_button(s, tk));
         } else {
-        trail = trail.min_w(crate::tools::trail_w(s, tk)).children(crate::edit::markup::width_button(s, tk)).child(crate::arrange::button(s, tk));
+        // Line width lives at the trailing end of the right spacer so toggling Draw doesn't slide
+        // the tool group out from under the pointer.
+        width_btn = crate::edit::markup::width_button(s, tk);
+        trail = trail.child(crate::arrange::button(s, tk));
         if !narrow {
             trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(tk).key("zoom-out").preserve_focus_on_press(true));
         }
@@ -777,10 +791,53 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             trail = trail.child(notes.key("notes").preserve_focus_on_press(true));
         }
     }
-    let (group, rest) = group.unzip();
     if let Some(rest) = &rest {
         trail = trail.child(crate::tools::more(s, tk, rest).build(tk, &mut Vec::new()));
     }
+    let has_doc = rest.is_some();
+    let mut bar = row()
+        .key("toolbar-row")
+        .window_drag()
+        .w_full()
+        .grow(1.0)
+        .pl(2.0)
+        .pr(6.0)
+        .center_y()
+        .child(lead);
+    if has_doc {
+        let mut left_space = row()
+            .key("toolbar-left-space")
+            .w(0.0)
+            .min_w(if group.is_some() { 4.0 } else { 8.0 })
+            .grow(1.0)
+            .center_y()
+            .clip_soft(0.0);
+        if let Some(r) = receipt {
+            left_space = left_space.child(r);
+        }
+        bar = bar.child(left_space);
+        if let Some(g) = group {
+            let right_min = if width_btn.is_some() { 4.0 + crate::tools::icon_side(tk) + 2.0 } else { 4.0 };
+            let mut right_space = row()
+                .key("toolbar-right-space")
+                .w(0.0)
+                .min_w(right_min)
+                .grow(1.0)
+                .center_y()
+                .justify_end();
+            if let Some(wb) = width_btn {
+                // A separate 2 pt spacer rather than a margin so the gap survives RTL, where the
+                // button's margin would move to its other side ahead of the page layout.
+                right_space = right_space.child(wb).child(el().w(2.0));
+            }
+            bar = bar.child(g).child(el().w(4.0)).child(right_space);
+        }
+    }
+    bar = bar.child(trail).on_secondary_press(|s: &mut App, p: PointerPress, tx: &mut Tx| {
+        if s.tab().is_some_and(|t| t.doc.is_some()) {
+            crate::tools::context(s, p, tx)
+        }
+    });
     col()
         .key("toolbar")
         // An F6 region, after the tab bar.
@@ -788,25 +845,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         .w_full()
         .h(toolbar_h(s.large_icons))
         .instant_changes()
-        .child(
-            row()
-                .key("toolbar-row")
-                .window_drag()
-                .w_full()
-                .grow(1.0)
-                .pl(2.0)
-                .pr(6.0)
-                .gap(8.0)
-                .center_y()
-                .child(lead)
-                .children(group)
-                .child(trail)
-                .on_secondary_press(|s: &mut App, p: PointerPress, tx: &mut Tx| {
-                    if s.tab().is_some_and(|t| t.doc.is_some()) {
-                        crate::tools::context(s, p, tx)
-                    }
-                }),
-        )
+        .child(bar)
         .child(el().key("toolbar-rule").w_full().h(1.0).fill(c.border_muted))
 }
 
@@ -2121,6 +2160,153 @@ mod tests {
             assert_eq!(rect(&rt, "toolbar")[3], TOOLBAR_H);
             let restored = rect(&rt, "sidebar");
             assert_eq!((restored[2], restored[3]), (28.0, 28.0));
+        });
+    }
+
+    #[test]
+    fn toolbar_group_stays_centered_between_ends_in_default_and_large_icons() {
+        crate::config::with_test("", || {
+            fn view(s: &App, cx: &mut rune::Cx<App>) -> El {
+                let k = kit(false);
+                let mut layer = Vec::new();
+                let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {
+                    Some(crate::own_menu::At::Under(key)) => cx.window_layout_with(key.as_str(), |r| r),
+                    _ => None,
+                };
+                crate::own_menu::layer(s, k, under, Some(s.canvas[0]), &mut layer);
+                rune_kit::root(col().w_full().h_full().child(toolbar(s, k).w(s.canvas[0])), layer)
+            }
+            fn view_rtl(s: &App, cx: &mut rune::Cx<App>) -> El {
+                let k = kit(false);
+                let mut layer = Vec::new();
+                let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {
+                    Some(crate::own_menu::At::Under(key)) => cx.window_layout_with(key.as_str(), |r| r),
+                    _ => None,
+                };
+                crate::own_menu::layer(s, k, under, Some(s.canvas[0]), &mut layer);
+                rune_kit::root(col().dir(rune::Direction::Rtl).w_full().h_full().child(toolbar(s, k).w(s.canvas[0])), layer)
+            }
+            let rect = |rt: &rune::Runtime<App>, key: &str| rt.presented(key).expect(key).0;
+            let assert_centered = |rt: &rune::Runtime<App>, last_lead: &str, ctx: &str| {
+                let lead_end = rect(rt, last_lead);
+                let group = rect(rt, "tool-group");
+                let trail_start = rect(rt, "page-layout");
+                let left_gap = group[0] - (lead_end[0] + lead_end[2]);
+                let right_gap = trail_start[0] - (group[0] + group[2]);
+                assert!(left_gap >= 7.5 && right_gap >= 7.5, "{ctx}: gaps too small (left={left_gap:.1}, right={right_gap:.1})");
+                assert!((left_gap - right_gap).abs() <= 1.0, "{ctx}: asymmetric gaps (left={left_gap:.1}, right={right_gap:.1})");
+            };
+
+            let mut app = test_app_with_outline();
+            app.canvas = [1594.0, 1000.0];
+            app.tool_ids = Some(
+                ["edit-text", "highlight", "note", "draw", "text-box", "sign", "stamps", "properties", "print"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            );
+            let mut rt = rune::Runtime::new(app, view, (1594.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+
+            // Default icons and Large icons both center the tool group evenly between Read and Page layout.
+            assert_centered(&rt, "reading-toggle", "default icons, no edits");
+            rt.update(|s, _| s.large_icons = true);
+            rt.frame(1.0 / 60.0);
+            assert_centered(&rt, "reading-toggle", "large icons, no edits");
+
+            // Showing the "Saved HH:MM" receipt inside the left spacer doesn't shift the tool group.
+            let group_before_save = rect(&rt, "tool-group");
+            rt.update(|s, _| crate::recovery::saved(s, 0));
+            rt.frame(1.0 / 60.0);
+            assert!(rt.presented("saved-receipt").is_some(), "saved-receipt should show");
+            assert_eq!(rect(&rt, "tool-group")[0], group_before_save[0], "saved-receipt shifted the tool group");
+
+            // Making an edit shows Undo; the tool group stays evenly centered between Undo and Page layout.
+            rt.update(|s, _| {
+                crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("rotate");
+            });
+            rt.frame(1.0 / 60.0);
+            assert_centered(&rt, "undo", "large icons, with undo");
+
+            // Toggling Draw shows the line-width button beside Page layout without moving the tool group under the pointer.
+            let group_before_draw = rect(&rt, "tool-group");
+            rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Ink));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rect(&rt, "tool-group")[0], group_before_draw[0], "toggling Draw shifted the tool group");
+            let wb = rect(&rt, "draw-width");
+            let pl = rect(&rt, "page-layout");
+            assert!((pl[0] - (wb[0] + wb[2]) - 2.0).abs() <= 0.5, "draw-width gap to page-layout: wb={wb:?}, pl={pl:?}");
+            rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select));
+            rt.frame(1.0 / 60.0);
+
+            // Right-clicking 4 pt left of tool-group (empty spacer space) opens the toolbar context menu.
+            let g = rect(&rt, "tool-group");
+            let row_r = rect(&rt, "toolbar-row");
+            rt.secondary_down(g[0] - 4.0, row_r[1] + row_r[3] * 0.5);
+            rt.secondary_up(g[0] - 4.0, row_r[1] + row_r[3] * 0.5);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.own_menu.take().expect("toolbar menu").item_ids(), ["customize", "labels", "large-icons"]);
+
+            // At 900 pt with Large icons and default tools, reclaiming the asymmetric lead slack lets Draw stay on the bar.
+            rt.update(|s, _| {
+                s.tool_ids = None;
+                s.canvas = [900.0, 800.0];
+            });
+            rt.frame(1.0 / 60.0);
+            assert!(rt.presented("tool-draw").is_some(), "Draw should fit at 900 pt with Large icons");
+            let more_r = rect(&rt, "more");
+            assert!(more_r[0] + more_r[2] <= 900.0 + 0.5, "trail overflowed 900 pt bar: {more_r:?}");
+
+            // At 360 pt with Large icons (including with Draw active), trailing controls stay intact while lead soft-clips.
+            rt.update(|s, _| {
+                s.canvas = [360.0, 800.0];
+                crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Ink);
+            });
+            rt.frame(1.0 / 60.0);
+            assert!(narrow_frame(&rt.state));
+            for key in ["draw-width", "page-layout", "zoom", "find", "more"] {
+                let r = rect(&rt, key);
+                assert!(r[0] >= 0.0 && r[0] + r[2] <= 360.0 + 0.5, "{key} outside 360 pt bar: {r:?}");
+            }
+
+            // Reading mode keeps lead on the left and Aa/Find/More on the right cleanly.
+            rt.update(|s, _| {
+                s.canvas = [1200.0, 800.0];
+                s.tab_mut().unwrap().reading.on = true;
+            });
+            rt.frame(1.0 / 60.0);
+            assert!(rt.presented("tool-group").is_none());
+            assert!(rect(&rt, "more")[0] + rect(&rt, "more")[2] <= 1200.0 + 0.5);
+
+            // In a right-to-left window the 2 pt gap between the line-width button and page layout
+            // stays between them, rather than flipping to the far side of the width button.
+            let mut app = test_app_with_outline();
+            app.canvas = [1594.0, 1000.0];
+            app.large_icons = true;
+            let mut rtl = rune::Runtime::new(app, view_rtl, (1594.0, 1000.0), rune::Env::new(false, 1.0));
+            rtl.frame(0.0);
+            rtl.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Ink));
+            rtl.frame(1.0 / 60.0);
+            let wb = rect(&rtl, "draw-width");
+            let pl = rect(&rtl, "page-layout");
+            assert!((wb[0] - (pl[0] + pl[2]) - 2.0).abs() <= 0.5, "RTL draw-width gap to page-layout: wb={wb:?}, pl={pl:?}");
+            rtl.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select));
+            rtl.frame(1.0 / 60.0);
+
+            // At the default 1180 pt window with default icons and labels, the saved receipt
+            // truncates inside toolbar-left-space instead of clipping mid-glyph, and does not
+            // shift the centered tool group.
+            let mut app = test_app_with_outline();
+            app.canvas = [1180.0, 860.0];
+            let mut narrow = rune::Runtime::new(app, view, (1180.0, 860.0), rune::Env::new(false, 1.0));
+            narrow.frame(0.0);
+            let group_before_save = rect(&narrow, "tool-group");
+            narrow.update(|s, _| crate::recovery::saved(s, 0));
+            narrow.frame(1.0 / 60.0);
+            let saved = narrow.presented("saved-receipt").expect("saved-receipt should show at 1180").0;
+            let left_space = rect(&narrow, "toolbar-left-space");
+            assert!(saved[0] + saved[2] <= left_space[0] + left_space[2] + 0.5, "saved-receipt outside toolbar-left-space: saved={saved:?}, space={left_space:?}");
+            assert_eq!(rect(&narrow, "tool-group")[0], group_before_save[0], "saved-receipt shifted the tool group at 1180");
         });
     }
 
