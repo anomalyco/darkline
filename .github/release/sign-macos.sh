@@ -22,8 +22,24 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
+# Hardened Runtime Library Validation otherwise blocks dlopen() of third-party PKCS#11 libraries.
+# Used only for the CLI Mach-O binaries (darwin-arm64, darwin-x64) and $app (<Name>.app); the DMG
+# is signed separately without --entitlements or --options runtime.
+entitlements="$(cd "$(dirname "$0")" && pwd)/macos-entitlements.plist"
+{ [ -f "$entitlements" ] && [ ! -L "$entitlements" ]; } || die "Missing $entitlements."
+
 sign() {
-  codesign --force --timestamp --options runtime --keychain "$RELEASE_KEYCHAIN" --sign "$RELEASE_SIGNING_IDENTITY" "$@"
+  codesign --force --timestamp --options runtime --entitlements "$entitlements" --keychain "$RELEASE_KEYCHAIN" --sign "$RELEASE_SIGNING_IDENTITY" "$@"
+}
+check_entitlements() {
+  local target=$1
+  shift
+  local xml="$work/entitlements.plist"
+  rm -f "$xml"
+  codesign -d --entitlements - --xml "$@" "$target" 2>/dev/null > "$xml" ||
+    die "Could not read entitlements from $target${*:+ ($*)}."
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.cs.disable-library-validation' "$xml" 2>/dev/null || true)" = "true" ] ||
+    die "$target${*:+ ($*)} is missing com.apple.security.cs.disable-library-validation."
 }
 notarize() {
   local result="$work/notary.json"
@@ -51,6 +67,8 @@ for pair in darwin-arm64=arm64 darwin-x64=x86_64; do
   [ "$(cd "$dir" && find . -mindepth 1 | sed 's|^\./||' | tr '\n' ' ')" = "$CLI " ] || die "$platform must hold exactly $CLI."
   [ "$(lipo -archs "$dir/$CLI")" = "$arch" ] || die "$platform/$CLI is not a thin $arch Mach-O."
   sign --identifier "$ID.cli" "$dir/$CLI"
+  codesign --verify --strict "$dir/$CLI"
+  check_entitlements "$dir/$CLI"
 done
 /usr/bin/ditto -c -k --sequesterRsrc "$work/cli" "$work/cli-notarize.zip"
 notarize "$work/cli-notarize.zip"
@@ -77,6 +95,9 @@ found=$(cd "$app" && find . -type f -exec sh -c 'file -b "$1" | grep -q Mach-O &
   die "$NAME.app is not universal (arm64 and x86_64)."
 sign "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
+for arch in arm64 x86_64; do
+  check_entitlements "$app" --architecture "$arch"
+done
 
 # Notarize the app first so its ticket is stapled inside both targets.
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$work/app-notarize.zip"
