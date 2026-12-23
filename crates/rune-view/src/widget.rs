@@ -92,6 +92,7 @@ pub struct PdfView {
     copy_rx: Option<Receiver<String>>,
     last_page: Option<(usize, usize)>,
     last_zoom: Option<(u32, Fit)>,
+    reduced_motion: std::cell::Cell<bool>,
     events: Vec<PdfViewEvent>,
 }
 
@@ -132,6 +133,7 @@ impl PdfView {
             copy_rx: None,
             last_page: None,
             last_zoom: None,
+            reduced_motion: std::cell::Cell::new(false),
             events: Vec::new(),
         }
     }
@@ -262,10 +264,13 @@ impl PdfView {
     /// commits. Call from `AppSpec::poll`; returns `true` when the Rune view should rebuild.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
-        if self.view.step_notch(tx.clock(), self.effective_viewport(), self.scale) {
+        let vp = self.effective_viewport();
+        let mut moved = self.view.step_notch(tx.clock(), vp, self.scale);
+        moved |= self.view.step_coast(tx.clock(), vp, self.scale, !self.reduced_motion.get());
+        if moved {
             changed |= self.after_pan();
         }
-        if self.view.notching() {
+        if self.view.notching() || self.view.coasting() {
             tx.wake_after(Duration::ZERO);
         }
         let scale = tx.scale();
@@ -673,7 +678,7 @@ impl PdfView {
             return;
         }
         let vp = self.effective_viewport();
-        self.view.stop_notch();
+        self.view.stop_scroll_motion();
         self.view.scroll = scroll;
         self.view.apply_scroll(vp, self.scale);
         self.view.show_bars();
@@ -687,17 +692,17 @@ impl PdfView {
             return false;
         }
         let vp = self.effective_viewport();
-        self.view.stop_notch();
+        self.view.stop_scroll_motion();
         self.view.pan([dx, dy], false, vp, self.scale);
         self.after_pan()
     }
 
-    fn wheel(&mut self, e: &WheelEvent, dx: f32, dy: f32) -> bool {
+    fn wheel(&mut self, e: &WheelEvent, dx: f32, dy: f32, now: f64, coast: bool) -> bool {
         if self.view.layout.is_empty() {
             return false;
         }
         let vp = self.effective_viewport();
-        self.view.wheel(e, [dx, dy], vp, self.scale);
+        self.view.wheel_at(e, [dx, dy], vp, self.scale, now, View::synth_trackpad_momentum() && coast);
         self.after_pan()
     }
 
@@ -726,6 +731,7 @@ impl PdfView {
         if self.view.layout.is_empty() {
             return;
         }
+        self.view.stop_scroll_motion();
         let vp = self.effective_viewport();
         let z = self.view.layout.zoom;
         let f0 = self.view.pinch;
@@ -981,7 +987,11 @@ impl PdfView {
             tx.wake_after(Duration::ZERO);
             self.notch(-dx, -dy, tx.clock(), !still)
         } else if e.precise && !e.notch && !e.touch {
-            self.wheel(&e, -dx, -dy)
+            let moved = self.wheel(&e, -dx, -dy, tx.clock(), !still);
+            if self.view.coasting() {
+                tx.wake_after(Duration::ZERO);
+            }
+            moved
         } else {
             self.scroll_by(-dx, -dy)
         };
@@ -1128,7 +1138,7 @@ impl PdfView {
 
     fn on_drag_event(&mut self, d: &Drag, tx: &mut Tx, focus_key: &str) {
         if d.phase == Phase::Down {
-            self.view.stop_notch();
+            self.view.stop_scroll_motion();
             tx.focus(focus_key, false);
         }
         if self.on_bar_drag(d, tx) {
@@ -1208,6 +1218,7 @@ impl PdfView {
     }
 
     fn on_secondary_press(&mut self, p: PointerEvent) {
+        self.view.stop_scroll_motion();
         let vp = self.effective_viewport();
         if self.doc.is_some() && self.view.bar_at(vp, p.x, p.y, BAR_STRIP).is_some() {
             return;
@@ -1412,6 +1423,7 @@ where
     /// Build the Rune [`El`] ready to drop into any Rune `col()`, `row()`, or sub-rect container.
     pub fn build(self) -> El {
         let pdf = (self.get)(self.state);
+        pdf.reduced_motion.set(self.reduced_motion);
         let theme = self.theme_override.unwrap_or(&pdf.theme);
         let get_mut = self.get_mut;
         let on_event = self.on_event;
