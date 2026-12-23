@@ -103,7 +103,7 @@ fn language(f: &FallbackFontQuery) -> Option<(&'static str, char)> {
 /// in a family's or a PDF font's name (KozMinPr6N, Ryumin, STSong, MSung), as Poppler reads them.
 fn serif_name(name: &str) -> bool {
     let f = name.to_ascii_lowercase();
-    ["serif", "mincho", "minpr", "heiseimin", "ryumin", "song", "ming", "sung", "myeong", "myungjo", "batang", "明朝"].iter().any(|n| f.contains(n)) && !f.contains("sans")
+    ["serif", "mincho", "minpr", "heiseimin", "ryumin", "song", "ming", "sung", "simsun", "myeong", "myungjo", "batang", "明朝"].iter().any(|n| f.contains(n)) && !f.contains("sans")
 }
 
 fn system() -> &'static Mutex<System> {
@@ -213,22 +213,30 @@ fn cjk(f: &FallbackFontQuery) -> Option<(FontData, u32)> {
     }
     let System { collection, sources, chosen, .. } = &mut *s;
     let fallback = FallbackKey::new(Script::from_bytes(*b"Hani"), Language::parse(lang).ok().as_ref());
-    let mut families: Vec<_> = collection.fallback_families(fallback).collect();
-    // The flags' design first: serif families for a serif font, the others otherwise.
-    families.sort_by_key(|id| collection.family_name(*id).is_some_and(serif_name) != serif);
-    let mut query = collection.query(sources);
-    query.set_families(families.into_iter().map(QueryFamily::Id));
+    let preferred: Vec<_> = collection.fallback_families(fallback).collect();
+    let all: Vec<_> = collection.family_ids().collect();
     let style = if f.is_italic { FontStyle::Italic } else { FontStyle::Normal };
-    query.set_attributes(Attributes::new(FontWidth::NORMAL, style, if bold { FontWeight::BOLD } else { FontWeight::NORMAL }));
+    let attrs = Attributes::new(FontWidth::NORMAL, style, if bold { FontWeight::BOLD } else { FontWeight::NORMAL });
     let mut found = None;
-    query.matches_with(|font| {
-        if font.charmap().is_some_and(|c| c.map(probe).is_some()) {
-            found = Some((Arc::new(font.blob.clone()) as FontData, font.index));
-            QueryStatus::Stop
-        } else {
-            QueryStatus::Continue
+    for mut families in [preferred, all] {
+        families.retain(|id| !collection.family_name(*id).is_some_and(|n| n.contains("LastResort")));
+        // The flags' design first: serif families for a serif font, the others otherwise.
+        families.sort_by_key(|id| collection.family_name(*id).is_some_and(serif_name) != serif);
+        let mut query = collection.query(sources);
+        query.set_families(families.into_iter().map(QueryFamily::Id));
+        query.set_attributes(attrs);
+        query.matches_with(|font| {
+            if font.charmap().is_some_and(|c| c.map(probe).is_some()) {
+                found = Some((Arc::new(font.blob.clone()) as FontData, font.index));
+                QueryStatus::Stop
+            } else {
+                QueryStatus::Continue
+            }
+        });
+        if found.is_some() {
+            break;
         }
-    });
+    }
     chosen.insert(key, found.clone());
     found
 }
