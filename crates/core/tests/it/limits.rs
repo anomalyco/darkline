@@ -1221,3 +1221,40 @@ fn type3_stitching_function_with_inline_children_renders() {
         assert!(right[2] > 200 && right[1] < 50 && right[0] < 20, "{label}: right={right:?}");
     }
 }
+
+/// `/PageLabels` number trees are untrusted: direct inline `/Kids` must still resolve (never
+/// collide on the catalog's object id), cyclic and high-fanout `/Kids` must stop within the
+/// traversal budget, oversized `/P` prefixes (including UTF-16BE) must be capped before decoding,
+/// and intentional prefix spacing must be preserved while bidi/control characters are stripped.
+#[test]
+fn page_labels_handles_inline_kids_cycles_oversized_prefixes_and_spacing() {
+    // 1. Direct inline `/Kids` + intentional trailing space in `/P (Chapter )` + bidi/control filter.
+    let inline = open(with_xref(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /PageLabels << /Kids [<< /Nums [0 << /S /r >>] >> << /Nums [1 << /S /D /P (Chapter ) /St 1 >>] >> << /Nums [2 << /S /D /P <FEFF0041202E00420020> /St 5 >>] >>] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_vec(),
+    ]));
+    assert_eq!(inline.page_label(0).as_deref(), Some("i"));
+    assert_eq!(inline.page_label(1).as_deref(), Some("Chapter 1"));
+    assert_eq!(inline.page_label(2).as_deref(), Some("AB 5"));
+
+    // 2. Cyclic `/Kids` + massive duplicate fan-out + oversized shared indirect `/P` prefix (64 KB UTF-16BE).
+    let mut big_utf16 = String::from("<FEFF");
+    for _ in 0..16_384 {
+        big_utf16.push_str("0058");
+    }
+    big_utf16.push('>');
+    let fanout: String = std::iter::repeat_n("4 0 R", 4096).collect::<Vec<_>>().join(" ");
+    let hostile = open(with_xref(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /PageLabels 4 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_vec(),
+        format!("<< /Kids [4 0 R {fanout} 5 0 R] >>").into_bytes(),
+        b"<< /Nums [0 << /S /D /P 6 0 R /St 999999999 >>] >>".to_vec(),
+        big_utf16.into_bytes(),
+    ]));
+    let label = hostile.page_label(0).expect("label resolves past cycle/fan-out within budget");
+    assert!(label.starts_with(&"X".repeat(64)) && label.ends_with("999999999") && label.len() <= 80, "{label:?}");
+}

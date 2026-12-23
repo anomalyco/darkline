@@ -347,6 +347,11 @@ impl Document {
         self.inner.backend.page_headings(page)
     }
 
+    /// Page `page`'s label from the catalog's `/PageLabels` tree, when the file defines one.
+    pub fn page_label(&self, page: usize) -> Option<String> {
+        self.inner.backend.page_label(page)
+    }
+
     pub fn links(&self, page: usize) -> Vec<crate::outline::PageLink> {
         self.inner.backend.links(page)
     }

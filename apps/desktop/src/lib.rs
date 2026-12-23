@@ -48,6 +48,7 @@ pub mod plugins;
 pub mod keymap;
 pub mod launch;
 pub mod layers;
+pub mod link_preview;
 pub use reader_view_core::{layout, releases};
 pub mod logs;
 // Media: the documents' videos and sounds, their controls, and each platform's player.
@@ -233,6 +234,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .on_any_press(|s: &mut App, _, _, _| {
             s.keyed = false;
             s.alt_tap = None;
+            link_preview::dismiss(s);
         })
         // Nothing fades, scales or slides in (DESIGN.md); leaving keeps its motion.
         .instant_entrances()
@@ -344,6 +346,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 }
             } else {
                 s.clear_bars();
+                link_preview::dismiss(s);
             }
         })
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
@@ -413,6 +416,8 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             if focused {
                 app::reload_config(s);
                 default_app::focused(s);
+            } else {
+                link_preview::dismiss(s);
             }
         })
         .on_rest(rest::on_rest)
@@ -580,6 +585,8 @@ pub fn run() {
                 // The settings file again, if it was edited while the window was away.
                 app::reload_config(s);
                 default_app::focused(s);
+            } else {
+                link_preview::dismiss(s);
             }
         })
         .on_rest(rest::on_rest)

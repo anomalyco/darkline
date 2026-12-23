@@ -358,6 +358,10 @@ pub trait Backend: Send + Sync {
     fn page_headings(&self, _page: usize) -> Vec<StructHeading> {
         Vec::new()
     }
+    /// Page `page`'s label from the catalog's `/PageLabels` number tree, when present and non-empty.
+    fn page_label(&self, _page: usize) -> Option<String> {
+        None
+    }
     /// The rasteriser for this document.
     fn rasterizer(&self) -> &dyn Rasterizer;
     /// The file's bytes, when the engine holds them (to recognise the file, e.g. for caches).

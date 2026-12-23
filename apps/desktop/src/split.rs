@@ -218,6 +218,7 @@ pub fn arrange(s: &mut App) {
 }
 
 pub fn arrange_with_scale(s: &mut App, tx_scale: Option<f32>) {
+    crate::link_preview::dismiss(s);
     let canvas = s.canvas;
     if canvas[0] <= 0.0 {
         return;
@@ -309,6 +310,7 @@ pub fn focus(s: &mut App, side: usize) {
     if !same && other(s).is_some() {
         crate::edit::markup::leave_tab(s);
     }
+    crate::link_preview::dismiss(s);
     if !swap(s) {
         return;
     }
@@ -610,6 +612,7 @@ pub fn separate(s: &mut App) {
     if s.split.is_none() {
         return;
     }
+    crate::link_preview::dismiss(s);
     drop_second(s);
     s.split = None;
     arrange(s);
@@ -654,6 +657,7 @@ pub fn closing(s: &mut App, id: u64) -> Option<u64> {
 }
 
 pub fn swap_sides(s: &mut App) {
+    crate::link_preview::dismiss(s);
     let Some(sp) = &mut s.split else { return };
     if sp.choosing() {
         return;
