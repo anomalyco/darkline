@@ -3,7 +3,7 @@
 use super::HayroBackend;
 use super::render::canvas::{Canvas, Tracked};
 use super::render::record::{DisplayList, Recorder};
-use super::render::{Guard, RenderCache, RenderSettings, StopRender, render_into};
+use super::render::{Guard, RenderCache, RenderSettings, SequentialMode, StopRender, can_stream, render_into};
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::Transform;
 use crate::render::{Bitmap, CancelToken, RenderRequest};
@@ -480,7 +480,7 @@ fn record(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::Int
         with_cache(b, |pdf, cache| {
             let Some(page) = page(pdf, cache, req.page) else { return };
             let render_settings = RenderSettings { theme: req.theme, glyph_caching: !vector, ..RenderSettings::default() };
-            render_into(&page, cache, settings, &render_settings, &mut rec, page_transform(&page, req.scale as f64), guard.clone());
+            render_into(&page, cache, settings, &render_settings, &mut rec, page_transform(&page, req.scale as f64), guard.clone(), SequentialMode::Auto);
         })
     });
     let too_big = !done || rec.truncated;
@@ -745,15 +745,44 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     } else {
         None
     };
-    let mut ctx = RenderContext::new_with(w, h, raster_settings(req.threads));
     let guard = retry.cloned().unwrap_or_else(|| Guard::new(Some(cancel.clone()), DRAW_BUDGET, MAX_CALLS));
-    {
+    let render_settings = RenderSettings { theme: req.theme, paper, seq_threads: req.threads, ..RenderSettings::default() };
+    // Large file-backed pages usually stream through the sequential pass, which runs its
+    // own workers. Try it on a single-threaded context first so vello's thread pool is never
+    // spawned for a page it draws; only a page it declines builds the threaded context.
+    let sequential_first = req.threads > 0
+        && b.pdf.pages().get(req.page).is_some_and(|p| can_stream(p, w, h, DRAW_BUDGET, &settings, &render_settings));
+    let mut ctx = RenderContext::new_with(w, h, raster_settings(if sequential_first { 0 } else { req.threads }));
+    let mut sequential_outcome = None;
+    if sequential_first {
+        {
+            let mut tracked = Tracked::new(&mut ctx);
+            let finished = guarded(b, || {
+                with_cache(b, |pdf, cache| {
+                    let Some(page) = page(pdf, cache, req.page) else { return };
+                    let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale as f64);
+                    sequential_outcome = Some(render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), SequentialMode::Only));
+                });
+            });
+            if !finished {
+                tracked.close_all();
+            }
+        }
+        if sequential_outcome == Some(false) {
+            // Sequential declined the page and left no drawing behind: drop the
+            // single-threaded context and render it normally with worker threads.
+            ctx = RenderContext::new_with(w, h, raster_settings(req.threads));
+        }
+    }
+    let normal = !sequential_first || sequential_outcome == Some(false);
+    if normal {
+        let mode = if req.threads > 0 { SequentialMode::Skip } else { SequentialMode::Auto };
         let mut tracked = Tracked::new(&mut ctx);
         let finished = guarded(b, || {
             with_cache(b, |pdf, cache| {
                 let Some(page) = page(pdf, cache, req.page) else { return };
                 let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale as f64);
-                render_into(&page, cache, &settings, &RenderSettings { theme: req.theme, paper, ..RenderSettings::default() }, &mut tracked, transform, guard.clone());
+                render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), mode);
             })
         });
         if !finished {

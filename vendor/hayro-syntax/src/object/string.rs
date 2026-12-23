@@ -37,6 +37,11 @@ impl<'a> String<'a> {
     pub fn as_bytes(&self) -> &[u8] {
         self.as_ref()
     }
+
+    /// Create a string borrowing `data` without copying.
+    pub(crate) fn from_borrowed(data: &'a [u8]) -> Self {
+        Self(StringInner::Borrowed(data))
+    }
 }
 
 impl Deref for String<'_> {

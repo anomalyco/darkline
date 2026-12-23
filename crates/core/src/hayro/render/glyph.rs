@@ -4,7 +4,7 @@ use hayro_interpret::font::{Glyph, GlyphRun, OutlineGlyph};
 use hayro_interpret::hayro_cmap::WritingMode;
 use hayro_interpret::{DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{Affine, BezPath, Rect, Shape};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 const MIN_HINTING_PPEM: f64 = 4.0;
 pub(crate) const MAX_HINTING_PPEM: f64 = 32.0;
@@ -348,6 +348,19 @@ impl Renderer<'_> {
     }
 }
 
+/// A bitmap to paint: a phase index when a strong stamp phase holds it (no refcount traffic),
+/// or an owned reference otherwise.
+pub(super) enum Bitmap {
+    Phase(usize),
+    Owned(Arc<super::glyph_cache::CachedGlyph>),
+}
+
+enum Phase {
+    Blank,
+    Strong(Arc<super::glyph_cache::CachedGlyph>),
+    Weak(Weak<super::glyph_cache::CachedGlyph>),
+}
+
 // Horizontal outline text repeats a small alphabet at one scale. Cache the
 // four possible bitmap phases next to the glyph, including a proven blank
 // result. A tiny outline can still cover a pixel: only skip it when the
@@ -358,15 +371,25 @@ pub(super) struct Stamp {
     bounds: Rect,
     path: Arc<BezPath>,
     hinted: bool,
-    phases: [Option<Option<std::sync::Weak<super::glyph_cache::CachedGlyph>>>; 4],
+    phases: [Option<Phase>; 4],
 }
 
 impl Stamp {
-    pub(super) fn prepare(renderer: &Renderer<'_>, glyph: &OutlineGlyph, id: u128, transform: Affine, slot: &mut Option<Self>) {
+    pub(super) fn prepare(
+        renderer: &Renderer<'_>,
+        glyph: &OutlineGlyph,
+        id: u128,
+        transform: Affine,
+        slot: &mut Option<Self>,
+        stamp_bytes: &mut usize,
+    ) {
         let [a, b, c, d, ..] = transform.as_coeffs();
         let linear = [a, b, c, d];
         if slot.as_ref().is_some_and(|s| s.id == id && s.linear == linear) {
             return;
+        }
+        if let Some(old) = slot.as_ref() {
+            *stamp_bytes = stamp_bytes.saturating_sub(old.strong_bytes());
         }
         let (path, _, hinted) = renderer.fill_outline(glyph, id, transform, true);
         let bounds = Affine::new([a, b, c, d, 0., 0.])
@@ -382,6 +405,16 @@ impl Stamp {
         });
     }
 
+    fn strong_bytes(&self) -> usize {
+        self.phases
+            .iter()
+            .filter_map(|phase| match phase {
+                Some(Phase::Strong(g)) => Some(g.bytes()),
+                _ => None,
+            })
+            .sum()
+    }
+
     /// The bitmap to paint for the glyph at `transform` on a target of `size`, and where; none
     /// (inner) when it leaves no ink there, or none at all when it has to be drawn as a path.
     pub(super) fn bitmap(
@@ -389,7 +422,8 @@ impl Stamp {
         renderer: &Renderer<'_>,
         (w, h): (u16, u16),
         transform: Affine,
-    ) -> Option<Option<(Arc<super::glyph_cache::CachedGlyph>, i32, i32)>> {
+        stamp_bytes: &mut usize,
+    ) -> Option<Option<(Bitmap, i32, i32)>> {
         let [a, b, c, d, e, f] = transform.as_coeffs();
         if self.bounds.x1 + e <= 0. || self.bounds.y1 + f <= 0. || self.bounds.x0 + e >= f64::from(w) || self.bounds.y0 + f >= f64::from(h)
         {
@@ -397,15 +431,28 @@ impl Stamp {
         }
         let steps = (e * 4.).round() as i64;
         let phase = steps.rem_euclid(4) as usize;
-        // Leave ownership with the budgeted cache. A changing font or
-        // transform must not keep evicted bitmap data alive.
+        let x = steps.div_euclid(4) as i32;
+        let y = f.round() as i32;
+        if matches!(&self.phases[phase], Some(Phase::Blank)) {
+            return Some(None);
+        }
+        if matches!(&self.phases[phase], Some(Phase::Strong(_))) {
+            return Some(Some((Bitmap::Phase(phase), x, y)));
+        }
+        let cap = (super::glyph_cache::glyph_budget().min(super::glyph_cache::REPLAYED_BYTES) / 4)
+            .min(2 * 1024 * 1024);
         let cached = match &self.phases[phase] {
-            Some(Some(g)) => g.upgrade(),
-            Some(None) => return Some(None),
-            None => None,
+            Some(Phase::Weak(g)) => g.upgrade(),
+            _ => None,
         };
         let g = if let Some(g) = cached {
-            g
+            let bytes = g.bytes();
+            if stamp_bytes.saturating_add(bytes) <= cap {
+                *stamp_bytes += bytes;
+                self.phases[phase] = Some(Phase::Strong(g));
+                return Some(Some((Bitmap::Phase(phase), x, y)));
+            }
+            return Some(Some((Bitmap::Owned(g), x, y)));
         } else {
             let limit = super::glyph_cache::glyph_budget().min(super::glyph_cache::REPLAYED_BYTES);
             let placed = super::glyph_cache::place(
@@ -419,13 +466,36 @@ impl Stamp {
             let g = placed
                 .map(|p| p.0)
                 .filter(|g| g.pixmap().data_as_u8_slice().as_chunks::<4>().0.iter().any(|p| p[3] != 0));
-            self.phases[phase] = Some(g.as_ref().map(Arc::downgrade));
             let Some(g) = g else {
+                self.phases[phase] = Some(Phase::Blank);
                 return Some(None);
             };
+            let bytes = g.bytes();
+            if stamp_bytes.saturating_add(bytes) <= cap {
+                *stamp_bytes += bytes;
+                self.phases[phase] = Some(Phase::Strong(g));
+                return Some(Some((Bitmap::Phase(phase), x, y)));
+            }
+            self.phases[phase] = Some(Phase::Weak(Arc::downgrade(&g)));
             g
         };
-        Some(Some((g, steps.div_euclid(4) as i32, f.round() as i32)))
+        Some(Some((Bitmap::Owned(g), x, y)))
+    }
+
+    pub(super) fn phase_glyph(&self, phase: usize) -> &super::glyph_cache::CachedGlyph {
+        match &self.phases[phase] {
+            Some(Phase::Strong(g)) => g,
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> (u128, [f64; 4], Rect, [u8; 4]) {
+        let phases = self.phases.each_ref().map(|p| match p {
+            Some(Phase::Blank) => 1,
+            Some(Phase::Strong(_)) => 2,
+            _ => 0,
+        });
+        (self.id, self.linear, self.bounds, phases)
     }
 
     /// Paint `g` (placed at whole pixels `x`, `y`) in `color`.
@@ -463,7 +533,7 @@ impl Stamp {
     /// Whether the glyph is proven to leave no ink at every horizontal phase: anywhere it's
     /// placed at this transform (vertically it's snapped to whole pixels).
     pub(super) fn blank(&self) -> bool {
-        self.phases.iter().all(|p| matches!(p, Some(None)))
+        self.phases.iter().all(|p| matches!(p, Some(Phase::Blank)))
     }
 
     // Uncached, horizontally stretched glyphs still use the same snapped
