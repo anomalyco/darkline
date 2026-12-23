@@ -274,15 +274,24 @@ fn foot(k: &Kit) -> El {
 }
 
 fn front(s: &App, k: &Kit) -> El {
-    col()
-        .size(SIZE.0, SIZE.1)
+    let content = col()
+        .w_full()
+        .min_h(SIZE.1)
         .items_center()
         .pt(40.0)
         .child(head(s, k, 112.0))
         .child(el().grow(1.0))
         .child(sources(k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).mt(20.0))
-        .child(foot(k))
+        .child(foot(k));
+    col()
+        .key("about-front-scroll")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(content)
+        .scroll_bar(k)
 }
 
 /// Settings' About page: the card's front, unboxed and centred in the page's column, as Rune's
@@ -330,7 +339,9 @@ fn credits(k: &Kit) -> El {
         .child(text(t::about_back()).font(k.ty.small_medium).color(c.text_muted));
     let back = ghost(k, back);
     col()
-        .size(SIZE.0, SIZE.1)
+        .w_full()
+        .h_full()
+        .min_h(0.0)
         .padding(24.0)
         .gap(10.0)
         .child(back)
@@ -352,14 +363,17 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .key(format!("about-{}", s.about.shown))
         .role("dialog")
         .label(title())
-        .size(SIZE.0, SIZE.1)
+        .w_full()
+        .max_w(SIZE.0)
+        .h_full()
+        .max_h(SIZE.1)
         .radius(14.0)
         .clip_rounded(14.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
         .child(body)
-        .child(el().absolute(SIZE.0 - 36.0, 10.0).child(close_button))
+        .child(el().pin(None, Some(10.0), Some(10.0), None).child(close_button))
         .modal(true, close);
     layer.push(el().key("about-scrim").absolute(0.0, 0.0).w_full().h_full().fill(k.c.scrim).a11y_hidden());
-    layer.push(col().key("about-layer").absolute(0.0, 0.0).w_full().h_full().center().child(k.elevate(card, &k.elevation.overlay)));
+    layer.push(col().key("about-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(k.elevate(card, &k.elevation.overlay)));
 }

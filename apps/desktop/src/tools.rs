@@ -14,7 +14,7 @@ use crate::edit::markup::{self, Tool};
 use crate::commands::{self, Command};
 use crate::plugins::{self, Hook};
 use rune::{Drag, El, Icon, Live, Phase, PointerPress, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, ScrollBar};
 use rune_theme_opencode::icons as ic;
 
 /// The group by default: the most-used marks, changing the page's own text beside adding a text
@@ -139,7 +139,7 @@ fn button_w(k: &Kit, words: &str, icon: bool) -> f32 {
 /// The toolbar's ends with the group's words or without. The left holds the sidebar, page,
 /// signatures, Read, Undo and Redo. The right holds page layout, zoom, Find, Notes and ⋯.
 fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
-    let zoom = s.tab().map_or(1.0, |t| t.view.zoom());
+    let zoom = s.tab().map_or(1.0, |t| t.view.user_zoom());
     ends_as(s, k, labels, crate::chrome::narrow_frame(s), zoom)
 }
 
@@ -847,6 +847,7 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
         .w_full()
         .gap(8.0)
         .center_y()
+        .flex_wrap()
         .child(text(t::tools_customize_note()).font(k.ty.ui).color(c.text_muted).grow(1.0).truncate())
         .child(Checkbox::new(!s.hide_labels).label(t::show_tool_labels()).on_toggle(|s: &mut App| {
             s.hide_labels = !s.hide_labels;
@@ -862,7 +863,15 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
             keep(s);
         }).build(k).key("tools-reset").preserve_focus_on_press(true)))
         .child(Button::new(t::done()).variant(ButtonVariant::Submit).on_press(close).build(k).key("tools-done").preserve_focus_on_press(true));
-    let panel = col()
+    let grid_scroll = col()
+        .key("tools-grid-scroll")
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(grid)
+        .scroll_bar(k);
+    let mut panel = col()
         .key("tools-grid")
         .pin(Some(crate::chrome::INSET), Some(crate::chrome::INSET), Some(crate::chrome::INSET), None)
         .padding(12.0)
@@ -877,7 +886,10 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
             tx.live_only();
         })
         .child(head)
-        .child(grid);
+        .child(grid_scroll);
+    if s.canvas[1] > 0.0 {
+        panel = panel.max_h((s.canvas[1] - 2.0 * crate::chrome::INSET).max(0.0));
+    }
     Some(k.elevate(panel, &k.elevation.floating))
 }
 

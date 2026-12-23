@@ -512,7 +512,7 @@ pub fn page_image_png(doc: &Document, hit: &PageImageHit, scale: f32) -> Option<
 /// Clipboard API activation succeeds on wasm32).
 pub fn copy_page_image(s: &mut App, hit: &PageImageHit, tx: &mut Tx) -> bool {
     let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return false };
-    let scale = s.scale.max(1.0);
+    let scale = s.display_scale().max(1.0);
     let Some(bytes) = page_image_png(&doc, hit, scale) else { return false };
     if !put(s, bytes, tx) {
         return false;

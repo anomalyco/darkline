@@ -519,7 +519,8 @@ pub fn flow(doc: &Document, pages: &[usize], pass: &Pass, cancel: &CancelToken) 
     flow_with_tables(doc, pages, pass, Tables::Auto, cancel)
 }
 
-fn flow_with_tables(doc: &Document, pages: &[usize], pass: &Pass, tables: Tables, cancel: &CancelToken) -> Result<Flow> {
+/// Like [`flow`], with the caller's table detection mode.
+pub fn flow_with_tables(doc: &Document, pages: &[usize], pass: &Pass, tables: Tables, cancel: &CancelToken) -> Result<Flow> {
     let opts = Options { tables, ..Default::default() };
     let (drafts, failed_pages) = flow_drafts(doc, pages, pass, tables, None, opts.threads, cancel)?;
     let page_ops = drafts.iter().fold(0usize, |acc, d| acc.saturating_add(d.scan_ops));

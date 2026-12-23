@@ -252,7 +252,7 @@ fn view_state(s: &App, i: usize) -> DocViewState {
     let mut view = DocViewState {
         page: if tab.view.layout.is_empty() { 0 } else { tab.view.current_page(s.viewport) },
         num_pages,
-        zoom: tab.view.layout.zoom as f64,
+        zoom: tab.view.user_zoom() as f64,
         title: tab.title.clone(),
         ocgs: Vec::new(),
         unsaved: tab.edit.dirty(),

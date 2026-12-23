@@ -80,7 +80,7 @@ pub struct Clip {
 
 /// What the page under a box is drawn for: the shown document, the page, the box's place in its
 /// list, its rectangle (as bits) and the pixels per point.
-type UnderKey = (PageTheme, u64, usize, usize, [u64; 4], u32);
+type UnderKey = (PageTheme, u64, usize, usize, [u64; 4], u32, u32);
 
 /// The page where a box was drawn, without the box: its annotation left out by the renderer, at
 /// the tiles' pixels, `origin` (view points on the page), `size` big. Over the page's old
@@ -94,7 +94,7 @@ pub struct Under {
 
 /// What a box is drawn for: its text, rectangle, size, whether it fits its rectangle, font and colour
 /// (as bits) and the pixels per point.
-type Key = (PageTheme, String, [u64; 4], u64, bool, Option<FontSpec>, [u64; 3], u32);
+type Key = (PageTheme, String, [u64; 4], u64, bool, Option<FontSpec>, [u64; 3], u32, u32);
 
 /// A box's text as drawn: the preview, and its glyphs as pixels (by the renderer's own
 /// rasteriser, as the page's tiles are drawn) on nothing, at `origin` (view points on the page),
@@ -132,7 +132,7 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, fit: bool, font: Op
     let ds = s.scale;
     let px = z * ds;
     let theme = s.tab().map(|t| t.view.page_theme).unwrap_or_default();
-    let key: Key = (theme, text.to_string(), rect.map(f64::to_bits), size.to_bits(), fit, font.cloned(), color.map(f64::to_bits), px.to_bits());
+    let key: Key = (theme, text.to_string(), rect.map(f64::to_bits), size.to_bits(), fit, font.cloned(), color.map(f64::to_bits), px.to_bits(), ds.to_bits());
     let mut cache = s.edit.tb.shown.borrow_mut();
     if let Some((was, d)) = cache.as_ref()
         && *was == key
@@ -187,7 +187,7 @@ pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option
     let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
     let index = annots::place(&ed.doc, page, annot)?;
     let (ds, px) = (s.scale, z * s.scale);
-    let key: UnderKey = (tab.view.page_theme, doc.id(), page, index, rect.map(f64::to_bits), px.to_bits());
+    let key: UnderKey = (tab.view.page_theme, doc.id(), page, index, rect.map(f64::to_bits), px.to_bits(), ds.to_bits());
     let mut cache = s.edit.tb.under.borrow_mut();
     if let Some((was, u)) = cache.as_ref()
         && *was == key

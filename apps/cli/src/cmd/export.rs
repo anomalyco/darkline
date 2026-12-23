@@ -206,7 +206,7 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
         crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
         let out_path = a.output.as_ref().map(|o| if many { Path::new(o).join(format!("{}.{ext}", stem(&input.name))).to_string_lossy().into_owned() } else { o.clone() }).filter(|o| o != "-");
         if a.to == To::Json {
-            return flow(&doc, &pages, out_path.as_deref());
+            return flow(&doc, &pages, opts.tables, out_path.as_deref());
         }
         // Images: beside the output file, or where --images-dir says.
         let want_images = a.to == To::Md && a.images.unwrap_or(if out_path.is_some() { ImagesMode::Dir } else { ImagesMode::None }) == ImagesMode::Dir;
@@ -264,13 +264,13 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
 
 /// `--to json`: the pages flowed (`reader.flow/1`), the document measured from a sample of its
 /// pages as the apps' reader_flow does, so a window gives what the apps get.
-fn flow(doc: &reader_core::Document, pages: &[usize], out: Option<&str>) -> Result<(), Fail> {
+fn flow(doc: &reader_core::Document, pages: &[usize], tables: Tables, out: Option<&str>) -> Result<(), Fail> {
     if pages.windows(2).any(|w| w[1] != w[0] + 1) {
         return Err(Fail::usage("--to json takes a run of pages (--pages 5-9)"));
     }
     let cancel = CancelToken::new();
     let pass = reader_export::Pass::sample(doc, &cancel).map_err(Fail::from)?;
-    let f = reader_export::flow(doc, pages, &pass, &cancel).map_err(Fail::from)?;
+    let f = reader_export::flow_with_tables(doc, pages, &pass, tables, &cancel).map_err(Fail::from)?;
     let mut bytes = serde_json::to_vec(&f.to_json()).map_err(|e| Fail::io(e.to_string()))?;
     bytes.push(b'\n');
     match out {

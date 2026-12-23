@@ -99,11 +99,15 @@ pub fn column(app: &App, k: &Kit, dark: bool) -> El {
         // Where the pages were, it sizes them as their viewport does (viewer.rs): a resize while
         // reading reaches the toolbar's fit and the pages to come back to.
         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
-            if (r[2] - s.viewport[0]).abs() > 0.5 || (r[3] - s.viewport[1]).abs() > 0.5 {
+            let resized = (r[2] - s.viewport[0]).abs() > 0.5 || (r[3] - s.viewport[1]).abs() > 0.5;
+            if resized {
                 s.viewport = [r[2], r[3]];
                 s.canvas = s.viewport;
+            }
+            let scale_synced = s.sync_scale(tx.scale());
+            if resized && !scale_synced {
                 s.relayout();
-            } else {
+            } else if !resized && !scale_synced {
                 tx.live_only();
             }
             s.canvas_at = [r[0], r[1]];

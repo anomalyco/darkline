@@ -146,6 +146,12 @@ use rune::{AppSpec, Cx, El, PopupMenuRequest, Tx, col};
 pub const WINDOW: (f32, f32) = (1180.0, 860.0);
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    let text_scale = app::sanitize_text_scale(cx.system_text_scale());
+    s.observed_text_scale.set(text_scale);
+    cx.zoom(text_scale);
+    if (text_scale - 1.0).abs() > 1e-4 {
+        cx.titlebar_height(chrome::TITLEBAR_H * text_scale.max(1.0));
+    }
     edit::sign::graph::motion(s, cx.is_reduced_motion());
     s.reduced_motion.set(cx.is_reduced_motion());
     #[cfg(target_arch = "wasm32")]
@@ -231,7 +237,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(chrome::tab_bar(s, k, insets, strip_w))
         // Changing tab orientation replaces the body's parent. An exiting copy would
         // paint its old paper over the live page while the GPU slot has already moved.
-        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::TITLEBAR_H), viewer::viewer(s, k, dark)).transition(rune::Transition::none()));
+        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::titlebar_h(text_scale)), viewer::viewer(s, k, dark)).transition(rune::Transition::none()));
     let root = files::drop_target(root);
     // Linux has no native pop-up menus: Rune hands them over and rune-kit draws them.
     let mut layer = Vec::new();

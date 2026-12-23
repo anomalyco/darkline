@@ -412,7 +412,12 @@ pub struct VisKey {
 /// own): that page, or its row in a spread, fills the view rather than the document's widest
 /// page, so one oversized page leaves the rest at their fit, and a page cropped small fits as a
 /// close-up.
-pub fn fit_zoom_of(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2]) -> Option<f32> {
+pub fn sanitize_ui_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 { scale.clamp(0.25, 5.0) } else { 1.0 }
+}
+
+pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2], ui_scale: f32) -> Option<f32> {
+    let k = sanitize_ui_scale(ui_scale);
     let m = row_size(sizes, a, page);
     if m.w <= 0.0 || viewport[0] <= 0.0 || a.grid() {
         return None;
@@ -421,22 +426,27 @@ pub fn fit_zoom_of(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: 
     let zw = (viewport[0] - (cols + 1.0) * GAP) / (cols * m.w);
     let zh = (viewport[1] - 2.0 * GAP) / m.h.max(1.0);
     let zoom = match fit {
-        Fit::Width => zw.min(zh.max(4.0)),
+        Fit::Width => zw.min(zh.max(4.0 / k)),
         Fit::Page => zw.min(zh),
         Fit::None => return None,
     };
-    Some(zoom.clamp(MIN_ZOOM, MAX_ZOOM))
+    Some(zoom.clamp(MIN_ZOOM / k, MAX_ZOOM / k))
+}
+
+pub fn fit_zoom_of(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2]) -> Option<f32> {
+    fit_zoom_of_scaled(sizes, page, a, fit, viewport, 1.0)
 }
 
 /// The layout and scroll a freshly opened document starts at: a saved position, or the top at
 /// the fit zoom of the page it opens at.
-pub fn initial_view(sizes: std::sync::Arc<Vec<Size>>, fit: Fit, restore: Option<Restore>, arrange: Arrange, viewport: [f32; 2], scale: f32) -> (Layout, [f32; 2]) {
+pub fn initial_view_scaled(sizes: std::sync::Arc<Vec<Size>>, fit: Fit, restore: Option<Restore>, arrange: Arrange, viewport: [f32; 2], scale: f32, ui_scale: f32) -> (Layout, [f32; 2]) {
+    let k = sanitize_ui_scale(ui_scale);
     let page = restore.map_or(0, |r| r.page);
     let zoom = match restore {
-        Some(r) if fit == Fit::None => r.zoom,
-        _ => fit_zoom_of(&sizes, page, arrange, if fit == Fit::Page { Fit::Page } else { Fit::Width }, viewport).unwrap_or(1.0),
+        Some(r) if fit == Fit::None => r.zoom / k,
+        _ => fit_zoom_of_scaled(&sizes, page, arrange, if fit == Fit::Page { Fit::Page } else { Fit::Width }, viewport, k).unwrap_or(1.0 / k),
     };
-    let layout = Layout::arranged(sizes, zoom.clamp(MIN_ZOOM, MAX_ZOOM), viewport, scale, arrange);
+    let layout = Layout::arranged(sizes, zoom.clamp(MIN_ZOOM / k, MAX_ZOOM / k), viewport, scale, arrange);
     let mut scroll = [(layout.width - viewport[0]).max(0.0) * 0.5, 0.0];
     if let Some(r) = restore
         && r.page < layout.len()
@@ -448,6 +458,10 @@ pub fn initial_view(sizes: std::sync::Arc<Vec<Size>>, fit: Fit, restore: Option<
     scroll[1] = ((scroll[1].clamp(0.0, maxy)) * scale).round() / scale;
     scroll[0] = (scroll[0] * scale).round() / scale;
     (layout, scroll)
+}
+
+pub fn initial_view(sizes: std::sync::Arc<Vec<Size>>, fit: Fit, restore: Option<Restore>, arrange: Arrange, viewport: [f32; 2], scale: f32) -> (Layout, [f32; 2]) {
+    initial_view_scaled(sizes, fit, restore, arrange, viewport, scale, 1.0)
 }
 
 /// How far a pull of `over` points past an end shows: UIScrollView's curve, giving less the
@@ -596,6 +610,8 @@ pub struct View {
     pub nav: Nav,
     /// The size of the pane showing it, in points.
     pub viewport: [f32; 2],
+    /// The interface text scale this view's layout zoom is divided by.
+    pub ui_scale: f32,
 }
 
 impl Default for View {
@@ -646,11 +662,21 @@ impl View {
             placed: false,
             nav: Nav::default(),
             viewport: [0.0, 0.0],
+            ui_scale: 1.0,
         }
     }
 
     pub fn zoom(&self) -> f32 {
         self.layout.zoom
+    }
+
+    pub fn user_zoom(&self) -> f32 {
+        self.layout.zoom * sanitize_ui_scale(self.ui_scale)
+    }
+
+    pub fn zoom_bounds(&self) -> (f32, f32) {
+        let k = sanitize_ui_scale(self.ui_scale);
+        (MIN_ZOOM / k, MAX_ZOOM / k)
     }
 
     pub fn place(&self) -> Place {
@@ -667,7 +693,7 @@ impl View {
         Some(Spot {
             page,
             at: [(self.scroll[0] - l.lefts[page]) / l.zoom, (self.scroll[1] - l.tops[page]) / l.zoom],
-            zoom: l.zoom,
+            zoom: l.zoom * sanitize_ui_scale(self.ui_scale),
             fit: self.fit,
             arrange: l.arrange,
             per_row_locked: self.per_row_locked,
@@ -682,9 +708,11 @@ impl View {
         }
         self.stop_notch();
         let page = to.page.min(self.layout.len() - 1);
+        let k = sanitize_ui_scale(self.ui_scale);
+        let (min_z, max_z) = self.zoom_bounds();
         let zoom = match to.fit {
-            Fit::None => to.zoom,
-            f => fit_zoom_of(&self.layout.sizes, page, to.arrange, f, viewport).unwrap_or(to.zoom),
+            Fit::None => (to.zoom / k).clamp(min_z, max_z),
+            f => fit_zoom_of_scaled(&self.layout.sizes, page, to.arrange, f, viewport, self.ui_scale).unwrap_or(to.zoom / k).clamp(min_z, max_z),
         };
         self.fit = to.fit;
         let from = self.layout.arrange;
@@ -708,7 +736,7 @@ impl View {
 
     /// The zoom a fit mode gives arranged as `a`, for the page in view (`fit_zoom_of`).
     pub fn fit_zoom_in(&self, a: Arrange, fit: Fit, viewport: [f32; 2]) -> Option<f32> {
-        fit_zoom_of(&self.layout.sizes, self.current_page(viewport), a, fit, viewport)
+        fit_zoom_of_scaled(&self.layout.sizes, self.current_page(viewport), a, fit, viewport, self.ui_scale)
     }
 
     /// Puts the pages' middle across in the view's.
@@ -721,13 +749,13 @@ impl View {
     pub fn set_sizes(&mut self, sizes: std::sync::Arc<Vec<Size>>, viewport: [f32; 2], scale: f32) {
         if sizes.len() != self.layout.len() && !self.layout.is_empty() {
             let width = self.layout.width;
-            self.layout = Layout::arranged(sizes, self.layout.zoom.max(MIN_ZOOM), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
+            self.layout = Layout::arranged(sizes, self.layout.zoom.max(self.zoom_bounds().0), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
             self.scroll[0] += (self.layout.width - width) * 0.5;
             self.apply_scroll(viewport, scale);
             return;
         }
         if !self.placed {
-            self.layout = Layout::arranged(sizes, 1.0, [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
+            self.layout = Layout::arranged(sizes, 1.0 / sanitize_ui_scale(self.ui_scale), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
             return;
         }
         self.relay(sizes, |p| p, viewport, scale);
@@ -744,7 +772,7 @@ impl View {
         let (top, focus) = (moved(top), moved(focus));
         let vp = [viewport[0].max(1.0), viewport[1]];
         self.layout = Layout::arranged(sizes, zoom, vp, scale, a);
-        let refit = if row_size(&self.layout.sizes, a, focus) != was { fit_zoom_of(&self.layout.sizes, focus, a, self.fit, viewport) } else { None };
+        let refit = if row_size(&self.layout.sizes, a, focus) != was { fit_zoom_of_scaled(&self.layout.sizes, focus, a, self.fit, viewport, self.ui_scale) } else { None };
         if let Some(z) = refit.filter(|z| (z - zoom).abs() > 1e-4) {
             self.layout = Layout::arranged(self.layout.sizes.clone(), z, vp, scale, a);
             self.centre_across(viewport);
@@ -962,7 +990,8 @@ impl View {
     pub fn pinched(&self, f: f32, off: [f32; 2], anchor: [f32; 2], viewport: [f32; 2], scale: f32) -> (Layout, [f32; 2], [f32; 2]) {
         let w = Point::new((anchor[0] - off[0]) / f, (anchor[1] - off[1]) / f + self.origin_y);
         let (page, pt) = self.layout.to_page(w);
-        let layout = Layout::arranged(self.layout.sizes.clone(), (self.layout.zoom * f).clamp(MIN_ZOOM, MAX_ZOOM), viewport, scale, self.layout.arrange);
+        let (min_z, max_z) = self.zoom_bounds();
+        let layout = Layout::arranged(self.layout.sizes.clone(), (self.layout.zoom * f).clamp(min_z, max_z), viewport, scale, self.layout.arrange);
         let nw = layout.to_view(page, pt);
         let max = [(layout.width - viewport[0]).max(0.0), (layout.height - viewport[1]).max(0.0)];
         let scroll = [(nw.x - anchor[0]).clamp(0.0, max[0]), (nw.y - anchor[1]).clamp(0.0, max[1])];
@@ -1072,7 +1101,8 @@ impl View {
 
     /// Re-lay out at `zoom`, keeping the content point under `anchor` (view points) still.
     pub fn zoom_to(&mut self, zoom: f32, anchor: [f32; 2], viewport: [f32; 2], scale: f32) {
-        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let (min_z, max_z) = self.zoom_bounds();
+        let zoom = zoom.clamp(min_z, max_z);
         if self.layout.is_empty() {
             return;
         }
@@ -1162,7 +1192,8 @@ impl View {
         let (off, f) = camera;
         let w = Point::new((anchor[0] - off[0]) / f, (anchor[1] - off[1]) / f + self.origin_y);
         let (at, pt) = self.layout.to_page(w);
-        let next = Layout::arranged(self.layout.sizes.clone(), zoom.clamp(MIN_ZOOM, MAX_ZOOM), viewport, scale, a);
+        let (min_z, max_z) = self.zoom_bounds();
+        let next = Layout::arranged(self.layout.sizes.clone(), zoom.clamp(min_z, max_z), viewport, scale, a);
         let before = std::mem::replace(&mut self.layout, next);
         let nw = self.layout.to_view(at, pt);
         self.scroll = scroll.unwrap_or([nw.x - anchor[0], nw.y - anchor[1]]);

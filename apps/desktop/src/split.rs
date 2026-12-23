@@ -211,6 +211,10 @@ pub fn pane_viewport(s: &App, focused: bool) -> Option<[f32; 2]> {
 /// Give each view the size of its pane and fit it there: after the split starts, ends,
 /// changes or the window resizes.
 pub fn arrange(s: &mut App) {
+    arrange_with_scale(s, None);
+}
+
+pub fn arrange_with_scale(s: &mut App, tx_scale: Option<f32>) {
     let canvas = s.canvas;
     if canvas[0] <= 0.0 {
         return;
@@ -222,13 +226,12 @@ pub fn arrange(s: &mut App) {
         _ if shown => [canvas[0], canvas[1] - HEADER],
         _ => canvas,
     };
-    if let Some((focus, sizes)) = sizes.filter(|_| two)
-        && let Some(v) = other_view_mut(s)
-    {
-        v.viewport = sizes[1 - focus];
+    let other_vp = sizes.filter(|_| two).map(|(focus, sizes)| sizes[1 - focus]);
+    let synced = tx_scale.is_some_and(|scale| s.sync_scale_with_other(scale, other_vp));
+    if !synced {
+        s.refit_views_with_zoom_ratio(1.0, other_vp);
+        crate::tiles::sync(s);
     }
-    s.refit_views();
-    crate::tiles::sync(s);
 }
 
 /// Focus the other pane, and nothing else: its tab becomes the active one (or, for one
@@ -487,6 +490,7 @@ pub fn pick_this(s: &mut App) {
     let w = &tab.view;
     let mut v = crate::tab::new_view(w.page_theme);
     (v.layout, v.fit, v.scroll, v.cover, v.r2l, v.current, v.placed, v.viewport) = (w.layout.clone(), w.fit, w.scroll, w.cover, w.r2l, w.current, w.placed, w.viewport);
+    v.ui_scale = w.ui_scale;
     v.apply_scroll(v.viewport, scale);
     tab.second = Some(v);
     let id = tab.id;
@@ -945,8 +949,8 @@ pub fn view(s: &App, k: &Kit, dark: bool) -> El {
         s.canvas_at = [r[0], r[1]];
         if (r[2] - s.canvas[0]).abs() > 0.5 || (r[3] - s.canvas[1]).abs() > 0.5 {
             s.canvas = [r[2], r[3]];
-            arrange(s);
-        } else if !moved {
+            arrange_with_scale(s, Some(tx.scale()));
+        } else if !s.sync_scale(tx.scale()) && !moved {
             tx.live_only();
         }
     });
