@@ -176,6 +176,9 @@ pub fn start(session_on: bool) {
     }
     let view = sess.as_ref().and_then(|s| s.view.clone());
     let sidebar = sess.as_ref().is_some_and(|s| s.sidebar);
+    if let Some(w) = sess.as_ref().and_then(|s| s.sidebar_w) {
+        crate::chrome::set_sidebar_w(w);
+    }
     let (mut tabs, active) = plan(sess.as_ref(), args, view.as_ref());
     let renderer = Arc::new(crate::background::page_renderer(RENDER_BUDGET));
     let (tx, rx) = channel();

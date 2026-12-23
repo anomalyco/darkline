@@ -872,7 +872,7 @@ pub fn contents(s: &App, k: &Kit, dark: bool) -> Option<El> {
         text(words).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(12.0).py(8.0)
     });
     let head = text(t::reading_contents()).font(k.ty.text_xsmall_medium).color(k.c.text_muted).w_full().px(12.0).pt(12.0).pb(4.0).role("heading");
-    Some(col().key("sidebar").w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0).child(head).children(note).child(col().w_full().grow(1.0).min_h(0.0).child(list.build(k))))
+    Some(col().key("sidebar").w(crate::chrome::sidebar_w()).h_full().min_h(0.0).child(head).children(note).child(col().w_full().grow(1.0).min_h(0.0).child(list.build(k))))
 }
 
 // ---- The page view ----

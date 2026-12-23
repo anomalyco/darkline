@@ -175,7 +175,22 @@ pub(crate) const TOOLBAR_ICON_LARGE: f32 = 32.0;
 pub(crate) fn toolbar_h(large_icons: bool) -> f32 {
     if large_icons { TOOLBAR_H_LARGE } else { TOOLBAR_H }
 }
+/// The notes' column on the right (`edit::notes`), and the left sidebar's width until it's dragged.
 pub const SIDEBAR_W: f32 = 260.0;
+/// The left sidebar's width, dragged at its edge (`sidebar_grip`) and kept in the session. A
+/// global rather than `App`'s, since the boot guess of the viewport (`viewport_in`) has no `App`.
+static SIDEBAR_WIDTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(SIDEBAR_W.to_bits());
+/// How narrow and wide it may be dragged: at 200 the Pages/Outline switch still reads whole.
+const SIDEBAR_RANGE: (f32, f32) = (200.0, 640.0);
+
+pub fn sidebar_w() -> f32 {
+    f32::from_bits(SIDEBAR_WIDTH.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn set_sidebar_w(w: f32) {
+    let w = if w.is_finite() { w.clamp(SIDEBAR_RANGE.0, SIDEBAR_RANGE.1) } else { SIDEBAR_W };
+    SIDEBAR_WIDTH.store(w.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
 /// The frame's corners (OpenCode's session frame).
 const FRAME_RADIUS: f32 = 10.0;
 /// Tabular figures, so a page number or a zoom that changes keeps its width.
@@ -189,7 +204,7 @@ static CHEVRON_UP: Icon = Icon { name: "chevron-up", view: 16.0, body: r#"<path 
 /// The viewer's size in a window `window` points large, before anything is laid out: what the
 /// first page renders for while the window is made (`tests::the_viewport_guess_is_the_layout`).
 pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool, large_icons: bool) -> [f32; 2] {
-    let side = if sidebar { SIDEBAR_W + INSET } else { 2.0 * INSET };
+    let side = if sidebar { sidebar_w() + INSET } else { 2.0 * INSET };
     let row = if row { ROW_H } else { 0.0 };
     [window.0 - side, window.1 - TITLEBAR_H - INSET - toolbar_h(large_icons) - row - INSET]
 }
@@ -198,6 +213,15 @@ pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool, large_icons: bo
 /// reader has fixed chrome, so commit its new pane sizes before that frame paints
 /// (the same mount phase as the presentation stage). Wrapping rows need measurement.
 fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Option<El> {
+    let canvas = canvas_for(s, window, sidebar, right_width)?;
+    Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, _: &mut Tx| {
+        s.canvas = canvas;
+        crate::split::arrange(s);
+    }))
+}
+
+/// The pages' new size in a window `window` large, when the fixed chrome says it changed.
+fn canvas_for(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Option<[f32; 2]> {
     let tab = s.tab()?;
     if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
@@ -210,10 +234,7 @@ fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Optio
     if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::ocr::web_prompt(s).is_some() {
         return None;
     }
-    Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, _: &mut Tx| {
-        s.canvas = canvas;
-        crate::split::arrange(s);
-    }))
+    Some(canvas)
 }
 
 /// The row a mode puts under the toolbar (Crop's, scanning's), its hairline included.
@@ -1589,7 +1610,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
         let mut below = None;
         if p.found.len() > 1 {
             let used = rune::text::measure(&format!("{} {count}", t::suggested_outline()), &[], k.ty.text_xsmall_medium, None).0;
-            match source_pick(p.pick, SIDEBAR_W - 16.0 - used - 12.0, k) {
+            match source_pick(p.pick, sidebar_w() - 16.0 - used - 12.0, k) {
                 Some(pick) => head = head.child(pick),
                 None => below = Some(source_segments(p.pick, k)),
             }
@@ -1850,9 +1871,31 @@ pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, conte
     let right = width > 0.0;
     let resize = resize(s, window, shown, width);
     let edges = crate::viewer::edge_bars(s, window, body_y, right);
-    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes).children(edges).children(resize);
+    let grip = shown.then(|| sidebar_grip(window, body_y, width));
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes).children(edges).children(resize).children(grip);
     // Under Settings: Tab doesn't walk into the toolbar and pages it covers.
     if s.settings.open { body.inert() } else { body }
+}
+
+/// The sidebar's edge, dragged to widen it so long outline titles read whole; a double click
+/// puts it back. The pages take their new size in the same frame as the sidebar: left to
+/// `resize`'s mount, they lagged it by a frame and the drag looked jagged.
+fn sidebar_grip(window: (f32, f32), body_y: f32, right_width: f32) -> El {
+    const GRIP: f32 = 8.0;
+    el().key("sidebar-grip").absolute(sidebar_w() - GRIP * 0.5, 0.0).size(GRIP, window.1 - body_y).cursor(rune::Cursor::ResizeColumn).on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
+        if d.phase == rune::Phase::Down {
+            s.sidebar_drag_from = if d.clicks == 2 { SIDEBAR_W } else { sidebar_w() };
+        }
+        // Whole points: a sub-point move would lay the outline's titles out again for nothing.
+        set_sidebar_w((s.sidebar_drag_from + d.dx).round());
+        if let Some(canvas) = canvas_for(s, window, true, right_width) {
+            s.canvas = canvas;
+            crate::split::arrange(s);
+        }
+        if d.phase == rune::Phase::Up {
+            s.mark_dirty();
+        }
+    })
 }
 
 /// Why a document couldn't be opened, as a person reads it: worked out once, when it failed

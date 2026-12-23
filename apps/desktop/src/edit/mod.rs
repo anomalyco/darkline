@@ -407,7 +407,7 @@ pub fn sync_panel(s: &mut App) -> bool {
 /// toolbar) over the pages, or over `outline` (the outline, the layers or the changes).
 pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
     // F6's region for the pages and the outline.
-    let mut side = col().key("sidebar").role("navigation").label(t::sidebar()).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0);
+    let mut side = col().key("sidebar").role("navigation").label(t::sidebar()).w(crate::chrome::sidebar_w()).h_full().min_h(0.0);
     {
         // Pages and Outline; Layers for a document that has some; comparing, the changes;
         // Plugins while one is enabled with a panel. Each with its icon for where the words
@@ -435,7 +435,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
         let picked = panels.iter().position(|p| p.0 == shown).unwrap_or(0);
         let labels: Vec<&str> = panels.iter().map(|p| p.1).collect();
         let tabs = |labels: &[&str]| {
-            let mut pick = SegmentedControl::new(labels, Some(picked)).width(Some(crate::chrome::SIDEBAR_W - 16.0)).label(t::sidebar());
+            let mut pick = SegmentedControl::new(labels, Some(picked)).width(Some(crate::chrome::sidebar_w() - 16.0)).label(t::sidebar());
             for (i, p) in panels.iter().enumerate().filter(|(_, p)| !p.3.is_empty()) {
                 pick = pick.shortcut(i, crate::keymap::label(p.3));
             }

@@ -103,6 +103,9 @@ pub struct Session {
     /// The sidebar panel the reader prefers (`"outline"`, `"layers"`, or empty for Pages).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sidebar_panel: String,
+    /// The left sidebar's width as it was dragged (`chrome::sidebar_w`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_w: Option<f32>,
     pub tabs: Vec<SavedTab>,
     /// Files closed most recently, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
