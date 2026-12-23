@@ -157,6 +157,18 @@ pub(crate) fn write(flow: &Flow, opts: &Options, cancel: &CancelToken) -> Result
     Ok((bytes, tables.len(), chars))
 }
 
+// A page can start with data, even all words ("West", "Pending"). Only split
+// on a heading we recognise: another table's on the preceding page, or a
+// different section with the same column labels ("Added" then "Reduced").
+fn new_section(previous: &[Table], last: &Table, head: &[String]) -> bool {
+    let old = &last.rows[0];
+    if last.header_rows != 1 || old == head || !head.iter().all(|cell| cell.chars().any(char::is_alphabetic)) {
+        return false;
+    }
+    previous.iter().rev().take_while(|t| t.last == last.last).any(|t| t.header_rows == 1 && t.rows[0] == head)
+        || (head.len() > 1 && old.len() == head.len() && old[1..] == head[1..] && !old[0].eq_ignore_ascii_case(&head[0]))
+}
+
 /// The flow's tables in order; with `join`, one that runs on over the next page joined to it, its
 /// header rows dropped when they repeat the first's. It runs on when it's as wide and starts the
 /// next page, with nothing before it there but a caption labelled as the first's ("Table 5 –
@@ -181,7 +193,10 @@ fn tables(flow: &Flow, join: bool) -> Vec<Table> {
                 let bounds = b.region.map(|(_, r)| (r.x0, r.x1));
                 let disjoint = last_bounds.zip(bounds).is_some_and(|((a, b), (x, y))| b <= x || y <= a);
                 last_bounds = bounds;
-                let runs_on = join && !between && !disjoint && out.last().is_some_and(|t| t.last + 1 == page && t.rows.iter().map(|r| r.len()).max().unwrap_or(0) == width);
+                let runs_on = join && !between && !disjoint && out.split_last().is_some_and(|(t, previous)| {
+                    t.last + 1 == page && t.rows.iter().map(|r| r.len()).max().unwrap_or(0) == width
+                        && (*header_rows != 1 || !new_section(previous, t, &rows[0]))
+                });
                 if runs_on && let Some(t) = out.last_mut() {
                     let repeats = *header_rows > 0 && rows.len() > *header_rows && t.rows.len() >= *header_rows && rows[..*header_rows] == t.rows[..*header_rows];
                     let skip = if repeats { *header_rows } else { 0 };

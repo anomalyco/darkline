@@ -34,6 +34,19 @@ fn page_pdf(content: &str) -> Vec<u8> {
     ])
 }
 
+fn two_pages(first: &str, second: &str) -> Vec<u8> {
+    let stream = |c: &str| format!("<< /Length {} >>\nstream\n{c}endstream", c.len());
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".into(),
+        stream(first),
+        stream(second),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ])
+}
+
 fn text_at_size(out: &mut String, size: f32, x: f32, y: f32, s: &str) {
     let escaped = s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
     *out += &format!("BT /F1 {size} Tf {x} {y} Td ({escaped}) Tj ET\n");
@@ -574,15 +587,7 @@ fn vertical_divider_separates_independent_stream_tables() {
     let _ = std::fs::remove_file(path);
 
     // The right table must not continue into the left one on the next page.
-    let page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>";
-    let bytes = pdf(&[
-        "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> >>".into(),
-        page.into(),
-        page.into(),
-        format!("<< /Length {} >>\nstream\n{c}endstream", c.len()),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-    ]);
+    let bytes = two_pages(&c, &c);
     let (doc, path) = open_temp("parallel", &bytes);
     for tables in [Tables::Auto, Tables::Stream] {
         let opts = Options { tables, ..Default::default() };
@@ -602,6 +607,40 @@ fn vertical_divider_separates_independent_stream_tables() {
         assert!(zip.by_name("xl/worksheets/sheet4.xml").is_ok());
     }
     let _ = std::fs::remove_file(path);
+}
+
+#[cfg(feature = "xlsx")]
+#[test]
+fn excel_keeps_distinct_sections_apart_across_pages() {
+    let mut first = String::new();
+    row3(&mut first, 740.0, "Added", "Category", "Share");
+    row3(&mut first, 710.0, "Alpha", "Retail", "12%");
+    row3(&mut first, 680.0, "Beta", "Energy", "8%");
+    for (top, expected) in [
+        (("Reduced", "Category", "Share"), vec![3, 3]),
+        (("Added", "Category", "Share"), vec![5]),
+        (("Gamma", "Energy", "7%"), vec![6]),
+        (("Gamma", "Energy", "Pending"), vec![6]),
+    ] {
+        let mut second = String::new();
+        row3(&mut second, 740.0, top.0, top.1, top.2);
+        row3(&mut second, 710.0, "Delta", "Retail", "6%");
+        row3(&mut second, 680.0, "Epsilon", "Energy", "4%");
+        let (doc, path) = open_temp("sections", &two_pages(&first, &second));
+        let opts = Options { format: Format::Xlsx, ..Default::default() };
+        let mut buf = Vec::new();
+        export(&doc, &[0, 1], &opts, None, &CancelToken::new(), &mut buf).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
+        let mut counts = Vec::new();
+        for i in 1.. {
+            let Ok(mut sheet) = zip.by_name(&format!("xl/worksheets/sheet{i}.xml")) else { break };
+            let mut xml = String::new();
+            std::io::Read::read_to_string(&mut sheet, &mut xml).unwrap();
+            counts.push(xml.matches("<row ").count());
+        }
+        let _ = std::fs::remove_file(path);
+        assert_eq!(counts, expected, "{top:?}");
+    }
 }
 
 #[test]
