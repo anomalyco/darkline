@@ -35,6 +35,14 @@ pub struct BlankText {
     /// Runs and their marks, each in the slot its hash picks. A run displaced by another only
     /// loses its marks: it's drawn again, never skipped wrongly.
     runs: RefCell<Vec<Option<(u64, Run, [u64; 4])>>>,
+    /// The most recent run, checked before touching `runs`, so consecutive labels with the same
+    /// font, size and text matrix skip the hash table entirely.
+    fast_valid: Cell<bool>,
+    fast_epoch: Cell<u64>,
+    fast_size: Cell<u32>,
+    fast_linear: Cell<[u64; 4]>,
+    fast_slot: Cell<usize>,
+    fast_marks: Cell<[u64; 4]>,
 }
 
 /// A run's size and its text matrix's linear part.
@@ -102,12 +110,74 @@ impl BlankText {
         INSTALLED.with(|i| i.borrow().clone())
     }
 
+    /// The fast-cached run's size, linear matrix and marks, if `font` matches.
+    pub(crate) fn fast_marks(&self, font: &[u8]) -> Option<(u32, [u64; 4], [u64; 4])> {
+        if self.fast_valid.get()
+            && self.fast_epoch.get() == self.epoch.get()
+            && *self.font.borrow() == font
+        {
+            Some((
+                self.fast_size.get(),
+                self.fast_linear.get(),
+                self.fast_marks.get(),
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// All marked runs for `font` in the current epoch, fast-cached entry first.
+    pub(crate) fn all_marks(&self, font: &[u8]) -> Option<Vec<(u32, [u64; 4], [u64; 4])>> {
+        if *self.font.borrow() != font {
+            return None;
+        }
+        let epoch = self.epoch.get();
+        let fast = (self.fast_valid.get()
+            && self.fast_epoch.get() == epoch
+            && self.fast_marks.get() != [0; 4])
+            .then(|| (self.fast_size.get(), self.fast_linear.get(), self.fast_marks.get()));
+        let mut out = Vec::new();
+        for entry in self.runs.borrow().iter() {
+            if let Some((e, r, marks)) = entry
+                && *e == epoch
+                && *marks != [0; 4]
+            {
+                let item = (r.0, r.1, *marks);
+                if fast == Some(item) {
+                    continue;
+                }
+                out.push(item);
+            }
+        }
+        if let Some(fast) = fast {
+            out.insert(0, fast);
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+
+    /// Invalidate every mark after an out-of-band change that could affect how glyphs draw.
+    pub fn invalidate(&self) {
+        self.epoch.set(self.epoch.get() + 1);
+        self.fast_valid.set(false);
+    }
+
     /// Mark character `code` of the run being drawn as leaving no ink.
     pub fn mark(&self, code: u8) {
-        if let Some(slot) = self.current.get()
-            && let Some((_, _, marks)) = &mut self.runs.borrow_mut()[slot]
-        {
-            marks[usize::from(code >> 6)] |= 1 << (code & 63);
+        let Some(slot) = self.current.get() else {
+            return;
+        };
+        let word = usize::from(code >> 6);
+        let bit = 1u64 << (code & 63);
+        if self.fast_valid.get() && self.fast_slot.get() == slot {
+            let mut marks = self.fast_marks.get();
+            if marks[word] & bit != 0 {
+                return;
+            }
+            marks[word] |= bit;
+            self.fast_marks.set(marks);
+        }
+        if let Some((_, _, marks)) = &mut self.runs.borrow_mut()[slot] {
+            marks[word] |= bit;
         }
     }
 
@@ -162,7 +232,26 @@ impl BlankText {
             *self.font.borrow_mut() = font.to_vec();
         }
         let epoch = self.epoch.get();
-        let run = Run(size.to_bits(), [0, 1, 2, 3].map(|i| matrix[i].to_bits()));
+        let size_bits = size.to_bits();
+        let linear = [
+            matrix[0].to_bits(),
+            matrix[1].to_bits(),
+            matrix[2].to_bits(),
+            matrix[3].to_bits(),
+        ];
+        let marked = |marks: [u64; 4]| {
+            text.iter()
+                .all(|&c| marks[usize::from(c >> 6)] & (1 << (c & 63)) != 0)
+        };
+        if self.fast_valid.get()
+            && self.fast_epoch.get() == epoch
+            && self.fast_size.get() == size_bits
+            && self.fast_linear.get() == linear
+        {
+            self.current.set(Some(self.fast_slot.get()));
+            return marked(self.fast_marks.get());
+        }
+        let run = Run(size_bits, linear);
         let mut hasher = RunHasher::default();
         (epoch, run).hash(&mut hasher);
         let slot = hasher.finish() as usize % SLOTS;
@@ -171,14 +260,19 @@ impl BlankText {
             runs.resize(SLOTS, None);
         }
         self.current.set(Some(slot));
-        match &mut runs[slot] {
-            Some((e, r, marks)) if *e == epoch && *r == run => {
-                text.iter().all(|&c| marks[usize::from(c >> 6)] & (1 << (c & 63)) != 0)
-            }
+        let marks = match &mut runs[slot] {
+            Some((e, r, marks)) if *e == epoch && *r == run => *marks,
             entry => {
                 *entry = Some((epoch, run, [0; 4]));
-                text.is_empty()
+                [0; 4]
             }
-        }
+        };
+        self.fast_valid.set(true);
+        self.fast_epoch.set(epoch);
+        self.fast_size.set(size_bits);
+        self.fast_linear.set(linear);
+        self.fast_slot.set(slot);
+        self.fast_marks.set(marks);
+        marked(marks)
     }
 }

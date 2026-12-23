@@ -10,7 +10,7 @@ use crate::geometry::RectU16;
 use crate::kurbo::{Affine, PathEl, Rect, Stroke};
 use crate::peniko::Fill;
 use crate::strip::Strip;
-use crate::tile::Tiles;
+use crate::tile::{Tile, Tiles};
 use crate::{flatten, rect, strip};
 use alloc::vec::Vec;
 use peniko::kurbo::StrokeCtx;
@@ -116,6 +116,11 @@ impl StripGenerator {
         self.height
     }
 
+    /// Return a mutable reference to the line buffer.
+    pub fn line_buf_mut(&mut self) -> &mut Vec<Line> {
+        &mut self.line_buf
+    }
+
     /// Generate the strips for a filled path.
     pub fn generate_filled_path(
         &mut self,
@@ -138,7 +143,148 @@ impl StripGenerator {
             cull_bbox,
         );
 
+        // Fast path: if every line lies strictly inside one in-viewport tile and there is
+        // no clip path, we can render the single tile directly without running the full
+        // tile generation, sorting, and multi-tile strip rendering pipeline.
+        if clip_path.is_none()
+            && self.width > 0
+            && self.height > 0
+            && !self.line_buf.is_empty()
+            && self.line_buf.len() <= 32
+        {
+            if let Some((tx, ty, has_non_horiz)) = self.single_tile_bounds() {
+                if has_non_horiz {
+                    match strip_storage.generation_mode {
+                        GenerationMode::Replace => strip_storage.strips.clear(),
+                        GenerationMode::Append => {}
+                        GenerationMode::ReplaceAfter(n) => strip_storage.strips.truncate(n),
+                    }
+
+                    strip::render_single_tile(
+                        self.level,
+                        &self.line_buf,
+                        tx,
+                        ty,
+                        fill_rule,
+                        aliasing_threshold,
+                        &mut strip_storage.strips,
+                        &mut strip_storage.alphas,
+                    );
+                    return;
+                }
+            }
+        }
+
         self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
+    }
+
+    /// Generate strips from the lines currently in `line_buf`.
+    ///
+    /// If all lines lie strictly inside one in-viewport tile, there is no clip path,
+    /// and the line count is small, returns the tile coordinates and its 16 alpha bytes
+    /// directly on the stack without touching `strip_storage`. Otherwise, generates
+    /// strips into `strip_storage` and returns `None`.
+    pub fn generate_filled_from_lines(
+        &mut self,
+        fill_rule: Fill,
+        aliasing_threshold: Option<u8>,
+        strip_storage: &mut StripStorage,
+        clip_path: Option<PathDataRef<'_>>,
+    ) -> Option<(u16, u16, [u8; 16])> {
+        if clip_path.is_none()
+            && self.width > 0
+            && self.height > 0
+            && !self.line_buf.is_empty()
+            && self.line_buf.len() <= 32
+        {
+            if let Some((tx, ty, true)) = self.single_tile_bounds() {
+                return Some((
+                    tx,
+                    ty,
+                    strip::render_single_tile_alpha(
+                        self.level,
+                        &self.line_buf,
+                        tx,
+                        ty,
+                        fill_rule,
+                        aliasing_threshold,
+                    ),
+                ));
+            }
+        }
+
+        self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
+        None
+    }
+
+    /// Generate strips (or a single-tile alpha buffer) for a filled path.
+    pub fn generate_filled_path_or_tile(
+        &mut self,
+        path: impl IntoIterator<Item = PathEl>,
+        fill_rule: Fill,
+        transform: Affine,
+        aliasing_threshold: Option<u8>,
+        strip_storage: &mut StripStorage,
+        clip_path: Option<PathDataRef<'_>>,
+    ) -> Option<(u16, u16, [u8; 16])> {
+        let cull_bbox = clip_path
+            .map(|clip_path| clip_path.bbox)
+            .unwrap_or(RectU16::new(0, 0, self.width, self.height));
+        flatten::fill(
+            self.level,
+            path,
+            transform,
+            &mut self.line_buf,
+            &mut self.flatten_ctx,
+            cull_bbox,
+        );
+
+        self.generate_filled_from_lines(fill_rule, aliasing_threshold, strip_storage, clip_path)
+    }
+
+    /// If all lines in `line_buf` lie strictly inside a single in-viewport tile, return that
+    /// tile's coordinates together with whether any line is non-horizontal.
+    fn single_tile_bounds(&self) -> Option<(u16, u16, bool)> {
+        let first = self.line_buf.first()?;
+        let w_f = f32::from(self.width);
+        let h_f = f32::from(self.height);
+
+        let p0 = first.p0;
+        if !(p0.x >= 0.0 && p0.x < w_f && p0.y >= 0.0 && p0.y < h_f) {
+            return None;
+        }
+
+        let tx = (p0.x as u16) / Tile::WIDTH;
+        let ty = (p0.y as u16) / Tile::HEIGHT;
+
+        let x_lo = f32::from(tx * Tile::WIDTH);
+        let x_hi = f32::from(
+            ((u32::from(tx) + 1) * u32::from(Tile::WIDTH)).min(u32::from(self.width)) as u16,
+        );
+        let y_lo = f32::from(ty * Tile::HEIGHT);
+        let y_hi = f32::from(
+            ((u32::from(ty) + 1) * u32::from(Tile::HEIGHT)).min(u32::from(self.height)) as u16,
+        );
+
+        let mut has_non_horiz = false;
+        for line in &self.line_buf {
+            let p0 = line.p0;
+            let p1 = line.p1;
+            if !(p0.x >= x_lo
+                && p0.x < x_hi
+                && p0.y >= y_lo
+                && p0.y < y_hi
+                && p1.x >= x_lo
+                && p1.x < x_hi
+                && p1.y >= y_lo
+                && p1.y < y_hi)
+            {
+                return None;
+            }
+            has_non_horiz |= p0.y != p1.y;
+        }
+
+        Some((tx, ty, has_non_horiz))
     }
 
     /// Generate the strips for a stroked path.

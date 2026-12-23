@@ -424,6 +424,7 @@ impl Eq for Tile {}
 #[derive(Clone, Debug)]
 pub struct Tiles {
     tile_buf: Vec<Tile>,
+    scratch: Vec<Tile>,
     level: Level,
     sorted: bool,
     width: u16,
@@ -437,6 +438,7 @@ impl Tiles {
     pub fn new(level: Level, width: u16, height: u16) -> Self {
         Self {
             tile_buf: vec![],
+            scratch: vec![],
             level,
             sorted: false,
             width,
@@ -477,8 +479,223 @@ impl Tiles {
     /// Sort the tiles in the container.
     pub fn sort_tiles(&mut self) {
         self.sorted = true;
-        // To enable auto-vectorization.
-        dispatch!(self.level, _ => self.tile_buf.sort_unstable());
+        let len = self.tile_buf.len();
+        if len <= 1 {
+            return;
+        }
+        if len <= 32 {
+            let already_sorted = self
+                .tile_buf
+                .windows(2)
+                .all(|w| w[0].to_bits() <= w[1].to_bits());
+            if !already_sorted {
+                // Inline insertion sort for small tile counts to avoid dispatch and sort call overhead.
+                for i in 1..len {
+                    let tile = self.tile_buf[i];
+                    let key = tile.to_bits();
+                    let mut j = i;
+                    while j > 0 {
+                        let prev = self.tile_buf[j - 1];
+                        if prev.to_bits() <= key {
+                            break;
+                        }
+                        self.tile_buf[j] = prev;
+                        j -= 1;
+                    }
+                    self.tile_buf[j] = tile;
+                }
+            }
+        } else if len < 128 {
+            // To enable auto-vectorization.
+            dispatch!(self.level, _ => self.tile_buf.sort_unstable());
+        } else {
+            self.sort_tiles_radix();
+        }
+        debug_assert!(self.tile_buf.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    /// Linear-time stable radix sort on `(y, x)`.
+    ///
+    /// `tile_buf` is always populated in monotonically non-decreasing
+    /// `packed_winding_line_idx` order for tiles sharing the same `(x, y)`
+    /// coordinate: lines are iterated in index order, and each line emits at
+    /// most one tile per coordinate. A stable sort on `(y, x)` therefore gives
+    /// the exact same order as sorting `to_bits()` (`(y, x, packed_winding_line_idx)`)
+    /// with `sort_unstable()`.
+    fn sort_tiles_radix(&mut self) {
+        let n = self.tile_buf.len();
+
+        // Single scan: detect already-sorted input and compute the (x, y) bounds.
+        let mut min_x = u16::MAX;
+        let mut max_x = 0u16;
+        let mut min_y = u16::MAX;
+        let mut max_y = 0u16;
+        let mut sorted = true;
+        let mut prev = 0u64;
+        for tile in &self.tile_buf {
+            let bits = tile.to_bits();
+            sorted &= bits >= prev;
+            prev = bits;
+            min_x = min_x.min(tile.x);
+            max_x = max_x.max(tile.x);
+            min_y = min_y.min(tile.y);
+            max_y = max_y.max(tile.y);
+        }
+        if sorted {
+            return;
+        }
+
+        let dx = usize::from(max_x - min_x) + 1;
+        let dy = usize::from(max_y - min_y) + 1;
+
+        // Fast single-pass 2D counting sort when the bounding box fits in <= 256
+        // buckets. Keys are lexicographic on (y, x), which matches `to_bits()`, and
+        // the stable scatter preserves `packed_winding_line_idx` order within a
+        // coordinate, so the result is bit-identical to sorting `to_bits()`.
+        if dx.saturating_mul(dy) <= 256 {
+            let buckets = dx * dy;
+            let mut counts = [0u32; 256];
+
+            for tile in &self.tile_buf {
+                let k = usize::from(tile.y - min_y) * dx + usize::from(tile.x - min_x);
+                counts[k] += 1;
+            }
+
+            let mut sum = 0u32;
+            for count in &mut counts[..buckets] {
+                let c = *count;
+                *count = sum;
+                sum += c;
+            }
+
+            if self.scratch.len() < n {
+                self.scratch.resize(n, Tile::SENTINEL);
+            }
+
+            let dst = &mut self.scratch[..n];
+            for tile in &self.tile_buf {
+                let k = usize::from(tile.y - min_y) * dx + usize::from(tile.x - min_x);
+                let idx = counts[k] as usize;
+                counts[k] = (idx + 1) as u32;
+                dst[idx] = *tile;
+            }
+            self.scratch.truncate(n);
+            core::mem::swap(&mut self.tile_buf, &mut self.scratch);
+            return;
+        }
+
+        let n_u32 = n as u32;
+
+        // In `make_tiles_analytic_aa` and `make_tiles_msaa`, `tile.x` is bounded by
+        // `width.div_ceil(Tile::WIDTH)` (the single-tile special case can emit `tile_columns`),
+        // and `tile.y` is bounded by `height.div_ceil(Tile::HEIGHT) - 1`. When both tile
+        // dimensions are at most 255, only the low x/y bytes are non-zero, so two passes suffice.
+        let two_pass = self.width.div_ceil(Tile::WIDTH) <= 255
+            && self.height.div_ceil(Tile::HEIGHT) <= 255;
+
+        let need_x0 = min_x != max_x;
+        let need_y0 = min_y != max_y;
+
+        let mut counts_x0 = [0u32; 256];
+        let mut counts_y0 = [0u32; 256];
+
+        if self.scratch.len() < n {
+            self.scratch.resize(n, Tile::SENTINEL);
+        }
+
+        let mut src_in_buf = true;
+        macro_rules! pass {
+            ($counts:expr, $key:expr) => {
+                // Skip buckets where every element has the same digit.
+                if !$counts.contains(&n_u32) {
+                    if src_in_buf {
+                        Self::radix_pass(&self.tile_buf, &mut self.scratch[..n], &$counts, $key);
+                    } else {
+                        Self::radix_pass(&self.scratch[..n], &mut self.tile_buf, &$counts, $key);
+                    }
+                    src_in_buf = !src_in_buf;
+                }
+            };
+        }
+
+        if two_pass {
+            if need_x0 || need_y0 {
+                for tile in &self.tile_buf {
+                    if need_x0 {
+                        counts_x0[usize::from(tile.x & 0xff)] += 1;
+                    }
+                    if need_y0 {
+                        counts_y0[usize::from(tile.y & 0xff)] += 1;
+                    }
+                }
+            }
+
+            if need_x0 {
+                pass!(counts_x0, |t: &Tile| usize::from(t.x & 0xff));
+            }
+            if need_y0 {
+                pass!(counts_y0, |t: &Tile| usize::from(t.y & 0xff));
+            }
+        } else {
+            let need_x1 = (min_x >> 8) != (max_x >> 8);
+            let need_y1 = (min_y >> 8) != (max_y >> 8);
+            let mut counts_x1 = [0u32; 256];
+            let mut counts_y1 = [0u32; 256];
+
+            for tile in &self.tile_buf {
+                if need_x0 {
+                    counts_x0[usize::from(tile.x & 0xff)] += 1;
+                }
+                if need_x1 {
+                    counts_x1[usize::from(tile.x >> 8)] += 1;
+                }
+                if need_y0 {
+                    counts_y0[usize::from(tile.y & 0xff)] += 1;
+                }
+                if need_y1 {
+                    counts_y1[usize::from(tile.y >> 8)] += 1;
+                }
+            }
+
+            if need_x0 {
+                pass!(counts_x0, |t: &Tile| usize::from(t.x & 0xff));
+            }
+            if need_x1 {
+                pass!(counts_x1, |t: &Tile| usize::from(t.x >> 8));
+            }
+            if need_y0 {
+                pass!(counts_y0, |t: &Tile| usize::from(t.y & 0xff));
+            }
+            if need_y1 {
+                pass!(counts_y1, |t: &Tile| usize::from(t.y >> 8));
+            }
+        }
+
+        if !src_in_buf {
+            self.scratch.truncate(n);
+            core::mem::swap(&mut self.tile_buf, &mut self.scratch);
+        }
+    }
+
+    #[inline]
+    fn radix_pass(
+        src: &[Tile],
+        dst: &mut [Tile],
+        counts: &[u32; 256],
+        key: impl Fn(&Tile) -> usize,
+    ) {
+        let mut offsets = [0u32; 256];
+        let mut sum = 0u32;
+        for (offset, &count) in offsets.iter_mut().zip(counts.iter()) {
+            *offset = sum;
+            sum += count;
+        }
+        for tile in src {
+            let k = key(tile);
+            let idx = offsets[k] as usize;
+            offsets[k] += 1;
+            dst[idx] = *tile;
+        }
     }
 
     /// Get the tile at a certain index.
@@ -550,9 +767,6 @@ impl Tiles {
         let tile_columns = width.div_ceil(Tile::WIDTH);
         let tile_rows = height.div_ceil(Tile::HEIGHT);
 
-        let px_top = f32x4::from_slice(s, &[0.0, 1.0, 2.0, 3.0]);
-        let px_bottom = px_top + f32x4::splat(s, 1.0);
-        let simd_zero = f32x4::splat(s, 0.0);
         let tile_height_f32 = Tile::HEIGHT as f32;
 
         for (line_idx, line) in lines.iter().take(MAX_LINES_PER_PATH as usize).enumerate() {
@@ -595,11 +809,9 @@ impl Tiles {
             }
 
             let dir = if p0_y >= p1_y { 1 } else { -1 };
-            let f_dir = dir as f32;
-            let f_dir_v = f32x4::splat(s, f_dir);
 
             macro_rules! calc_fractional_coverage {
-                ($y_idx:expr, $segment_top_y:expr, $segment_bottom_y:expr) => {{
+                ($px_top:expr, $px_bottom:expr, $simd_zero:expr, $y_idx:expr, $segment_top_y:expr, $segment_bottom_y:expr) => {{
                     let y_idx_f32 = f32::from($y_idx);
                     let local_y_start = ($segment_top_y - y_idx_f32) * tile_height_f32;
                     let local_y_end = ($segment_bottom_y - y_idx_f32) * tile_height_f32;
@@ -607,13 +819,17 @@ impl Tiles {
                     let start_v = f32x4::splat(s, local_y_start);
                     let end_v = f32x4::splat(s, local_y_end);
 
-                    (px_bottom.min(end_v) - px_top.max(start_v)).max(simd_zero)
+                    ($px_bottom.min(end_v) - $px_top.max(start_v)).max($simd_zero)
                 }};
             }
 
             // Lines fully to the left of the viewport are not visible but still produce winding
             // which we record here and forward to the rendering stage.
             if line_right_x < 0.0 {
+                let f_dir_v = f32x4::splat(s, dir as f32);
+                let px_top = f32x4::from_slice(s, &[0.0, 1.0, 2.0, 3.0]);
+                let px_bottom = px_top + f32x4::splat(s, 1.0);
+                let simd_zero = f32x4::splat(s, 0.0);
                 let is_start_culled = line_top_y < 0.0;
 
                 // This branch is for handling the "start" of the line. In case
@@ -631,7 +847,14 @@ impl Tiles {
                     }
 
                     let fractional_coverage =
-                        calc_fractional_coverage!(y_top_tiles, line_top_y, line_bottom_y);
+                        calc_fractional_coverage!(
+                            px_top,
+                            px_bottom,
+                            simd_zero,
+                            y_top_tiles,
+                            line_top_y,
+                            line_bottom_y
+                        );
                     let target_row = &mut self.windings.partial[y_top_tiles as usize];
                     let current = f32x4::from_slice(s, target_row);
 
@@ -666,7 +889,14 @@ impl Tiles {
                     // Ends implicitly cross the top.
                     self.windings.coarse[y_end_middle as usize] += dir;
                     let fractional_coverage =
-                        calc_fractional_coverage!(y_end_middle, line_top_y, line_bottom_y);
+                        calc_fractional_coverage!(
+                            px_top,
+                            px_bottom,
+                            simd_zero,
+                            y_end_middle,
+                            line_top_y,
+                            line_bottom_y
+                        );
                     let target_row = &mut self.windings.partial[y_end_middle as usize];
                     let current = f32x4::from_slice(s, target_row);
                     // Subtract the inverse direction to avoid double counting with the coarse winding.
@@ -768,6 +998,10 @@ impl Tiles {
                             let row_right_x = f32::max(row_top_x, row_bottom_x).min(line_right_x);
 
                             if row_left_x < 0.0 {
+                                let f_dir_v = f32x4::splat(s, dir as f32);
+                                let px_top = f32x4::from_slice(s, &[0.0, 1.0, 2.0, 3.0]);
+                                let px_bottom = px_top + f32x4::splat(s, 1.0);
+                                let simd_zero = f32x4::splat(s, 0.0);
                                 self.windings.culled = true;
 
                                 if row_right_x < 0.0 {
@@ -782,7 +1016,14 @@ impl Tiles {
                                     }
 
                                     let fractional_coverage =
-                                        calc_fractional_coverage!(y_idx, row_top_y, row_bottom_y);
+                                        calc_fractional_coverage!(
+                                            px_top,
+                                            px_bottom,
+                                            simd_zero,
+                                            y_idx,
+                                            row_top_y,
+                                            row_bottom_y
+                                        );
                                     let target_row = &mut self.windings.partial[y_idx as usize];
                                     let current = f32x4::from_slice(s, target_row);
 
@@ -810,6 +1051,9 @@ impl Tiles {
                                     if off_screen_top_y < off_screen_bottom_y {
                                         self.windings.mark_row_active(y_idx as usize);
                                         let fractional_coverage = calc_fractional_coverage!(
+                                            px_top,
+                                            px_bottom,
+                                            simd_zero,
                                             y_idx,
                                             off_screen_top_y,
                                             off_screen_bottom_y

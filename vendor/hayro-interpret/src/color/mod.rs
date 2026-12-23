@@ -256,6 +256,21 @@ impl ColorSpaceType {
     }
 }
 
+/// The result of a speculative bulk run of opaque device-gray/device-RGB fills.
+#[derive(Clone, Copy, Debug)]
+pub struct FillBytesResult {
+    /// Bytes consumed from the start of the parsed range.
+    pub consumed: usize,
+    /// Whether the fill colour or colour space changed.
+    pub color_changed: bool,
+    /// Device colour space kind at the end of the run (`1` gray, `3` RGB).
+    pub end_cs: u8,
+    /// Raw colour components at the end of the run.
+    pub end_components: [f32; 3],
+    /// Resolved RGBA8 fill colour at the end of the run.
+    pub end_rgba: [u8; 4],
+}
+
 /// A PDF color space.
 #[derive(Debug, Clone)]
 pub struct ColorSpace(Arc<ColorSpaceType>);
@@ -271,7 +286,8 @@ impl ColorSpace {
         ColorSpaceType::new_from_name(name).map(|c| Self(Arc::new(c)))
     }
 
-    pub(crate) fn device_kind(&self) -> Option<u8> {
+    /// The device colour space kind: `1` for device gray, `3` for device RGB, `4` for CMYK.
+    pub fn device_kind(&self) -> Option<u8> {
         match self.0.as_ref() {
             ColorSpaceType::DeviceGray(_) => Some(1),
             ColorSpaceType::DeviceRgb(_) => Some(3),

@@ -73,11 +73,34 @@ diff -ruN a/src/color/icc.rs b/src/color/icc.rs
 diff -ruN a/src/color/mod.rs b/src/color/mod.rs
 --- a/src/color/mod.rs
 +++ b/src/color/mod.rs
-@@ -271,6 +271,15 @@
+@@ -256,6 +256,21 @@
+     }
+ }
+ 
++/// The result of a speculative bulk run of opaque device-gray/device-RGB fills.
++#[derive(Clone, Copy, Debug)]
++pub struct FillBytesResult {
++    /// Bytes consumed from the start of the parsed range.
++    pub consumed: usize,
++    /// Whether the fill colour or colour space changed.
++    pub color_changed: bool,
++    /// Device colour space kind at the end of the run (`1` gray, `3` RGB).
++    pub end_cs: u8,
++    /// Raw colour components at the end of the run.
++    pub end_components: [f32; 3],
++    /// Resolved RGBA8 fill colour at the end of the run.
++    pub end_rgba: [u8; 4],
++}
++
+ /// A PDF color space.
+ #[derive(Debug, Clone)]
+ pub struct ColorSpace(Arc<ColorSpaceType>);
+@@ -271,6 +286,16 @@
          ColorSpaceType::new_from_name(name).map(|c| Self(Arc::new(c)))
      }
  
-+    pub(crate) fn device_kind(&self) -> Option<u8> {
++    /// The device colour space kind: `1` for device gray, `3` for device RGB, `4` for CMYK.
++    pub fn device_kind(&self) -> Option<u8> {
 +        match self.0.as_ref() {
 +            ColorSpaceType::DeviceGray(_) => Some(1),
 +            ColorSpaceType::DeviceRgb(_) => Some(3),
@@ -123,7 +146,7 @@ diff -ruN a/src/context.rs b/src/context.rs
 diff -ruN a/src/device.rs b/src/device.rs
 --- a/src/device.rs
 +++ b/src/device.rs
-@@ -7,6 +7,12 @@
+@@ -7,8 +7,19 @@
  
  /// A trait for a device that can be used to process PDF drawing instructions.
  pub trait Device<'a> {
@@ -135,8 +158,15 @@ diff -ruN a/src/device.rs b/src/device.rs
 +
      /// Draw a path.
      fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode);
++    /// Draw an owned path that the interpreter is done with, letting the device drop it
++    /// as soon as it has been flattened. Patched.
++    fn draw_path_owned(&mut self, path: BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
++        self.draw_path(&path, props, draw_mode);
++    }
      /// Push a new clip path to the clip stack.
-@@ -25,6 +31,30 @@
+     fn push_clip_path(&mut self, clip_path: &ClipPath);
+     /// Push a rectangular clip to the clip stack.
+@@ -25,6 +36,30 @@
          mask: Option<SoftMask<'a>>,
          blend_mode: BlendMode,
      );
@@ -3759,7 +3789,88 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
 --- a/src/interpret/path.rs
 +++ b/src/interpret/path.rs
-@@ -114,6 +114,16 @@
+@@ -4,15 +4,69 @@
+ use crate::{DrawMode, FillRule, StrokeProps};
+ use kurbo::{BezPath, Cap, Join, PathEl};
+ 
++const DRAIN_PATH_ELEMENTS: usize = 4096;
++
+ pub(crate) fn fill_path<'a>(
+     context: &mut Context<'a>,
+     device: &mut impl Device<'a>,
+     fill_rule: FillRule,
+ ) {
++    if context.clip_mut().is_none() && context.path().elements().len() >= DRAIN_PATH_ELEMENTS {
++        let path = std::mem::take(context.path_mut());
++        fill_path_owned(context, device, fill_rule, path);
++        return;
++    }
++
+     fill_path_impl(context, device, fill_rule, None);
+     end_path(context, device);
+ }
+ 
++fn fill_path_owned<'a>(
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++    fill_rule: FillRule,
++    path: BezPath,
++) {
++    if !context.ocg_state.is_visible() {
++        return;
++    }
++
++    let props = context.draw_props(false);
++    let bbox = path.fast_bounding_box();
++    let (x_advance, y_advance) = x_y_advances(&props.transform);
++    match (
++        ((bbox.width() * x_advance.length()) as f32).is_nearly_zero(),
++        ((bbox.height() * y_advance.length()) as f32).is_nearly_zero(),
++    ) {
++        (false, false) => {
++            let draw_mode = DrawMode::Fill(fill_rule);
++            if let Some(rect) = path_as_rect(&path) {
++                drop(path);
++                device.draw_rect(&rect, props, &draw_mode);
++            } else {
++                device.draw_path_owned(path, props, &draw_mode);
++            }
++        }
++        _ => {
++            drop(path);
++
++            let mut path = BezPath::new();
++            path.move_to((bbox.x0, bbox.y0));
++            path.line_to((bbox.x1, bbox.y1));
++
++            let scale = x_advance.length().max(y_advance.length()) as f32;
++            let stroke_props = StrokeProps {
++                line_width: if scale > 0.0 { 1.0 / scale } else { 0.001 },
++                line_join: Join::Bevel,
++                line_cap: Cap::Butt,
++                ..Default::default()
++            };
++
++            device.draw_path(&path, props, &DrawMode::Stroke(stroke_props));
++        }
++    }
++}
++
+ pub(crate) fn stroke_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+     stroke_path_impl(context, device, None);
+     end_path(context, device);
+@@ -37,6 +91,10 @@
+     }
+ 
+     context.path_mut().truncate(0);
++    let elements = std::mem::take(context.path_mut()).into_elements();
++    if elements.capacity() < DRAIN_PATH_ELEMENTS {
++        *context.path_mut() = BezPath::from_vec(elements);
++    }
+ }
+ 
+ pub(crate) fn close_path(context: &mut Context<'_>) {
+@@ -114,6 +172,16 @@
      let stroke_props = context.stroke_props().clone();
      let props = context.draw_props(true);
  
@@ -3841,10 +3952,11 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
 diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 --- a/src/interpret/stream.rs
 +++ b/src/interpret/stream.rs
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,958 @@
 +use super::{dispatch, text::TextRenderingMode};
 +use crate::{
 +    Context, Device, DrawProps, StrokeProps,
++    color::{ColorSpace, FillBytesResult},
 +    font::{FontGlyph, OutlineGlyph, UNITS_PER_EM},
 +};
 +use hayro_syntax::{
@@ -3854,6 +3966,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +};
 +use kurbo::{Affine, BezPath, PathEl};
 +use rustc_hash::FxHashMap;
++use smallvec::smallvec;
 +
 +/// A transactional, immediate paint target. Returning false discards the
 +/// whole pass; the caller must then use ordinary interpretation.
@@ -3864,6 +3977,64 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    fn points(&mut self, ops: &mut TypedIter<'_>, props: DrawProps<'a>, stroke: &StrokeProps);
 +    /// Accumulate complete subpaths into one pending nonzero stroke mask.
 +    fn stroke_chunk(&mut self, path: &BezPath, props: DrawProps<'a>, stroke: &StrokeProps) -> bool;
++    /// Consume closed stroked subpaths directly from a decoded block, accumulating their
++    /// coverage into the pending nonzero stroke mask. Returns the consumed bytes and the
++    /// last closed subpath's start and current point, or `None` to abort the streaming pass.
++    fn stroke_bytes(
++        &mut self,
++        buf: &std::sync::Arc<Vec<u8>>,
++        range: std::ops::Range<usize>,
++        props: DrawProps<'a>,
++        stroke: &StrokeProps,
++    ) -> Option<(usize, kurbo::Point, kurbo::Point)> {
++        let _ = (buf, range, props, stroke);
++        Some((0, kurbo::Point::ZERO, kurbo::Point::ZERO))
++    }
++    /// Consume a run of opaque device-gray/device-RGB filled paths directly from a decoded
++    /// block. Returns `None` when the device cannot handle these fills speculatively.
++    fn fill_bytes(
++        &mut self,
++        buf: &std::sync::Arc<Vec<u8>>,
++        range: std::ops::Range<usize>,
++        initial_color: [u8; 4],
++        initial_cs: u8,
++        transform: Affine,
++        x_adv_len: f64,
++        y_adv_len: f64,
++    ) -> Option<FillBytesResult> {
++        let _ = (buf, range, initial_color, initial_cs, transform, x_adv_len, y_adv_len);
++        None
++    }
++    /// Consume a run of blank positioned text objects directly from a decoded block.
++    /// Returns the consumed bytes and the last committed object's text matrix, or
++    /// `None` to fall back to ordinary iteration.
++    fn blank_text_bytes(
++        &mut self,
++        buf: &std::sync::Arc<Vec<u8>>,
++        range: std::ops::Range<usize>,
++        font: &[u8],
++        runs: &[(u32, [u64; 4], [u64; 4])],
++    ) -> Option<(usize, f32, [f64; 6])> {
++        let _ = (buf, range, font, runs);
++        None
++    }
++    /// Consume a run of visible positioned text objects directly from a decoded block.
++    /// Returns the consumed bytes, last font size, last line matrix and last text
++    /// matrix, or `None` to fall back to ordinary iteration.
++    #[allow(clippy::too_many_arguments)]
++    fn visible_text_bytes(
++        &mut self,
++        buf: &std::sync::Arc<Vec<u8>>,
++        range: std::ops::Range<usize>,
++        font: &[u8],
++        letters: &[Option<(u128, Affine, f32)>],
++        blank_runs: &[(u32, [u64; 4], [u64; 4])],
++        transform: Affine,
++        color: [u8; 4],
++    ) -> Option<(usize, f32, Affine, Affine)> {
++        let _ = (buf, range, font, letters, blank_runs, transform, color);
++        None
++    }
 +    /// Draw simple horizontal text using reusable metrics and outlines.
 +    fn glyph(&mut self, glyph: &OutlineGlyph, id: u128, transform: Affine, color: [u8; 4]);
 +}
@@ -3876,8 +4047,15 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    started: bool,
 +    command_tail: bool,
 +    stroking: bool,
++    in_fill_run: bool,
 +    font: Option<Vec<u8>>,
 +    letters: Vec<Option<Letter>>,
++    /// Per-byte (glyph id, fit, advance width), parallel to `letters`.
++    letter_metrics: Vec<Option<(u128, Affine, f32)>>,
++    /// The solid fill colour last resolved for `show`, kept while no operator can change it.
++    fill_color: Option<[u8; 4]>,
++    /// Remaining visible-text probe skips before trying the parallel text reader again.
++    visible_text_cooldown: u8,
 +}
 +
 +struct Letter {
@@ -3885,6 +4063,12 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    glyph: OutlineGlyph,
 +    fit: Affine,
 +    width: f32,
++}
++
++enum RunEnd {
++    Done(usize),
++    Tail(usize),
++    Abort,
 +}
 +
 +impl ContentStream {
@@ -3899,6 +4083,9 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    ) -> bool {
 +        if !self.started {
 +            ctx.save_state();
++            self.fill_color = None;
++            self.in_fill_run = false;
++            self.visible_text_cooldown = 0;
 +            self.started = true;
 +        }
 +        if self.command_tail {
@@ -3911,40 +4098,332 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +        let last = block.is_empty();
 +        let mut buf = std::mem::take(&mut self.pending);
 +        buf.extend_from_slice(block);
-+        let mut ops = TypedIter::new(&buf);
++        let outcome = self.run(&buf, 0, None, 0, last, false, resources, ctx, device);
++        match outcome {
++            RunEnd::Abort => false,
++            RunEnd::Tail(off) => {
++                buf.drain(..off);
++                self.pending = buf;
++                self.command_tail = true;
++                true
++            }
++            RunEnd::Done(consumed) => {
++                if last {
++                    return !self.stroking && device.supported();
++                }
++                if consumed == 0 && buf.len() >= hayro_syntax::content::stream::BLOCK_SIZE {
++                    return false;
++                }
++                buf.drain(..consumed);
++                self.pending = buf;
++                true
++            }
++        }
++    }
++
++    /// Continue a page on an owned decoded block, avoiding a copy of its bytes.
++    /// The decoded bytes are `block[prefix..prefix + filled]`. Returns whether
++    /// the pass may continue and the block's buffer unless the caller should
++    /// drop it (either way, a shared allocation keeps it alive).
++    #[allow(clippy::too_many_arguments)]
++    pub fn push_owned<'a>(
++        &mut self,
++        mut block: Vec<u8>,
++        prefix: usize,
++        filled: usize,
++        resources: &Resources<'a>,
++        ctx: &mut Context<'a>,
++        device: &mut impl StreamDevice<'a>,
++    ) -> (bool, Vec<u8>) {
++        if !self.started {
++            ctx.save_state();
++            self.fill_color = None;
++            self.in_fill_run = false;
++            self.visible_text_cooldown = 0;
++            self.started = true;
++        }
++        if self.command_tail {
++            if self.pending.len() + filled > hayro_syntax::content::stream::BLOCK_SIZE {
++                return (false, block);
++            }
++            self.pending.extend_from_slice(&block[prefix..prefix + filled]);
++            return (true, block);
++        }
++        if self.pending.len() > prefix {
++            let ok = self.push(&block[prefix..prefix + filled], resources, ctx, device);
++            return (ok, block);
++        }
++        let plen = self.pending.len();
++        let slice_start = prefix - plen;
++        let slice_end = prefix + filled;
++        block[slice_start..prefix].copy_from_slice(&self.pending);
++        self.pending.clear();
++        let arc = std::sync::Arc::new(block);
++        let outcome = self.run(
++            &arc[slice_start..slice_end],
++            0,
++            Some(&arc),
++            slice_start,
++            false,
++            true,
++            resources,
++            ctx,
++            device,
++        );
++        match outcome {
++            RunEnd::Abort => {
++                let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
++                (false, block)
++            }
++            RunEnd::Tail(off) => {
++                self.pending.extend_from_slice(&arc[slice_start + off..slice_end]);
++                self.command_tail = true;
++                let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
++                (true, block)
++            }
++            RunEnd::Done(consumed) => {
++                if consumed == 0 && slice_end - slice_start >= hayro_syntax::content::stream::BLOCK_SIZE {
++                    let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
++                    return (false, block);
++                }
++                self.pending.extend_from_slice(&arc[slice_start + consumed..slice_end]);
++                let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
++                (true, block)
++            }
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn run<'a>(
++        &mut self,
++        data: &[u8],
++        base: usize,
++        arc: Option<&std::sync::Arc<Vec<u8>>>,
++        origin: usize,
++        last: bool,
++        speculative: bool,
++        resources: &Resources<'a>,
++        ctx: &mut Context<'a>,
++        device: &mut impl StreamDevice<'a>,
++    ) -> RunEnd {
++        let mut ops = TypedIter::new(data);
++        let mut offset_base = base;
 +        let mut fonts = FxHashMap::default();
 +        loop {
 +            // An indivisible subpath is for the ordinary band renderer.
 +            if !device.supported()
 +                || size_of_val(ctx.path().elements()) > hayro_syntax::content::stream::BLOCK_SIZE
 +            {
-+                return false;
++                return RunEnd::Abort;
++            }
++            if speculative
++                && let Some(arc) = arc
++                && self.stroking
++                && ctx.path().elements().is_empty()
++                && ctx.clip_mut().is_none()
++                && ctx.stroke_props().dash_array.is_empty()
++            {
++                let at = offset_base + ops.offset();
++                if data.len() - at >= 32 * 1024 {
++                    let props = ctx.draw_props(true);
++                    let stroke = ctx.stroke_props().clone();
++                    match device.stroke_bytes(
++                        arc,
++                        (origin + at)..(origin + data.len()),
++                        props,
++                        &stroke,
++                    ) {
++                        None => return RunEnd::Abort,
++                        Some((n, sub_start, last_pt)) => {
++                            if n > 0 {
++                                *ctx.sub_path_start_mut() = sub_start;
++                                *ctx.last_point_mut() = last_pt;
++                                ops.advance(n);
++                                continue;
++                            }
++                        }
++                    }
++                }
++            }
++            if speculative
++                && let Some(arc) = arc
++                && self.in_fill_run
++                && !self.stroking
++                && ctx.path().elements().is_empty()
++                && ctx.clip_mut().is_none()
++                && ctx.ocg_state.is_visible()
++            {
++                let at = offset_base + ops.offset();
++                if data.len() - at >= 16 * 1024
++                    && ctx.fill_paint().pattern.is_none()
++                    && ctx.fill_paint().alpha == 1.0
++                    && ctx.compositing().blend_mode == crate::BlendMode::Normal
++                    && ctx.compositing().soft_mask.is_none()
++                    && ctx.compositing().transfer_function.is_none()
++                    && let Some(cs @ (1 | 3)) = ctx.fill_paint().color_space.device_kind()
++                {
++                    let initial_color = match self.fill_color {
++                        Some(color) => (color[3] == 255).then_some(color),
++                        None => {
++                            let props = ctx.draw_props(false);
++                            match &props.paint {
++                                crate::Paint::Color(paint) => {
++                                    let color = paint.to_rgba().to_rgba8();
++                                    (color[3] == 255).then_some(color)
++                                }
++                                _ => None,
++                            }
++                        }
++                    };
++                    if let Some(initial_color) = initial_color {
++                        self.fill_color = Some(initial_color);
++                        let transform = ctx.ctm();
++                        let (x_adv, y_adv) = crate::util::x_y_advances(&transform);
++                        if let Some(res) = device.fill_bytes(
++                            arc,
++                            (origin + at)..(origin + data.len()),
++                            initial_color,
++                            cs,
++                            transform,
++                            x_adv.length(),
++                            y_adv.length(),
++                        ) && res.consumed > 0
++                        {
++                            if res.color_changed {
++                                let paint = ctx.fill_paint_mut();
++                                paint.pattern = None;
++                                if res.end_cs == 3 {
++                                    paint.color_space = ColorSpace::device_rgb();
++                                    paint.color = smallvec![
++                                        res.end_components[0],
++                                        res.end_components[1],
++                                        res.end_components[2]
++                                    ];
++                                } else {
++                                    paint.color_space = ColorSpace::device_gray();
++                                    paint.color = smallvec![res.end_components[0]];
++                                }
++                                self.fill_color = Some(res.end_rgba);
++                                self.visible_text_cooldown = 0;
++                                ops.invalidate_blank();
++                            }
++                            ops.advance(res.consumed);
++                            continue;
++                        }
++                    }
++                }
 +            }
 +            if !self.stroking
 +                && let Some(font) = &self.font
-+                && let Some((size, matrix, text)) = ops.positioned_text(font)
 +            {
-+                let state = ctx.text_state_mut();
-+                state.font_size = size;
-+                state.text_matrix = Affine::new(matrix);
-+                state.text_line_matrix = state.text_matrix;
-+                if !self.show(text.as_bytes(), ctx, device) {
-+                    return false;
++                if let Some((size, matrix, text)) = ops.positioned_text(font) {
++                    let bytes = text.as_bytes();
++                    if bytes.is_empty() {
++                        if ctx.fill_paint().pattern.is_some() || ctx.text_state().font.is_none() {
++                            return RunEnd::Abort;
++                        }
++                        let at = offset_base + ops.offset();
++                        let skipped = if speculative
++                            && let Some(arc) = arc
++                            && data.len() - at >= 32 * 1024
++                            && let Some(runs) = ops.blank_all_marks(font)
++                        {
++                            match device.blank_text_bytes(
++                                arc,
++                                (origin + at)..(origin + data.len()),
++                                font,
++                                &runs,
++                            ) {
++                                Some((n, last_size, last_matrix)) if n > 0 => {
++                                    ops.advance(n);
++                                    Some((last_size, last_matrix))
++                                }
++                                _ => None,
++                            }
++                        } else {
++                            None
++                        };
++                        if let Some((last_size, last_matrix)) = skipped {
++                            let state = ctx.text_state_mut();
++                            state.font_size = last_size;
++                            state.text_matrix = Affine::new(last_matrix);
++                            state.text_line_matrix = state.text_matrix;
++                            continue;
++                        }
++                        let (size, matrix) = ops
++                            .skip_blank_positioned_texts(font)
++                            .unwrap_or((size, matrix));
++                        let state = ctx.text_state_mut();
++                        state.font_size = size;
++                        state.text_matrix = Affine::new(matrix);
++                        state.text_line_matrix = state.text_matrix;
++                        continue;
++                    }
++                    let state = ctx.text_state_mut();
++                    state.font_size = size;
++                    state.text_matrix = Affine::new(matrix);
++                    state.text_line_matrix = state.text_matrix;
++                    if !self.show(bytes, ctx, device) {
++                        return RunEnd::Abort;
++                    }
++                    let at = offset_base + ops.offset();
++                    if self.visible_text_cooldown > 0 {
++                        self.visible_text_cooldown -= 1;
++                    } else if speculative
++                        && let Some(arc) = arc
++                        && let Some(color) = self.fill_color
++                        && color[3] == 255
++                        && data.len() - at >= 16 * 1024
++                        && let Some(font) = self.font.as_deref()
++                    {
++                        let eligible = {
++                            let state = ctx.text_state();
++                            state.char_space == 0.0
++                                && state.word_space == 0.0
++                                && state.horizontal_scaling == 100.0
++                                && state.rise == 0.0
++                                && matches!(state.render_mode, TextRenderingMode::Fill)
++                        };
++                        if eligible {
++                            let blank_runs = ops.blank_all_marks(font).unwrap_or_default();
++                            if device.supported()
++                                && let Some((n, last_size, last_line_matrix, last_text_matrix)) =
++                                    device.visible_text_bytes(
++                                        arc,
++                                        (origin + at)..(origin + data.len()),
++                                        font,
++                                        &self.letter_metrics,
++                                        &blank_runs,
++                                        ctx.ctm(),
++                                        color,
++                                    )
++                                && n > 0
++                            {
++                                let state = ctx.text_state_mut();
++                                state.font_size = last_size;
++                                state.text_line_matrix = last_line_matrix;
++                                state.text_matrix = last_text_matrix;
++                                ops.advance(n);
++                            } else {
++                                self.visible_text_cooldown = 8;
++                            }
++                        }
++                    }
++                    continue;
 +                }
-+                continue;
 +            }
-+            let start = ops.offset();
++            let start = offset_base + ops.offset();
 +            let Some(op) = ops.next_complete(last) else {
 +                // Invalid path operators stop the normal iterator. Never
 +                // recover by resuming in the middle of such a path.
-+                if !last && ops.offset() != start {
-+                    return false;
++                if !last && offset_base + ops.offset() != start {
++                    return RunEnd::Abort;
 +                }
 +                break;
 +            };
 +            if self.stroking
-+                && !matches!(
-+                    op,
++                && (!matches!(
++                    &op,
 +                    Op::MoveTo(_)
 +                        | Op::RectPath(_)
 +                        | Op::LineTo(_)
@@ -3953,54 +4432,100 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                        | Op::CubicStartTo(_)
 +                        | Op::CubicEndTo(_)
 +                        | Op::StrokePath(_)
-+                )
++                ) || (ctx.path().elements().is_empty()
++                    && matches!(
++                        &op,
++                        Op::LineTo(_)
++                            | Op::CubicTo(_)
++                            | Op::CubicStartTo(_)
++                            | Op::CubicEndTo(_)
++                    )))
 +            {
-+                return false;
++                return RunEnd::Abort;
 +            }
++            if matches!(&op, Op::MoveTo(_) | Op::RectPath(_)) {
++                let threshold = if speculative {
++                    16 * 1024
++                } else {
++                    hayro_syntax::content::stream::BLOCK_SIZE / 2
++                };
++                if size_of_val(ctx.path().elements()) >= threshold {
++                    // A moveto finishes the preceding subpath. Speculate on
++                    // an undashed stroke, but apply no paint until S. A fill,
++                    // clip or state change instead restarts from the source.
++                    if ctx.clip_mut().is_some()
++                        || !ctx.stroke_props().dash_array.is_empty()
++                        || !device.stroke_chunk(
++                            ctx.path(),
++                            ctx.draw_props(true),
++                            ctx.stroke_props(),
++                        )
++                    {
++                        return RunEnd::Abort;
++                    }
++                    self.stroking = true;
++                    ctx.path_mut().truncate(0);
++                    if speculative {
++                        drop(op);
++                        ops = TypedIter::new(&data[start..]);
++                        offset_base = start;
++                        continue;
++                    }
++                }
++            }
++            let keeps_fill_run = matches!(
++                &op,
++                Op::MoveTo(_)
++                    | Op::RectPath(_)
++                    | Op::LineTo(_)
++                    | Op::CubicTo(_)
++                    | Op::CubicStartTo(_)
++                    | Op::CubicEndTo(_)
++                    | Op::ClosePath(_)
++                    | Op::FillPathNonZero(_)
++                    | Op::FillPathNonZeroCompatibility(_)
++                    | Op::FillPathEvenOdd(_)
++                    | Op::NonStrokeColorDeviceGray(_)
++                    | Op::NonStrokeColorDeviceRgb(_)
++                    | Op::NonStrokeColorCmyk(_)
++                    | Op::NonStrokeColor(_)
++                    | Op::NonStrokeColorNamed(_)
++                    | Op::ColorSpaceNonStroke(_)
++            );
++            if !keeps_fill_run {
++                self.in_fill_run = false;
++            }
++            let is_fill = matches!(
++                &op,
++                Op::FillPathNonZero(_)
++                    | Op::FillPathNonZeroCompatibility(_)
++                    | Op::FillPathEvenOdd(_)
++            );
 +            match &op {
-+                Op::Fallback(name) if name.as_ref() == b"BI" => return false,
++                Op::Fallback(name) if name.as_ref() == b"BI" => return RunEnd::Abort,
 +                Op::InlineImage(_)
 +                | Op::XObject(_)
 +                | Op::Shading(_)
 +                | Op::SetGraphicsState(_)
 +                | Op::BeginMarkedContentWithProperties(_)
-+                | Op::TextRenderingMode(_) => return false,
++                | Op::TextRenderingMode(_) => return RunEnd::Abort,
 +                Op::RestoreState(_) => self.font = None,
-+                Op::MoveTo(_) | Op::RectPath(_) => {
-+                    // A moveto finishes the preceding subpath. Speculate on
-+                    // an undashed stroke, but apply no paint until S. A fill,
-+                    // clip or state change instead restarts from the source.
-+                    if size_of_val(ctx.path().elements())
-+                        >= hayro_syntax::content::stream::BLOCK_SIZE / 2
-+                    {
-+                        if ctx.clip_mut().is_some()
-+                            || !ctx.stroke_props().dash_array.is_empty()
-+                            || !device.stroke_chunk(
-+                                ctx.path(),
-+                                ctx.draw_props(true),
-+                                ctx.stroke_props(),
-+                            )
-+                        {
-+                            return false;
-+                        }
-+                        self.stroking = true;
-+                        ctx.path_mut().truncate(0);
-+                    }
-+                }
++                Op::MoveTo(_) | Op::RectPath(_) => {}
 +                // The normal opaque batch ends on a stroked rectangle. Keep
 +                // that boundary: subsequent text is tinted by the command
 +                // renderer, with different rounding at antialiased edges.
 +                Op::StrokePath(_) | Op::CloseAndStrokePath(_)
 +                    if !self.stroking && crate::context::path_as_rect(ctx.path()).is_some() =>
 +                {
-+                    buf.drain(..start);
-+                    self.pending = buf;
-+                    self.command_tail = true;
-+                    return true;
++                    return RunEnd::Tail(start);
 +                }
 +                Op::StrokePath(_) => {
-+                    let point = matches!(ctx.path().elements(),[PathEl::MoveTo(p),PathEl::LineTo(_)] if p==ctx.last_point())
++                    let point = matches!(ctx.path().elements(),[PathEl::MoveTo(p), PathEl::LineTo(_)] if p==ctx.last_point())
 +                        && ctx.stroke_props().dash_array.is_empty();
++                    if !keeps_fill_color(&op) {
++                        self.fill_color = None;
++                        self.visible_text_cooldown = 0;
++                    }
 +                    dispatch(op, resources, ctx, device, &mut fonts);
 +                    self.stroking = false;
 +                    if point && device.supported() {
@@ -4015,6 +4540,10 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                        continue;
 +                    }
 +                    self.font = None;
++                    self.visible_text_cooldown = 0;
++                    if !keeps_fill_color(&op) {
++                        self.fill_color = None;
++                    }
 +                    dispatch(op, resources, ctx, device, &mut fonts);
 +                    if let Some(dict) = &ctx.text_state().font_dict
 +                        && matches!(
@@ -4029,12 +4558,14 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                        self.font = Some(name.to_vec());
 +                        self.letters.clear();
 +                        self.letters.resize_with(256, || None);
++                        self.letter_metrics.clear();
++                        self.letter_metrics.resize_with(256, || None);
 +                    }
 +                    continue;
 +                }
 +                Op::ShowText(s) if self.font.is_some() => {
 +                    if !self.show(s.0.as_bytes(), ctx, device) {
-+                        return false;
++                        return RunEnd::Abort;
 +                    }
 +                    continue;
 +                }
@@ -4043,7 +4574,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                        match obj {
 +                            Object::String(text) => {
 +                                if !self.show(text.as_bytes(), ctx, device) {
-+                                    return false;
++                                    return RunEnd::Abort;
 +                                }
 +                            }
 +                            Object::Number(n) => ctx.text_state_mut().apply_adjustment(n.as_f32()),
@@ -4055,31 +4586,28 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                _ => {}
 +            }
 +            let starts_path = matches!(
-+                op,
++                &op,
 +                Op::MoveTo(_)
 +                    | Op::LineTo(_)
 +                    | Op::CubicTo(_)
 +                    | Op::CubicStartTo(_)
 +                    | Op::CubicEndTo(_)
 +            );
++            if !keeps_fill_color(&op) {
++                self.fill_color = None;
++                self.visible_text_cooldown = 0;
++            }
 +            dispatch(op, resources, ctx, device, &mut fonts);
++            if is_fill {
++                self.in_fill_run = true;
++            }
 +            if starts_path && !last && !ctx.path().elements().is_empty() {
-+                let n = segments(&buf[ops.offset()..], ctx);
++                let abs = offset_base + ops.offset();
++                let n = segments(&data[abs..], ctx);
 +                ops.advance(n);
 +            }
 +        }
-+        let consumed = ops.offset();
-+        if last {
-+            return !self.stroking && device.supported();
-+        }
-+        // A single unusually long operand (e.g. an inline image) needs
-+        // the full parser. Don't keep reparsing an ever-growing prefix.
-+        if consumed == 0 && buf.len() >= hayro_syntax::content::stream::BLOCK_SIZE {
-+            return false;
-+        }
-+        buf.drain(..consumed);
-+        self.pending = buf;
-+        true
++        RunEnd::Done(offset_base + ops.offset())
 +    }
 +
 +    /// Whether a command-rendered suffix remains after decoding.
@@ -4119,42 +4647,129 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +        if bytes.is_empty() {
 +            return ctx.fill_paint().pattern.is_none() && ctx.text_state().font.is_some();
 +        }
-+        let props = ctx.draw_props(false);
-+        let crate::Paint::Color(paint) = &props.paint else {
-+            return false;
++        let color = match self.fill_color {
++            Some(color) => color,
++            None => {
++                let props = ctx.draw_props(false);
++                let crate::Paint::Color(paint) = &props.paint else {
++                    return false;
++                };
++                let color = paint.to_rgba().to_rgba8();
++                self.fill_color = Some(color);
++                color
++            }
 +        };
-+        let color = paint.to_rgba().to_rgba8();
++        let transform = ctx.ctm();
 +        let state = ctx.text_state_mut();
 +        debug_assert!(matches!(state.render_mode, TextRenderingMode::Fill));
 +        let Some(font) = &state.font else {
 +            return false;
 +        };
++        let temp = Affine::new([
++            state.font_size as f64 * (state.horizontal_scaling / 100.0) as f64,
++            0.0,
++            0.0,
++            state.font_size as f64,
++            0.0,
++            state.rise as f64,
++        ]);
++        let unit_scale = Affine::scale(1. / f64::from(UNITS_PER_EM));
++        let hscale = state.horizontal_scaling / 100.;
 +        for &b in bytes {
 +            let code = u32::from(b);
-+            let slot = &mut self.letters[usize::from(b)];
++            let index = usize::from(b);
++            let slot = &mut self.letters[index];
 +            if slot.is_none() {
 +                let id = font.map_code(code);
 +                let FontGlyph::Outline(glyph) = font.glyph(id, code) else {
 +                    return false;
 +                };
++                let cache_id = glyph.identifier().cache_key();
++                let fit = font.glyph_fit(id, code);
++                let width = font.code_advance(code).x as f32;
 +                *slot = Some(Letter {
-+                    id: glyph.identifier().cache_key(),
++                    id: cache_id,
 +                    glyph,
-+                    fit: font.glyph_fit(id, code),
-+                    width: font.code_advance(code).x as f32,
++                    fit,
++                    width,
 +                });
++                self.letter_metrics[index] = Some((cache_id, fit, width));
 +            }
 +            let letter = slot.as_ref().unwrap();
-+            let t =
-+                state.full_transform() * Affine::scale(1. / f64::from(UNITS_PER_EM)) * letter.fit;
-+            device.glyph(&letter.glyph, letter.id, props.transform * t, color);
++            let t = (state.text_matrix * temp) * unit_scale * letter.fit;
++            device.glyph(&letter.glyph, letter.id, transform * t, color);
 +            let word = if b == 32 { state.word_space } else { 0. };
-+            let dx = (letter.width / UNITS_PER_EM * state.font_size + state.char_space + word)
-+                * (state.horizontal_scaling / 100.);
++            let dx =
++                (letter.width / UNITS_PER_EM * state.font_size + state.char_space + word) * hscale;
 +            state.text_matrix *= Affine::translate((f64::from(dx), 0.));
 +        }
 +        true
 +    }
++}
++
++/// Whether an operator can leave the fill colour `show` resolves unchanged. Everything else
++/// invalidates the cached colour.
++fn keeps_fill_color(op: &Op<'_, '_>) -> bool {
++    use Op::*;
++    matches!(
++        op,
++        SaveState(_)
++            | Transform(_)
++            | LineWidth(_)
++            | LineCap(_)
++            | LineJoin(_)
++            | MiterLimit(_)
++            | DashPattern(_)
++            | RenderingIntent(_)
++            | FlatnessTolerance(_)
++            | MoveTo(_)
++            | LineTo(_)
++            | CubicTo(_)
++            | CubicStartTo(_)
++            | CubicEndTo(_)
++            | ClosePath(_)
++            | RectPath(_)
++            | StrokePath(_)
++            | CloseAndStrokePath(_)
++            | FillPathNonZero(_)
++            | FillPathNonZeroCompatibility(_)
++            | FillPathEvenOdd(_)
++            | FillAndStrokeNonZero(_)
++            | FillAndStrokeEvenOdd(_)
++            | CloseFillAndStrokeNonZero(_)
++            | CloseFillAndStrokeEvenOdd(_)
++            | EndPath(_)
++            | ClipNonZero(_)
++            | ClipEvenOdd(_)
++            | StrokeColor(_)
++            | StrokeColorDeviceGray(_)
++            | StrokeColorDeviceRgb(_)
++            | StrokeColorCmyk(_)
++            | CharacterSpacing(_)
++            | WordSpacing(_)
++            | HorizontalScaling(_)
++            | TextLeading(_)
++            | TextFont(_)
++            | TextRenderingMode(_)
++            | TextRise(_)
++            | BeginText(_)
++            | EndText(_)
++            | NextLine(_)
++            | NextLineAndSetLeading(_)
++            | SetTextMatrix(_)
++            | NextLineUsingLeading(_)
++            | ShowText(_)
++            | NextLineAndShowText(_)
++            | ShowTextWithParameters(_)
++            | ShowTexts(_)
++            | ColorGlyph(_)
++            | ShapeGlyph(_)
++            | BeginCompatibility(_)
++            | EndCompatibility(_)
++            | MarkedContentPoint(_)
++            | BeginMarkedContent(_)
++            | EndMarkedContent(_)
++    )
 +}
 +
 +// After a moveto the common case is a long run of numeric path segments.

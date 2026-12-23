@@ -106,3 +106,1291 @@ diff -ruN a/src/mask.rs b/src/mask.rs
 +        repr.data[y as usize * repr.size.0 as usize + x as usize]
      }
  }
+diff -ruN a/src/strip_generator.rs b/src/strip_generator.rs
+--- a/src/strip_generator.rs
++++ b/src/strip_generator.rs
+@@ -10,7 +10,7 @@
+ use crate::kurbo::{Affine, PathEl, Rect, Stroke};
+ use crate::peniko::Fill;
+ use crate::strip::Strip;
+-use crate::tile::Tiles;
++use crate::tile::{Tile, Tiles};
+ use crate::{flatten, rect, strip};
+ use alloc::vec::Vec;
+ use peniko::kurbo::StrokeCtx;
+@@ -116,6 +116,11 @@
+         self.height
+     }
+ 
++    /// Return a mutable reference to the line buffer.
++    pub fn line_buf_mut(&mut self) -> &mut Vec<Line> {
++        &mut self.line_buf
++    }
++
+     /// Generate the strips for a filled path.
+     pub fn generate_filled_path(
+         &mut self,
+@@ -138,9 +143,150 @@
+             cull_bbox,
+         );
+ 
++        // Fast path: if every line lies strictly inside one in-viewport tile and there is
++        // no clip path, we can render the single tile directly without running the full
++        // tile generation, sorting, and multi-tile strip rendering pipeline.
++        if clip_path.is_none()
++            && self.width > 0
++            && self.height > 0
++            && !self.line_buf.is_empty()
++            && self.line_buf.len() <= 32
++        {
++            if let Some((tx, ty, has_non_horiz)) = self.single_tile_bounds() {
++                if has_non_horiz {
++                    match strip_storage.generation_mode {
++                        GenerationMode::Replace => strip_storage.strips.clear(),
++                        GenerationMode::Append => {}
++                        GenerationMode::ReplaceAfter(n) => strip_storage.strips.truncate(n),
++                    }
++
++                    strip::render_single_tile(
++                        self.level,
++                        &self.line_buf,
++                        tx,
++                        ty,
++                        fill_rule,
++                        aliasing_threshold,
++                        &mut strip_storage.strips,
++                        &mut strip_storage.alphas,
++                    );
++                    return;
++                }
++            }
++        }
++
+         self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
+     }
+ 
++    /// Generate strips from the lines currently in `line_buf`.
++    ///
++    /// If all lines lie strictly inside one in-viewport tile, there is no clip path,
++    /// and the line count is small, returns the tile coordinates and its 16 alpha bytes
++    /// directly on the stack without touching `strip_storage`. Otherwise, generates
++    /// strips into `strip_storage` and returns `None`.
++    pub fn generate_filled_from_lines(
++        &mut self,
++        fill_rule: Fill,
++        aliasing_threshold: Option<u8>,
++        strip_storage: &mut StripStorage,
++        clip_path: Option<PathDataRef<'_>>,
++    ) -> Option<(u16, u16, [u8; 16])> {
++        if clip_path.is_none()
++            && self.width > 0
++            && self.height > 0
++            && !self.line_buf.is_empty()
++            && self.line_buf.len() <= 32
++        {
++            if let Some((tx, ty, true)) = self.single_tile_bounds() {
++                return Some((
++                    tx,
++                    ty,
++                    strip::render_single_tile_alpha(
++                        self.level,
++                        &self.line_buf,
++                        tx,
++                        ty,
++                        fill_rule,
++                        aliasing_threshold,
++                    ),
++                ));
++            }
++        }
++
++        self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
++        None
++    }
++
++    /// Generate strips (or a single-tile alpha buffer) for a filled path.
++    pub fn generate_filled_path_or_tile(
++        &mut self,
++        path: impl IntoIterator<Item = PathEl>,
++        fill_rule: Fill,
++        transform: Affine,
++        aliasing_threshold: Option<u8>,
++        strip_storage: &mut StripStorage,
++        clip_path: Option<PathDataRef<'_>>,
++    ) -> Option<(u16, u16, [u8; 16])> {
++        let cull_bbox = clip_path
++            .map(|clip_path| clip_path.bbox)
++            .unwrap_or(RectU16::new(0, 0, self.width, self.height));
++        flatten::fill(
++            self.level,
++            path,
++            transform,
++            &mut self.line_buf,
++            &mut self.flatten_ctx,
++            cull_bbox,
++        );
++
++        self.generate_filled_from_lines(fill_rule, aliasing_threshold, strip_storage, clip_path)
++    }
++
++    /// If all lines in `line_buf` lie strictly inside a single in-viewport tile, return that
++    /// tile's coordinates together with whether any line is non-horizontal.
++    fn single_tile_bounds(&self) -> Option<(u16, u16, bool)> {
++        let first = self.line_buf.first()?;
++        let w_f = f32::from(self.width);
++        let h_f = f32::from(self.height);
++
++        let p0 = first.p0;
++        if !(p0.x >= 0.0 && p0.x < w_f && p0.y >= 0.0 && p0.y < h_f) {
++            return None;
++        }
++
++        let tx = (p0.x as u16) / Tile::WIDTH;
++        let ty = (p0.y as u16) / Tile::HEIGHT;
++
++        let x_lo = f32::from(tx * Tile::WIDTH);
++        let x_hi = f32::from(
++            ((u32::from(tx) + 1) * u32::from(Tile::WIDTH)).min(u32::from(self.width)) as u16,
++        );
++        let y_lo = f32::from(ty * Tile::HEIGHT);
++        let y_hi = f32::from(
++            ((u32::from(ty) + 1) * u32::from(Tile::HEIGHT)).min(u32::from(self.height)) as u16,
++        );
++
++        let mut has_non_horiz = false;
++        for line in &self.line_buf {
++            let p0 = line.p0;
++            let p1 = line.p1;
++            if !(p0.x >= x_lo
++                && p0.x < x_hi
++                && p0.y >= y_lo
++                && p0.y < y_hi
++                && p1.x >= x_lo
++                && p1.x < x_hi
++                && p1.y >= y_lo
++                && p1.y < y_hi)
++            {
++                return None;
++            }
++            has_non_horiz |= p0.y != p1.y;
++        }
++
++        Some((tx, ty, has_non_horiz))
++    }
++
+     /// Generate the strips for a stroked path.
+     pub fn generate_stroked_path(
+         &mut self,
+diff -ruN a/src/strip.rs b/src/strip.rs
+--- a/src/strip.rs
++++ b/src/strip.rs
+@@ -327,6 +327,343 @@
+                                          lines));
+ }
+ 
++/// Render all lines directly into a single tile `(tile_x, tile_y)`, returning the
++/// 16 alpha bytes on the stack without any allocation.
++///
++/// This bypasses tile generation when every line of a filled path lies strictly
++/// inside one in-viewport tile, and produces output bit-identical to
++/// [`render`].
++pub fn render_single_tile_alpha(
++    level: Level,
++    lines: &[Line],
++    tile_x: u16,
++    tile_y: u16,
++    fill_rule: Fill,
++    aliasing_threshold: Option<u8>,
++) -> [u8; 16] {
++    dispatch!(level, simd => render_single_tile_alpha_impl(simd,
++                                                           lines,
++                                                           tile_x,
++                                                           tile_y,
++                                                           fill_rule,
++                                                           aliasing_threshold))
++}
++
++/// Render all lines directly into a single tile `(tile_x, tile_y)`.
++///
++/// This bypasses tile generation when every line of a filled path lies strictly
++/// inside one in-viewport tile, and produces output bit-identical to
++/// [`render`].
++pub fn render_single_tile(
++    level: Level,
++    lines: &[Line],
++    tile_x: u16,
++    tile_y: u16,
++    fill_rule: Fill,
++    aliasing_threshold: Option<u8>,
++    strip_buf: &mut Vec<Strip>,
++    alpha_buf: &mut Vec<u8>,
++) {
++    let strip_start = strip_buf.len();
++    let alpha_start = alpha_buf.len() as u32;
++    let alpha = render_single_tile_alpha(
++        level,
++        lines,
++        tile_x,
++        tile_y,
++        fill_rule,
++        aliasing_threshold,
++    );
++    alpha_buf.extend_from_slice(&alpha);
++    strip_buf.push(Strip::new(
++        tile_x * Tile::WIDTH,
++        tile_y * Tile::HEIGHT,
++        alpha_start,
++        false,
++    ));
++    maybe_emit_sentinel_strip(strip_start, strip_buf, alpha_buf);
++}
++
++#[inline(always)]
++fn maybe_emit_sentinel_strip(strip_start: usize, strip_buf: &mut Vec<Strip>, alpha_buf: &Vec<u8>) {
++    // Emit the final sentinel strip, if we produced at least one strip.
++    if let Some(last_y) = strip_buf[strip_start..].last().map(|s| s.y) {
++        strip_buf.push(Strip::sentinel(last_y, alpha_buf.len() as u32));
++    }
++}
++
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++trait F32x4MaxExt {
++    fn max_if_first_nan_take_second(self, rhs: Self) -> Self;
++}
++#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
++impl<S: Simd> F32x4MaxExt for f32x4<S> {
++    #[inline(always)]
++    fn max_if_first_nan_take_second(self, rhs: Self) -> Self {
++        self.max(rhs)
++    }
++}
++#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
++trait F32x4MaxExt {
++    fn max_if_first_nan_take_second(self, rhs: Self) -> Self;
++}
++#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
++impl<S: Simd> F32x4MaxExt for f32x4<S> {
++    #[inline(always)]
++    fn max_if_first_nan_take_second(self, rhs: Self) -> Self {
++        self.max_precise(rhs)
++    }
++}
++
++/// Accumulate the winding and fractional area coverage of one line within a tile.
++///
++/// `tile_left_x` and `tile_top_y` are the tile's origin in user coordinates.
++/// Returns `None` for horizontal lines (which contribute no winding), otherwise
++/// returns the line's direction `sign` and the accumulated winding `acc` across
++/// the tile.
++#[inline(always)]
++fn accumulate_line<S: Simd>(
++    s: S,
++    line: Line,
++    tile_left_x: f32,
++    tile_top_y: f32,
++    location_winding: &mut [f32x4<S>; Tile::WIDTH as usize],
++) -> Option<(f32, f32x4<S>)> {
++    let p0_x = line.p0.x - tile_left_x;
++    let p0_y = line.p0.y - tile_top_y;
++    let p1_x = line.p1.x - tile_left_x;
++    let p1_y = line.p1.y - tile_top_y;
++
++    // TODO: horizontal geometry has no impact on winding. This branch will be removed when
++    // horizontal geometry is culled at the tile-generation stage.
++    if p0_y == p1_y {
++        return None;
++    }
++
++    // Lines moving upwards (in a y-down coordinate system) add to winding; lines moving
++    // downwards subtract from winding.
++    let sign = (p0_y - p1_y).signum();
++
++    // Calculate winding / pixel area coverage.
++    //
++    // Conceptually, horizontal rays are shot from left to right. Every time the ray crosses a
++    // line that is directed upwards (decreasing `y`), the winding is incremented. Every time
++    // the ray crosses a line moving downwards (increasing `y`), the winding is decremented.
++    // The fractional area coverage of a pixel is the integral of the winding within it.
++    //
++    // Practically, to calculate this, each pixel is considered individually, and we determine
++    // whether the line moves through this pixel. The line's y-delta within this pixel is
++    // accumulated and added to the area coverage of pixels to the right. Within the pixel
++    // itself, the area to the right of the line segment forms a trapezoid (or a triangle in
++    // the degenerate case). The area of this trapezoid is added to the pixel's area coverage.
++    //
++    // For example, consider the following pixel square, with a line indicated by asterisks
++    // starting inside the pixel and crossing its bottom edge. The area covered is the
++    // trapezoid on the bottom-right enclosed by the line and the pixel square. The area is
++    // positive if the line moves down, and negative otherwise.
++    //
++    //  __________________
++    //  |                |
++    //  |         *------|
++    //  |        *       |
++    //  |       *        |
++    //  |      *         |
++    //  |     *          |
++    //  |    *           |
++    //  |___*____________|
++    //     *
++    //    *
++
++    let (line_top_y, line_top_x, line_bottom_y, line_bottom_x) = if p0_y < p1_y {
++        (p0_y, p0_x, p1_y, p1_x)
++    } else {
++        (p1_y, p1_x, p0_y, p0_x)
++    };
++
++    let y_slope = (line_bottom_y - line_top_y) / (line_bottom_x - line_top_x);
++    let x_slope = 1. / y_slope;
++
++    let line_top_y = f32x4::splat(s, line_top_y);
++    let line_bottom_y = f32x4::splat(s, line_bottom_y);
++
++    // See the explanation of this term on the `line_px_left_yx` and `line_px_right_yx`
++    // variables below.
++    let line_px_base_yx = line_top_y.mul_add(-x_slope, line_top_x);
++
++    let px_top_y = f32x4::simd_from(s, [0., 1., 2., 3.]);
++    let px_bottom_y = 1. + px_top_y;
++
++    let ymin = line_top_y.max(px_top_y);
++    let ymax = line_bottom_y.min(px_bottom_y);
++
++    let mut acc = f32x4::splat(s, 0.0);
++
++    for x_idx in 0..Tile::WIDTH {
++        let x_idx_s = f32x4::splat(s, x_idx as f32);
++        let px_left_x = x_idx_s;
++        let px_right_x = 1.0 + x_idx_s;
++
++        // The y-coordinate of the intersections between the line and the pixel's left and
++        // right edges respectively.
++        //
++        // There is some subtlety going on here: `y_slope` will usually be finite, but will
++        // be `inf` for purely vertical lines (`p0_x == p1_x`).
++        //
++        // In the case of `inf`, the resulting slope calculation will be `-inf` or `inf`
++        // depending on whether the pixel edge is left or right of the line, respectively
++        // (from the viewport's coordinate system perspective). The `min` and `max`
++        // y-clamping logic generalizes nicely, as a pixel edge to the left of the line is
++        // clamped to `ymin`, and a pixel edge to the right is clamped to `ymax`.
++        //
++        // In the special case where a vertical line and pixel edge are at the exact same
++        // x-position (collinear), the line belongs to the pixel on whose _left_ edge it is
++        // situated. The resulting slope calculation for the edge the line is situated on
++        // will be NaN, as `0 * inf` results in NaN. This is true for both the left and
++        // right edge.
++        //
++        // We know `ymin` and `ymax` are finite. We require the `max` operation to pick `ymin`
++        // if its first operand is NaN. On x86, that maps to the semantics of `_mm_max_ps`,
++        // which `f32x4::max` emits: that instruction takes element-wise
++        // `if first > second { first } else { second }`. For AArch64, we do require the
++        // `f32x4::max_precise` semantics (as `vmax_f32` returns NaN if either operand is NaN);
++        // however, for AArch64 the precise version should be comparatively less expensive than
++        // on x86. For `min`, we then know both operands are finite, so we can unambiguously
++        // use the relaxed version. If this ever breaks, tests should fail loudly, because NaNs
++        // happen a lot here!
++        let line_px_left_y = (px_left_x - line_top_x)
++            .mul_add(y_slope, line_top_y)
++            .max_if_first_nan_take_second(ymin)
++            .min(ymax);
++        let line_px_right_y = (px_right_x - line_top_x)
++            .mul_add(y_slope, line_top_y)
++            .max_if_first_nan_take_second(ymin)
++            .min(ymax);
++
++        // For each pixel we calculate the x-coordinates of the left- and rightmost points on
++        // the line segment within that pixel. We do this based on the y-offsets of those two
++        // points from the top of the line. This can be calculated as, e.g.,
++        // `(line_px_left_y - line_top_y) * x_slope + line_top_x`.
++        //
++        // Rather than calculating that y-offset twice for each pixel within the loop through
++        // subtracting from the points' y-coordinates, we get rid of that subtraction by baking
++        // it into the algebraic "base" x-coordinate `line_px_base_yx` calculated above the
++        // loop. When adding that term to `y * x_slope` it gives the x-coordinate of the point
++        // along the line.
++        //
++        // Note `x_slope` is always finite, as horizontal geometry is elided.
++        let line_px_left_yx = line_px_left_y.mul_add(x_slope, line_px_base_yx);
++        let line_px_right_yx = line_px_right_y.mul_add(x_slope, line_px_base_yx);
++        let h = (line_px_right_y - line_px_left_y).abs();
++
++        // The trapezoidal area enclosed between the line and the right edge of the pixel
++        // square. More straightforwardly written as follows, but the `madd` is faster.
++        // 0.5 * h * (2. * px_right_x - line_px_right_yx - line_px_left_yx).
++        let area = h * (line_px_right_yx + line_px_left_yx).mul_add(-0.5, px_right_x);
++        location_winding[x_idx as usize] += area.mul_add(sign, acc);
++        acc = h.mul_add(sign, acc);
++    }
++
++    Some((sign, acc))
++}
++
++#[inline(always)]
++fn render_single_tile_alpha_impl<S: Simd>(
++    s: S,
++    lines: &[Line],
++    tile_x: u16,
++    tile_y: u16,
++    fill_rule: Fill,
++    aliasing_threshold: Option<u8>,
++) -> [u8; 16] {
++    let tile_left_x = f32::from(tile_x) * f32::from(Tile::WIDTH);
++    let tile_top_y = f32::from(tile_y) * f32::from(Tile::HEIGHT);
++
++    let mut location_winding = [f32x4::splat(s, 0.0); Tile::WIDTH as usize];
++    for &line in lines {
++        let _ = accumulate_line(s, line, tile_left_x, tile_top_y, &mut location_winding);
++    }
++
++    compute_alpha_mask(s, &mut location_winding, fill_rule, aliasing_threshold)
++}
++
++#[inline(always)]
++fn compute_alpha_mask<S: Simd>(
++    s: S,
++    location_winding: &mut [f32x4<S>; Tile::WIDTH as usize],
++    fill_rule: Fill,
++    aliasing_threshold: Option<u8>,
++) -> [u8; 16] {
++    match fill_rule {
++        Fill::NonZero => {
++            let p1 = f32x4::splat(s, 0.5);
++            let p2 = f32x4::splat(s, 255.0);
++
++            #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
++            for x in 0..Tile::WIDTH as usize {
++                let area = location_winding[x];
++                let coverage = area.abs();
++                let mulled = coverage.mul_add(p2, p1);
++                // Note that we are not storing the location winding here but the actual
++                // alpha value as f32, so we reuse the variable as a temporary storage.
++                // Also note that we need the `min` here because the winding can be > 1
++                // and thus the calculated alpha value need to be clamped to 255.
++                location_winding[x] = mulled.min(p2);
++            }
++        }
++        Fill::EvenOdd => {
++            let p1 = f32x4::splat(s, 0.5);
++            let p2 = f32x4::splat(s, -2.0);
++            let p3 = f32x4::splat(s, 255.0);
++
++            #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
++            for x in 0..Tile::WIDTH as usize {
++                let area = location_winding[x];
++                let im1 = area.mul_add(p1, p1).floor();
++                let coverage = p2.mul_add(im1, area).abs();
++                let mulled = p3.mul_add(coverage, p1);
++                // TODO: It is possible that, unlike for `NonZero`, we don't need the `min`
++                // here.
++                location_winding[x] = mulled.min(p3);
++            }
++        }
++    };
++
++    let p1 = s.combine_f32x4(location_winding[0], location_winding[1]);
++    let p2 = s.combine_f32x4(location_winding[2], location_winding[3]);
++
++    let mut u8_vals = f32_to_u8(s.combine_f32x8(p1, p2));
++
++    if let Some(aliasing_threshold) = aliasing_threshold {
++        u8_vals = s.select_u8x16(
++            u8_vals.simd_ge(u8x16::splat(s, aliasing_threshold)),
++            u8x16::splat(s, 255),
++            u8x16::splat(s, 0),
++        );
++    }
++
++    let mut alpha = [0_u8; 16];
++    alpha.copy_from_slice(u8_vals.as_slice());
++    alpha
++}
++
++#[inline(always)]
++fn flush_alpha_mask<S: Simd>(
++    s: S,
++    location_winding: &mut [f32x4<S>; Tile::WIDTH as usize],
++    fill_rule: Fill,
++    aliasing_threshold: Option<u8>,
++    alpha_buf: &mut Vec<u8>,
++    accumulated_winding: f32x4<S>,
++) {
++    let alpha = compute_alpha_mask(s, location_winding, fill_rule, aliasing_threshold);
++    alpha_buf.extend_from_slice(&alpha);
++
++    #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
++    for x in 0..Tile::WIDTH as usize {
++        location_winding[x] = accumulated_winding;
++    }
++}
++
+ #[inline(always)]
+ fn render_impl<S: Simd>(
+     s: S,
+@@ -345,12 +682,6 @@
+         .checked_next_multiple_of(Tile::WIDTH)
+         .unwrap_or(u16::MAX);
+     let strip_start = strip_buf.len();
+-    let maybe_emit_sentinel_strip = |strip_buf: &mut Vec<Strip>, alpha_buf: &Vec<u8>| {
+-        // Emit the final sentinel strip, if we produced at least one strip.
+-        if let Some(last_y) = strip_buf[strip_start..].last().map(|s| s.y) {
+-            strip_buf.push(Strip::sentinel(last_y, alpha_buf.len() as u32));
+-        }
+-    };
+ 
+     // If no tiles were culled and the tile buffer is empty, we can simply exit. If tiles were
+     // culled, the tile buffer may be empty but there may be winding produced by culled geometry
+@@ -419,7 +750,7 @@
+             should_fill,
+         );
+         if tiles.is_empty() {
+-            maybe_emit_sentinel_strip(strip_buf, alpha_buf);
++            maybe_emit_sentinel_strip(strip_start, strip_buf, alpha_buf);
+ 
+             return;
+         }
+@@ -437,289 +768,117 @@
+         should_fill(winding_delta) && !left_viewport,
+     );
+ 
+-    for (tile_idx, tile) in tiles.iter().copied().chain([Tile::SENTINEL]).enumerate() {
+-        let line = lines[tile.line_idx() as usize];
+-        let tile_left_x = f32::from(tile.x) * f32::from(Tile::WIDTH);
+-        let tile_top_y = f32::from(tile.y) * f32::from(Tile::HEIGHT);
+-        let p0_x = line.p0.x - tile_left_x;
+-        let p0_y = line.p0.y - tile_top_y;
+-        let p1_x = line.p1.x - tile_left_x;
+-        let p1_y = line.p1.y - tile_top_y;
+-
++    for &tile in tiles.iter() {
+         // Push out the winding as an alpha mask when we move to the next location (i.e., a tile
+         // without the same location).
+         if !prev_tile.same_loc(&tile) {
+-            match fill_rule {
+-                Fill::NonZero => {
+-                    let p1 = f32x4::splat(s, 0.5);
+-                    let p2 = f32x4::splat(s, 255.0);
++            flush_alpha_mask(
++                s,
++                &mut location_winding,
++                fill_rule,
++                aliasing_threshold,
++                alpha_buf,
++                accumulated_winding,
++            );
+ 
+-                    #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
+-                    for x in 0..Tile::WIDTH as usize {
+-                        let area = location_winding[x];
+-                        let coverage = area.abs();
+-                        let mulled = coverage.mul_add(p2, p1);
+-                        // Note that we are not storing the location winding here but the actual
+-                        // alpha value as f32, so we reuse the variable as a temporary storage.
+-                        // Also note that we need the `min` here because the winding can be > 1
+-                        // and thus the calculated alpha value need to be clamped to 255.
+-                        location_winding[x] = mulled.min(p2);
++            // Push out the strip if we're moving to a next strip.
++            if !prev_tile.prev_loc(&tile) {
++                debug_assert_eq!(
++                    (prev_tile.x as u32 + 1) * Tile::WIDTH as u32 - strip.x as u32,
++                    ((alpha_buf.len() - strip.alpha_idx() as usize) / usize::from(Tile::HEIGHT)) as u32,
++                    "The number of columns written to the alpha buffer should equal the number of columns spanned by this strip."
++                );
++                strip_buf.push(strip);
++
++                let left_viewport = tile.x == 0;
++                if !prev_tile.same_row(&tile) {
++                    // Emit a final strip in the row if there is non-zero winding for the sparse fill
++                    if winding_delta != 0 {
++                        strip_buf.push(Strip::new(
++                            viewport_width,
++                            prev_tile.y * Tile::HEIGHT,
++                            alpha_buf.len() as u32,
++                            should_fill(winding_delta),
++                        ));
+                     }
+-                }
+-                Fill::EvenOdd => {
+-                    let p1 = f32x4::splat(s, 0.5);
+-                    let p2 = f32x4::splat(s, -2.0);
+-                    let p3 = f32x4::splat(s, 255.0);
++
++                    // Logic identical to the start (see above): fill any vertical gaps (empty rows)
++                    // between the previous and current tile using the row windings.
++                    if has_culled_tiles {
++                        Strip::emit_culled_background(
++                            prev_tile.y + 1,
++                            tile.y,
++                            viewport_width,
++                            strip_buf,
++                            alpha_buf,
++                            &tiles.windings,
++                            should_fill,
++                        );
++
++                        let (wd, acc) =
++                            emit_captive_strip(tile.y, left_viewport, strip_buf, alpha_buf);
++                        winding_delta = wd;
++                        accumulated_winding = acc;
++                    } else {
++                        winding_delta = 0;
++                        accumulated_winding = f32x4::splat(s, 0.0);
++                    };
+ 
+                     #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
+                     for x in 0..Tile::WIDTH as usize {
+-                        let area = location_winding[x];
+-                        let im1 = area.mul_add(p1, p1).floor();
+-                        let coverage = p2.mul_add(im1, area).abs();
+-                        let mulled = p3.mul_add(coverage, p1);
+-                        // TODO: It is possible that, unlike for `NonZero`, we don't need the `min`
+-                        // here.
+-                        location_winding[x] = mulled.min(p3);
++                        location_winding[x] = accumulated_winding;
+                     }
++                } else {
++                    // Note: this fill is mathematically not necessary. It provides a way to reduce
++                    // accumulation of float rounding errors.
++                    accumulated_winding = f32x4::splat(s, winding_delta as f32);
+                 }
+-            };
+-
+-            let p1 = s.combine_f32x4(location_winding[0], location_winding[1]);
+-            let p2 = s.combine_f32x4(location_winding[2], location_winding[3]);
+ 
+-            let mut u8_vals = f32_to_u8(s.combine_f32x8(p1, p2));
+-
+-            if let Some(aliasing_threshold) = aliasing_threshold {
+-                u8_vals = s.select_u8x16(
+-                    u8_vals.simd_ge(u8x16::splat(s, aliasing_threshold)),
+-                    u8x16::splat(s, 255),
+-                    u8x16::splat(s, 0),
++                strip = Strip::new(
++                    tile.x * Tile::WIDTH,
++                    tile.y * Tile::HEIGHT,
++                    alpha_buf.len() as u32,
++                    should_fill(winding_delta) && !left_viewport,
+                 );
+             }
+-
+-            alpha_buf.extend_from_slice(u8_vals.as_slice());
+-
+-            #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
+-            for x in 0..Tile::WIDTH as usize {
+-                location_winding[x] = accumulated_winding;
+-            }
+         }
++        let line = lines[tile.line_idx() as usize];
++        let tile_left_x = f32::from(tile.x) * f32::from(Tile::WIDTH);
++        let tile_top_y = f32::from(tile.y) * f32::from(Tile::HEIGHT);
+ 
+-        // Push out the strip if we're moving to a next strip.
+-        if !prev_tile.same_loc(&tile) && !prev_tile.prev_loc(&tile) {
+-            debug_assert_eq!(
+-                (prev_tile.x as u32 + 1) * Tile::WIDTH as u32 - strip.x as u32,
+-                ((alpha_buf.len() - strip.alpha_idx() as usize) / usize::from(Tile::HEIGHT)) as u32,
+-                "The number of columns written to the alpha buffer should equal the number of columns spanned by this strip."
+-            );
+-            strip_buf.push(strip);
+-
+-            let is_sentinel = tile_idx == tiles.len() as usize;
+-            let left_viewport = tile.x == 0;
+-            if !prev_tile.same_row(&tile) {
+-                // Emit a final strip in the row if there is non-zero winding for the sparse fill
+-                if winding_delta != 0 {
+-                    strip_buf.push(Strip::new(
+-                        viewport_width,
+-                        prev_tile.y * Tile::HEIGHT,
+-                        alpha_buf.len() as u32,
+-                        should_fill(winding_delta),
+-                    ));
+-                }
+-
+-                // Logic identical to the start (see above): fill any vertical gaps (empty rows)
+-                // between the previous and current tile using the row windings.
+-                if has_culled_tiles && !is_sentinel {
+-                    Strip::emit_culled_background(
+-                        prev_tile.y + 1,
+-                        tile.y,
+-                        viewport_width,
+-                        strip_buf,
+-                        alpha_buf,
+-                        &tiles.windings,
+-                        should_fill,
+-                    );
+-
+-                    let (wd, acc) = emit_captive_strip(tile.y, left_viewport, strip_buf, alpha_buf);
+-                    winding_delta = wd;
+-                    accumulated_winding = acc;
+-                } else {
+-                    winding_delta = 0;
+-                    accumulated_winding = f32x4::splat(s, 0.0);
+-                };
+-
+-                #[expect(clippy::needless_range_loop, reason = "dimension clarity")]
+-                for x in 0..Tile::WIDTH as usize {
+-                    location_winding[x] = accumulated_winding;
+-                }
+-            } else {
+-                // Note: this fill is mathematically not necessary. It provides a way to reduce
+-                // accumulation of float rounding errors.
+-                accumulated_winding = f32x4::splat(s, winding_delta as f32);
+-            }
+-
+-            if is_sentinel {
+-                break;
+-            }
+-
+-            strip = Strip::new(
+-                tile.x * Tile::WIDTH,
+-                tile.y * Tile::HEIGHT,
+-                alpha_buf.len() as u32,
+-                should_fill(winding_delta) && !left_viewport,
+-            );
+-        }
+         prev_tile = tile;
+ 
+-        // TODO: horizontal geometry has no impact on winding. This branch will be removed when
+-        // horizontal geometry is culled at the tile-generation stage.
+-        if p0_y == p1_y {
+-            continue;
++        if let Some((sign, acc)) =
++            accumulate_line(s, line, tile_left_x, tile_top_y, &mut location_winding)
++        {
++            winding_delta += sign as i32 * i32::from(tile.winding());
++            accumulated_winding += acc;
+         }
++    }
+ 
+-        // Lines moving upwards (in a y-down coordinate system) add to winding; lines moving
+-        // downwards subtract from winding.
+-        let sign = (p0_y - p1_y).signum();
+-
+-        // Calculate winding / pixel area coverage.
+-        //
+-        // Conceptually, horizontal rays are shot from left to right. Every time the ray crosses a
+-        // line that is directed upwards (decreasing `y`), the winding is incremented. Every time
+-        // the ray crosses a line moving downwards (increasing `y`), the winding is decremented.
+-        // The fractional area coverage of a pixel is the integral of the winding within it.
+-        //
+-        // Practically, to calculate this, each pixel is considered individually, and we determine
+-        // whether the line moves through this pixel. The line's y-delta within this pixel is
+-        // accumulated and added to the area coverage of pixels to the right. Within the pixel
+-        // itself, the area to the right of the line segment forms a trapezoid (or a triangle in
+-        // the degenerate case). The area of this trapezoid is added to the pixel's area coverage.
+-        //
+-        // For example, consider the following pixel square, with a line indicated by asterisks
+-        // starting inside the pixel and crossing its bottom edge. The area covered is the
+-        // trapezoid on the bottom-right enclosed by the line and the pixel square. The area is
+-        // positive if the line moves down, and negative otherwise.
+-        //
+-        //  __________________
+-        //  |                |
+-        //  |         *------|
+-        //  |        *       |
+-        //  |       *        |
+-        //  |      *         |
+-        //  |     *          |
+-        //  |    *           |
+-        //  |___*____________|
+-        //     *
+-        //    *
+-
+-        let (line_top_y, line_top_x, line_bottom_y, line_bottom_x) = if p0_y < p1_y {
+-            (p0_y, p0_x, p1_y, p1_x)
+-        } else {
+-            (p1_y, p1_x, p0_y, p0_x)
+-        };
+-
+-        let y_slope = (line_bottom_y - line_top_y) / (line_bottom_x - line_top_x);
+-        let x_slope = 1. / y_slope;
+-
+-        winding_delta += sign as i32 * i32::from(tile.winding());
+-
+-        let line_top_y = f32x4::splat(s, line_top_y);
+-        let line_bottom_y = f32x4::splat(s, line_bottom_y);
+-
+-        // See the explanation of this term on the `line_px_left_yx` and `line_px_right_yx`
+-        // variables below.
+-        let line_px_base_yx = line_top_y.mul_add(-x_slope, line_top_x);
+-
+-        let px_top_y = f32x4::simd_from(s, [0., 1., 2., 3.]);
+-        let px_bottom_y = 1. + px_top_y;
+-
+-        let ymin = line_top_y.max(px_top_y);
+-        let ymax = line_bottom_y.min(px_bottom_y);
+-
+-        let mut acc = f32x4::splat(s, 0.0);
+-
+-        for x_idx in 0..Tile::WIDTH {
+-            let x_idx_s = f32x4::splat(s, x_idx as f32);
+-            let px_left_x = x_idx_s;
+-            let px_right_x = 1.0 + x_idx_s;
+-
+-            // The y-coordinate of the intersections between the line and the pixel's left and
+-            // right edges respectively.
+-            //
+-            // There is some subtlety going on here: `y_slope` will usually be finite, but will
+-            // be `inf` for purely vertical lines (`p0_x == p1_x`).
+-            //
+-            // In the case of `inf`, the resulting slope calculation will be `-inf` or `inf`
+-            // depending on whether the pixel edge is left or right of the line, respectively
+-            // (from the viewport's coordinate system perspective). The `min` and `max`
+-            // y-clamping logic generalizes nicely, as a pixel edge to the left of the line is
+-            // clamped to `ymin`, and a pixel edge to the right is clamped to `ymax`.
+-            //
+-            // In the special case where a vertical line and pixel edge are at the exact same
+-            // x-position (collinear), the line belongs to the pixel on whose _left_ edge it is
+-            // situated. The resulting slope calculation for the edge the line is situated on
+-            // will be NaN, as `0 * inf` results in NaN. This is true for both the left and
+-            // right edge.
+-            //
+-            // We know `ymin` and `ymax` are finite. We require the `max` operation to pick `ymin`
+-            // if its first operand is NaN. On x86, that maps to the semantics of `_mm_max_ps`,
+-            // which `f32x4::max` emits: that instruction takes element-wise
+-            // `if first > second { first } else { second }`. For AArch64, we do require the
+-            // `f32x4::max_precise` semantics (as `vmax_f32` returns NaN if either operand is NaN);
+-            // however, for AArch64 the precise version should be comparatively less expensive than
+-            // on x86. For `min`, we then know both operands are finite, so we can unambiguously
+-            // use the relaxed version. If this ever breaks, tests should fail loudly, because NaNs
+-            // happen a lot here!
+-            trait F32x4MaxExt {
+-                fn max_if_first_nan_take_second(self, rhs: Self) -> Self;
+-            }
+-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+-            impl<S: Simd> F32x4MaxExt for f32x4<S> {
+-                #[inline(always)]
+-                fn max_if_first_nan_take_second(self, rhs: Self) -> Self {
+-                    self.max(rhs)
+-                }
+-            }
+-            #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+-            impl<S: Simd> F32x4MaxExt for f32x4<S> {
+-                #[inline(always)]
+-                fn max_if_first_nan_take_second(self, rhs: Self) -> Self {
+-                    self.max_precise(rhs)
+-                }
+-            }
+-            let line_px_left_y = (px_left_x - line_top_x)
+-                .mul_add(y_slope, line_top_y)
+-                .max_if_first_nan_take_second(ymin)
+-                .min(ymax);
+-            let line_px_right_y = (px_right_x - line_top_x)
+-                .mul_add(y_slope, line_top_y)
+-                .max_if_first_nan_take_second(ymin)
+-                .min(ymax);
+-
+-            // For each pixel we calculate the x-coordinates of the left- and rightmost points on
+-            // the line segment within that pixel. We do this based on the y-offsets of those two
+-            // points from the top of the line. This can be calculated as, e.g.,
+-            // `(line_px_left_y - line_top_y) * x_slope + line_top_x`.
+-            //
+-            // Rather than calculating that y-offset twice for each pixel within the loop through
+-            // subtracting from the points' y-coordinates, we get rid of that subtraction by baking
+-            // it into the algebraic "base" x-coordinate `line_px_base_yx` calculated above the
+-            // loop. When adding that term to `y * x_slope` it gives the x-coordinate of the point
+-            // along the line.
+-            //
+-            // Note `x_slope` is always finite, as horizontal geometry is elided.
+-            let line_px_left_yx = line_px_left_y.mul_add(x_slope, line_px_base_yx);
+-            let line_px_right_yx = line_px_right_y.mul_add(x_slope, line_px_base_yx);
+-            let h = (line_px_right_y - line_px_left_y).abs();
+-
+-            // The trapezoidal area enclosed between the line and the right edge of the pixel
+-            // square. More straightforwardly written as follows, but the `madd` is faster.
+-            // 0.5 * h * (2. * px_right_x - line_px_right_yx - line_px_left_yx).
+-            let area = h * (line_px_right_yx + line_px_left_yx).mul_add(-0.5, px_right_x);
+-            location_winding[x_idx as usize] += area.mul_add(sign, acc);
+-            acc = h.mul_add(sign, acc);
+-        }
++    // Flush the alpha mask for the final tile and push out its strip.
++    flush_alpha_mask(
++        s,
++        &mut location_winding,
++        fill_rule,
++        aliasing_threshold,
++        alpha_buf,
++        accumulated_winding,
++    );
++    debug_assert_eq!(
++        (prev_tile.x as u32 + 1) * Tile::WIDTH as u32 - strip.x as u32,
++        ((alpha_buf.len() - strip.alpha_idx() as usize) / usize::from(Tile::HEIGHT)) as u32,
++        "The number of columns written to the alpha buffer should equal the number of columns spanned by this strip."
++    );
++    strip_buf.push(strip);
+ 
+-        accumulated_winding += acc;
++    if winding_delta != 0 {
++        strip_buf.push(Strip::new(
++            viewport_width,
++            prev_tile.y * Tile::HEIGHT,
++            alpha_buf.len() as u32,
++            should_fill(winding_delta),
++        ));
+     }
+ 
+     if has_culled_tiles {
+@@ -734,5 +893,5 @@
+         );
+     }
+ 
+-    maybe_emit_sentinel_strip(strip_buf, alpha_buf);
++    maybe_emit_sentinel_strip(strip_start, strip_buf, alpha_buf);
+ }
+diff -ruN a/src/tile.rs b/src/tile.rs
+--- a/src/tile.rs
++++ b/src/tile.rs
+@@ -424,6 +424,7 @@
+ #[derive(Clone, Debug)]
+ pub struct Tiles {
+     tile_buf: Vec<Tile>,
++    scratch: Vec<Tile>,
+     level: Level,
+     sorted: bool,
+     width: u16,
+@@ -437,6 +438,7 @@
+     pub fn new(level: Level, width: u16, height: u16) -> Self {
+         Self {
+             tile_buf: vec![],
++            scratch: vec![],
+             level,
+             sorted: false,
+             width,
+@@ -477,8 +479,223 @@
+     /// Sort the tiles in the container.
+     pub fn sort_tiles(&mut self) {
+         self.sorted = true;
+-        // To enable auto-vectorization.
+-        dispatch!(self.level, _ => self.tile_buf.sort_unstable());
++        let len = self.tile_buf.len();
++        if len <= 1 {
++            return;
++        }
++        if len <= 32 {
++            let already_sorted = self
++                .tile_buf
++                .windows(2)
++                .all(|w| w[0].to_bits() <= w[1].to_bits());
++            if !already_sorted {
++                // Inline insertion sort for small tile counts to avoid dispatch and sort call overhead.
++                for i in 1..len {
++                    let tile = self.tile_buf[i];
++                    let key = tile.to_bits();
++                    let mut j = i;
++                    while j > 0 {
++                        let prev = self.tile_buf[j - 1];
++                        if prev.to_bits() <= key {
++                            break;
++                        }
++                        self.tile_buf[j] = prev;
++                        j -= 1;
++                    }
++                    self.tile_buf[j] = tile;
++                }
++            }
++        } else if len < 128 {
++            // To enable auto-vectorization.
++            dispatch!(self.level, _ => self.tile_buf.sort_unstable());
++        } else {
++            self.sort_tiles_radix();
++        }
++        debug_assert!(self.tile_buf.windows(2).all(|w| w[0] <= w[1]));
++    }
++
++    /// Linear-time stable radix sort on `(y, x)`.
++    ///
++    /// `tile_buf` is always populated in monotonically non-decreasing
++    /// `packed_winding_line_idx` order for tiles sharing the same `(x, y)`
++    /// coordinate: lines are iterated in index order, and each line emits at
++    /// most one tile per coordinate. A stable sort on `(y, x)` therefore gives
++    /// the exact same order as sorting `to_bits()` (`(y, x, packed_winding_line_idx)`)
++    /// with `sort_unstable()`.
++    fn sort_tiles_radix(&mut self) {
++        let n = self.tile_buf.len();
++
++        // Single scan: detect already-sorted input and compute the (x, y) bounds.
++        let mut min_x = u16::MAX;
++        let mut max_x = 0u16;
++        let mut min_y = u16::MAX;
++        let mut max_y = 0u16;
++        let mut sorted = true;
++        let mut prev = 0u64;
++        for tile in &self.tile_buf {
++            let bits = tile.to_bits();
++            sorted &= bits >= prev;
++            prev = bits;
++            min_x = min_x.min(tile.x);
++            max_x = max_x.max(tile.x);
++            min_y = min_y.min(tile.y);
++            max_y = max_y.max(tile.y);
++        }
++        if sorted {
++            return;
++        }
++
++        let dx = usize::from(max_x - min_x) + 1;
++        let dy = usize::from(max_y - min_y) + 1;
++
++        // Fast single-pass 2D counting sort when the bounding box fits in <= 256
++        // buckets. Keys are lexicographic on (y, x), which matches `to_bits()`, and
++        // the stable scatter preserves `packed_winding_line_idx` order within a
++        // coordinate, so the result is bit-identical to sorting `to_bits()`.
++        if dx.saturating_mul(dy) <= 256 {
++            let buckets = dx * dy;
++            let mut counts = [0u32; 256];
++
++            for tile in &self.tile_buf {
++                let k = usize::from(tile.y - min_y) * dx + usize::from(tile.x - min_x);
++                counts[k] += 1;
++            }
++
++            let mut sum = 0u32;
++            for count in &mut counts[..buckets] {
++                let c = *count;
++                *count = sum;
++                sum += c;
++            }
++
++            if self.scratch.len() < n {
++                self.scratch.resize(n, Tile::SENTINEL);
++            }
++
++            let dst = &mut self.scratch[..n];
++            for tile in &self.tile_buf {
++                let k = usize::from(tile.y - min_y) * dx + usize::from(tile.x - min_x);
++                let idx = counts[k] as usize;
++                counts[k] = (idx + 1) as u32;
++                dst[idx] = *tile;
++            }
++            self.scratch.truncate(n);
++            core::mem::swap(&mut self.tile_buf, &mut self.scratch);
++            return;
++        }
++
++        let n_u32 = n as u32;
++
++        // In `make_tiles_analytic_aa` and `make_tiles_msaa`, `tile.x` is bounded by
++        // `width.div_ceil(Tile::WIDTH)` (the single-tile special case can emit `tile_columns`),
++        // and `tile.y` is bounded by `height.div_ceil(Tile::HEIGHT) - 1`. When both tile
++        // dimensions are at most 255, only the low x/y bytes are non-zero, so two passes suffice.
++        let two_pass = self.width.div_ceil(Tile::WIDTH) <= 255
++            && self.height.div_ceil(Tile::HEIGHT) <= 255;
++
++        let need_x0 = min_x != max_x;
++        let need_y0 = min_y != max_y;
++
++        let mut counts_x0 = [0u32; 256];
++        let mut counts_y0 = [0u32; 256];
++
++        if self.scratch.len() < n {
++            self.scratch.resize(n, Tile::SENTINEL);
++        }
++
++        let mut src_in_buf = true;
++        macro_rules! pass {
++            ($counts:expr, $key:expr) => {
++                // Skip buckets where every element has the same digit.
++                if !$counts.contains(&n_u32) {
++                    if src_in_buf {
++                        Self::radix_pass(&self.tile_buf, &mut self.scratch[..n], &$counts, $key);
++                    } else {
++                        Self::radix_pass(&self.scratch[..n], &mut self.tile_buf, &$counts, $key);
++                    }
++                    src_in_buf = !src_in_buf;
++                }
++            };
++        }
++
++        if two_pass {
++            if need_x0 || need_y0 {
++                for tile in &self.tile_buf {
++                    if need_x0 {
++                        counts_x0[usize::from(tile.x & 0xff)] += 1;
++                    }
++                    if need_y0 {
++                        counts_y0[usize::from(tile.y & 0xff)] += 1;
++                    }
++                }
++            }
++
++            if need_x0 {
++                pass!(counts_x0, |t: &Tile| usize::from(t.x & 0xff));
++            }
++            if need_y0 {
++                pass!(counts_y0, |t: &Tile| usize::from(t.y & 0xff));
++            }
++        } else {
++            let need_x1 = (min_x >> 8) != (max_x >> 8);
++            let need_y1 = (min_y >> 8) != (max_y >> 8);
++            let mut counts_x1 = [0u32; 256];
++            let mut counts_y1 = [0u32; 256];
++
++            for tile in &self.tile_buf {
++                if need_x0 {
++                    counts_x0[usize::from(tile.x & 0xff)] += 1;
++                }
++                if need_x1 {
++                    counts_x1[usize::from(tile.x >> 8)] += 1;
++                }
++                if need_y0 {
++                    counts_y0[usize::from(tile.y & 0xff)] += 1;
++                }
++                if need_y1 {
++                    counts_y1[usize::from(tile.y >> 8)] += 1;
++                }
++            }
++
++            if need_x0 {
++                pass!(counts_x0, |t: &Tile| usize::from(t.x & 0xff));
++            }
++            if need_x1 {
++                pass!(counts_x1, |t: &Tile| usize::from(t.x >> 8));
++            }
++            if need_y0 {
++                pass!(counts_y0, |t: &Tile| usize::from(t.y & 0xff));
++            }
++            if need_y1 {
++                pass!(counts_y1, |t: &Tile| usize::from(t.y >> 8));
++            }
++        }
++
++        if !src_in_buf {
++            self.scratch.truncate(n);
++            core::mem::swap(&mut self.tile_buf, &mut self.scratch);
++        }
++    }
++
++    #[inline]
++    fn radix_pass(
++        src: &[Tile],
++        dst: &mut [Tile],
++        counts: &[u32; 256],
++        key: impl Fn(&Tile) -> usize,
++    ) {
++        let mut offsets = [0u32; 256];
++        let mut sum = 0u32;
++        for (offset, &count) in offsets.iter_mut().zip(counts.iter()) {
++            *offset = sum;
++            sum += count;
++        }
++        for tile in src {
++            let k = key(tile);
++            let idx = offsets[k] as usize;
++            offsets[k] += 1;
++            dst[idx] = *tile;
++        }
+     }
+ 
+     /// Get the tile at a certain index.
+@@ -550,9 +767,6 @@
+         let tile_columns = width.div_ceil(Tile::WIDTH);
+         let tile_rows = height.div_ceil(Tile::HEIGHT);
+ 
+-        let px_top = f32x4::from_slice(s, &[0.0, 1.0, 2.0, 3.0]);
+-        let px_bottom = px_top + f32x4::splat(s, 1.0);
+-        let simd_zero = f32x4::splat(s, 0.0);
+         let tile_height_f32 = Tile::HEIGHT as f32;
+ 
+         for (line_idx, line) in lines.iter().take(MAX_LINES_PER_PATH as usize).enumerate() {
+@@ -595,11 +809,9 @@
+             }
+ 
+             let dir = if p0_y >= p1_y { 1 } else { -1 };
+-            let f_dir = dir as f32;
+-            let f_dir_v = f32x4::splat(s, f_dir);
+ 
+             macro_rules! calc_fractional_coverage {
+-                ($y_idx:expr, $segment_top_y:expr, $segment_bottom_y:expr) => {{
++                ($px_top:expr, $px_bottom:expr, $simd_zero:expr, $y_idx:expr, $segment_top_y:expr, $segment_bottom_y:expr) => {{
+                     let y_idx_f32 = f32::from($y_idx);
+                     let local_y_start = ($segment_top_y - y_idx_f32) * tile_height_f32;
+                     let local_y_end = ($segment_bottom_y - y_idx_f32) * tile_height_f32;
+@@ -607,13 +819,17 @@
+                     let start_v = f32x4::splat(s, local_y_start);
+                     let end_v = f32x4::splat(s, local_y_end);
+ 
+-                    (px_bottom.min(end_v) - px_top.max(start_v)).max(simd_zero)
++                    ($px_bottom.min(end_v) - $px_top.max(start_v)).max($simd_zero)
+                 }};
+             }
+ 
+             // Lines fully to the left of the viewport are not visible but still produce winding
+             // which we record here and forward to the rendering stage.
+             if line_right_x < 0.0 {
++                let f_dir_v = f32x4::splat(s, dir as f32);
++                let px_top = f32x4::from_slice(s, &[0.0, 1.0, 2.0, 3.0]);
++                let px_bottom = px_top + f32x4::splat(s, 1.0);
++                let simd_zero = f32x4::splat(s, 0.0);
+                 let is_start_culled = line_top_y < 0.0;
+ 
+                 // This branch is for handling the "start" of the line. In case
+@@ -631,7 +847,14 @@
+                     }
+ 
+                     let fractional_coverage =
+-                        calc_fractional_coverage!(y_top_tiles, line_top_y, line_bottom_y);
++                        calc_fractional_coverage!(
++                            px_top,
++                            px_bottom,
++                            simd_zero,
++                            y_top_tiles,
++                            line_top_y,
++                            line_bottom_y
++                        );
+                     let target_row = &mut self.windings.partial[y_top_tiles as usize];
+                     let current = f32x4::from_slice(s, target_row);
+ 
+@@ -666,7 +889,14 @@
+                     // Ends implicitly cross the top.
+                     self.windings.coarse[y_end_middle as usize] += dir;
+                     let fractional_coverage =
+-                        calc_fractional_coverage!(y_end_middle, line_top_y, line_bottom_y);
++                        calc_fractional_coverage!(
++                            px_top,
++                            px_bottom,
++                            simd_zero,
++                            y_end_middle,
++                            line_top_y,
++                            line_bottom_y
++                        );
+                     let target_row = &mut self.windings.partial[y_end_middle as usize];
+                     let current = f32x4::from_slice(s, target_row);
+                     // Subtract the inverse direction to avoid double counting with the coarse winding.
+@@ -768,6 +998,10 @@
+                             let row_right_x = f32::max(row_top_x, row_bottom_x).min(line_right_x);
+ 
+                             if row_left_x < 0.0 {
++                                let f_dir_v = f32x4::splat(s, dir as f32);
++                                let px_top = f32x4::from_slice(s, &[0.0, 1.0, 2.0, 3.0]);
++                                let px_bottom = px_top + f32x4::splat(s, 1.0);
++                                let simd_zero = f32x4::splat(s, 0.0);
+                                 self.windings.culled = true;
+ 
+                                 if row_right_x < 0.0 {
+@@ -782,7 +1016,14 @@
+                                     }
+ 
+                                     let fractional_coverage =
+-                                        calc_fractional_coverage!(y_idx, row_top_y, row_bottom_y);
++                                        calc_fractional_coverage!(
++                                            px_top,
++                                            px_bottom,
++                                            simd_zero,
++                                            y_idx,
++                                            row_top_y,
++                                            row_bottom_y
++                                        );
+                                     let target_row = &mut self.windings.partial[y_idx as usize];
+                                     let current = f32x4::from_slice(s, target_row);
+ 
+@@ -810,6 +1051,9 @@
+                                     if off_screen_top_y < off_screen_bottom_y {
+                                         self.windings.mark_row_active(y_idx as usize);
+                                         let fractional_coverage = calc_fractional_coverage!(
++                                            px_top,
++                                            px_bottom,
++                                            simd_zero,
+                                             y_idx,
+                                             off_screen_top_y,
+                                             off_screen_bottom_y
