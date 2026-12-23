@@ -1,8 +1,10 @@
-//! Side-by-side tables in structured exports: pages of two-column ledgers without borders, one on
-//! each side of a rule down a wide gutter or one alone on a side, exported to Markdown (tables
-//! found automatically and from alignment only) and to Excel after each page is added. Every ledger
-//! must come out whole and on its own, and Excel must carry a table on into the next page only
-//! where that page's first ledger continues it on the same side.
+//! Side-by-side tables and cross-page sections in structured exports: pages of two-column ledgers
+//! without borders (one on each side of a rule down a wide gutter or one alone on a side) and
+//! three-column section tables (distinct headings sharing column labels, headings matching an
+//! earlier table on the preceding page, and genuine continuations with exact headers, "(continued)"
+//! headers or bare data rows), exported to Markdown (automatic and stream-only) and Excel after
+//! each page is added. Every table must come out whole and on its own, and Excel must join across a
+//! page break only for genuine continuations on the same side and within the same section.
 
 use crate::common;
 use reader_core::{CancelToken, Document};
@@ -16,9 +18,14 @@ const HOST: &str = "export-tables";
 /// Planted in this host, not in the export: the pages are written without the rule between the
 /// two ledgers, so each pair reads as one four-column table.
 const BUG: &str = "side-by-side-divider-dropped";
+/// Planted via `--bug-name`: distinct cross-page sections are written with a continuation marker
+/// in the Excel copy so Excel joins them into one sheet while the oracle expects separate sheets.
+const BUG_SECTIONS: &str = "xlsx-sections-joined";
 /// Row labels: words, as a ledger's are (a column of amounts beside one isn't a ledger of its own).
 const LABELS: [&str; 12] = ["North", "South", "East", "West", "Online", "Store", "Retail", "Export", "Import", "Direct", "Partner", "Mail"];
 const HEADS: [[&str; 2]; 2] = [["Region", "Sales"], ["Channel", "Orders"]];
+const CATEGORIES: [&str; 4] = ["Retail", "Energy", "Health", "Media"];
+const SUMMARY_HEAD: [&str; 3] = ["Summary", "Region", "Total"];
 /// Where a right-hand ledger's labels start (its amounts 110 points further on); the rule is at 250.
 const RIGHT_AT: [u32; 3] = [320, 340, 380];
 const TOP: u32 = 700;
@@ -30,20 +37,49 @@ pub enum Side {
     Right,
 }
 
-/// A page: two ledgers of different lengths with the rule between them, or one alone on a side.
-/// Lengths are body rows, under a header row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Section {
+    Added,
+    Reduced,
+    Kept,
+}
+
+impl Section {
+    fn head(self) -> [&'static str; 3] {
+        match self {
+            Section::Added => ["Added", "Category", "Share"],
+            Section::Reduced => ["Reduced", "Category", "Share"],
+            Section::Kept => ["Kept", "Category", "Share"],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SectionStart {
+    Heading(Section),
+    Continued,
+    Data { words: bool },
+}
+
+/// A page: two side-by-side ledgers with a rule between them, one ledger alone on a side, a
+/// three-column section table (new section or continuation), or two stacked sections separated by
+/// prose (the second with different column labels, so a later page repeating the first tests the
+/// preceding-page heading check). Lengths are body rows under a header (or total rows for `Data`).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Page {
     Pair { left: usize, right: usize, at: u32 },
     Alone { side: Side, rows: usize, at: u32 },
+    Section { start: SectionStart, rows: usize },
+    Stacked { first: Section, rows_first: usize, rows_second: usize },
 }
 
 impl Page {
-    /// Its ledgers in reading order: side, body rows.
+    /// Its two-column ledgers in reading order: side, body rows.
     fn ledgers(&self) -> Vec<(Side, usize)> {
         match *self {
             Page::Pair { left, right, .. } => vec![(Side::Left, left), (Side::Right, right)],
             Page::Alone { side, rows, .. } => vec![(side, rows)],
+            Page::Section { .. } | Page::Stacked { .. } => Vec::new(),
         }
     }
 }
@@ -60,31 +96,157 @@ fn rows(page: usize, side: Side, body: usize) -> Vec<Vec<String>> {
     out
 }
 
-fn text_at(c: &mut String, x: u32, y: u32, s: &str) {
-    *c += &format!("BT /F1 12 Tf {x} {y} Td ({s}) Tj ET\n");
+fn section_body(page: usize, salt: usize, count: usize) -> Vec<Vec<String>> {
+    (0..count)
+        .map(|r| {
+            let label = LABELS[(page * 5 + salt * 3 + r) % LABELS.len()];
+            let cat = CATEGORIES[(page + salt + r) % CATEGORIES.len()];
+            let pct = (page * 17 + salt * 11 + r * 7) % 40 + 4;
+            vec![label.to_string(), cat.to_string(), format!("{pct}%")]
+        })
+        .collect()
 }
 
-/// The document of `pages`, each US Letter, without the rules when `bug`.
-fn document(pages: &[Page], bug: bool) -> Vec<u8> {
+fn summary_rows(page: usize, count: usize) -> Vec<Vec<String>> {
+    let mut out = vec![SUMMARY_HEAD.iter().map(|s| (*s).to_string()).collect()];
+    for r in 0..count {
+        let a = LABELS[(page * 3 + r) % LABELS.len()];
+        let b = LABELS[(page * 7 + r + 4) % LABELS.len()];
+        let pct = (page * 13 + r * 9) % 50 + 10;
+        out.push(vec![a.to_string(), b.to_string(), format!("{pct}%")]);
+    }
+    out
+}
+
+fn section_rows(page: usize, start: SectionStart, count: usize, prev: Option<Section>) -> Vec<Vec<String>> {
+    match start {
+        SectionStart::Heading(sec) => {
+            let mut out = vec![sec.head().iter().map(|s| (*s).to_string()).collect()];
+            out.extend(section_body(page, sec as usize + 1, count));
+            out
+        }
+        SectionStart::Continued => {
+            let h = prev.unwrap_or(Section::Added).head();
+            let mut out = vec![vec![format!("{} (continued)", h[0]), h[1].to_string(), h[2].to_string()]];
+            out.extend(section_body(page, 9, count));
+            out
+        }
+        SectionStart::Data { words } => {
+            let first = if words {
+                vec![LABELS[page % LABELS.len()].to_string(), CATEGORIES[page % CATEGORIES.len()].to_string(), "Pending".to_string()]
+            } else {
+                vec![LABELS[page % LABELS.len()].to_string(), CATEGORIES[page % CATEGORIES.len()].to_string(), format!("{}%", (page * 7) % 30 + 5)]
+            };
+            let mut out = vec![first];
+            out.extend(section_body(page, 13, count - 1));
+            out
+        }
+    }
+}
+
+fn text_at(c: &mut String, x: u32, y: u32, s: &str) {
+    let escaped = s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+    *c += &format!("BT /F1 12 Tf {x} {y} Td ({escaped}) Tj ET\n");
+}
+
+fn draw_row3(c: &mut String, y: u32, row: &[String]) {
+    text_at(c, 40, y, &row[0]);
+    text_at(c, 240, y, &row[1]);
+    text_at(c, 430, y, &row[2]);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LastTable {
+    Ledger(Side),
+    Section(Section),
+    Summary { earlier: Section },
+}
+
+/// The document of `pages`, each US Letter, with optional planted host bugs.
+fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
+    let drop_rule = bug == Some(BUG);
+    let join_sections = bug == Some(BUG_SECTIONS);
     let n = pages.len();
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> >>", kids.join(" ")));
     objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+    let mut last: Option<LastTable> = None;
     for (p, page) in pages.iter().enumerate() {
         let mut c = String::new();
-        let (at, pair) = match *page {
-            Page::Pair { at, left, right } => (at, Some(left.max(right))),
-            Page::Alone { at, .. } => (at, None),
-        };
-        if let Some(longest) = pair.filter(|_| !bug) {
-            c += &format!("250 {} m 250 {} l S\n", TOP - longest as u32 * STEP - 10, TOP + 25);
-        }
-        for (side, body) in page.ledgers() {
-            let x = if side == Side::Left { 40 } else { at };
-            for (r, row) in rows(p, side, body).iter().enumerate() {
-                text_at(&mut c, x, TOP - r as u32 * STEP, &row[0]);
-                text_at(&mut c, x + 110, TOP - r as u32 * STEP, &row[1]);
+        match *page {
+            Page::Pair { left, right, at } => {
+                if !drop_rule {
+                    let longest = left.max(right);
+                    c += &format!("250 {} m 250 {} l S\n", TOP - longest as u32 * STEP - 10, TOP + 25);
+                }
+                for (side, body) in page.ledgers() {
+                    let x = if side == Side::Left { 40 } else { at };
+                    for (r, row) in rows(p, side, body).iter().enumerate() {
+                        text_at(&mut c, x, TOP - r as u32 * STEP, &row[0]);
+                        text_at(&mut c, x + 110, TOP - r as u32 * STEP, &row[1]);
+                    }
+                    last = Some(LastTable::Ledger(side));
+                }
+            }
+            Page::Alone { side, rows: body, at } => {
+                let x = if side == Side::Left { 40 } else { at };
+                for (r, row) in rows(p, side, body).iter().enumerate() {
+                    text_at(&mut c, x, TOP - r as u32 * STEP, &row[0]);
+                    text_at(&mut c, x + 110, TOP - r as u32 * STEP, &row[1]);
+                }
+                last = Some(LastTable::Ledger(side));
+            }
+            Page::Section { start, rows: count } => {
+                let prev_sec = match last {
+                    Some(LastTable::Section(s)) => Some(s),
+                    _ => None,
+                };
+                let mut table = section_rows(p, start, count, prev_sec);
+                if join_sections
+                    && let SectionStart::Heading(sec) = start
+                {
+                    match last {
+                        Some(LastTable::Section(prev)) if prev != sec => {
+                            let h = prev.head();
+                            table[0] = vec![format!("{} (continued)", h[0]), h[1].to_string(), h[2].to_string()];
+                        }
+                        Some(LastTable::Summary { earlier }) if earlier == sec => {
+                            table[0] = vec![format!("{} (continued)", SUMMARY_HEAD[0]), SUMMARY_HEAD[1].to_string(), SUMMARY_HEAD[2].to_string()];
+                        }
+                        _ => {}
+                    }
+                }
+                for (r, row) in table.iter().enumerate() {
+                    draw_row3(&mut c, TOP - r as u32 * STEP, row);
+                }
+                last = Some(LastTable::Section(match start {
+                    SectionStart::Heading(s) => s,
+                    SectionStart::Continued | SectionStart::Data { .. } => prev_sec.unwrap_or(Section::Added),
+                }));
+            }
+            Page::Stacked { first, rows_first, rows_second } => {
+                let mut t1 = section_rows(p, SectionStart::Heading(first), rows_first, None);
+                if join_sections
+                    && let Some(LastTable::Section(prev)) = last
+                    && prev != first
+                {
+                    let h = prev.head();
+                    t1[0] = vec![format!("{} (continued)", h[0]), h[1].to_string(), h[2].to_string()];
+                }
+                let mut y = TOP;
+                for row in &t1 {
+                    draw_row3(&mut c, y, row);
+                    y -= STEP;
+                }
+                y -= STEP;
+                text_at(&mut c, 40, y, "Regional overview for the quarter.");
+                y -= STEP * 2;
+                for row in summary_rows(p, rows_second) {
+                    draw_row3(&mut c, y, &row);
+                    y -= STEP;
+                }
+                last = Some(LastTable::Summary { earlier: first });
             }
         }
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + 2 * p));
@@ -115,25 +277,84 @@ fn md_tables(md: &str) -> Vec<Vec<Vec<String>>> {
     out
 }
 
-/// The ledgers as Markdown should give them, page by page.
+/// The tables as Markdown should give them, page by page.
 fn want_md(pages: &[Page]) -> Vec<Vec<Vec<String>>> {
-    pages.iter().enumerate().flat_map(|(p, page)| page.ledgers().into_iter().map(move |(side, body)| rows(p, side, body))).collect()
+    let mut out = Vec::new();
+    let mut last_sec: Option<Section> = None;
+    for (p, page) in pages.iter().enumerate() {
+        match *page {
+            Page::Pair { .. } | Page::Alone { .. } => {
+                for (side, body) in page.ledgers() {
+                    out.push(rows(p, side, body));
+                }
+                last_sec = None;
+            }
+            Page::Section { start, rows: count } => {
+                out.push(section_rows(p, start, count, last_sec));
+                last_sec = Some(match start {
+                    SectionStart::Heading(s) => s,
+                    SectionStart::Continued | SectionStart::Data { .. } => last_sec.unwrap_or(Section::Added),
+                });
+            }
+            Page::Stacked { first, rows_first, rows_second } => {
+                out.push(section_rows(p, SectionStart::Heading(first), rows_first, None));
+                out.push(summary_rows(p, rows_second));
+                last_sec = None;
+            }
+        }
+    }
+    out
 }
 
 /// Excel's sheets as rows each: a ledger runs on from the page before when that page's last ledger
 /// is on the same side as this page's first (the same columns, nothing between), its repeated
-/// header dropped; ledgers on opposite sides never join.
+/// header dropped; ledgers on opposite sides never join. A three-column section continues only for
+/// an exact or "(continued)" repeated header (dropped) or bare data rows (kept), and
+/// splits when the section name changes or matches an earlier table on the preceding page.
 fn want_sheets(pages: &[Page]) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
-    let mut last: Option<Side> = None;
+    let mut last: Option<LastTable> = None;
     for page in pages {
-        for (k, (side, body)) in page.ledgers().into_iter().enumerate() {
-            if k == 0 && last == Some(side) && let Some(n) = out.last_mut() {
-                *n += body;
-            } else {
-                out.push(body + 1);
+        match *page {
+            Page::Pair { .. } | Page::Alone { .. } => {
+                for (k, (side, body)) in page.ledgers().into_iter().enumerate() {
+                    if k == 0 && last == Some(LastTable::Ledger(side)) && let Some(n) = out.last_mut() {
+                        *n += body;
+                    } else {
+                        out.push(body + 1);
+                    }
+                    last = Some(LastTable::Ledger(side));
+                }
             }
-            last = Some(side);
+            Page::Section { start, rows: count } => match start {
+                SectionStart::Heading(sec) => {
+                    if last == Some(LastTable::Section(sec)) && let Some(n) = out.last_mut() {
+                        *n += count;
+                    } else {
+                        out.push(count + 1);
+                    }
+                    last = Some(LastTable::Section(sec));
+                }
+                SectionStart::Continued => {
+                    let Some(LastTable::Section(sec)) = last else { unreachable!("Continued only follows a Section") };
+                    *out.last_mut().unwrap() += count;
+                    last = Some(LastTable::Section(sec));
+                }
+                SectionStart::Data { .. } => {
+                    let Some(LastTable::Section(sec)) = last else { unreachable!("Data only follows a Section") };
+                    *out.last_mut().unwrap() += count;
+                    last = Some(LastTable::Section(sec));
+                }
+            },
+            Page::Stacked { first, rows_first, rows_second } => {
+                if last == Some(LastTable::Section(first)) && let Some(n) = out.last_mut() {
+                    *n += rows_first;
+                } else {
+                    out.push(rows_first + 1);
+                }
+                out.push(rows_second + 1);
+                last = Some(LastTable::Summary { earlier: first });
+            }
         }
     }
     out
@@ -184,11 +405,21 @@ impl Host for ExportHost {
     }
 
     fn act(&self, t: &mut Trial, pages: Vec<Page>, ctx: &HostCtx) -> Result<Exported, Failure> {
+        let bug = ctx.bug.as_deref();
+        let md_bug = (bug == Some(BUG)).then_some(BUG);
         let path = t.dir.join("doc.pdf");
-        common::ok("write", std::fs::write(&path, document(&pages, ctx.bug.as_deref() == Some(BUG))))?;
+        common::ok("write", std::fs::write(&path, document(&pages, md_bug)))?;
         let doc = common::ok("open", Document::open(&path))?;
         let md = |tables| -> Result<_, Failure> { Ok(md_tables(&String::from_utf8_lossy(&run(&doc, pages.len(), Options { tables, ..Default::default() })?))) };
-        Ok(Exported { auto: md(Tables::Auto)?, stream: md(Tables::Stream)?, sheets: sheets(run(&doc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?)? })
+        let xlsx_doc = if bug == Some(BUG_SECTIONS) {
+            let xp = t.dir.join("xlsx.pdf");
+            common::ok("write", std::fs::write(&xp, document(&pages, bug)))?;
+            Some(common::ok("open", Document::open(&xp))?)
+        } else {
+            None
+        };
+        let xdoc = xlsx_doc.as_ref().unwrap_or(&doc);
+        Ok(Exported { auto: md(Tables::Auto)?, stream: md(Tables::Stream)?, sheets: sheets(run(xdoc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?)? })
     }
 
     fn observe(&self, _: &Trial, _: &HostCtx) -> Option<()> {
@@ -214,7 +445,7 @@ impl Test for ExportTables {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: HOST.into(),
-            description: Some("Side-by-side ledgers on a page, divided by a rule or alone on a side, exported to Markdown and Excel: each whole and on its own".into()),
+            description: Some("Side-by-side ledgers and cross-page sections exported to Markdown and Excel: each whole and distinct sections separate".into()),
             max_steps: Some(6),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -229,7 +460,7 @@ impl Test for ExportTables {
         State::default()
     }
 
-    fn choices(&self, _: &World<'_, State>) -> Vec<Choice<Page>> {
+    fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Page>> {
         let mut c = Vec::new();
         for at in RIGHT_AT {
             for left in 2..=6 {
@@ -240,6 +471,43 @@ impl Test for ExportTables {
             for rows in 2..=6 {
                 for side in [Side::Left, Side::Right] {
                     c.push(Choice::exact(Page::Alone { side, rows, at }).weight(2));
+                }
+            }
+        }
+        let prev = w.state.pages.last().copied();
+        match prev {
+            Some(Page::Stacked { first, .. }) => {
+                // Repeat the earlier table's heading on the preceding page to exercise Branch 1.
+                for rows in 2..=4 {
+                    c.push(Choice::exact(Page::Section { start: SectionStart::Heading(first), rows }).weight(12));
+                }
+            }
+            Some(Page::Section { .. }) => {
+                for sec in [Section::Added, Section::Reduced, Section::Kept] {
+                    for rows in 2..=4 {
+                        c.push(Choice::exact(Page::Section { start: SectionStart::Heading(sec), rows }).weight(6));
+                    }
+                }
+                for rows in 2..=4 {
+                    c.push(Choice::exact(Page::Section { start: SectionStart::Continued, rows }).weight(6));
+                }
+                for words in [false, true] {
+                    for rows in 3..=4 {
+                        c.push(Choice::exact(Page::Section { start: SectionStart::Data { words }, rows }).weight(6));
+                    }
+                }
+                for first in [Section::Added, Section::Reduced] {
+                    c.push(Choice::exact(Page::Stacked { first, rows_first: 2, rows_second: 2 }).weight(6));
+                }
+            }
+            _ => {
+                for sec in [Section::Added, Section::Reduced, Section::Kept] {
+                    for rows in 2..=4 {
+                        c.push(Choice::exact(Page::Section { start: SectionStart::Heading(sec), rows }).weight(6));
+                    }
+                }
+                for first in [Section::Added, Section::Reduced] {
+                    c.push(Choice::exact(Page::Stacked { first, rows_first: 2, rows_second: 2 }).weight(6));
                 }
             }
         }
