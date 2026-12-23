@@ -157,6 +157,48 @@ pub(crate) fn write(flow: &Flow, opts: &Options, cancel: &CancelToken) -> Result
     Ok((bytes, tables.len(), chars))
 }
 
+fn strip_continued(s: &str) -> &str {
+    let t = s.trim();
+    for suffix in ["(continued)", "(cont.)", "(cont'd)", "(cont)"] {
+        if let Some(n) = t.len().checked_sub(suffix.len())
+            && let Some(rest) = t.get(..n)
+            && t[n..].eq_ignore_ascii_case(suffix)
+        {
+            return rest.trim_end();
+        }
+    }
+    t
+}
+
+fn same_heading(old: &[String], head: &[String]) -> bool {
+    old == head
+        || (old.len() > 1
+            && old.len() == head.len()
+            && old[1..] == head[1..]
+            && strip_continued(&old[0]).to_lowercase() == strip_continued(&head[0]).to_lowercase())
+}
+
+// A page can start with data, even all words ("West", "Pending"). Only split
+// on a heading we recognise: another table's on the preceding page, or a
+// different section with the same column labels ("Added" then "Reduced").
+fn new_section(previous: &[Table], last: &Table, rows: &[Vec<String>]) -> bool {
+    let (old, head) = (&last.rows[0], &rows[0]);
+    let has_alpha = |cell: &String| cell.chars().any(char::is_alphabetic);
+    if last.header_rows != 1 || same_heading(old, head) || !head.iter().all(has_alpha) {
+        return false;
+    }
+    if previous.iter().rev().take_while(|t| t.last == last.last).any(|t| t.header_rows == 1 && t.rows[0] == *head)
+        && !last.rows[1..].iter().chain(&rows[1..]).any(|r| r == head)
+    {
+        return true;
+    }
+    head.len() >= 3
+        && old.len() == head.len()
+        && has_alpha(&old[0])
+        && old[1..] == head[1..]
+        && !last.rows[1..].iter().chain(&rows[1..]).any(|r| r.get(1..) == Some(&old[1..]))
+}
+
 /// The flow's tables in order; with `join`, one that runs on over the next page joined to it, its
 /// header rows dropped when they repeat the first's. It runs on when it's as wide and starts the
 /// next page, with nothing before it there but a caption labelled as the first's ("Table 5 –
@@ -172,7 +214,10 @@ fn tables(flow: &Flow, join: bool) -> Vec<Table> {
     for b in &flow.blocks {
         match &b.block {
             Block::Page { .. } => {}
-            Block::Caption(t) if !between && caption.as_deref().is_some_and(|c| label(c) == label(&plain(t))) => continue,
+            Block::Caption(t) if !between && caption.as_deref().is_some_and(|c| label(c) == label(&plain(t))) => {
+                seen = Some(plain(t));
+                continue;
+            }
             Block::Table { rows, header_rows, spans, widths, .. } if !rows.is_empty() => {
                 let page = b.region.map(|r| r.0).or_else(|| b.source.first().map(|s| s.page)).unwrap_or(0);
                 let width = rows.iter().map(|r| r.len()).max().unwrap_or(0);
@@ -181,14 +226,22 @@ fn tables(flow: &Flow, join: bool) -> Vec<Table> {
                 let bounds = b.region.map(|(_, r)| (r.x0, r.x1));
                 let disjoint = last_bounds.zip(bounds).is_some_and(|((a, b), (x, y))| b <= x || y <= a);
                 last_bounds = bounds;
-                let runs_on = join && !between && !disjoint && out.last().is_some_and(|t| t.last + 1 == page && t.rows.iter().map(|r| r.len()).max().unwrap_or(0) == width);
+                let runs_on = join && !between && !disjoint && out.split_last().is_some_and(|(t, previous)| {
+                    t.last + 1 == page && t.rows.iter().map(|r| r.len()).max().unwrap_or(0) == width
+                        && (*header_rows != 1 || !new_section(previous, t, rows))
+                });
                 if runs_on && let Some(t) = out.last_mut() {
-                    let repeats = *header_rows > 0 && rows.len() > *header_rows && t.rows.len() >= *header_rows && rows[..*header_rows] == t.rows[..*header_rows];
+                    let repeats = *header_rows > 0
+                        && rows.len() > *header_rows
+                        && t.rows.len() >= *header_rows
+                        && (rows[..*header_rows] == t.rows[..*header_rows]
+                            || (*header_rows == 1 && t.header_rows == 1 && same_heading(&t.rows[0], &rows[0])));
                     let skip = if repeats { *header_rows } else { 0 };
                     let at = t.rows.len();
                     t.spans.extend(spans.iter().filter(|s| s.row >= skip).map(|s| CellSpan { row: s.row - skip + at, ..*s }));
                     t.rows.extend(rows.iter().skip(skip).cloned());
                     t.last = page;
+                    seen = None;
                 } else {
                     out.push(Table { page, last: page, header_rows: (*header_rows).min(rows.len()), rows: rows.clone(), spans: spans.clone(), widths: widths.clone() });
                     caption = seen.take();

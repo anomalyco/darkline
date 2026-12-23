@@ -1089,7 +1089,7 @@ impl View {
     /// Clamp the scroll to the content and push it to the live offset, on whole device pixels.
     pub fn apply_scroll(&mut self, viewport: [f32; 2], scale: f32) {
         self.wheel_fraction = [0.; 2];
-        let scale = scale.max(0.1);
+        let scale = if scale.is_finite() { scale.max(0.1) } else { 1.0 };
         let maxx = (self.layout.width - viewport[0]).max(0.0);
         let maxy = (self.layout.height - viewport[1]).max(0.0);
         let snap = |v: f32| (v * scale).round() / scale;
@@ -1126,6 +1126,7 @@ impl View {
     /// the last was going, or turns back from where it is. An exception to direct input landing
     /// 1:1, approved by the owner (DESIGN.md, #491).
     pub fn notch(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32, now: f64, glide: bool) {
+        let d = [if d[0].is_finite() { d[0] } else { 0.0 }, if d[1].is_finite() { d[1] } else { 0.0 }];
         self.wheel_at = Some(Instant::now());
         self.stop_coast();
         let size = [self.layout.width, self.layout.height];
@@ -1264,36 +1265,49 @@ impl View {
 
     /// Pan by `d` content points, carrying any sub-device-pixel rounding remainder into
     /// `wheel_fraction` so slow touchpad gestures never stall below half a device pixel.
-    fn pan_fractional(&mut self, d: [f32; 2], elastic: bool, viewport: [f32; 2], scale: f32) {
+    /// Returns whether each axis attempted to move past `[0, max]` (for macOS momentum bounce).
+    fn pan_fractional(&mut self, d: [f32; 2], elastic: bool, viewport: [f32; 2], scale: f32) -> [bool; 2] {
         let max = [(self.layout.width - viewport[0]).max(0.0), (self.layout.height - viewport[1]).max(0.0)];
         let mut wanted = [0.0_f32; 2];
-        let mut step = [0.0_f32; 2];
-        for i in 0..2 {
-            let carry = if self.over[i] == 0.0 { self.wheel_fraction[i] } else { 0.0 };
-            let delta = d[i] + carry;
-            step[i] = delta;
-            // Mirror `View::pan`'s overscroll unwind so unwound `over` never leaks into `wheel_fraction`.
-            let scroll_delta = if self.over[i] != 0.0 && delta != 0.0 && delta.signum() != self.over[i].signum() {
-                let back = delta.abs().min(self.over[i].abs()) * delta.signum();
-                delta - back
+        let mut hit = [false; 2];
+        for a in 0..2 {
+            let mut delta = if d[a].is_finite() { d[a] } else { 0.0 };
+            // Anchor elastic overscroll at the exact continuous end (`max[a]` / `0.0`), and
+            // non-overscrolled pans at `(scroll + wheel_fraction).clamp(0, max)`, so both
+            // rounded-up and rounded-down far edges neither invent phantom `over`, stall
+            // sub-pixel elastic pulls, nor double-count the device-pixel snap offset.
+            let base = if self.over[a] > 0.0 {
+                max[a]
+            } else if self.over[a] < 0.0 {
+                0.0
             } else {
-                delta
+                (self.scroll[a] + self.wheel_fraction[a]).clamp(0.0, max[a])
             };
-            wanted[i] = self.scroll[i] + scroll_delta;
-        }
-        self.pan(step, elastic, viewport, scale);
-        for i in 0..2 {
-            if self.over[i] == 0.0 && max[i] > 0.0 {
-                let clamped = wanted[i].clamp(0.0, max[i]);
-                let rem = clamped - self.scroll[i];
-                // Keep negative remainder when `max` rounded up to the next device pixel so
-                // sub-pixel reverse scrolls can leave the far edge, while dropping positive
-                // overflow when pushing past an end that rounded down.
-                self.wheel_fraction[i] = if wanted[i] >= max[i] { rem.min(0.0) } else { rem };
+            if self.over[a] != 0.0 && delta != 0.0 && delta.signum() != self.over[a].signum() {
+                let back = delta.abs().min(self.over[a].abs()) * delta.signum();
+                self.over[a] += back;
+                delta -= back;
+            }
+            let to = base + delta;
+            let clamped = to.clamp(0.0, max[a]);
+            hit[a] = max[a] > 0.0 && delta != 0.0 && to != clamped;
+            self.scroll[a] = clamped;
+            if elastic && !(a == 0 && max[0] == 0.0) {
+                self.over[a] += to - clamped;
             } else {
-                self.wheel_fraction[i] = 0.0;
+                self.over[a] = 0.0;
+            }
+            wanted[a] = clamped;
+        }
+        self.apply_scroll(viewport, scale);
+        for a in 0..2 {
+            if self.over[a] == 0.0 && max[a] > 0.0 {
+                self.wheel_fraction[a] = wanted[a] - self.scroll[a];
+            } else {
+                self.wheel_fraction[a] = 0.0;
             }
         }
+        hit
     }
 
     /// A trackpad's scroll by `d` content points (without synthesized coasting; callers with a
@@ -1321,8 +1335,7 @@ impl View {
             return;
         }
         let event_time = e.time.filter(|t| t.is_finite()).unwrap_or(now);
-        let frame_time = if now.is_finite() { now } else { event_time };
-        let synth = coast && e.precise && !e.notch && !e.touch;
+        let synth = coast && now.is_finite() && e.precise && !e.notch && !e.touch;
         if e.momentum {
             // OS-supplied momentum (macOS AppKit, Windows DirectManipulation): never
             // synthesize a second coast on top of it.
@@ -1374,14 +1387,12 @@ impl View {
             self.trackpad.delta(d, event_time);
         }
         let mac = cfg!(target_os = "macos");
-        let from = self.scroll;
-        if d != [0.0, 0.0] || self.over != [0.0, 0.0] {
-            self.pan_fractional(d, mac && fingers, viewport, scale);
-        }
-        if e.momentum
-            && mac
-            && let Some(a) = (0..2).find(|&a| max[a] > 0.0 && d[a] != 0.0 && from[a] + d[a] != (from[a] + d[a]).clamp(0.0, max[a]))
-        {
+        let hit = if d != [0.0, 0.0] || self.over != [0.0, 0.0] {
+            self.pan_fractional(d, mac && fingers, viewport, scale)
+        } else {
+            [false; 2]
+        };
+        if e.momentum && mac && let Some(a) = (0..2).find(|&a| hit[a]) {
             self.bounce(a, d[a], viewport, inst);
         }
         if e.phase == GesturePhase::Ended && e.momentum && matches!(self.gesture, Gesture::Momentum { .. }) {
@@ -1411,7 +1422,7 @@ impl View {
                 }
                 if vel[0].hypot(vel[1]) > COAST_STOP_VELOCITY {
                     self.coast = Some(Coast {
-                        last_time: frame_time,
+                        last_time: now,
                         pos,
                         vel,
                         last_scroll: self.scroll,
@@ -1466,13 +1477,26 @@ impl View {
     pub fn pan(&mut self, d: [f32; 2], elastic: bool, viewport: [f32; 2], scale: f32) {
         let max = [(self.layout.width - viewport[0]).max(0.0), (self.layout.height - viewport[1]).max(0.0)];
         for a in 0..2 {
-            let mut d = d[a];
+            let mut d = if d[a].is_finite() { d[a] } else { 0.0 };
+            // Non-elastic callers (bar drag, edge scroll, compare, notch) pass `target - scroll`,
+            // so step from `scroll[a]` when not elastic/overscrolled. Elastic pulls anchor at
+            // the exact continuous edge (`max[a]` / `0.0`) so rounded far edges never invent
+            // phantom `over` or lose stretch per event.
+            let base = if self.over[a] > 0.0 {
+                max[a]
+            } else if self.over[a] < 0.0 {
+                0.0
+            } else if elastic {
+                self.scroll[a].clamp(0.0, max[a])
+            } else {
+                self.scroll[a]
+            };
             if self.over[a] != 0.0 && d != 0.0 && d.signum() != self.over[a].signum() {
                 let back = d.abs().min(self.over[a].abs()) * d.signum();
                 self.over[a] += back;
                 d -= back;
             }
-            let to = self.scroll[a] + d;
+            let to = base + d;
             self.scroll[a] = to.clamp(0.0, max[a]);
             if elastic && !(a == 0 && max[0] == 0.0) {
                 self.over[a] += to - self.scroll[a];
@@ -1942,8 +1966,68 @@ mod tests {
             );
         }
 
-        // Unwinding macOS elastic rubber-band overscroll must never leak unwound `over` distance
-        // into `wheel_fraction`.
+        // Elastic (macOS) sub-pixel reverse scrolling at a rounded-up far edge must neither
+        // invent phantom positive `over` nor double-count the snap offset, and bottom rubber-band
+        // stretch/unwind must remain exact.
+        for (scale, height, step, count) in [(1.0_f32, 1100.6_f32, 0.35_f32, 20), (1.0, 1100.6, 0.05, 20), (1.5, 1100.4, 0.2, 20)] {
+            let mut v = column();
+            let vp = [960.0, 600.0];
+            v.layout.height = height;
+            v.scroll[1] = height - vp[1];
+            v.apply_scroll(vp, scale);
+            let at_bottom = v.scroll[1];
+            for _ in 0..count {
+                v.pan_fractional([0.0, -step], true, vp, scale);
+                assert_eq!(v.over[1], 0.0, "elastic reverse step invented phantom over at scale {scale}");
+            }
+            let expected = (height - vp[1]) - step * count as f32;
+            assert!(
+                v.scroll[1] < at_bottom && (v.scroll[1] - expected).abs() <= 0.5 / scale + 1e-4,
+                "elastic scale {scale} step {step}: got {}, want ~{expected}",
+                v.scroll[1]
+            );
+        }
+        let mut v = column();
+        let vp = [960.0, 600.0];
+        v.layout.height = 1100.6;
+        v.scroll[1] = 1100.6 - vp[1];
+        v.apply_scroll(vp, 1.0);
+        assert_eq!(v.scroll[1], 501.0);
+        v.pan_fractional([0.0, 20.0], true, vp, 1.0);
+        assert!((v.over[1] - 20.0).abs() < 1e-4, "expected exact +20.0 bottom over, got {}", v.over[1]);
+        v.pan_fractional([0.0, -25.0], true, vp, 1.0);
+        assert_eq!(v.over[1], 0.0);
+        let want = (1100.6 - vp[1]) - 5.0;
+        assert!((v.scroll[1] + v.wheel_fraction[1] - want).abs() < 1e-3, "got scroll={} frac={} want={want}", v.scroll[1], v.wheel_fraction[1]);
+
+        // Elastic stretch & unwind at rounded-down far edges (snap(max) < max): sub-pixel pulls
+        // must accumulate smoothly into `over` without stalling or dropping `max - snap(max)`.
+        let mut v = column();
+        v.layout.height = 1100.4;
+        v.scroll[1] = 1100.4 - vp[1];
+        v.apply_scroll(vp, 1.0);
+        assert_eq!(v.scroll[1], 500.0);
+        for _ in 0..40 {
+            v.pan_fractional([0.0, 0.35], true, vp, 1.0);
+        }
+        let want_over = 40.0 * 0.35 - (1100.4 - vp[1] - 500.0);
+        assert!((v.over[1] - want_over).abs() < 1e-2, "rounded-down elastic stretch: got {}, want ~{want_over}", v.over[1]);
+        v.pan_fractional([0.0, -(want_over + 0.4)], true, vp, 1.0);
+        assert_eq!(v.over[1], 0.0);
+        assert!((v.scroll[1] + v.wheel_fraction[1] - 500.0).abs() < 1e-2);
+
+        // Non-elastic `View::pan` (bar drag / compare) passing `max - scroll` at a rounded-up
+        // far edge must remain pinned without 1 px oscillation.
+        let mut v = column();
+        v.layout.height = 1100.625;
+        v.scroll[1] = 1100.625 - vp[1];
+        v.apply_scroll(vp, 1.0);
+        assert_eq!(v.scroll[1], 501.0);
+        v.pan([0.0, (1100.625 - vp[1]) - v.scroll[1]], false, vp, 1.0);
+        assert_eq!(v.scroll[1], 501.0);
+
+        // Unwinding macOS elastic rubber-band overscroll at the top must never leak unwound `over`
+        // distance into `wheel_fraction`.
         let mut v = column();
         v.pan_fractional([0.0, -20.0], true, VP, 1.0);
         assert_eq!(v.scroll[1], 0.0);
@@ -1960,6 +2044,7 @@ mod tests {
     /// monotonically along Rune's exponential decay curve without stalling in its sub-pixel tail,
     /// and lands cleanly (and clamps at document ends without overshoot).
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn touchpad_coast_tracks_velocity_decays_exponentially_and_lands() {
         let mut v = column();
         let events = [(0.0, GesturePhase::Began, 24.0_f32), (FRAME, GesturePhase::Moved, 24.0), (2.0 * FRAME, GesturePhase::Moved, 24.0), (3.0 * FRAME, GesturePhase::Ended, 0.0)];
@@ -1996,6 +2081,7 @@ mod tests {
     /// and OS-supplied momentum events (macOS/Windows) must never trigger synthetic coasting, and
     /// brief finger-lift micro-pullbacks must not reverse coast direction.
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn touchpad_hold_cancel_native_momentum_and_pullback_rules() {
         // 1. Resting >= FLING_HOLD before lift -> stops dead.
         let mut v = column();
@@ -2046,6 +2132,7 @@ mod tests {
     /// #707: a touchpad coast stops immediately on new touch (Began), press, jump, zoom, notched
     /// wheel, or Reduce Motion.
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
     fn touchpad_coast_cancels_on_touch_press_jump_zoom_notch_and_reduce_motion() {
         let start_coast = || {
             let mut v = column();

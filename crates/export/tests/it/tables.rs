@@ -34,6 +34,19 @@ fn page_pdf(content: &str) -> Vec<u8> {
     ])
 }
 
+fn two_pages(first: &str, second: &str) -> Vec<u8> {
+    let stream = |c: &str| format!("<< /Length {} >>\nstream\n{c}endstream", c.len());
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 7 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".into(),
+        stream(first),
+        stream(second),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ])
+}
+
 fn text_at_size(out: &mut String, size: f32, x: f32, y: f32, s: &str) {
     let escaped = s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
     *out += &format!("BT /F1 {size} Tf {x} {y} Td ({escaped}) Tj ET\n");
@@ -574,15 +587,7 @@ fn vertical_divider_separates_independent_stream_tables() {
     let _ = std::fs::remove_file(path);
 
     // The right table must not continue into the left one on the next page.
-    let page = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>";
-    let bytes = pdf(&[
-        "<< /Type /Catalog /Pages 2 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> >>".into(),
-        page.into(),
-        page.into(),
-        format!("<< /Length {} >>\nstream\n{c}endstream", c.len()),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-    ]);
+    let bytes = two_pages(&c, &c);
     let (doc, path) = open_temp("parallel", &bytes);
     for tables in [Tables::Auto, Tables::Stream] {
         let opts = Options { tables, ..Default::default() };
@@ -602,6 +607,85 @@ fn vertical_divider_separates_independent_stream_tables() {
         assert!(zip.by_name("xl/worksheets/sheet4.xml").is_ok());
     }
     let _ = std::fs::remove_file(path);
+}
+
+#[cfg(feature = "xlsx")]
+#[test]
+fn excel_keeps_distinct_sections_apart_across_pages() {
+    let sheet_rows = |tag: &str, bytes: &[u8]| -> Vec<usize> {
+        let (doc, path) = open_temp(tag, bytes);
+        let opts = Options { format: Format::Xlsx, ..Default::default() };
+        let mut buf = Vec::new();
+        export(&doc, &[0, 1], &opts, None, &CancelToken::new(), &mut buf).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
+        let mut counts = Vec::new();
+        for i in 1.. {
+            let Ok(mut sheet) = zip.by_name(&format!("xl/worksheets/sheet{i}.xml")) else { break };
+            let mut xml = String::new();
+            std::io::Read::read_to_string(&mut sheet, &mut xml).unwrap();
+            counts.push(xml.matches("<row ").count());
+        }
+        let _ = std::fs::remove_file(path);
+        counts
+    };
+
+    let mut first = String::new();
+    row3(&mut first, 740.0, "Added", "Category", "Share");
+    row3(&mut first, 710.0, "Alpha", "Retail", "12%");
+    row3(&mut first, 680.0, "Beta", "Energy", "8%");
+    for (top, expected) in [
+        (("Reduced", "Category", "Share"), vec![3, 3]),
+        (("Added", "Category", "Share"), vec![5]),
+        (("Added (continued)", "Category", "Share"), vec![5]),
+        (("Gamma", "Energy", "7%"), vec![6]),
+        (("Gamma", "Energy", "Pending"), vec![6]),
+    ] {
+        let mut second = String::new();
+        row3(&mut second, 740.0, top.0, top.1, top.2);
+        row3(&mut second, 710.0, "Delta", "Retail", "6%");
+        row3(&mut second, 680.0, "Epsilon", "Energy", "4%");
+        assert_eq!(sheet_rows("sections", &two_pages(&first, &second)), expected, "{top:?}");
+    }
+
+    // A 2-column continuation whose second cell happens to match the column heading stays joined.
+    let mut two_a = String::new();
+    for (y, a, b) in [(740.0, "Option", "Default"), (710.0, "Color", "Auto"), (680.0, "Margin", "Narrow")] {
+        text_at(&mut two_a, 40.0, y, a);
+        text_at(&mut two_a, 240.0, y, b);
+    }
+    let mut two_b = String::new();
+    for (y, a, b) in [(740.0, "Theme", "Default"), (710.0, "Layout", "Compact"), (680.0, "Border", "None")] {
+        text_at(&mut two_b, 40.0, y, a);
+        text_at(&mut two_b, 240.0, y, b);
+    }
+    assert_eq!(sheet_rows("sections-2col", &two_pages(&two_a, &two_b)), vec![6]);
+
+    // A headerless 3-column continuation whose trailing values repeat in body rows stays joined.
+    let mut body_a = String::new();
+    row3(&mut body_a, 740.0, "Alice", "Retail", "Active");
+    row3(&mut body_a, 710.0, "Bob", "Retail", "Active");
+    row3(&mut body_a, 680.0, "Carol", "Energy", "Pending");
+    let mut body_b = String::new();
+    row3(&mut body_b, 740.0, "Dave", "Retail", "Active");
+    row3(&mut body_b, 710.0, "Eve", "Energy", "Pending");
+    row3(&mut body_b, 680.0, "Frank", "Retail", "Active");
+    assert_eq!(sheet_rows("sections-body", &two_pages(&body_a, &body_b)), vec![6]);
+
+    // A heading matching an earlier table on the preceding page starts a new section even when the
+    // last table on that page had different column labels.
+    let mut stacked = String::new();
+    row3(&mut stacked, 740.0, "Added", "Category", "Share");
+    row3(&mut stacked, 710.0, "Alpha", "Retail", "12%");
+    row3(&mut stacked, 680.0, "Beta", "Energy", "8%");
+    text_at(&mut stacked, 40.0, 620.0, "Regional overview for the quarter.");
+    row3(&mut stacked, 560.0, "Summary", "Region", "Total");
+    row3(&mut stacked, 530.0, "North", "West", "40%");
+    row3(&mut stacked, 500.0, "South", "East", "60%");
+    let mut repeat_earlier = String::new();
+    row3(&mut repeat_earlier, 740.0, "Added", "Category", "Share");
+    row3(&mut repeat_earlier, 710.0, "Delta", "Retail", "6%");
+    row3(&mut repeat_earlier, 680.0, "Epsilon", "Energy", "4%");
+    assert_eq!(sheet_rows("sections-earlier", &two_pages(&stacked, &repeat_earlier)), vec![3, 3, 3]);
 }
 
 #[test]
