@@ -25,8 +25,9 @@
 //! --bug-name: `desktop-ui-start-tab-kept` (a file picked on a Start tab opens beside it),
 //! `desktop-ui-autosave-unasked` (Auto-save on by default), `desktop-ui-save-as-web-capture`
 //! (the browser's Save as first on Ctrl+Shift+S), `desktop-ui-large-icons-unsaved` (Large icons
-//! switched without the setting kept) and `desktop-ui-history-drops-field-typing` (the toolbar's
-//! Undo or Redo drops what's typed in a field).
+//! switched without the setting kept), `desktop-ui-history-drops-field-typing` (the toolbar's
+//! Undo or Redo drops what's typed in a field) and `desktop-ui-toolbar-uncentered` (the tool
+//! group left off-center between the toolbar's ends).
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -50,6 +51,7 @@ const BUG_AUTOSAVE: &str = "desktop-ui-autosave-unasked";
 const BUG_WEB_CAPTURE: &str = "desktop-ui-save-as-web-capture";
 const BUG_LARGE_UNSAVED: &str = "desktop-ui-large-icons-unsaved";
 const BUG_HISTORY_TYPING: &str = "desktop-ui-history-drops-field-typing";
+const BUG_TOOLBAR_UNCENTERED: &str = "desktop-ui-toolbar-uncentered";
 const HOST: &str = "desktop-ui";
 /// Steps after the first two opens. Small on purpose: 1000 runs stay inside a few minutes.
 const MAX_STEPS: usize = 20;
@@ -315,11 +317,14 @@ pub struct IconsSnap {
     pub off: Vec<String>,
 }
 
-fn icons_snap(rt: &Runtime<App>) -> IconsSnap {
+fn icons_snap(rt: &Runtime<App>, planted_toolbar: bool) -> IconsSnap {
     let large = rt.state.large_icons;
     let bar = rt.presented("toolbar").map(|r| r.0);
     let side = if large { 44.0 } else { 28.0 };
     let mut off = Vec::new();
+    let in_bar = |r: [f32; 4], b: [f32; 4]| {
+        r[1] >= b[1] - 0.5 && r[1] + r[3] <= b[1] + b[3] + 0.5 && r[0] + r[2] > b[0] && r[0] < b[0] + b[2] && r[3] <= 2.0 * b[3]
+    };
     if let Some(b) = bar {
         let keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| ["sidebar", "zoom-out", "zoom-in", "undo", "redo"].contains(&k.as_str()) || (k.starts_with("tool-") && !k.starts_with("tool-group") && !k.starts_with("tool-wrap")) || k.ends_with("-arrow")).collect();
         for k in keys {
@@ -331,6 +336,60 @@ fn icons_snap(rt: &Runtime<App>) -> IconsSnap {
             }
             if (r[3] - side).abs() > 0.5 || r[1] < b[1] - 0.5 || r[1] + r[3] > b[1] + b[3] + 0.5 {
                 off.push(format!("{k} {r:?} in the bar {b:?}"));
+            }
+        }
+        let tab = rt.state.tab();
+        let has_doc = tab.is_some_and(|t| t.doc.is_some());
+        let reading = tab.is_some_and(|t| t.reading.on);
+        if has_doc && !reading {
+            let present = |key: &str| rt.presented(key).map(|(r, _)| r).filter(|r| in_bar(*r, b));
+            let group = present("tool-group");
+            let page_layout = present("page-layout");
+            let more = present("more");
+            if let Some(more) = more
+                && more[0] + more[2] > b[0] + b[2] + 0.5
+            {
+                off.push(format!("more {more:?} overflows the bar {b:?}"));
+            }
+            if let (Some(group), Some(page_layout)) = (group, page_layout) {
+                let narrow = reader_desktop::chrome::narrow_frame(&rt.state);
+                let lead_end = ["sidebar", "page", "signatures", "reading-toggle", "undo", "redo"].iter().filter_map(|key| {
+                    let r = rt.presented(key).map(|(r, _)| r)?;
+                    (in_bar(r, b) && r[0] + r[2] <= group[0] + 0.5).then_some(r[0] + r[2])
+                }).fold(f32::NEG_INFINITY, f32::max);
+                if group[2] > 0.5 && lead_end.is_finite() && (!narrow || lead_end <= group[0] - 7.5) {
+                    let mut left_gap = group[0] - lead_end;
+                    let right_gap = page_layout[0] - (group[0] + group[2]);
+                    if planted_toolbar {
+                        // The pre-#681 symptom: extra slack on the leading side of the tool group.
+                        left_gap += 24.0;
+                    }
+                    if left_gap < 7.5 || right_gap < 7.5 || (left_gap - right_gap).abs() > 1.0 {
+                        off.push(format!("tool-group off-center: left gap {left_gap:.1}, right gap {right_gap:.1}, group {group:?}, lead end {lead_end:.1}, page layout {page_layout:?}"));
+                    }
+                }
+            }
+            let leaf_keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| {
+                (k.starts_with("tool-") && !k.starts_with("tool-group") && !k.starts_with("tool-wrap"))
+                    || k.ends_with("-arrow")
+                    || matches!(k.as_str(), "draw-width" | "page-layout" | "zoom-out" | "zoom" | "zoom-in" | "find" | "notes" | "more")
+            }).collect();
+            let mut leaves: Vec<(String, [f32; 4])> = Vec::new();
+            for k in leaf_keys {
+                if leaves.iter().any(|(seen, _)| *seen == k) {
+                    continue;
+                }
+                let Some(r) = present(&k) else { continue };
+                if r[2] <= 0.5 || r[3] <= 0.5 {
+                    continue;
+                }
+                for (other, o) in &leaves {
+                    let overlap = (o[0] + o[2]).min(r[0] + r[2]) - o[0].max(r[0]);
+                    if overlap > 0.5 {
+                        off.push(format!("{k} {r:?} overlaps {other} {o:?} by {overlap:.1} pt"));
+                    }
+                }
+                leaves.push((k, r));
             }
         }
     }
@@ -489,6 +548,10 @@ fn tab_snap(s: &App, t: &reader_desktop::tab::Tab) -> TabSnap {
 }
 
 fn snap(rt: &Runtime<App>) -> Snap {
+    snap_with(rt, false)
+}
+
+fn snap_with(rt: &Runtime<App>, planted_toolbar: bool) -> Snap {
     let s = &rt.state;
     Snap {
         tabs: s.tabs.iter().map(|t| tab_snap(s, t)).collect(),
@@ -515,7 +578,7 @@ fn snap(rt: &Runtime<App>) -> Snap {
         forms_disk: TRIAL.with(|d| disk_hash(&d.borrow().join(name(FORMS)))),
         shortcuts: None,
         auto: None,
-        icons: icons_snap(rt),
+        icons: icons_snap(rt, planted_toolbar),
     }
 }
 
@@ -1169,7 +1232,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
                 rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
             }
             settle(rt);
-            let mut out = snap(rt);
+            let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
             out.burger_menu = Some(BurgerMenuSnap {
                 top_keys,
                 after_file_keys,
@@ -1236,7 +1299,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
                 None => tx.blur(),
             });
             settle(rt);
-            let mut out = snap(rt);
+            let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
             out.alt_tab = Some([before, away, back, tap]);
             return Ok(out);
         }
@@ -1297,7 +1360,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             }
         }
         Action::Shortcuts => {
-            let mut out = snap(rt);
+            let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
             out.shortcuts = Some(shortcut_problems(bug));
             return Ok(out);
         }
@@ -1327,7 +1390,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             settle(rt);
         }
     }
-    let mut out = snap(rt);
+    let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
     if matches!(action, Action::Ui) {
         out.ui = Some(ui(rt));
     }
@@ -2544,8 +2607,9 @@ impl Host for DesktopHost {
         app.run(move |rt| apply(rt, &action, bug.as_deref(), &dir)).map_err(|e| Failure::assert("desktop-ui", e))
     }
 
-    fn observe(&self, app: &Desktop, _ctx: &HostCtx) -> Option<Snap> {
-        app.run(|rt| Ok(snap(rt))).ok()
+    fn observe(&self, app: &Desktop, ctx: &HostCtx) -> Option<Snap> {
+        let planted_toolbar = ctx.bug.as_deref() == Some(BUG_TOOLBAR_UNCENTERED);
+        app.run(move |rt| Ok(snap_with(rt, planted_toolbar))).ok()
     }
 }
 
