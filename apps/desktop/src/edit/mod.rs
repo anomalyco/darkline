@@ -894,6 +894,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
             }
         }
         s.ocr.carry(o, n, &ocr_pairs);
+        crate::link_preview::forget_doc(s, o);
         s.prefetch.forget(o);
         s.prefetched.retain(|(d, _)| *d != o);
     }
@@ -1448,6 +1449,7 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
             }
         }
         s.ocr.carry(o, nid, &pairs);
+        crate::link_preview::forget_doc(s, o);
         s.prefetch.forget(o);
         s.prefetched.retain(|(d, _)| *d != o);
     }

@@ -353,6 +353,8 @@ pub struct App {
     pub gotor_notice: Option<(String, Option<crate::nav::PendingGoToR>)>,
     /// SyncTeX Settings editor fields and inverse-search notice state.
     pub synctex: crate::synctex::State,
+    /// Hover preview card for internal PDF links (`link_preview.rs`).
+    pub link_preview: crate::link_preview::State,
 }
 
 /// How many recent files the empty window lists.
@@ -519,6 +521,7 @@ pub fn init_with(headless: bool) -> App {
         pending_gotor_pick_dest: None,
         gotor_notice: None,
         synctex: Default::default(),
+        link_preview: Default::default(),
         gpu: crate::gpu::Scenes::new(std::env::var_os(brand::env_var("TRACE")).is_some()),
         recent: Vec::new(),
         recents: Default::default(),
@@ -815,6 +818,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::updater::view::poll(s, tx);
     changed |= crate::agents::poll(s, tx);
     changed |= crate::synctex::poll(s, tx);
+    changed |= crate::link_preview::poll(s);
     changed |= crate::reading::poll(s, tx);
     changed |= crate::reading::images::poll(s, tx);
     changed |= crate::media::poll(s, tx);
@@ -974,6 +978,7 @@ impl App {
         if !text_changed && !scale_changed {
             return false;
         }
+        crate::link_preview::dismiss(self);
         self.text_scale = new_k;
         if tx_scale > 0.0 {
             self.scale = tx_scale;
@@ -1038,6 +1043,7 @@ impl App {
         let theme = PageTheme::from_dark(dark);
         tab.page_theme_override = (theme != default).then_some(theme);
         if tab.apply_page_theme(default) {
+            crate::link_preview::dismiss(self);
             tiles::handoff(self);
         }
     }
@@ -1053,6 +1059,7 @@ impl App {
             }
         }
         if changed {
+            crate::link_preview::dismiss(self);
             tiles::jumped(self);
         }
     }
@@ -1109,6 +1116,7 @@ impl App {
     /// files, Open…, a drop) the file takes that tab, in its place and group; one already open
     /// comes forward and the Start tab goes.
     pub fn open_path(&mut self, path: PathBuf) {
+        crate::link_preview::dismiss(self);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let start = self.tab().filter(|t| t.start && !crate::split::choosing(self)).map(|t| t.id);
         if let Some(i) = self.tabs.iter().position(|t| !t.start && t.path == path) {
@@ -1287,6 +1295,9 @@ impl App {
                 let sizes = Arc::new(doc.page_sizes_quick(&anchor).0);
                 // A document opened again in its tab (reloaded, repaired): the old one's clips stop.
                 crate::media::replaced(&mut self.media, tab.doc.as_ref(), &doc);
+                if let Some(old_id) = tab.doc.as_ref().map(|d| d.id()) {
+                    self.link_preview.forget_doc(old_id);
+                }
                 tab.doc = Some(doc);
                 // A document left in reading mode reopens in it (reading::poll, once it's shown).
                 tab.reading.resume = !tab.reading.on && self.reading_docs.contains(&tab.path);
@@ -1376,6 +1387,7 @@ impl App {
         if self.viewport[0] <= 0.0 {
             return;
         }
+        crate::link_preview::dismiss(self);
         self.refit_views();
         // The pages' shown tiles stay: the zoom left behind stays under the new one until a page's
         // new tiles have all landed (`tiles::sync`). Letting go of them here left the pages on
@@ -1444,6 +1456,7 @@ impl App {
 
     pub fn activate(&mut self, i: usize) {
         if i < self.tabs.len() && i != self.active {
+            crate::link_preview::dismiss(self);
             // One of the split's tabs: the split, with its pane focused.
             self.prev_tab = self.tabs.get(self.active).map(|t| t.id);
             if crate::split::activated(self, i) {
@@ -1519,6 +1532,7 @@ impl App {
                 gpu.forget(doc.id());
             }
             let id = doc.id();
+            crate::link_preview::forget_doc(self, id);
             self.prefetch.forget(id);
             self.prefetched.retain(|(d, _)| *d != id);
         }
@@ -1803,8 +1817,9 @@ impl App {
 
     /// After a scroll: the overlay scroll bars show, and the view follows the pages in view.
     fn panned(&mut self) -> bool {
+        let preview_dismissed = crate::link_preview::dismiss(self);
         let (viewport, scale) = (self.viewport, self.scale);
-        let Some(tab) = self.tab_mut() else { return false };
+        let Some(tab) = self.tab_mut() else { return preview_dismissed };
         tab.view.show_bars();
         let changed = tiles::vis_key(&tab.view, viewport, scale) != tab.view.vis;
         // Split and synced: the other pane follows.
@@ -1814,11 +1829,12 @@ impl App {
             tiles::sync(self);
             true
         } else {
-            false
+            preview_dismissed
         }
     }
 
     pub fn set_zoom(&mut self, zoom: f32, anchor: Option<[f32; 2]>) {
+        crate::link_preview::dismiss(self);
         let (viewport, scale) = (self.viewport, self.scale);
         // A set zoom is a column's (or a spread's): the grid's is its own.
         if crate::arrange::grid(self) {
@@ -1863,6 +1879,7 @@ impl App {
     }
 
     pub fn fit(&mut self, fit: Fit) {
+        crate::link_preview::dismiss(self);
         let (viewport, scale) = (self.viewport, self.scale);
         if crate::arrange::grid(self) {
             crate::arrange::leave_grid(self);
@@ -1887,6 +1904,7 @@ impl App {
 
     /// A pinch step about `p` (view points): only the live camera moves.
     pub fn pinch(&mut self, delta: f32, p: [f32; 2]) {
+        crate::link_preview::dismiss(self);
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return };
         if tab.view.layout.is_empty() {
@@ -1922,6 +1940,7 @@ impl App {
 
     /// The pinch ended: lay out at the new zoom, keeping what's under the fingers.
     pub fn commit_pinch(&mut self) {
+        crate::link_preview::dismiss(self);
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return };
         let anchor = tab.view.pinch_at.take().map_or([viewport[0] * 0.5, viewport[1] * 0.5], |(_, p)| p);
@@ -1951,6 +1970,7 @@ impl App {
     }
 
     pub fn go_to_page(&mut self, page: usize, top: Option<f32>) {
+        crate::link_preview::dismiss(self);
         self.goto_open = false;
         let (viewport, scale) = (self.viewport, self.scale);
         if let Some(tab) = self.tab_mut() {
