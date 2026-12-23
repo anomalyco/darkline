@@ -3,13 +3,17 @@
 //! instead of their union's. A pixel half covered by thousands of copies of one shape is half
 //! covered.
 
-use reader_core::{CancelToken, Document, RenderRequest};
+use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
 
 fn pdf(content: &str) -> Vec<u8> {
+    pdf_page(content, 40, 20)
+}
+
+fn pdf_page(content: &str, width: u32, height: u32) -> Vec<u8> {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Contents 4 0 R >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 4 0 R >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -43,4 +47,90 @@ fn overlapping_parts_cover_their_union() {
     let doc = Document::from_bytes(pdf(&format!("0 g {copies}f*")), None).unwrap();
     let page = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
     assert_eq!(page.data[(10 * page.width + 10) as usize * 4], 255);
+}
+
+fn render(content: &str, threads: u16) -> Bitmap {
+    let doc = Document::from_bytes(pdf(content), None).unwrap();
+    doc.render(&RenderRequest::page(0, 1.0).threads(threads), &CancelToken::new()).unwrap()
+}
+
+fn px(page: &Bitmap, x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * page.width + x) * 4) as usize;
+    [page.data[i], page.data[i + 1], page.data[i + 2]]
+}
+
+#[test]
+fn large_clip_and_fill_preserves_clip() {
+    let rects = "5 2 10 16 re ".repeat(4096);
+    let page = render(&format!("0 g {rects}W f 1 0 0 rg 0 0 40 20 re f"), 0);
+    assert_eq!(px(&page, 10, 10), [255, 0, 0]);
+    assert_eq!(px(&page, 2, 10), [255, 255, 255]);
+    assert_eq!(px(&page, 30, 10), [255, 255, 255]);
+
+    let rects = "5 2 10 16 re ".repeat(4097);
+    let page = render(&format!("0 g {rects}W* f* 1 0 0 rg 0 0 40 20 re f"), 0);
+    assert_eq!(px(&page, 10, 10), [255, 0, 0]);
+    assert_eq!(px(&page, 2, 10), [255, 255, 255]);
+    assert_eq!(px(&page, 30, 10), [255, 255, 255]);
+}
+
+#[test]
+fn large_fill_and_stroke_preserves_path_for_stroke() {
+    let rects = "10 5 10 10 re ".repeat(4096);
+    let page = render(&format!("0 g 0 1 0 RG 4 w {rects}B"), 0);
+    assert_eq!(px(&page, 15, 10), [0, 0, 0]);
+    assert_eq!(px(&page, 9, 10), [0, 255, 0]);
+    assert_eq!(px(&page, 21, 10), [0, 255, 0]);
+}
+
+#[test]
+fn large_plain_fill_resets_path_state_for_next_draw() {
+    let rects = "2 2 18 16 re ".repeat(4096);
+    let page = render(
+        &format!("0 g {rects}f 20 2 l f 0 0 1 rg 28 5 6 10 re f"),
+        0,
+    );
+    assert_eq!(px(&page, 10, 10), [0, 0, 0]);
+    assert_eq!(px(&page, 24, 10), [255, 255, 255]);
+    assert_eq!(px(&page, 30, 10), [0, 0, 255]);
+}
+
+#[test]
+fn dense_fill_multithreaded_matches_single_threaded() {
+    // 32x512 page: 1024 subscanlines. Each of 2100 triangles has two edges spanning
+    // y = 0..512, so 2100 * 2 * 1024 = 4,300,800 > 1 << 22 crossings, and 8400 path
+    // elements exceed EXACT_ELEMENTS, so .threads(4) runs multi-threaded paint_exact.
+    let mut path = String::new();
+    for i in 0..2100 {
+        let a = 1.0 + (i % 29) as f64;
+        let b = 1.0 + ((i + 1) % 29) as f64;
+        let c = 1.0 + ((i * 7 + 3) % 29) as f64;
+        path.push_str(&format!("{a} 0 m {b} 0 l {c} 512 l h "));
+    }
+    for paint in ["f", "f*"] {
+        let content = format!("0 g {path}{paint}");
+        let page = |threads: u16| {
+            let doc = Document::from_bytes(pdf_page(&content, 32, 512), None).unwrap();
+            doc.render(&RenderRequest::page(0, 1.0).threads(threads), &CancelToken::new()).unwrap()
+        };
+        let single = page(1);
+        let multi = page(4);
+        assert_eq!((single.width, single.height), (32, 512));
+        assert!(single.data.iter().any(|&v| v < 255), "dense fill rendered blank");
+        assert_eq!(single.data, multi.data);
+    }
+}
+
+#[test]
+fn large_zero_crossing_fill_is_blank() {
+    let mut path = String::new();
+    for i in 0..4096 {
+        match i % 3 {
+            0 => path.push_str("5 10 m 25 10 l h "),             // horizontal
+            1 => path.push_str("-100 -100 m -50 -50 l h "),      // out of bounds
+            _ => path.push_str("5 5 m 25 5 l h "),               // zero height
+        }
+    }
+    let page = render(&format!("0 g {path}f"), 0);
+    assert!(page.data.iter().all(|&v| v == 255), "zero-crossing fill was not blank");
 }

@@ -491,6 +491,34 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         self.knock_out(|r| Self::draw_path(r, path, props.clone(), draw_mode));
     }
 
+    fn draw_path_owned(&mut self, path: BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        let path = if let Some(batch) = &self.batch {
+            let result = batch.borrow_mut().path_owned(path, &props, draw_mode, self);
+            match result {
+                Ok(()) => return,
+                Err(path) => {
+                    self.finish_batch();
+                    path
+                }
+            }
+        } else {
+            path
+        };
+        self.charge_path(&path, &props, draw_mode);
+        if self.join_strokes(&path, &props, draw_mode) {
+            return;
+        }
+        self.touch();
+        if self.knocks_out() {
+            // Knockout draws the path twice (shape then paint), so keep it borrowed.
+            self.knock_out(|r| Self::draw_path(r, &path, props.clone(), draw_mode));
+        } else if let DrawMode::Fill(f) = draw_mode {
+            Self::fill_path_owned(self, path, props, *f);
+        } else {
+            Self::draw_path(self, &path, props, draw_mode);
+        }
+    }
+
     fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
         self.touch();
         if let Some(batch) = &self.batch {

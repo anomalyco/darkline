@@ -4,13 +4,67 @@ use crate::util::{BezPathExt, Float32Ext, x_y_advances};
 use crate::{DrawMode, FillRule, StrokeProps};
 use kurbo::{BezPath, Cap, Join, PathEl};
 
+const DRAIN_PATH_ELEMENTS: usize = 4096;
+
 pub(crate) fn fill_path<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
     fill_rule: FillRule,
 ) {
+    if context.clip_mut().is_none() && context.path().elements().len() >= DRAIN_PATH_ELEMENTS {
+        let path = std::mem::take(context.path_mut());
+        fill_path_owned(context, device, fill_rule, path);
+        return;
+    }
+
     fill_path_impl(context, device, fill_rule, None);
     end_path(context, device);
+}
+
+fn fill_path_owned<'a>(
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+    fill_rule: FillRule,
+    path: BezPath,
+) {
+    if !context.ocg_state.is_visible() {
+        return;
+    }
+
+    let props = context.draw_props(false);
+    let bbox = path.fast_bounding_box();
+    let (x_advance, y_advance) = x_y_advances(&props.transform);
+    match (
+        ((bbox.width() * x_advance.length()) as f32).is_nearly_zero(),
+        ((bbox.height() * y_advance.length()) as f32).is_nearly_zero(),
+    ) {
+        (false, false) => {
+            let draw_mode = DrawMode::Fill(fill_rule);
+            if let Some(rect) = path_as_rect(&path) {
+                drop(path);
+                device.draw_rect(&rect, props, &draw_mode);
+            } else {
+                device.draw_path_owned(path, props, &draw_mode);
+            }
+        }
+        _ => {
+            drop(path);
+
+            let mut path = BezPath::new();
+            path.move_to((bbox.x0, bbox.y0));
+            path.line_to((bbox.x1, bbox.y1));
+
+            let scale = x_advance.length().max(y_advance.length()) as f32;
+            let stroke_props = StrokeProps {
+                line_width: if scale > 0.0 { 1.0 / scale } else { 0.001 },
+                line_join: Join::Bevel,
+                line_cap: Cap::Butt,
+                ..Default::default()
+            };
+
+            device.draw_path(&path, props, &DrawMode::Stroke(stroke_props));
+        }
+    }
 }
 
 pub(crate) fn stroke_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
@@ -37,6 +91,10 @@ pub(crate) fn end_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'
     }
 
     context.path_mut().truncate(0);
+    let elements = std::mem::take(context.path_mut()).into_elements();
+    if elements.capacity() < DRAIN_PATH_ELEMENTS {
+        *context.path_mut() = BezPath::from_vec(elements);
+    }
 }
 
 pub(crate) fn close_path(context: &mut Context<'_>) {
