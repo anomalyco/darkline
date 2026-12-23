@@ -22,6 +22,8 @@ const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 /// How long a running copy has to close when asked.
 const GRACE: Duration = Duration::from_secs(10);
+/// How long an update waits for the previous app process to exit.
+const WAIT_PID_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The app's exe in the install folder (`<lower>-desktop.exe`, as releases name it).
 pub fn app_exe() -> String {
@@ -32,6 +34,15 @@ pub struct Args {
     pub silent: bool,
     pub uninstall: bool,
     pub dir: Option<PathBuf>,
+    pub log: Option<PathBuf>,
+    pub wait_pid: Option<u32>,
+    pub relaunch: bool,
+    pub notify_error: bool,
+    pub language: Option<String>,
+    pub snap: Option<PathBuf>,
+    pub state: String,
+    pub dark: bool,
+    pub scale: f32,
 }
 
 static LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -45,29 +56,15 @@ pub fn log(line: &str) {
 }
 
 pub fn main() -> i32 {
-    let mut args = Args { silent: false, uninstall: false, dir: None };
-    let mut log_file = None;
-    let (mut snap, mut state, mut dark, mut scale) = (None, String::from("idle"), false, 1.0f32);
-    let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--silent" | "/S" => args.silent = true,
-            "--uninstall" => args.uninstall = true,
-            "--dir" => args.dir = it.next().map(PathBuf::from),
-            "--log" => log_file = it.next().map(PathBuf::from),
-            "--snap" => snap = it.next().map(PathBuf::from),
-            "--state" => state = it.next().unwrap_or_default(),
-            "--dark" => dark = true,
-            "--scale" => scale = it.next().and_then(|s| s.parse().ok()).filter(|s: &f32| (0.5..=4.0).contains(s)).unwrap_or(1.0),
-            _ => {}
-        }
-    }
-    let _ = LOG.set(log_file);
-    // READER_LANGUAGE=de chooses the language, as for the app (captures and checks).
+    let args = parse_args(std::env::args().skip(1));
+    let _ = LOG.set(args.log.clone());
+    // READER_LANGUAGE=de chooses the language, as for the app (captures and checks); the
+    // updater's --language comes next, then the system's languages.
     let forced = std::env::var("READER_LANGUAGE").ok().and_then(|tag| reader_i18n::Language::from_tag(&tag));
-    forced.unwrap_or_else(|| reader_i18n::pick(reader_i18n::system_languages().iter().map(String::as_str))).set();
-    if let Some(png) = snap {
-        return match crate::window::snap(&png, &state, dark, scale) {
+    let chosen = forced.or_else(|| args.language.as_deref().and_then(reader_i18n::Language::from_tag));
+    chosen.unwrap_or_else(|| reader_i18n::pick(reader_i18n::system_languages().iter().map(String::as_str))).set();
+    if let Some(png) = args.snap.as_deref() {
+        return match crate::window::snap(png, &args.state, args.dark, args.scale) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{e}");
@@ -77,22 +74,91 @@ pub fn main() -> i32 {
     }
     let Some(root) = args.dir.clone().or_else(default_root) else {
         log("no folder to install in");
+        if args.silent && args.notify_error {
+            show_error(&Failure::Install("no folder to install in".into()).message());
+        }
         return 1;
     };
     if !args.silent {
         return crate::window::run(&root, args.uninstall);
+    }
+    if let Some(pid) = args.wait_pid {
+        let t = Instant::now();
+        if !crate::running::wait_pid(pid, &root.join(app_exe()), WAIT_PID_TIMEOUT) {
+            let msg = Failure::StillRunning.message();
+            log(&msg);
+            if args.notify_error {
+                show_error(&msg);
+            }
+            return 1;
+        }
+        log(&format!("waited for pid {pid} in {} ms", t.elapsed().as_millis()));
     }
     let r = if args.uninstall { uninstall(&root, &|_| {}) } else { install(&root, &|_| {}) };
     if args.uninstall && r.is_ok() {
         remove_later(&root);
     }
     match r {
-        Ok(()) => 0,
+        Ok(()) => {
+            if !args.uninstall && args.relaunch {
+                launch(&root);
+            }
+            0
+        }
         Err(e) => {
-            log(&e.message());
+            let msg = e.message();
+            log(&msg);
+            if args.notify_error {
+                show_error(&msg);
+            }
             1
         }
     }
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Args {
+    let mut parsed = Args {
+        silent: false,
+        uninstall: false,
+        dir: None,
+        log: None,
+        wait_pid: None,
+        relaunch: false,
+        notify_error: false,
+        language: None,
+        snap: None,
+        state: String::from("idle"),
+        dark: false,
+        scale: 1.0,
+    };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--silent" | "/S" => parsed.silent = true,
+            "--uninstall" => parsed.uninstall = true,
+            "--dir" => parsed.dir = it.next().map(PathBuf::from),
+            "--log" => parsed.log = it.next().map(PathBuf::from),
+            "--wait-pid" => parsed.wait_pid = it.next().and_then(|s| s.parse::<u32>().ok()).filter(|&p| p != 0),
+            "--relaunch" => parsed.relaunch = true,
+            "--notify-error" => parsed.notify_error = true,
+            "--language" => parsed.language = it.next().filter(|s| !s.is_empty()),
+            "--snap" => parsed.snap = it.next().map(PathBuf::from),
+            "--state" => parsed.state = it.next().unwrap_or_default(),
+            "--dark" => parsed.dark = true,
+            "--scale" => parsed.scale = it.next().and_then(|s| s.parse().ok()).filter(|s: &f32| (0.5..=4.0).contains(s)).unwrap_or(1.0),
+            _ => {}
+        }
+    }
+    parsed
+}
+
+/// Shows a failure in a native error box for --notify-error in silent runs.
+#[allow(unsafe_code)]
+fn show_error(message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+    use windows::core::HSTRING;
+    // SAFETY: both strings live through the call and a null owner window is allowed.
+    let _ = unsafe { MessageBoxW(None, &HSTRING::from(message), &HSTRING::from(t::setup_title(NAME)), MB_ICONERROR) };
 }
 
 /// `%LOCALAPPDATA%\Programs\<Name>`: per user, where Windows puts programs installed for one user.
@@ -431,7 +497,7 @@ pub fn launch(root: &Path) {
         .map(PathBuf::from)
         .or_else(|| crate::register::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile, false))
         .unwrap_or_else(|| root.to_path_buf());
-    match Command::new(&exe).current_dir(home).env_remove("__COMPAT_LAYER").creation_flags(DETACHED_PROCESS).spawn() {
+    match Command::new(&exe).current_dir(home).env_remove("__COMPAT_LAYER").creation_flags(DETACHED_PROCESS).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         Ok(child) => log(&format!("started {} (pid {})", exe.display(), child.id())),
         Err(e) => log(&format!("couldn't start {}: {e}", exe.display())),
     }
@@ -475,5 +541,65 @@ mod tests {
         // Nothing available returns None.
         assert_eq!(resolve_local_app_data(None, || None, None), None);
         assert_eq!(resolve_local_app_data(Some(PathBuf::new()), || None, Some(PathBuf::new())), None);
+    }
+
+    #[test]
+    fn parse_args_handles_update_flags_and_defaults() {
+        let defaults = parse_args(std::iter::empty::<String>());
+        assert!(!defaults.silent);
+        assert!(!defaults.uninstall);
+        assert!(defaults.dir.is_none());
+        assert!(defaults.log.is_none());
+        assert!(defaults.wait_pid.is_none());
+        assert!(!defaults.relaunch);
+        assert!(!defaults.notify_error);
+        assert!(defaults.language.is_none());
+        assert!(defaults.snap.is_none());
+        assert_eq!(defaults.state, "idle");
+        assert!(!defaults.dark);
+        assert_eq!(defaults.scale, 1.0);
+
+        let flags = [
+            "--silent",
+            "--uninstall",
+            "--dir",
+            r"C:\Apps\Reader",
+            "--log",
+            r"C:\Temp\setup.log",
+            "--wait-pid",
+            "4321",
+            "--relaunch",
+            "--notify-error",
+            "--language",
+            "de",
+            "--snap",
+            r"C:\Temp\shot.png",
+            "--state",
+            "done",
+            "--dark",
+            "--scale",
+            "1.5",
+        ];
+        let parsed = parse_args(flags.map(String::from));
+        assert!(parsed.silent);
+        assert!(parsed.uninstall);
+        assert_eq!(parsed.dir.as_deref(), Some(Path::new(r"C:\Apps\Reader")));
+        assert_eq!(parsed.log.as_deref(), Some(Path::new(r"C:\Temp\setup.log")));
+        assert_eq!(parsed.wait_pid, Some(4321));
+        assert!(parsed.relaunch);
+        assert!(parsed.notify_error);
+        assert_eq!(parsed.language.as_deref(), Some("de"));
+        assert_eq!(parsed.snap.as_deref(), Some(Path::new(r"C:\Temp\shot.png")));
+        assert_eq!(parsed.state, "done");
+        assert!(parsed.dark);
+        assert_eq!(parsed.scale, 1.5);
+
+        let ignored = parse_args(["--wait-pid", "0", "--language", "", "--scale", "9"].map(String::from));
+        assert!(ignored.wait_pid.is_none());
+        assert!(ignored.language.is_none());
+        assert_eq!(ignored.scale, 1.0);
+
+        let short = parse_args(["/S"].map(String::from));
+        assert!(short.silent);
     }
 }
