@@ -883,6 +883,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // once the one before is closed).
     over.extend(crate::repair::notice(app, k).or_else(|| crate::edit::signed_notice(app, k)).or_else(|| crate::js::notice(app, k)).or_else(|| crate::chrome::fullscreen_notice(app, k)));
     over.extend(agent);
+    over.extend(crate::link_preview::overlay(app, k, side));
     if side.is_none() {
         over.extend(crate::split::drop_tint(app, k));
     }
@@ -898,19 +899,23 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
 /// moves it without focusing it, a click focuses it.
 pub fn other_pane(app: &App, k: &Kit, dark: bool, side: usize) -> El {
     let shown = crate::split::other_view(app);
-    let bars: Vec<El> = match shown {
+    let mut bars: Vec<El> = match shown {
         Some((t, v)) if crate::compare::is_new(app, t.id) => crate::compare::change_map(app, k, dark, v).into_iter().chain(crate::compare::change_card(app, k, v)).collect(),
         _ => shown.and_then(|(t, v)| scroll_bars(t, v, k, dark)).into_iter().collect(),
     };
+    bars.extend(crate::link_preview::overlay(app, k, Some(side)));
     rune::col().key(format!("pane-body-{side}")).grow(1.0).w_full().min_h(0.0).child(pages(app, k, dark, Some(side), shown, false).dir(rune::Direction::Ltr)).children(bars)
 }
 
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
+    let dismissed = crate::link_preview::dismiss(s);
     if e.mods.cmd {
                 s.pinch(-e.dy / 200.0, [e.x, e.y]);
                 tx.wake_after(std::time::Duration::from_millis(60));
-                tx.live_only();
+                if !dismissed {
+                    tx.live_only();
+                }
                 return true;
             }
     // Shift turns a mouse wheel sideways (macOS has already made it dx itself); a tilt or
@@ -926,19 +931,22 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     } else {
         s.pan(-dx, -dy)
     };
-    if !moved {
+    if !moved && !dismissed {
         tx.live_only();
     }
     true
 }
 
 fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
+    let dismissed = crate::link_preview::dismiss(s);
     s.pinch(e.delta, [e.x, e.y]);
     if e.phase == GesturePhase::Ended && !e.wheel {
         s.commit_pinch();
     } else {
         tx.wake_after(std::time::Duration::from_millis(60));
-        tx.live_only();
+        if !dismissed {
+            tx.live_only();
+        }
     }
     true
 }
@@ -992,6 +1000,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             // A press in the other pane focuses it, and still acts there.
             let dismissed_chooser = d.phase == Phase::Down && side == Some(0) && crate::split::choosing(s);
             if d.phase == Phase::Down {
+                crate::link_preview::dismiss(s);
                 crate::split::pressed(s, side);
             }
             if !dismissed_chooser && bar_drag(s, d, tx) {
@@ -1004,6 +1013,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             }
         })
         .on_secondary_press_local(move |s: &mut App, p: rune::PointerEvent, tx: &mut rune::Tx| {
+            crate::link_preview::dismiss(s);
             crate::split::pressed(s, side);
             if s.tab().is_some_and(|t| bars_on(s, t) && bar_at(&t.view, s.viewport, p.x, p.y, BAR_STRIP).is_some()) {
                 tx.live_only();
@@ -1022,11 +1032,15 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| {
                 let lens_moved = lens::pointer(side, p.x, p.y);
-                if !bar_hover(s, 1, &p, tx) {
+                if bar_hover(s, 1, &p, tx) {
+                    if crate::link_preview::dismiss(s) {
+                        tx.live_only = false;
+                    }
+                } else {
                     if focused {
                         crate::plugins::overlay::hover(s, &p, tx);
                     }
-                    crate::nav::hover(s, p, tx);
+                    crate::nav::hover(s, p, tx, side);
                 }
                 if lens_moved {
                     tx.live_only = false;
@@ -1034,7 +1048,13 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             })
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
-            crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
+            crate::split::route(s, side, |s| {
+                let dismissed = !inside && crate::link_preview::on_pane_leave(s, side);
+                bar_region(s, 1, inside, tx);
+                if dismissed {
+                    tx.live_only = false;
+                }
+            });
         });
     let Some((tab, v)) = shown.filter(|(tab, _)| !tab.start) else {
         return body.child(crate::start::view(app, k, None));
@@ -1620,5 +1640,213 @@ mod tests {
             assert!(frames < 60);
         }
         assert!(frames > 2 && view(&rt.state).scroll[1] == from + 100.0, "{frames} frames from {from} to {}", view(&rt.state).scroll[1]);
+    }
+
+    fn link_preview_pdf() -> Vec<u8> {
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 2 << /S /D /P (Ch-) /St 1 >>] >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [7 0 R 8 0 R 9 0 R 10 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate 90 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [80 650 280 680] /Dest [5 0 R /XYZ 0 500 0] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [80 560 280 590] /Dest [6 0 R /Fit] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [80 470 280 500] /A << /S /URI /URI (https://example.org) >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [80 380 280 410] /Dest [99 /Fit] >>",
+        ];
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj {object} endobj\n", i + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        bytes
+    }
+
+    fn link_preview_app() -> App {
+        let doc = reader_core::Document::from_bytes(link_preview_pdf(), None).expect("open link preview pdf");
+        assert_eq!(doc.page_label(0).as_deref(), Some("i"));
+        assert_eq!(doc.page_label(2).as_deref(), Some("Ch-1"));
+        assert_eq!(doc.page_size(2).unwrap(), reader_core::Size::new(792.0, 612.0));
+        let viewport = [800.0, 600.0];
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init_headless();
+        (app.viewport, app.canvas, app.scale) = (viewport, viewport, 1.0);
+        let mut tab = Tab::new(1, std::path::PathBuf::from("links.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, viewport, 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, viewport);
+        tab.view.apply_scroll(viewport, 1.0);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn wait_link_preview(rt: &mut rune::Runtime<App>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rt.state.link_preview.busy() {
+            assert!(std::time::Instant::now() < deadline, "link preview worker timed out");
+            rt.update(|s, _| {
+                crate::link_preview::poll(s);
+            });
+            std::thread::yield_now();
+        }
+        rt.update(|s, _| {
+            crate::link_preview::poll(s);
+        });
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn internal_link_hover_preview_renders_caches_clicks_and_dismisses() {
+        let mut rt = pane_rt(link_preview_app());
+        let link_center = |rt: &rune::Runtime<App>, pdf_y0: f32, pdf_y1: f32| -> ([f32; 2], [f32; 4]) {
+            let v = view(&rt.state);
+            let r = v.layout.page_rect(0);
+            let z = v.layout.zoom;
+            let x0 = r.x0 + 80.0 * z - v.scroll[0];
+            let x1 = r.x0 + 280.0 * z - v.scroll[0];
+            let y0 = r.y0 + (792.0 - pdf_y1) * z - v.scroll[1];
+            let y1 = r.y0 + (792.0 - pdf_y0) * z - v.scroll[1];
+            ([(x0 + x1) * 0.5, (y0 + y1) * 0.5], [x0, y0, x1, y1])
+        };
+
+        // Hover internal link to rotated page 3 (label "Ch-1"): no blank placeholder before ready.
+        let ([lx, ly], lrect) = link_center(&rt, 650.0, 680.0);
+        rt.pointer_move(lx, ly);
+        rt.frame(0.0);
+        assert_eq!(rt.cursor(), Cursor::Pointer);
+        assert!(rt.presented("link-preview").is_none(), "no blank placeholder before bitmap lands");
+
+        // Once async render finishes, the elevated preview card appears inside bounds without covering the link.
+        wait_link_preview(&mut rt);
+        let (card, _) = rt.presented("link-preview").expect("preview card shown once ready");
+        assert!(rt.presented("link-preview-image").is_some());
+        assert_eq!(rt.state.link_preview.caption(), Some(t::page_n("Ch-1")));
+        assert!(card[0] >= 0.0 && card[1] >= 0.0 && card[0] + card[2] <= 800.0 && card[1] + card[3] <= 600.0, "clamped in pane: {card:?}");
+        let overlaps_link = card[0] < lrect[2] && card[0] + card[2] > lrect[0] && card[1] < lrect[3] && card[1] + card[3] > lrect[1];
+        assert!(!overlaps_link, "card {card:?} must not cover hovered link {lrect:?}");
+        assert_eq!(rt.state.link_preview.cached_len(), 1);
+
+        // Leaving the link dismisses immediately.
+        rt.pointer_move(10.0, 10.0);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none());
+
+        // Re-hovering hits the LRU cache on the very next frame with no async wait.
+        rt.pointer_move(lx, ly);
+        rt.frame(0.0);
+        assert!(!rt.state.link_preview.busy());
+        assert!(rt.presented("link-preview").is_some(), "cached preview shows immediately");
+
+        // Opening overlays/tools or losing window focus dismisses immediately.
+        rt.update(|s, _| {
+            s.palette.open = true;
+            crate::link_preview::poll(s);
+        });
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none());
+        rt.update(|s, _| {
+            s.palette.open = false;
+            s.window_focused = true;
+        });
+
+        // Re-hover, then scroll: scroll dismisses and the 250 ms wheel guard suppresses re-trigger.
+        rt.pointer_move(lx, ly);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_some());
+        rt.wheel_event(WheelEvent::new(0.0, -40.0).precise(true).at(lx, ly));
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none(), "scroll dismisses preview");
+        let ([lx2, ly2], _) = link_center(&rt, 650.0, 680.0);
+        rt.pointer_move(lx2, ly2);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none(), "wheel guard holds off link preview");
+
+        // Clear scroll position & wheel guard, verify URI link keeps pill and shows no preview card.
+        rt.update(|s, _| {
+            let vp = s.viewport;
+            let sc = s.scale;
+            let t = s.tab_mut().unwrap();
+            t.view.wheel_at = None;
+            t.view.scroll = [0.0, 0.0];
+            t.view.apply_scroll(vp, sc);
+        });
+        let ([ux, uy], _) = link_center(&rt, 470.0, 500.0);
+        rt.pointer_move(ux, uy);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none(), "URI links never show page preview");
+        assert!(crate::nav::pill(&rt.state).is_some(), "URI pill remains intact");
+
+        // Out-of-bounds page target is safely ignored.
+        let ([bx, by], _) = link_center(&rt, 380.0, 410.0);
+        rt.pointer_move(bx, by);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none());
+
+        // Clicking an internal link while its preview is up dismisses preview and follows the link.
+        rt.pointer_move(lx, ly);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_some());
+        rt.pointer_down(lx, ly);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none(), "press dismisses preview");
+        rt.pointer_up(lx, ly);
+        rt.frame(0.0);
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 2, "link click still navigates");
+        assert!(crate::nav::can_back(&rt.state), "navigation history preserved");
+    }
+
+    #[test]
+    fn internal_link_hover_preview_works_in_split_view_unfocused_pane() {
+        let mut s = link_preview_app();
+        s.viewport = [960.0, 600.0];
+        s.canvas = [960.0, 600.0];
+        let mut second = Tab::new(2, std::path::PathBuf::from("links-right.pdf"));
+        let doc = reader_core::Document::from_bytes(link_preview_pdf(), None).unwrap();
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        second.doc = Some(doc);
+        second.view.layout = crate::layout::Layout::new(sizes, 1.0, [480.0, 600.0], 1.0);
+        (second.view.placed, second.view.viewport) = (true, [480.0, 600.0]);
+        s.tabs.push(second);
+        crate::split::open_with(&mut s, 2);
+        crate::split::arrange(&mut s);
+        assert!(crate::split::two(&s));
+
+        let mut rt = rune::Runtime::new(
+            s,
+            |s: &App, _: &mut rune::Cx<App>| rune::col().w_full().h_full().child(viewer(s, crate::chrome::kit(false), false)),
+            (960.0, 600.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        rt.frame(0.0);
+
+        // Hover Link 1 inside the unfocused right pane (side 1).
+        let (pane_rect, _) = rt.presented("pane-body-1").expect("right split pane mounted");
+        let (_, right_view) = crate::split::other_view(&rt.state).expect("other view");
+        let r = right_view.layout.page_rect(0);
+        let z = right_view.layout.zoom;
+        let px = pane_rect[0] + r.x0 + 180.0 * z - right_view.scroll[0];
+        let py = pane_rect[1] + r.y0 + (792.0 - 665.0) * z - right_view.scroll[1];
+        rt.pointer_move(px, py);
+        rt.frame(0.0);
+        wait_link_preview(&mut rt);
+
+        let (card, _) = rt.presented("link-preview").expect("preview card in unfocused split pane");
+        assert!(card[0] >= pane_rect[0] && card[0] + card[2] <= pane_rect[0] + pane_rect[2] + 1.0, "card {card:?} stays within right pane {pane_rect:?}");
+        assert_eq!(rt.state.link_preview.caption(), Some(t::page_n("Ch-1")));
+
+        // Leaving into the left pane dismisses the right pane's preview cleanly.
+        rt.pointer_move(10.0, 40.0);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none());
     }
 }

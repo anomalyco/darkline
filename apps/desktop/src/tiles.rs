@@ -146,6 +146,7 @@ fn give_back(s: &App, k: TileKey, sh: Shown) {
 /// those land: GPU scenes record anew while the old ones draw, and a page's old preview and
 /// tiles stay under the new ones (DESIGN.md: never a flash of placeholders).
 pub fn layers_changed(s: &mut App, doc: u64) {
+    crate::link_preview::dismiss_doc(s, doc);
     // The Layers panel shows the new state on the next frame.
     crate::layers::changed(s, doc);
     let active = s.active;
@@ -617,6 +618,7 @@ pub fn handoff(s: &mut App) {
 /// asked for first, up to `JUMP_WAIT`. The old view stays on screen meanwhile, so the jump lands
 /// with every page drawn instead of white ones for a few frames.
 pub fn jumped(s: &mut App) {
+    crate::link_preview::dismiss(s);
     sync(s);
     // Without threads nothing draws while this waits.
     if s.headless || cfg!(not(feature = "threads")) {
