@@ -113,8 +113,8 @@ fn arrow_w(k: &Kit) -> f32 {
 
 /// The toolbar's ends and a tool's button with and without its words, as wide as they draw (each
 /// icon button plus its 2 pt gap; a labelled one its words in its type, its padding and icon):
-/// what fits is worked out from these without reading the layout back. The group sits in the
-/// middle, so it has what's left of twice the wider end.
+/// what fits is worked out from these without reading the layout back. The group sits centered in
+/// the open space between the two ends (`chrome::toolbar`).
 fn tool_w(k: &Kit, e: &Command, labels: bool) -> f32 {
     let bm = btn_metrics(k);
     // Highlight, Draw, Add text, Sign and Stamp have a ▾ beside them, their words 4 from it rather
@@ -144,11 +144,11 @@ fn ends(s: &App, k: &Kit, labels: bool) -> (f32, f32) {
 }
 
 /// The width the toolbar needs for zoom − and +, Reading mode's button and Notes: both ends whole
-/// (the group's tools go into ⋯ first), its padding and the gaps around the group, where the ends
-/// share what the group leaves (chrome::toolbar). At 100%, so zooming doesn't move the line.
+/// (the group's tools go into ⋯ first) plus the minimum 8 pt gaps around the tool group
+/// (`chrome::toolbar`). At 100%, so zooming doesn't move the line.
 pub fn wide_w(s: &App, k: &Kit) -> f32 {
     let (lead, trail) = ends_as(s, k, false, false, 1.0);
-    8.0 + 16.0 + (lead + trail).max(2.0 * lead)
+    16.0 + lead + trail
 }
 
 fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32) {
@@ -177,16 +177,6 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
     (lead, trail)
 }
 
-/// The trailing end's width: it keeps it, so the leading end gives way before it does.
-pub fn trail_w(s: &App, k: &Kit) -> f32 {
-    ends(s, k, false).1
-}
-
-fn end_w(s: &App, k: &Kit, labels: bool) -> f32 {
-    let (lead, trail) = ends(s, k, labels);
-    lead.max(trail)
-}
-
 fn label(e: &Command) -> &'static str {
     e.title().trim_end_matches('…').trim_end()
 }
@@ -198,7 +188,10 @@ fn fit(s: &App, k: &Kit, tools: &[&'static Command]) -> (bool, usize) {
     if s.canvas[0] <= 0.0 {
         return (!s.hide_labels, tools.len());
     }
-    let room = |labels: bool| s.canvas[0] - 2.0 * end_w(s, k, labels) - 16.0;
+    let room = |labels: bool| {
+        let (lead, trail) = ends(s, k, labels);
+        s.canvas[0] - lead - trail - 16.0
+    };
     let all = |labels: bool| tools.iter().map(|e| tool_w(k, e, labels)).sum::<f32>();
     if !s.hide_labels {
         if all(true) <= room(true) {
