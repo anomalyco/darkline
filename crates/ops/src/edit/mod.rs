@@ -70,7 +70,7 @@ pub use crate::pdf::{CompressOptions, EditDoc, SaveMode, SaveOptions, SaveReport
 pub use blank::{insert_blank, new_blank};
 pub use draw::{DrawItem, PaintStyle, PathOp, ShapeCmd, draw, parse_path};
 pub use fonts::{Align, FontSpec, StandardFont, TextBox, add_text, measure as measure_text, write_standard_font};
-pub use images::{ImageInput, PageSize, images_to_pdf, natural_page};
+pub use images::{ImageInput, PageSize, ProtectiveExport, images_to_pdf, natural_page, protective_preview, protective_seed, protective_watermark, valid_protective_text};
 pub use ops::{Op, OpResult, ReplaceImage};
 pub use picture::PlaceOpts;
 pub use pages::{Metadata, get_metadata};

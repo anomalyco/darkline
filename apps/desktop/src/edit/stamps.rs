@@ -2,14 +2,15 @@
 //! numbers, and 6-slot running headers and footers, in a rune-kit `Dialog` with a live preview of the page
 //! they'd change: the edit applied to a copy of the document (cheap: the copy shares the file)
 //! and the page drawn small on a worker that always takes the newest request, so dragging a
-//! slider or typing never waits for a render. Applying is one `Op`, undone like any edit.
+//! slider or typing never waits for a render. Protective watermarks export a separate copy;
+//! the other styles apply one undoable `Op`.
 
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_i18n::{Msg, msg, t};
 use reader_ops::edit::{
-    Anchor, EditDoc, FontSpec, HeaderFooterSlot, HeaderFooterSpec, ImageStampSpec, Numbering, Op, StampFont, StampSpec, StandardFont, number_labels, stamp_labels, unknown_macro,
+    Anchor, EditDoc, FontSpec, HeaderFooterSlot, HeaderFooterSpec, ImageStampSpec, Numbering, Op, StampFont, StampSpec, StandardFont, number_labels, stamp_labels, unknown_macro, valid_protective_text,
 };
 use reader_ops::edit::picture::{self, ImageData};
 use rune::time::Instant;
@@ -20,7 +21,7 @@ use rune_kit::{
 use rune_theme_opencode::icons as ic;
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,15 @@ pub enum Kind {
     Stamp,
     Number,
     HeaderFooter,
+}
+
+#[cfg(feature = "fs")]
+type Saving = Receiver<Result<(), String>>;
+
+#[cfg(not(feature = "fs"))]
+enum Saving {
+    Generate { rx: Receiver<Result<Vec<u8>, String>>, target: crate::files::Target },
+    Write,
 }
 
 pub struct State {
@@ -45,6 +55,11 @@ pub struct State {
     pub image_rotate: f32,
     /// Beneath the pages' own content.
     pub image_under: bool,
+    protective: bool,
+    protective_seed: u64,
+    saving: Option<Saving>,
+    save_error: Option<String>,
+    save_details: bool,
     /// 0..9, top-left to bottom-right.
     pub anchor: usize,
     pub size: f32,
@@ -93,6 +108,11 @@ impl Default for State {
             image_scale: 0.5,
             image_rotate: 0.0,
             image_under: false,
+            protective: false,
+            protective_seed: 0,
+            saving: None,
+            save_error: None,
+            save_details: false,
             anchor: 2,
             size: 72.0,
             color: 5,
@@ -136,6 +156,7 @@ impl State {
 type Rendered = Result<(u32, u32, Vec<u8>), String>;
 
 enum JobOp {
+    Protective { words: String, seed: u64 },
     Stamp { items: Vec<(usize, String)>, spec: StampSpec },
     StampImage { pages: Vec<usize>, image: ImageData, spec: ImageStampSpec },
     HeaderFooter { spec: HeaderFooterSpec },
@@ -206,7 +227,7 @@ fn body_height(s: &App) -> f32 {
 }
 
 pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
-    if s.tab().is_none_or(|t| t.doc.is_none()) || super::editor(s).is_none() {
+    if s.edit.st.saving.is_some() || s.tab().is_none_or(|t| t.doc.is_none()) || (kind == Kind::Stamp && !super::commit_typing(s)) || super::editor(s).is_none() {
         return;
     }
     // Two pages selected or more: the dialog starts on them (`page_commands::for_dialog`).
@@ -218,6 +239,7 @@ pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
             Kind::Stamp => {
                 st.style_defaults();
                 (st.image_rotate, st.image_under, st.image_error) = (0.0, false, None);
+                st.protective_seed = reader_ops::edit::protective_seed();
             }
             Kind::Number => {
                 st.size = 10.0;
@@ -229,6 +251,8 @@ pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
         }
     }
     st.open = Some(kind);
+    st.protective = false;
+    st.save_error = None;
     st.selected_only = selected;
     st.hf_done = None;
     st.format_open = false;
@@ -261,6 +285,9 @@ pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
 
 fn close(s: &mut App) {
     let st = &mut s.edit.st;
+    if st.saving.is_some() {
+        return;
+    }
     st.open = None;
     st.format_open = false;
     st.hf_font_open = false;
@@ -300,6 +327,7 @@ fn worker() -> (crate::background::Lane<Job>, Receiver<(u64, Rendered)>) {
 
 fn render(job: Job) -> Rendered {
     let Job { doc: mut d, base, page, op, scale, .. } = job;
+    let mut protective = None;
     match op {
         JobOp::Stamp { items, spec } if !items.is_empty() => {
             d.apply(Op::Stamp { items, spec }).map_err(|e| e.to_string())?;
@@ -310,17 +338,21 @@ fn render(job: Job) -> Rendered {
         JobOp::HeaderFooter { spec } if !spec.slots.is_empty() => {
             d.apply(Op::HeaderFooter { spec }).map_err(|e| e.to_string())?;
         }
+        JobOp::Protective { words, seed } if valid_protective_text(&words) => protective = Some((words, seed)),
         _ => {}
     }
     let doc = d.overlay().and_then(|o| base.with_overlay(o)).map_err(|e| e.to_string())?;
-    let b = doc.render(&RenderRequest::page(page, scale), &CancelToken::new()).map_err(|e| e.to_string())?;
+    let b = match protective {
+        Some((words, seed)) => reader_ops::edit::protective_preview(&doc, page, scale, &words, seed),
+        None => doc.render(&RenderRequest::page(page, scale), &CancelToken::new()),
+    }.map_err(|e| e.to_string())?;
     Ok((b.width, b.height, b.data))
 }
 
 /// The pages the edit goes on.
 fn targets(s: &App) -> Vec<usize> {
     let Some(tab) = s.tab() else { return vec![] };
-    if s.edit.st.selected_only
+    if s.edit.st.selected_only && !s.edit.st.protective
         && let Some(pages) = super::page_commands::for_dialog(s)
     {
         return pages;
@@ -561,6 +593,7 @@ fn refresh(s: &mut App) {
     let page = if pages.contains(&here) { here } else { pages.first().copied().unwrap_or(0) };
     let Some(size) = tab.view.layout.sizes.get(page).copied() else { return };
     let op = match s.edit.st.open {
+        Some(Kind::Stamp) if s.edit.st.protective => JobOp::Protective { words: s.edit.st.text.text.clone(), seed: s.edit.st.protective_seed },
         Some(Kind::HeaderFooter) => {
             let mut spec = hf_spec(s);
             spec.pages = Some(vec![page]);
@@ -582,13 +615,56 @@ fn refresh(s: &mut App) {
     let st = &mut s.edit.st;
     st.job += 1;
     st.error = None;
+    if !st.protective {
+        st.save_error = None;
+    }
     if let Some(jobs) = &st.jobs {
         jobs.send(Job { job: st.job, doc, base, page, op, scale: fit * scale.max(1.0) });
     }
 }
 
-/// The preview worker's results. True when the dialog changed.
+#[cfg(target_arch = "wasm32")]
+pub fn saving(s: &App) -> bool {
+    s.edit.st.saving.is_some()
+}
+
+fn finish_save(s: &mut App, result: Result<(), String>) {
+    s.edit.st.saving = None;
+    s.edit.st.save_details = false;
+    match result {
+        Ok(()) => close(s),
+        Err(e) => {
+            #[cfg(target_arch = "wasm32")]
+            crate::updater::view::cancel_reload(s);
+            s.edit.st.save_error = Some(e);
+        }
+    }
+}
+
+/// The preview and save workers' results. True when the dialog changed.
 pub fn poll(s: &mut App) -> bool {
+    if let Some(saving) = &s.edit.st.saving {
+        #[cfg(feature = "fs")]
+        let rx = saving;
+        #[cfg(not(feature = "fs"))]
+        let Saving::Generate { rx, target } = saving else { return false };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err(t::save_failed(hf_file(s))),
+        };
+        #[cfg(feature = "fs")]
+        finish_save(s, result);
+        #[cfg(not(feature = "fs"))]
+        match result {
+            Ok(bytes) => {
+                crate::files::write_target(target, bytes, finish_save);
+                s.edit.st.saving = Some(Saving::Write);
+            }
+            Err(e) => finish_save(s, Err(e)),
+        }
+        return true;
+    }
     let scale = s.scale.max(1.0);
     let mut changed = false;
     {
@@ -606,7 +682,12 @@ pub fn poll(s: &mut App) -> bool {
                         }
                     }
                     Err(e) if job == st.job => {
-                        st.error = Some(e);
+                        if st.protective {
+                            st.preview = None;
+                            st.error = Some(t::stamp_protective_preview_failed().into());
+                        } else {
+                            st.error = Some(e);
+                        }
                         changed = true;
                     }
                     Err(_) => {}
@@ -642,7 +723,110 @@ fn poll_hf_done(s: &mut App) -> bool {
     }
 }
 
-fn apply(s: &mut App) {
+#[cfg(not(feature = "fs"))]
+fn queue_page(mut export: reader_ops::edit::ProtectiveExport, opts: reader_ops::edit::SaveOptions, send: std::sync::mpsc::Sender<Result<Vec<u8>, String>>) {
+    // Rune can drain consecutive spawns in one slice. Even a zero-delay timer yields to the browser.
+    let next = send.clone();
+    if let Err(e) = crate::background::spawn_after("protective-watermark", Duration::ZERO, move || {
+        reader_core::memtag::set(reader_core::memtag::Tag::Edit);
+        let result = match export.step() {
+            Ok(None) => return queue_page(export, opts, next),
+            Ok(Some(copy)) => copy.to_bytes(&opts).and_then(|bytes| {
+                Document::from_bytes(bytes.clone(), opts.encrypt.as_ref().map(|e| e.user_password.as_str()))?;
+                Ok(bytes)
+            }),
+            Err(e) => Err(e),
+        };
+        let _ = next.send(result.map_err(|e| e.to_string()));
+        crate::boot::wake();
+    }) {
+        let _ = send.send(Err(e.to_string()));
+        crate::boot::wake();
+    }
+}
+
+fn save_protective(s: &mut App, tx: &mut Tx) {
+    if !valid_protective_text(&s.edit.st.text.text) {
+        tx.focus("stamp-text", true);
+        return;
+    }
+    let words = s.edit.st.text.text.clone();
+    let seed = s.edit.st.protective_seed;
+    let Some(tab) = s.tab() else { return };
+    let source = tab.path.clone();
+    let directory = if tab.edit.untitled { None } else { source.parent().map(std::path::Path::to_path_buf) };
+    let options = FileDialogOptions {
+        title: t::save_as_title().into(),
+        file_name: Some(format!("{}-watermarked.pdf", hf_file(s))),
+        directory,
+        ..Default::default()
+    }.filter("PDF", &["pdf"]);
+    let Some(ed) = super::editor(s) else { return };
+    let (doc, base) = (ed.doc.clone(), ed.base.clone());
+    let picked = move |s: &mut App, result: Result<Option<crate::files::Target>, rune::FileDialogError>, _: &mut Tx| {
+        let target = match result {
+            Ok(Some(target)) => target,
+            Ok(None) => return,
+            Err(e) => return finish_save(s, Err(e.to_string())),
+        };
+        #[cfg(not(feature = "fs"))]
+        if source.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == crate::files::file_name(&target).to_lowercase()) {
+            finish_save(s, Err(t::print_same_file().into()));
+            s.edit.st.save_details = true;
+            return;
+        }
+        let prepare = move || -> reader_core::Result<_> {
+            let mut opts = reader_ops::edit::SaveOptions { new_file: true, no_overwrite: true, ..Default::default() };
+            // The raster copy has no encryption history. Keep the source's or fail closed.
+            if doc.source_count() > 0 {
+                super::document::keep_encrypted(&doc, &source, &mut opts)?;
+            }
+            let current = base.with_overlay(doc.overlay()?)?;
+            #[cfg(feature = "fs")]
+            let copy = reader_ops::edit::protective_watermark(&current, &words, seed)?;
+            #[cfg(not(feature = "fs"))]
+            let copy = reader_ops::edit::ProtectiveExport::new(current, words, seed)?;
+            Ok((copy, opts))
+        };
+        let (send, rx) = channel();
+        s.edit.st.error = None;
+        if let Err(e) = crate::background::spawn("protective-watermark", move || {
+            reader_core::memtag::set(reader_core::memtag::Tag::Edit);
+            #[cfg(feature = "fs")]
+            let result = prepare().and_then(|(copy, opts)| crate::files::save_doc(&copy, &target, false, &opts).map(drop));
+            #[cfg(not(feature = "fs"))]
+            let result = match prepare() {
+                Ok((export, opts)) => return queue_page(export, opts, send),
+                Err(e) => Err(e),
+            };
+            let _ = send.send(result.map_err(|e| e.to_string()));
+            crate::boot::wake();
+        }) {
+            return finish_save(s, Err(e.to_string()));
+        }
+        #[cfg(feature = "fs")]
+        let saving = rx;
+        #[cfg(not(feature = "fs"))]
+        let saving = Saving::Generate { rx, target };
+        s.edit.st.saving = Some(saving);
+        // The queue can start before the next frame polls for unsaved work.
+        #[cfg(target_arch = "wasm32")]
+        crate::updater::view::set_dirty(s, true);
+    };
+    #[cfg(feature = "fs")]
+    tx.save_file(options, picked);
+    #[cfg(not(feature = "fs"))]
+    tx.pick_save_file(options, picked);
+}
+
+fn apply(s: &mut App, tx: &mut Tx) {
+    if s.edit.st.saving.is_some() {
+        return;
+    }
+    if s.edit.st.protective {
+        save_protective(s, tx);
+        return;
+    }
     if s.edit.st.open == Some(Kind::HeaderFooter) {
         apply_header_footer(s);
         return;
@@ -835,7 +1019,7 @@ fn hf_controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         &mut s.edit.st.hf_slots[i]
                     })
                     .on_change(|s: &mut App, _tx: &mut Tx| refresh(s))
-                    .on_submit(|s: &mut App, _tx: &mut Tx| apply(s))
+                    .on_submit(apply)
                     .build(k)
                     .key("hf-text"),
             )
@@ -913,7 +1097,7 @@ fn hf_controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .invalid(!size_ok)
         .on_edit(|s: &mut App| &mut s.edit.st.hf_size)
         .on_change(|s: &mut App, _tx: &mut Tx| refresh(s))
-        .on_submit(|s: &mut App, _tx: &mut Tx| apply(s))
+        .on_submit(apply)
         .build(k)
         .key("hf-size");
     c = c.child(
@@ -969,7 +1153,7 @@ fn hf_controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .invalid(!margin_ok)
         .on_edit(|s: &mut App| &mut s.edit.st.hf_margin)
         .on_change(|s: &mut App, _tx: &mut Tx| refresh(s))
-        .on_submit(|s: &mut App, _tx: &mut Tx| apply(s))
+        .on_submit(apply)
         .build(k)
         .key("hf-margin");
     c = c.child(
@@ -1094,7 +1278,7 @@ fn slider(key: &str, label: &str, value: f32, range: std::ops::RangeInclusive<f3
 }
 
 fn input(edit: &TextEdit, key: &str, label: &str, pick: fn(&mut App) -> &mut TextEdit, invalid: bool, k: &Kit) -> El {
-    TextInput::new(edit).label(label).width(None).invalid(invalid).on_edit(pick).on_change(|s: &mut App, _tx: &mut Tx| refresh(s)).on_submit(|s: &mut App, _tx: &mut Tx| apply(s)).build(k).key(key.to_string())
+    TextInput::new(edit).label(label).width(None).invalid(invalid).on_edit(pick).on_change(|s: &mut App, _tx: &mut Tx| refresh(s)).on_submit(apply).build(k).key(key.to_string())
 }
 
 fn controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -1151,10 +1335,14 @@ fn controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             c = c.child(slider("number-size", t::stamp_size(), st.size, 6.0..=24.0, format!("{:.0} pt", st.size), |s, v| s.edit.st.size = v, k));
         }
         _ => {
+            if st.saving.is_some() {
+                return c.child(text(st.text.text.clone()).font(k.ty.ui).color(k.c.text_base).wrap().w_full());
+            }
             let style = SegmentedControl::new(&[t::stamp_watermark(), t::stamp_stamp()], Some(!st.watermark as usize)).width(Some(296.0)).label(t::stamp_style()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
                 let st = &mut s.edit.st;
                 if st.watermark != (i == 0) {
                     st.watermark = i == 0;
+                    st.protective = false;
                     st.style_defaults();
                 }
                 refresh(s);
@@ -1162,6 +1350,9 @@ fn controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             c = c.child(style.build(k).key("stamp-style"));
             let source = SegmentedControl::new(&[t::stamps_text(), t::stamps_image()], Some(st.from_image as usize)).width(Some(296.0)).label(t::stamp_source()).segment_key(0, "stamp-source-text").segment_key(1, "stamp-source-image").on_pick(|s: &mut App, i, tx: &mut Tx| {
                 s.edit.st.from_image = i == 1;
+                if s.edit.st.from_image {
+                    s.edit.st.protective = false;
+                }
                 s.edit.st.pressed = false;
                 if i == 0 {
                     tx.focus_when_shown("stamp-text", false);
@@ -1181,14 +1372,28 @@ fn controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 }
                 c = c.child(picker);
             } else {
+                let invalid = if st.protective { !valid_protective_text(&st.text.text) } else { st.text.text.trim().is_empty() };
                 c = c.child(
                     col()
                         .key("stamp-from-text")
                         .w_full()
                         .gap(6.0)
-                        .child(Field::new().label(t::stamp_text()).control(input(&st.text, "stamp-text", t::stamp_text(), |s| &mut s.edit.st.text, st.text.text.trim().is_empty(), k)).build(k))
-                        .child(text(t::stamp_text_help("{page}", "{pages}", "{file}")).font(k.ty.small).color(k.c.text_muted).wrap().w_full()),
+                        .child(Field::new().label(t::stamp_text()).control(input(&st.text, "stamp-text", t::stamp_text(), |s| &mut s.edit.st.text, invalid, k)).build(k))
+                        .children((st.protective && invalid).then(|| chrome::inline_error("stamp-text-error", t::stamp_protective_invalid().into(), k).w_full()))
+                        .children((!st.protective).then(|| text(t::stamp_text_help("{page}", "{pages}", "{file}")).font(k.ty.small).color(k.c.text_muted).wrap().w_full())),
                 );
+                if st.watermark {
+                    let toggle = |s: &mut App| {
+                        s.edit.st.protective = !s.edit.st.protective;
+                        refresh(s);
+                    };
+                    c = c.child(row().w_full().gap(8.0).items_start()
+                        .child(Checkbox::new(st.protective).label(t::stamp_protective()).hide_label().on_toggle(toggle).build(k).key("stamp-protective"))
+                        .child(text(t::stamp_protective()).font(k.ty.ui).color(k.c.text_base).wrap().shrink().min_w(0.0).on_press(toggle)));
+                    if st.protective {
+                        return c;
+                    }
+                }
             }
             if !st.watermark {
                 c = c.child(Field::new().label(t::stamp_position()).control(grid(s, k)).build(k).key("stamp-place"));
@@ -1242,13 +1447,16 @@ fn preview(s: &App, k: &Kit) -> El {
 
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(kind) = s.edit.st.open else { return };
+    let protective = s.edit.st.protective;
+    let busy = s.edit.st.saving.is_some();
     let (title, desc, ok) = match kind {
         Kind::Number => (t::number_pages_title(), t::number_pages_about(), t::number_pages_title()),
         Kind::HeaderFooter => (t::hf_title(), t::hf_about(), t::hf_btn()),
+        Kind::Stamp if protective => (t::stamp_title(), t::stamp_protective_losses(), t::save_copy()),
         Kind::Stamp => (t::stamp_title(), t::stamp_about(), t::stamp_add()),
     };
     let n = targets(s).len();
-    let why = problem(s);
+    let why = if protective { None } else { problem(s) };
     let mut foot = row().w_full().padding(16.0).gap(8.0).center_y();
     // What's missing reads in full ink once OK was pressed without it.
     let pressed = why.is_some() && s.edit.st.pressed;
@@ -1268,13 +1476,13 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         text(t::stamp_on_pages(n as u64)).font(k.ty.small).color(k.c.text_muted).wrap().key(note_key.to_string())
     };
     let (cancel_key, ok_key) = if kind == Kind::HeaderFooter { ("hf-cancel", "hf-ok") } else { ("stamp-cancel", "stamp-ok") };
+    let submit = if protective { chrome::busy_button(ok, busy, ButtonVariant::Submit, k) } else { Button::new(ok).variant(ButtonVariant::Submit) };
     foot = foot
         .child(note.grow(1.0).min_w(0.0))
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key(cancel_key))
+        .children((!busy).then(|| Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key(cancel_key)))
         .child({
             // Return stamps the pages from anywhere in the dialog (a field's own Return too).
-            let b = Button::new(ok).variant(ButtonVariant::Submit);
-            if kind == Kind::Stamp { b.shortcut("↩").on_press(apply).build(k).key(ok_key).default_button() } else { b.on_press(apply).build(k).key(ok_key) }
+            if kind == Kind::Stamp && !protective { submit.shortcut("↩").on_press(apply).build(k).key(ok_key).default_button() } else { submit.on_press(apply).build(k).key(ok_key) }
         });
     let h = body_height(s);
     let controls_scroll = col()
@@ -1286,7 +1494,23 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .scroll_edge_fade(16.0)
         .child(controls(s, k, layer));
     let body = row().w_full().px(16.0).gap(20.0).items_start().h(h).child(controls_scroll).child(preview(s, k));
-    Dialog::new("stamps", title).close_button(false).description(desc).width(600.0).fit().open(true).on_close(close).child(body).child(foot).build(k, layer);
+    let mut dialog = Dialog::new("stamps", title).close_button(false).description(desc).width(600.0).fit().open(true).on_close(close).child(body);
+    // Keep retry and dismissal inside the modal's focus scope.
+    if protective && let Some(why) = &s.edit.st.save_error {
+        dialog = dialog.child(chrome::error_pill(chrome::Failed {
+            key: "stamp-save-error",
+            title: t::stamp_protective_failed().into(),
+            about: None,
+            fix: (!busy).then(|| chrome::fix("stamp-retry", t::img_export_try_again(), apply, k)),
+            details: Some(chrome::Details {
+                why: why.clone(),
+                shown: s.edit.st.save_details,
+                toggle: |s| s.edit.st.save_details = !s.edit.st.save_details,
+            }),
+            close: |s| s.edit.st.save_error = None,
+        }, k));
+    }
+    dialog.child(foot).build(k, layer);
 }
 
 /// The neutral hint pill after adding a header and footer, with its time left along the foot;

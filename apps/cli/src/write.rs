@@ -102,7 +102,7 @@ pub fn check_not_input(out: &str, inputs: &[String]) -> Result<(), Fail> {
     crate::confine::write(out)?;
     for i in inputs.iter().filter(|i| *i != "-") {
         if same_file(Path::new(out), Path::new(i)) {
-            return Err(Fail::new("would_overwrite_input", 2, format!("{out} is an input file")).hint("write somewhere else, or pass --in-place to replace the input"));
+            return Err(Fail::new("would_overwrite_input", 2, format!("{out} is an input file")).hint("choose a different output path"));
         }
     }
     Ok(())
