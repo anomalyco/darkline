@@ -964,15 +964,19 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         body = body.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut rune::Tx| {
             let moved = (r[0] - s.canvas_at[0]).abs() > 0.5 || (r[1] - s.canvas_at[1]).abs() > 0.5;
             s.canvas_at = [r[0], r[1]];
-            if (r[2] - s.viewport[0]).abs() > 0.5 || (r[3] - s.viewport[1]).abs() > 0.5 {
+            let resized = (r[2] - s.viewport[0]).abs() > 0.5 || (r[3] - s.viewport[1]).abs() > 0.5;
+            if resized {
                 if s.viewport[0] == 0.0 {
                     crate::launch::mark("app.viewport");
                     crate::app::mark(s, "viewport laid out");
                 }
                 s.viewport = [r[2], r[3]];
                 s.canvas = s.viewport;
+            }
+            let scale_synced = s.sync_scale(tx.scale());
+            if resized && !scale_synced {
                 s.relayout();
-            } else if !moved {
+            } else if !resized && !scale_synced && !moved {
                 tx.live_only();
             }
         });

@@ -117,6 +117,21 @@ fn tables_keep_every_cell_once_in_reading_order() {
     ]);
 }
 
+#[test]
+fn json_export_respects_table_mode() {
+    let d = tmp("json-table-mode");
+    let mut c = String::new();
+    for (y, item, count) in [(700, "Item", "Count"), (678, "Apples", "3"), (656, "Pears", "5")] {
+        c.push_str(&format!("BT /F1 10 Tf 72 {y} Td ({item}) Tj 150 0 Td ({count}) Tj ET\n"));
+    }
+    let f = one_page(&d, &c);
+    for (mode, expected) in [("stream", true), ("none", false), ("lattice", false)] {
+        let flow = json(&["export", "--to", "json", "--tables", mode, s(&f)]);
+        let blocks = flow["blocks"].as_array().unwrap();
+        assert_eq!(blocks.iter().any(|b| b["kind"] == "table"), expected, "{mode}: {flow}");
+    }
+}
+
 fn line_across_a_tables_edge(d: &Path) {
     let mut c = String::from("0.5 w\n");
     for y in [700, 680, 636] {

@@ -88,6 +88,9 @@ fn resources(dir: &Path, out: &Path, name: &str, maker: &str, version: &str) {
     println!("cargo:rerun-if-changed={}", manifest.display());
     let numeric = version.split(['.', '-']).take(3).map(|p| p.parse::<u16>().unwrap_or(0).to_string()).chain(std::iter::repeat("0".into())).take(4).collect::<Vec<_>>().join(",");
     let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+    // apps/desktop/src/updater/windows.rs reads SetupProtocol from this verified setup's version
+    // resource to know it supports --wait-pid, --relaunch, --notify-error and --language natively
+    // (a protocol number, not a version string, so dev and stable builds both advertise it).
     let script = format!(
         r#"#include <winver.h>
 1 ICON "{icon}"
@@ -107,6 +110,7 @@ BEGIN
       VALUE "ProductName", "{name}"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
+      VALUE "SetupProtocol", "2"
     END
   END
   BLOCK "VarFileInfo"

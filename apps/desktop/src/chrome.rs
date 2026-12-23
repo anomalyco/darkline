@@ -157,6 +157,10 @@ pub fn progress(k: &Kit, muted: Color) -> Color {
 /// 14 pt in; on Windows, and on Linux where Rune draws the frame, a 44 pt row with the caption
 /// buttons at its end (nothing on Linux under a native frame).
 pub const TITLEBAR_H: f32 = if cfg!(target_os = "macos") { 36.0 } else { 44.0 };
+
+pub fn titlebar_h(text_scale: f32) -> f32 {
+    TITLEBAR_H / crate::app::sanitize_text_scale(text_scale).min(1.0)
+}
 const TOP_ROW_PAD: f32 = 8.0;
 pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, TOP_ROW_PAD + 14.0 - 7.0);
 /// The width kept for the traffic lights before the first tab (`macTrafficLightsBaseWidth`).
@@ -189,9 +193,13 @@ static CHEVRON_UP: Icon = Icon { name: "chevron-up", view: 16.0, body: r#"<path 
 /// The viewer's size in a window `window` points large, before anything is laid out: what the
 /// first page renders for while the window is made (`tests::the_viewport_guess_is_the_layout`).
 pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool, large_icons: bool) -> [f32; 2] {
+    viewport_in_scaled(window, sidebar, row, large_icons, 1.0)
+}
+
+pub fn viewport_in_scaled(window: (f32, f32), sidebar: bool, row: bool, large_icons: bool, text_scale: f32) -> [f32; 2] {
     let side = if sidebar { SIDEBAR_W + INSET } else { 2.0 * INSET };
     let row = if row { ROW_H } else { 0.0 };
-    [window.0 - side, window.1 - TITLEBAR_H - INSET - toolbar_h(large_icons) - row - INSET]
+    [window.0 - side, window.1 - titlebar_h(text_scale) - INSET - toolbar_h(large_icons) - row - INSET]
 }
 
 /// The viewport's layout report arrives a frame after a window resize. The ordinary
@@ -202,7 +210,7 @@ fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Optio
     if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
     }
-    let mut canvas = viewport_in(window, sidebar, false, s.large_icons);
+    let mut canvas = viewport_in_scaled(window, sidebar, false, s.large_icons, s.observed_text_scale.get());
     canvas[0] -= (right_width - INSET).max(0.0);
     if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
         return None;
@@ -210,9 +218,9 @@ fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Optio
     if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::ocr::web_prompt(s).is_some() {
         return None;
     }
-    Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, _: &mut Tx| {
+    Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, tx: &mut Tx| {
         s.canvas = canvas;
-        crate::split::arrange(s);
+        crate::split::arrange_with_scale(s, Some(tx.scale()));
     }))
 }
 
@@ -310,7 +318,7 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
     let bar = WindowTitlebar::from_insets(insets)
         .key("tabs")
         // The same height under every frame, so the view below starts where `viewport_in` says.
-        .height(TITLEBAR_H)
+        .height(titlebar_h(s.observed_text_scale.get()))
         .top_padding(row_pad)
         .leading_padding(leading_pad)
         // Right to left the tabs run from the right; the room for the window's own controls stays on their side.
@@ -728,7 +736,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             group = Some(g);
             rest = Some(r);
         }
-        let pct = t::zoom_percent(format_args!("{:.0}", tab.view.zoom() * 100.0));
+        let pct = t::zoom_percent(format_args!("{:.0}", tab.view.user_zoom() * 100.0));
         if reading {
             trail = trail.child(crate::reading::view::aa_button(s, tk));
         } else {
@@ -853,7 +861,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
 fn zoom_menu(s: &mut App, _tx: &mut Tx) {
     use crate::own_menu::{At, Item, Rows};
     let Some(tab) = s.tab() else { return };
-    let z = (tab.view.zoom() * 100.0).round() as u32;
+    let z = (tab.view.user_zoom() * 100.0).round() as u32;
     let mut rows = Rows::new()
         .item(Item::new("width", t::fit_width()).checked(tab.view.fit == Fit::Width).shortcut_of("fit-width"))
         .item(Item::new("page", t::fit_page()).checked(tab.view.fit == Fit::Page).shortcut_of("fit-page"))
@@ -2603,5 +2611,395 @@ mod tests {
         app.tab_mut().unwrap().outline = outline;
         sync_panel(&mut app);
         assert_eq!(app.edit.panel, Panel::Outline);
+    }
+
+    fn text_link_pdf() -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push_obj(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        push_obj(b"2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >> endobj\n");
+        push_obj(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 792] /Resources << /Font << /F1 7 0 R >> >> /Contents 6 0 R /Annots [8 0 R] >> endobj\n");
+        push_obj(b"4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 792] >> endobj\n");
+        push_obj(b"5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 792] >> endobj\n");
+        let content = b"BT /F1 28 Tf 72 700 Td (Hello World) Tj ET\n";
+        push_obj(format!("6 0 obj << /Length {} >>\nstream\n{}\nendstream\nendobj\n", content.len(), String::from_utf8_lossy(content)).as_bytes());
+        push_obj(b"7 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n");
+        push_obj(b"8 0 obj << /Type /Annot /Subtype /Link /Rect [60 620 320 680] /Border [0 0 0] /Dest [4 0 R /Fit] >> endobj\n");
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        pdf
+    }
+
+    const SCALE_WIN: (f32, f32) = (1180.0, 860.0);
+    const SCALE_FRAME: f64 = 1.0 / 60.0;
+
+    fn scale_frames(rt: &mut rune::Runtime<App>, n: usize) {
+        for _ in 0..n {
+            rt.frame(SCALE_FRAME);
+        }
+    }
+
+    fn open_text_pdf(rt: &mut rune::Runtime<App>) {
+        rt.update(|s, _| {
+            let doc = reader_core::Document::from_bytes(text_link_pdf(), None).expect("open text pdf");
+            let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+            let k = crate::app::sanitize_text_scale(s.text_scale);
+            let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+            tab.doc = Some(doc);
+            tab.view.layout = crate::layout::Layout::new(sizes, 1.0 / k, s.viewport, s.scale);
+            tab.view.ui_scale = k;
+            tab.view.placed = true;
+            tab.view.viewport = s.viewport;
+            tab.view.fit = Fit::None;
+            s.tabs = vec![tab];
+            s.active = 0;
+            s.set_zoom(1.0, None);
+        });
+        scale_frames(rt, 4);
+    }
+
+    fn scale_runtime(host_scale: f32, text_scale: f32) -> rune::Runtime<App> {
+        let app = crate::build_headless_app(SCALE_WIN);
+        let mut rt = app.headless_runtime(SCALE_WIN, rune::Env::new(false, host_scale));
+        rt.frame(SCALE_FRAME);
+        open_text_pdf(&mut rt);
+        if (text_scale - 1.0).abs() > 1e-4 {
+            rt.set_system_text_scale(text_scale);
+            scale_frames(&mut rt, 4);
+        }
+        rt
+    }
+
+    fn assert_physical_100(rt: &rune::Runtime<App>, text_scale: f32, host_scale: f32, ctx: &str) {
+        let env = rt.env();
+        assert!((rt.zoom() - text_scale).abs() < 1e-3, "{ctx}: rt.zoom()={} expected {text_scale}", rt.zoom());
+        assert!((env.scale - host_scale * text_scale).abs() < 1e-3, "{ctx}: env.scale={} expected {}", env.scale, host_scale * text_scale);
+        let vp = rt.viewport();
+        assert!((vp.0 - SCALE_WIN.0 / text_scale).abs() < 1.0, "{ctx}: rt.viewport width {} expected {}", vp.0, SCALE_WIN.0 / text_scale);
+        assert!((vp.1 - SCALE_WIN.1 / text_scale).abs() < 1.0, "{ctx}: rt.viewport height {} expected {}", vp.1, SCALE_WIN.1 / text_scale);
+        let tabs = rt.presented("tabs").expect("tabs").0;
+        let tabs_phys = tabs[3] * env.scale;
+        let want_tabs = crate::chrome::TITLEBAR_H * host_scale * text_scale.max(1.0);
+        assert!((tabs_phys - want_tabs).abs() < 2.0, "{ctx}: tabs physical height {tabs_phys} expected {want_tabs}");
+        let s = &rt.state;
+        let tab = s.tab().expect("tab");
+        let page_phys = tab.view.layout.page_rect(0).width() * env.scale;
+        assert!((page_phys - 600.0 * host_scale).abs() < 2.0, "{ctx}: 100% page physical width {page_phys} expected {}", 600.0 * host_scale);
+        assert!((tab.view.user_zoom() - 1.0).abs() < 1e-3, "{ctx}: user_zoom {} expected 1.0", tab.view.user_zoom());
+        let render_scale = tab.view.layout.zoom * s.scale;
+        assert!((render_scale - host_scale).abs() < 0.05, "{ctx}: render scale {} expected {}", render_scale, host_scale);
+    }
+
+    fn view_point_of(rt: &rune::Runtime<App>, page: usize, pt: [f32; 2]) -> (f32, f32) {
+        let s = &rt.state;
+        let tab = s.tab().expect("tab");
+        let r = tab.view.layout.page_rect(page);
+        let z = tab.view.layout.zoom;
+        let x = s.canvas_at[0] + r.x0 + pt[0] * z - tab.view.scroll[0];
+        let y = s.canvas_at[1] + r.y0 + pt[1] * z - tab.view.scroll[1];
+        (x, y)
+    }
+
+    fn visible_top_y(rt: &rune::Runtime<App>) -> (usize, f32) {
+        let s = &rt.state;
+        let tab = s.tab().expect("tab");
+        let (page, pt) = tab.view.layout.to_page(reader_core::Point::new(
+            tab.view.scroll[0] + s.viewport[0] * 0.5,
+            tab.view.scroll[1],
+        ));
+        (page, pt.y)
+    }
+
+    fn restore_saved_tab(rt: &mut rune::Runtime<App>, saved: &crate::session::SavedTab) {
+        rt.update(|s, _| {
+            let doc = reader_core::Document::from_bytes(text_link_pdf(), None).expect("restore text pdf");
+            let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+            let k = crate::app::sanitize_text_scale(s.text_scale);
+            let mut tab = crate::tab::Tab::new(7, std::path::PathBuf::from("restored.pdf"));
+            tab.doc = Some(doc);
+            tab.view.layout = crate::layout::Layout::new(sizes, 1.0 / k, s.viewport, s.scale);
+            tab.view.ui_scale = k;
+            tab.view.fit = Fit::parse(&saved.fit);
+            tab.view.restore = Some(saved.restore());
+            tab.view.placed = false;
+            tab.view.viewport = s.viewport;
+            s.tabs = vec![tab];
+            s.active = 0;
+            s.relayout();
+        });
+        scale_frames(rt, 4);
+    }
+
+    /// #693: interface follows GNOME / OS system text scaling while PDF page zoom stays physical.
+    #[test]
+    fn system_text_scale_zooms_chrome_and_keeps_page_physical_size() {
+        // The fixture has selectable text at PDF (72, 700) -> top-down (72, 92), and a link
+        // annotation on page 0 to page 1.
+        let doc = reader_core::Document::from_bytes(text_link_pdf(), None).expect("open text+link pdf");
+        let links = doc.links(0);
+        assert_eq!(links.len(), 1, "page 0 should carry the link annotation");
+        assert!(matches!(links[0].target, reader_core::LinkTarget::Page { page: 1, .. }), "link target: {:?}", links[0].target);
+
+        // a/b: scales, HiDPI and crisp native page rendering.
+        for (host, text) in [(1.0_f32, 1.0_f32), (1.0, 1.5), (1.0, 2.0), (1.0, 0.85), (2.0, 2.0)] {
+            let mut rt = scale_runtime(host, text);
+            assert_physical_100(&rt, text, host, &format!("host={host} text={text}"));
+            // Tabs physically scale proportionally as text scale changes.
+            let tabs_1x = scale_runtime(host, 1.0).presented("tabs").expect("tabs").0[3] * host;
+            let tabs_now = rt.presented("tabs").expect("tabs").0[3] * rt.env().scale;
+            let want_tabs = tabs_1x * text.max(1.0);
+            assert!((tabs_now - want_tabs).abs() < 2.0, "host={host} text={text}: tabs {tabs_now} expected {want_tabs}");
+            // Settled live transition too.
+            rt.update(|s, _| s.set_zoom(1.0, None));
+            scale_frames(&mut rt, 2);
+            assert_physical_100(&rt, text, host, &format!("host={host} text={text} after set_zoom"));
+        }
+
+        // c: live transitions after panning down page 0 keep page size and the visible PDF y.
+        let mut rt = scale_runtime(1.0, 1.0);
+        rt.update(|s, _| {
+            s.pan(0.0, 220.0);
+        });
+        scale_frames(&mut rt, 2);
+        let (top_page, top_y) = visible_top_y(&rt);
+        assert_eq!(top_page, 0, "panning should stay on page 0");
+        assert!(top_y > 100.0, "panned down page 0: top PDF y={top_y}");
+        for next in [2.0_f32, 1.5, 1.0] {
+            rt.set_system_text_scale(next);
+            scale_frames(&mut rt, 4);
+            assert_physical_100(&rt, next, 1.0, &format!("live transition to {next}"));
+            let (page, y) = visible_top_y(&rt);
+            assert_eq!(page, 0, "transition to {next}: top page {page}");
+            assert!((y - top_y).abs() <= 2.0, "transition to {next}: top PDF y {y} drifted from {top_y}");
+        }
+
+        // d: fits, zoom steps and saved-session zoom across text scales.
+        let mut rt = scale_runtime(1.0, 2.0);
+        rt.update(|s, _| s.fit(Fit::Width));
+        scale_frames(&mut rt, 3);
+        {
+            let tab = rt.state.tab().expect("tab");
+            assert_eq!(tab.view.fit, Fit::Width);
+            assert!(tab.view.layout.page_rect(0).width() <= rt.state.viewport[0] + 1.0, "fit width exceeds viewport");
+            let uz = tab.view.user_zoom();
+            assert!(uz.is_finite() && (0.09..=16.1).contains(&uz), "fit width user_zoom={uz}");
+        }
+        rt.update(|s, _| s.fit(Fit::Page));
+        scale_frames(&mut rt, 3);
+        {
+            let tab = rt.state.tab().expect("tab");
+            assert_eq!(tab.view.fit, Fit::Page);
+            let r = tab.view.layout.page_rect(0);
+            assert!(r.width() <= rt.state.viewport[0] + 1.0 && r.height() <= rt.state.viewport[1] + 1.0, "fit page exceeds viewport: {r:?} vs {:?}", rt.state.viewport);
+            let uz = tab.view.user_zoom();
+            assert!(uz.is_finite() && (0.09..=16.1).contains(&uz), "fit page user_zoom={uz}");
+        }
+        rt.update(|s, _| s.set_zoom(1.0, None));
+        scale_frames(&mut rt, 2);
+        rt.update(|s, _| s.zoom_step(true));
+        scale_frames(&mut rt, 2);
+        {
+            let tab = rt.state.tab().expect("tab");
+            assert!((tab.view.user_zoom() - 1.25).abs() < 1e-3, "zoom_step(true) from 100% gave {}", tab.view.user_zoom());
+            let page_phys = tab.view.layout.page_rect(0).width() * rt.env().scale;
+            assert!((page_phys - 600.0 * 1.25).abs() < 2.0, "125% page physical width {page_phys}");
+        }
+        // Save 100% at 1x, restore at 2x.
+        let mut rt_1x = scale_runtime(1.0, 1.0);
+        rt_1x.update(|s, _| s.set_zoom(1.0, None));
+        let saved_1x = rt_1x.state.session();
+        assert_eq!(saved_1x.tabs.len(), 1);
+        assert!((saved_1x.tabs[0].zoom - 1.0).abs() < 1e-3, "1x saved zoom {}", saved_1x.tabs[0].zoom);
+        let mut restored_2x = scale_runtime(1.0, 2.0);
+        restore_saved_tab(&mut restored_2x, &saved_1x.tabs[0]);
+        assert_physical_100(&restored_2x, 2.0, 1.0, "restored 100% from 1x to 2x");
+        // Save 100% at 2x, restore at 1x.
+        restored_2x.update(|s, _| s.set_zoom(1.0, None));
+        scale_frames(&mut restored_2x, 2);
+        let saved_2x = restored_2x.state.session();
+        assert!((saved_2x.tabs[0].zoom - 1.0).abs() < 1e-3, "2x saved zoom {}", saved_2x.tabs[0].zoom);
+        let mut restored_1x = scale_runtime(1.0, 1.0);
+        restore_saved_tab(&mut restored_1x, &saved_2x.tabs[0]);
+        assert_physical_100(&restored_1x, 1.0, 1.0, "restored 100% from 2x to 1x");
+        // A non-100% zoom saved at one text scale restores at the same physical percentage.
+        restored_2x.update(|s, _| s.set_zoom(1.5, None));
+        scale_frames(&mut restored_2x, 2);
+        let saved_150 = restored_2x.state.session();
+        assert!((saved_150.tabs[0].zoom - 1.5).abs() < 1e-3, "150% saved zoom {}", saved_150.tabs[0].zoom);
+        let mut restored_150 = scale_runtime(1.0, 1.25);
+        restore_saved_tab(&mut restored_150, &saved_150.tabs[0]);
+        {
+            let tab = restored_150.state.tab().expect("tab");
+            assert!((tab.view.user_zoom() - 1.5).abs() < 1e-3, "restored 150% user_zoom {}", tab.view.user_zoom());
+            let page_phys = tab.view.layout.page_rect(0).width() * restored_150.env().scale;
+            assert!((page_phys - 900.0).abs() < 2.0, "restored 150% page physical width {page_phys}");
+        }
+
+        // e: pointer hit-testing at text_scale = 2.0.
+        let mut rt = scale_runtime(1.0, 2.0);
+        let (vw, vh) = rt.viewport();
+        assert!((vw - 590.0).abs() < 1.0 && (vh - 430.0).abs() < 1.0, "2x viewport {vw}x{vh}");
+        // Drag across the known text on page 0.
+        let (sx, sy) = view_point_of(&rt, 0, [72.0, 84.0]);
+        let (ex, ey) = view_point_of(&rt, 0, [233.0, 84.0]);
+        {
+            let tab = rt.state.tab().expect("tab");
+            let p0 = tab.view.layout.to_page(reader_core::Point::new(tab.view.scroll[0] + sx, tab.view.scroll[1] + sy));
+            let p1 = tab.view.layout.to_page(reader_core::Point::new(tab.view.scroll[0] + ex, tab.view.scroll[1] + ey));
+            assert_eq!(p0.0, 0);
+            assert_eq!(p1.0, 0);
+        }
+        rt.pointer_move(sx, sy);
+        rt.pointer_down(sx, sy);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_move(ex, ey);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_up(ex, ey);
+        rt.frame(SCALE_FRAME);
+        {
+            let tab = rt.state.tab().expect("tab");
+            let sel = tab.view.selection.expect("drag should select text");
+            assert!(!sel.is_empty(), "selection should not be empty");
+            let doc = tab.doc.as_ref().expect("doc");
+            let text = doc.selection_text(&sel).expect("selection text");
+            assert!(text.contains("Hello"), "selected text was {text:?}");
+        }
+        rt.update(|s, _| {
+            if let Some(t) = s.tab_mut() {
+                t.view.selection = None;
+            }
+        });
+        scale_frames(&mut rt, 2);
+
+        // Right-click on a known PDF point: own menu opens inside the zoomed viewport.
+        let (rx, ry) = view_point_of(&rt, 0, [300.0, 300.0]);
+        rt.pointer_move(rx, ry);
+        rt.secondary_down(rx, ry);
+        rt.secondary_up(rx, ry);
+        rt.frame(SCALE_FRAME);
+        assert!(rt.state.own_menu.is_some(), "right-click on page should open own_menu");
+        let menu_rect = rt
+            .presented("own-menu-menu")
+            .or_else(|| rt.presented("own-menu-content"))
+            .map(|p| p.0)
+            .or_else(|| rt.elements().into_iter().find(|e| !e.exiting && e.role == "menu").map(|e| e.rect))
+            .expect("own_menu should present a menu surface");
+        assert!(menu_rect[0] >= -0.5 && menu_rect[1] >= -0.5 && menu_rect[0] + menu_rect[2] <= vw + 0.5 && menu_rect[1] + menu_rect[3] <= vh + 0.5, "menu {menu_rect:?} outside zoomed viewport {vw}x{vh}");
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        scale_frames(&mut rt, 2);
+        assert!(rt.state.own_menu.is_none(), "Escape should close own_menu");
+
+        // Sidebar open at 314-ish canvas points: every toolbar control stays in the window.
+        rt.update(|s, _| s.sidebar = true);
+        scale_frames(&mut rt, 4);
+        let tb = rt.presented("toolbar").expect("toolbar").0;
+        let mut seen = Vec::new();
+        for e in rt.elements() {
+            if e.exiting { continue; }
+            let Some(key) = e.key.clone() else { continue; };
+            let r = e.rect;
+            if r[2] <= 0.0 || r[3] <= 0.0 || r[3] > tb[3] + 1.0 { continue; }
+            let cy = r[1] + r[3] * 0.5;
+            if cy < tb[1] - 1.0 || cy > tb[1] + tb[3] + 1.0 { continue; }
+            if r[0] + r[2] <= tb[0] + 0.5 || r[0] >= tb[0] + tb[2] - 0.5 { continue; }
+            seen.push(key.clone());
+            assert!(r[0] >= tb[0] - 0.5 && r[0] + r[2] <= tb[0] + tb[2] + 0.5, "toolbar control {key} rect {r:?} outside toolbar {tb:?}");
+            assert!(r[0] >= -0.5 && r[0] + r[2] <= vw + 0.5, "toolbar control {key} rect {r:?} outside window width {vw}");
+        }
+        assert!(seen.len() >= 4, "expected toolbar controls, saw {seen:?}");
+        for key in ["sidebar", "zoom", "find", "more"] {
+            let r = rt.elements().into_iter().find(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some(key)
+                    && e.rect[2] > 0.0
+                    && e.rect[3] > 0.0
+                    && e.rect[3] <= tb[3] + 1.0
+                    && e.rect[0] + e.rect[2] > tb[0] + 0.5
+                    && e.rect[0] < tb[0] + tb[2] - 0.5
+                    && e.rect[1] + e.rect[3] * 0.5 >= tb[1] - 1.0
+                    && e.rect[1] + e.rect[3] * 0.5 <= tb[1] + tb[3] + 1.0
+            }).unwrap_or_else(|| panic!("toolbar control {key} missing; seen {seen:?}")).rect;
+            assert!(r[0] >= tb[0] - 0.5 && r[0] + r[2] <= tb[0] + tb[2] + 0.5, "toolbar control {key} rect {r:?} outside toolbar {tb:?}");
+            assert!(r[0] >= -0.5 && r[0] + r[2] <= vw + 0.5, "toolbar control {key} rect {r:?} outside window width {vw}");
+        }
+
+        // About dialog fits inside the zoomed viewport.
+        rt.update(crate::about::open);
+        scale_frames(&mut rt, 4);
+        let close_rect = rt.presented("about-close").expect("about-close").0;
+        let card = rt.elements().into_iter().find(|e| !e.exiting && e.role == "dialog" && e.key.as_deref().is_some_and(|k| k.starts_with("about-"))).expect("about card");
+        for (name, r) in [("about-close", close_rect), ("about card", card.rect)] {
+            assert!(r[0] >= -0.5 && r[1] >= -0.5 && r[0] + r[2] <= vw + 0.5 && r[1] + r[3] <= vh + 0.5, "{name} {r:?} outside zoomed viewport {vw}x{vh}");
+        }
+        rt.update(|s, _| crate::about::close(s));
+        scale_frames(&mut rt, 2);
+
+        // The link annotation on page 0 still follows the pointer at 2x.
+        rt.update(|s, _| {
+            s.sidebar = false;
+            if let Some(t) = s.tab_mut() {
+                t.view.selection = None;
+            }
+        });
+        scale_frames(&mut rt, 4);
+        let (lx, ly) = view_point_of(&rt, 0, [100.0, 140.0]);
+        rt.pointer_move(lx, ly);
+        scale_frames(&mut rt, 2);
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        scale_frames(&mut rt, 4);
+        assert_eq!(rt.state.tab().expect("tab").view.vis.current, 1, "clicking the page 0 link at 2x should go to page 1");
+
+        // f: a deep scroll survives live 1x -> 2x -> 1x without premature clamping.
+        let mut rt = scale_runtime(1.0, 1.0);
+        rt.update(|s, _| {
+            let scale = s.scale;
+            if let Some(t) = s.tab_mut() {
+                t.view.scroll[1] = 1500.0;
+                let vp = t.view.viewport;
+                t.view.apply_scroll(vp, scale);
+            }
+        });
+        scale_frames(&mut rt, 2);
+        let deep = rt.state.tab().expect("tab").view.scroll[1];
+        assert!((deep - 1500.0).abs() < 1.0, "deep scroll setup {deep} expected 1500");
+        let (deep_page, deep_y) = visible_top_y(&rt);
+        for next in [2.0_f32, 1.0] {
+            rt.set_system_text_scale(next);
+            scale_frames(&mut rt, 4);
+            let (page, y) = visible_top_y(&rt);
+            assert_eq!(page, deep_page, "deep scroll page at text_scale={next}");
+            assert!((y - deep_y).abs() <= 2.0, "deep scroll PDF y at text_scale={next}: {y} drifted from {deep_y}");
+            assert_physical_100(&rt, next, 1.0, &format!("deep scroll text_scale={next}"));
+            if next == 1.0 {
+                let now = rt.state.tab().expect("tab").view.scroll[1];
+                assert!((now - deep).abs() <= 2.0, "deep scroll clamped on return to 1x: {deep} -> {now}");
+            }
+        }
+
+        // g: This Document in a split copies the view's ui_scale, keeping physical 100%.
+        let mut rt = scale_runtime(1.0, 2.0);
+        rt.update(|s, _| crate::split::pick_this(s));
+        scale_frames(&mut rt, 2);
+        {
+            let second = rt.state.tab().expect("tab").second.as_ref().expect("second view");
+            assert!((second.ui_scale - 2.0).abs() < 1e-3, "pick_this ui_scale {} expected 2.0", second.ui_scale);
+            assert!((second.user_zoom() - 1.0).abs() < 1e-2, "pick_this user_zoom {} expected 1.0", second.user_zoom());
+        }
+
+        // h: below 1.0 the titlebar follows Rune's caption-row floor, not a shrinking band.
+        let rt = scale_runtime(1.0, 0.5);
+        let tabs = rt.presented("tabs").expect("tabs").0;
+        let tabs_phys_h = tabs[3] * rt.env().scale;
+        assert!(tabs_phys_h >= crate::chrome::TITLEBAR_H - 0.5, "0.5x tabs physical height {tabs_phys_h} below {}", crate::chrome::TITLEBAR_H);
+        assert!((tabs_phys_h - crate::chrome::TITLEBAR_H).abs() < 2.0, "0.5x tabs physical height {tabs_phys_h} expected {}", crate::chrome::TITLEBAR_H);
     }
 }

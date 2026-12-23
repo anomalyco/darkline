@@ -120,6 +120,7 @@ pub fn leave_grid(s: &mut App) {
 /// its top.
 fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: Option<usize>, lock: Option<bool>) {
     let (viewport, scale) = (s.viewport, s.scale);
+    let text_scale = crate::app::sanitize_text_scale(s.text_scale);
     let Some(tab) = s.tab_mut() else { return };
     if tab.view.layout.is_empty() {
         return;
@@ -139,7 +140,7 @@ fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: O
     if let Some(locked) = lock {
         tab.view.per_row_locked = locked;
     }
-    let zoom = crate::tab::fit_zoom_of(&tab.view.layout.sizes, page.unwrap_or(current), a, fit, viewport).unwrap_or(zoom);
+    let zoom = crate::tab::fit_zoom_of_scaled(&tab.view.layout.sizes, page.unwrap_or(current), a, fit, viewport, text_scale).unwrap_or(zoom);
     // A fit, or a page opened from the grid, shows whole across, whatever wider page there is.
     let centre = !a.grid() && (fit != Fit::None || page.is_some());
     tab.view.rearrange(a, zoom, anchor, page, None, centre, viewport, scale);

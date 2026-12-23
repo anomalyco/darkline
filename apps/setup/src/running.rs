@@ -6,15 +6,76 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
 use windows::core::{BOOL, PWSTR};
 
+/// Owns a process handle so every early return closes it.
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: closes the handle owned by this guard once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn strip_verbatim(s: &str) -> String {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Canonical, non-verbatim, lowercase form so a path from the process table and one from the
+/// install compare equal regardless of case, shortcuts or the \\?\ prefix.
+fn normalize_path(path: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(path).or_else(|_| {
+        let parent = path.parent().ok_or(())?;
+        let name = path.file_name().ok_or(())?;
+        std::fs::canonicalize(parent).map(|p| p.join(name)).map_err(|_| ())
+    });
+    let path = canonical.unwrap_or_else(|_| path.to_path_buf());
+    PathBuf::from(strip_verbatim(&path.to_string_lossy()).to_lowercase())
+}
+
+fn plain_lower(path: &Path) -> PathBuf {
+    PathBuf::from(strip_verbatim(&path.to_string_lossy()).to_lowercase())
+}
+
+fn matches_desktop_norm(image: &Path, exe: &Path) -> bool {
+    image == exe || (image.file_name() == exe.file_name() && image.parent().is_some_and(|dir| dir.parent() == exe.parent() && backup(dir)))
+}
+
+/// The desktop image itself, or the copy a swap left in `.old-<id>` beside the install.
+/// QueryFullProcessImageNameW follows a mapped image's rename on a previous upgrade.
+fn same_desktop_image(image: &Path, exe: &Path) -> bool {
+    let exe = normalize_path(exe);
+    let plain = plain_lower(image);
+    if matches_desktop_norm(&plain, &exe) {
+        return true;
+    }
+    // Avoid synchronous SMB I/O on an unrelated UNC process when the install is local.
+    let is_unc = |p: &Path| p.to_string_lossy().starts_with(r"\\");
+    if is_unc(&plain) && !is_unc(&exe) {
+        return false;
+    }
+    matches_desktop_norm(&normalize_path(image), &exe)
+}
+
 /// Every other process whose program lives under one of `roots`.
 pub fn under(roots: &[PathBuf]) -> Vec<u32> {
-    let prefixes: Vec<String> = roots.iter().map(|r| format!("{}\\", r.to_string_lossy().trim_end_matches('\\').to_lowercase())).collect();
+    // Canonicalize only the install roots once; QueryFullProcessImageNameW already returns the
+    // resolved Win32 image path, so scanning the process table stays purely in memory with no
+    // CreateFileW I/O on unrelated or UNC-backed processes.
+    let prefixes: Vec<String> = roots.iter().map(|r| format!("{}\\", normalize_path(r).to_string_lossy().trim_end_matches('\\'))).collect();
     // SAFETY: GetCurrentProcessId has no preconditions.
     let me = unsafe { GetCurrentProcessId() };
     let mut found = Vec::new();
@@ -26,7 +87,10 @@ pub fn under(roots: &[PathBuf]) -> Vec<u32> {
         let mut more = Process32FirstW(snap, &mut entry).is_ok();
         while more {
             let pid = entry.th32ProcessID;
-            if pid != me && image(pid).is_some_and(|p| prefixes.iter().any(|pre| p.to_lowercase().starts_with(pre))) {
+            if pid != me && image(pid).is_some_and(|p| {
+                let lower = strip_verbatim(&p).to_lowercase();
+                prefixes.iter().any(|pre| lower.starts_with(pre.as_str()))
+            }) {
                 found.push(pid);
             }
             more = Process32NextW(snap, &mut entry).is_ok();
@@ -36,16 +100,48 @@ pub fn under(roots: &[PathBuf]) -> Vec<u32> {
     found
 }
 
+fn image_of(process: HANDLE) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: queries an open process handle into a stack buffer that outlives the call.
+    let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
+    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
 fn image(pid: u32) -> Option<String> {
-    // SAFETY: a query-only handle, closed once; the buffer outlives the call.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
-        let _ = CloseHandle(process);
-        ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    // SAFETY: a query-only handle, closed by the guard.
+    let process = OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+    image_of(process.0)
+}
+
+/// Waits for `pid` to exit, but only while it is still `exe` (or its backup): a recycled PID
+/// belonging to another program is not waited on. Returns true when it exited, wasn't ours, or
+/// couldn't be inspected.
+pub fn wait_pid(pid: u32, exe: &Path, timeout: Duration) -> bool {
+    // SAFETY: GetCurrentProcessId has no preconditions.
+    if pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return true;
     }
+    // SAFETY: a synchronize-and-query handle, closed by the guard.
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return true;
+    };
+    let process = OwnedHandle(process);
+    let Some(path) = image_of(process.0) else {
+        return true;
+    };
+    if !same_desktop_image(Path::new(&path), exe) {
+        crate::install::log(&format!("pid {pid} is {path}, not {}; continuing", exe.display()));
+        return true;
+    }
+    let ms = timeout.as_millis().min((u32::MAX - 1) as u128) as u32;
+    // SAFETY: waits on a handle this function owns; u32::MAX (INFINITE) is never passed.
+    let waited = unsafe { WaitForSingleObject(process.0, ms) };
+    if waited == WAIT_TIMEOUT {
+        return false;
+    }
+    debug_assert_eq!(waited, WAIT_OBJECT_0);
+    true
 }
 
 /// An install can leave windowless copies of the desktop program (the stdio bridge) running.
@@ -101,15 +197,72 @@ fn windows_of(pids: &[u32]) -> Vec<(u32, HWND)> {
 }
 
 pub fn windowless(pids: &[u32], exe: &Path) -> bool {
-    let exe = PathBuf::from(exe.to_string_lossy().to_lowercase());
-    // QueryFullProcessImageNameW follows a mapped image's rename on a previous upgrade.
-    let desktop = |image: String| {
-        let path = PathBuf::from(image.to_lowercase());
-        path == exe || (path.file_name() == exe.file_name() && path.parent().is_some_and(|dir| dir.parent() == exe.parent() && backup(dir)))
-    };
-    pids.iter().all(|&pid| image(pid).is_some_and(desktop)) && windows_of(pids).is_empty()
+    pids.iter().all(|&pid| image(pid).is_some_and(|p| same_desktop_image(Path::new(&p), exe))) && windows_of(pids).is_empty()
 }
 
 pub fn backup(dir: &Path) -> bool {
     dir.file_name().and_then(|n| n.to_str()).and_then(|s| s.strip_prefix(".old-")).is_some_and(|id| id.parse::<u32>().is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    #[test]
+    fn same_desktop_image_matches_direct_and_backup_paths_only() {
+        let exe = Path::new(r"C:\Apps\Reader-Test-694\app-desktop.exe");
+        assert!(same_desktop_image(exe, exe));
+        assert!(same_desktop_image(Path::new(r"C:\apps\reader-test-694\APP-DESKTOP.EXE"), exe));
+        assert!(same_desktop_image(Path::new(r"C:\Apps\Reader-Test-694\.old-1234\app-desktop.exe"), exe));
+        assert!(same_desktop_image(Path::new(r"\\?\C:\Apps\Reader-Test-694\app-desktop.exe"), exe));
+        assert!(!same_desktop_image(Path::new(r"C:\Apps\Other-Test-694\app-desktop.exe"), exe));
+        assert!(!same_desktop_image(Path::new(r"C:\Apps\Reader-Test-694\temp\app-desktop.exe"), exe));
+        assert!(!same_desktop_image(Path::new(r"C:\Apps\Reader-Test-694\.old-1234\other.exe"), exe));
+        assert!(!same_desktop_image(Path::new(r"C:\Apps\Other-Test-694\.old-1234\app-desktop.exe"), exe));
+    }
+
+    #[test]
+    fn wait_pid_verifies_image_and_waits_for_exit() {
+        let system = std::env::var_os("SystemRoot")
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+            .join("System32");
+        let ping_exe = system.join("ping.exe");
+        let cmd_exe = system.join("cmd.exe");
+
+        // PID reuse: a running process that is not the desktop image isn't waited on.
+        let mut child = Command::new(&ping_exe)
+            .args(["-n", "6", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        assert!(wait_pid(child.id(), Path::new(r"C:\nonexistent\app-desktop.exe"), Duration::from_secs(30)));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        // The same process, matched as the desktop image: the short timeout runs out first.
+        assert!(!wait_pid(child.id(), &ping_exe, Duration::from_millis(40)));
+        let _ = child.kill();
+        let _ = child.wait();
+
+        // An exiting process completes the wait.
+        let mut quick = Command::new(&cmd_exe)
+            .args(["/d", "/c", "exit 0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(wait_pid(quick.id(), &cmd_exe, Duration::from_secs(5)));
+        let _ = quick.kill();
+        let _ = quick.wait();
+        assert!(wait_pid(0, &cmd_exe, Duration::from_secs(1)));
+    }
 }

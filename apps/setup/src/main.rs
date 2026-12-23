@@ -6,7 +6,7 @@
 //! (text recognition's models, being the PDF reader) when they matter.
 //!
 //! ```text
-//! <setup>.exe [--silent | /S] [--dir <install folder>] [--log <file>]
+//! <setup>.exe [--silent | /S] [--dir <install folder>] [--log <file>] [--wait-pid <pid>] [--relaunch] [--notify-error] [--language <tag>]
 //! <install folder>\uninstall.exe --uninstall [--silent] [--log <file>]
 //! <setup>.exe --snap <png> [--state <state>] [--dark] [--scale <n>]   (the window, drawn offscreen)
 //! ```

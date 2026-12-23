@@ -295,6 +295,7 @@ pub fn prefetch(s: &mut App) {
         ensure_serif_fonts();
     }
     let Some(spot) = place(s) else { return };
+    let scale = s.scale;
     let Some(tab) = s.tab_mut() else { return };
     let Some(doc) = tab.doc.clone() else { return };
     let r = &mut tab.reading;
@@ -309,7 +310,7 @@ pub fn prefetch(s: &mut App) {
     if r.flowed.contains_key(&w) || (!r.rows.is_empty() && (r.lo..r.hi).contains(&w)) {
         return;
     }
-    request(r, &doc, w);
+    request(r, &doc, w, scale);
 }
 
 /// Reading mode, at the paragraph at the top of the page view.
@@ -337,6 +338,7 @@ fn at(s: &mut App, Spot { page, top }: Spot) {
     }
     // Find and goto run on the page; the column has its own find (the same bar).
     s.goto_open = false;
+    let scale = s.scale;
     let tab = s.tab_mut().expect("tab");
     let outline = !tab.outline.is_empty();
     let r = &mut tab.reading;
@@ -347,7 +349,7 @@ fn at(s: &mut App, Spot { page, top }: Spot) {
     r.asked = Some(Instant::now());
     r.note = None;
     r.page_mark = None;
-    land(r, &doc, Spot { page, top });
+    land(r, &doc, Spot { page, top }, scale);
     remember(s, true);
     s.mark_dirty();
 }
@@ -410,7 +412,7 @@ fn top(r: &Reading) -> Option<(usize, reader_core::Rect)> {
 
 /// Land on `spot`: at once when its window is in, else once it's read (the windows there
 /// replace those loaded, unless they're neighbours).
-fn land(r: &mut Reading, doc: &Document, spot: Spot) {
+fn land(r: &mut Reading, doc: &Document, spot: Spot, scale: f32) {
     if r.doc != doc.id() {
         r.reset();
         r.doc = doc.id();
@@ -432,11 +434,11 @@ fn land(r: &mut Reading, doc: &Document, spot: Spot) {
         r.lo = w;
         r.hi = w;
     }
-    request(r, doc, w);
+    request(r, doc, w, scale);
 }
 
 /// Read window `w` on a worker (the measures first, once).
-fn request(r: &mut Reading, doc: &Document, w: usize) {
+fn request(r: &mut Reading, doc: &Document, w: usize, scale: f32) {
     if r.loading.is_some() || w >= windows(doc) {
         return;
     }
@@ -490,7 +492,7 @@ fn request(r: &mut Reading, doc: &Document, w: usize) {
             if cancel.is_cancelled() {
                 return;
             }
-            let scale = (1400.0 / rect.width().max(1.0)).clamp(1.0, 4.0);
+            let scale = ((680.0 * scale).max(1400.0) / rect.width().max(1.0)).clamp(1.0, 4.0);
             let mut req = RenderRequest::page(page, scale).threads(threads);
             let px = |v: f32| (v * scale).round().max(0.0) as u32;
             req.region = Some(reader_core::PixelRect { x: px(rect.x0), y: px(rect.y0), w: px(rect.width()).max(1), h: px(rect.height()).max(1) });
@@ -529,6 +531,7 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             tx.wake_after(AHEAD - at.elapsed());
         }
     }
+    let scale = s.scale;
     for tab in &mut s.tabs {
         let Some(doc) = tab.doc.clone() else { continue };
         let r = &mut tab.reading;
@@ -563,7 +566,7 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             let at = top(r);
             r.reset();
             if let Some((page, rect)) = at {
-                land(r, &doc, Spot { page, top: rect.y0 });
+                land(r, &doc, Spot { page, top: rect.y0 }, scale);
             }
             changed = true;
         }
@@ -695,14 +698,14 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         let landed = !r.entering && r.held.is_empty() && r.settling.is_none() && !r.visible.is_empty();
         if r.on && r.loading.is_none() && !r.rows.is_empty() {
             if landed && r.visible.end + NEAR >= r.rows.len() && r.hi < windows(&doc) {
-                request(r, &doc, r.hi);
+                request(r, &doc, r.hi, scale);
             } else if landed && r.visible.start < NEAR && r.lo > 0 {
-                request(r, &doc, r.lo - 1);
+                request(r, &doc, r.lo - 1, scale);
             } else if let Some(spot) = r.want
                 && !(r.lo..r.hi).contains(&window_of(spot.page))
             {
                 let w = window_of(spot.page);
-                request(r, &doc, if w < r.lo { r.lo - 1 } else { r.hi });
+                request(r, &doc, if w < r.lo { r.lo - 1 } else { r.hi }, scale);
             }
         }
     }
@@ -739,9 +742,10 @@ fn nearest(rows: &[Row], spot: Spot) -> Option<String> {
 /// The page's spot for a link, a figure or Contents: lands there in the column.
 pub fn go(s: &mut App, page: usize, top: Option<f32>) {
     s.goto_open = false;
+    let scale = s.scale;
     let Some(tab) = s.tab_mut() else { return };
     let Some(doc) = tab.doc.clone() else { return };
-    land(&mut tab.reading, &doc, Spot { page, top: top.unwrap_or(0.0) });
+    land(&mut tab.reading, &doc, Spot { page, top: top.unwrap_or(0.0) }, scale);
     s.mark_dirty();
 }
 
@@ -874,6 +878,7 @@ pub fn active(s: &App) -> bool {
 /// The search's current hit in the column: the k-th match of its page among that page's rows,
 /// its window read first. True when the view changed.
 fn follow_hit(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let scale = s.scale;
     let Some(tab) = s.tab_mut() else { return false };
     let r = &mut tab.reading;
     if !r.on || tab.search.current == r.shown_hit {
@@ -885,7 +890,7 @@ fn follow_hit(s: &mut App, tx: &mut rune::Tx) -> bool {
     };
     let Some(doc) = tab.doc.clone() else { return false };
     if !(r.lo..r.hi).contains(&window_of(page)) {
-        land(r, &doc, Spot { page, top: 0.0 });
+        land(r, &doc, Spot { page, top: 0.0 }, scale);
         return true;
     }
     if let Some((key, _)) = hit_row(r, &tab.search.query, page, k) {

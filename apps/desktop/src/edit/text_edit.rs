@@ -162,7 +162,7 @@ struct Offer {
 
 /// What the open text was drawn for: the text, the pixels per point (as bits), and what the
 /// document's font index knew ([`engine::fonts_generation`]: a sibling found since is drawn in).
-type DrawnFor = (String, u32, u64, reader_core::PageTheme);
+type DrawnFor = (String, u32, u32, u64, reader_core::PageTheme);
 
 /// The open text as typed: the preview, and its glyphs as pixels (by the renderer's own
 /// rasteriser, as the page's tiles are drawn) over paper at `origin` (view points on the page, at
@@ -183,7 +183,7 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
     let px = (z * ds) as f64;
     let tab = s.tab()?;
     let ed = tab.edit.editor.as_ref()?;
-    let key = (s.edit.te.text.text.clone(), px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32, engine::fonts_generation(&ed.doc), tab.view.page_theme);
+    let key = (s.edit.te.text.text.clone(), px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32, ds.to_bits(), engine::fonts_generation(&ed.doc), tab.view.page_theme);
     let mut cache = s.edit.te.drawn.borrow_mut();
     if let Some((was, d)) = cache.as_ref()
         && *was == key
@@ -194,17 +194,17 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
     // What's known of the document's fonts: what's typed before the index is ready is drawn in a
     // standard font until it is.
     let mut editing = o.editing.borrow_mut();
-    if editing.as_ref().is_none_or(|(k, _)| *k != (key.1, key.2)) {
+    if editing.as_ref().is_none_or(|(k, _)| *k != (key.1, key.3)) {
         let e = match &o.what {
             What::Line { run, .. } => engine::Editing::run(&ed.doc, o.page, run.index, px),
             What::Para(p) => engine::Editing::block(&ed.doc, o.page, &p.lines, px),
         };
-        *editing = e.ok().map(|e| ((key.1, key.2), e));
+        *editing = e.ok().map(|e| ((key.1, key.3), e));
     }
     let t1 = rune::time::now();
-    let Some(Ok(p)) = editing.as_mut().map(|(_, e)| e.preview(&key.0, engine::Search::Indexed)) else { return cache.as_ref().filter(|c| c.0.3 == key.3).map(|c| c.1.clone()) };
+    let Some(Ok(p)) = editing.as_mut().map(|(_, e)| e.preview(&key.0, engine::Search::Indexed)) else { return cache.as_ref().filter(|c| c.0.4 == key.4).map(|c| c.1.clone()) };
     let t2 = rune::time::now();
-    let d = Rc::new(paint(o, p, z, ds, key.3));
+    let d = Rc::new(paint(o, p, z, ds, key.4));
     if s.trace {
         let (p, [w, h]) = (&d.preview, d.size.map(|v| (v * ds) as u32));
         eprintln!("trace: text: preview of {} glyphs drawn in {:.1} ms (worked out {:.1} ms, set {:.1} ms, drawn {:.1} ms, {}x{} px)", p.glyphs.len(), t0.elapsed().as_secs_f32() * 1000.0, (t1 - t0).as_secs_f32() * 1000.0, (t2 - t1).as_secs_f32() * 1000.0, t2.elapsed().as_secs_f32() * 1000.0, w, h);
@@ -713,11 +713,16 @@ fn grow(s: &mut App, grow: Grow) {
     let mut drawn = s.edit.te.drawn.borrow().clone().filter(|(k, _)| k.0 == t);
     // Set smaller: drawn as Fit sets it, what stays over the page till it's drawn anew (not the
     // text as it didn't fit).
-    if let (Grow::Fit(f), Some((key, d))) = (grow, drawn.clone())
+    if let (Grow::Fit(f), Some((mut key, d))) = (grow, drawn.clone())
         && let Some(p) = o.editing.borrow_mut().as_mut().and_then(|(_, e)| e.preview_fit(&t, f, engine::Search::Indexed).ok())
     {
-        let theme = key.3;
-        drawn = Some((key, Rc::new(paint(o, p, d.zoom, s.scale, theme))));
+        let theme = key.4;
+        let z = s.tab().map_or(d.zoom, |t| t.view.layout.zoom);
+        let ds = s.scale;
+        let px = (z * ds) as f64;
+        key.1 = px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32;
+        key.2 = ds.to_bits();
+        drawn = Some((key, Rc::new(paint(o, p, z, ds, theme))));
     }
     changed(s, Op::EditBlock { page, lines, text: t, grow }, tab, page, drawn);
 }
@@ -789,8 +794,11 @@ fn retell(s: &mut App, m: Manual) {
 /// What was just changed, over page `i` at zoom `z` until the page is drawn anew.
 pub fn linger(s: &App, i: usize, z: f32, e: El) -> El {
     let Some(l) = s.edit.te.linger.as_ref().filter(|l| l.page == i) else { return e };
-    let px = (z * s.scale) as f64;
-    let same = s.tab().is_some_and(|t| t.id == l.tab && t.view.page_theme == l.key.3 && t.doc.as_ref().is_some_and(|d| d.id() == l.doc)) && l.key.1 == (px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32);
+    let ds = s.scale;
+    let px = (z * ds) as f64;
+    let same = s.tab().is_some_and(|t| t.id == l.tab && t.view.page_theme == l.key.4 && t.doc.as_ref().is_some_and(|d| d.id() == l.doc))
+        && l.key.1 == (px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32)
+        && l.key.2 == ds.to_bits();
     if !same || crate::tiles::page_current(s, i) {
         return e;
     }

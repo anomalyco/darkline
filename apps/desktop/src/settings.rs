@@ -347,7 +347,7 @@ pub fn screen(s: &App, k: &Kit, (width, height): (f32, f32), layer: &mut Vec<El>
     if !s.settings.open {
         return;
     }
-    let top = crate::chrome::TITLEBAR_H;
+    let top = crate::chrome::titlebar_h(s.observed_text_scale.get());
     let scroll = |inner: El| col().key("settings-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(inner).scroll_bar(k);
     let narrow = width > 0.0 && width < 800.0;
     let body = if narrow {
