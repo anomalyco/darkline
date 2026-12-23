@@ -11,6 +11,8 @@ mod jbig2;
 #[cfg(feature = "images")]
 mod jpx;
 mod lzw_flate;
+#[cfg(all(feature = "unsafe", target_pointer_width = "64", not(target_arch = "wasm32")))]
+pub(crate) use lzw_flate::flate::parallel::Pool as FlatePool;
 #[cfg(feature = "unsafe")]
 pub use lzw_flate::flate::{FlateReader, FlateRows};
 mod png;

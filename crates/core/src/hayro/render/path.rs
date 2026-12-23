@@ -3,6 +3,7 @@ use crate::hayro::raster::{ExactFill, exact_workers, paint_exact};
 use hayro_interpret::util::RectExt;
 use hayro_interpret::{BlendMode, DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+use std::borrow::Cow;
 use std::f64::consts::SQRT_2;
 use std::sync::Arc;
 use vello_common::geometry::RectU16;
@@ -232,22 +233,35 @@ impl Renderer<'_> {
     }
 
     pub(super) fn fill_path(&mut self, path: &BezPath, props: DrawProps<'_>, fill_rule: FillRule) {
+        self.fill_path_inner(Cow::Borrowed(path), props, fill_rule);
+    }
+
+    pub(super) fn fill_path_owned(&mut self, path: BezPath, props: DrawProps<'_>, fill_rule: FillRule) {
+        self.fill_path_inner(Cow::Owned(path), props, fill_rule);
+    }
+
+    fn fill_path_inner(&mut self, path: Cow<'_, BezPath>, props: DrawProps<'_>, fill_rule: FillRule) {
         self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
         self.apply_draw_props(&props);
 
-        if path.elements().len() >= EXACT_ELEMENTS
+        let path = if path.elements().len() >= EXACT_ELEMENTS
             && let Paint::Color(c) = &props.paint
-            && self.fill_exact(path, props.transform, fill_rule, self.solid_color(c.to_rgba().to_rgba8()))
         {
-            return;
-        }
+            let color = self.solid_color(c.to_rgba().to_rgba8());
+            match self.fill_exact_inner(path, props.transform, fill_rule, color) {
+                Ok(()) => return,
+                Err(path) => path,
+            }
+        } else {
+            path
+        };
 
         let clip_path = self.set_paint(&props.paint, || path.bounding_box(), None);
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, fill_rule);
         }
 
-        self.ctx.fill_path(path);
+        self.ctx.fill_path(&path);
 
         if clip_path.is_some() {
             self.ctx.pop_clip();
@@ -311,9 +325,16 @@ impl Renderer<'_> {
     }
 
     /// `path` in `color` through `ExactFill` where its parts overlap inside pixels, drawn as an
-    /// image of its coverage; false, with nothing drawn, elsewhere.
+    /// image of its coverage; `Err(path)`, with nothing drawn, elsewhere. An owned path is
+    /// dropped as soon as it has been flattened.
     #[inline(never)]
-    fn fill_exact(&mut self, path: &BezPath, transform: Affine, rule: FillRule, color: AlphaColor<Srgb>) -> bool {
+    fn fill_exact_inner<'p>(
+        &mut self,
+        path: Cow<'p, BezPath>,
+        transform: Affine,
+        rule: FillRule,
+        color: AlphaColor<Srgb>,
+    ) -> Result<(), Cow<'p, BezPath>> {
         let (w, h) = (self.ctx.width(), self.ctx.height());
         let mut lines = Vec::new();
         vello_common::flatten::fill(self.ctx.render_settings().level, path.iter(), transform, &mut lines, &mut Default::default(), RectU16::new(0, 0, w, h));
@@ -322,8 +343,9 @@ impl Renderer<'_> {
         let target = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
         let bounds = transform.transform_rect_bbox(path.control_box()).intersect(target).expand().intersect(target);
         if !bounds.is_finite() || bounds.is_zero_area() || !ExactFill::overlaps_in_pixels(&lines, bounds) {
-            return false;
+            return Err(path);
         }
+        drop(path);
         let (x0, y0) = (bounds.x0 as f32, bounds.y0 as f32);
         for l in &mut lines {
             (l.p0.x, l.p0.y, l.p1.x, l.p1.y) = (l.p0.x - x0, l.p0.y - y0, l.p1.x - x0, l.p1.y - y0);
@@ -350,7 +372,7 @@ impl Renderer<'_> {
             sampler: ImageSampler { quality: ImageQuality::Low, ..Default::default() },
         });
         self.ctx.fill_rect(&Rect::new(0.0, 0.0, f64::from(bw), f64::from(bh)));
-        true
+        Ok(())
     }
 
     /// The visible dashes of a stroke with more than `MAX_DASHES` along it, with the stroke set

@@ -527,6 +527,292 @@ pub struct Place {
 /// Chromium's fast-start curve.
 const NOTCH_GLIDE: f64 = 0.24;
 
+/// Platforms whose window system sends phased touchpad gestures (`Began`..`Ended`) without OS
+/// momentum events (Linux and BSD Wayland/X11). macOS AppKit and Windows DirectManipulation
+/// deliver native `e.momentum == true` streams, and WASM DOM pixel deltas already carry OS
+/// momentum. Matches Rune's `trackpad::NATIVE_DEFAULT` for desktop Unix.
+const SYNTH_TRACKPAD_MOMENTUM: bool = cfg!(all(
+    unix,
+    not(target_os = "macos"),
+    not(target_os = "ios"),
+    not(target_os = "android"),
+));
+
+/// Trackpad release-velocity and exponential coast constants, matching Rune #3188 (`trackpad.rs`
+/// and `scrolling.rs`) so the PDF canvas coasts identically to Settings and Read Mode.
+const VELOCITY_WINDOW: f64 = 0.06;
+const FLING_HOLD: f64 = 0.10;
+const MIN_COAST_VELOCITY: f32 = 40.0;
+const MAX_COAST_VELOCITY: f32 = 8000.0;
+const COAST_STOP_VELOCITY: f64 = 1.0;
+/// Exponential deceleration rate (s^-1, iOS normal 0.998 / ms).
+const SCROLL_DECAY: f64 = 2.002;
+const REVERSAL_HYSTERESIS: f32 = 6.0;
+const REVERSAL_MIN_SPAN: f64 = 0.012;
+const TIME_EPS: f64 = 1e-9;
+const MIN_TIME_SPAN: f64 = 1e-6;
+const MIN_TIME_VAR: f64 = 1e-13;
+const MAX_COAST_DT: f64 = 0.25;
+const VELOCITY_SAMPLES: usize = 16;
+
+#[inline]
+fn delta_sign(delta: f32) -> i8 {
+    if delta > 0.0 {
+        1
+    } else if delta < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn add_travel(travel: f32, delta: f32) -> f32 {
+    let next = travel + delta;
+    if next.is_finite() {
+        next
+    } else if delta >= 0.0 {
+        f32::MAX
+    } else {
+        f32::MIN
+    }
+}
+
+/// Fixed-capacity ring buffer of `(time, cumulative_travel)` samples for touchpad release
+/// velocity estimation via shifted-time ordinary least squares (OLS), with reversal hysteresis
+/// so brief finger-lift pullbacks cannot cancel or flip coasting (mirrors Rune's `VelocityTrack`).
+#[derive(Clone, Copy, Debug)]
+struct VelocityTrack {
+    t: [f64; VELOCITY_SAMPLES],
+    x: [f32; VELOCITY_SAMPLES],
+    peak: f32,
+    head: u8,
+    len: u8,
+    peak_age: u8,
+    dir: i8,
+}
+
+impl VelocityTrack {
+    const EMPTY: Self = Self {
+        t: [0.0; VELOCITY_SAMPLES],
+        x: [0.0; VELOCITY_SAMPLES],
+        peak: 0.0,
+        head: 0,
+        len: 0,
+        peak_age: 0,
+        dir: 0,
+    };
+
+    fn new(at: f64, pos: f32) -> Self {
+        Self::anchored(at, pos, 0)
+    }
+
+    fn seeded(at: f64, delta: f32) -> Self {
+        Self::anchored(at, delta, delta_sign(delta))
+    }
+
+    #[inline]
+    fn anchored(at: f64, pos: f32, dir: i8) -> Self {
+        if !at.is_finite() || !pos.is_finite() {
+            return Self::EMPTY;
+        }
+        let mut out = Self::EMPTY;
+        out.t[0] = at;
+        out.x[0] = pos;
+        out.peak = pos;
+        out.head = 1;
+        out.len = 1;
+        out.peak_age = u8::from(dir != 0);
+        out.dir = dir;
+        out
+    }
+
+    #[inline]
+    fn back_idx(&self, offset: usize) -> usize {
+        (self.head as usize).wrapping_sub(1 + offset) & (VELOCITY_SAMPLES - 1)
+    }
+
+    #[inline]
+    fn push_slot(&mut self, at: f64, pos: f32) {
+        let slot = self.head as usize;
+        self.t[slot] = at;
+        self.x[slot] = pos;
+        self.head = ((slot + 1) & (VELOCITY_SAMPLES - 1)) as u8;
+        if (self.len as usize) < VELOCITY_SAMPLES {
+            self.len += 1;
+        }
+    }
+
+    fn record(&mut self, at: f64, delta: f32, pos: f32) {
+        if !at.is_finite() || !delta.is_finite() || !pos.is_finite() {
+            return;
+        }
+        if self.len == 0 {
+            *self = Self::anchored(at, pos, delta_sign(delta));
+            return;
+        }
+        let last_idx = self.back_idx(0);
+        let last_t = self.t[last_idx];
+        if at < last_t - TIME_EPS {
+            return;
+        }
+        if at - last_t >= FLING_HOLD {
+            *self = Self::anchored(at, pos, delta_sign(delta));
+            return;
+        }
+        let same_ts = at - last_t <= TIME_EPS;
+        let mut pullback = false;
+        if self.dir == 0 {
+            let sign = delta_sign(delta);
+            if sign != 0 {
+                self.dir = sign;
+                self.peak = pos;
+                self.peak_age = 1;
+            }
+        } else {
+            let shift = (f64::from(pos) - f64::from(self.peak)) * f64::from(self.dir);
+            if shift >= 0.0 {
+                self.peak = pos;
+                self.peak_age = 1;
+            } else {
+                let keep = self.peak_age.clamp(1, self.len);
+                let peak_t = self.t[self.back_idx(keep as usize - 1)];
+                if -shift >= f64::from(REVERSAL_HYSTERESIS)
+                    && at - peak_t + TIME_EPS >= REVERSAL_MIN_SPAN
+                    && delta_sign(delta) == -self.dir
+                {
+                    self.len = keep;
+                    self.dir = -self.dir;
+                    self.peak = pos;
+                    self.peak_age = 1;
+                } else {
+                    pullback = true;
+                }
+            }
+        }
+        if same_ts {
+            self.x[last_idx] = pos;
+        } else {
+            self.push_slot(at, pos);
+            if pullback {
+                self.peak_age = self.peak_age.saturating_add(1).min(self.len);
+            }
+        }
+    }
+
+    fn release_velocity(&self, now: f64) -> f32 {
+        if !now.is_finite() || self.len < 2 {
+            return 0.0;
+        }
+        let newest_idx = self.back_idx(0);
+        let t_last = self.t[newest_idx];
+        if now - t_last >= FLING_HOLD {
+            return 0.0;
+        }
+        let len = self.len as usize;
+        let mut count = 1usize;
+        while count < len && t_last - self.t[self.back_idx(count)] <= VELOCITY_WINDOW {
+            count += 1;
+        }
+        if count < 2 {
+            if t_last - self.t[self.back_idx(1)] < FLING_HOLD {
+                count = 2;
+            } else {
+                return 0.0;
+            }
+        }
+        let span = t_last - self.t[self.back_idx(count - 1)];
+        if !span.is_finite() || span <= MIN_TIME_SPAN {
+            return 0.0;
+        }
+        let x_last = f64::from(self.x[newest_idx]);
+        let mut sum_dt = 0.0_f64;
+        let mut sum_dx = 0.0_f64;
+        for k in 0..count {
+            let i = self.back_idx(k);
+            sum_dt += self.t[i] - t_last;
+            sum_dx += f64::from(self.x[i]) - x_last;
+        }
+        let inv_n = 1.0 / count as f64;
+        let mean_dt = sum_dt * inv_n;
+        let mean_dx = sum_dx * inv_n;
+
+        let mut var_t = 0.0_f64;
+        let mut cov_tx = 0.0_f64;
+        for k in 0..count {
+            let i = self.back_idx(k);
+            let dt = (self.t[i] - t_last) - mean_dt;
+            let dx = (f64::from(self.x[i]) - x_last) - mean_dx;
+            var_t += dt * dt;
+            cov_tx += dt * dx;
+        }
+        if !var_t.is_finite() || var_t <= MIN_TIME_VAR {
+            return 0.0;
+        }
+        let slope = cov_tx / var_t;
+        if !slope.is_finite() || slope.abs() < f64::from(MIN_COAST_VELOCITY) {
+            0.0
+        } else {
+            slope.clamp(f64::from(-MAX_COAST_VELOCITY), f64::from(MAX_COAST_VELOCITY)) as f32
+        }
+    }
+}
+
+/// Active phased trackpad gesture velocity state for synthesized post-lift coasting.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy, Debug, Default)]
+enum TrackpadTrack {
+    #[default]
+    Idle,
+    Armed { at: f64 },
+    Panning { travel: [f32; 2], vel: [VelocityTrack; 2] },
+}
+
+impl TrackpadTrack {
+    fn began(&mut self, now: f64) {
+        *self = if now.is_finite() { Self::Armed { at: now } } else { Self::Idle };
+    }
+
+    fn delta(&mut self, d: [f32; 2], now: f64) {
+        if !now.is_finite() || !d[0].is_finite() || !d[1].is_finite() || d == [0.0, 0.0] {
+            return;
+        }
+        match self {
+            Self::Idle => {}
+            Self::Armed { at } => {
+                let at = *at;
+                let vel = if now - at > TIME_EPS {
+                    std::array::from_fn(|i| {
+                        let mut vt = VelocityTrack::new(at, 0.0);
+                        vt.record(now, d[i], d[i]);
+                        vt
+                    })
+                } else {
+                    std::array::from_fn(|i| VelocityTrack::seeded(now, d[i]))
+                };
+                *self = Self::Panning { travel: d, vel };
+            }
+            Self::Panning { travel, vel } => {
+                for i in 0..2 {
+                    travel[i] = add_travel(travel[i], d[i]);
+                    vel[i].record(now, d[i], travel[i]);
+                }
+            }
+        }
+    }
+
+    fn release(&mut self, now: f64) -> [f64; 2] {
+        match std::mem::take(self) {
+            Self::Panning { vel, .. } => [f64::from(vel[0].release_velocity(now)), f64::from(vel[1].release_velocity(now))],
+            Self::Idle | Self::Armed { .. } => [0.0, 0.0],
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::Idle;
+    }
+}
+
 /// A notched mouse wheel's step on its way: from `from` at `start` (the frame clock, seconds)
 /// to `to`, last put at `last`, in a layout `size` points across and down.
 struct Notch {
@@ -534,6 +820,16 @@ struct Notch {
     from: [f32; 2],
     last: [f32; 2],
     to: [f32; 2],
+    size: [f32; 2],
+}
+
+/// Synthesized post-lift touchpad momentum coasting: exact `f64` position `pos` (so slow tail
+/// steps below one device pixel never stall) decelerating exponentially by `SCROLL_DECAY`.
+struct Coast {
+    last_time: f64,
+    pos: [f64; 2],
+    vel: [f64; 2],
+    last_scroll: [f32; 2],
     size: [f32; 2],
 }
 
@@ -584,11 +880,13 @@ pub struct View {
     flip_for: Option<FlipKey>,
     /// When the last trackpad or wheel scroll came.
     pub wheel_at: Option<Instant>,
-    // Pixel wheel deltas can be smaller than one device pixel. Snap the
-    // displayed position, carrying the fractional remainder into the next event.
-    #[cfg(target_arch = "wasm32")]
+    // Pixel wheel deltas can be smaller than one device pixel (e.g. Wayland with low
+    // scroll_factor or fractional HiDPI). Snap the displayed position to device pixels,
+    // carrying the fractional remainder into the next wheel event so slow gestures never stall.
     wheel_fraction: [f32; 2],
     notch: Option<Notch>,
+    trackpad: TrackpadTrack,
+    coast: Option<Coast>,
     /// The overlay scroll bars' thumbs (vertical, horizontal) in the viewer's points, and how
     /// much they show.
     pub bars: [Live<[f32; 4]>; 2],
@@ -647,9 +945,10 @@ impl View {
             flip_at: None,
             flip_for: None,
             wheel_at: None,
-            #[cfg(target_arch = "wasm32")]
             wheel_fraction: [0.; 2],
             notch: None,
+            trackpad: TrackpadTrack::Idle,
+            coast: None,
             bars: [Live::new([0.0; 4]), Live::new([0.0; 4])],
             bars_shown: Live::new(0.0),
             bar_near: false,
@@ -706,7 +1005,7 @@ impl View {
         if self.layout.is_empty() {
             return;
         }
-        self.stop_notch();
+        self.stop_scroll_motion();
         let page = to.page.min(self.layout.len() - 1);
         let k = sanitize_ui_scale(self.ui_scale);
         let (min_z, max_z) = self.zoom_bounds();
@@ -789,8 +1088,7 @@ impl View {
 
     /// Clamp the scroll to the content and push it to the live offset, on whole device pixels.
     pub fn apply_scroll(&mut self, viewport: [f32; 2], scale: f32) {
-        #[cfg(target_arch = "wasm32")]
-        { self.wheel_fraction = [0.; 2]; }
+        self.wheel_fraction = [0.; 2];
         let scale = scale.max(0.1);
         let maxx = (self.layout.width - viewport[0]).max(0.0);
         let maxy = (self.layout.height - viewport[1]).max(0.0);
@@ -829,6 +1127,7 @@ impl View {
     /// 1:1, approved by the owner (DESIGN.md, #491).
     pub fn notch(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32, now: f64, glide: bool) {
         self.wheel_at = Some(Instant::now());
+        self.stop_coast();
         let size = [self.layout.width, self.layout.height];
         let mut to = self.scroll;
         if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll && n.size == size) {
@@ -886,44 +1185,173 @@ impl View {
         self.notch = None;
     }
 
-    /// A trackpad's scroll by `d` content points.
+    /// Whether this target synthesizes post-lift touchpad momentum coasting (Linux/BSD).
+    pub const fn synth_trackpad_momentum() -> bool {
+        SYNTH_TRACKPAD_MOMENTUM
+    }
+
+    /// A synthesized touchpad momentum coast still running: the next frame steps it
+    /// (`Self::step_coast`).
+    pub fn coasting(&self) -> bool {
+        self.coast.is_some()
+    }
+
+    /// Stop any synthesized touchpad coast and clear in-flight release velocity tracking.
+    pub fn stop_coast(&mut self) {
+        self.trackpad.reset();
+        if self.coast.take().is_some() && matches!(self.gesture, Gesture::Momentum { .. }) {
+            self.gesture = Gesture::Idle;
+        }
+    }
+
+    /// Stop any active scroll motion (notched-wheel glide or synthesized touchpad coast).
+    pub fn stop_scroll_motion(&mut self) {
+        self.stop_notch();
+        self.stop_coast();
+    }
+
+    /// One frame of synthesized touchpad momentum coasting at `now` (the frame clock, seconds):
+    /// true when the device-pixel-snapped scroll position moved. Stops cleanly when `allow` is
+    /// false (Reduce Motion), when anything else moved/zoomed/resized the view, when both moving
+    /// axes reach the ends, or once speed falls to `COAST_STOP_VELOCITY`.
+    pub fn step_coast(&mut self, now: f64, viewport: [f32; 2], scale: f32, allow: bool) -> bool {
+        let Some(mut c) = self.coast.take() else { return false };
+        if !allow
+            || !now.is_finite()
+            || c.last_scroll != self.scroll
+            || self.pinch != 1.0
+            || c.size != [self.layout.width, self.layout.height]
+        {
+            if matches!(self.gesture, Gesture::Momentum { .. }) {
+                self.gesture = Gesture::Idle;
+            }
+            return false;
+        }
+        if now <= c.last_time {
+            self.coast = Some(c);
+            return false;
+        }
+        let dt = (now - c.last_time).min(MAX_COAST_DT);
+        c.last_time = now;
+        let decay = (-SCROLL_DECAY * dt).exp();
+        let factor = (1.0 - decay) / SCROLL_DECAY;
+        let max = [
+            f64::from((self.layout.width - viewport[0]).max(0.0)),
+            f64::from((self.layout.height - viewport[1]).max(0.0)),
+        ];
+        for (i, &limit) in max.iter().enumerate() {
+            let next = c.pos[i] + c.vel[i] * factor;
+            let clamped = next.clamp(0.0, limit);
+            if clamped != next {
+                c.pos[i] = clamped;
+                c.vel[i] = 0.0;
+            } else {
+                c.pos[i] = clamped;
+                c.vel[i] *= decay;
+            }
+            self.scroll[i] = c.pos[i] as f32;
+        }
+        self.apply_scroll(viewport, scale);
+        let moved = c.last_scroll != self.scroll;
+        if c.vel[0].hypot(c.vel[1]) > COAST_STOP_VELOCITY {
+            c.last_scroll = self.scroll;
+            self.coast = Some(c);
+        } else if matches!(self.gesture, Gesture::Momentum { .. }) {
+            self.gesture = Gesture::Idle;
+        }
+        moved
+    }
+
+    /// Pan by `d` content points, carrying any sub-device-pixel rounding remainder into
+    /// `wheel_fraction` so slow touchpad gestures never stall below half a device pixel.
+    fn pan_fractional(&mut self, d: [f32; 2], elastic: bool, viewport: [f32; 2], scale: f32) {
+        let max = [(self.layout.width - viewport[0]).max(0.0), (self.layout.height - viewport[1]).max(0.0)];
+        let mut wanted = [0.0_f32; 2];
+        let mut step = [0.0_f32; 2];
+        for i in 0..2 {
+            let carry = if self.over[i] == 0.0 { self.wheel_fraction[i] } else { 0.0 };
+            let delta = d[i] + carry;
+            step[i] = delta;
+            // Mirror `View::pan`'s overscroll unwind so unwound `over` never leaks into `wheel_fraction`.
+            let scroll_delta = if self.over[i] != 0.0 && delta != 0.0 && delta.signum() != self.over[i].signum() {
+                let back = delta.abs().min(self.over[i].abs()) * delta.signum();
+                delta - back
+            } else {
+                delta
+            };
+            wanted[i] = self.scroll[i] + scroll_delta;
+        }
+        self.pan(step, elastic, viewport, scale);
+        for i in 0..2 {
+            if self.over[i] == 0.0 && max[i] > 0.0 {
+                let clamped = wanted[i].clamp(0.0, max[i]);
+                let rem = clamped - self.scroll[i];
+                // Keep negative remainder when `max` rounded up to the next device pixel so
+                // sub-pixel reverse scrolls can leave the far edge, while dropping positive
+                // overflow when pushing past an end that rounded down.
+                self.wheel_fraction[i] = if wanted[i] >= max[i] { rem.min(0.0) } else { rem };
+            } else {
+                self.wheel_fraction[i] = 0.0;
+            }
+        }
+    }
+
+    /// A trackpad's scroll by `d` content points (without synthesized coasting; callers with a
+    /// frame clock use `Self::wheel_at`).
     pub fn wheel(&mut self, e: &WheelEvent, d: [f32; 2], viewport: [f32; 2], scale: f32) {
-        let now = Instant::now();
-        self.wheel_at = Some(now);
+        let now = e.time.filter(|t| t.is_finite()).unwrap_or(0.0);
+        self.wheel_at(e, d, viewport, scale, now, false);
+    }
+
+    /// A trackpad's scroll by `d` content points at frame clock `now` (seconds). When `coast`
+    /// is true (Linux/BSD with Reduce Motion off), phased non-momentum touchpad gestures fit
+    /// release velocity and launch exponential post-lift coasting (`Self::step_coast`).
+    pub fn wheel_at(&mut self, e: &WheelEvent, d: [f32; 2], viewport: [f32; 2], scale: f32, now: f64, coast: bool) {
+        let d = [if d[0].is_finite() { d[0] } else { 0.0 }, if d[1].is_finite() { d[1] } else { 0.0 }];
+        let inst = Instant::now();
+        self.wheel_at = Some(inst);
         // A trackpad takes over from a notch's glide where it is.
         self.stop_notch();
         #[cfg(target_arch = "wasm32")]
         if e.precise && !e.notch {
             // DOM pixel deltas already include the OS's acceleration and
             // momentum. Do not latch an axis or run another gesture curve.
-            let wanted: [f32; 2] = std::array::from_fn(|i| self.scroll[i] + self.wheel_fraction[i] + d[i]);
-            self.pan([wanted[0] - self.scroll[0], wanted[1] - self.scroll[1]], false, viewport, scale);
-            for (i, len) in [self.layout.width, self.layout.height].into_iter().enumerate() {
-                self.wheel_fraction[i] = wanted[i].clamp(0., (len - viewport[i]).max(0.)) - self.scroll[i];
-            }
+            self.stop_coast();
+            self.pan_fractional(d, false, viewport, scale);
             return;
         }
+        let event_time = e.time.filter(|t| t.is_finite()).unwrap_or(now);
+        let frame_time = if now.is_finite() { now } else { event_time };
+        let synth = coast && e.precise && !e.notch && !e.touch;
         if e.momentum {
+            // OS-supplied momentum (macOS AppKit, Windows DirectManipulation): never
+            // synthesize a second coast on top of it.
+            self.stop_coast();
             match self.gesture {
                 Gesture::Return { .. } => return,
                 Gesture::Fingers { axes, .. } | Gesture::Momentum { axes } => self.gesture = Gesture::Momentum { axes },
                 Gesture::Idle => self.gesture = Gesture::Momentum { axes: None },
             }
         } else if e.phase == GesturePhase::Began {
-            self.catch(viewport, now);
+            self.stop_coast();
+            self.catch(viewport, inst);
             self.gesture = Gesture::Fingers { axes: None, unphased: None };
+            if synth {
+                self.trackpad.began(event_time);
+            }
         } else if match self.gesture {
-            Gesture::Fingers { unphased: Some(at), .. } => now - at > IDLE,
+            Gesture::Fingers { unphased: Some(at), .. } => inst - at > IDLE,
             Gesture::Fingers { unphased: None, .. } => false,
             _ => e.phase == GesturePhase::Moved,
         } {
-            self.gesture = Gesture::Fingers { axes: None, unphased: Some(now) };
+            self.stop_coast();
+            self.gesture = Gesture::Fingers { axes: None, unphased: Some(inst) };
         }
         let (axes, fingers) = match &mut self.gesture {
             Gesture::Fingers { axes, unphased } => {
                 let phased = unphased.is_none();
                 if let Some(at) = unphased {
-                    *at = now;
+                    *at = inst;
                 }
                 (axes, phased)
             }
@@ -942,24 +1370,60 @@ impl View {
         let axes = *axes;
         let [x, y] = axes.unwrap_or([true, true]);
         let d = [if x { d[0] } else { 0.0 }, if y { d[1] } else { 0.0 }];
+        if synth && fingers && !e.momentum {
+            self.trackpad.delta(d, event_time);
+        }
         let mac = cfg!(target_os = "macos");
         let from = self.scroll;
-        self.pan(d, mac && fingers, viewport, scale);
+        if d != [0.0, 0.0] || self.over != [0.0, 0.0] {
+            self.pan_fractional(d, mac && fingers, viewport, scale);
+        }
         if e.momentum
             && mac
             && let Some(a) = (0..2).find(|&a| max[a] > 0.0 && d[a] != 0.0 && from[a] + d[a] != (from[a] + d[a]).clamp(0.0, max[a]))
         {
-            self.bounce(a, d[a], viewport, now);
+            self.bounce(a, d[a], viewport, inst);
         }
         if e.phase == GesturePhase::Ended && e.momentum && matches!(self.gesture, Gesture::Momentum { .. }) {
             self.gesture = Gesture::Idle;
         } else if e.phase == GesturePhase::Ended && fingers {
             if self.over != [0.0, 0.0] {
+                self.trackpad.reset();
                 let from = self.shown_offset(viewport);
                 self.settle(viewport);
-                self.gesture = Gesture::Return { from, at: now };
+                self.gesture = Gesture::Return { from, at: inst };
+            } else if synth && !e.cancelled {
+                let mut vel = self.trackpad.release(event_time);
+                let speed = vel[0].hypot(vel[1]);
+                if speed > f64::from(MAX_COAST_VELOCITY) {
+                    let k = f64::from(MAX_COAST_VELOCITY) / speed;
+                    vel[0] *= k;
+                    vel[1] *= k;
+                }
+                let pos = [
+                    (f64::from(self.scroll[0]) + f64::from(self.wheel_fraction[0])).clamp(0.0, f64::from(max[0])),
+                    (f64::from(self.scroll[1]) + f64::from(self.wheel_fraction[1])).clamp(0.0, f64::from(max[1])),
+                ];
+                for i in 0..2 {
+                    if (vel[i] < 0.0 && pos[i] <= 0.0) || (vel[i] > 0.0 && pos[i] >= f64::from(max[i])) {
+                        vel[i] = 0.0;
+                    }
+                }
+                if vel[0].hypot(vel[1]) > COAST_STOP_VELOCITY {
+                    self.coast = Some(Coast {
+                        last_time: frame_time,
+                        pos,
+                        vel,
+                        last_scroll: self.scroll,
+                        size: [self.layout.width, self.layout.height],
+                    });
+                    self.gesture = Gesture::Momentum { axes };
+                } else {
+                    self.gesture = Gesture::Idle;
+                }
             } else {
-                self.gesture = Gesture::Momentum { axes };
+                self.trackpad.reset();
+                self.gesture = if e.cancelled || synth { Gesture::Idle } else { Gesture::Momentum { axes } };
             }
         }
     }
@@ -1106,6 +1570,7 @@ impl View {
         if self.layout.is_empty() {
             return;
         }
+        self.stop_scroll_motion();
         let w = Point::new(self.scroll[0] + anchor[0], self.scroll[1] + anchor[1]);
         let (page, pt) = self.layout.to_page(w);
         self.layout = Layout::arranged(self.layout.sizes.clone(), zoom, viewport, scale, self.layout.arrange);
@@ -1134,8 +1599,8 @@ impl View {
         if page >= self.layout.len() {
             return;
         }
-        // A jump lands where it goes: a notch on its way doesn't carry on from there.
-        self.stop_notch();
+        // A jump lands where it goes: a notch glide or touchpad coast doesn't carry on.
+        self.stop_scroll_motion();
         let l = &self.layout;
         if l.arrange.grid() {
             self.current = Some(page);
@@ -1200,6 +1665,7 @@ impl View {
         if centre && scroll.is_none() {
             self.centre_across(viewport);
         }
+        self.stop_scroll_motion();
         self.pinch_at = None;
         self.over = [0.0, 0.0];
         self.gesture = Gesture::Idle;
@@ -1425,5 +1891,192 @@ mod tests {
         for other in [e, e.notch(true).precise(true), e.notch(true).momentum(true), e.notch(true).touch(true), e.precise(true)] {
             assert!(!View::glides(&other), "{other:?}");
         }
+    }
+
+    /// #707: sub-pixel touchpad deltas (below 0.5 / scale) accumulate smoothly on every native
+    /// scale rather than being discarded by device-pixel snapping, and clamping at an end clears
+    /// stale remainder so reversing responds immediately.
+    #[test]
+    fn subpixel_touchpad_deltas_accumulate_across_scales() {
+        for (scale, step, count) in [(1.0_f32, 0.35_f32, 40), (1.5, 0.2, 40), (2.0, 0.15, 40)] {
+            let mut v = column();
+            v.layout = Layout::arranged(std::sync::Arc::new(vec![Size::new(600.0, 800.0); 10]), 1.0, VP, scale, Arrange::default());
+            for i in 0..count {
+                let phase = if i == 0 { GesturePhase::Began } else { GesturePhase::Moved };
+                let e = WheelEvent::new(0.0, -step).precise(true).phase(phase).time(Some(i as f64 * FRAME));
+                v.wheel_at(&e, [0.0, step], VP, scale, i as f64 * FRAME, false);
+            }
+            let expected = step * count as f32;
+            assert!(
+                (v.scroll[1] - expected).abs() <= 0.5 / scale + 1e-4,
+                "scale {scale}: expected ~{expected}, got {}",
+                v.scroll[1]
+            );
+            // Pushing past top (0.0) clears remainder so moving down again doesn't lag.
+            let e_up = WheelEvent::new(0.0, 50.0).precise(true).phase(GesturePhase::Moved);
+            v.wheel_at(&e_up, [0.0, -50.0], VP, scale, 1.0, false);
+            assert_eq!(v.scroll[1], 0.0);
+            assert_eq!(v.wheel_fraction[1], 0.0);
+        }
+
+        // Far edge where max rounds up to the next device pixel (e.g. A4 height or 1.5x scale):
+        // sub-pixel reverse scrolling must leave the edge cleanly instead of stalling.
+        for (scale, height, step) in [(1.0_f32, 1100.6_f32, 0.35_f32), (1.5, 1100.4, 0.2)] {
+            let mut v = column();
+            let vp = [960.0, 600.0];
+            v.layout.height = height;
+            v.scroll[1] = height - vp[1];
+            v.apply_scroll(vp, scale);
+            let at_bottom = v.scroll[1];
+            for i in 0..20 {
+                let phase = if i == 0 { GesturePhase::Began } else { GesturePhase::Moved };
+                let e = WheelEvent::new(0.0, step).precise(true).phase(phase).time(Some(i as f64 * FRAME));
+                v.wheel_at(&e, [0.0, -step], vp, scale, i as f64 * FRAME, false);
+            }
+            let expected = (height - vp[1]) - step * 20.0;
+            assert!(
+                v.scroll[1] < at_bottom && (v.scroll[1] - expected).abs() <= 0.5 / scale + 1e-4,
+                "scale {scale} max {}: stalled or drifted from {at_bottom} (got {}, want ~{expected})",
+                height - vp[1],
+                v.scroll[1]
+            );
+        }
+
+        // Unwinding macOS elastic rubber-band overscroll must never leak unwound `over` distance
+        // into `wheel_fraction`.
+        let mut v = column();
+        v.pan_fractional([0.0, -20.0], true, VP, 1.0);
+        assert_eq!(v.scroll[1], 0.0);
+        assert_eq!(v.over[1], -20.0);
+        v.pan_fractional([0.0, 25.0], true, VP, 1.0);
+        assert_eq!(v.over[1], 0.0);
+        assert_eq!(v.scroll[1], 5.0);
+        assert_eq!(v.wheel_fraction[1], 0.0);
+        v.pan_fractional([0.0, 1.0], true, VP, 1.0);
+        assert_eq!(v.scroll[1], 6.0);
+    }
+
+    /// #707: a phased touchpad flick with synthesized coasting fits release velocity, decelerates
+    /// monotonically along Rune's exponential decay curve without stalling in its sub-pixel tail,
+    /// and lands cleanly (and clamps at document ends without overshoot).
+    #[test]
+    fn touchpad_coast_tracks_velocity_decays_exponentially_and_lands() {
+        let mut v = column();
+        let events = [(0.0, GesturePhase::Began, 24.0_f32), (FRAME, GesturePhase::Moved, 24.0), (2.0 * FRAME, GesturePhase::Moved, 24.0), (3.0 * FRAME, GesturePhase::Ended, 0.0)];
+        for (t, phase, dy) in events {
+            let e = WheelEvent::new(0.0, -dy).precise(true).phase(phase).time(Some(t));
+            v.wheel_at(&e, [0.0, dy], VP, 1.0, t, true);
+        }
+        assert!(v.coasting(), "phased flick must start coasting");
+        let start_y = v.scroll[1];
+        assert_eq!(start_y, 72.0);
+        let expected_v0 = 24.0 / FRAME; // 1440 pt/s
+        let expected_dist = expected_v0 / SCROLL_DECAY;
+        let mut t = 3.0 * FRAME;
+        let mut ys = vec![start_y];
+        let mut frames = 0;
+        while v.coasting() {
+            t += FRAME;
+            v.step_coast(t, VP, 1.0, true);
+            ys.push(v.scroll[1]);
+            frames += 1;
+            assert!(frames < 400, "coast never landed after {frames} frames: last={}", v.scroll[1]);
+        }
+        assert!(frames > 20, "expected smooth multi-frame decay tail, got {frames} frames");
+        assert!(ys.windows(2).all(|w| w[0] <= w[1]), "coast stepped backwards: {ys:?}");
+        let traveled = f64::from(v.scroll[1] - start_y);
+        assert!(
+            (traveled - expected_dist).abs() < 3.0,
+            "expected coast distance ~{expected_dist:.1} pt, got {traveled:.1} pt"
+        );
+        assert_eq!(v.gesture, Gesture::Idle);
+    }
+
+    /// #707: resting fingers >= FLING_HOLD before lifting, cancelled gestures, unphased deltas,
+    /// and OS-supplied momentum events (macOS/Windows) must never trigger synthetic coasting, and
+    /// brief finger-lift micro-pullbacks must not reverse coast direction.
+    #[test]
+    fn touchpad_hold_cancel_native_momentum_and_pullback_rules() {
+        // 1. Resting >= FLING_HOLD before lift -> stops dead.
+        let mut v = column();
+        for (t, phase, dy) in [(0.0, GesturePhase::Began, 25.0), (FRAME, GesturePhase::Moved, 25.0), (FRAME + FLING_HOLD + 0.01, GesturePhase::Ended, 0.0)] {
+            let e = WheelEvent::new(0.0, -dy).precise(true).phase(phase).time(Some(t));
+            v.wheel_at(&e, [0.0, dy], VP, 1.0, t, true);
+        }
+        assert!(!v.coasting(), "holding before lift must not coast");
+
+        // 2. Cancelled Ended -> no coast.
+        let mut v = column();
+        for (t, phase, dy, cancelled) in [(0.0, GesturePhase::Began, 25.0, false), (FRAME, GesturePhase::Moved, 25.0, false), (2.0 * FRAME, GesturePhase::Ended, 0.0, true)] {
+            let e = WheelEvent::new(0.0, -dy).precise(true).phase(phase).cancelled(cancelled).time(Some(t));
+            v.wheel_at(&e, [0.0, dy], VP, 1.0, t, true);
+        }
+        assert!(!v.coasting(), "cancelled gesture must not coast");
+
+        // 3. OS-supplied e.momentum == true -> never synthesizes a second coast.
+        let mut v = column();
+        for (t, phase, dy, mom) in [(0.0, GesturePhase::Began, 25.0, false), (FRAME, GesturePhase::Moved, 25.0, false), (2.0 * FRAME, GesturePhase::Moved, 20.0, true), (3.0 * FRAME, GesturePhase::Ended, 0.0, true)] {
+            let e = WheelEvent::new(0.0, -dy).precise(true).phase(phase).momentum(mom).time(Some(t));
+            v.wheel_at(&e, [0.0, dy], VP, 1.0, t, true);
+        }
+        assert!(!v.coasting(), "native OS momentum must never double-coast");
+
+        // 4. Unphased Moved -> no synthetic coast.
+        let mut v = column();
+        for i in 0..4 {
+            let t = i as f64 * FRAME;
+            let e = WheelEvent::new(0.0, -25.0).precise(true).time(Some(t));
+            v.wheel_at(&e, [0.0, 25.0], VP, 1.0, t, true);
+        }
+        assert!(!v.coasting(), "unphased wheel stream must not coast");
+
+        // 5. Brief finger-lift micro-pullback (< REVERSAL_HYSTERESIS) keeps forward coast direction.
+        let mut v = column();
+        let seq = [(0.0, GesturePhase::Began, 30.0), (FRAME, GesturePhase::Moved, 30.0), (2.0 * FRAME, GesturePhase::Moved, 30.0), (2.0 * FRAME + 0.004, GesturePhase::Moved, -2.0), (3.0 * FRAME, GesturePhase::Ended, 0.0)];
+        for (t, phase, dy) in seq {
+            let e = WheelEvent::new(0.0, -dy).precise(true).phase(phase).time(Some(t));
+            v.wheel_at(&e, [0.0, dy], VP, 1.0, t, true);
+        }
+        assert!(v.coasting());
+        let at_lift = v.scroll[1];
+        v.step_coast(4.0 * FRAME, VP, 1.0, true);
+        assert!(v.scroll[1] > at_lift, "micro-pullback reversed coast: {} <= {at_lift}", v.scroll[1]);
+    }
+
+    /// #707: a touchpad coast stops immediately on new touch (Began), press, jump, zoom, notched
+    /// wheel, or Reduce Motion.
+    #[test]
+    fn touchpad_coast_cancels_on_touch_press_jump_zoom_notch_and_reduce_motion() {
+        let start_coast = || {
+            let mut v = column();
+            for (t, phase, dy) in [(0.0, GesturePhase::Began, 30.0), (FRAME, GesturePhase::Moved, 30.0), (2.0 * FRAME, GesturePhase::Ended, 0.0)] {
+                let e = WheelEvent::new(0.0, -dy).precise(true).phase(phase).time(Some(t));
+                v.wheel_at(&e, [0.0, dy], VP, 1.0, t, true);
+            }
+            assert!(v.coasting());
+            v
+        };
+        type Cancel = fn(&mut View);
+        let cancels: [(&str, Cancel); 5] = [
+            ("touch began", |v| v.wheel_at(&WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Began).time(Some(3.0 * FRAME)), [0.0, 0.0], VP, 1.0, 3.0 * FRAME, true)),
+            ("press", View::stop_scroll_motion),
+            ("jump", |v| v.go_to(5, None, VP, 1.0)),
+            ("zoom", |v| v.zoom_to(1.5, [0.0, 0.0], VP, 1.0)),
+            ("notch", |v| v.notch([0.0, 100.0], VP, 1.0, 3.0 * FRAME, false)),
+        ];
+        for (what, cancel) in cancels {
+            let mut v = start_coast();
+            cancel(&mut v);
+            let at = v.scroll;
+            assert!(!v.coasting(), "{what} left coast active");
+            assert!(!v.step_coast(4.0 * FRAME, VP, 1.0, true), "{what} stepped coast after cancel");
+            assert_eq!(v.scroll, at, "{what} moved scroll after cancel");
+        }
+        // Reduce Motion mid-coast stops immediately on the next step.
+        let mut v = start_coast();
+        let at = v.scroll;
+        assert!(!v.step_coast(3.0 * FRAME, VP, 1.0, false));
+        assert!(!v.coasting());
+        assert_eq!(v.scroll, at);
     }
 }

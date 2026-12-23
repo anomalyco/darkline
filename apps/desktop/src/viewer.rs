@@ -922,7 +922,11 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
         tx.wake_after(std::time::Duration::ZERO);
         s.notch(-dx, -dy, tx.clock())
     } else if e.precise && !e.notch && !e.touch {
-        s.wheel(&e, -dx, -dy)
+        let moved = s.wheel(&e, -dx, -dy, tx.clock());
+        if s.tab().is_some_and(|t| t.view.coasting()) {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        moved
     } else {
         s.pan(-dx, -dy)
     };
@@ -1520,6 +1524,7 @@ mod tests {
     /// The pane alone in a headless runtime, as the scroll bar tests have it.
     fn pane_rt(app: App) -> rune::Runtime<App> {
         let mut rt = rune::Runtime::new(app, |s: &App, _: &mut rune::Cx<App>| rune::col().w_full().h_full().child(pane(s, crate::chrome::kit(false), false, None)), (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.set_trackpad_momentum(View::synth_trackpad_momentum());
         rt.frame(0.0);
         rt
     }
@@ -1620,5 +1625,136 @@ mod tests {
             assert!(frames < 60);
         }
         assert!(frames > 2 && view(&rt.state).scroll[1] == from + 100.0, "{frames} frames from {from} to {}", view(&rt.state).scroll[1]);
+    }
+
+    /// #707 repro: slow touchpad deltas smaller than half a device pixel must accumulate rather
+    /// than stalling at zero and jumping only when a larger delta arrives.
+    #[test]
+    fn subpixel_touchpad_deltas_accumulate_without_stalling() {
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        for i in 0..40 {
+            let phase = if i == 0 { GesturePhase::Began } else { GesturePhase::Moved };
+            wheel_at(&mut rt, WheelEvent::new(0.0, -0.35).precise(true).phase(phase));
+        }
+        wheel_at(&mut rt, WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Ended));
+        let y = view(&rt.state).scroll[1];
+        assert!((y - 14.0).abs() <= 1.0, "expected ~14.0 pt from 40 x 0.35 pt touchpad events, got {y}");
+    }
+
+    /// #707: a phased Linux/BSD Wayland touchpad flick (Began -> Moved -> Ended with
+    /// momentum == false) coasts smoothly after finger lift and lands cleanly.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn linux_touchpad_flick_coasts_smoothly_after_finger_lift() {
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        wheel_at(&mut rt, WheelEvent::new(0.0, -24.0).precise(true).phase(GesturePhase::Began));
+        wheel_at(&mut rt, WheelEvent::new(0.0, -28.0).precise(true).phase(GesturePhase::Moved));
+        wheel_at(&mut rt, WheelEvent::new(0.0, -30.0).precise(true).phase(GesturePhase::Moved));
+        wheel_at(&mut rt, WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Ended));
+        assert!(view(&rt.state).coasting());
+        let at_lift = view(&rt.state).scroll[1];
+        let mut ys = Vec::new();
+        while view(&rt.state).coasting() {
+            frame(&mut rt);
+            ys.push(view(&rt.state).scroll[1]);
+            assert!(ys.len() < 400, "touchpad coast never landed");
+        }
+        let end = *ys.last().unwrap();
+        assert!(ys.len() > 20 && ys.windows(2).all(|w| w[0] <= w[1]), "{ys:?}");
+        assert!(end > at_lift + 100.0, "expected smooth post-lift coast beyond {at_lift}, got {end}");
+    }
+
+    /// #707: Linux/BSD touchpad coasting respects Reduce Motion and cancels immediately on new
+    /// touch (Began), press, jump, or zoom.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn linux_touchpad_coast_respects_reduce_motion_and_cancels() {
+        // Reduce Motion prevents coasting from starting.
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        rt.state.reduced_motion.set(true);
+        wheel_at(&mut rt, WheelEvent::new(0.0, -24.0).precise(true).phase(GesturePhase::Began));
+        wheel_at(&mut rt, WheelEvent::new(0.0, -28.0).precise(true).phase(GesturePhase::Moved));
+        wheel_at(&mut rt, WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Ended));
+        assert!(!view(&rt.state).coasting());
+        let at = view(&rt.state).scroll[1];
+        for _ in 0..10 {
+            frame(&mut rt);
+        }
+        assert_eq!(view(&rt.state).scroll[1], at);
+
+        // Cancellation mid-coast: touch Began, press, jump, zoom.
+        for kind in ["began", "press", "jump", "zoom"] {
+            let mut rt = pane_rt(app([800.0, 600.0]));
+            wheel_at(&mut rt, WheelEvent::new(0.0, -30.0).precise(true).phase(GesturePhase::Began));
+            wheel_at(&mut rt, WheelEvent::new(0.0, -30.0).precise(true).phase(GesturePhase::Moved));
+            wheel_at(&mut rt, WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Ended));
+            assert!(view(&rt.state).coasting(), "{kind}: should start coasting");
+            frame(&mut rt);
+            match kind {
+                "began" => wheel_at(&mut rt, WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Began)),
+                "press" => crate::split::pressed(&mut rt.state, None),
+                "jump" => rt.state.go_to_page(9, None),
+                "zoom" => rt.state.zoom_step(true),
+                _ => unreachable!(),
+            }
+            let settled = view(&rt.state).scroll;
+            assert!(!view(&rt.state).coasting(), "{kind}: coast should have stopped");
+            for _ in 0..10 {
+                frame(&mut rt);
+            }
+            assert_eq!(view(&rt.state).scroll, settled, "{kind}: scroll moved after cancel");
+        }
+    }
+
+    /// #707: synced split panes follow every frame of Linux/BSD touchpad momentum coasting.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn linux_touchpad_coast_syncs_split_pane_every_frame() {
+        let mut s = app([800.0, 600.0]);
+        let mut second = Tab::new(2, std::path::PathBuf::from("other.pdf"));
+        second.doc = s.tabs[0].doc.clone();
+        second.view.layout = s.tabs[0].view.layout.clone();
+        (second.view.placed, second.view.viewport) = (true, s.viewport);
+        s.tabs.push(second);
+        crate::split::open_with(&mut s, 2);
+        crate::split::arrange(&mut s);
+        crate::split::toggle_sync(&mut s);
+        assert!(crate::split::synced(&s) && crate::split::two(&s));
+        let other = |s: &App| crate::split::other_view(s).map(|(_, v)| v.scroll[1]);
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        for (dy, phase) in [(-24.0, GesturePhase::Began), (-28.0, GesturePhase::Moved), (-30.0, GesturePhase::Moved), (0.0, GesturePhase::Ended)] {
+            rt.update(|s, tx| {
+                s.wheel(&WheelEvent::new(0.0, dy).precise(true).phase(phase).time(Some(tx.clock())), 0.0, -dy, tx.clock());
+            });
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(view(&rt.state).coasting());
+        let mut frames = 0;
+        while view(&rt.state).coasting() {
+            frame(&mut rt);
+            frames += 1;
+            assert_eq!(other(&rt.state), Some(view(&rt.state).scroll[1]), "coast frame {frames}");
+            assert!(frames < 400);
+        }
+        assert!(frames > 20, "expected multi-frame synced coast, got {frames}");
+    }
+
+    /// Native OS momentum streams (macOS AppKit / Windows DirectManipulation) pass through 1:1
+    /// and never trigger a second synthetic coast.
+    #[test]
+    fn native_momentum_events_never_trigger_double_coast() {
+        let mut rt = pane_rt(app([800.0, 600.0]));
+        wheel_at(&mut rt, WheelEvent::new(0.0, -24.0).precise(true).phase(GesturePhase::Began));
+        wheel_at(&mut rt, WheelEvent::new(0.0, -28.0).precise(true).phase(GesturePhase::Moved));
+        wheel_at(&mut rt, WheelEvent::new(0.0, -20.0).precise(true).phase(GesturePhase::Moved).momentum(true));
+        wheel_at(&mut rt, WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Ended).momentum(true));
+        assert!(!view(&rt.state).coasting());
+        let at = view(&rt.state).scroll[1];
+        assert_eq!(at, 72.0);
+        for _ in 0..10 {
+            frame(&mut rt);
+        }
+        assert_eq!(view(&rt.state).scroll[1], at);
     }
 }

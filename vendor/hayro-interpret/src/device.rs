@@ -15,6 +15,11 @@ pub trait Device<'a> {
 
     /// Draw a path.
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode);
+    /// Draw an owned path that the interpreter is done with, letting the device drop it
+    /// as soon as it has been flattened. Patched.
+    fn draw_path_owned(&mut self, path: BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        self.draw_path(&path, props, draw_mode);
+    }
     /// Push a new clip path to the clip stack.
     fn push_clip_path(&mut self, clip_path: &ClipPath);
     /// Push a rectangular clip to the clip stack.

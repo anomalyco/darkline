@@ -7,6 +7,7 @@ use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_syntax::{object::Name, page::Page};
 use hayro_interpret::{BlendMode, ClipPath, DrawMode, DrawProps, Paint};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
 use vello_common::clip::{ClipRef, ClipShape, PathDataRef};
@@ -284,39 +285,53 @@ impl Batch {
     }
 
     pub(super) fn path(&mut self, path: &BezPath, props: &DrawProps<'_>, mode: &DrawMode, r: &Renderer<'_>) -> bool {
+        self.path_inner(Cow::Borrowed(path), props, mode, r).is_ok()
+    }
+
+    pub(super) fn path_owned(&mut self, path: BezPath, props: &DrawProps<'_>, mode: &DrawMode, r: &Renderer<'_>) -> Result<(), BezPath> {
+        self.path_inner(Cow::Owned(path), props, mode, r).map_err(|path| path.into_owned())
+    }
+
+    fn path_inner<'p>(
+        &mut self,
+        path: Cow<'p, BezPath>,
+        props: &DrawProps<'_>,
+        mode: &DrawMode,
+        r: &Renderer<'_>,
+    ) -> Result<(), Cow<'p, BezPath>> {
         let guard = &r.global.guard;
         if self.run.is_some() || self.deferred.is_some() {
-            if let (DrawMode::Fill(_), Some(rect)) = (mode, rect_shape(path)) {
-                return self.rect(rect, props, mode, r.global);
+            if let (DrawMode::Fill(_), Some(rect)) = (mode, rect_shape(&path)) {
+                return self.rect(rect, props, mode, r.global).then_some(()).ok_or(path);
             }
             self.settle();
         }
         self.restore(guard);
         guard.stream(path.elements().len() * size_of::<PathEl>() / size_of::<Color>() + 1);
         if self.bounds.is_zero_area() {
-            return true;
+            return Ok(());
         }
-        let Some(color) = solid(props) else { return false };
+        let Some(color) = solid(props) else { return Err(path) };
         let t = props.transform;
         self.scratch.clear();
         let large = path.elements().len() as u64 > guard.max_calls;
         match mode {
             DrawMode::Fill(rule) => {
-                if let Some(rect) = rect_shape(path) {
-                    return self.rect(rect, props, mode, r.global);
+                if let Some(rect) = rect_shape(&path) {
+                    return self.rect(rect, props, mode, r.global).then_some(()).ok_or(path);
                 }
                 let bbox = t.transform_rect_bbox(path.control_box());
                 if !bbox.overlaps(self.bounds) {
-                    return true;
+                    return Ok(());
                 }
                 let fill = convert_fill_rule(*rule);
                 if large {
                     if !self.clips.is_empty() {
-                        return false;
+                        return Err(path);
                     }
                     guard.charge(path.elements().len() as u64);
                     self.fill_bands(path, t, fill, color, guard);
-                    return true;
+                    return Ok(());
                 }
                 let clip = (!self.clips.is_empty()).then(|| data(&self.mask));
                 // A fill spanning many tiles can expand to many more edges
@@ -328,12 +343,13 @@ impl Batch {
                 self.generator.generate_filled_path(path.iter(), fill, t, None, &mut self.scratch, clip);
             }
             DrawMode::Stroke(s) => {
-                if let [PathEl::MoveTo(p), PathEl::LineTo(q)] = path.elements()
-                    && p == q
-                    && s.dash_array.is_empty()
-                {
+                let lone = match path.elements() {
+                    [PathEl::MoveTo(p), PathEl::LineTo(q)] if p == q && s.dash_array.is_empty() => Some(*p),
+                    _ => None,
+                };
+                if let Some(p) = lone {
                     if s.line_cap != kurbo::Cap::Round {
-                        return true;
+                        return Ok(());
                     }
                     let [a, b, c, d, ..] = t.as_coeffs();
                     if b == 0.
@@ -345,36 +361,36 @@ impl Batch {
                     {
                         let radius = (f64::from(s.line_width) * a.abs()).max(1.) * 0.5;
                         if radius <= 0.5 {
-                            self.dot(t * *p, rect, color);
-                            return true;
+                            self.dot(t * p, rect, color);
+                            return Ok(());
                         }
                     }
-                    return false;
+                    return Err(path);
                 }
                 if !self.clips.is_empty() {
-                    return false;
+                    return Err(path);
                 }
                 let stroke = r.stroke_spec(s, false).stroke(&t);
                 let extent = stroke_extent(&stroke);
                 let bounds = t.transform_rect_bbox(path.control_box().inflate(extent, extent));
                 if !bounds.overlaps(self.target) {
-                    return true;
+                    return Ok(());
                 }
                 if large && s.dash_array.is_empty() {
-                    self.stroke_bands(path, t, &stroke, color, guard);
-                    return true;
+                    self.stroke_bands(&path, t, &stroke, color, guard);
+                    return Ok(());
                 }
                 // Keep mean subpixel coverage and phase-aware visible dashes on the normal path.
-                if !s.dash_array.is_empty() && (stroke.dash_pattern.is_empty() || super::path::many_dashes(path, &stroke)) {
-                    return false;
+                if !s.dash_array.is_empty() && (stroke.dash_pattern.is_empty() || super::path::many_dashes(&path, &stroke)) {
+                    return Err(path);
                 }
-                guard.account(super::path::stroke_units(path, s, bounds, self.target, size_of_val(path.elements()) / 4) + 1, 0);
+                guard.account(super::path::stroke_units(&path, s, bounds, self.target, size_of_val(path.elements()) / 4) + 1, 0);
                 self.generator.generate_stroked_path(path.iter(), &stroke, t, None, &mut self.scratch, None);
             }
-            _ => return false,
+            _ => return Err(path),
         }
         paint(&mut self.pixels, &self.scratch, color);
-        true
+        Ok(())
     }
 
     pub(super) fn glyphs(&mut self, run: &GlyphRun<'_, '_>, props: &DrawProps<'_>, mode: &DrawMode, r: &Renderer<'_>) -> bool {
@@ -631,12 +647,13 @@ fn paint_rows(pixels: &mut [Color], w: usize, strips: &StripStorage, color: Colo
 // Split the *destination*, never an overlapping fill into independent paints.
 // Each band sees all contributors to its winding in their original order.
 impl Batch {
-    fn fill_bands(&mut self, path: &BezPath, t: Affine, fill: Fill, color: Color, guard: &Guard) {
+    fn fill_bands(&mut self, path: Cow<'_, BezPath>, t: Affine, fill: Fill, color: Color, guard: &Guard) {
         use vello_common::{flatten, strip, tile::Tiles};
         let level = self.settings.level;
         let (w, h) = (self.pixels.width(), self.pixels.height());
         let mut lines = Vec::new();
         flatten::fill(level, path.iter(), t, &mut lines, &mut Default::default(), RectU16::new(0, 0, w, h));
+        drop(path);
         let workers = workers(self.settings);
         // The tile buffer, not the line count, dominates memory for long
         // crossing edges. Estimate their grid crossings and reuse storage
@@ -655,6 +672,7 @@ impl Batch {
         // numbers' sum (`ExactFill`).
         if ExactFill::overlaps_in_pixels(&lines, ExactFill::bounds(&lines, w, h)) {
             let exact = ExactFill::new(&lines, fill == Fill::EvenOdd, w, h);
+            drop(lines);
             let pixels = self.pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
             paint_exact(&exact, pixels, workers, cancel, |row, cover| {
                 for (dst, &c) in row.iter_mut().zip(cover) {
