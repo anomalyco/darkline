@@ -47,6 +47,8 @@ pub struct Boot {
     /// The window as the session left it, and the view last used (`session::LastView`).
     pub window: Option<crate::session::SavedWindow>,
     pub view: Option<crate::session::LastView>,
+    /// The OS dark-mode guess used to plan the first frame before Rune creates its window.
+    pub system_dark: bool,
 }
 
 static BOOT: OnceLock<Boot> = OnceLock::new();
@@ -92,6 +94,23 @@ pub fn viewport_guess(sidebar: bool, tabs: reader_core::tabs::TabLayout) -> [f32
 /// twice, at 2 and then at the real scale (1, 1.25 or 1.5 on most Windows and Linux displays).
 pub fn scale_guess() -> f32 {
     rune::primary_display_scale().unwrap_or(2.0)
+}
+
+/// Best-effort OS dark-mode estimate before Rune creates its window (`AppleInterfaceStyle` on
+/// macOS can lag Auto appearance; elsewhere false). Rune's `Cx::system_dark()` is authoritative
+/// and re-plans on frame 0 whenever the actual window appearance differs.
+pub fn system_dark_guess() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str("AppleInterfaceStyle"))
+            .is_some_and(|s| s.to_string().eq_ignore_ascii_case("dark"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 /// The files the command line names. Rune's own flags and their values (`--window-script FILE`)
@@ -180,18 +199,19 @@ pub fn start(session_on: bool) {
     let renderer = Arc::new(crate::background::page_renderer(RENDER_BUDGET));
     let (tx, rx) = channel();
     let split = sess.as_ref().and_then(|s| s.split.clone());
+    let system_dark = system_dark_guess();
     if let Some(t) = tabs.get_mut(active) {
         t.started = true;
         // In a split, the first page renders for its pane.
         let guess = viewport_guess(sidebar, sess.as_ref().map(|s| s.tab_layout).unwrap_or_default());
         let viewport = split.as_ref().filter(|sp| sp.tabs[sp.focus.min(1)] == active).map_or(guess, |sp| crate::split::guess(guess, sp));
-        open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess(), crate::tab::default_page_theme())), renderer.clone(), tx.clone());
+        open(t.id, t.path.clone(), Some((t.fit, t.restore, viewport, scale_guess(), crate::tab::default_page_theme(system_dark))), renderer.clone(), tx.clone());
     }
     let sidebar_panel = sess.as_ref().map(|s| s.sidebar_panel.clone()).unwrap_or_default();
     let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
     let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
     let (recent, recent_meta, folds, reading, tab_layout, tab_groups) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading, s.tab_layout, s.tab_groups)).unwrap_or_default();
-    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
+    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view, system_dark });
 }
 
 /// The tabs a launch shows, in order, and the one in front: the session's (none when they don't

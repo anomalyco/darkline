@@ -158,6 +158,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::sign::graph::position(s,cx);
     launch::mark("app.view.first");
     let dark = cx.system_dark();
+    s.observed_system_dark.set(dark);
     let insets = cx.chrome_insets();
     // The strip's width matters only while the tabs can't all have their full width.
     let fits = chrome::full_strip_w(s.tabs.len());
@@ -237,7 +238,23 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(chrome::tab_bar(s, k, insets, strip_w))
         // Changing tab orientation replaces the body's parent. An exiting copy would
         // paint its old paper over the live page while the GPU slot has already moved.
-        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::titlebar_h(text_scale)), viewer::viewer(s, k, dark)).transition(rune::Transition::none()));
+        .child(rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::titlebar_h(text_scale)), viewer::viewer(s, k, dark)).transition(rune::Transition::none()))
+        // Deliver OS theme flips in the same frame before painting so System page appearance
+        // updates immediately even while the window is idle; omitted whenever already in sync.
+        .children((dark != s.system_dark).then(|| {
+            rune::el()
+                .key(format!("system-dark-sync-{}", dark as u8))
+                .absolute(0.0, 0.0)
+                .size(0.0, 0.0)
+                .a11y_hidden()
+                .on_mount(move |s: &mut App, tx: &mut Tx| {
+                    if s.set_system_dark(dark) {
+                        tx.instant();
+                    } else {
+                        tx.live_only();
+                    }
+                })
+        }));
     let root = files::drop_target(root);
     // Linux has no native pop-up menus: Rune hands them over and rune-kit draws them.
     let mut layer = Vec::new();

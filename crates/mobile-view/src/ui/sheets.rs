@@ -419,8 +419,25 @@ impl<H: Host> Ui<'_, H> {
                         .child(choice(t::mobile_appearance_light(), s.appearance == Appearance::Light, Appearance::Light))
                         .child(choice(t::mobile_appearance_dark(), s.appearance == Appearance::Dark, Appearance::Dark)),
                 );
-                items.push(self.switch(t::dark_pages_default(), s.dark_pages_default(), MobileView::set_dark_pages_default).key("mobile-dark-pages-default"));
-                items.push(text(t::mobile_dark_pages_about()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(8.).pb(8.));
+                items.push(text(t::page_appearance()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().px(8.).py(8.));
+                let page_choice = |label: &str, selected: bool, pick: Appearance| {
+                    let mut b = self.button(label, move |s| s.set_page_appearance(pick)).grow(1.).px(12.);
+                    if selected {
+                        b = b.radius(24.).fill(k.c.bg_icon_button_contrast);
+                    }
+                    b.child(text(label.to_owned()).font(k.ty.ui_medium).color(if selected { k.c.submit_fg } else { k.c.text_base }).truncate())
+                };
+                let page_pref = s.page_appearance();
+                items.push(
+                    row()
+                        .key("mobile-page-appearance")
+                        .w_full()
+                        .gap(8.)
+                        .child(page_choice(t::mobile_appearance_system(), page_pref == Appearance::System, Appearance::System))
+                        .child(page_choice(t::mobile_appearance_light(), page_pref == Appearance::Light, Appearance::Light))
+                        .child(page_choice(t::mobile_appearance_dark(), page_pref == Appearance::Dark, Appearance::Dark)),
+                );
+                items.push(text(t::page_appearance_about()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(8.).pb(8.));
                 items.push(self.switch(t::settings_recent_files(), s.keep_recents(), MobileView::set_keep_recents).key("mobile-recent-files"));
                 items.push(link(t::web_privacy(), Privacy));
                 items.push(
