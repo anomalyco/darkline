@@ -46,7 +46,7 @@ for pair in darwin-arm64=aarch64 darwin-x64=x86_64; do
   if [ "$IDENTITY" = - ]; then
     codesign --force --sign - --identifier "$ID.cli" "$bin/$CLI"
   else
-    codesign --force --timestamp --options runtime --sign "$IDENTITY" --identifier "$ID.cli" "$bin/$CLI"
+    codesign --force --timestamp --options runtime --entitlements "$ROOT/.github/release/macos-entitlements.plist" --sign "$IDENTITY" --identifier "$ID.cli" "$bin/$CLI"
   fi
   scripts/package-cli.sh "$v" "${pair%%=*}" "$bin" "$out" > /dev/null
 done

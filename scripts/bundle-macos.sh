@@ -129,7 +129,7 @@ fi
 if [ "$IDENTITY" = - ]; then
   codesign --force --sign - "$APP" >&2
 else
-  codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP" >&2
+  codesign --force --timestamp --options runtime --entitlements "$ROOT/.github/release/macos-entitlements.plist" --sign "$IDENTITY" "$APP" >&2
 fi
 codesign --verify --deep --strict "$APP" >&2
 echo "$APP"
