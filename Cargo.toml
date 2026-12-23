@@ -121,7 +121,10 @@ hayro-interpret = { path = "vendor/hayro-interpret" }
 # its code's character; a non-embedded CID font's substitute picked for the characters its
 # ToUnicode map shows, a soft hyphen drawn as a hyphen and a character it lacks as nothing, and its
 # glyph-ID codes read in the standard Macintosh order; a head's impossible loca format read from
-# the loca's length; a glyph's vertical origin and advance, for its box down a column.
+# the loca's length; a glyph's vertical origin and advance, for its box down a column; a non-embedded CJK CID font
+# routes through Fallback with its descendant's FontDescriptor rather than matching a Latin
+# standard-14 font by substring (Sans/Serif/Mono, #688), and an Identity CID font with CJK
+# ToUnicode upgrades to an inferred CJK collection when its substitute lacks those glyphs.
 hayro-font = { path = "vendor/hayro-font" }
 # hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771);
 # a token it can't read between sections skipped, not the end of the CMap (a stray `>` after

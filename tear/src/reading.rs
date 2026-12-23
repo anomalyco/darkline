@@ -744,6 +744,215 @@ impl Test for ReadingTest {
     }
 }
 
+const CJK_HOST: &str = "cjk-fallback";
+const CJK_BUG: &str = "cjk-type0-standard-hijack";
+
+fn cjk_fallback_pdf(
+    base_font: &str,
+    subtype: &str,
+    encoding: &str,
+    ordering: &str,
+    hex_text: &str,
+    to_unicode: Option<&[(u16, char)]>,
+    invisible: bool,
+) -> Vec<u8> {
+    let tu_ref = to_unicode.map(|_| " /ToUnicode 10 0 R").unwrap_or("");
+    let tr = if invisible { " 3 Tr" } else { "" };
+    let page_body = format!("0 g BT{tr} /F1 24 Tf 1 0 0 1 20 100 Tm <{hex_text}> Tj ET");
+    let ap_body = format!("0 g BT{tr} /FC 24 Tf 1 0 0 1 0 10 Tm <{hex_text}> Tj ET");
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R /Annots [8 0 R] >>".to_string(),
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base_font} /Encoding /{encoding} /DescendantFonts [5 0 R]{tu_ref} >>"),
+        format!("<< /Type /Font /Subtype /{subtype} /BaseFont /{base_font} /CIDSystemInfo << /Registry (Adobe) /Ordering ({ordering}) /Supplement 5 >> /FontDescriptor 6 0 R /DW 1000 >>"),
+        format!("<< /Type /FontDescriptor /FontName /{base_font} /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>"),
+        stream(&page_body),
+        "<< /Type /Annot /Subtype /FreeText /F 4 /Rect [220 90 380 140] /BS << /W 0 >> /DA (/FC 24 Tf 0 g) /AP << /N 9 0 R >> >>".to_string(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 160 50] /Resources << /Font << /FC 4 0 R >> >> /Length {} >>\nstream\n{ap_body}\nendstream", ap_body.len()),
+    ];
+    if let Some(entries) = to_unicode {
+        let rows: String = entries.iter().map(|&(c, ch)| format!("<{c:04X}> <{:04X}>\n", ch as u32)).collect();
+        let cmap = format!(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n{} beginbfchar\n{rows}endbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end",
+            entries.len()
+        );
+        objs.push(stream(&cmap));
+    }
+    common::pdf(&objs)
+}
+
+fn region_inked(bmp: &reader_core::Bitmap, x0: u32, x1: u32) -> bool {
+    let x1 = x1.min(bmp.width);
+    for y in 0..bmp.height {
+        for x in x0..x1 {
+            let i = ((y * bmp.width + x) * 4) as usize;
+            if bmp.data[i] < 128 || bmp.data[i + 1] < 128 || bmp.data[i + 2] < 128 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CjkCheckAction;
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CjkState;
+
+struct CjkHost;
+
+impl Host for CjkHost {
+    type App = bool;
+    type Action = CjkCheckAction;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, ctx: &HostCtx) -> Result<bool, Failure> {
+        Ok(ctx.bug.as_deref() == Some(CJK_BUG))
+    }
+
+    fn act(&self, plant: &mut bool, _action: CjkCheckAction, _ctx: &HostCtx) -> Result<Value, Failure> {
+        let cancel = CancelToken::new();
+        let req = RenderRequest::page(0, 1.0);
+
+        // Issue #688: QBDroidSansFallBack vs QBDroidSanzFallBack (page text + FreeText /AP).
+        let sans_doc = common::ok(
+            "open-sans",
+            Document::from_bytes(
+                cjk_fallback_pdf("QBDroidSansFallBack", "CIDFontType0", "UniGB-UTF16-H", "GB1", "4E2D65876D4B8BD5", None, *plant),
+                None,
+            ),
+        )?;
+        let sanz_doc = common::ok(
+            "open-sanz",
+            Document::from_bytes(
+                cjk_fallback_pdf("QBDroidSanzFallBack", "CIDFontType0", "UniGB-UTF16-H", "GB1", "4E2D65876D4B8BD5", None, false),
+                None,
+            ),
+        )?;
+        let sans_text = common::ok("sans-text", sans_doc.text_page(0))?.text();
+        let sanz_text = common::ok("sanz-text", sanz_doc.text_page(0))?.text();
+        let sans_bmp = common::ok("sans-render", sans_doc.render(&req, &cancel))?;
+        let sanz_bmp = common::ok("sanz-render", sanz_doc.render(&req, &cancel))?;
+
+        let has_zh_cn = reader_core::fonts::covering('中', *b"Hani", Some("zh-CN")).is_some();
+        let mut ok_collections = true;
+        struct CjkCase<'a> {
+            name: &'a str,
+            subtype: &'a str,
+            enc: &'a str,
+            ord: &'a str,
+            hex: &'a str,
+            tu: Option<&'a [(u16, char)]>,
+            probe: char,
+            lang: &'a str,
+        }
+        let cases = [
+            CjkCase { name: "NotoSansCJKtc", subtype: "CIDFontType0", enc: "UniCNS-UTF16-H", ord: "CNS1", hex: "9AD4", tu: None, probe: '體', lang: "zh-TW" },
+            CjkCase { name: "SourceHanSerifJP", subtype: "CIDFontType0", enc: "UniJIS-UTF16-H", ord: "Japan1", hex: "3042", tu: None, probe: 'あ', lang: "ja" },
+            CjkCase { name: "NotoSansMonoCJKkr", subtype: "CIDFontType2", enc: "UniKS-UTF16-H", ord: "Korea1", hex: "D55C", tu: None, probe: '한', lang: "ko" },
+            CjkCase { name: "QBDroidSansFallBack", subtype: "CIDFontType2", enc: "Identity-H", ord: "Identity", hex: "00010002", tu: Some(&[(1, '中'), (2, '文')]), probe: '中', lang: "zh-CN" },
+        ];
+        for c in &cases {
+            if reader_core::fonts::covering(c.probe, *b"Hani", Some(c.lang)).is_none() {
+                continue;
+            }
+            let d = common::ok("open-cjk", Document::from_bytes(cjk_fallback_pdf(c.name, c.subtype, c.enc, c.ord, c.hex, c.tu, false), None))?;
+            let bmp = common::ok("render-cjk", d.render(&req, &cancel))?;
+            if !region_inked(&bmp, 0, 200) || !region_inked(&bmp, 200, 400) {
+                ok_collections = false;
+            }
+        }
+
+        // Non-CJK Latin Type 0 still inks and extracts cleanly.
+        let mut latin_ok = true;
+        for name in ["Helvetica", "DejaVuSans"] {
+            let d = common::ok(
+                "open-latin",
+                Document::from_bytes(
+                    cjk_fallback_pdf(name, "CIDFontType2", "Identity-H", "Identity", "000100020003", Some(&[(1, 'A'), (2, 'B'), (3, '3')]), false),
+                    None,
+                ),
+            )?;
+            let t = common::ok("latin-text", d.text_page(0))?.text();
+            let bmp = common::ok("latin-render", d.render(&req, &cancel))?;
+            if !t.contains("AB3") || !region_inked(&bmp, 0, 200) || !region_inked(&bmp, 200, 400) {
+                latin_ok = false;
+            }
+        }
+
+        Ok(json!({
+            "has_zh_cn": has_zh_cn,
+            "sans_has_text": sans_text.contains("中文测试"),
+            "sanz_has_text": sanz_text.contains("中文测试"),
+            "sans_page_ink": region_inked(&sans_bmp, 0, 200),
+            "sans_annot_ink": region_inked(&sans_bmp, 200, 400),
+            "sans_matches_sanz": sans_bmp.data == sanz_bmp.data,
+            "ok_collections": ok_collections,
+            "latin_ok": latin_ok,
+        }))
+    }
+
+    fn observe(&self, _plant: &bool, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({}))
+    }
+
+    fn close(&self, _plant: bool, _ctx: &HostCtx) {}
+}
+
+pub struct CjkFallbackTest;
+
+impl Test for CjkFallbackTest {
+    type State = CjkState;
+    type Action = CjkCheckAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "reading-cjk-fallback".into(),
+            description: Some("Non-embedded CJK Type 0 fonts whose BaseFont matches standard-14 keywords (Sans/Serif/Mono) render in page text and FreeText /AP".into()),
+            max_steps: Some(1),
+            bug: Some(CJK_BUG.into()),
+            ..Default::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(CJK_HOST, CjkHost)
+    }
+
+    fn state(&self) -> CjkState {
+        CjkState
+    }
+
+    fn choices(&self, _w: &World<'_, CjkState>) -> Vec<Choice<CjkCheckAction>> {
+        vec![Choice::generated("check-cjk-fallback", g::constant(CjkCheckAction))]
+    }
+
+    fn act(&self, w: &mut World<'_, CjkState>, action: CjkCheckAction) -> Result<(), Failure> {
+        w.send(CJK_HOST, action);
+        Ok(())
+    }
+
+    fn reply(&self, _w: &mut World<'_, CjkState>, _sent: &Sent, reply: Value) -> Result<(), Failure> {
+        expect_eq!("cjk-sanz-text", &reply["sanz_has_text"], &json!(true));
+        expect_eq!("cjk-sans-text", &reply["sans_has_text"], &json!(true));
+        expect_eq!("cjk-latin-ok", &reply["latin_ok"], &json!(true));
+        expect_eq!("cjk-collections-ink", &reply["ok_collections"], &json!(true));
+        if reply["has_zh_cn"].as_bool() == Some(true) {
+            expect_eq!("cjk-sans-page-ink", &reply["sans_page_ink"], &json!(true));
+            expect_eq!("cjk-sans-annot-ink", &reply["sans_annot_ink"], &json!(true));
+            expect_eq!("cjk-sans-matches-sanz", &reply["sans_matches_sanz"], &json!(true));
+        }
+        Ok(())
+    }
+
+    fn check(&self, _w: &World<'_, CjkState>) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(ReadingTest)]
+    vec![Box::new(ReadingTest), Box::new(CjkFallbackTest)]
 }
