@@ -666,11 +666,10 @@ pub fn init_with(headless: bool) -> App {
 /// short pause. True when the view changed.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // A mouse wheel's notch gliding or Linux/BSD touchpad coasting: a frame at a time until it lands.
+    // A mouse wheel's notch gliding: a frame at a time until it lands.
     if let Some(tab) = s.tabs.get_mut(s.active) {
-        let mut moved = tab.view.step_notch(tx.clock(), s.viewport, s.scale);
-        moved |= tab.view.step_coast(tx.clock(), s.viewport, s.scale, !s.reduced_motion.get());
-        if tab.view.notching() || tab.view.coasting() {
+        let moved = tab.view.step_notch(tx.clock(), s.viewport, s.scale);
+        if tab.view.notching() {
             tx.wake_after(Duration::ZERO);
         }
         if moved {
@@ -1139,9 +1138,6 @@ impl App {
         }
         // Opened from the split's chooser: into its pane.
         if start.is_none() && !crate::split::into_chooser(self, i) {
-            if let Some(t) = self.tabs.get_mut(self.active) {
-                t.view.stop_scroll_motion();
-            }
             self.active = i;
             crate::split::left(self);
         }
@@ -1458,7 +1454,7 @@ impl App {
             let vp = self.viewport;
             if let Some(t) = self.tabs.get_mut(self.active) {
                 t.view.clear_bar(vp);
-                t.view.stop_scroll_motion();
+                t.view.stop_notch();
                 if let Some(doc) = t.doc.as_ref().map(|d| d.id()) {
                     crate::media::hidden(&mut self.media, doc);
                 }
@@ -1769,7 +1765,7 @@ impl App {
     pub fn pan(&mut self, dx: f32, dy: f32) -> bool {
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return false };
-        tab.view.stop_scroll_motion();
+        tab.view.stop_notch();
         tab.view.pan([dx, dy], false, viewport, scale);
         self.panned()
     }
@@ -1783,13 +1779,12 @@ impl App {
         self.panned()
     }
 
-    /// A trackpad's scroll by (dx, dy) content points at frame clock `now`, as `View::wheel_at`
-    /// takes it; true as for `pan`.
-    pub fn wheel(&mut self, e: &rune::WheelEvent, dx: f32, dy: f32, now: f64) -> bool {
+    /// A trackpad's scroll by (dx, dy) content points, as `Tab::wheel` takes it; true as for
+    /// `pan`.
+    pub fn wheel(&mut self, e: &rune::WheelEvent, dx: f32, dy: f32) -> bool {
         let (viewport, scale) = (self.viewport, self.scale);
-        let coast = crate::tab::View::synth_trackpad_momentum() && !self.reduced_motion.get();
         let Some(tab) = self.tab_mut() else { return false };
-        tab.view.wheel_at(e, [dx, dy], viewport, scale, now, coast);
+        tab.view.wheel(e, [dx, dy], viewport, scale);
         self.panned()
     }
 
@@ -1897,7 +1892,6 @@ impl App {
         if tab.view.layout.is_empty() {
             return;
         }
-        tab.view.stop_scroll_motion();
         // A locked count keeps the pinch to its own zoom; the grid's count is fixed.
         if tab.view.per_row_locked && tab.view.layout.arrange.grid() {
             return;

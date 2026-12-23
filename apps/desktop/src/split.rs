@@ -281,12 +281,12 @@ pub fn route<R: Default>(s: &mut App, side: Option<usize>, f: impl FnOnce(&mut A
 /// A click in the pane on `side`: it takes the focus, and the click still acts. In the left
 /// pane while the chooser is up, it cancels the split.
 pub fn pressed(s: &mut App, side: Option<usize>) {
-    // A press ends a wheel's glide or touchpad coast where it is, in either pane.
+    // A press ends a wheel's glide where it is, in either pane.
     if let Some(t) = s.tab_mut() {
-        t.view.stop_scroll_motion();
+        t.view.stop_notch();
     }
     if let Some(v) = other_view_mut(s) {
-        v.stop_scroll_motion();
+        v.stop_notch();
     }
     let Some(side) = side else { return };
     if choosing(s) && side == 0 {
@@ -747,10 +747,6 @@ fn follow_moved(s: &mut App) -> bool {
         sp.adjusted = true;
         return false;
     }
-    // Stop any stale touchpad coast on the follower before either compare-mode or offset sync.
-    if let Some(v) = other_view_mut(s) {
-        v.stop_coast();
-    }
     // Comparing, once aligned: by matched content, not an offset.
     if let Some(followed) = crate::compare::follow(s) {
         return followed;
@@ -765,7 +761,6 @@ fn follow_moved(s: &mut App) -> bool {
     }
     let vp = v.viewport;
     let to = follow(lead, lock, side);
-    v.stop_coast();
     v.scroll = scroll_for(&v.layout, to, vp);
     v.over = [0.0, 0.0];
     v.apply_scroll(vp, scale);
