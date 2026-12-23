@@ -21,12 +21,13 @@
 //! --plant-bug lets the edge scroll run on after the release, as a repeat that was never stopped
 //! would: the checks that pass clean runs must fail. By --bug-name, `toolbar-redo-drops-typing`:
 //! Redo pressed while a box is typed in drops the words and redoes; `watermark-image-dialog-cancelled`:
-//! the Watermark dialog is closed with Esc once its image is chosen, not OK.
+//! the Watermark dialog is closed with Esc once its image is chosen, not OK;
+//! `stamp-toolbar-pressed`: picking a stamp from the library's chevron leaves Draw on beside Stamp.
 
 use super::{FRAME, Pdf, Rt, Snap, primary_mod, settle, stream};
 use crate::common;
 use reader_desktop::edit::{self, markup::{self, Tool}, redact, text_box};
-use reader_desktop::rune::{ClipboardContent, Key, KeyEvent, Mods, PointerButton, Tx};
+use reader_desktop::rune::{ClipboardContent, Key, KeyEvent, Mods, PointerButton, Tx, rune_json};
 use reader_ops::edit::annots::{self, Shape};
 use reader_ops::edit::{FontSpec, StandardFont};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ const HOST: &str = "desktop-ui-markup-ux";
 const BUG: &str = "edge-scroll-runs-on-after-release";
 const BUG_REDO_TYPING: &str = "toolbar-redo-drops-typing";
 const BUG_WATERMARK: &str = "watermark-image-dialog-cancelled";
+const BUG_STAMP_PRESSED: &str = "stamp-toolbar-pressed";
 /// What the Watermark dialog's file picker is answered with, in the trial's folder: an image, and
 /// a file named like one that isn't.
 const LOGO: &str = "logo.png";
@@ -312,6 +314,23 @@ fn press(rt: &mut Rt, k: Key, mods: Mods) {
     rt.frame(FRAME);
 }
 
+/// The accessibility node keyed `key`, as Rune's headless tree nests it.
+fn a11y_node<'a>(v: &'a rune_json::Value, key: &str) -> Option<&'a rune_json::Value> {
+    if v.get("key").and_then(|k| k.as_str()) == Some(key) {
+        return Some(v);
+    }
+    v.get("children")?.as_array()?.iter().find_map(|c| a11y_node(c, key))
+}
+
+/// Whether the accessibility button keyed `key` reports pressed (`aria-checked` true), false when
+/// it reports unpressed, and none when it isn't in the tree.
+fn a11y_pressed(rt: &Rt, key: &str) -> Option<bool> {
+    let tree = rt.accessibility_json();
+    let node = a11y_node(&tree, key)?;
+    let states = node.get("states")?.as_array()?;
+    Some(states.iter().any(|s| s.as_str() == Some("checked")))
+}
+
 fn type_text(rt: &mut Rt, text: &str) {
     for ch in text.chars() {
         rt.key(KeyEvent { key: Key::Text(ch.to_string()), mods: Mods::default() });
@@ -451,19 +470,34 @@ fn content(sys: Sys) -> ClipboardContent {
     }
 }
 
-/// A drag from the middle of the view (left on the page, clear of boxes and stamps) to `depth`
-/// past its bottom (or top) edge, held `HELD` frames: every frame scrolls as the edge's curve says for
-/// where the pointer is (`viewer::edge_speed`), none inside it, never past its cap; the
-/// selection's end follows the pointer. Then back inside (scrolling stops at once) or not, and let
-/// go: nothing scrolls after. The page pressed and where the pointer let go (view, unclamped).
-fn edge_drag(rt: &mut Rt, down: bool, depth: i8, back: bool, fast: bool, planted: bool) -> Result<(usize, f32), String> {
+/// A drag from the middle of the view (left on the page, clear of boxes and stamps when selecting
+/// text) to `depth` past its bottom (or top) edge, held `HELD` frames: every frame scrolls as the
+/// edge's curve says for where the pointer is (`viewer::edge_speed`), none inside it, never past
+/// its cap; the selection's end follows the pointer. Then back inside (scrolling stops at once) or
+/// not, and let go: nothing scrolls after. The page pressed and where the pointer let go (view,
+/// unclamped). `avoid_annots` scans nearby lines for a selection start not under a box; Redact
+/// ignores annotations, so it can start on the middle line.
+fn edge_drag(rt: &mut Rt, down: bool, depth: i8, back: bool, fast: bool, planted: bool, avoid_annots: bool) -> Result<(usize, f32), String> {
     // Held on a 60 Hz display, or a 240 Hz one (a slow step under half a device pixel a frame).
     let frame = if fast { 1.0 / 240.0 } else { FRAME };
     let vp = viewport(rt)?;
     let (page, at) = {
         let t = rt.state.tab().ok_or("no tab")?;
         let (p, pt) = t.view.layout.to_page(reader_core::Point::new(t.view.scroll[0] + vp[2] / 2.0, t.view.scroll[1] + vp[3] / 2.0));
-        (p, [45.0, pt.y as f64])
+        // A wide box pasted from the other tab can cover the middle of the narrower page.
+        // Start on a nearby line of the fixture so the drag selects text instead of moving it.
+        let doc = avoid_annots.then(|| t.doc.as_ref().ok_or("no document")).transpose()?;
+        let h = t.view.layout.sizes[p].h;
+        let steps = (h / 28.0).ceil() as i32 + 1;
+        let offsets = std::iter::once(0.0).chain((1..=steps).flat_map(|k| [-28.0 * k as f32, 28.0 * k as f32]));
+        let y = offsets.map(|dy| pt.y + dy)
+            .find(|&y| {
+                y >= 0.0 && y <= h
+                    && doc.is_none_or(|d| d.annot_at(p, [45.0, y]).is_none())
+                    && window_at(rt, p, [45.0, y as f64]).is_ok_and(|(_, cy)| cy >= vp[1] + 20.0 && cy <= vp[1] + vp[3] - 20.0)
+            })
+            .ok_or("no clear line for the edge drag")?;
+        (p, [45.0, y as f64])
     };
     let (cx, cy) = window_at(rt, page, at)?;
     let edge = if down { vp[1] + vp[3] } else { vp[1] };
@@ -554,7 +588,7 @@ fn choose_image(rt: &mut Rt, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool, cancels: bool) -> Result<(), String> {
+fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool, cancels: bool, planted_stamp: bool) -> Result<(), String> {
     match a {
         Action::Switch => {
             let to = 1 - rt.state.active;
@@ -672,25 +706,68 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool,
             }
         }
         Action::Stamp { keys } => {
-            click(rt, "tool-stamps")?;
-            if rt.find("stamps-cell-0").is_none() {
-                return Err("the library didn't open".into());
-            }
-            if keys {
-                rt.update(|_, tx: &mut Tx| tx.focus("stamps-cell-4", true));
-                rt.frame(FRAME);
-                press(rt, Key::Enter, Mods::default());
-            } else {
-                click(rt, "stamps-cell-4")?;
-            }
+            // Draw first so picking from the library's chevron has to put Draw down for Stamp.
+            click(rt, "tool-draw")?;
             settle(rt);
+            if !markup::pressed(&rt.state, "draw") || rt.state.edit.mk.tool != Tool::Ink {
+                return Err(format!("Draw tool pressed: {} (tool {:?})", markup::pressed(&rt.state, "draw"), rt.state.edit.mk.tool));
+            }
+            if a11y_pressed(rt, "tool-draw") != Some(true) {
+                return Err(format!("the toolbar's Draw isn't pressed in the accessibility tree: {:?}", a11y_pressed(rt, "tool-draw")));
+            }
+            let pick = |rt: &mut Rt| -> Result<(), String> {
+                click(rt, "stamps-arrow")?;
+                if rt.find("stamps-cell-0").is_none() {
+                    return Err("the library didn't open from Stamp's chevron".into());
+                }
+                if keys {
+                    rt.update(|_, tx: &mut Tx| tx.focus("stamps-cell-4", true));
+                    rt.frame(FRAME);
+                    press(rt, Key::Enter, Mods::default());
+                } else {
+                    click(rt, "stamps-cell-4")?;
+                }
+                settle(rt);
+                if planted_stamp {
+                    // The planted fault: the tool stays on Draw beside the stamp waiting to be placed.
+                    rt.state.edit.mk.tool = Tool::Ink;
+                    settle(rt);
+                }
+                Ok(())
+            };
+            pick(rt)?;
             if !edit::stamping::placing(&rt.state) {
                 return Err("picking a stamp left none waiting".into());
+            }
+            if !markup::pressed(&rt.state, "stamps") || markup::pressed(&rt.state, "draw") {
+                return Err(format!("a stamp waits: Stamp pressed {}, Draw pressed {}", markup::pressed(&rt.state, "stamps"), markup::pressed(&rt.state, "draw")));
+            }
+            if a11y_pressed(rt, "tool-stamps") != Some(true) || a11y_pressed(rt, "tool-draw") != Some(false) {
+                return Err(format!("the toolbar shows Stamp pressed {:?}, Draw pressed {:?}", a11y_pressed(rt, "tool-stamps"), a11y_pressed(rt, "tool-draw")));
+            }
+            // Esc lets go of the waiting stamp: neither tool stays pressed.
+            press(rt, Key::Escape, Mods::default());
+            settle(rt);
+            if edit::stamping::placing(&rt.state) || markup::pressed(&rt.state, "stamps") || markup::pressed(&rt.state, "draw") {
+                return Err(format!("Esc left a stamp waiting {} and Stamp/Draw pressed {}/{}", edit::stamping::placing(&rt.state), markup::pressed(&rt.state, "stamps"), markup::pressed(&rt.state, "draw")));
+            }
+            if a11y_pressed(rt, "tool-stamps") != Some(false) || a11y_pressed(rt, "tool-draw") != Some(false) {
+                return Err(format!("after Esc the toolbar shows Stamp pressed {:?}, Draw pressed {:?}", a11y_pressed(rt, "tool-stamps"), a11y_pressed(rt, "tool-draw")));
+            }
+            pick(rt)?;
+            if !edit::stamping::placing(&rt.state) || !markup::pressed(&rt.state, "stamps") || markup::pressed(&rt.state, "draw") {
+                return Err(format!("picking a stamp again: waiting {}, Stamp pressed {}, Draw pressed {}", edit::stamping::placing(&rt.state), markup::pressed(&rt.state, "stamps"), markup::pressed(&rt.state, "draw")));
+            }
+            if a11y_pressed(rt, "tool-stamps") != Some(true) || a11y_pressed(rt, "tool-draw") != Some(false) {
+                return Err(format!("picking a stamp again shows Stamp pressed {:?}, Draw pressed {:?}", a11y_pressed(rt, "tool-stamps"), a11y_pressed(rt, "tool-draw")));
             }
             press(rt, Key::Enter, Mods::default());
             settle(rt);
             if edit::stamping::placing(&rt.state) || rt.find("stamps-cell-0").is_some() {
                 return Err("Return didn't put the stamp down: the library opened again, or it still waits".into());
+            }
+            if markup::pressed(&rt.state, "stamps") || a11y_pressed(rt, "tool-stamps") != Some(false) {
+                return Err(format!("Return put the stamp down but Stamp still reads pressed ({}, {:?})", markup::pressed(&rt.state, "stamps"), a11y_pressed(rt, "tool-stamps")));
             }
         }
         Action::Repeat => {
@@ -800,7 +877,7 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool,
             }
         }
         Action::EdgeSelect { down, depth, back, fast } => {
-            edge_drag(rt, down, depth, back, fast, planted)?;
+            edge_drag(rt, down, depth, back, fast, planted, true)?;
             if let Some(t) = rt.state.tab_mut() {
                 t.view.selection = None;
             }
@@ -810,7 +887,7 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool,
             let before = redact::marks(&rt.state).len();
             markup::set_tool(&mut rt.state, Tool::Redact);
             settle(rt);
-            let (page, up) = edge_drag(rt, true, depth, false, fast, planted)?;
+            let (page, up) = edge_drag(rt, true, depth, false, fast, planted, false)?;
             let marks = redact::marks(&rt.state);
             if marks.len() != before + 1 {
                 return Err(format!("{} marks after a drag, {before} before", marks.len()));
@@ -916,9 +993,10 @@ impl Host for MarkupUxHost {
         let planted = ctx.bug.as_deref() == Some(BUG);
         let drops_typing = ctx.bug.as_deref() == Some(BUG_REDO_TYPING);
         let cancels = ctx.bug.as_deref() == Some(BUG_WATERMARK);
+        let planted_stamp = ctx.bug.as_deref() == Some(BUG_STAMP_PRESSED);
         *PICKED_FONT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         app.run(move |rt| {
-            perform(rt, action, &m, planted, drops_typing, cancels)?;
+            perform(rt, action, &m, planted, drops_typing, cancels, planted_stamp)?;
             check(rt, &m)?;
             Ok(Snap::default())
         })

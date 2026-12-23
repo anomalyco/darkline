@@ -794,7 +794,10 @@ pub fn flush(s: &App) {
 pub fn receipt(s: &App, k: &Kit) -> Option<El> {
     let tab = s.tab()?;
     let at = s.recovery.saved.get(&tab.id).filter(|_| !tab.edit.dirty())?;
-    Some(text(t::saved_at(local_hhmm_of(*at))).font(k.ty.small).color(k.c.text_faint).ml(6.0).key("saved-receipt"))
+    // 4 pt here plus lead's 4 pt right padding keeps the 8 pt gap the toolbar had before the
+    // spacers, and truncating lets the receipt ellipsize inside toolbar-left-space instead of
+    // clipping mid-glyph (it stays mounted for desktop-ui-autosave).
+    Some(text(t::saved_at(local_hhmm_of(*at))).font(k.ty.small).color(k.c.text_faint).ml(4.0).truncate().key("saved-receipt"))
 }
 
 fn restore(s: &mut App, idx: usize) {

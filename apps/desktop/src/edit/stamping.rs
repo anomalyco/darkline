@@ -252,10 +252,13 @@ fn say(s: &mut App, what: String) {
 /// given back to the library's ▾ as its popover closed, it took Return, opening the library
 /// again, and the stamp never went down.
 fn start_placing(s: &mut App, which: Which, tx: &mut Tx) {
-    s.edit.sp.menu_open = false;
-    super::sign::reset(s);
+    if !super::text_edit::commit(s) || !super::text_box::commit(s) {
+        s.edit.sp.menu_open = false;
+        return;
+    }
+    // The toolbar arrow opens the library directly, bypassing start's tool switch.
+    markup::set_tool(s, Tool::Select);
     s.edit.sp.placing = Some(which);
-    s.edit.mk.picked = None;
     tx.blur();
 }
 
@@ -1070,4 +1073,165 @@ pub fn settings(s: &App, k: &Kit) -> El {
         setting(k, "stamps-name", t::stamps_your_name(), Some(t::stamps_your_name_about()), Some(name.build(k).key("stamps-name-input"))),
         setting(k, "stamps-file", t::stamps_file(), Some(about), Some(files)),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{markup, text_box};
+    use crate::tab::Tab;
+    use reader_core::Document;
+
+    fn app_with_pdf(pdf: Vec<u8>, tag: &str) -> App {
+        let mut s = crate::app::init_headless();
+        let mut tab = Tab::new(1, format!("{tag}.pdf").into());
+        tab.doc = Some(Document::from_bytes(pdf, None).unwrap());
+        s.tabs = vec![tab];
+        s.active = 0;
+        s.viewport = [600.0, 800.0];
+        s.canvas = [1600.0, 800.0];
+        s.scale = 1.0;
+        s.dirs = Some(rune::dirs::AppDirs::rooted(std::env::temp_dir().join(format!("reader-stamping-{}-{tag}", std::process::id())), crate::brand::BUNDLE_ID));
+        crate::edit::editor(&mut s).unwrap();
+        crate::edit::show(&mut s, 0);
+        s
+    }
+
+    fn text_page_pdf() -> Vec<u8> {
+        let content = b"BT /F1 12 Tf 20 95 Td (First line of paragraph) Tj ET\nBT /F1 12 Tf 20 81 Td (Second line of paragraph) Tj ET\n";
+        let content_obj = format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content));
+        let objs: &[&[u8]] = &[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 120] >>",
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            content_obj.as_bytes(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    fn toolbar_view(s: &App, _: &mut rune::Cx<App>) -> El {
+        let k = crate::chrome::kit(false);
+        let mut layer = Vec::new();
+        markup::layers(s, k, &mut layer);
+        rune_kit::root(col().w_full().h_full().child(crate::chrome::toolbar(s, k).w(s.canvas[0])), layer)
+    }
+
+    fn click(rt: &mut rune::Runtime<App>, x: f32, y: f32) {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn key(rt: &mut rune::Runtime<App>, key: Key) {
+        rt.key(KeyEvent { key, mods: rune::Mods::default() });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn a11y_node<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+        if v.get("key").and_then(|k| k.as_str()) == Some(key) {
+            return Some(v);
+        }
+        v.get("children")?.as_array()?.iter().find_map(|c| a11y_node(c, key))
+    }
+
+    fn a11y_pressed(rt: &rune::Runtime<App>, key: &str) -> Option<bool> {
+        let tree = rt.accessibility_json();
+        let node = a11y_node(&tree, key)?;
+        let states = node.get("states")?.as_array()?;
+        Some(states.iter().any(|s| s.as_str() == Some("checked")))
+    }
+
+    #[test]
+    fn stamp_toolbar_is_pressed_while_placing_and_cleared_by_esc_and_place() {
+        crate::config::with_test("", || {
+            for labels in [false, true] {
+                let mut app = app_with_pdf(reader_ops::edit::blank_pdf(300.0, 400.0), if labels { "labels" } else { "icons" });
+                app.hide_labels = !labels;
+                let k = crate::chrome::kit(false);
+                let mut rt = rune::Runtime::new(app, toolbar_view, (1600.0, 800.0), rune::Env::new(false, 1.0));
+                rt.on_key = Some(crate::keymap::after);
+                rt.hooks.on_key_capture = Some(crate::keymap::dispatch);
+                rt.frame(0.0);
+                assert_eq!(crate::tools::labels(&rt.state, k), labels, "toolbar layout at 1600 pt");
+                assert!(rt.find("tool-stamps").is_some() && rt.find("stamps-arrow").is_some());
+                rt.update(|s, _| markup::set_tool(s, Tool::Ink));
+                rt.frame(1.0 / 60.0);
+                assert!(markup::pressed(&rt.state, "draw"));
+                assert_eq!(a11y_pressed(&rt, "tool-draw"), Some(true));
+                let (ax, ay) = rt.find("stamps-arrow").unwrap();
+                click(&mut rt, ax, ay);
+                assert!(rt.state.edit.sp.menu_open);
+                assert!(rt.find("stamps-cell-0").is_some());
+                let (cx, cy) = rt.find("stamps-cell-4").expect("stamp cell");
+                click(&mut rt, cx, cy);
+                assert!(super::placing(&rt.state));
+                assert_eq!(rt.state.edit.mk.tool, Tool::Select);
+                assert!(!markup::pressed(&rt.state, "draw"));
+                assert!(markup::pressed(&rt.state, "stamps"));
+                assert_eq!(a11y_pressed(&rt, "tool-stamps"), Some(true));
+                assert_eq!(a11y_pressed(&rt, "tool-draw"), Some(false));
+                key(&mut rt, Key::Escape);
+                assert!(!super::placing(&rt.state));
+                assert!(!markup::pressed(&rt.state, "stamps"));
+                assert_eq!(a11y_pressed(&rt, "tool-stamps"), Some(false));
+                let (ax, ay) = rt.find("stamps-arrow").expect("stamps arrow");
+                click(&mut rt, ax, ay);
+                let (cx, cy) = rt.find("stamps-cell-4").expect("stamp cell");
+                click(&mut rt, cx, cy);
+                assert!(super::placing(&rt.state) && markup::pressed(&rt.state, "stamps"));
+                assert_eq!(a11y_pressed(&rt, "tool-stamps"), Some(true));
+                key(&mut rt, Key::Enter);
+                assert!(!super::placing(&rt.state));
+                assert!(!markup::pressed(&rt.state, "stamps"));
+                assert_eq!(a11y_pressed(&rt, "tool-stamps"), Some(false));
+                assert_eq!(a11y_pressed(&rt, "tool-draw"), Some(false));
+                let doc = &rt.state.tab().unwrap().edit.editor.as_ref().unwrap().doc;
+                assert_eq!(annots::list(doc, 0).unwrap().iter().filter(|a| a.subtype == "Stamp").count(), 1, "Return placed the stamp");
+            }
+        });
+    }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn choosing_a_stamp_keeps_open_text_when_commit_refuses() {
+        let mut s = app_with_pdf(text_page_pdf(), "text-edit");
+        markup::set_tool(&mut s, Tool::Text);
+        assert!(super::super::text_edit::open_first_para_for_test(&mut s, 0), "paragraph open");
+        s.edit.te.text = TextEdit::new("Overflowing line of text ".repeat(30));
+        s.edit.sp.menu_open = true;
+        let mut tx = Tx::default();
+        super::start_placing(&mut s, Which::Standard(Standard::Approved), &mut tx);
+        assert!(!s.edit.sp.menu_open, "the library closes when the text edit can't commit");
+        assert!(s.edit.sp.placing.is_none());
+        assert_eq!(s.edit.mk.tool, Tool::Text);
+        assert!(s.edit.te.open.is_some(), "the overflowing paragraph stays open");
+
+        let mut s = app_with_pdf(reader_ops::edit::blank_pdf(300.0, 400.0), "text-box");
+        markup::set_tool(&mut s, Tool::TextBox);
+        text_box::place(&mut s, 0, [30.0, 40.0], None);
+        s.edit.tb.text = TextEdit::new("\u{10FFFF}");
+        s.edit.sp.menu_open = true;
+        let mut tx = Tx::default();
+        super::start_placing(&mut s, Which::Standard(Standard::Approved), &mut tx);
+        assert!(!s.edit.sp.menu_open, "the library closes when the text box can't commit");
+        assert!(s.edit.sp.placing.is_none());
+        assert_eq!(s.edit.mk.tool, Tool::TextBox);
+        assert!(s.edit.tb.open.is_some(), "the text box stays open with what was typed");
+        assert_eq!(s.edit.tb.text.text, "\u{10FFFF}");
+    }
 }
