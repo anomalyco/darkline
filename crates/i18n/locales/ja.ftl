@@ -3205,3 +3205,59 @@ measure-export-saved = 数量拾いを { $name } に保存しました
 measure-export-failed = 数量拾いを書き出せませんでした。
 measure-more-tools = 測定オプション
 measure-keywords = scale ruler length perimeter area volume count takeoff dimension
+
+# 日本語
+
+markups-title = マークアップ
+markups-keywords = annotations comments list table review status takeoff summary
+markups-count = { $count ->
+    *[other] { $count } 件のマークアップ
+}
+markups-count-filtered = { $shown } / { $total }
+markups-search-placeholder = マークアップを絞り込む…
+markups-filter-page = ページ
+markups-filter-page-all = すべてのページ
+markups-filter-page-current = 現在のページ
+markups-filter-type = 種類
+markups-filter-type-all = すべての種類
+markups-filter-type-measurements = 測定
+markups-filter-type-drawings = 図形
+markups-filter-type-text = テキスト
+markups-filter-type-notes = ノート
+markups-filter-status = ステータス
+markups-filter-status-all = すべてのステータス
+markups-filter-clear = フィルターをクリア
+markups-col-page = ページ
+markups-col-type = 種類
+markups-col-subject = 件名
+markups-col-label = ラベル
+markups-col-value = 値
+markups-col-author = 作成者
+markups-col-status = ステータス
+markups-col-colour = 色
+markups-col-modified = 変更日
+markups-status-none = なし
+markups-status-accepted = 承認済み
+markups-status-rejected = 却下
+markups-status-completed = 完了
+markups-status-cancelled = キャンセル済み
+markups-export-csv = CSVを書き出す…
+markups-export-summary = 概要を書き出す…
+markups-export-summary-menu = マークアップ概要（PDF）…
+markups-summary-saved = マークアップ概要を { $name } に保存しました
+markups-summary-failed = マークアップ概要を書き出せませんでした。
+markups-empty = このドキュメントにマークアップはありません。
+markups-empty-action = 測定
+markups-empty-filtered = 現在のフィルターに一致するマークアップはありません。
+markups-total-length = 長さ { $value }
+markups-total-area = 面積 { $value }
+markups-total-volume = 体積 { $value }
+markups-total-count = { $count ->
+    *[other] { $count } 件
+}
+markups-total-unscaled = { $count ->
+    *[other] { $count } 件が縮尺未適用
+}
+markups-resize-help = ドラッグしてマークアップパネルのサイズを変更
+markups-sort-asc = 昇順で並べ替え済み
+markups-sort-desc = 降順で並べ替え済み

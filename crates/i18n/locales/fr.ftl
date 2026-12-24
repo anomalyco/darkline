@@ -3510,3 +3510,61 @@ measure-export-saved = Métré enregistré dans { $name }
 measure-export-failed = Impossible d’exporter le métré.
 measure-more-tools = Options de mesure
 measure-keywords = échelle règle longueur périmètre aire volume comptage métré dimension
+
+# Français : panneau inférieur de la liste des balisages du bureau.
+markups-title = Balisages
+markups-keywords = annotations commentaires liste tableau revue statut métré résumé
+markups-count = { $count ->
+    [one] { $count } balisage
+   *[other] { $count } balisages
+}
+markups-count-filtered = { $shown } sur { $total }
+markups-search-placeholder = Filtrer les balisages…
+markups-filter-page = Page
+markups-filter-page-all = Toutes les pages
+markups-filter-page-current = Page actuelle
+markups-filter-type = Type
+markups-filter-type-all = Tous les types
+markups-filter-type-measurements = Mesures
+markups-filter-type-drawings = Dessins
+markups-filter-type-text = Texte
+markups-filter-type-notes = Notes
+markups-filter-status = Statut
+markups-filter-status-all = Tous les statuts
+markups-filter-clear = Effacer les filtres
+markups-col-page = Page
+markups-col-type = Type
+markups-col-subject = Objet
+markups-col-label = Libellé
+markups-col-value = Valeur
+markups-col-author = Auteur
+markups-col-status = Statut
+markups-col-colour = Couleur
+markups-col-modified = Modifié
+markups-status-none = Aucun
+markups-status-accepted = Accepté
+markups-status-rejected = Rejeté
+markups-status-completed = Terminé
+markups-status-cancelled = Annulé
+markups-export-csv = Exporter en CSV…
+markups-export-summary = Exporter le résumé…
+markups-export-summary-menu = Résumé des balisages (PDF)…
+markups-summary-saved = Résumé des balisages enregistré dans { $name }
+markups-summary-failed = Impossible d’exporter le résumé des balisages.
+markups-empty = Aucun balisage dans ce document.
+markups-empty-action = Mesurer
+markups-empty-filtered = Aucun balisage ne correspond au filtre actuel.
+markups-total-length = Longueur { $value }
+markups-total-area = Aire { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } comptage
+   *[other] { $count } comptages
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } hors échelle
+   *[other] { $count } hors échelle
+}
+markups-resize-help = Faites glisser pour redimensionner le panneau des balisages
+markups-sort-asc = Tri croissant
+markups-sort-desc = Tri décroissant

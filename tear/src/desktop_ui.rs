@@ -3338,6 +3338,7 @@ mod image_paste;
 mod launch_prefs;
 mod linux_touchpad_scroll;
 mod markup_ux;
+mod markups_list;
 mod ocr_page;
 mod outline_picks;
 mod page_frames;
@@ -3351,5 +3352,5 @@ mod text_scale;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(scripted_tabs::ScriptedTabs), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale)]
+    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(scripted_tabs::ScriptedTabs), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale)]
 }

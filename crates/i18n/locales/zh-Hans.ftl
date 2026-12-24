@@ -3177,3 +3177,58 @@ measure-export-saved = 已将工程量保存到 { $name }
 measure-export-failed = 无法导出工程量。
 measure-more-tools = 测量选项
 measure-keywords = 比例 标尺 长度 周长 面积 体积 计数 工程量 尺寸
+
+# 桌面端标记列表底部面板。
+markups-title = 标记
+markups-keywords = 注释 评论 列表 表格 审阅 状态 工程量 汇总
+markups-count = { $count ->
+   *[other] { $count } 个标记
+}
+markups-count-filtered = { $shown } / { $total }
+markups-search-placeholder = 筛选标记…
+markups-filter-page = 页面
+markups-filter-page-all = 所有页面
+markups-filter-page-current = 当前页面
+markups-filter-type = 类型
+markups-filter-type-all = 所有类型
+markups-filter-type-measurements = 测量
+markups-filter-type-drawings = 绘图
+markups-filter-type-text = 文本
+markups-filter-type-notes = 备注
+markups-filter-status = 状态
+markups-filter-status-all = 所有状态
+markups-filter-clear = 清除筛选
+markups-col-page = 页面
+markups-col-type = 类型
+markups-col-subject = 主题
+markups-col-label = 标签
+markups-col-value = 值
+markups-col-author = 作者
+markups-col-status = 状态
+markups-col-colour = 颜色
+markups-col-modified = 修改日期
+markups-status-none = 无
+markups-status-accepted = 已接受
+markups-status-rejected = 已拒绝
+markups-status-completed = 已完成
+markups-status-cancelled = 已取消
+markups-export-csv = 导出 CSV…
+markups-export-summary = 导出汇总…
+markups-export-summary-menu = 标记汇总（PDF）…
+markups-summary-saved = 已将标记汇总保存到 { $name }
+markups-summary-failed = 无法导出标记汇总。
+markups-empty = 此文稿中没有标记。
+markups-empty-action = 测量
+markups-empty-filtered = 没有符合当前筛选条件的标记。
+markups-total-length = 长度 { $value }
+markups-total-area = 面积 { $value }
+markups-total-volume = 体积 { $value }
+markups-total-count = { $count ->
+   *[other] { $count } 个
+}
+markups-total-unscaled = { $count ->
+   *[other] { $count } 处未按比例
+}
+markups-resize-help = 拖动以调整标记面板大小
+markups-sort-asc = 已按升序排序
+markups-sort-desc = 已按降序排序

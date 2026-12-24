@@ -3464,3 +3464,61 @@ measure-export-saved = Quantitativos salvos em { $name }
 measure-export-failed = Não foi possível exportar os quantitativos.
 measure-more-tools = Opções de medição
 measure-keywords = escala régua comprimento perímetro área volume contagem quantitativos dimensão
+
+# Painel inferior de lista de marcações da área de trabalho.
+markups-title = Marcações
+markups-keywords = anotações comentários lista tabela revisão status quantitativos resumo
+markups-count = { $count ->
+    [one] { $count } marcação
+   *[other] { $count } marcações
+}
+markups-count-filtered = { $shown } de { $total }
+markups-search-placeholder = Filtrar marcações…
+markups-filter-page = Página
+markups-filter-page-all = Todas as páginas
+markups-filter-page-current = Página atual
+markups-filter-type = Tipo
+markups-filter-type-all = Todos os tipos
+markups-filter-type-measurements = Medições
+markups-filter-type-drawings = Desenhos
+markups-filter-type-text = Texto
+markups-filter-type-notes = Notas
+markups-filter-status = Status
+markups-filter-status-all = Todos os status
+markups-filter-clear = Limpar filtros
+markups-col-page = Página
+markups-col-type = Tipo
+markups-col-subject = Assunto
+markups-col-label = Rótulo
+markups-col-value = Valor
+markups-col-author = Autor
+markups-col-status = Status
+markups-col-colour = Cor
+markups-col-modified = Modificado
+markups-status-none = Nenhum
+markups-status-accepted = Aceito
+markups-status-rejected = Rejeitado
+markups-status-completed = Concluído
+markups-status-cancelled = Cancelado
+markups-export-csv = Exportar CSV…
+markups-export-summary = Exportar resumo…
+markups-export-summary-menu = Resumo de marcações (PDF)…
+markups-summary-saved = Resumo de marcações salvo em { $name }
+markups-summary-failed = Não foi possível exportar o resumo de marcações.
+markups-empty = Sem marcações neste documento.
+markups-empty-action = Medir
+markups-empty-filtered = Nenhuma marcação corresponde ao filtro atual.
+markups-total-length = Comprimento { $value }
+markups-total-area = Área { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } unidade
+   *[other] { $count } unidades
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } sem escala
+   *[other] { $count } sem escala
+}
+markups-resize-help = Arraste para redimensionar o painel de marcações
+markups-sort-asc = Ordenado em ordem crescente
+markups-sort-desc = Ordenado em ordem decrescente

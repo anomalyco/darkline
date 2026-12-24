@@ -3751,3 +3751,74 @@ measure-export-failed = تعذر تصدير الحصر.
 measure-more-tools = خيارات القياس
 measure-keywords = مقياس مسطرة طول محيط مساحة حجم عدّ حصر بُعد
 
+
+# لوحة قائمة العلامات السفلية على سطح المكتب.
+markups-title = العلامات
+markups-keywords = تعليقات توضيحية ملاحظات قائمة جدول مراجعة حالة حصر ملخص
+markups-count = { $count ->
+    [zero] لا علامات
+    [one] علامة واحدة
+    [two] علامتان
+    [few] { $count } علامات
+    [many] { $count } علامة
+   *[other] { $count } علامة
+}
+markups-count-filtered = { $shown } من { $total }
+markups-search-placeholder = تصفية العلامات…
+markups-filter-page = الصفحة
+markups-filter-page-all = كل الصفحات
+markups-filter-page-current = الصفحة الحالية
+markups-filter-type = النوع
+markups-filter-type-all = كل الأنواع
+markups-filter-type-measurements = القياسات
+markups-filter-type-drawings = الرسومات
+markups-filter-type-text = النص
+markups-filter-type-notes = الملاحظات
+markups-filter-status = الحالة
+markups-filter-status-all = كل الحالات
+markups-filter-clear = مسح عوامل التصفية
+markups-col-page = الصفحة
+markups-col-type = النوع
+markups-col-subject = الموضوع
+markups-col-label = التسمية
+markups-col-value = القيمة
+markups-col-author = المؤلف
+markups-col-status = الحالة
+markups-col-colour = اللون
+markups-col-modified = تاريخ التعديل
+markups-status-none = لا شيء
+markups-status-accepted = مقبولة
+markups-status-rejected = مرفوضة
+markups-status-completed = مكتملة
+markups-status-cancelled = ملغاة
+markups-export-csv = تصدير CSV…
+markups-export-summary = تصدير الملخص…
+markups-export-summary-menu = ملخص العلامات (PDF)…
+markups-summary-saved = حُفظ ملخص العلامات في { $name }
+markups-summary-failed = تعذر تصدير ملخص العلامات.
+markups-empty = لا علامات في هذا المستند.
+markups-empty-action = قياس
+markups-empty-filtered = لا توجد علامات تطابق عامل التصفية الحالي.
+markups-total-length = الطول { $value }
+markups-total-area = المساحة { $value }
+markups-total-volume = الحجم { $value }
+markups-total-count = { $count ->
+    [zero] لا عناصر
+    [one] عنصر واحد
+    [two] عنصران
+    [few] { $count } عناصر
+    [many] { $count } عنصرًا
+   *[other] { $count } عنصر
+}
+markups-total-unscaled = { $count ->
+    [zero] لا عناصر بلا مقياس
+    [one] عنصر واحد بلا مقياس
+    [two] عنصران بلا مقياس
+    [few] { $count } عناصر بلا مقياس
+    [many] { $count } عنصرًا بلا مقياس
+   *[other] { $count } عنصر بلا مقياس
+}
+markups-resize-help = اسحب لتغيير حجم لوحة العلامات
+markups-sort-asc = مرتبة تصاعديًا
+markups-sort-desc = مرتبة تنازليًا
+

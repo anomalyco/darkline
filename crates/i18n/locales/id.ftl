@@ -3194,3 +3194,58 @@ measure-export-saved = Takeoff disimpan ke { $name }
 measure-export-failed = Tidak dapat mengekspor takeoff.
 measure-more-tools = Opsi pengukuran
 measure-keywords = skala penggaris panjang keliling luas volume hitung takeoff dimensi
+
+# Panel bawah daftar markup desktop.
+markups-title = Markup
+markups-keywords = anotasi komentar daftar tabel ulasan status ringkasan takeoff
+markups-count = { $count ->
+   *[other] { $count } markup
+}
+markups-count-filtered = { $shown } dari { $total }
+markups-search-placeholder = Filter markup…
+markups-filter-page = Halaman
+markups-filter-page-all = Semua halaman
+markups-filter-page-current = Halaman saat ini
+markups-filter-type = Jenis
+markups-filter-type-all = Semua jenis
+markups-filter-type-measurements = Pengukuran
+markups-filter-type-drawings = Gambar
+markups-filter-type-text = Teks
+markups-filter-type-notes = Catatan
+markups-filter-status = Status
+markups-filter-status-all = Semua status
+markups-filter-clear = Hapus filter
+markups-col-page = Halaman
+markups-col-type = Jenis
+markups-col-subject = Subjek
+markups-col-label = Label
+markups-col-value = Nilai
+markups-col-author = Penulis
+markups-col-status = Status
+markups-col-colour = Warna
+markups-col-modified = Diubah
+markups-status-none = Tidak ada
+markups-status-accepted = Diterima
+markups-status-rejected = Ditolak
+markups-status-completed = Selesai
+markups-status-cancelled = Dibatalkan
+markups-export-csv = Ekspor CSV…
+markups-export-summary = Ekspor ringkasan…
+markups-export-summary-menu = Ringkasan markup (PDF)…
+markups-summary-saved = Ringkasan markup disimpan ke { $name }
+markups-summary-failed = Tidak dapat mengekspor ringkasan markup.
+markups-empty = Tidak ada markup di dokumen ini.
+markups-empty-action = Ukur
+markups-empty-filtered = Tidak ada markup yang cocok dengan filter saat ini.
+markups-total-length = Panjang { $value }
+markups-total-area = Luas { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+   *[other] { $count } hitungan
+}
+markups-total-unscaled = { $count ->
+   *[other] { $count } tidak berskala
+}
+markups-resize-help = Seret untuk mengubah ukuran panel markup
+markups-sort-asc = Diurutkan menaik
+markups-sort-desc = Diurutkan menurun

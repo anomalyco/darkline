@@ -61,6 +61,8 @@ pub enum Op {
     AddMarkup { page: usize, markup: super::annots::Markup, id: String, date: String },
     /// Change a markup annotation.
     EditMarkup { page: usize, annot: Ref, markup: super::annots::Markup, date: String },
+    /// Change an annotation's review status, subject, contents and date.
+    SetAnnotMeta { page: usize, annot: Ref, status: Option<reader_core::measure::AnnotStatus>, subject: Option<String>, contents: Option<String>, date: String },
     /// Remove annotations from pages.
     DeleteAnnots { items: Vec<(usize, Ref)> },
     /// Add a link annotation to a page (see [`super::links`]).
@@ -315,6 +317,7 @@ impl Op {
             Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
             Op::SetPageTransition { transition: None, .. } | Op::SetPageDuration { seconds: None, .. } => Some("removing page timing"),
             Op::SetPageScale { .. } => None,
+            Op::SetAnnotMeta { .. } => None,
             Op::Group(ops) => ops.iter().find_map(Op::removes_data),
             _ => None,
         }
@@ -372,6 +375,7 @@ impl Op {
             }
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
+            Op::SetAnnotMeta { page, annot, status, subject, contents, date } => super::measure::set_annot_meta(d, *page, *annot, *status, subject.clone(), contents.clone(), date).map(|()| OpResult::None),
             Op::DeleteAnnots { items } => super::annots::delete(d, items).map(|_| OpResult::None),
             Op::AddLink { page, spec } => super::links::add(d, *page, spec).map(OpResult::Annot),
             Op::AddSound { spec } => super::media_author::add_sound(d, spec).map(OpResult::Annot),

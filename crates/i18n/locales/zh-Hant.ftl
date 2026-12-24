@@ -3194,3 +3194,59 @@ measure-export-saved = 已將數量計算儲存至 { $name }
 measure-export-failed = 無法匯出數量計算。
 measure-more-tools = 測量選項
 measure-keywords = 比例 尺規 長度 周長 面積 體積 計數 數量計算 尺寸
+
+# 桌面標示清單底部面板。
+
+markups-title = 標示
+markups-keywords = 註解 留言 清單 表格 檢閱 狀態 數量計算 摘要
+markups-count = { $count ->
+   *[other] { $count } 個標示
+}
+markups-count-filtered = { $shown }／{ $total }
+markups-search-placeholder = 篩選標示…
+markups-filter-page = 頁面
+markups-filter-page-all = 所有頁面
+markups-filter-page-current = 目前頁面
+markups-filter-type = 類型
+markups-filter-type-all = 所有類型
+markups-filter-type-measurements = 測量
+markups-filter-type-drawings = 圖形
+markups-filter-type-text = 文字
+markups-filter-type-notes = 註記
+markups-filter-status = 狀態
+markups-filter-status-all = 所有狀態
+markups-filter-clear = 清除篩選
+markups-col-page = 頁面
+markups-col-type = 類型
+markups-col-subject = 主旨
+markups-col-label = 標籤
+markups-col-value = 數值
+markups-col-author = 作者
+markups-col-status = 狀態
+markups-col-colour = 顏色
+markups-col-modified = 修改日期
+markups-status-none = 無
+markups-status-accepted = 已接受
+markups-status-rejected = 已拒絕
+markups-status-completed = 已完成
+markups-status-cancelled = 已取消
+markups-export-csv = 匯出 CSV…
+markups-export-summary = 匯出摘要…
+markups-export-summary-menu = 標示摘要（PDF）…
+markups-summary-saved = 已將標示摘要儲存至 { $name }
+markups-summary-failed = 無法匯出標示摘要。
+markups-empty = 此文件沒有標示。
+markups-empty-action = 測量
+markups-empty-filtered = 沒有符合目前篩選條件的標示。
+markups-total-length = 長度 { $value }
+markups-total-area = 面積 { $value }
+markups-total-volume = 體積 { $value }
+markups-total-count = { $count ->
+   *[other] { $count } 個計數
+}
+markups-total-unscaled = { $count ->
+   *[other] { $count } 項未依比例
+}
+markups-resize-help = 拖曳以調整標示面板大小
+markups-sort-asc = 已依遞增排序
+markups-sort-desc = 已依遞減排序

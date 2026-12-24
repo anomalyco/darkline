@@ -217,7 +217,7 @@ impl Layer {
             Find => &["find-bar"],
             GoTo => &["goto"],
             OutlineFilter => &["outline-filter"],
-            TextEdit => &["text-edit", "text-box-edit"],
+            TextEdit => &["text-edit", "text-box-edit", "markups-edit"],
             Thumbnails => &["thumbs"],
             Outline => &["outline"],
             PagesSelected => &["thumbs", "document"],
@@ -287,7 +287,7 @@ impl Layer {
             Find => s.search_open,
             GoTo => s.goto_open,
             OutlineFilter => crate::outline::filtering(s),
-            TextEdit => s.edit.te.open.is_some() || crate::edit::text_box::typing(s),
+            TextEdit => s.edit.te.open.is_some() || crate::edit::text_box::typing(s) || crate::edit::markups_list::is_editing(s),
             FormField => s.edit.fm.focus.is_some(),
             OutlinePreview => crate::edit::bookmarks::preview(s).is_some(),
             Picked => crate::edit::markup::picked(s),
@@ -331,6 +331,10 @@ impl Layer {
             // A text box keeps what was typed (and stays picked: Esc again lets go of it), or closes
             // as it was when what was typed can't be kept; a line of the page's goes back to what
             // it was.
+            TextEdit if crate::edit::markups_list::is_editing(s) => {
+                crate::edit::markups_list::cancel_edit(s);
+                tx.blur();
+            }
             TextEdit if crate::edit::text_box::typing(s) => {
                 if !crate::edit::text_box::commit(s) {
                     crate::edit::text_box::close(s);

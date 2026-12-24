@@ -3195,3 +3195,58 @@ measure-export-saved = 물량 산출을 { $name }에 저장함
 measure-export-failed = 물량 산출을 내보낼 수 없습니다.
 measure-more-tools = 측정 옵션
 measure-keywords = 축척 자 길이 둘레 면적 체적 개수 물량 산출 치수
+
+# 데스크톱 마크업 목록 하단 패널.
+markups-title = 마크업
+markups-keywords = 주석 코멘트 목록 표 검토 상태 물량 산출 요약
+markups-count = { $count ->
+    *[other] 마크업 { $count }개
+}
+markups-count-filtered = { $total }개 중 { $shown }개
+markups-search-placeholder = 마크업 필터…
+markups-filter-page = 페이지
+markups-filter-page-all = 모든 페이지
+markups-filter-page-current = 현재 페이지
+markups-filter-type = 유형
+markups-filter-type-all = 모든 유형
+markups-filter-type-measurements = 측정
+markups-filter-type-drawings = 도면
+markups-filter-type-text = 텍스트
+markups-filter-type-notes = 메모
+markups-filter-status = 상태
+markups-filter-status-all = 모든 상태
+markups-filter-clear = 필터 지우기
+markups-col-page = 페이지
+markups-col-type = 유형
+markups-col-subject = 주제
+markups-col-label = 레이블
+markups-col-value = 값
+markups-col-author = 저자
+markups-col-status = 상태
+markups-col-colour = 색상
+markups-col-modified = 수정 일자
+markups-status-none = 없음
+markups-status-accepted = 승인됨
+markups-status-rejected = 거부됨
+markups-status-completed = 완료됨
+markups-status-cancelled = 취소됨
+markups-export-csv = CSV 내보내기…
+markups-export-summary = 요약 내보내기…
+markups-export-summary-menu = 마크업 요약(PDF)…
+markups-summary-saved = 마크업 요약을 { $name }에 저장함
+markups-summary-failed = 마크업 요약을 내보낼 수 없습니다.
+markups-empty = 이 문서에 마크업이 없습니다.
+markups-empty-action = 측정
+markups-empty-filtered = 현재 필터와 일치하는 마크업이 없습니다.
+markups-total-length = 길이 { $value }
+markups-total-area = 면적 { $value }
+markups-total-volume = 체적 { $value }
+markups-total-count = { $count ->
+    *[other] 개수 { $count }개
+}
+markups-total-unscaled = { $count ->
+    *[other] { $count }개 축척 없음
+}
+markups-resize-help = 드래그하여 마크업 패널 크기 조절
+markups-sort-asc = 오름차순 정렬됨
+markups-sort-desc = 내림차순 정렬됨

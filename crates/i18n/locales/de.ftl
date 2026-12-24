@@ -3412,3 +3412,61 @@ measure-export-saved = Mengenermittlung in { $name } gespeichert
 measure-export-failed = Mengenermittlung konnte nicht exportiert werden.
 measure-more-tools = Messoptionen
 measure-keywords = Maßstab Lineal Länge Umfang Fläche Volumen Anzahl Mengenermittlung Abmessung
+
+# Unteres Bedienfeld der Markierungsliste.
+markups-title = Markierungen
+markups-keywords = Anmerkungen Kommentare Liste Tabelle Prüfung Status Mengenermittlung Zusammenfassung
+markups-count = { $count ->
+    [one] { $count } Markierung
+   *[other] { $count } Markierungen
+}
+markups-count-filtered = { $shown } von { $total }
+markups-search-placeholder = Markierungen filtern …
+markups-filter-page = Seite
+markups-filter-page-all = Alle Seiten
+markups-filter-page-current = Aktuelle Seite
+markups-filter-type = Typ
+markups-filter-type-all = Alle Typen
+markups-filter-type-measurements = Messungen
+markups-filter-type-drawings = Zeichnungen
+markups-filter-type-text = Text
+markups-filter-type-notes = Notizen
+markups-filter-status = Status
+markups-filter-status-all = Alle Status
+markups-filter-clear = Filter zurücksetzen
+markups-col-page = Seite
+markups-col-type = Typ
+markups-col-subject = Thema
+markups-col-label = Beschriftung
+markups-col-value = Wert
+markups-col-author = Autor
+markups-col-status = Status
+markups-col-colour = Farbe
+markups-col-modified = Geändert
+markups-status-none = Keiner
+markups-status-accepted = Akzeptiert
+markups-status-rejected = Abgelehnt
+markups-status-completed = Abgeschlossen
+markups-status-cancelled = Abgebrochen
+markups-export-csv = CSV exportieren …
+markups-export-summary = Zusammenfassung exportieren …
+markups-export-summary-menu = Markierungsübersicht (PDF) …
+markups-summary-saved = Markierungsübersicht in { $name } gespeichert
+markups-summary-failed = Markierungsübersicht konnte nicht exportiert werden.
+markups-empty = Keine Markierungen in diesem Dokument.
+markups-empty-action = Messen
+markups-empty-filtered = Keine Markierungen entsprechen dem aktuellen Filter.
+markups-total-length = Länge { $value }
+markups-total-area = Fläche { $value }
+markups-total-volume = Volumen { $value }
+markups-total-count = { $count ->
+    [one] { $count } Zählung
+   *[other] { $count } Zählungen
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } ohne Maßstab
+   *[other] { $count } ohne Maßstab
+}
+markups-resize-help = Ziehen, um die Größe des Markierungsbereichs zu ändern
+markups-sort-asc = Aufsteigend sortiert
+markups-sort-desc = Absteigend sortiert

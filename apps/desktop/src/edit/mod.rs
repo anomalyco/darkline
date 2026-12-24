@@ -15,6 +15,7 @@ pub mod image_pages;
 pub mod impose;
 pub mod interleave;
 pub mod markup;
+pub mod markups_list;
 pub mod measure;
 pub mod notes;
 pub mod page_commands;
@@ -206,6 +207,8 @@ pub struct Edit {
     pub error: Option<String>,
     /// Marking up: the tool armed, the colours, the picked annotation.
     pub mk: markup::State,
+    /// The markups list drawer: open state, height, filters and inline editing.
+    pub ml: markups_list::State,
     /// Measuring: the tool, drafts and scale.
     pub ms: measure::State,
     /// The notes sidebar, its search, a note pointed at.
@@ -282,6 +285,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | pdfa::poll(s)
         | greyscale::poll(s)
         | accessibility::poll(s)
+        | markups_list::poll(s)
         | measure::poll(s)
 }
 

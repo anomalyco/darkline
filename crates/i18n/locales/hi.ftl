@@ -3398,3 +3398,61 @@ measure-export-saved = टेकऑफ़ { $name } में सहेजा �
 measure-export-failed = टेकऑफ़ निर्यात नहीं किया जा सका।
 measure-more-tools = माप विकल्प
 measure-keywords = स्केल रूलर लंबाई परिमाप क्षेत्रफल आयतन गिनती टेकऑफ़ आयाम
+
+# डेस्कटॉप मार्कअप सूची का निचला पैनल।
+markups-title = मार्कअप
+markups-keywords = एनोटेशन टिप्पणियाँ सूची तालिका समीक्षा स्थिति टेकऑफ़ सारांश
+markups-count = { $count ->
+    [one] { $count } मार्कअप
+    *[other] { $count } मार्कअप
+}
+markups-count-filtered = { $total } में से { $shown }
+markups-search-placeholder = मार्कअप फ़िल्टर करें…
+markups-filter-page = पृष्ठ
+markups-filter-page-all = सभी पृष्ठ
+markups-filter-page-current = वर्तमान पृष्ठ
+markups-filter-type = प्रकार
+markups-filter-type-all = सभी प्रकार
+markups-filter-type-measurements = माप
+markups-filter-type-drawings = ड्रॉइंग
+markups-filter-type-text = टेक्स्ट
+markups-filter-type-notes = नोट
+markups-filter-status = स्थिति
+markups-filter-status-all = सभी स्थितियाँ
+markups-filter-clear = फ़िल्टर साफ़ करें
+markups-col-page = पृष्ठ
+markups-col-type = प्रकार
+markups-col-subject = विषय
+markups-col-label = लेबल
+markups-col-value = मान
+markups-col-author = लेखक
+markups-col-status = स्थिति
+markups-col-colour = रंग
+markups-col-modified = संशोधित
+markups-status-none = कोई नहीं
+markups-status-accepted = स्वीकृत
+markups-status-rejected = अस्वीकृत
+markups-status-completed = पूर्ण
+markups-status-cancelled = रद्द
+markups-export-csv = CSV निर्यात करें…
+markups-export-summary = सारांश निर्यात करें…
+markups-export-summary-menu = मार्कअप सारांश (PDF)…
+markups-summary-saved = मार्कअप सारांश { $name } में सहेजा गया
+markups-summary-failed = मार्कअप सारांश निर्यात नहीं किया जा सका।
+markups-empty = इस दस्तावेज़ में कोई मार्कअप नहीं।
+markups-empty-action = मापें
+markups-empty-filtered = वर्तमान फ़िल्टर से कोई मार्कअप मेल नहीं खाता।
+markups-total-length = लंबाई { $value }
+markups-total-area = क्षेत्रफल { $value }
+markups-total-volume = आयतन { $value }
+markups-total-count = { $count ->
+    [one] { $count } गिनती
+    *[other] { $count } गिनतियाँ
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } स्केल पर नहीं
+    *[other] { $count } स्केल पर नहीं
+}
+markups-resize-help = मार्कअप पैन का आकार बदलने के लिए खींचें
+markups-sort-asc = आरोही क्रम में क्रमबद्ध
+markups-sort-desc = अवरोही क्रम में क्रमबद्ध

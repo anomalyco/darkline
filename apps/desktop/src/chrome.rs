@@ -205,13 +205,14 @@ pub fn viewport_in_scaled(window: (f32, f32), sidebar: bool, row: bool, large_ic
 /// The viewport's layout report arrives a frame after a window resize. The ordinary
 /// reader has fixed chrome, so commit its new pane sizes before that frame paints
 /// (the same mount phase as the presentation stage). Wrapping rows need measurement.
-fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Option<El> {
+fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32, col_h: f32) -> Option<El> {
     let tab = s.tab()?;
     if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
     }
     let mut canvas = viewport_in_scaled(window, sidebar, false, s.large_icons, s.observed_text_scale.get());
     canvas[0] -= (right_width - INSET).max(0.0);
+    canvas[1] -= crate::edit::markups_list::effective_height(s, col_h);
     if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
         return None;
     }
@@ -1780,7 +1781,7 @@ fn filtered_row(tab: &crate::tab::Tab, r: usize, picked: bool, k: &Kit, dark: bo
 
 /// The frame: the raised panel the toolbar and pages sit in, ringed in the accent while a PDF
 /// is dragged over the window.
-pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
+pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, col_h: f32, content: El) -> El {
     let c = &k.c;
     // Its contents clip to its rounded corners, as OpenCode's `overflow: hidden` does: a
     // rectangular clip let the pages' square canvas paint over the corners and the ring around
@@ -1816,7 +1817,8 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(content),
-        );
+        )
+        .children(crate::edit::markups_list::drawer(s, k, col_h));
     let f = col()
         .key("frame")
         .grow(1.0)
@@ -1856,9 +1858,10 @@ pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, conte
         (notes, width)
     };
     let right = width > 0.0;
-    let resize = resize(s, window, shown, width);
+    let col_h = (window.1 - body_y - INSET * 2.0 - toolbar_h(s.large_icons)).max(0.0);
+    let resize = resize(s, window, shown, width, col_h);
     let edges = crate::viewer::edge_bars(s, window, body_y, right);
-    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes).children(edges).children(resize);
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, col_h, content)).children(notes).children(edges).children(resize);
     // Under Settings: Tab doesn't walk into the toolbar and pages it covers.
     if s.settings.open { body.inert() } else { body }
 }

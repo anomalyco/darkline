@@ -454,6 +454,7 @@ impl Session {
         match op {
             Op::AddMarkup { page, markup, .. } => vec![dirty(*page, annots::bounds(markup))],
             Op::EditMarkup { page, annot, markup, .. } => old(*page, *annot).into_iter().chain([dirty(*page, annots::bounds(markup))]).collect(),
+            Op::SetAnnotMeta { page, .. } => vec![whole(*page)],
             Op::DeleteAnnots { items } | Op::DeleteLinks { items } => items.iter().filter_map(|&(p, a)| old(p, a)).collect(),
             Op::AddLink { page, spec } => vec![dirty(*page, spec.rect)],
             Op::AddSound { spec } => if spec.hidden { Vec::new() } else { vec![dirty(spec.page, spec.rect)] },

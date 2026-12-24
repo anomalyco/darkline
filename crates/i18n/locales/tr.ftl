@@ -3388,3 +3388,62 @@ measure-export-saved = Metraj { $name } konumuna kaydedildi
 measure-export-failed = Metraj dışa aktarılamadı.
 measure-more-tools = Ölçüm seçenekleri
 measure-keywords = ölçek cetvel uzunluk çevre alan hacim adet metraj boyut
+
+# Masaüstü işaretlemeler listesi alt paneli.
+
+markups-title = İşaretlemeler
+markups-keywords = açıklamalar notlar liste tablo inceleme durum metraj özet
+markups-count = { $count ->
+    [one] { $count } işaretleme
+   *[other] { $count } işaretleme
+}
+markups-count-filtered = { $shown } / { $total }
+markups-search-placeholder = İşaretlemeleri filtrele…
+markups-filter-page = Sayfa
+markups-filter-page-all = Tüm sayfalar
+markups-filter-page-current = Geçerli sayfa
+markups-filter-type = Tür
+markups-filter-type-all = Tüm türler
+markups-filter-type-measurements = Ölçümler
+markups-filter-type-drawings = Çizimler
+markups-filter-type-text = Metin
+markups-filter-type-notes = Notlar
+markups-filter-status = Durum
+markups-filter-status-all = Tüm durumlar
+markups-filter-clear = Filtreleri temizle
+markups-col-page = Sayfa
+markups-col-type = Tür
+markups-col-subject = Konu
+markups-col-label = Etiket
+markups-col-value = Değer
+markups-col-author = Yazar
+markups-col-status = Durum
+markups-col-colour = Renk
+markups-col-modified = Değiştirilme
+markups-status-none = Yok
+markups-status-accepted = Kabul edildi
+markups-status-rejected = Reddedildi
+markups-status-completed = Tamamlandı
+markups-status-cancelled = İptal edildi
+markups-export-csv = CSV dışa aktar…
+markups-export-summary = Özeti dışa aktar…
+markups-export-summary-menu = İşaretleme özeti (PDF)…
+markups-summary-saved = İşaretleme özeti { $name } konumuna kaydedildi
+markups-summary-failed = İşaretleme özeti dışa aktarılamadı.
+markups-empty = Bu belgede işaretleme yok.
+markups-empty-action = Ölç
+markups-empty-filtered = Geçerli filtreyle eşleşen işaretleme yok.
+markups-total-length = Uzunluk { $value }
+markups-total-area = Alan { $value }
+markups-total-volume = Hacim { $value }
+markups-total-count = { $count ->
+    [one] { $count } adet
+   *[other] { $count } adet
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } ölçeksiz
+   *[other] { $count } ölçeksiz
+}
+markups-resize-help = İşaretlemeler panelini yeniden boyutlandırmak için sürükleyin
+markups-sort-asc = Artan düzende sıralandı
+markups-sort-desc = Azalan düzende sıralandı

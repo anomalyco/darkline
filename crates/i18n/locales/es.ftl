@@ -3420,3 +3420,62 @@ measure-export-saved = Mediciones guardadas en { $name }
 measure-export-failed = No se pudieron exportar las mediciones.
 measure-more-tools = Opciones de medición
 measure-keywords = escala regla longitud perímetro área volumen recuento medición dimensiones
+
+# Panel inferior de la lista de marcas.
+
+markups-title = Marcas
+markups-keywords = anotaciones comentarios lista tabla revisión estado mediciones resumen
+markups-count = { $count ->
+    [one] { $count } marca
+   *[other] { $count } marcas
+}
+markups-count-filtered = { $shown } de { $total }
+markups-search-placeholder = Filtrar marcas…
+markups-filter-page = Página
+markups-filter-page-all = Todas las páginas
+markups-filter-page-current = Página actual
+markups-filter-type = Tipo
+markups-filter-type-all = Todos los tipos
+markups-filter-type-measurements = Mediciones
+markups-filter-type-drawings = Dibujos
+markups-filter-type-text = Texto
+markups-filter-type-notes = Notas
+markups-filter-status = Estado
+markups-filter-status-all = Todos los estados
+markups-filter-clear = Borrar filtros
+markups-col-page = Página
+markups-col-type = Tipo
+markups-col-subject = Asunto
+markups-col-label = Etiqueta
+markups-col-value = Valor
+markups-col-author = Autor
+markups-col-status = Estado
+markups-col-colour = Color
+markups-col-modified = Modificado
+markups-status-none = Ninguno
+markups-status-accepted = Aceptado
+markups-status-rejected = Rechazado
+markups-status-completed = Completado
+markups-status-cancelled = Cancelado
+markups-export-csv = Exportar CSV…
+markups-export-summary = Exportar resumen…
+markups-export-summary-menu = Resumen de marcas (PDF)…
+markups-summary-saved = Resumen de marcas guardado en { $name }
+markups-summary-failed = No se pudo exportar el resumen de marcas.
+markups-empty = No hay marcas en este documento.
+markups-empty-action = Medir
+markups-empty-filtered = Ninguna marca coincide con el filtro actual.
+markups-total-length = Longitud { $value }
+markups-total-area = Área { $value }
+markups-total-volume = Volumen { $value }
+markups-total-count = { $count ->
+    [one] { $count } recuento
+   *[other] { $count } recuentos
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } sin escala
+   *[other] { $count } sin escala
+}
+markups-resize-help = Arrastra para cambiar el tamaño del panel de marcas
+markups-sort-asc = Orden ascendente
+markups-sort-desc = Orden descendente

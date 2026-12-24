@@ -3463,3 +3463,61 @@ measure-export-saved = Rilevamento salvato in { $name }
 measure-export-failed = Impossibile esportare il rilevamento.
 measure-more-tools = Opzioni di misura
 measure-keywords = scala righello lunghezza perimetro area volume conteggio rilevamento dimensione
+
+# Pannello inferiore elenco annotazioni del desktop.
+markups-title = Annotazioni
+markups-keywords = annotazioni commenti elenco tabella revisione stato rilevamento riepilogo
+markups-count = { $count ->
+    [one] { $count } annotazione
+   *[other] { $count } annotazioni
+}
+markups-count-filtered = { $shown } di { $total }
+markups-search-placeholder = Filtra annotazioni…
+markups-filter-page = Pagina
+markups-filter-page-all = Tutte le pagine
+markups-filter-page-current = Pagina corrente
+markups-filter-type = Tipo
+markups-filter-type-all = Tutti i tipi
+markups-filter-type-measurements = Misurazioni
+markups-filter-type-drawings = Disegni
+markups-filter-type-text = Testo
+markups-filter-type-notes = Note
+markups-filter-status = Stato
+markups-filter-status-all = Tutti gli stati
+markups-filter-clear = Cancella filtri
+markups-col-page = Pagina
+markups-col-type = Tipo
+markups-col-subject = Oggetto
+markups-col-label = Etichetta
+markups-col-value = Valore
+markups-col-author = Autore
+markups-col-status = Stato
+markups-col-colour = Colore
+markups-col-modified = Modificato
+markups-status-none = Nessuno
+markups-status-accepted = Accettato
+markups-status-rejected = Rifiutato
+markups-status-completed = Completato
+markups-status-cancelled = Annullato
+markups-export-csv = Esporta CSV…
+markups-export-summary = Esporta riepilogo…
+markups-export-summary-menu = Riepilogo annotazioni (PDF)…
+markups-summary-saved = Riepilogo annotazioni salvato in { $name }
+markups-summary-failed = Impossibile esportare il riepilogo delle annotazioni.
+markups-empty = Nessuna annotazione in questo documento.
+markups-empty-action = Misura
+markups-empty-filtered = Nessuna annotazione corrisponde al filtro attuale.
+markups-total-length = Lunghezza { $value }
+markups-total-area = Area { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } conteggio
+   *[other] { $count } conteggi
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } non in scala
+   *[other] { $count } non in scala
+}
+markups-resize-help = Trascina per ridimensionare il pannello annotazioni
+markups-sort-asc = Ordinamento crescente
+markups-sort-desc = Ordinamento decrescente

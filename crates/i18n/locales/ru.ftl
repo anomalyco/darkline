@@ -3598,3 +3598,67 @@ measure-export-saved = Обмер сохранён в { $name }
 measure-export-failed = Не удалось экспортировать обмер.
 measure-more-tools = Параметры измерений
 measure-keywords = масштаб линейка длина периметр площадь объём количество обмер размер
+
+# Нижняя панель списка разметки.
+markups-title = Разметка
+markups-keywords = аннотации комментарии список таблица проверка статус обмер сводка
+markups-count = { $count ->
+    [one] { $count } разметка
+    [few] { $count } разметки
+    [many] { $count } разметок
+   *[other] { $count } разметки
+}
+markups-count-filtered = { $shown } из { $total }
+markups-search-placeholder = Фильтровать разметку…
+markups-filter-page = Страница
+markups-filter-page-all = Все страницы
+markups-filter-page-current = Текущая страница
+markups-filter-type = Тип
+markups-filter-type-all = Все типы
+markups-filter-type-measurements = Измерения
+markups-filter-type-drawings = Рисунки
+markups-filter-type-text = Текст
+markups-filter-type-notes = Примечания
+markups-filter-status = Статус
+markups-filter-status-all = Все статусы
+markups-filter-clear = Сбросить фильтры
+markups-col-page = Стр.
+markups-col-type = Тип
+markups-col-subject = Тема
+markups-col-label = Метка
+markups-col-value = Значение
+markups-col-author = Автор
+markups-col-status = Статус
+markups-col-colour = Цвет
+markups-col-modified = Изменён
+markups-status-none = Нет
+markups-status-accepted = Принято
+markups-status-rejected = Отклонено
+markups-status-completed = Завершено
+markups-status-cancelled = Отменено
+markups-export-csv = Экспортировать CSV…
+markups-export-summary = Экспортировать сводку…
+markups-export-summary-menu = Сводка разметки (PDF)…
+markups-summary-saved = Сводка разметки сохранена в { $name }
+markups-summary-failed = Не удалось экспортировать сводку разметки.
+markups-empty = В этом документе нет разметки.
+markups-empty-action = Измерить
+markups-empty-filtered = Нет разметки, соответствующей текущему фильтру.
+markups-total-length = Длина { $value }
+markups-total-area = Площадь { $value }
+markups-total-volume = Объём { $value }
+markups-total-count = { $count ->
+    [one] { $count } шт.
+    [few] { $count } шт.
+    [many] { $count } шт.
+   *[other] { $count } шт.
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } не в масштабе
+    [few] { $count } не в масштабе
+    [many] { $count } не в масштабе
+   *[other] { $count } не в масштабе
+}
+markups-resize-help = Перетащите, чтобы изменить размер панели разметки
+markups-sort-asc = Сортировка по возрастанию
+markups-sort-desc = Сортировка по убыванию

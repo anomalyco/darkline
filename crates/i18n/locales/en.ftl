@@ -5145,3 +5145,61 @@ measure-export-saved = Saved takeoff to { $name }
 measure-export-failed = Couldn’t export the takeoff.
 measure-more-tools = Measurement options
 measure-keywords = scale ruler length perimeter area volume count takeoff dimension
+
+# Desktop markups list bottom panel.
+markups-title = Markups
+markups-keywords = annotations comments list table review status takeoff summary
+markups-count = { $count ->
+    [one] { $count } markup
+   *[other] { $count } markups
+}
+markups-count-filtered = { $shown } of { $total }
+markups-search-placeholder = Filter markups…
+markups-filter-page = Page
+markups-filter-page-all = All pages
+markups-filter-page-current = Current page
+markups-filter-type = Type
+markups-filter-type-all = All types
+markups-filter-type-measurements = Measurements
+markups-filter-type-drawings = Drawings
+markups-filter-type-text = Text
+markups-filter-type-notes = Notes
+markups-filter-status = Status
+markups-filter-status-all = All statuses
+markups-filter-clear = Clear filters
+markups-col-page = Page
+markups-col-type = Type
+markups-col-subject = Subject
+markups-col-label = Label
+markups-col-value = Value
+markups-col-author = Author
+markups-col-status = Status
+markups-col-colour = Colour
+markups-col-modified = Modified
+markups-status-none = None
+markups-status-accepted = Accepted
+markups-status-rejected = Rejected
+markups-status-completed = Completed
+markups-status-cancelled = Cancelled
+markups-export-csv = Export CSV…
+markups-export-summary = Export summary…
+markups-export-summary-menu = Markup summary (PDF)…
+markups-summary-saved = Saved markup summary to { $name }
+markups-summary-failed = Couldn’t export the markup summary.
+markups-empty = No markups in this document.
+markups-empty-action = Measure
+markups-empty-filtered = No markups match the current filter.
+markups-total-length = Length { $value }
+markups-total-area = Area { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } count
+   *[other] { $count } counts
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } not to scale
+   *[other] { $count } not to scale
+}
+markups-resize-help = Drag to resize the markups panel
+markups-sort-asc = Sorted ascending
+markups-sort-desc = Sorted descending

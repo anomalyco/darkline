@@ -10,6 +10,7 @@ mod forms;
 mod journal;
 mod limits;
 mod links_ocg;
+mod markup_summary;
 mod measure;
 mod media;
 mod page_images_hit;
