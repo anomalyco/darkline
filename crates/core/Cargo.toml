@@ -67,7 +67,7 @@ serde_json = { version = "1", optional = true }
 fontique = { version = "0.12", optional = true, default-features = false, features = ["system", "fontconfig-dlopen"] }
 
 [target.'cfg(unix)'.dependencies]
-# Background thread priority for the text index build.
+# Background thread priority for the text index build, and fsync fallback on Apple systems (src/private.rs).
 libc = "0.2"
 
 # Native: the interpreter's standard fonts and cmaps stay compiled in.

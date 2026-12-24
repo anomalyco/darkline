@@ -252,10 +252,97 @@ fn files_are_replaced_at_paths_past_max_path() {
         assert_eq!(std::fs::read(dest).unwrap(), b"new");
         let (tmp, mut f) = reader_ops::pdf::durable::create_beside(dest, "test").unwrap();
         std::io::Write::write_all(&mut f, b"replaced").unwrap();
-        f.sync_all().unwrap();
+        reader_ops::pdf::durable::sync_file(&f).unwrap();
         drop(f);
         reader_ops::pdf::durable::replace(&tmp, dest).unwrap();
         assert_eq!(std::fs::read(dest).unwrap(), b"replaced");
     }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Issue #746: on macOS SMB/network shares, `F_FULLFSYNC` fails with `ENOTSUP` (os error 45,
+/// which Rust maps to `ErrorKind::Uncategorized` on Darwin) while `fsync()` succeeds.
+/// Verify the fallback policy accepts unsupported codes, falls back to `fsync`, never swallows
+/// real I/O errors (`EIO`, `ENOSPC`, `EDQUOT`, `ESTALE`, `ECONNRESET`, `EBADF`, `EROFS`),
+/// and on Apple systems verify real `sync_file` / `sync_data` succeed on `/dev/null` where
+/// `F_FULLFSYNC` fails with `ENODEV`.
+#[cfg(unix)]
+#[test]
+fn sync_falls_back_on_unsupported_fullfsync_and_propagates_io_errors() {
+    use reader_core::private::{fullfsync_unsupported, sync_with_fallback};
+    use reader_ops::pdf::durable;
+    use std::io;
+
+    #[cfg(target_vendor = "apple")]
+    {
+        assert_eq!(libc::ENOTSUP, 45);
+        // Live macOS kernel proof: `File::sync_all` (`F_FULLFSYNC`) fails on /dev/null with
+        // ENODEV (os error 19), while `durable::sync_file` and `durable::sync_data` fall back
+        // to `libc::fsync` and succeed.
+        let dev_null = std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap();
+        let raw = dev_null.sync_all().expect_err("F_FULLFSYNC should fail on /dev/null");
+        assert_eq!(raw.raw_os_error(), Some(libc::ENODEV));
+        durable::sync_file(&dev_null).expect("sync_file should fall back to fsync on /dev/null");
+        durable::sync_data(&dev_null).expect("sync_data should fall back to fsync on /dev/null");
+    }
+
+    assert!(fullfsync_unsupported(&io::Error::from(io::ErrorKind::Unsupported)));
+    assert!(fullfsync_unsupported(&io::Error::from_raw_os_error(libc::ENOSYS)));
+
+    // Unsupported F_FULLFSYNC errors trigger fallback -> succeeds when fsync succeeds.
+    for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::EINVAL, libc::ENODEV] {
+        let mut fell_back = false;
+        let res = sync_with_fallback(
+            || Err(io::Error::from_raw_os_error(code)),
+            || {
+                fell_back = true;
+                Ok(())
+            },
+            fullfsync_unsupported,
+        );
+        assert!(fell_back, "expected fallback for errno {code}");
+        assert!(res.is_ok(), "expected Ok after fallback for errno {code}: {res:?}");
+    }
+
+    // If fallback fsync itself fails with a real I/O error, that error MUST propagate.
+    for fatal in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::ESTALE, libc::ECONNRESET] {
+        let err = sync_with_fallback(
+            || Err(io::Error::from_raw_os_error(libc::ENOTSUP)),
+            || Err(io::Error::from_raw_os_error(fatal)),
+            fullfsync_unsupported,
+        )
+        .expect_err("fallback I/O failure must propagate");
+        assert_eq!(err.raw_os_error(), Some(fatal));
+    }
+
+    // Real I/O errors from F_FULLFSYNC MUST NOT trigger fallback or be swallowed.
+    for fatal in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::ESTALE, libc::ECONNRESET, libc::EBADF, libc::EROFS, libc::EACCES, libc::EPERM] {
+        let mut fell_back = false;
+        let err = sync_with_fallback(
+            || Err(io::Error::from_raw_os_error(fatal)),
+            || {
+                fell_back = true;
+                Ok(())
+            },
+            fullfsync_unsupported,
+        )
+        .expect_err("primary I/O failure must propagate");
+        assert!(!fell_back, "fatal errno {fatal} must not fall back");
+        assert_eq!(err.raw_os_error(), Some(fatal));
+    }
+
+    // Directory sync treats unsupported codes (including ENOTSUP=45 on macOS) as non-fatal,
+    // but still propagates real I/O failures.
+    for ignored in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL, libc::ENOTTY, libc::ENODEV, libc::EROFS, libc::EBADF] {
+        assert!(
+            durable::dir_sync_unsupported(&io::Error::from_raw_os_error(ignored)),
+            "dir_sync_unsupported should ignore errno {ignored}"
+        );
+    }
+    for fatal in [libc::EIO, libc::ENOSPC, libc::EDQUOT, libc::ESTALE, libc::ECONNRESET] {
+        assert!(
+            !durable::dir_sync_unsupported(&io::Error::from_raw_os_error(fatal)),
+            "dir_sync_unsupported must NOT ignore fatal errno {fatal}"
+        );
+    }
 }

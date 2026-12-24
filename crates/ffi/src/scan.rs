@@ -349,14 +349,10 @@ pub(crate) fn durable(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
     // the person's.
     let tmp = path.with_file_name(format!("{what}.reader-tmp"));
     let mut f = std::fs::File::create(&tmp).map_err(|e| io(&what, e))?;
-    f.write_all(bytes).and_then(|_| f.sync_all()).map_err(|e| io(&what, e))?;
+    f.write_all(bytes).and_then(|_| reader_ops::pdf::durable::sync_file(&f)).map_err(|e| io(&what, e))?;
     drop(f);
     std::fs::rename(&tmp, path).map_err(|e| io(&what, e))?;
-    if let Some(dir) = path.parent()
-        && let Ok(d) = std::fs::File::open(dir)
-    {
-        let _ = d.sync_all();
-    }
+    let _ = reader_ops::pdf::durable::sync_dir(path);
     Ok(())
 }
 
@@ -982,7 +978,7 @@ pub(crate) fn write_fd(fd: i32, bytes: &[u8]) -> Result<(), Fail> {
     // SAFETY: the caller's open descriptor, borrowed for the call (duplicated, then closed).
     let own = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().map_err(|e| io("the file descriptor", e))?;
     let mut f = std::fs::File::from(own);
-    f.set_len(0).and_then(|_| f.write_all(bytes)).and_then(|_| f.sync_all()).map_err(|e| io("the file descriptor", e))
+    f.set_len(0).and_then(|_| f.write_all(bytes)).and_then(|_| reader_ops::pdf::durable::sync_file(&f)).map_err(|e| io("the file descriptor", e))
 }
 
 #[cfg(not(unix))]

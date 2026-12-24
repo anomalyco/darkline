@@ -349,7 +349,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     let mut f = o.open(path)?;
     f.write_all(bytes)?;
-    f.sync_all()
+    reader_ops::pdf::durable::sync_file(&f)
 }
 
 fn scan_fail(e: reader_scan::Error) -> Fail {

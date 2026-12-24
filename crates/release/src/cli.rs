@@ -453,7 +453,7 @@ fn copy_new(from: &Path, to: &Path, exec: bool) -> Result<(), String> {
     let _ = exec;
     // Only a file this made is removed on a failure.
     let mut out = options.open(to).map_err(|e| format!("can't write {}: {e}", to.display()))?;
-    let copied = fs::File::open(from).and_then(|mut from| std::io::copy(&mut from, &mut out)).and_then(|_| out.sync_all());
+    let copied = fs::File::open(from).and_then(|mut from| std::io::copy(&mut from, &mut out)).and_then(|_| crate::sync_file(&out));
     copied.map_err(|e| {
         let _ = fs::remove_file(to);
         format!("can't write {}: {e}", to.display())
@@ -479,7 +479,7 @@ pub fn swap(staged: &Staged) -> Result<(), String> {
     {
         fs::rename(&staged.file, path).map_err(|e| format!("can't replace {}: {e}", path.display()))?;
         if let Some(folder) = path.parent() {
-            let _ = fs::File::open(folder).and_then(|d| d.sync_all());
+            let _ = fs::File::open(folder).and_then(|d| crate::sync_file(&d));
         }
         Ok(())
     }

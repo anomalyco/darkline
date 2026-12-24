@@ -3733,7 +3733,7 @@ fn write_via_temp<T>(to: &Path, tag: &str, write: impl FnOnce(&Path) -> Result<T
 fn write_new(to: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut f = std::fs::File::create_new(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| {
+    f.write_all(data).and_then(|_| reader_ops::pdf::durable::sync_file(&f)).map_err(|e| {
         let _ = std::fs::remove_file(to);
         format!("{}: {e}", to.display())
     })

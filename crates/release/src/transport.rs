@@ -194,7 +194,7 @@ pub fn download(url: &str, user_agent: &str, target: &Target, directory: &Path, 
         let _ = fs::remove_file(&partial);
         return Err(e);
     }
-    fs::OpenOptions::new().write(true).open(&partial).and_then(|f| f.sync_all()).and_then(|()| fs::rename(&partial, &file)).map_err(|e| e.to_string())?;
+    fs::OpenOptions::new().write(true).open(&partial).and_then(|f| crate::sync_file(&f)).and_then(|()| fs::rename(&partial, &file)).map_err(|e| e.to_string())?;
     Ok(file)
 }
 
