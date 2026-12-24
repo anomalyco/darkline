@@ -3662,3 +3662,52 @@ markups-total-unscaled = { $count ->
 markups-resize-help = Перетащите, чтобы изменить размер панели разметки
 markups-sort-asc = Сортировка по возрастанию
 markups-sort-desc = Сортировка по убыванию
+
+# Боковая панель набора инструментов.
+chest-title = Набор инструментов
+chest-tab = Инструменты
+chest-keywords = палитра сохранённая разметка пресеты штампы многоразовые символы
+chest-new-set = Новый набор…
+chest-new-set-title = Создать набор инструментов
+chest-new-set-placeholder = Название набора
+chest-new-set-create = Создать набор
+chest-new-set-default = Пользовательские инструменты
+chest-import = Импортировать набор инструментов…
+chest-export = Экспортировать набор инструментов…
+chest-save-selection = Сохранить выделение в набор
+chest-saved-hint = Сохранено в { $set }
+chest-empty-hint = Выделите разметку, чтобы сохранить её здесь.
+chest-empty-set = В этом наборе нет инструментов.
+chest-mode-properties = Рисовать новым с этим стилем
+chest-mode-drawing = Вставлять точную копию
+chest-switch-properties = Режим стиля
+chest-switch-drawing = Режим точной копии
+chest-rename = Переименовать…
+chest-rename-title = Переименовать инструмент
+chest-rename-save = Сохранить название
+chest-duplicate = Дублировать
+chest-move-up = Переместить вверх
+chest-move-down = Переместить вниз
+chest-remove = Удалить инструмент
+chest-delete-set = Удалить набор
+chest-rename-set = Переименовать набор…
+chest-export-set = Экспортировать набор…
+chest-import-failed = Не удалось импортировать набор инструментов.
+chest-import-done = Импортировано: { $name }
+chest-export-done = Экспортировано: { $name }
+chest-export-failed = Не удалось экспортировать набор инструментов.
+chest-starter-set = Проверка и обмер
+chest-starter-wall = Длина стены
+chest-starter-room = Площадь помещения
+chest-starter-door = Количество дверей
+chest-starter-issue = Примечание о проблеме
+chest-starter-box = Рамка ревизии
+chest-starter-callout = Стрелка-выноска
+chest-more = Параметры набора инструментов
+chest-set-count = { $count ->
+    [one] { $count } инструмент
+    [few] { $count } инструмента
+    [many] { $count } инструментов
+   *[other] { $count } инструмента
+}
+chest-place-hint = Нажмите на страницу, чтобы разместить { $name }

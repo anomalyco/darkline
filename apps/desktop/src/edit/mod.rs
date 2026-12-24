@@ -33,6 +33,7 @@ pub mod text_box;
 pub mod text_edit;
 #[cfg(target_arch = "wasm32")]
 pub mod text_fonts;
+pub mod tool_chest;
 pub mod watermarks;
 
 use reader_i18n::t;
@@ -129,6 +130,8 @@ pub enum Panel {
     Layers,
     /// A plugin's panel (plugins), listed only when an enabled plugin contributes one.
     Plugins,
+    /// The tool chest (tool_chest.rs), listed only when enabled.
+    ToolChest,
 }
 
 impl Panel {
@@ -137,6 +140,7 @@ impl Panel {
         match self {
             Panel::Outline => "outline",
             Panel::Layers => "layers",
+            Panel::ToolChest => "tool-chest",
             Panel::Pages | Panel::Changes | Panel::Plugins => "",
         }
     }
@@ -145,6 +149,7 @@ impl Panel {
         match s {
             "outline" => Panel::Outline,
             "layers" => Panel::Layers,
+            "tool-chest" => Panel::ToolChest,
             _ => Panel::Pages,
         }
     }
@@ -213,6 +218,8 @@ pub struct Edit {
     pub ms: measure::State,
     /// The notes sidebar, its search, a note pointed at.
     pub nt: notes::State,
+    /// The tool chest sidebar, its sets, dialogs and placing mode.
+    pub tc: tool_chest::State,
     /// Areas marked for redaction.
     pub rd: redact::State,
     /// The form field being filled.
@@ -287,6 +294,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | accessibility::poll(s)
         | markups_list::poll(s)
         | measure::poll(s)
+        | tool_chest::poll(s)
 }
 
 /// A document dialog owns the keyboard.
@@ -295,7 +303,7 @@ pub fn dialog_open(s: &App) -> bool {
         return true;
     }
     let e = &s.edit;
-    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
+    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open || tool_chest::dialog_open(s)
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -309,6 +317,7 @@ pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
     pdfa::layers(s, k, layer);
     greyscale::layers(s, k, layer);
     accessibility::layers(s, k, layer);
+    tool_chest::dialog(s, k, layer);
 }
 
 // ---- The sidebar ----
@@ -389,6 +398,14 @@ pub fn sync_panel(s: &mut App) -> bool {
         }
         return true;
     }
+    // The tool chest is available only while enabled.
+    if s.edit.panel == Panel::ToolChest && !tool_chest::enabled(s) {
+        s.edit.panel = Panel::Pages;
+        if s.edit.panel_override_tab == Some(id) {
+            s.edit.panel_override_tab = None;
+        }
+        return true;
+    }
     // Respect an explicit override on this tab (such as opening Outline on an outline-less PDF
     // to add or generate bookmarks, or a transient presentation exit) until switching away.
     if s.edit.panel_override_tab == Some(id) {
@@ -398,6 +415,7 @@ pub fn sync_panel(s: &mut App) -> bool {
         return false;
     }
     let desired = match s.edit.preferred_panel {
+        Panel::ToolChest if tool_chest::enabled(s) => Panel::ToolChest,
         Panel::Layers if layered => Panel::Layers,
         Panel::Plugins if crate::plugins::has_panels(s) => Panel::Plugins,
         Panel::Outline if outlined => Panel::Outline,
@@ -427,6 +445,9 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
         if layered {
             panels.push((Panel::Layers, t::layers(), &crate::layers::ICON, "layers"));
         }
+        if tool_chest::enabled(s) {
+            panels.push((Panel::ToolChest, t::chest_tab(), &tool_chest::ICON, "tool-chest"));
+        }
         if comparing {
             panels.push((Panel::Changes, t::changes(), &ic::REVIEW, ""));
         }
@@ -435,6 +456,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
         }
         let shown = match s.edit.panel {
             _ if outline.is_none() => Panel::Pages,
+            Panel::ToolChest if tool_chest::enabled(s) => Panel::ToolChest,
             Panel::Changes if comparing => Panel::Changes,
             Panel::Layers if layered => Panel::Layers,
             Panel::Plugins if plugin_panels => Panel::Plugins,

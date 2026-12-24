@@ -5203,3 +5203,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = Drag to resize the markups panel
 markups-sort-asc = Sorted ascending
 markups-sort-desc = Sorted descending
+
+# Desktop tool chest sidebar panel.
+chest-title = Tool chest
+chest-tab = Tools
+chest-keywords = palette saved markups presets stamps reusable symbols
+chest-new-set = New set…
+chest-new-set-title = Create tool set
+chest-new-set-placeholder = Set name
+chest-new-set-create = Create set
+chest-new-set-default = Custom tools
+chest-import = Import tool set…
+chest-export = Export tool set…
+chest-save-selection = Save selection to chest
+chest-saved-hint = Saved to { $set }
+chest-empty-hint = Select a markup to save it here.
+chest-empty-set = No tools in this set.
+chest-mode-properties = Draw new with this style
+chest-mode-drawing = Place exact copy
+chest-switch-properties = Use style mode
+chest-switch-drawing = Use exact copy mode
+chest-rename = Rename…
+chest-rename-title = Rename tool
+chest-rename-save = Save name
+chest-duplicate = Duplicate
+chest-move-up = Move up
+chest-move-down = Move down
+chest-remove = Remove tool
+chest-delete-set = Delete set
+chest-rename-set = Rename set…
+chest-export-set = Export set…
+chest-import-failed = Couldn’t import the tool set.
+chest-import-done = Imported { $name }
+chest-export-done = Exported { $name }
+chest-export-failed = Couldn’t export the tool set.
+chest-starter-set = Review & takeoff
+chest-starter-wall = Wall length
+chest-starter-room = Room area
+chest-starter-door = Door count
+chest-starter-issue = Issue note
+chest-starter-box = Revision box
+chest-starter-callout = Callout arrow
+chest-more = Tool chest options
+chest-set-count = { $count ->
+    [one] { $count } tool
+   *[other] { $count } tools
+}
+chest-place-hint = Click a page to place { $name }

@@ -3522,3 +3522,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = Arraste para redimensionar o painel de marcações
 markups-sort-asc = Ordenado em ordem crescente
 markups-sort-desc = Ordenado em ordem decrescente
+
+# Painel lateral da caixa de ferramentas da área de trabalho.
+chest-title = Caixa de ferramentas
+chest-tab = Ferramentas
+chest-keywords = paleta marcações salvas predefinições carimbos símbolos reutilizáveis
+chest-new-set = Novo conjunto…
+chest-new-set-title = Criar conjunto de ferramentas
+chest-new-set-placeholder = Nome do conjunto
+chest-new-set-create = Criar conjunto
+chest-new-set-default = Ferramentas personalizadas
+chest-import = Importar conjunto de ferramentas…
+chest-export = Exportar conjunto de ferramentas…
+chest-save-selection = Salvar seleção na caixa
+chest-saved-hint = Salvo em { $set }
+chest-empty-hint = Selecione uma marcação para salvá-la aqui.
+chest-empty-set = Sem ferramentas neste conjunto.
+chest-mode-properties = Desenhar novo com este estilo
+chest-mode-drawing = Colocar cópia exata
+chest-switch-properties = Usar modo de estilo
+chest-switch-drawing = Usar modo de cópia exata
+chest-rename = Renomear…
+chest-rename-title = Renomear ferramenta
+chest-rename-save = Salvar nome
+chest-duplicate = Duplicar
+chest-move-up = Mover para cima
+chest-move-down = Mover para baixo
+chest-remove = Remover ferramenta
+chest-delete-set = Apagar conjunto
+chest-rename-set = Renomear conjunto…
+chest-export-set = Exportar conjunto…
+chest-import-failed = Não foi possível importar o conjunto de ferramentas.
+chest-import-done = { $name } importado
+chest-export-done = { $name } exportado
+chest-export-failed = Não foi possível exportar o conjunto de ferramentas.
+chest-starter-set = Revisão e quantitativos
+chest-starter-wall = Comprimento da parede
+chest-starter-room = Área do cômodo
+chest-starter-door = Contagem de portas
+chest-starter-issue = Nota de problema
+chest-starter-box = Caixa de revisão
+chest-starter-callout = Seta de chamada
+chest-more = Opções da caixa de ferramentas
+chest-set-count = { $count ->
+    [one] { $count } ferramenta
+   *[other] { $count } ferramentas
+}
+chest-place-hint = Clique em uma página para colocar { $name }

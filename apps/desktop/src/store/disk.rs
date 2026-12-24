@@ -48,7 +48,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
+    let tmp = match path.file_name() {
+        Some(name) => path.with_file_name(format!("{}.{}.tmp", name.to_string_lossy(), std::process::id())),
+        None => path.with_extension(format!("tmp.{}", std::process::id())),
+    };
     std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
@@ -77,6 +80,20 @@ pub fn config_import(text: &str) -> Result<Option<Stamp>, String> {
 }
 
 pub fn config_clear_corrupt() {}
+
+// ---- Tool chest (`config/tool_chest.json`) ----
+
+pub fn tool_chest_read(dirs: Option<&AppDirs>) -> Option<String> {
+    std::fs::read_to_string(dirs?.config().join("tool_chest.json")).ok()
+}
+
+pub fn tool_chest_save(dirs: Option<&AppDirs>, json: &str) {
+    let Some(d) = dirs else { return };
+    let path = d.config().join("tool_chest.json");
+    if let Err(e) = write_atomic(&path, json.as_bytes()) {
+        tracing::warn!("can't save {}: {e}", path.display());
+    }
+}
 
 /// Machine-local state (`state.json` in the state folder, in memory where there's no folder).
 pub struct State(rune::prefs::Prefs);

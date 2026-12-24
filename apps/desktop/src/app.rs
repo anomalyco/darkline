@@ -399,6 +399,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::scene3d::reread(s);
     crate::recents::reread(s);
     crate::tools::load(s);
+    crate::edit::tool_chest::load(s);
     crate::keymap::reread();
     crate::synctex::reread(s);
     let [opencode, local] = agents_prefs();
@@ -554,6 +555,7 @@ pub fn init_with(headless: bool) -> App {
     mark(&app, "init");
     crate::launch::mark("app.state");
     crate::tools::load(&mut app);
+    crate::edit::tool_chest::load(&mut app);
     // A normal launch: `boot` read the session and arguments in `main` and is already opening
     // the document on screen.
     if let Some(b) = boot {

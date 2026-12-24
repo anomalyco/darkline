@@ -1499,6 +1499,10 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
     if crate::layers::shows(s) {
         return Some(crate::edit::sidebar(s, k, dark, Some(crate::layers::panel(s, k, dark))));
     }
+    // The tool chest.
+    if crate::edit::tool_chest::shows(s) {
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::edit::tool_chest::panel(s, k))));
+    }
     if !crate::edit::shows_outline(s) {
         return Some(crate::edit::sidebar(s, k, dark, None));
     }

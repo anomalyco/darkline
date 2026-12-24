@@ -174,6 +174,15 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
+    if crate::edit::tool_chest::placing(s) {
+        if d.phase == Phase::Up && d.clicks <= 1 {
+            let at = s.tab().filter(|t| !t.view.layout.is_empty()).map(|tab| hit(tab, d.x, d.y));
+            if let Some((p, pt)) = at {
+                crate::edit::tool_chest::on_click(s, p, [pt.x as f64, pt.y as f64]);
+            }
+        }
+        return;
+    }
     if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::measure::on_drag(s, d, mods.shift) || crate::edit::markup::on_drag(s, d, mods.alt, mods.shift) {
         return;
     }
@@ -855,6 +864,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     notes.extend(crate::edit::crop::pill(app));
     notes.extend(crate::edit::measure::pill_note(app));
     notes.extend(crate::edit::markups_list::pill_note(app));
+    notes.extend(crate::edit::tool_chest::pill_note(app));
     notes.extend(crate::edit::sign::hint(app));
     notes.extend(crate::edit::stamping::hint(app));
     notes.extend(crate::edit::text_edit::hint(app));
@@ -878,7 +888,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let below: Vec<El> = [
         #[cfg(feature = "fs")]
         crate::edit::sign::certificate::error_pill(app, k),
-        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
+        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::tool_chest::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
     over.extend(capsule);
     over.extend(crate::snapshot::bar(app, k));

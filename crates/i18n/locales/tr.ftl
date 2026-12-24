@@ -3447,3 +3447,51 @@ markups-total-unscaled = { $count ->
 markups-resize-help = İşaretlemeler panelini yeniden boyutlandırmak için sürükleyin
 markups-sort-asc = Artan düzende sıralandı
 markups-sort-desc = Azalan düzende sıralandı
+
+# Masaüstü araç sandığı kenar çubuğu paneli.
+
+chest-title = Araç sandığı
+chest-tab = Araçlar
+chest-keywords = palet kayıtlı işaretlemeler ön ayarlar kaşeler yeniden kullanılabilir simgeler
+chest-new-set = Yeni küme…
+chest-new-set-title = Araç kümesi oluştur
+chest-new-set-placeholder = Küme adı
+chest-new-set-create = Küme oluştur
+chest-new-set-default = Özel araçlar
+chest-import = Araç kümesi içe aktar…
+chest-export = Araç kümesi dışa aktar…
+chest-save-selection = Seçimi sandığa kaydet
+chest-saved-hint = { $set } kümesine kaydedildi
+chest-empty-hint = Buraya kaydetmek için bir işaretleme seçin.
+chest-empty-set = Bu kümede araç yok.
+chest-mode-properties = Bu stille yeni çiz
+chest-mode-drawing = Tam kopyayı yerleştir
+chest-switch-properties = Stil modunu kullan
+chest-switch-drawing = Tam kopya modunu kullan
+chest-rename = Yeniden adlandır…
+chest-rename-title = Aracı yeniden adlandır
+chest-rename-save = Adı kaydet
+chest-duplicate = Çoğalt
+chest-move-up = Yukarı taşı
+chest-move-down = Aşağı taşı
+chest-remove = Aracı kaldır
+chest-delete-set = Kümeyi sil
+chest-rename-set = Kümeyi yeniden adlandır…
+chest-export-set = Kümeyi dışa aktar…
+chest-import-failed = Araç kümesi içe aktarılamadı.
+chest-import-done = { $name } içe aktarıldı
+chest-export-done = { $name } dışa aktarıldı
+chest-export-failed = Araç kümesi dışa aktarılamadı.
+chest-starter-set = İnceleme ve metraj
+chest-starter-wall = Duvar uzunluğu
+chest-starter-room = Oda alanı
+chest-starter-door = Kapı adedi
+chest-starter-issue = Sorun notu
+chest-starter-box = Revizyon kutusu
+chest-starter-callout = Açıklama oku
+chest-more = Araç sandığı seçenekleri
+chest-set-count = { $count ->
+    [one] { $count } araç
+   *[other] { $count } araç
+}
+chest-place-hint = { $name } yerleştirmek için bir sayfaya tıklayın

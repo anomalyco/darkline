@@ -305,6 +305,23 @@ pub fn config_clear_corrupt() {
     ls_remove(&keys().settings);
 }
 
+// ---- Tool chest (`localStorage["reader-app:<scope>:tool_chest:v1"]`) ----
+
+fn tool_chest_key() -> String {
+    format!("reader-app:{}:tool_chest:v1", scope_path())
+}
+
+pub fn tool_chest_read(_dirs: Option<&AppDirs>) -> Option<String> {
+    ls_get(&tool_chest_key()).ok().flatten()
+}
+
+pub fn tool_chest_save(_dirs: Option<&AppDirs>, json: &str) {
+    match ls_set(&tool_chest_key(), json) {
+        Ok(()) => request_persist(),
+        Err(e) => mark_unavailable(js_error(e)),
+    }
+}
+
 // ---- Browser-local state (`localStorage["reader-app:<scope>:state:v1"]`) ----
 
 static STATE_MEM: Mutex<Option<BTreeMap<String, Value>>> = Mutex::new(None);

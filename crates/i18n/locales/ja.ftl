@@ -3261,3 +3261,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = ドラッグしてマークアップパネルのサイズを変更
 markups-sort-asc = 昇順で並べ替え済み
 markups-sort-desc = 降順で並べ替え済み
+
+# 日本語
+
+chest-title = ツールチェスト
+chest-tab = ツール
+chest-keywords = palette saved markups presets stamps reusable symbols
+chest-new-set = 新しいセット…
+chest-new-set-title = ツールセットを作成
+chest-new-set-placeholder = セット名
+chest-new-set-create = セットを作成
+chest-new-set-default = カスタムツール
+chest-import = ツールセットを読み込む…
+chest-export = ツールセットを書き出す…
+chest-save-selection = 選択範囲をチェストに保存
+chest-saved-hint = { $set } に保存しました
+chest-empty-hint = マークアップを選択するとここに保存できます。
+chest-empty-set = このセットにツールはありません。
+chest-mode-properties = このスタイルで新規に描画
+chest-mode-drawing = 完全なコピーを配置
+chest-switch-properties = スタイルモードを使用
+chest-switch-drawing = 完全コピーモードを使用
+chest-rename = 名前を変更…
+chest-rename-title = ツールの名前を変更
+chest-rename-save = 名前を保存
+chest-duplicate = 複製
+chest-move-up = 上へ移動
+chest-move-down = 下へ移動
+chest-remove = ツールを削除
+chest-delete-set = セットを削除
+chest-rename-set = セット名を変更…
+chest-export-set = セットを書き出す…
+chest-import-failed = ツールセットを読み込めませんでした。
+chest-import-done = { $name } を読み込みました
+chest-export-done = { $name } を書き出しました
+chest-export-failed = ツールセットを書き出せませんでした。
+chest-starter-set = レビューと数量拾い
+chest-starter-wall = 壁の長さ
+chest-starter-room = 部屋の面積
+chest-starter-door = ドアの数
+chest-starter-issue = 指摘ノート
+chest-starter-box = 改訂ボックス
+chest-starter-callout = 吹き出し矢印
+chest-more = ツールチェストオプション
+chest-set-count = { $count ->
+    *[other] { $count } 個のツール
+}
+chest-place-hint = ページをクリックして { $name } を配置

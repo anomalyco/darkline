@@ -3470,3 +3470,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = Ziehen, um die Größe des Markierungsbereichs zu ändern
 markups-sort-asc = Aufsteigend sortiert
 markups-sort-desc = Absteigend sortiert
+
+# Seitenleisten-Bedienfeld „Werkzeugkasten“.
+chest-title = Werkzeugkasten
+chest-tab = Werkzeuge
+chest-keywords = Palette gespeicherte Markierungen Voreinstellungen Stempel wiederverwendbare Symbole
+chest-new-set = Neues Set …
+chest-new-set-title = Werkzeugset erstellen
+chest-new-set-placeholder = Name des Sets
+chest-new-set-create = Set erstellen
+chest-new-set-default = Eigene Werkzeuge
+chest-import = Werkzeugset importieren …
+chest-export = Werkzeugset exportieren …
+chest-save-selection = Auswahl im Werkzeugkasten speichern
+chest-saved-hint = In { $set } gespeichert
+chest-empty-hint = Eine Markierung auswählen, um sie hier zu speichern.
+chest-empty-set = Keine Werkzeuge in diesem Set.
+chest-mode-properties = Neu mit diesem Stil zeichnen
+chest-mode-drawing = Exakte Kopie platzieren
+chest-switch-properties = Stilmodus verwenden
+chest-switch-drawing = Modus „Exakte Kopie“ verwenden
+chest-rename = Umbenennen …
+chest-rename-title = Werkzeug umbenennen
+chest-rename-save = Namen speichern
+chest-duplicate = Duplizieren
+chest-move-up = Nach oben verschieben
+chest-move-down = Nach unten verschieben
+chest-remove = Werkzeug entfernen
+chest-delete-set = Set löschen
+chest-rename-set = Set umbenennen …
+chest-export-set = Set exportieren …
+chest-import-failed = Werkzeugset konnte nicht importiert werden.
+chest-import-done = { $name } importiert
+chest-export-done = { $name } exportiert
+chest-export-failed = Werkzeugset konnte nicht exportiert werden.
+chest-starter-set = Prüfung & Mengenermittlung
+chest-starter-wall = Wandlänge
+chest-starter-room = Raumfläche
+chest-starter-door = Türanzahl
+chest-starter-issue = Problemnotiz
+chest-starter-box = Revisionsrahmen
+chest-starter-callout = Hinweispfeil
+chest-more = Werkzeugkasten-Optionen
+chest-set-count = { $count ->
+    [one] { $count } Werkzeug
+   *[other] { $count } Werkzeuge
+}
+chest-place-hint = Auf eine Seite klicken, um { $name } zu platzieren

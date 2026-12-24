@@ -3568,3 +3568,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = Faites glisser pour redimensionner le panneau des balisages
 markups-sort-asc = Tri croissant
 markups-sort-desc = Tri décroissant
+
+# Français : panneau latéral du coffre à outils du bureau.
+chest-title = Coffre à outils
+chest-tab = Outils
+chest-keywords = palette balisages enregistrés préréglages tampons symboles réutilisables
+chest-new-set = Nouvel ensemble…
+chest-new-set-title = Créer un ensemble d’outils
+chest-new-set-placeholder = Nom de l’ensemble
+chest-new-set-create = Créer l’ensemble
+chest-new-set-default = Outils personnalisés
+chest-import = Importer un ensemble d’outils…
+chest-export = Exporter l’ensemble d’outils…
+chest-save-selection = Enregistrer la sélection dans le coffre
+chest-saved-hint = Enregistré dans { $set }
+chest-empty-hint = Sélectionnez un balisage pour l’enregistrer ici.
+chest-empty-set = Aucun outil dans cet ensemble.
+chest-mode-properties = Dessiner avec ce style
+chest-mode-drawing = Placer une copie exacte
+chest-switch-properties = Utiliser le mode style
+chest-switch-drawing = Utiliser le mode copie exacte
+chest-rename = Renommer…
+chest-rename-title = Renommer l’outil
+chest-rename-save = Enregistrer le nom
+chest-duplicate = Dupliquer
+chest-move-up = Déplacer vers le haut
+chest-move-down = Déplacer vers le bas
+chest-remove = Supprimer l’outil
+chest-delete-set = Supprimer l’ensemble
+chest-rename-set = Renommer l’ensemble…
+chest-export-set = Exporter l’ensemble…
+chest-import-failed = Impossible d’importer l’ensemble d’outils.
+chest-import-done = { $name } importé
+chest-export-done = { $name } exporté
+chest-export-failed = Impossible d’exporter l’ensemble d’outils.
+chest-starter-set = Revue et métré
+chest-starter-wall = Longueur de mur
+chest-starter-room = Aire de pièce
+chest-starter-door = Nombre de portes
+chest-starter-issue = Note de problème
+chest-starter-box = Cadre de révision
+chest-starter-callout = Flèche d’appel
+chest-more = Options du coffre à outils
+chest-set-count = { $count ->
+    [one] { $count } outil
+   *[other] { $count } outils
+}
+chest-place-hint = Cliquez sur une page pour placer { $name }

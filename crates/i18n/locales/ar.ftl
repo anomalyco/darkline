@@ -3822,3 +3822,55 @@ markups-resize-help = اسحب لتغيير حجم لوحة العلامات
 markups-sort-asc = مرتبة تصاعديًا
 markups-sort-desc = مرتبة تنازليًا
 
+
+# لوحة صندوق الأدوات الجانبية على سطح المكتب.
+chest-title = صندوق الأدوات
+chest-tab = الأدوات
+chest-keywords = لوحة محفوظة علامات إعدادات مسبقة أختام رموز قابلة لإعادة الاستخدام
+chest-new-set = مجموعة جديدة…
+chest-new-set-title = إنشاء مجموعة أدوات
+chest-new-set-placeholder = اسم المجموعة
+chest-new-set-create = إنشاء المجموعة
+chest-new-set-default = أدوات مخصصة
+chest-import = استيراد مجموعة أدوات…
+chest-export = تصدير مجموعة أدوات…
+chest-save-selection = حفظ التحديد في الصندوق
+chest-saved-hint = حُفظ في { $set }
+chest-empty-hint = حدد علامة لحفظها هنا.
+chest-empty-set = لا أدوات في هذه المجموعة.
+chest-mode-properties = ارسم جديدًا بهذا النمط
+chest-mode-drawing = ضع نسخة مطابقة
+chest-switch-properties = استخدام وضع النمط
+chest-switch-drawing = استخدام وضع النسخة المطابقة
+chest-rename = إعادة تسمية…
+chest-rename-title = إعادة تسمية الأداة
+chest-rename-save = حفظ الاسم
+chest-duplicate = تكرار
+chest-move-up = نقل للأعلى
+chest-move-down = نقل للأسفل
+chest-remove = إزالة الأداة
+chest-delete-set = حذف المجموعة
+chest-rename-set = إعادة تسمية المجموعة…
+chest-export-set = تصدير المجموعة…
+chest-import-failed = تعذر استيراد مجموعة الأدوات.
+chest-import-done = استُورد { $name }
+chest-export-done = صُدِّر { $name }
+chest-export-failed = تعذر تصدير مجموعة الأدوات.
+chest-starter-set = مراجعة وحصر
+chest-starter-wall = طول الجدار
+chest-starter-room = مساحة الغرفة
+chest-starter-door = عدد الأبواب
+chest-starter-issue = ملاحظة مشكلة
+chest-starter-box = مستطيل المراجعة
+chest-starter-callout = سهم الإشارة
+chest-more = خيارات صندوق الأدوات
+chest-set-count = { $count ->
+    [zero] لا أدوات
+    [one] أداة واحدة
+    [two] أداتان
+    [few] { $count } أدوات
+    [many] { $count } أداة
+   *[other] { $count } أداة
+}
+chest-place-hint = انقر على صفحة لوضع { $name }
+

@@ -3250,3 +3250,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = 拖曳以調整標示面板大小
 markups-sort-asc = 已依遞增排序
 markups-sort-desc = 已依遞減排序
+
+# 桌面工具櫃側邊欄面板。
+
+chest-title = 工具櫃
+chest-tab = 工具
+chest-keywords = 調色盤 已儲存 標示 預設 印章 可重複使用 符號
+chest-new-set = 新增工具組…
+chest-new-set-title = 建立工具組
+chest-new-set-placeholder = 工具組名稱
+chest-new-set-create = 建立工具組
+chest-new-set-default = 自訂工具
+chest-import = 匯入工具組…
+chest-export = 匯出工具組…
+chest-save-selection = 將選取項目儲存至工具櫃
+chest-saved-hint = 已儲存至 { $set }
+chest-empty-hint = 選取標示即可儲存於此。
+chest-empty-set = 此工具組中沒有工具。
+chest-mode-properties = 以此樣式繪製新項目
+chest-mode-drawing = 放置完全相同的副本
+chest-switch-properties = 使用樣式模式
+chest-switch-drawing = 使用完全複製模式
+chest-rename = 重新命名…
+chest-rename-title = 重新命名工具
+chest-rename-save = 儲存名稱
+chest-duplicate = 製作副本
+chest-move-up = 上移
+chest-move-down = 下移
+chest-remove = 移除工具
+chest-delete-set = 刪除工具組
+chest-rename-set = 重新命名工具組…
+chest-export-set = 匯出工具組…
+chest-import-failed = 無法匯入工具組。
+chest-import-done = 已匯入 { $name }
+chest-export-done = 已匯出 { $name }
+chest-export-failed = 無法匯出工具組。
+chest-starter-set = 檢閱與數量計算
+chest-starter-wall = 牆面長度
+chest-starter-room = 房間面積
+chest-starter-door = 門的數量
+chest-starter-issue = 問題註記
+chest-starter-box = 修訂框
+chest-starter-callout = 標註箭頭
+chest-more = 工具櫃選項
+chest-set-count = { $count ->
+   *[other] { $count } 個工具
+}
+chest-place-hint = 按一下頁面以放置 { $name }

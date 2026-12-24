@@ -58,6 +58,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),
+    ("tool-chest", Kind::Switch),
     ("toolbar.tools", Kind::List),
     ("toolbar.labels", Kind::Switch),
     ("toolbar.large-icons", Kind::Switch),

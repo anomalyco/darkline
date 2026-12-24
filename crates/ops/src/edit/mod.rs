@@ -60,6 +60,7 @@ pub mod sign;
 pub mod split_merge;
 pub mod stamps;
 pub mod text;
+pub mod tool_chest;
 pub mod transition;
 mod chain;
 mod verify;

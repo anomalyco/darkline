@@ -3456,3 +3456,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = मार्कअप पैन का आकार बदलने के लिए खींचें
 markups-sort-asc = आरोही क्रम में क्रमबद्ध
 markups-sort-desc = अवरोही क्रम में क्रमबद्ध
+
+# डेस्कटॉप टूल चेस्ट साइडबार पैनल।
+chest-title = टूल चेस्ट
+chest-tab = टूल्स
+chest-keywords = पैलेट सहेजे मार्कअप प्रीसेट स्टांप पुनरुपयोगी प्रतीक
+chest-new-set = नया सेट…
+chest-new-set-title = टूल सेट बनाएँ
+chest-new-set-placeholder = सेट का नाम
+chest-new-set-create = सेट बनाएँ
+chest-new-set-default = कस्टम टूल
+chest-import = टूल सेट आयात करें…
+chest-export = टूल सेट निर्यात करें…
+chest-save-selection = चयन को चेस्ट में सहेजें
+chest-saved-hint = { $set } में सहेजा गया
+chest-empty-hint = सहेजने के लिए कोई मार्कअप चुनें।
+chest-empty-set = इस सेट में कोई टूल नहीं।
+chest-mode-properties = इस शैली से नया ड्रॉ करें
+chest-mode-drawing = सटीक प्रतिलिपि लगाएँ
+chest-switch-properties = शैली मोड का उपयोग करें
+chest-switch-drawing = सटीक प्रतिलिपि मोड का उपयोग करें
+chest-rename = नाम बदलें…
+chest-rename-title = टूल का नाम बदलें
+chest-rename-save = नाम सहेजें
+chest-duplicate = डुप्लिकेट करें
+chest-move-up = ऊपर ले जाएँ
+chest-move-down = नीचे ले जाएँ
+chest-remove = टूल हटाएँ
+chest-delete-set = सेट हटाएँ
+chest-rename-set = सेट का नाम बदलें…
+chest-export-set = सेट निर्यात करें…
+chest-import-failed = टूल सेट आयात नहीं किया जा सका।
+chest-import-done = { $name } आयात किया गया
+chest-export-done = { $name } निर्यात किया गया
+chest-export-failed = टूल सेट निर्यात नहीं किया जा सका।
+chest-starter-set = समीक्षा और टेकऑफ़
+chest-starter-wall = दीवार की लंबाई
+chest-starter-room = कमरे का क्षेत्रफल
+chest-starter-door = दरवाज़ों की गिनती
+chest-starter-issue = मुद्दा नोट
+chest-starter-box = संशोधन बॉक्स
+chest-starter-callout = कॉलआउट तीर
+chest-more = टूल चेस्ट विकल्प
+chest-set-count = { $count ->
+    [one] { $count } टूल
+    *[other] { $count } टूल
+}
+chest-place-hint = { $name } लगाने के लिए पृष्ठ पर क्लिक करें

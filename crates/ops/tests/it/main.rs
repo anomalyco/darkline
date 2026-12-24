@@ -22,4 +22,5 @@ mod repair;
 mod scripts;
 mod standards;
 mod text;
+mod tool_chest;
 mod zeroize;

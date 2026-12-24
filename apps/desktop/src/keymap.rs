@@ -297,7 +297,7 @@ impl Layer {
             TextSelection => tab.is_some_and(|t| t.view.selection.is_some()),
             Snapshot => s.snapshot.on,
             Crop => s.edit.cr.on,
-            Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s),
+            Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s) || crate::edit::tool_chest::placing(s),
             Markup => crate::edit::markup::armed(s),
             SplitChooser => crate::split::choosing(s),
             Scan => crate::scan::shown(s),
@@ -362,8 +362,12 @@ impl Layer {
             Snapshot => crate::snapshot::close(s),
             Crop => crate::edit::crop::close(s),
             Sign => {
-                crate::edit::sign::reset(s);
-                crate::edit::stamping::reset(s);
+                if crate::edit::tool_chest::placing(s) {
+                    crate::edit::tool_chest::cancel_placing(s);
+                } else {
+                    crate::edit::sign::reset(s);
+                    crate::edit::stamping::reset(s);
+                }
             }
             Markup if crate::edit::measure::active(s) => crate::edit::measure::escape(s),
             Markup => crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select),

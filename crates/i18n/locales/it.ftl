@@ -3521,3 +3521,50 @@ markups-total-unscaled = { $count ->
 markups-resize-help = Trascina per ridimensionare il pannello annotazioni
 markups-sort-asc = Ordinamento crescente
 markups-sort-desc = Ordinamento decrescente
+
+# Pannello laterale cassetta degli attrezzi del desktop.
+chest-title = Cassetta degli attrezzi
+chest-tab = Strumenti
+chest-keywords = tavolozza annotazioni salvate preimpostazioni timbri simboli riutilizzabili
+chest-new-set = Nuovo set…
+chest-new-set-title = Crea set di strumenti
+chest-new-set-placeholder = Nome del set
+chest-new-set-create = Crea set
+chest-new-set-default = Strumenti personalizzati
+chest-import = Importa set di strumenti…
+chest-export = Esporta set di strumenti…
+chest-save-selection = Salva selezione nella cassetta
+chest-saved-hint = Salvato in { $set }
+chest-empty-hint = Seleziona un’annotazione per salvarla qui.
+chest-empty-set = Nessuno strumento in questo set.
+chest-mode-properties = Disegna nuovo con questo stile
+chest-mode-drawing = Posiziona copia esatta
+chest-switch-properties = Usa modalità stile
+chest-switch-drawing = Usa modalità copia esatta
+chest-rename = Rinomina…
+chest-rename-title = Rinomina strumento
+chest-rename-save = Salva nome
+chest-duplicate = Duplica
+chest-move-up = Sposta su
+chest-move-down = Sposta giù
+chest-remove = Rimuovi strumento
+chest-delete-set = Elimina set
+chest-rename-set = Rinomina set…
+chest-export-set = Esporta set…
+chest-import-failed = Impossibile importare il set di strumenti.
+chest-import-done = Importato { $name }
+chest-export-done = Esportato { $name }
+chest-export-failed = Impossibile esportare il set di strumenti.
+chest-starter-set = Revisione e rilevamento
+chest-starter-wall = Lunghezza muro
+chest-starter-room = Area stanza
+chest-starter-door = Conteggio porte
+chest-starter-issue = Nota problema
+chest-starter-box = Riquadro revisione
+chest-starter-callout = Freccia richiamo
+chest-more = Opzioni cassetta degli attrezzi
+chest-set-count = { $count ->
+    [one] { $count } strumento
+   *[other] { $count } strumenti
+}
+chest-place-hint = Fai clic su una pagina per posizionare { $name }
