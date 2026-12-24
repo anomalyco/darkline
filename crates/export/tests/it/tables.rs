@@ -266,8 +266,8 @@ fn horizontal_divider_rule_ends_stream_table() {
         assert!(md.contains("| PE Ratio | PB Ratio | Dividend yield |"), "missing header ({mode:?}):\n{md}");
         assert!(md.contains("| 42.50 | 5.20 | 0.50% |"), "missing ratio row ({mode:?}):\n{md}");
         assert!(!md.contains("| Company B |"), "Company B was absorbed into the table ({mode:?}):\n{md}");
-        assert!(md.contains("Company B"), "Company B should remain in the document ({mode:?}):\n{md}");
-        assert!(md.contains("4%"), "4% should remain in the document ({mode:?}):\n{md}");
+        assert!(md.contains("Company B 4%\n\nCompany B makes"), "weight separated from Company B ({mode:?}):\n{md}");
+        assert_eq!(md.matches("4%").count(), 1, "{mode:?}:\n{md}");
     }
 
     #[cfg(feature = "xlsx")]
@@ -282,6 +282,15 @@ fn horizontal_divider_rule_ends_stream_table() {
     }
 
     let _ = std::fs::remove_file(&path);
+
+    // The same percentage across a vertical divider belongs to a separate column.
+    c += "395 580 m 395 650 l S\n";
+    let (doc, path) = open_temp("divider-column", &page_pdf(&c));
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("4%") && !md.contains("Company B 4%"), "{md}");
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]

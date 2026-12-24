@@ -47,6 +47,23 @@ pub(crate) struct Line {
     pub invisible: bool,
 }
 
+fn join_piece(a: &mut Line, mut b: Line) {
+    if !a.text.ends_with(' ') && !b.text.starts_with(' ') {
+        let space = Span { text: " ".into(), ..a.spans.last().cloned().unwrap_or_default() };
+        a.spans.push(Span { link: None, note: None, ..space });
+        a.text.push(' ');
+    }
+    a.spans.append(&mut b.spans);
+    a.text.push_str(&b.text);
+    a.bbox = a.bbox.union(&b.bbox);
+    a.bold &= b.bold;
+    a.mono &= b.mono;
+    a.order = a.order.min(b.order);
+    a.invisible &= b.invisible;
+    a.chars.append(&mut b.chars);
+    a.pieces = true;
+}
+
 /// Something on a page, in reading order.
 pub(crate) enum Item {
     Lines(Vec<Line>),
@@ -556,6 +573,45 @@ fn blocks(lines: Vec<Line>, cancel: &CancelToken, scan_ops: &mut usize) -> reade
     Ok(groups.into_iter().map(|g| g.into_iter().map(|i| slots[i].take().unwrap()).collect()).collect())
 }
 
+// A short label can group with the paragraph below it, leaving its weight
+// to read after the paragraph. Only bridge the gap when the prose runs
+// across it and the percentage stands alone, outside a column of its own.
+fn pair_weights(groups: &mut [Vec<Line>], rules: &[Rect], scan_ops: &mut usize) {
+    let mut budget = MAX_LINE_SCAN_OPS;
+    for i in 1..groups.len() {
+        let ([prev @ .., a], [b, next @ ..]) = groups.split_at_mut(i) else { continue };
+        let (left, right) = if a[0].bbox.x0 < b[0].bbox.x0 { (a, b) } else { (b, a) };
+        let ([label, body, ..], [weight]) = (&left[..], &right[..]) else { continue };
+        let Some(n) = weight.text.trim().strip_suffix('%') else { continue };
+        let size = label.size;
+        let gap = weight.bbox.x0 - label.bbox.x1;
+        let beside = |g: &Vec<Line>| (g[0].bbox.y1 - label.bbox.y1).abs() < 0.5 * size;
+        // Text running past the weight can include a label underneath it.
+        if gap < size || (label.bbox.y1 - weight.bbox.y1).abs() > 0.2 * size
+            || (body.bbox.x0 - label.bbox.x0).abs() > size
+            || body.bbox.x1 < weight.bbox.x0 - 0.25 * gap || body.bbox.x1 > weight.bbox.x1 + size
+            || prev.last().is_some_and(beside) || next.first().is_some_and(beside)
+            || label.mono || !label.text.chars().any(char::is_alphabetic) || label.text.chars().any(is_rtl)
+            || !n.trim().replace('−', "-").replace(',', ".").parse::<f32>().is_ok_and(f32::is_finite)
+        {
+            continue;
+        }
+        // Bound the rule scans on pages with many drawings.
+        if rules.len() > budget {
+            break;
+        }
+        budget -= rules.len();
+        let y = label.bbox.center().y;
+        if rules.iter().any(|r| r.height() > r.width() && r.x0 >= label.bbox.x1 && r.x1 <= weight.bbox.x0 && r.y0 <= y && y <= r.y1) {
+            continue;
+        }
+        let mut label = left.remove(0);
+        join_piece(&mut label, right.pop().unwrap());
+        right.push(label);
+    }
+    *scan_ops = scan_ops.saturating_add(MAX_LINE_SCAN_OPS - budget);
+}
+
 /// A recursive XY-cut over boxes: columns first when both sides hold running text, else rows.
 fn xy_cut(rects: &[(Rect, usize)], idx: &mut [usize], line_h: f32, out: &mut Vec<usize>) {
     if idx.len() <= 1 {
@@ -1013,22 +1069,8 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                     }
                 }
                 let Some(j) = next else { break };
-                let mut b = slots[j].take().unwrap();
-                let a = slots[k].as_mut().unwrap();
-                if !a.text.ends_with(' ') && !b.text.starts_with(' ') {
-                    let space = Span { text: " ".into(), ..a.spans.last().cloned().unwrap_or_default() };
-                    a.spans.push(Span { link: None, note: None, ..space });
-                    a.text.push(' ');
-                }
-                a.spans.append(&mut b.spans);
-                a.text.push_str(&b.text);
-                a.bbox = a.bbox.union(&b.bbox);
-                a.bold &= b.bold;
-                a.mono &= b.mono;
-                a.order = a.order.min(b.order);
-                a.invisible &= b.invisible;
-                a.chars.append(&mut b.chars);
-                a.pieces = true;
+                let b = slots[j].take().unwrap();
+                join_piece(slots[k].as_mut().unwrap(), b);
             }
         }
         scan_ops = scan_ops.saturating_add(ops);
@@ -1142,7 +1184,10 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     });
 
     // Blocks, then everything in reading order.
-    let groups = blocks(lines, cancel, &mut scan_ops)?;
+    let mut groups = blocks(lines, cancel, &mut scan_ops)?;
+    if !rtl_page {
+        pair_weights(&mut groups, &content.rules, &mut scan_ops);
+    }
     enum Raw {
         Block(Vec<Line>),
         Table(usize),
