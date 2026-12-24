@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reduce PDF file size on your device | Darkline</title>
+<meta name="description" content="Make a PDF smaller without uploading it. Darkline recompresses streams and images, can aim for a size limit such as an upload limit, and checks that every page still opens.">
+<meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="%SITE_URL%/compress-pdf/" />
+<link rel="icon" href="../favicon-32.png" sizes="32x32" type="image/png" />
+<link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="../apple-touch-icon.png" />
+<link rel="manifest" href="../site.webmanifest" />
+<link rel="describedby" href="%SITE_URL%/llms.txt" type="text/plain" />
+<link rel="alternate" href="%SITE_URL%/index.md" type="text/markdown" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="Darkline" />
+<meta property="og:locale" content="en_US" />
+<meta property="og:url" content="%SITE_URL%/compress-pdf/" />
+<meta property="og:title" content="Reduce PDF file size on your device | Darkline" />
+<meta property="og:description" content="Make a PDF smaller without uploading it. Darkline recompresses streams and images, can aim for a size limit such as an upload limit, and checks that every page still opens." />
+<meta property="og:image" content="%SITE_URL%/og.png?v=2" />
+<meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
+<meta property="og:image:type" content="image/png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:site" content="@anomalyco" />
+<meta name="twitter:title" content="Reduce PDF file size on your device | Darkline" />
+<meta name="twitter:description" content="Make a PDF smaller without uploading it. Darkline recompresses streams and images, can aim for a size limit such as an upload limit, and checks that every page still opens." />
+<meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
+<meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "%SITE_URL%/compress-pdf/#webpage",
+      "url": "%SITE_URL%/compress-pdf/",
+      "name": "Reduce PDF file size on your device | Darkline",
+      "description": "Make a PDF smaller without uploading it. Darkline recompresses streams and images, can aim for a size limit such as an upload limit, and checks that every page still opens.",
+      "isPartOf": {
+        "@id": "%SITE_URL%/#website"
+      },
+      "about": {
+        "@id": "%SITE_URL%/#software"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Darkline",
+          "item": "%SITE_URL%/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Reduce file size",
+          "item": "%SITE_URL%/compress-pdf/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is the PDF uploaded to make it smaller?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Darkline compresses it on your device, in the app, the browser tab or the CLI."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Will the pages look different?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Not with Lossless. Balanced, Smallest and a target size scale large images down and save them as JPEG, which can soften photos and scans."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why didn’t my file get smaller?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A PDF that is already well compressed, or mostly text, may have nothing left to save. Darkline tells you rather than writing a bigger file."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+:root{--paper:#f3eee4;--ink:#121118;--soft:rgba(18,17,24,.62);--line:rgba(18,17,24,.12);--line-strong:rgba(18,17,24,.22);--wash:rgba(18,17,24,.04);--red:#b3131d;color-scheme:light dark;}
+@media (prefers-color-scheme:dark){:root{--paper:#16151a;--ink:#f3eee4;--soft:rgba(243,238,228,.64);--line:rgba(243,238,228,.13);--line-strong:rgba(243,238,228,.26);--wash:rgba(243,238,228,.05);--red:#e0575f;}.wordmark .word,.copyright img{filter:invert(1);}}
+*{box-sizing:border-box;}
+html{background:var(--paper);-webkit-text-size-adjust:100%;}
+body{margin:0;min-height:100dvh;background:var(--paper);color:var(--ink);font:16px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:clip;}
+a{color:inherit;text-decoration:none;}
+h1,h2,h3,p{margin:0;}
+a:focus-visible{outline:2.5px solid #3b6cf6;outline-offset:3px;}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
+code{font-size:.88em;}
+.header{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:88rem;margin:0 auto;padding:clamp(1.5rem,4vh,2.75rem) clamp(1.25rem,4vw,4rem) 0;}
+.wordmark{display:inline-flex;align-items:center;gap:.6rem;border-radius:.35rem;}
+.wordmark img{display:block;}
+.wordmark .word{height:20px;width:auto;}
+.header__nav{display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;justify-content:flex-end;}
+.header__link,.header__github{color:var(--soft);font-size:.82rem;font-weight:500;transition:color .16s ease;border-radius:.35rem;}
+.header__link:hover,.header__github:hover,.header__link[aria-current="page"]{color:var(--ink);}
+.header__github{display:inline-flex;align-items:center;gap:.45rem;}
+.header__github svg{width:1rem;height:1rem;fill:currentColor;}
+.intro{display:flex;flex-direction:column;align-items:center;gap:1rem;padding:clamp(2.5rem,8vh,5.5rem) 1.25rem 0;text-align:center;}
+h1{max-width:20ch;font-size:clamp(2.2rem,4.4vw,3.6rem);line-height:1.02;font-weight:650;letter-spacing:-.04em;text-wrap:balance;}
+.lede{max-width:47ch;color:var(--soft);font-size:clamp(1rem,1.45vw,1.12rem);line-height:1.65;text-wrap:pretty;}
+.lede a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:.6rem;}
+.button{display:inline-flex;align-items:center;height:40px;padding:0 16px;border:1px solid var(--line-strong);border-radius:9px;font-size:14px;font-weight:540;transition:background-color .16s ease;}
+.button:hover{background:var(--wash);}
+.button.primary{background:var(--ink);border-color:var(--ink);color:var(--paper);}
+.button.primary:hover{background:var(--ink);opacity:.88;}
+.doc{width:min(100% - 2.5rem,44rem);margin:0 auto;}
+.doc section{margin-top:clamp(3.5rem,8vh,5rem);}
+h2{font-size:1.375rem;line-height:1.25;font-weight:650;letter-spacing:-.02em;text-wrap:balance;}
+h2+*{margin-top:.85rem;}
+.doc p{color:var(--soft);line-height:1.65;text-wrap:pretty;}
+.doc p+*,.doc pre+*,.doc .list+*{margin-top:1rem;}
+.doc p code,.doc dd code,.doc li code{color:var(--ink);}
+.doc p a,.doc dd a,.doc li a{color:var(--ink);border-bottom:1.5px solid var(--red);}
+.list{margin-bottom:0;border-top:1px solid var(--line);}
+.list>div{display:grid;grid-template-columns:10.5rem minmax(0,1fr);gap:.3rem 1.5rem;padding:.95rem 0;border-bottom:1px solid var(--line);}
+.list dt{font-size:.94rem;font-weight:600;line-height:1.6;}
+.list dd{margin:0;color:var(--soft);font-size:.94rem;line-height:1.6;text-wrap:pretty;}
+.list dd p{color:inherit;line-height:inherit;}
+.list dd p+p{margin-top:.4rem;}
+.list dd b{color:var(--ink);font-weight:600;}
+pre{margin-bottom:0;padding:14px 16px;overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--wash);color:var(--ink);font-size:12.5px;line-height:1.65;}
+pre .c{color:var(--soft);}
+.commands dd code{display:inline-block;margin-right:.75em;}
+.qa h3{margin-top:1.6rem;font-size:1rem;line-height:1.45;font-weight:600;}
+.qa h3+p{margin-top:.35rem;}
+.updated{color:var(--soft);font-size:.8125rem;}
+.site-footer{display:flex;flex-direction:column;align-items:center;gap:1.75rem;width:min(100% - 2.5rem,42.5rem);margin:0 auto;padding:clamp(4rem,10vh,6rem) 1.1rem 4rem;}
+.site-footer__links{display:flex;width:100%;flex-wrap:wrap;justify-content:center;gap:.45rem 1.15rem;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
+.site-footer__links a{transition:color .16s ease;}
+.site-footer__links a:hover{color:var(--ink);}
+.copyright{position:relative;color:var(--soft);font-size:.8125rem;line-height:1.5rem;}
+.copyright img{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;opacity:.14;}
+.copyright p{position:relative;}
+.copyright a{text-decoration:underline rgba(18,17,24,.25);text-underline-offset:2px;}
+.copyright a:hover{color:var(--ink);}
+@media (max-width:39rem){.intro{padding-top:2rem;}.lede{max-width:32ch;font-size:1rem;line-height:1.55;}.list>div{grid-template-columns:1fr;}}
+@media (max-width:34rem){.header{gap:.75rem;}.header__nav{gap:.85rem;}.header__link--hide-sm{display:none;}}
+</style>
+</head>
+<body>
+<header class="header">
+  <a class="wordmark" href="../" aria-label="Darkline home"><img src="../brand/icon.svg" width="28" height="28" alt=""><img class="word" src="../brand/wordmark-tight-ink.svg" width="94" height="20" alt="Darkline"></a>
+  <nav class="header__nav" aria-label="Primary">
+    <a class="header__link" href="../features/">Features</a>
+    <a class="header__link header__link--hide-sm" href="../cli-mcp/">CLI &amp; MCP</a>
+    <a class="header__link header__link--hide-sm" href="../security/">Security</a>
+    <a class="header__github" href="https://github.com/anomalyco/darkline"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
+  </nav>
+</header>
+<main>
+  <div class="intro">
+    <h1>Make a PDF smaller.</h1>
+    <p class="lede">Reduce File Size makes a smaller copy of a PDF on your device, so a confidential file never has to go to an upload site.</p>
+    <div class="actions">
+      <a class="button primary" href="../">Download</a>
+      <!--app-->
+      <a class="button" href="../app/">Open in browser</a>
+      <!--/app-->
+    </div>
+  </div>
+  <div class="doc">
+    <section>
+      <h2>Choose how small</h2>
+      <dl class="list">
+        <div><dt>Lossless</dt><dd>Streams are packed and recompressed, and duplicate and unused objects are dropped. The pages look exactly the same.</dd></div>
+        <div><dt>Balanced</dt><dd>Also scales images finer than 150 dpi down and saves them as JPEG. Good for reading and printing.</dd></div>
+        <div><dt>Smallest</dt><dd>Also scales images finer than 72 dpi down and saves them as JPEG at a lower quality, for reading on screen.</dd></div>
+        <div><dt>Target size</dt><dd>Name a limit, such as 2 MB for an email or a form. Darkline makes the finest copy that fits under it, scaling images only as far as needed and never below 72 dpi.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Before you save</h2>
+      <dl class="list">
+        <div><dt>Sizes</dt><dd>Darkline shows the size before and after. If compressing wouldn’t make the file smaller, it says so.</dd></div>
+        <div><dt>Checking</dt><dd>Every reduced copy is checked to open with all its pages.</dd></div>
+        <div><dt>Signed files</dt><dd>Reducing a signed PDF removes its digital signature, so Darkline saves a copy and keeps the signed file as it is.</dd></div>
+        <div><dt>In the browser</dt><dd>Reduce File Size works the same way in the browser app, inside the tab.</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>From the command line</h2>
+      <p><code>darkline compress</code> is lossless unless you add <code>--images</code>. <code>--target</code> counts in binary units, so <code>2M</code> is 2,097,152 bytes.</p>
+<pre><code><span class="c"># Lossless: recompress and drop duplicates</span>
+darkline compress report.pdf -o report-small.pdf
+
+<span class="c"># Also scale images above 150 dpi down to JPEG</span>
+darkline compress report.pdf --images --max-dpi 150 --quality 75 -o report-smaller.pdf
+
+<span class="c"># The finest copy under an upload limit</span>
+darkline compress report.pdf --target 2M -o report-2mb.pdf
+
+<span class="c"># Lossless, written for fast web view</span>
+darkline optimize report.pdf --linearize -o report-web.pdf</code></pre>
+    </section>
+    <section class="qa">
+      <h2>Questions</h2>
+      <h3>Is the PDF uploaded to make it smaller?</h3>
+      <p>No. Darkline compresses it on your device, in the app, the browser tab or the CLI.</p>
+      <h3>Will the pages look different?</h3>
+      <p>Not with Lossless. Balanced, Smallest and a target size scale large images down and save them as JPEG, which can soften photos and scans.</p>
+      <h3>Why didn’t my file get smaller?</h3>
+      <p>A PDF that is already well compressed, or mostly text, may have nothing left to save. Darkline tells you rather than writing a bigger file.</p>
+    </section>
+  </div>
+</main>
+<footer class="site-footer">
+  <nav class="site-footer__links" aria-label="More about Darkline">
+    <a href="../features/">Features</a>
+    <a href="../edit-pdf/">Edit PDF</a>
+    <a href="../redact-pdf/">Redact PDF</a>
+    <a href="../ocr-pdf/">Offline OCR</a>
+    <a href="../cli-mcp/">CLI &amp; MCP</a>
+    <a href="../security/">Security</a>
+    <a href="../privacy/">Privacy</a>
+    <!--app-->
+    <a href="../app/">Web app</a>
+    <!--/app-->
+  </nav>
+  <div class="copyright">
+    <img src="../brand/anomaly-signature-ink.svg" alt="" aria-hidden="true" width="163" height="72">
+    <p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p>
+  </div>
+</footer>
+</body>
+</html>
