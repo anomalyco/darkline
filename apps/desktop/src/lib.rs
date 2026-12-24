@@ -223,14 +223,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let root = root
         .on_key_up(keymap::key_up)
-        .on_window_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
-            if focused {
-                tx.live_only();
-            } else {
-                s.clear_bars();
-            }
+        .on_any_press(|s: &mut App, _, _, _| {
+            s.keyed = false;
+            s.alt_tap = None;
         })
-        .on_any_press(|s: &mut App, _, _, _| s.keyed = false)
         // Nothing fades, scales or slides in (DESIGN.md); leaving keeps its motion.
         .instant_entrances()
         .on_button(nav::on_button)
@@ -315,7 +311,22 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // A paste with no field focused (the browser's ⌘V, macOS's Edit ▸ Paste): a text box copied
     // here while the clipboard holds its words (edit/text_box.rs), else what the clipboard holds,
     // for an image on the page (edit/picture.rs).
-    rune_kit::root(root, layer).dir(i18n::direction()).on_paste_content(edit::text_box::on_paste)
+    rune_kit::root(root, layer)
+        .dir(i18n::direction())
+        .on_paste_content(edit::text_box::on_paste)
+        .on_window_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
+            keymap::alt_focus(s, focused, tx);
+            if focused {
+                tx.live_only();
+            } else {
+                s.clear_bars();
+            }
+        })
+        .on_wheel(|s: &mut App, _, tx: &mut Tx| {
+            s.alt_tap = None;
+            tx.live_only();
+            false
+        })
 }
 
 
@@ -347,13 +358,16 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
     rune::App::new(spec)
         // Tab and Shift+Tab visit every control, as the window has them.
         .tab_visits_controls(true)
+        // Standalone modifier key presses and releases reach `keymap::after` for lone-Alt menu
+        // activation, distinguishing real presses from focus-in sync and inferred releases (#734).
+        .modifier_keys()
         // Every key goes to the keymap first, before whatever has focus (keymap.rs).
         .on_key_capture(keymap::dispatch)
-        // Option (Alt) held moves one pane of a synced split alone; a tap of Alt alone opens the
-        // ≡ menu off macOS.
+        // Option (Alt) held moves one pane of a synced split alone; other modifiers disarm a
+        // pending Alt tap.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            let tapped = keymap::alt_tap(s, m);
-            if !split::alt(s, m.alt) && !tapped {
+            keymap::alt_mods(s, m, tx);
+            if !split::alt(s, m.alt) {
                 tx.live_only();
             }
         })
@@ -371,8 +385,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             reader_log::flush();
         })
         .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
-        .on_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
-            keymap::alt_focus(s, focused, tx);
+        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             if focused {
                 app::reload_config(s);
                 default_app::focused(s);
@@ -484,13 +497,16 @@ pub fn run() {
         // setting (off by default, Tab there reaches only text fields and lists): the window is
         // driven by the keyboard throughout, as VS Code's and Chrome's are.
         .tab_visits_controls(true)
+        // Standalone modifier key presses and releases reach `keymap::after` for lone-Alt menu
+        // activation, distinguishing real presses from focus-in sync and inferred releases (#734).
+        .modifier_keys()
         // Every key goes to the keymap first, before whatever has focus (keymap.rs).
         .on_key_capture(keymap::dispatch)
-        // ⌥ (Alt) held moves one pane of a synced split alone; a tap of Alt alone opens the ≡
-        // menu off macOS.
+        // ⌥ (Alt) held moves one pane of a synced split alone; other modifiers disarm a pending
+        // Alt tap.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            let tapped = keymap::alt_tap(s, m);
-            if !split::alt(s, m.alt) && !tapped {
+            keymap::alt_mods(s, m, tx);
+            if !split::alt(s, m.alt) {
                 tx.live_only();
             }
         })
@@ -535,8 +551,7 @@ pub fn run() {
             reader_log::flush();
         })
         .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
-        .on_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
-            keymap::alt_focus(s, focused, tx);
+        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             if focused {
                 // The settings file again, if it was edited while the window was away.
                 app::reload_config(s);

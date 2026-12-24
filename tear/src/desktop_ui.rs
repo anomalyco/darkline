@@ -26,8 +26,9 @@
 //! `desktop-ui-autosave-unasked` (Auto-save on by default), `desktop-ui-save-as-web-capture`
 //! (the browser's Save as first on Ctrl+Shift+S), `desktop-ui-large-icons-unsaved` (Large icons
 //! switched without the setting kept), `desktop-ui-history-drops-field-typing` (the toolbar's
-//! Undo or Redo drops what's typed in a field) and `desktop-ui-toolbar-uncentered` (the tool
-//! group left off-center between the toolbar's ends).
+//! Undo or Redo drops what's typed in a field), `desktop-ui-toolbar-uncentered` (the tool
+//! group left off-center between the toolbar's ends) and `desktop-ui-wayland-alt-tab-menu`
+//! (Wayland/X11 focus-in modifier sync arms an Alt tap on Alt+Tab return).
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -52,6 +53,7 @@ const BUG_WEB_CAPTURE: &str = "desktop-ui-save-as-web-capture";
 const BUG_LARGE_UNSAVED: &str = "desktop-ui-large-icons-unsaved";
 const BUG_HISTORY_TYPING: &str = "desktop-ui-history-drops-field-typing";
 const BUG_TOOLBAR_UNCENTERED: &str = "desktop-ui-toolbar-uncentered";
+const BUG_WAYLAND_ALT_TAB: &str = "desktop-ui-wayland-alt-tab-menu";
 const HOST: &str = "desktop-ui";
 /// Steps after the first two opens. Small on purpose: 1000 runs stay inside a few minutes.
 const MAX_STEPS: usize = 20;
@@ -1270,15 +1272,50 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             rt.window_focus(false);
             settle(rt);
             away |= rt.state.own_menu.is_some();
-            // Back with Alt still down from the switcher, then its release.
+            // Wayland/X11 away (split batch): Alt down, compositor clears modifiers a frame before
+            // Focused(false) with no physical Alt release (#734).
+            rt.window_focus(true);
+            settle(rt);
+            rt.physical_with_fallback(PhysicalInput::Key { key: PhysicalKeyCode::AltLeft, mods: none, pressed: true, repeat: false, text: None, consumed_mods: Default::default() }, None);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+            rt.frame(FRAME);
+            rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+            rt.frame(FRAME);
+            rt.window_focus(false);
+            settle(rt);
+            away |= rt.state.own_menu.is_some();
+            // Back with Alt still down from the switcher (Windows order: Modifiers before Focus).
             rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
             rt.window_focus(true);
             rt.frame(FRAME);
             rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
             rt.physical_with_fallback(alt_key(false), None);
             settle(rt);
-            let back = rt.state.own_menu.is_some();
-            // A tap of Alt alone, in Windows' order: the ≡ menu, which Escape closes.
+            let mut back = rt.state.own_menu.is_some();
+            // Back with Alt still down from the switcher (Wayland/X11 order: Focused(true) before
+            // Modifiers(alt), both same-batch and delayed-frame, with no physical Alt press, #734).
+            for delayed in [false, true] {
+                rt.window_focus(false);
+                settle(rt);
+                rt.window_focus(true);
+                if delayed {
+                    rt.frame(FRAME);
+                }
+                rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+                rt.frame(FRAME);
+                rt.physical_with_fallback(PhysicalInput::Key { key: PhysicalKeyCode::AltLeft, mods: alt, pressed: false, repeat: false, text: None, consumed_mods: Default::default() }, None);
+                rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+                if bug == Some(BUG_WAYLAND_ALT_TAB) {
+                    rt.update(|s, tx| reader_desktop::chrome::open_menu(s, tx, true));
+                }
+                settle(rt);
+                back |= rt.state.own_menu.is_some();
+                if back {
+                    break;
+                }
+            }
+            // A tap of Alt alone in Windows' order (closed by Escape) and Wayland/X11's order
+            // (closed by a second Alt tap).
             let mut tap = false;
             if !before && !away && !back {
                 for pressed in [true, false] {
@@ -1291,6 +1328,21 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
                 if tap {
                     rt.key(KeyEvent { key: Key::Escape, mods: none });
                     settle(rt);
+                    if rt.state.own_menu.is_some() {
+                        tap = false;
+                    }
+                }
+                for expect_open in [true, false] {
+                    rt.physical_with_fallback(PhysicalInput::Key { key: PhysicalKeyCode::AltLeft, mods: none, pressed: true, repeat: false, text: None, consumed_mods: Default::default() }, None);
+                    rt.physical_with_fallback(PhysicalInput::Modifiers(alt), None);
+                    rt.frame(FRAME);
+                    rt.physical_with_fallback(PhysicalInput::Key { key: PhysicalKeyCode::AltLeft, mods: alt, pressed: false, repeat: false, text: None, consumed_mods: Default::default() }, None);
+                    rt.physical_with_fallback(PhysicalInput::Modifiers(none), None);
+                    rt.frame(FRAME);
+                    settle(rt);
+                    if expect_open {
+                        tap &= rt.state.own_menu.is_some();
+                    }
                 }
             }
             // The keys back where they were, as the menu's button took them.
@@ -2245,7 +2297,7 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
             return Err(fail("alt-tap/menu", format!("a tap of Alt alone: menu {tap}")));
         }
         if s.popup {
-            return Err(fail("alt-tap/close", "Escape left the ≡ menu open"));
+            return Err(fail("alt-tap/close", "Escape or second Alt tap left the ≡ menu open"));
         }
     }
     if let (Action::Shortcuts, Some(p)) = (a, &s.shortcuts)

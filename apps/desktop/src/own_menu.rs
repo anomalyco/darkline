@@ -170,6 +170,15 @@ impl Open {
 fn closed(s: &mut App) {
     s.own_menu = None;
     s.rail.peek = false;
+    s.alt_tap = None;
+}
+
+/// Closes the open menu, if any, and marks the view dirty.
+pub fn close(s: &mut App) {
+    if s.own_menu.is_some() {
+        closed(s);
+        s.mark_dirty();
+    }
 }
 
 /// Opens `rows` at `at`, `pick` running with the picked item's id (the menu closed first).
@@ -287,6 +296,7 @@ fn item(it: &Item, pad: bool, k: &Kit, path: Vec<usize>, open: &[usize], pick: &
         .collect();
     let shown = open.starts_with(&path);
     base(it, pad, k).submenu(entries, shown).on_submenu(move |s: &mut App, on| {
+        s.alt_tap = None;
         if let Some(o) = &mut s.own_menu {
             if on {
                 o.sub = path.clone();

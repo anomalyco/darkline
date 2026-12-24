@@ -323,12 +323,10 @@ pub struct App {
     pub style: Option<crate::reading::Style>,
     /// Reading mode's Aa popover is open.
     pub aa_open: bool,
-    /// The modifiers down at the last change, whether Alt went down alone and nothing has come
-    /// since, whether it came up so (the ≡ menu on the next frame), and whether the window has
-    /// the keys, as `App::on_focus` last said (`keymap::alt_tap`).
-    pub last_mods: rune::Mods,
-    pub alt_tap: bool,
-    pub alt_menu: bool,
+    /// Pending lone-Alt tap state, carried-over Alt-from-focus state, and whether the window has
+    /// the keys in action-queue order (`keymap::after`).
+    pub alt_tap: Option<crate::keymap::AltTap>,
+    pub alt_carry: crate::keymap::AltCarry,
     pub window_focused: bool,
     /// The renderer's byte budget now: `RENDER_BUDGET`, or in the grid what it shows (`tiles::sync`).
     pub render_budget: usize,
@@ -506,9 +504,8 @@ pub fn init_with(headless: bool) -> App {
         layout_open: false,
         style: None,
         aa_open: false,
-        last_mods: rune::Mods::default(),
-        alt_tap: false,
-        alt_menu: false,
+        alt_tap: None,
+        alt_carry: crate::keymap::AltCarry::None,
         window_focused: true,
         render_budget: RENDER_BUDGET,
         sharp_scale: None,
@@ -753,7 +750,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if std::mem::take(&mut s.edit.tb.focus) {
         tx.focus_when_shown("text-box-edit", false);
     }
-    changed |= crate::keymap::alt_menu(s, tx);
+    crate::keymap::alt_poll(s, tx);
     if !s.polled {
         s.polled = true;
         crate::launch::mark("app.poll.first");
