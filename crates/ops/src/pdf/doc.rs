@@ -1055,10 +1055,10 @@ impl EditDoc {
         match res {
             Ok(true) => {}
             Ok(false) => {
-                let _ = std::fs::remove_file(&tmp);
+                super::durable::remove_temp(&tmp);
             }
             Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
+                super::durable::remove_temp(&tmp);
                 // The writer's own errors don't name the file.
                 let shown = path.display().to_string();
                 return Err(if e.message.contains(&shown) { e } else { Error::new(e.kind, format!("{shown}: {}", e.message)) });

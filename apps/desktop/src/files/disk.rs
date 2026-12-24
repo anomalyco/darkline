@@ -116,6 +116,7 @@ pub fn reduce_to_target_with_options(doc: &EditDoc, max_bytes: u64, linearize: b
 }
 
 pub fn temp_beside(path: &Path, tag: &str) -> PathBuf {
+    let _scope = super::acquire_scope(path);
     reader_ops::pdf::durable::temp_beside(path, tag)
 }
 

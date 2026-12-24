@@ -110,7 +110,7 @@ pub fn write(doc: &EditDoc, path: &std::path::Path, in_place: bool) -> reader_co
         Ok(crate::pdf::SaveReport { bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(report.bytes), ..report })
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        crate::pdf::durable::remove_temp(&tmp);
     }
     res
 }

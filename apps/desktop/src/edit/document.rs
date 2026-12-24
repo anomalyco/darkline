@@ -616,11 +616,16 @@ fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, linearize: boo
     };
     match made {
         Ok((reduced, fit)) => Ok(Compressed { temp, reduced, fit }),
-        // Only for a job no longer wanted: poll drops its result.
-        Err(Failed::Cancelled) => Err(String::new()),
-        Err(Failed::Write(e)) => Err(e.to_string()),
-        Err(Failed::DoesntOpen(e)) => Err(t::result_doesnt_open(e)),
-        Err(Failed::PageCount { got, want }) => Err(t::result_page_count(got as u64, want)),
+        Err(e) => {
+            crate::files::remove(&temp);
+            match e {
+                // Only for a job no longer wanted: poll drops its result.
+                Failed::Cancelled => Err(String::new()),
+                Failed::Write(e) => Err(e.to_string()),
+                Failed::DoesntOpen(e) => Err(t::result_doesnt_open(e)),
+                Failed::PageCount { got, want } => Err(t::result_page_count(got as u64, want)),
+            }
+        }
     }
 }
 

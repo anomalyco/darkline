@@ -1137,10 +1137,10 @@ fn redactions(doc: &EditDoc) -> Vec<(usize, Vec<[f64; 4]>)> {
 /// Save with redactions: always a full rewrite, to a file beside the target, whose text is
 /// extracted again (nothing may be left under a redaction) before it replaces the target.
 fn write_redacted(doc: &EditDoc, path: &Path, in_place: bool, areas: &[(usize, Vec<[f64; 4]>)]) -> Result<reader_ops::edit::SaveReport, String> {
-    // A random name beside the target (the save renames over it): nothing can be planted there ahead.
-    let tmp = crate::files::temp_beside(path, "redacted");
     let mut o = SaveOptions { mode: reader_ops::edit::SaveMode::Rewrite, new_file: !in_place, ..Default::default() };
     document::keep_encrypted(doc, doc.source(0).path.as_deref().unwrap_or(path), &mut o).map_err(|e| t::cant_save(path.display(), e))?;
+    // A random name beside the target (the save renames over it): nothing can be planted there ahead.
+    let tmp = crate::files::temp_beside(path, "redacted");
     let res = (|| {
         let report = crate::files::save_doc(doc, &tmp, false, &o).map_err(|e| t::cant_save(path.display(), e))?;
         if report.mode != "rewrite" {

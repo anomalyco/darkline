@@ -108,8 +108,8 @@ pub fn replace(tmp: &Path, dest: &Path) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     if macos::is_staged(tmp) {
         match std::fs::symlink_metadata(dest) {
-            Ok(m) if m.is_file() => return macos::replace_item_atomic(tmp, dest),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return macos::replace_item_atomic(tmp, dest),
+            Ok(m) if m.is_file() => return macos::replace_item_atomic(tmp, dest, false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return macos::replace_item_atomic(tmp, dest, false),
             _ => {}
         }
     }
@@ -128,7 +128,10 @@ pub fn replace(tmp: &Path, dest: &Path) -> io::Result<()> {
     }
     drop(f);
     match rename(tmp, dest) {
-        Ok(()) => {}
+        Ok(()) => {
+            #[cfg(target_os = "macos")]
+            macos::cleanup_staged(tmp);
+        }
         Err(e) => {
             #[cfg(target_os = "macos")]
             {
@@ -137,7 +140,7 @@ pub fn replace(tmp: &Path, dest: &Path) -> io::Result<()> {
                     Err(e) => e.kind() == io::ErrorKind::NotFound,
                 };
                 if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::CrossesDevices) && macos::use_sandbox_replacement() && replaceable {
-                    return macos::replace_item_atomic(tmp, dest);
+                    return macos::replace_item_atomic(tmp, dest, false);
                 }
             }
             return Err(e);
@@ -435,9 +438,9 @@ mod macos {
         Some(tmp)
     }
 
-    pub(super) fn copy_new(tmp: &Path, dest: &Path) -> io::Result<()> {
+    pub(super) fn copy_new(tmp: &Path, dest: &Path, private: bool) -> io::Result<()> {
         let mut src = super::open_nofollow(tmp)?;
-        let mut dst = File::create_new(dest)?;
+        let mut dst = if private { reader_core::private::create(dest)? } else { File::create_new(dest)? };
         if let Err(e) = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
             drop(dst);
             let _ = std::fs::remove_file(dest);
@@ -449,7 +452,7 @@ mod macos {
         super::sync_dir(dest)
     }
 
-    pub fn replace_item_atomic(tmp: &Path, dest: &Path) -> io::Result<()> {
+    pub fn replace_item_atomic(tmp: &Path, dest: &Path, private: bool) -> io::Result<()> {
         {
             let _src = super::open_nofollow(tmp)?;
         }
@@ -457,18 +460,19 @@ mod macos {
             Ok(m) if !m.is_file() => {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "refusing to replace non-regular file via item replacement"));
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return copy_new(tmp, dest),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return copy_new(tmp, dest, private),
             Err(e) => return Err(e),
             Ok(_) => {}
         }
         let tmp_url = url_for(&abs_path(tmp)?, false)?;
         let dest_url = url_for(&abs_path(dest)?, false)?;
+        let options = if private { NSFileManagerItemReplacementOptions::UsingNewMetadataOnly } else { NSFileManagerItemReplacementOptions::empty() };
         let fm = NSFileManager::defaultManager();
         match fm.replaceItemAtURL_withItemAtURL_backupItemName_options_resultingItemURL_error(
             &dest_url,
             &tmp_url,
             None,
-            NSFileManagerItemReplacementOptions::empty(),
+            options,
             None,
         ) {
             Ok(()) => {
@@ -483,7 +487,7 @@ mod macos {
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub fn replace_with_item_replacement(tmp: &Path, dest: &Path) -> io::Result<()> {
-    macos::replace_item_atomic(tmp, dest)
+    macos::replace_item_atomic(tmp, dest, false)
 }
 
 #[cfg(target_os = "macos")]
@@ -531,7 +535,7 @@ pub fn write(dest: &Path, bytes: &[u8]) -> io::Result<()> {
         drop(f);
         #[cfg(target_os = "macos")]
         if macos::is_staged(&tmp) {
-            return macos::replace_item_atomic(&tmp, dest);
+            return macos::replace_item_atomic(&tmp, dest, true);
         }
         match rename(&tmp, dest) {
             Ok(()) => {}
@@ -543,7 +547,7 @@ pub fn write(dest: &Path, bytes: &[u8]) -> io::Result<()> {
                         Err(e) => e.kind() == io::ErrorKind::NotFound,
                     };
                     if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::CrossesDevices) && macos::use_sandbox_replacement() && replaceable {
-                        return macos::replace_item_atomic(&tmp, dest);
+                        return macos::replace_item_atomic(&tmp, dest, true);
                     }
                 }
                 return Err(e);

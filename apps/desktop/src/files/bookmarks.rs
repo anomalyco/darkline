@@ -297,8 +297,13 @@ fn registry_get(reg: &HashMap<PathBuf, Weak<ActiveScope>>, path: &Path) -> Optio
 
 #[cfg(all(target_os = "macos", feature = "mas"))]
 fn is_active(path: &Path) -> bool {
-    let reg = lock(registry());
-    registry_get(&reg, path).is_some()
+    // Drop the registry guard before the upgraded Arc: if the last external guard dropped
+    // concurrently, ActiveScope::drop locks REGISTRY again and would deadlock this thread.
+    let scope = {
+        let reg = lock(registry());
+        registry_get(&reg, path)
+    };
+    scope.is_some()
 }
 
 #[cfg(all(target_os = "macos", feature = "mas"))]
@@ -467,7 +472,7 @@ fn acquire_inner(path: &Path) -> (PathBuf, Option<Arc<ActiveScope>>) {
         reg.insert(key, Arc::downgrade(&scope));
         scope
     };
-    if stale {
+    if stale || old_key.as_deref() != Some(key_of(&resolved_path).as_str()) {
         refresh_bookmark(&scope.url, path, &resolved_path, old_key.as_deref());
     }
     (resolved_path, Some(scope))
