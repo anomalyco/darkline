@@ -132,3 +132,29 @@ fn a_match_over_two_runs_is_still_refused_as_styles() {
     assert_eq!(done.refused[0].kind, Refused::Styles, "{}", done.refused[0].reason);
     assert_eq!(said(&d), ["Love, the ", "family", "xx Sam"]);
 }
+
+#[test]
+fn paired_label_percentage_hull_does_not_shadow_paragraph_below() {
+    let mut c = String::new();
+    for (x, y, s) in [
+        (40.0, 640.0, "Company B"),
+        (40.0, 628.0, "Company B makes household appliances and supplies independent retailers"),
+        (40.0, 616.0, "across the country and distributes spare parts nationwide through many"),
+        (40.0, 604.0, "partner stores."),
+        (408.0, 640.0, "4%"),
+    ] {
+        c += &format!("BT /F1 10 Tf {x} {y} Td ({s}) Tj ET\n");
+    }
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{c}endstream", c.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ]);
+    let (view, mut d) = open(bytes);
+    let h = hit(&view, &d, "retailers\nacross");
+    let done = replace::replace(&mut d, &view, &[h], "shops across", &CancelToken::new()).unwrap();
+    assert_eq!(done.replaced, 1, "refused: {:?}", done.refused);
+    assert!(done.refused.is_empty(), "{:?}", done.refused);
+}
