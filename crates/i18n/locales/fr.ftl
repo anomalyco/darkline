@@ -3615,3 +3615,69 @@ chest-set-count = { $count ->
    *[other] { $count } outils
 }
 chest-place-hint = Cliquez sur une page pour placer { $name }
+
+# Français : superposition de révision visuelle et remplacement de pages du bureau.
+overlay-command = Superposer avec…
+overlay-keywords = comparer révisions plan diff rouge bleu alignement
+overlay-old = Ancien
+overlay-both = Les deux
+overlay-new = Nouveau
+overlay-adjust = Ajuster
+overlay-opacity-old = Opacité de l’ancien
+overlay-opacity-new = Opacité du nouveau
+overlay-offset-x = Décalage horizontal (pt)
+overlay-offset-y = Décalage vertical (pt)
+overlay-align-two = Aligner sur deux points
+overlay-align-first = Cliquez sur un point de référence sur l’ancien dessin
+overlay-align-second = Cliquez sur le point correspondant sur le nouveau dessin
+overlay-reset = Réinitialiser
+overlay-export = Exporter en PDF…
+overlay-export-done = Superposition enregistrée dans { $name }
+overlay-export-failed = Impossible d’exporter la superposition.
+overlay-open-failed = Impossible d’ouvrir le fichier de comparaison.
+overlay-pick-title = Choisir le fichier à superposer
+overlay-legend = Rouge : ancien ({ $old }), bleu : nouveau ({ $new }), neutre : inchangé
+overlay-toggle = Superposition
+overlay-side-by-side = Côte à côte
+
+slipsheet-command = Remplacer des pages…
+slipsheet-keywords = intercalaire feuille de révision mise à jour conserver balisages
+slipsheet-title = Remplacer les pages
+slipsheet-choose = Choisir le PDF révisé…
+slipsheet-change = Changer de fichier…
+slipsheet-match-label = Par libellé de page
+slipsheet-match-index = Par numéro de page
+slipsheet-col-current = Page actuelle
+slipsheet-col-replace = Remplacer par
+slipsheet-col-markups = Balisages
+slipsheet-keep-existing = Conserver l’existant
+slipsheet-size-differs = Format différent
+slipsheet-markups-kept = { $count ->
+    [one] { $count } conservé
+   *[other] { $count } conservés
+}
+slipsheet-markups-none = Aucun
+slipsheet-summary = { $markups ->
+    [one] { $matched } page sur { $total } correspond, { $markups } balisage conservé
+   *[other] { $matched } pages sur { $total } correspondent, { $markups } balisages conservés
+}
+slipsheet-append-unmatched = { $count ->
+    [one] Ajouter { $count } page non appariée à la fin
+   *[other] Ajouter { $count } pages non appariées à la fin
+}
+slipsheet-apply = { $count ->
+    [one] Remplacer { $count } page
+   *[other] Remplacer { $count } pages
+}
+slipsheet-no-match-hint = Choisissez une page à remplacer.
+slipsheet-done = { $count ->
+    [one] { $count } page remplacée
+   *[other] { $count } pages remplacées
+}
+slipsheet-failed = Impossible de remplacer les pages.
+slipsheet-empty-prompt = Choisissez un PDF révisé à comparer au document actuel tout en conservant ses balisages.
+slipsheet-unmatched-count = { $count ->
+    [one] { $count } page révisée n’a pas été appariée
+   *[other] { $count } pages révisées n’ont pas été appariées
+}
+slipsheet-page-n = Page { $n }

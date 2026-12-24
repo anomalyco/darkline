@@ -5250,3 +5250,69 @@ chest-set-count = { $count ->
    *[other] { $count } tools
 }
 chest-place-hint = Click a page to place { $name }
+
+# Desktop visual revision overlay and slip-sheet page replacement.
+overlay-command = Overlay with…
+overlay-keywords = compare revisions blueprint diff red blue alignment
+overlay-old = Old
+overlay-both = Both
+overlay-new = New
+overlay-adjust = Adjust
+overlay-opacity-old = Old opacity
+overlay-opacity-new = New opacity
+overlay-offset-x = Horizontal offset (pt)
+overlay-offset-y = Vertical offset (pt)
+overlay-align-two = Align with two points
+overlay-align-first = Click a reference point on the old drawing
+overlay-align-second = Click the matching point on the new drawing
+overlay-reset = Reset
+overlay-export = Export PDF…
+overlay-export-done = Saved overlay to { $name }
+overlay-export-failed = Couldn’t export the overlay.
+overlay-open-failed = Couldn’t open the comparison file.
+overlay-pick-title = Choose file to overlay
+overlay-legend = Red: old ({ $old }), blue: new ({ $new }), neutral: unchanged
+overlay-toggle = Overlay
+overlay-side-by-side = Side by side
+
+slipsheet-command = Replace pages…
+slipsheet-keywords = slip-sheet revision sheet update preserve markups
+slipsheet-title = Replace pages
+slipsheet-choose = Choose revised PDF…
+slipsheet-change = Change file…
+slipsheet-match-label = By page label
+slipsheet-match-index = By page number
+slipsheet-col-current = Current page
+slipsheet-col-replace = Replace with
+slipsheet-col-markups = Markups
+slipsheet-keep-existing = Keep existing
+slipsheet-size-differs = Size differs
+slipsheet-markups-kept = { $count ->
+    [one] { $count } kept
+   *[other] { $count } kept
+}
+slipsheet-markups-none = None
+slipsheet-summary = { $markups ->
+    [one] { $matched } of { $total } pages matched, { $markups } markup preserved
+   *[other] { $matched } of { $total } pages matched, { $markups } markups preserved
+}
+slipsheet-append-unmatched = { $count ->
+    [one] Add { $count } unmatched page at the end
+   *[other] Add { $count } unmatched pages at the end
+}
+slipsheet-apply = { $count ->
+    [one] Replace { $count } page
+   *[other] Replace { $count } pages
+}
+slipsheet-no-match-hint = Choose a page to replace.
+slipsheet-done = { $count ->
+    [one] Replaced { $count } page
+   *[other] Replaced { $count } pages
+}
+slipsheet-failed = Couldn’t replace the pages.
+slipsheet-empty-prompt = Choose a revised PDF to match against the current document while keeping its markups.
+slipsheet-unmatched-count = { $count ->
+    [one] { $count } revised page wasn’t matched
+   *[other] { $count } revised pages weren’t matched
+}
+slipsheet-page-n = Page { $n }

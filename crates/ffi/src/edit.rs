@@ -534,7 +534,7 @@ impl Session {
             // Areas alone are their pages'; an image redacted is redrawn wherever it shows, and terms
             // and hidden text are looked for on every page.
             Op::Redact { areas, images, terms, remove_hidden, .. } if images.is_empty() && terms.is_empty() && !remove_hidden => pages(areas.iter().map(|(p, _)| *p).collect()),
-            Op::Redact { .. } | Op::SetPages { .. } | Op::InsertImages { .. } | Op::InsertScans { .. } | Op::ReplaceImages(_) => every(),
+            Op::Redact { .. } | Op::SetPages { .. } | Op::SlipSheet { .. } | Op::InsertImages { .. } | Op::InsertScans { .. } | Op::ReplaceImages(_) => every(),
             // A layer's visibility changes every page that draws it, and an attachment's removal
             // whichever page held its icon.
             Op::AddLayer { .. } | Op::EditLayer { .. } | Op::DeleteLayer { .. } | Op::SetLayerOrder { .. } | Op::RemoveAttachment { .. } => every(),

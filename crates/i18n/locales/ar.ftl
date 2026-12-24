@@ -3874,3 +3874,94 @@ chest-set-count = { $count ->
 }
 chest-place-hint = انقر على صفحة لوضع { $name }
 
+
+# تراكب المراجعة البصرية على سطح المكتب واستبدال الصفحات بأوراق مدرجة.
+overlay-command = تراكب مع…
+overlay-keywords = مقارنة مراجعات مخطط فرق أحمر أزرق محاذاة
+overlay-old = القديم
+overlay-both = كليهما
+overlay-new = الجديد
+overlay-adjust = ضبط
+overlay-opacity-old = عتامة القديم
+overlay-opacity-new = عتامة الجديد
+overlay-offset-x = الإزاحة الأفقية (pt)
+overlay-offset-y = الإزاحة الرأسية (pt)
+overlay-align-two = محاذاة بنقطتين
+overlay-align-first = انقر على نقطة مرجعية في الرسم القديم
+overlay-align-second = انقر على النقطة المطابقة في الرسم الجديد
+overlay-reset = إعادة ضبط
+overlay-export = تصدير PDF…
+overlay-export-done = حُفظ التراكب في { $name }
+overlay-export-failed = تعذر تصدير التراكب.
+overlay-open-failed = تعذر فتح ملف المقارنة.
+overlay-pick-title = اختيار ملف للتراكب
+overlay-legend = أحمر: القديم ({ $old })، أزرق: الجديد ({ $new })، محايد: دون تغيير
+overlay-toggle = تراكب
+overlay-side-by-side = جنبًا إلى جنب
+
+slipsheet-command = استبدال الصفحات…
+slipsheet-keywords = استبدال ورقة منقّحة تحديث إبقاء العلامات
+slipsheet-title = استبدال الصفحات
+slipsheet-choose = اختيار ملف PDF منقّح…
+slipsheet-change = تغيير الملف…
+slipsheet-match-label = حسب تسمية الصفحة
+slipsheet-match-index = حسب رقم الصفحة
+slipsheet-col-current = الصفحة الحالية
+slipsheet-col-replace = استبدال بـ
+slipsheet-col-markups = العلامات
+slipsheet-keep-existing = الإبقاء على الحالية
+slipsheet-size-differs = الحجم يختلف
+slipsheet-markups-kept = { $count ->
+    [zero] لا شيء محفوظ
+    [one] حُفظت واحدة
+    [two] حُفظت اثنتان
+    [few] حُفظت { $count }
+    [many] حُفظ { $count }
+   *[other] حُفظ { $count }
+}
+slipsheet-markups-none = لا شيء
+slipsheet-summary = { $markups ->
+    [zero] تطابق { $matched } من { $total } صفحة، ولم تُحفظ أي علامة
+    [one] تطابق { $matched } من { $total } صفحة، وحُفظت علامة واحدة
+    [two] تطابق { $matched } من { $total } صفحة، وحُفظت علامتان
+    [few] تطابق { $matched } من { $total } صفحة، وحُفظت { $markups } علامات
+    [many] تطابق { $matched } من { $total } صفحة، وحُفظت { $markups } علامة
+   *[other] تطابق { $matched } من { $total } صفحة، وحُفظت { $markups } علامة
+}
+slipsheet-append-unmatched = { $count ->
+    [zero] أضف { $count } صفحة غير مطابقة في النهاية
+    [one] أضف صفحة واحدة غير مطابقة في النهاية
+    [two] أضف صفحتين غير مطابقتين في النهاية
+    [few] أضف { $count } صفحات غير مطابقة في النهاية
+    [many] أضف { $count } صفحة غير مطابقة في النهاية
+   *[other] أضف { $count } صفحة غير مطابقة في النهاية
+}
+slipsheet-apply = { $count ->
+    [zero] استبدال { $count } صفحة
+    [one] استبدال صفحة واحدة
+    [two] استبدال صفحتين
+    [few] استبدال { $count } صفحات
+    [many] استبدال { $count } صفحة
+   *[other] استبدال { $count } صفحة
+}
+slipsheet-no-match-hint = اختر صفحة لاستبدالها.
+slipsheet-done = { $count ->
+    [zero] لم تُستبدل أي صفحة
+    [one] استُبدلت صفحة واحدة
+    [two] استُبدلت صفحتان
+    [few] استُبدلت { $count } صفحات
+    [many] استُبدلت { $count } صفحة
+   *[other] استُبدلت { $count } صفحة
+}
+slipsheet-failed = تعذر استبدال الصفحات.
+slipsheet-empty-prompt = اختر ملف PDF منقّحًا لمطابقته بالمستند الحالي مع الإبقاء على علاماته.
+slipsheet-unmatched-count = { $count ->
+    [zero] لم تتم مطابقة أي صفحة منقّحة
+    [one] لم تتم مطابقة صفحة منقّحة واحدة
+    [two] لم تتم مطابقة صفحتين منقّحتين
+    [few] لم تتم مطابقة { $count } صفحات منقّحة
+    [many] لم تتم مطابقة { $count } صفحة منقّحة
+   *[other] لم تتم مطابقة { $count } صفحة منقّحة
+}
+slipsheet-page-n = صفحة { $n }
+

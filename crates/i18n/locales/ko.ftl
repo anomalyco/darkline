@@ -3296,3 +3296,63 @@ chest-set-count = { $count ->
     *[other] 도구 { $count }개
 }
 chest-place-hint = 페이지를 클릭하여 { $name } 배치
+
+# 데스크톱 시각적 수정 오버레이 및 교체 시트 페이지 바꾸기.
+overlay-command = 오버레이…
+overlay-keywords = 비교 수정 블루프린트 차이 빨강 파랑 정렬
+overlay-old = 이전
+overlay-both = 둘 다
+overlay-new = 새 항목
+overlay-adjust = 조정
+overlay-opacity-old = 이전 불투명도
+overlay-opacity-new = 새 불투명도
+overlay-offset-x = 가로 오프셋(pt)
+overlay-offset-y = 세로 오프셋(pt)
+overlay-align-two = 두 점으로 정렬
+overlay-align-first = 이전 도면에서 기준점 클릭
+overlay-align-second = 새 도면에서 일치하는 점 클릭
+overlay-reset = 초기화
+overlay-export = PDF 내보내기…
+overlay-export-done = 오버레이를 { $name }에 저장함
+overlay-export-failed = 오버레이를 내보낼 수 없습니다.
+overlay-open-failed = 비교 파일을 열 수 없습니다.
+overlay-pick-title = 오버레이할 파일 선택
+overlay-legend = 빨강: 이전({ $old }), 파랑: 새 항목({ $new }), 중립: 변경 없음
+overlay-toggle = 오버레이
+overlay-side-by-side = 나란히 보기
+
+slipsheet-command = 페이지 교체…
+slipsheet-keywords = 교체 시트 수정 도면 업데이트 마크업 보존
+slipsheet-title = 페이지 교체
+slipsheet-choose = 수정된 PDF 선택…
+slipsheet-change = 파일 변경…
+slipsheet-match-label = 페이지 레이블 기준
+slipsheet-match-index = 페이지 번호 기준
+slipsheet-col-current = 현재 페이지
+slipsheet-col-replace = 교체할 페이지
+slipsheet-col-markups = 마크업
+slipsheet-keep-existing = 기존 유지
+slipsheet-size-differs = 크기 다름
+slipsheet-markups-kept = { $count ->
+    *[other] { $count }개 유지됨
+}
+slipsheet-markups-none = 없음
+slipsheet-summary = { $markups ->
+    *[other] { $total }페이지 중 { $matched }페이지 일치, 마크업 { $markups }개 보존
+}
+slipsheet-append-unmatched = { $count ->
+    *[other] 일치하지 않는 페이지 { $count }개를 끝에 추가
+}
+slipsheet-apply = { $count ->
+    *[other] 페이지 { $count }개 교체
+}
+slipsheet-no-match-hint = 교체할 페이지를 선택하십시오.
+slipsheet-done = { $count ->
+    *[other] 페이지 { $count }개 교체됨
+}
+slipsheet-failed = 페이지를 교체할 수 없습니다.
+slipsheet-empty-prompt = 마크업을 유지하면서 현재 문서와 대조할 수정된 PDF를 선택하십시오.
+slipsheet-unmatched-count = { $count ->
+    *[other] 수정된 페이지 { $count }개가 일치하지 않음
+}
+slipsheet-page-n = { $n }페이지

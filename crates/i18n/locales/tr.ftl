@@ -3495,3 +3495,70 @@ chest-set-count = { $count ->
    *[other] { $count } araç
 }
 chest-place-hint = { $name } yerleştirmek için bir sayfaya tıklayın
+
+# Masaüstü görsel revizyon katmanı ve sayfa değiştirme.
+
+overlay-command = Üst üste bindir…
+overlay-keywords = karşılaştır revizyon plan fark kırmızı mavi hizalama
+overlay-old = Eski
+overlay-both = İkisi
+overlay-new = Yeni
+overlay-adjust = Ayarla
+overlay-opacity-old = Eski opaklık
+overlay-opacity-new = Yeni opaklık
+overlay-offset-x = Yatay kayma (pt)
+overlay-offset-y = Dikey kayma (pt)
+overlay-align-two = İki noktayla hizala
+overlay-align-first = Eski çizimde bir referans noktasına tıklayın
+overlay-align-second = Yeni çizimde eşleşen noktaya tıklayın
+overlay-reset = Sıfırla
+overlay-export = PDF dışa aktar…
+overlay-export-done = Üst üste bindirme { $name } konumuna kaydedildi
+overlay-export-failed = Üst üste bindirme dışa aktarılamadı.
+overlay-open-failed = Karşılaştırma dosyası açılamadı.
+overlay-pick-title = Üst üste bindirilecek dosyayı seçin
+overlay-legend = Kırmızı: eski ({ $old }), mavi: yeni ({ $new }), nötr: değişmemiş
+overlay-toggle = Üst üste bindirme
+overlay-side-by-side = Yan yana
+
+slipsheet-command = Sayfaları değiştir…
+slipsheet-keywords = ek sayfa revizyon sayfası güncelle koru işaretlemeler
+slipsheet-title = Sayfaları değiştir
+slipsheet-choose = Revize PDF’i seç…
+slipsheet-change = Dosyayı değiştir…
+slipsheet-match-label = Sayfa etiketine göre
+slipsheet-match-index = Sayfa numarasına göre
+slipsheet-col-current = Geçerli sayfa
+slipsheet-col-replace = Şununla değiştir
+slipsheet-col-markups = İşaretlemeler
+slipsheet-keep-existing = Mevcut olanı koru
+slipsheet-size-differs = Boyut farklı
+slipsheet-markups-kept = { $count ->
+    [one] { $count } korundu
+   *[other] { $count } korundu
+}
+slipsheet-markups-none = Yok
+slipsheet-summary = { $markups ->
+    [one] { $total } sayfanın { $matched } tanesi eşleşti, { $markups } işaretleme korundu
+   *[other] { $total } sayfanın { $matched } tanesi eşleşti, { $markups } işaretleme korundu
+}
+slipsheet-append-unmatched = { $count ->
+    [one] Sonda { $count } eşleşmeyen sayfa ekle
+   *[other] Sonda { $count } eşleşmeyen sayfa ekle
+}
+slipsheet-apply = { $count ->
+    [one] { $count } sayfayı değiştir
+   *[other] { $count } sayfayı değiştir
+}
+slipsheet-no-match-hint = Değiştirilecek bir sayfa seçin.
+slipsheet-done = { $count ->
+    [one] { $count } sayfa değiştirildi
+   *[other] { $count } sayfa değiştirildi
+}
+slipsheet-failed = Sayfalar değiştirilemedi.
+slipsheet-empty-prompt = İşaretlemelerini koruyarak geçerli belgeyle eşleştirmek için revize bir PDF seçin.
+slipsheet-unmatched-count = { $count ->
+    [one] { $count } revize sayfa eşleşmedi
+   *[other] { $count } revize sayfa eşleşmedi
+}
+slipsheet-page-n = Sayfa { $n }

@@ -13,6 +13,7 @@ mod links_ocg;
 mod markup_summary;
 mod measure;
 mod media;
+mod overlay_slipsheet;
 mod page_images_hit;
 mod print;
 mod redact;

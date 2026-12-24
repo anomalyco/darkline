@@ -26,6 +26,7 @@ pub mod redact;
 pub(crate) mod reload;
 pub mod replace;
 pub mod sign;
+pub mod slipsheet;
 pub mod split_merge;
 pub mod stamping;
 pub mod stamps;
@@ -248,6 +249,8 @@ pub struct Edit {
     pub fl: flatten::State,
     /// Split PDF, merge PDFs and related page operations.
     pub sm: split_merge::State,
+    /// Slip-sheeting: replace pages from a revised PDF while keeping their markups.
+    pub ss: slipsheet::State,
     /// Watermarks.
     pub wm: watermarks::State,
     /// PDF/A conversion.
@@ -295,6 +298,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | markups_list::poll(s)
         | measure::poll(s)
         | tool_chest::poll(s)
+        | slipsheet::poll(s)
 }
 
 /// A document dialog owns the keyboard.
@@ -303,7 +307,7 @@ pub fn dialog_open(s: &App) -> bool {
         return true;
     }
     let e = &s.edit;
-    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open || tool_chest::dialog_open(s)
+    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open || tool_chest::dialog_open(s) || slipsheet::dialog_open(s)
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -318,6 +322,7 @@ pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
     greyscale::layers(s, k, layer);
     accessibility::layers(s, k, layer);
     tool_chest::dialog(s, k, layer);
+    slipsheet::dialog(s, k, layer);
 }
 
 // ---- The sidebar ----

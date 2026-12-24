@@ -898,7 +898,20 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
 
     let m = o.metadata_from.min(d.sources.len() - 1);
 
-    // Page labels: each kept page's own label, the runs of pages kept together kept so.
+    // Page labels: when slip-sheeting kept the base set's numbering, preserve source 0's tree;
+    // otherwise take each kept page's own label, keeping runs together.
+    if d.st.labels_set {
+        if let Some(tree) = cats[m].get(b"PageLabels") {
+            let copied: Vec<(i64, Obj)> = crate::pdf::trees::read_number_tree_obj(d, tree)
+                .into_iter()
+                .map(|(k, v)| (k, d.resolve(&v)))
+                .collect();
+            if !copied.is_empty() {
+                let root = crate::pdf::trees::build_number_tree(copied, &mut |o| c.add(o));
+                catalog.set("PageLabels", root);
+            }
+        }
+    } else {
     let per_source: Vec<Vec<LabelRange>> = cats.iter().map(|cat| label_ranges(d, cat)).collect();
     let mut label_entries: Vec<(i64, Obj)> = Vec::new();
     let mut current: Option<LabelGroup> = None;
@@ -925,6 +938,7 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     if !label_entries.is_empty() {
         let root = crate::pdf::trees::build_number_tree(label_entries, &mut |o| c.add(o));
         catalog.set("PageLabels", root);
+    }
     }
 
     // The open action, its page remapped (or dropped when that page isn't kept).

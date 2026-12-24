@@ -3517,3 +3517,69 @@ chest-set-count = { $count ->
    *[other] { $count } Werkzeuge
 }
 chest-place-hint = Auf eine Seite klicken, um { $name } zu platzieren
+
+# Visuelle Revisionsüberlagerung und Seitenersetzung per Deckblatt (Slip-Sheet).
+overlay-command = Überlagern mit …
+overlay-keywords = Vergleichen Revisionen Bauplan Differenz rot blau Ausrichtung
+overlay-old = Alt
+overlay-both = Beide
+overlay-new = Neu
+overlay-adjust = Anpassen
+overlay-opacity-old = Deckkraft alt
+overlay-opacity-new = Deckkraft neu
+overlay-offset-x = Horizontaler Versatz (pt)
+overlay-offset-y = Vertikaler Versatz (pt)
+overlay-align-two = Mit zwei Punkten ausrichten
+overlay-align-first = Referenzpunkt auf der alten Zeichnung anklicken
+overlay-align-second = Passenden Punkt auf der neuen Zeichnung anklicken
+overlay-reset = Zurücksetzen
+overlay-export = PDF exportieren …
+overlay-export-done = Überlagerung in { $name } gespeichert
+overlay-export-failed = Überlagerung konnte nicht exportiert werden.
+overlay-open-failed = Vergleichsdatei konnte nicht geöffnet werden.
+overlay-pick-title = Datei zum Überlagern auswählen
+overlay-legend = Rot: alt ({ $old }), Blau: neu ({ $new }), neutral: unverändert
+overlay-toggle = Überlagerung
+overlay-side-by-side = Nebeneinander
+
+slipsheet-command = Seiten ersetzen …
+slipsheet-keywords = Deckblatt Revision Blatt Aktualisierung Markierungen beibehalten
+slipsheet-title = Seiten ersetzen
+slipsheet-choose = Überarbeitete PDF auswählen …
+slipsheet-change = Datei ändern …
+slipsheet-match-label = Über Seitenbeschriftung
+slipsheet-match-index = Über Seitennummer
+slipsheet-col-current = Aktuelle Seite
+slipsheet-col-replace = Ersetzen durch
+slipsheet-col-markups = Markierungen
+slipsheet-keep-existing = Vorhandene behalten
+slipsheet-size-differs = Größe weicht ab
+slipsheet-markups-kept = { $count ->
+    [one] { $count } behalten
+   *[other] { $count } behalten
+}
+slipsheet-markups-none = Keine
+slipsheet-summary = { $markups ->
+    [one] { $matched } von { $total } Seiten zugeordnet, { $markups } Markierung beibehalten
+   *[other] { $matched } von { $total } Seiten zugeordnet, { $markups } Markierungen beibehalten
+}
+slipsheet-append-unmatched = { $count ->
+    [one] { $count } nicht zugeordnete Seite am Ende hinzufügen
+   *[other] { $count } nicht zugeordnete Seiten am Ende hinzufügen
+}
+slipsheet-apply = { $count ->
+    [one] { $count } Seite ersetzen
+   *[other] { $count } Seiten ersetzen
+}
+slipsheet-no-match-hint = Eine Seite zum Ersetzen auswählen.
+slipsheet-done = { $count ->
+    [one] { $count } Seite ersetzt
+   *[other] { $count } Seiten ersetzt
+}
+slipsheet-failed = Seiten konnten nicht ersetzt werden.
+slipsheet-empty-prompt = Überarbeitete PDF auswählen, die mit dem aktuellen Dokument abgeglichen wird, wobei dessen Markierungen beibehalten werden.
+slipsheet-unmatched-count = { $count ->
+    [one] { $count } überarbeitete Seite wurde nicht zugeordnet
+   *[other] { $count } überarbeitete Seiten wurden nicht zugeordnet
+}
+slipsheet-page-n = Seite { $n }

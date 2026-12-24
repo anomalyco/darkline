@@ -271,6 +271,8 @@ pub struct App {
     pub split: Option<crate::split::Split>,
     /// A comparison of the split's two documents (compare.rs).
     pub compare: Option<crate::compare::Compare>,
+    /// Visual overlay of two revisions (overlay.rs).
+    pub overlay: crate::overlay::State,
     pub canvas: [f32; 2],
     pub canvas_at: [f32; 2],
     /// A tab dragged off the strip over the canvas's left (0) or right (1) third, and the tab
@@ -542,6 +544,7 @@ pub fn init_with(headless: bool) -> App {
         panning: None,
         split: None,
         compare: None,
+        overlay: Default::default(),
         canvas: [0.0, 0.0],
         canvas_at: [0.0, 0.0],
         split_drop: None,
@@ -915,6 +918,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // The other pane of a split, the same.
     changed |= crate::split::poll(s, tx);
     changed |= crate::compare::poll(s, tx);
+    changed |= crate::overlay::poll(s);
     crate::edit::bookmarks::reveal_active(s, tx);
     if s.landed.swap(false, Ordering::AcqRel) {
         changed |= tiles::sync(s);
@@ -1020,6 +1024,7 @@ impl App {
             && !self.ocr.busy()
             && self.gpu.as_ref().is_none_or(|g| g.idle())
             && self.tabs.iter().all(|t| t.scene3d.is_idle())
+            && !crate::overlay::busy(self)
             && !self.landed.load(Ordering::Acquire)
     }
 
@@ -1504,8 +1509,10 @@ impl App {
         }
         // In the split: it ends, and the tab of the other pane stays active.
         let in_split = self.split.is_some();
-        let keep = crate::split::closing(self, self.tabs[i].id);
+        let closed_id = self.tabs[i].id;
+        let keep = crate::split::closing(self, closed_id);
         let mut tab = self.tabs.remove(i);
+        crate::edit::slipsheet::on_tab_closed(self, closed_id);
         tab.search.stop();
         if tab.edit.untitled {
             crate::edit::image_pages::forget(&tab.path);
@@ -1845,6 +1852,10 @@ impl App {
     }
 
     pub fn zoom_step(&mut self, up: bool) {
+        if self.overlay.active {
+            crate::overlay::zoom_step(self, up);
+            return;
+        }
         // Reading mode: ⌘+ and ⌘− set the text's size.
         if crate::reading::active(self) {
             if up { crate::reading::bigger(self) } else { crate::reading::smaller(self) }
@@ -1960,6 +1971,10 @@ impl App {
 
     pub fn go_to_page(&mut self, page: usize, top: Option<f32>) {
         self.goto_open = false;
+        if self.overlay.active {
+            crate::overlay::set_page(self, page);
+            return;
+        }
         let (viewport, scale) = (self.viewport, self.scale);
         if let Some(tab) = self.tab_mut() {
             tab.view.go_to(page, top, viewport, scale);

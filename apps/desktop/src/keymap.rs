@@ -259,6 +259,7 @@ impl Layer {
                     || crate::edit::stamps::format_open(s)
                     || crate::scan::popover_open(s)
                     || crate::scene3d::popover_open(s)
+                    || crate::overlay::popover_open(s)
             }
             Palette => s.palette.open,
             ImageViewer => s.viewer.open.is_some(),
@@ -386,6 +387,8 @@ impl Layer {
             Media if crate::media::escape(s, tx) => {}
             // With nothing else to close, Esc stops the agent at work (as ⌘. does).
             Global if crate::agents::working(s) => crate::agents::stop(s),
+            // The revision overlay closes back to the pages (its adjust popover closes first).
+            Document if crate::overlay::active(s) => crate::overlay::close(s),
             // Several outline rows picked: back to the one highlighted, as file managers do.
             Outline if crate::outline::unpick(s) => {}
             Recording | ShortcutList | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,

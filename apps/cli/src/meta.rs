@@ -90,6 +90,8 @@ pub const META: &[CmdMeta] = &[
     m("sign", "transform", true, false, &["write", "certificates", "pkcs11-tokens"]),
     m("annotate", "transform", true, false, &["write"]),
     m("takeoff", "inspect", true, false, &["takeoff"]),
+    m("overlay", "transform", true, false, &["overlay"]),
+    m("slipsheet", "transform", true, false, &["slipsheet"]),
     m("scale", "transform", true, false, &["scale"]),
     m("measure", "transform", true, false, &["write"]),
     m("images-to-pdf", "transform", true, false, &["write"]),
@@ -195,6 +197,8 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
         "scan-status" => schema_for!(cmd::scan::StatusDoc),
         "update" => schema_for!(cmd::update::UpdateDoc),
         "takeoff" => schema_for!(cmd::takeoff::TakeoffDoc),
+        "overlay" => schema_for!(cmd::overlay::OverlayDoc),
+        "slipsheet" => schema_for!(cmd::overlay::SlipsheetDoc),
         "scale" => schema_for!(cmd::takeoff::ScaleDoc),
         _ => return None,
     })
@@ -203,7 +207,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "update", "error", "takeoff", "scale",
+    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "update", "error", "takeoff", "scale", "overlay", "slipsheet",
 ];
 
 /// `reader.error/1`, on stderr.

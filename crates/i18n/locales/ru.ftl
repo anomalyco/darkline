@@ -3711,3 +3711,81 @@ chest-set-count = { $count ->
    *[other] { $count } инструмента
 }
 chest-place-hint = Нажмите на страницу, чтобы разместить { $name }
+
+# Наложение ревизий и замена страниц.
+overlay-command = Наложить…
+overlay-keywords = сравнить ревизии чертёж различия красный синий выравнивание
+overlay-old = Старый
+overlay-both = Оба
+overlay-new = Новый
+overlay-adjust = Настроить
+overlay-opacity-old = Непрозрачность старого
+overlay-opacity-new = Непрозрачность нового
+overlay-offset-x = Горизонтальное смещение (пт)
+overlay-offset-y = Вертикальное смещение (пт)
+overlay-align-two = Выровнять по двум точкам
+overlay-align-first = Укажите опорную точку на старом чертеже
+overlay-align-second = Укажите совпадающую точку на новом чертеже
+overlay-reset = Сбросить
+overlay-export = Экспортировать PDF…
+overlay-export-done = Наложение сохранено в { $name }
+overlay-export-failed = Не удалось экспортировать наложение.
+overlay-open-failed = Не удалось открыть файл сравнения.
+overlay-pick-title = Выберите файл для наложения
+overlay-legend = Красный: старый ({ $old }), синий: новый ({ $new }), нейтральный: без изменений
+overlay-toggle = Наложение
+overlay-side-by-side = Рядом
+
+slipsheet-command = Заменить страницы…
+slipsheet-keywords = замена листов ревизия обновление листа сохранить разметку
+slipsheet-title = Заменить страницы
+slipsheet-choose = Выбрать исправленный PDF…
+slipsheet-change = Сменить файл…
+slipsheet-match-label = По метке страницы
+slipsheet-match-index = По номеру страницы
+slipsheet-col-current = Текущая страница
+slipsheet-col-replace = Заменить на
+slipsheet-col-markups = Разметка
+slipsheet-keep-existing = Оставить существующие
+slipsheet-size-differs = Размер отличается
+slipsheet-markups-kept = { $count ->
+    [one] Сохранено: { $count }
+    [few] Сохранено: { $count }
+    [many] Сохранено: { $count }
+   *[other] Сохранено: { $count }
+}
+slipsheet-markups-none = Нет
+slipsheet-summary = { $markups ->
+    [one] Совпало страниц: { $matched } из { $total }, сохранена { $markups } разметка
+    [few] Совпало страниц: { $matched } из { $total }, сохранены { $markups } разметки
+    [many] Совпало страниц: { $matched } из { $total }, сохранено { $markups } разметок
+   *[other] Совпало страниц: { $matched } из { $total }, сохранено { $markups } разметки
+}
+slipsheet-append-unmatched = { $count ->
+    [one] Добавить { $count } несопоставленную страницу в конец
+    [few] Добавить { $count } несопоставленные страницы в конец
+    [many] Добавить { $count } несопоставленных страниц в конец
+   *[other] Добавить { $count } несопоставленной страницы в конец
+}
+slipsheet-apply = { $count ->
+    [one] Заменить { $count } страницу
+    [few] Заменить { $count } страницы
+    [many] Заменить { $count } страниц
+   *[other] Заменить { $count } страницы
+}
+slipsheet-no-match-hint = Выберите страницу для замены.
+slipsheet-done = { $count ->
+    [one] Заменена { $count } страница
+    [few] Заменены { $count } страницы
+    [many] Заменено { $count } страниц
+   *[other] Заменено { $count } страницы
+}
+slipsheet-failed = Не удалось заменить страницы.
+slipsheet-empty-prompt = Выберите исправленный PDF, чтобы сопоставить его с текущим документом, сохранив разметку.
+slipsheet-unmatched-count = { $count ->
+    [one] { $count } исправленная страница не сопоставлена
+    [few] { $count } исправленные страницы не сопоставлены
+    [many] { $count } исправленных страниц не сопоставлено
+   *[other] { $count } исправленной страницы не сопоставлено
+}
+slipsheet-page-n = Страница { $n }

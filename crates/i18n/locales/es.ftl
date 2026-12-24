@@ -3527,3 +3527,70 @@ chest-set-count = { $count ->
    *[other] { $count } herramientas
 }
 chest-place-hint = Haz clic en una página para colocar { $name }
+
+# Superposición visual de revisiones y reemplazo de páginas.
+
+overlay-command = Superponer con…
+overlay-keywords = comparar revisiones plano diferencias rojo azul alineación
+overlay-old = Antiguo
+overlay-both = Ambos
+overlay-new = Nuevo
+overlay-adjust = Ajustar
+overlay-opacity-old = Opacidad del antiguo
+overlay-opacity-new = Opacidad del nuevo
+overlay-offset-x = Desplazamiento horizontal (pt)
+overlay-offset-y = Desplazamiento vertical (pt)
+overlay-align-two = Alinear con dos puntos
+overlay-align-first = Haz clic en un punto de referencia del plano antiguo
+overlay-align-second = Haz clic en el punto correspondiente del plano nuevo
+overlay-reset = Restablecer
+overlay-export = Exportar PDF…
+overlay-export-done = Superposición guardada en { $name }
+overlay-export-failed = No se pudo exportar la superposición.
+overlay-open-failed = No se pudo abrir el archivo de comparación.
+overlay-pick-title = Elegir archivo para superponer
+overlay-legend = Rojo: antiguo ({ $old }), azul: nuevo ({ $new }), neutro: sin cambios
+overlay-toggle = Superponer
+overlay-side-by-side = Lado a lado
+
+slipsheet-command = Reemplazar páginas…
+slipsheet-keywords = hoja de reemplazo revisión actualización conservar marcas
+slipsheet-title = Reemplazar páginas
+slipsheet-choose = Elegir PDF revisado…
+slipsheet-change = Cambiar archivo…
+slipsheet-match-label = Por etiqueta de página
+slipsheet-match-index = Por número de página
+slipsheet-col-current = Página actual
+slipsheet-col-replace = Reemplazar por
+slipsheet-col-markups = Marcas
+slipsheet-keep-existing = Conservar las existentes
+slipsheet-size-differs = El tamaño difiere
+slipsheet-markups-kept = { $count ->
+    [one] { $count } conservada
+   *[other] { $count } conservadas
+}
+slipsheet-markups-none = Ninguna
+slipsheet-summary = { $markups ->
+    [one] { $matched } de { $total } páginas coincidentes, { $markups } marca conservada
+   *[other] { $matched } de { $total } páginas coincidentes, { $markups } marcas conservadas
+}
+slipsheet-append-unmatched = { $count ->
+    [one] Añadir { $count } página sin coincidencia al final
+   *[other] Añadir { $count } páginas sin coincidencia al final
+}
+slipsheet-apply = { $count ->
+    [one] Reemplazar { $count } página
+   *[other] Reemplazar { $count } páginas
+}
+slipsheet-no-match-hint = Elige una página para reemplazar.
+slipsheet-done = { $count ->
+    [one] Se reemplazó { $count } página
+   *[other] Se reemplazaron { $count } páginas
+}
+slipsheet-failed = No se pudieron reemplazar las páginas.
+slipsheet-empty-prompt = Elige un PDF revisado para compararlo con el documento actual y conservar sus marcas.
+slipsheet-unmatched-count = { $count ->
+    [one] No coincidió { $count } página revisada
+   *[other] No coincidieron { $count } páginas revisadas
+}
+slipsheet-page-n = Página { $n }

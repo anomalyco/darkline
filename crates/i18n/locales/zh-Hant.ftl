@@ -3297,3 +3297,64 @@ chest-set-count = { $count ->
    *[other] { $count } 個工具
 }
 chest-place-hint = 按一下頁面以放置 { $name }
+
+# 桌面視覺修訂疊加與換頁取代。
+
+overlay-command = 疊加比對…
+overlay-keywords = 比較 修訂 藍圖 差異 紅色 藍色 對齊
+overlay-old = 舊版
+overlay-both = 兩者
+overlay-new = 新版
+overlay-adjust = 調整
+overlay-opacity-old = 舊版不透明度
+overlay-opacity-new = 新版不透明度
+overlay-offset-x = 水平位移（pt）
+overlay-offset-y = 垂直位移（pt）
+overlay-align-two = 以兩個點對齊
+overlay-align-first = 在舊圖上按一下參考點
+overlay-align-second = 在新圖上按一下對應點
+overlay-reset = 重設
+overlay-export = 匯出 PDF…
+overlay-export-done = 已將疊加結果儲存至 { $name }
+overlay-export-failed = 無法匯出疊加結果。
+overlay-open-failed = 無法打開比較檔案。
+overlay-pick-title = 選擇要疊加的檔案
+overlay-legend = 紅色：舊版（{ $old }），藍色：新版（{ $new }），中性色：未變更
+overlay-toggle = 疊加
+overlay-side-by-side = 並排
+
+slipsheet-command = 取代頁面…
+slipsheet-keywords = 換頁 修訂 頁面 更新 保留 標示
+slipsheet-title = 取代頁面
+slipsheet-choose = 選擇修訂版 PDF…
+slipsheet-change = 變更檔案…
+slipsheet-match-label = 依頁面標籤
+slipsheet-match-index = 依頁碼
+slipsheet-col-current = 目前頁面
+slipsheet-col-replace = 取代為
+slipsheet-col-markups = 標示
+slipsheet-keep-existing = 保留現有項目
+slipsheet-size-differs = 大小不同
+slipsheet-markups-kept = { $count ->
+   *[other] 已保留 { $count } 項
+}
+slipsheet-markups-none = 無
+slipsheet-summary = { $markups ->
+   *[other] { $total } 頁中符合 { $matched } 頁，已保留 { $markups } 項標示
+}
+slipsheet-append-unmatched = { $count ->
+   *[other] 在結尾新增 { $count } 個未符合的頁面
+}
+slipsheet-apply = { $count ->
+   *[other] 取代 { $count } 頁
+}
+slipsheet-no-match-hint = 選擇要取代的頁面。
+slipsheet-done = { $count ->
+   *[other] 已取代 { $count } 頁
+}
+slipsheet-failed = 無法取代頁面。
+slipsheet-empty-prompt = 選擇修訂版 PDF，與目前文件比對並保留其標示。
+slipsheet-unmatched-count = { $count ->
+   *[other] 有 { $count } 個修訂頁面未符合
+}
+slipsheet-page-n = 第 { $n } 頁

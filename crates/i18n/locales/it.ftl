@@ -3568,3 +3568,69 @@ chest-set-count = { $count ->
    *[other] { $count } strumenti
 }
 chest-place-hint = Fai clic su una pagina per posizionare { $name }
+
+# Sovrapposizione visiva delle revisioni e sostituzione pagine con fogli revisionati.
+overlay-command = Sovrapponi con…
+overlay-keywords = confronta revisioni progetto differenze rosso blu allineamento
+overlay-old = Vecchio
+overlay-both = Entrambi
+overlay-new = Nuovo
+overlay-adjust = Regola
+overlay-opacity-old = Opacità vecchio
+overlay-opacity-new = Opacità nuovo
+overlay-offset-x = Offset orizzontale (pt)
+overlay-offset-y = Offset verticale (pt)
+overlay-align-two = Allinea con due punti
+overlay-align-first = Fai clic su un punto di riferimento nel disegno vecchio
+overlay-align-second = Fai clic sul punto corrispondente nel disegno nuovo
+overlay-reset = Reimposta
+overlay-export = Esporta PDF…
+overlay-export-done = Sovrapposizione salvata in { $name }
+overlay-export-failed = Impossibile esportare la sovrapposizione.
+overlay-open-failed = Impossibile aprire il file di confronto.
+overlay-pick-title = Scegli il file da sovrapporre
+overlay-legend = Rosso: vecchio ({ $old }), blu: nuovo ({ $new }), neutro: invariato
+overlay-toggle = Sovrapposizione
+overlay-side-by-side = Affiancati
+
+slipsheet-command = Sostituisci pagine…
+slipsheet-keywords = foglio di sostituzione revisione aggiornamento conserva annotazioni
+slipsheet-title = Sostituisci pagine
+slipsheet-choose = Scegli PDF revisionato…
+slipsheet-change = Cambia file…
+slipsheet-match-label = Per etichetta pagina
+slipsheet-match-index = Per numero di pagina
+slipsheet-col-current = Pagina corrente
+slipsheet-col-replace = Sostituisci con
+slipsheet-col-markups = Annotazioni
+slipsheet-keep-existing = Mantieni esistenti
+slipsheet-size-differs = Dimensioni diverse
+slipsheet-markups-kept = { $count ->
+    [one] { $count } conservata
+   *[other] { $count } conservate
+}
+slipsheet-markups-none = Nessuna
+slipsheet-summary = { $markups ->
+    [one] { $matched } di { $total } pagine abbinate, { $markups } annotazione conservata
+   *[other] { $matched } di { $total } pagine abbinate, { $markups } annotazioni conservate
+}
+slipsheet-append-unmatched = { $count ->
+    [one] Aggiungi { $count } pagina non abbinata alla fine
+   *[other] Aggiungi { $count } pagine non abbinate alla fine
+}
+slipsheet-apply = { $count ->
+    [one] Sostituisci { $count } pagina
+   *[other] Sostituisci { $count } pagine
+}
+slipsheet-no-match-hint = Scegli una pagina da sostituire.
+slipsheet-done = { $count ->
+    [one] Sostituita { $count } pagina
+   *[other] Sostituite { $count } pagine
+}
+slipsheet-failed = Impossibile sostituire le pagine.
+slipsheet-empty-prompt = Scegli un PDF revisionato da confrontare con il documento corrente mantenendone le annotazioni.
+slipsheet-unmatched-count = { $count ->
+    [one] { $count } pagina revisionata non è stata abbinata
+   *[other] { $count } pagine revisionate non sono state abbinate
+}
+slipsheet-page-n = Pagina { $n }

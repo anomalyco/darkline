@@ -44,6 +44,8 @@ pub struct State {
     pub removes_data: Vec<String>,
     /// The outline was replaced (`Op::SetOutline`): source 0's is the document's whole outline.
     pub outline_set: bool,
+    /// Page labels were fixed (`Op::SlipSheet`): keep the catalog's existing `/PageLabels` tree.
+    pub labels_set: bool,
     /// Rewrite by default so replaced page text is no longer recoverable.
     pub text_changed: bool,
     /// Likewise for replaced or removed images.

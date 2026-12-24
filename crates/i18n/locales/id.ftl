@@ -3295,3 +3295,63 @@ chest-set-count = { $count ->
    *[other] { $count } peralatan
 }
 chest-place-hint = Klik halaman untuk menempatkan { $name }
+
+# Hamparan revisi visual desktop dan penggantian halaman lembar sisipan.
+overlay-command = Tumpang tindih dengan…
+overlay-keywords = bandingkan revisi cetak biru selisih merah biru perataan
+overlay-old = Lama
+overlay-both = Keduanya
+overlay-new = Baru
+overlay-adjust = Sesuaikan
+overlay-opacity-old = Opasitas lama
+overlay-opacity-new = Opasitas baru
+overlay-offset-x = Offset horizontal (pt)
+overlay-offset-y = Offset vertikal (pt)
+overlay-align-two = Sejajarkan dengan dua titik
+overlay-align-first = Klik titik acuan pada gambar lama
+overlay-align-second = Klik titik yang cocok pada gambar baru
+overlay-reset = Atur ulang
+overlay-export = Ekspor PDF…
+overlay-export-done = Tumpang tindih disimpan ke { $name }
+overlay-export-failed = Tidak dapat mengekspor tumpang tindih.
+overlay-open-failed = Tidak dapat membuka file perbandingan.
+overlay-pick-title = Pilih file untuk tumpang tindih
+overlay-legend = Merah: lama ({ $old }), biru: baru ({ $new }), netral: tidak berubah
+overlay-toggle = Tumpang tindih
+overlay-side-by-side = Berdampingan
+
+slipsheet-command = Ganti halaman…
+slipsheet-keywords = lembar sisipan revisi perbarui pertahankan markup
+slipsheet-title = Ganti halaman
+slipsheet-choose = Pilih PDF revisi…
+slipsheet-change = Ubah file…
+slipsheet-match-label = Berdasarkan label halaman
+slipsheet-match-index = Berdasarkan nomor halaman
+slipsheet-col-current = Halaman saat ini
+slipsheet-col-replace = Ganti dengan
+slipsheet-col-markups = Markup
+slipsheet-keep-existing = Pertahankan yang ada
+slipsheet-size-differs = Ukuran berbeda
+slipsheet-markups-kept = { $count ->
+   *[other] { $count } dipertahankan
+}
+slipsheet-markups-none = Tidak ada
+slipsheet-summary = { $markups ->
+   *[other] { $matched } dari { $total } halaman cocok, { $markups } markup dipertahankan
+}
+slipsheet-append-unmatched = { $count ->
+   *[other] Tambahkan { $count } halaman tanpa pasangan di akhir
+}
+slipsheet-apply = { $count ->
+   *[other] Ganti { $count } halaman
+}
+slipsheet-no-match-hint = Pilih halaman untuk diganti.
+slipsheet-done = { $count ->
+   *[other] { $count } halaman diganti
+}
+slipsheet-failed = Tidak dapat mengganti halaman.
+slipsheet-empty-prompt = Pilih PDF revisi untuk dicocokkan dengan dokumen saat ini dengan tetap mempertahankan markupnya.
+slipsheet-unmatched-count = { $count ->
+   *[other] { $count } halaman revisi tidak memiliki pasangan
+}
+slipsheet-page-n = Halaman { $n }

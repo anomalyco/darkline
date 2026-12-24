@@ -3278,3 +3278,63 @@ chest-set-count = { $count ->
    *[other] { $count } 个工具
 }
 chest-place-hint = 点击页面以放置 { $name }
+
+# 桌面端视觉修订叠加与替换页处理。
+overlay-command = 叠加比较…
+overlay-keywords = 比较 修订 蓝图 差异 红 蓝 对齐
+overlay-old = 旧版
+overlay-both = 两者
+overlay-new = 新版
+overlay-adjust = 调整
+overlay-opacity-old = 旧版不透明度
+overlay-opacity-new = 新版不透明度
+overlay-offset-x = 水平偏移（pt）
+overlay-offset-y = 垂直偏移（pt）
+overlay-align-two = 用两点对齐
+overlay-align-first = 点击旧图纸上的参考点
+overlay-align-second = 点击新图纸上的对应点
+overlay-reset = 重置
+overlay-export = 导出 PDF…
+overlay-export-done = 已将叠加结果保存到 { $name }
+overlay-export-failed = 无法导出叠加结果。
+overlay-open-failed = 无法打开比较文件。
+overlay-pick-title = 选择要叠加的文件
+overlay-legend = 红色：旧版（{ $old }），蓝色：新版（{ $new }），中性色：未更改
+overlay-toggle = 叠加
+overlay-side-by-side = 并排显示
+
+slipsheet-command = 替换页面…
+slipsheet-keywords = 替换页 修订 页面 更新 保留 标记
+slipsheet-title = 替换页面
+slipsheet-choose = 选择修订后的 PDF…
+slipsheet-change = 更改文件…
+slipsheet-match-label = 按页面标签
+slipsheet-match-index = 按页码
+slipsheet-col-current = 当前页面
+slipsheet-col-replace = 替换为
+slipsheet-col-markups = 标记
+slipsheet-keep-existing = 保留现有
+slipsheet-size-differs = 大小不同
+slipsheet-markups-kept = { $count ->
+   *[other] 保留 { $count } 个
+}
+slipsheet-markups-none = 无
+slipsheet-summary = { $markups ->
+   *[other] 已匹配 { $matched } / { $total } 页，保留 { $markups } 个标记
+}
+slipsheet-append-unmatched = { $count ->
+   *[other] 在末尾添加 { $count } 个未匹配的页面
+}
+slipsheet-apply = { $count ->
+   *[other] 替换 { $count } 页
+}
+slipsheet-no-match-hint = 选择要替换的页面。
+slipsheet-done = { $count ->
+   *[other] 已替换 { $count } 页
+}
+slipsheet-failed = 无法替换页面。
+slipsheet-empty-prompt = 选择一个修订后的 PDF，与当前文稿匹配并保留其标记。
+slipsheet-unmatched-count = { $count ->
+   *[other] 有 { $count } 个修订页面未匹配
+}
+slipsheet-page-n = 第 { $n } 页

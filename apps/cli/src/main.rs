@@ -119,6 +119,10 @@ pub enum Command {
     Diff(cmd::diff::DiffArgs),
     /// Text diff of two PDFs, page by page.
     Textdiff(cmd::diff::TextdiffArgs),
+    /// Overlay an old and a new PDF as blended pages: shared ink neutral, old-only red, new-only blue.
+    Overlay(cmd::overlay::OverlayArgs),
+    /// Replace revised pages in a base PDF, carrying the base pages' annotations and markups across.
+    Slipsheet(cmd::overlay::SlipsheetArgs),
     /// List signing identities or create a local test certificate and private key.
     Certs(cmd::sign::CertsArgs),
     /// Sign an incremental copy of an unencrypted PDF with a certificate, or list the available identities.
@@ -266,6 +270,8 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Print(a) => cmd::print::run(a, g),
         Command::Diff(a) => cmd::diff::run(a, g),
         Command::Textdiff(a) => cmd::diff::textdiff(a, g),
+        Command::Overlay(a) => cmd::overlay::overlay(a, g),
+        Command::Slipsheet(a) => cmd::overlay::slipsheet(a, g),
         Command::Split(a) => cmd::edit::split(a, g),
         Command::Merge(a) => cmd::edit::merge(a, g),
         Command::Pages(a) => cmd::edit::pages(a, g),

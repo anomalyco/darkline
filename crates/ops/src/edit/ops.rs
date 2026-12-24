@@ -56,6 +56,17 @@ pub enum Op {
     SetPages { picks: Vec<Pick>, options: AssembleOptions },
     /// Replace image objects (recompression).
     ReplaceImages(Vec<ReplaceImage>),
+    /// Slip-sheet pages from another source, mapped onto this document's pages. `id` names the
+    /// copied annotations and `date` stamps them, kept here so undo and redo rebuild the same objects.
+    SlipSheet {
+        source: usize,
+        mappings: Vec<(usize, usize)>,
+        append_unmatched: bool,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        date: String,
+    },
     /// Add a markup annotation to a page; `id` is its unique name and `date` a PDF date
     /// (`annots::stamp`), kept here so undo and redo rebuild the same objects.
     AddMarkup { page: usize, markup: super::annots::Markup, id: String, date: String },
@@ -298,6 +309,7 @@ impl Op {
             Op::Redact { .. } => Some("redaction"),
             Op::SetMetadata { changes, clear, strip_xmp } if *clear || *strip_xmp || changes.iter().any(|(_, v)| v.is_none()) => Some("removing metadata"),
             Op::SetPages { .. } => Some("removing pages"),
+            Op::SlipSheet { .. } => Some("replaced pages"),
             Op::DeleteAnnots { .. } | Op::DeleteLinks { .. } => Some("removing annotations"),
             Op::DeleteFields { .. } => Some("removing form fields"),
             Op::StripScripts => Some("removing document scripts"),
@@ -346,7 +358,11 @@ impl Op {
             Op::SetMetadata { changes, clear, strip_xmp } => super::pages::set_metadata(d, changes, *clear, *strip_xmp).map(|_| OpResult::None),
             Op::Stamp { items, spec } => super::stamp::stamp(d, items, spec).map(OpResult::Boxes),
             Op::StampImage { pages, image, spec } => super::stamp::stamp_image(d, pages, image, spec).map(OpResult::Boxes),
-            Op::InsertBlank { at, count, size } => super::blank::insert_blank(d, *at, *count, *size).map(|_| OpResult::None),
+            Op::InsertBlank { at, count, size } => {
+                super::blank::insert_blank(d, *at, *count, *size)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
             Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
             Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(|_| OpResult::None),
             Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
@@ -371,6 +387,7 @@ impl Op {
                 super::pages::widgets_to_first(d, &picks);
                 d.st.pages = Some(picks);
                 d.st.assemble = options.clone();
+                d.st.labels_set = false;
                 Ok(OpResult::None)
             }
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
@@ -432,8 +449,16 @@ impl Op {
             Op::RemovePageImage { page, index } => super::page_images::change(d, *page, *index, super::page_images::Change::Remove).map(|_| OpResult::None),
             Op::PlacePdfPage { page, bytes, src_page, rect, opts } => super::artwork::place_pdf_page(d, *page, bytes.clone(), *src_page, *rect, opts).map(|_| OpResult::None),
             Op::PlaceSvg { page, bytes, rect, opts } => super::artwork::place_svg(d, *page, bytes, *rect, opts).map(|_| OpResult::None),
-            Op::InsertImages { at, images } => super::images::insert(d, *at, images).map(|_| OpResult::None),
-            Op::InsertScans { at, pages } => super::scan::insert(d, *at, pages).map(|_| OpResult::None),
+            Op::InsertImages { at, images } => {
+                super::images::insert(d, *at, images)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
+            Op::InsertScans { at, pages } => {
+                super::scan::insert(d, *at, pages)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
             Op::AddTextLayer { page, words } => super::scan::add_text_layer(d, *page, words).map(|_| OpResult::None),
             Op::EditText { page, index, text, font } => match font {
                 Some(face) => super::text::edit_in(d, *page, *index, text, face).map(OpResult::Text),
@@ -459,6 +484,7 @@ impl Op {
                 }
                 Ok(OpResult::None)
             }
+            Op::SlipSheet { source, mappings, append_unmatched, id, date } => super::slipsheet::apply_slipsheet_at(d, *source, mappings, *append_unmatched, id, date).map(OpResult::Count),
             Op::ReplaceImages(list) => {
                 for r in list {
                     let old = d.get_dict(r.image).unwrap_or_default();

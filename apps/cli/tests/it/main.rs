@@ -18,6 +18,7 @@ mod encrypted;
 mod flow;
 mod js;
 mod media;
+mod overlay_slipsheet;
 mod policy;
 mod scan;
 mod security;

@@ -216,7 +216,7 @@ fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32, col_h: f
     if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
         return None;
     }
-    if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::ocr::web_prompt(s).is_some() {
+    if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::overlay::active(s) || crate::ocr::web_prompt(s).is_some() {
         return None;
     }
     Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, tx: &mut Tx| {
@@ -616,7 +616,11 @@ fn field(key: &'static str, edit: &rune::TextEdit, placeholder: &str, w: f32, k:
 /// The go-to-page field, "[ 12 ] of 340": in the toolbar, or a split pane's header.
 /// Focus leaving closes the field without committing; only Return commits (`commands::goto_typed`).
 pub fn goto_field(s: &App, k: &Kit, return_to: impl Into<String>) -> El {
-    let n = s.tab().map_or(0, |t| t.view.layout.len());
+    let n = if crate::overlay::active(s) {
+        crate::overlay::page_count(s)
+    } else {
+        s.tab().map_or(0, |t| t.view.layout.len())
+    };
     row()
         .center_y()
         .child(
@@ -678,7 +682,11 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         } else if s.goto_open {
             lead = lead.child(goto_field(s, k, "page"));
         } else {
-            let label = format!("{} / {n}", crate::reading::current_page(s).unwrap_or(tab.view.vis.current) + 1);
+            let label = if crate::overlay::active(s) {
+                format!("{} / {}", s.overlay.page + 1, crate::overlay::page_count(s))
+            } else {
+                format!("{} / {n}", crate::reading::current_page(s).unwrap_or(tab.view.vis.current) + 1)
+            };
             lead = lead.child(
                 Button::new(label.clone())
                     .variant(ButtonVariant::GhostMuted)
@@ -732,12 +740,19 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         // Reading mode: no tools, no page layout or zoom: Aa, Find and ⋯.
         if reading {
             rest = Some(Vec::new());
+        } else if crate::overlay::active(s) {
+            group = Some(el().grow(1.0).key("overlay-tool-spacer"));
+            rest = Some(Vec::new());
         } else {
             let (g, r) = crate::tools::group(s, tk);
             group = Some(g);
             rest = Some(r);
         }
-        let pct = t::zoom_percent(format_args!("{:.0}", tab.view.user_zoom() * 100.0));
+        let pct = if crate::overlay::active(s) {
+            t::zoom_percent(format_args!("{}", (s.overlay.zoom * 100.0).round() as u32))
+        } else {
+            t::zoom_percent(format_args!("{:.0}", tab.view.user_zoom() * 100.0))
+        };
         if reading {
             trail = trail.child(crate::reading::view::aa_button(s, tk));
         } else {
@@ -746,7 +761,19 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         width_btn = crate::edit::markup::width_button(s, tk);
         trail = trail.child(crate::arrange::button(s, tk));
         if !narrow {
-            trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(tk).key("zoom-out").preserve_focus_on_press(true));
+            trail = trail.child(
+                tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out"))
+                    .on_press(|s: &mut App| {
+                        if crate::overlay::active(s) {
+                            crate::overlay::zoom_step(s, false);
+                        } else {
+                            s.zoom_step(false);
+                        }
+                    })
+                    .build(tk)
+                    .key("zoom-out")
+                    .preserve_focus_on_press(true),
+            );
         }
         trail = trail
             .child(
@@ -761,7 +788,19 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .key("zoom").preserve_focus_on_press(true)
                     .min_w(56.0),
             )
-            .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(tk).key("zoom-in").preserve_focus_on_press(true)));
+            .children((!narrow).then(|| {
+                tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in"))
+                    .on_press(|s: &mut App| {
+                        if crate::overlay::active(s) {
+                            crate::overlay::zoom_step(s, true);
+                        } else {
+                            s.zoom_step(true);
+                        }
+                    })
+                    .build(tk)
+                    .key("zoom-in")
+                    .preserve_focus_on_press(true)
+            }));
         }
         trail = trail
             .child(
@@ -1801,6 +1840,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, col_h: f32, content: 
         .children(s.tab().is_some_and(|t| t.error.is_none()).then(|| toolbar(s, k)))
         .children(crate::edit::crop::row_el(s, k))
         .children(crate::scan::row_el(s, k))
+        .children(crate::overlay::row_el(s, k))
         // The pages: F6's `main` region, which the keyboard can land on (a click doesn't focus
         // it), the page's keys working with it focused (keymap.rs). Its ring is the frame's, over
         // the pages (an element's own ring is under its children, which the pages cover), and

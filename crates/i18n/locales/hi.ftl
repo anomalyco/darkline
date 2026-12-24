@@ -3503,3 +3503,69 @@ chest-set-count = { $count ->
     *[other] { $count } टूल
 }
 chest-place-hint = { $name } लगाने के लिए पृष्ठ पर क्लिक करें
+
+# डेस्कटॉप दृश्य संशोधन ओवरले और स्लिप शीट पृष्ठ प्रतिस्थापन।
+overlay-command = ओवरले करें…
+overlay-keywords = तुलना संशोधन ब्लूप्रिंट अंतर लाल नीला संरेखण
+overlay-old = पुराना
+overlay-both = दोनों
+overlay-new = नया
+overlay-adjust = समायोजित करें
+overlay-opacity-old = पुराने की अपारदर्शिता
+overlay-opacity-new = नए की अपारदर्शिता
+overlay-offset-x = क्षैतिज ऑफ़सेट (pt)
+overlay-offset-y = लंबवत ऑफ़सेट (pt)
+overlay-align-two = दो बिंदुओं से संरेखित करें
+overlay-align-first = पुराने ड्रॉइंग पर एक संदर्भ बिंदु पर क्लिक करें
+overlay-align-second = नए ड्रॉइंग पर मेल खाते बिंदु पर क्लिक करें
+overlay-reset = रीसेट करें
+overlay-export = PDF निर्यात करें…
+overlay-export-done = ओवरले { $name } में सहेजा गया
+overlay-export-failed = ओवरले निर्यात नहीं किया जा सका।
+overlay-open-failed = तुलना फ़ाइल खोली नहीं जा सकी।
+overlay-pick-title = ओवरले के लिए फ़ाइल चुनें
+overlay-legend = लाल: पुराना ({ $old }), नीला: नया ({ $new }), तटस्थ: अपरिवर्तित
+overlay-toggle = ओवरले
+overlay-side-by-side = साथ-साथ
+
+slipsheet-command = पृष्ठ बदलें…
+slipsheet-keywords = स्लिप शीट संशोधन शीट अपडेट मार्कअप सुरक्षित रखें
+slipsheet-title = पृष्ठ बदलें
+slipsheet-choose = संशोधित PDF चुनें…
+slipsheet-change = फ़ाइल बदलें…
+slipsheet-match-label = पृष्ठ लेबल से
+slipsheet-match-index = पृष्ठ संख्या से
+slipsheet-col-current = वर्तमान पृष्ठ
+slipsheet-col-replace = इससे बदलें
+slipsheet-col-markups = मार्कअप
+slipsheet-keep-existing = मौजूदा रखें
+slipsheet-size-differs = आकार अलग है
+slipsheet-markups-kept = { $count ->
+    [one] { $count } सुरक्षित
+    *[other] { $count } सुरक्षित
+}
+slipsheet-markups-none = कोई नहीं
+slipsheet-summary = { $markups ->
+    [one] { $total } में से { $matched } पृष्ठ मेल खाए, { $markups } मार्कअप सुरक्षित
+    *[other] { $total } में से { $matched } पृष्ठ मेल खाए, { $markups } मार्कअप सुरक्षित
+}
+slipsheet-append-unmatched = { $count ->
+    [one] अंत में { $count } बिना मिलान वाला पृष्ठ जोड़ें
+    *[other] अंत में { $count } बिना मिलान वाले पृष्ठ जोड़ें
+}
+slipsheet-apply = { $count ->
+    [one] { $count } पृष्ठ बदलें
+    *[other] { $count } पृष्ठ बदलें
+}
+slipsheet-no-match-hint = बदलने के लिए एक पृष्ठ चुनें।
+slipsheet-done = { $count ->
+    [one] { $count } पृष्ठ बदला गया
+    *[other] { $count } पृष्ठ बदले गए
+}
+slipsheet-failed = पृष्ठ बदले नहीं जा सके।
+slipsheet-empty-prompt = वर्तमान दस्तावेज़ से मिलान के लिए संशोधित PDF चुनें और उसके मार्कअप सुरक्षित रखें।
+slipsheet-unmatched-count = { $count ->
+    [one] { $count } संशोधित पृष्ठ का मिलान नहीं हुआ
+    *[other] { $count } संशोधित पृष्ठों का मिलान नहीं हुआ
+}
+slipsheet-page-n = पृष्ठ { $n }

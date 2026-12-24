@@ -3308,3 +3308,64 @@ chest-set-count = { $count ->
     *[other] { $count } 個のツール
 }
 chest-place-hint = ページをクリックして { $name } を配置
+
+# 日本語
+
+overlay-command = オーバーレイで比較…
+overlay-keywords = compare revisions blueprint diff red blue alignment
+overlay-old = 旧
+overlay-both = 両方
+overlay-new = 新
+overlay-adjust = 調整
+overlay-opacity-old = 旧の不透明度
+overlay-opacity-new = 新の不透明度
+overlay-offset-x = 水平オフセット（pt）
+overlay-offset-y = 垂直オフセット（pt）
+overlay-align-two = 2点で位置合わせ
+overlay-align-first = 旧図面の基準点をクリック
+overlay-align-second = 新図面の対応する点をクリック
+overlay-reset = リセット
+overlay-export = PDFを書き出す…
+overlay-export-done = オーバーレイを { $name } に保存しました
+overlay-export-failed = オーバーレイを書き出せませんでした。
+overlay-open-failed = 比較ファイルを開けませんでした。
+overlay-pick-title = オーバーレイするファイルを選択
+overlay-legend = 赤：旧（{ $old }）、青：新（{ $new }）、ニュートラル：変更なし
+overlay-toggle = オーバーレイ
+overlay-side-by-side = 並べて表示
+
+slipsheet-command = ページを置き換え…
+slipsheet-keywords = slip-sheet revision sheet update preserve markups
+slipsheet-title = ページを置き換え
+slipsheet-choose = 改訂PDFを選択…
+slipsheet-change = ファイルを変更…
+slipsheet-match-label = ページラベルで
+slipsheet-match-index = ページ番号で
+slipsheet-col-current = 現在のページ
+slipsheet-col-replace = 置き換え先
+slipsheet-col-markups = マークアップ
+slipsheet-keep-existing = 既存を保持
+slipsheet-size-differs = サイズが異なる
+slipsheet-markups-kept = { $count ->
+    *[other] { $count } 件を保持
+}
+slipsheet-markups-none = なし
+slipsheet-summary = { $markups ->
+    *[other] { $total } ページ中 { $matched } ページが一致、{ $markups } 件のマークアップを保持
+}
+slipsheet-append-unmatched = { $count ->
+    *[other] 一致しない { $count } ページを末尾に追加
+}
+slipsheet-apply = { $count ->
+    *[other] { $count } ページを置き換え
+}
+slipsheet-no-match-hint = 置き換えるページを選択してください。
+slipsheet-done = { $count ->
+    *[other] { $count } ページを置き換えました
+}
+slipsheet-failed = ページを置き換えできませんでした。
+slipsheet-empty-prompt = 改訂PDFを選択し、マークアップを保持したまま現在のドキュメントと照合します。
+slipsheet-unmatched-count = { $count ->
+    *[other] { $count } 件の改訂ページが一致しませんでした
+}
+slipsheet-page-n = { $n } ページ
