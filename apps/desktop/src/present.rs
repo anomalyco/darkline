@@ -226,6 +226,11 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
         let scale = if s.scale > 0.0 { s.scale } else { s.present.scale.max(1.0) };
         (tab.id, doc, tab.view.current_page(s.viewport).min(count - 1), s.sidebar, s.present.full_screen.get(), stage, scale, clock_ms(tx))
     };
+    // Close any document overlays that draw above the presentation layer (3D modal, fullscreen
+    // media) and drop focus from any hidden document control or text field.
+    crate::scene3d::deactivate(s);
+    crate::media::hidden(&mut s.media, doc.id());
+    tx.blur();
     let count = doc.page_count();
     // Read here and nowhere else: a document opened and read pays none of this.
     let pages: Vec<_> = (0..count).map(|p| doc.page_presentation(p)).collect();

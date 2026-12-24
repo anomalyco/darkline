@@ -646,6 +646,18 @@ fn shortcut_problems(bug: Option<&str>) -> Vec<String> {
                     }
                 }
             }
+            // Presentation and Document scopes are mutually exclusive: next-page/previous-page
+            // must not clash with present-next/present-prev on arrow keys on any platform (#748).
+            if let (Some(np), Some(pp), Some(pn), Some(pv)) = (commands::by_id("next-page"), commands::by_id("previous-page"), commands::by_id("present-next"), commands::by_id("present-prev")) {
+                let right: Chord = "right".parse().expect("right chord");
+                let left: Chord = "left".parse().expect("left chord");
+                if keymap::clash(np, pn, &right, p) {
+                    out.push(format!("{at}: next-page clashes with present-next on right"));
+                }
+                if keymap::clash(pp, pv, &left, p) {
+                    out.push(format!("{at}: previous-page clashes with present-prev on left"));
+                }
+            }
         }
     }
     out
@@ -774,20 +786,22 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
         std::env::set_var("READER_OCR_MODELS", placeholder_models(&dir));
     }
     reader_desktop::init_headless_process();
-    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app = reader_desktop::build_headless_app(WINDOW);
-        let mut rt = app.headless_runtime(WINDOW, Env::new(false, 1.0));
-        rt.frame(FRAME);
-        rt
-    }));
     // Settings are the process's, read once: every trial starts from the defaults it checks
-    // (another suite may have switched these in this process).
+    // (another suite may have switched these in this process), before building the app and its
+    // first frame.
     for key in [reader_desktop::edit::autosave::SETTING, "recent-files", "reopen-documents", "toolbar.large-icons"] {
         reader_desktop::config::set(key, None::<bool>);
     }
     for key in ["synctex.editor", "synctex.editor-program", "synctex.editor-args"] {
         reader_desktop::config::set(key, None::<bool>);
     }
+    reader_desktop::keymap::reset_all();
+    let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let app = reader_desktop::build_headless_app(WINDOW);
+        let mut rt = app.headless_runtime(WINDOW, Env::new(false, 1.0));
+        rt.frame(FRAME);
+        rt
+    }));
     let mut rt = match built {
         Ok(rt) => rt,
         Err(payload) => {
@@ -3397,11 +3411,12 @@ mod print_orientation;
 mod page_output;
 mod present_frame;
 mod scripted_tabs;
+mod shortcut_scopes;
 mod signatures;
 pub mod synctex;
 mod text_scale;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(scripted_tabs::ScriptedTabs), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale)]
+    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale)]
 }
