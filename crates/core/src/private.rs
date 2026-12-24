@@ -90,6 +90,87 @@ pub fn create_rw_in(dir: &Path, prefix: &str, suffix: &str) -> io::Result<(PathB
     named_in(dir, prefix, suffix, create_rw)
 }
 
+/// Flush `file`'s contents and metadata to durable storage.
+///
+/// On Apple systems, `File::sync_all` issues `fcntl(fd, F_FULLFSYNC)` with no fallback in `std`,
+/// which fails with `ENOTSUP` (os error 45) on SMB, NFS, WebDAV and FUSE mounts (and `ENODEV` on
+/// devices like `/dev/null`) even when `fsync(fd)` succeeds. Keep `F_FULLFSYNC` for full drive-cache
+/// durability on local APFS/HFS+, and fall back to `fsync(fd)` only when `F_FULLFSYNC` itself is
+/// unsupported. Real I/O errors (`EIO`, `ENOSPC`, `EDQUOT`, `ESTALE`, `ECONNRESET`, ...) from
+/// either call are always propagated.
+pub fn sync_file(file: &File) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        sync_with_fallback(|| file.sync_all(), || fsync_file(file), fullfsync_unsupported)
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        file.sync_all()
+    }
+}
+
+/// Flush `file`'s data to durable storage (`fdatasync` where available, `F_FULLFSYNC` with `fsync`
+/// fallback on Apple systems where `File::sync_data` also calls `F_FULLFSYNC` without fallback).
+pub fn sync_data(file: &File) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        sync_file(file)
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        file.sync_data()
+    }
+}
+
+/// Whether an `io::Error` from `F_FULLFSYNC` indicates the filesystem or device does not support
+/// `F_FULLFSYNC` and should fall back to `fsync`. On macOS, Rust maps `ENOTSUP` (45) to
+/// `ErrorKind::Uncategorized` rather than `ErrorKind::Unsupported`, so raw OS errors are checked
+/// directly. Real write/flush failures (`EIO`, `ENOSPC`, `EDQUOT`, `ESTALE`, `ECONNRESET`,
+/// `EBADF`, `EROFS`, ...) return `false`.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn fullfsync_unsupported(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::Unsupported
+        || err.raw_os_error().is_some_and(|code| {
+            code == libc::ENOTSUP
+                || code == libc::EOPNOTSUPP
+                || matches!(code, libc::ENOTTY | libc::EINVAL | libc::ENODEV)
+        })
+}
+
+/// Run `primary` (`F_FULLFSYNC`), falling back to `fallback` (`fsync`) only when `should_fallback`
+/// classifies the primary error as unsupported.
+#[doc(hidden)]
+pub fn sync_with_fallback(
+    primary: impl FnOnce() -> io::Result<()>,
+    fallback: impl FnOnce() -> io::Result<()>,
+    should_fallback: impl FnOnce(&io::Error) -> bool,
+) -> io::Result<()> {
+    match primary() {
+        Ok(()) => Ok(()),
+        Err(err) if should_fallback(&err) => fallback(),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn fsync_file(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    loop {
+        // SAFETY: `fd` is borrowed from `file`, which remains open for the duration of this call.
+        #[allow(unsafe_code)]
+        let r = unsafe { libc::fsync(fd) };
+        if r == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
 /// Write `bytes` to `dest` (in a folder of this user's own) through a new temporary file
 /// beside it, renamed over it: readers see the old file or the new one.
 pub fn write(dest: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -100,7 +181,7 @@ pub fn write(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     // Closed before the rename, as `durable::write` does, so no handle still names the temporary file.
     let r = {
         let mut f = f;
-        f.write_all(bytes).and_then(|_| f.sync_all())
+        f.write_all(bytes).and_then(|_| sync_file(&f))
     }
     .and_then(|_| std::fs::rename(&tmp, dest));
     if r.is_err() {

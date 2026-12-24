@@ -266,8 +266,8 @@ fn horizontal_divider_rule_ends_stream_table() {
         assert!(md.contains("| PE Ratio | PB Ratio | Dividend yield |"), "missing header ({mode:?}):\n{md}");
         assert!(md.contains("| 42.50 | 5.20 | 0.50% |"), "missing ratio row ({mode:?}):\n{md}");
         assert!(!md.contains("| Company B |"), "Company B was absorbed into the table ({mode:?}):\n{md}");
-        assert!(md.contains("Company B"), "Company B should remain in the document ({mode:?}):\n{md}");
-        assert!(md.contains("4%"), "4% should remain in the document ({mode:?}):\n{md}");
+        assert!(md.contains("Company B 4%\n\nCompany B makes"), "weight separated from Company B ({mode:?}):\n{md}");
+        assert_eq!(md.matches("4%").count(), 1, "{mode:?}:\n{md}");
     }
 
     #[cfg(feature = "xlsx")]
@@ -282,6 +282,15 @@ fn horizontal_divider_rule_ends_stream_table() {
     }
 
     let _ = std::fs::remove_file(&path);
+
+    // The same percentage across a vertical divider belongs to a separate column.
+    c += "395 580 m 395 650 l S\n";
+    let (doc, path) = open_temp("divider-column", &page_pdf(&c));
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("4%") && !md.contains("Company B 4%"), "{md}");
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -729,4 +738,82 @@ fn wrapped_label_stays_with_its_value_before_a_row_or_gap() {
         assert!(md.contains("| Science and Technology | 42 |"), "{md}");
         let _ = std::fs::remove_file(path);
     }
+}
+
+#[test]
+fn inline_percentage_edge_cases_preserve_order_headings_and_dividers() {
+    let cancel = CancelToken::new();
+    let run_md = |tag: &str, c: &str| {
+        let (doc, path) = open_temp(tag, &page_pdf(c));
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+        let _ = std::fs::remove_file(path);
+        String::from_utf8(buf).unwrap()
+    };
+
+    // 1a. Body drawn before label in content stream: paired label must stay above its body.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 750.0, "Company A");
+    text_at_size(&mut c, 10.0, 40.0, 730.0, "Company A sells consumer electronics across Europe and North America.");
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Company B makes household appliances and supplies independent retailers.");
+    text_at_size(&mut c, 10.0, 40.0, 600.0, "It also distributes spare parts nationwide through partner stores.");
+    text_at_size(&mut c, 10.0, 40.0, 640.0, "Company B");
+    text_at_size(&mut c, 10.0, 408.0, 640.0, "4%");
+    let md = run_md("pct-body-before-label", &c);
+    assert!(md.contains("Company B 4%\n\nCompany B makes"), "body-before-label inverted:\n{md}");
+
+    // 1b. Weight drawn before an earlier section: paired label must not hoist above Company A.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 408.0, 640.0, "4%");
+    text_at_size(&mut c, 10.0, 40.0, 770.0, "Portfolio Report");
+    text_at_size(&mut c, 10.0, 40.0, 740.0, "Company A");
+    text_at_size(&mut c, 10.0, 40.0, 720.0, "Company A sells consumer electronics across Europe and North America.");
+    text_at_size(&mut c, 10.0, 40.0, 640.0, "Company B");
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Company B makes household appliances and supplies independent retailers.");
+    let md = run_md("pct-weight-first", &c);
+    assert!(md.find("Company A sells").unwrap() < md.find("Company B 4%").unwrap(), "hoisted above Company A:\n{md}");
+    assert!(md.contains("Company B 4%\n\nCompany B makes"), "detached from Company B body:\n{md}");
+
+    // 2. Splitting a 2-line [label, body] block must not flip an inverted page out of XY-cut order.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 640.0, "Company B");
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Company B makes household appliances and supplies independent retailers.");
+    text_at_size(&mut c, 10.0, 408.0, 640.0, "4%");
+    text_at_size(&mut c, 10.0, 40.0, 720.0, "Company A sells consumer electronics across Europe and North America today.");
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "It also manufactures audio devices for home and studio environments.");
+    text_at_size(&mut c, 10.0, 40.0, 760.0, "Report Title");
+    let md = run_md("pct-consistent-xycut", &c);
+    assert!(md.find("Company A sells").unwrap() < md.find("Company B 4%").unwrap(), "XY-cut order flipped:\n{md}");
+
+    // 3. Heading paired with inline percentage keeps its heading level instead of becoming a list item.
+    let mut c = String::new();
+    text_at_size(&mut c, 16.0, 40.0, 760.0, "Annual Portfolio Review");
+    text_at_size(&mut c, 11.5, 40.0, 720.0, "1. Company A");
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "Company A sells consumer electronics across Europe and North America.");
+    text_at_size(&mut c, 10.0, 40.0, 686.0, "It supplies industrial sensors and control modules to partner plants.");
+    text_at_size(&mut c, 11.5, 40.0, 640.0, "2. Company B");
+    text_at_size(&mut c, 11.5, 408.0, 640.0, "4%");
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Company B makes household appliances and supplies independent retailers.");
+    text_at_size(&mut c, 10.0, 40.0, 606.0, "It also distributes spare parts nationwide through regional partner stores.");
+    let md = run_md("pct-heading", &c);
+    assert!(md.contains("## 2. Company B 4%"), "heading downgraded:\n{md}");
+
+    // 4. Multi-line block starting above label and crossing its baseline blocks pairing across it.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 220.0, 654.0, "Rating");
+    text_at_size(&mut c, 10.0, 220.0, 640.0, "BUY");
+    text_at_size(&mut c, 10.0, 40.0, 640.0, "Company B");
+    text_at_size(&mut c, 10.0, 408.0, 640.0, "4%");
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Company B makes household appliances and supplies independent retailers.");
+    let md = run_md("pct-mid-block", &c);
+    assert!(!md.contains("Company B 4%"), "paired across intervening BUY column:\n{md}");
+
+    // 5. Vertical divider whose stroke half-width touches weight.x0 still blocks pairing.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 640.0, "Company B");
+    text_at_size(&mut c, 10.0, 408.0, 640.0, "4%");
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Company B makes household appliances and supplies independent retailers.");
+    c += "1 w 407.6 600 m 407.6 660 l S\n";
+    let md = run_md("pct-divider-stroke", &c);
+    assert!(!md.contains("Company B 4%"), "stroke touching weight.x0 failed to block pairing:\n{md}");
 }

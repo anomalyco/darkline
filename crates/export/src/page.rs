@@ -47,6 +47,23 @@ pub(crate) struct Line {
     pub invisible: bool,
 }
 
+fn join_piece(a: &mut Line, mut b: Line) {
+    if !a.text.ends_with(' ') && !b.text.starts_with(' ') {
+        let space = Span { text: " ".into(), ..a.spans.last().cloned().unwrap_or_default() };
+        a.spans.push(Span { link: None, note: None, ..space });
+        a.text.push(' ');
+    }
+    a.spans.append(&mut b.spans);
+    a.text.push_str(&b.text);
+    a.bbox = a.bbox.union(&b.bbox);
+    a.bold &= b.bold;
+    a.mono &= b.mono;
+    a.order = a.order.min(b.order);
+    a.invisible &= b.invisible;
+    a.chars.append(&mut b.chars);
+    a.pieces = true;
+}
+
 /// Something on a page, in reading order.
 pub(crate) enum Item {
     Lines(Vec<Line>),
@@ -556,6 +573,102 @@ fn blocks(lines: Vec<Line>, cancel: &CancelToken, scan_ops: &mut usize) -> reade
     Ok(groups.into_iter().map(|g| g.into_iter().map(|i| slots[i].take().unwrap()).collect()).collect())
 }
 
+// A short label can group with the paragraph below it, leaving its weight
+// to read after the paragraph. Only bridge the gap when the prose runs
+// across it and the percentage stands alone, outside a column of its own.
+fn pair_weights(groups: &mut [Vec<Line>], rules: &[Rect], scan_ops: &mut usize) {
+    let mut budget = MAX_LINE_SCAN_OPS;
+    let mut by_y1: Option<Vec<(f32, usize)>> = None;
+    let mut i = 1;
+    while i < groups.len() {
+        let (a, b) = (&groups[i - 1], &groups[i]);
+        let a_left = a[0].bbox.x0 < b[0].bbox.x0;
+        let (left, right) = if a_left { (a, b) } else { (b, a) };
+        let ([label, body, ..], [weight]) = (&left[..], &right[..]) else {
+            i += 1;
+            continue;
+        };
+        let Some(n) = weight.text.trim().strip_suffix('%') else {
+            i += 1;
+            continue;
+        };
+        let size = label.size;
+        let gap = weight.bbox.x0 - label.bbox.x1;
+        let y1 = label.bbox.y1;
+        // Text running past the weight can include a label underneath it.
+        if gap < size
+            || (y1 - weight.bbox.y1).abs() > 0.2 * size
+            || (body.bbox.x0 - label.bbox.x0).abs() > size
+            || body.bbox.x1 < weight.bbox.x0 - 0.25 * gap
+            || body.bbox.x1 > weight.bbox.x1 + size
+            || label.mono
+            || !label.text.chars().any(char::is_alphabetic)
+            || label.text.chars().any(is_rtl)
+            || !n.trim().replace('−', "-").replace(',', ".").parse::<f32>().is_ok_and(f32::is_finite)
+        {
+            i += 1;
+            continue;
+        }
+        // Reject when any other group has a line on this baseline (including multi-line blocks
+        // that started above `label`). Because matched pairs advance `i += 2`, original group
+        // indices in `by_y1` stay disjoint from `i - 1` and `i` for all later iterations.
+        let index = by_y1.get_or_insert_with(|| {
+            let mut v: Vec<(f32, usize)> = groups.iter().enumerate().flat_map(|(g, ls)| ls.iter().map(move |l| (l.bbox.y1, g))).collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            v
+        });
+        let tol = 0.5 * size;
+        let lo = index.partition_point(|&(y, _)| y < y1 - tol);
+        let mut beside_other = false;
+        let mut budget_hit = false;
+        for &(y, g) in &index[lo..] {
+            if y >= y1 + tol {
+                break;
+            }
+            if budget == 0 {
+                budget_hit = true;
+                break;
+            }
+            budget -= 1;
+            if g != i - 1 && g != i && (y - y1).abs() < tol {
+                beside_other = true;
+                break;
+            }
+        }
+        if budget_hit {
+            break;
+        }
+        if beside_other {
+            i += 1;
+            continue;
+        }
+        // Bound the rule scans on pages with many drawings.
+        if rules.len() > budget {
+            break;
+        }
+        budget -= rules.len();
+        let y = label.bbox.center().y;
+        let x0 = label.bbox.x1;
+        let x1 = weight.bbox.x0;
+        if rules.iter().any(|r| r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() && r.height() > r.width() && r.center().x >= x0 && r.center().x <= x1 && r.y0 <= y && y <= r.y1) {
+            i += 1;
+            continue;
+        }
+        let ([.., a], [b, ..]) = groups.split_at_mut(i) else { unreachable!() };
+        let (left, right) = if a_left { (a, b) } else { (b, a) };
+        let order = left.iter().map(|l| l.order).min().unwrap();
+        let mut label = left.remove(0);
+        join_piece(&mut label, right.pop().unwrap());
+        label.order = order;
+        right.push(label);
+        if a_left {
+            std::mem::swap(left, right);
+        }
+        i += 2;
+    }
+    *scan_ops = scan_ops.saturating_add(MAX_LINE_SCAN_OPS - budget);
+}
+
 /// A recursive XY-cut over boxes: columns first when both sides hold running text, else rows.
 fn xy_cut(rects: &[(Rect, usize)], idx: &mut [usize], line_h: f32, out: &mut Vec<usize>) {
     if idx.len() <= 1 {
@@ -1013,22 +1126,8 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                     }
                 }
                 let Some(j) = next else { break };
-                let mut b = slots[j].take().unwrap();
-                let a = slots[k].as_mut().unwrap();
-                if !a.text.ends_with(' ') && !b.text.starts_with(' ') {
-                    let space = Span { text: " ".into(), ..a.spans.last().cloned().unwrap_or_default() };
-                    a.spans.push(Span { link: None, note: None, ..space });
-                    a.text.push(' ');
-                }
-                a.spans.append(&mut b.spans);
-                a.text.push_str(&b.text);
-                a.bbox = a.bbox.union(&b.bbox);
-                a.bold &= b.bold;
-                a.mono &= b.mono;
-                a.order = a.order.min(b.order);
-                a.invisible &= b.invisible;
-                a.chars.append(&mut b.chars);
-                a.pieces = true;
+                let b = slots[j].take().unwrap();
+                join_piece(slots[k].as_mut().unwrap(), b);
             }
         }
         scan_ops = scan_ops.saturating_add(ops);
@@ -1142,7 +1241,48 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     });
 
     // Blocks, then everything in reading order.
-    let groups = blocks(lines, cancel, &mut scan_ops)?;
+    let mut groups = blocks(lines, cancel, &mut scan_ops)?;
+    // The page's own order, when it reads top to bottom within each column: no paragraph
+    // comes after one that it sits above. Computed before `pair_weights` so splitting a
+    // 2-line label+body block does not drop it from the multi-line consistency check.
+    let mut by_stream: Vec<(Rect, usize)> = groups
+        .iter()
+        .filter(|g| g.len() >= 2)
+        .filter_map(|g| {
+            let order = g.iter().map(|l| l.order).min()?;
+            let bbox = g.iter().fold(Rect::EMPTY, |r, l| r.union(&l.bbox));
+            Some((bbox, order))
+        })
+        .chain(found.iter().enumerate().filter(|(_, f)| f.rows.len() >= 2).filter_map(|(t, f)| {
+            let order = table_first[t].or(f.order)?;
+            Some((f.bbox, order))
+        }))
+        .collect();
+    by_stream.sort_by_key(|&(_, order)| order);
+    // Regression guard (T14-003): bound consistency check and poll cancellation so thousands of
+    // multi-line blocks cannot cause an uncancellable O(N^2) pair loop; on budget exhaustion fall
+    // back to stream order (`consistent = true`).
+    let mut consistent = true;
+    {
+        let mut ops = 0usize;
+        'cons: for (k, &(ra, _)) in by_stream.iter().enumerate() {
+            for &(rb, _) in &by_stream[k + 1..] {
+                check_cancel(cancel, &mut ops)?;
+                if ops > MAX_LINE_SCAN_OPS {
+                    break 'cons;
+                }
+                let overlap = ra.x1.min(rb.x1) - ra.x0.max(rb.x0);
+                if rb.y1 <= ra.y0 + 1.0 && overlap > 0.5 * ra.width().min(rb.width()) {
+                    consistent = false;
+                    break 'cons;
+                }
+            }
+        }
+        scan_ops = scan_ops.saturating_add(ops);
+    }
+    if !rtl_page {
+        pair_weights(&mut groups, &content.rules, &mut scan_ops);
+    }
     enum Raw {
         Block(Vec<Line>),
         Table(usize),
@@ -1161,34 +1301,6 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     }
     for (f, l) in figures.iter().zip(labels) {
         raws.push((Raw::Figure(*f, l), *f, None, 0));
-    }
-    // The page's own order, when it reads top to bottom within each column: no paragraph
-    // comes after one that it sits above.
-    let paras: Vec<usize> = (0..raws.len()).filter(|&i| raws[i].3 >= 2 && raws[i].2.is_some()).collect();
-    let mut by_stream = paras.clone();
-    by_stream.sort_by_key(|&i| raws[i].2);
-    // Regression guard (T14-003): bound consistency check and poll cancellation so thousands of
-    // multi-line blocks cannot cause an uncancellable O(N^2) pair loop; on budget exhaustion fall
-    // back to stream order (`consistent = true`).
-    let mut consistent = true;
-    {
-        let mut ops = 0usize;
-        'cons: for (k, &a) in by_stream.iter().enumerate() {
-            let ra = raws[a].1;
-            for &b in &by_stream[k + 1..] {
-                check_cancel(cancel, &mut ops)?;
-                if ops > MAX_LINE_SCAN_OPS {
-                    break 'cons;
-                }
-                let rb = raws[b].1;
-                let overlap = ra.x1.min(rb.x1) - ra.x0.max(rb.x0);
-                if rb.y1 <= ra.y0 + 1.0 && overlap > 0.5 * ra.width().min(rb.width()) {
-                    consistent = false;
-                    break 'cons;
-                }
-            }
-        }
-        scan_ops = scan_ops.saturating_add(ops);
     }
     let line_h = median(raws.iter().filter(|r| r.3 > 0).map(|r| r.1.height() / r.3 as f32).collect()).max(4.0);
     let mut order: Vec<usize> = Vec::new();

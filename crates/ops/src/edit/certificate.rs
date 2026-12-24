@@ -568,7 +568,7 @@ pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<
     let result = (|| {
         let (name, end) = if options.long_term.is_some() {
             let (name, bytes) = signed_bytes(doc, &options)?;
-            file.write_all(&bytes).and_then(|_| file.sync_all()).map_err(io)?;
+            file.write_all(&bytes).and_then(|_| durable::sync_file(&file)).map_err(io)?;
             (name, bytes.len() as u64)
         } else {
             let (name, mut revision) = prepare(&mut doc, &options)?;
@@ -589,7 +589,7 @@ pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<
             let end = (base.len() + revision.update.len()) as u64;
             // A mapped input may change during hardware authorization. Verify
             // the saved copy, not a second reading of the mapped source.
-            alongside_io(base.len(), || file.sync_all(), || verify::check_copy(&tmp, &doc, &name, end, &options))?;
+            alongside_io(base.len(), || durable::sync_file(&file), || verify::check_copy(&tmp, &doc, &name, end, &options))?;
             (name, end)
         };
         drop(file);

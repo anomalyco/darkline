@@ -1019,7 +1019,7 @@ impl EditDoc {
                 let end = f.metadata().map_err(io)?.len();
                 report.mode = "incremental".into();
                 self.warn_appended(&mut report);
-                f.sync_all().map_err(io)?;
+                super::durable::sync_file(&f).map_err(io)?;
                 // An empty update leaves a copy of the document as opened. Over the file itself
                 // it's the document when a save before this one appended to it (undone since);
                 // only a file holding just those bytes is left alone.
@@ -1030,7 +1030,7 @@ impl EditDoc {
                 (end > len).then_some(len)
             } else {
                 self.write_full(std::io::BufWriter::with_capacity(1 << 20, &mut f), o, &mut report)?;
-                f.sync_all().map_err(io)?;
+                super::durable::sync_file(&f).map_err(io)?;
                 report.mode = "rewrite".into();
                 None
             };
@@ -1130,7 +1130,7 @@ impl EditDoc {
             drop(w);
             let end = f.stream_position().map_err(io)?;
             f.set_len(end).map_err(io)?;
-            f.sync_all().map_err(io)?;
+            super::durable::sync_file(f).map_err(io)?;
             report.mode = "incremental".into();
             self.warn_appended(&mut report);
             report.bytes = end;
@@ -1150,7 +1150,7 @@ impl EditDoc {
             };
             if let Err(e) = back.and_then(|b| self.check_bytes(Arc::new(b), Some(len), password)) {
                 f.set_len(len).map_err(io)?;
-                f.sync_all().map_err(io)?;
+                super::durable::sync_file(f).map_err(io)?;
                 return Err(e);
             }
             return Ok(report);
@@ -1176,7 +1176,7 @@ impl EditDoc {
         f.seek(SeekFrom::Start(0)).map_err(io)?;
         f.write_all(buf).map_err(io)?;
         f.set_len(buf.len() as u64).map_err(io)?;
-        f.sync_all().map_err(io)?;
+        super::durable::sync_file(f).map_err(io)?;
         // Read back before it counts as saved: written in place, so the document as it was is only
         // in the caller's keeping (its journal's copy) until the file holds exactly this.
         let mut back = Vec::with_capacity(buf.len());

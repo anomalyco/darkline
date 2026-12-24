@@ -24,7 +24,7 @@ pub(super) fn publish(path: &Path, pem: &[u8]) -> io::Result<()> {
             }
         }
         file.write_all(pem)?;
-        file.sync_all()?;
+        durable::sync_file(&file)?;
         drop(file);
         // publish_new resets the mode. A hard link keeps the private inode and
         // fails atomically if the destination already exists, including a symlink.

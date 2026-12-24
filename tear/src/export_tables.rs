@@ -21,6 +21,9 @@ const BUG: &str = "side-by-side-divider-dropped";
 /// Planted via `--bug-name`: distinct cross-page sections are written with a continuation marker
 /// in the Excel copy so Excel joins them into one sheet while the oracle expects separate sheets.
 const BUG_SECTIONS: &str = "xlsx-sections-joined";
+/// Planted via `--bug-name`: places a divider rule on undivided weighted pages so Markdown leaves
+/// the inline percentage separated after its spanning paragraph while the oracle expects it paired.
+const BUG_WEIGHT: &str = "inline-weight-separated";
 /// Row labels: words, as a ledger's are (a column of amounts beside one isn't a ledger of its own).
 const LABELS: [&str; 12] = ["North", "South", "East", "West", "Online", "Store", "Retail", "Export", "Import", "Direct", "Partner", "Mail"];
 const HEADS: [[&str; 2]; 2] = [["Region", "Sales"], ["Channel", "Orders"]];
@@ -71,6 +74,7 @@ pub enum Page {
     Alone { side: Side, rows: usize, at: u32 },
     Section { start: SectionStart, rows: usize },
     Stacked { first: Section, rows_first: usize, rows_second: usize },
+    Weighted { divided: bool, body_first: bool, body_lines: usize },
 }
 
 impl Page {
@@ -79,7 +83,7 @@ impl Page {
         match *self {
             Page::Pair { left, right, .. } => vec![(Side::Left, left), (Side::Right, right)],
             Page::Alone { side, rows, .. } => vec![(side, rows)],
-            Page::Section { .. } | Page::Stacked { .. } => Vec::new(),
+            Page::Section { .. } | Page::Stacked { .. } | Page::Weighted { .. } => Vec::new(),
         }
     }
 }
@@ -144,9 +148,33 @@ fn section_rows(page: usize, start: SectionStart, count: usize, prev: Option<Sec
     }
 }
 
-fn text_at(c: &mut String, x: u32, y: u32, s: &str) {
+fn text_at_size(c: &mut String, size: u32, x: u32, y: u32, s: &str) {
     let escaped = s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
-    *c += &format!("BT /F1 12 Tf {x} {y} Td ({escaped}) Tj ET\n");
+    *c += &format!("BT /F1 {size} Tf {x} {y} Td ({escaped}) Tj ET\n");
+}
+
+fn text_at(c: &mut String, x: u32, y: u32, s: &str) {
+    text_at_size(c, 12, x, y, s);
+}
+
+fn weighted_label(page: usize) -> String {
+    format!("{} Group {}", LABELS[page % LABELS.len()], page + 1)
+}
+
+fn weighted_pct(page: usize) -> &'static str {
+    const PCTS: [&str; 4] = ["4%", "12.5%", "-2.5%", "8,5%"];
+    PCTS[page % PCTS.len()]
+}
+
+fn weighted_body(page: usize) -> String {
+    format!("{} makes household appliances and supplies independent retailers.", weighted_label(page))
+}
+
+fn weighted_ratio_rows() -> Vec<Vec<String>> {
+    vec![
+        vec!["PE Ratio".into(), "PB Ratio".into(), "Dividend yield".into()],
+        vec!["42.50".into(), "5.20".into(), "0.50%".into()],
+    ]
 }
 
 fn draw_row3(c: &mut String, y: u32, row: &[String]) {
@@ -166,6 +194,7 @@ enum LastTable {
 fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
     let drop_rule = bug == Some(BUG);
     let join_sections = bug == Some(BUG_SECTIONS);
+    let separate_weight = bug == Some(BUG_WEIGHT);
     let n = pages.len();
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
@@ -248,6 +277,39 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
                 }
                 last = Some(LastTable::Summary { earlier: first });
             }
+            Page::Weighted { divided, body_first, body_lines } => {
+                let lead = format!("{} Holdings {}", LABELS[(p + 3) % LABELS.len()], p + 1);
+                text_at_size(&mut c, 10, 40, 750, &lead);
+                text_at_size(&mut c, 10, 40, 700, "PE Ratio");
+                text_at_size(&mut c, 10, 205, 700, "PB Ratio");
+                text_at_size(&mut c, 10, 370, 700, "Dividend yield");
+                text_at_size(&mut c, 10, 40, 682, "42.50");
+                text_at_size(&mut c, 10, 205, 682, "5.20");
+                text_at_size(&mut c, 10, 370, 682, "0.50%");
+                c += "0.7 G 40 662 m 435 662 l S 0 G\n";
+                if divided || (separate_weight && !divided) {
+                    c += "395 580 m 395 650 l S\n";
+                }
+                let label = weighted_label(p);
+                let pct = weighted_pct(p);
+                let body = weighted_body(p);
+                if body_first {
+                    text_at_size(&mut c, 10, 40, 620, &body);
+                    if body_lines >= 2 {
+                        text_at_size(&mut c, 10, 40, 606, "It distributes spare parts nationwide through partner stores.");
+                    }
+                    text_at_size(&mut c, 10, 40, 640, &label);
+                    text_at_size(&mut c, 10, 408, 640, pct);
+                } else {
+                    text_at_size(&mut c, 10, 40, 640, &label);
+                    text_at_size(&mut c, 10, 408, 640, pct);
+                    text_at_size(&mut c, 10, 40, 620, &body);
+                    if body_lines >= 2 {
+                        text_at_size(&mut c, 10, 40, 606, "It distributes spare parts nationwide through partner stores.");
+                    }
+                }
+                last = None;
+            }
         }
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + 2 * p));
         objs.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
@@ -299,6 +361,10 @@ fn want_md(pages: &[Page]) -> Vec<Vec<Vec<String>>> {
             Page::Stacked { first, rows_first, rows_second } => {
                 out.push(section_rows(p, SectionStart::Heading(first), rows_first, None));
                 out.push(summary_rows(p, rows_second));
+                last_sec = None;
+            }
+            Page::Weighted { .. } => {
+                out.push(weighted_ratio_rows());
                 last_sec = None;
             }
         }
@@ -355,6 +421,10 @@ fn want_sheets(pages: &[Page]) -> Vec<usize> {
                 out.push(rows_second + 1);
                 last = Some(LastTable::Summary { earlier: first });
             }
+            Page::Weighted { .. } => {
+                out.push(2);
+                last = None;
+            }
         }
     }
     out
@@ -366,6 +436,8 @@ fn want_sheets(pages: &[Page]) -> Vec<usize> {
 pub struct Exported {
     auto: Vec<Vec<Vec<String>>>,
     stream: Vec<Vec<Vec<String>>>,
+    auto_md: String,
+    stream_md: String,
     sheets: Vec<usize>,
 }
 
@@ -406,11 +478,13 @@ impl Host for ExportHost {
 
     fn act(&self, t: &mut Trial, pages: Vec<Page>, ctx: &HostCtx) -> Result<Exported, Failure> {
         let bug = ctx.bug.as_deref();
-        let md_bug = (bug == Some(BUG)).then_some(BUG);
+        let md_bug = bug.filter(|b| *b == BUG || *b == BUG_WEIGHT);
         let path = t.dir.join("doc.pdf");
         common::ok("write", std::fs::write(&path, document(&pages, md_bug)))?;
         let doc = common::ok("open", Document::open(&path))?;
-        let md = |tables| -> Result<_, Failure> { Ok(md_tables(&String::from_utf8_lossy(&run(&doc, pages.len(), Options { tables, ..Default::default() })?))) };
+        let md_raw = |tables| -> Result<String, Failure> { Ok(String::from_utf8_lossy(&run(&doc, pages.len(), Options { tables, ..Default::default() })?).into_owned()) };
+        let auto_md = md_raw(Tables::Auto)?;
+        let stream_md = md_raw(Tables::Stream)?;
         let xlsx_doc = if bug == Some(BUG_SECTIONS) {
             let xp = t.dir.join("xlsx.pdf");
             common::ok("write", std::fs::write(&xp, document(&pages, bug)))?;
@@ -419,7 +493,13 @@ impl Host for ExportHost {
             None
         };
         let xdoc = xlsx_doc.as_ref().unwrap_or(&doc);
-        Ok(Exported { auto: md(Tables::Auto)?, stream: md(Tables::Stream)?, sheets: sheets(run(xdoc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?)? })
+        Ok(Exported {
+            auto: md_tables(&auto_md),
+            stream: md_tables(&stream_md),
+            auto_md,
+            stream_md,
+            sheets: sheets(run(xdoc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?)?,
+        })
     }
 
     fn observe(&self, _: &Trial, _: &HostCtx) -> Option<()> {
@@ -511,6 +591,13 @@ impl Test for ExportTables {
                 }
             }
         }
+        for divided in [false, true] {
+            for body_first in [false, true] {
+                for body_lines in [1, 2] {
+                    c.push(Choice::exact(Page::Weighted { divided, body_first, body_lines }).weight(6));
+                }
+            }
+        }
         c
     }
 
@@ -527,6 +614,24 @@ impl Test for ExportTables {
         expect_eq!("markdown-ledgers-whole-and-alone", got.auto, want);
         expect_eq!("markdown-stream-ledgers-whole-and-alone", got.stream, want);
         expect_eq!("excel-sheets-join-same-side-only", got.sheets, want_sheets(pages));
+        for (p, page) in pages.iter().enumerate() {
+            if let Page::Weighted { divided, .. } = *page {
+                let label = weighted_label(p);
+                let pct = weighted_pct(p);
+                let body = weighted_body(p);
+                let paired = format!("{label} {pct}\n\n{body}");
+                let merged = format!("{label} {pct}");
+                for (mode, md) in [("auto", &got.auto_md), ("stream", &got.stream_md)] {
+                    if divided {
+                        if md.contains(&merged) || !md.contains(&label) || !md.contains(pct) {
+                            return Err(Failure::assert("inline-weight-divider", format!("{mode} merged across vertical divider on page {}: {md}", p + 1)));
+                        }
+                    } else if !md.contains(&paired) {
+                        return Err(Failure::assert("inline-weight-order", format!("{mode} separated {merged:?} from its paragraph on page {}: {md}", p + 1)));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

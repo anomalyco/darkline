@@ -145,7 +145,7 @@ fn write(r: &mut impl Read, size: u64, to: &Path, found: &mut bool) -> Result<()
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o700);
     let mut out = options.open(to).map_err(|e| format!("can't write {}: {e}", to.display()))?;
     *found = true;
-    let copied = io::copy(&mut r.take(size), &mut out).and_then(|n| out.flush().and_then(|()| out.sync_all()).map(|()| n));
+    let copied = io::copy(&mut r.take(size), &mut out).and_then(|n| out.flush().and_then(|()| crate::sync_file(&out)).map(|()| n));
     match copied {
         Ok(n) if n == size => skip_bytes(r, padding(size)),
         Ok(_) => Err("the archive is cut short".into()),

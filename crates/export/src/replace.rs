@@ -99,7 +99,17 @@ pub fn replace(d: &mut EditDoc, view: &Document, hits: &[Match], with: &str, can
         let mut units: Vec<(f64, Option<usize>, Vec<Named>)> = Vec::new();
         for (i, h) in hits.iter().enumerate().filter(|(_, h)| h.page == page) {
             let t = tp.text_range(h.start..h.end);
-            let within = found.iter().position(|b| b.lines.first().zip(b.lines.last()).is_some_and(|(f, l)| f.chars.start <= h.start && h.end <= l.chars.end));
+            // Pick the narrowest enclosing block so a 1-line paired label+weight whose disjoint
+            // character hull spans the paragraph below does not shadow that paragraph.
+            let within = found
+                .iter()
+                .enumerate()
+                .filter_map(|(k, b)| {
+                    let (f, l) = b.lines.first().zip(b.lines.last())?;
+                    (f.chars.start <= h.start && h.end <= l.chars.end).then_some((k, l.chars.end - f.chars.start))
+                })
+                .min_by_key(|&(_, span)| span)
+                .map(|(k, _)| k);
             let block = within.filter(|&k| blocks[k].why.is_none());
             let top = block.map_or(h.rects.first().map_or(0.0, |r| r[1]), |k| blocks[k].rect[1]);
             match units.iter_mut().find(|u| u.1 == block && (block.is_some() || (u.0 - top).abs() < 1.0)) {
