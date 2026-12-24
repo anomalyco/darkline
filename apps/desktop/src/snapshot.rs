@@ -95,6 +95,7 @@ pub fn active(s: &App) -> bool {
 
 /// Take snapshot: leaves crop mode, puts markup's tool down and opens the mode with no box.
 pub fn open(s: &mut App) {
+    crate::edit::measure::close(s);
     if s.edit.cr.on {
         crate::edit::crop::close(s);
     }

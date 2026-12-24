@@ -3415,3 +3415,51 @@ synctex-choose-editor = Scegli editor
 synctex-confirm-title = Aprire { $name } nell’editor TeX?
 synctex-confirm-body = { $name } è fuori dalla cartella di questo documento.
 synctex-confirm-open = Apri nell’editor
+
+# Strumenti di misura del desktop e scala del disegno calibrata.
+measure-tool = Misura
+measure-length = Lunghezza
+measure-perimeter = Perimetro
+measure-area = Area
+measure-count = Conteggio
+measure-set-scale = Imposta scala…
+measure-scale-title = Scala del disegno
+measure-scale-this-page = Questa pagina
+measure-scale-all-pages = Tutte le pagine
+measure-scale-presets-arch = Architettonica
+measure-scale-presets-metric = Metrica
+measure-scale-clear = Rimuovi scala
+measure-calibrate = Calibra sulla pagina…
+measure-calibrate-first = Fai clic sul primo punto
+measure-calibrate-second = Fai clic sul secondo punto
+measure-calibrate-distance = Distanza nota
+measure-calibrate-unit = Unità
+measure-calibrate-apply = Applica scala
+measure-calibrate-invalid = Inserisci un numero maggiore di zero.
+measure-depth = Profondità
+measure-depth-placeholder = Facoltativa (per il volume)
+measure-depth-invalid = Inserisci zero o un numero positivo.
+measure-subject = Oggetto
+measure-label = Etichetta
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } misura aggiornata
+   *[other] { $count } misure aggiornate
+}
+measure-scale-applied = Scala applicata
+measure-scale-cleared = Scala rimossa
+measure-finish-shape = Termina misura
+measure-remove-point = Rimuovi ultimo punto
+measure-export-csv = Esporta CSV di rilevamento…
+measure-export-csv-menu = CSV di rilevamento…
+measure-export-saved = Rilevamento salvato in { $name }
+measure-export-failed = Impossibile esportare il rilevamento.
+measure-more-tools = Opzioni di misura
+measure-keywords = scala righello lunghezza perimetro area volume conteggio rilevamento dimensione

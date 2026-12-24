@@ -3157,3 +3157,51 @@ synctex-choose-editor = エディタを選択
 synctex-confirm-title = { $name } を TeX エディタで開きますか？
 synctex-confirm-body = { $name } はこの書類のフォルダの外にあります。
 synctex-confirm-open = エディタで開く
+
+# 日本語
+
+measure-tool = 測定
+measure-length = 長さ
+measure-perimeter = 周長
+measure-area = 面積
+measure-count = カウント
+measure-set-scale = 縮尺を設定…
+measure-scale-title = 図面縮尺
+measure-scale-this-page = このページ
+measure-scale-all-pages = すべてのページ
+measure-scale-presets-arch = 建築
+measure-scale-presets-metric = メートル法
+measure-scale-clear = 縮尺をクリア
+measure-calibrate = ページ上で校正…
+measure-calibrate-first = 1点目をクリック
+measure-calibrate-second = 2点目をクリック
+measure-calibrate-distance = 既知の距離
+measure-calibrate-unit = 単位
+measure-calibrate-apply = 縮尺を適用
+measure-calibrate-invalid = 0より大きい数値を入力してください。
+measure-depth = 奥行き
+measure-depth-placeholder = 任意（体積用）
+measure-depth-invalid = 0または正の数値を入力してください。
+measure-subject = 件名
+measure-label = ラベル
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    *[other] { $count } 件の測定を更新しました
+}
+measure-scale-applied = 縮尺を適用しました
+measure-scale-cleared = 縮尺をクリアしました
+measure-finish-shape = 測定を完了
+measure-remove-point = 最後の点を削除
+measure-export-csv = 数量拾いCSVを書き出す…
+measure-export-csv-menu = 数量拾いCSV…
+measure-export-saved = 数量拾いを { $name } に保存しました
+measure-export-failed = 数量拾いを書き出せませんでした。
+measure-more-tools = 測定オプション
+measure-keywords = scale ruler length perimeter area volume count takeoff dimension

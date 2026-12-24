@@ -39,6 +39,7 @@ pub mod impose;
 pub mod journal;
 pub mod layers;
 pub mod links;
+pub mod measure;
 pub mod media_author;
 pub mod ops;
 pub mod outline;

@@ -256,6 +256,10 @@ pub trait Backend: Send + Sync {
     fn page_presentation(&self, _page: usize) -> crate::transition::PagePresentation {
         crate::transition::PagePresentation::default()
     }
+    /// The page's drawing scale from its `/VP` measurement viewports (ISO 32000-1), or none.
+    fn page_scale(&self, _page: usize) -> Option<crate::measure::Scale> {
+        None
+    }
     /// A named destination (`/Names /Dests`, then the catalog's `/Dests`) as a page and the
     /// destination's top in page space.
     fn resolve_named_dest(&self, _name: &str) -> Option<(usize, Option<f32>)> {

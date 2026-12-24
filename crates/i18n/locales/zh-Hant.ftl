@@ -3146,3 +3146,51 @@ synctex-choose-editor = 選擇編輯器
 synctex-confirm-title = 要在 TeX 編輯器中打開 { $name } 嗎？
 synctex-confirm-body = { $name } 位於此文件所在資料夾之外。
 synctex-confirm-open = 在編輯器中打開
+
+# 桌面測量工具與校準繪圖比例。
+
+measure-tool = 測量
+measure-length = 長度
+measure-perimeter = 周長
+measure-area = 面積
+measure-count = 計數
+measure-set-scale = 設定比例…
+measure-scale-title = 圖面比例
+measure-scale-this-page = 此頁面
+measure-scale-all-pages = 所有頁面
+measure-scale-presets-arch = 建築
+measure-scale-presets-metric = 公制
+measure-scale-clear = 清除比例
+measure-calibrate = 在頁面上校準…
+measure-calibrate-first = 按一下第一個點
+measure-calibrate-second = 按一下第二個點
+measure-calibrate-distance = 已知距離
+measure-calibrate-unit = 單位
+measure-calibrate-apply = 套用比例
+measure-calibrate-invalid = 輸入大於零的數字。
+measure-depth = 深度
+measure-depth-placeholder = 選填（用於體積）
+measure-depth-invalid = 輸入零或正數。
+measure-subject = 主旨
+measure-label = 標籤
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+   *[other] 已更新 { $count } 項測量
+}
+measure-scale-applied = 已套用比例
+measure-scale-cleared = 已清除比例
+measure-finish-shape = 完成測量
+measure-remove-point = 移除最後一個點
+measure-export-csv = 匯出數量計算 CSV…
+measure-export-csv-menu = 數量計算 CSV…
+measure-export-saved = 已將數量計算儲存至 { $name }
+measure-export-failed = 無法匯出數量計算。
+measure-more-tools = 測量選項
+measure-keywords = 比例 尺規 長度 周長 面積 體積 計數 數量計算 尺寸

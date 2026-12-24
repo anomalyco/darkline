@@ -361,6 +361,7 @@ impl Layer {
                 crate::edit::sign::reset(s);
                 crate::edit::stamping::reset(s);
             }
+            Markup if crate::edit::measure::active(s) => crate::edit::measure::escape(s),
             Markup => crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select),
             SplitChooser => crate::split::separate(s),
             Scan => crate::scan::escape(s),

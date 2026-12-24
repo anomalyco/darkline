@@ -3364,3 +3364,51 @@ synctex-choose-editor = Editor wählen
 synctex-confirm-title = { $name } im TeX-Editor öffnen?
 synctex-confirm-body = { $name } liegt außerhalb des Ordners dieses Dokuments.
 synctex-confirm-open = Im Editor öffnen
+
+# Desktop-Messwerkzeuge und kalibrierter Zeichnungsmaßstab.
+measure-tool = Messen
+measure-length = Länge
+measure-perimeter = Umfang
+measure-area = Fläche
+measure-count = Anzahl
+measure-set-scale = Maßstab festlegen …
+measure-scale-title = Zeichnungsmaßstab
+measure-scale-this-page = Diese Seite
+measure-scale-all-pages = Alle Seiten
+measure-scale-presets-arch = Architektonisch
+measure-scale-presets-metric = Metrisch
+measure-scale-clear = Maßstab löschen
+measure-calibrate = Auf Seite kalibrieren …
+measure-calibrate-first = Ersten Punkt anklicken
+measure-calibrate-second = Zweiten Punkt anklicken
+measure-calibrate-distance = Bekannte Entfernung
+measure-calibrate-unit = Einheit
+measure-calibrate-apply = Maßstab anwenden
+measure-calibrate-invalid = Eine Zahl größer als null eingeben.
+measure-depth = Tiefe
+measure-depth-placeholder = Optional (für Volumen)
+measure-depth-invalid = Null oder eine positive Zahl eingeben.
+measure-subject = Thema
+measure-label = Beschriftung
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } Messung aktualisiert
+   *[other] { $count } Messungen aktualisiert
+}
+measure-scale-applied = Maßstab angewendet
+measure-scale-cleared = Maßstab gelöscht
+measure-finish-shape = Messung abschließen
+measure-remove-point = Letzten Punkt entfernen
+measure-export-csv = Mengenermittlung als CSV exportieren …
+measure-export-csv-menu = Mengenermittlung (CSV) …
+measure-export-saved = Mengenermittlung in { $name } gespeichert
+measure-export-failed = Mengenermittlung konnte nicht exportiert werden.
+measure-more-tools = Messoptionen
+measure-keywords = Maßstab Lineal Länge Umfang Fläche Volumen Anzahl Mengenermittlung Abmessung

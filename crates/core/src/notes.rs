@@ -37,7 +37,7 @@ impl PageAnnot {
     /// page); never a reply.
     pub fn listed(&self) -> bool {
         // Media is never a note: a poster's or a clip's `/Contents` is not a comment on it.
-        !crate::media::is_media_subtype(&self.subtype) && self.reply_to.is_none() && (self.note() || (self.contents.is_some() && self.subtype != "FreeText"))
+        !crate::media::is_media_subtype(&self.subtype) && !self.is_measurement && self.reply_to.is_none() && (self.note() || (self.contents.is_some() && self.subtype != "FreeText"))
     }
 }
 

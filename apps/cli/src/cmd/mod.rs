@@ -28,6 +28,7 @@ pub mod signatures;
 pub mod stamp;
 pub mod standards;
 pub mod synctex;
+pub mod takeoff;
 pub mod text;
 pub mod transition;
 pub mod update;

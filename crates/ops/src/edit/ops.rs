@@ -196,6 +196,14 @@ pub enum Op {
     /// Set (`Some`, seconds) or remove (`None`) how long these pages stay up before an automatic
     /// advance.
     SetPageDuration { pages: Vec<usize>, seconds: Option<f32> },
+    /// Set the drawing scale of pages (points to real units), or clear it; `date` stamps the
+    /// recalculated annotations.
+    SetPageScale {
+        pages: Vec<usize>,
+        scale: Option<reader_core::measure::Scale>,
+        #[serde(default)]
+        date: String,
+    },
     /// Remove form fields and their widgets.
     DeleteFields { names: Vec<String> },
     /// Bake form widgets into the pages' content (all pages when `pages` is None).
@@ -306,6 +314,7 @@ impl Op {
             Op::SetPageLabels { ranges } if ranges.is_empty() => Some("removing page labels"),
             Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
             Op::SetPageTransition { transition: None, .. } | Op::SetPageDuration { seconds: None, .. } => Some("removing page timing"),
+            Op::SetPageScale { .. } => None,
             Op::Group(ops) => ops.iter().find_map(Op::removes_data),
             _ => None,
         }
@@ -385,6 +394,7 @@ impl Op {
             Op::SetTabOrder { pages, order } => super::form_author::set_tab_order(d, pages, *order).map(|_| OpResult::None),
             Op::SetPageTransition { pages, transition } => super::transition::set_transitions(d, pages, transition.as_ref()).map(|_| OpResult::None),
             Op::SetPageDuration { pages, seconds } => super::transition::set_durations(d, pages, *seconds).map(|_| OpResult::None),
+            Op::SetPageScale { pages, scale, date } => super::measure::set_page_scale_at(d, pages, scale.as_ref(), date).map(OpResult::Count),
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::Flatten { forms, annotations, pages } => super::form_author::flatten_doc(d, *forms, *annotations, pages.as_deref()).map(|(f, a)| OpResult::Count(f + a)),

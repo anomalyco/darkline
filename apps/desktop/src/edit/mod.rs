@@ -15,6 +15,7 @@ pub mod image_pages;
 pub mod impose;
 pub mod interleave;
 pub mod markup;
+pub mod measure;
 pub mod notes;
 pub mod page_commands;
 pub mod pages;
@@ -205,6 +206,8 @@ pub struct Edit {
     pub error: Option<String>,
     /// Marking up: the tool armed, the colours, the picked annotation.
     pub mk: markup::State,
+    /// Measuring: the tool, drafts and scale.
+    pub ms: measure::State,
     /// The notes sidebar, its search, a note pointed at.
     pub nt: notes::State,
     /// Areas marked for redaction.
@@ -279,6 +282,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | pdfa::poll(s)
         | greyscale::poll(s)
         | accessibility::poll(s)
+        | measure::poll(s)
 }
 
 /// A document dialog owns the keyboard.

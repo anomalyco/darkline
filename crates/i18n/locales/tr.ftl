@@ -3339,3 +3339,52 @@ synctex-choose-editor = Düzenleyici seç
 synctex-confirm-title = { $name } TeX düzenleyicinizde açılsın mı?
 synctex-confirm-body = { $name } bu belgenin klasörünün dışında.
 synctex-confirm-open = Düzenleyicide aç
+
+# Masaüstü ölçüm araçları ve kalibreli çizim ölçeği.
+
+measure-tool = Ölçüm
+measure-length = Uzunluk
+measure-perimeter = Çevre
+measure-area = Alan
+measure-count = Adet
+measure-set-scale = Ölçeği ayarla…
+measure-scale-title = Çizim ölçeği
+measure-scale-this-page = Bu sayfa
+measure-scale-all-pages = Tüm sayfalar
+measure-scale-presets-arch = Mimari
+measure-scale-presets-metric = Metrik
+measure-scale-clear = Ölçeği temizle
+measure-calibrate = Sayfada kalibre et…
+measure-calibrate-first = İlk noktaya tıklayın
+measure-calibrate-second = İkinci noktaya tıklayın
+measure-calibrate-distance = Bilinen mesafe
+measure-calibrate-unit = Birim
+measure-calibrate-apply = Ölçeği uygula
+measure-calibrate-invalid = Sıfırdan büyük bir sayı girin.
+measure-depth = Derinlik
+measure-depth-placeholder = İsteğe bağlı (hacim için)
+measure-depth-invalid = Sıfır veya pozitif bir sayı girin.
+measure-subject = Konu
+measure-label = Etiket
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } ölçüm güncellendi
+   *[other] { $count } ölçüm güncellendi
+}
+measure-scale-applied = Ölçek uygulandı
+measure-scale-cleared = Ölçek temizlendi
+measure-finish-shape = Ölçümü bitir
+measure-remove-point = Son noktayı kaldır
+measure-export-csv = Metraj CSV’sini dışa aktar…
+measure-export-csv-menu = Metraj CSV’si…
+measure-export-saved = Metraj { $name } konumuna kaydedildi
+measure-export-failed = Metraj dışa aktarılamadı.
+measure-more-tools = Ölçüm seçenekleri
+measure-keywords = ölçek cetvel uzunluk çevre alan hacim adet metraj boyut

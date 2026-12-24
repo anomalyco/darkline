@@ -527,7 +527,8 @@ impl Session {
             | Op::Uncrop { pages: p }
             | Op::Resize { pages: p, .. }
             | Op::SetPageTransition { pages: p, .. }
-            | Op::SetPageDuration { pages: p, .. } => pages(p.clone()),
+            | Op::SetPageDuration { pages: p, .. }
+            | Op::SetPageScale { pages: p, .. } => pages(p.clone()),
             Op::Crop { boxes } => pages(boxes.iter().map(|(p, _)| *p).collect()),
             // Areas alone are their pages'; an image redacted is redrawn wherever it shows, and terms
             // and hidden text are looked for on every page.

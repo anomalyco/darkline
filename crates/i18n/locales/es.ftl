@@ -3371,3 +3371,52 @@ synctex-choose-editor = Elegir editor
 synctex-confirm-title = ¿Abrir { $name } en tu editor de TeX?
 synctex-confirm-body = { $name } está fuera de la carpeta de este documento.
 synctex-confirm-open = Abrir en el editor
+
+# Herramientas de medición y escala de dibujo calibrada.
+
+measure-tool = Medir
+measure-length = Longitud
+measure-perimeter = Perímetro
+measure-area = Área
+measure-count = Recuento
+measure-set-scale = Establecer escala…
+measure-scale-title = Escala del dibujo
+measure-scale-this-page = Esta página
+measure-scale-all-pages = Todas las páginas
+measure-scale-presets-arch = Arquitectónica
+measure-scale-presets-metric = Métrica
+measure-scale-clear = Borrar escala
+measure-calibrate = Calibrar en la página…
+measure-calibrate-first = Haz clic en el primer punto
+measure-calibrate-second = Haz clic en el segundo punto
+measure-calibrate-distance = Distancia conocida
+measure-calibrate-unit = Unidad
+measure-calibrate-apply = Aplicar escala
+measure-calibrate-invalid = Escribe un número mayor que cero.
+measure-depth = Profundidad
+measure-depth-placeholder = Opcional (para el volumen)
+measure-depth-invalid = Escribe cero o un número positivo.
+measure-subject = Asunto
+measure-label = Etiqueta
+measure-unit-pt = pt
+measure-unit-in = pulg
+measure-unit-ft = pie
+measure-unit-ft-in = pie-pulg
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } medición actualizada
+   *[other] { $count } mediciones actualizadas
+}
+measure-scale-applied = Escala aplicada
+measure-scale-cleared = Escala borrada
+measure-finish-shape = Terminar medición
+measure-remove-point = Quitar el último punto
+measure-export-csv = Exportar CSV de mediciones…
+measure-export-csv-menu = CSV de mediciones…
+measure-export-saved = Mediciones guardadas en { $name }
+measure-export-failed = No se pudieron exportar las mediciones.
+measure-more-tools = Opciones de medición
+measure-keywords = escala regla longitud perímetro área volumen recuento medición dimensiones

@@ -5097,3 +5097,51 @@ synctex-choose-editor = Choose editor
 synctex-confirm-title = Open { $name } in your TeX editor?
 synctex-confirm-body = { $name } is outside this document’s folder.
 synctex-confirm-open = Open in editor
+
+# Desktop measurement tools and calibrated drawing scale.
+measure-tool = Measure
+measure-length = Length
+measure-perimeter = Perimeter
+measure-area = Area
+measure-count = Count
+measure-set-scale = Set scale…
+measure-scale-title = Drawing scale
+measure-scale-this-page = This page
+measure-scale-all-pages = All pages
+measure-scale-presets-arch = Architectural
+measure-scale-presets-metric = Metric
+measure-scale-clear = Clear scale
+measure-calibrate = Calibrate on page…
+measure-calibrate-first = Click the first point
+measure-calibrate-second = Click the second point
+measure-calibrate-distance = Known distance
+measure-calibrate-unit = Unit
+measure-calibrate-apply = Apply scale
+measure-calibrate-invalid = Enter a number greater than zero.
+measure-depth = Depth
+measure-depth-placeholder = Optional (for volume)
+measure-depth-invalid = Enter zero or a positive number.
+measure-subject = Subject
+measure-label = Label
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } measurement updated
+   *[other] { $count } measurements updated
+}
+measure-scale-applied = Scale applied
+measure-scale-cleared = Scale cleared
+measure-finish-shape = Finish measurement
+measure-remove-point = Remove last point
+measure-export-csv = Export takeoff CSV…
+measure-export-csv-menu = Takeoff CSV…
+measure-export-saved = Saved takeoff to { $name }
+measure-export-failed = Couldn’t export the takeoff.
+measure-more-tools = Measurement options
+measure-keywords = scale ruler length perimeter area volume count takeoff dimension

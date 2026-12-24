@@ -3548,3 +3548,53 @@ synctex-choose-editor = Выбрать редактор
 synctex-confirm-title = Открыть { $name } в редакторе TeX?
 synctex-confirm-body = { $name } находится вне папки этого документа.
 synctex-confirm-open = Открыть в редакторе
+
+# Инструменты измерения и масштаб чертежа.
+measure-tool = Измерить
+measure-length = Длина
+measure-perimeter = Периметр
+measure-area = Площадь
+measure-count = Количество
+measure-set-scale = Задать масштаб…
+measure-scale-title = Масштаб чертежа
+measure-scale-this-page = Эта страница
+measure-scale-all-pages = Все страницы
+measure-scale-presets-arch = Архитектурные
+measure-scale-presets-metric = Метрические
+measure-scale-clear = Очистить масштаб
+measure-calibrate = Калибровать на странице…
+measure-calibrate-first = Укажите первую точку
+measure-calibrate-second = Укажите вторую точку
+measure-calibrate-distance = Известное расстояние
+measure-calibrate-unit = Единица
+measure-calibrate-apply = Применить масштаб
+measure-calibrate-invalid = Введите число больше нуля.
+measure-depth = Глубина
+measure-depth-placeholder = Необязательно (для объёма)
+measure-depth-invalid = Введите ноль или положительное число.
+measure-subject = Тема
+measure-label = Метка
+measure-unit-pt = пт
+measure-unit-in = дюйм
+measure-unit-ft = фут
+measure-unit-ft-in = фут-дюйм
+measure-unit-mm = мм
+measure-unit-cm = см
+measure-unit-m = м
+measure-unit-yd = ярд
+measure-updated = { $count ->
+    [one] Обновлено { $count } измерение
+    [few] Обновлено { $count } измерения
+    [many] Обновлено { $count } измерений
+   *[other] Обновлено { $count } измерения
+}
+measure-scale-applied = Масштаб применён
+measure-scale-cleared = Масштаб сброшен
+measure-finish-shape = Завершить измерение
+measure-remove-point = Удалить последнюю точку
+measure-export-csv = Экспортировать CSV обмера…
+measure-export-csv-menu = CSV обмера…
+measure-export-saved = Обмер сохранён в { $name }
+measure-export-failed = Не удалось экспортировать обмер.
+measure-more-tools = Параметры измерений
+measure-keywords = масштаб линейка длина периметр площадь объём количество обмер размер

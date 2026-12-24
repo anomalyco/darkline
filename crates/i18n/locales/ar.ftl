@@ -3698,3 +3698,56 @@ synctex-choose-editor = اختيار المحرر
 synctex-confirm-title = هل تريد فتح { $name } في محرر TeX؟
 synctex-confirm-body = يقع { $name } خارج مجلد هذا المستند.
 synctex-confirm-open = فتح في المحرر
+
+# أدوات القياس على سطح المكتب ومقياس الرسم المُعاير.
+measure-tool = قياس
+measure-length = الطول
+measure-perimeter = المحيط
+measure-area = المساحة
+measure-count = العدّ
+measure-set-scale = تعيين المقياس…
+measure-scale-title = مقياس الرسم
+measure-scale-this-page = هذه الصفحة
+measure-scale-all-pages = كل الصفحات
+measure-scale-presets-arch = معماري
+measure-scale-presets-metric = متري
+measure-scale-clear = مسح المقياس
+measure-calibrate = المعايرة على الصفحة…
+measure-calibrate-first = انقر على النقطة الأولى
+measure-calibrate-second = انقر على النقطة الثانية
+measure-calibrate-distance = المسافة المعروفة
+measure-calibrate-unit = الوحدة
+measure-calibrate-apply = تطبيق المقياس
+measure-calibrate-invalid = أدخل عددًا أكبر من الصفر.
+measure-depth = العمق
+measure-depth-placeholder = اختياري (لحساب الحجم)
+measure-depth-invalid = أدخل صفرًا أو عددًا موجبًا.
+measure-subject = الموضوع
+measure-label = التسمية
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [zero] لم يُحدَّث أي قياس
+    [one] حُدِّث قياس واحد
+    [two] حُدِّث قياسان
+    [few] حُدِّثت { $count } قياسات
+    [many] حُدِّث { $count } قياسًا
+   *[other] حُدِّث { $count } قياس
+}
+measure-scale-applied = طُبِّق المقياس
+measure-scale-cleared = مُسح المقياس
+measure-finish-shape = إنهاء القياس
+measure-remove-point = إزالة النقطة الأخيرة
+measure-export-csv = تصدير CSV للحصر…
+measure-export-csv-menu = حصر CSV…
+measure-export-saved = حُفظ الحصر في { $name }
+measure-export-failed = تعذر تصدير الحصر.
+measure-more-tools = خيارات القياس
+measure-keywords = مقياس مسطرة طول محيط مساحة حجم عدّ حصر بُعد
+

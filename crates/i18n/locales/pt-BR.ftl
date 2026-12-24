@@ -3416,3 +3416,51 @@ synctex-choose-editor = Escolher editor
 synctex-confirm-title = Abrir { $name } no seu editor de TeX?
 synctex-confirm-body = { $name } está fora da pasta deste documento.
 synctex-confirm-open = Abrir no editor
+
+# Ferramentas de medição da área de trabalho e escala de desenho calibrada.
+measure-tool = Medir
+measure-length = Comprimento
+measure-perimeter = Perímetro
+measure-area = Área
+measure-count = Contagem
+measure-set-scale = Definir escala…
+measure-scale-title = Escala do desenho
+measure-scale-this-page = Esta página
+measure-scale-all-pages = Todas as páginas
+measure-scale-presets-arch = Arquitetônica
+measure-scale-presets-metric = Métrica
+measure-scale-clear = Limpar escala
+measure-calibrate = Calibrar na página…
+measure-calibrate-first = Clique no primeiro ponto
+measure-calibrate-second = Clique no segundo ponto
+measure-calibrate-distance = Distância conhecida
+measure-calibrate-unit = Unidade
+measure-calibrate-apply = Aplicar escala
+measure-calibrate-invalid = Digite um número maior que zero.
+measure-depth = Profundidade
+measure-depth-placeholder = Opcional (para volume)
+measure-depth-invalid = Digite zero ou um número positivo.
+measure-subject = Assunto
+measure-label = Rótulo
+measure-unit-pt = pt
+measure-unit-in = pol
+measure-unit-ft = pés
+measure-unit-ft-in = pés-pol
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = jd
+measure-updated = { $count ->
+    [one] { $count } medição atualizada
+   *[other] { $count } medições atualizadas
+}
+measure-scale-applied = Escala aplicada
+measure-scale-cleared = Escala limpa
+measure-finish-shape = Concluir medição
+measure-remove-point = Remover último ponto
+measure-export-csv = Exportar quantitativos CSV…
+measure-export-csv-menu = Quantitativos CSV…
+measure-export-saved = Quantitativos salvos em { $name }
+measure-export-failed = Não foi possível exportar os quantitativos.
+measure-more-tools = Opções de medição
+measure-keywords = escala régua comprimento perímetro área volume contagem quantitativos dimensão

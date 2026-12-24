@@ -3462,3 +3462,51 @@ synctex-choose-editor = Choisir l’éditeur
 synctex-confirm-title = Ouvrir { $name } dans votre éditeur TeX ?
 synctex-confirm-body = { $name } se trouve hors du dossier de ce document.
 synctex-confirm-open = Ouvrir dans l’éditeur
+
+# Français : outils de mesure et échelle de dessin calibrée du bureau.
+measure-tool = Mesurer
+measure-length = Longueur
+measure-perimeter = Périmètre
+measure-area = Aire
+measure-count = Comptage
+measure-set-scale = Définir l’échelle…
+measure-scale-title = Échelle du dessin
+measure-scale-this-page = Cette page
+measure-scale-all-pages = Toutes les pages
+measure-scale-presets-arch = Architecturale
+measure-scale-presets-metric = Métrique
+measure-scale-clear = Effacer l’échelle
+measure-calibrate = Calibrer sur la page…
+measure-calibrate-first = Cliquez sur le premier point
+measure-calibrate-second = Cliquez sur le second point
+measure-calibrate-distance = Distance connue
+measure-calibrate-unit = Unité
+measure-calibrate-apply = Appliquer l’échelle
+measure-calibrate-invalid = Saisissez un nombre supérieur à zéro.
+measure-depth = Profondeur
+measure-depth-placeholder = Facultatif (pour le volume)
+measure-depth-invalid = Saisissez zéro ou un nombre positif.
+measure-subject = Objet
+measure-label = Libellé
+measure-unit-pt = pt
+measure-unit-in = po
+measure-unit-ft = pi
+measure-unit-ft-in = pi-po
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } mesure mise à jour
+   *[other] { $count } mesures mises à jour
+}
+measure-scale-applied = Échelle appliquée
+measure-scale-cleared = Échelle effacée
+measure-finish-shape = Terminer la mesure
+measure-remove-point = Supprimer le dernier point
+measure-export-csv = Exporter le métré CSV…
+measure-export-csv-menu = Métré CSV…
+measure-export-saved = Métré enregistré dans { $name }
+measure-export-failed = Impossible d’exporter le métré.
+measure-more-tools = Options de mesure
+measure-keywords = échelle règle longueur périmètre aire volume comptage métré dimension

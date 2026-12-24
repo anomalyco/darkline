@@ -3350,3 +3350,51 @@ synctex-choose-editor = एडिटर चुनें
 synctex-confirm-title = { $name } को अपने TeX एडिटर में खोलें?
 synctex-confirm-body = { $name } इस दस्तावेज़ के फ़ोल्डर से बाहर है।
 synctex-confirm-open = एडिटर में खोलें
+
+# डेस्कटॉप माप उपकरण और कैलिब्रेटेड ड्रॉइंग स्केल।
+measure-tool = मापें
+measure-length = लंबाई
+measure-perimeter = परिमाप
+measure-area = क्षेत्रफल
+measure-count = गिनती
+measure-set-scale = स्केल सेट करें…
+measure-scale-title = ड्रॉइंग स्केल
+measure-scale-this-page = यह पृष्ठ
+measure-scale-all-pages = सभी पृष्ठ
+measure-scale-presets-arch = आर्किटेक्चरल
+measure-scale-presets-metric = मीट्रिक
+measure-scale-clear = स्केल साफ़ करें
+measure-calibrate = पृष्ठ पर कैलिब्रेट करें…
+measure-calibrate-first = पहले बिंदु पर क्लिक करें
+measure-calibrate-second = दूसरे बिंदु पर क्लिक करें
+measure-calibrate-distance = ज्ञात दूरी
+measure-calibrate-unit = इकाई
+measure-calibrate-apply = स्केल लागू करें
+measure-calibrate-invalid = शून्य से बड़ी संख्या दर्ज करें।
+measure-depth = गहराई
+measure-depth-placeholder = वैकल्पिक (आयतन के लिए)
+measure-depth-invalid = शून्य या धनात्मक संख्या दर्ज करें।
+measure-subject = विषय
+measure-label = लेबल
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } माप अपडेट किया गया
+    *[other] { $count } माप अपडेट किए गए
+}
+measure-scale-applied = स्केल लागू किया गया
+measure-scale-cleared = स्केल साफ़ किया गया
+measure-finish-shape = माप पूरा करें
+measure-remove-point = अंतिम बिंदु हटाएँ
+measure-export-csv = टेकऑफ़ CSV निर्यात करें…
+measure-export-csv-menu = टेकऑफ़ CSV…
+measure-export-saved = टेकऑफ़ { $name } में सहेजा गया
+measure-export-failed = टेकऑफ़ निर्यात नहीं किया जा सका।
+measure-more-tools = माप विकल्प
+measure-keywords = स्केल रूलर लंबाई परिमाप क्षेत्रफल आयतन गिनती टेकऑफ़ आयाम

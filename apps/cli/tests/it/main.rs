@@ -23,5 +23,6 @@ mod scan;
 mod security;
 mod signatures;
 mod synctex;
+mod takeoff;
 mod text_edit;
 mod update;
