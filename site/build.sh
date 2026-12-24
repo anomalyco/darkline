@@ -25,7 +25,14 @@ mkdir -p \
   "$OUT/ocr-pdf" \
   "$OUT/cli-mcp" \
   "$OUT/security" \
-  "$OUT/privacy"
+  "$OUT/privacy" \
+  "$OUT/merge-pdf" \
+  "$OUT/split-pdf" \
+  "$OUT/compress-pdf" \
+  "$OUT/sign-pdf" \
+  "$OUT/pdf-to-word" \
+  "$OUT/pdf-to-excel" \
+  "$OUT/check-redaction"
 
 # Real brand icons from apps/desktop/assets/icon (one source of truth)
 cp ../apps/desktop/assets/icon/icon.svg "$OUT/icon.svg"
@@ -57,6 +64,13 @@ render ocr-pdf.html "$OUT/ocr-pdf/index.html"
 render cli-mcp.html "$OUT/cli-mcp/index.html"
 render security.html "$OUT/security/index.html"
 render privacy.html "$OUT/privacy/index.html"
+render merge-pdf.html "$OUT/merge-pdf/index.html"
+render split-pdf.html "$OUT/split-pdf/index.html"
+render compress-pdf.html "$OUT/compress-pdf/index.html"
+render sign-pdf.html "$OUT/sign-pdf/index.html"
+render pdf-to-word.html "$OUT/pdf-to-word/index.html"
+render pdf-to-excel.html "$OUT/pdf-to-excel/index.html"
+render check-redaction.html "$OUT/check-redaction/index.html"
 render index.md "$OUT/index.md"
 render llms.txt "$OUT/llms.txt"
 render llms-full.txt "$OUT/llms-full.txt"
@@ -142,6 +156,13 @@ LASTMOD="${SITE_LASTMOD:-$(git -C .. log -1 --format=%cs -- site 2>/dev/null || 
   echo "  <url><loc>$SITE_URL/cli-mcp/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo "  <url><loc>$SITE_URL/security/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo "  <url><loc>$SITE_URL/privacy/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/merge-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/split-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/compress-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/sign-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/pdf-to-word/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/pdf-to-excel/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/check-redaction/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo '</urlset>'
 } > "$OUT/sitemap.xml"
 
