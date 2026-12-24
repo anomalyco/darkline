@@ -413,7 +413,7 @@ diff -ruN a/src/content/mod.rs b/src/content/mod.rs
  
  use crate::content::ops::TypedInstruction;
  use crate::object;
-@@ -394,29 +401,690 @@
+@@ -394,29 +401,773 @@
      }
  }
  
@@ -843,6 +843,9 @@ diff -ruN a/src/content/mod.rs b/src/content/mod.rs
 +    blank: Option<alloc::rc::Rc<BlankText>>,
  }
  
++/// Last segmented stroke's start and end points returned by `TypedIter::stroke_segments`.
++pub type StrokeSegment = ((f64, f64), (f64, f64));
++
  impl<'a> TypedIter<'a> {
      /// Create a new typed iterator.
      pub fn new(data: &'a [u8]) -> Self {
@@ -1046,33 +1049,113 @@ diff -ruN a/src/content/mod.rs b/src/content/mod.rs
 +        r.jump(r.offset().saturating_add(bytes).min(r.len()));
 +    }
 +
++    /// The unread bytes from the current position to the end of this iterator's input.
++    #[inline]
++    pub fn remaining_data(&self) -> &'a [u8] {
++        let r = &self.untyped.reader;
++        r.data.get(r.offset()..).unwrap_or(&[])
++    }
++
 +    /// Read a run of independently stroked coincident line segments. Leave
 +    /// the first different or incomplete instruction for normal dispatch.
 +    #[inline]
 +    pub fn points(&mut self, mut emit: impl FnMut(f64, f64)) -> usize {
++        #[inline(always)]
++        fn delimiter(r: &Reader<'_>) -> bool {
++            r.peek_byte()
++                .is_some_and(|b| is_white_space_character(b) || b == b'%')
++        }
 +        fn pair(r: &mut Reader<'_>, op: u8) -> Option<(f64, f64)> {
-+            r.skip_white_spaces();
++            r.skip_white_spaces_and_comments();
 +            let x = Number::read_simple(r)?.as_f64();
-+            r.skip_white_spaces();
++            r.skip_white_spaces_and_comments();
 +            let y = Number::read_simple(r)?.as_f64();
-+            r.skip_white_spaces();
-+            (r.read_byte()? == op && is_white_space_character(r.peek_byte()?)).then_some((x, y))
++            r.skip_white_spaces_and_comments();
++            (r.read_byte()? == op && delimiter(r)).then_some((x, y))
++        }
++        fn op(r: &mut Reader<'_>, c: u8) -> bool {
++            r.skip_white_spaces_and_comments();
++            r.read_byte() == Some(c) && delimiter(r)
 +        }
 +        let mut count = 0;
 +        let mut r = self.untyped.reader.clone();
 +        while let Some(p) = pair(&mut r, b'm') {
-+            if pair(&mut r, b'l') != Some(p) {
++            let mut q = r.clone();
++            let mut ok = pair(&mut q, b'l') == Some(p) && op(&mut q, b'S');
++            if !ok {
++                let mut qh = r.clone();
++                ok = op(&mut qh, b'h') && op(&mut qh, b'S');
++                if ok {
++                    q = qh;
++                }
++            }
++            if !ok {
 +                break;
 +            }
-+            r.skip_white_spaces();
-+            if r.read_byte() != Some(b'S') || !r.peek_byte().is_some_and(is_white_space_character) {
-+                break;
-+            }
-+            self.untyped.reader.jump(r.offset());
++            self.untyped.reader.jump(q.offset());
 +            count += 1;
 +            emit(p.0, p.1);
++            r = q;
 +        }
 +        count
++    }
++
++    /// Read a run of independently stroked, non-degenerate straight line
++    /// segments written as x0 y0 m x1 y1 l S. Calls emit for each complete
++    /// segment; returning false stops before consuming that segment. Stops
++    /// at a zero-length segment, a different operator or an incomplete tail.
++    /// Returns the number consumed and the last segment's endpoints, and
++    /// advances the iterator past the consumed instructions.
++    #[inline]
++    pub fn stroke_segments(
++        &mut self,
++        mut emit: impl FnMut(f64, f64, f64, f64) -> bool,
++    ) -> (usize, Option<StrokeSegment>) {
++        #[inline(always)]
++        fn delimiter(r: &Reader<'_>) -> bool {
++            r.peek_byte()
++                .is_some_and(|b| is_white_space_character(b) || b == b'%')
++        }
++        fn pair(r: &mut Reader<'_>, op: u8) -> Option<(f64, f64)> {
++            r.skip_white_spaces_and_comments();
++            let x = Number::read_simple(r)?.as_f64();
++            r.skip_white_spaces_and_comments();
++            let y = Number::read_simple(r)?.as_f64();
++            r.skip_white_spaces_and_comments();
++            (r.read_byte()? == op && delimiter(r)).then_some((x, y))
++        }
++        fn stroke_op(r: &mut Reader<'_>) -> bool {
++            r.skip_white_spaces_and_comments();
++            r.read_byte() == Some(b'S') && delimiter(r)
++        }
++        let mut r = self.untyped.reader.clone();
++        let mut count = 0usize;
++        let mut last = None;
++        loop {
++            let mut q = r.clone();
++            let Some((x0, y0)) = pair(&mut q, b'm') else {
++                break;
++            };
++            let Some((x1, y1)) = pair(&mut q, b'l') else {
++                break;
++            };
++            if !stroke_op(&mut q) {
++                break;
++            }
++            if x0 == x1 && y0 == y1 {
++                break;
++            }
++            if !emit(x0, y0, x1, y1) {
++                break;
++            }
++            count += 1;
++            last = Some(((x0, y0), (x1, y1)));
++            r = q;
++        }
++        if count > 0 {
++            self.untyped.reader.jump(r.offset());
++        }
++        (count, last)
 +    }
 +
 +    /// A block boundary may bisect any operand, escape or operator. Commit
@@ -2496,7 +2579,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -41,6 +149,1506 @@
+@@ -41,6 +149,1567 @@
          apply_predictor(decoded, &params)
      }
  
@@ -3807,6 +3890,13 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +        }
 +    }
 +
++    // RFC 1951's largest expansion: a length/distance pair emits at most 258
++    // bytes for at least two bits.
++    const MAX_EXPANSION: u64 = 258 * 4;
++    // Absolute ceiling for streamed rows past the ordinary decode limit, so a
++    // crafted stream cannot ask for unbounded inflation work.
++    const MAX_STREAMED_BYTES: u64 = 16 << 30;
++
 +    /// A replayable row source. A shading outlives its stream dictionary; retain
 +    /// the file and byte range rather than copying the (possibly very large) stream.
 +    #[cfg(feature = "unsafe")]
@@ -3852,19 +3942,24 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +            Some(Self { file, range, stride, predictor })
 +        }
 +
-+        /// Reject impossible dimensions before planning a reduction. A DEFLATE
-+        /// length/distance pair emits at most 258 bytes for at least two bits.
-+        pub fn fits_image(&self, width: u32, height: u32) -> bool {
-+            let bytes = (self.stride as u64).saturating_mul(u64::from(height));
-+            let input = self.range.len() as u64;
-+            if bytes > crate::max_decoded_len() as u64 {
-+                return self.row_cost(width).saturating_mul(u64::from(height)) <= input;
-+            }
-+            bytes <= input.saturating_mul(258 * 4)
++        fn raw_row_len(&self) -> u64 {
++            self.stride as u64 + u64::from(matches!(self.predictor, Some((_, true))))
 +        }
 +
-+        fn row_cost(&self, width: u32) -> u64 {
-+            u64::from(width).max(self.stride.div_ceil(3) as u64)
++        /// Reject impossible dimensions before planning a reduction. A DEFLATE
++        /// length/distance pair emits at most 258 bytes for at least two bits,
++        /// which bounds the work a stream can ask for by its compressed size.
++        /// Past the ordinary decode limit, streaming is also capped at 64x the
++        /// compressed stream (and an absolute ceiling) rather than retaining
++        /// the inflated bytes.
++        pub fn fits_image(&self, _width: u32, height: u32) -> bool {
++            let bytes = self.raw_row_len().saturating_mul(u64::from(height));
++            let input = self.range.len() as u64;
++            if bytes > input.saturating_mul(MAX_EXPANSION) {
++                return false;
++            }
++            bytes <= crate::max_decoded_len() as u64
++                || bytes <= input.saturating_mul(64).min(MAX_STREAMED_BYTES)
 +        }
 +
 +        /// Allow bounded speculative inflation during a synchronous image
@@ -3890,12 +3985,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +                source: self,
 +                decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
 +                #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
-+                parallel: if self.predictor.is_none() {
-+                    parallel::Pool::image(&self.file, self.range.clone())
-+                } else {
-+                    None
-+                },
-+                #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++                parallel: parallel::Pool::image(&self.file, self.range.clone()),
 +                emitted: 0,
 +                previous: Vec::new(),
 +                limit: crate::max_decoded_len() as u64,
@@ -3910,7 +4000,6 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +        decoder: flate2::bufread::ZlibDecoder<Box<dyn std::io::BufRead + 'a>>,
 +        #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
 +        parallel: Option<(parallel::Pool, std::rc::Rc<dyn Fn()>)>,
-+        #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
 +        emitted: u64,
 +        previous: Vec<u8>,
 +        limit: u64,
@@ -3922,73 +4011,23 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +        /// `false` is the end of the rows or the budget. On a format error,
 +        /// the caller can retry with the ordinary decoder's recovery paths.
 +        pub fn read_row(&mut self, row: &mut [u8]) -> std::io::Result<bool> {
-+            match self.read(row, 0) {
++            match self.read(row, false) {
 +                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
 +                result => result,
 +            }
 +        }
 +
 +        /// For immediate reduction only: past the ordinary stream budget allow
-+        /// one RGB pixel per *consumed* input byte. Thus a large file can be
-+        /// reduced in strips but neither dimensions nor trailing padding give
-+        /// a small compressed bomb unbounded work. Never retain these pixels.
-+        pub fn read_image_row(&mut self, row: &mut [u8], width: u32) -> Option<()> {
-+            self.read(row, self.source.row_cost(width)).ok()?.then_some(())
++        /// bounded streaming while the inflated bytes stay within the DEFLATE
++        /// expansion bound and the streamed work ceiling. Never retain these
++        /// pixels.
++        pub fn read_image_row(&mut self, row: &mut [u8], _width: u32) -> Option<()> {
++            self.read(row, true).ok()?.then_some(())
 +        }
 +
-+        fn read(&mut self, row: &mut [u8], width: u64) -> std::io::Result<bool> {
-+            use std::io::Read;
-+            let stride = self.source.stride;
-+            if row.len() != stride {
-+                return Ok(false);
-+            }
-+            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
-+            if let Some((pool, check)) = self.parallel.as_mut() {
-+                let end = self.emitted.saturating_add(stride as u64);
-+                let cost = (end / stride as u64).saturating_mul(width);
-+                if end > self.limit && (width == 0 || cost > self.source.range.len() as u64) {
-+                    return Ok(false);
-+                }
-+                // Only complete blocks count towards the expansion allowance.
-+                // If that lower bound is inconclusive, or a seam fails to
-+                // validate, replay through the usual decoder at this row.
-+                if pool.read(row) == Some(stride)
-+                    && (end <= self.limit || cost <= pool.consumed as u64)
-+                {
-+                    self.emitted = end;
-+                    return Ok(true);
-+                }
-+                let check = check.clone();
-+                self.parallel = None;
-+                // Replay can span gigabytes. Reuse the caller's row, checking
-+                // for cancellation at least as often as normal reduction.
-+                let mut remaining = self.emitted;
-+                while remaining != 0 {
-+                    check();
-+                    let n = remaining.min(stride as u64).min(64 * 1024) as usize;
-+                    self.decoder.read_exact(&mut row[..n])?;
-+                    remaining -= n as u64;
-+                }
-+            }
-+            let png = matches!(self.source.predictor, Some((_, true)));
-+            let bytes = stride as u64 + u64::from(png);
-+            let end = self.decoder.total_out().saturating_add(bytes);
-+            if end > self.limit {
-+                let rows = end / bytes;
-+                if width == 0 || rows.saturating_mul(width) > self.source.range.len() as u64 {
-+                    return Ok(false);
-+                }
-+            }
-+            let mut tag = [1]; // TIFF horizontal differencing is PNG Sub for 8-bit components.
-+            if png {
-+                self.decoder.read_exact(&mut tag)?;
-+            }
-+            self.decoder.read_exact(row)?;
-+            if end > self.limit && (end / bytes) * width > self.decoder.total_in() {
-+                return Ok(false);
-+            }
-+            if let Some((bpp, _)) = self.source.predictor {
-+                if let Some(filter) = RowFilter::from_u8(tag[0]) {
++        fn unfilter(&mut self, tag: u8, row: &mut [u8]) {
++            if let Some((bpp, png)) = self.source.predictor {
++                if let Some(filter) = RowFilter::from_u8(tag) {
 +                    png::unfilter(filter, bpp, &self.previous, row);
 +                }
 +                if png {
@@ -3996,6 +4035,111 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +                    self.previous.extend_from_slice(row);
 +                }
 +            }
++        }
++
++        fn read(&mut self, row: &mut [u8], stream: bool) -> std::io::Result<bool> {
++            use std::io::Read;
++            let stride = self.source.stride;
++            if row.len() != stride {
++                return Ok(false);
++            }
++            let png = matches!(self.source.predictor, Some((_, true)));
++            let raw_len = stride as u64 + u64::from(png);
++            let input = self.source.range.len() as u64;
++            let ceiling = input.saturating_mul(64).min(MAX_STREAMED_BYTES);
++            let next_end = self.emitted.saturating_add(1).saturating_mul(raw_len);
++            if !stream && next_end > self.limit {
++                return Ok(false);
++            }
++            if stream && next_end > self.limit && next_end > ceiling {
++                return Ok(false);
++            }
++            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++            {
++                // 0: replay through the serial decoder, 1: row ready, 2: end of stream.
++                let mut outcome = 0u8;
++                let mut tag_value = 1u8;
++                let mut check = None;
++                if let Some((pool, pool_check)) = self.parallel.as_mut() {
++                    // Only complete blocks count towards the consumed bound. A
++                    // single block can expand at most MAX_EXPANSION times before
++                    // its checkpoint is seen, so allow that much slack around the
++                    // consumed position; if still inconclusive or a seam fails to
++                    // validate, replay through the usual decoder.
++                    let within_work = !stream
++                        || next_end <= self.limit
++                        || next_end
++                            <= (pool.consumed as u64)
++                                .saturating_add(65536)
++                                .saturating_mul(MAX_EXPANSION);
++                    if within_work {
++                        if png {
++                            let mut tag = [0_u8];
++                            match pool.read(&mut tag) {
++                                Some(1) => {
++                                    if pool.read(row) == Some(stride) {
++                                        tag_value = tag[0];
++                                        outcome = 1;
++                                    }
++                                }
++                                Some(0) => outcome = 2,
++                                Some(_) | None => {}
++                            }
++                        } else if pool.read(row) == Some(stride) {
++                            outcome = 1;
++                        }
++                    }
++                    if outcome != 1 && outcome != 2 {
++                        check = Some(pool_check.clone());
++                    }
++                }
++                match outcome {
++                    1 => {
++                        self.unfilter(tag_value, row);
++                        self.emitted = self.emitted.saturating_add(1);
++                        return Ok(true);
++                    }
++                    2 => return Ok(false),
++                    _ => {
++                        if let Some(check) = check {
++                            self.parallel = None;
++                            // Replay can span gigabytes. Reuse the caller's row,
++                            // checking for cancellation at least as often as
++                            // normal reduction.
++                            let mut remaining = self.emitted.saturating_mul(raw_len);
++                            while remaining != 0 {
++                                check();
++                                let n = remaining.min(stride as u64).min(64 * 1024) as usize;
++                                self.decoder.read_exact(&mut row[..n])?;
++                                remaining -= n as u64;
++                            }
++                        }
++                    }
++                }
++            }
++            let next_end = self.emitted.saturating_add(1).saturating_mul(raw_len);
++            if next_end > self.limit {
++                if !stream || next_end > ceiling {
++                    return Ok(false);
++                }
++                let consumed = self
++                    .decoder
++                    .total_in()
++                    .saturating_add(65536)
++                    .saturating_mul(MAX_EXPANSION);
++                if next_end > consumed {
++                    return Ok(false);
++                }
++            }
++            let mut tag = [1_u8]; // TIFF horizontal differencing is PNG Sub for 8-bit components.
++            if png {
++                self.decoder.read_exact(&mut tag)?;
++            }
++            self.decoder.read_exact(row)?;
++            if self.source.predictor.is_some() {
++                self.unfilter(tag[0], row);
++            }
++            self.emitted = self.emitted.saturating_add(1);
 +            Ok(true)
 +        }
 +    }
@@ -4003,7 +4147,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
      /// TODO: Rewrite this in idiomatic Rust.
      mod fallback {
-@@ -91,9 +1699,12 @@
+@@ -91,9 +1760,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -4017,7 +4161,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +2187,14 @@
+@@ -576,8 +2248,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -4032,7 +4176,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +2318,16 @@
+@@ -701,12 +2379,16 @@
  }
  
  impl PredictorParams {
@@ -4053,7 +4197,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +2361,37 @@
+@@ -740,26 +2422,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -4097,7 +4241,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +2410,14 @@
+@@ -778,10 +2471,14 @@
                  );
              }
  
@@ -4154,6 +4298,665 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
              #[cfg(feature = "images")]
              Self::DctDecode => {
                  dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
+diff -ruN a/src/filter/png/mod.rs b/src/filter/png/mod.rs
+--- a/src/filter/png/mod.rs
++++ b/src/filter/png/mod.rs
+@@ -1,12 +1,5 @@
+ //! Taken from the png crate, see <https://github.com/image-rs/image-png/blob/master/src/filter/mod.rs>
+ 
+-#![allow(
+-    clippy::chunks_exact_to_as_chunks,
+-    reason = "Kept identical to the code from the png crate"
+-)]
+-
+-use core::convert::TryInto;
+-
+ mod paeth;
+ 
+ #[derive(Debug, Clone, Copy)]
+@@ -62,6 +55,44 @@
+     }
+ }
+ 
++#[inline(always)]
++fn sub<const N: usize>(current: &mut [u8]) {
++    let (chunks, _) = current.as_chunks_mut::<N>();
++    let mut prev = [0u8; N];
++    for chunk in chunks {
++        for (curr, left) in chunk.iter_mut().zip(prev.iter_mut()) {
++            *left = (*left).wrapping_add(*curr);
++            *curr = *left;
++        }
++    }
++}
++
++#[inline(always)]
++fn avg_no_prev<const N: usize>(current: &mut [u8]) {
++    let (chunks, _) = current.as_chunks_mut::<N>();
++    let mut prev = [0u8; N];
++    for chunk in chunks {
++        for (curr, left) in chunk.iter_mut().zip(prev.iter_mut()) {
++            let value = (*curr).wrapping_add(*left / 2);
++            *left = value;
++            *curr = value;
++        }
++    }
++}
++
++#[inline(always)]
++fn avg<const N: usize>(previous: &[u8], current: &mut [u8]) {
++    let (chunks, _) = current.as_chunks_mut::<N>();
++    let (above_chunks, _) = previous.as_chunks::<N>();
++    let mut prev = [0u8; N];
++    for (chunk, above) in chunks.iter_mut().zip(above_chunks) {
++        for ((curr, &up), left) in chunk.iter_mut().zip(above).zip(prev.iter_mut()) {
++            *left = (*curr).wrapping_add(((u16::from(up) + u16::from(*left)) / 2) as u8);
++            *curr = *left;
++        }
++    }
++}
++
+ pub(crate) fn unfilter(
+     mut filter: RowFilter,
+     tbpp: BytesPerPixel,
+@@ -82,80 +113,12 @@
+     match filter {
+         NoFilter => {}
+         Sub => match tbpp {
+-            BytesPerPixel::One => {
+-                current.iter_mut().reduce(|&mut prev, curr| {
+-                    *curr = curr.wrapping_add(prev);
+-                    curr
+-                });
+-            }
+-            BytesPerPixel::Two => {
+-                let mut prev = [0; 2];
+-                for chunk in current.chunks_exact_mut(2) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0]),
+-                        chunk[1].wrapping_add(prev[1]),
+-                    ];
+-                    *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Three => {
+-                let mut prev = [0; 3];
+-                for chunk in current.chunks_exact_mut(3) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0]),
+-                        chunk[1].wrapping_add(prev[1]),
+-                        chunk[2].wrapping_add(prev[2]),
+-                    ];
+-                    *TryInto::<&mut [u8; 3]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Four => {
+-                let mut prev = [0; 4];
+-                for chunk in current.chunks_exact_mut(4) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0]),
+-                        chunk[1].wrapping_add(prev[1]),
+-                        chunk[2].wrapping_add(prev[2]),
+-                        chunk[3].wrapping_add(prev[3]),
+-                    ];
+-                    *TryInto::<&mut [u8; 4]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Six => {
+-                let mut prev = [0; 6];
+-                for chunk in current.chunks_exact_mut(6) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0]),
+-                        chunk[1].wrapping_add(prev[1]),
+-                        chunk[2].wrapping_add(prev[2]),
+-                        chunk[3].wrapping_add(prev[3]),
+-                        chunk[4].wrapping_add(prev[4]),
+-                        chunk[5].wrapping_add(prev[5]),
+-                    ];
+-                    *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Eight => {
+-                let mut prev = [0; 8];
+-                for chunk in current.chunks_exact_mut(8) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0]),
+-                        chunk[1].wrapping_add(prev[1]),
+-                        chunk[2].wrapping_add(prev[2]),
+-                        chunk[3].wrapping_add(prev[3]),
+-                        chunk[4].wrapping_add(prev[4]),
+-                        chunk[5].wrapping_add(prev[5]),
+-                        chunk[6].wrapping_add(prev[6]),
+-                        chunk[7].wrapping_add(prev[7]),
+-                    ];
+-                    *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
++            BytesPerPixel::One => sub::<1>(current),
++            BytesPerPixel::Two => sub::<2>(current),
++            BytesPerPixel::Three => sub::<3>(current),
++            BytesPerPixel::Four => sub::<4>(current),
++            BytesPerPixel::Six => sub::<6>(current),
++            BytesPerPixel::Eight => sub::<8>(current),
+         },
+         Up => {
+             for (curr, &above) in current.iter_mut().zip(previous) {
+@@ -163,159 +126,20 @@
+             }
+         }
+         Avg if previous.is_empty() => match tbpp {
+-            BytesPerPixel::One => {
+-                current.iter_mut().reduce(|&mut prev, curr| {
+-                    *curr = curr.wrapping_add(prev / 2);
+-                    curr
+-                });
+-            }
+-            BytesPerPixel::Two => {
+-                let mut prev = [0; 2];
+-                for chunk in current.chunks_exact_mut(2) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0] / 2),
+-                        chunk[1].wrapping_add(prev[1] / 2),
+-                    ];
+-                    *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Three => {
+-                let mut prev = [0; 3];
+-                for chunk in current.chunks_exact_mut(3) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0] / 2),
+-                        chunk[1].wrapping_add(prev[1] / 2),
+-                        chunk[2].wrapping_add(prev[2] / 2),
+-                    ];
+-                    *TryInto::<&mut [u8; 3]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Four => {
+-                let mut prev = [0; 4];
+-                for chunk in current.chunks_exact_mut(4) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0] / 2),
+-                        chunk[1].wrapping_add(prev[1] / 2),
+-                        chunk[2].wrapping_add(prev[2] / 2),
+-                        chunk[3].wrapping_add(prev[3] / 2),
+-                    ];
+-                    *TryInto::<&mut [u8; 4]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Six => {
+-                let mut prev = [0; 6];
+-                for chunk in current.chunks_exact_mut(6) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0] / 2),
+-                        chunk[1].wrapping_add(prev[1] / 2),
+-                        chunk[2].wrapping_add(prev[2] / 2),
+-                        chunk[3].wrapping_add(prev[3] / 2),
+-                        chunk[4].wrapping_add(prev[4] / 2),
+-                        chunk[5].wrapping_add(prev[5] / 2),
+-                    ];
+-                    *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Eight => {
+-                let mut prev = [0; 8];
+-                for chunk in current.chunks_exact_mut(8) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(prev[0] / 2),
+-                        chunk[1].wrapping_add(prev[1] / 2),
+-                        chunk[2].wrapping_add(prev[2] / 2),
+-                        chunk[3].wrapping_add(prev[3] / 2),
+-                        chunk[4].wrapping_add(prev[4] / 2),
+-                        chunk[5].wrapping_add(prev[5] / 2),
+-                        chunk[6].wrapping_add(prev[6] / 2),
+-                        chunk[7].wrapping_add(prev[7] / 2),
+-                    ];
+-                    *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
+-                    prev = new_chunk;
+-                }
+-            }
++            BytesPerPixel::One => avg_no_prev::<1>(current),
++            BytesPerPixel::Two => avg_no_prev::<2>(current),
++            BytesPerPixel::Three => avg_no_prev::<3>(current),
++            BytesPerPixel::Four => avg_no_prev::<4>(current),
++            BytesPerPixel::Six => avg_no_prev::<6>(current),
++            BytesPerPixel::Eight => avg_no_prev::<8>(current),
+         },
+         Avg => match tbpp {
+-            BytesPerPixel::One => {
+-                let mut lprev = [0; 1];
+-                for (chunk, above) in current.chunks_exact_mut(1).zip(previous.chunks_exact(1)) {
+-                    let new_chunk =
+-                        [chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8)];
+-                    *TryInto::<&mut [u8; 1]>::try_into(chunk).unwrap() = new_chunk;
+-                    lprev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Two => {
+-                let mut lprev = [0; 2];
+-                for (chunk, above) in current.chunks_exact_mut(2).zip(previous.chunks_exact(2)) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
+-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
+-                    ];
+-                    *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
+-                    lprev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Three => {
+-                let mut lprev = [0; 3];
+-                for (chunk, above) in current.chunks_exact_mut(3).zip(previous.chunks_exact(3)) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
+-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
+-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
+-                    ];
+-                    *TryInto::<&mut [u8; 3]>::try_into(chunk).unwrap() = new_chunk;
+-                    lprev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Four => {
+-                let mut lprev = [0; 4];
+-                for (chunk, above) in current.chunks_exact_mut(4).zip(previous.chunks_exact(4)) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
+-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
+-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
+-                        chunk[3].wrapping_add(((above[3] as u16 + lprev[3] as u16) / 2) as u8),
+-                    ];
+-                    *TryInto::<&mut [u8; 4]>::try_into(chunk).unwrap() = new_chunk;
+-                    lprev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Six => {
+-                let mut lprev = [0; 6];
+-                for (chunk, above) in current.chunks_exact_mut(6).zip(previous.chunks_exact(6)) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
+-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
+-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
+-                        chunk[3].wrapping_add(((above[3] as u16 + lprev[3] as u16) / 2) as u8),
+-                        chunk[4].wrapping_add(((above[4] as u16 + lprev[4] as u16) / 2) as u8),
+-                        chunk[5].wrapping_add(((above[5] as u16 + lprev[5] as u16) / 2) as u8),
+-                    ];
+-                    *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
+-                    lprev = new_chunk;
+-                }
+-            }
+-            BytesPerPixel::Eight => {
+-                let mut lprev = [0; 8];
+-                for (chunk, above) in current.chunks_exact_mut(8).zip(previous.chunks_exact(8)) {
+-                    let new_chunk = [
+-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
+-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
+-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
+-                        chunk[3].wrapping_add(((above[3] as u16 + lprev[3] as u16) / 2) as u8),
+-                        chunk[4].wrapping_add(((above[4] as u16 + lprev[4] as u16) / 2) as u8),
+-                        chunk[5].wrapping_add(((above[5] as u16 + lprev[5] as u16) / 2) as u8),
+-                        chunk[6].wrapping_add(((above[6] as u16 + lprev[6] as u16) / 2) as u8),
+-                        chunk[7].wrapping_add(((above[7] as u16 + lprev[7] as u16) / 2) as u8),
+-                    ];
+-                    *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
+-                    lprev = new_chunk;
+-                }
+-            }
++            BytesPerPixel::One => avg::<1>(previous, current),
++            BytesPerPixel::Two => avg::<2>(previous, current),
++            BytesPerPixel::Three => avg::<3>(previous, current),
++            BytesPerPixel::Four => avg::<4>(previous, current),
++            BytesPerPixel::Six => avg::<6>(previous, current),
++            BytesPerPixel::Eight => avg::<8>(previous, current),
+         },
+         Paeth => paeth::unfilter(tbpp, previous, current),
+     }
+diff -ruN a/src/filter/png/paeth.rs b/src/filter/png/paeth.rs
+--- a/src/filter/png/paeth.rs
++++ b/src/filter/png/paeth.rs
+@@ -1,10 +1,5 @@
+ //! Taken from the png crate, see <https://github.com/image-rs/image-png/blob/master/src/filter/paeth.rs>
+ 
+-#![allow(
+-    clippy::chunks_exact_to_as_chunks,
+-    reason = "Kept identical to the code from the png crate"
+-)]
+-
+ use super::BytesPerPixel;
+ 
+ // This code path is used on non-x86_64 architectures but we allow dead code
+@@ -33,6 +28,7 @@
+ }
+ 
+ #[cfg(target_arch = "x86_64")]
++#[inline(always)]
+ pub(super) fn filter_paeth_stbi(a: i16, b: i16, c: i16) -> u8 {
+     // Decoding optimizes better with this algorithm than with `filter_paeth`
+     //
+@@ -52,259 +48,73 @@
+ 
+ #[allow(unreachable_code)]
+ #[cfg(not(target_arch = "x86_64"))]
+-pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
+-    // Paeth filter pixels:
+-    // C B D
+-    // A X
+-    match tbpp {
+-        BytesPerPixel::One => {
+-            let mut a_bpp = [0; 1];
+-            let mut c_bpp = [0; 1];
+-            for (chunk, b_bpp) in current.chunks_exact_mut(1).zip(previous.chunks_exact(1)) {
+-                let new_chunk = [chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0]))];
+-                *TryInto::<&mut [u8; 1]>::try_into(chunk).unwrap() = new_chunk;
+-                a_bpp = new_chunk;
+-                c_bpp = b_bpp.try_into().unwrap();
+-            }
++#[inline(always)]
++fn row<const N: usize>(previous: &[u8], current: &mut [u8]) {
++    let (chunks, _) = current.as_chunks_mut::<N>();
++    let (above_chunks, _) = previous.as_chunks::<N>();
++    let mut left = [0u8; N];
++    let mut top_left = [0u8; N];
++    for (chunk, above) in chunks.iter_mut().zip(above_chunks) {
++        for ((curr, &up), (a, c)) in chunk
++            .iter_mut()
++            .zip(above)
++            .zip(left.iter_mut().zip(top_left.iter_mut()))
++        {
++            let out = (*curr).wrapping_add(filter_paeth(*a, up, *c));
++            *curr = out;
++            *a = out;
++            *c = up;
+         }
+-        BytesPerPixel::Two => {
+-            let mut a_bpp = [0; 2];
+-            let mut c_bpp = [0; 2];
+-            for (chunk, b_bpp) in current.chunks_exact_mut(2).zip(previous.chunks_exact(2)) {
+-                let new_chunk = [
+-                    chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0])),
+-                    chunk[1].wrapping_add(filter_paeth(a_bpp[1], b_bpp[1], c_bpp[1])),
+-                ];
+-                *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
+-                a_bpp = new_chunk;
+-                c_bpp = b_bpp.try_into().unwrap();
+-            }
+-        }
+-        BytesPerPixel::Three => {
+-            let mut a_bpp = [0; 3];
+-            let mut c_bpp = [0; 3];
+-
+-            let mut previous = &previous[..previous.len() / 3 * 3];
+-            let current_len = current.len();
+-            let mut current = &mut current[..current_len / 3 * 3];
+-
+-            while let ([c0, c1, c2, c_rest @ ..], [p0, p1, p2, p_rest @ ..]) = (current, previous) {
+-                current = c_rest;
+-                previous = p_rest;
+-
+-                *c0 = c0.wrapping_add(filter_paeth(a_bpp[0], *p0, c_bpp[0]));
+-                *c1 = c1.wrapping_add(filter_paeth(a_bpp[1], *p1, c_bpp[1]));
+-                *c2 = c2.wrapping_add(filter_paeth(a_bpp[2], *p2, c_bpp[2]));
+-
+-                a_bpp = [*c0, *c1, *c2];
+-                c_bpp = [*p0, *p1, *p2];
+-            }
+-        }
+-        BytesPerPixel::Four => {
+-            let mut a_bpp = [0; 4];
+-            let mut c_bpp = [0; 4];
+-
+-            let mut previous = &previous[..previous.len() & !3];
+-            let current_len = current.len();
+-            let mut current = &mut current[..current_len & !3];
+-
+-            while let ([c0, c1, c2, c3, c_rest @ ..], [p0, p1, p2, p3, p_rest @ ..]) =
+-                (current, previous)
+-            {
+-                current = c_rest;
+-                previous = p_rest;
++    }
++}
+ 
+-                *c0 = c0.wrapping_add(filter_paeth(a_bpp[0], *p0, c_bpp[0]));
+-                *c1 = c1.wrapping_add(filter_paeth(a_bpp[1], *p1, c_bpp[1]));
+-                *c2 = c2.wrapping_add(filter_paeth(a_bpp[2], *p2, c_bpp[2]));
+-                *c3 = c3.wrapping_add(filter_paeth(a_bpp[3], *p3, c_bpp[3]));
++#[allow(unreachable_code)]
++#[cfg(not(target_arch = "x86_64"))]
++pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
++    match tbpp {
++        BytesPerPixel::One => row::<1>(previous, current),
++        BytesPerPixel::Two => row::<2>(previous, current),
++        BytesPerPixel::Three => row::<3>(previous, current),
++        BytesPerPixel::Four => row::<4>(previous, current),
++        BytesPerPixel::Six => row::<6>(previous, current),
++        BytesPerPixel::Eight => row::<8>(previous, current),
++    }
++}
+ 
+-                a_bpp = [*c0, *c1, *c2, *c3];
+-                c_bpp = [*p0, *p1, *p2, *p3];
+-            }
+-        }
+-        BytesPerPixel::Six => {
+-            let mut a_bpp = [0; 6];
+-            let mut c_bpp = [0; 6];
+-            for (chunk, b_bpp) in current.chunks_exact_mut(6).zip(previous.chunks_exact(6)) {
+-                let new_chunk = [
+-                    chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0])),
+-                    chunk[1].wrapping_add(filter_paeth(a_bpp[1], b_bpp[1], c_bpp[1])),
+-                    chunk[2].wrapping_add(filter_paeth(a_bpp[2], b_bpp[2], c_bpp[2])),
+-                    chunk[3].wrapping_add(filter_paeth(a_bpp[3], b_bpp[3], c_bpp[3])),
+-                    chunk[4].wrapping_add(filter_paeth(a_bpp[4], b_bpp[4], c_bpp[4])),
+-                    chunk[5].wrapping_add(filter_paeth(a_bpp[5], b_bpp[5], c_bpp[5])),
+-                ];
+-                *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
+-                a_bpp = new_chunk;
+-                c_bpp = b_bpp.try_into().unwrap();
+-            }
+-        }
+-        BytesPerPixel::Eight => {
+-            let mut a_bpp = [0; 8];
+-            let mut c_bpp = [0; 8];
+-            for (chunk, b_bpp) in current.chunks_exact_mut(8).zip(previous.chunks_exact(8)) {
+-                let new_chunk = [
+-                    chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0])),
+-                    chunk[1].wrapping_add(filter_paeth(a_bpp[1], b_bpp[1], c_bpp[1])),
+-                    chunk[2].wrapping_add(filter_paeth(a_bpp[2], b_bpp[2], c_bpp[2])),
+-                    chunk[3].wrapping_add(filter_paeth(a_bpp[3], b_bpp[3], c_bpp[3])),
+-                    chunk[4].wrapping_add(filter_paeth(a_bpp[4], b_bpp[4], c_bpp[4])),
+-                    chunk[5].wrapping_add(filter_paeth(a_bpp[5], b_bpp[5], c_bpp[5])),
+-                    chunk[6].wrapping_add(filter_paeth(a_bpp[6], b_bpp[6], c_bpp[6])),
+-                    chunk[7].wrapping_add(filter_paeth(a_bpp[7], b_bpp[7], c_bpp[7])),
+-                ];
+-                *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
+-                a_bpp = new_chunk;
+-                c_bpp = b_bpp.try_into().unwrap();
+-            }
++/// The `x86_64` path keeps intermediate values as `i16` so the stb Paeth
++/// formulation does not cast between `u8` and `i16` vectors each pixel.
++#[allow(unreachable_code)]
++#[cfg(target_arch = "x86_64")]
++#[inline(always)]
++fn row<const N: usize>(previous: &[u8], current: &mut [u8]) {
++    let (chunks, _) = current.as_chunks_mut::<N>();
++    let (above_chunks, _) = previous.as_chunks::<N>();
++    let mut left = [0i16; N];
++    let mut top_left = [0i16; N];
++    for (chunk, above) in chunks.iter_mut().zip(above_chunks) {
++        for ((curr, &up), (a, c)) in chunk
++            .iter_mut()
++            .zip(above)
++            .zip(left.iter_mut().zip(top_left.iter_mut()))
++        {
++            let up = i16::from(up);
++            let out = (*curr).wrapping_add(filter_paeth_stbi(*a, up, *c));
++            *curr = out;
++            *a = i16::from(out);
++            *c = up;
+         }
+     }
+ }
+ 
+-/// The `x86_64` functions avoid casting between u8xN and i16xN SIMD
+-/// representations when possible by maintaining [i16; BPP] arrays
+-/// between iterations instead of [u8; BPP].
+ #[allow(unreachable_code)]
+ #[cfg(target_arch = "x86_64")]
+ pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
+-    // Paeth filter pixels:
+-    // C B D
+-    // A X
+     match tbpp {
+-        BytesPerPixel::One => {
+-            const BPP: usize = 1;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16];
+-                c_bpp = [p[0] as i16];
+-            }
+-        }
+-        BytesPerPixel::Two => {
+-            const BPP: usize = 2;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16, c[1] as i16];
+-                c_bpp = [p[0] as i16, p[1] as i16];
+-            }
+-        }
+-        BytesPerPixel::Three => {
+-            const BPP: usize = 3;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16];
+-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16];
+-            }
+-        }
+-        BytesPerPixel::Four => {
+-            const BPP: usize = 4;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16, c[3] as i16];
+-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16, p[3] as i16];
+-            }
+-        }
+-        BytesPerPixel::Six => {
+-            const BPP: usize = 6;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [
+-                    c[0] as i16,
+-                    c[1] as i16,
+-                    c[2] as i16,
+-                    c[3] as i16,
+-                    c[4] as i16,
+-                    c[5] as i16,
+-                ];
+-                c_bpp = [
+-                    p[0] as i16,
+-                    p[1] as i16,
+-                    p[2] as i16,
+-                    p[3] as i16,
+-                    p[4] as i16,
+-                    p[5] as i16,
+-                ];
+-            }
+-        }
+-        BytesPerPixel::Eight => {
+-            const BPP: usize = 8;
+-            let mut a_bpp = [0; BPP];
+-            let mut c_bpp = [0; BPP];
+-
+-            for (c, p) in current
+-                .chunks_exact_mut(BPP)
+-                .zip(previous.chunks_exact(BPP))
+-            {
+-                for i in 0..BPP {
+-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
+-                }
+-
+-                a_bpp = [
+-                    c[0] as i16,
+-                    c[1] as i16,
+-                    c[2] as i16,
+-                    c[3] as i16,
+-                    c[4] as i16,
+-                    c[5] as i16,
+-                    c[6] as i16,
+-                    c[7] as i16,
+-                ];
+-                c_bpp = [
+-                    p[0] as i16,
+-                    p[1] as i16,
+-                    p[2] as i16,
+-                    p[3] as i16,
+-                    p[4] as i16,
+-                    p[5] as i16,
+-                    p[6] as i16,
+-                    p[7] as i16,
+-                ];
+-            }
+-        }
++        BytesPerPixel::One => row::<1>(previous, current),
++        BytesPerPixel::Two => row::<2>(previous, current),
++        BytesPerPixel::Three => row::<3>(previous, current),
++        BytesPerPixel::Four => row::<4>(previous, current),
++        BytesPerPixel::Six => row::<6>(previous, current),
++        BytesPerPixel::Eight => row::<8>(previous, current),
+     }
+ }
 diff -ruN a/src/filter/run_length.rs b/src/filter/run_length.rs
 --- a/src/filter/run_length.rs
 +++ b/src/filter/run_length.rs
@@ -4246,7 +5049,45 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 diff -ruN a/src/object/dict.rs b/src/object/dict.rs
 --- a/src/object/dict.rs
 +++ b/src/object/dict.rs
-@@ -281,7 +281,7 @@
+@@ -6,8 +6,7 @@
+ use crate::object::{Object, ObjectLike};
+ use crate::reader::Reader;
+ use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
+-use crate::sync::Arc;
+-use crate::sync::FxHashMap;
++use crate::sync::{Arc, FxHashMap, OnceLock};
+ use alloc::format;
+ use alloc::vec::Vec;
+ use core::fmt::{Debug, Display, Formatter};
+@@ -52,6 +51,19 @@
+         }
+     }
+ 
++    /// Return a cached 128-bit hash of the raw dictionary bytes.
++    ///
++    /// `compute` is called at most once per dictionary (and never for empty
++    /// dictionaries, which hash the empty slice), so it must be a deterministic
++    /// function of the raw dictionary bytes. Clones of a dictionary share the
++    /// cached value.
++    pub fn cached_hash(&self, compute: impl FnOnce(&[u8]) -> u128) -> u128 {
++        match &self.0 {
++            Inner::Empty => compute(&[]),
++            Inner::Some(repr) => *repr.hash.get_or_init(|| compute(repr.data)),
++        }
++    }
++
+     /// Returns the number of entries in the dictionary.
+     pub fn len(&self) -> usize {
+         self.offsets().map_or(0, FxHashMap::len)
+@@ -236,6 +248,7 @@
+         data,
+         offsets,
+         ctx: ctx.clone(),
++        hash: OnceLock::new(),
+     }))))
+ }
+ 
+@@ -281,7 +294,7 @@
      })
  }
  
@@ -4255,7 +5096,15 @@ diff -ruN a/src/object/dict.rs b/src/object/dict.rs
      r: &mut Reader<'a>,
      ctx: &ReaderContext<'a>,
      start_tag: Option<&[u8]>,
-@@ -414,6 +414,7 @@
+@@ -348,6 +361,7 @@
+     data: &'a [u8],
+     offsets: FxHashMap<Name<'a>, usize>,
+     ctx: ReaderContext<'a>,
++    hash: OnceLock<u128>,
+ }
+ 
+ pub(crate) struct InlineImageDict<'a>(Dict<'a>);
+@@ -414,6 +428,7 @@
      key!(ASCII85_DECODE, b"ASCII85Decode");
      key!(ASCII85_DECODE_ABBREVIATION, b"A85");
      key!(ATTACHED, b"Attached");
@@ -4263,7 +5112,7 @@ diff -ruN a/src/object/dict.rs b/src/object/dict.rs
      key!(AUTHOR, b"Author");
      key!(AVG_WIDTH, b"AvgWidth");
  
-@@ -442,6 +443,7 @@
+@@ -442,6 +457,7 @@
      key!(BORDER, b"Border");
      key!(BOUNDS, b"Bounds");
      key!(BPC, b"BPC");
@@ -4271,7 +5120,7 @@ diff -ruN a/src/object/dict.rs b/src/object/dict.rs
      key!(BS, b"BS");
      key!(BTN, b"Btn");
      key!(BYTERANGE, b"ByteRange");
-@@ -573,6 +575,8 @@
+@@ -573,6 +589,8 @@
      key!(E, b"E");
      key!(EARLY_CHANGE, b"EarlyChange");
      key!(EF, b"EF");
@@ -4599,8 +5448,8 @@ diff -ruN a/src/page.rs b/src/page.rs
 +struct Target<'a> {
 +    kid: Kid<'a>,
 +    inherited: Arc<PagesContext<'a>>,
-+}
-+
+ }
+ 
 +#[derive(Clone)]
 +enum Kid<'a> {
 +    Ref(ObjRef),
@@ -4633,8 +5482,8 @@ diff -ruN a/src/page.rs b/src/page.rs
 +    attrs: Vec<(Option<Rect>, Option<Rect>, Option<i32>)>,
 +    /// Whether the table was the rebuilt one; a repair after the pass makes it stale.
 +    repaired: bool,
- }
- 
++}
++
 +const UNREAD: u32 = 0;
 +const NOT_DICT: u32 = 1;
 +const LEAF: u32 = 2;
@@ -4691,11 +5540,11 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        if node_count(pages_dict) != Some(pages.len()) {
 +            xref.note_page_tree(false);
 +        }
- 
--        Some(Self { pages, xref })
++
 +        Some(Self::from_walk(pages, ctx, xref))
 +    }
-+
+ 
+-        Some(Self { pages, xref })
 +    fn from_walk(pages: Vec<Page<'a>>, ctx: &ReaderContext<'a>, xref: &'a XRef) -> Self {
 +        let walked = OnceLock::new();
 +        let _ = walked.set(pages);
@@ -5184,10 +6033,8 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        let Some(leaf) = self.load_kid(&jump.kid) else { return Err(jump.inherited) };
 +        Ok((leaf, jump.inherited))
 +    }
- }
- 
--impl<'a> Deref for Pages<'a> {
--    type Target = [Page<'a>];
++}
++
 +/// What the index keeps of an object in an object stream.
 +enum Class {
 +    /// Not a page-tree node.
@@ -5196,9 +6043,7 @@ diff -ruN a/src/page.rs b/src/page.rs
 +    /// A node that needs another object to be read: left to be read as usual.
 +    Read,
 +}
- 
--    fn deref(&self) -> &Self::Target {
--        &self.pages
++
 +struct ClassNode {
 +    count: Option<usize>,
 +    kids: Option<Vec<ObjRef>>,
@@ -5277,14 +6122,16 @@ diff -ruN a/src/page.rs b/src/page.rs
 +
 +    fn index(&self, index: usize) -> &Self::Output {
 +        self.get(index).expect("page index out of range")
-     }
- }
- 
++    }
++}
++
 +/// The attributes a page-tree node passes down to its pages.
 +fn inherit<'a>(dict: &Dict<'a>, parent: &Arc<PagesContext<'a>>) -> Arc<PagesContext<'a>> {
 +    PagesContext::attributes(dict).over(parent)
-+}
-+
+ }
+ 
+-impl<'a> Deref for Pages<'a> {
+-    type Target = [Page<'a>];
 +impl<'a> PagesContext<'a> {
 +    fn attributes(dict: &Dict<'a>) -> Self {
 +        Self {
@@ -5294,10 +6141,12 @@ diff -ruN a/src/page.rs b/src/page.rs
 +            resources: dict.get::<Dict<'a>>(RESOURCES),
 +        }
 +    }
-+
+ 
+-    fn deref(&self) -> &Self::Target {
+-        &self.pages
 +    fn is_empty(&self) -> bool {
 +        self.media_box.is_none() && self.crop_box.is_none() && self.rotate.is_none() && self.resources.is_none()
-+    }
+     }
 +
 +    fn over(&self, parent: &Arc<Self>) -> Arc<Self> {
 +        if self.is_empty() {
@@ -5350,8 +6199,8 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        })?;
 +    }
 +    (sum == count).then_some(count)
-+}
-+
+ }
+ 
  struct PageTreeFrame<'a> {
      kids: ArrayIter<'a>,
 -    ctx: PagesContext<'a>,
@@ -5460,7 +6309,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      fn operations_impl(&self) -> Option<UntypedIter<'_>> {
          let stream = self.page_stream()?;
          let iter = UntypedIter::new(stream);
-@@ -254,36 +1050,49 @@
+@@ -254,36 +1050,61 @@
  
      /// Return the decoded content stream of the page.
      pub fn page_stream(&self) -> Option<&[u8]> {
@@ -5505,28 +6354,38 @@ diff -ruN a/src/page.rs b/src/page.rs
 +        if let Some(stream) = self.inner.get::<Stream<'_>>(CONTENTS) {
 +            convert_single(stream)
 +        } else if let Some(array) = self.inner.get::<Array<'_>>(CONTENTS) {
-+            let streams: Vec<_> = array
-+                .raw_iter()
-+                .filter_map(|item| item.resolve(&self.ctx)?.into_stream())
-+                .filter_map(convert_single)
-+                .collect();
-+
-+            // Patched: one buffer of the final size (growing one left a copy per doubling).
-+            let mut collected = Vec::with_capacity(streams.iter().map(|s| s.len() + 1).sum());
-+
-+            for stream in streams {
-+                collected.extend_from_slice(&stream);
-+                // Streams must have at least one whitespace in-between.
-+                collected.push(b' ');
-+            }
++            let mut collected = Vec::new();
++            let mut first = true;
  
 -                    Some(collected)
--                } else {
++            for item in array.raw_iter() {
++                let Some(stream) = item.resolve(&self.ctx).and_then(|obj| obj.into_stream()) else {
++                    continue;
++                };
++                let Some(data) = convert_single(stream) else {
++                    continue;
++                };
++
++                if first {
++                    collected = data;
++                    first = false;
+                 } else {
 -                    None
--                }
++                    // Avoid doubling a huge buffer when appending a large member stream,
++                    // while keeping amortized growth for arrays of many tiny streams.
++                    let extra = data.len().saturating_add(1);
++                    if extra >= 1 << 20 && collected.capacity() - collected.len() < extra {
++                        collected.reserve_exact(extra);
++                    }
++                    // Streams must have at least one whitespace in-between.
++                    collected.push(b' ');
++                    collected.extend_from_slice(&data);
+                 }
 -            })
 -            .as_ref()
 -            .map(|d| d.as_slice())
++            }
++
 +            Some(collected)
 +        } else {
 +            None
@@ -5534,7 +6393,7 @@ diff -ruN a/src/page.rs b/src/page.rs
      }
  
      /// Get the resources of the page.
-@@ -312,13 +1121,13 @@
+@@ -312,13 +1133,13 @@
      }
  
      /// Return the base dimensions of the page (same as `intersected_crop_box`, but with special
@@ -5550,7 +6409,7 @@ diff -ruN a/src/page.rs b/src/page.rs
          } else {
              (
                  crop_box.width().max(1.0) as f32,
-@@ -495,6 +1304,15 @@
+@@ -495,6 +1316,15 @@
      y1: 297.0 * POINTS_PER_MM,
  };
  
@@ -5566,7 +6425,7 @@ diff -ruN a/src/page.rs b/src/page.rs
  pub(crate) mod cached {
      use crate::page::Pages;
      use crate::reader::ReaderContext;
-@@ -537,7 +1355,51 @@
+@@ -537,7 +1367,51 @@
          }
  
          pub(crate) fn get(&self) -> &Pages<'_> {

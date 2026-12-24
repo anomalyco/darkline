@@ -15,6 +15,8 @@ mod cell;
 pub(super) struct Key {
     pattern: u128,
     window: u128,
+    scale_x: u64,
+    scale_y: u64,
     stroke: bool,
     highlight: bool,
     glyph: bool,
@@ -88,23 +90,40 @@ impl Renderer<'_> {
         }
         let mut window = visible.expand();
         // Integer translations preserve pixel footprints. Materialise at most
-        // one period per such axis, even for a page-sized fill.
+        // one period per such axis, even for a page-sized fill. A period within
+        // floating-point rounding of an integer device size is mapped exactly
+        // to that integer texture width, so the placement scale absorbs the
+        // sub-pixel difference without phase drift or a seam.
         let [a, b, c, d, ..] = t.matrix.as_coeffs();
         let axis_aligned = (b == 0. && c == 0.) || (a == 0. && d == 0.);
         let (sx, sy) = (f64::from(t.x_step.abs()), f64::from(t.y_step.abs()));
-        let repeat = |period: f64, start: f64, end: &mut f64| {
-            if axis_aligned && period >= 1. && period.fract() == 0. && period < *end - start {
-                *end = start + period;
-                peniko::Extend::Repeat
-            } else {
-                peniko::Extend::Pad
+        let mut scale_x = 1.0;
+        let mut scale_y = 1.0;
+        let repeat = |period: f64, start: f64, end: &mut f64, scale: &mut f64| {
+            if axis_aligned && period.is_finite() && period > 0.0 && period < *end - start {
+                let rounded = period.round();
+                let tolerance = 1e-4 * rounded.max(1.0);
+                if rounded >= 1.0
+                    && rounded <= f64::from(u16::MAX)
+                    && (period - rounded).abs() <= tolerance
+                {
+                    *end = start + rounded;
+                    *scale = rounded / period;
+                    return peniko::Extend::Repeat;
+                }
             }
+            peniko::Extend::Pad
         };
-        let x_extend = repeat(a.abs() * sx + c.abs() * sy, window.x0, &mut window.x1);
-        let y_extend = repeat(b.abs() * sx + d.abs() * sy, window.y0, &mut window.y1);
+        let x_extend = repeat(a.abs() * sx + c.abs() * sy, window.x0, &mut window.x1, &mut scale_x);
+        let y_extend = repeat(b.abs() * sx + d.abs() * sy, window.y0, &mut window.y1, &mut scale_y);
+        let pixel_scale = kurbo::Vec2::new(scale_x, scale_y);
+        let placement = Affine::translate(window.origin().to_vec2())
+            * Affine::scale_non_uniform(1.0 / scale_x, 1.0 / scale_y);
         let key = Key {
             pattern: t.cache_key(),
             window: window.cache_key(),
+            scale_x: scale_x.to_bits(),
+            scale_y: scale_y.to_bits(),
             stroke,
             highlight: self.is_highlight(),
             glyph: self.in_glyph_run,
@@ -121,7 +140,7 @@ impl Renderer<'_> {
             {
                 return None;
             }
-            let pixmap = Arc::new(cell::integrate(self, t, window, stroke)?);
+            let pixmap = Arc::new(cell::integrate(self, t, window, pixel_scale, stroke)?);
             self.tiles.insert(key, Arc::downgrade(&pixmap));
             pixmap
         };
@@ -134,7 +153,7 @@ impl Renderer<'_> {
                 alpha: t.opacity,
             },
         };
-        Some((image, Affine::translate(window.origin().to_vec2())))
+        Some((image, placement))
     }
 
     fn render_tiling(&self, t: &TilingPattern<'_>, x: &TileAxis, y: &TileAxis, is_stroke: bool) -> Pixmap {

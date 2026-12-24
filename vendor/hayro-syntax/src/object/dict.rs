@@ -6,8 +6,7 @@ use crate::object::{Name, ObjectIdentifier};
 use crate::object::{Object, ObjectLike};
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
-use crate::sync::Arc;
-use crate::sync::FxHashMap;
+use crate::sync::{Arc, FxHashMap, OnceLock};
 use alloc::format;
 use alloc::vec::Vec;
 use core::fmt::{Debug, Display, Formatter};
@@ -49,6 +48,19 @@ impl<'a> Dict<'a> {
         match &self.0 {
             Inner::Empty => &[],
             Inner::Some(repr) => repr.data,
+        }
+    }
+
+    /// Return a cached 128-bit hash of the raw dictionary bytes.
+    ///
+    /// `compute` is called at most once per dictionary (and never for empty
+    /// dictionaries, which hash the empty slice), so it must be a deterministic
+    /// function of the raw dictionary bytes. Clones of a dictionary share the
+    /// cached value.
+    pub fn cached_hash(&self, compute: impl FnOnce(&[u8]) -> u128) -> u128 {
+        match &self.0 {
+            Inner::Empty => compute(&[]),
+            Inner::Some(repr) => *repr.hash.get_or_init(|| compute(repr.data)),
         }
     }
 
@@ -236,6 +248,7 @@ fn read_inner<'a>(
         data,
         offsets,
         ctx: ctx.clone(),
+        hash: OnceLock::new(),
     }))))
 }
 
@@ -348,6 +361,7 @@ struct Repr<'a> {
     data: &'a [u8],
     offsets: FxHashMap<Name<'a>, usize>,
     ctx: ReaderContext<'a>,
+    hash: OnceLock<u128>,
 }
 
 pub(crate) struct InlineImageDict<'a>(Dict<'a>);

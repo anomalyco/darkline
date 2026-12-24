@@ -635,99 +635,371 @@ fn radial_pos(
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct Product {
-    pub(crate) a: u16,
-    pub(crate) b: u16,
-    pub(crate) add: u16,
-    pub(crate) dest: u16,
-    pub(crate) bias: f32,
-    pub(crate) divisor: f32,
-    pub(crate) reciprocal: f32,
+/// Exact reduction for a bounded nonnegative integer.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum IntReduce {
+    /// Keep the low bits selected by the mask.
+    Mask(u32),
+    /// General reciprocal reduction with corrections for both signs.
+    Mod { divisor: u32, reciprocal: f32 },
+    /// Reciprocal rounded below the true value, for divisors large enough
+    /// that the quotient can only fall short by one.
+    ModLow { divisor: u32, reciprocal: f32 },
 }
 
-impl Product {
+impl IntReduce {
+    pub(crate) fn same(&self, other: Self) -> bool {
+        match (*self, other) {
+            (Self::Mask(a), Self::Mask(b)) => a == b,
+            (Self::Mod { divisor: a, .. }, Self::Mod { divisor: b, .. }) => a == b,
+            (Self::ModLow { divisor: a, .. }, Self::ModLow { divisor: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// A two-slot recurrence step whose product takes the second slot and whose
+/// mix takes the first slot. Values are nonnegative integers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FastStep {
+    pub(crate) mul_mask: u32,
+    pub(crate) mul_const: u32,
+    pub(crate) add_bias: u32,
+    pub(crate) mix_mask: u32,
+    pub(crate) xor_bias: u32,
+}
+
+/// A general two-slot recurrence step. Each factor selects the two current
+/// slot values and an optional constant with masks.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GeneralStep {
+    pub(crate) a_x: u32,
+    pub(crate) a_y: u32,
+    pub(crate) a_const: u32,
+    pub(crate) b_x: u32,
+    pub(crate) b_y: u32,
+    pub(crate) b_const: u32,
+    pub(crate) add_bias: u32,
+    pub(crate) mix_x: u32,
+    pub(crate) mix_y: u32,
+    pub(crate) mix_const: u32,
+    pub(crate) mix_mask: u32,
+    pub(crate) xor_bias: u32,
+    pub(crate) carry_y: u32,
+}
+
+impl GeneralStep {
+    pub(crate) fn as_fast(self) -> Option<FastStep> {
+        if self.carry_y != u32::MAX || self.a_x != 0 || self.a_y != u32::MAX || self.a_const != 0 {
+            return None;
+        }
+        if self.b_x != 0 {
+            return None;
+        }
+        let (mul_mask, mul_const) = if self.b_y == u32::MAX && self.b_const == 0 {
+            (u32::MAX, 0)
+        } else if self.b_y == 0 {
+            (0, self.b_const)
+        } else {
+            return None;
+        };
+        if self.mix_x != u32::MAX || self.mix_y != 0 || self.mix_const != 0 {
+            return None;
+        }
+        Some(FastStep {
+            mul_mask,
+            mul_const,
+            add_bias: self.add_bias,
+            mix_mask: self.mix_mask,
+            xor_bias: self.xor_bias,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum IntSteps {
+    Fast(Vec<FastStep>),
+    General(Vec<GeneralStep>),
+}
+
+#[derive(Debug)]
+pub(crate) struct IntSegment {
+    pub(crate) reduce: IntReduce,
+    pub(crate) steps: IntSteps,
+}
+
+#[derive(Debug)]
+pub(crate) struct IntPlan {
+    pub(crate) segments: Vec<IntSegment>,
+}
+
+const INT_LANES: usize = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+    32
+} else {
+    16
+};
+const INT_TILE: usize = 512;
+
+impl IntPlan {
     #[inline(always)]
-    fn run(&self, regs: &mut [[f32; 128]]) {
-        let a = &regs[self.a as usize];
-        let b = &regs[self.b as usize];
-        let c = &regs[self.add as usize];
-        // n/d < 2^22: rounding the reciprocal and multiply introduces
-        // < 1/2 unit of absolute error. Rounding to nearest with the
-        // binary32 unit-spacing binade therefore gives floor or ceil.
-        // A single masked correction restores the nonnegative remainder.
-        regs[self.dest as usize] = std::array::from_fn(|i| {
-            let n = a[i] * b[i] + self.bias + c[i];
-            let q = (n * self.reciprocal + 8388608.0) - 8388608.0;
-            let r = n - q * self.divisor;
-            if r < 0.0 { r + self.divisor } else { r }
+    pub(crate) fn run(&self, x: &mut [u32], y: &mut [u32]) {
+        for segment in &self.segments {
+            match (&segment.steps, segment.reduce) {
+                (IntSteps::Fast(steps), IntReduce::Mask(mask)) => run_fast_mask(steps, x, y, mask),
+                (
+                    IntSteps::Fast(steps),
+                    IntReduce::Mod {
+                        divisor,
+                        reciprocal,
+                    },
+                ) => run_fast_mod::<false>(steps, x, y, divisor, reciprocal),
+                (
+                    IntSteps::Fast(steps),
+                    IntReduce::ModLow {
+                        divisor,
+                        reciprocal,
+                    },
+                ) => run_fast_mod::<true>(steps, x, y, divisor, reciprocal),
+                (IntSteps::General(steps), IntReduce::Mask(mask)) => {
+                    run_general_mask(steps, x, y, mask)
+                }
+                (
+                    IntSteps::General(steps),
+                    IntReduce::Mod {
+                        divisor,
+                        reciprocal,
+                    },
+                ) => run_general_mod::<false>(steps, x, y, divisor, reciprocal),
+                (
+                    IntSteps::General(steps),
+                    IntReduce::ModLow {
+                        divisor,
+                        reciprocal,
+                    },
+                ) => run_general_mod::<true>(steps, x, y, divisor, reciprocal),
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn load_chunk(x: &[u32], y: &[u32], start: usize) -> ([u32; INT_LANES], [u32; INT_LANES]) {
+    let mut xs = [0u32; INT_LANES];
+    let mut ys = [0u32; INT_LANES];
+    xs.copy_from_slice(&x[start..start + INT_LANES]);
+    ys.copy_from_slice(&y[start..start + INT_LANES]);
+    (xs, ys)
+}
+
+#[inline(always)]
+fn store_chunk(
+    x: &mut [u32],
+    y: &mut [u32],
+    start: usize,
+    xs: [u32; INT_LANES],
+    ys: [u32; INT_LANES],
+) {
+    x[start..start + INT_LANES].copy_from_slice(&xs);
+    y[start..start + INT_LANES].copy_from_slice(&ys);
+}
+
+#[inline(always)]
+fn for_each_chunk(
+    x: &mut [u32],
+    y: &mut [u32],
+    mut f: impl FnMut(&mut [u32; INT_LANES], &mut [u32; INT_LANES]),
+) {
+    let samples = x.len();
+    let full = samples / INT_LANES;
+    for chunk in 0..full {
+        let start = chunk * INT_LANES;
+        let (mut xs, mut ys) = load_chunk(x, y, start);
+        f(&mut xs, &mut ys);
+        store_chunk(x, y, start, xs, ys);
+    }
+    let start = full * INT_LANES;
+    if start < samples {
+        let len = samples - start;
+        let mut xs = [0u32; INT_LANES];
+        let mut ys = [0u32; INT_LANES];
+        xs[..len].copy_from_slice(&x[start..]);
+        ys[..len].copy_from_slice(&y[start..]);
+        f(&mut xs, &mut ys);
+        x[start..].copy_from_slice(&xs[..len]);
+        y[start..].copy_from_slice(&ys[..len]);
+    }
+}
+
+#[inline(always)]
+fn reduce_mod<const LOW: bool>(value: u32, divisor: i32, reciprocal: f32) -> u32 {
+    let n = value as i32;
+    let q = ((n as f32) * reciprocal) as i32;
+    let r = n - q * divisor;
+    if LOW {
+        let r = if r >= divisor { r - divisor } else { r };
+        r as u32
+    } else {
+        let r = if r < 0 { r + divisor } else { r };
+        let r = if r >= divisor { r - divisor } else { r };
+        r as u32
+    }
+}
+
+#[inline(always)]
+fn step_fast_base(step: FastStep, x: u32, y: u32) -> u32 {
+    let rhs = (y & step.mul_mask) | step.mul_const;
+    let base = y.wrapping_mul(rhs).wrapping_add(step.add_bias);
+    let mixed = base
+        .wrapping_add(x)
+        .wrapping_sub(((base & x) << 1) & step.mix_mask);
+    mixed ^ step.xor_bias
+}
+
+#[inline(always)]
+fn apply_fast_mask(
+    xs: &mut [u32; INT_LANES],
+    ys: &mut [u32; INT_LANES],
+    step: FastStep,
+    mask: u32,
+) {
+    let x0 = *xs;
+    let y0 = *ys;
+    let next = std::array::from_fn(|i| step_fast_base(step, x0[i], y0[i]) & mask);
+    *xs = y0;
+    *ys = next;
+}
+
+#[inline(always)]
+fn apply_fast_mod<const LOW: bool>(
+    xs: &mut [u32; INT_LANES],
+    ys: &mut [u32; INT_LANES],
+    step: FastStep,
+    divisor: i32,
+    reciprocal: f32,
+) {
+    let x0 = *xs;
+    let y0 = *ys;
+    let next = std::array::from_fn(|i| {
+        let value = step_fast_base(step, x0[i], y0[i]);
+        reduce_mod::<LOW>(value, divisor, reciprocal)
+    });
+    *xs = y0;
+    *ys = next;
+}
+
+#[inline(always)]
+fn run_fast_mask(steps: &[FastStep], x: &mut [u32], y: &mut [u32], mask: u32) {
+    for tile in steps.chunks(INT_TILE) {
+        for_each_chunk(x, y, |xs, ys| {
+            for &step in tile {
+                apply_fast_mask(xs, ys, step, mask);
+            }
         });
     }
 }
 
-// Consecutive reduced squares that alternate two registers can keep
-// both values live across instructions. A centred residue is sufficient
-// until either register escapes: all operations here preserve congruence.
-#[derive(Debug)]
-pub(crate) struct SquareChain {
-    biases: Vec<f32>,
+#[inline(always)]
+fn run_fast_mod<const LOW: bool>(
+    steps: &[FastStep],
+    x: &mut [u32],
+    y: &mut [u32],
+    divisor: u32,
+    reciprocal: f32,
+) {
+    let divisor = divisor as i32;
+    for tile in steps.chunks(INT_TILE) {
+        for_each_chunk(x, y, |xs, ys| {
+            for &step in tile {
+                apply_fast_mod::<LOW>(xs, ys, step, divisor, reciprocal);
+            }
+        });
+    }
 }
 
-impl SquareChain {
-    pub(crate) fn compile(terms: &[Product]) -> Option<Self> {
-        let first = terms.first()?;
-        let d = first.divisor;
-        let mut x = first.a;
-        let mut y = first.add;
-        if x == y || terms.len() <= 2 {
-            return None;
-        }
-        for t in terms {
-            if t.a != x || t.b != x || t.add != y || t.dest != y || t.divisor != d {
-                return None;
-            }
-            std::mem::swap(&mut x, &mut y);
-        }
-        Some(Self { biases: terms[2..].iter().map(|t| t.bias).collect() })
-    }
+#[inline(always)]
+fn step_general<const LOW: bool>(
+    step: GeneralStep,
+    x: u32,
+    y: u32,
+    divisor: i32,
+    reciprocal: f32,
+) -> u32 {
+    let a = (x & step.a_x) | (y & step.a_y) | step.a_const;
+    let b = (x & step.b_x) | (y & step.b_y) | step.b_const;
+    let base = a.wrapping_mul(b).wrapping_add(step.add_bias);
+    let mix = (x & step.mix_x) | (y & step.mix_y) | step.mix_const;
+    let mixed = base
+        .wrapping_add(mix)
+        .wrapping_sub(((base & mix) << 1) & step.mix_mask);
+    let value = mixed ^ step.xor_bias;
+    reduce_mod::<LOW>(value, divisor, reciprocal)
+}
 
-    #[inline(always)]
-    fn run(&self, terms: &[Product], regs: &mut [[f32; 128]]) {
-        // The first two reductions establish |x|, |y| <= d-1, even
-        // when the incoming integers were larger than the modulus.
-        terms[0].run(regs);
-        terms[1].run(regs);
-        let t = &terms[2];
-        let d = t.divisor;
-        let inv = t.reciprocal;
-        // Leave enough vector registers for both live inputs and the
-        // products. A 128-wide packet spills on 128-bit NEON.
-        const WIDTH: usize = if cfg!(target_arch = "aarch64") {
-            64
-        } else {
-            128
-        };
-        let last = terms.last().unwrap();
-        for base in (0..128).step_by(WIDTH) {
-            let mut x = *regs[t.a as usize][base..].first_chunk::<WIDTH>().unwrap();
-            let mut y = *regs[t.add as usize][base..].first_chunk::<WIDTH>().unwrap();
-            // Product::compile proved (d-1)^2 + bias + (d-1) + d <= 2^24
-            // for these terms. Signed intermediates obey the same magnitude
-            // bound. The rounded quotient is within one of the true quotient,
-            // so the next integral residue is again strictly between -d and d.
-            for &bias in &self.biases {
-                let next = std::array::from_fn(|i| {
-                    let n = x[i].mul_add(x[i], y[i] + bias);
-                    let q = (n * inv).round_ties_even();
-                    q.mul_add(-d, n)
-                });
-                y = x;
-                x = next;
+#[inline(always)]
+fn apply_general_mask(
+    xs: &mut [u32; INT_LANES],
+    ys: &mut [u32; INT_LANES],
+    step: GeneralStep,
+    mask: u32,
+) {
+    let x0 = *xs;
+    let y0 = *ys;
+    let next = std::array::from_fn(|i| {
+        let a = (x0[i] & step.a_x) | (y0[i] & step.a_y) | step.a_const;
+        let b = (x0[i] & step.b_x) | (y0[i] & step.b_y) | step.b_const;
+        let base = a.wrapping_mul(b).wrapping_add(step.add_bias);
+        let mix = (x0[i] & step.mix_x) | (y0[i] & step.mix_y) | step.mix_const;
+        let mixed = base
+            .wrapping_add(mix)
+            .wrapping_sub(((base & mix) << 1) & step.mix_mask);
+        (mixed ^ step.xor_bias) & mask
+    });
+    *xs = std::array::from_fn(|i| (y0[i] & step.carry_y) | (x0[i] & !step.carry_y));
+    *ys = next;
+}
+
+#[inline(always)]
+fn apply_general_mod<const LOW: bool>(
+    xs: &mut [u32; INT_LANES],
+    ys: &mut [u32; INT_LANES],
+    step: GeneralStep,
+    divisor: i32,
+    reciprocal: f32,
+) {
+    let x0 = *xs;
+    let y0 = *ys;
+    let next =
+        std::array::from_fn(|i| step_general::<LOW>(step, x0[i], y0[i], divisor, reciprocal));
+    *xs = std::array::from_fn(|i| (y0[i] & step.carry_y) | (x0[i] & !step.carry_y));
+    *ys = next;
+}
+
+#[inline(always)]
+fn run_general_mask(steps: &[GeneralStep], x: &mut [u32], y: &mut [u32], mask: u32) {
+    for tile in steps.chunks(INT_TILE) {
+        for_each_chunk(x, y, |xs, ys| {
+            for &step in tile {
+                apply_general_mask(xs, ys, step, mask);
             }
-            let canonical = |r: f32| if r < 0.0 { r + d } else { r + 0.0 };
-            regs[last.dest as usize][base..base + WIDTH].copy_from_slice(&x.map(canonical));
-            regs[last.a as usize][base..base + WIDTH].copy_from_slice(&y.map(canonical));
-        }
+        });
+    }
+}
+
+#[inline(always)]
+fn run_general_mod<const LOW: bool>(
+    steps: &[GeneralStep],
+    x: &mut [u32],
+    y: &mut [u32],
+    divisor: u32,
+    reciprocal: f32,
+) {
+    let divisor = divisor as i32;
+    for tile in steps.chunks(INT_TILE) {
+        for_each_chunk(x, y, |xs, ys| {
+            for &step in tile {
+                apply_general_mod::<LOW>(xs, ys, step, divisor, reciprocal);
+            }
+        });
     }
 }
 
@@ -735,9 +1007,9 @@ impl SquareChain {
 /// Render backends can inline the entire packet into their native SIMD
 /// dispatch without requiring a target-specific build of the interpreter.
 pub struct ModularSpan<'a> {
-    pub(crate) terms: &'a [Product],
-    pub(crate) chain: Option<&'a SquareChain>,
-    pub(crate) regs: &'a mut [[f32; 128]],
+    pub(crate) plan: &'a IntPlan,
+    pub(crate) x: &'a mut [u32],
+    pub(crate) y: &'a mut [u32],
 }
 
 type Kernel = fn(ModularSpan<'_>);
@@ -766,19 +1038,12 @@ impl ModularSpan<'_> {
     /// Evaluate using the CPU features enabled at the call site.
     #[inline(always)]
     pub fn eval(self) {
-        for term in self.terms {
-            term.run(self.regs);
-        }
+        self.plan.run(self.x, self.y);
     }
 
-    /// Like `eval`, for workers with native fused multiply-add and
-    /// vector rounding. Other workers avoid scalar library calls.
+    /// Evaluate using the CPU features enabled at the call site.
     #[inline(always)]
     pub fn eval_fma(self) {
-        if let Some(chain) = self.chain {
-            chain.run(self.terms, self.regs);
-        } else {
-            self.eval();
-        }
+        self.plan.run(self.x, self.y);
     }
 }

@@ -527,22 +527,22 @@ pub(crate) fn select_standard_font(
         || lower.contains("italic")
         || lower.contains("oblique");
 
-    let (family, exact) = if lower.contains("helvetica") {
-        (Some(StandardFontFamily::Helvetica), true)
+    let family = if lower.contains("helvetica") {
+        Some(StandardFontFamily::Helvetica)
     } else if lower.contains("arial") || lower.contains("sans") {
-        (Some(StandardFontFamily::Helvetica), false)
+        Some(StandardFontFamily::Helvetica)
     } else if lower.contains("courier") {
-        (Some(StandardFontFamily::Courier), true)
+        Some(StandardFontFamily::Courier)
     } else if lower.contains("mono") {
-        (Some(StandardFontFamily::Courier), false)
+        Some(StandardFontFamily::Courier)
     } else if lower.contains("times") {
-        (Some(StandardFontFamily::Times), true)
+        Some(StandardFontFamily::Times)
     } else if lower.contains("serif") {
-        (Some(StandardFontFamily::Times), false)
+        Some(StandardFontFamily::Times)
     } else if lower.contains("zapfdingbats") || lower.contains("dingbats") {
         return Some((StandardFont::ZapfDingBats, false));
     } else {
-        (None, false)
+        None
     };
 
     let font = match (family?, is_bold, is_italic) {
@@ -560,7 +560,8 @@ pub(crate) fn select_standard_font(
         (StandardFontFamily::Times, true, true) => StandardFont::TimesBoldItalic,
     };
 
-    Some((font, exact))
+    // Only the literal standard-14 names above are exact matches; keyword guesses are approximate.
+    Some((font, false))
 }
 
 enum StandardFontFamily {

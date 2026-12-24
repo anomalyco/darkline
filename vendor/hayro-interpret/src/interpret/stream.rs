@@ -10,7 +10,6 @@ use hayro_syntax::{
     page::Resources,
 };
 use kurbo::{Affine, BezPath, PathEl};
-use rustc_hash::FxHashMap;
 use smallvec::smallvec;
 
 /// A transactional, immediate paint target. Returning false discards the
@@ -20,6 +19,17 @@ pub trait StreamDevice<'a>: Device<'a> {
     fn supported(&self) -> bool;
     /// Consume independent point strokes under a common graphics state.
     fn points(&mut self, ops: &mut TypedIter<'_>, props: DrawProps<'a>, stroke: &StrokeProps);
+    /// Consume a run of independently stroked single non-degenerate line segments.
+    /// Returns the number consumed and the last segment's start and end points.
+    fn short_strokes(
+        &mut self,
+        ops: &mut TypedIter<'_>,
+        props: DrawProps<'a>,
+        stroke: &StrokeProps,
+    ) -> (usize, kurbo::Point, kurbo::Point) {
+        let _ = (ops, props, stroke);
+        (0, kurbo::Point::ZERO, kurbo::Point::ZERO)
+    }
     /// Accumulate complete subpaths into one pending nonzero stroke mask.
     fn stroke_chunk(&mut self, path: &BezPath, props: DrawProps<'a>, stroke: &StrokeProps) -> bool;
     /// Consume closed stroked subpaths directly from a decoded block, accumulating their
@@ -147,6 +157,9 @@ impl ContentStream {
         match outcome {
             RunEnd::Abort => false,
             RunEnd::Tail(off) => {
+                if buf.len().saturating_sub(off) > hayro_syntax::content::stream::BLOCK_SIZE {
+                    return false;
+                }
                 buf.drain(..off);
                 self.pending = buf;
                 self.command_tail = true;
@@ -221,7 +234,12 @@ impl ContentStream {
                 (false, block)
             }
             RunEnd::Tail(off) => {
-                self.pending.extend_from_slice(&arc[slice_start + off..slice_end]);
+                let tail_start = slice_start + off;
+                if slice_end.saturating_sub(tail_start) > hayro_syntax::content::stream::BLOCK_SIZE {
+                    let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
+                    return (false, block);
+                }
+                self.pending.extend_from_slice(&arc[tail_start..slice_end]);
                 self.command_tail = true;
                 let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
                 (true, block)
@@ -253,7 +271,7 @@ impl ContentStream {
     ) -> RunEnd {
         let mut ops = TypedIter::new(data);
         let mut offset_base = base;
-        let mut fonts = FxHashMap::default();
+        let mut fonts = super::FontResolutionCache::new();
         loop {
             // An indivisible subpath is for the ordinary band renderer.
             if !device.supported()
@@ -565,16 +583,36 @@ impl ContentStream {
                     return RunEnd::Tail(start);
                 }
                 Op::StrokePath(_) => {
-                    let point = matches!(ctx.path().elements(),[PathEl::MoveTo(p), PathEl::LineTo(_)] if p==ctx.last_point())
-                        && ctx.stroke_props().dash_array.is_empty();
+                    let point = match ctx.path().elements() {
+                        [PathEl::MoveTo(p), PathEl::LineTo(_)] => p == ctx.last_point(),
+                        [PathEl::MoveTo(p), PathEl::ClosePath] => p == ctx.last_point(),
+                        _ => false,
+                    } && ctx.stroke_props().dash_array.is_empty();
+                    let segment = matches!(
+                        ctx.path().elements(),
+                        [PathEl::MoveTo(p), PathEl::LineTo(_)]
+                            if p == ctx.sub_path_start() && p != ctx.last_point()
+                    ) && ctx.stroke_props().dash_array.is_empty();
                     if !keeps_fill_color(&op) {
                         self.fill_color = None;
                         self.visible_text_cooldown = 0;
                     }
                     dispatch(op, resources, ctx, device, &mut fonts);
                     self.stroking = false;
-                    if point && device.supported() {
-                        device.points(&mut ops, ctx.draw_props(true), ctx.stroke_props());
+                    if device.supported() && ctx.ocg_state.is_visible() {
+                        if point {
+                            device.points(&mut ops, ctx.draw_props(true), ctx.stroke_props());
+                        } else if segment {
+                            let (n, start, end) = device.short_strokes(
+                                &mut ops,
+                                ctx.draw_props(true),
+                                ctx.stroke_props(),
+                            );
+                            if n > 0 {
+                                *ctx.sub_path_start_mut() = start;
+                                *ctx.last_point_mut() = end;
+                            }
+                        }
                     }
                     continue;
                 }
@@ -583,6 +621,13 @@ impl ContentStream {
                     if self.font.as_deref() == Some(t.0.as_ref()) {
                         ctx.text_state_mut().font_size = t.1.as_f32();
                         continue;
+                    }
+                    let simple = resources
+                        .get_font(t.0)
+                        .and_then(|d| d.get::<Name<'_>>(b"Subtype"))
+                        .is_some_and(|s| matches!(s.as_ref(), b"Type1" | b"TrueType"));
+                    if !simple {
+                        return RunEnd::Tail(start);
                     }
                     self.font = None;
                     self.visible_text_cooldown = 0;
@@ -628,6 +673,10 @@ impl ContentStream {
                     }
                     continue;
                 }
+                Op::ShowText(_)
+                | Op::NextLineAndShowText(_)
+                | Op::ShowTextWithParameters(_)
+                | Op::ShowTexts(_) => return RunEnd::Tail(start),
                 _ => {}
             }
             let starts_path = matches!(
@@ -672,7 +721,7 @@ impl ContentStream {
             return;
         }
         let mut ops = TypedIter::new(&self.pending);
-        let mut fonts = FxHashMap::default();
+        let mut fonts = super::FontResolutionCache::new();
         while let Some(op) = ops.next() {
             dispatch(op, resources, ctx, device, &mut fonts);
         }
@@ -905,7 +954,7 @@ fn segments(data: &[u8], ctx: &mut Context<'_>) -> usize {
     let mut s = data;
     while size_of_val(path.elements()) <= hayro_syntax::content::stream::BLOCK_SIZE {
         if skip(&mut s) == Some(b'h') && s.get(1).is_some_and(|b| space(*b)) {
-            if path.elements().last() != Some(&PathEl::ClosePath) && !path.is_empty() {
+            if path.elements().last() != Some(&PathEl::ClosePath) && !path.elements().is_empty() {
                 path.close_path();
                 last = start;
             }
@@ -916,11 +965,7 @@ fn segments(data: &[u8], ctx: &mut Context<'_>) -> usize {
         let Some(a) = point(&mut s) else { break };
         let mut op = skip(&mut s);
         if op == Some(b'l') && s.get(1).is_some_and(|b| space(*b)) {
-            let mut p = a;
-            if p == last {
-                p.x += 0.0001;
-            }
-            path.line_to(p);
+            path.line_to(a);
             last = a;
         } else if op == Some(b'm') && s.get(1).is_some_and(|b| space(*b)) {
             // Leave the chunk boundary to the speculative stroker above.
@@ -934,7 +979,11 @@ fn segments(data: &[u8], ctx: &mut Context<'_>) -> usize {
             let Some(b) = point(&mut s) else { break };
             op = skip(&mut s);
             if matches!(op, Some(b'v' | b'y')) && s.get(1).is_some_and(|b| space(*b)) {
-                if op == Some(b'v') {
+                if (op == Some(b'v') && a == b && last != b)
+                    || (op == Some(b'y') && a == last && last != b)
+                {
+                    path.line_to(b);
+                } else if op == Some(b'v') {
                     path.curve_to(last, a, b);
                 } else {
                     path.curve_to(a, b, b);
@@ -945,7 +994,11 @@ fn segments(data: &[u8], ctx: &mut Context<'_>) -> usize {
                 if skip(&mut s) != Some(b'c') || !s.get(1).is_some_and(|b| space(*b)) {
                     break;
                 }
-                path.curve_to(a, b, c);
+                if ((a == last && b == c) || (a == c && b == last)) && last != c {
+                    path.line_to(c);
+                } else {
+                    path.curve_to(a, b, c);
+                }
                 last = c;
             }
         }

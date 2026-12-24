@@ -42,19 +42,44 @@ impl Renderer<'_> {
     fn sampled_texture(&self, encoded: &EncodedShadingPattern, bbox: Rect) -> (Pixmap, Affine) {
         let (width, height) = texture_dimensions(bbox, 1.0);
         let len = width as usize * height as usize;
+        let function = matches!(encoded.shading_type, EncodedShadingType::FunctionBased(_));
+        // A small function shading inside a contracted form is sampled once and
+        // then scaled down with its surface; area-average each texel over a
+        // finer grid so the minified result keeps the shading's mean color.
+        let supersample = if self.form_space && function && len <= (1 << 16) && width.max(height) <= 512 {
+            let budget: u64 = 1 << 18;
+            let mut factor = 1u32;
+            while factor < 4 {
+                let next = factor + 1;
+                if (len as u64) * u64::from(next) * u64::from(next) > budget {
+                    break;
+                }
+                factor = next;
+            }
+            factor
+        } else {
+            1
+        };
+        let scale = supersample as f32;
+        let (tex_width, tex_height) = if supersample > 1 {
+            texture_dimensions(bbox, scale)
+        } else {
+            (width, height)
+        };
+        let tex_len = tex_width as usize * tex_height as usize;
         // Starting a thread costs about what a few thousand samples do: a small texture is
         // sampled here (a page of 3,125 function-shaded leaves started up to 7 per leaf, 760 ->
         // 598 ms with them sampled on this thread, the pixels the same).
-        let workers = if len < SAMPLED_PER_WORKER { 1 } else { self.shading_workers() };
+        let workers = if tex_len < SAMPLED_PER_WORKER { 1 } else { self.shading_workers() };
         let theme = self.theme;
         let cancel = self.global.guard.cancel.as_ref();
-        let (image, transform) = if matches!(encoded.shading_type, EncodedShadingType::FunctionBased(_)) {
-            let (rows, dx, transform) = encoded.texture_rows(bbox, 1.0);
-            let mut image = vec![AlphaColor::<Srgb>::TRANSPARENT.premultiply().to_rgba8(); len];
+        let (image, transform) = if function {
+            let (rows, dx, transform) = encoded.texture_rows(bbox, scale);
+            let mut image = vec![AlphaColor::<Srgb>::TRANSPARENT.premultiply().to_rgba8(); tex_len];
             // Guarded calculators can take very different paths in adjacent
             // bands. Assign rows as workers finish; row starts still advance
             // in their original order and every worker owns disjoint pixels.
-            let queue = std::sync::Mutex::new(rows.zip(image.chunks_exact_mut(width as usize)));
+            let queue = std::sync::Mutex::new(rows.zip(image.chunks_exact_mut(tex_width as usize)));
             use hayro_interpret::encode::ModularSpan;
             let draw = || ModularSpan::with_kernel(
                 |span| {
@@ -70,16 +95,32 @@ impl Renderer<'_> {
                     while !cancel.is_some_and(crate::CancelToken::is_cancelled) {
                         let Some((start, row)) = queue.lock().unwrap().next() else { break };
                         let mut dst = row.iter_mut();
-                        encoded.sample_row(start, dx, width as usize, |sample| {
+                        encoded.sample_row(start, dx, tex_width as usize, |sample| {
                             *dst.next().unwrap() = shade(sample).premultiply().to_rgba8();
                         });
                     }
                 },
             );
             crate::par::scope(|scope| {
-                for _ in 1..workers.min(height as usize) { scope.spawn(draw); }
+                for _ in 1..workers.min(tex_height as usize) { scope.spawn(draw); }
                 draw();
             });
+            if supersample > 1 {
+                let may_have_transparency = image.iter().any(|pixel| pixel.a != 255);
+                let source = Pixmap::from_parts(
+                    bytemuck::cast_vec(image),
+                    tex_width as u16,
+                    tex_height as u16,
+                    PixelMetadata { may_have_transparency, ..Default::default() },
+                );
+                let down = super::form::downsample(&source, width as u16, height as u16);
+                let transform = Affine::translate(bbox.origin().to_vec2())
+                    * Affine::scale_non_uniform(
+                        f64::from(tex_width) / (f64::from(scale) * f64::from(width)),
+                        f64::from(tex_height) / (f64::from(scale) * f64::from(height)),
+                    );
+                return (down, transform);
+            }
             (image, transform)
         } else {
             let mut image = Vec::with_capacity(len);

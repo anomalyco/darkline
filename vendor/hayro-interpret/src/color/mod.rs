@@ -393,8 +393,19 @@ impl ColorSpace {
     }
 
     pub(crate) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
-        let converted = self.encode_values(input);
-        self.convert(&converted, output)
+        // Tint transforms take the exact f32 component values, so avoid the
+        // 8-bit encode step until the alternate space produces RGB.
+        match self.0.as_ref() {
+            ColorSpaceType::Separation(separation) => separation.convert_values(input, output),
+            ColorSpaceType::DeviceN(device_n) => device_n.convert_values(input, output),
+            ColorSpaceType::Pattern(pattern) => {
+                pattern.color_space().convert_values(input, output)
+            }
+            _ => {
+                let converted = self.encode_values(input);
+                self.convert(&converted, output)
+            }
+        }
     }
 
     pub(crate) fn encode_values(&self, input: &[f32]) -> SmallVec<[u8; 4]> {

@@ -13,6 +13,49 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  
  [lib]
  name = "hayro_interpret"
+diff -ruN a/src/cache.rs b/src/cache.rs
+--- a/src/cache.rs
++++ b/src/cache.rs
+@@ -65,7 +65,7 @@
+ 
+ impl CacheKey for Dict<'_> {
+     fn cache_key(&self) -> u128 {
+-        hash128(self.data())
++        self.cached_hash(hash128)
+     }
+ }
+ 
+diff -ruN a/src/color/device_n.rs b/src/color/device_n.rs
+--- a/src/color/device_n.rs
++++ b/src/color/device_n.rs
+@@ -113,6 +113,27 @@
+         self.alternate_space.convert(&evaluated, output)
+     }
+ 
++    /// Evaluate the tint transform on the exact f32 components (ISO 32000-1 8.6.6.5).
++    pub(super) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
++        let num_components = (self.num_components as usize).min(MAX_COMPONENTS);
++        let mut components = [1.0; MAX_COMPONENTS];
++        let components = &mut components[..num_components];
++        for (component, value) in components.iter_mut().zip(input) {
++            *component = *value;
++        }
++
++        let mut values = [0.0; MAX_COMPONENTS];
++        let num_outputs = self.tint_transform.num_outputs().min(MAX_COMPONENTS);
++        let values = &mut values[..num_outputs];
++
++        if self.tint_transform.eval(components, values).is_some() {
++            self.alternate_space.convert_values(values, output)
++        } else {
++            self.alternate_space
++                .convert_values(&self.alternate_space.initial_color(), output)
++        }
++    }
++
+     fn u8_lookup(&self) -> Option<&[[u8; 3]; 256]> {
+         self.lookup
+             .get_or_init(|input, output| self.convert_inner(input, output))
 diff -ruN a/src/color/icc.rs b/src/color/icc.rs
 --- a/src/color/icc.rs
 +++ b/src/color/icc.rs
@@ -112,6 +155,53 @@ diff -ruN a/src/color/mod.rs b/src/color/mod.rs
      /// Return the device gray color space.
      pub(crate) fn device_gray() -> Self {
          Self(Arc::new(ColorSpaceType::DeviceGray(DeviceGray)))
+@@ -368,8 +393,19 @@
+     }
+ 
+     pub(crate) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
+-        let converted = self.encode_values(input);
+-        self.convert(&converted, output)
++        // Tint transforms take the exact f32 component values, so avoid the
++        // 8-bit encode step until the alternate space produces RGB.
++        match self.0.as_ref() {
++            ColorSpaceType::Separation(separation) => separation.convert_values(input, output),
++            ColorSpaceType::DeviceN(device_n) => device_n.convert_values(input, output),
++            ColorSpaceType::Pattern(pattern) => {
++                pattern.color_space().convert_values(input, output)
++            }
++            _ => {
++                let converted = self.encode_values(input);
++                self.convert(&converted, output)
++            }
++        }
+     }
+ 
+     pub(crate) fn encode_values(&self, input: &[f32]) -> SmallVec<[u8; 4]> {
+diff -ruN a/src/color/separation.rs b/src/color/separation.rs
+--- a/src/color/separation.rs
++++ b/src/color/separation.rs
+@@ -54,6 +54,21 @@
+         self.alternate_space.convert(&evaluated, output)
+     }
+ 
++    /// Evaluate the tint transform on the exact f32 tint (ISO 32000-1 8.6.6.4).
++    pub(super) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
++        let tint = input.first().copied().unwrap_or(1.0);
++        let mut values = [0.0; MAX_COMPONENTS];
++        let num_outputs = self.tint_transform.num_outputs().min(MAX_COMPONENTS);
++        let values = &mut values[..num_outputs];
++
++        if self.tint_transform.eval(&[tint], values).is_some() {
++            self.alternate_space.convert_values(values, output)
++        } else {
++            self.alternate_space
++                .convert_values(&self.alternate_space.initial_color(), output)
++        }
++    }
++
+     fn u8_lookup(&self) -> Option<&[[u8; 3]; 256]> {
+         self.lookup
+             .get_or_init(|input, output| self.convert_inner(input, output))
 diff -ruN a/src/context.rs b/src/context.rs
 --- a/src/context.rs
 +++ b/src/context.rs
@@ -143,6 +233,30 @@ diff -ruN a/src/context.rs b/src/context.rs
              let root_ref = xref.root_id();
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
+@@ -419,16 +431,18 @@
+             PathEl::LineTo(third),
+             PathEl::LineTo(fourth),
+             PathEl::LineTo(last),
+-        ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
+-            [*first, *second, *third, *fourth, *last]
+-        }
++        ] if first.x == last.x && first.y == last.y => [*first, *second, *third, *fourth, *last],
+         _ => return None,
+     };
+ 
++    if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
++        return None;
++    }
++
+     let mut previous_axis = None;
+     for edge in points.windows(2) {
+-        let same_x = edge[0].x.is_nearly_equal(edge[1].x);
+-        let same_y = edge[0].y.is_nearly_equal(edge[1].y);
++        let same_x = edge[0].x == edge[1].x;
++        let same_y = edge[0].y == edge[1].y;
+         if same_x == same_y || previous_axis == Some(same_x) {
+             return None;
+         }
 diff -ruN a/src/device.rs b/src/device.rs
 --- a/src/device.rs
 +++ b/src/device.rs
@@ -400,104 +514,376 @@ diff -ruN a/src/encode.rs b/src/encode.rs
  }
  
  fn encode_function_shading(domain: &[f32; 4], function: &ShadingFunction) -> EncodedShadingType {
-@@ -555,3 +634,151 @@
+@@ -555,3 +634,416 @@
          (None, None) => None,
      }
  }
 +
-+#[derive(Debug)]
-+pub(crate) struct Product {
-+    pub(crate) a: u16,
-+    pub(crate) b: u16,
-+    pub(crate) add: u16,
-+    pub(crate) dest: u16,
-+    pub(crate) bias: f32,
-+    pub(crate) divisor: f32,
-+    pub(crate) reciprocal: f32,
++/// Exact reduction for a bounded nonnegative integer.
++#[derive(Debug, Clone, Copy)]
++pub(crate) enum IntReduce {
++    /// Keep the low bits selected by the mask.
++    Mask(u32),
++    /// General reciprocal reduction with corrections for both signs.
++    Mod { divisor: u32, reciprocal: f32 },
++    /// Reciprocal rounded below the true value, for divisors large enough
++    /// that the quotient can only fall short by one.
++    ModLow { divisor: u32, reciprocal: f32 },
 +}
 +
-+impl Product {
++impl IntReduce {
++    pub(crate) fn same(&self, other: Self) -> bool {
++        match (*self, other) {
++            (Self::Mask(a), Self::Mask(b)) => a == b,
++            (Self::Mod { divisor: a, .. }, Self::Mod { divisor: b, .. }) => a == b,
++            (Self::ModLow { divisor: a, .. }, Self::ModLow { divisor: b, .. }) => a == b,
++            _ => false,
++        }
++    }
++}
++
++/// A two-slot recurrence step whose product takes the second slot and whose
++/// mix takes the first slot. Values are nonnegative integers.
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct FastStep {
++    pub(crate) mul_mask: u32,
++    pub(crate) mul_const: u32,
++    pub(crate) add_bias: u32,
++    pub(crate) mix_mask: u32,
++    pub(crate) xor_bias: u32,
++}
++
++/// A general two-slot recurrence step. Each factor selects the two current
++/// slot values and an optional constant with masks.
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct GeneralStep {
++    pub(crate) a_x: u32,
++    pub(crate) a_y: u32,
++    pub(crate) a_const: u32,
++    pub(crate) b_x: u32,
++    pub(crate) b_y: u32,
++    pub(crate) b_const: u32,
++    pub(crate) add_bias: u32,
++    pub(crate) mix_x: u32,
++    pub(crate) mix_y: u32,
++    pub(crate) mix_const: u32,
++    pub(crate) mix_mask: u32,
++    pub(crate) xor_bias: u32,
++    pub(crate) carry_y: u32,
++}
++
++impl GeneralStep {
++    pub(crate) fn as_fast(self) -> Option<FastStep> {
++        if self.carry_y != u32::MAX || self.a_x != 0 || self.a_y != u32::MAX || self.a_const != 0 {
++            return None;
++        }
++        if self.b_x != 0 {
++            return None;
++        }
++        let (mul_mask, mul_const) = if self.b_y == u32::MAX && self.b_const == 0 {
++            (u32::MAX, 0)
++        } else if self.b_y == 0 {
++            (0, self.b_const)
++        } else {
++            return None;
++        };
++        if self.mix_x != u32::MAX || self.mix_y != 0 || self.mix_const != 0 {
++            return None;
++        }
++        Some(FastStep {
++            mul_mask,
++            mul_const,
++            add_bias: self.add_bias,
++            mix_mask: self.mix_mask,
++            xor_bias: self.xor_bias,
++        })
++    }
++}
++
++#[derive(Debug)]
++pub(crate) enum IntSteps {
++    Fast(Vec<FastStep>),
++    General(Vec<GeneralStep>),
++}
++
++#[derive(Debug)]
++pub(crate) struct IntSegment {
++    pub(crate) reduce: IntReduce,
++    pub(crate) steps: IntSteps,
++}
++
++#[derive(Debug)]
++pub(crate) struct IntPlan {
++    pub(crate) segments: Vec<IntSegment>,
++}
++
++const INT_LANES: usize = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
++    32
++} else {
++    16
++};
++const INT_TILE: usize = 512;
++
++impl IntPlan {
 +    #[inline(always)]
-+    fn run(&self, regs: &mut [[f32; 128]]) {
-+        let a = &regs[self.a as usize];
-+        let b = &regs[self.b as usize];
-+        let c = &regs[self.add as usize];
-+        // n/d < 2^22: rounding the reciprocal and multiply introduces
-+        // < 1/2 unit of absolute error. Rounding to nearest with the
-+        // binary32 unit-spacing binade therefore gives floor or ceil.
-+        // A single masked correction restores the nonnegative remainder.
-+        regs[self.dest as usize] = std::array::from_fn(|i| {
-+            let n = a[i] * b[i] + self.bias + c[i];
-+            let q = (n * self.reciprocal + 8388608.0) - 8388608.0;
-+            let r = n - q * self.divisor;
-+            if r < 0.0 { r + self.divisor } else { r }
++    pub(crate) fn run(&self, x: &mut [u32], y: &mut [u32]) {
++        for segment in &self.segments {
++            match (&segment.steps, segment.reduce) {
++                (IntSteps::Fast(steps), IntReduce::Mask(mask)) => run_fast_mask(steps, x, y, mask),
++                (
++                    IntSteps::Fast(steps),
++                    IntReduce::Mod {
++                        divisor,
++                        reciprocal,
++                    },
++                ) => run_fast_mod::<false>(steps, x, y, divisor, reciprocal),
++                (
++                    IntSteps::Fast(steps),
++                    IntReduce::ModLow {
++                        divisor,
++                        reciprocal,
++                    },
++                ) => run_fast_mod::<true>(steps, x, y, divisor, reciprocal),
++                (IntSteps::General(steps), IntReduce::Mask(mask)) => {
++                    run_general_mask(steps, x, y, mask)
++                }
++                (
++                    IntSteps::General(steps),
++                    IntReduce::Mod {
++                        divisor,
++                        reciprocal,
++                    },
++                ) => run_general_mod::<false>(steps, x, y, divisor, reciprocal),
++                (
++                    IntSteps::General(steps),
++                    IntReduce::ModLow {
++                        divisor,
++                        reciprocal,
++                    },
++                ) => run_general_mod::<true>(steps, x, y, divisor, reciprocal),
++            }
++        }
++    }
++}
++
++#[inline(always)]
++fn load_chunk(x: &[u32], y: &[u32], start: usize) -> ([u32; INT_LANES], [u32; INT_LANES]) {
++    let mut xs = [0u32; INT_LANES];
++    let mut ys = [0u32; INT_LANES];
++    xs.copy_from_slice(&x[start..start + INT_LANES]);
++    ys.copy_from_slice(&y[start..start + INT_LANES]);
++    (xs, ys)
++}
++
++#[inline(always)]
++fn store_chunk(
++    x: &mut [u32],
++    y: &mut [u32],
++    start: usize,
++    xs: [u32; INT_LANES],
++    ys: [u32; INT_LANES],
++) {
++    x[start..start + INT_LANES].copy_from_slice(&xs);
++    y[start..start + INT_LANES].copy_from_slice(&ys);
++}
++
++#[inline(always)]
++fn for_each_chunk(
++    x: &mut [u32],
++    y: &mut [u32],
++    mut f: impl FnMut(&mut [u32; INT_LANES], &mut [u32; INT_LANES]),
++) {
++    let samples = x.len();
++    let full = samples / INT_LANES;
++    for chunk in 0..full {
++        let start = chunk * INT_LANES;
++        let (mut xs, mut ys) = load_chunk(x, y, start);
++        f(&mut xs, &mut ys);
++        store_chunk(x, y, start, xs, ys);
++    }
++    let start = full * INT_LANES;
++    if start < samples {
++        let len = samples - start;
++        let mut xs = [0u32; INT_LANES];
++        let mut ys = [0u32; INT_LANES];
++        xs[..len].copy_from_slice(&x[start..]);
++        ys[..len].copy_from_slice(&y[start..]);
++        f(&mut xs, &mut ys);
++        x[start..].copy_from_slice(&xs[..len]);
++        y[start..].copy_from_slice(&ys[..len]);
++    }
++}
++
++#[inline(always)]
++fn reduce_mod<const LOW: bool>(value: u32, divisor: i32, reciprocal: f32) -> u32 {
++    let n = value as i32;
++    let q = ((n as f32) * reciprocal) as i32;
++    let r = n - q * divisor;
++    if LOW {
++        let r = if r >= divisor { r - divisor } else { r };
++        r as u32
++    } else {
++        let r = if r < 0 { r + divisor } else { r };
++        let r = if r >= divisor { r - divisor } else { r };
++        r as u32
++    }
++}
++
++#[inline(always)]
++fn step_fast_base(step: FastStep, x: u32, y: u32) -> u32 {
++    let rhs = (y & step.mul_mask) | step.mul_const;
++    let base = y.wrapping_mul(rhs).wrapping_add(step.add_bias);
++    let mixed = base
++        .wrapping_add(x)
++        .wrapping_sub(((base & x) << 1) & step.mix_mask);
++    mixed ^ step.xor_bias
++}
++
++#[inline(always)]
++fn apply_fast_mask(
++    xs: &mut [u32; INT_LANES],
++    ys: &mut [u32; INT_LANES],
++    step: FastStep,
++    mask: u32,
++) {
++    let x0 = *xs;
++    let y0 = *ys;
++    let next = std::array::from_fn(|i| step_fast_base(step, x0[i], y0[i]) & mask);
++    *xs = y0;
++    *ys = next;
++}
++
++#[inline(always)]
++fn apply_fast_mod<const LOW: bool>(
++    xs: &mut [u32; INT_LANES],
++    ys: &mut [u32; INT_LANES],
++    step: FastStep,
++    divisor: i32,
++    reciprocal: f32,
++) {
++    let x0 = *xs;
++    let y0 = *ys;
++    let next = std::array::from_fn(|i| {
++        let value = step_fast_base(step, x0[i], y0[i]);
++        reduce_mod::<LOW>(value, divisor, reciprocal)
++    });
++    *xs = y0;
++    *ys = next;
++}
++
++#[inline(always)]
++fn run_fast_mask(steps: &[FastStep], x: &mut [u32], y: &mut [u32], mask: u32) {
++    for tile in steps.chunks(INT_TILE) {
++        for_each_chunk(x, y, |xs, ys| {
++            for &step in tile {
++                apply_fast_mask(xs, ys, step, mask);
++            }
 +        });
 +    }
 +}
 +
-+// Consecutive reduced squares that alternate two registers can keep
-+// both values live across instructions. A centred residue is sufficient
-+// until either register escapes: all operations here preserve congruence.
-+#[derive(Debug)]
-+pub(crate) struct SquareChain {
-+    biases: Vec<f32>,
++#[inline(always)]
++fn run_fast_mod<const LOW: bool>(
++    steps: &[FastStep],
++    x: &mut [u32],
++    y: &mut [u32],
++    divisor: u32,
++    reciprocal: f32,
++) {
++    let divisor = divisor as i32;
++    for tile in steps.chunks(INT_TILE) {
++        for_each_chunk(x, y, |xs, ys| {
++            for &step in tile {
++                apply_fast_mod::<LOW>(xs, ys, step, divisor, reciprocal);
++            }
++        });
++    }
 +}
 +
-+impl SquareChain {
-+    pub(crate) fn compile(terms: &[Product]) -> Option<Self> {
-+        let first = terms.first()?;
-+        let d = first.divisor;
-+        let mut x = first.a;
-+        let mut y = first.add;
-+        if x == y || terms.len() <= 2 {
-+            return None;
-+        }
-+        for t in terms {
-+            if t.a != x || t.b != x || t.add != y || t.dest != y || t.divisor != d {
-+                return None;
-+            }
-+            std::mem::swap(&mut x, &mut y);
-+        }
-+        Some(Self { biases: terms[2..].iter().map(|t| t.bias).collect() })
-+    }
++#[inline(always)]
++fn step_general<const LOW: bool>(
++    step: GeneralStep,
++    x: u32,
++    y: u32,
++    divisor: i32,
++    reciprocal: f32,
++) -> u32 {
++    let a = (x & step.a_x) | (y & step.a_y) | step.a_const;
++    let b = (x & step.b_x) | (y & step.b_y) | step.b_const;
++    let base = a.wrapping_mul(b).wrapping_add(step.add_bias);
++    let mix = (x & step.mix_x) | (y & step.mix_y) | step.mix_const;
++    let mixed = base
++        .wrapping_add(mix)
++        .wrapping_sub(((base & mix) << 1) & step.mix_mask);
++    let value = mixed ^ step.xor_bias;
++    reduce_mod::<LOW>(value, divisor, reciprocal)
++}
 +
-+    #[inline(always)]
-+    fn run(&self, terms: &[Product], regs: &mut [[f32; 128]]) {
-+        // The first two reductions establish |x|, |y| <= d-1, even
-+        // when the incoming integers were larger than the modulus.
-+        terms[0].run(regs);
-+        terms[1].run(regs);
-+        let t = &terms[2];
-+        let d = t.divisor;
-+        let inv = t.reciprocal;
-+        // Leave enough vector registers for both live inputs and the
-+        // products. A 128-wide packet spills on 128-bit NEON.
-+        const WIDTH: usize = if cfg!(target_arch = "aarch64") {
-+            64
-+        } else {
-+            128
-+        };
-+        let last = terms.last().unwrap();
-+        for base in (0..128).step_by(WIDTH) {
-+            let mut x = *regs[t.a as usize][base..].first_chunk::<WIDTH>().unwrap();
-+            let mut y = *regs[t.add as usize][base..].first_chunk::<WIDTH>().unwrap();
-+            // Product::compile proved (d-1)^2 + bias + (d-1) + d <= 2^24
-+            // for these terms. Signed intermediates obey the same magnitude
-+            // bound. The rounded quotient is within one of the true quotient,
-+            // so the next integral residue is again strictly between -d and d.
-+            for &bias in &self.biases {
-+                let next = std::array::from_fn(|i| {
-+                    let n = x[i].mul_add(x[i], y[i] + bias);
-+                    let q = (n * inv).round_ties_even();
-+                    q.mul_add(-d, n)
-+                });
-+                y = x;
-+                x = next;
++#[inline(always)]
++fn apply_general_mask(
++    xs: &mut [u32; INT_LANES],
++    ys: &mut [u32; INT_LANES],
++    step: GeneralStep,
++    mask: u32,
++) {
++    let x0 = *xs;
++    let y0 = *ys;
++    let next = std::array::from_fn(|i| {
++        let a = (x0[i] & step.a_x) | (y0[i] & step.a_y) | step.a_const;
++        let b = (x0[i] & step.b_x) | (y0[i] & step.b_y) | step.b_const;
++        let base = a.wrapping_mul(b).wrapping_add(step.add_bias);
++        let mix = (x0[i] & step.mix_x) | (y0[i] & step.mix_y) | step.mix_const;
++        let mixed = base
++            .wrapping_add(mix)
++            .wrapping_sub(((base & mix) << 1) & step.mix_mask);
++        (mixed ^ step.xor_bias) & mask
++    });
++    *xs = std::array::from_fn(|i| (y0[i] & step.carry_y) | (x0[i] & !step.carry_y));
++    *ys = next;
++}
++
++#[inline(always)]
++fn apply_general_mod<const LOW: bool>(
++    xs: &mut [u32; INT_LANES],
++    ys: &mut [u32; INT_LANES],
++    step: GeneralStep,
++    divisor: i32,
++    reciprocal: f32,
++) {
++    let x0 = *xs;
++    let y0 = *ys;
++    let next =
++        std::array::from_fn(|i| step_general::<LOW>(step, x0[i], y0[i], divisor, reciprocal));
++    *xs = std::array::from_fn(|i| (y0[i] & step.carry_y) | (x0[i] & !step.carry_y));
++    *ys = next;
++}
++
++#[inline(always)]
++fn run_general_mask(steps: &[GeneralStep], x: &mut [u32], y: &mut [u32], mask: u32) {
++    for tile in steps.chunks(INT_TILE) {
++        for_each_chunk(x, y, |xs, ys| {
++            for &step in tile {
++                apply_general_mask(xs, ys, step, mask);
 +            }
-+            let canonical = |r: f32| if r < 0.0 { r + d } else { r + 0.0 };
-+            regs[last.dest as usize][base..base + WIDTH].copy_from_slice(&x.map(canonical));
-+            regs[last.a as usize][base..base + WIDTH].copy_from_slice(&y.map(canonical));
-+        }
++        });
++    }
++}
++
++#[inline(always)]
++fn run_general_mod<const LOW: bool>(
++    steps: &[GeneralStep],
++    x: &mut [u32],
++    y: &mut [u32],
++    divisor: u32,
++    reciprocal: f32,
++) {
++    let divisor = divisor as i32;
++    for tile in steps.chunks(INT_TILE) {
++        for_each_chunk(x, y, |xs, ys| {
++            for &step in tile {
++                apply_general_mod::<LOW>(xs, ys, step, divisor, reciprocal);
++            }
++        });
 +    }
 +}
 +
@@ -505,9 +891,9 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 +/// Render backends can inline the entire packet into their native SIMD
 +/// dispatch without requiring a target-specific build of the interpreter.
 +pub struct ModularSpan<'a> {
-+    pub(crate) terms: &'a [Product],
-+    pub(crate) chain: Option<&'a SquareChain>,
-+    pub(crate) regs: &'a mut [[f32; 128]],
++    pub(crate) plan: &'a IntPlan,
++    pub(crate) x: &'a mut [u32],
++    pub(crate) y: &'a mut [u32],
 +}
 +
 +type Kernel = fn(ModularSpan<'_>);
@@ -536,20 +922,13 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 +    /// Evaluate using the CPU features enabled at the call site.
 +    #[inline(always)]
 +    pub fn eval(self) {
-+        for term in self.terms {
-+            term.run(self.regs);
-+        }
++        self.plan.run(self.x, self.y);
 +    }
 +
-+    /// Like `eval`, for workers with native fused multiply-add and
-+    /// vector rounding. Other workers avoid scalar library calls.
++    /// Evaluate using the CPU features enabled at the call site.
 +    #[inline(always)]
 +    pub fn eval_fma(self) {
-+        if let Some(chain) = self.chain {
-+            chain.run(self.terms, self.regs);
-+        } else {
-+            self.eval();
-+        }
++        self.plan.run(self.x, self.y);
 +    }
 +}
 diff -ruN a/src/font/mod.rs b/src/font/mod.rs
@@ -600,6 +979,76 @@ diff -ruN a/src/font/type3.rs b/src/font/type3.rs
      let mut state = glyph.state.clone();
      let root_transform = transform
          * glyph_transform
+@@ -84,6 +92,8 @@
+ struct Type3ShapeGlyphDevice<'a, 'b, T: Device<'a>> {
+     inner: &'b mut T,
+     paint: Paint<'a>,
++    /// For each open group, whether it was forwarded to the inner device.
++    forwarded_groups: Vec<bool>,
+ }
+ 
+ impl<'a, 'b, T: Device<'a>> Type3ShapeGlyphDevice<'a, 'b, T> {
+@@ -91,6 +101,7 @@
+         Self {
+             inner: device,
+             paint,
++            forwarded_groups: Vec::new(),
+         }
+     }
+ }
+@@ -109,7 +120,38 @@
+         self.inner.push_clip_path(clip_path);
+     }
+ 
+-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
++    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {
++        // A shape glyph is uncolored: its paint comes from the text state, so an
++        // image's own transparency group would apply the fill alpha a second time.
++        self.forwarded_groups.push(false);
++    }
++
++    fn push_group(
++        &mut self,
++        opacity: f32,
++        mask: Option<SoftMask<'a>>,
++        blend_mode: BlendMode,
++        isolated: bool,
++        knockout: bool,
++    ) {
++        // Keep group semantics (notably the implicit combined fill-and-stroke
++        // group) intact; the paint override still makes the glyph uncolored.
++        self.inner
++            .push_group(opacity, mask, blend_mode, isolated, knockout);
++        self.forwarded_groups.push(true);
++    }
++
++    fn knocks_out(&self) -> bool {
++        self.inner.knocks_out()
++    }
++
++    fn push_knockout_shape(&mut self) {
++        self.inner.push_knockout_shape();
++    }
++
++    fn pop_knockout_shape(&mut self) {
++        self.inner.pop_knockout_shape();
++    }
+ 
+     fn draw_glyph_run(
+         &mut self,
+@@ -124,7 +166,11 @@
+         self.inner.pop_clip();
+     }
+ 
+-    fn pop_transparency_group(&mut self) {}
++    fn pop_transparency_group(&mut self) {
++        if self.forwarded_groups.pop() == Some(true) {
++            self.inner.pop_transparency_group();
++        }
++    }
+ 
+     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+         if let Image::Stencil(mut s) = image {
 diff -ruN a/src/function/mod.rs b/src/function/mod.rs
 --- a/src/function/mod.rs
 +++ b/src/function/mod.rs
@@ -1018,7 +1467,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
  struct ArgumentsStack<T: Default, const C: usize> {
      stack: [T; C],
      len: usize,
-@@ -154,267 +194,1040 @@
+@@ -154,267 +194,1482 @@
      }
  }
  
@@ -1270,13 +1719,15 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            Sub => lanes!(i, a[i] - b[i]),
 +            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f32),
 +            Bitshift => lanes!(i, {
-+                let num = a[i] as u32;
++                let num = a[i] as i32 as u32;
 +                let shift = b[i] as i32;
-+                if shift >= 0 {
-+                    num.wrapping_shl(shift as u32) as f32
++                let result = if shift >= 0 {
++                    if shift >= 32 { 0 } else { num << shift as u32 }
 +                } else {
-+                    num.wrapping_shr(shift.unsigned_abs()) as f32
-+                }
++                    let n = shift.unsigned_abs();
++                    if n >= 32 { 0 } else { num >> n }
++                };
++                (result as i32) as f32
 +            }),
 +            Eq => lanes!(i, u8::from(a[i] == b[i]) as f32),
 +            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f32),
@@ -1342,9 +1793,16 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +    use std::array;
 +
 +    type Reg = u16;
-+    type Stack = ArgumentsStack<Reg, STACK_SIZE>;
 +    const LANES: usize = 16;
 +    type Values = [f32; LANES];
++
++    #[derive(Clone, Copy, Default)]
++    struct Slot {
++        reg: Reg,
++        boolean: bool,
++    }
++
++    type Stack = ArgumentsStack<Slot, STACK_SIZE>;
 +
 +    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 +    enum Expr {
@@ -1382,14 +1840,14 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 -            }
 -            PostScriptOp::Cvi => {
 -                one_f!(|n: f32| n.trunc());
+-            }
+-            PostScriptOp::Cvr => {
+-                one_f!(|n: f32| n);
 +        fn literal(&self, r: Reg) -> Option<f32> {
 +            match self.nodes[r as usize] {
 +                Expr::Literal(bits) => Some(f32::from_bits(bits)),
 +                _ => None,
              }
--            PostScriptOp::Cvr => {
--                one_f!(|n: f32| n);
--            }
 -            PostScriptOp::Div => {
 -                two_f!(|n1: f32, n2: f32| n1 / n2);
 -            }
@@ -1398,54 +1856,9 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 -            }
 -            PostScriptOp::Floor => {
 -                one_f!(|n: f32| n.floor());
--            }
--            PostScriptOp::Idiv => {
--                two_f!(|n1: f32, n2: f32| {
--                    let n1 = n1 as i32;
--                    let n2 = n2 as i32;
 +        }
- 
--                    (n1 / n2) as f32
--                });
--            }
--            PostScriptOp::Ln => {
--                one_f!(|n: f32| n.ln());
--            }
--            PostScriptOp::Log => {
--                one_f!(|n: f32| n.log10());
--            }
--            PostScriptOp::Mod => {
--                two_f!(|n1: f32, n2: f32| n1.rem(n2));
--            }
--            PostScriptOp::Mul => {
--                two_f!(|n1: f32, n2: f32| n1 * n2);
--            }
--            PostScriptOp::Neg => {
--                one_f!(|n: f32| -n);
--            }
--            PostScriptOp::Round => {
--                one_f!(|n: f32| n.round());
--            }
--            PostScriptOp::Sin => {
--                one_f!(|n: f32| n.to_radians().sin());
--            }
--            PostScriptOp::Sqrt => {
--                one_f!(|n: f32| n.sqrt());
--            }
--            PostScriptOp::Sub => {
--                two_f!(|n1: f32, n2: f32| n1 - n2);
--            }
--            PostScriptOp::Truncate => {
--                one_f!(|n: f32| n.trunc());
--            }
--            PostScriptOp::And => {
--                two_f!(|n1: f32, n2: f32| (n1 as i32 & n2 as i32) as f32);
--            }
--            PostScriptOp::Bitshift => {
--                two_f!(|n1: f32, n2: f32| {
--                    let num = n1 as u32;
--                    let shift = n2 as i32;
-+        fn apply(&mut self, op: Math, mut a: Reg, mut b: Reg) -> Option<Reg> {
++
++        fn apply(&mut self, mut op: Math, mut a: Reg, mut b: Reg) -> Option<Reg> {
 +            use Math::*;
 +            if op == Idiv {
 +                return None;
@@ -1453,6 +1866,53 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            if let (Some(x), Some(y)) = (self.literal(a), self.literal(b)) {
 +                return self.intern(Expr::Literal(op.apply(&[x], &[y])?[0].to_bits()));
 +            }
++            match op {
++                BoolNot => {
++                    if let Expr::Apply(m, x, y) = self.nodes[b as usize] {
++                        match m {
++                            BoolNot => return Some(x),
++                            Le => return self.intern(Expr::Apply(Lt, y, x)),
++                            Lt => return self.intern(Expr::Apply(Le, y, x)),
++                            Eq => return self.intern(Expr::Apply(Ne, x, y)),
++                            Ne => return self.intern(Expr::Apply(Eq, x, y)),
++                            _ => {}
++                        }
++                    }
++                }
++                Neg => {
++                    if let Expr::Apply(m, x, y) = self.nodes[b as usize] {
++                        match m {
++                            Neg => return Some(x),
++                            Sub => return self.apply(Sub, y, x),
++                            _ => {}
++                        }
++                    }
++                }
++                Abs => {
++                    if let Expr::Apply(Neg, _, x) = self.nodes[b as usize] {
++                        return self.intern(Expr::Apply(Abs, x, x));
++                    }
++                }
++                Sub => {
++                    if let Some(c) = self.literal(b)
++                        && c.is_finite()
++                    {
++                        let neg = self.intern(Expr::Literal((-c).to_bits()))?;
++                        b = neg;
++                        op = Add;
++                    }
++                }
++                Add if a == b => {
++                    let two = self.intern(Expr::Literal(2.0f32.to_bits()))?;
++                    b = two;
++                    op = Mul;
++                }
++                _ => {}
+             }
+-            PostScriptOp::Idiv => {
+-                two_f!(|n1: f32, n2: f32| {
+-                    let n1 = n1 as i32;
+-                    let n2 = n2 as i32;
 +            let op = match op {
 +                Gt | Ge => {
 +                    std::mem::swap(&mut a, &mut b);
@@ -1467,78 +1927,85 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            self.intern(Expr::Apply(op, a, b))
 +        }
  
--                    if shift >= 0 {
--                        (num << shift) as f32
--                    } else {
--                        (num >> -shift) as f32
+-                    (n1 / n2) as f32
+-                });
 +        fn walk(&mut self, ops: &[Op], stack: &mut Stack) -> Option<()> {
 +            for op in ops {
 +                match op {
-+                    Op::Number(n) => {
-+                        stack.push(self.intern(Expr::Literal((n.as_f64() as f32).to_bits()))?)?
-                     }
--                });
--            }
--            PostScriptOp::Eq => {
--                two_f!(|n1: f32, n2: f32| bf(n1 == n2));
--            }
--            PostScriptOp::False => {
--                zero!(Argument::Bool(false));
--            }
--            PostScriptOp::Ge => {
--                two_f!(|n1: f32, n2: f32| bf(n1 >= n2));
-+                    Op::Math(m) if !m.boolean() => {
++                    Op::Number(n) => stack.push(Slot {
++                        reg: self.intern(Expr::Literal((n.as_f64() as f32).to_bits()))?,
++                        boolean: false,
++                    })?,
++                    Op::True => stack.push(Slot {
++                        reg: self.intern(Expr::Literal(1.0f32.to_bits()))?,
++                        boolean: true,
++                    })?,
++                    Op::False => stack.push(Slot {
++                        reg: self.intern(Expr::Literal(0.0f32.to_bits()))?,
++                        boolean: true,
++                    })?,
++                    Op::Math(m) => {
 +                        let b = stack.pop()?;
 +                        let a = if m.unary() { b } else { stack.pop()? };
-+                        stack.push(self.apply(*m, a, b)?)?;
++                        let m = m.typed(a.boolean || b.boolean);
++                        let reg = self.apply(m, a.reg, b.reg)?;
++                        stack.push(Slot {
++                            reg,
++                            boolean: m.boolean(),
++                        })?;
 +                    }
-+                    _ => shuffle(op, stack, |r| self.literal(r))?,
++                    Op::If(arms) => {
++                        let test = stack.pop()?;
++                        if let Some(value) = self.literal(test.reg) {
++                            self.walk(if value != 0.0 { &arms.0 } else { &arms.1 }, stack)?;
++                        } else {
++                            let mut yes = stack.clone();
++                            self.walk(&arms.0, &mut yes)?;
++                            self.walk(&arms.1, stack)?;
++                            if yes.len() != stack.len() {
++                                return None;
++                            }
++                            for (no, yes_slot) in stack.items_mut().iter_mut().zip(yes.items()) {
++                                if no.boolean != yes_slot.boolean {
++                                    return None;
++                                }
++                                if no.reg != yes_slot.reg {
++                                    let reg =
++                                        self.intern(Expr::Select(test.reg, yes_slot.reg, no.reg))?;
++                                    *no = Slot {
++                                        reg,
++                                        boolean: yes_slot.boolean,
++                                    };
++                                }
++                            }
++                        }
++                    }
++                    _ => shuffle(op, stack, |s| self.literal(s.reg))?,
 +                }
              }
--            PostScriptOp::Gt => {
--                two_f!(|n1: f32, n2: f32| bf(n1 > n2));
+-            PostScriptOp::Ln => {
+-                one_f!(|n: f32| n.ln());
 +            Some(())
 +        }
 +
-+        fn block(&mut self, ops: &[Op], inputs: usize) -> Option<Block> {
++        fn block(&mut self, ops: &[Op], booleans: &[bool]) -> Option<Block> {
++            let inputs = booleans.len();
 +            self.nodes.clear();
 +            self.ids.clear();
 +            let mut stack = Stack::new();
-+            for i in 0..inputs {
-+                stack.push(self.intern(Expr::Input(i as Reg))?)?;
-             }
--            PostScriptOp::Le => {
--                two_f!(|n1: f32, n2: f32| bf(n1 <= n2));
-+            if let [head @ .., Op::Math(cmp), Op::If(arms)] = ops {
-+                if !cmp.boolean() || cmp.unary() {
-+                    return None;
-+                }
-+                self.walk(head, &mut stack)?;
-+                let b = stack.pop()?;
-+                let a = stack.pop()?;
-+                let cond = self.apply(*cmp, a, b)?;
-+                let mut yes = stack.clone();
-+                self.walk(&arms.0, &mut yes)?;
-+                self.walk(&arms.1, &mut stack)?;
-+                if stack.len() != yes.len() {
-+                    return None;
-+                }
-+                for (dst, &src) in stack.items_mut().iter_mut().zip(yes.items()) {
-+                    if *dst != src {
-+                        *dst = self.intern(Expr::Select(cond, src, *dst))?;
-+                    }
-+                }
-+            } else {
-+                self.walk(ops, &mut stack)?;
-             }
--            PostScriptOp::Lt => {
--                two_f!(|n1: f32, n2: f32| bf(n1 < n2));
++            for (i, &boolean) in booleans.iter().enumerate() {
++                stack.push(Slot {
++                    reg: self.intern(Expr::Input(i as Reg))?,
++                    boolean,
++                })?;
++            }
++            self.walk(ops, &mut stack)?;
 +
 +            // Mark backwards; no recursion on expression depth. Keep input
 +            // indices fixed, including inputs whose only use is a pop.
 +            let mut live = vec![false; self.nodes.len()];
-+            for &r in stack.items() {
-+                live[r as usize] = true;
++            for slot in stack.items() {
++                live[slot.reg as usize] = true;
 +            }
 +            for (i, e) in self.nodes.iter().enumerate().rev() {
 +                if live[i] {
@@ -1556,8 +2023,8 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    }
 +                }
              }
--            PostScriptOp::Ne => {
--                two_f!(|n1: f32, n2: f32| bf(n1 != n2));
+-            PostScriptOp::Log => {
+-                one_f!(|n: f32| n.log10());
 +            // A shuffle count may also be a live literal. Hoist literals
 +            // before arithmetic so their first syntactic use doesn't matter.
 +            let mut regs: Vec<Reg> = (0..self.nodes.len()).map(|i| i as Reg).collect();
@@ -1592,25 +2059,29 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    });
 +                }
              }
--            PostScriptOp::Not => {
--                let arg = arg_stack.pop()?;
-+            let outputs = stack.items().iter().map(|&r| regs[r as usize]).collect();
+-            PostScriptOp::Mod => {
+-                two_f!(|n1: f32, n2: f32| n1.rem(n2));
++            let outputs = stack
++                .items()
++                .iter()
++                .map(|slot| regs[slot.reg as usize])
++                .collect();
++            let output_booleans = stack.items().iter().map(|slot| slot.boolean).collect();
 +            Some(Block {
 +                inputs,
 +                code,
 +                outputs,
++                output_booleans,
 +            })
 +        }
 +    }
- 
--                let res = match arg {
--                    Argument::Float(f) => Argument::Float(!(f as i32) as f32),
--                    Argument::Bool(b) => Argument::Bool(!b),
++
 +    #[derive(Debug, PartialEq, Eq, Hash)]
 +    struct Block {
 +        inputs: usize,
 +        code: Vec<Expr>,
 +        outputs: Vec<Reg>,
++        output_booleans: Vec<bool>,
 +    }
 +
 +    impl Block {
@@ -1641,16 +2112,11 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                        reads(a)
 +                    }
 +                    _ => false,
-                 };
--
--                arg_stack.push(res);
++                };
 +                depends.push(dependent);
              }
--            PostScriptOp::Or => {
--                four!(
--                    |n1: f32, n2: f32| ((n1 as i32) | (n2 as i32)) as f32,
--                    |b1: bool, b2: bool| b1 || b2
--                );
+-            PostScriptOp::Mul => {
+-                two_f!(|n1: f32, n2: f32| n1 * n2);
 +            self.outputs
 +                .iter()
 +                .enumerate()
@@ -1674,32 +2140,27 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    }
 +                };
              }
--            PostScriptOp::True => {
--                zero!(Argument::Bool(true));
+-            PostScriptOp::Neg => {
+-                one_f!(|n: f32| -n);
 +            // Labels can be a permutation, so read all before writing.
 +            for (i, &r) in self.outputs.iter().enumerate() {
 +                if i != r as usize {
 +                    temp[i] = regs[r as usize];
 +                }
              }
--            PostScriptOp::Xor => {
--                four!(
--                    |n1: f32, n2: f32| ((n1 as i32) ^ (n2 as i32)) as f32,
--                    |b1: bool, b2: bool| b1 ^ b2
--                );
+-            PostScriptOp::Round => {
+-                one_f!(|n: f32| n.round());
 +            for (i, &r) in self.outputs.iter().enumerate() {
 +                if i != r as usize {
 +                    regs[i] = temp[i];
 +                }
              }
--            PostScriptOp::If(p) => {
--                let cond = arg_stack.pop()?.as_bool();
+-            PostScriptOp::Sin => {
+-                one_f!(|n: f32| n.to_radians().sin());
 +            Some(())
 +        }
 +    }
- 
--                if cond {
--                    eval_inner(p, arg_stack)?;
++
 +    // Brent's power-of-two checkpoints, independently per sample. Refill
 +    // finished lanes from the span: a slow sample must not keep all of its
 +    // neighbours running. No history table or convergence tolerance.
@@ -1783,7 +2244,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                        }
 +                        next += stride;
 +                    }
-                 }
++                }
 +                if live == 0 {
 +                    return Some(());
 +                }
@@ -1798,128 +2259,510 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                }
 +                step += 1;
              }
--            PostScriptOp::IfElse(p1, p2) => {
--                let cond = arg_stack.pop()?.as_bool();
+-            PostScriptOp::Sqrt => {
+-                one_f!(|n: f32| n.sqrt());
 +        }
 +    }
- 
--                if cond {
--                    eval_inner(p1, arg_stack)?;
--                } else {
--                    eval_inner(p2, arg_stack)?;
-+    // Fuse a bounded integer dot-product term with its reduction. Every
-+    // intermediate (including the nearest multiple) must be exactly
-+    // representable in binary32. Otherwise keep the ordinary f32 operations.
-+    use crate::encode::{ModularSpan, Product, SquareChain};
-+    impl Product {
-+        fn compile(
-+            block: &Block,
-+            bounds: &mut [Option<(f32, bool)>],
-+            map: &mut [Reg],
-+        ) -> Option<Self> {
-+            let n = block.inputs;
-+            if block.outputs.len() != n {
-+                return None;
-+            }
-+            let expr = |r: Reg| block.code.get((r as usize).checked_sub(n)?).copied();
-+            let (&last, rest) = block.outputs.split_last()?;
-+            let Expr::Apply(Math::Mod, sum, divisor) = expr(last)? else {
-+                return None;
-+            };
-+            let Expr::Literal(bits) = expr(divisor)? else {
-+                return None;
-+            };
-+            let divisor = f32::from_bits(bits);
-+            // Collect a product, an addend and optional constant bias in
-+            // any order. The range proof below licenses reassociation only
-+            // for these integers. Reject a shared subtree rather than
-+            // expanding its DAG into a potentially exponential sum.
-+            let mut todo = vec![sum];
-+            let mut mul = None;
-+            let mut add = None;
-+            let mut bias = -0.0f32;
-+            let mut visited = vec![false; block.code.len()];
-+            while let Some(r) = todo.pop() {
-+                if (r as usize) < n {
-+                    if add.replace(r).is_some() {
-+                        return None;
-+                    }
-+                    continue;
-                 }
--            }
--            PostScriptOp::Copy => {
--                let n = arg_stack.pop()?.as_f32() as u32 as usize;
--                let start = arg_stack.len().checked_sub(n)?;
--                for i in start..arg_stack.len() {
--                    arg_stack.push(*arg_stack.at(i)?);
-+                if std::mem::replace(&mut visited[r as usize - n], true) {
-+                    return None;
++
++    use crate::encode::{
++        FastStep, GeneralStep, IntPlan, IntReduce, IntSegment, IntSteps, ModularSpan,
++    };
++
++    const MAX_EXACT_INT: f64 = (1u32 << 24) as f64;
++
++    #[derive(Clone, Copy, Debug)]
++    struct Bounds {
++        lo: f64,
++        hi: f64,
++        integral: bool,
++    }
++
++    impl Bounds {
++        fn exact_integer(lo: f64, hi: f64) -> Option<Self> {
++            (lo.is_finite()
++                && hi.is_finite()
++                && lo <= hi
++                && lo >= -MAX_EXACT_INT
++                && hi <= MAX_EXACT_INT
++                && lo.to_bits() != 0x8000_0000_0000_0000
++                && hi.to_bits() != 0x8000_0000_0000_0000)
++                .then_some(Self {
++                    lo,
++                    hi,
++                    integral: true,
++                })
++        }
++
++        fn is_kernel_int(&self) -> bool {
++            self.integral && self.lo >= 0.0 && self.hi <= MAX_EXACT_INT
++        }
++    }
++
++    fn expr_at(block: &Block, r: Reg) -> Option<Expr> {
++        if (r as usize) < block.inputs {
++            Some(Expr::Input(r))
++        } else {
++            block.code.get(r as usize - block.inputs).copied()
++        }
++    }
++
++    fn is_negative_zero(x: f32) -> bool {
++        x.to_bits() == 0x8000_0000
++    }
++
++    fn const_u32(block: &Block, r: Reg) -> Option<u32> {
++        let Expr::Literal(bits) = expr_at(block, r)? else {
++            return None;
++        };
++        let x = f32::from_bits(bits);
++        (x.is_finite()
++            && x >= 0.0
++            && x.fract() == 0.0
++            && x <= MAX_EXACT_INT as f32
++            && !is_negative_zero(x))
++        .then_some(x as u32)
++    }
++
++    fn expr_bounds(block: &Block, limits: &[Option<Bounds>], e: Expr) -> Option<Bounds> {
++        match e {
++            Expr::Literal(bits) => {
++                let x = f32::from_bits(bits);
++                if x.is_finite() && x.fract() == 0.0 && !is_negative_zero(x) {
++                    Bounds::exact_integer(x as f64, x as f64)
++                } else {
++                    None
 +                }
-+                match expr(r)? {
-+                    Expr::Apply(Math::Add, a, b) => todo.extend([a, b]),
-+                    Expr::Apply(Math::Mul, a, b) if mul.is_none() => mul = Some((a, b)),
-+                    Expr::Literal(bits) => {
-+                        let k = f32::from_bits(bits);
-+                        if !(k >= 0.0 && k.fract() == 0.0) {
+             }
+-            PostScriptOp::Sub => {
+-                two_f!(|n1: f32, n2: f32| n1 - n2);
++            Expr::Apply(op, a, b) => {
++                let x = limits.get(a as usize).copied().flatten()?;
++                let y = limits.get(b as usize).copied().flatten()?;
++                match op {
++                    Math::Cvi | Math::Truncate => {
++                        if !x.lo.is_finite() || !x.hi.is_finite() {
 +                            return None;
 +                        }
-+                        bias += k;
++                        Bounds::exact_integer(x.lo.trunc(), x.hi.trunc())
 +                    }
-+                    _ => return None,
-                 }
-             }
--            PostScriptOp::Dup => {
--                arg_stack.push(*arg_stack.last()?);
-+            let (a, b) = mul?;
-+            let add = add?;
-+            let upper = |r: Reg| match bounds.get(r as usize)? {
-+                Some((x, true)) => Some(*x as f64),
-+                _ => None,
-+            };
-+            let max = upper(a)? * upper(b)? + upper(add)? + bias as f64;
-+            if !(divisor > 0.0
-+                && divisor.fract() == 0.0
-+                && max + divisor as f64 <= (1 << 24) as f64
-+                && max < (1 << 22) as f64 * divisor as f64)
-+            {
-+                return None;
-+            }
-+            let mut free = [true; STACK_SIZE];
-+            for &r in rest {
-+                if r as usize >= n || !free[r as usize] {
-+                    return None;
++                    Math::Add => {
++                        if !x.integral || !y.integral {
++                            return None;
++                        }
++                        Bounds::exact_integer(x.lo + y.lo, x.hi + y.hi)
++                    }
++                    Math::Sub => {
++                        if !x.integral || !y.integral {
++                            return None;
++                        }
++                        Bounds::exact_integer(x.lo - y.hi, x.hi - y.lo)
++                    }
++                    Math::Neg => {
++                        if !x.integral || (x.lo <= 0.0 && x.hi >= 0.0) {
++                            return None;
++                        }
++                        Bounds::exact_integer(-x.hi, -x.lo)
++                    }
++                    Math::Abs => {
++                        if !x.integral {
++                            return None;
++                        }
++                        if x.lo >= 0.0 {
++                            Some(x)
++                        } else {
++                            let hi = x.lo.abs().max(x.hi.abs());
++                            Bounds::exact_integer(0.0, hi)
++                        }
++                    }
++                    Math::Mul => {
++                        if !x.integral || !y.integral {
++                            return None;
++                        }
++                        let p = [x.lo * y.lo, x.lo * y.hi, x.hi * y.lo, x.hi * y.hi];
++                        let lo = p.iter().copied().fold(f64::INFINITY, f64::min);
++                        let hi = p.iter().copied().fold(f64::NEG_INFINITY, f64::max);
++                        Bounds::exact_integer(lo, hi)
++                    }
++                    Math::Mod => {
++                        if !x.integral || x.lo < 0.0 {
++                            return None;
++                        }
++                        let d = const_u32(block, b)?;
++                        if d == 0 {
++                            return None;
++                        }
++                        Bounds::exact_integer(0.0, x.hi.min((d - 1) as f64))
++                    }
++                    Math::And => {
++                        if !x.integral || !y.integral || x.lo < 0.0 || y.lo < 0.0 {
++                            return None;
++                        }
++                        Bounds::exact_integer(0.0, x.hi.min(y.hi))
++                    }
++                    Math::Or | Math::Xor => {
++                        if !x.integral || !y.integral || x.lo < 0.0 || y.lo < 0.0 {
++                            return None;
++                        }
++                        let m = x.hi.max(y.hi);
++                        if !m.is_finite() || m < 0.0 {
++                            return None;
++                        }
++                        let mask = if m < 1.0 {
++                            0
++                        } else {
++                            u64::MAX >> (m as u64).leading_zeros()
++                        };
++                        if mask as f64 > MAX_EXACT_INT {
++                            return None;
++                        }
++                        Bounds::exact_integer(0.0, mask as f64)
++                    }
++                    _ => None,
 +                }
-+                free[r as usize] = false;
              }
--            PostScriptOp::Exch => {
--                let n2 = arg_stack.pop()?;
--                let n1 = arg_stack.pop()?;
-+            let dest = map[free.iter().position(|&v| v)?];
-+            let product = Self {
-+                a: map[a as usize],
-+                b: map[b as usize],
-+                add: map[add as usize],
-+                dest,
-+                bias,
-+                divisor,
-+                reciprocal: divisor.recip(),
-+            };
-+            let mut next = [0; STACK_SIZE];
-+            let mut maxima = [None; STACK_SIZE];
-+            for (i, &r) in rest.iter().enumerate() {
-+                next[i] = map[r as usize];
-+                maxima[i] = bounds[r as usize];
-+            }
-+            next[n - 1] = dest;
-+            maxima[n - 1] = Some((divisor - 1.0, true));
-+            map.copy_from_slice(&next[..n]);
-+            bounds.copy_from_slice(&maxima[..n]);
-+            Some(product)
+-            PostScriptOp::Truncate => {
+-                one_f!(|n: f32| n.trunc());
++            _ => None,
++        }
++    }
++
++    #[derive(Clone, Copy)]
++    enum StepFactor {
++        Slot(u8),
++        Const(u32),
++    }
++
++    fn parse_factor(block: &Block, r: Reg) -> Option<StepFactor> {
++        match expr_at(block, r)? {
++            Expr::Input(i) if i < 2 => Some(StepFactor::Slot(i as u8)),
++            Expr::Literal(bits) => {
++                let x = f32::from_bits(bits);
++                if x.is_finite()
++                    && x >= 0.0
++                    && x.fract() == 0.0
++                    && x <= MAX_EXACT_INT as f32
++                    && !is_negative_zero(x)
++                {
++                    Some(StepFactor::Const(x as u32))
++                } else {
++                    None
++                }
+             }
+-            PostScriptOp::And => {
+-                two_f!(|n1: f32, n2: f32| (n1 as i32 & n2 as i32) as f32);
++            _ => None,
++        }
++    }
++
++    fn parse_product(block: &Block, r: Reg) -> Option<(StepFactor, StepFactor)> {
++        match expr_at(block, r)? {
++            Expr::Apply(Math::Mul, a, b) => {
++                Some((parse_factor(block, a)?, parse_factor(block, b)?))
+             }
+-            PostScriptOp::Bitshift => {
+-                two_f!(|n1: f32, n2: f32| {
+-                    let num = n1 as u32;
+-                    let shift = n2 as i32;
++            _ => None,
 +        }
 +    }
  
--                arg_stack.push(n2);
--                arg_stack.push(n1);
+-                    if shift >= 0 {
+-                        (num << shift) as f32
++    fn parse_add_sum(
++        block: &Block,
++        root: Reg,
++    ) -> Option<(StepFactor, StepFactor, u32, Option<u8>)> {
++        let mut stack = vec![root];
++        let mut product = None;
++        let mut add_bias = 0i64;
++        let mut mix = None;
++        while let Some(r) = stack.pop() {
++            match expr_at(block, r)? {
++                Expr::Apply(Math::Add, a, b) => {
++                    stack.push(a);
++                    stack.push(b);
++                }
++                Expr::Apply(Math::Mul, _, _) => {
++                    if product.replace(parse_product(block, r)?).is_some() {
++                        return None;
++                    }
++                }
++                Expr::Literal(bits) => {
++                    let x = f32::from_bits(bits);
++                    if x.is_finite()
++                        && x.fract() == 0.0
++                        && x.abs() <= MAX_EXACT_INT as f32
++                        && !is_negative_zero(x)
++                    {
++                        add_bias += x as i64;
+                     } else {
+-                        (num >> -shift) as f32
++                        return None;
+                     }
+-                });
++                }
++                Expr::Input(i) if i < 2 => {
++                    if mix.replace(i as u8).is_some() {
++                        return None;
++                    }
++                }
++                _ => return None,
+             }
+-            PostScriptOp::Eq => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 == n2));
++        }
++        let limit = MAX_EXACT_INT as i64;
++        if !(-limit..=limit).contains(&add_bias) {
++            return None;
++        }
++        let (a, b) = product?;
++        Some((a, b, add_bias as i32 as u32, mix))
++    }
++
++    fn parse_xor_step(
++        block: &Block,
++        root: Reg,
++    ) -> Option<(StepFactor, StepFactor, u32, Option<u8>, bool, u32)> {
++        let mut stack = vec![root];
++        let mut xor_bias = 0u32;
++        let mut mix = None;
++        let mut core = None;
++        while let Some(r) = stack.pop() {
++            match expr_at(block, r)? {
++                Expr::Apply(Math::Xor, a, b) => {
++                    stack.push(a);
++                    stack.push(b);
++                }
++                Expr::Literal(bits) => {
++                    let x = f32::from_bits(bits);
++                    if x.is_finite()
++                        && x >= 0.0
++                        && x.fract() == 0.0
++                        && x <= MAX_EXACT_INT as f32
++                        && !is_negative_zero(x)
++                    {
++                        xor_bias ^= x as u32;
++                        if xor_bias > MAX_EXACT_INT as u32 {
++                            return None;
++                        }
++                    } else {
++                        return None;
++                    }
++                }
++                Expr::Input(i) if i < 2 => {
++                    if mix.replace(i as u8).is_some() {
++                        return None;
++                    }
++                }
++                _ => {
++                    if core.replace(r).is_some() {
++                        return None;
++                    }
++                }
+             }
+-            PostScriptOp::False => {
+-                zero!(Argument::Bool(false));
++        }
++        let core = core?;
++        let (a, b, add_bias, core_mix) = match expr_at(block, core)? {
++            Expr::Apply(Math::Add, _, _) | Expr::Apply(Math::Mul, _, _) => {
++                parse_add_sum(block, core)?
+             }
+-            PostScriptOp::Ge => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 >= n2));
++            _ => return None,
++        };
++        let (mix_slot, mix_xor) = match (mix, core_mix) {
++            (Some(m), None) => (Some(m), true),
++            (None, Some(m)) => (Some(m), false),
++            (None, None) => (None, false),
++            (Some(_), Some(_)) => return None,
++        };
++        Some((a, b, add_bias, mix_slot, mix_xor, xor_bias))
++    }
++
++    fn factor_masks(factor: StepFactor) -> Option<(u32, u32, u32)> {
++        match factor {
++            StepFactor::Slot(0) => Some((u32::MAX, 0, 0)),
++            StepFactor::Slot(1) => Some((0, u32::MAX, 0)),
++            StepFactor::Const(c) => Some((0, 0, c)),
++            StepFactor::Slot(_) => None,
++        }
++    }
++
++    fn parse_reduction(block: &Block, r: Reg) -> Option<(IntReduce, Reg)> {
++        match expr_at(block, r)? {
++            Expr::Apply(Math::Mod, dividend, divisor) => {
++                let d = const_u32(block, divisor)?;
++                if d == 0 {
++                    return None;
++                }
++                let reduce = if d.is_power_of_two() {
++                    IntReduce::Mask(d - 1)
++                } else if d >= 16 {
++                    let inv = 1.0f32 / d as f32;
++                    let reciprocal = f32::from_bits(inv.to_bits() - 4);
++                    IntReduce::ModLow {
++                        divisor: d,
++                        reciprocal,
++                    }
++                } else {
++                    IntReduce::Mod {
++                        divisor: d,
++                        reciprocal: 1.0f32 / d as f32,
++                    }
++                };
++                Some((reduce, dividend))
+             }
+-            PostScriptOp::Gt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 > n2));
++            Expr::Apply(Math::And, a, b) => {
++                let (mask, dividend) = match const_u32(block, a) {
++                    Some(m) => (m, b),
++                    None => (const_u32(block, b)?, a),
++                };
++                Some((IntReduce::Mask(mask), dividend))
+             }
+-            PostScriptOp::Le => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 <= n2));
++            _ => None,
++        }
++    }
++
++    fn parse_step(block: &Block, out: Reg, carry_y: u32) -> Option<(GeneralStep, IntReduce)> {
++        let (reduce, inner) = parse_reduction(block, out)?;
++        let (a, b, add_bias, mix_slot, mix_xor, xor_bias) = match expr_at(block, inner)? {
++            Expr::Apply(Math::Xor, _, _) => parse_xor_step(block, inner)?,
++            Expr::Apply(Math::Add, _, _) | Expr::Apply(Math::Mul, _, _) => {
++                let (a, b, add_bias, mix) = parse_add_sum(block, inner)?;
++                (a, b, add_bias, mix, false, 0)
+             }
+-            PostScriptOp::Lt => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 < n2));
++            _ => return None,
++        };
++        let (a_x, a_y, a_const) = factor_masks(a)?;
++        let (b_x, b_y, b_const) = factor_masks(b)?;
++        let (mix_x, mix_y, mix_const) = match mix_slot {
++            Some(0) => (u32::MAX, 0, 0),
++            Some(1) => (0, u32::MAX, 0),
++            None => (0, 0, 0),
++            Some(_) => return None,
++        };
++        Some((
++            GeneralStep {
++                a_x,
++                a_y,
++                a_const,
++                b_x,
++                b_y,
++                b_const,
++                add_bias,
++                mix_x,
++                mix_y,
++                mix_const,
++                mix_mask: if mix_xor { u32::MAX } else { 0 },
++                xor_bias,
++                carry_y,
++            },
++            reduce,
++        ))
++    }
++
++    fn recurrence_step(
++        block: &Block,
++        limits: &[Option<Bounds>],
++    ) -> Option<(GeneralStep, IntReduce)> {
++        if block.inputs != 2 || block.outputs.len() != 2 {
++            return None;
++        }
++        let carry_y = match block.outputs[0] {
++            0 => 0,
++            1 => u32::MAX,
++            _ => return None,
++        };
++        if !limits
++            .iter()
++            .take(2)
++            .all(|b| b.as_ref().is_some_and(|b| b.is_kernel_int()))
++        {
++            return None;
++        }
++        for (i, bound) in limits.iter().skip(2).enumerate() {
++            let Some(b) = bound.as_ref() else {
++                return None;
++            };
++            if b.is_kernel_int() {
++                continue;
+             }
+-            PostScriptOp::Ne => {
+-                two_f!(|n1: f32, n2: f32| bf(n1 != n2));
++            if block
++                .code
++                .get(i)
++                .is_some_and(|e| matches!(*e, Expr::Literal(_)))
++            {
++                continue;
+             }
+-            PostScriptOp::Not => {
+-                let arg = arg_stack.pop()?;
++            return None;
++        }
++        let out = block.outputs[1];
++        let out_bound = limits.get(out as usize).copied().flatten()?;
++        if !out_bound.is_kernel_int() {
++            return None;
++        }
++        parse_step(block, out, carry_y)
++    }
+ 
+-                let res = match arg {
+-                    Argument::Float(f) => Argument::Float(!(f as i32) as f32),
+-                    Argument::Bool(b) => Argument::Bool(!b),
+-                };
++    #[derive(Default)]
++    struct RecurrenceBuilder {
++        segments: Vec<(IntReduce, Vec<GeneralStep>)>,
++    }
+ 
+-                arg_stack.push(res);
++    impl RecurrenceBuilder {
++        fn push(&mut self, reduce: IntReduce, step: GeneralStep) {
++            if let Some((last, steps)) = self.segments.last_mut()
++                && last.same(reduce)
++            {
++                steps.push(step);
++                return;
+             }
+-            PostScriptOp::Or => {
+-                four!(
+-                    |n1: f32, n2: f32| ((n1 as i32) | (n2 as i32)) as f32,
+-                    |b1: bool, b2: bool| b1 || b2
+-                );
++            self.segments.push((reduce, vec![step]));
++        }
++
++        fn finish(self) -> IntPlan {
++            let segments = self
++                .segments
++                .into_iter()
++                .map(|(reduce, steps)| {
++                    let fast = steps
++                        .iter()
++                        .map(|s| s.as_fast())
++                        .collect::<Option<Vec<FastStep>>>();
++                    let steps = match fast {
++                        Some(fast) => IntSteps::Fast(fast),
++                        None => IntSteps::General(steps),
++                    };
++                    IntSegment { reduce, steps }
++                })
++                .collect();
++            IntPlan { segments }
++        }
++    }
++
 +    #[derive(Debug)]
 +    enum Stage {
 +        Run {
@@ -1928,11 +2771,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            counters: Vec<usize>,
 +            varying: Vec<usize>,
 +        },
-+        Products {
-+            terms: Vec<Product>,
-+            chain: Option<SquareChain>,
-+            order: Vec<Reg>,
-+        },
++        Recurrence(IntPlan),
 +    }
 +
 +    #[derive(Debug)]
@@ -1948,7 +2787,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            // implementation. A repeated region needs at least two joins.
 +            if ops
 +                .iter()
-+                .filter(|op| matches!(op, Op::If(_) | Op::Math(Math::Mod)))
++                .filter(|op| matches!(op, Op::If(_) | Op::Math(Math::Mod) | Op::Math(Math::And)))
 +                .nth(1)
 +                .is_none()
 +            {
@@ -1957,84 +2796,63 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            let mut builder = Builder::default();
 +            let mut stages = Vec::new();
 +            let mut n = domain.len();
++            let mut booleans = vec![false; n];
 +            let mut registers = n;
 +            let mut bounds = domain
 +                .iter()
 +                .map(|d| {
-+                    if d.min >= 0.0 && d.min <= d.max && d.max.is_finite() {
-+                        Some((d.max, false))
++                    if d.min >= 0.0
++                        && d.min.to_bits() != 0x8000_0000
++                        && d.min <= d.max
++                        && d.max.is_finite()
++                    {
++                        Some(Bounds {
++                            lo: d.min as f64,
++                            hi: d.max as f64,
++                            integral: false,
++                        })
 +                    } else {
 +                        None
 +                    }
 +                })
 +                .collect::<Vec<_>>();
++            let mut pending: Option<RecurrenceBuilder> = None;
 +            let mut start = 0;
 +            let mut optimized = false;
 +            for (i, op) in ops.iter().enumerate() {
-+                if !matches!(op, Op::If(_) | Op::Math(Math::Mod)) && i + 1 != ops.len() {
++                if !matches!(op, Op::If(_) | Op::Math(Math::Mod) | Op::Math(Math::And))
++                    && i + 1 != ops.len()
++                {
 +                    continue;
 +                }
-+                let block = builder.block(&ops[start..=i], n)?;
++                let block = builder.block(&ops[start..=i], &booleans)?;
 +                registers = registers.max(n + block.code.len()).max(block.outputs.len());
 +                start = i + 1;
-+                if matches!(op, Op::Math(Math::Mod)) {
-+                    let mut initial = Vec::new();
-+                    let order = match stages.last_mut() {
-+                        Some(Stage::Products { order, .. }) => order,
-+                        _ => {
-+                            initial = (0..n as Reg).collect::<Vec<_>>();
-+                            &mut initial
-+                        }
-+                    };
-+                    if let Some(term) = Product::compile(&block, &mut bounds, order) {
-+                        optimized = true;
-+                        if let Some(Stage::Products { terms, .. }) = stages.last_mut() {
-+                            terms.push(term);
-+                        } else {
-+                            stages.push(Stage::Products {
-+                                terms: vec![term],
-+                                chain: None,
-+                                order: initial,
-+                            });
-+                        }
-+                        continue;
-+                    }
-+                }
 +                let mut limits = bounds;
++                limits.reserve(block.code.len());
 +                for e in &block.code {
-+                    let bound = (|| {
-+                        let (max, integer) = match *e {
-+                            Expr::Literal(bits) => {
-+                                let x = f32::from_bits(bits);
-+                                (x, x.fract() == 0.0)
-+                            }
-+                            Expr::Apply(op, a, b) => {
-+                                let (x, ix) = limits[a as usize]?;
-+                                let (y, iy) = limits[b as usize]?;
-+                                match op {
-+                                    Math::Cvi | Math::Truncate => (x.trunc(), true),
-+                                    Math::Add => (x + y, ix && iy),
-+                                    Math::Mul => (x * y, ix && iy),
-+                                    Math::Mod
-+                                        if b as usize >= n
-+                                            && matches!(
-+                                                block.code[b as usize - n],
-+                                                Expr::Literal(_)
-+                                            )
-+                                            && y > 0.0 =>
-+                                    {
-+                                        (y, ix && iy)
-+                                    }
-+                                    _ => return None,
-+                                }
-+                            }
-+                            _ => return None,
-+                        };
-+                        (max >= 0.0 && max.is_finite()).then_some((max, integer))
-+                    })();
++                    let bound = expr_bounds(&block, &limits, *e);
 +                    limits.push(bound);
 +                }
-+                bounds = block.outputs.iter().map(|&r| limits[r as usize]).collect();
++                let next_bounds: Vec<Option<Bounds>> = block
++                    .outputs
++                    .iter()
++                    .map(|&r| limits.get(r as usize).copied().flatten())
++                    .collect();
++                if n == 2
++                    && let Some((step, reduce)) = recurrence_step(&block, &limits)
++                {
++                    optimized = true;
++                    pending.get_or_insert_default().push(reduce, step);
++                    booleans = block.output_booleans.clone();
++                    bounds = next_bounds;
++                    continue;
++                }
++                if let Some(builder) = pending.take() {
++                    stages.push(Stage::Recurrence(builder.finish()));
++                }
++                bounds = next_bounds;
++                booleans = block.output_booleans.clone();
 +                n = block.outputs.len();
 +                stages.push(Stage::Run {
 +                    blocks: vec![block],
@@ -2043,16 +2861,24 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    varying: vec![],
 +                });
              }
--            PostScriptOp::Index => {
--                let n = arg_stack.pop()?.as_f32() as u32 as usize;
--                let n = arg_stack.len().checked_sub(n + 1)?;
--
--                arg_stack.push(*arg_stack.at(n)?);
+-            PostScriptOp::True => {
+-                zero!(Argument::Bool(true));
++            if let Some(builder) = pending.take() {
++                stages.push(Stage::Recurrence(builder.finish()));
+             }
+-            PostScriptOp::Xor => {
+-                four!(
+-                    |n1: f32, n2: f32| ((n1 as i32) ^ (n2 as i32)) as f32,
+-                    |b1: bool, b2: bool| b1 ^ b2
+-                );
 +            if n < outputs {
 +                return None;
              }
--            PostScriptOp::Pop => {
--                arg_stack.pop()?;
+-            PostScriptOp::If(p) => {
+-                let cond = arg_stack.pop()?.as_bool();
+-
+-                if cond {
+-                    eval_inner(p, arg_stack)?;
 +            // Find the next identical stack transition, then verify complete
 +            // periods structurally. Consume each candidate as one straight-line
 +            // region even on a mismatch, so near repeats cannot cause quadratic
@@ -2063,16 +2889,13 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                        Some(&blocks[0])
 +                    }
 +                    _ => None,
-+                }
+                 }
              }
--            PostScriptOp::Roll => {
--                let j = arg_stack.pop()?.as_f32() as i32;
--                let n = arg_stack.pop()?.as_f32() as u32 as usize;
--                let trimmed_n = arg_stack.len().checked_sub(n)?;
+-            PostScriptOp::IfElse(p1, p2) => {
+-                let cond = arg_stack.pop()?.as_bool();
 -
--                let target = &mut arg_stack.items_mut()[trimmed_n..];
--
--                if target.is_empty() {
+-                if cond {
+-                    eval_inner(p1, arg_stack)?;
 +            let mut periods = vec![1; stages.len()];
 +            let mut next = FxHashMap::default();
 +            for (i, stage) in stages.iter().enumerate().rev() {
@@ -2080,17 +2903,23 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    if let Some(j) = next.insert(block, i) {
 +                        periods[i] = j - i;
 +                    }
-+                } else {
+                 } else {
+-                    eval_inner(p2, arg_stack)?;
 +                    next.clear();
-+                }
-+            }
+                 }
+             }
+-            PostScriptOp::Copy => {
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let start = arg_stack.len().checked_sub(n)?;
+-                for i in start..arg_stack.len() {
+-                    arg_stack.push(*arg_stack.at(i)?);
 +            drop(next);
 +            let mut merged = Vec::new();
 +            let mut it = stages.into_iter();
 +            while let Some(stage) = it.next() {
 +                let Stage::Run { mut blocks, .. } = stage else {
 +                    merged.push(stage);
-                     continue;
++                    continue;
 +                };
 +                let mut count = 1;
 +                if blocks[0].inputs == blocks[0].outputs.len() {
@@ -2120,25 +2949,69 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    counters,
 +                    varying,
 +                });
-+            }
-+            for stage in &mut merged {
-+                if let Stage::Products { terms, chain, .. } = stage {
-+                    *chain = SquareChain::compile(terms);
+             }
+-            PostScriptOp::Dup => {
+-                arg_stack.push(*arg_stack.last()?);
+-            }
+-            PostScriptOp::Exch => {
+-                let n2 = arg_stack.pop()?;
+-                let n1 = arg_stack.pop()?;
+-
+-                arg_stack.push(n2);
+-                arg_stack.push(n1);
+-            }
+-            PostScriptOp::Index => {
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let n = arg_stack.len().checked_sub(n + 1)?;
+-
+-                arg_stack.push(*arg_stack.at(n)?);
+-            }
+-            PostScriptOp::Pop => {
+-                arg_stack.pop()?;
++            let mut coalesced: Vec<Stage> = Vec::with_capacity(merged.len());
++            for stage in merged {
++                match stage {
++                    Stage::Run {
++                        blocks,
++                        count: 1,
++                        counters,
++                        varying,
++                    } if counters.is_empty() && varying.is_empty() => {
++                        let extend = matches!(coalesced.last(), Some(Stage::Run { count: 1, .. }));
++                        if extend {
++                            if let Some(Stage::Run {
++                                blocks: previous, ..
++                            }) = coalesced.last_mut()
++                            {
++                                previous.extend(blocks);
++                            }
++                        } else {
++                            coalesced.push(Stage::Run {
++                                blocks,
++                                count: 1,
++                                counters,
++                                varying,
++                            });
++                        }
++                    }
++                    other => coalesced.push(other),
 +                }
-+            }
+             }
+-            PostScriptOp::Roll => {
+-                let j = arg_stack.pop()?.as_f32() as i32;
+-                let n = arg_stack.pop()?.as_f32() as u32 as usize;
+-                let trimmed_n = arg_stack.len().checked_sub(n)?;
+-
+-                let target = &mut arg_stack.items_mut()[trimmed_n..];
 +            optimized.then_some(Self {
-+                stages: merged,
++                stages: coalesced,
 +                registers,
 +                outputs,
 +            })
 +        }
  
--                if j >= 0 {
--                    let shift = j as usize % target.len();
--                    target.rotate_right(shift);
--                } else {
--                    let shift = (-j) as usize % target.len();
--                    target.rotate_left(shift);
+-                if target.is_empty() {
+-                    continue;
 +        pub(super) fn eval(
 +            &self,
 +            input: &[f32],
@@ -2163,7 +3036,14 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    for (j, &v) in row.iter().enumerate() {
 +                        values[j] = domain[j].clamp(v);
 +                    }
-+                }
+                 }
+-
+-                if j >= 0 {
+-                    let shift = j as usize % target.len();
+-                    target.rotate_right(shift);
+-                } else {
+-                    let shift = (-j) as usize % target.len();
+-                    target.rotate_left(shift);
 +                let mut n = domain.len();
 +                for stage in &self.stages {
 +                    if let Stage::Run {
@@ -2183,26 +3063,25 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                        .run(data, stride, &mut regs, &mut temp)?;
 +                        continue;
 +                    }
-+                    if let Stage::Products { terms, order, chain } = stage {
-+                        let mut wide = vec![[0.0; 128]; n];
-+                        for batch in data.chunks_mut(stride * 128) {
-+                            for (i, values) in batch.chunks_exact(stride).enumerate() {
-+                                for r in 0..n {
-+                                    wide[r][i] = values[r];
-+                                }
-+                            }
-+                            ModularSpan {
-+                                terms,
-+                                chain: chain.as_ref(),
-+                                regs: &mut wide,
-+                            }
-+                            .dispatch();
-+                            for (i, values) in batch.chunks_exact_mut(stride).enumerate() {
-+                                for (r, &src) in order.iter().enumerate() {
-+                                    values[r] = wide[src as usize][i];
-+                                }
-+                            }
++                    if let Stage::Recurrence(plan) = stage {
++                        let samples = data.len() / stride;
++                        let mut x = vec![0u32; samples];
++                        let mut y = vec![0u32; samples];
++                        for (i, values) in data.chunks_exact(stride).enumerate() {
++                            x[i] = values[0] as u32;
++                            y[i] = values[1] as u32;
 +                        }
++                        ModularSpan {
++                            plan,
++                            x: &mut x,
++                            y: &mut y,
++                        }
++                        .dispatch();
++                        for (i, values) in data.chunks_exact_mut(stride).enumerate() {
++                            values[0] = x[i] as f32;
++                            values[1] = y[i] as f32;
++                        }
++                        n = 2;
 +                        continue;
 +                    }
 +                    let mut outputs = n;
@@ -2264,7 +3143,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      let mut stack = ParseStack::new();
  
      let mut ops = vec![];
-@@ -429,7 +1242,7 @@
+@@ -429,7 +1684,7 @@
  
              break;
          } else if r.peek_byte()? == b'{' {
@@ -2273,7 +3152,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          } else {
              let op = PostScriptOp::from_reader(r, &mut stack)?;
              ops.push(op);
-@@ -440,44 +1253,12 @@
+@@ -440,44 +1695,12 @@
  }
  
  #[derive(Debug, Clone, PartialEq)]
@@ -2322,7 +3201,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      Copy,
      Dup,
      Exch,
-@@ -494,45 +1275,45 @@
+@@ -494,45 +1717,45 @@
          } else {
              let op = r.read::<content::Operator<'_>>(&ReaderContext::dummy())?;
              match op.as_ref() {
@@ -2402,7 +3281,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
                  }
                  b"copy" => Self::Copy,
                  b"dup" => Self::Dup,
-@@ -584,11 +1365,14 @@
+@@ -584,11 +1807,14 @@
          assert_eq!(
              parsed,
              vec![
@@ -2420,7 +3299,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
              ]
          );
      }
-@@ -597,7 +1381,7 @@
+@@ -597,7 +1823,7 @@
          let procedure = format!("{{{prog}}}");
          let procedure = parse_procedure(procedure.as_bytes()).unwrap();
  
@@ -2429,7 +3308,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          let stack = type4.run(&[]).unwrap();
          let res = stack.items().iter().map(|i| i.as_f32()).collect::<Vec<_>>();
  
-@@ -707,8 +1491,7 @@
+@@ -707,8 +1933,7 @@
          op_impl("3.2 round", &[3.0]);
          op_impl("6.5 round", &[7.0]);
          op_impl("-4.8 round", &[-5.0]);
@@ -2439,7 +3318,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          op_impl("99 round", &[99.0]);
      }
  
-@@ -738,6 +1521,7 @@
+@@ -738,6 +1963,7 @@
  
      #[test]
      fn op_and() {
@@ -2447,7 +3326,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          op_impl("true true and", &[1.0]);
          op_impl("true false and", &[0.0]);
          op_impl("false true and", &[0.0]);
-@@ -754,6 +1538,7 @@
+@@ -754,6 +1980,7 @@
  
      #[test]
      fn op_eq() {
@@ -2455,7 +3334,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          op_impl("4.0 4 eq", &[1.0]);
          op_impl("-2.0 -3 eq", &[0.0]);
      }
-@@ -890,7 +1675,7 @@
+@@ -890,7 +2117,7 @@
              ],
              range: None,
              num_outputs: 3,
@@ -3219,9 +4098,12 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 --- a/src/interpret/mod.rs
 +++ b/src/interpret/mod.rs
-@@ -8,6 +8,7 @@
+@@ -6,8 +6,9 @@
+ use crate::interpret::path::{
+     close_path, end_path, fill_path, fill_path_impl, fill_stroke_path, stroke_path,
  };
- use crate::interpret::state::handle_gs;
+-use crate::interpret::state::handle_gs;
++use crate::interpret::state::{TextStateFont, handle_gs};
  use crate::interpret::text::TextRenderingMode;
 +use crate::ocg::is_ocmd_dict;
  use crate::pattern::{Pattern, ShadingPattern};
@@ -3332,7 +4214,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -174,76 +210,207 @@
+@@ -174,76 +210,245 @@
          return;
      }
  
@@ -3391,15 +4273,15 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    {
 +        return;
 +    }
- 
--        apx.draw(resources, context, device);
--        context.pop_root_transform();
--        context.restore_state(device);
++
 +    // An annotation on an optional layer that's off isn't there to draw.
 +    if !annotation_visible(annot, context) {
 +        return;
 +    }
-+
+ 
+-        apx.draw(resources, context, device);
+-        context.pop_root_transform();
+-        context.restore_state(device);
 +    let Some(rect) = annot.get::<Rect>(RECT) else {
 +        return;
 +    };
@@ -3474,7 +4356,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +        && rh > 1e-9)
 +    {
 +        return;
-+    }
+     }
 +
 +    // 2) A matrix A shall be computed that scales and translates
 +    // the transformed appearance box to align with the edges
@@ -3505,8 +4387,8 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    apx.draw(resources, context, device);
 +    context.pop_root_transform();
 +    context.restore_state(device);
-+}
-+
+ }
+ 
 +/// Draw an image XObject that's itself an annotation's normal appearance. An image draws into
 +/// the unit square, so the annotation's rectangle is the whole of it.
 +fn draw_image_appearance<'a>(
@@ -3519,7 +4401,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    let (w, h) = (annot_rect.width(), annot_rect.height());
 +    if !(w.is_finite() && h.is_finite() && w > 1e-9 && h > 1e-9) {
 +        return;
-     }
++    }
 +    let warning_sink = context.settings.warning_sink.clone();
 +    let transfer_function = context.compositing().transfer_function.clone();
 +    let cache = context.interpreter_cache.object_cache.clone();
@@ -3540,8 +4422,8 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    image.draw(context, device);
 +    context.pop_root_transform();
 +    context.restore_state(device);
- }
- 
++}
++
 +/// The normal appearance stream of `annot`, with the state subdictionary picked deterministically:
 +/// `/AS`, the only state that isn't `Off`, `Off`, then the first state by name; a check box or
 +/// radio button that's off shows its `Off` state or nothing. The print flattener picks in the
@@ -3594,21 +4476,59 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    off.or_else(|| on.into_iter().next())
 +}
 +
++const FONT_CACHE_LIMIT: usize = 4096;
++
++#[derive(Clone)]
++struct CachedFont<'a> {
++    dict: Dict<'a>,
++    font: Option<TextStateFont<'a>>,
++}
++
++struct FontResolutionCache<'a, 'b> {
++    entries: FxHashMap<Name<'b>, CachedFont<'a>>,
++    last: Option<(Name<'b>, CachedFont<'a>)>,
++}
++
++impl<'a, 'b> FontResolutionCache<'a, 'b> {
++    fn new() -> Self {
++        Self {
++            entries: FxHashMap::default(),
++            last: None,
++        }
++    }
++
++    fn get(&self, name: &Name<'b>) -> Option<&CachedFont<'a>> {
++        if let Some((last_name, cached)) = &self.last
++            && last_name == name
++        {
++            return Some(cached);
++        }
++        self.entries.get(name)
++    }
++
++    fn insert(&mut self, name: Name<'b>, cached: CachedFont<'a>) {
++        if self.entries.len() < FONT_CACHE_LIMIT {
++            self.entries.insert(name.clone(), cached.clone());
++        }
++        self.last = Some((name, cached));
++    }
++}
++
  /// Interpret the instructions from `ops` and render them into the device.
  pub fn interpret<'a>(
      mut ops: TypedIter<'_>,
-@@ -252,11 +419,35 @@
+@@ -252,11 +457,35 @@
      device: &mut impl Device<'a>,
  ) {
      let num_states = context.num_states();
 -    let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
 +    let ocg_scope = context.ocg_state.push_scope();
-+    let mut font_dict_cache = FxHashMap::default();
++    let mut font_cache = FontResolutionCache::new();
  
      context.save_state();
  
      while let Some(op) = ops.next() {
-+        dispatch(op, resources, context, device, &mut font_dict_cache);
++        dispatch(op, resources, context, device, &mut font_cache);
 +    }
 +
 +    // A path object, including a pending `W` or `W*`, can't continue beyond the content
@@ -3629,12 +4549,28 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    resources: &Resources<'a>,
 +    context: &mut Context<'a>,
 +    device: &mut impl Device<'a>,
-+    font_dict_cache: &mut FxHashMap<Name<'b>, Dict<'a>>,
++    font_cache: &mut FontResolutionCache<'a, 'b>,
 +) {
          match op {
              TypedInstruction::SaveState(_) => context.save_state(),
              TypedInstruction::StrokeColorDeviceRgb(s) => {
-@@ -463,11 +654,7 @@
+@@ -356,14 +585,8 @@
+             }
+             TypedInstruction::LineTo(m) => {
+                 if !context.path().elements().is_empty() {
+-                    let last_point = *context.last_point();
+-                    let mut p = Point::new(m.0.as_f64(), m.1.as_f64());
++                    let p = Point::new(m.0.as_f64(), m.1.as_f64());
+                     *(context.last_point_mut()) = p;
+-                    if last_point == p {
+-                        // Add a small delta so that zero width lines can still have a round stroke.
+-                        p.x += 0.0001;
+-                    }
+-
+                     context.path_mut().line_to(p);
+                 }
+             }
+@@ -463,11 +686,7 @@
              }
              TypedInstruction::DashPattern(p) => {
                  context.stroke_props_mut().dash_offset = p.1.as_f32();
@@ -3647,7 +4583,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::RenderingIntent(_) => {
                  // Ignore for now.
-@@ -493,36 +680,48 @@
+@@ -493,36 +712,48 @@
                  // 1. A Name that references an entry in the Resources/Properties dictionary
                  // 2. An inline property-list dictionary
  
@@ -3720,7 +4656,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -556,13 +755,14 @@
+@@ -556,13 +787,14 @@
              TypedInstruction::EndText(_) => {
                  let has_outline = context.text_state().clip_paths.segments().next().is_some();
  
@@ -3736,24 +4672,29 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
-@@ -573,17 +773,23 @@
+@@ -573,17 +805,25 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
-+                let mut dict = None;
-                 let font = if let Some(font_dict) = font_dict_cache.get(name).cloned() {
+-                let font = if let Some(font_dict) = font_dict_cache.get(name).cloned() {
 -                    context.resolve_font(&font_dict)
-+                    let font = context.resolve_font(&font_dict);
-+                    dict = Some(font_dict);
-+                    font
++                let (dict, font) = if let Some(cached) = font_cache.get(name).cloned() {
++                    (Some(cached.dict), cached.font)
                  } else if let Some(font_dict) = resources.get_font(name) {
-                     font_dict_cache.insert(name.clone(), font_dict.clone());
+-                    font_dict_cache.insert(name.clone(), font_dict.clone());
 -                    context.resolve_font(&font_dict)
 +                    let font = context.resolve_font(&font_dict);
-+                    dict = Some(font_dict);
-+                    font
++                    font_cache.insert(
++                        name.clone(),
++                        CachedFont {
++                            dict: font_dict.clone(),
++                            font: font.clone(),
++                        },
++                    );
++                    (Some(font_dict), font)
                  } else {
-                     context.fallback_font()
+-                    context.fallback_font()
++                    (None, context.fallback_font())
                  };
  
                  context.text_state_mut().font_size = t.1.as_f32();
@@ -3762,7 +4703,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -694,7 +900,7 @@
+@@ -694,7 +934,7 @@
              }
              TypedInstruction::Shading(s) => {
                  if !context.ocg_state.is_visible() {
@@ -3771,7 +4712,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  let transfer_function = context.compositing().transfer_function.clone();
-@@ -744,14 +950,4 @@
+@@ -744,14 +984,4 @@
              }
              _ => {}
          }
@@ -3789,8 +4730,12 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
 --- a/src/interpret/path.rs
 +++ b/src/interpret/path.rs
-@@ -4,15 +4,69 @@
- use crate::{DrawMode, FillRule, StrokeProps};
+@@ -1,18 +1,72 @@
+ use crate::context::{Context, path_as_rect};
+ use crate::device::Device;
+ use crate::util::{BezPathExt, Float32Ext, x_y_advances};
+-use crate::{DrawMode, FillRule, StrokeProps};
++use crate::{BlendMode, DrawMode, DrawProps, FillRule, Paint, StrokeProps};
  use kurbo::{BezPath, Cap, Join, PathEl};
  
 +const DRAIN_PATH_ELEMENTS: usize = 4096;
@@ -3859,7 +4804,78 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
  pub(crate) fn stroke_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
      stroke_path_impl(context, device, None);
      end_path(context, device);
-@@ -37,6 +91,10 @@
+@@ -23,11 +77,68 @@
+     device: &mut impl Device<'a>,
+     fill_rule: FillRule,
+ ) {
+-    fill_path_impl(context, device, fill_rule, None);
+-    stroke_path_impl(context, device, None);
++    if !context.ocg_state.is_visible() {
++        end_path(context, device);
++        return;
++    }
++
++    let fill_props = context.draw_props(false);
++    let stroke_props = context.draw_props(true);
++
++    // Opaque solid Normal paint without a soft mask gives the same pixels
++    // whether the fill and stroke composite separately or as one object.
++    if is_simple_paint(&fill_props) && is_simple_paint(&stroke_props) {
++        fill_path_impl_with_props(context, device, fill_rule, None, &fill_props);
++        stroke_path_impl_with_props(context, device, None, &stroke_props);
++        end_path(context, device);
++        return;
++    }
++
++    // ISO 32000-1 11.7.4.4: a combined fill and stroke is one graphics object.
++    // The prevailing soft mask and blend mode move to an enclosing group, and
++    // the fill and stroke inside use the Normal blend mode with their own
++    // alpha constants and no mask.
++    let soft_mask = fill_props.soft_mask.clone();
++    let blend_mode = fill_props.blend_mode;
++    let fill_inner = DrawProps {
++        soft_mask: None,
++        blend_mode: BlendMode::Normal,
++        ..fill_props
++    };
++    let stroke_inner = DrawProps {
++        soft_mask: None,
++        blend_mode: BlendMode::Normal,
++        ..stroke_props
++    };
++
++    if device.knocks_out() {
++        device.push_knockout_shape();
++        fill_path_impl_with_props(context, device, fill_rule, None, &fill_inner);
++        stroke_path_impl_with_props(context, device, None, &stroke_inner);
++        device.pop_knockout_shape();
++    }
++
++    // The implicit group is isolated and knocking out (the explicit non-isolated
++    // form is not modeled by the renderer), then composited with alpha 1 and the
++    // prevailing blend mode and soft mask. Since the fill and stroke knock each
++    // other out, this matches the non-isolated knockout semantics of the spec.
++    device.push_group(1.0, soft_mask, blend_mode, true, true);
++    fill_path_impl_with_props(context, device, fill_rule, None, &fill_inner);
++    stroke_path_impl_with_props(context, device, None, &stroke_inner);
++    device.pop_transparency_group();
++
+     end_path(context, device);
+ }
+ 
++fn is_simple_paint(props: &DrawProps<'_>) -> bool {
++    props.blend_mode == BlendMode::Normal
++        && props.soft_mask.is_none()
++        && matches!(
++            &props.paint,
++            Paint::Color(color) if color.to_rgba().components()[3] == 1.0
++        )
++}
++
+ pub(crate) fn end_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+     if let Some(clip) = context.clip_mut().take()
+         && !context.path().elements().is_empty()
+@@ -37,13 +148,17 @@
      }
  
      context.path_mut().truncate(0);
@@ -3870,14 +4886,59 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
  }
  
  pub(crate) fn close_path(context: &mut Context<'_>) {
-@@ -114,6 +172,16 @@
-     let stroke_props = context.stroke_props().clone();
-     let props = context.draw_props(true);
+     // This is necessary to prevent artifacts (see for example issue 157),
+     // but it does cause some weird lines (maybe conflation artifacts) in
+     // pdftc_900k_0907.
+-    if context.path().elements().last() != Some(&PathEl::ClosePath) && !context.path().is_empty() {
++    if context.path().elements().last() != Some(&PathEl::ClosePath) && !context.path().elements().is_empty() {
+         context.path_mut().close_path();
  
-+    // LineTo nudges coincident endpoints to give a stroker a tangent. For
-+    // a lone undashed point keep its exact endpoint: only a round cap paints
-+    // it, and even the nudge itself can be visible under a large transform.
-+    if path.is_none() && stroke_props.dash_array.is_empty()
+         *(context.last_point_mut()) = *context.sub_path_start();
+@@ -61,6 +176,19 @@
+     }
+ 
+     let props = context.draw_props(false);
++    fill_path_impl_with_props(context, device, fill_rule, path, &props);
++}
++
++fn fill_path_impl_with_props<'a>(
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++    fill_rule: FillRule,
++    path: Option<&BezPath>,
++    props: &DrawProps<'a>,
++) {
++    if !context.ocg_state.is_visible() {
++        return;
++    }
+ 
+     let mut draw = |path: &BezPath| {
+         // pdf.js issue 4260: Replace zero-sized paths with a small stroke instead.
+@@ -111,15 +239,38 @@
+         return;
+     }
+ 
+-    let stroke_props = context.stroke_props().clone();
+     let props = context.draw_props(true);
++    stroke_path_impl_with_props(context, device, path, &props);
++}
+ 
++fn stroke_path_impl_with_props<'a>(
++    context: &mut Context<'a>,
++    device: &mut impl Device<'a>,
++    path: Option<&BezPath>,
++    props: &DrawProps<'a>,
++) {
++    if !context.ocg_state.is_visible() {
++        return;
++    }
++
++    let stroke_props = context.stroke_props().clone();
++
++    // LineTo nudges coincident endpoints to give a stroker a tangent. For a
++    // lone point (dashed or not) keep its exact endpoint: only a round cap
++    // paints it, and even the nudge itself can be visible under a large transform.
++    if path.is_none()
 +        && let [PathEl::MoveTo(p), PathEl::LineTo(_)] = context.path().elements()
 +        && p == context.last_point()
 +    {
@@ -3887,6 +4948,14 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
      let path = path.unwrap_or(context.path());
      let draw_mode = DrawMode::Stroke(stroke_props);
  
+     if let Some(rect) = path_as_rect(path) {
+-        device.draw_rect(&rect, props, &draw_mode);
++        device.draw_rect(&rect, props.clone(), &draw_mode);
+     } else {
+-        device.draw_path(path, props, &draw_mode);
++        device.draw_path(path, props.clone(), &draw_mode);
+     }
+ }
 diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
 --- a/src/interpret/state.rs
 +++ b/src/interpret/state.rs
@@ -3952,7 +5021,7 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
 diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 --- a/src/interpret/stream.rs
 +++ b/src/interpret/stream.rs
-@@ -0,0 +1,958 @@
+@@ -0,0 +1,1011 @@
 +use super::{dispatch, text::TextRenderingMode};
 +use crate::{
 +    Context, Device, DrawProps, StrokeProps,
@@ -3965,7 +5034,6 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    page::Resources,
 +};
 +use kurbo::{Affine, BezPath, PathEl};
-+use rustc_hash::FxHashMap;
 +use smallvec::smallvec;
 +
 +/// A transactional, immediate paint target. Returning false discards the
@@ -3975,6 +5043,17 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    fn supported(&self) -> bool;
 +    /// Consume independent point strokes under a common graphics state.
 +    fn points(&mut self, ops: &mut TypedIter<'_>, props: DrawProps<'a>, stroke: &StrokeProps);
++    /// Consume a run of independently stroked single non-degenerate line segments.
++    /// Returns the number consumed and the last segment's start and end points.
++    fn short_strokes(
++        &mut self,
++        ops: &mut TypedIter<'_>,
++        props: DrawProps<'a>,
++        stroke: &StrokeProps,
++    ) -> (usize, kurbo::Point, kurbo::Point) {
++        let _ = (ops, props, stroke);
++        (0, kurbo::Point::ZERO, kurbo::Point::ZERO)
++    }
 +    /// Accumulate complete subpaths into one pending nonzero stroke mask.
 +    fn stroke_chunk(&mut self, path: &BezPath, props: DrawProps<'a>, stroke: &StrokeProps) -> bool;
 +    /// Consume closed stroked subpaths directly from a decoded block, accumulating their
@@ -4102,6 +5181,9 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +        match outcome {
 +            RunEnd::Abort => false,
 +            RunEnd::Tail(off) => {
++                if buf.len().saturating_sub(off) > hayro_syntax::content::stream::BLOCK_SIZE {
++                    return false;
++                }
 +                buf.drain(..off);
 +                self.pending = buf;
 +                self.command_tail = true;
@@ -4176,7 +5258,12 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                (false, block)
 +            }
 +            RunEnd::Tail(off) => {
-+                self.pending.extend_from_slice(&arc[slice_start + off..slice_end]);
++                let tail_start = slice_start + off;
++                if slice_end.saturating_sub(tail_start) > hayro_syntax::content::stream::BLOCK_SIZE {
++                    let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
++                    return (false, block);
++                }
++                self.pending.extend_from_slice(&arc[tail_start..slice_end]);
 +                self.command_tail = true;
 +                let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
 +                (true, block)
@@ -4208,7 +5295,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    ) -> RunEnd {
 +        let mut ops = TypedIter::new(data);
 +        let mut offset_base = base;
-+        let mut fonts = FxHashMap::default();
++        let mut fonts = super::FontResolutionCache::new();
 +        loop {
 +            // An indivisible subpath is for the ordinary band renderer.
 +            if !device.supported()
@@ -4520,16 +5607,36 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                    return RunEnd::Tail(start);
 +                }
 +                Op::StrokePath(_) => {
-+                    let point = matches!(ctx.path().elements(),[PathEl::MoveTo(p), PathEl::LineTo(_)] if p==ctx.last_point())
-+                        && ctx.stroke_props().dash_array.is_empty();
++                    let point = match ctx.path().elements() {
++                        [PathEl::MoveTo(p), PathEl::LineTo(_)] => p == ctx.last_point(),
++                        [PathEl::MoveTo(p), PathEl::ClosePath] => p == ctx.last_point(),
++                        _ => false,
++                    } && ctx.stroke_props().dash_array.is_empty();
++                    let segment = matches!(
++                        ctx.path().elements(),
++                        [PathEl::MoveTo(p), PathEl::LineTo(_)]
++                            if p == ctx.sub_path_start() && p != ctx.last_point()
++                    ) && ctx.stroke_props().dash_array.is_empty();
 +                    if !keeps_fill_color(&op) {
 +                        self.fill_color = None;
 +                        self.visible_text_cooldown = 0;
 +                    }
 +                    dispatch(op, resources, ctx, device, &mut fonts);
 +                    self.stroking = false;
-+                    if point && device.supported() {
-+                        device.points(&mut ops, ctx.draw_props(true), ctx.stroke_props());
++                    if device.supported() && ctx.ocg_state.is_visible() {
++                        if point {
++                            device.points(&mut ops, ctx.draw_props(true), ctx.stroke_props());
++                        } else if segment {
++                            let (n, start, end) = device.short_strokes(
++                                &mut ops,
++                                ctx.draw_props(true),
++                                ctx.stroke_props(),
++                            );
++                            if n > 0 {
++                                *ctx.sub_path_start_mut() = start;
++                                *ctx.last_point_mut() = end;
++                            }
++                        }
 +                    }
 +                    continue;
 +                }
@@ -4538,6 +5645,13 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                    if self.font.as_deref() == Some(t.0.as_ref()) {
 +                        ctx.text_state_mut().font_size = t.1.as_f32();
 +                        continue;
++                    }
++                    let simple = resources
++                        .get_font(t.0)
++                        .and_then(|d| d.get::<Name<'_>>(b"Subtype"))
++                        .is_some_and(|s| matches!(s.as_ref(), b"Type1" | b"TrueType"));
++                    if !simple {
++                        return RunEnd::Tail(start);
 +                    }
 +                    self.font = None;
 +                    self.visible_text_cooldown = 0;
@@ -4583,6 +5697,10 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                    }
 +                    continue;
 +                }
++                Op::ShowText(_)
++                | Op::NextLineAndShowText(_)
++                | Op::ShowTextWithParameters(_)
++                | Op::ShowTexts(_) => return RunEnd::Tail(start),
 +                _ => {}
 +            }
 +            let starts_path = matches!(
@@ -4627,7 +5745,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +            return;
 +        }
 +        let mut ops = TypedIter::new(&self.pending);
-+        let mut fonts = FxHashMap::default();
++        let mut fonts = super::FontResolutionCache::new();
 +        while let Some(op) = ops.next() {
 +            dispatch(op, resources, ctx, device, &mut fonts);
 +        }
@@ -4860,7 +5978,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    let mut s = data;
 +    while size_of_val(path.elements()) <= hayro_syntax::content::stream::BLOCK_SIZE {
 +        if skip(&mut s) == Some(b'h') && s.get(1).is_some_and(|b| space(*b)) {
-+            if path.elements().last() != Some(&PathEl::ClosePath) && !path.is_empty() {
++            if path.elements().last() != Some(&PathEl::ClosePath) && !path.elements().is_empty() {
 +                path.close_path();
 +                last = start;
 +            }
@@ -4871,11 +5989,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +        let Some(a) = point(&mut s) else { break };
 +        let mut op = skip(&mut s);
 +        if op == Some(b'l') && s.get(1).is_some_and(|b| space(*b)) {
-+            let mut p = a;
-+            if p == last {
-+                p.x += 0.0001;
-+            }
-+            path.line_to(p);
++            path.line_to(a);
 +            last = a;
 +        } else if op == Some(b'm') && s.get(1).is_some_and(|b| space(*b)) {
 +            // Leave the chunk boundary to the speculative stroker above.
@@ -4889,7 +6003,11 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +            let Some(b) = point(&mut s) else { break };
 +            op = skip(&mut s);
 +            if matches!(op, Some(b'v' | b'y')) && s.get(1).is_some_and(|b| space(*b)) {
-+                if op == Some(b'v') {
++                if (op == Some(b'v') && a == b && last != b)
++                    || (op == Some(b'y') && a == last && last != b)
++                {
++                    path.line_to(b);
++                } else if op == Some(b'v') {
 +                    path.curve_to(last, a, b);
 +                } else {
 +                    path.curve_to(a, b, b);
@@ -4900,7 +6018,11 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                if skip(&mut s) != Some(b'c') || !s.get(1).is_some_and(|b| space(*b)) {
 +                    break;
 +                }
-+                path.curve_to(a, b, c);
++                if ((a == last && b == c) || (a == c && b == last)) && last != c {
++                    path.line_to(c);
++                } else {
++                    path.curve_to(a, b, c);
++                }
 +                last = c;
 +            }
 +        }
@@ -5589,6 +6711,74 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
              colors,
          ))
      }
+@@ -284,6 +300,8 @@
+ struct StencilPatternDevice<'a, 'b, T: Device<'a>> {
+     inner: &'b mut T,
+     paint: Paint<'a>,
++    /// For each open group, whether it was forwarded to the inner device.
++    forwarded_groups: Vec<bool>,
+ }
+ 
+ impl<'a, 'b, T: Device<'a>> StencilPatternDevice<'a, 'b, T> {
+@@ -291,6 +309,7 @@
+         Self {
+             inner: device,
+             paint,
++            forwarded_groups: Vec::new(),
+         }
+     }
+ }
+@@ -309,7 +328,38 @@
+         self.inner.push_clip_path(clip_path);
+     }
+ 
+-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
++    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {
++        // A stencil pattern's paint comes from the caller, so an image's own
++        // transparency group would apply the fill alpha a second time.
++        self.forwarded_groups.push(false);
++    }
++
++    fn push_group(
++        &mut self,
++        opacity: f32,
++        mask: Option<SoftMask<'a>>,
++        blend_mode: BlendMode,
++        isolated: bool,
++        knockout: bool,
++    ) {
++        // Keep group semantics intact; the paint override still makes the
++        // pattern uncolored.
++        self.inner
++            .push_group(opacity, mask, blend_mode, isolated, knockout);
++        self.forwarded_groups.push(true);
++    }
++
++    fn knocks_out(&self) -> bool {
++        self.inner.knocks_out()
++    }
++
++    fn push_knockout_shape(&mut self) {
++        self.inner.push_knockout_shape();
++    }
++
++    fn pop_knockout_shape(&mut self) {
++        self.inner.pop_knockout_shape();
++    }
+ 
+     fn draw_glyph_run(
+         &mut self,
+@@ -331,5 +381,9 @@
+         self.inner.pop_clip();
+     }
+ 
+-    fn pop_transparency_group(&mut self) {}
++    fn pop_transparency_group(&mut self) {
++        if self.forwarded_groups.pop() == Some(true) {
++            self.inner.pop_transparency_group();
++        }
++    }
+ }
 diff -ruN a/src/shading.rs b/src/shading.rs
 --- a/src/shading.rs
 +++ b/src/shading.rs
@@ -6073,7 +7263,7 @@ diff -ruN a/src/types.rs b/src/types.rs
 diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 --- a/src/x_object/decode/image.rs
 +++ b/src/x_object/decode/image.rs
-@@ -20,6 +20,77 @@
+@@ -20,6 +20,78 @@
      ImageDecoder::new(obj, target_dimension)?.decode()
  }
  
@@ -6128,7 +7318,8 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 +    }
 +
 +    /// Visit each converted row in order. The callback borrows the colour data
-+    /// so its allocation can go straight back into the inflater.
++    /// so its allocation can go straight back into the inflater when the
++    /// converted row has the same packed size as the input row.
 +    pub fn for_each(mut self, mut visit: impl FnMut(&ImageData)) -> Option<()> {
 +        let mut reader = self.source.reader();
 +        let decoder = &mut self.decoder;
@@ -6139,10 +7330,10 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
 +            let image = decoder.decode_image()?;
 +            visit(&image);
 +            row = match image {
-+                ImageData::Rgb(i) => i.data,
-+                ImageData::Luma(i) => i.data,
++                ImageData::Rgb(i) if i.data.len() == self.stride => i.data,
++                ImageData::Luma(i) if i.data.len() == self.stride => i.data,
++                _ => vec![0; self.stride],
 +            };
-+            row.resize(self.stride, 0);
 +        }
 +        Some(())
 +    }
@@ -6151,7 +7342,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
  struct ImageDecoder<'a, 'b> {
      obj: &'a ImageXObject<'b>,
      ctx: DecodeContext<'b>,
-@@ -164,7 +235,10 @@
+@@ -164,7 +236,10 @@
              .convert_in_place(&mut decoded)
              .is_none()
          {
@@ -6163,7 +7354,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
              self.ctx.color_space.convert(&decoded, &mut output)?;
              decoded = output;
          }
-@@ -198,7 +272,11 @@
+@@ -198,7 +273,11 @@
          // still be returned (see PDFJS-19611).
          let dict = self.obj.stream.dict();
  
@@ -6176,7 +7367,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
              let mut data = self
                  .ctx
                  .decoded
-@@ -206,6 +284,15 @@
+@@ -206,6 +285,15 @@
                  .as_mut()
                  .and_then(|image| image.alpha.take())?;
              fix_image_length(&mut data, self.ctx.width, &mut self.ctx.height, 0, 1)?;
@@ -6192,7 +7383,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
  
              Some(LumaData {
                  data,
-@@ -221,7 +308,7 @@
+@@ -221,7 +309,7 @@
          {
              let obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
  
@@ -6201,7 +7392,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
          } else if self.color_key_mask.is_some() {
              self.decoded_color_key_mask
                  .take()
-@@ -245,7 +332,7 @@
+@@ -245,7 +333,7 @@
          self.ctx.color_space.convert_values(&matte, &mut matte_rgb);
  
          let mask_obj = ImageXObject::new_mask(&s_mask, &self.obj.warning_sink, &self.obj.cache)?;
@@ -6210,7 +7401,7 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
  
          Some((alpha, matte_rgb))
      }
-@@ -260,7 +347,7 @@
+@@ -260,7 +348,7 @@
              num_components,
              self.ctx.bits_per_component,
          )?;

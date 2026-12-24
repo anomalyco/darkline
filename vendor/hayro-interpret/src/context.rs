@@ -431,16 +431,18 @@ pub(crate) fn path_as_rect(path: &BezPath) -> Option<Rect> {
             PathEl::LineTo(third),
             PathEl::LineTo(fourth),
             PathEl::LineTo(last),
-        ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
-            [*first, *second, *third, *fourth, *last]
-        }
+        ] if first.x == last.x && first.y == last.y => [*first, *second, *third, *fourth, *last],
         _ => return None,
     };
 
+    if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return None;
+    }
+
     let mut previous_axis = None;
     for edge in points.windows(2) {
-        let same_x = edge[0].x.is_nearly_equal(edge[1].x);
-        let same_y = edge[0].y.is_nearly_equal(edge[1].y);
+        let same_x = edge[0].x == edge[1].x;
+        let same_y = edge[0].y == edge[1].y;
         if same_x == same_y || previous_axis == Some(same_x) {
             return None;
         }

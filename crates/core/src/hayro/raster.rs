@@ -468,7 +468,7 @@ fn page_transform(page: &hayro_interpret::hayro_syntax::page::Page<'_>, scale: f
 fn record(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::InterpreterSettings, vector: bool) -> (Option<DisplayList>, bool) {
     let Ok(size) = crate::backend::Backend::page_size(b, req.page) else { return (None, false) };
     let (w, h) = RenderRequest::full_pixels(size, req.scale);
-    if w > u16::MAX as u32 || h > u16::MAX as u32 {
+    if !RenderRequest::fits(w, h) {
         return (None, false);
     }
     if b.pdf.pages().get(req.page).is_none() {

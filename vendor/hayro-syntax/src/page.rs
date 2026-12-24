@@ -1074,19 +1074,31 @@ impl<'a> Page<'a> {
         if let Some(stream) = self.inner.get::<Stream<'_>>(CONTENTS) {
             convert_single(stream)
         } else if let Some(array) = self.inner.get::<Array<'_>>(CONTENTS) {
-            let streams: Vec<_> = array
-                .raw_iter()
-                .filter_map(|item| item.resolve(&self.ctx)?.into_stream())
-                .filter_map(convert_single)
-                .collect();
+            let mut collected = Vec::new();
+            let mut first = true;
 
-            // Patched: one buffer of the final size (growing one left a copy per doubling).
-            let mut collected = Vec::with_capacity(streams.iter().map(|s| s.len() + 1).sum());
+            for item in array.raw_iter() {
+                let Some(stream) = item.resolve(&self.ctx).and_then(|obj| obj.into_stream()) else {
+                    continue;
+                };
+                let Some(data) = convert_single(stream) else {
+                    continue;
+                };
 
-            for stream in streams {
-                collected.extend_from_slice(&stream);
-                // Streams must have at least one whitespace in-between.
-                collected.push(b' ');
+                if first {
+                    collected = data;
+                    first = false;
+                } else {
+                    // Avoid doubling a huge buffer when appending a large member stream,
+                    // while keeping amortized growth for arrays of many tiny streams.
+                    let extra = data.len().saturating_add(1);
+                    if extra >= 1 << 20 && collected.capacity() - collected.len() < extra {
+                        collected.reserve_exact(extra);
+                    }
+                    // Streams must have at least one whitespace in-between.
+                    collected.push(b' ');
+                    collected.extend_from_slice(&data);
+                }
             }
 
             Some(collected)

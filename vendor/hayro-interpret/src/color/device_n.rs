@@ -113,6 +113,27 @@ impl DeviceN {
         self.alternate_space.convert(&evaluated, output)
     }
 
+    /// Evaluate the tint transform on the exact f32 components (ISO 32000-1 8.6.6.5).
+    pub(super) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
+        let num_components = (self.num_components as usize).min(MAX_COMPONENTS);
+        let mut components = [1.0; MAX_COMPONENTS];
+        let components = &mut components[..num_components];
+        for (component, value) in components.iter_mut().zip(input) {
+            *component = *value;
+        }
+
+        let mut values = [0.0; MAX_COMPONENTS];
+        let num_outputs = self.tint_transform.num_outputs().min(MAX_COMPONENTS);
+        let values = &mut values[..num_outputs];
+
+        if self.tint_transform.eval(components, values).is_some() {
+            self.alternate_space.convert_values(values, output)
+        } else {
+            self.alternate_space
+                .convert_values(&self.alternate_space.initial_color(), output)
+        }
+    }
+
     fn u8_lookup(&self) -> Option<&[[u8; 3]; 256]> {
         self.lookup
             .get_or_init(|input, output| self.convert_inner(input, output))

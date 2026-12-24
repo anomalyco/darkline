@@ -65,7 +65,7 @@ impl<T: CacheKey, U: CacheKey> CacheKey for (T, U) {
 
 impl CacheKey for Dict<'_> {
     fn cache_key(&self) -> u128 {
-        hash128(self.data())
+        self.cached_hash(hash128)
     }
 }
 

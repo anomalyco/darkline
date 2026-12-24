@@ -1,10 +1,5 @@
 //! Taken from the png crate, see <https://github.com/image-rs/image-png/blob/master/src/filter/paeth.rs>
 
-#![allow(
-    clippy::chunks_exact_to_as_chunks,
-    reason = "Kept identical to the code from the png crate"
-)]
-
 use super::BytesPerPixel;
 
 // This code path is used on non-x86_64 architectures but we allow dead code
@@ -33,6 +28,7 @@ pub(super) fn filter_paeth(a: u8, b: u8, c: u8) -> u8 {
 }
 
 #[cfg(target_arch = "x86_64")]
+#[inline(always)]
 pub(super) fn filter_paeth_stbi(a: i16, b: i16, c: i16) -> u8 {
     // Decoding optimizes better with this algorithm than with `filter_paeth`
     //
@@ -52,259 +48,73 @@ pub(super) fn filter_paeth_stbi(a: i16, b: i16, c: i16) -> u8 {
 
 #[allow(unreachable_code)]
 #[cfg(not(target_arch = "x86_64"))]
-pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
-    // Paeth filter pixels:
-    // C B D
-    // A X
-    match tbpp {
-        BytesPerPixel::One => {
-            let mut a_bpp = [0; 1];
-            let mut c_bpp = [0; 1];
-            for (chunk, b_bpp) in current.chunks_exact_mut(1).zip(previous.chunks_exact(1)) {
-                let new_chunk = [chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0]))];
-                *TryInto::<&mut [u8; 1]>::try_into(chunk).unwrap() = new_chunk;
-                a_bpp = new_chunk;
-                c_bpp = b_bpp.try_into().unwrap();
-            }
-        }
-        BytesPerPixel::Two => {
-            let mut a_bpp = [0; 2];
-            let mut c_bpp = [0; 2];
-            for (chunk, b_bpp) in current.chunks_exact_mut(2).zip(previous.chunks_exact(2)) {
-                let new_chunk = [
-                    chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0])),
-                    chunk[1].wrapping_add(filter_paeth(a_bpp[1], b_bpp[1], c_bpp[1])),
-                ];
-                *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
-                a_bpp = new_chunk;
-                c_bpp = b_bpp.try_into().unwrap();
-            }
-        }
-        BytesPerPixel::Three => {
-            let mut a_bpp = [0; 3];
-            let mut c_bpp = [0; 3];
-
-            let mut previous = &previous[..previous.len() / 3 * 3];
-            let current_len = current.len();
-            let mut current = &mut current[..current_len / 3 * 3];
-
-            while let ([c0, c1, c2, c_rest @ ..], [p0, p1, p2, p_rest @ ..]) = (current, previous) {
-                current = c_rest;
-                previous = p_rest;
-
-                *c0 = c0.wrapping_add(filter_paeth(a_bpp[0], *p0, c_bpp[0]));
-                *c1 = c1.wrapping_add(filter_paeth(a_bpp[1], *p1, c_bpp[1]));
-                *c2 = c2.wrapping_add(filter_paeth(a_bpp[2], *p2, c_bpp[2]));
-
-                a_bpp = [*c0, *c1, *c2];
-                c_bpp = [*p0, *p1, *p2];
-            }
-        }
-        BytesPerPixel::Four => {
-            let mut a_bpp = [0; 4];
-            let mut c_bpp = [0; 4];
-
-            let mut previous = &previous[..previous.len() & !3];
-            let current_len = current.len();
-            let mut current = &mut current[..current_len & !3];
-
-            while let ([c0, c1, c2, c3, c_rest @ ..], [p0, p1, p2, p3, p_rest @ ..]) =
-                (current, previous)
-            {
-                current = c_rest;
-                previous = p_rest;
-
-                *c0 = c0.wrapping_add(filter_paeth(a_bpp[0], *p0, c_bpp[0]));
-                *c1 = c1.wrapping_add(filter_paeth(a_bpp[1], *p1, c_bpp[1]));
-                *c2 = c2.wrapping_add(filter_paeth(a_bpp[2], *p2, c_bpp[2]));
-                *c3 = c3.wrapping_add(filter_paeth(a_bpp[3], *p3, c_bpp[3]));
-
-                a_bpp = [*c0, *c1, *c2, *c3];
-                c_bpp = [*p0, *p1, *p2, *p3];
-            }
-        }
-        BytesPerPixel::Six => {
-            let mut a_bpp = [0; 6];
-            let mut c_bpp = [0; 6];
-            for (chunk, b_bpp) in current.chunks_exact_mut(6).zip(previous.chunks_exact(6)) {
-                let new_chunk = [
-                    chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0])),
-                    chunk[1].wrapping_add(filter_paeth(a_bpp[1], b_bpp[1], c_bpp[1])),
-                    chunk[2].wrapping_add(filter_paeth(a_bpp[2], b_bpp[2], c_bpp[2])),
-                    chunk[3].wrapping_add(filter_paeth(a_bpp[3], b_bpp[3], c_bpp[3])),
-                    chunk[4].wrapping_add(filter_paeth(a_bpp[4], b_bpp[4], c_bpp[4])),
-                    chunk[5].wrapping_add(filter_paeth(a_bpp[5], b_bpp[5], c_bpp[5])),
-                ];
-                *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
-                a_bpp = new_chunk;
-                c_bpp = b_bpp.try_into().unwrap();
-            }
-        }
-        BytesPerPixel::Eight => {
-            let mut a_bpp = [0; 8];
-            let mut c_bpp = [0; 8];
-            for (chunk, b_bpp) in current.chunks_exact_mut(8).zip(previous.chunks_exact(8)) {
-                let new_chunk = [
-                    chunk[0].wrapping_add(filter_paeth(a_bpp[0], b_bpp[0], c_bpp[0])),
-                    chunk[1].wrapping_add(filter_paeth(a_bpp[1], b_bpp[1], c_bpp[1])),
-                    chunk[2].wrapping_add(filter_paeth(a_bpp[2], b_bpp[2], c_bpp[2])),
-                    chunk[3].wrapping_add(filter_paeth(a_bpp[3], b_bpp[3], c_bpp[3])),
-                    chunk[4].wrapping_add(filter_paeth(a_bpp[4], b_bpp[4], c_bpp[4])),
-                    chunk[5].wrapping_add(filter_paeth(a_bpp[5], b_bpp[5], c_bpp[5])),
-                    chunk[6].wrapping_add(filter_paeth(a_bpp[6], b_bpp[6], c_bpp[6])),
-                    chunk[7].wrapping_add(filter_paeth(a_bpp[7], b_bpp[7], c_bpp[7])),
-                ];
-                *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
-                a_bpp = new_chunk;
-                c_bpp = b_bpp.try_into().unwrap();
-            }
+#[inline(always)]
+fn row<const N: usize>(previous: &[u8], current: &mut [u8]) {
+    let (chunks, _) = current.as_chunks_mut::<N>();
+    let (above_chunks, _) = previous.as_chunks::<N>();
+    let mut left = [0u8; N];
+    let mut top_left = [0u8; N];
+    for (chunk, above) in chunks.iter_mut().zip(above_chunks) {
+        for ((curr, &up), (a, c)) in chunk
+            .iter_mut()
+            .zip(above)
+            .zip(left.iter_mut().zip(top_left.iter_mut()))
+        {
+            let out = (*curr).wrapping_add(filter_paeth(*a, up, *c));
+            *curr = out;
+            *a = out;
+            *c = up;
         }
     }
 }
 
-/// The `x86_64` functions avoid casting between u8xN and i16xN SIMD
-/// representations when possible by maintaining [i16; BPP] arrays
-/// between iterations instead of [u8; BPP].
+#[allow(unreachable_code)]
+#[cfg(not(target_arch = "x86_64"))]
+pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
+    match tbpp {
+        BytesPerPixel::One => row::<1>(previous, current),
+        BytesPerPixel::Two => row::<2>(previous, current),
+        BytesPerPixel::Three => row::<3>(previous, current),
+        BytesPerPixel::Four => row::<4>(previous, current),
+        BytesPerPixel::Six => row::<6>(previous, current),
+        BytesPerPixel::Eight => row::<8>(previous, current),
+    }
+}
+
+/// The `x86_64` path keeps intermediate values as `i16` so the stb Paeth
+/// formulation does not cast between `u8` and `i16` vectors each pixel.
+#[allow(unreachable_code)]
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn row<const N: usize>(previous: &[u8], current: &mut [u8]) {
+    let (chunks, _) = current.as_chunks_mut::<N>();
+    let (above_chunks, _) = previous.as_chunks::<N>();
+    let mut left = [0i16; N];
+    let mut top_left = [0i16; N];
+    for (chunk, above) in chunks.iter_mut().zip(above_chunks) {
+        for ((curr, &up), (a, c)) in chunk
+            .iter_mut()
+            .zip(above)
+            .zip(left.iter_mut().zip(top_left.iter_mut()))
+        {
+            let up = i16::from(up);
+            let out = (*curr).wrapping_add(filter_paeth_stbi(*a, up, *c));
+            *curr = out;
+            *a = i16::from(out);
+            *c = up;
+        }
+    }
+}
+
 #[allow(unreachable_code)]
 #[cfg(target_arch = "x86_64")]
 pub(super) fn unfilter(tbpp: BytesPerPixel, previous: &[u8], current: &mut [u8]) {
-    // Paeth filter pixels:
-    // C B D
-    // A X
     match tbpp {
-        BytesPerPixel::One => {
-            const BPP: usize = 1;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16];
-                c_bpp = [p[0] as i16];
-            }
-        }
-        BytesPerPixel::Two => {
-            const BPP: usize = 2;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16, c[1] as i16];
-                c_bpp = [p[0] as i16, p[1] as i16];
-            }
-        }
-        BytesPerPixel::Three => {
-            const BPP: usize = 3;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16];
-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16];
-            }
-        }
-        BytesPerPixel::Four => {
-            const BPP: usize = 4;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [c[0] as i16, c[1] as i16, c[2] as i16, c[3] as i16];
-                c_bpp = [p[0] as i16, p[1] as i16, p[2] as i16, p[3] as i16];
-            }
-        }
-        BytesPerPixel::Six => {
-            const BPP: usize = 6;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [
-                    c[0] as i16,
-                    c[1] as i16,
-                    c[2] as i16,
-                    c[3] as i16,
-                    c[4] as i16,
-                    c[5] as i16,
-                ];
-                c_bpp = [
-                    p[0] as i16,
-                    p[1] as i16,
-                    p[2] as i16,
-                    p[3] as i16,
-                    p[4] as i16,
-                    p[5] as i16,
-                ];
-            }
-        }
-        BytesPerPixel::Eight => {
-            const BPP: usize = 8;
-            let mut a_bpp = [0; BPP];
-            let mut c_bpp = [0; BPP];
-
-            for (c, p) in current
-                .chunks_exact_mut(BPP)
-                .zip(previous.chunks_exact(BPP))
-            {
-                for i in 0..BPP {
-                    c[i] = c[i].wrapping_add(filter_paeth_stbi(a_bpp[i], p[i] as i16, c_bpp[i]));
-                }
-
-                a_bpp = [
-                    c[0] as i16,
-                    c[1] as i16,
-                    c[2] as i16,
-                    c[3] as i16,
-                    c[4] as i16,
-                    c[5] as i16,
-                    c[6] as i16,
-                    c[7] as i16,
-                ];
-                c_bpp = [
-                    p[0] as i16,
-                    p[1] as i16,
-                    p[2] as i16,
-                    p[3] as i16,
-                    p[4] as i16,
-                    p[5] as i16,
-                    p[6] as i16,
-                    p[7] as i16,
-                ];
-            }
-        }
+        BytesPerPixel::One => row::<1>(previous, current),
+        BytesPerPixel::Two => row::<2>(previous, current),
+        BytesPerPixel::Three => row::<3>(previous, current),
+        BytesPerPixel::Four => row::<4>(previous, current),
+        BytesPerPixel::Six => row::<6>(previous, current),
+        BytesPerPixel::Eight => row::<8>(previous, current),
     }
 }

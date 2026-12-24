@@ -688,7 +688,14 @@ impl Renderer<'_> {
             hayro_interpret::Image::Raster(ref r)
                 if full_charge && !self.in_type3_glyph && self.theme == crate::PageTheme::Original
                 && u64::from(r.width()) * u64::from(r.height()) > (DECODED_IMAGES_BYTES.min(hayro_interpret::hayro_syntax::max_decoded_len()) / 3) as u64
-                && let Some((pixmap, at, bounds)) = reduce::streamed(r, transform, self.global.level, &self.global.guard) =>
+                && let Some((pixmap, at, bounds)) = reduce::streamed(
+                    r,
+                    props.transform,
+                    self.ctx.width(),
+                    self.ctx.height(),
+                    self.global.level,
+                    &self.global.guard,
+                ) =>
             {
                 decoded = true;
                 self.ctx.scale_bound();

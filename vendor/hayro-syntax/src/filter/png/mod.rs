@@ -1,12 +1,5 @@
 //! Taken from the png crate, see <https://github.com/image-rs/image-png/blob/master/src/filter/mod.rs>
 
-#![allow(
-    clippy::chunks_exact_to_as_chunks,
-    reason = "Kept identical to the code from the png crate"
-)]
-
-use core::convert::TryInto;
-
 mod paeth;
 
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +55,44 @@ impl RowFilter {
     }
 }
 
+#[inline(always)]
+fn sub<const N: usize>(current: &mut [u8]) {
+    let (chunks, _) = current.as_chunks_mut::<N>();
+    let mut prev = [0u8; N];
+    for chunk in chunks {
+        for (curr, left) in chunk.iter_mut().zip(prev.iter_mut()) {
+            *left = (*left).wrapping_add(*curr);
+            *curr = *left;
+        }
+    }
+}
+
+#[inline(always)]
+fn avg_no_prev<const N: usize>(current: &mut [u8]) {
+    let (chunks, _) = current.as_chunks_mut::<N>();
+    let mut prev = [0u8; N];
+    for chunk in chunks {
+        for (curr, left) in chunk.iter_mut().zip(prev.iter_mut()) {
+            let value = (*curr).wrapping_add(*left / 2);
+            *left = value;
+            *curr = value;
+        }
+    }
+}
+
+#[inline(always)]
+fn avg<const N: usize>(previous: &[u8], current: &mut [u8]) {
+    let (chunks, _) = current.as_chunks_mut::<N>();
+    let (above_chunks, _) = previous.as_chunks::<N>();
+    let mut prev = [0u8; N];
+    for (chunk, above) in chunks.iter_mut().zip(above_chunks) {
+        for ((curr, &up), left) in chunk.iter_mut().zip(above).zip(prev.iter_mut()) {
+            *left = (*curr).wrapping_add(((u16::from(up) + u16::from(*left)) / 2) as u8);
+            *curr = *left;
+        }
+    }
+}
+
 pub(crate) fn unfilter(
     mut filter: RowFilter,
     tbpp: BytesPerPixel,
@@ -82,80 +113,12 @@ pub(crate) fn unfilter(
     match filter {
         NoFilter => {}
         Sub => match tbpp {
-            BytesPerPixel::One => {
-                current.iter_mut().reduce(|&mut prev, curr| {
-                    *curr = curr.wrapping_add(prev);
-                    curr
-                });
-            }
-            BytesPerPixel::Two => {
-                let mut prev = [0; 2];
-                for chunk in current.chunks_exact_mut(2) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0]),
-                        chunk[1].wrapping_add(prev[1]),
-                    ];
-                    *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Three => {
-                let mut prev = [0; 3];
-                for chunk in current.chunks_exact_mut(3) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0]),
-                        chunk[1].wrapping_add(prev[1]),
-                        chunk[2].wrapping_add(prev[2]),
-                    ];
-                    *TryInto::<&mut [u8; 3]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Four => {
-                let mut prev = [0; 4];
-                for chunk in current.chunks_exact_mut(4) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0]),
-                        chunk[1].wrapping_add(prev[1]),
-                        chunk[2].wrapping_add(prev[2]),
-                        chunk[3].wrapping_add(prev[3]),
-                    ];
-                    *TryInto::<&mut [u8; 4]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Six => {
-                let mut prev = [0; 6];
-                for chunk in current.chunks_exact_mut(6) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0]),
-                        chunk[1].wrapping_add(prev[1]),
-                        chunk[2].wrapping_add(prev[2]),
-                        chunk[3].wrapping_add(prev[3]),
-                        chunk[4].wrapping_add(prev[4]),
-                        chunk[5].wrapping_add(prev[5]),
-                    ];
-                    *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Eight => {
-                let mut prev = [0; 8];
-                for chunk in current.chunks_exact_mut(8) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0]),
-                        chunk[1].wrapping_add(prev[1]),
-                        chunk[2].wrapping_add(prev[2]),
-                        chunk[3].wrapping_add(prev[3]),
-                        chunk[4].wrapping_add(prev[4]),
-                        chunk[5].wrapping_add(prev[5]),
-                        chunk[6].wrapping_add(prev[6]),
-                        chunk[7].wrapping_add(prev[7]),
-                    ];
-                    *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
+            BytesPerPixel::One => sub::<1>(current),
+            BytesPerPixel::Two => sub::<2>(current),
+            BytesPerPixel::Three => sub::<3>(current),
+            BytesPerPixel::Four => sub::<4>(current),
+            BytesPerPixel::Six => sub::<6>(current),
+            BytesPerPixel::Eight => sub::<8>(current),
         },
         Up => {
             for (curr, &above) in current.iter_mut().zip(previous) {
@@ -163,159 +126,20 @@ pub(crate) fn unfilter(
             }
         }
         Avg if previous.is_empty() => match tbpp {
-            BytesPerPixel::One => {
-                current.iter_mut().reduce(|&mut prev, curr| {
-                    *curr = curr.wrapping_add(prev / 2);
-                    curr
-                });
-            }
-            BytesPerPixel::Two => {
-                let mut prev = [0; 2];
-                for chunk in current.chunks_exact_mut(2) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0] / 2),
-                        chunk[1].wrapping_add(prev[1] / 2),
-                    ];
-                    *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Three => {
-                let mut prev = [0; 3];
-                for chunk in current.chunks_exact_mut(3) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0] / 2),
-                        chunk[1].wrapping_add(prev[1] / 2),
-                        chunk[2].wrapping_add(prev[2] / 2),
-                    ];
-                    *TryInto::<&mut [u8; 3]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Four => {
-                let mut prev = [0; 4];
-                for chunk in current.chunks_exact_mut(4) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0] / 2),
-                        chunk[1].wrapping_add(prev[1] / 2),
-                        chunk[2].wrapping_add(prev[2] / 2),
-                        chunk[3].wrapping_add(prev[3] / 2),
-                    ];
-                    *TryInto::<&mut [u8; 4]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Six => {
-                let mut prev = [0; 6];
-                for chunk in current.chunks_exact_mut(6) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0] / 2),
-                        chunk[1].wrapping_add(prev[1] / 2),
-                        chunk[2].wrapping_add(prev[2] / 2),
-                        chunk[3].wrapping_add(prev[3] / 2),
-                        chunk[4].wrapping_add(prev[4] / 2),
-                        chunk[5].wrapping_add(prev[5] / 2),
-                    ];
-                    *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
-            BytesPerPixel::Eight => {
-                let mut prev = [0; 8];
-                for chunk in current.chunks_exact_mut(8) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(prev[0] / 2),
-                        chunk[1].wrapping_add(prev[1] / 2),
-                        chunk[2].wrapping_add(prev[2] / 2),
-                        chunk[3].wrapping_add(prev[3] / 2),
-                        chunk[4].wrapping_add(prev[4] / 2),
-                        chunk[5].wrapping_add(prev[5] / 2),
-                        chunk[6].wrapping_add(prev[6] / 2),
-                        chunk[7].wrapping_add(prev[7] / 2),
-                    ];
-                    *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
-                    prev = new_chunk;
-                }
-            }
+            BytesPerPixel::One => avg_no_prev::<1>(current),
+            BytesPerPixel::Two => avg_no_prev::<2>(current),
+            BytesPerPixel::Three => avg_no_prev::<3>(current),
+            BytesPerPixel::Four => avg_no_prev::<4>(current),
+            BytesPerPixel::Six => avg_no_prev::<6>(current),
+            BytesPerPixel::Eight => avg_no_prev::<8>(current),
         },
         Avg => match tbpp {
-            BytesPerPixel::One => {
-                let mut lprev = [0; 1];
-                for (chunk, above) in current.chunks_exact_mut(1).zip(previous.chunks_exact(1)) {
-                    let new_chunk =
-                        [chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8)];
-                    *TryInto::<&mut [u8; 1]>::try_into(chunk).unwrap() = new_chunk;
-                    lprev = new_chunk;
-                }
-            }
-            BytesPerPixel::Two => {
-                let mut lprev = [0; 2];
-                for (chunk, above) in current.chunks_exact_mut(2).zip(previous.chunks_exact(2)) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
-                    ];
-                    *TryInto::<&mut [u8; 2]>::try_into(chunk).unwrap() = new_chunk;
-                    lprev = new_chunk;
-                }
-            }
-            BytesPerPixel::Three => {
-                let mut lprev = [0; 3];
-                for (chunk, above) in current.chunks_exact_mut(3).zip(previous.chunks_exact(3)) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
-                    ];
-                    *TryInto::<&mut [u8; 3]>::try_into(chunk).unwrap() = new_chunk;
-                    lprev = new_chunk;
-                }
-            }
-            BytesPerPixel::Four => {
-                let mut lprev = [0; 4];
-                for (chunk, above) in current.chunks_exact_mut(4).zip(previous.chunks_exact(4)) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
-                        chunk[3].wrapping_add(((above[3] as u16 + lprev[3] as u16) / 2) as u8),
-                    ];
-                    *TryInto::<&mut [u8; 4]>::try_into(chunk).unwrap() = new_chunk;
-                    lprev = new_chunk;
-                }
-            }
-            BytesPerPixel::Six => {
-                let mut lprev = [0; 6];
-                for (chunk, above) in current.chunks_exact_mut(6).zip(previous.chunks_exact(6)) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
-                        chunk[3].wrapping_add(((above[3] as u16 + lprev[3] as u16) / 2) as u8),
-                        chunk[4].wrapping_add(((above[4] as u16 + lprev[4] as u16) / 2) as u8),
-                        chunk[5].wrapping_add(((above[5] as u16 + lprev[5] as u16) / 2) as u8),
-                    ];
-                    *TryInto::<&mut [u8; 6]>::try_into(chunk).unwrap() = new_chunk;
-                    lprev = new_chunk;
-                }
-            }
-            BytesPerPixel::Eight => {
-                let mut lprev = [0; 8];
-                for (chunk, above) in current.chunks_exact_mut(8).zip(previous.chunks_exact(8)) {
-                    let new_chunk = [
-                        chunk[0].wrapping_add(((above[0] as u16 + lprev[0] as u16) / 2) as u8),
-                        chunk[1].wrapping_add(((above[1] as u16 + lprev[1] as u16) / 2) as u8),
-                        chunk[2].wrapping_add(((above[2] as u16 + lprev[2] as u16) / 2) as u8),
-                        chunk[3].wrapping_add(((above[3] as u16 + lprev[3] as u16) / 2) as u8),
-                        chunk[4].wrapping_add(((above[4] as u16 + lprev[4] as u16) / 2) as u8),
-                        chunk[5].wrapping_add(((above[5] as u16 + lprev[5] as u16) / 2) as u8),
-                        chunk[6].wrapping_add(((above[6] as u16 + lprev[6] as u16) / 2) as u8),
-                        chunk[7].wrapping_add(((above[7] as u16 + lprev[7] as u16) / 2) as u8),
-                    ];
-                    *TryInto::<&mut [u8; 8]>::try_into(chunk).unwrap() = new_chunk;
-                    lprev = new_chunk;
-                }
-            }
+            BytesPerPixel::One => avg::<1>(previous, current),
+            BytesPerPixel::Two => avg::<2>(previous, current),
+            BytesPerPixel::Three => avg::<3>(previous, current),
+            BytesPerPixel::Four => avg::<4>(previous, current),
+            BytesPerPixel::Six => avg::<6>(previous, current),
+            BytesPerPixel::Eight => avg::<8>(previous, current),
         },
         Paeth => paeth::unfilter(tbpp, previous, current),
     }
