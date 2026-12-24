@@ -204,7 +204,7 @@ pub fn password(path: &Path) -> Option<String> {
 }
 
 /// A password the person gave an agent's request or a duplicated memory tab: remembered as if typed to open it.
-#[cfg(any(feature = "agents", not(feature = "fs")))]
+#[cfg(any(all(feature = "agents", not(feature = "mas")), not(feature = "fs")))]
 pub(crate) fn remember_password(path: &Path, pw: String) {
     set_password(path, Some(pw));
 }

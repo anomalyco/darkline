@@ -52,6 +52,8 @@ pub fn reread(s: &mut App) {
 /// thumbnails in the cache (on the worker, after any it's still making). The session is saved
 /// again without them.
 fn clear(s: &mut App) {
+    let keep: std::collections::HashSet<PathBuf> = s.tabs.iter().filter(|t| !t.start).map(|t| t.path.clone()).collect();
+    crate::files::prune_scopes(&keep);
     let had = !s.recent.is_empty() || !s.recents.meta.is_empty();
     s.recent.clear();
     s.recents.meta.clear();
@@ -159,6 +161,7 @@ pub fn saved(s: &App) -> Vec<crate::session::RecentMeta> {
 
 /// `tab` closed and went to the front of `s.recent`: its page count now, its thumbnail on a worker.
 pub fn closed(s: &mut App, tab: &Tab) {
+    let _scope = crate::files::acquire_scope(&tab.path);
     let dir = folder(s);
     let recent = &s.recent;
     let r = &mut s.recents;
@@ -205,6 +208,7 @@ fn work(dir: Option<&Path>, job: Job, tx: &Sender<Done>) {
             }
         }
         Job::Make { path, doc, keep } => {
+            let _scope = crate::files::acquire_scope(&path);
             let name = format!("{}-{}", path_key(&path), version_key(&path));
             let Some((w, h, rgba)) = render(&doc) else { return };
             drop(doc);

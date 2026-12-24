@@ -190,7 +190,7 @@ fn fit(t: &Thumb, max: [f32; 2]) -> [f32; 2] {
 // ---- The library ----
 
 /// The person's saved signatures, by id (an agent's `sign` with one of them).
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub(crate) fn saved(s: &App) -> Vec<(String, Signature)> {
     crate::store::signatures_load(s.dirs.as_ref())
 }

@@ -617,7 +617,7 @@ fn keystroke(s: &mut App) {
 }
 
 /// Whether a focused text form field has typed text that differs from its committed value.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, all(feature = "updates", not(feature = "mas"))))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     s.edit.fm.focus.is_some_and(|(tab_id, _, _)| has_uncommitted_in(s, tab_id))
 }

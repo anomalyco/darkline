@@ -542,13 +542,16 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
                 let o = PrintOptions::all(d.page_count());
                 // Made new beside the target, this user's only, and renamed over it: a fixed name
                 // could be planted ahead, and a rename loses the target's permissions.
+                let _scope = crate::files::acquire_scope(&out);
                 let tmp = match reader_ops::pdf::durable::create_beside(&out, "print") {
                     Ok((tmp, _)) => tmp,
                     Err(e) => return Err(Failure::new(t::print_cant_save(&title), reader_log::chain(&e), &path)),
                 };
                 let r = reader_ops::print::print_document(&d, &o, &tmp).map_err(print_error).and_then(|_| reader_ops::pdf::durable::replace(&tmp, &out).map_err(|e| reader_log::chain(&e)));
                 if r.is_err() {
-                    let _ = std::fs::remove_file(&tmp);
+                    reader_ops::pdf::durable::remove_temp(&tmp);
+                } else {
+                    crate::files::remember_scope(&out);
                 }
                 r.map_err(|e| Failure::new(t::print_cant_save(&title), e, &path))
             });

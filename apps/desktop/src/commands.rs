@@ -55,7 +55,7 @@ impl Needs {
             Needs::Updates => crate::updater::BUILT,
             Needs::Scanner => cfg!(feature = "scanner"),
             Needs::Printing => cfg!(feature = "printing"),
-            Needs::Agents => cfg!(feature = "agents"),
+            Needs::Agents => cfg!(all(feature = "agents", not(feature = "mas"))),
             Needs::Quit => !cfg!(target_arch = "wasm32"),
             Needs::WebOcr => cfg!(all(not(feature = "ocr-native"), target_arch = "wasm32")),
             Needs::NativeOcr => cfg!(feature = "ocr-native"),

@@ -25,17 +25,24 @@ mod system;
 #[allow(unsafe_code)] // CNG handles stay inside the platform provider.
 #[path = "windows.rs"]
 mod system;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(any(target_os = "linux", target_os = "macos", windows), feature = "pkcs11", not(feature = "mas")))]
 #[allow(unsafe_code)] // Only the PKCS#11 provider calls a user-selected driver.
 mod token;
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(not(all(any(target_os = "linux", target_os = "macos", windows), feature = "pkcs11", not(feature = "mas"))))]
 mod token {
     use super::*;
+    fn unavailable() -> Box<dyn std::error::Error + Send + Sync> {
+        if cfg!(feature = "mas") {
+            "external PKCS#11 modules are not available in this build; use a system keychain or certificate file".into()
+        } else {
+            "PKCS#11 requires a desktop device".into()
+        }
+    }
     pub fn tokens(_: &std::path::Path) -> Result<Vec<Token>> {
-        Err("PKCS#11 requires a desktop device".into())
+        Err(unavailable())
     }
     pub fn open(_: &std::path::Path, _: Option<(&str, &str)>) -> Result<Vec<Identity>> {
-        Err("PKCS#11 requires a desktop device".into())
+        Err(unavailable())
     }
 }
 
@@ -248,7 +255,7 @@ impl Algorithm {
     }
 
     // CNG and PKCS#11 return fixed-width r || s. CMS takes the ASN.1 ECDSA signature.
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(any(windows, all(any(target_os = "linux", target_os = "macos"), feature = "pkcs11", not(feature = "mas"))))]
     fn encode_signature(self, bytes: Vec<u8>) -> Result<Vec<u8>> {
         Ok(match self {
             Self::Rsa => bytes,

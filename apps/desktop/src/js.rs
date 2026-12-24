@@ -666,13 +666,13 @@ fn act(s: &mut App, tab: u64, effect: ActionEffect, user_initiated: bool, tx: &m
     }
 }
 
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 fn beep(s: &mut App, tx: &mut Tx) {
     crate::sounds::beep(s, tx);
 }
 
 /// The browser makes no sounds (src/sounds.rs isn't in it).
-#[cfg(not(feature = "agents"))]
+#[cfg(not(all(feature = "agents", not(feature = "mas"))))]
 fn beep(_: &mut App, _: &mut Tx) {}
 
 /// The document opened in `tab`: whether its catalog says it has scripts (a few dictionary

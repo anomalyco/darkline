@@ -126,9 +126,13 @@ pub fn filter_pdf_intake(files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)
 }
 
 #[cfg(feature = "fs")]
+pub mod bookmarks;
+#[cfg(feature = "fs")]
 pub mod watch;
 #[cfg(feature = "fs")]
 mod disk;
+#[cfg(feature = "fs")]
+pub use bookmarks::{ScopeGuard, acquire as acquire_scope, forget as forget_scope, prune as prune_scopes, remember as remember_scope, resolve_and_acquire as resolve_scope, save_if_dirty as flush_scopes};
 #[cfg(feature = "fs")]
 pub use disk::*;
 
@@ -136,6 +140,32 @@ pub use disk::*;
 mod memory;
 #[cfg(not(feature = "fs"))]
 pub use memory::*;
+
+#[cfg(not(feature = "fs"))]
+#[derive(Clone, Default)]
+pub struct ScopeGuard(());
+
+#[cfg(not(feature = "fs"))]
+pub fn acquire_scope(_path: &Path) -> ScopeGuard {
+    ScopeGuard(())
+}
+
+#[cfg(not(feature = "fs"))]
+pub fn resolve_scope(path: &Path) -> (std::path::PathBuf, ScopeGuard) {
+    (path.to_path_buf(), ScopeGuard(()))
+}
+
+#[cfg(not(feature = "fs"))]
+pub fn remember_scope(_path: &Path) {}
+
+#[cfg(not(feature = "fs"))]
+pub fn forget_scope(_path: &Path) {}
+
+#[cfg(not(feature = "fs"))]
+pub fn prune_scopes(_keep: &std::collections::HashSet<std::path::PathBuf>) {}
+
+#[cfg(not(feature = "fs"))]
+pub fn flush_scopes() {}
 
 #[cfg(test)]
 mod tests {

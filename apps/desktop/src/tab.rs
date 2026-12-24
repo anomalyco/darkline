@@ -43,6 +43,7 @@ pub struct Tab {
     pub doc: Option<Document>,
     #[cfg(feature = "fs")]
     pub(crate) inbox: Option<std::sync::Arc<crate::files::watch::Inbox>>,
+    pub(crate) _scope: crate::files::ScopeGuard,
     pub error: Option<String>,
     /// `error` in words (`chrome::Failure`), and whether its Details are open.
     pub failure: Option<crate::chrome::Failure>,
@@ -90,6 +91,7 @@ pub struct Tab {
 impl Tab {
     pub fn new(id: u64, path: PathBuf) -> Self {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        let scope = crate::files::acquire_scope(&path);
         Self {
             id,
             path,
@@ -99,6 +101,7 @@ impl Tab {
             doc: None,
             #[cfg(feature = "fs")]
             inbox: None,
+            _scope: scope,
             error: None,
             failure: None,
             details: false,
@@ -126,7 +129,7 @@ impl Tab {
 
     /// A Start tab: no file, the start screen, called New tab.
     pub fn start(id: u64) -> Self {
-        Self { start: true, title: reader_i18n::t::mobile_new_tab().into(), ..Self::new(id, PathBuf::new()) }
+        Self { start: true, title: reader_i18n::t::mobile_new_tab().into(), _scope: crate::files::ScopeGuard::default(), ..Self::new(id, PathBuf::new()) }
     }
 
     /// Keep both cameras in step, including the one behind an inactive split.

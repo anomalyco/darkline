@@ -20,9 +20,14 @@ system-fonts = ["reader-core/system-fonts"]
 # SVG artwork placed as PDF vectors (edit/artwork.rs). Off in the browser, where its parser is
 # ~400 KB of app_bg.wasm: placing an SVG there says it isn't enabled rather than failing oddly.
 svg = ["dep:usvg"]
+# External PKCS#11 modules in reader-sign; off in Mac App Store builds.
+pkcs11 = ["reader-sign?/pkcs11"]
+# Mac App Store sandbox build: uses NSFileManager item replacement on permission-denied sibling
+# writes and compiles out PKCS#11 dlopen.
+mas = ["reader-sign?/mas"]
 
 [dependencies]
-reader-sign = { path = "../sign", features = ["timestamp"], optional = true }
+reader-sign = { path = "../sign", default-features = false, features = ["timestamp"], optional = true }
 # The system's fonts: text the standard fonts can't set (edit/scripts.rs).
 reader-core = { path = "../core", default-features = false, features = ["store", "serde"] }
 # Inspection reads through the same lazy parser and interpreter as reader-core (versions match
@@ -83,6 +88,11 @@ hayro-font = { version = "0.5", default-features = false, features = ["embed-fon
 [target.'cfg(windows)'.dependencies]
 # Saves replace files with ReplaceFileW and MoveFileExW (pdf/durable.rs); the version Rune uses.
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Sandbox-safe atomic replacement via NSFileManager itemReplacementDirectory + replaceItemAtURL (pdf/durable.rs).
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSObject", "NSFileManager", "NSPathUtilities"] }
 
 # The browser (wasm32-unknown-unknown): random bytes from crypto.getRandomValues.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

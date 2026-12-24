@@ -616,7 +616,7 @@ pub(super) fn discard_tab(s: &mut App, tab_id: u64) {
 }
 
 /// Whether an open text edit has typed text that differs from its original text.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, all(feature = "updates", not(feature = "mas"))))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     s.edit.te.open.as_ref().is_some_and(|o| s.edit.te.text.text != o.from)
 }

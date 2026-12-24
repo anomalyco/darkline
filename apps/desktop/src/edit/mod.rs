@@ -608,7 +608,7 @@ impl Editor {
 
 /// Apply an operation to tab `i`'s editor without showing it yet (a scanned page waits for its
 /// journal, `scan`). The tab's editor must be open.
-#[cfg(any(feature = "scanner", feature = "agents"))]
+#[cfg(any(feature = "scanner", all(feature = "agents", not(feature = "mas"))))]
 pub(crate) fn apply_to(s: &mut App, i: usize, op: Op) -> Result<reader_ops::edit::OpResult, String> {
     let Some(ed) = s.tabs.get_mut(i).and_then(|t| t.edit.editor.as_mut()) else { return Err("no editor".into()) };
     let before = ed.doc.history().len();
@@ -1197,7 +1197,7 @@ enum Unsaved {
 }
 
 /// Whether an inline edit or a signature in progress must hold off an automatic restart.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, all(feature = "updates", not(feature = "mas"))))]
 pub(crate) fn has_uncommitted(s: &App) -> bool {
     sign::dialog_open(s) || forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || markup::has_uncommitted(s)
 }
@@ -1236,6 +1236,8 @@ pub fn save_over(s: &mut App, i: usize) -> bool {
 }
 
 fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
+    let target = to.as_deref().or_else(|| s.tabs.get(i).map(|t| t.path.as_path()));
+    let _target_scope = target.map(crate::files::acquire_scope).unwrap_or_default();
     if i == s.active && !commit_typing(s) {
         return false;
     }
@@ -1305,6 +1307,7 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
             if s.trace {
                 eprintln!("trace: {:>7.1} ms saved {} ({}: {}) in {:.1} ms", crate::app::process_ms(), path.display(), r.mode, r.reason, t0.elapsed().as_secs_f32() * 1000.0);
             }
+            crate::files::remember_scope(&path);
             r.mode
         }
         Err(Unsaved::Changed) => {
@@ -1363,6 +1366,7 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         tab.path = path;
     }
+    tab._scope = crate::files::acquire_scope(&tab.path);
     #[cfg(feature = "fs")]
     s.watcher.follow(tab, crate::files::watch::Stamp::read(&tab.path));
     // After the clean point: what the Did Save scripts change is an edit after the save.
@@ -1406,6 +1410,7 @@ pub(crate) fn not_saved(s: &mut App, path: &Path) {
 /// edits' history no longer describes): same pages, so everything rendered stays; the history
 /// starts again. A save keeps the editor instead (`save`).
 pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
+    let scope = crate::files::acquire_scope(&path);
     #[cfg(feature = "fs")]
     let stamp = crate::files::watch::Stamp::read(&path);
     let Ok(doc) = crate::files::open_tab(&path, document::password(&path).as_deref()) else { return };
@@ -1419,6 +1424,7 @@ pub(crate) fn reopen(s: &mut App, i: usize, path: PathBuf) {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         tab.path = path;
     }
+    tab._scope = scope;
     #[cfg(feature = "fs")]
     s.watcher.follow(tab, stamp);
     let n = doc.page_count();

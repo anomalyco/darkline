@@ -906,7 +906,7 @@ pub fn tab_closed(s: &mut App, id: u64) {
 }
 
 /// A save of tab `tab` waits for its scan (its pages still coming, or their text being read).
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub(crate) fn save_waits(s: &App, tab: u64) -> bool {
     s.scan.save_after.as_ref().is_some_and(|(t, ..)| *t == tab)
 }
@@ -1349,7 +1349,7 @@ fn problem_words(s: &App, p: &Problem) -> String {
 
 // ---- An agent's scan (agents::live's scan tool) ----
 
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 /// What an agent's scan asks for beyond the scanner's remembered settings (for this run only).
 pub(crate) struct AgentScan {
     /// A scanner the app knows (found, or added by the person), by id or name.
@@ -1360,13 +1360,13 @@ pub(crate) struct AgentScan {
     pub dpi: Option<u32>,
 }
 
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 /// The row opened for an agent: its pages into tab `into` before page `at`, or a new document.
 pub(crate) fn agent_open(s: &mut App, into: Option<(u64, usize)>) {
     open(s, into);
 }
 
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 /// Stop: the agent's run stops, its pages kept (the row's own Stop).
 pub(crate) fn agent_stop(s: &mut App) {
     s.scan.start_when_ready = false;
@@ -1375,7 +1375,7 @@ pub(crate) fn agent_stop(s: &mut App) {
     }
 }
 
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 /// The row as an agent's call follows it: the scanners, the run, what stopped it.
 pub(crate) fn agent_state(s: &App) -> serde_json::Value {
     serde_json::json!({
@@ -1392,7 +1392,7 @@ pub(crate) fn agent_state(s: &App) -> serde_json::Value {
     })
 }
 
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 /// Start an agent's run: on a scanner the app knows, with its settings for this run; once the
 /// scanner has connected, if it hasn't yet.
 pub(crate) fn agent_start(s: &mut App, a: AgentScan) -> Result<(), String> {

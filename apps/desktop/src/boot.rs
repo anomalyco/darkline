@@ -164,12 +164,33 @@ pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) -> bool {
 
 /// Called first thing in `main` (not for headless runs, which open synchronously).
 pub fn start(session_on: bool) {
-    let args: Vec<PathBuf> = file_args(rune::extra_args()).into_iter().map(|a| std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a))).collect();
-    let sess: Option<Session> = if session_on {
+    let args: Vec<PathBuf> = file_args(rune::extra_args())
+        .into_iter()
+        .map(|a| {
+            let (resolved, _scope) = crate::files::resolve_scope(std::path::Path::new(a));
+            crate::files::remember_scope(&resolved);
+            std::fs::canonicalize(&resolved).unwrap_or(resolved)
+        })
+        .collect();
+    let mut sess: Option<Session> = if session_on {
         crate::app::app_dirs().and_then(|d| session::load_for_launch(d.state())).or_else(session::load_web)
     } else {
         None
     };
+    if let Some(s) = sess.as_mut() {
+        for t in &mut s.tabs {
+            let (resolved, _scope) = crate::files::resolve_scope(&t.path);
+            if resolved != t.path {
+                t.path = resolved;
+            }
+            if let Some(second) = t.second.as_mut() {
+                let (resolved, _scope) = crate::files::resolve_scope(&second.path);
+                if resolved != second.path {
+                    second.path = resolved;
+                }
+            }
+        }
+    }
     let window = sess.as_ref().and_then(|s| s.window).filter(crate::session::SavedWindow::valid);
     if let Some(w) = window {
         let _ = WINDOW_SIZE.set(w.size_points());
@@ -242,6 +263,7 @@ pub fn open(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<
 }
 
 pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: Arc<PageRenderer>, tx: Sender<Opened>) {
+    let _scope = crate::files::acquire_scope(&path);
     let t0 = Instant::now();
     crate::launch::mark("doc.open.begin");
     #[cfg(feature = "fs")]

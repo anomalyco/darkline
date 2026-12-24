@@ -24,7 +24,7 @@ struct History {
 #[derive(Default)]
 pub struct Offers {
     history: Option<History>,
-    #[cfg(feature = "agents")]
+    #[cfg(all(feature = "agents", not(feature = "mas")))]
     pub opencode: bool,
 }
 
@@ -55,7 +55,7 @@ pub fn shown(s: &mut App) {
 }
 
 /// Connect OpenCode closed or used: never again.
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub fn answer_opencode(s: &mut App) {
     s.offers.opencode = false;
     let h = history(&mut s.offers);
@@ -65,7 +65,7 @@ pub fn answer_opencode(s: &mut App) {
 
 /// The person acted, and the default PDF reader's offer isn't up or due: Connect OpenCode's turn,
 /// once the app is in real use, OpenCode is here and not connected, and the queue is quiet.
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub fn acted(s: &mut App) {
     if s.offers.opencode || s.default_app.showing() || !crate::default_app::in_real_use(s) || crate::default_app::due(s) {
         return;
@@ -85,5 +85,5 @@ pub fn acted(s: &mut App) {
 }
 
 /// Without agents, Connect OpenCode is never offered.
-#[cfg(not(feature = "agents"))]
+#[cfg(not(all(feature = "agents", not(feature = "mas"))))]
 pub fn acted(_s: &mut App) {}
