@@ -340,8 +340,14 @@ struct Inner {
 /// Patched: a TrueType font whose `head` gives its `loca` offsets a format there isn't (pdf.js's
 /// issue2537r.pdf says 256), copied with the format its `loca` table's length says, long when it
 /// says neither, as FreeType reads anything but 0: read as short offsets, its glyphs were others'
-/// or empty, `LINE UP` drawn as `.notdef` boxes.
+/// or empty, `LINE UP` drawn as `.notdef` boxes. Non-monotonic `loca` offsets are then repacked
+/// in GID order.
 fn with_valid_loca_format(data: FontData, index: u32) -> FontData {
+    let data = with_known_loca_format(data, index);
+    repair_loca_order(data, index)
+}
+
+fn with_known_loca_format(data: FontData, index: u32) -> FontData {
     let bytes = data.as_ref().as_ref();
     let Ok(font) = FontRef::from_index(bytes, index) else {
         return data;
@@ -366,6 +372,242 @@ fn with_valid_loca_format(data: FontData, index: u32) -> FontData {
     };
     field.copy_from_slice(&i16::from(!short).to_be_bytes());
     Arc::new(copy)
+}
+
+const MAX_REPACKED_GLYF: usize = 64 * 1024 * 1024;
+const MAX_REPAIRED_FONT: usize = 128 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Record {
+    at: usize,
+    offset: usize,
+    length: usize,
+}
+
+fn be_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    let b = bytes.get(at..at.checked_add(2)?)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    let b = bytes.get(at..at.checked_add(4)?)?;
+    Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn be_i16(bytes: &[u8], at: usize) -> Option<i16> {
+    let b = bytes.get(at..at.checked_add(2)?)?;
+    Some(i16::from_be_bytes([b[0], b[1]]))
+}
+
+fn patch_record(out: &mut [u8], record_at: usize, offset: u32, length: u32) -> Option<()> {
+    let field_at = record_at.checked_add(8)?;
+    let field = out.get_mut(field_at..field_at.checked_add(8)?)?;
+    field[..4].copy_from_slice(&offset.to_be_bytes());
+    field[4..8].copy_from_slice(&length.to_be_bytes());
+    Some(())
+}
+
+/// Patched: some legacy PDF producers write `loca` offsets that descend between glyphs, which
+/// makes those glyphs unreadable. Repack each glyph's record in GID order into a new `glyf` and
+/// monotonic `loca`, appended to a copy of the font. Monotonic fonts are returned untouched.
+fn repair_loca_order(data: FontData, index: u32) -> FontData {
+    match repack_non_monotonic_loca(&data, index) {
+        Some(repacked) => repacked,
+        None => data,
+    }
+}
+
+fn repack_non_monotonic_loca(data: &FontData, index: u32) -> Option<FontData> {
+    let bytes = data.as_ref().as_ref();
+    let magic = bytes.get(0..4)?;
+    let face_offset = if magic == b"ttcf".as_slice() {
+        let num_fonts = be_u32(bytes, 8)?;
+        if index >= num_fonts {
+            return None;
+        }
+        let at = 12usize.checked_add(usize::try_from(index).ok()?.checked_mul(4)?)?;
+        be_u32(bytes, at)? as usize
+    } else if magic == b"\x00\x01\x00\x00".as_slice()
+        || magic == b"true".as_slice()
+        || magic == b"OTTO".as_slice()
+    {
+        if index != 0 {
+            return None;
+        }
+        0
+    } else {
+        return None;
+    };
+
+    let num_tables = be_u16(bytes, face_offset.checked_add(4)?)?;
+    let records_at = face_offset.checked_add(12)?;
+    let records_end =
+        records_at.checked_add(usize::from(num_tables).checked_mul(16)?)?;
+    bytes.get(records_at..records_end)?;
+
+    let mut head = None;
+    let mut maxp = None;
+    let mut loca = None;
+    let mut glyf = None;
+    for i in 0..usize::from(num_tables) {
+        let at = records_at.checked_add(i.checked_mul(16)?)?;
+        let tag = bytes.get(at..at.checked_add(4)?)?;
+        let offset = be_u32(bytes, at.checked_add(8)?)? as usize;
+        let length = be_u32(bytes, at.checked_add(12)?)? as usize;
+        if offset.checked_add(length)? > bytes.len() {
+            return None;
+        }
+        let rec = Record { at, offset, length };
+        if tag == b"head".as_slice() {
+            head = Some(rec);
+        } else if tag == b"maxp".as_slice() {
+            maxp = Some(rec);
+        } else if tag == b"loca".as_slice() {
+            loca = Some(rec);
+        } else if tag == b"glyf".as_slice() {
+            glyf = Some(rec);
+        }
+    }
+    let (Some(head), Some(maxp), Some(loca), Some(glyf)) = (head, maxp, loca, glyf) else {
+        return None;
+    };
+    if head.length < 52 || maxp.length < 6 {
+        return None;
+    }
+
+    let num_glyphs = be_u16(bytes, maxp.offset.checked_add(4)?)?;
+    let count = usize::from(num_glyphs).checked_add(1)?;
+    let format = be_i16(bytes, head.offset.checked_add(50)?)?;
+    let entry_size = match format {
+        0 => 2usize,
+        1 => 4usize,
+        _ => return None,
+    };
+    if loca.length < count.checked_mul(entry_size)? {
+        return None;
+    }
+
+    let read_loca = |i: usize| -> Option<u32> {
+        let at = loca.offset.checked_add(i.checked_mul(entry_size)?)?;
+        match format {
+            0 => Some(u32::from(be_u16(bytes, at)?) * 2),
+            _ => be_u32(bytes, at),
+        }
+    };
+
+    // Fast path: no allocation when offsets already ascend.
+    let mut prev = read_loca(0)?;
+    let mut monotonic = true;
+    for i in 1..count {
+        let cur = read_loca(i)?;
+        if prev > cur {
+            monotonic = false;
+            break;
+        }
+        prev = cur;
+    }
+    if monotonic {
+        return None;
+    }
+
+    let mut raw: Vec<u32> = Vec::new();
+    raw.try_reserve(count).ok()?;
+    for i in 0..count {
+        raw.push(read_loca(i)?);
+    }
+
+    let glyf_bytes = bytes.get(glyf.offset..glyf.offset.checked_add(glyf.length)?)?;
+    let glyf_len = u32::try_from(glyf_bytes.len()).ok()?;
+    let max_glyf = glyf_bytes
+        .len()
+        .saturating_mul(2)
+        .saturating_add(4096)
+        .min(MAX_REPACKED_GLYF);
+
+    let mut unique: Vec<u32> = Vec::new();
+    unique.try_reserve(raw.len()).ok()?;
+    for &v in &raw {
+        unique.push(v.min(glyf_len));
+    }
+    unique.sort_unstable();
+    unique.dedup();
+
+    let mut new_glyf: Vec<u8> = Vec::new();
+    let mut new_loca: Vec<u32> = Vec::new();
+    new_loca.try_reserve(count).ok()?;
+    new_loca.push(0);
+    for pair in raw.windows(2) {
+        let start = pair[0];
+        let raw_end = pair[1];
+        if start != raw_end && start < glyf_len {
+            let end = match unique.binary_search(&start) {
+                Ok(pos) => unique.get(pos + 1).copied().unwrap_or(glyf_len),
+                Err(_) => glyf_len,
+            };
+            if end > start {
+                let slice = glyf_bytes.get(start as usize..end as usize)?;
+                let padded = slice.len().checked_add(slice.len() & 1)?;
+                if new_glyf.len().checked_add(padded)? > max_glyf {
+                    return None;
+                }
+                new_glyf.try_reserve(padded).ok()?;
+                new_glyf.extend_from_slice(slice);
+                if slice.len() & 1 != 0 {
+                    new_glyf.push(0);
+                }
+            }
+        }
+        new_loca.push(u32::try_from(new_glyf.len()).ok()?);
+    }
+
+    let new_glyf_len = new_glyf.len();
+    let short = format == 0 && new_glyf_len <= 0x1_FFFE;
+    let loca_size = if short { 2usize } else { 4usize };
+    let new_loca_len = count.checked_mul(loca_size)?;
+    let total = bytes
+        .len()
+        .saturating_add(new_glyf_len)
+        .saturating_add(new_loca_len)
+        .saturating_add(16);
+    if total > MAX_REPAIRED_FONT {
+        return None;
+    }
+
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve(total).ok()?;
+    out.extend_from_slice(bytes);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    let glyf_off = out.len();
+    out.extend_from_slice(&new_glyf);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    let loca_off = out.len();
+    if short {
+        for &v in &new_loca {
+            let v = u16::try_from(v / 2).ok()?;
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+    } else {
+        for &v in &new_loca {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+
+    let glyf_off = u32::try_from(glyf_off).ok()?;
+    let new_glyf_len = u32::try_from(new_glyf_len).ok()?;
+    let loca_off = u32::try_from(loca_off).ok()?;
+    let new_loca_len = u32::try_from(new_loca_len).ok()?;
+    if !short {
+        let at = head.offset.checked_add(50)?;
+        let field = out.get_mut(at..at.checked_add(2)?)?;
+        field.copy_from_slice(&1i16.to_be_bytes());
+    }
+    patch_record(&mut out, glyf.at, glyf_off, new_glyf_len)?;
+    patch_record(&mut out, loca.at, loca_off, new_loca_len)?;
+    Some(Arc::new(out))
 }
 
 fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {

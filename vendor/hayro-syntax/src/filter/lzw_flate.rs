@@ -1456,6 +1456,13 @@ pub(crate) mod flate {
         }
     }
 
+    // RFC 1951's largest expansion: a length/distance pair emits at most 258
+    // bytes for at least two bits.
+    const MAX_EXPANSION: u64 = 258 * 4;
+    // Absolute ceiling for streamed rows past the ordinary decode limit, so a
+    // crafted stream cannot ask for unbounded inflation work.
+    const MAX_STREAMED_BYTES: u64 = 16 << 30;
+
     /// A replayable row source. A shading outlives its stream dictionary; retain
     /// the file and byte range rather than copying the (possibly very large) stream.
     #[cfg(feature = "unsafe")]
@@ -1501,19 +1508,24 @@ pub(crate) mod flate {
             Some(Self { file, range, stride, predictor })
         }
 
-        /// Reject impossible dimensions before planning a reduction. A DEFLATE
-        /// length/distance pair emits at most 258 bytes for at least two bits.
-        pub fn fits_image(&self, width: u32, height: u32) -> bool {
-            let bytes = (self.stride as u64).saturating_mul(u64::from(height));
-            let input = self.range.len() as u64;
-            if bytes > crate::max_decoded_len() as u64 {
-                return self.row_cost(width).saturating_mul(u64::from(height)) <= input;
-            }
-            bytes <= input.saturating_mul(258 * 4)
+        fn raw_row_len(&self) -> u64 {
+            self.stride as u64 + u64::from(matches!(self.predictor, Some((_, true))))
         }
 
-        fn row_cost(&self, width: u32) -> u64 {
-            u64::from(width).max(self.stride.div_ceil(3) as u64)
+        /// Reject impossible dimensions before planning a reduction. A DEFLATE
+        /// length/distance pair emits at most 258 bytes for at least two bits,
+        /// which bounds the work a stream can ask for by its compressed size.
+        /// Past the ordinary decode limit, streaming is also capped at 64x the
+        /// compressed stream (and an absolute ceiling) rather than retaining
+        /// the inflated bytes.
+        pub fn fits_image(&self, _width: u32, height: u32) -> bool {
+            let bytes = self.raw_row_len().saturating_mul(u64::from(height));
+            let input = self.range.len() as u64;
+            if bytes > input.saturating_mul(MAX_EXPANSION) {
+                return false;
+            }
+            bytes <= crate::max_decoded_len() as u64
+                || bytes <= input.saturating_mul(64).min(MAX_STREAMED_BYTES)
         }
 
         /// Allow bounded speculative inflation during a synchronous image
@@ -1539,12 +1551,7 @@ pub(crate) mod flate {
                 source: self,
                 decoder: flate2::bufread::ZlibDecoder::new(self.file.reader(self.range.clone())),
                 #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
-                parallel: if self.predictor.is_none() {
-                    parallel::Pool::image(&self.file, self.range.clone())
-                } else {
-                    None
-                },
-                #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
+                parallel: parallel::Pool::image(&self.file, self.range.clone()),
                 emitted: 0,
                 previous: Vec::new(),
                 limit: crate::max_decoded_len() as u64,
@@ -1559,7 +1566,6 @@ pub(crate) mod flate {
         decoder: flate2::bufread::ZlibDecoder<Box<dyn std::io::BufRead + 'a>>,
         #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
         parallel: Option<(parallel::Pool, std::rc::Rc<dyn Fn()>)>,
-        #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
         emitted: u64,
         previous: Vec<u8>,
         limit: u64,
@@ -1571,73 +1577,23 @@ pub(crate) mod flate {
         /// `false` is the end of the rows or the budget. On a format error,
         /// the caller can retry with the ordinary decoder's recovery paths.
         pub fn read_row(&mut self, row: &mut [u8]) -> std::io::Result<bool> {
-            match self.read(row, 0) {
+            match self.read(row, false) {
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
                 result => result,
             }
         }
 
         /// For immediate reduction only: past the ordinary stream budget allow
-        /// one RGB pixel per *consumed* input byte. Thus a large file can be
-        /// reduced in strips but neither dimensions nor trailing padding give
-        /// a small compressed bomb unbounded work. Never retain these pixels.
-        pub fn read_image_row(&mut self, row: &mut [u8], width: u32) -> Option<()> {
-            self.read(row, self.source.row_cost(width)).ok()?.then_some(())
+        /// bounded streaming while the inflated bytes stay within the DEFLATE
+        /// expansion bound and the streamed work ceiling. Never retain these
+        /// pixels.
+        pub fn read_image_row(&mut self, row: &mut [u8], _width: u32) -> Option<()> {
+            self.read(row, true).ok()?.then_some(())
         }
 
-        fn read(&mut self, row: &mut [u8], width: u64) -> std::io::Result<bool> {
-            use std::io::Read;
-            let stride = self.source.stride;
-            if row.len() != stride {
-                return Ok(false);
-            }
-            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
-            if let Some((pool, check)) = self.parallel.as_mut() {
-                let end = self.emitted.saturating_add(stride as u64);
-                let cost = (end / stride as u64).saturating_mul(width);
-                if end > self.limit && (width == 0 || cost > self.source.range.len() as u64) {
-                    return Ok(false);
-                }
-                // Only complete blocks count towards the expansion allowance.
-                // If that lower bound is inconclusive, or a seam fails to
-                // validate, replay through the usual decoder at this row.
-                if pool.read(row) == Some(stride)
-                    && (end <= self.limit || cost <= pool.consumed as u64)
-                {
-                    self.emitted = end;
-                    return Ok(true);
-                }
-                let check = check.clone();
-                self.parallel = None;
-                // Replay can span gigabytes. Reuse the caller's row, checking
-                // for cancellation at least as often as normal reduction.
-                let mut remaining = self.emitted;
-                while remaining != 0 {
-                    check();
-                    let n = remaining.min(stride as u64).min(64 * 1024) as usize;
-                    self.decoder.read_exact(&mut row[..n])?;
-                    remaining -= n as u64;
-                }
-            }
-            let png = matches!(self.source.predictor, Some((_, true)));
-            let bytes = stride as u64 + u64::from(png);
-            let end = self.decoder.total_out().saturating_add(bytes);
-            if end > self.limit {
-                let rows = end / bytes;
-                if width == 0 || rows.saturating_mul(width) > self.source.range.len() as u64 {
-                    return Ok(false);
-                }
-            }
-            let mut tag = [1]; // TIFF horizontal differencing is PNG Sub for 8-bit components.
-            if png {
-                self.decoder.read_exact(&mut tag)?;
-            }
-            self.decoder.read_exact(row)?;
-            if end > self.limit && (end / bytes) * width > self.decoder.total_in() {
-                return Ok(false);
-            }
-            if let Some((bpp, _)) = self.source.predictor {
-                if let Some(filter) = RowFilter::from_u8(tag[0]) {
+        fn unfilter(&mut self, tag: u8, row: &mut [u8]) {
+            if let Some((bpp, png)) = self.source.predictor {
+                if let Some(filter) = RowFilter::from_u8(tag) {
                     png::unfilter(filter, bpp, &self.previous, row);
                 }
                 if png {
@@ -1645,6 +1601,111 @@ pub(crate) mod flate {
                     self.previous.extend_from_slice(row);
                 }
             }
+        }
+
+        fn read(&mut self, row: &mut [u8], stream: bool) -> std::io::Result<bool> {
+            use std::io::Read;
+            let stride = self.source.stride;
+            if row.len() != stride {
+                return Ok(false);
+            }
+            let png = matches!(self.source.predictor, Some((_, true)));
+            let raw_len = stride as u64 + u64::from(png);
+            let input = self.source.range.len() as u64;
+            let ceiling = input.saturating_mul(64).min(MAX_STREAMED_BYTES);
+            let next_end = self.emitted.saturating_add(1).saturating_mul(raw_len);
+            if !stream && next_end > self.limit {
+                return Ok(false);
+            }
+            if stream && next_end > self.limit && next_end > ceiling {
+                return Ok(false);
+            }
+            #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
+            {
+                // 0: replay through the serial decoder, 1: row ready, 2: end of stream.
+                let mut outcome = 0u8;
+                let mut tag_value = 1u8;
+                let mut check = None;
+                if let Some((pool, pool_check)) = self.parallel.as_mut() {
+                    // Only complete blocks count towards the consumed bound. A
+                    // single block can expand at most MAX_EXPANSION times before
+                    // its checkpoint is seen, so allow that much slack around the
+                    // consumed position; if still inconclusive or a seam fails to
+                    // validate, replay through the usual decoder.
+                    let within_work = !stream
+                        || next_end <= self.limit
+                        || next_end
+                            <= (pool.consumed as u64)
+                                .saturating_add(65536)
+                                .saturating_mul(MAX_EXPANSION);
+                    if within_work {
+                        if png {
+                            let mut tag = [0_u8];
+                            match pool.read(&mut tag) {
+                                Some(1) => {
+                                    if pool.read(row) == Some(stride) {
+                                        tag_value = tag[0];
+                                        outcome = 1;
+                                    }
+                                }
+                                Some(0) => outcome = 2,
+                                Some(_) | None => {}
+                            }
+                        } else if pool.read(row) == Some(stride) {
+                            outcome = 1;
+                        }
+                    }
+                    if outcome != 1 && outcome != 2 {
+                        check = Some(pool_check.clone());
+                    }
+                }
+                match outcome {
+                    1 => {
+                        self.unfilter(tag_value, row);
+                        self.emitted = self.emitted.saturating_add(1);
+                        return Ok(true);
+                    }
+                    2 => return Ok(false),
+                    _ => {
+                        if let Some(check) = check {
+                            self.parallel = None;
+                            // Replay can span gigabytes. Reuse the caller's row,
+                            // checking for cancellation at least as often as
+                            // normal reduction.
+                            let mut remaining = self.emitted.saturating_mul(raw_len);
+                            while remaining != 0 {
+                                check();
+                                let n = remaining.min(stride as u64).min(64 * 1024) as usize;
+                                self.decoder.read_exact(&mut row[..n])?;
+                                remaining -= n as u64;
+                            }
+                        }
+                    }
+                }
+            }
+            let next_end = self.emitted.saturating_add(1).saturating_mul(raw_len);
+            if next_end > self.limit {
+                if !stream || next_end > ceiling {
+                    return Ok(false);
+                }
+                let consumed = self
+                    .decoder
+                    .total_in()
+                    .saturating_add(65536)
+                    .saturating_mul(MAX_EXPANSION);
+                if next_end > consumed {
+                    return Ok(false);
+                }
+            }
+            let mut tag = [1_u8]; // TIFF horizontal differencing is PNG Sub for 8-bit components.
+            if png {
+                self.decoder.read_exact(&mut tag)?;
+            }
+            self.decoder.read_exact(row)?;
+            if self.source.predictor.is_some() {
+                self.unfilter(tag[0], row);
+            }
+            self.emitted = self.emitted.saturating_add(1);
             Ok(true)
         }
     }

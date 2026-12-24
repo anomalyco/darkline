@@ -1,7 +1,7 @@
 use crate::context::{Context, path_as_rect};
 use crate::device::Device;
 use crate::util::{BezPathExt, Float32Ext, x_y_advances};
-use crate::{DrawMode, FillRule, StrokeProps};
+use crate::{BlendMode, DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{BezPath, Cap, Join, PathEl};
 
 const DRAIN_PATH_ELEMENTS: usize = 4096;
@@ -77,9 +77,66 @@ pub(crate) fn fill_stroke_path<'a>(
     device: &mut impl Device<'a>,
     fill_rule: FillRule,
 ) {
-    fill_path_impl(context, device, fill_rule, None);
-    stroke_path_impl(context, device, None);
+    if !context.ocg_state.is_visible() {
+        end_path(context, device);
+        return;
+    }
+
+    let fill_props = context.draw_props(false);
+    let stroke_props = context.draw_props(true);
+
+    // Opaque solid Normal paint without a soft mask gives the same pixels
+    // whether the fill and stroke composite separately or as one object.
+    if is_simple_paint(&fill_props) && is_simple_paint(&stroke_props) {
+        fill_path_impl_with_props(context, device, fill_rule, None, &fill_props);
+        stroke_path_impl_with_props(context, device, None, &stroke_props);
+        end_path(context, device);
+        return;
+    }
+
+    // ISO 32000-1 11.7.4.4: a combined fill and stroke is one graphics object.
+    // The prevailing soft mask and blend mode move to an enclosing group, and
+    // the fill and stroke inside use the Normal blend mode with their own
+    // alpha constants and no mask.
+    let soft_mask = fill_props.soft_mask.clone();
+    let blend_mode = fill_props.blend_mode;
+    let fill_inner = DrawProps {
+        soft_mask: None,
+        blend_mode: BlendMode::Normal,
+        ..fill_props
+    };
+    let stroke_inner = DrawProps {
+        soft_mask: None,
+        blend_mode: BlendMode::Normal,
+        ..stroke_props
+    };
+
+    if device.knocks_out() {
+        device.push_knockout_shape();
+        fill_path_impl_with_props(context, device, fill_rule, None, &fill_inner);
+        stroke_path_impl_with_props(context, device, None, &stroke_inner);
+        device.pop_knockout_shape();
+    }
+
+    // The implicit group is isolated and knocking out (the explicit non-isolated
+    // form is not modeled by the renderer), then composited with alpha 1 and the
+    // prevailing blend mode and soft mask. Since the fill and stroke knock each
+    // other out, this matches the non-isolated knockout semantics of the spec.
+    device.push_group(1.0, soft_mask, blend_mode, true, true);
+    fill_path_impl_with_props(context, device, fill_rule, None, &fill_inner);
+    stroke_path_impl_with_props(context, device, None, &stroke_inner);
+    device.pop_transparency_group();
+
     end_path(context, device);
+}
+
+fn is_simple_paint(props: &DrawProps<'_>) -> bool {
+    props.blend_mode == BlendMode::Normal
+        && props.soft_mask.is_none()
+        && matches!(
+            &props.paint,
+            Paint::Color(color) if color.to_rgba().components()[3] == 1.0
+        )
 }
 
 pub(crate) fn end_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
@@ -101,7 +158,7 @@ pub(crate) fn close_path(context: &mut Context<'_>) {
     // This is necessary to prevent artifacts (see for example issue 157),
     // but it does cause some weird lines (maybe conflation artifacts) in
     // pdftc_900k_0907.
-    if context.path().elements().last() != Some(&PathEl::ClosePath) && !context.path().is_empty() {
+    if context.path().elements().last() != Some(&PathEl::ClosePath) && !context.path().elements().is_empty() {
         context.path_mut().close_path();
 
         *(context.last_point_mut()) = *context.sub_path_start();
@@ -119,6 +176,19 @@ pub(crate) fn fill_path_impl<'a>(
     }
 
     let props = context.draw_props(false);
+    fill_path_impl_with_props(context, device, fill_rule, path, &props);
+}
+
+fn fill_path_impl_with_props<'a>(
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+    fill_rule: FillRule,
+    path: Option<&BezPath>,
+    props: &DrawProps<'a>,
+) {
+    if !context.ocg_state.is_visible() {
+        return;
+    }
 
     let mut draw = |path: &BezPath| {
         // pdf.js issue 4260: Replace zero-sized paths with a small stroke instead.
@@ -169,13 +239,26 @@ pub(crate) fn stroke_path_impl<'a>(
         return;
     }
 
-    let stroke_props = context.stroke_props().clone();
     let props = context.draw_props(true);
+    stroke_path_impl_with_props(context, device, path, &props);
+}
 
-    // LineTo nudges coincident endpoints to give a stroker a tangent. For
-    // a lone undashed point keep its exact endpoint: only a round cap paints
-    // it, and even the nudge itself can be visible under a large transform.
-    if path.is_none() && stroke_props.dash_array.is_empty()
+fn stroke_path_impl_with_props<'a>(
+    context: &mut Context<'a>,
+    device: &mut impl Device<'a>,
+    path: Option<&BezPath>,
+    props: &DrawProps<'a>,
+) {
+    if !context.ocg_state.is_visible() {
+        return;
+    }
+
+    let stroke_props = context.stroke_props().clone();
+
+    // LineTo nudges coincident endpoints to give a stroker a tangent. For a
+    // lone point (dashed or not) keep its exact endpoint: only a round cap
+    // paints it, and even the nudge itself can be visible under a large transform.
+    if path.is_none()
         && let [PathEl::MoveTo(p), PathEl::LineTo(_)] = context.path().elements()
         && p == context.last_point()
     {
@@ -186,8 +269,8 @@ pub(crate) fn stroke_path_impl<'a>(
     let draw_mode = DrawMode::Stroke(stroke_props);
 
     if let Some(rect) = path_as_rect(path) {
-        device.draw_rect(&rect, props, &draw_mode);
+        device.draw_rect(&rect, props.clone(), &draw_mode);
     } else {
-        device.draw_path(path, props, &draw_mode);
+        device.draw_path(path, props.clone(), &draw_mode);
     }
 }

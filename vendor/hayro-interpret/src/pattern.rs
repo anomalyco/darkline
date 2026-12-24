@@ -300,6 +300,8 @@ impl CacheKey for TilingPattern<'_> {
 struct StencilPatternDevice<'a, 'b, T: Device<'a>> {
     inner: &'b mut T,
     paint: Paint<'a>,
+    /// For each open group, whether it was forwarded to the inner device.
+    forwarded_groups: Vec<bool>,
 }
 
 impl<'a, 'b, T: Device<'a>> StencilPatternDevice<'a, 'b, T> {
@@ -307,6 +309,7 @@ impl<'a, 'b, T: Device<'a>> StencilPatternDevice<'a, 'b, T> {
         Self {
             inner: device,
             paint,
+            forwarded_groups: Vec::new(),
         }
     }
 }
@@ -325,7 +328,38 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         self.inner.push_clip_path(clip_path);
     }
 
-    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {
+        // A stencil pattern's paint comes from the caller, so an image's own
+        // transparency group would apply the fill alpha a second time.
+        self.forwarded_groups.push(false);
+    }
+
+    fn push_group(
+        &mut self,
+        opacity: f32,
+        mask: Option<SoftMask<'a>>,
+        blend_mode: BlendMode,
+        isolated: bool,
+        knockout: bool,
+    ) {
+        // Keep group semantics intact; the paint override still makes the
+        // pattern uncolored.
+        self.inner
+            .push_group(opacity, mask, blend_mode, isolated, knockout);
+        self.forwarded_groups.push(true);
+    }
+
+    fn knocks_out(&self) -> bool {
+        self.inner.knocks_out()
+    }
+
+    fn push_knockout_shape(&mut self) {
+        self.inner.push_knockout_shape();
+    }
+
+    fn pop_knockout_shape(&mut self) {
+        self.inner.pop_knockout_shape();
+    }
 
     fn draw_glyph_run(
         &mut self,
@@ -347,5 +381,9 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         self.inner.pop_clip();
     }
 
-    fn pop_transparency_group(&mut self) {}
+    fn pop_transparency_group(&mut self) {
+        if self.forwarded_groups.pop() == Some(true) {
+            self.inner.pop_transparency_group();
+        }
+    }
 }

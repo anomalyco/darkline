@@ -819,7 +819,7 @@ impl Expander {
                     if open.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
-                    let outline = kurbo::stroke(path.iter(), &stroke, &kurbo::StrokeOpts::default(), tolerance);
+                    let outline = vello_common::flatten::stroke_outline(path.elements(), &stroke, tolerance);
                     if outbox.send((hash, key, std::sync::Arc::new(outline))).is_err() {
                         break;
                     }
@@ -930,7 +930,7 @@ impl<'c> Reuse<'c> {
             self.expanding.insert(hash);
             return None;
         }
-        let outline = std::sync::Arc::new(kurbo::stroke(path.iter(), stroke, &kurbo::StrokeOpts::default(), tolerance));
+        let outline = std::sync::Arc::new(vello_common::flatten::stroke_outline(path.elements(), stroke, tolerance));
         self.outlines.insert(hash, (key, outline.clone()));
         Some(outline)
     }
@@ -1087,7 +1087,7 @@ mod sequential {
             && res.fonts.keys().all(|n| {
                 res.get_font(&n)
                     .and_then(|d| d.get::<Name<'_>>(b"Subtype"))
-                    .is_some_and(|t| matches!(t.as_ref(), b"Type1" | b"TrueType"))
+                    .is_some_and(|t| matches!(t.as_ref(), b"Type1" | b"TrueType" | b"Type0"))
             })
     }
 
@@ -1118,15 +1118,14 @@ mod sequential {
         let target = Rect::new(0., 0., w.into(), h.into());
         let mut context = Context::new(transform, target, &cache.interpreter_cache, page.xref(), settings.clone());
         let mut stream = ContentStream::default();
-        let mut pixels = Pixmap::new(w, h);
-        pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0.fill(paper);
-        pixels.set_may_have_transparency(false);
+        let canvas = Canvas::new(usize::from(w), usize::from(h), paper);
         let level = r.ctx.render_settings().level;
         let mut surface = Surface {
             r,
-            pixels,
+            canvas,
             target,
             clip: None,
+            clip_stack: Vec::new(),
             generator: StripGenerator::new(w, h, level),
             strips: StripStorage::default(),
             stamps: std::iter::repeat_with(|| None).take(256).collect(),
@@ -1150,6 +1149,7 @@ mod sequential {
             painted: Default::default(),
             split: false,
             valid: true,
+            short_pixels: Vec::new(),
         };
         let (used, calls) = guard.used();
         let samples = guard.samples.get();
@@ -1170,11 +1170,7 @@ mod sequential {
         if result.as_ref().is_err_and(|e| !e.is::<StopRender>() || guard.cancelled.get()) {
             std::panic::resume_unwind(result.unwrap_err());
         }
-        if matches!(result, Ok(false))
-            || !surface.valid
-            || (stream.has_tail() && surface.clip.is_some())
-        {
-
+        if matches!(result, Ok(false)) || !surface.valid {
             guard.used.set(used);
             guard.calls.set(calls);
             guard.samples.set(samples);
@@ -1182,8 +1178,21 @@ mod sequential {
             guard.exceeded.set(exceeded);
             return false;
         }
+        let tail_clips = if stream.has_tail() {
+            let mut clips = Vec::new();
+            if let Some(last) = surface.clip {
+                if !surface.clip_stack.is_empty() {
+                    clips.extend_from_slice(&surface.clip_stack[1..]);
+                }
+                clips.push(last);
+            }
+            clips
+        } else {
+            Vec::new()
+        };
+        surface.gather(true);
         surface.settle();
-        let pixels = surface.pixels;
+        let pixels = surface.canvas.into_pixmap();
         drop(surface.blank);
         r.ctx.set_transform(Affine::IDENTITY);
         r.ctx.set_paint_transform(Affine::IDENTITY);
@@ -1197,6 +1206,9 @@ mod sequential {
         r.ctx.fill_rect(&target);
         if let Err(e) = result {
             std::panic::resume_unwind(e);
+        }
+        for clip in &tail_clips {
+            r.push_clip_rect(clip);
         }
         stream.finish(res, &mut context, r);
         true
@@ -1278,9 +1290,10 @@ mod sequential {
 
     struct Surface<'s, 'r> {
         r: &'s Renderer<'r>,
-        pixels: Pixmap,
+        canvas: Canvas,
         target: Rect,
         clip: Option<Rect>,
+        clip_stack: Vec<Rect>,
         generator: StripGenerator,
         strips: StripStorage,
         stamps: Vec<Option<glyph::Stamp>>,
@@ -1302,6 +1315,7 @@ mod sequential {
         painted: std::collections::VecDeque<std::sync::mpsc::Receiver<Painted>>,
         split: bool,
         valid: bool,
+        short_pixels: Vec<(u32, u8)>,
     }
 
     fn solid(props: &DrawProps<'_>) -> Option<Color> {
@@ -1349,12 +1363,28 @@ mod sequential {
         pixels: Vec<FillPx>,
     }
 
+    /// One painted pixel of a short stroke and the strips of a longer one,
+    /// kept in emission order.
+    #[derive(Clone, Copy)]
+    enum ShortOp {
+        Pixels(u32, u32),
+        Strips(u32, u32),
+    }
+
+    #[derive(Default)]
+    struct ShortChunkBuf {
+        strips: StripStorage,
+        pixels: Vec<(u32, u8)>,
+        ops: Vec<ShortOp>,
+    }
+
     /// Recycled per-chunk output buffers. Chunks are painted and returned while workers
     /// generate later ones, so only a few small buffers (one per chunk in flight) are ever
     /// alive; keeping the cap small bounds footprint if a large path passes through.
     #[derive(Clone)]
     struct ScratchBins {
         fill_chunks: Arc<std::sync::Mutex<Vec<FillChunkBuf>>>,
+        short_chunks: Arc<std::sync::Mutex<Vec<ShortChunkBuf>>>,
         placements: Arc<std::sync::Mutex<Vec<Vec<(u8, u8, i32, i32)>>>>,
     }
 
@@ -1362,6 +1392,7 @@ mod sequential {
         fn default() -> Self {
             Self {
                 fill_chunks: Arc::new(std::sync::Mutex::new(Vec::new())),
+                short_chunks: Arc::new(std::sync::Mutex::new(Vec::new())),
                 placements: Arc::new(std::sync::Mutex::new(Vec::new())),
             }
         }
@@ -1395,6 +1426,36 @@ mod sequential {
                 chunk.pixels.clear();
             }
             let mut guard = self.fill_chunks.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.len() < Self::CHUNKS_CAP {
+                guard.push(chunk);
+            }
+        }
+
+        fn take_short_chunk(&self) -> ShortChunkBuf {
+            let mut guard = self.short_chunks.lock().unwrap_or_else(|p| p.into_inner());
+            guard.pop().unwrap_or_default()
+        }
+
+        fn put_short_chunk(&self, mut chunk: ShortChunkBuf) {
+            let strip_bytes = chunk.strips.strips.capacity()
+                * std::mem::size_of::<vello_common::strip::Strip>()
+                + chunk.strips.alphas.capacity();
+            if strip_bytes > Self::STRIPS_MAX_BYTES {
+                chunk.strips = StripStorage::default();
+            } else {
+                chunk.strips.clear();
+            }
+            if chunk.pixels.capacity() > Self::FILL_PIXELS_MAX_CAP {
+                chunk.pixels = Vec::new();
+            } else {
+                chunk.pixels.clear();
+            }
+            if chunk.ops.capacity() > Self::FILL_PIXELS_MAX_CAP {
+                chunk.ops = Vec::new();
+            } else {
+                chunk.ops.clear();
+            }
+            let mut guard = self.short_chunks.lock().unwrap_or_else(|p| p.into_inner());
             if guard.len() < Self::CHUNKS_CAP {
                 guard.push(chunk);
             }
@@ -1434,6 +1495,17 @@ mod sequential {
                         && chunk.ranges.capacity() <= RANGES_KEEP_CAP
                         && chunk.pixels.capacity() <= FILL_PIXELS_KEEP_CAP
                 });
+            self.short_chunks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|chunk| {
+                    chunk.strips.strips.capacity()
+                        * std::mem::size_of::<vello_common::strip::Strip>()
+                        + chunk.strips.alphas.capacity()
+                        <= STRIPS_KEEP_BYTES
+                        && chunk.pixels.capacity() <= FILL_PIXELS_KEEP_CAP
+                        && chunk.ops.capacity() <= FILL_PIXELS_KEEP_CAP
+                });
             self.placements
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -1460,41 +1532,150 @@ mod sequential {
         })
     }
 
-    #[inline(always)]
-    fn blend_pixel(px: &mut [u8; 4], color: Color, cr: u16, cg: u16, cb: u16, a: u8) {
-        if a == 255 {
-            *px = color;
-        } else if a != 0 {
-            let a = u16::from(a);
-            let inv = 255 - a;
-            px[0] = ((cr * a + u16::from(px[0]) * inv + 255) >> 8) as u8;
-            px[1] = ((cg * a + u16::from(px[1]) * inv + 255) >> 8) as u8;
-            px[2] = ((cb * a + u16::from(px[2]) * inv + 255) >> 8) as u8;
+    /// Eight fractional bits per channel for sequential compositing. Many tiny
+    /// same-colour source-over draws converge to the source colour instead of
+    /// stalling on 8-bit rounding.
+    struct Canvas {
+        w: usize,
+        h: usize,
+        data: Vec<[u16; 3]>,
+    }
+
+    impl Canvas {
+        fn new(w: usize, h: usize, paper: Color) -> Self {
+            let p = [
+                u16::from(paper[0]) << 8,
+                u16::from(paper[1]) << 8,
+                u16::from(paper[2]) << 8,
+            ];
+            Self { w, h, data: vec![p; w * h] }
         }
+
+        #[inline(always)]
+        fn set_index(&mut self, idx: usize, color: Color) {
+            self.data[idx] = [
+                u16::from(color[0]) << 8,
+                u16::from(color[1]) << 8,
+                u16::from(color[2]) << 8,
+            ];
+        }
+
+        #[inline(always)]
+        fn blend_index(&mut self, idx: usize, color: Color, a: u8) {
+            if a == 0 {
+                return;
+            }
+            let dst = &mut self.data[idx];
+            if a == 255 {
+                dst[0] = u16::from(color[0]) << 8;
+                dst[1] = u16::from(color[1]) << 8;
+                dst[2] = u16::from(color[2]) << 8;
+                return;
+            }
+            let a32 = u32::from(a);
+            let inv = 255 - a32;
+            for c in 0..3 {
+                let src = u32::from(color[c]) << 8;
+                dst[c] = ((u32::from(dst[c]) * inv + src * a32 + 127) / 255) as u16;
+            }
+        }
+
+        #[inline(always)]
+        fn blend(&mut self, x: usize, y: usize, color: Color, a: u8) {
+            if x < self.w && y < self.h {
+                let idx = y * self.w + x;
+                self.blend_index(idx, color, a);
+            }
+        }
+
+        fn into_pixmap(self) -> Pixmap {
+            let mut pix = Pixmap::new(self.w as u16, self.h as u16);
+            let out = pix.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
+            for (dst, src) in out.iter_mut().zip(&self.data) {
+                dst[0] = ((u32::from(src[0]) + 128) >> 8) as u8;
+                dst[1] = ((u32::from(src[1]) + 128) >> 8) as u8;
+                dst[2] = ((u32::from(src[2]) + 128) >> 8) as u8;
+                dst[3] = 255;
+            }
+            pix.set_may_have_transparency(false);
+            pix
+        }
+    }
+
+    #[inline(always)]
+    fn clip_integral(clip: Rect) -> bool {
+        clip.x0.fract() == 0.0
+            && clip.y0.fract() == 0.0
+            && clip.x1.fract() == 0.0
+            && clip.y1.fract() == 0.0
+    }
+
+    #[inline(always)]
+    fn clip_pixel_weight(x: usize, y: usize, clip: Rect) -> f32 {
+        let wx = (clip.x1.min((x + 1) as f64) - clip.x0.max(x as f64)).clamp(0.0, 1.0);
+        let wy = (clip.y1.min((y + 1) as f64) - clip.y0.max(y as f64)).clamp(0.0, 1.0);
+        (wx * wy) as f32
     }
 
     #[inline]
-    fn paint_fill_pixels(pixels: &mut Pixmap, fill_pixels: &[FillPx]) {
-        let dst = pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
-        for &FillPx { idx, color } in fill_pixels {
-            let a = color[3];
-            let p = &mut dst[idx as usize];
-            if a == 255 {
-                *p = color;
-            } else {
-                let a16 = u16::from(a);
-                let inv = 255 - a16;
-                p[0] = ((u16::from(color[0]) * a16 + u16::from(p[0]) * inv + 255) >> 8) as u8;
-                p[1] = ((u16::from(color[1]) * a16 + u16::from(p[1]) * inv + 255) >> 8) as u8;
-                p[2] = ((u16::from(color[2]) * a16 + u16::from(p[2]) * inv + 255) >> 8) as u8;
+    fn paint_fill_pixels(canvas: &mut Canvas, fill_pixels: &[FillPx], clip: Rect) {
+        if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+            return;
+        }
+        let w = canvas.w;
+        let integral = clip_integral(clip);
+        let cx0 = clip.x0.floor().max(0.0) as usize;
+        let cx1 = clip.x1.ceil().min(w as f64) as usize;
+        let cy0 = clip.y0.floor().max(0.0) as usize;
+        let cy1 = clip.y1.ceil().min(canvas.h as f64) as usize;
+        if integral && cx0 == 0 && cy0 == 0 && cx1 == w && cy1 == canvas.h {
+            let len = canvas.data.len();
+            for &FillPx { idx, color } in fill_pixels {
+                let idx = idx as usize;
+                if idx < len {
+                    canvas.blend_index(idx, color, color[3]);
+                }
             }
+            return;
+        }
+        for &FillPx { idx, color } in fill_pixels {
+            let idx = idx as usize;
+            if idx >= canvas.data.len() {
+                continue;
+            }
+            let x = idx % w;
+            let y = idx / w;
+            if x < cx0 || x >= cx1 || y < cy0 || y >= cy1 {
+                continue;
+            }
+            let a = color[3];
+            if a == 0 {
+                continue;
+            }
+            let a = if integral {
+                a
+            } else {
+                let a = (f32::from(a) * clip_pixel_weight(x, y, clip) + 0.5) as u8;
+                if a == 0 {
+                    continue;
+                }
+                a
+            };
+            canvas.blend_index(idx, color, a);
         }
     }
 
-    fn paint_strips_pixels(pixels: &mut Pixmap, strips: &[vello_common::strip::Strip], alphas: &[u8], color: Color) {
-        let (w, h) = (usize::from(pixels.width()), usize::from(pixels.height()));
-        let pixels = pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
-        let (cr, cg, cb) = (u16::from(color[0]), u16::from(color[1]), u16::from(color[2]));
+    fn paint_strips_pixels(canvas: &mut Canvas, strips: &[vello_common::strip::Strip], alphas: &[u8], color: Color, clip: Rect) {
+        let w = canvas.w;
+        let h = canvas.h;
+        if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+            return;
+        }
+        let integral = clip_integral(clip);
+        let cx0 = clip.x0.floor().max(0.0) as usize;
+        let cx1 = clip.x1.ceil().min(w as f64) as usize;
+        let cy0 = clip.y0.floor().max(0.0) as usize;
+        let cy1 = clip.y1.ceil().min(h as f64) as usize;
         for pair in strips.windows(2) {
             let (s, next) = (pair[0], pair[1]);
             let (x, y) = (usize::from(s.x), usize::from(s.y));
@@ -1508,40 +1689,91 @@ mod sequential {
             } else {
                 end
             };
-            let solid_end = right.min(end);
-            let alphas = &alphas[s.alpha_idx() as usize..];
-            let col_count = solid_end.saturating_sub(x);
-            let col_alphas = &alphas[..col_count * 4];
-            for (idx, ca) in col_alphas.chunks_exact(4).enumerate() {
-                let a4 = u32::from_ne_bytes([ca[0], ca[1], ca[2], ca[3]]);
-                if a4 == 0 {
-                    continue;
-                }
-                let col = x + idx;
-                if rows == 4 {
-                    for (r, &a) in ca.iter().enumerate() {
-                        if a != 0 {
-                            blend_pixel(&mut pixels[col + (y + r) * w], color, cr, cg, cb, a);
-                        }
-                    }
-                } else {
-                    for (r, &a) in ca[..rows].iter().enumerate() {
-                        if a != 0 {
-                            blend_pixel(&mut pixels[col + (y + r) * w], color, cr, cg, cb, a);
-                        }
-                    }
-                }
+            let r0 = cy0.max(y);
+            let r1 = cy1.min(y + rows);
+            if r0 >= r1 {
+                continue;
             }
-            if right > end {
-                for row in 0..rows {
-                    let start = (y + row) * w;
-                    pixels[start + end..start + right].fill(color);
+            let solid_end = right.min(end);
+            let alpha_base = s.alpha_idx() as usize;
+            if integral {
+                let col_lo = cx0.max(x);
+                let col_hi = cx1.min(solid_end);
+                if col_lo < col_hi {
+                    for col in col_lo..col_hi {
+                        let ca = &alphas[alpha_base + (col - x) * 4..][..4];
+                        for row in r0..r1 {
+                            let a = ca[row - y];
+                            if a != 0 {
+                                canvas.blend_index(row * w + col, color, a);
+                            }
+                        }
+                    }
+                }
+                if right > end {
+                    let gap_lo = cx0.max(end);
+                    let gap_hi = cx1.min(right);
+                    if gap_lo < gap_hi {
+                        for row in r0..r1 {
+                            let start = row * w;
+                            for col in gap_lo..gap_hi {
+                                canvas.set_index(start + col, color);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let alpha_lo = cx0.max(x);
+                let alpha_hi = cx1.min(solid_end);
+                if alpha_lo < alpha_hi {
+                    for col in alpha_lo..alpha_hi {
+                        let wx = (clip.x1.min((col + 1) as f64) - clip.x0.max(col as f64)).clamp(0.0, 1.0);
+                        if wx <= 0.0 {
+                            continue;
+                        }
+                        let ca = &alphas[alpha_base + (col - x) * 4..][..4];
+                        for row in r0..r1 {
+                            let a = ca[row - y];
+                            if a == 0 {
+                                continue;
+                            }
+                            let wy = (clip.y1.min((row + 1) as f64) - clip.y0.max(row as f64)).clamp(0.0, 1.0);
+                            let a = (f32::from(a) * wx as f32 * wy as f32 + 0.5) as u8;
+                            if a != 0 {
+                                canvas.blend_index(row * w + col, color, a);
+                            }
+                        }
+                    }
+                }
+                if right > end {
+                    let gap_lo = cx0.max(end);
+                    let gap_hi = cx1.min(right);
+                    if gap_lo < gap_hi {
+                        for row in r0..r1 {
+                            let wy = (clip.y1.min((row + 1) as f64) - clip.y0.max(row as f64)).clamp(0.0, 1.0);
+                            for col in gap_lo..gap_hi {
+                                let wx = (clip.x1.min((col + 1) as f64) - clip.x0.max(col as f64)).clamp(0.0, 1.0);
+                                let a = (255.0 * wx * wy + 0.5) as u8;
+                                if a != 0 {
+                                    canvas.blend_index(row * w + col, color, a);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    fn paint_strips_mask(mask: &mut [u8], w: usize, h: usize, strips: &[vello_common::strip::Strip], alphas: &[u8]) {
+    fn paint_strips_mask(mask: &mut [u8], w: usize, h: usize, strips: &[vello_common::strip::Strip], alphas: &[u8], clip: Rect) {
+        if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+            return;
+        }
+        let integral = clip_integral(clip);
+        let cx0 = clip.x0.floor().max(0.0) as usize;
+        let cx1 = clip.x1.ceil().min(w as f64) as usize;
+        let cy0 = clip.y0.floor().max(0.0) as usize;
+        let cy1 = clip.y1.ceil().min(h as f64) as usize;
         for pair in strips.windows(2) {
             let (s, next) = (pair[0], pair[1]);
             let (x, y) = (usize::from(s.x), usize::from(s.y));
@@ -1549,24 +1781,51 @@ mod sequential {
                 continue;
             }
             let end = (x + usize::from(s.width_to(&next))).min(w);
-            let alphas = &alphas[s.alpha_idx() as usize..];
-            for row in 0..4.min(h - y) {
-                let start = (y + row) * w;
-                let right = if next.fill_gap() && next.y == s.y {
-                    usize::from(next.x).min(w)
-                } else {
-                    end
-                };
-                for col in x..right {
-                    let a = if col >= end { 255 } else { alphas[4 * (col - x) + row] };
-                    let i = start + col;
-                    mask[i] = mask[i].saturating_add(a);
+            let rows = 4.min(h - y);
+            let right = if next.fill_gap() && next.y == s.y {
+                usize::from(next.x).min(w)
+            } else {
+                end
+            };
+            let r0 = cy0.max(y);
+            let r1 = cy1.min(y + rows);
+            if r0 >= r1 {
+                continue;
+            }
+            let col_lo = cx0.max(x);
+            let col_hi = cx1.min(right);
+            if col_lo >= col_hi {
+                continue;
+            }
+            let alpha_base = s.alpha_idx() as usize;
+            for row in r0..r1 {
+                let start = row * w;
+                for col in col_lo..col_hi {
+                    let a = if col >= end {
+                        255
+                    } else {
+                        alphas[alpha_base + 4 * (col - x) + row - y]
+                    };
+                    let a = if integral {
+                        a
+                    } else {
+                        (f32::from(a) * clip_pixel_weight(col, row, clip) + 0.5) as u8
+                    };
+                    if a != 0 {
+                        let i = start + col;
+                        mask[i] = mask[i].saturating_add(a);
+                    }
                 }
             }
         }
     }
 
     impl Surface<'_, '_> {
+        /// Send the batched fills to the pool, painting any batches already drawn.
+        fn effective_clip(&self) -> Rect {
+            self.clip.unwrap_or(self.target)
+        }
+
         /// Send the batched fills to the pool, painting any batches already drawn.
         fn submit_fills(&mut self) {
             // One batch a worker: a worker's generator is as large as its largest path.
@@ -1577,7 +1836,7 @@ mod sequential {
                     self.paint(done);
                 }
             }
-            let (w, h) = (self.pixels.width(), self.pixels.height());
+            let (w, h) = (self.canvas.w as u16, self.canvas.h as u16);
             let level = self.r.ctx.render_settings().level;
             let fills = std::mem::take(&mut self.fills);
             let bins = self.bins.clone();
@@ -1617,8 +1876,9 @@ mod sequential {
         }
 
         fn paint(&mut self, (chunk, mut fills): Painted) {
+            let clip = self.effective_clip();
             for &(_, from, to, color) in &chunk.ranges {
-                paint_strips_pixels(&mut self.pixels, &chunk.strips.strips[from..to], &chunk.strips.alphas, color);
+                paint_strips_pixels(&mut self.canvas, &chunk.strips.strips[from..to], &chunk.strips.alphas, color, clip);
             }
             self.bins.put_fill_chunk(chunk);
             if self.fills.items.is_empty() {
@@ -1643,6 +1903,7 @@ mod sequential {
         /// Add finished lane coverage to the stroke mask, or wait for all of it. Coverage is
         /// added saturating, which for coverages (never negative) is the same in any order.
         fn gather(&mut self, wait: bool) {
+            let clip = self.effective_clip();
             while let Some(front) = self.coverage.first() {
                 let done = if wait {
                     front.recv().ok()
@@ -1657,22 +1918,23 @@ mod sequential {
                 let Some(chunk) = done else { continue };
                 if self.mask.is_empty() {
                     self.settle();
-                    paint_strips_pixels(&mut self.pixels, &chunk.strips.strips, &chunk.strips.alphas, [0; 4]);
+                    paint_strips_pixels(&mut self.canvas, &chunk.strips.strips, &chunk.strips.alphas, [0; 4], clip);
                 } else {
-                    let (w, h) = (usize::from(self.pixels.width()), usize::from(self.pixels.height()));
-                    paint_strips_mask(&mut self.mask, w, h, &chunk.strips.strips, &chunk.strips.alphas);
+                    let (w, h) = (self.canvas.w, self.canvas.h);
+                    paint_strips_mask(&mut self.mask, w, h, &chunk.strips.strips, &chunk.strips.alphas, clip);
                 }
                 self.bins.put_fill_chunk(chunk);
             }
         }
 
         fn apply(&mut self, color: Color) {
+            let clip = self.effective_clip();
             if self.mask.is_empty() {
                 self.settle();
-                paint_strips_pixels(&mut self.pixels, &self.strips.strips, &self.strips.alphas, color);
+                paint_strips_pixels(&mut self.canvas, &self.strips.strips, &self.strips.alphas, color, clip);
             } else {
-                let (w, h) = (usize::from(self.pixels.width()), usize::from(self.pixels.height()));
-                paint_strips_mask(&mut self.mask, w, h, &self.strips.strips, &self.strips.alphas);
+                let (w, h) = (self.canvas.w, self.canvas.h);
+                paint_strips_mask(&mut self.mask, w, h, &self.strips.strips, &self.strips.alphas, clip);
             }
         }
 
@@ -1688,14 +1950,15 @@ mod sequential {
             let Some(color) = solid(props) else {
                 return false;
             };
+            let clip = self.effective_clip();
+            if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+                return true;
+            }
             self.strips.clear();
             match mode {
                 DrawMode::Fill(rule) => {
-                    if self.clip.is_some() {
-                        return false;
-                    }
                     let b = t.transform_rect_bbox(path.control_box());
-                    if !b.overlaps(self.target) {
+                    if !b.overlaps(clip) {
                         return true;
                     }
                     if b.width() > 4. || b.height() > 4. {
@@ -1714,30 +1977,53 @@ mod sequential {
                         .generate_filled_path(path.iter(), convert_fill_rule(*rule), t, None, &mut self.strips, None);
                 }
                 DrawMode::Stroke(s) => {
-                    if let [PathEl::MoveTo(p), PathEl::LineTo(q)] = path.elements()
-                        && p == q
-                        && s.dash_array.is_empty()
-                        && self.mask.is_empty()
-                    {
-                        if s.line_cap != kurbo::Cap::Round {
-                            return true;
-                        }
-                        if !round_point(t, s) {
+                    match stroke_geometry(path) {
+                        StrokeGeometry::Empty => return true,
+                        StrokeGeometry::Degenerate(points) => {
+                            if s.line_cap != kurbo::Cap::Round {
+                                return true;
+                            }
+                            if points.len() == 1 && self.mask.is_empty() {
+                                let Some(r) = round_radius(t, s) else {
+                                    return false;
+                                };
+                                if let Some(dot) = Dot::new(t * points[0], clip, r) {
+                                    self.settle();
+                                    dot.paint(&mut self.canvas, color);
+                                }
+                                return true;
+                            }
                             return false;
                         }
-                        if let Some(dot) = Dot::new(t * *p, self.clip.unwrap_or(self.target)) {
-                            self.settle();
-                            dot.paint(&mut self.pixels, color);
-                        }
-                        return true;
+                        StrokeGeometry::Mixed => return false,
+                        StrokeGeometry::Regular => {}
                     }
-                    if self.clip.is_some() {
-                        return false;
+                    if s.dash_array.is_empty()
+                        && let [PathEl::MoveTo(a), PathEl::LineTo(b)] = path.elements()
+                        && let Some(r) = analytic_stroke_radius(t, s)
+                    {
+                        let pa = t * *a;
+                        let pb = t * *b;
+                        let len = (pb.x - pa.x).hypot(pb.y - pa.y);
+                        if len.is_finite() && len > 0.0 && len + 2.0 * r <= 1.0 + 1e-12 {
+                            let mut px = std::mem::take(&mut self.short_pixels);
+                            px.clear();
+                            tiny_segment_pixels(pa, pb, r, s.line_cap, clip, self.canvas.w, self.canvas.h, &mut px);
+                            self.gather(true);
+                            self.settle();
+                            for &(idx, alpha) in &px {
+                                if alpha != 0 {
+                                    self.canvas.blend_index(idx as usize, color, alpha);
+                                }
+                            }
+                            self.short_pixels = px;
+                            return true;
+                        }
                     }
                     let stroke = self.r.stroke_spec(s, false).stroke(&t);
                     let extent = stroke.width * 0.5 * stroke.miter_limit.max(2.);
                     let bounds = t.transform_rect_bbox(path.control_box().inflate(extent, extent));
-                    if !bounds.overlaps(self.target) {
+                    if !bounds.overlaps(clip) {
                         return true;
                     }
                     if !s.dash_array.is_empty() && (stroke.dash_pattern.is_empty() || super::path::many_dashes(path, &stroke)) {
@@ -1746,8 +2032,22 @@ mod sequential {
                     if self.mask.is_empty() {
                         guard.account(super::path::stroke_units(path, s, bounds, self.target, size_of_val(path.elements()) / 4) + 1, 0);
                     }
-                    self.generator
-                        .generate_stroked_path(path.iter(), &stroke, t, None, &mut self.strips, None);
+                    if !generate_stroked_bevel(
+                        &mut self.generator,
+                        path.elements(),
+                        &stroke,
+                        t,
+                        &mut self.strips,
+                    ) {
+                        self.generator.generate_stroked_path(
+                            path.iter(),
+                            &stroke,
+                            t,
+                            None,
+                            &mut self.strips,
+                            None,
+                        );
+                    }
                 }
                 _ => return false,
             }
@@ -1755,10 +2055,509 @@ mod sequential {
             true
         }
     }
-    fn round_point(t: Affine, s: &StrokeProps) -> bool {
-        let [a, b, c, d, ..] = t.as_coeffs();
-        b == 0. && c == 0. && a.is_finite() && a != 0. && a.abs() == d.abs() && f64::from(s.line_width) * a.abs() <= 1.
+    pub(super) enum StrokeGeometry {
+        Empty,
+        Degenerate(Vec<Point>),
+        Mixed,
+        Regular,
     }
+
+    fn subpath_all_at_start(sub: &[PathEl]) -> bool {
+        let Some(PathEl::MoveTo(start)) = sub.first().copied() else {
+            return false;
+        };
+        let mut has_draw = false;
+        for el in sub.iter().skip(1) {
+            match *el {
+                PathEl::MoveTo(_) => return false,
+                PathEl::ClosePath => has_draw = true,
+                PathEl::LineTo(p) => {
+                    has_draw = true;
+                    if p != start {
+                        return false;
+                    }
+                }
+                PathEl::QuadTo(c, p) => {
+                    has_draw = true;
+                    if c != start || p != start {
+                        return false;
+                    }
+                }
+                PathEl::CurveTo(c1, c2, p) => {
+                    has_draw = true;
+                    if c1 != start || c2 != start || p != start {
+                        return false;
+                    }
+                }
+            }
+        }
+        has_draw
+    }
+
+    pub(super) fn stroke_geometry(path: &BezPath) -> StrokeGeometry {
+        let elements = path.elements();
+        if elements.is_empty() {
+            return StrokeGeometry::Empty;
+        }
+        let mut degenerate = Vec::new();
+        let mut regular = false;
+        let mut i = 0;
+        while i < elements.len() {
+            if !matches!(elements[i], PathEl::MoveTo(_)) {
+                regular = true;
+                i += 1;
+                continue;
+            }
+            let mut end = i + 1;
+            while end < elements.len() && !matches!(elements[end], PathEl::MoveTo(_)) {
+                end += 1;
+            }
+            let sub = &elements[i..end];
+            if subpath_all_at_start(sub) {
+                if let Some(PathEl::MoveTo(p)) = sub.first() {
+                    degenerate.push(*p);
+                }
+            } else if sub.len() > 1 {
+                regular = true;
+            }
+            i = end;
+        }
+        match (regular, degenerate.is_empty()) {
+            (true, true) => StrokeGeometry::Regular,
+            (true, false) => StrokeGeometry::Mixed,
+            (false, true) => StrokeGeometry::Empty,
+            (false, false) => StrokeGeometry::Degenerate(degenerate),
+        }
+    }
+
+    fn similarity_scale(t: Affine) -> Option<f64> {
+        let [a, b, c, d, ..] = t.as_coeffs();
+        if !(a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()) {
+            return None;
+        }
+        let sx = a.hypot(b);
+        let sy = c.hypot(d);
+        if !(sx.is_finite() && sy.is_finite()) || sx == 0.0 || sy == 0.0 {
+            return None;
+        }
+        let scale = sx.max(sy);
+        if (sx - sy).abs() > 1e-9 * scale {
+            return None;
+        }
+        let dot = a * c + b * d;
+        if dot.abs() > 1e-9 * sx * sy {
+            return None;
+        }
+        Some(sx)
+    }
+
+    pub(super) fn analytic_stroke_radius(t: Affine, s: &StrokeProps) -> Option<f64> {
+        let scale = similarity_scale(t)?;
+        let w = s.line_width;
+        if !w.is_finite() {
+            return None;
+        }
+        let r = if w > 0.0 { 0.5 * f64::from(w) * scale } else { 0.5 };
+        (r.is_finite() && r > 0.0 && r <= 0.5).then_some(r)
+    }
+
+    fn round_radius(t: Affine, s: &StrokeProps) -> Option<f64> {
+        analytic_stroke_radius(t, s)
+    }
+
+    const MAX_POLY: usize = 12;
+
+    fn poly_area(poly: &[Point]) -> f64 {
+        if poly.len() < 3 {
+            return 0.0;
+        }
+        let mut sum = 0.0;
+        let mut prev = poly[poly.len() - 1];
+        for &cur in poly {
+            sum += prev.x * cur.y - prev.y * cur.x;
+            prev = cur;
+        }
+        0.5 * sum
+    }
+
+    fn clip_poly_halfplane(src: &[Point], nx: f64, ny: f64, c: f64, out: &mut [Point; MAX_POLY]) -> usize {
+        if src.is_empty() {
+            return 0;
+        }
+        let mut n = 0usize;
+        let mut prev = src[src.len() - 1];
+        let mut fp = nx * prev.x + ny * prev.y - c;
+        for &cur in src {
+            let fc = nx * cur.x + ny * cur.y - c;
+            let in_prev = fp <= 0.0;
+            let in_cur = fc <= 0.0;
+            if in_prev != in_cur {
+                let denom = fp - fc;
+                let t = if denom != 0.0 { fp / denom } else { 0.0 };
+                if n < MAX_POLY {
+                    out[n] = Point::new(prev.x + (cur.x - prev.x) * t, prev.y + (cur.y - prev.y) * t);
+                    n += 1;
+                }
+            }
+            if in_cur && n < MAX_POLY {
+                out[n] = cur;
+                n += 1;
+            }
+            prev = cur;
+            fp = fc;
+        }
+        n
+    }
+
+    fn clip_polygon_rect(poly: &[Point], clip: Rect) -> ([Point; MAX_POLY], usize) {
+        let mut a = [Point::ZERO; MAX_POLY];
+        let mut b = [Point::ZERO; MAX_POLY];
+        let n0 = poly.len().min(MAX_POLY);
+        a[..n0].copy_from_slice(&poly[..n0]);
+        let mut n = n0;
+        for (nx, ny, c) in [
+            (1.0, 0.0, clip.x1),
+            (-1.0, 0.0, -clip.x0),
+            (0.0, 1.0, clip.y1),
+            (0.0, -1.0, -clip.y0),
+        ] {
+            if n == 0 {
+                break;
+            }
+            let m = clip_poly_halfplane(&a[..n], nx, ny, c, &mut b);
+            n = m;
+            if n > 0 {
+                a[..n].copy_from_slice(&b[..n]);
+            }
+        }
+        (a, n)
+    }
+
+    fn disk_triangle_area(a: Point, b: Point, r: f64) -> f64 {
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dd = dx * dx + dy * dy;
+        if dd == 0.0 {
+            return 0.0;
+        }
+        let bq = 2.0 * (a.x * dx + a.y * dy);
+        let cq = a.x * a.x + a.y * a.y - r * r;
+        let disc = bq * bq - 4.0 * dd * cq;
+        let mut ts = [0.0f64; 2];
+        let mut nt = 0usize;
+        if disc > 0.0 {
+            let root = disc.sqrt();
+            let inv = 1.0 / (2.0 * dd);
+            let t1 = (-bq - root) * inv;
+            let t2 = (-bq + root) * inv;
+            if t1 > 0.0 && t1 < 1.0 {
+                ts[nt] = t1;
+                nt += 1;
+            }
+            if t2 > 0.0 && t2 < 1.0 && nt < 2 {
+                ts[nt] = t2;
+                nt += 1;
+            }
+            if nt == 2 && ts[0] > ts[1] {
+                ts.swap(0, 1);
+            }
+        }
+        let r2 = r * r;
+        let mut area = 0.0;
+        let mut t0 = 0.0;
+        for i in 0..=nt {
+            let t1 = if i < nt { ts[i] } else { 1.0 };
+            let p0 = Point::new(a.x + dx * t0, a.y + dy * t0);
+            let p1 = Point::new(a.x + dx * t1, a.y + dy * t1);
+            let tm = 0.5 * (t0 + t1);
+            let mx = a.x + dx * tm;
+            let my = a.y + dy * tm;
+            if mx * mx + my * my <= r2 {
+                area += 0.5 * (p0.x * p1.y - p0.y * p1.x);
+            } else {
+                area += 0.5 * r2 * (p0.x * p1.y - p0.y * p1.x).atan2(p0.x * p1.x + p0.y * p1.y);
+            }
+            t0 = t1;
+        }
+        area
+    }
+
+    fn disk_polygon_area(poly: &[Point], center: Point, r: f64) -> f64 {
+        if poly.len() < 3 {
+            return 0.0;
+        }
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for &p in poly {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+        if max_x < center.x - r
+            || min_x > center.x + r
+            || max_y < center.y - r
+            || min_y > center.y + r
+        {
+            return 0.0;
+        }
+        let r2 = r * r;
+        let mut all_in = true;
+        for &p in poly {
+            let px = p.x - center.x;
+            let py = p.y - center.y;
+            if px * px + py * py > r2 {
+                all_in = false;
+                break;
+            }
+        }
+        if all_in {
+            return poly_area(poly).abs();
+        }
+        let mut sum = 0.0;
+        let mut prev = poly[poly.len() - 1];
+        for &cur in poly {
+            let a = Point::new(prev.x - center.x, prev.y - center.y);
+            let b = Point::new(cur.x - center.x, cur.y - center.y);
+            sum += disk_triangle_area(a, b, r);
+            prev = cur;
+        }
+        sum.abs()
+    }
+
+    fn capsule_pixel_area(a: Point, b: Point, r: f64, u: Point, n: Point, rect: Rect) -> f64 {
+        let rx = n.x * r;
+        let ry = n.y * r;
+        let quad = [
+            Point::new(a.x - rx, a.y - ry),
+            Point::new(a.x + rx, a.y + ry),
+            Point::new(b.x + rx, b.y + ry),
+            Point::new(b.x - rx, b.y - ry),
+        ];
+        let mut area = 0.0;
+        let (clipped, cn) = clip_polygon_rect(&quad, rect);
+        if cn >= 3 {
+            area += poly_area(&clipped[..cn]).abs();
+        }
+        let rect_poly = [
+            Point::new(rect.x0, rect.y0),
+            Point::new(rect.x1, rect.y0),
+            Point::new(rect.x1, rect.y1),
+            Point::new(rect.x0, rect.y1),
+        ];
+        let mut half = [Point::ZERO; MAX_POLY];
+        let ca = u.x * a.x + u.y * a.y;
+        let na = clip_poly_halfplane(&rect_poly, u.x, u.y, ca, &mut half);
+        if na >= 3 {
+            area += disk_polygon_area(&half[..na], a, r);
+        }
+        let cb = u.x * b.x + u.y * b.y;
+        let nb = clip_poly_halfplane(&rect_poly, -u.x, -u.y, -cb, &mut half);
+        if nb >= 3 {
+            area += disk_polygon_area(&half[..nb], b, r);
+        }
+        area.max(0.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tiny_segment_pixels(
+        a: Point,
+        b: Point,
+        r: f64,
+        cap: kurbo::Cap,
+        clip: Rect,
+        w: usize,
+        h: usize,
+        out: &mut Vec<(u32, u8)>,
+    ) {
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len = dx.hypot(dy);
+        if !len.is_finite()
+            || !a.x.is_finite()
+            || !a.y.is_finite()
+            || !b.x.is_finite()
+            || !b.y.is_finite()
+        {
+            return;
+        }
+        let (ux, uy, nx, ny) = if len > 0.0 {
+            let ux = dx / len;
+            let uy = dy / len;
+            (ux, uy, -uy, ux)
+        } else {
+            (1.0, 0.0, 0.0, 1.0)
+        };
+        let n = Point::new(nx, ny);
+        let nu = Point::new(nx * r, ny * r);
+        let quad = match cap {
+            kurbo::Cap::Round => None,
+            kurbo::Cap::Butt => Some([
+                Point::new(a.x - nu.x, a.y - nu.y),
+                Point::new(b.x - nu.x, b.y - nu.y),
+                Point::new(b.x + nu.x, b.y + nu.y),
+                Point::new(a.x + nu.x, a.y + nu.y),
+            ]),
+            kurbo::Cap::Square => {
+                let uu = Point::new(ux * r, uy * r);
+                let a0 = Point::new(a.x - uu.x, a.y - uu.y);
+                let b0 = Point::new(b.x + uu.x, b.y + uu.y);
+                Some([
+                    Point::new(a0.x - nu.x, a0.y - nu.y),
+                    Point::new(b0.x - nu.x, b0.y - nu.y),
+                    Point::new(b0.x + nu.x, b0.y + nu.y),
+                    Point::new(a0.x + nu.x, a0.y + nu.y),
+                ])
+            }
+        };
+        let bbox = if let Some(q) = &quad {
+            Rect::new(
+                q.iter().map(|p| p.x).fold(f64::INFINITY, f64::min),
+                q.iter().map(|p| p.y).fold(f64::INFINITY, f64::min),
+                q.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
+                q.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max),
+            )
+        } else {
+            Rect::new(
+                a.x.min(b.x) - r,
+                a.y.min(b.y) - r,
+                a.x.max(b.x) + r,
+                a.y.max(b.y) + r,
+            )
+        };
+        if !(bbox.x0.is_finite() && bbox.y0.is_finite() && bbox.x1.is_finite() && bbox.y1.is_finite()) {
+            return;
+        }
+        let ix0 = bbox.x0.floor() as i64;
+        let ix1 = bbox.x1.ceil() as i64 - 1;
+        let iy0 = bbox.y0.floor() as i64;
+        let iy1 = bbox.y1.ceil() as i64 - 1;
+        if ix1 < ix0 || iy1 < iy0 {
+            return;
+        }
+        if ix0 == ix1 && iy0 == iy1 {
+            if ix0 < 0 || iy0 < 0 || ix0 >= w as i64 || iy0 >= h as i64 {
+                return;
+            }
+            let weight = clip_pixel_weight(ix0 as usize, iy0 as usize, clip);
+            if weight <= 0.0 {
+                return;
+            }
+            let area = match cap {
+                kurbo::Cap::Round => std::f64::consts::PI * r * r + 2.0 * r * len,
+                kurbo::Cap::Butt => 2.0 * r * len,
+                kurbo::Cap::Square => 2.0 * r * (len + 2.0 * r),
+            };
+            let alpha = ((area.clamp(0.0, 1.0) * f64::from(weight) * 255.0) + 0.5) as u8;
+            if alpha != 0 {
+                out.push(((iy0 as usize * w + ix0 as usize) as u32, alpha));
+            }
+            return;
+        }
+        let u = Point::new(ux, uy);
+        for iy in iy0..=iy1 {
+            if iy < 0 || iy >= h as i64 {
+                continue;
+            }
+            for ix in ix0..=ix1 {
+                if ix < 0 || ix >= w as i64 {
+                    continue;
+                }
+                let weight = clip_pixel_weight(ix as usize, iy as usize, clip);
+                if weight <= 0.0 {
+                    continue;
+                }
+                let rect = Rect::new(ix as f64, iy as f64, ix as f64 + 1.0, iy as f64 + 1.0);
+                let area = match (cap, &quad) {
+                    (kurbo::Cap::Round, _) => capsule_pixel_area(a, b, r, u, n, rect),
+                    (_, Some(q)) => {
+                        let (clipped, cn) = clip_polygon_rect(q, rect);
+                        if cn >= 3 {
+                            poly_area(&clipped[..cn]).abs()
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => 0.0,
+                };
+                let alpha = ((area.clamp(0.0, 1.0) * f64::from(weight) * 255.0) + 0.5) as u8;
+                if alpha != 0 {
+                    out.push(((iy as usize * w + ix as usize) as u32, alpha));
+                }
+            }
+        }
+    }
+
+    /// Coverage of a round dot of device radius r clipped to an axis-aligned
+    /// rectangle, as a pixel origin and four alphas in pixel order.
+    pub(super) fn dot_alpha(p: Point, clip: Rect, r: f64) -> Option<(i32, i32, [u8; 4])> {
+        if !(r.is_finite() && r > 0.0 && r <= 0.5) {
+            return None;
+        }
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return None;
+        }
+        if p.x + r <= clip.x0
+            || p.x - r >= clip.x1
+            || p.y + r <= clip.y0
+            || p.y - r >= clip.y1
+        {
+            return None;
+        }
+        let (x, y) = ((p.x - 0.5).floor(), (p.y - 0.5).floor());
+        let (dx, dy) = (x + 1. - p.x, y + 1. - p.y);
+        let (a, b) = (dx.abs(), dy.abs());
+        let r2 = r * r;
+        let pi_r2 = std::f64::consts::PI * r2;
+        let cap = |d: f64| -> f64 {
+            if d >= r {
+                return 0.0;
+            }
+            let q = (d / r).clamp(-1.0, 1.0);
+            r2 * q.acos() - d * (r2 - d * d).max(0.0).sqrt()
+        };
+        let ca = cap(a);
+        let cb = cap(b);
+        let corner = if a * a + b * b >= r2 {
+            0.0
+        } else {
+            0.5 * (ca + cb) + a * b - 0.25 * pi_r2
+        };
+        let flip = usize::from(dx < 0.) + 2 * usize::from(dy < 0.);
+        let mut alpha = [0u8; 4];
+        let inside = clip.contains_rect(Rect::new(x, y, x + 2., y + 2.));
+        for (i, area) in [
+            pi_r2 - ca - cb + corner,
+            ca - corner,
+            cb - corner,
+            corner,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if area <= 0.0 {
+                continue;
+            }
+            let j = i ^ flip;
+            let coverage = if inside {
+                area
+            } else {
+                let px = x + (j & 1) as f64;
+                let py = y + (j >> 1) as f64;
+                let w = ((px + 1.).min(clip.x1) - px.max(clip.x0)).clamp(0., 1.);
+                let h = ((py + 1.).min(clip.y1) - py.max(clip.y0)).clamp(0., 1.);
+                w * h * area
+            };
+            alpha[j] = (coverage.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+        if alpha.iter().all(|&a| a == 0) {
+            return None;
+        }
+        Some((x as i32, y as i32, alpha))
+    }
+
     // The four coverages of a round cap, stored in pixel order so that
     // workers can integrate in parallel but composition stays in PDF order.
     struct Dot {
@@ -1767,50 +2566,20 @@ mod sequential {
         alpha: [u8; 4],
     }
     impl Dot {
-        fn new(p: Point, clip: Rect) -> Option<Self> {
-            if !clip.inflate(0.5, 0.5).contains(p) {
-                return None;
-            }
-            let (x, y) = ((p.x - 0.5).floor(), (p.y - 0.5).floor());
-            let (dx, dy) = (x + 1. - p.x, y + 1. - p.y);
-            let (ax, ay) = (segment(dx.abs()), segment(dy.abs()));
-            let corner = if dx * dx + dy * dy >= 0.25 {
-                0.
-            } else {
-                (ax + ay) * 0.5 + dx.abs() * dy.abs() - std::f64::consts::PI / 16.
-            };
-            let flip = usize::from(dx < 0.) + 2 * usize::from(dy < 0.);
-            let mut alpha = [0; 4];
-            let inside = clip.contains_rect(Rect::new(x, y, x + 2., y + 2.));
-            for (i, area) in [std::f64::consts::PI / 4. - ax - ay + corner, ax - corner, ay - corner, corner]
-                .into_iter()
-                .enumerate()
-            {
-                let j = i ^ flip;
-                let coverage = if inside {
-                    area
-                } else {
-                    let x = x + (j & 1) as f64;
-                    let y = y + (j >> 1) as f64;
-                    Rect::new(x, y, x + 1., y + 1.).intersect(clip).area() * area
-                };
-                alpha[j] = (coverage * 255.).round() as u8;
-            }
-            Some(Self {
-                x: x as i32,
-                y: y as i32,
-                alpha,
-            })
+        fn new(p: Point, clip: Rect, r: f64) -> Option<Self> {
+            let (x, y, alpha) = dot_alpha(p, clip, r)?;
+            Some(Self { x, y, alpha })
         }
         #[inline]
-        fn paint(self, pixels: &mut Pixmap, color: Color) {
-            let (w, h) = (usize::from(pixels.width()), usize::from(pixels.height()));
-            let pixels = pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
+        fn paint(self, canvas: &mut Canvas, color: Color) {
             for (j, a) in self.alpha.into_iter().enumerate() {
-                let x = (self.x + (j & 1) as i32) as usize;
-                let y = (self.y + (j >> 1) as i32) as usize;
-                if a != 0 && x < w && y < h {
-                    over(&mut pixels[y * w + x], color, a);
+                if a == 0 {
+                    continue;
+                }
+                let x = self.x + (j & 1) as i32;
+                let y = self.y + (j >> 1) as i32;
+                if x >= 0 && y >= 0 {
+                    canvas.blend(x as usize, y as usize, color, a);
                 }
             }
         }
@@ -2320,21 +3089,243 @@ mod sequential {
         }
     }
 
+    struct ShortSegmentResult {
+        consumed: usize,
+        chunk_len: usize,
+        count: usize,
+        last_start: Point,
+        last_end: Point,
+        stream_samples: u64,
+        account_units: u64,
+        buf: ShortChunkBuf,
+    }
+
+    struct ShortJob {
+        bytes: Arc<Vec<u8>>,
+        t: Affine,
+        stroke: kurbo::Stroke,
+        cap: kurbo::Cap,
+        analytic_r: Option<f64>,
+        clip: Rect,
+        w: usize,
+        h: usize,
+        budget: u64,
+        samples_carry: u64,
+        cancel: Option<crate::render::CancelToken>,
+        bins: ScratchBins,
+    }
+
+    impl ShortJob {
+        fn run(self, scratch: &mut ScratchView<'_>) -> ShortSegmentResult {
+            let ShortJob {
+                bytes,
+                t,
+                stroke,
+                cap,
+                analytic_r,
+                clip,
+                w,
+                h,
+                budget,
+                samples_carry,
+                cancel,
+                bins,
+            } = self;
+            let generator = &mut *scratch.generator;
+            let strips = &mut *scratch.strips;
+            let mut chunk = bins.take_short_chunk();
+            *strips = std::mem::take(&mut chunk.strips);
+            strips.clear();
+            strips.set_generation_mode(GenerationMode::Append);
+            let mut pixels = std::mem::take(&mut chunk.pixels);
+            pixels.clear();
+            let mut ops = std::mem::take(&mut chunk.ops);
+            ops.clear();
+            let mut stream_samples = 0u64;
+            let mut account_units = 0u64;
+            let clip_empty = clip.x1 <= clip.x0 || clip.y1 <= clip.y0;
+            let extent = stroke.width
+                * 0.5
+                * if stroke.join == kurbo::Join::Miter {
+                    stroke.miter_limit.max(2.)
+                } else {
+                    2.
+                };
+            let mut iter = TypedIter::new(bytes.as_slice());
+            let (count, last) = iter.stroke_segments(|x0, y0, x1, y1| {
+                if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    return false;
+                }
+                let a = Point::new(x0, y0);
+                let b = Point::new(x1, y1);
+                let pa = t * a;
+                let pb = t * b;
+                let tiny = analytic_r.and_then(|r| {
+                    let len = (pb.x - pa.x).hypot(pb.y - pa.y);
+                    (len.is_finite() && len + 2.0 * r <= 1.0 + 1e-12).then_some(r)
+                });
+                let bbox = if clip_empty {
+                    Rect::ZERO
+                } else if let Some(r) = tiny {
+                    Rect::new(
+                        pa.x.min(pb.x) - r,
+                        pa.y.min(pb.y) - r,
+                        pa.x.max(pb.x) + r,
+                        pa.y.max(pb.y) + r,
+                    )
+                } else {
+                    Rect::new(
+                        pa.x.min(pb.x) - extent,
+                        pa.y.min(pb.y) - extent,
+                        pa.x.max(pb.x) + extent,
+                        pa.y.max(pb.y) + extent,
+                    )
+                };
+                let clipped = if clip_empty || !bbox.overlaps(clip) {
+                    0
+                } else {
+                    clipped_area(bbox, Rect::new(0., 0., w as f64, h as f64)) as u64
+                };
+                let samples = (2 * size_of::<PathEl>() / 4 + 1) as u64 + clipped;
+                let units = if !clip_empty && (bbox.width() > 4. || bbox.height() > 4.) {
+                    2
+                } else {
+                    0
+                };
+                if account_units
+                    .saturating_add(units)
+                    .saturating_add((samples_carry + stream_samples + samples) / 256)
+                    > budget
+                    || strips.alphas.len() >= 16 * 1024 * 1024
+                {
+                    return false;
+                }
+                stream_samples += samples;
+                account_units += units;
+                if clip_empty {
+                    return true;
+                }
+                if let Some(r) = tiny {
+                    let from = pixels.len();
+                    tiny_segment_pixels(pa, pb, r, cap, clip, w, h, &mut pixels);
+                    let to = pixels.len();
+                    if to > from {
+                        ops.push(ShortOp::Pixels(from as u32, to as u32));
+                    }
+                } else {
+                    let from = strips.strips.len();
+                    generator.generate_stroked_path(
+                        [PathEl::MoveTo(a), PathEl::LineTo(b)],
+                        &stroke,
+                        t,
+                        None,
+                        strips,
+                        None,
+                    );
+                    let to = strips.strips.len();
+                    if to > from {
+                        ops.push(ShortOp::Strips(from as u32, to as u32));
+                    }
+                }
+                true
+            });
+            let consumed = iter.offset();
+            strips.set_generation_mode(GenerationMode::Replace);
+            chunk.strips = std::mem::take(strips);
+            chunk.pixels = pixels;
+            chunk.ops = ops;
+            let (last_start, last_end) = last
+                .map(|(s, e)| (Point::new(s.0, s.1), Point::new(e.0, e.1)))
+                .unwrap_or((Point::ZERO, Point::ZERO));
+            ShortSegmentResult {
+                consumed,
+                chunk_len: bytes.len(),
+                count,
+                last_start,
+                last_end,
+                stream_samples,
+                account_units,
+                buf: chunk,
+            }
+        }
+    }
+
+    fn paint_short_ops(canvas: &mut Canvas, buf: &ShortChunkBuf, color: Color, clip: Rect) {
+        for &op in &buf.ops {
+            match op {
+                ShortOp::Pixels(from, to) => {
+                    for &(idx, a) in &buf.pixels[from as usize..to as usize] {
+                        if a != 0 {
+                            canvas.blend_index(idx as usize, color, a);
+                        }
+                    }
+                }
+                ShortOp::Strips(from, to) => {
+                    paint_strips_pixels(
+                        canvas,
+                        &buf.strips.strips[from as usize..to as usize],
+                        &buf.strips.alphas,
+                        color,
+                        clip,
+                    );
+                }
+            }
+        }
+    }
+
+    fn blit_glyph(
+        canvas: &mut Canvas,
+        r: &Renderer<'_>,
+        g: &super::glyph_cache::CachedGlyph,
+        x: i32,
+        y: i32,
+        color: Color,
+    ) {
+        r.global.guard.stream(g.bytes() / 4);
+        let rect = g.rect(x, y);
+        let image = g.pixmap();
+        let iw = usize::from(image.width());
+        let ih = usize::from(image.height());
+        if iw == 0 || ih == 0 {
+            return;
+        }
+        let data = image.data_as_u8_slice();
+        let x0 = rect.x0 as i64;
+        let y0 = rect.y0 as i64;
+        for row in 0..ih {
+            let py = y0 + row as i64;
+            if py < 0 || py >= canvas.h as i64 {
+                continue;
+            }
+            let line = &data[row * iw * 4..(row + 1) * iw * 4];
+            for col in 0..iw {
+                let px = x0 + col as i64;
+                if px < 0 || px >= canvas.w as i64 {
+                    continue;
+                }
+                let a = line[col * 4 + 3];
+                if a != 0 {
+                    canvas.blend(px as usize, py as usize, color, a);
+                }
+            }
+        }
+    }
+
     fn dots(
         ops: &mut TypedIter<'_>,
-        pixels: &mut Pixmap,
+        canvas: &mut Canvas,
         pool: &WorkerPool,
         workers: usize,
         t: Affine,
         clip: Rect,
         color: Color,
-        round: bool,
+        radius: Option<f64>,
     ) -> usize {
-        let project = move |x, y| if round { Dot::new(t * Point::new(x, y), clip) } else { None };
+        let project = move |x, y| radius.and_then(|r| Dot::new(t * Point::new(x, y), clip, r));
         if workers < 2 || !cfg!(feature = "threads") {
             return ops.points(|x, y| {
                 if let Some(dot) = project(x, y) {
-                    dot.paint(pixels, color);
+                    dot.paint(canvas, color);
                 }
             });
         }
@@ -2363,7 +3354,7 @@ mod sequential {
             }
             count += n;
             for stamp in stamps {
-                stamp.paint(pixels, color);
+                stamp.paint(canvas, color);
             }
             ops.advance(used);
             contiguous = used + 1 == len;
@@ -2397,11 +3388,14 @@ mod sequential {
 
     #[inline(always)]
     fn near_coord(a: f64, b: f64, tol: f64) -> bool {
-        (a - b).abs() <= tol
+        a == b || (a - b).abs() <= tol
     }
 
     #[inline(always)]
     fn is_straight_cubic(p0: Point, p1: Point, p2: Point, p3: Point, tol: f64) -> bool {
+        if (p1 == p0 && p2 == p3) || (p1 == p3 && p2 == p0) {
+            return p0 != p3;
+        }
         let dx = p3.x - p0.x;
         let dy = p3.y - p0.y;
         let len2 = dx * dx + dy * dy;
@@ -2498,6 +3492,38 @@ mod sequential {
         1e16, 1e17, 1e18,
     ];
 
+    /// Accumulate ASCII digits four at a time; the byte masks reject any byte outside
+    /// `'0'..='9'` without carries between lanes.
+    #[inline(always)]
+    fn parse_decimal_digits(bytes: &[u8], i: &mut usize, mut mantissa: u64) -> u64 {
+        let len = bytes.len();
+        while *i + 4 <= len {
+            let v = u32::from_le_bytes([
+                bytes[*i],
+                bytes[*i + 1],
+                bytes[*i + 2],
+                bytes[*i + 3],
+            ]);
+            if ((v.wrapping_add(0x4646_4646) | v.wrapping_sub(0x3030_3030)) & 0x8080_8080) != 0 {
+                break;
+            }
+            let d = v - 0x3030_3030;
+            let pairs = d.wrapping_mul(10).wrapping_add(d >> 8) & 0x00ff_00ff;
+            let value = (pairs & 0xff) * 100 + (pairs >> 16);
+            mantissa = mantissa.wrapping_mul(10_000).wrapping_add(u64::from(value));
+            *i += 4;
+        }
+        while *i < len {
+            let d = bytes[*i].wrapping_sub(b'0');
+            if d >= 10 {
+                break;
+            }
+            mantissa = mantissa.wrapping_mul(10).wrapping_add(u64::from(d));
+            *i += 1;
+        }
+        mantissa
+    }
+
     #[inline(always)]
     fn parse_number_at(bytes: &[u8], pos: &mut usize) -> Option<f64> {
         let len = bytes.len();
@@ -2508,75 +3534,19 @@ mod sequential {
         if i >= len {
             return None;
         }
-        let b = bytes[i];
-        if b.wrapping_sub(b'0') < 10 {
-            let start = i;
-            let mut mantissa = 0u64;
-            while i < len {
-                let d = bytes[i].wrapping_sub(b'0');
-                if d >= 10 {
-                    break;
-                }
-                mantissa = mantissa.wrapping_mul(10).wrapping_add(u64::from(d));
-                i += 1;
-            }
-            let whole = i - start;
-            let mut places = 0usize;
-            if i < len && bytes[i] == b'.' {
-                i += 1;
-                let dot = i;
-                while i < len {
-                    let d = bytes[i].wrapping_sub(b'0');
-                    if d >= 10 {
-                        break;
-                    }
-                    mantissa = mantissa.wrapping_mul(10).wrapping_add(u64::from(d));
-                    i += 1;
-                }
-                places = i - dot;
-            }
-            if !(1..=18).contains(&(whole + places))
-                || i >= len
-                || !PDF_SPACE[usize::from(bytes[i])]
-            {
-                return None;
-            }
-            i += 1;
-            *pos = i;
-            return Some(if places == 0 {
-                mantissa as f64
-            } else {
-                mantissa as f64 / POWERS_OF_10[places]
-            });
-        }
-        let sign = b;
+        let sign = bytes[i];
         if sign == b'-' || sign == b'+' {
             i += 1;
         }
         let start = i;
-        let mut mantissa = 0u64;
-        while i < len {
-            let d = bytes[i].wrapping_sub(b'0');
-            if d >= 10 {
-                break;
-            }
-            mantissa = mantissa.wrapping_mul(10).wrapping_add(u64::from(d));
-            i += 1;
-        }
+        let mut mantissa = parse_decimal_digits(bytes, &mut i, 0);
         let whole = i - start;
         let decimal = i < len && bytes[i] == b'.';
         let mut places = 0usize;
         if decimal {
             i += 1;
             let dot = i;
-            while i < len {
-                let d = bytes[i].wrapping_sub(b'0');
-                if d >= 10 {
-                    break;
-                }
-                mantissa = mantissa.wrapping_mul(10).wrapping_add(u64::from(d));
-                i += 1;
-            }
+            mantissa = parse_decimal_digits(bytes, &mut i, mantissa);
             places = i - dot;
         }
         if !(1..=18).contains(&(whole + places)) || i >= len || !PDF_SPACE[usize::from(bytes[i])] {
@@ -2681,15 +3651,15 @@ mod sequential {
                 PathEl::LineTo(third),
                 PathEl::LineTo(fourth),
                 PathEl::LineTo(last),
-            ] if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) => {
+            ] if first.x == last.x && first.y == last.y => {
                 [*first, *second, *third, *fourth, *last]
             }
             _ => return None,
         };
         let mut previous_axis = None;
         for edge in points.windows(2) {
-            let same_x = edge[0].x.is_nearly_equal(edge[1].x);
-            let same_y = edge[0].y.is_nearly_equal(edge[1].y);
+            let same_x = edge[0].x == edge[1].x;
+            let same_y = edge[0].y == edge[1].y;
             if same_x == same_y || previous_axis == Some(same_x) {
                 return None;
             }
@@ -2742,14 +3712,203 @@ mod sequential {
         b: vello_common::flatten::Point,
     ) {
         let (lo, hi) = if a.x <= b.x { (a.x, b.x) } else { (b.x, a.x) };
-        // Only emit a horizontal edge if it crosses at least one interior 4px tile column
-        // between its endpoints (where `strip::render` needs a bridge tile to carry
-        // accumulated fractional winding). When both endpoints lie in the same or adjacent
-        // tile columns (and are inside x >= 0), the adjacent diagonal bevel edges already
-        // emit both endpoint tiles and `strip::render` skips horizontal lines (`p0_y == p1_y`).
-        if lo < 0.0 || ((hi as u32) >> 2) > ((lo as u32) >> 2) + 1 {
+        // Only skip a horizontal edge when it crosses neither an interior 4px tile column
+        // nor another tile row. Rotated edges are not horizontal in device space and must
+        // still be emitted.
+        if a.y != b.y || lo < 0.0 || ((hi as u32) >> 2) > ((lo as u32) >> 2) + 1 {
             line_buf.push(vello_common::flatten::Line::new(a, b));
         }
+    }
+
+    /// Closed axis-aligned rectangle corners in user space, collapsing collinear midpoints.
+    fn bevel_rect_corners(sub: &[PathEl], tol: f64) -> Option<[Point; 4]> {
+        let corners = match sub {
+            [PathEl::MoveTo(p0), PathEl::LineTo(p1), PathEl::LineTo(p2), PathEl::LineTo(p3), PathEl::ClosePath] => {
+                [*p0, *p1, *p2, *p3]
+            }
+            [PathEl::MoveTo(p0), PathEl::LineTo(p1), PathEl::LineTo(p2), PathEl::LineTo(p3), PathEl::LineTo(p4), PathEl::ClosePath]
+                if p4 == p0 =>
+            {
+                [*p0, *p1, *p2, *p3]
+            }
+            _ => {
+                let mut pts = [Point::ZERO; 16];
+                let mut n = 0usize;
+                let mut closed = false;
+                for &el in sub {
+                    if closed {
+                        return None;
+                    }
+                    match el {
+                        PathEl::MoveTo(p) if n == 0 => {
+                            pts[0] = p;
+                            n = 1;
+                        }
+                        PathEl::LineTo(p) if n > 0 && n < pts.len() => {
+                            pts[n] = p;
+                            n += 1;
+                        }
+                        PathEl::ClosePath if n > 0 => {
+                            closed = true;
+                        }
+                        _ => return None,
+                    }
+                }
+                if !closed || n < 3 {
+                    return None;
+                }
+                if n > 1 && pts[n - 1] == pts[0] {
+                    n -= 1;
+                }
+                while n > 4 {
+                    let mut changed = false;
+                    let mut i = 0usize;
+                    while i < n && n > 4 {
+                        let prev = pts[(i + n - 1) % n];
+                        let mid = pts[i];
+                        let next = pts[(i + 1) % n];
+                        if mid == prev || mid == next || is_axis_collinear(prev, mid, next, tol) {
+                            pts.copy_within(i + 1..n, i);
+                            n -= 1;
+                            changed = true;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+                if n != 4 {
+                    return None;
+                }
+                [pts[0], pts[1], pts[2], pts[3]]
+            }
+        };
+        if !is_axis_aligned_rect(corners[0], corners[1], corners[2], corners[3], tol) {
+            return None;
+        }
+        Some(corners)
+    }
+
+    fn bevel_rect_lines(
+        els: &[PathEl],
+        width: f64,
+        t: Affine,
+        line_buf: &mut Vec<vello_common::flatten::Line>,
+    ) -> bool {
+        if !t.is_finite() || !(width.is_finite() && width > 0.0) {
+            return false;
+        }
+        let half = 0.5 * width;
+        let tol = device_tolerance(t);
+        let [sx, sb, sc, sy, tx, ty] = t.as_coeffs();
+        let xf = |x: f64, y: f64| {
+            let px = x * sx + y * sc + tx;
+            let py = x * sb + y * sy + ty;
+            vello_common::flatten::Point::new(px as f32, py as f32)
+        };
+        line_buf.clear();
+        let mut i = 0usize;
+        while i < els.len() {
+            if !matches!(els[i], PathEl::MoveTo(_)) {
+                line_buf.clear();
+                return false;
+            }
+            let mut end = i + 1;
+            while end < els.len() && !matches!(els[end], PathEl::MoveTo(_)) {
+                end += 1;
+            }
+            let Some([p0, p1, p2, p3]) = bevel_rect_corners(&els[i..end], tol) else {
+                line_buf.clear();
+                return false;
+            };
+            let x0 = p0.x.min(p1.x).min(p2.x).min(p3.x);
+            let x1 = p0.x.max(p1.x).max(p2.x).max(p3.x);
+            let y0 = p0.y.min(p1.y).min(p2.y).min(p3.y);
+            let y1 = p0.y.max(p1.y).max(p2.y).max(p3.y);
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            if !(dx > 0.0 && dy > 0.0) || 2.0 * half >= dx || 2.0 * half >= dy {
+                line_buf.clear();
+                return false;
+            }
+            // Bevel join: the outer contour cuts each corner, while the hole is the inset
+            // rectangle.
+            let t0 = xf(x0, y0 - half);
+            let t1 = xf(x1, y0 - half);
+            let t2 = xf(x1 + half, y0);
+            let t3 = xf(x1 + half, y1);
+            let t4 = xf(x1, y1 + half);
+            let t5 = xf(x0, y1 + half);
+            let t6 = xf(x0 - half, y1);
+            let t7 = xf(x0 - half, y0);
+            push_horiz(line_buf, t0, t1);
+            line_buf.push(vello_common::flatten::Line::new(t1, t2));
+            line_buf.push(vello_common::flatten::Line::new(t2, t3));
+            line_buf.push(vello_common::flatten::Line::new(t3, t4));
+            push_horiz(line_buf, t4, t5);
+            line_buf.push(vello_common::flatten::Line::new(t5, t6));
+            line_buf.push(vello_common::flatten::Line::new(t6, t7));
+            line_buf.push(vello_common::flatten::Line::new(t7, t0));
+            let a0 = xf(x0 + half, y0 + half);
+            let a1 = xf(x0 + half, y1 - half);
+            let a2 = xf(x1 - half, y1 - half);
+            let a3 = xf(x1 - half, y0 + half);
+            line_buf.push(vello_common::flatten::Line::new(a0, a1));
+            push_horiz(line_buf, a1, a2);
+            line_buf.push(vello_common::flatten::Line::new(a2, a3));
+            push_horiz(line_buf, a3, a0);
+            i = end;
+        }
+        if line_buf.is_empty() {
+            return false;
+        }
+        true
+    }
+
+    fn append_single_tile_strip(strips: &mut StripStorage, single: Option<(u16, u16, [u8; 16])>) {
+        if let Some((tx, ty, tile_alphas)) = single {
+            let alpha_start = strips.alphas.len() as u32;
+            strips.alphas.extend_from_slice(&tile_alphas);
+            let y = ty * vello_common::tile::Tile::HEIGHT;
+            strips.strips.push(vello_common::strip::Strip::new(
+                tx * vello_common::tile::Tile::WIDTH,
+                y,
+                alpha_start,
+                false,
+            ));
+            strips.strips.push(vello_common::strip::Strip::sentinel(
+                y,
+                strips.alphas.len() as u32,
+            ));
+        }
+    }
+
+    fn generate_stroked_bevel(
+        generator: &mut StripGenerator,
+        els: &[PathEl],
+        stroke: &kurbo::Stroke,
+        t: Affine,
+        strips: &mut StripStorage,
+    ) -> bool {
+        if stroke.join != kurbo::Join::Bevel
+            || !stroke.dash_pattern.is_empty()
+            || !(stroke.width.is_finite() && stroke.width > 0.0)
+            || !t.is_finite()
+        {
+            return false;
+        }
+        let ok = {
+            let line_buf = generator.line_buf_mut();
+            bevel_rect_lines(els, stroke.width, t, line_buf)
+        };
+        if !ok {
+            return false;
+        }
+        let single = generator.generate_filled_from_lines(Fill::NonZero, None, strips, None);
+        append_single_tile_strip(strips, single);
+        true
     }
 
     struct StrokeJob {
@@ -2757,8 +3916,10 @@ mod sequential {
         range: std::ops::Range<usize>,
         peek: bool,
         stroke: kurbo::Stroke,
+        line_cap: kurbo::Cap,
         t: Affine,
         target: Rect,
+        canvas: Rect,
         extent: f64,
         budget: u64,
     }
@@ -2770,8 +3931,10 @@ mod sequential {
                 range,
                 peek,
                 stroke,
+                line_cap,
                 t,
                 target,
+                canvas,
                 extent,
                 budget,
             } = self;
@@ -2779,14 +3942,7 @@ mod sequential {
             let chunk_end = range.end;
             let data_end = chunk_end + usize::from(peek && chunk_end < buf.len());
             let chunk_len = chunk_end - chunk_start;
-            let [sx, sb, sc, sy, tx, ty] = t.as_coeffs();
             let tol = device_tolerance(t);
-            let fast_bevel_rects = sb == 0.0
-                && sc == 0.0
-                && stroke.join == kurbo::Join::Bevel
-                && stroke.dash_pattern.is_empty()
-                && stroke.width.is_finite()
-                && stroke.width > 0.0;
             let generator = &mut *scratch.generator;
             let strips = &mut *scratch.strips;
             let visible_els = &mut *scratch.path;
@@ -2910,10 +4066,7 @@ mod sequential {
                         let mut op2 = skip_space_at(src, &mut r2);
                         if op2 == Some(b'l') && src.get(r2 + 1).is_some_and(|&b| is_pdf_space(b)) {
                             r2 += 1;
-                            let mut pt = a2;
-                            if pt == last {
-                                pt.x += 0.0001;
-                            }
+                            let pt = a2;
                             let n_vis = visible_els.len();
                             let collapse = if n_vis >= sub_start_idx + 2 {
                                 match (&visible_els[n_vis - 2], &visible_els[n_vis - 1]) {
@@ -3091,6 +4244,24 @@ mod sequential {
                     visible_els.truncate(committed_vis_len);
                     break;
                 }
+                if subpath_all_at_start(&visible_els[sub_start_idx..]) {
+                    if line_cap == kurbo::Cap::Round {
+                        invalid = true;
+                        visible_els.truncate(committed_vis_len);
+                        break;
+                    }
+                    let sub_len = visible_els.len() - sub_start_idx;
+                    visible_els.truncate(sub_start_idx);
+                    total_els += sub_len;
+                    cur = q;
+                    committed = q;
+                    committed_els = total_els;
+                    committed_cost = cost;
+                    committed_vis_len = visible_els.len();
+                    committed_sub_start = sub_start;
+                    committed_last = last;
+                    continue;
+                }
                 let sub_len = visible_els.len() - sub_start_idx;
                 let sub_bbox = if has_curve {
                     let sub: &[PathEl] = &visible_els[sub_start_idx..];
@@ -3108,7 +4279,7 @@ mod sequential {
                     visible_els.truncate(committed_vis_len);
                     break;
                 } else {
-                    let area = clipped_area(b, target) as u64;
+                    let area = clipped_area(b, canvas) as u64;
                     cost = cost.saturating_add(area.saturating_mul(sub_len as u64));
                     if cost > budget {
                         invalid = true;
@@ -3128,109 +4299,7 @@ mod sequential {
             visible_els.truncate(committed_vis_len);
             if !invalid && !visible_els.is_empty() {
                 strips.clear();
-                let mut rects_ok = fast_bevel_rects;
-                if rects_ok {
-                    let half_width = 0.5 * stroke.width;
-                    let xf = |x: f64, y: f64| {
-                        vello_common::flatten::Point::new((x * sx + tx) as f32, (y * sy + ty) as f32)
-                    };
-                    let line_buf = generator.line_buf_mut();
-                    line_buf.clear();
-                    let mut i = 0usize;
-                    while i < visible_els.len() {
-                        let sub = &visible_els[i..];
-                        let (points, len) = match sub {
-                            [
-                                PathEl::MoveTo(p0),
-                                PathEl::LineTo(p1),
-                                PathEl::LineTo(p2),
-                                PathEl::LineTo(p3),
-                                PathEl::ClosePath,
-                                ..,
-                            ] => ([*p0, *p1, *p2, *p3, *p0], 5usize),
-                            [
-                                PathEl::MoveTo(p0),
-                                PathEl::LineTo(p1),
-                                PathEl::LineTo(p2),
-                                PathEl::LineTo(p3),
-                                PathEl::LineTo(p4),
-                                PathEl::ClosePath,
-                                ..,
-                            ] if p4 == p0 => ([*p0, *p1, *p2, *p3, *p4], 6usize),
-                            _ => {
-                                rects_ok = false;
-                                break;
-                            }
-                        };
-                        let [p0, p1, p2, p3, _] = points;
-                        if !is_axis_aligned_rect(p0, p1, p2, p3, tol) {
-                            rects_ok = false;
-                            break;
-                        }
-                        let x0 = p0.x.min(p1.x).min(p2.x).min(p3.x);
-                        let x1 = p0.x.max(p1.x).max(p2.x).max(p3.x);
-                        let y0 = p0.y.min(p1.y).min(p2.y).min(p3.y);
-                        let y1 = p0.y.max(p1.y).max(p2.y).max(p3.y);
-                        let dx = x1 - x0;
-                        let dy = y1 - y0;
-                        let hy = (half_width / (dx * dx).sqrt()) * dx;
-                        let hx = (half_width / (dy * dy).sqrt()) * dy;
-                        let t0 = xf(x0, y0 - hy);
-                        let t1 = xf(x1, y0 - hy);
-                        let t2 = xf(x1 + hx, y0);
-                        let t3 = xf(x1 + hx, y1);
-                        let t4 = xf(x1, y1 + hy);
-                        let t5 = xf(x0, y1 + hy);
-                        let t6 = xf(x0 - hx, y1);
-                        let t7 = xf(x0 - hx, y0);
-                        let b0 = xf(x0, y0 + hy);
-                        let b1 = xf(x0 + hx, y0);
-                        let b2 = xf(x0 + hx, y1);
-                        let b3 = xf(x0, y1 - hy);
-                        let b4 = xf(x1, y1 - hy);
-                        let b5 = xf(x1 - hx, y1);
-                        let b6 = xf(x1 - hx, y0);
-                        let b7 = xf(x1, y0 + hy);
-                        push_horiz(line_buf, t0, t1);
-                        line_buf.push(vello_common::flatten::Line::new(t1, t2));
-                        line_buf.push(vello_common::flatten::Line::new(t2, t3));
-                        line_buf.push(vello_common::flatten::Line::new(t3, t4));
-                        push_horiz(line_buf, t4, t5);
-                        line_buf.push(vello_common::flatten::Line::new(t5, t6));
-                        line_buf.push(vello_common::flatten::Line::new(t6, t7));
-                        line_buf.push(vello_common::flatten::Line::new(t7, t0));
-                        line_buf.push(vello_common::flatten::Line::new(b0, b1));
-                        line_buf.push(vello_common::flatten::Line::new(b1, b2));
-                        line_buf.push(vello_common::flatten::Line::new(b2, b3));
-                        push_horiz(line_buf, b3, b4);
-                        line_buf.push(vello_common::flatten::Line::new(b4, b5));
-                        line_buf.push(vello_common::flatten::Line::new(b5, b6));
-                        line_buf.push(vello_common::flatten::Line::new(b6, b7));
-                        push_horiz(line_buf, b7, b0);
-                        i += len;
-                    }
-                    if !rects_ok {
-                        line_buf.clear();
-                    }
-                }
-                if rects_ok {
-                    let single = generator.generate_filled_from_lines(Fill::NonZero, None, strips, None);
-                    if let Some((tx, ty, tile_alphas)) = single {
-                        let alpha_start = strips.alphas.len() as u32;
-                        strips.alphas.extend_from_slice(&tile_alphas);
-                        let y = ty * vello_common::tile::Tile::HEIGHT;
-                        strips.strips.push(vello_common::strip::Strip::new(
-                            tx * vello_common::tile::Tile::WIDTH,
-                            y,
-                            alpha_start,
-                            false,
-                        ));
-                        strips.strips.push(vello_common::strip::Strip::sentinel(
-                            y,
-                            strips.alphas.len() as u32,
-                        ));
-                    }
-                } else {
+                if !generate_stroked_bevel(generator, visible_els.as_slice(), &stroke, t, strips) {
                     strips.clear();
                     generator.generate_stroked_path(
                         visible_els.iter().copied(),
@@ -3383,7 +4452,7 @@ mod sequential {
                 [*first, *second, *third, *fourth, *first]
             }
             [(0, first), (1, second), (1, third), (1, fourth), (1, last)]
-                if first.x.is_nearly_equal(last.x) && first.y.is_nearly_equal(last.y) =>
+                if first.x == last.x && first.y == last.y =>
             {
                 [*first, *second, *third, *fourth, *last]
             }
@@ -3391,8 +4460,8 @@ mod sequential {
         };
         let mut previous_axis = None;
         for edge in points.windows(2) {
-            let same_x = edge[0].x.is_nearly_equal(edge[1].x);
-            let same_y = edge[0].y.is_nearly_equal(edge[1].y);
+            let same_x = edge[0].x == edge[1].x;
+            let same_y = edge[0].y == edge[1].y;
             if same_x == same_y || previous_axis == Some(same_x) {
                 return None;
             }
@@ -3403,10 +4472,7 @@ mod sequential {
 
     struct FillPathAcc<'a> {
         line_buf: &'a mut Vec<vello_common::flatten::Line>,
-        sx: f64,
-        sy: f64,
-        tx: f64,
-        ty: f64,
+        t: Affine,
         el_count: usize,
         head: [(u8, Point); 5],
         sub_start: vello_common::flatten::Point,
@@ -3414,26 +4480,23 @@ mod sequential {
         in_sub: bool,
         is_nan: bool,
         last_is_close: bool,
+        track_head: bool,
+        has_non_horiz: bool,
         min_x: f64,
         min_y: f64,
         max_x: f64,
         max_y: f64,
+        dev_min_x: f64,
+        dev_min_y: f64,
+        dev_max_x: f64,
+        dev_max_y: f64,
     }
 
     impl<'a> FillPathAcc<'a> {
-        fn new(
-            line_buf: &'a mut Vec<vello_common::flatten::Line>,
-            sx: f64,
-            sy: f64,
-            tx: f64,
-            ty: f64,
-        ) -> Self {
+        fn new(line_buf: &'a mut Vec<vello_common::flatten::Line>, t: Affine, track_head: bool) -> Self {
             Self {
                 line_buf,
-                sx,
-                sy,
-                tx,
-                ty,
+                t,
                 el_count: 0,
                 head: [(0, Point::ZERO); 5],
                 sub_start: vello_common::flatten::Point::ZERO,
@@ -3441,74 +4504,88 @@ mod sequential {
                 in_sub: false,
                 is_nan: false,
                 last_is_close: false,
+                track_head,
+                has_non_horiz: false,
                 min_x: f64::INFINITY,
                 min_y: f64::INFINITY,
                 max_x: f64::NEG_INFINITY,
                 max_y: f64::NEG_INFINITY,
+                dev_min_x: f64::INFINITY,
+                dev_min_y: f64::INFINITY,
+                dev_max_x: f64::NEG_INFINITY,
+                dev_max_y: f64::NEG_INFINITY,
             }
         }
 
         #[inline(always)]
-        fn xf(&self, pt: Point) -> vello_common::flatten::Point {
-            vello_common::flatten::Point::new(
-                (pt.x * self.sx + self.tx) as f32,
-                (pt.y * self.sy + self.ty) as f32,
-            )
+        fn map(&self, pt: Point) -> (Point, vello_common::flatten::Point) {
+            let q = self.t * pt;
+            let p = vello_common::flatten::Point::new(q.x as f32, q.y as f32);
+            (q, p)
         }
 
         #[inline(always)]
-        fn include(&mut self, pt: Point) {
+        fn include(&mut self, pt: Point, dev: Point) {
             self.min_x = self.min_x.min(pt.x);
             self.min_y = self.min_y.min(pt.y);
             self.max_x = self.max_x.max(pt.x);
             self.max_y = self.max_y.max(pt.y);
+            self.dev_min_x = self.dev_min_x.min(dev.x);
+            self.dev_min_y = self.dev_min_y.min(dev.y);
+            self.dev_max_x = self.dev_max_x.max(dev.x);
+            self.dev_max_y = self.dev_max_y.max(dev.y);
+        }
+
+        #[inline(always)]
+        fn push_line(&mut self, a: vello_common::flatten::Point, b: vello_common::flatten::Point) {
+            if a.y != b.y {
+                self.has_non_horiz = true;
+            }
+            self.line_buf.push(vello_common::flatten::Line::new(a, b));
         }
 
         #[inline(always)]
         fn move_to(&mut self, a: Point) {
             let idx = self.el_count;
-            if idx < 5 {
+            if self.track_head && idx < 5 {
                 self.head[idx] = (0, a);
             }
             if self.in_sub && self.prev != self.sub_start {
-                self.line_buf
-                    .push(vello_common::flatten::Line::new(self.prev, self.sub_start));
+                self.push_line(self.prev, self.sub_start);
             }
-            let p = self.xf(a);
+            let (q, p) = self.map(a);
             self.is_nan |= p.x.is_nan() || p.y.is_nan();
             self.sub_start = p;
             self.prev = p;
             self.in_sub = true;
             self.el_count += 1;
             self.last_is_close = false;
-            self.include(a);
+            self.include(a, q);
         }
 
         #[inline(always)]
         fn line_to(&mut self, pt: Point) {
             let idx = self.el_count;
-            if idx < 5 {
+            if self.track_head && idx < 5 {
                 self.head[idx] = (1, pt);
             }
-            let p = self.xf(pt);
+            let (q, p) = self.map(pt);
             self.is_nan |= p.x.is_nan() || p.y.is_nan();
-            self.line_buf
-                .push(vello_common::flatten::Line::new(self.prev, p));
+            self.push_line(self.prev, p);
             self.prev = p;
             self.el_count += 1;
             self.last_is_close = false;
-            self.include(pt);
+            self.include(pt, q);
         }
 
         #[inline(always)]
         fn close_path(&mut self) {
             let idx = self.el_count;
-            if idx < 5 {
+            if self.track_head && idx < 5 {
                 self.head[idx] = (2, Point::ZERO);
             }
             if self.in_sub && self.prev != self.sub_start {
-                self.line_buf
-                    .push(vello_common::flatten::Line::new(self.prev, self.sub_start));
+                self.push_line(self.prev, self.sub_start);
                 self.prev = self.sub_start;
             }
             self.el_count += 1;
@@ -3526,8 +4603,7 @@ mod sequential {
 
         fn finish_lines(&mut self) {
             if self.in_sub && self.prev != self.sub_start {
-                self.line_buf
-                    .push(vello_common::flatten::Line::new(self.prev, self.sub_start));
+                self.push_line(self.prev, self.sub_start);
             }
             if self.is_nan {
                 self.line_buf.clear();
@@ -3536,12 +4612,14 @@ mod sequential {
 
         fn rebuild_rect_lines(&mut self, rect: Rect) {
             self.line_buf.clear();
-            let (x0, x1) = if self.sx >= 0.0 {
+            self.has_non_horiz = false;
+            let [sx, _, _, sy, _, _] = self.t.as_coeffs();
+            let (x0, x1) = if sx >= 0.0 {
                 (rect.x0 as f32, rect.x1 as f32)
             } else {
                 (rect.x1 as f32, rect.x0 as f32)
             };
-            let (y0, y1) = if self.sy >= 0.0 {
+            let (y0, y1) = if sy >= 0.0 {
                 (rect.y0 as f32, rect.y1 as f32)
             } else {
                 (rect.y1 as f32, rect.y0 as f32)
@@ -3561,28 +4639,51 @@ mod sequential {
             if is_nan {
                 return;
             }
-            self.line_buf
-                .push(vello_common::flatten::Line::new(p0, p1));
-            self.line_buf
-                .push(vello_common::flatten::Line::new(p1, p2));
-            self.line_buf
-                .push(vello_common::flatten::Line::new(p2, p3));
+            self.push_line(p0, p1);
+            self.push_line(p1, p2);
+            self.push_line(p2, p3);
             if p3 != p0 {
-                self.line_buf
-                    .push(vello_common::flatten::Line::new(p3, p0));
+                self.push_line(p3, p0);
             }
         }
 
         fn bbox_px(&self) -> Rect {
-            if self.min_x > self.max_x {
+            if self.dev_min_x > self.dev_max_x {
                 Rect::ZERO
             } else {
-                let x0 = self.min_x * self.sx + self.tx;
-                let x1 = self.max_x * self.sx + self.tx;
-                let y0 = self.min_y * self.sy + self.ty;
-                let y1 = self.max_y * self.sy + self.ty;
-                Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
+                Rect::new(self.dev_min_x, self.dev_min_y, self.dev_max_x, self.dev_max_y)
             }
+        }
+
+        fn single_tile(&self, w: usize, h: usize) -> Option<(u16, u16)> {
+            if self.line_buf.is_empty() || self.line_buf.len() > 32 || !self.has_non_horiz {
+                return None;
+            }
+            let min_x = self.dev_min_x as f32;
+            let min_y = self.dev_min_y as f32;
+            let max_x = self.dev_max_x as f32;
+            let max_y = self.dev_max_y as f32;
+            let wf = w as f32;
+            let hf = h as f32;
+            if !(min_x >= 0.0
+                && min_x < wf
+                && min_y >= 0.0
+                && min_y < hf
+                && max_x < wf
+                && max_y < hf)
+            {
+                return None;
+            }
+            let tx = (min_x as u16) / vello_common::tile::Tile::WIDTH;
+            let ty = (min_y as u16) / vello_common::tile::Tile::HEIGHT;
+            let x_hi = (u32::from(tx + 1) * u32::from(vello_common::tile::Tile::WIDTH))
+                .min(w as u32) as f32;
+            let y_hi = (u32::from(ty + 1) * u32::from(vello_common::tile::Tile::HEIGHT))
+                .min(h as u32) as f32;
+            if max_x >= x_hi || max_y >= y_hi {
+                return None;
+            }
+            Some((tx, ty))
         }
     }
 
@@ -3744,12 +4845,8 @@ mod sequential {
                             }
                             r += 1;
                             let a = Point::new(nums[0], nums[1]);
-                            let mut pt = a;
-                            if pt == last {
-                                pt.x += 0.0001;
-                            }
-                            poly.push(PathEl::LineTo(pt));
-                            include(pt);
+                            poly.push(PathEl::LineTo(a));
+                            include(a);
                             el_count += 1;
                             last_is_close = false;
                             last = a;
@@ -4031,8 +5128,10 @@ mod sequential {
         range: std::ops::Range<usize>,
         peek: bool,
         init: FillState,
+        level: vello_common::fearless_simd::Level,
         t: Affine,
         target: Rect,
+        canvas: Rect,
         x_adv_len: f64,
         y_adv_len: f64,
         max_calls: u64,
@@ -4049,8 +5148,10 @@ mod sequential {
                 range,
                 peek,
                 init,
+                level,
                 t,
                 target,
+                canvas,
                 x_adv_len,
                 y_adv_len,
                 max_calls,
@@ -4087,6 +5188,7 @@ mod sequential {
             let src: &[u8] = &buf[..data_end];
             let [sx, sb, sc, sy, tx, ty] = t.as_coeffs();
             let axis_aligned = sb == 0.0 && sc == 0.0;
+            let t_finite = t.is_finite();
             let tol = 1e-9 / x_adv_len.max(y_adv_len).max(1.0);
             let mut cursor = chunk_start;
             'items: loop {
@@ -4097,7 +5199,7 @@ mod sequential {
                 if !matches!(first, b'.' | b'+' | b'-' | b'0'..=b'9' | b'/') {
                     break;
                 }
-                let hot = if axis_aligned {
+                let hot = if t_finite {
                     let mut cur = p;
                     let mut item: Option<FillState> = None;
                     let mut started = false;
@@ -4105,13 +5207,7 @@ mod sequential {
                     let mut rule = None;
                     let mut last = Point::ZERO;
                     let mut start = Point::ZERO;
-                    let mut acc = FillPathAcc::new(
-                        generator.line_buf_mut(),
-                        sx,
-                        sy,
-                        tx,
-                        ty,
-                    );
+                    let mut acc = FillPathAcc::new(generator.line_buf_mut(), t, axis_aligned);
                     acc.line_buf.clear();
                     'parse: loop {
                         let Some(op) = skip_trivia_at(src, &mut cur) else {
@@ -4156,10 +5252,46 @@ mod sequential {
                             }
                             b'.' | b'+' | b'-' | b'0'..=b'9' => {
                                 let mut r = cur;
-                                let mut nums = [0.0f64; 6];
-                                let mut n = 0usize;
-                                let mut op_byte = 0u8;
-                                while n < 6 {
+                                let Some(v0) = parse_number_at(src, &mut r) else {
+                                    break;
+                                };
+                                let Some(next1) = skip_space_at(src, &mut r) else {
+                                    break;
+                                };
+                                let (mut nums, mut n, mut op_byte) =
+                                    if matches!(next1, b'.' | b'+' | b'-' | b'0'..=b'9') {
+                                        let Some(v1) = parse_number_at(src, &mut r) else {
+                                            break;
+                                        };
+                                        let Some(op1) = skip_space_at(src, &mut r) else {
+                                            break;
+                                        };
+                                        if op1 == b'l' || op1 == b'm' {
+                                            if op1 == b'l' && !started {
+                                                break;
+                                            }
+                                            if !src.get(r + 1).is_some_and(|&b| is_pdf_space(b)) {
+                                                break;
+                                            }
+                                            r += 1;
+                                            let a = Point::new(v0, v1);
+                                            if op1 == b'l' {
+                                                acc.line_to(a);
+                                                last = a;
+                                            } else {
+                                                acc.move_to(a);
+                                                start = a;
+                                                last = a;
+                                                started = true;
+                                            }
+                                            cur = r;
+                                            continue;
+                                        }
+                                        ([v0, v1, 0.0, 0.0, 0.0, 0.0], 2usize, op1)
+                                    } else {
+                                        ([v0, 0.0, 0.0, 0.0, 0.0, 0.0], 1usize, next1)
+                                    };
+                                while n < 6 && matches!(op_byte, b'.' | b'+' | b'-' | b'0'..=b'9') {
                                     let Some(v) = parse_number_at(src, &mut r) else {
                                         break;
                                     };
@@ -4169,37 +5301,8 @@ mod sequential {
                                         break;
                                     };
                                     op_byte = next;
-                                    if !matches!(next, b'.' | b'+' | b'-' | b'0'..=b'9') {
-                                        break;
-                                    }
                                 }
                                 match (n, op_byte) {
-                                    (2, b'l') if started => {
-                                        if !src.get(r + 1).is_some_and(|&b| is_pdf_space(b)) {
-                                            break;
-                                        }
-                                        r += 1;
-                                        let a = Point::new(nums[0], nums[1]);
-                                        let mut pt = a;
-                                        if pt == last {
-                                            pt.x += 0.0001;
-                                        }
-                                        acc.line_to(pt);
-                                        last = a;
-                                        cur = r;
-                                    }
-                                    (2, b'm') => {
-                                        if !src.get(r + 1).is_some_and(|&b| is_pdf_space(b)) {
-                                            break;
-                                        }
-                                        r += 1;
-                                        let a = Point::new(nums[0], nums[1]);
-                                        acc.move_to(a);
-                                        start = a;
-                                        last = a;
-                                        started = true;
-                                        cur = r;
-                                    }
                                     (3, b'r') if !started => {
                                         if src.get(r + 1) != Some(&b'g')
                                             || !src.get(r + 2).is_some_and(|&b| is_pdf_space(b))
@@ -4342,7 +5445,8 @@ mod sequential {
                     } else {
                         acc.finish_lines();
                         let b = acc.bbox_px();
-                        if acc.el_count == 5
+                        if axis_aligned
+                            && acc.el_count == 5
                             && let Some(rect) = rect_from_head(&acc.head, b)
                         {
                             acc.rebuild_rect_lines(rect);
@@ -4351,20 +5455,42 @@ mod sequential {
                             ((acc.max_x - acc.min_x) * x_adv_len) as f32 <= SCALAR_NEARLY_ZERO
                                 || ((acc.max_y - acc.min_y) * y_adv_len) as f32
                                     <= SCALAR_NEARLY_ZERO;
-                        Some((rule, cur, item, started, acc.el_count, b, degenerate))
+                        let fast_tile = if degenerate {
+                            None
+                        } else if let Some(rule) = rule
+                            && let Some((tx, ty)) = acc.single_tile(w, h)
+                        {
+                            Some((
+                                tx,
+                                ty,
+                                vello_common::strip::render_single_tile_alpha(
+                                    level,
+                                    &acc.line_buf[..],
+                                    tx,
+                                    ty,
+                                    rule,
+                                    None,
+                                ),
+                            ))
+                        } else {
+                            None
+                        };
+                        Some((rule, cur, item, started, acc.el_count, b, degenerate, fast_tile))
                     }
                 } else {
                     None
                 };
-                let (rule, cur, item, has_curve, el_count, b, degenerate) =
-                    if let Some((rule, cur, item, started, el_count, b, degenerate)) = hot {
+                let (rule, cur, item, has_curve, el_count, b, degenerate, fast_tile) =
+                    if let Some((rule, cur, item, started, el_count, b, degenerate, fast_tile)) =
+                        hot
+                    {
                         let Some(rule) = rule else {
                             break 'items;
                         };
                         if !started || el_count == 0 {
                             break 'items;
                         }
-                        (rule, cur, item, false, el_count, b, degenerate)
+                        (rule, cur, item, false, el_count, b, degenerate, fast_tile)
                     } else {
                         let Some(curved_item) = parse_curved_fill_item(
                             src,
@@ -4399,6 +5525,7 @@ mod sequential {
                             curved_item.el_count,
                             b,
                             degenerate,
+                            None,
                         )
                     };
                 if el_count as u64 > max_calls {
@@ -4422,11 +5549,13 @@ mod sequential {
                     if b.width() > 4. || b.height() > 4. {
                         account_units += el_count as u64;
                     }
-                    stream_samples = stream_samples.saturating_add(clipped_area(b, target) as u64);
+                    stream_samples = stream_samples.saturating_add(clipped_area(b, canvas) as u64);
                     let rgba = item.as_ref().map_or(state.rgba, |it| it.rgba);
                     let from = strips.strips.len();
                     let alpha_from = strips.alphas.len();
-                    let single_tile = if !has_curve {
+                    let single_tile = if fast_tile.is_some() {
+                        fast_tile
+                    } else if !has_curve {
                         generator.generate_filled_from_lines(rule, None, &mut *strips, None)
                     } else {
                         generator.generate_filled_path_or_tile(
@@ -4444,6 +5573,7 @@ mod sequential {
                         let end = (x + 4).min(w);
                         if x < w && y < h && end > x {
                             let rows = 4.min(h - y);
+                            let row_base = y * w;
                             let [cr, cg, cb, _] = rgba;
                             for (ci, col_a) in tile_alphas[..(end - x) * 4].chunks_exact(4).enumerate() {
                                 let a4 = u32::from_ne_bytes([col_a[0], col_a[1], col_a[2], col_a[3]]);
@@ -4454,7 +5584,7 @@ mod sequential {
                                 for (r, &a) in col_a[..rows].iter().enumerate() {
                                     if a != 0 {
                                         fill_pixels.push(FillPx {
-                                            idx: ((y + r) * w + col) as u32,
+                                            idx: (row_base + col + r * w) as u32,
                                             color: [cr, cg, cb, a],
                                         });
                                     }
@@ -4504,10 +5634,6 @@ mod sequential {
         }
     }
 
-    fn segment(distance: f64) -> f64 {
-        0.25 * (2. * distance).clamp(0., 1.).acos() - distance * (0.25 - distance * distance).max(0.).sqrt()
-    }
-
     impl<'a> Device<'a> for Surface<'_, '_> {
         fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
             self.valid = self.valid
@@ -4525,29 +5651,37 @@ mod sequential {
                 self.pool.trim_scratch();
                 self.bins.trim();
                 let color = solid(&props).unwrap();
-                for (dst, a) in self
-                    .pixels
-                    .data_as_u8_slice_mut()
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(self.mask.drain(..))
-                {
+                for (idx, a) in self.mask.drain(..).enumerate() {
                     if a != 0 {
-                        over(dst, color, a);
+                        self.canvas.blend_index(idx, color, a);
                     }
                 }
             }
         }
         fn push_clip_rect(&mut self, rect: &Rect) {
-            self.valid &= self.clip.is_none();
-            // On whole pixels, as the canvas clips (`crate::display::pixel_clip`).
+            self.gather(true);
+            self.settle();
+            if !self.mask.is_empty() {
+                self.valid = false;
+            }
+            // On whole pixels, as the canvas clips (crate::display::pixel_clip).
             let rect = crate::display::pixel_clip(Affine::IDENTITY, *rect).unwrap_or(rect.abs());
-            self.clip = Some(rect.intersect(self.target));
+            let prev = self.effective_clip();
+            self.clip_stack.push(prev);
+            self.clip = Some(rect.intersect(prev));
             self.r.global.guard.account(5, 0);
         }
         fn pop_clip(&mut self) {
-            self.clip = None;
+            self.gather(true);
+            self.settle();
+            if !self.mask.is_empty() {
+                self.valid = false;
+            }
+            match self.clip_stack.pop() {
+                Some(prev) if prev == self.target => self.clip = None,
+                Some(prev) => self.clip = Some(prev),
+                None => self.valid = false,
+            }
         }
         fn push_clip_path(&mut self, _: &ClipPath) {
             self.valid = false;
@@ -4576,26 +5710,184 @@ mod sequential {
                 return;
             };
             let t = props.transform;
-            let clip = self.clip.unwrap_or(self.target);
-            let round = stroke.line_cap == kurbo::Cap::Round;
-            if round && !round_point(t, stroke) {
-                return;
-            }
+            let clip = self.effective_clip();
+            let radius = if stroke.line_cap == kurbo::Cap::Round {
+                match round_radius(t, stroke) {
+                    Some(r) => Some(r),
+                    None => {
+                        self.valid = false;
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let workers = if self.split {
                 self.split = false;
                 self.pool.len()
             } else {
                 1
             };
+            self.gather(true);
             self.settle();
-            let count = dots(ops, &mut self.pixels, &self.pool, workers, t, clip, color, round);
+            let count = dots(ops, &mut self.canvas, &self.pool, workers, t, clip, color, radius);
             self.r.global.guard.stream(count * (size_of::<PathEl>() / 2 + 1));
         }
+        fn short_strokes(
+            &mut self,
+            ops: &mut TypedIter<'_>,
+            props: DrawProps<'a>,
+            s: &StrokeProps,
+        ) -> (usize, Point, Point) {
+            if !self.valid || !s.dash_array.is_empty() || !self.mask.is_empty() {
+                return (0, Point::ZERO, Point::ZERO);
+            }
+            let Some(color) = solid(&props) else {
+                return (0, Point::ZERO, Point::ZERO);
+            };
+            let t = props.transform;
+            let clip = self.effective_clip();
+            if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+                return (0, Point::ZERO, Point::ZERO);
+            }
+            let all = ops.remaining_data();
+            if all.is_empty() {
+                return (0, Point::ZERO, Point::ZERO);
+            }
+            let probe_len = all.len().min(4096);
+            let mut probe_iter = TypedIter::new(&all[..probe_len]);
+            let (probe_count, _) = probe_iter.stroke_segments(|_, _, _, _| true);
+            if probe_count == 0 {
+                return (0, Point::ZERO, Point::ZERO);
+            }
+            let probe_consumed = probe_iter.offset();
+            let window = if probe_consumed + 256 < probe_len {
+                all.len().min(probe_consumed + 256)
+            } else {
+                all.len().min(64 * 1024)
+            };
+            let data = &all[..window];
+            self.gather(true);
+            self.settle();
+            let guard = &self.r.global.guard;
+            guard.check_cancelled();
+            let (w, h) = (self.canvas.w, self.canvas.h);
+            let stroke = self.r.stroke_spec(s, false).stroke(&t);
+            let analytic_r = analytic_stroke_radius(t, s);
+            let mut chunks = std::mem::take(&mut self.chunks);
+            split_range_into(0..data.len(), 16 * 1024, &mut chunks, |pos, limit, end| {
+                let mut i = pos;
+                while i < limit {
+                    if data[i] == b'S'
+                        && i > 0
+                        && is_pdf_space(data[i - 1])
+                        && i + 1 < end
+                        && is_pdf_space(data[i + 1])
+                    {
+                        return Some(i + 2);
+                    }
+                    i += 1;
+                }
+                None
+            });
+            if chunks.is_empty() {
+                self.chunks = chunks;
+                return (0, Point::ZERO, Point::ZERO);
+            }
+            let starts: Arc<Vec<usize>> = Arc::new(chunks.iter().map(|r| r.start).collect());
+            let chunk_bytes: Arc<Vec<Arc<Vec<u8>>>> = Arc::new(
+                chunks
+                    .iter()
+                    .map(|r| Arc::new(data[r.clone()].to_vec()))
+                    .collect(),
+            );
+            let num_chunks = chunks.len();
+            let ranges = Arc::new(chunks);
+            let level = self.r.ctx.render_settings().level;
+            let config = ScratchConfig { width: w as u16, height: h as u16, level };
+            let budget = guard.left();
+            let samples_carry = guard.samples.get();
+            let cancel = guard.cancel.clone();
+            let job_al = analytic_r;
+            let job_cap = s.line_cap;
+            let job_bins = self.bins.clone();
+            let run_chunk = move |idx: usize, scratch: &mut ScratchView<'_>| {
+                let job = ShortJob {
+                    bytes: Arc::clone(&chunk_bytes[idx]),
+                    t,
+                    stroke: stroke.clone(),
+                    cap: job_cap,
+                    analytic_r: job_al,
+                    clip,
+                    w,
+                    h,
+                    budget,
+                    samples_carry,
+                    cancel: cancel.clone(),
+                    bins: job_bins.clone(),
+                };
+                job.run(scratch)
+            };
+            let mut contiguous = true;
+            let mut total_count = 0usize;
+            let mut last_start = Point::ZERO;
+            let mut last_end = Point::ZERO;
+            let mut total_consumed = 0usize;
+            let Self { pool, canvas, generator, strips, scratch_path, bins, chunks: chunk_buf, .. } = self;
+            let mut main = ScratchView { generator, strips, path: scratch_path };
+            let mut commit_chunk = |idx: usize, res: ShortSegmentResult| -> bool {
+                let ShortSegmentResult {
+                    consumed,
+                    chunk_len,
+                    count,
+                    last_start: ls,
+                    last_end: le,
+                    stream_samples,
+                    account_units,
+                    buf,
+                } = res;
+                if !contiguous {
+                    bins.put_short_chunk(buf);
+                    return false;
+                }
+                if consumed == 0 {
+                    bins.put_short_chunk(buf);
+                    contiguous = false;
+                    return false;
+                }
+                guard.check_cancelled();
+                guard.stream_u64(stream_samples);
+                if account_units > 0 {
+                    guard.account(account_units, 0);
+                }
+                paint_short_ops(canvas, &buf, color, clip);
+                total_count += count;
+                if count > 0 {
+                    last_start = ls;
+                    last_end = le;
+                }
+                total_consumed = starts[idx] + consumed;
+                bins.put_short_chunk(buf);
+                let full = consumed + 1 >= chunk_len;
+                contiguous = full;
+                full
+            };
+            let _ = pool.run_batch(config, num_chunks, run_chunk, &mut main, &mut commit_chunk);
+            *chunk_buf = Arc::try_unwrap(ranges).unwrap_or_default();
+            if total_consumed > 0 {
+                ops.advance(total_consumed);
+            }
+            (total_count, last_start, last_end)
+        }
         fn stroke_chunk(&mut self, path: &BezPath, props: DrawProps<'a>, s: &StrokeProps) -> bool {
-            if self.clip.is_some() || solid(&props).is_none() {
+            if solid(&props).is_none() {
                 return false;
             }
             let t = props.transform;
+            let clip = self.effective_clip();
+            if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+                return true;
+            }
             let stroke = self.r.stroke_spec(s, false).stroke(&t);
             let extent = stroke.width
                 * 0.5
@@ -4606,8 +5898,8 @@ mod sequential {
                 };
             let guard = &self.r.global.guard;
             guard.check_cancelled();
-            let (w, h) = (self.pixels.width(), self.pixels.height());
-            let mask_size = if self.mask.is_empty() { usize::from(w) * usize::from(h) } else { 0 };
+            let (w, h) = (self.canvas.w, self.canvas.h);
+            let mask_size = if self.mask.is_empty() { w * h } else { 0 };
 
             // Never hand the stroker a path with unbounded tile expansion.
             // In particular a page-spanning compound fill must reach the
@@ -4623,8 +5915,14 @@ mod sequential {
                 if !matches!(sub.last(), Some(PathEl::ClosePath)) {
                     return false;
                 }
+                if subpath_all_at_start(sub) {
+                    if s.line_cap != kurbo::Cap::Round {
+                        continue;
+                    }
+                    return false;
+                }
                 let b = t.transform_rect_bbox(sub.bounding_box().inflate(extent, extent));
-                if !b.overlaps(self.target) {
+                if !b.overlaps(clip) {
                     continue;
                 }
                 if !b.is_finite() {
@@ -4655,14 +5953,32 @@ mod sequential {
             let level = self.r.ctx.render_settings().level;
             let workers = self.pool.len().min(visible.len().div_ceil(256));
             if workers == 1 {
-                let elements = visible.iter().flat_map(|s| s.iter().copied());
+                self.scratch_path.clear();
+                for sub in &visible {
+                    self.scratch_path.extend_from_slice(sub);
+                }
                 self.strips.clear();
-                self.generator.generate_stroked_path(elements, &stroke, t, None, &mut self.strips, None);
+                if !generate_stroked_bevel(
+                    &mut self.generator,
+                    &self.scratch_path,
+                    &stroke,
+                    t,
+                    &mut self.strips,
+                ) {
+                    self.generator.generate_stroked_path(
+                        self.scratch_path.iter().copied(),
+                        &stroke,
+                        t,
+                        None,
+                        &mut self.strips,
+                        None,
+                    );
+                }
                 self.apply([0; 4]);
                 return true;
             }
             let stride = visible.len().div_ceil(workers);
-            let config = ScratchConfig { width: w, height: h, level };
+            let config = ScratchConfig { width: w as u16, height: h as u16, level };
             let bins = self.bins.clone();
             // One chunk per worker: drain only when every worker is busy, one at a time.
             for subs in visible.chunks(stride) {
@@ -4670,9 +5986,9 @@ mod sequential {
                     if let Ok(chunk) = self.coverage.remove(0).recv() {
                         if self.mask.is_empty() {
                             self.settle();
-                            paint_strips_pixels(&mut self.pixels, &chunk.strips.strips, &chunk.strips.alphas, [0; 4]);
+                            paint_strips_pixels(&mut self.canvas, &chunk.strips.strips, &chunk.strips.alphas, [0; 4], clip);
                         } else {
-                            paint_strips_mask(&mut self.mask, usize::from(w), usize::from(h), &chunk.strips.strips, &chunk.strips.alphas);
+                            paint_strips_mask(&mut self.mask, w, h, &chunk.strips.strips, &chunk.strips.alphas, clip);
                         }
                         self.bins.put_fill_chunk(chunk);
                     }
@@ -4691,7 +6007,9 @@ mod sequential {
                     let strips = &mut chunk.strips;
                     strips.clear();
                     strips.set_generation_mode(GenerationMode::Replace);
-                    generator.generate_stroked_path(path, &stroke, t, None, strips, None);
+                    if !generate_stroked_bevel(generator, &path, &stroke, t, strips) {
+                        generator.generate_stroked_path(path, &stroke, t, None, strips, None);
+                    }
                     chunk
                 }));
             }
@@ -4710,10 +6028,14 @@ mod sequential {
             if !cfg!(feature = "threads") || self.pool.len() < 2 {
                 return Some((0, Point::ZERO, Point::ZERO));
             }
-            if self.clip.is_some() || solid(&props).is_none() {
-                return None;
+            if solid(&props).is_none() {
+                return Some((0, Point::ZERO, Point::ZERO));
             }
             let t = props.transform;
+            let clip = self.effective_clip();
+            if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+                return Some((0, Point::ZERO, Point::ZERO));
+            }
             let stroke = self.r.stroke_spec(s, false).stroke(&t);
             let extent = stroke.width
                 * 0.5
@@ -4724,9 +6046,9 @@ mod sequential {
                 };
             let guard = &self.r.global.guard;
             guard.check_cancelled();
-            let (w, h) = (self.pixels.width(), self.pixels.height());
+            let (w, h) = (self.canvas.w, self.canvas.h);
+            self.gather(true);
             self.settle();
-            self.gather(false);
             let parent_end = range.end;
             let bytes = buf.as_slice();
             let mut chunks = std::mem::take(&mut self.chunks);
@@ -4761,13 +6083,14 @@ mod sequential {
             }
             let level = self.r.ctx.render_settings().level;
             let budget = guard.budget;
-            let target = self.target;
-            let config = ScratchConfig { width: w, height: h, level };
+            let config = ScratchConfig { width: w as u16, height: h as u16, level };
             let chunks = Arc::new(chunks);
             let num_chunks = chunks.len();
             let job_buf = Arc::clone(buf);
             let job_stroke = stroke.clone();
+            let job_line_cap = s.line_cap;
             let job_bins = self.bins.clone();
+            let canvas = self.target;
             let job_chunks = Arc::clone(&chunks);
             let run_chunk = move |idx: usize, scratch: &mut ScratchView<'_>| {
                 let range = job_chunks[idx].clone();
@@ -4777,8 +6100,10 @@ mod sequential {
                     range,
                     peek,
                     stroke: job_stroke.clone(),
+                    line_cap: job_line_cap,
                     t,
-                    target,
+                    target: clip,
+                    canvas,
                     extent,
                     budget,
                 };
@@ -4789,7 +6114,7 @@ mod sequential {
             let mut total_consumed = 0usize;
             let mut last_start = Point::ZERO;
             let mut last_pt = Point::ZERO;
-            let Self { pool, pixels, mask, generator, strips, scratch_path, bins, chunks: chunk_buf, .. } = self;
+            let Self { pool, canvas, mask, generator, strips, scratch_path, bins, chunks: chunk_buf, .. } = self;
             let mut main = ScratchView { generator, strips, path: scratch_path };
             let mut commit_chunk = |_: usize, res: StrokeChunkResult| -> bool {
                 let StrokeChunkResult {
@@ -4814,7 +6139,7 @@ mod sequential {
                 }
                 if consumed > 0 {
                     let mask_size = if mask.is_empty() {
-                        usize::from(w) * usize::from(h)
+                        w * h
                     } else {
                         0
                     };
@@ -4832,9 +6157,9 @@ mod sequential {
                     }
                     if !buf.strips.strips.is_empty() {
                         if mask.is_empty() {
-                            paint_strips_pixels(pixels, &buf.strips.strips, &buf.strips.alphas, [0; 4]);
+                            paint_strips_pixels(canvas, &buf.strips.strips, &buf.strips.alphas, [0; 4], clip);
                         } else {
-                            paint_strips_mask(mask, usize::from(w), usize::from(h), &buf.strips.strips, &buf.strips.alphas);
+                            paint_strips_mask(mask, w, h, &buf.strips.strips, &buf.strips.alphas, clip);
                         }
                     }
                     total_consumed += consumed;
@@ -4862,13 +6187,24 @@ mod sequential {
             x_adv_len: f64,
             y_adv_len: f64,
         ) -> Option<FillBytesResult> {
-            if self.clip.is_some() || !self.mask.is_empty() {
+            if !self.mask.is_empty() {
                 return None;
             }
+            let clip = self.effective_clip();
+            if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+                return Some(FillBytesResult {
+                    consumed: 0,
+                    color_changed: false,
+                    end_cs: initial_cs,
+                    end_components: [0.0; 3],
+                    end_rgba: initial_color,
+                });
+            }
+            self.gather(true);
             self.settle();
             let guard = &self.r.global.guard;
             guard.check_cancelled();
-            let (w, h) = (self.pixels.width(), self.pixels.height());
+            let (w, h) = (self.canvas.w, self.canvas.h);
             let parent_end = range.end;
             let bytes = buf.as_slice();
             let mut chunks = std::mem::take(&mut self.chunks);
@@ -4912,16 +6248,16 @@ mod sequential {
                 needed_cs_before_set: false,
             };
             let level = self.r.ctx.render_settings().level;
-            let target = self.target;
             let max_calls = guard.max_calls;
             let budget = guard.left();
             let samples_carry = guard.samples.get();
             let cancel = guard.cancel.clone();
-            let config = ScratchConfig { width: w, height: h, level };
+            let config = ScratchConfig { width: w as u16, height: h as u16, level };
             let chunks = Arc::new(chunks);
             let num_chunks = chunks.len();
             let job_buf = Arc::clone(buf);
             let job_bins = self.bins.clone();
+            let canvas = self.target;
             let job_chunks = Arc::clone(&chunks);
             let run_chunk = move |idx: usize, scratch: &mut ScratchView<'_>| {
                 let range = job_chunks[idx].clone();
@@ -4931,8 +6267,10 @@ mod sequential {
                     range,
                     peek,
                     init,
+                    level,
                     t,
-                    target,
+                    target: clip,
+                    canvas,
                     x_adv_len,
                     y_adv_len,
                     max_calls,
@@ -4951,7 +6289,7 @@ mod sequential {
             let mut prev_rgba = initial_color;
             let mut prev_cs = initial_cs;
             let mut total_consumed = 0usize;
-            let Self { pool, pixels, generator, strips, scratch_path, bins, chunks: chunk_buf, .. } = self;
+            let Self { pool, canvas, generator, strips, scratch_path, bins, chunks: chunk_buf, .. } = self;
             let mut main = ScratchView { generator, strips, path: scratch_path };
             let mut commit_chunk = |k: usize, res: FillChunkResult| -> bool {
                 let FillChunkResult {
@@ -4992,13 +6330,13 @@ mod sequential {
                     for &(px_end, from, to, color) in &buf.ranges {
                         let end = px_end as usize;
                         if end > px_cursor {
-                            paint_fill_pixels(pixels, &buf.pixels[px_cursor..end]);
+                            paint_fill_pixels(canvas, &buf.pixels[px_cursor..end], clip);
                             px_cursor = end;
                         }
-                        paint_strips_pixels(pixels, &buf.strips.strips[from..to], &buf.strips.alphas, color);
+                        paint_strips_pixels(canvas, &buf.strips.strips[from..to], &buf.strips.alphas, color, clip);
                     }
                     if px_cursor < buf.pixels.len() {
-                        paint_fill_pixels(pixels, &buf.pixels[px_cursor..]);
+                        paint_fill_pixels(canvas, &buf.pixels[px_cursor..], clip);
                     }
                     total_consumed += consumed;
                     if color_changed {
@@ -5061,9 +6399,9 @@ mod sequential {
                 self.chunks = chunks;
                 return None;
             }
-            let (w, h) = (self.pixels.width(), self.pixels.height());
+            let (w, h) = (self.canvas.w, self.canvas.h);
             let level = self.r.ctx.render_settings().level;
-            let config = ScratchConfig { width: w, height: h, level };
+            let config = ScratchConfig { width: w as u16, height: h as u16, level };
             let chunks = Arc::new(chunks);
             let num_chunks = chunks.len();
             let job_buf = Arc::clone(buf);
@@ -5138,7 +6476,7 @@ mod sequential {
             }
             let guard = &self.r.global.guard;
             guard.check_cancelled();
-            let (w, h) = (self.pixels.width(), self.pixels.height());
+            let (w, h) = (self.canvas.w, self.canvas.h);
             let parent_end = range.end;
             let bytes = buf.as_slice();
             // Probe the first block directly against `letters`/`stamps` BEFORE
@@ -5181,8 +6519,8 @@ mod sequential {
                     }
                     if !(bounds.x1 + e <= 0.
                         || bounds.y1 + f <= 0.
-                        || bounds.x0 + e >= f64::from(w)
-                        || bounds.y0 + f >= f64::from(h))
+                        || bounds.x0 + e >= w as f64
+                        || bounds.y0 + f >= h as f64)
                     {
                         let phase = ((e * 4.).round() as i64).rem_euclid(4) as usize;
                         match phases[phase] {
@@ -5229,7 +6567,7 @@ mod sequential {
                 return None;
             }
             let level = self.r.ctx.render_settings().level;
-            let config = ScratchConfig { width: w, height: h, level };
+            let config = ScratchConfig { width: w as u16, height: h as u16, level };
             let chunks = Arc::new(chunks);
             let num_chunks = chunks.len();
             let job_buf = Arc::clone(buf);
@@ -5253,9 +6591,13 @@ mod sequential {
                     if text.is_empty() {
                         break;
                     }
-                    let temp = Affine::new([f64::from(size), 0.0, 0.0, f64::from(size), 0.0, 0.0]);
+                    let sz = f64::from(size);
+                    let temp = Affine::new([sz, 0.0, 0.0, sz, 0.0, 0.0]);
                     let unit_scale = Affine::scale(1. / f64::from(hayro_interpret::hayro_font::UNITS_PER_EM));
-                    let mut text_matrix = Affine::new(matrix);
+                    let base = (Affine::new(matrix) * temp) * unit_scale;
+                    let [b0, b1, b2, b3, _, _] = base.as_coeffs();
+                    let mut text_x = matrix[4];
+                    let mut text_y = matrix[5];
                     let size_bits = size.to_bits();
                     let lin_bits = [
                         matrix[0].to_bits(),
@@ -5270,7 +6612,8 @@ mod sequential {
                             ok = false;
                             break;
                         };
-                        let t = transform * ((text_matrix * temp) * unit_scale * sn.fit);
+                        let b_mat = Affine::new([b0, b1, b2, b3, text_x, text_y]);
+                        let t = transform * (b_mat * sn.fit);
                         if !t.is_finite() {
                             ok = false;
                             break;
@@ -5280,7 +6623,7 @@ mod sequential {
                             ok = false;
                             break;
                         }
-                        if !(sn.bounds.x1 + e <= 0. || sn.bounds.y1 + f <= 0. || sn.bounds.x0 + e >= f64::from(w) || sn.bounds.y0 + f >= f64::from(h)) {
+                        if !(sn.bounds.x1 + e <= 0. || sn.bounds.y1 + f <= 0. || sn.bounds.x0 + e >= w as f64 || sn.bounds.y0 + f >= h as f64) {
                             let steps = (e * 4.).round() as i64;
                             let phase = steps.rem_euclid(4) as usize;
                             match sn.phases[phase] {
@@ -5294,7 +6637,9 @@ mod sequential {
                             }
                         }
                         let dx = (sn.width / hayro_interpret::hayro_font::UNITS_PER_EM * size) * 1.0_f32;
-                        text_matrix *= Affine::translate((f64::from(dx), 0.));
+                        let dx = f64::from(dx);
+                        text_x += matrix[0] * dx;
+                        text_y += matrix[1] * dx;
                     }
                     if !ok {
                         placements.truncate(prev_placements);
@@ -5305,7 +6650,7 @@ mod sequential {
                     glyph_count += text.len();
                     last_size = size;
                     last_line_matrix = Affine::new(matrix);
-                    last_text_matrix = text_matrix;
+                    last_text_matrix = Affine::new([matrix[0], matrix[1], matrix[2], matrix[3], text_x, text_y]);
                 }
                 VisibleTextResult {
                     consumed: committed,
@@ -5322,7 +6667,7 @@ mod sequential {
             let mut last_line_matrix = Affine::IDENTITY;
             let mut last_text_matrix = Affine::IDENTITY;
             let r = self.r;
-            let Self { pool, pixels, generator, strips, scratch_path, stamps, bins, chunks: chunk_buf, .. } = self;
+            let Self { pool, canvas, generator, strips, scratch_path, stamps, bins, chunks: chunk_buf, .. } = self;
             let mut main = ScratchView { generator, strips, path: scratch_path };
             let mut commit_chunk = |_: usize, res: VisibleTextResult| -> bool {
                 let VisibleTextResult {
@@ -5339,7 +6684,7 @@ mod sequential {
                     guard.stream(glyph_count * 8);
                     for &(code, phase, x, y) in &placements {
                         let g = stamps[usize::from(code)].as_ref().unwrap().phase_glyph(usize::from(phase));
-                        glyph::Stamp::blit(r, g, x, y, pixels, color);
+                        blit_glyph(canvas, r, g, x, y, color);
                     }
                     total_consumed += consumed;
                     last_size = size;
@@ -5366,19 +6711,23 @@ mod sequential {
             let r = self.r;
             r.global.guard.stream(8);
             let code = glyph.char_code() as usize;
+            if code >= self.stamps.len() {
+                self.valid = false;
+                return;
+            }
             glyph::Stamp::prepare(r, glyph, id, transform, &mut self.stamps[code], &mut self.stamp_bytes);
-            let size = (self.pixels.width(), self.pixels.height());
+            let size = (self.canvas.w as u16, self.canvas.h as u16);
             let bitmap = self.stamps[code].as_mut().unwrap().bitmap(r, size, transform, &mut self.stamp_bytes);
             match bitmap {
                 Some(Some((g, x, y))) => {
                     self.settle();
                     match g {
                         glyph::Bitmap::Owned(g) => {
-                            glyph::Stamp::blit(r, &g, x, y, &mut self.pixels, color);
+                            blit_glyph(&mut self.canvas, r, &g, x, y, color);
                         }
                         glyph::Bitmap::Phase(phase) => {
                             let g = self.stamps[code].as_ref().unwrap().phase_glyph(phase);
-                            glyph::Stamp::blit(r, g, x, y, &mut self.pixels, color);
+                            blit_glyph(&mut self.canvas, r, g, x, y, color);
                         }
                     }
                 }

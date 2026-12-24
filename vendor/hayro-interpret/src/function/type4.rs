@@ -410,13 +410,15 @@ impl Math {
             Sub => lanes!(i, a[i] - b[i]),
             And => lanes!(i, (a[i] as i32 & b[i] as i32) as f32),
             Bitshift => lanes!(i, {
-                let num = a[i] as u32;
+                let num = a[i] as i32 as u32;
                 let shift = b[i] as i32;
-                if shift >= 0 {
-                    num.wrapping_shl(shift as u32) as f32
+                let result = if shift >= 0 {
+                    if shift >= 32 { 0 } else { num << shift as u32 }
                 } else {
-                    num.wrapping_shr(shift.unsigned_abs()) as f32
-                }
+                    let n = shift.unsigned_abs();
+                    if n >= 32 { 0 } else { num >> n }
+                };
+                (result as i32) as f32
             }),
             Eq => lanes!(i, u8::from(a[i] == b[i]) as f32),
             Ge => lanes!(i, u8::from(a[i] >= b[i]) as f32),
@@ -465,9 +467,16 @@ mod regions {
     use std::array;
 
     type Reg = u16;
-    type Stack = ArgumentsStack<Reg, STACK_SIZE>;
     const LANES: usize = 16;
     type Values = [f32; LANES];
+
+    #[derive(Clone, Copy, Default)]
+    struct Slot {
+        reg: Reg,
+        boolean: bool,
+    }
+
+    type Stack = ArgumentsStack<Slot, STACK_SIZE>;
 
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
     enum Expr {
@@ -501,13 +510,56 @@ mod regions {
             }
         }
 
-        fn apply(&mut self, op: Math, mut a: Reg, mut b: Reg) -> Option<Reg> {
+        fn apply(&mut self, mut op: Math, mut a: Reg, mut b: Reg) -> Option<Reg> {
             use Math::*;
             if op == Idiv {
                 return None;
             }
             if let (Some(x), Some(y)) = (self.literal(a), self.literal(b)) {
                 return self.intern(Expr::Literal(op.apply(&[x], &[y])?[0].to_bits()));
+            }
+            match op {
+                BoolNot => {
+                    if let Expr::Apply(m, x, y) = self.nodes[b as usize] {
+                        match m {
+                            BoolNot => return Some(x),
+                            Le => return self.intern(Expr::Apply(Lt, y, x)),
+                            Lt => return self.intern(Expr::Apply(Le, y, x)),
+                            Eq => return self.intern(Expr::Apply(Ne, x, y)),
+                            Ne => return self.intern(Expr::Apply(Eq, x, y)),
+                            _ => {}
+                        }
+                    }
+                }
+                Neg => {
+                    if let Expr::Apply(m, x, y) = self.nodes[b as usize] {
+                        match m {
+                            Neg => return Some(x),
+                            Sub => return self.apply(Sub, y, x),
+                            _ => {}
+                        }
+                    }
+                }
+                Abs => {
+                    if let Expr::Apply(Neg, _, x) = self.nodes[b as usize] {
+                        return self.intern(Expr::Apply(Abs, x, x));
+                    }
+                }
+                Sub => {
+                    if let Some(c) = self.literal(b)
+                        && c.is_finite()
+                    {
+                        let neg = self.intern(Expr::Literal((-c).to_bits()))?;
+                        b = neg;
+                        op = Add;
+                    }
+                }
+                Add if a == b => {
+                    let two = self.intern(Expr::Literal(2.0f32.to_bits()))?;
+                    b = two;
+                    op = Mul;
+                }
+                _ => {}
             }
             let op = match op {
                 Gt | Ge => {
@@ -526,55 +578,78 @@ mod regions {
         fn walk(&mut self, ops: &[Op], stack: &mut Stack) -> Option<()> {
             for op in ops {
                 match op {
-                    Op::Number(n) => {
-                        stack.push(self.intern(Expr::Literal((n.as_f64() as f32).to_bits()))?)?
-                    }
-                    Op::Math(m) if !m.boolean() => {
+                    Op::Number(n) => stack.push(Slot {
+                        reg: self.intern(Expr::Literal((n.as_f64() as f32).to_bits()))?,
+                        boolean: false,
+                    })?,
+                    Op::True => stack.push(Slot {
+                        reg: self.intern(Expr::Literal(1.0f32.to_bits()))?,
+                        boolean: true,
+                    })?,
+                    Op::False => stack.push(Slot {
+                        reg: self.intern(Expr::Literal(0.0f32.to_bits()))?,
+                        boolean: true,
+                    })?,
+                    Op::Math(m) => {
                         let b = stack.pop()?;
                         let a = if m.unary() { b } else { stack.pop()? };
-                        stack.push(self.apply(*m, a, b)?)?;
+                        let m = m.typed(a.boolean || b.boolean);
+                        let reg = self.apply(m, a.reg, b.reg)?;
+                        stack.push(Slot {
+                            reg,
+                            boolean: m.boolean(),
+                        })?;
                     }
-                    _ => shuffle(op, stack, |r| self.literal(r))?,
+                    Op::If(arms) => {
+                        let test = stack.pop()?;
+                        if let Some(value) = self.literal(test.reg) {
+                            self.walk(if value != 0.0 { &arms.0 } else { &arms.1 }, stack)?;
+                        } else {
+                            let mut yes = stack.clone();
+                            self.walk(&arms.0, &mut yes)?;
+                            self.walk(&arms.1, stack)?;
+                            if yes.len() != stack.len() {
+                                return None;
+                            }
+                            for (no, yes_slot) in stack.items_mut().iter_mut().zip(yes.items()) {
+                                if no.boolean != yes_slot.boolean {
+                                    return None;
+                                }
+                                if no.reg != yes_slot.reg {
+                                    let reg =
+                                        self.intern(Expr::Select(test.reg, yes_slot.reg, no.reg))?;
+                                    *no = Slot {
+                                        reg,
+                                        boolean: yes_slot.boolean,
+                                    };
+                                }
+                            }
+                        }
+                    }
+                    _ => shuffle(op, stack, |s| self.literal(s.reg))?,
                 }
             }
             Some(())
         }
 
-        fn block(&mut self, ops: &[Op], inputs: usize) -> Option<Block> {
+        fn block(&mut self, ops: &[Op], booleans: &[bool]) -> Option<Block> {
+            let inputs = booleans.len();
             self.nodes.clear();
             self.ids.clear();
             let mut stack = Stack::new();
-            for i in 0..inputs {
-                stack.push(self.intern(Expr::Input(i as Reg))?)?;
+            for (i, &boolean) in booleans.iter().enumerate() {
+                stack.push(Slot {
+                    reg: self.intern(Expr::Input(i as Reg))?,
+                    boolean,
+                })?;
             }
-            if let [head @ .., Op::Math(cmp), Op::If(arms)] = ops {
-                if !cmp.boolean() || cmp.unary() {
-                    return None;
-                }
-                self.walk(head, &mut stack)?;
-                let b = stack.pop()?;
-                let a = stack.pop()?;
-                let cond = self.apply(*cmp, a, b)?;
-                let mut yes = stack.clone();
-                self.walk(&arms.0, &mut yes)?;
-                self.walk(&arms.1, &mut stack)?;
-                if stack.len() != yes.len() {
-                    return None;
-                }
-                for (dst, &src) in stack.items_mut().iter_mut().zip(yes.items()) {
-                    if *dst != src {
-                        *dst = self.intern(Expr::Select(cond, src, *dst))?;
-                    }
-                }
-            } else {
-                self.walk(ops, &mut stack)?;
-            }
+            self.walk(ops, &mut stack)?;
 
             // Mark backwards; no recursion on expression depth. Keep input
             // indices fixed, including inputs whose only use is a pop.
             let mut live = vec![false; self.nodes.len()];
-            for &r in stack.items() {
-                live[r as usize] = true;
+            for slot in stack.items() {
+                live[slot.reg as usize] = true;
             }
             for (i, e) in self.nodes.iter().enumerate().rev() {
                 if live[i] {
@@ -626,11 +701,17 @@ mod regions {
                     });
                 }
             }
-            let outputs = stack.items().iter().map(|&r| regs[r as usize]).collect();
+            let outputs = stack
+                .items()
+                .iter()
+                .map(|slot| regs[slot.reg as usize])
+                .collect();
+            let output_booleans = stack.items().iter().map(|slot| slot.boolean).collect();
             Some(Block {
                 inputs,
                 code,
                 outputs,
+                output_booleans,
             })
         }
     }
@@ -640,6 +721,7 @@ mod regions {
         inputs: usize,
         code: Vec<Expr>,
         outputs: Vec<Reg>,
+        output_booleans: Vec<bool>,
     }
 
     impl Block {
@@ -812,103 +894,462 @@ mod regions {
         }
     }
 
-    // Fuse a bounded integer dot-product term with its reduction. Every
-    // intermediate (including the nearest multiple) must be exactly
-    // representable in binary32. Otherwise keep the ordinary f32 operations.
-    use crate::encode::{ModularSpan, Product, SquareChain};
-    impl Product {
-        fn compile(
-            block: &Block,
-            bounds: &mut [Option<(f32, bool)>],
-            map: &mut [Reg],
-        ) -> Option<Self> {
-            let n = block.inputs;
-            if block.outputs.len() != n {
-                return None;
+    use crate::encode::{
+        FastStep, GeneralStep, IntPlan, IntReduce, IntSegment, IntSteps, ModularSpan,
+    };
+
+    const MAX_EXACT_INT: f64 = (1u32 << 24) as f64;
+
+    #[derive(Clone, Copy, Debug)]
+    struct Bounds {
+        lo: f64,
+        hi: f64,
+        integral: bool,
+    }
+
+    impl Bounds {
+        fn exact_integer(lo: f64, hi: f64) -> Option<Self> {
+            (lo.is_finite()
+                && hi.is_finite()
+                && lo <= hi
+                && lo >= -MAX_EXACT_INT
+                && hi <= MAX_EXACT_INT
+                && lo.to_bits() != 0x8000_0000_0000_0000
+                && hi.to_bits() != 0x8000_0000_0000_0000)
+                .then_some(Self {
+                    lo,
+                    hi,
+                    integral: true,
+                })
+        }
+
+        fn is_kernel_int(&self) -> bool {
+            self.integral && self.lo >= 0.0 && self.hi <= MAX_EXACT_INT
+        }
+    }
+
+    fn expr_at(block: &Block, r: Reg) -> Option<Expr> {
+        if (r as usize) < block.inputs {
+            Some(Expr::Input(r))
+        } else {
+            block.code.get(r as usize - block.inputs).copied()
+        }
+    }
+
+    fn is_negative_zero(x: f32) -> bool {
+        x.to_bits() == 0x8000_0000
+    }
+
+    fn const_u32(block: &Block, r: Reg) -> Option<u32> {
+        let Expr::Literal(bits) = expr_at(block, r)? else {
+            return None;
+        };
+        let x = f32::from_bits(bits);
+        (x.is_finite()
+            && x >= 0.0
+            && x.fract() == 0.0
+            && x <= MAX_EXACT_INT as f32
+            && !is_negative_zero(x))
+        .then_some(x as u32)
+    }
+
+    fn expr_bounds(block: &Block, limits: &[Option<Bounds>], e: Expr) -> Option<Bounds> {
+        match e {
+            Expr::Literal(bits) => {
+                let x = f32::from_bits(bits);
+                if x.is_finite() && x.fract() == 0.0 && !is_negative_zero(x) {
+                    Bounds::exact_integer(x as f64, x as f64)
+                } else {
+                    None
+                }
             }
-            let expr = |r: Reg| block.code.get((r as usize).checked_sub(n)?).copied();
-            let (&last, rest) = block.outputs.split_last()?;
-            let Expr::Apply(Math::Mod, sum, divisor) = expr(last)? else {
-                return None;
-            };
-            let Expr::Literal(bits) = expr(divisor)? else {
-                return None;
-            };
-            let divisor = f32::from_bits(bits);
-            // Collect a product, an addend and optional constant bias in
-            // any order. The range proof below licenses reassociation only
-            // for these integers. Reject a shared subtree rather than
-            // expanding its DAG into a potentially exponential sum.
-            let mut todo = vec![sum];
-            let mut mul = None;
-            let mut add = None;
-            let mut bias = -0.0f32;
-            let mut visited = vec![false; block.code.len()];
-            while let Some(r) = todo.pop() {
-                if (r as usize) < n {
-                    if add.replace(r).is_some() {
-                        return None;
-                    }
-                    continue;
-                }
-                if std::mem::replace(&mut visited[r as usize - n], true) {
-                    return None;
-                }
-                match expr(r)? {
-                    Expr::Apply(Math::Add, a, b) => todo.extend([a, b]),
-                    Expr::Apply(Math::Mul, a, b) if mul.is_none() => mul = Some((a, b)),
-                    Expr::Literal(bits) => {
-                        let k = f32::from_bits(bits);
-                        if !(k >= 0.0 && k.fract() == 0.0) {
+            Expr::Apply(op, a, b) => {
+                let x = limits.get(a as usize).copied().flatten()?;
+                let y = limits.get(b as usize).copied().flatten()?;
+                match op {
+                    Math::Cvi | Math::Truncate => {
+                        if !x.lo.is_finite() || !x.hi.is_finite() {
                             return None;
                         }
-                        bias += k;
+                        Bounds::exact_integer(x.lo.trunc(), x.hi.trunc())
                     }
-                    _ => return None,
+                    Math::Add => {
+                        if !x.integral || !y.integral {
+                            return None;
+                        }
+                        Bounds::exact_integer(x.lo + y.lo, x.hi + y.hi)
+                    }
+                    Math::Sub => {
+                        if !x.integral || !y.integral {
+                            return None;
+                        }
+                        Bounds::exact_integer(x.lo - y.hi, x.hi - y.lo)
+                    }
+                    Math::Neg => {
+                        if !x.integral || (x.lo <= 0.0 && x.hi >= 0.0) {
+                            return None;
+                        }
+                        Bounds::exact_integer(-x.hi, -x.lo)
+                    }
+                    Math::Abs => {
+                        if !x.integral {
+                            return None;
+                        }
+                        if x.lo >= 0.0 {
+                            Some(x)
+                        } else {
+                            let hi = x.lo.abs().max(x.hi.abs());
+                            Bounds::exact_integer(0.0, hi)
+                        }
+                    }
+                    Math::Mul => {
+                        if !x.integral || !y.integral {
+                            return None;
+                        }
+                        let p = [x.lo * y.lo, x.lo * y.hi, x.hi * y.lo, x.hi * y.hi];
+                        let lo = p.iter().copied().fold(f64::INFINITY, f64::min);
+                        let hi = p.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        Bounds::exact_integer(lo, hi)
+                    }
+                    Math::Mod => {
+                        if !x.integral || x.lo < 0.0 {
+                            return None;
+                        }
+                        let d = const_u32(block, b)?;
+                        if d == 0 {
+                            return None;
+                        }
+                        Bounds::exact_integer(0.0, x.hi.min((d - 1) as f64))
+                    }
+                    Math::And => {
+                        if !x.integral || !y.integral || x.lo < 0.0 || y.lo < 0.0 {
+                            return None;
+                        }
+                        Bounds::exact_integer(0.0, x.hi.min(y.hi))
+                    }
+                    Math::Or | Math::Xor => {
+                        if !x.integral || !y.integral || x.lo < 0.0 || y.lo < 0.0 {
+                            return None;
+                        }
+                        let m = x.hi.max(y.hi);
+                        if !m.is_finite() || m < 0.0 {
+                            return None;
+                        }
+                        let mask = if m < 1.0 {
+                            0
+                        } else {
+                            u64::MAX >> (m as u64).leading_zeros()
+                        };
+                        if mask as f64 > MAX_EXACT_INT {
+                            return None;
+                        }
+                        Bounds::exact_integer(0.0, mask as f64)
+                    }
+                    _ => None,
                 }
             }
-            let (a, b) = mul?;
-            let add = add?;
-            let upper = |r: Reg| match bounds.get(r as usize)? {
-                Some((x, true)) => Some(*x as f64),
-                _ => None,
-            };
-            let max = upper(a)? * upper(b)? + upper(add)? + bias as f64;
-            if !(divisor > 0.0
-                && divisor.fract() == 0.0
-                && max + divisor as f64 <= (1 << 24) as f64
-                && max < (1 << 22) as f64 * divisor as f64)
-            {
-                return None;
+            _ => None,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum StepFactor {
+        Slot(u8),
+        Const(u32),
+    }
+
+    fn parse_factor(block: &Block, r: Reg) -> Option<StepFactor> {
+        match expr_at(block, r)? {
+            Expr::Input(i) if i < 2 => Some(StepFactor::Slot(i as u8)),
+            Expr::Literal(bits) => {
+                let x = f32::from_bits(bits);
+                if x.is_finite()
+                    && x >= 0.0
+                    && x.fract() == 0.0
+                    && x <= MAX_EXACT_INT as f32
+                    && !is_negative_zero(x)
+                {
+                    Some(StepFactor::Const(x as u32))
+                } else {
+                    None
+                }
             }
-            let mut free = [true; STACK_SIZE];
-            for &r in rest {
-                if r as usize >= n || !free[r as usize] {
+            _ => None,
+        }
+    }
+
+    fn parse_product(block: &Block, r: Reg) -> Option<(StepFactor, StepFactor)> {
+        match expr_at(block, r)? {
+            Expr::Apply(Math::Mul, a, b) => {
+                Some((parse_factor(block, a)?, parse_factor(block, b)?))
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_add_sum(
+        block: &Block,
+        root: Reg,
+    ) -> Option<(StepFactor, StepFactor, u32, Option<u8>)> {
+        let mut stack = vec![root];
+        let mut product = None;
+        let mut add_bias = 0i64;
+        let mut mix = None;
+        while let Some(r) = stack.pop() {
+            match expr_at(block, r)? {
+                Expr::Apply(Math::Add, a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Expr::Apply(Math::Mul, _, _) => {
+                    if product.replace(parse_product(block, r)?).is_some() {
+                        return None;
+                    }
+                }
+                Expr::Literal(bits) => {
+                    let x = f32::from_bits(bits);
+                    if x.is_finite()
+                        && x.fract() == 0.0
+                        && x.abs() <= MAX_EXACT_INT as f32
+                        && !is_negative_zero(x)
+                    {
+                        add_bias += x as i64;
+                    } else {
+                        return None;
+                    }
+                }
+                Expr::Input(i) if i < 2 => {
+                    if mix.replace(i as u8).is_some() {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let limit = MAX_EXACT_INT as i64;
+        if !(-limit..=limit).contains(&add_bias) {
+            return None;
+        }
+        let (a, b) = product?;
+        Some((a, b, add_bias as i32 as u32, mix))
+    }
+
+    fn parse_xor_step(
+        block: &Block,
+        root: Reg,
+    ) -> Option<(StepFactor, StepFactor, u32, Option<u8>, bool, u32)> {
+        let mut stack = vec![root];
+        let mut xor_bias = 0u32;
+        let mut mix = None;
+        let mut core = None;
+        while let Some(r) = stack.pop() {
+            match expr_at(block, r)? {
+                Expr::Apply(Math::Xor, a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Expr::Literal(bits) => {
+                    let x = f32::from_bits(bits);
+                    if x.is_finite()
+                        && x >= 0.0
+                        && x.fract() == 0.0
+                        && x <= MAX_EXACT_INT as f32
+                        && !is_negative_zero(x)
+                    {
+                        xor_bias ^= x as u32;
+                        if xor_bias > MAX_EXACT_INT as u32 {
+                            return None;
+                        }
+                    } else {
+                        return None;
+                    }
+                }
+                Expr::Input(i) if i < 2 => {
+                    if mix.replace(i as u8).is_some() {
+                        return None;
+                    }
+                }
+                _ => {
+                    if core.replace(r).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        let core = core?;
+        let (a, b, add_bias, core_mix) = match expr_at(block, core)? {
+            Expr::Apply(Math::Add, _, _) | Expr::Apply(Math::Mul, _, _) => {
+                parse_add_sum(block, core)?
+            }
+            _ => return None,
+        };
+        let (mix_slot, mix_xor) = match (mix, core_mix) {
+            (Some(m), None) => (Some(m), true),
+            (None, Some(m)) => (Some(m), false),
+            (None, None) => (None, false),
+            (Some(_), Some(_)) => return None,
+        };
+        Some((a, b, add_bias, mix_slot, mix_xor, xor_bias))
+    }
+
+    fn factor_masks(factor: StepFactor) -> Option<(u32, u32, u32)> {
+        match factor {
+            StepFactor::Slot(0) => Some((u32::MAX, 0, 0)),
+            StepFactor::Slot(1) => Some((0, u32::MAX, 0)),
+            StepFactor::Const(c) => Some((0, 0, c)),
+            StepFactor::Slot(_) => None,
+        }
+    }
+
+    fn parse_reduction(block: &Block, r: Reg) -> Option<(IntReduce, Reg)> {
+        match expr_at(block, r)? {
+            Expr::Apply(Math::Mod, dividend, divisor) => {
+                let d = const_u32(block, divisor)?;
+                if d == 0 {
                     return None;
                 }
-                free[r as usize] = false;
+                let reduce = if d.is_power_of_two() {
+                    IntReduce::Mask(d - 1)
+                } else if d >= 16 {
+                    let inv = 1.0f32 / d as f32;
+                    let reciprocal = f32::from_bits(inv.to_bits() - 4);
+                    IntReduce::ModLow {
+                        divisor: d,
+                        reciprocal,
+                    }
+                } else {
+                    IntReduce::Mod {
+                        divisor: d,
+                        reciprocal: 1.0f32 / d as f32,
+                    }
+                };
+                Some((reduce, dividend))
             }
-            let dest = map[free.iter().position(|&v| v)?];
-            let product = Self {
-                a: map[a as usize],
-                b: map[b as usize],
-                add: map[add as usize],
-                dest,
-                bias,
-                divisor,
-                reciprocal: divisor.recip(),
+            Expr::Apply(Math::And, a, b) => {
+                let (mask, dividend) = match const_u32(block, a) {
+                    Some(m) => (m, b),
+                    None => (const_u32(block, b)?, a),
+                };
+                Some((IntReduce::Mask(mask), dividend))
+            }
+            _ => None,
+        }
+    }
+
+    fn parse_step(block: &Block, out: Reg, carry_y: u32) -> Option<(GeneralStep, IntReduce)> {
+        let (reduce, inner) = parse_reduction(block, out)?;
+        let (a, b, add_bias, mix_slot, mix_xor, xor_bias) = match expr_at(block, inner)? {
+            Expr::Apply(Math::Xor, _, _) => parse_xor_step(block, inner)?,
+            Expr::Apply(Math::Add, _, _) | Expr::Apply(Math::Mul, _, _) => {
+                let (a, b, add_bias, mix) = parse_add_sum(block, inner)?;
+                (a, b, add_bias, mix, false, 0)
+            }
+            _ => return None,
+        };
+        let (a_x, a_y, a_const) = factor_masks(a)?;
+        let (b_x, b_y, b_const) = factor_masks(b)?;
+        let (mix_x, mix_y, mix_const) = match mix_slot {
+            Some(0) => (u32::MAX, 0, 0),
+            Some(1) => (0, u32::MAX, 0),
+            None => (0, 0, 0),
+            Some(_) => return None,
+        };
+        Some((
+            GeneralStep {
+                a_x,
+                a_y,
+                a_const,
+                b_x,
+                b_y,
+                b_const,
+                add_bias,
+                mix_x,
+                mix_y,
+                mix_const,
+                mix_mask: if mix_xor { u32::MAX } else { 0 },
+                xor_bias,
+                carry_y,
+            },
+            reduce,
+        ))
+    }
+
+    fn recurrence_step(
+        block: &Block,
+        limits: &[Option<Bounds>],
+    ) -> Option<(GeneralStep, IntReduce)> {
+        if block.inputs != 2 || block.outputs.len() != 2 {
+            return None;
+        }
+        let carry_y = match block.outputs[0] {
+            0 => 0,
+            1 => u32::MAX,
+            _ => return None,
+        };
+        if !limits
+            .iter()
+            .take(2)
+            .all(|b| b.as_ref().is_some_and(|b| b.is_kernel_int()))
+        {
+            return None;
+        }
+        for (i, bound) in limits.iter().skip(2).enumerate() {
+            let Some(b) = bound.as_ref() else {
+                return None;
             };
-            let mut next = [0; STACK_SIZE];
-            let mut maxima = [None; STACK_SIZE];
-            for (i, &r) in rest.iter().enumerate() {
-                next[i] = map[r as usize];
-                maxima[i] = bounds[r as usize];
+            if b.is_kernel_int() {
+                continue;
             }
-            next[n - 1] = dest;
-            maxima[n - 1] = Some((divisor - 1.0, true));
-            map.copy_from_slice(&next[..n]);
-            bounds.copy_from_slice(&maxima[..n]);
-            Some(product)
+            if block
+                .code
+                .get(i)
+                .is_some_and(|e| matches!(*e, Expr::Literal(_)))
+            {
+                continue;
+            }
+            return None;
+        }
+        let out = block.outputs[1];
+        let out_bound = limits.get(out as usize).copied().flatten()?;
+        if !out_bound.is_kernel_int() {
+            return None;
+        }
+        parse_step(block, out, carry_y)
+    }
+
+    #[derive(Default)]
+    struct RecurrenceBuilder {
+        segments: Vec<(IntReduce, Vec<GeneralStep>)>,
+    }
+
+    impl RecurrenceBuilder {
+        fn push(&mut self, reduce: IntReduce, step: GeneralStep) {
+            if let Some((last, steps)) = self.segments.last_mut()
+                && last.same(reduce)
+            {
+                steps.push(step);
+                return;
+            }
+            self.segments.push((reduce, vec![step]));
+        }
+
+        fn finish(self) -> IntPlan {
+            let segments = self
+                .segments
+                .into_iter()
+                .map(|(reduce, steps)| {
+                    let fast = steps
+                        .iter()
+                        .map(|s| s.as_fast())
+                        .collect::<Option<Vec<FastStep>>>();
+                    let steps = match fast {
+                        Some(fast) => IntSteps::Fast(fast),
+                        None => IntSteps::General(steps),
+                    };
+                    IntSegment { reduce, steps }
+                })
+                .collect();
+            IntPlan { segments }
         }
     }
 
@@ -920,11 +1361,7 @@ mod regions {
             counters: Vec<usize>,
             varying: Vec<usize>,
         },
-        Products {
-            terms: Vec<Product>,
-            chain: Option<SquareChain>,
-            order: Vec<Reg>,
-        },
+        Recurrence(IntPlan),
     }
 
     #[derive(Debug)]
@@ -940,7 +1377,7 @@ mod regions {
             // implementation. A repeated region needs at least two joins.
             if ops
                 .iter()
-                .filter(|op| matches!(op, Op::If(_) | Op::Math(Math::Mod)))
+                .filter(|op| matches!(op, Op::If(_) | Op::Math(Math::Mod) | Op::Math(Math::And)))
                 .nth(1)
                 .is_none()
             {
@@ -949,84 +1386,63 @@ mod regions {
             let mut builder = Builder::default();
             let mut stages = Vec::new();
             let mut n = domain.len();
+            let mut booleans = vec![false; n];
             let mut registers = n;
             let mut bounds = domain
                 .iter()
                 .map(|d| {
-                    if d.min >= 0.0 && d.min <= d.max && d.max.is_finite() {
-                        Some((d.max, false))
+                    if d.min >= 0.0
+                        && d.min.to_bits() != 0x8000_0000
+                        && d.min <= d.max
+                        && d.max.is_finite()
+                    {
+                        Some(Bounds {
+                            lo: d.min as f64,
+                            hi: d.max as f64,
+                            integral: false,
+                        })
                     } else {
                         None
                     }
                 })
                 .collect::<Vec<_>>();
+            let mut pending: Option<RecurrenceBuilder> = None;
             let mut start = 0;
             let mut optimized = false;
             for (i, op) in ops.iter().enumerate() {
-                if !matches!(op, Op::If(_) | Op::Math(Math::Mod)) && i + 1 != ops.len() {
+                if !matches!(op, Op::If(_) | Op::Math(Math::Mod) | Op::Math(Math::And))
+                    && i + 1 != ops.len()
+                {
                     continue;
                 }
-                let block = builder.block(&ops[start..=i], n)?;
+                let block = builder.block(&ops[start..=i], &booleans)?;
                 registers = registers.max(n + block.code.len()).max(block.outputs.len());
                 start = i + 1;
-                if matches!(op, Op::Math(Math::Mod)) {
-                    let mut initial = Vec::new();
-                    let order = match stages.last_mut() {
-                        Some(Stage::Products { order, .. }) => order,
-                        _ => {
-                            initial = (0..n as Reg).collect::<Vec<_>>();
-                            &mut initial
-                        }
-                    };
-                    if let Some(term) = Product::compile(&block, &mut bounds, order) {
-                        optimized = true;
-                        if let Some(Stage::Products { terms, .. }) = stages.last_mut() {
-                            terms.push(term);
-                        } else {
-                            stages.push(Stage::Products {
-                                terms: vec![term],
-                                chain: None,
-                                order: initial,
-                            });
-                        }
-                        continue;
-                    }
-                }
                 let mut limits = bounds;
+                limits.reserve(block.code.len());
                 for e in &block.code {
-                    let bound = (|| {
-                        let (max, integer) = match *e {
-                            Expr::Literal(bits) => {
-                                let x = f32::from_bits(bits);
-                                (x, x.fract() == 0.0)
-                            }
-                            Expr::Apply(op, a, b) => {
-                                let (x, ix) = limits[a as usize]?;
-                                let (y, iy) = limits[b as usize]?;
-                                match op {
-                                    Math::Cvi | Math::Truncate => (x.trunc(), true),
-                                    Math::Add => (x + y, ix && iy),
-                                    Math::Mul => (x * y, ix && iy),
-                                    Math::Mod
-                                        if b as usize >= n
-                                            && matches!(
-                                                block.code[b as usize - n],
-                                                Expr::Literal(_)
-                                            )
-                                            && y > 0.0 =>
-                                    {
-                                        (y, ix && iy)
-                                    }
-                                    _ => return None,
-                                }
-                            }
-                            _ => return None,
-                        };
-                        (max >= 0.0 && max.is_finite()).then_some((max, integer))
-                    })();
+                    let bound = expr_bounds(&block, &limits, *e);
                     limits.push(bound);
                 }
-                bounds = block.outputs.iter().map(|&r| limits[r as usize]).collect();
+                let next_bounds: Vec<Option<Bounds>> = block
+                    .outputs
+                    .iter()
+                    .map(|&r| limits.get(r as usize).copied().flatten())
+                    .collect();
+                if n == 2
+                    && let Some((step, reduce)) = recurrence_step(&block, &limits)
+                {
+                    optimized = true;
+                    pending.get_or_insert_default().push(reduce, step);
+                    booleans = block.output_booleans.clone();
+                    bounds = next_bounds;
+                    continue;
+                }
+                if let Some(builder) = pending.take() {
+                    stages.push(Stage::Recurrence(builder.finish()));
+                }
+                bounds = next_bounds;
+                booleans = block.output_booleans.clone();
                 n = block.outputs.len();
                 stages.push(Stage::Run {
                     blocks: vec![block],
@@ -1034,6 +1450,9 @@ mod regions {
                     counters: vec![],
                     varying: vec![],
                 });
+            }
+            if let Some(builder) = pending.take() {
+                stages.push(Stage::Recurrence(builder.finish()));
             }
             if n < outputs {
                 return None;
@@ -1098,13 +1517,37 @@ mod regions {
                     varying,
                 });
             }
-            for stage in &mut merged {
-                if let Stage::Products { terms, chain, .. } = stage {
-                    *chain = SquareChain::compile(terms);
+            let mut coalesced: Vec<Stage> = Vec::with_capacity(merged.len());
+            for stage in merged {
+                match stage {
+                    Stage::Run {
+                        blocks,
+                        count: 1,
+                        counters,
+                        varying,
+                    } if counters.is_empty() && varying.is_empty() => {
+                        let extend = matches!(coalesced.last(), Some(Stage::Run { count: 1, .. }));
+                        if extend {
+                            if let Some(Stage::Run {
+                                blocks: previous, ..
+                            }) = coalesced.last_mut()
+                            {
+                                previous.extend(blocks);
+                            }
+                        } else {
+                            coalesced.push(Stage::Run {
+                                blocks,
+                                count: 1,
+                                counters,
+                                varying,
+                            });
+                        }
+                    }
+                    other => coalesced.push(other),
                 }
             }
             optimized.then_some(Self {
-                stages: merged,
+                stages: coalesced,
                 registers,
                 outputs,
             })
@@ -1154,26 +1597,25 @@ mod regions {
                         .run(data, stride, &mut regs, &mut temp)?;
                         continue;
                     }
-                    if let Stage::Products { terms, order, chain } = stage {
-                        let mut wide = vec![[0.0; 128]; n];
-                        for batch in data.chunks_mut(stride * 128) {
-                            for (i, values) in batch.chunks_exact(stride).enumerate() {
-                                for r in 0..n {
-                                    wide[r][i] = values[r];
-                                }
-                            }
-                            ModularSpan {
-                                terms,
-                                chain: chain.as_ref(),
-                                regs: &mut wide,
-                            }
-                            .dispatch();
-                            for (i, values) in batch.chunks_exact_mut(stride).enumerate() {
-                                for (r, &src) in order.iter().enumerate() {
-                                    values[r] = wide[src as usize][i];
-                                }
-                            }
+                    if let Stage::Recurrence(plan) = stage {
+                        let samples = data.len() / stride;
+                        let mut x = vec![0u32; samples];
+                        let mut y = vec![0u32; samples];
+                        for (i, values) in data.chunks_exact(stride).enumerate() {
+                            x[i] = values[0] as u32;
+                            y[i] = values[1] as u32;
                         }
+                        ModularSpan {
+                            plan,
+                            x: &mut x,
+                            y: &mut y,
+                        }
+                        .dispatch();
+                        for (i, values) in data.chunks_exact_mut(stride).enumerate() {
+                            values[0] = x[i] as f32;
+                            values[1] = y[i] as f32;
+                        }
+                        n = 2;
                         continue;
                     }
                     let mut outputs = n;

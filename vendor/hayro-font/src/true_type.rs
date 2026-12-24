@@ -49,14 +49,27 @@ impl TrueTypeFont {
             })
         };
 
+        let descriptor = dict.get::<Dict<'_>>(FONT_DESC).unwrap_or_default();
+        let exact_standard =
+            select_standard_font(dict, &descriptor).is_some_and(|(_, exact)| exact);
+
+        if exact_standard && let Some(standard) = StandardKind::new(dict, &loader.programs) {
+            return Some(Self {
+                kind: Kind::Standard(standard),
+                to_unicode,
+            });
+        }
+
+        if let Some(substitute) = EmbeddedKind::substitute(dict, loader) {
+            return Some(Self {
+                kind: Kind::Embedded(substitute),
+                to_unicode,
+            });
+        }
+
         if let Some(standard) = StandardKind::new(dict, &loader.programs) {
             Some(Self {
                 kind: Kind::Standard(standard),
-                to_unicode,
-            })
-        } else if let Some(substitute) = EmbeddedKind::substitute(dict, loader) {
-            Some(Self {
-                kind: Kind::Embedded(substitute),
                 to_unicode,
             })
         } else {
