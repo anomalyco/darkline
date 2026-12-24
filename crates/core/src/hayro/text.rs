@@ -7,7 +7,7 @@ use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, Paint, SoftMask,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps, Paint, SoftMask,
     interpret_page,
 };
 use hayro_interpret::hayro_syntax::object::{Array, Dict, Name, Object};
@@ -20,6 +20,24 @@ const DESCENT: f64 = -220.0;
 
 /// The cells glyphs are filed in by place, for the fills that may paint over them (points).
 const COVER_CELL: f64 = 24.0;
+
+/// `path` as a fill paints it: every subpath closed, whether the file closes it or not. Left open,
+/// a cell's border drawn as an L winds round the text beside it.
+fn closed(path: &BezPath) -> BezPath {
+    let mut out = BezPath::new();
+    let mut open = false;
+    for &el in path.elements() {
+        if open && matches!(el, PathEl::MoveTo(_)) {
+            out.close_path();
+        }
+        open = !matches!(el, PathEl::MoveTo(_) | PathEl::ClosePath);
+        out.push(el);
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
 
 struct Collect {
     /// Styled: glyphs' inked areas, the thread's (`RenderCache::glyph_areas`) while a page is read.
@@ -251,6 +269,11 @@ impl Collect {
         if !rect && els.len() > 64 {
             return;
         }
+        let shape = if rect { shape } else { closed(&shape) };
+        let inside = |p| match (mode, kurbo::Shape::winding(&shape, p)) {
+            (DrawMode::Fill(FillRule::EvenOdd), n) => n % 2 != 0,
+            (_, n) => n != 0,
+        };
         self.fills += 1;
         let cell = |v: f64| (v / COVER_CELL).floor() as i32;
         let (x0, y0, x1, y1) = (cell(b.x0), cell(b.y0), cell(b.x1), cell(b.y1));
@@ -265,7 +288,7 @@ impl Collect {
                 let area = gb.area().max(1e-6);
                 let over = if rect {
                     b.intersect(gb).area()
-                } else if b.contains(gb.origin()) && b.contains(kurbo::Point::new(gb.x1, gb.y1)) && kurbo::Shape::winding(&shape, gb.center()) != 0 {
+                } else if b.contains(gb.origin()) && b.contains(kurbo::Point::new(gb.x1, gb.y1)) && inside(gb.center()) {
                     area
                 } else {
                     0.0
