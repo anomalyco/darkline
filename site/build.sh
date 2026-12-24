@@ -8,6 +8,7 @@ cd "$(dirname "$0")"
 SITE_URL="${SITE_URL:-https://anoma.ly/darkline}"
 SITE_URL="${SITE_URL%/}"
 RELEASE_CHANNEL="${RELEASE_CHANNEL:-$([ "$SITE_URL" = "https://anoma.ly/darkline" ] && echo stable || echo dev)}"
+APP_VERSION="${APP_VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' ../apps/desktop/Cargo.toml | head -n 1)}"
 OUT="dist/darkline"
 APP="${WEB_APP_DIR:-}"
 for a in "$@"; do
@@ -24,7 +25,14 @@ mkdir -p \
   "$OUT/ocr-pdf" \
   "$OUT/cli-mcp" \
   "$OUT/security" \
-  "$OUT/privacy"
+  "$OUT/privacy" \
+  "$OUT/merge-pdf" \
+  "$OUT/split-pdf" \
+  "$OUT/compress-pdf" \
+  "$OUT/sign-pdf" \
+  "$OUT/pdf-to-word" \
+  "$OUT/pdf-to-excel" \
+  "$OUT/check-redaction"
 
 # Real brand icons from apps/desktop/assets/icon (one source of truth)
 cp ../apps/desktop/assets/icon/icon.svg "$OUT/icon.svg"
@@ -44,7 +52,7 @@ cp -R brand js models audio "$OUT/"
 app=(-e '/<!--app-->/d' -e '/<!--\/app-->/d')
 [ -n "$APP" ] || app=(-e '/<!--app-->/,/<!--\/app-->/d')
 render() {
-  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" -e "s|%RELEASE_CHANNEL%|$RELEASE_CHANNEL|g" "$1" > "$2"
+  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" -e "s|%RELEASE_CHANNEL%|$RELEASE_CHANNEL|g" -e "s|%APP_VERSION%|$APP_VERSION|g" "$1" > "$2"
 }
 
 render index.html "$OUT/index.html"
@@ -56,6 +64,13 @@ render ocr-pdf.html "$OUT/ocr-pdf/index.html"
 render cli-mcp.html "$OUT/cli-mcp/index.html"
 render security.html "$OUT/security/index.html"
 render privacy.html "$OUT/privacy/index.html"
+render merge-pdf.html "$OUT/merge-pdf/index.html"
+render split-pdf.html "$OUT/split-pdf/index.html"
+render compress-pdf.html "$OUT/compress-pdf/index.html"
+render sign-pdf.html "$OUT/sign-pdf/index.html"
+render pdf-to-word.html "$OUT/pdf-to-word/index.html"
+render pdf-to-excel.html "$OUT/pdf-to-excel/index.html"
+render check-redaction.html "$OUT/check-redaction/index.html"
 render index.md "$OUT/index.md"
 render llms.txt "$OUT/llms.txt"
 render llms-full.txt "$OUT/llms-full.txt"
@@ -141,6 +156,13 @@ LASTMOD="${SITE_LASTMOD:-$(git -C .. log -1 --format=%cs -- site 2>/dev/null || 
   echo "  <url><loc>$SITE_URL/cli-mcp/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo "  <url><loc>$SITE_URL/security/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo "  <url><loc>$SITE_URL/privacy/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/merge-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/split-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/compress-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/sign-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/pdf-to-word/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/pdf-to-excel/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/check-redaction/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo '</urlset>'
 } > "$OUT/sitemap.xml"
 
