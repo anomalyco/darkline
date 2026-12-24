@@ -8,7 +8,7 @@
 <!--/app-->
 - Source Repository: https://github.com/anomalyco/darkline
 - License: MIT OR Apache-2.0
-- Current Release Version: 1.4.0
+- Current Release Version: %APP_VERSION%
 - Maker: Anomaly Innovations, Inc. (https://anoma.ly)
 - Contact: help@anoma.ly
 
@@ -24,6 +24,13 @@
 ---
 
 ## 2. Platforms, Downloads & Installation
+
+### Homebrew (macOS & Linux)
+
+```sh
+brew install --cask darkline
+brew install darkline-cli
+```
 
 ### Terminal Install (App + `darkline` CLI, checksum-verified)
 
@@ -86,6 +93,12 @@
 - Signing is offline by default; a timestamp server (`--tsa`) receives only the signature hash (B-LTA also the document hash). Revocation data for B-LT and B-LTA comes from local CRL and OCSP files (`--crl`, `--ocsp`, DER), embedded in the document security store; nothing is fetched for it.
 - The signing library (`reader-sign`) also accepts a caller-managed key, such as one in a remote signing service: the caller signs the digest and the result is checked against the certificate before timestamping or writing.
 - `darkline mcp` can sign only with one certificate named by `--allow-signing <SHA256>`.
+
+### SyncTeX, Performance & Platform Polish (1.5)
+- Forward and inverse SyncTeX search wired into live file reload for LaTeX workflows.
+- CLI self-updater (`darkline update`) and automatic macOS CLI sync when updating the desktop app.
+- Native Windows updater running the signed setup executable directly (no hidden PowerShell watcher), macOS Hardened Runtime entitlement for third-party PKCS#11 drivers, GNOME/OS text scaling with calibrated physical page zoom, and smooth Linux/BSD Wayland touchpad scrolling.
+- Parallel streaming Flate inflate and work-stealing dense vector rendering (up to 3.7x faster with byte-identical output), reduced peak memory on dense overlapping vector fills, up to 7x faster Markdown/Word export on large manuals, and zero-friction local browser OCR.
 
 ### Real In-Place PDF Text Editing (%SITE_URL%/edit-pdf/)
 - Edits PDF text directly inside content streams rather than painting whiteout boxes over old text.

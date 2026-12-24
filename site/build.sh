@@ -8,6 +8,7 @@ cd "$(dirname "$0")"
 SITE_URL="${SITE_URL:-https://anoma.ly/darkline}"
 SITE_URL="${SITE_URL%/}"
 RELEASE_CHANNEL="${RELEASE_CHANNEL:-$([ "$SITE_URL" = "https://anoma.ly/darkline" ] && echo stable || echo dev)}"
+APP_VERSION="${APP_VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' ../apps/desktop/Cargo.toml | head -n 1)}"
 OUT="dist/darkline"
 APP="${WEB_APP_DIR:-}"
 for a in "$@"; do
@@ -44,7 +45,7 @@ cp -R brand js models audio "$OUT/"
 app=(-e '/<!--app-->/d' -e '/<!--\/app-->/d')
 [ -n "$APP" ] || app=(-e '/<!--app-->/,/<!--\/app-->/d')
 render() {
-  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" -e "s|%RELEASE_CHANNEL%|$RELEASE_CHANNEL|g" "$1" > "$2"
+  sed "${app[@]}" -e "s|%SITE_URL%|$SITE_URL|g" -e "s|%RELEASE_CHANNEL%|$RELEASE_CHANNEL|g" -e "s|%APP_VERSION%|$APP_VERSION|g" "$1" > "$2"
 }
 
 render index.html "$OUT/index.html"
