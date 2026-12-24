@@ -597,7 +597,7 @@ pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<
         Ok((name, end))
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
+        durable::remove_temp(&tmp);
     }
     result
 }

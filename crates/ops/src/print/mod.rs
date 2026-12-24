@@ -318,7 +318,7 @@ fn write_job(doc: &EditDoc, o: &PrintOptions, out: Out) -> Result<PrintReport> {
             report.timings.images_ms = ms(t);
             r
         });
-        let _ = std::fs::remove_file(&vector);
+        crate::pdf::durable::remove_temp(&vector);
         let r = r.and_then(|_| {
             report.bytes = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
             match sink {

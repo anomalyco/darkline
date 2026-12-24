@@ -3345,6 +3345,8 @@ dependencies = [
  "kurbo",
  "libc",
  "memmap2",
+ "objc2",
+ "objc2-foundation",
  "png",
  "rayon",
  "reader-core",

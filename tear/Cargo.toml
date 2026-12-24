@@ -62,7 +62,7 @@ reader-js = { path = "../crates/js" }
 # The confined plugin engine and transport the plugins suite drives directly.
 reader-plugins = { path = "../crates/plugins", features = ["engine"] }
 reader-mcp = { path = "../crates/mcp" }
-reader-ops = { path = "../crates/ops", features = ["signing"] }
+reader-ops = { path = "../crates/ops", features = ["signing", "pkcs11"] }
 reader-export = { path = "../crates/export", features = ["images", "xlsx"] }
 # Reading the Excel exports the export-tables suite checks.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

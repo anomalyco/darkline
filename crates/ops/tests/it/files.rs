@@ -259,3 +259,72 @@ fn files_are_replaced_at_paths_past_max_path() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Mac App Store sandbox: the real `NSFileManager` item replacement swaps a file without
+/// writing beside it, keeping its permissions and extended attributes; a symlink at the
+/// destination is refused.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_item_replacement_replaces_atomically_and_preserves_metadata() {
+    use reader_ops::pdf::durable;
+    use std::ffi::CString;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = scratch("macos-item-replacement");
+    let dest = d.join("doc.pdf");
+    std::fs::write(&dest, b"before").unwrap();
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let attr = CString::new("user.reader_test").unwrap();
+    let value = b"kept";
+    let c_dest = CString::new(dest.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_dest` and `attr` are valid NUL-terminated strings; `value` is valid for its length.
+    #[allow(unsafe_code)]
+    let set = unsafe { libc::setxattr(c_dest.as_ptr(), attr.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+    assert_eq!(set, 0, "setting the test extended attribute: {}", std::io::Error::last_os_error());
+
+    let (tmp, mut f) = durable::create_in_replacement_dir(&dest, "save").unwrap();
+    assert_ne!(tmp.parent(), dest.parent(), "the temporary file is not beside the destination");
+    f.write_all(b"after-replacement").unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    durable::replace(&tmp, &dest).unwrap();
+
+    assert_eq!(std::fs::read(&dest).unwrap(), b"after-replacement");
+    let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "permissions preserved");
+    let mut buf = [0u8; 16];
+    // SAFETY: `c_dest` and `attr` are valid NUL-terminated strings; `buf` is valid for its length.
+    #[allow(unsafe_code)]
+    let n = unsafe { libc::getxattr(c_dest.as_ptr(), attr.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+    assert!(n >= 0, "reading the test extended attribute: {}", std::io::Error::last_os_error());
+    assert_eq!(&buf[..n as usize], &value[..]);
+    assert!(!tmp.exists(), "temporary file removed");
+    assert!(tmp.parent().is_some_and(|p| !p.exists()), "staging directory removed");
+
+    let new_dest = d.join("new.pdf");
+    let (tmp, mut f) = durable::create_in_replacement_dir(&new_dest, "save").unwrap();
+    f.write_all(b"fresh").unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    durable::replace(&tmp, &new_dest).unwrap();
+    assert_eq!(std::fs::read(&new_dest).unwrap(), b"fresh");
+    assert!(!tmp.exists(), "temporary file removed");
+    assert!(tmp.parent().is_some_and(|p| !p.exists()), "staging directory removed");
+
+    let victim = d.join("victim");
+    std::fs::write(&victim, b"untouched").unwrap();
+    let link = d.join("link.pdf");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let (tmp, mut f) = durable::create_in_replacement_dir(&link, "save").unwrap();
+    f.write_all(b"replacement").unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    assert!(durable::replace_with_item_replacement(&tmp, &link).is_err());
+    assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    durable::remove_temp(&tmp);
+    assert!(!tmp.exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

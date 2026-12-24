@@ -290,7 +290,7 @@ impl Trial {
     fn persist(mut self, to: &Path) -> std::result::Result<(), Failed> {
         let from = self.0.take().expect("a trial put in place once");
         crate::pdf::durable::replace(&from, to).map_err(|e| {
-            let _ = std::fs::remove_file(&from);
+            crate::pdf::durable::remove_temp(&from);
             Failed::Write(Error::new(ErrorKind::Io, format!("{}: {e}", to.display())))
         })
     }
@@ -299,7 +299,7 @@ impl Trial {
 impl Drop for Trial {
     fn drop(&mut self) {
         if let Some(p) = &self.0 {
-            let _ = std::fs::remove_file(p);
+            crate::pdf::durable::remove_temp(p);
         }
     }
 }

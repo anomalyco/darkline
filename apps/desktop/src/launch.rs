@@ -118,13 +118,14 @@ fn loadavg() -> String {
     std::fs::read_to_string("/proc/loadavg").map(|s| s.split_whitespace().take(3).collect::<Vec<_>>().join(" ")).unwrap_or_default()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
 fn loadavg() -> String {
     std::process::Command::new("sysctl").args(["-n", "vm.loadavg"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
-/// Windows has no `sysctl`, and the field isn't worth a process spawn.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Windows has no `sysctl`, and the field isn't worth a process spawn. The Mac App Store
+/// sandbox build starts no subprocess at all.
+#[cfg(not(any(target_os = "linux", all(target_os = "macos", not(feature = "mas")))))]
 fn loadavg() -> String {
     String::new()
 }

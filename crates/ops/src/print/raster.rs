@@ -62,11 +62,11 @@ pub(super) fn pages_as_images(vector: &Path, out: &Path, which: &[usize], pages:
     })();
     drop(spill);
     if let Err(e) = r {
-        let _ = std::fs::remove_file(&spill_path);
+        crate::pdf::durable::remove_temp(&spill_path);
         return Err(e);
     }
     let shared = Arc::new(Bytes::open(&spill_path)?);
-    let _ = std::fs::remove_file(&spill_path);
+    crate::pdf::durable::remove_temp(&spill_path);
     for (i, (p, w, h, gray, off, len)) in placed.into_iter().enumerate() {
         d.relax(i);
         let page = d.page(p)?;

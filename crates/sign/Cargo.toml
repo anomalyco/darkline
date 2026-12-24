@@ -10,6 +10,11 @@ description = "Detached CMS signatures with file, system and token identities"
 doctest = false
 
 [features]
+default = ["pkcs11"]
+# External PKCS#11 modules loaded with dlopen (src/token.rs); off in Mac App Store builds.
+pkcs11 = ["dep:cryptoki", "dep:cryptoki-sys"]
+# Mac App Store build: keeps token.rs disabled even when workspace features unify `pkcs11`.
+mas = []
 timestamp = ["dep:x509-ocsp", "dep:ureq", "dep:rustls-webpki", "dep:rustls-pki-types", "dep:webpki-roots", "dep:sha1", "dep:serde", "dep:schemars", "dep:time"]
 
 [dependencies]
@@ -53,8 +58,8 @@ rustls-webpki = { version = "0.103", features = ["aws-lc-rs"], optional = true }
 libc = "0.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
-cryptoki = "0.12"
-cryptoki-sys = "0.5"
+cryptoki = { version = "0.12", optional = true }
+cryptoki-sys = { version = "0.5", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3.7", features = ["macos-12"] }

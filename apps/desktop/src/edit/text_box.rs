@@ -346,7 +346,7 @@ pub(super) fn discard_tab(s: &mut App, tab_id: u64) {
 }
 
 /// Whether the text or appearance of the open box has changed since it was opened.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, all(feature = "updates", not(feature = "mas"))))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     s.edit.tb.open.as_ref().is_some_and(|o| has_uncommitted_in(s, o.tab))
 }

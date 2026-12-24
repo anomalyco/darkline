@@ -18,6 +18,7 @@ pub(crate) enum ReadError {
 /// Read the latest build again before letting the edits or their journal go: the file could have
 /// been replaced while the question was up.
 pub(crate) fn from_disk(s: &mut App, i: usize, path: PathBuf) -> bool {
+    let scope = crate::files::acquire_scope(&path);
     #[cfg(feature = "fs")]
     let Some(stamp) = crate::files::watch::Stamp::read(&path) else { return false };
     let Ok(reload) = Reload::read(&path) else { return false };
@@ -32,6 +33,7 @@ pub(crate) fn from_disk(s: &mut App, i: usize, path: PathBuf) -> bool {
         tab.title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         tab.path = path;
     }
+    tab._scope = scope;
     #[cfg(feature = "fs")]
     s.watcher.follow(tab, Some(stamp));
     reload.apply(s, i);
@@ -50,6 +52,7 @@ pub(crate) struct Reload {
 
 impl Reload {
     pub fn read(path: &Path) -> Result<Self, ReadError> {
+        let _scope = crate::files::acquire_scope(path);
         // A writer interrupted before the trailer can still produce a PDF that opens via repair.
         // Keep showing the last complete build instead.
         let bytes = crate::files::tab_bytes(path).map_err(|_| ReadError::Transient)?;

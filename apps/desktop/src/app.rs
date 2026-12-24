@@ -301,7 +301,7 @@ pub struct App {
     /// Agents working in the window (src/agents).
     pub agents: crate::agents::Agents,
     /// The sounds' switches and when the next one is due (src/sounds.rs).
-    #[cfg(feature = "agents")]
+    #[cfg(all(feature = "agents", not(feature = "mas")))]
     pub sounds: crate::sounds::Sounds,
     /// The offers' one queue.
     #[cfg(feature = "fs")]
@@ -457,7 +457,7 @@ pub fn init_with(headless: bool) -> App {
         prefetched: HashSet::new(),
         copy_rx: None,
         agents: Default::default(),
-        #[cfg(feature = "agents")]
+        #[cfg(all(feature = "agents", not(feature = "mas")))]
         sounds: Default::default(),
         #[cfg(feature = "fs")]
         offers: Default::default(),
@@ -620,9 +620,10 @@ pub fn init_with(headless: bool) -> App {
         }
         app.last_view = sess.view.clone();
         for t in &sess.tabs {
-            if t.path.exists() {
+            let (path, _scope) = crate::files::resolve_scope(&t.path);
+            if path.exists() {
                 let group = t.group.filter(|g| app.tab_groups.iter().any(|x| x.id == *g));
-                let id = app.add_tab(t.path.clone());
+                let id = app.add_tab(path.clone());
                 let tab = app.tabs.last_mut().unwrap();
                 tab.group = group;
                 tab.view.fit = Fit::parse(&t.fit);
@@ -1110,9 +1111,13 @@ impl App {
     /// files, Open…, a drop) the file takes that tab, in its place and group; one already open
     /// comes forward and the Start tab goes.
     pub fn open_path(&mut self, path: PathBuf) {
+        let (path, _scope) = crate::files::resolve_scope(&path);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let start = self.tab().filter(|t| t.start && !crate::split::choosing(self)).map(|t| t.id);
         if let Some(i) = self.tabs.iter().position(|t| !t.start && t.path == path) {
+            if let Some(tab) = self.tabs.get_mut(i) {
+                tab._scope = crate::files::acquire_scope(&tab.path);
+            }
             if !crate::split::into_chooser(self, i) {
                 self.activate(i);
             }

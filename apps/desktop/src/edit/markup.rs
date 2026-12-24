@@ -324,7 +324,7 @@ pub(super) fn text_box_color(s: &App) -> [f64; 3] {
 }
 
 /// The colours' English names, as agents give them (`agents::live`), in [`COLORS`]' order.
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub(crate) const COLOR_NAMES: [&str; 6] = ["yellow", "green", "blue", "purple", "red", "black"];
 
 /// A mark in colour `i`, as the markup tools make it (an agent's look the same as the person's).
