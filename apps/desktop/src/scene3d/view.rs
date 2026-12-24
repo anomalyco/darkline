@@ -139,10 +139,12 @@ fn gestures(e: El, w: f32, h: f32) -> El {
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, w, h))
         // The page under it doesn't scroll while the model has the wheel.
         .on_wheel(|s: &mut App, e: WheelEvent, _tx: &mut Tx| {
+            s.alt_tap = None;
             super::zoom(s, (e.dy * WHEEL_ZOOM).exp());
             true
         })
         .on_magnify(|s: &mut App, e: MagnifyEvent, _tx: &mut Tx| {
+            s.alt_tap = None;
             super::zoom(s, (1.0 + e.delta).max(0.1));
             true
         })
@@ -329,7 +331,10 @@ fn toolbar(vp: &Viewport3D, k: &Kit) -> El {
         .label(t::scene3d_model())
         // A press between its items is the toolbar's: no orbit, no page selection, no scroll.
         .on_drag(|_: &mut App, _: &mut Drag, _: &mut Tx| {})
-        .on_wheel(|_: &mut App, _: WheelEvent, _: &mut Tx| true)
+        .on_wheel(|s: &mut App, _: WheelEvent, _: &mut Tx| {
+            s.alt_tap = None;
+            true
+        })
         .children(items);
     k.elevate(bar, &k.elevation.floating)
 }
