@@ -615,10 +615,10 @@ impl Log {
             });
             n += 1;
         }
-        // Synced before the change returns (`sync_data` is F_FULLFSYNC on Apple's systems): one write
-        // and one flush, the folder untouched.
-        if let Err(e) = self.file.write_all(&out).and_then(|_| self.file.sync_data()) {
-            let _ = self.file.set_len(self.len).and_then(|_| self.file.sync_data());
+        // Synced before the change returns (`F_FULLFSYNC` with `fsync` fallback on Apple's
+        // systems): one write and one flush, the folder untouched.
+        if let Err(e) = self.file.write_all(&out).and_then(|_| crate::pdf::durable::sync_data(&self.file)) {
+            let _ = self.file.set_len(self.len).and_then(|_| crate::pdf::durable::sync_data(&self.file));
             return Err(e);
         }
         self.len += out.len() as u64;
@@ -666,7 +666,7 @@ pub fn keep_base(base: &Path, data: &[u8], from: Option<&Path>) -> std::io::Resu
         let _ = std::fs::remove_file(&tmp);
         return crate::pdf::durable::write(base, data);
     }
-    let r = std::fs::File::open(&tmp).and_then(|f| f.sync_all()).and_then(|_| std::fs::rename(&tmp, base)).and_then(|_| crate::pdf::durable::sync_dir(base));
+    let r = std::fs::File::open(&tmp).and_then(|f| crate::pdf::durable::sync_file(&f)).and_then(|_| std::fs::rename(&tmp, base)).and_then(|_| crate::pdf::durable::sync_dir(base));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -694,7 +694,7 @@ pub fn remove(dir: &Path, path: &Path) -> std::io::Result<()> {
     // doesn't read, so it's gone all the same, and never offers again edits a save just wrote.
     let gone = |f: PathBuf| match std::fs::remove_file(&f) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => std::fs::OpenOptions::new().write(true).open(&f).and_then(|h| h.set_len(0).and_then(|_| h.sync_all())).map_err(|_| e),
+        Err(e) => std::fs::OpenOptions::new().write(true).open(&f).and_then(|h| h.set_len(0).and_then(|_| crate::pdf::durable::sync_file(&h))).map_err(|_| e),
         r => r,
     };
     gone(dir.join(&name))?;

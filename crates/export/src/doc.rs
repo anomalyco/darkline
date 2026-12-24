@@ -1227,14 +1227,14 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     for (i, h) in hs.iter().enumerate() {
         by_page.entry(h.page).or_default().push(i);
     }
-    let heading_of = |page: usize, l: &Line| -> Option<usize> {
-        let f = fold(&l.text);
+    let heading_of = |page: usize, l: &Line, text: &str| -> Option<usize> {
+        let f = fold(text);
         if f.chars().count() < 2 {
             return None;
         }
         // A drop cap read into the line's first word (the PDF Reference's appendices: "BOperators
         // in Type 4", "EPDF Name Registry"): the line without it.
-        let mut cs = l.text.trim_start().chars();
+        let mut cs = text.trim_start().chars();
         let capped = match (cs.next(), cs.clone().next()) {
             (Some(a), Some(b)) if a.is_uppercase() && b.is_uppercase() => Some(fold(cs.as_str())),
             _ => None,
@@ -1446,7 +1446,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                                 s.link = resolve(&s.link);
                             }
                         }
-                        match heading_of(page, &l) {
+                        match heading_of(page, &l, &l.text) {
                             Some(i) => {
                                 if !cur.is_empty() {
                                     runs.push(Run::Lines(std::mem::take(&mut cur)));
@@ -1455,6 +1455,25 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                                 match runs.last_mut() {
                                     Some(Run::Heading(j, s)) if *j == i => s.add(src),
                                     _ => runs.push(Run::Heading(i, src)),
+                                }
+                            }
+                            None if l.pieces => {
+                                // A heading paired with an inline percentage keeps its heading
+                                // level and full text rather than downgrading to a list/paragraph.
+                                let head = l.text.trim_end().strip_suffix('%').and_then(|s| {
+                                    let (h, num) = s.trim_end().rsplit_once(' ')?;
+                                    num.replace('−', "-").replace(',', ".").parse::<f32>().is_ok_and(f32::is_finite).then_some(h)
+                                });
+                                if let Some(i) = head.and_then(|h| heading_of(page, &l, h)) {
+                                    if !cur.is_empty() {
+                                        runs.push(Run::Lines(std::mem::take(&mut cur)));
+                                    }
+                                    let src = Src::of(page, std::slice::from_ref(&l));
+                                    let text = tidy(l.spans);
+                                    let block = if hs[i].level == 0 { Block::Title(text) } else { Block::Heading { level: hs[i].level, text } };
+                                    runs.push(Run::Float(block, src));
+                                } else {
+                                    cur.push(l);
                                 }
                             }
                             None => cur.push(l),

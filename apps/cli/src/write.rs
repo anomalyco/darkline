@@ -136,7 +136,7 @@ fn write_atomic(path: &str, bytes: &[u8], publish: fn(&Path, &Path) -> std::io::
     let (tmp, mut f) = reader_ops::pdf::durable::create_beside(&target, "w").map_err(|e| Fail::io(format!("{path}: {e}")))?;
     let res = (|| -> std::io::Result<()> {
         f.write_all(bytes)?;
-        f.sync_all()?;
+        reader_ops::pdf::durable::sync_file(&f)?;
         drop(f);
         publish(&tmp, &target)
     })();

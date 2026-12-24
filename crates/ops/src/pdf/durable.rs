@@ -3,6 +3,7 @@
 //! the same folder, are synced, checked by the caller, then renamed over the old file, and the
 //! folder is synced so the rename itself survives a power cut.
 
+pub use reader_core::private::{sync_data, sync_file};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -79,7 +80,7 @@ pub fn replace(tmp: &Path, dest: &Path) -> io::Result<()> {
     #[cfg(windows)]
     if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_file()) && open_nofollow(tmp).is_ok() && windows::replace_file(tmp, dest).is_ok() {
         // Flushed as a rename with write-through is (best effort: a read-only file can't be).
-        let _ = std::fs::OpenOptions::new().write(true).open(dest).and_then(|f| f.sync_all());
+        let _ = std::fs::OpenOptions::new().write(true).open(dest).and_then(|f| sync_file(&f));
         return Ok(());
     }
     let f = open_nofollow(tmp)?;
@@ -126,7 +127,7 @@ pub fn publish_new(tmp: &Path, dest: &Path) -> io::Result<()> {
                 // Filesystems without hard links (e.g. FAT/exFAT): fall back to O_CREAT|O_EXCL.
                 let Ok(mut src) = open_nofollow(tmp) else { return Err(e) };
                 let mut dst = std::fs::File::create_new(dest)?;
-                if let Err(copy_err) = io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+                if let Err(copy_err) = io::copy(&mut src, &mut dst).and_then(|_| sync_file(&dst)) {
                     drop(dst);
                     let _ = std::fs::remove_file(dest);
                     return Err(copy_err);
@@ -250,16 +251,42 @@ mod windows {
     }
 }
 
+/// Whether an `io::Error` from syncing a directory handle means the filesystem does not support
+/// directory sync at all (non-fatal after rename). Real I/O errors (`EIO`, `ENOSPC`, `EDQUOT`,
+/// `ESTALE`, `ECONNRESET`, ...) return `false` and are propagated.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn dir_sync_unsupported(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    ) || e.raw_os_error().is_some_and(|code| {
+        code == libc::ENOTSUP
+            || code == libc::EOPNOTSUPP
+            || matches!(code, libc::EINVAL | libc::ENOTTY | libc::ENODEV | libc::EROFS | libc::EBADF)
+    })
+}
+
 /// Sync the folder `path` is in, so a file made or renamed there stays after a power cut.
-/// (`File::sync_all` is `F_FULLFSYNC` on macOS, so the drive's cache is flushed too.)
+/// Uses `sync_file` (`F_FULLFSYNC` with `fsync` fallback on Apple systems) so SMB and other
+/// network shares still get a real `fsync` on the parent directory; filesystems that cannot sync
+/// a directory at all treat the unsupported error as non-fatal while still propagating I/O errors.
 pub fn sync_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        match File::open(dir).and_then(|d| d.sync_all()) {
-            // Some file systems can't sync a folder (and macOS can't F_FULLFSYNC one): the
-            // rename is as durable as they make it.
-            Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied) => Ok(()),
+        let d = match File::open(dir) {
+            Ok(d) => d,
+            Err(e)
+                if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported)
+                    || e.raw_os_error().is_some_and(|c| c == libc::ENOTSUP || c == libc::EOPNOTSUPP || c == libc::EINVAL) =>
+            {
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        match sync_file(&d) {
+            Err(e) if dir_sync_unsupported(&e) => Ok(()),
             r => r,
         }
     }
@@ -277,7 +304,7 @@ pub fn write(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     let (tmp, mut f) = create_beside(dest, "w")?;
     let r = (|| {
         f.write_all(bytes)?;
-        f.sync_all()?;
+        sync_file(&f)?;
         drop(f);
         rename(&tmp, dest)?;
         sync_dir(dest)
