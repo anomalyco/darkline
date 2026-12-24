@@ -522,6 +522,39 @@ fn plugin_query_large_cover_is_bounded() {
 }
 
 #[test]
+fn an_open_border_does_not_cover_the_text_beside_it() {
+    // A fill closes its path by itself, so each shape paints the same with and without `h`.
+    let border = "68 700 m 64 696 l 64 740 l 200 740 l 196 736 l 68 736 l";
+    let border5 = "64 700 m 64 740 l 200 740 l 200 736 l 68 736 l";
+    let split = "64 700 m 64 740 l 64 740 m 200 740 l";
+    let trapezoid = "64 700 m 64 740 l 200 740 l 200 736 l";
+    let hexagon = "60 724 m 70 700 l 110 700 l 120 724 l 110 748 l 70 748 l";
+    // A frame of two outlines: the even-odd rule leaves its inside unpainted.
+    let frame = "50 690 m 120 690 l 120 750 l 50 750 l 60 700 m 110 700 l 110 740 l 60 740 l";
+    // Opposite winding on the inner outline leaves a hole under the nonzero rule too.
+    let hole = "50 690 m 120 690 l 120 750 l 50 750 l 60 700 m 60 740 l 110 740 l 110 700 l";
+    for (pos, shape, fill, covered) in [
+        ("72 720", border, "f", false),
+        ("72 720", border5, "f", false),
+        ("72 720", split, "f", false),
+        ("150 705", trapezoid, "f", false),
+        ("72 720", hexagon, "f", true),
+        ("72 720", frame, "f*", false),
+        ("72 720", frame, "B*", false),
+        ("72 720", frame, "f", true),
+        ("72 720", frame, "B", true),
+        ("72 720", hole, "f", false),
+    ] {
+        for close in ["", "h"] {
+            let doc = query_document("", "", format!("BT /F1 12 Tf {pos} Td (AB) Tj ET {shape} {close} {fill}").as_bytes(), &[]);
+            let (_, content) = doc.styled_page(0).unwrap();
+            assert_eq!(content.glyphs.len(), 2);
+            assert!(content.glyphs.iter().all(|g| g.covered == covered), "{pos} | {shape} {close} {fill}");
+        }
+    }
+}
+
+#[test]
 fn standard_font_aliases_draw_with_the_same_widths() {
     use reader_core::{CancelToken, Document, RenderRequest};
     let render = |names: &str| {

@@ -24,6 +24,9 @@ const BUG_SECTIONS: &str = "xlsx-sections-joined";
 /// Planted via `--bug-name`: places a divider rule on undivided weighted pages so Markdown leaves
 /// the inline percentage separated after its spanning paragraph while the oracle expects it paired.
 const BUG_WEIGHT: &str = "inline-weight-separated";
+/// Planted via `--bug-name`: covers the heading beside an open border or inside an even-odd frame
+/// with a solid fill so Markdown drops it while the oracle expects the heading to stay.
+const BUG_BORDER: &str = "open-border-covers-text";
 /// Row labels: words, as a ledger's are (a column of amounts beside one isn't a ledger of its own).
 const LABELS: [&str; 12] = ["North", "South", "East", "West", "Online", "Store", "Retail", "Export", "Import", "Direct", "Partner", "Mail"];
 const HEADS: [[&str; 2]; 2] = [["Region", "Sales"], ["Channel", "Orders"]];
@@ -64,10 +67,19 @@ pub enum SectionStart {
     Data { words: bool },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BorderKind {
+    OpenBevel,
+    OpenFive,
+    SplitLines,
+    EvenOddFrame,
+    SolidCover,
+}
+
 /// A page: two side-by-side ledgers with a rule between them, one ledger alone on a side, a
-/// three-column section table (new section or continuation), or two stacked sections separated by
-/// prose (the second with different column labels, so a later page repeating the first tests the
-/// preceding-page heading check). Lengths are body rows under a header (or total rows for `Data`).
+/// three-column section table (new section or continuation), two stacked sections separated by
+/// prose, a weighted holdings summary, or a heading beside an open cell border / frame above a
+/// small table. Lengths are body rows under a header (or total rows for `Data`).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Page {
     Pair { left: usize, right: usize, at: u32 },
@@ -75,6 +87,7 @@ pub enum Page {
     Section { start: SectionStart, rows: usize },
     Stacked { first: Section, rows_first: usize, rows_second: usize },
     Weighted { divided: bool, body_first: bool, body_lines: usize },
+    Bordered { kind: BorderKind, close: bool },
 }
 
 impl Page {
@@ -83,7 +96,7 @@ impl Page {
         match *self {
             Page::Pair { left, right, .. } => vec![(Side::Left, left), (Side::Right, right)],
             Page::Alone { side, rows, .. } => vec![(side, rows)],
-            Page::Section { .. } | Page::Stacked { .. } | Page::Weighted { .. } => Vec::new(),
+            Page::Section { .. } | Page::Stacked { .. } | Page::Weighted { .. } | Page::Bordered { .. } => Vec::new(),
         }
     }
 }
@@ -177,6 +190,10 @@ fn weighted_ratio_rows() -> Vec<Vec<String>> {
     ]
 }
 
+fn bordered_heading(page: usize) -> String {
+    format!("{} Heading {}", LABELS[(page + 2) % LABELS.len()], page + 1)
+}
+
 fn draw_row3(c: &mut String, y: u32, row: &[String]) {
     text_at(c, 40, y, &row[0]);
     text_at(c, 240, y, &row[1]);
@@ -195,6 +212,7 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
     let drop_rule = bug == Some(BUG);
     let join_sections = bug == Some(BUG_SECTIONS);
     let separate_weight = bug == Some(BUG_WEIGHT);
+    let cover_border = bug == Some(BUG_BORDER);
     let n = pages.len();
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
@@ -310,6 +328,32 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
                 }
                 last = None;
             }
+            Page::Bordered { kind, close } => {
+                let heading = bordered_heading(p);
+                text_at(&mut c, 72, 720, &heading);
+                let h = if close { " h" } else { "" };
+                let (shape, op) = if cover_border && kind != BorderKind::SolidCover {
+                    ("50 690 m 260 690 l 260 750 l 50 750 l", "f")
+                } else {
+                    match kind {
+                        BorderKind::OpenBevel => ("68 700 m 64 696 l 64 740 l 260 740 l 256 736 l 68 736 l", "f"),
+                        BorderKind::OpenFive => ("64 700 m 64 740 l 260 740 l 260 736 l 68 736 l", "f"),
+                        BorderKind::SplitLines => ("64 700 m 64 740 l 64 740 m 260 740 l", "f"),
+                        BorderKind::EvenOddFrame => ("50 690 m 260 690 l 260 750 l 50 750 l 60 700 m 250 700 l 250 740 l 60 740 l", "f*"),
+                        BorderKind::SolidCover => ("50 690 m 260 690 l 260 750 l 50 750 l", "f"),
+                    }
+                };
+                c += &format!("0 g {shape}{h} {op}\n");
+                text_at_size(&mut c, 10, 40, 675, &format!("Summary for item {}.", p + 1));
+                text_at_size(&mut c, 10, 40, 650, "PE Ratio");
+                text_at_size(&mut c, 10, 205, 650, "PB Ratio");
+                text_at_size(&mut c, 10, 370, 650, "Dividend yield");
+                text_at_size(&mut c, 10, 40, 632, "42.50");
+                text_at_size(&mut c, 10, 205, 632, "5.20");
+                text_at_size(&mut c, 10, 370, 632, "0.50%");
+                text_at_size(&mut c, 10, 40, 600, &format!("Notes for item {}.", p + 1));
+                last = None;
+            }
         }
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + 2 * p));
         objs.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
@@ -363,7 +407,7 @@ fn want_md(pages: &[Page]) -> Vec<Vec<Vec<String>>> {
                 out.push(summary_rows(p, rows_second));
                 last_sec = None;
             }
-            Page::Weighted { .. } => {
+            Page::Weighted { .. } | Page::Bordered { .. } => {
                 out.push(weighted_ratio_rows());
                 last_sec = None;
             }
@@ -421,7 +465,7 @@ fn want_sheets(pages: &[Page]) -> Vec<usize> {
                 out.push(rows_second + 1);
                 last = Some(LastTable::Summary { earlier: first });
             }
-            Page::Weighted { .. } => {
+            Page::Weighted { .. } | Page::Bordered { .. } => {
                 out.push(2);
                 last = None;
             }
@@ -478,7 +522,7 @@ impl Host for ExportHost {
 
     fn act(&self, t: &mut Trial, pages: Vec<Page>, ctx: &HostCtx) -> Result<Exported, Failure> {
         let bug = ctx.bug.as_deref();
-        let md_bug = bug.filter(|b| *b == BUG || *b == BUG_WEIGHT);
+        let md_bug = bug.filter(|b| *b == BUG || *b == BUG_WEIGHT || *b == BUG_BORDER);
         let path = t.dir.join("doc.pdf");
         common::ok("write", std::fs::write(&path, document(&pages, md_bug)))?;
         let doc = common::ok("open", Document::open(&path))?;
@@ -598,6 +642,11 @@ impl Test for ExportTables {
                 }
             }
         }
+        for kind in [BorderKind::OpenBevel, BorderKind::OpenFive, BorderKind::SplitLines, BorderKind::EvenOddFrame, BorderKind::SolidCover] {
+            for close in [false, true] {
+                c.push(Choice::exact(Page::Bordered { kind, close }).weight(6));
+            }
+        }
         c
     }
 
@@ -628,6 +677,18 @@ impl Test for ExportTables {
                         }
                     } else if !md.contains(&paired) {
                         return Err(Failure::assert("inline-weight-order", format!("{mode} separated {merged:?} from its paragraph on page {}: {md}", p + 1)));
+                    }
+                }
+            }
+            if let Page::Bordered { kind, .. } = *page {
+                let heading = bordered_heading(p);
+                let expect_present = kind != BorderKind::SolidCover;
+                for (mode, md) in [("auto", &got.auto_md), ("stream", &got.stream_md)] {
+                    if md.contains(&heading) != expect_present {
+                        return Err(Failure::assert(
+                            "open-border-heading",
+                            format!("{mode} heading {heading:?} visibility mismatch for {kind:?} on page {}: {md}", p + 1),
+                        ));
                     }
                 }
             }
