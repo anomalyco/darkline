@@ -881,6 +881,7 @@ pub fn change_map(app: &App, k: &Kit, dark: bool, v: &View) -> Option<El> {
         .child(el().key("change-box").absolute(0.0, 0.0).live_rect(&c.view_box).fill(c_.text_faint.alpha(if c.drag.is_some() { 0.35 } else { 0.15 })))
         .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| map_drag(s, d, h))
         .on_wheel(|s: &mut App, e: rune::WheelEvent, tx: &mut Tx| {
+            s.alt_tap = None;
             let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
             let moved = crate::split::route(s, Some(1), |s| s.pan(-dx, -dy));
             place_box(s);

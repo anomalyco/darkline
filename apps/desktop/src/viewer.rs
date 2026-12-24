@@ -907,6 +907,7 @@ pub fn other_pane(app: &App, k: &Kit, dark: bool, side: usize) -> El {
 
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
+    s.alt_tap = None;
     if e.mods.cmd {
                 s.pinch(-e.dy / 200.0, [e.x, e.y]);
                 tx.wake_after(std::time::Duration::from_millis(60));
@@ -990,7 +991,10 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             crate::split::alt(s, e.mods.alt);
             crate::split::route(s, side, |s| wheel(s, e, tx))
         })
-        .on_magnify(move |s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx| crate::split::route(s, side, |s| magnify(s, e, tx)))
+        .on_magnify(move |s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx| {
+            s.alt_tap = None;
+            crate::split::route(s, side, |s| magnify(s, e, tx))
+        })
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut rune::Tx| {
             // A press in the other pane focuses it, and still acts there.

@@ -745,6 +745,7 @@ fn follow_moved(s: &mut App) -> bool {
     let Some(lock) = sp.sync else { return false };
     if sp.adjusting {
         sp.adjusted = true;
+        s.alt_tap = None;
         return false;
     }
     // Stop any stale touchpad coast on the follower before either compare-mode or offset sync.
