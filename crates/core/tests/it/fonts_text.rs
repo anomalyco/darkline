@@ -11,6 +11,7 @@
 
 use super::cjk_and_jpx::{fields, obj, pdf, stream, truetype};
 use reader_core::{Bitmap, CancelToken, Document, RenderRequest, TextPage};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 /// A one-page document (200 x 200) showing `content` with font F1, object 4; `objs` are
@@ -305,4 +306,64 @@ fn type3_fonts_with_distinct_tounicode_keep_their_text_and_equivalent_dicts_rend
     // F1 ('A'), F2 ('A', equivalent dict with tabs + duplicate CMap), F3 ('B', distinct CMap).
     assert_eq!(tp_shared.text().replace(' ', ""), "AAB");
     assert_eq!(tp_equiv.text().replace(' ', ""), "AAB");
+}
+
+#[test]
+fn direct_type0_font_with_large_widths_and_many_aliases_renders_cleanly() {
+    let font = square_font(1);
+    let widths = "1000 ".repeat(5000);
+    let aliases = (0..251).map(|i| format!("/F{i} 4 0 R")).collect::<Vec<_>>().join(" ");
+    let mut content = String::from("BT\n");
+    for i in 0..2000 {
+        writeln!(content, "/F{} 12 Tf", i % 251).unwrap();
+    }
+    content.push_str("50 50 Td <0002> Tj ET");
+    let descendant = format!(
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /BigFont /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 5 0 R /W [0 [{widths}]] >>"
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << {aliases} >> >> /Contents 7 0 R >>"
+        )),
+        obj(&format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /BigFont /Encoding /Identity-H /DescendantFonts [ {descendant} ] >>"
+        )),
+        obj("<< /Type /FontDescriptor /FontName /BigFont /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 6 0 R >>"),
+        stream(&format!("/Length1 {}", font.len()), &font),
+        stream("", content.as_bytes()),
+    ]);
+    assert!(inked(&render(bytes)));
+}
+
+/// The three-glyph square font, its long loca offsets descending after the first glyph.
+fn non_monotonic_square_font() -> Vec<u8> {
+    let mut font = square_font(1);
+    let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+    let (mut glyf_len, mut loca_at) = (0u32, 0usize);
+    for record in (12..12 + 16 * tables).step_by(16) {
+        let offset = u32::from_be_bytes(font[record + 8..record + 12].try_into().unwrap()) as usize;
+        let length = u32::from_be_bytes(font[record + 12..record + 16].try_into().unwrap());
+        let tag = &font[record..record + 4];
+        if tag == &b"glyf"[..] {
+            glyf_len = length;
+        } else if tag == &b"loca"[..] {
+            loca_at = offset;
+        }
+    }
+    for (i, value) in [0, glyf_len, 0, glyf_len].into_iter().enumerate() {
+        font[loca_at + 4 * i..loca_at + 4 * i + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    font
+}
+
+#[test]
+fn an_embedded_font_with_non_monotonic_loca_offsets_renders_its_glyphs() {
+    let content = "BT /F1 100 Tf 40 60 Td <0002> Tj ET";
+    let empty = || Some(to_unicode("Adobe-Identity-UCS", &[]));
+    let drawn = render(page(content, embedded(non_monotonic_square_font(), empty())));
+    let faithful = render(page(content, embedded(square_font(1), empty())));
+    assert!(inked(&drawn));
+    assert!(drawn.data == faithful.data, "non-monotonic loca changed the rendered glyph");
 }

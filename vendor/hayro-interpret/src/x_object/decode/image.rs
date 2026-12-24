@@ -71,7 +71,8 @@ impl<'a, 'b> ImageRows<'a, 'b> {
     }
 
     /// Visit each converted row in order. The callback borrows the colour data
-    /// so its allocation can go straight back into the inflater.
+    /// so its allocation can go straight back into the inflater when the
+    /// converted row has the same packed size as the input row.
     pub fn for_each(mut self, mut visit: impl FnMut(&ImageData)) -> Option<()> {
         let mut reader = self.source.reader();
         let decoder = &mut self.decoder;
@@ -82,10 +83,10 @@ impl<'a, 'b> ImageRows<'a, 'b> {
             let image = decoder.decode_image()?;
             visit(&image);
             row = match image {
-                ImageData::Rgb(i) => i.data,
-                ImageData::Luma(i) => i.data,
+                ImageData::Rgb(i) if i.data.len() == self.stride => i.data,
+                ImageData::Luma(i) if i.data.len() == self.stride => i.data,
+                _ => vec![0; self.stride],
             };
-            row.resize(self.stride, 0);
         }
         Some(())
     }

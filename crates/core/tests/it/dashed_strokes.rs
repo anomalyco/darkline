@@ -46,3 +46,20 @@ fn abutting_fine_dashes_leave_no_seam() {
     // Half over half: a quarter left.
     assert!(page.data[((11 * page.width + 20) * 4) as usize].abs_diff(64) <= 1);
 }
+
+#[test]
+fn very_long_dashed_subpaths_reset_phase_and_cycle_odd_arrays() {
+    let content = "\
+        0 G 2 w 0 J
+        [2 1 1] 6 d -500008 6 m -8 6 l 0 6 m 40 6 l S
+        [4 4] 2 d -800009 13 m -8 13 l 0 13 m 40 13 l S";
+    let doc = Document::from_bytes(pdf(content), None).unwrap();
+    let page = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let gray = |x: u32, y: u32| page.data[(((page.height - 1 - y) * page.width + x) * 4) as usize];
+    for (x, want) in [(0, 0), (1, 255), (2, 0), (3, 0), (4, 255), (5, 0), (6, 255), (7, 255)] {
+        assert_eq!(gray(x, 6), want, "odd dash cycle at x {x}");
+    }
+    for (x, want) in [(0, 0), (1, 0), (2, 255), (3, 255), (4, 255), (5, 255), (6, 0), (7, 0)] {
+        assert_eq!(gray(x, 13), want, "dash reset at x {x}");
+    }
+}

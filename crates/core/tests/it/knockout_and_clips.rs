@@ -15,6 +15,7 @@ use reader_core::display::vello_cpu::kurbo::{Affine, BezPath, Rect, Stroke};
 use reader_core::display::vello_cpu::peniko::{BlendMode, Fill, ImageQuality};
 use reader_core::display::vello_cpu::{ImageSource, PaintType, Pixmap, Tint};
 use reader_core::{Bitmap, CancelToken, Document, PixelRect, RenderRequest};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
@@ -840,5 +841,239 @@ fn image_edge_frame_thickness_stays_even_at_fractional_placements() {
             (0.95..=1.10).contains(&thick),
             "cached zoom 1.0->1.64 rect {rect} {side}: {thick:.3} pt (expected ~1.00 pt)"
         );
+    }
+}
+
+#[test]
+fn degenerate_subpaths_paint_only_with_round_caps() {
+    let content = "\
+        1 0 0 RG 12 w
+        0 J 25.5 128.5 m 25.5 128.5 h S
+        1 J 70.5 128.5 m 70.5 128.5 h S
+        2 J 115.5 128.5 m 115.5 128.5 h S
+        0 J 25.5 80.5 m 25.5 80.5 h 40.5 80.5 m 40.5 80.5 h S
+        1 J 70.5 80.5 m 70.5 80.5 h 85.5 80.5 m 85.5 80.5 h S
+        2 J 115.5 80.5 m 115.5 80.5 h 130.5 80.5 m 130.5 80.5 h S
+        [4 4] 0 d
+        0 J 25.5 30.5 m 25.5 30.5 l S
+        1 J 70.5 30.5 m 70.5 30.5 l S
+        2 J 115.5 30.5 m 115.5 30.5 l S";
+    let b = render(page("", content, vec![]));
+    let white = [255, 255, 255];
+    for (x, y, want) in [
+        (25, 128, white), (70, 128, RED), (115, 128, white),
+        (25, 80, white), (40, 80, white),
+        (70, 80, RED), (85, 80, RED),
+        (115, 80, white), (130, 80, white),
+        (25, 30, white), (70, 30, RED), (115, 30, white),
+    ] {
+        assert!(near(px(&b, x, y), want), "at ({x}, {y}): {:?}", px(&b, x, y));
+    }
+}
+
+#[test]
+fn fill_and_stroke_composites_as_one_object_with_alpha_and_blend() {
+    let b = render(page(
+        "/ExtGState << /G << /ca 0.5 /CA 1 /BM /Multiply >> >>",
+        "1 0 0 rg 0 0 1 RG 20 w /G gs 60 40 80 80 re B",
+        vec![],
+    ));
+    assert!(near(px(&b, 55, 80), [0, 0, 255]), "stroke outside the fill: {:?}", px(&b, 55, 80));
+    assert!(near(px(&b, 65, 80), [0, 0, 255]), "stroke knocks out the fill: {:?}", px(&b, 65, 80));
+    assert!(near(px(&b, 85, 80), [255, 127, 127]), "fill at half alpha: {:?}", px(&b, 85, 80));
+    assert_eq!(px(&b, 20, 20), [255; 3]);
+}
+
+#[test]
+fn tiny_parallelogram_under_large_ctm_keeps_its_slant() {
+    let b = render(page(
+        "",
+        "1 0 0 rg 10000 0 0 10000 30 15 cm 0 0 m 0.01 0.003 l 0.013 0.013 l 0.003 0.01 l h f",
+        vec![],
+    ));
+    assert_eq!(px(&b, 95, 80), RED);
+    assert_eq!(px(&b, 60, 60), RED);
+    assert_eq!(px(&b, 150, 30), [255; 3]);
+    assert_eq!(px(&b, 40, 130), [255; 3]);
+}
+
+#[test]
+fn wide_bevel_stroke_of_closed_diamond_leaves_no_center_hole() {
+    let b = render(page(
+        "",
+        "1 0 0 RG 50 w 0 j 100 110 m 130 80 l 100 50 l 70 80 l h S",
+        vec![],
+    ));
+    assert_eq!(px(&b, 100, 80), RED);
+    assert_eq!(px(&b, 105, 82), RED);
+    assert_eq!(px(&b, 95, 78), RED);
+    assert_eq!(px(&b, 140, 80), RED);
+    assert_eq!(px(&b, 170, 20), [255; 3]);
+}
+
+#[test]
+fn positive_subpixel_stroke_stays_thin_while_zero_width_hairline_is_one_pixel() {
+    let b = render(page("", "0 G 0 J 10 10.5 m 100 10.5 l 0.5 w S 10 30.5 m 100 30.5 l 0 w S", vec![]));
+    assert!(near(px(&b, 50, 10), [127; 3]), "half-pixel stroke: {:?}", px(&b, 50, 10));
+    assert_eq!(px(&b, 50, 9), [255; 3]);
+    assert_eq!(px(&b, 50, 11), [255; 3]);
+    assert_eq!(px(&b, 50, 30), [0; 3]);
+    assert_eq!(px(&b, 50, 29), [255; 3]);
+    assert_eq!(px(&b, 50, 31), [255; 3]);
+}
+
+#[test]
+fn nested_tiling_pattern_with_curves_and_diagonals_draws_expected_colors() {
+    let child_content = "\
+        1 0 0 rg
+        0 0 m 6 0 l 6 3.3137085 3.3137085 6 0 6 c h f
+        0 1 0 rg
+        10 0 m 10 10 l 4 10 l h f";
+    let parent = |bbox: u32| {
+        stream(
+            &format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 {bbox} {bbox}] /XStep {bbox} /YStep {bbox} /Resources << /Pattern << /C 6 0 R >> >>"
+            ),
+            format!("/Pattern cs /C scn 0 0 {bbox} {bbox} re f").as_bytes(),
+        )
+    };
+    let child = |matrix: &str| {
+        let matrix = if matrix.is_empty() { String::new() } else { format!("/Matrix {matrix} ") };
+        stream(
+            &format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 10 10] /XStep 10 /YStep 10 {matrix}/Resources << >>"
+            ),
+            child_content.as_bytes(),
+        )
+    };
+    let resources = "/Pattern << /P 5 0 R >>";
+    let content = "0 0 1 rg 0 0 200 160 re f /Pattern cs /P scn 0 0 200 160 re f";
+    let resolved = render(page(resources, content, vec![parent(40), child("")]));
+    assert_eq!(px(&resolved, 2, 2), RED);
+    assert_eq!(px(&resolved, 8, 8), [0, 255, 0]);
+    assert_eq!(px(&resolved, 8, 0), [0, 0, 255]);
+    assert_eq!(px(&resolved, 42, 42), RED);
+    let subpixel = render(page(resources, content, vec![parent(10), child("[0.03 0 0 0.03 0 0]")]));
+    let expected = [72, 77, 106];
+    for (x, y) in [(5, 5), (105, 75), (150, 130)] {
+        assert!(near(px(&subpixel, x, y), expected), "at ({x}, {y}): {:?}", px(&subpixel, x, y));
+    }
+}
+
+#[test]
+fn tiny_page_scales_past_sixty_four_while_oversized_output_is_rejected() {
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 3] /Resources << >> /Contents 4 0 R >>"),
+        stream("", b"1 0 0 rg 0 0 3 3 re f"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 80.0), &CancelToken::new()).unwrap();
+    assert_eq!((b.width, b.height), (240, 240));
+    assert!(near(px(&b, 120, 120), RED));
+    assert!(doc.render(&RenderRequest::page(0, 10_000.0), &CancelToken::new()).is_err());
+}
+
+#[test]
+fn clipped_dense_point_segment_and_fill_runs_draw_without_truncation() {
+    let mut content = String::from("q 20 20 160 120 re W n\n0 1 0 rg\n");
+    for r in 0..40 {
+        for c in 0..50 {
+            writeln!(content, "{} {} 1 1 re f", 20 + 2 * c, 20 + 2 * r).unwrap();
+        }
+    }
+    content.push_str("0 0 1 RG 1 w 0 J\n");
+    for r in 0..9 {
+        let y = 107.5 + 3.0 * f64::from(r);
+        for c in 0..19 {
+            let x = 24 + 5 * c;
+            writeln!(content, "{x} {y} m {} {y} l S", x + 4).unwrap();
+        }
+    }
+    content.push_str("1 0 0 RG 4 w 1 J\n");
+    for r in 0..10 {
+        let y = 23.5 + 5.0 * f64::from(r);
+        for c in 0..10 {
+            let x = 127.5 + 5.0 * f64::from(c);
+            writeln!(content, "{x} {y} m {x} {y} l S").unwrap();
+        }
+    }
+    for cap in [0, 2] {
+        writeln!(content, "{cap} J 8 w").unwrap();
+        for r in 0..4 {
+            for c in 0..4 {
+                let x = 130.5 + 10.0 * f64::from(c);
+                let y = 88.5 + 12.0 * f64::from(r);
+                writeln!(content, "{x} {y} m {x} {y} l S").unwrap();
+                if c % 2 == 0 {
+                    writeln!(content, "{x} {y} m {x} {y} h S").unwrap();
+                }
+            }
+        }
+    }
+    content.push_str("1 J 10 w 1 0 0 RG 5 5 m 5 5 l S 1 0 0 rg 0 0 15 15 re f\nQ\n0 1 1 rg 185 5 10 10 re f\n");
+    assert!(content.len() > 24 * 1024);
+    let b = render(page("", &content, vec![]));
+    assert_eq!(px(&b, 20, 20), [0, 255, 0]);
+    assert_eq!(px(&b, 118, 98), [0, 255, 0]);
+    assert_eq!(px(&b, 21, 20), [255; 3]);
+    assert_eq!(px(&b, 24, 107), [0, 0, 255]);
+    assert_eq!(px(&b, 115, 131), [0, 0, 255]);
+    assert_eq!(px(&b, 127, 23), RED);
+    assert_eq!(px(&b, 172, 68), RED);
+    assert_eq!(px(&b, 5, 5), [255; 3]);
+    assert_eq!(px(&b, 190, 10), [0, 255, 255]);
+    for y in 85..139 {
+        for x in 125..179 {
+            assert_eq!(px(&b, x, y), [255; 3], "ignored degenerate point at ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn nested_isolated_form_dag_with_subpixel_leaves_keeps_coverage() {
+    let circle = "\
+        1 0 0 rg
+        0.5 0 m
+        0.7761423749 0 1 0.2238576251 1 0.5 c
+        1 0.7761423749 0.7761423749 1 0.5 1 c
+        0.2238576251 1 0 0.7761423749 0 0.5 c
+        0 0.2238576251 0.2238576251 0 0.5 0 c
+        h f";
+    let leaf = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /CS /DeviceRGB /I true >> /Resources << >>",
+        circle.as_bytes(),
+    );
+    let mid = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /CS /DeviceRGB /I true >> /Resources << /XObject << /L 5 0 R >> >>",
+        b"q 0.8 0 0 0.8 0.1 0.1 cm /L Do Q",
+    );
+    let mut root_content = String::new();
+    for r in 0..25 {
+        for c in 0..44 {
+            writeln!(root_content, "q 1 0 0 1 {} {} cm /M Do Q", 20 + c, 20 + r).unwrap();
+        }
+    }
+    let root = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 200 160] /Group << /S /Transparency /CS /DeviceRGB /I true >> /Resources << /XObject << /M 6 0 R >> >>",
+        root_content.as_bytes(),
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 160] /Resources << /XObject << /X 7 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/X Do"),
+        leaf,
+        mid,
+        root,
+    ]);
+    let b = render(bytes);
+    let expected = [255, 127, 127];
+    for (x, y) in [(20, 20), (21, 20), (20, 21), (30, 30), (63, 44)] {
+        assert!(near(px(&b, x, y), expected), "at ({x}, {y}): {:?}", px(&b, x, y));
+    }
+    for (x, y) in [(19, 20), (20, 45), (64, 44), (70, 70)] {
+        assert_eq!(px(&b, x, y), [255; 3], "outside the leaf grid at ({x}, {y})");
     }
 }

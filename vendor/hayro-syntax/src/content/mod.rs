@@ -827,6 +827,9 @@ pub struct TypedIter<'a> {
     blank: Option<alloc::rc::Rc<BlankText>>,
 }
 
+/// Last segmented stroke's start and end points returned by `TypedIter::stroke_segments`.
+pub type StrokeSegment = ((f64, f64), (f64, f64));
+
 impl<'a> TypedIter<'a> {
     /// Create a new typed iterator.
     pub fn new(data: &'a [u8]) -> Self {
@@ -1025,33 +1028,113 @@ impl<'a> TypedIter<'a> {
         r.jump(r.offset().saturating_add(bytes).min(r.len()));
     }
 
+    /// The unread bytes from the current position to the end of this iterator's input.
+    #[inline]
+    pub fn remaining_data(&self) -> &'a [u8] {
+        let r = &self.untyped.reader;
+        r.data.get(r.offset()..).unwrap_or(&[])
+    }
+
     /// Read a run of independently stroked coincident line segments. Leave
     /// the first different or incomplete instruction for normal dispatch.
     #[inline]
     pub fn points(&mut self, mut emit: impl FnMut(f64, f64)) -> usize {
+        #[inline(always)]
+        fn delimiter(r: &Reader<'_>) -> bool {
+            r.peek_byte()
+                .is_some_and(|b| is_white_space_character(b) || b == b'%')
+        }
         fn pair(r: &mut Reader<'_>, op: u8) -> Option<(f64, f64)> {
-            r.skip_white_spaces();
+            r.skip_white_spaces_and_comments();
             let x = Number::read_simple(r)?.as_f64();
-            r.skip_white_spaces();
+            r.skip_white_spaces_and_comments();
             let y = Number::read_simple(r)?.as_f64();
-            r.skip_white_spaces();
-            (r.read_byte()? == op && is_white_space_character(r.peek_byte()?)).then_some((x, y))
+            r.skip_white_spaces_and_comments();
+            (r.read_byte()? == op && delimiter(r)).then_some((x, y))
+        }
+        fn op(r: &mut Reader<'_>, c: u8) -> bool {
+            r.skip_white_spaces_and_comments();
+            r.read_byte() == Some(c) && delimiter(r)
         }
         let mut count = 0;
         let mut r = self.untyped.reader.clone();
         while let Some(p) = pair(&mut r, b'm') {
-            if pair(&mut r, b'l') != Some(p) {
+            let mut q = r.clone();
+            let mut ok = pair(&mut q, b'l') == Some(p) && op(&mut q, b'S');
+            if !ok {
+                let mut qh = r.clone();
+                ok = op(&mut qh, b'h') && op(&mut qh, b'S');
+                if ok {
+                    q = qh;
+                }
+            }
+            if !ok {
                 break;
             }
-            r.skip_white_spaces();
-            if r.read_byte() != Some(b'S') || !r.peek_byte().is_some_and(is_white_space_character) {
-                break;
-            }
-            self.untyped.reader.jump(r.offset());
+            self.untyped.reader.jump(q.offset());
             count += 1;
             emit(p.0, p.1);
+            r = q;
         }
         count
+    }
+
+    /// Read a run of independently stroked, non-degenerate straight line
+    /// segments written as x0 y0 m x1 y1 l S. Calls emit for each complete
+    /// segment; returning false stops before consuming that segment. Stops
+    /// at a zero-length segment, a different operator or an incomplete tail.
+    /// Returns the number consumed and the last segment's endpoints, and
+    /// advances the iterator past the consumed instructions.
+    #[inline]
+    pub fn stroke_segments(
+        &mut self,
+        mut emit: impl FnMut(f64, f64, f64, f64) -> bool,
+    ) -> (usize, Option<StrokeSegment>) {
+        #[inline(always)]
+        fn delimiter(r: &Reader<'_>) -> bool {
+            r.peek_byte()
+                .is_some_and(|b| is_white_space_character(b) || b == b'%')
+        }
+        fn pair(r: &mut Reader<'_>, op: u8) -> Option<(f64, f64)> {
+            r.skip_white_spaces_and_comments();
+            let x = Number::read_simple(r)?.as_f64();
+            r.skip_white_spaces_and_comments();
+            let y = Number::read_simple(r)?.as_f64();
+            r.skip_white_spaces_and_comments();
+            (r.read_byte()? == op && delimiter(r)).then_some((x, y))
+        }
+        fn stroke_op(r: &mut Reader<'_>) -> bool {
+            r.skip_white_spaces_and_comments();
+            r.read_byte() == Some(b'S') && delimiter(r)
+        }
+        let mut r = self.untyped.reader.clone();
+        let mut count = 0usize;
+        let mut last = None;
+        loop {
+            let mut q = r.clone();
+            let Some((x0, y0)) = pair(&mut q, b'm') else {
+                break;
+            };
+            let Some((x1, y1)) = pair(&mut q, b'l') else {
+                break;
+            };
+            if !stroke_op(&mut q) {
+                break;
+            }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            if !emit(x0, y0, x1, y1) {
+                break;
+            }
+            count += 1;
+            last = Some(((x0, y0), (x1, y1)));
+            r = q;
+        }
+        if count > 0 {
+            self.untyped.reader.jump(r.offset());
+        }
+        (count, last)
     }
 
     /// A block boundary may bisect any operand, escape or operator. Commit

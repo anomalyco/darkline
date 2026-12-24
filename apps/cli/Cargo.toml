@@ -1,6 +1,6 @@
 [package]
 name = "reader-cli"
-version = "1.5.12"
+version = "1.5.13"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

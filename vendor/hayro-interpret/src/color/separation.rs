@@ -54,6 +54,21 @@ impl Separation {
         self.alternate_space.convert(&evaluated, output)
     }
 
+    /// Evaluate the tint transform on the exact f32 tint (ISO 32000-1 8.6.6.4).
+    pub(super) fn convert_values(&self, input: &[f32], output: &mut [u8]) -> Option<()> {
+        let tint = input.first().copied().unwrap_or(1.0);
+        let mut values = [0.0; MAX_COMPONENTS];
+        let num_outputs = self.tint_transform.num_outputs().min(MAX_COMPONENTS);
+        let values = &mut values[..num_outputs];
+
+        if self.tint_transform.eval(&[tint], values).is_some() {
+            self.alternate_space.convert_values(values, output)
+        } else {
+            self.alternate_space
+                .convert_values(&self.alternate_space.initial_color(), output)
+        }
+    }
+
     fn u8_lookup(&self) -> Option<&[[u8; 3]; 256]> {
         self.lookup
             .get_or_init(|input, output| self.convert_inner(input, output))

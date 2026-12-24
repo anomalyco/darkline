@@ -6,7 +6,7 @@ use crate::device::Device;
 use crate::interpret::path::{
     close_path, end_path, fill_path, fill_path_impl, fill_stroke_path, stroke_path,
 };
-use crate::interpret::state::handle_gs;
+use crate::interpret::state::{TextStateFont, handle_gs};
 use crate::interpret::text::TextRenderingMode;
 use crate::ocg::is_ocmd_dict;
 use crate::pattern::{Pattern, ShadingPattern};
@@ -411,6 +411,44 @@ fn appearance_state<'a>(annot: &Dict<'a>, states: &Dict<'a>) -> Option<Name<'a>>
     off.or_else(|| on.into_iter().next())
 }
 
+const FONT_CACHE_LIMIT: usize = 4096;
+
+#[derive(Clone)]
+struct CachedFont<'a> {
+    dict: Dict<'a>,
+    font: Option<TextStateFont<'a>>,
+}
+
+struct FontResolutionCache<'a, 'b> {
+    entries: FxHashMap<Name<'b>, CachedFont<'a>>,
+    last: Option<(Name<'b>, CachedFont<'a>)>,
+}
+
+impl<'a, 'b> FontResolutionCache<'a, 'b> {
+    fn new() -> Self {
+        Self {
+            entries: FxHashMap::default(),
+            last: None,
+        }
+    }
+
+    fn get(&self, name: &Name<'b>) -> Option<&CachedFont<'a>> {
+        if let Some((last_name, cached)) = &self.last
+            && last_name == name
+        {
+            return Some(cached);
+        }
+        self.entries.get(name)
+    }
+
+    fn insert(&mut self, name: Name<'b>, cached: CachedFont<'a>) {
+        if self.entries.len() < FONT_CACHE_LIMIT {
+            self.entries.insert(name.clone(), cached.clone());
+        }
+        self.last = Some((name, cached));
+    }
+}
+
 /// Interpret the instructions from `ops` and render them into the device.
 pub fn interpret<'a>(
     mut ops: TypedIter<'_>,
@@ -420,12 +458,12 @@ pub fn interpret<'a>(
 ) {
     let num_states = context.num_states();
     let ocg_scope = context.ocg_state.push_scope();
-    let mut font_dict_cache = FxHashMap::default();
+    let mut font_cache = FontResolutionCache::new();
 
     context.save_state();
 
     while let Some(op) = ops.next() {
-        dispatch(op, resources, context, device, &mut font_dict_cache);
+        dispatch(op, resources, context, device, &mut font_cache);
     }
 
     // A path object, including a pending `W` or `W*`, can't continue beyond the content
@@ -446,7 +484,7 @@ fn dispatch<'a, 'b>(
     resources: &Resources<'a>,
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
-    font_dict_cache: &mut FxHashMap<Name<'b>, Dict<'a>>,
+    font_cache: &mut FontResolutionCache<'a, 'b>,
 ) {
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
@@ -547,14 +585,8 @@ fn dispatch<'a, 'b>(
             }
             TypedInstruction::LineTo(m) => {
                 if !context.path().elements().is_empty() {
-                    let last_point = *context.last_point();
-                    let mut p = Point::new(m.0.as_f64(), m.1.as_f64());
+                    let p = Point::new(m.0.as_f64(), m.1.as_f64());
                     *(context.last_point_mut()) = p;
-                    if last_point == p {
-                        // Add a small delta so that zero width lines can still have a round stroke.
-                        p.x += 0.0001;
-                    }
-
                     context.path_mut().line_to(p);
                 }
             }
@@ -773,18 +805,20 @@ fn dispatch<'a, 'b>(
                 // 2) In case it's `None` because we were unable to resolve the font
                 // (for whatever reason), leave it as `None`. Better showing no
                 // text at all than garbage text.
-                let mut dict = None;
-                let font = if let Some(font_dict) = font_dict_cache.get(name).cloned() {
-                    let font = context.resolve_font(&font_dict);
-                    dict = Some(font_dict);
-                    font
+                let (dict, font) = if let Some(cached) = font_cache.get(name).cloned() {
+                    (Some(cached.dict), cached.font)
                 } else if let Some(font_dict) = resources.get_font(name) {
-                    font_dict_cache.insert(name.clone(), font_dict.clone());
                     let font = context.resolve_font(&font_dict);
-                    dict = Some(font_dict);
-                    font
+                    font_cache.insert(
+                        name.clone(),
+                        CachedFont {
+                            dict: font_dict.clone(),
+                            font: font.clone(),
+                        },
+                    );
+                    (Some(font_dict), font)
                 } else {
-                    context.fallback_font()
+                    (None, context.fallback_font())
                 };
 
                 context.text_state_mut().font_size = t.1.as_f32();

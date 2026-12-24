@@ -106,10 +106,7 @@ fn solid(props: &DrawProps<'_>) -> Option<Color> {
 
 impl Batch {
     pub(super) fn for_page(page: &Page<'_>, ctx: &dyn Canvas, guard: &Guard, paper: Color) -> Option<Box<RefCell<Self>>> {
-        // Stay on the command path for ordinary streams. A stream shorter
-        // than one byte per budget unit isn't worth another full-size target.
-        let bytes = page.page_stream()?.len() as u64;
-        if bytes < guard.budget || paper[3] != 255 {
+        if paper[3] != 255 {
             return None;
         }
         let res = page.resources();
@@ -123,6 +120,12 @@ impl Batch {
                     .is_some_and(|t| matches!(t.as_ref(), b"Type1" | b"TrueType" | b"Type0"))
             })
         {
+            return None;
+        }
+        // Stay on the command path for ordinary streams. A stream shorter
+        // than one byte per budget unit isn't worth another full-size target.
+        let bytes = page.page_stream()?.len() as u64;
+        if bytes < guard.budget {
             return None;
         }
 
@@ -343,29 +346,23 @@ impl Batch {
                 self.generator.generate_filled_path(path.iter(), fill, t, None, &mut self.scratch, clip);
             }
             DrawMode::Stroke(s) => {
-                let lone = match path.elements() {
-                    [PathEl::MoveTo(p), PathEl::LineTo(q)] if p == q && s.dash_array.is_empty() => Some(*p),
-                    _ => None,
-                };
-                if let Some(p) = lone {
-                    if s.line_cap != kurbo::Cap::Round {
-                        return Ok(());
-                    }
-                    let [a, b, c, d, ..] = t.as_coeffs();
-                    if b == 0.
-                        && c == 0.
-                        && a.is_finite()
-                        && a != 0.
-                        && a.abs() == d.abs()
-                        && let ClipShape::AxisAlignedRect(rect) = self.shape
-                    {
-                        let radius = (f64::from(s.line_width) * a.abs()).max(1.) * 0.5;
-                        if radius <= 0.5 {
-                            self.dot(t * p, rect, color);
+                match super::sequential::stroke_geometry(&path) {
+                    super::sequential::StrokeGeometry::Empty => return Ok(()),
+                    super::sequential::StrokeGeometry::Degenerate(points) => {
+                        if s.line_cap != kurbo::Cap::Round {
                             return Ok(());
                         }
+                        if points.len() == 1
+                            && let Some(radius) = super::sequential::analytic_stroke_radius(t, s)
+                            && let ClipShape::AxisAlignedRect(rect) = self.shape
+                        {
+                            self.dot(t * points[0], rect, radius, color);
+                            return Ok(());
+                        }
+                        return Err(path);
                     }
-                    return Err(path);
+                    super::sequential::StrokeGeometry::Mixed => return Err(path),
+                    super::sequential::StrokeGeometry::Regular => {}
                 }
                 if !self.clips.is_empty() {
                     return Err(path);
@@ -457,35 +454,23 @@ impl Batch {
         true
     }
 
-    // The minimum device stroke is one pixel wide. Integrate its round cap
-    // at the actual subpixel position rather than snapping it to a square.
-    fn dot(&mut self, p: Point, clip: Rect, color: Color) {
-        if !clip.inflate(0.5, 0.5).contains(p) {
+    // A round cap's disk of the exact device stroke radius, integrated at its
+    // subpixel position rather than snapped to a square.
+    fn dot(&mut self, p: Point, clip: Rect, radius: f64, color: Color) {
+        let Some((x, y, alpha)) = super::sequential::dot_alpha(p, clip, radius) else {
             return;
-        }
+        };
         let w = usize::from(self.pixels.width());
         let h = usize::from(self.pixels.height());
         let pixels = self.pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
-        let (x, y) = ((p.x - 0.5).floor(), (p.y - 0.5).floor());
-        let (dx, dy) = (x + 1. - p.x, y + 1. - p.y);
-        let (ax, ay) = (segment(dx.abs()), segment(dy.abs()));
-        let corner = if dx * dx + dy * dy >= 0.25 {
-            0.
-        } else {
-            (ax + ay) * 0.5 + dx.abs() * dy.abs() - std::f64::consts::PI / 16.
-        };
-        for (i, area) in [std::f64::consts::PI / 4. - ax - ay + corner, ax - corner, ay - corner, corner]
-            .into_iter()
-            .enumerate()
-        {
-            if area <= 0. {
+        for (j, a) in alpha.into_iter().enumerate() {
+            if a == 0 {
                 continue;
             }
-            let x = x + ((i & 1) ^ usize::from(dx < 0.)) as f64;
-            let y = y + ((i >> 1) ^ usize::from(dy < 0.)) as f64;
-            if x >= 0. && y >= 0. && x < w as f64 && y < h as f64 {
-                let coverage = Rect::new(x, y, x + 1., y + 1.).intersect(clip).area() * area;
-                over(&mut pixels[y as usize * w + x as usize], color, (coverage * 255.).round() as u8);
+            let px = x + (j & 1) as i32;
+            let py = y + (j >> 1) as i32;
+            if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                over(&mut pixels[py as usize * w + px as usize], color, a);
             }
         }
     }
@@ -589,10 +574,6 @@ fn rect_shape(path: &BezPath) -> Option<Rect> {
         return Some(Rect::from_points(*a, *c));
     }
     None
-}
-
-fn segment(distance: f64) -> f64 {
-    0.25 * (2. * distance).clamp(0., 1.).acos() - distance * (0.25 - distance * distance).max(0.).sqrt()
 }
 
 fn data(storage: &StripStorage) -> PathDataRef<'_> {
