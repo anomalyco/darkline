@@ -7,7 +7,7 @@ use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, Paint, SoftMask,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps, Paint, SoftMask,
     interpret_page,
 };
 use hayro_interpret::hayro_syntax::object::{Array, Dict, Name, Object};
@@ -20,6 +20,24 @@ const DESCENT: f64 = -220.0;
 
 /// The cells glyphs are filed in by place, for the fills that may paint over them (points).
 const COVER_CELL: f64 = 24.0;
+
+/// `path` as a fill paints it: every subpath closed, whether the file closes it or not. Left open,
+/// a cell's border drawn as an L winds round the text beside it.
+fn closed(path: &BezPath) -> BezPath {
+    let mut out = BezPath::new();
+    let mut open = false;
+    for &el in path.elements() {
+        if open && matches!(el, PathEl::MoveTo(_)) {
+            out.close_path();
+        }
+        open = !matches!(el, PathEl::MoveTo(_) | PathEl::ClosePath);
+        out.push(el);
+    }
+    if open {
+        out.close_path();
+    }
+    out
+}
 
 struct Collect {
     /// Styled: glyphs' inked areas, the thread's (`RenderCache::glyph_areas`) while a page is read.
@@ -240,17 +258,36 @@ impl Collect {
             return;
         }
         // A rectangle covers what its box does; another shape only glyphs wholly inside it.
+        // Match a single-subpath axis-aligned quad whose four edges alternate horizontal and
+        // vertical (including the closing edge back to p0), so open L-borders, trapezoids, and
+        // multi-subpath borders go through `closed` and winding instead of covering their box.
         let els = shape.elements();
-        let axis = |p: kurbo::Point, q: kurbo::Point| (p.y - q.y).abs() < 0.3 || (p.x - q.x).abs() < 0.3;
-        let pts: Vec<kurbo::Point> = els.iter().filter_map(|e| match *e {
-            PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(p),
+        let horiz = |p: kurbo::Point, q: kurbo::Point| (p.y - q.y).abs() < 0.3;
+        let vert = |p: kurbo::Point, q: kurbo::Point| (p.x - q.x).abs() < 0.3;
+        let corners = match els {
+            [PathEl::MoveTo(p0), PathEl::LineTo(p1), PathEl::LineTo(p2), PathEl::LineTo(p3)]
+            | [PathEl::MoveTo(p0), PathEl::LineTo(p1), PathEl::LineTo(p2), PathEl::LineTo(p3), PathEl::ClosePath] => Some([*p0, *p1, *p2, *p3]),
+            [PathEl::MoveTo(p0), PathEl::LineTo(p1), PathEl::LineTo(p2), PathEl::LineTo(p3), PathEl::LineTo(p4)]
+            | [PathEl::MoveTo(p0), PathEl::LineTo(p1), PathEl::LineTo(p2), PathEl::LineTo(p3), PathEl::LineTo(p4), PathEl::ClosePath]
+                if horiz(*p4, *p0) && vert(*p4, *p0) =>
+            {
+                Some([*p0, *p1, *p2, *p3])
+            }
             _ => None,
-        }).collect();
-        let rect = els.len() <= 6 && (4..=5).contains(&pts.len()) && pts.windows(2).all(|w| axis(w[0], w[1])) && els.iter().all(|e| !matches!(e, PathEl::QuadTo(..) | PathEl::CurveTo(..)));
+        };
+        let rect = corners.is_some_and(|[p0, p1, p2, p3]| {
+            (horiz(p0, p1) && vert(p1, p2) && horiz(p2, p3) && vert(p3, p0))
+                || (vert(p0, p1) && horiz(p1, p2) && vert(p2, p3) && horiz(p3, p0))
+        });
         // A map's water, a chart's area, its thousands of segments: not a badge over its text.
         if !rect && els.len() > 64 {
             return;
         }
+        let shape = if rect { shape } else { closed(&shape) };
+        let inside = |p| match (mode, kurbo::Shape::winding(&shape, p)) {
+            (DrawMode::Fill(FillRule::EvenOdd), n) => n % 2 != 0,
+            (_, n) => n != 0,
+        };
         self.fills += 1;
         let cell = |v: f64| (v / COVER_CELL).floor() as i32;
         let (x0, y0, x1, y1) = (cell(b.x0), cell(b.y0), cell(b.x1), cell(b.y1));
@@ -265,7 +302,7 @@ impl Collect {
                 let area = gb.area().max(1e-6);
                 let over = if rect {
                     b.intersect(gb).area()
-                } else if b.contains(gb.origin()) && b.contains(kurbo::Point::new(gb.x1, gb.y1)) && kurbo::Shape::winding(&shape, gb.center()) != 0 {
+                } else if b.contains(gb.origin()) && b.contains(kurbo::Point::new(gb.x1, gb.y1)) && inside(gb.center()) {
                     area
                 } else {
                     0.0
