@@ -154,6 +154,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     edit::sign::graph::motion(s, cx.is_reduced_motion());
     s.reduced_motion.set(cx.is_reduced_motion());
+    present::observe_full_screen(s, cx.is_full_screen());
     #[cfg(target_arch = "wasm32")]
     edit::sign::graph::position(s,cx);
     launch::mark("app.view.first");

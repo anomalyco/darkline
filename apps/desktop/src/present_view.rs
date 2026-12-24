@@ -58,11 +58,12 @@ pub fn layer(s: &App, cx: &mut Cx<App>, layer: &mut Vec<El>) {
     let k = crate::chrome::kit(true);
     let reduced = cx.is_reduced_motion();
     let full = cx.is_full_screen();
+    let env_scale = cx.env().scale;
     let stage = cx.layout_with(STAGE, |r| [r[2], r[3]]).unwrap_or_else(|| {
         let (w, h) = cx.window_size();
         [w, h]
     });
-    let pages = stage_el(s, &snap, stage, reduced, full);
+    let pages = stage_el(s, &snap, stage, env_scale, reduced, full);
     // Reduce Motion and full screen reach the backend when they change, whatever the stage's size.
     let sync = el().key(format!("present-sync-{}{}", reduced as u8, full as u8)).size(0.0, 0.0).on_mount(move |s: &mut App, tx: &mut Tx| {
         let scale = tx.scale();
@@ -117,7 +118,7 @@ fn opening_preview(s: &App, page: usize) -> Option<Slide> {
 
 /// The stage: black, the page or the transition's layers on it. The pointer over it reveals the
 /// HUD and finds links; a click follows one, or turns to the next page.
-fn stage_el(s: &App, snap: &Snapshot, stage: [f32; 2], reduced: bool, full: bool) -> El {
+fn stage_el(s: &App, snap: &Snapshot, stage: [f32; 2], env_scale: f32, reduced: bool, full: bool) -> El {
     let mut shown: Vec<El> = Vec::new();
     if let Some(frame) = &snap.transition {
         for (i, l) in frame.layers.iter().enumerate() {
@@ -139,12 +140,17 @@ fn stage_el(s: &App, snap: &Snapshot, stage: [f32; 2], reduced: bool, full: bool
             }
             h.last.clone()
         });
+        let exact_now = snap.current.is_some()
+            && snap.current_exact
+            && ((stage[0] * env_scale).round() - (snap.stage[0] * snap.scale).round()).abs() < 1.0
+            && ((stage[1] * env_scale).round() - (snap.stage[1] * snap.scale).round()).abs() < 1.0
+            && (env_scale - snap.scale).abs() <= 1e-3;
         shown.extend(slide.map(|slide| {
             let (sheet, size) = match slide {
                 Slide::Image(px) => (el().pixels(&px), px.size()),
                 Slide::Paper(color, size) => (el().fill(color), size),
             };
-            let [x, y, w, h] = fit(size, stage);
+            let [x, y, w, h] = if exact_now { fit_exact(size, stage, env_scale) } else { fit(size, stage) };
             sheet.key("present-page").absolute(x, y).size(w, h).transition(Transition::none())
         }));
     }
@@ -228,6 +234,18 @@ fn fit(size: (u32, u32), stage: [f32; 2]) -> [f32; 4] {
     let k = (sw / pw).min(sh / ph);
     let (w, h) = (pw * k, ph * k);
     [(sw - w) * 0.5, (sh - h) * 0.5, w, h]
+}
+
+/// Place a bitmap rendered for `stage`'s exact physical pixels on whole device-pixel edges so
+/// Rune takes its 1:1 unit-aligned image path with zero bilinear resampling.
+fn fit_exact(size: (u32, u32), stage: [f32; 2], scale: f32) -> [f32; 4] {
+    let scale = if scale.is_finite() && scale > 0.1 { scale } else { 1.0 };
+    let sw_px = (stage[0].max(1.0) * scale).round();
+    let sh_px = (stage[1].max(1.0) * scale).round();
+    let (pw, ph) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let x_px = ((sw_px - pw) * 0.5).floor().max(0.0);
+    let y_px = ((sh_px - ph) * 0.5).floor().max(0.0);
+    [x_px / scale, y_px / scale, pw / scale, ph / scale]
 }
 
 /// The HUD: Previous, the page counter, Next, Pause or Resume when the pages advance on their
