@@ -1305,7 +1305,7 @@ fn image_files(images: &[String]) -> Result<Vec<String>, Fail> {
 }
 
 /// One page per image file, written to `output`, reported as `command`.
-fn write_images(command: &str, files: Vec<String>, output: &str, size: edit::PageSize, dry_run: bool, g: &Global) -> Result<(), Fail> {
+pub(crate) fn write_images(command: &str, files: Vec<String>, output: &str, size: edit::PageSize, dry_run: bool, g: &Global) -> Result<(), Fail> {
     check_not_input(output, &files)?;
     for f in &files {
         crate::confine::read(f)?;

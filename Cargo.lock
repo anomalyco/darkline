@@ -3376,6 +3376,7 @@ dependencies = [
  "reader-plugins",
  "reader-release",
  "reader-scan",
+ "reader-video",
  "regex",
  "schemars",
  "serde",
@@ -3483,6 +3484,7 @@ dependencies = [
 name = "reader-export"
 version = "0.1.0"
 dependencies = [
+ "image",
  "image-webp",
  "jpeg-encoder",
  "png",
@@ -3849,6 +3851,16 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "zeroize",
+]
+
+[[package]]
+name = "reader-video"
+version = "0.1.0"
+dependencies = [
+ "reader-core",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

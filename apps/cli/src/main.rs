@@ -80,6 +80,8 @@ pub enum Command {
     Blocks(cmd::inspect::BlocksArgs),
     /// Images with placement boxes and effective DPI, each page's placements in the order edit-image numbers them (1-based); --extract DIR saves them (original encoding or PNG).
     Images(cmd::images::ImagesArgs),
+    /// Decode images (a camera RAW's embedded JPEG preview: NEF, ARW, CR2, CR3, RAF, DNG, ORF, RW2, PEF; JPEG, PNG or WebP) and encode them as PNG, JPEG or WebP: `image info` reports what a file is, `image convert` re-encodes it, optionally scaled.
+    Image(cmd::image::ImageArgs),
     /// 3D models (annotations with /Subtype /3D): format, place, rect, views and activation; --decode adds meshes, vertices, triangles, nodes, materials, textures and bounds.
     #[command(visible_alias = "3d")]
     Models(cmd::models::ModelsArgs),
@@ -111,6 +113,8 @@ pub enum Command {
     /// Recognise text in scanned pages and images: words with quads and confidence.
     Ocr(cmd::ocr::OcrArgs),
     // Render
+    /// Video: probe, transcode (up to 8K) and extract frames, through ffmpeg. `video info`, `video convert`, `video frames`, `video to-pdf`.
+    Video(cmd::video::VideoArgs),
     /// Render pages or a region to PNG or JPEG: scale, DPI or size, background, thumbnails, contact sheets, and layers turned on or off for this render. `render FILE.pdf out.png` takes a trailing image path as -o.
     Render(cmd::render::RenderArgs),
     /// The print-ready PDF a print job sends: chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images.
@@ -183,7 +187,7 @@ pub enum Command {
     Annotate(cmd::annotate::AnnotateArgs),
     /// Number pages: page numbers or Bates numbers, with prefix, start and position.
     Number(cmd::stamp::NumberArgs),
-    /// Make a PDF from images (JPEG embedded as is, PNG lossless), one per page.
+    /// Make a PDF from images (JPEG embedded as is, PNG lossless, camera RAW's embedded JPEG preview), one per page.
     ImagesToPdf(cmd::edit::ImagesToPdfArgs),
     /// Create a brand-new PDF from scratch, its pages blank (a size, a count), to draw and write on.
     Create(cmd::create::CreateArgs),
@@ -191,7 +195,7 @@ pub enum Command {
     Draw(cmd::draw::DrawArgs),
     /// Set text on a page in a standard font, a font file (TTF/OTF) or a system family, in a box or at a point.
     AddText(cmd::draw::AddTextArgs),
-    /// Place an image (JPEG or PNG) on a page: a box, turned, faded, beneath or over the page.
+    /// Place an image (JPEG, PNG or camera RAW) on a page: a box, turned, faded, beneath or over the page.
     AddImage(cmd::draw::AddImageArgs),
     /// Move, resize (--to), replace (--replace) or remove (--remove) an image a page draws, given by page and its place among the page's images, numbered 1-based as images lists them.
     EditImage(cmd::edit::EditImageArgs),
@@ -242,6 +246,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Runs(a) => cmd::inspect::runs(a, g),
         Command::Blocks(a) => cmd::inspect::blocks(a, g),
         Command::Images(a) => cmd::images::run(a, g),
+        Command::Image(a) => cmd::image::image(a, g),
         Command::Models(a) => cmd::models::run(a, g),
         Command::Layers(a) => cmd::inspect::layers(a, g),
         Command::Destinations(a) => cmd::inspect::destinations(a, g),
@@ -256,6 +261,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Find(a) => cmd::find::run(a, g),
         Command::Grep(a) => cmd::search::grep(a, g),
         Command::Ocr(a) => cmd::ocr::run(a, g),
+        Command::Video(a) => cmd::video::video(a, g),
         Command::Render(a) => cmd::render::run(a, g),
         Command::Print(a) => cmd::print::run(a, g),
         Command::Diff(a) => cmd::diff::run(a, g),

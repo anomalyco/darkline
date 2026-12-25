@@ -248,6 +248,13 @@ their entries.
 - **Risks:** CAD files with hundreds of layers; the GPU scene cache keeping a hidden layer.
 - **Ready when:** a layered map or drawing hides a layer in one re-render of the visible pages and prints as shown; add, save and extract gives back the same bytes; an attachment's name can't write outside the chosen folder (the security test stays).
 
+#### Decode NEF CFA data (not just the embedded preview)
+- **Deferred 2026-12-24.** Back when: a NEF without a full-resolution preview needs rendering, or white balance and highlight recovery from the raw sensor data are wanted.
+- **Have:** `edit/nef.rs` reads the TIFF IFDs, picks the largest embedded JPEG preview (full resolution on Nikon bodies: 6016x4016 on a D750) and the EXIF capture settings; `images-to-pdf`, `add-image` and `darkline image` use it.
+- **Approach:** a pure-Rust Nikon lossy-compressed CFA decoder (Huffman + predictor), demosaic, the camera's colour matrix and tone curve, behind the same `nef::decode` result.
+- **Risks:** per-model colour matrices and compression variants; a wrong matrix is worse than the camera's own preview.
+- **Ready when:** a decoded NEF matches the camera JPEG within a few 8-bit levels on a test set and `darkline image convert` writes it as PNG/JPEG/WebP.
+
 #### Covered elsewhere
 - **The share extension and the open-and-share round trip:** design agent 2's mockups (pending owner review) and "Mobile open and share" above.
 - **Book scanning (split spreads, flatten curves, remove fingers):** the scanner plan.

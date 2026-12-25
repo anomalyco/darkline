@@ -815,7 +815,7 @@ fn set_new_opacity(s: &mut App, v: f32) {
 }
 
 fn choose_file(_s: &mut App, tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::stamps_choose_title().into(), ..Default::default() }.filter(t::images_filter(), &["png", "jpg", "jpeg", "pdf"]);
+    let options = FileDialogOptions { title: t::stamps_choose_title().into(), ..Default::default() }.filter(t::images_filter(), &["png", "jpg", "jpeg", "nef", "pdf"]);
     crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
         let Some(path) = paths.first() else { return };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -835,7 +835,7 @@ fn paste(_s: &mut App, tx: &mut Tx) {
             return use_image(s, img.png().to_vec(), "clipboard.png".into());
         }
         let file = content.files().iter().find(|p| {
-            let is_img = p.extension().is_some_and(|x| ["png", "jpg", "jpeg"].contains(&x.to_string_lossy().to_lowercase().as_str()));
+            let is_img = p.extension().is_some_and(|x| ["png", "jpg", "jpeg", "nef"].contains(&x.to_string_lossy().to_lowercase().as_str()));
             #[cfg(feature = "fs")]
             let is_pdf = crate::files::is_pdf_file(p);
             #[cfg(not(feature = "fs"))]

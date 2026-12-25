@@ -47,6 +47,9 @@ pub struct Boot {
     /// The window as the session left it, and the view last used (`session::LastView`).
     pub window: Option<crate::session::SavedWindow>,
     pub view: Option<crate::session::LastView>,
+    /// Images and camera RAWs the launch names or the session left open: opened as documents
+    /// made from them, not as PDFs.
+    pub images: Vec<PathBuf>,
 }
 
 static BOOT: OnceLock<Boot> = OnceLock::new();
@@ -176,7 +179,7 @@ pub fn start(session_on: bool) {
     }
     let view = sess.as_ref().and_then(|s| s.view.clone());
     let sidebar = sess.as_ref().is_some_and(|s| s.sidebar);
-    let (mut tabs, active) = plan(sess.as_ref(), args, view.as_ref());
+    let (mut tabs, active, images) = plan(sess.as_ref(), args, view.as_ref());
     let renderer = Arc::new(crate::background::page_renderer(RENDER_BUDGET));
     let (tx, rx) = channel();
     let split = sess.as_ref().and_then(|s| s.split.clone());
@@ -191,18 +194,26 @@ pub fn start(session_on: bool) {
     let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
     let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
     let (recent, recent_meta, folds, reading, tab_layout, tab_groups) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading, s.tab_layout, s.tab_groups)).unwrap_or_default();
-    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view });
+    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view, images });
 }
 
 /// The tabs a launch shows, in order, and the one in front: the session's (none when they don't
 /// reopen, `session::for_launch`), then each file the launch was given that isn't among them, in
 /// the view last used (`session::LastView`). The last file given comes to the front.
-fn plan(sess: Option<&Session>, args: Vec<PathBuf>, view: Option<&crate::session::LastView>) -> (Vec<BootTab>, usize) {
+fn plan(sess: Option<&Session>, args: Vec<PathBuf>, view: Option<&crate::session::LastView>) -> (Vec<BootTab>, usize, Vec<PathBuf>) {
     let mut tabs: Vec<BootTab> = Vec::new();
+    let mut images: Vec<PathBuf> = Vec::new();
     let mut active = 0;
     let mut next = 1u64;
     if let Some(s) = sess {
+        let active_path = s.tabs.get(s.active).map(|t| t.path.clone());
         for t in &s.tabs {
+            if crate::edit::image_pages::is_image(&t.path) {
+                if !images.contains(&t.path) {
+                    images.push(t.path.clone());
+                }
+                continue;
+            }
             tabs.push(BootTab {
                 id: next,
                 group: t.group,
@@ -214,9 +225,15 @@ fn plan(sess: Option<&Session>, args: Vec<PathBuf>, view: Option<&crate::session
             });
             next += 1;
         }
-        active = s.active.min(tabs.len().saturating_sub(1));
+        active = active_path.and_then(|p| tabs.iter().position(|t| t.path == p)).unwrap_or_else(|| s.active.min(tabs.len().saturating_sub(1)));
     }
     for a in args {
+        if crate::edit::image_pages::is_image(&a) {
+            if !images.contains(&a) {
+                images.push(a);
+            }
+            continue;
+        }
         match tabs.iter().position(|t| t.path == a) {
             Some(i) => active = i,
             None => {
@@ -227,7 +244,7 @@ fn plan(sess: Option<&Session>, args: Vec<PathBuf>, view: Option<&crate::session
             }
         }
     }
-    (tabs, active)
+    (tabs, active, images)
 }
 
 type Prerender = (Fit, Option<Restore>, [f32; 2], f32, PageTheme);
@@ -354,9 +371,10 @@ mod tests {
             let s = for_launch(saved());
             assert!(s.split.is_some());
             assert_eq!(s.recent.len(), 1);
-            let (tabs, active) = super::plan(Some(&s), vec![d()], None);
+            let (tabs, active, images) = super::plan(Some(&s), vec![d()], None);
             assert_eq!((paths(&tabs), active), (vec!["/a.pdf", "/b.pdf", "/d.pdf"], 2));
-            let (tabs, active) = super::plan(Some(&s), Vec::new(), None);
+            assert!(images.is_empty());
+            let (tabs, active, _) = super::plan(Some(&s), Vec::new(), None);
             assert_eq!((paths(&tabs), active), (vec!["/a.pdf", "/b.pdf"], 1));
         });
         crate::config::with_test("version = 1\nreopen-documents = false\n", || {
@@ -364,7 +382,7 @@ mod tests {
             assert!(s.split.is_none());
             assert_eq!(s.recent, [PathBuf::from("/c.pdf")]);
             assert!(super::plan(Some(&s), Vec::new(), None).0.is_empty());
-            let (tabs, active) = super::plan(Some(&s), vec![d(), PathBuf::from("/a.pdf")], None);
+            let (tabs, active, _) = super::plan(Some(&s), vec![d(), PathBuf::from("/a.pdf")], None);
             assert_eq!((paths(&tabs), active), (vec!["/d.pdf", "/a.pdf"], 1));
         });
         crate::config::with_test("version = 1\nrecent-files = false\n", || {

@@ -43,6 +43,7 @@ pub const META: &[CmdMeta] = &[
     m("runs", "inspect", false, false, &["runs"]),
     m("blocks", "inspect", false, false, &["blocks"]),
     m("images", "inspect", true, false, &["images"]),
+    m("image", "render", true, false, &["image", "image.convert"]),
     m("models", "inspect", false, false, &["models"]),
     m("layers", "inspect", false, false, &["layers"]),
     m("destinations", "inspect", false, false, &["destinations"]),
@@ -55,6 +56,7 @@ pub const META: &[CmdMeta] = &[
     m("find", "text", false, false, &["find"]),
     m("grep", "text", false, true, &["grep"]),
     m("ocr", "text", false, true, &["ocr"]),
+    m("video", "render", true, false, &["video", "video.convert", "video.frames"]),
     m("render", "render", true, false, &["render"]),
     m("diff", "render", true, false, &["diff"]),
     m("textdiff", "text", false, false, &["textdiff"]),
@@ -156,6 +158,8 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "destinations" => schema_for!(cmd::inspect::DestinationsDoc),
         "labels" => schema_for!(cmd::inspect::LabelsDoc),
         "images" => schema_for!(cmd::images::ImagesDoc),
+        "image" => schema_for!(cmd::image::ImageDoc),
+        "image.convert" => schema_for!(cmd::image::Converted),
         "media" => schema_for!(cmd::media::MediaDoc),
         "models" => schema_for!(cmd::models::ModelsDoc),
         "text" => schema_for!(cmd::text::PageText),
@@ -167,6 +171,9 @@ pub fn schema_of(name: &str) -> Option<Schema> {
         "grep" => schema_for!(cmd::search::GrepLine),
         "ocr" => schema_for!(cmd::ocr::PageOcr),
         "render" => schema_for!(cmd::render::Rendered),
+        "video" => schema_for!(cmd::video::VideoDoc),
+        "video.convert" => schema_for!(cmd::video::Converted),
+        "video.frames" => schema_for!(cmd::video::FramesDoc),
         "write" => schema_for!(crate::write::WriteReport),
         "repair" => schema_for!(cmd::repair::RepairDoc),
         "plugin" => schema_for!(cmd::plugin::PluginDoc),
@@ -197,7 +204,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
+    "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "image", "image.convert", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "video", "video.convert", "video.frames", "diff",
     "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "update", "error",
 ];
 

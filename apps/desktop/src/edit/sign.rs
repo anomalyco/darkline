@@ -548,7 +548,7 @@ fn draw_plugin(s: &mut App, id: &str, d: &Drag) {
 }
 
 fn choose_image(_s: &mut App, tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::sign_choose_image_title().into(), ..Default::default() }.filter(t::images_filter(), &["png", "jpg", "jpeg"]);
+    let options = FileDialogOptions { title: t::sign_choose_image_title().into(), ..Default::default() }.filter(t::images_filter(), &["png", "jpg", "jpeg", "nef"]);
     crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
         let Some(path) = paths.first() else { return };
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
