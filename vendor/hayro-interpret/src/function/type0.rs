@@ -10,7 +10,7 @@ pub(crate) struct Type0 {
     inputs: Vec<SampledInput>,
     decode: Vec<Interval>,
     sample_range: Interval,
-    samples: Vec<f32>,
+    samples: Vec<f64>,
 }
 
 #[derive(Debug)]
@@ -49,7 +49,7 @@ impl Type0 {
                 .iter()
                 .map(|size| Interval {
                     min: 0.0,
-                    max: (size - 1) as f32,
+                    max: (size - 1) as f64,
                 })
                 .collect()
         });
@@ -75,7 +75,7 @@ impl Type0 {
         // Patched: bound the derived `Vec<f32>` samples buffer by the decode limit before
         // decoding the stream. At 1 bit per sample, each decoded byte expands 32x into `f32`
         // values, so a bounded stream could otherwise allocate up to 32x `max_decoded_len()`.
-        if stride.checked_mul(size_of::<f32>())? > hayro_syntax::max_decoded_len() {
+        if stride.checked_mul(size_of::<f64>())? > hayro_syntax::max_decoded_len() {
             return None;
         }
 
@@ -87,7 +87,7 @@ impl Type0 {
 
         let mut reader = BitReader::new(&decoded);
         let samples = (0..stride)
-            .map(|_| reader.read(bits_per_sample).map(|sample| sample as f32))
+            .map(|_| reader.read(bits_per_sample).map(|sample| sample as f64))
             .collect::<Option<Vec<_>>>()?;
 
         Some(Self {
@@ -95,14 +95,14 @@ impl Type0 {
             decode,
             sample_range: Interval {
                 min: 0.0,
-                max: ((1_u64 << bits_per_sample) - 1) as f32,
+                max: ((1_u64 << bits_per_sample) - 1) as f64,
             },
             samples,
         })
     }
 
     /// Evaluate a type 0 function with the given input.
-    pub(crate) fn eval(&self, input: &[f32], output: &mut [f32]) {
+    pub(crate) fn eval(&self, input: &[f64], output: &mut [f64]) {
         let mut offset = 0;
         let mut fractions = [(0, 0.0); MAX_COMPONENTS];
         let mut num_fractions = 0;
@@ -112,7 +112,7 @@ impl Type0 {
                 .domain
                 .map(*x, input.encode)
                 .max(0.0)
-                .min(input.size as f32 - 1.0);
+                .min(input.size as f64 - 1.0);
             let index = position.floor();
             offset += index as usize * input.stride;
 

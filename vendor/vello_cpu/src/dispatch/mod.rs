@@ -64,6 +64,7 @@ pub(crate) trait Dispatcher: Debug + Send {
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
         filter_data: Option<FilterData>,
+        non_isolated: bool,
     );
     fn pop_layer(&mut self);
     fn reset(&mut self, width: u16, height: u16);

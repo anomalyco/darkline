@@ -981,6 +981,9 @@ impl Canvas for Reuse<'_> {
     fn push_layer(&mut self, clip: Option<&BezPath>, blend: Option<peniko::BlendMode>, opacity: Option<f32>, mask: Option<Mask>, filter: Option<vello_cpu::filter_effects::Filter>) {
         self.inner.push_layer(clip, blend, opacity, mask, filter)
     }
+    fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
+        self.inner.push_backdrop_layer(opacity, mask)
+    }
     fn pop_layer(&mut self) { self.inner.pop_layer() }
     fn set_mask(&mut self, m: Mask) { self.inner.set_mask(m) }
     fn reset_mask(&mut self) { self.inner.reset_mask() }
@@ -1231,7 +1234,7 @@ mod sequential {
         #[cfg(feature = "threads")]
         if parallel {
             return std::thread::scope(|scope| {
-                let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<u8>, usize)>(4);
+                let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<u8>, usize)>(3);
                 let producer = scope.spawn(move || {
                     input.read_blocks(
                         true,
@@ -1329,7 +1332,8 @@ mod sequential {
     pub(super) fn over(dst: &mut Color, color: Color, a: u8) {
         let a = u16::from(a);
         for c in 0..3 {
-            dst[c] = ((u16::from(color[c]) * a + u16::from(dst[c]) * (255 - a) + 255) >> 8) as u8;
+            let t = u16::from(color[c]) * a + u16::from(dst[c]) * (255 - a) + 128;
+            dst[c] = ((t + (t >> 8)) >> 8) as u8;
         }
     }
 
@@ -1399,8 +1403,8 @@ mod sequential {
     }
 
     impl ScratchBins {
-        const CHUNKS_CAP: usize = 12;
-        const PLACEMENTS_CAP: usize = 12;
+        const CHUNKS_CAP: usize = 64;
+        const PLACEMENTS_CAP: usize = 64;
         const STRIPS_MAX_BYTES: usize = 512 * 1024;
         const FILL_PIXELS_MAX_CAP: usize = 64 * 1024;
         const PLACEMENTS_MAX_CAP: usize = 64 * 1024;
@@ -3374,7 +3378,7 @@ mod sequential {
 
     #[inline(always)]
     fn is_pdf_space(b: u8) -> bool {
-        PDF_SPACE[b as usize]
+        b == b' ' || b == b'\n' || (b < b' ' && PDF_SPACE[b as usize])
     }
 
     /// User-space tolerance whose device-space deviation stays at most 1e-9 px.
@@ -3455,18 +3459,31 @@ mod sequential {
     fn skip_space_at(bytes: &[u8], pos: &mut usize) -> Option<u8> {
         let len = bytes.len();
         let mut i = *pos;
-        while i < len && PDF_SPACE[usize::from(bytes[i])] {
+        while i < len {
+            let b = bytes[i];
+            if b > b' ' || !PDF_SPACE[usize::from(b)] {
+                *pos = i;
+                return Some(b);
+            }
             i += 1;
         }
         *pos = i;
-        if i < len { Some(bytes[i]) } else { None }
+        None
     }
 
     #[inline(always)]
     fn skip_trivia_at(bytes: &[u8], pos: &mut usize) -> Option<u8> {
         let len = bytes.len();
         let mut i = *pos;
-        while i < len && PDF_SPACE[usize::from(bytes[i])] {
+        while i < len {
+            let b = bytes[i];
+            if b > b' ' || !PDF_SPACE[usize::from(b)] {
+                if b != b'%' {
+                    *pos = i;
+                    return Some(b);
+                }
+                break;
+            }
             i += 1;
         }
         if i < len && bytes[i] == b'%' {
@@ -3487,9 +3504,9 @@ mod sequential {
         if i < len { Some(bytes[i]) } else { None }
     }
 
-    const POWERS_OF_10: [f64; 19] = [
-        1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
-        1e16, 1e17, 1e18,
+    const INV_POWERS_OF_10: [f64; 19] = [
+        1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13,
+        1e-14, 1e-15, 1e-16, 1e-17, 1e-18,
     ];
 
     /// Accumulate ASCII digits four at a time; the byte masks reject any byte outside
@@ -3497,30 +3514,28 @@ mod sequential {
     #[inline(always)]
     fn parse_decimal_digits(bytes: &[u8], i: &mut usize, mut mantissa: u64) -> u64 {
         let len = bytes.len();
-        while *i + 4 <= len {
-            let v = u32::from_le_bytes([
-                bytes[*i],
-                bytes[*i + 1],
-                bytes[*i + 2],
-                bytes[*i + 3],
-            ]);
-            if ((v.wrapping_add(0x4646_4646) | v.wrapping_sub(0x3030_3030)) & 0x8080_8080) != 0 {
-                break;
+        // Single 4-digit SWAR step handles the common 4-7 digit PDF coordinate
+        // without paying a second failing 4-byte probe on the trailing 0-3 digits.
+        let mut p = *i;
+        if p + 4 <= len {
+            let v = u32::from_le_bytes([bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3]]);
+            if ((v.wrapping_add(0x4646_4646) | v.wrapping_sub(0x3030_3030)) & 0x8080_8080) == 0 {
+                let d = v - 0x3030_3030;
+                let pairs = d.wrapping_mul(10).wrapping_add(d >> 8) & 0x00ff_00ff;
+                let value = (pairs & 0xff) * 100 + (pairs >> 16);
+                mantissa = mantissa.wrapping_mul(10_000).wrapping_add(u64::from(value));
+                p += 4;
             }
-            let d = v - 0x3030_3030;
-            let pairs = d.wrapping_mul(10).wrapping_add(d >> 8) & 0x00ff_00ff;
-            let value = (pairs & 0xff) * 100 + (pairs >> 16);
-            mantissa = mantissa.wrapping_mul(10_000).wrapping_add(u64::from(value));
-            *i += 4;
         }
-        while *i < len {
-            let d = bytes[*i].wrapping_sub(b'0');
+        while p < len {
+            let d = bytes[p].wrapping_sub(b'0');
             if d >= 10 {
                 break;
             }
             mantissa = mantissa.wrapping_mul(10).wrapping_add(u64::from(d));
-            *i += 1;
+            p += 1;
         }
+        *i = p;
         mantissa
     }
 
@@ -3528,42 +3543,54 @@ mod sequential {
     fn parse_number_at(bytes: &[u8], pos: &mut usize) -> Option<f64> {
         let len = bytes.len();
         let mut i = *pos;
-        while i < len && PDF_SPACE[usize::from(bytes[i])] {
-            i += 1;
-        }
         if i >= len {
             return None;
         }
-        let sign = bytes[i];
-        if sign == b'-' || sign == b'+' {
-            i += 1;
+        let mut b = bytes[i];
+        let mut neg = false;
+        if b.wrapping_sub(b'0') >= 10 {
+            if b <= b' ' && PDF_SPACE[usize::from(b)] {
+                loop {
+                    i += 1;
+                    if i >= len {
+                        return None;
+                    }
+                    b = bytes[i];
+                    if b > b' ' || !PDF_SPACE[usize::from(b)] {
+                        break;
+                    }
+                }
+            }
+            if b == b'-' {
+                neg = true;
+                i += 1;
+            } else if b == b'+' {
+                i += 1;
+            }
         }
         let start = i;
         let mut mantissa = parse_decimal_digits(bytes, &mut i, 0);
         let whole = i - start;
-        let decimal = i < len && bytes[i] == b'.';
         let mut places = 0usize;
-        if decimal {
+        let mut decimal = false;
+        if i < len && bytes[i] == b'.' {
+            decimal = true;
             i += 1;
             let dot = i;
             mantissa = parse_decimal_digits(bytes, &mut i, mantissa);
             places = i - dot;
         }
-        if !(1..=18).contains(&(whole + places)) || i >= len || !PDF_SPACE[usize::from(bytes[i])] {
+        let digits = whole + places;
+        if digits == 0 || digits > 18 || i >= len {
             return None;
         }
-        i += 1;
-        *pos = i;
-        let v = if places == 0 {
-            mantissa as f64
-        } else {
-            mantissa as f64 / POWERS_OF_10[places]
-        };
-        Some(if sign == b'-' && (decimal || mantissa != 0) {
-            -v
-        } else {
-            v
-        })
+        let term = bytes[i];
+        if term != b' ' && term != b'\n' && !PDF_SPACE[usize::from(term)] {
+            return None;
+        }
+        *pos = i + 1;
+        let v = mantissa as f64 * INV_POWERS_OF_10[places];
+        Some(if neg && (decimal || mantissa != 0) { -v } else { v })
     }
 
     #[inline(always)]
@@ -3885,6 +3912,400 @@ mod sequential {
         }
     }
 
+    const THIN_COV_SLOTS: usize = 8192;
+    const THIN_COV_MASK: usize = THIN_COV_SLOTS - 1;
+
+    /// Small L1-resident open-addressing pixel-coverage accumulator reused per
+    /// worker thread, avoiding per-chunk allocation and sorting.
+    struct ThinCovTable {
+        keys: Box<[u32; THIN_COV_SLOTS]>,
+        vals: Box<[f32; THIN_COV_SLOTS]>,
+        touched: Vec<u16>,
+        overflow: Vec<(u32, f32)>,
+    }
+
+    impl Default for ThinCovTable {
+        fn default() -> Self {
+            Self {
+                keys: vec![u32::MAX; THIN_COV_SLOTS].into_boxed_slice().try_into().unwrap(),
+                vals: vec![0.0; THIN_COV_SLOTS].into_boxed_slice().try_into().unwrap(),
+                touched: Vec::with_capacity(1024),
+                overflow: Vec::new(),
+            }
+        }
+    }
+
+    impl ThinCovTable {
+        #[inline(always)]
+        fn add(&mut self, idx: u32, a: f32) {
+            if a <= 0.0 {
+                return;
+            }
+            if self.touched.len() < THIN_COV_SLOTS / 2 {
+                let mut slot = (idx.wrapping_mul(0x9e37_79b1) >> 19) as usize & THIN_COV_MASK;
+                loop {
+                    let k = self.keys[slot];
+                    if k == idx {
+                        self.vals[slot] += a;
+                        return;
+                    }
+                    if k == u32::MAX {
+                        self.keys[slot] = idx;
+                        self.vals[slot] = a;
+                        self.touched.push(slot as u16);
+                        return;
+                    }
+                    slot = (slot + 1) & THIN_COV_MASK;
+                }
+            }
+            self.overflow.push((idx, a));
+        }
+
+        fn reset(&mut self) {
+            for &s in &self.touched {
+                self.keys[usize::from(s)] = u32::MAX;
+            }
+            self.touched.clear();
+            self.overflow.clear();
+        }
+
+        fn drain_into(&mut self, out: &mut Vec<FillPx>) {
+            if self.overflow.is_empty() {
+                for &s in &self.touched {
+                    let si = usize::from(s);
+                    let idx = self.keys[si];
+                    let sum = self.vals[si];
+                    self.keys[si] = u32::MAX;
+                    let au = (sum.min(1.0) * 255.0 + 0.5) as u8;
+                    if au != 0 {
+                        out.push(FillPx { idx, color: [0, 0, 0, au] });
+                    }
+                }
+                self.touched.clear();
+                return;
+            }
+            for &s in &self.touched {
+                let si = usize::from(s);
+                self.overflow.push((self.keys[si], self.vals[si]));
+                self.keys[si] = u32::MAX;
+            }
+            self.touched.clear();
+            self.overflow.sort_unstable_by_key(|&(idx, _)| idx);
+            let mut cur_idx = self.overflow[0].0;
+            let mut sum = self.overflow[0].1;
+            for &(idx, a) in &self.overflow[1..] {
+                if idx == cur_idx {
+                    sum += a;
+                } else {
+                    let au = (sum.min(1.0) * 255.0 + 0.5) as u8;
+                    if au != 0 {
+                        out.push(FillPx { idx: cur_idx, color: [0, 0, 0, au] });
+                    }
+                    cur_idx = idx;
+                    sum = a;
+                }
+            }
+            let au = (sum.min(1.0) * 255.0 + 0.5) as u8;
+            if au != 0 {
+                out.push(FillPx { idx: cur_idx, color: [0, 0, 0, au] });
+            }
+            self.overflow.clear();
+        }
+    }
+
+    /// Accumulate one directed edge `(x0, y0) -> (x1, y1)` inside `[0, 2] x [0, 2]`
+    /// into exact per-pixel signed area (Green's theorem) for a 2x2 pixel block.
+    #[inline(always)]
+    fn accum_edge_2x2(a: &mut [[f32; 2]; 2], x0: f32, y0: f32, x1: f32, y1: f32) {
+        #[inline(always)]
+        fn row_seg(row: &mut [f32; 2], xa: f32, ya: f32, xb: f32, yb: f32) {
+            let dy = yb - ya;
+            if dy == 0.0 {
+                return;
+            }
+            if xa <= 1.0 && xb <= 1.0 {
+                row[0] += dy * (1.0 - 0.5 * (xa + xb));
+                row[1] += dy;
+            } else if xa >= 1.0 && xb >= 1.0 {
+                row[1] += dy * (2.0 - 0.5 * (xa + xb));
+            } else {
+                let t = (1.0 - xa) / (xb - xa);
+                let dy0 = t * dy;
+                let dy1 = dy - dy0;
+                if xa < 1.0 {
+                    row[0] += dy0 * (0.5 * (1.0 - xa));
+                    row[1] += dy0 + dy1 * (1.5 - 0.5 * xb);
+                } else {
+                    row[1] += dy0 * (1.5 - 0.5 * xa) + dy1;
+                    row[0] += dy1 * (0.5 * (1.0 - xb));
+                }
+            }
+        }
+        if y0 <= 1.0 && y1 <= 1.0 {
+            row_seg(&mut a[0], x0, y0, x1, y1);
+        } else if y0 >= 1.0 && y1 >= 1.0 {
+            row_seg(&mut a[1], x0, y0, x1, y1);
+        } else {
+            let t = (1.0 - y0) / (y1 - y0);
+            let xm = x0 + t * (x1 - x0);
+            if y0 < 1.0 {
+                row_seg(&mut a[0], x0, y0, xm, 1.0);
+                row_seg(&mut a[1], xm, 1.0, x1, y1);
+            } else {
+                row_seg(&mut a[1], x0, y0, xm, 1.0);
+                row_seg(&mut a[0], xm, 1.0, x1, y1);
+            }
+        }
+    }
+
+    /// Exact analytic coverage for bevel-stroked axis-aligned user-space rectangles.
+    /// Rings whose full outer bevel contour fits inside a 1x1 or 2x2 pixel block are
+    /// integrated directly (exact closed-form area for 1x1, exact 12-edge Green's
+    /// theorem for 2x2, preserving the +-w/2 spread across pixel boundaries) into
+    /// `out_px`; larger or edge-straddling rings emit their 12 edges into `generator`
+    /// and rasterize into `strips`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn generate_stroked_bevel_hybrid(
+        generator: &mut StripGenerator,
+        els: &[PathEl],
+        stroke: &kurbo::Stroke,
+        t: Affine,
+        w: usize,
+        h: usize,
+        strips: &mut StripStorage,
+        out_px: &mut Vec<FillPx>,
+    ) -> bool {
+        if stroke.join != kurbo::Join::Bevel
+            || !stroke.dash_pattern.is_empty()
+            || !(stroke.width.is_finite() && stroke.width > 0.0)
+            || !t.is_finite()
+            || w == 0
+            || h == 0
+        {
+            return false;
+        }
+        let [sx, sb, sc, sy, tx, ty] = t.as_coeffs();
+        let det = (sx * sy - sb * sc).abs();
+        if !det.is_finite() {
+            return false;
+        }
+        let width = stroke.width;
+        let half = 0.5 * width;
+        let hxx = (half * sx) as f32;
+        let hxy = (half * sb) as f32;
+        let hyx = (half * sc) as f32;
+        let hyy = (half * sy) as f32;
+        let pad_x = hxx.abs().max(hyx.abs());
+        let pad_y = hxy.abs().max(hyy.abs());
+        let tol = device_tolerance(t);
+        let xf = |x: f64, y: f64| {
+            vello_common::flatten::Point::new(
+                (x * sx + y * sc + tx) as f32,
+                (x * sb + y * sy + ty) as f32,
+            )
+        };
+        thread_local! {
+            static TABLE: std::cell::RefCell<ThinCovTable> = std::cell::RefCell::new(ThinCovTable::default());
+        }
+        let has_lines = TABLE.with(|cell| {
+            let mut acc = cell.borrow_mut();
+            let line_buf = generator.line_buf_mut();
+            line_buf.clear();
+            let mut i = 0usize;
+            while i < els.len() {
+                if !matches!(els[i], PathEl::MoveTo(_)) {
+                    acc.reset();
+                    line_buf.clear();
+                    return None;
+                }
+                let mut end = i + 1;
+                while end < els.len() && !matches!(els[end], PathEl::MoveTo(_)) {
+                    end += 1;
+                }
+                let Some([p0, p1, p2, p3]) = bevel_rect_corners(&els[i..end], tol) else {
+                    acc.reset();
+                    line_buf.clear();
+                    return None;
+                };
+                let x0 = p0.x.min(p1.x).min(p2.x).min(p3.x);
+                let x1 = p0.x.max(p1.x).max(p2.x).max(p3.x);
+                let y0 = p0.y.min(p1.y).min(p2.y).min(p3.y);
+                let y1 = p0.y.max(p1.y).max(p2.y).max(p3.y);
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+                if !(dx > 0.0 && dy > 0.0) || 2.0 * half >= dx || 2.0 * half >= dy {
+                    acc.reset();
+                    line_buf.clear();
+                    return None;
+                }
+                let q0x = (x0 * sx + y0 * sc + tx) as f32;
+                let q0y = (x0 * sb + y0 * sy + ty) as f32;
+                let uxx = (dx * sx) as f32;
+                let uxy = (dx * sb) as f32;
+                let uyx = (dy * sc) as f32;
+                let uyy = (dy * sy) as f32;
+                let q1x = q0x + uxx;
+                let q1y = q0y + uxy;
+                let q2x = q1x + uyx;
+                let q2y = q1y + uyy;
+                let q3x = q0x + uyx;
+                let q3y = q0y + uyy;
+                let min_x = q0x.min(q1x).min(q2x).min(q3x) - pad_x;
+                let max_x = q0x.max(q1x).max(q2x).max(q3x) + pad_x;
+                let min_y = q0y.min(q1y).min(q2y).min(q3y) - pad_y;
+                let max_y = q0y.max(q1y).max(q2y).max(q3y) + pad_y;
+                if min_x >= 0.0 && min_y >= 0.0 && det > 0.0 {
+                    let ox = min_x.floor();
+                    let oy = min_y.floor();
+                    let ix = ox as usize;
+                    let iy = oy as usize;
+                    if max_x <= ox + 1.0 && max_y <= oy + 1.0 && ix < w && iy < h {
+                        let area = ((2.0 * (dx + dy) - 0.5 * width) * width * det) as f32;
+                        acc.add((iy * w + ix) as u32, area);
+                        i = end;
+                        continue;
+                    }
+                    if max_x <= ox + 2.0
+                        && max_y <= oy + 2.0
+                        && w >= 2
+                        && h >= 2
+                        && ix < w - 1
+                        && iy < h - 1
+                    {
+                        // Outer bevel octagon (CCW in user space) and inner hole (CW),
+                        // shifted by (ox, oy) into [0, 2] x [0, 2].
+                        let r0x = q0x - ox;
+                        let r0y = q0y - oy;
+                        let r1x = q1x - ox;
+                        let r1y = q1y - oy;
+                        let r2x = q2x - ox;
+                        let r2y = q2y - oy;
+                        let r3x = q3x - ox;
+                        let r3y = q3y - oy;
+                        let t0 = (r0x - hyx, r0y - hyy);
+                        let t1 = (r1x - hyx, r1y - hyy);
+                        let t2 = (r1x + hxx, r1y + hxy);
+                        let t3 = (r2x + hxx, r2y + hxy);
+                        let t4 = (r2x + hyx, r2y + hyy);
+                        let t5 = (r3x + hyx, r3y + hyy);
+                        let t6 = (r3x - hxx, r3y - hxy);
+                        let t7 = (r0x - hxx, r0y - hxy);
+                        let a0 = (r0x + hxx + hyx, r0y + hxy + hyy);
+                        let a1 = (r3x + hxx - hyx, r3y + hxy - hyy);
+                        let a2 = (r2x - hxx - hyx, r2y - hxy - hyy);
+                        let a3 = (r1x - hxx + hyx, r1y - hxy + hyy);
+                        let mut a = [[0.0f32; 2]; 2];
+                        accum_edge_2x2(&mut a, t0.0, t0.1, t1.0, t1.1);
+                        accum_edge_2x2(&mut a, t1.0, t1.1, t2.0, t2.1);
+                        accum_edge_2x2(&mut a, t2.0, t2.1, t3.0, t3.1);
+                        accum_edge_2x2(&mut a, t3.0, t3.1, t4.0, t4.1);
+                        accum_edge_2x2(&mut a, t4.0, t4.1, t5.0, t5.1);
+                        accum_edge_2x2(&mut a, t5.0, t5.1, t6.0, t6.1);
+                        accum_edge_2x2(&mut a, t6.0, t6.1, t7.0, t7.1);
+                        accum_edge_2x2(&mut a, t7.0, t7.1, t0.0, t0.1);
+                        accum_edge_2x2(&mut a, a0.0, a0.1, a1.0, a1.1);
+                        accum_edge_2x2(&mut a, a1.0, a1.1, a2.0, a2.1);
+                        accum_edge_2x2(&mut a, a2.0, a2.1, a3.0, a3.1);
+                        accum_edge_2x2(&mut a, a3.0, a3.1, a0.0, a0.1);
+                        let base = iy * w + ix;
+                        acc.add(base as u32, a[0][0].abs());
+                        acc.add((base + 1) as u32, a[0][1].abs());
+                        acc.add((base + w) as u32, a[1][0].abs());
+                        acc.add((base + w + 1) as u32, a[1][1].abs());
+                        i = end;
+                        continue;
+                    }
+                }
+                let t0 = xf(x0, y0 - half);
+                let t1 = xf(x1, y0 - half);
+                let t2 = xf(x1 + half, y0);
+                let t3 = xf(x1 + half, y1);
+                let t4 = xf(x1, y1 + half);
+                let t5 = xf(x0, y1 + half);
+                let t6 = xf(x0 - half, y1);
+                let t7 = xf(x0 - half, y0);
+                push_horiz(line_buf, t0, t1);
+                line_buf.push(vello_common::flatten::Line::new(t1, t2));
+                line_buf.push(vello_common::flatten::Line::new(t2, t3));
+                line_buf.push(vello_common::flatten::Line::new(t3, t4));
+                push_horiz(line_buf, t4, t5);
+                line_buf.push(vello_common::flatten::Line::new(t5, t6));
+                line_buf.push(vello_common::flatten::Line::new(t6, t7));
+                line_buf.push(vello_common::flatten::Line::new(t7, t0));
+                let a0 = xf(x0 + half, y0 + half);
+                let a1 = xf(x0 + half, y1 - half);
+                let a2 = xf(x1 - half, y1 - half);
+                let a3 = xf(x1 - half, y0 + half);
+                line_buf.push(vello_common::flatten::Line::new(a0, a1));
+                push_horiz(line_buf, a1, a2);
+                line_buf.push(vello_common::flatten::Line::new(a2, a3));
+                push_horiz(line_buf, a3, a0);
+                i = end;
+            }
+            acc.drain_into(out_px);
+            Some(!line_buf.is_empty())
+        });
+        let Some(has_lines) = has_lines else {
+            return false;
+        };
+        if has_lines {
+            let single = generator.generate_filled_from_lines(Fill::NonZero, None, strips, None);
+            append_single_tile_strip(strips, single);
+        }
+        true
+    }
+
+    /// Exact analytic signed-area coverage for a closed line-only path whose device
+    /// bounding box fits inside a 1x1 or 2x2 pixel block (even across 4x4 tile edges).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn tiny_poly_alpha(
+        lines: &[vello_common::flatten::Line],
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        w: usize,
+        h: usize,
+        rule: Fill,
+    ) -> Option<(usize, usize, [u8; 4])> {
+        if lines.is_empty() || !(min_x >= 0.0 && min_y >= 0.0) {
+            return None;
+        }
+        let ox = min_x.floor();
+        let oy = min_y.floor();
+        let ix = ox as usize;
+        let iy = oy as usize;
+        let to_u8 = |a: f32| -> u8 {
+            let c = match rule {
+                Fill::NonZero => a.abs().min(1.0),
+                Fill::EvenOdd => (a - 2.0 * (a * 0.5).round()).abs().min(1.0),
+            };
+            (c * 255.0 + 0.5) as u8
+        };
+        if max_x <= ox + 1.0 && max_y <= oy + 1.0 {
+            if ix >= w || iy >= h {
+                return None;
+            }
+            let mut area = 0.0f32;
+            for l in lines {
+                let x0 = l.p0.x - ox;
+                let x1 = l.p1.x - ox;
+                area += (l.p1.y - l.p0.y) * (x0 + x1);
+            }
+            return Some((ix, iy, [to_u8(0.5 * area), 0, 0, 0]));
+        }
+        if max_x <= ox + 2.0 && max_y <= oy + 2.0 && w >= 2 && h >= 2 && ix < w - 1 && iy < h - 1 {
+            let mut a = [[0.0f32; 2]; 2];
+            for l in lines {
+                accum_edge_2x2(&mut a, l.p0.x - ox, l.p0.y - oy, l.p1.x - ox, l.p1.y - oy);
+            }
+            return Some((ix, iy, [to_u8(a[0][0]), to_u8(a[0][1]), to_u8(a[1][0]), to_u8(a[1][1])]));
+        }
+        None
+    }
+
     fn generate_stroked_bevel(
         generator: &mut StripGenerator,
         els: &[PathEl],
@@ -3947,6 +4368,7 @@ mod sequential {
             let strips = &mut *scratch.strips;
             let visible_els = &mut *scratch.path;
             let mut chunk = bins.take_fill_chunk();
+            chunk.pixels.clear();
             *strips = std::mem::take(&mut chunk.strips);
             strips.clear();
             strips.set_generation_mode(GenerationMode::Replace);
@@ -3985,7 +4407,7 @@ mod sequential {
                 let op = skip_space_at(src, &mut q);
                 let mut closed = false;
                 if op == Some(b'm') && src.get(q + 1).is_some_and(|&b| is_pdf_space(b)) {
-                    q += 1;
+                    q += 2;
                     sub_start = a;
                     last = a;
                     visible_els.push(PathEl::MoveTo(a));
@@ -4065,7 +4487,7 @@ mod sequential {
                         };
                         let mut op2 = skip_space_at(src, &mut r2);
                         if op2 == Some(b'l') && src.get(r2 + 1).is_some_and(|&b| is_pdf_space(b)) {
-                            r2 += 1;
+                            r2 += 2;
                             let pt = a2;
                             let n_vis = visible_els.len();
                             let collapse = if n_vis >= sub_start_idx + 2 {
@@ -4299,7 +4721,17 @@ mod sequential {
             visible_els.truncate(committed_vis_len);
             if !invalid && !visible_els.is_empty() {
                 strips.clear();
-                if !generate_stroked_bevel(generator, visible_els.as_slice(), &stroke, t, strips) {
+                let (cw, ch) = (canvas.width() as usize, canvas.height() as usize);
+                if !generate_stroked_bevel_hybrid(
+                    generator,
+                    visible_els.as_slice(),
+                    &stroke,
+                    t,
+                    cw,
+                    ch,
+                    strips,
+                    &mut chunk.pixels,
+                ) {
                     strips.clear();
                     generator.generate_stroked_path(
                         visible_els.iter().copied(),
@@ -5241,14 +5673,17 @@ mod sequential {
                                 break;
                             }
                             b'h' if started => {
-                                if !src.get(cur + 1).is_some_and(|&b| is_pdf_space(b)) {
+                                let Some(&after) = src.get(cur + 1) else {
+                                    break;
+                                };
+                                if after != b' ' && after != b'\n' && !is_pdf_space(after) {
                                     break;
                                 }
                                 if !acc.last_is_close {
                                     acc.close_path();
                                     last = start;
                                 }
-                                cur += 1;
+                                cur += 2;
                             }
                             b'.' | b'+' | b'-' | b'0'..=b'9' => {
                                 let mut r = cur;
@@ -5270,10 +5705,12 @@ mod sequential {
                                             if op1 == b'l' && !started {
                                                 break;
                                             }
-                                            if !src.get(r + 1).is_some_and(|&b| is_pdf_space(b)) {
+                                            let Some(&after) = src.get(r + 1) else {
+                                                break;
+                                            };
+                                            if after != b' ' && after != b'\n' && !is_pdf_space(after) {
                                                 break;
                                             }
-                                            r += 1;
                                             let a = Point::new(v0, v1);
                                             if op1 == b'l' {
                                                 acc.line_to(a);
@@ -5284,7 +5721,7 @@ mod sequential {
                                                 last = a;
                                                 started = true;
                                             }
-                                            cur = r;
+                                            cur = r + 2;
                                             continue;
                                         }
                                         ([v0, v1, 0.0, 0.0, 0.0, 0.0], 2usize, op1)
@@ -5309,7 +5746,6 @@ mod sequential {
                                         {
                                             break;
                                         }
-                                        r += 2;
                                         apply_color_op(
                                             item.get_or_insert(state),
                                             any_fill,
@@ -5322,7 +5758,7 @@ mod sequential {
                                                 sc: false,
                                             },
                                         );
-                                        cur = r;
+                                        cur = r + 3;
                                     }
                                     (3, b's') if !started => {
                                         let cs = item.as_ref().map_or(state.cs, |it| it.cs);
@@ -5396,7 +5832,7 @@ mod sequential {
                                         if is_straight_cubic(last, p1, p2, p3, tol) {
                                             acc.line_to(p3);
                                             last = p3;
-                                            cur = r;
+                                            cur = r + 1;
                                         } else {
                                             curved = true;
                                             break 'parse;
@@ -5413,7 +5849,7 @@ mod sequential {
                                         if is_straight_cubic(last, a, b, c, tol) {
                                             acc.line_to(c);
                                             last = c;
-                                            cur = r;
+                                            cur = r + 1;
                                         } else {
                                             curved = true;
                                             break 'parse;
@@ -5455,7 +5891,24 @@ mod sequential {
                             ((acc.max_x - acc.min_x) * x_adv_len) as f32 <= SCALAR_NEARLY_ZERO
                                 || ((acc.max_y - acc.min_y) * y_adv_len) as f32
                                     <= SCALAR_NEARLY_ZERO;
-                        let fast_tile = if degenerate {
+                        let tiny = if !degenerate
+                            && acc.has_non_horiz
+                            && let Some(rule) = rule
+                        {
+                            tiny_poly_alpha(
+                                &acc.line_buf[..],
+                                acc.dev_min_x as f32,
+                                acc.dev_min_y as f32,
+                                acc.dev_max_x as f32,
+                                acc.dev_max_y as f32,
+                                w,
+                                h,
+                                rule,
+                            )
+                        } else {
+                            None
+                        };
+                        let fast_tile = if degenerate || tiny.is_some() {
                             None
                         } else if let Some(rule) = rule
                             && let Some((tx, ty)) = acc.single_tile(w, h)
@@ -5475,13 +5928,13 @@ mod sequential {
                         } else {
                             None
                         };
-                        Some((rule, cur, item, started, acc.el_count, b, degenerate, fast_tile))
+                        Some((rule, cur, item, started, acc.el_count, b, degenerate, fast_tile, tiny))
                     }
                 } else {
                     None
                 };
-                let (rule, cur, item, has_curve, el_count, b, degenerate, fast_tile) =
-                    if let Some((rule, cur, item, started, el_count, b, degenerate, fast_tile)) =
+                let (rule, cur, item, has_curve, el_count, b, degenerate, fast_tile, tiny) =
+                    if let Some((rule, cur, item, started, el_count, b, degenerate, fast_tile, tiny)) =
                         hot
                     {
                         let Some(rule) = rule else {
@@ -5490,7 +5943,7 @@ mod sequential {
                         if !started || el_count == 0 {
                             break 'items;
                         }
-                        (rule, cur, item, false, el_count, b, degenerate, fast_tile)
+                        (rule, cur, item, false, el_count, b, degenerate, fast_tile, tiny)
                     } else {
                         let Some(curved_item) = parse_curved_fill_item(
                             src,
@@ -5526,6 +5979,7 @@ mod sequential {
                             b,
                             degenerate,
                             None,
+                            None,
                         )
                     };
                 if el_count as u64 > max_calls {
@@ -5551,6 +6005,22 @@ mod sequential {
                     }
                     stream_samples = stream_samples.saturating_add(clipped_area(b, canvas) as u64);
                     let rgba = item.as_ref().map_or(state.rgba, |it| it.rgba);
+                    if let Some((ix, iy, a4)) = tiny {
+                        let [cr, cg, cb, _] = rgba;
+                        let base = iy * w + ix;
+                        if a4[0] != 0 {
+                            fill_pixels.push(FillPx { idx: base as u32, color: [cr, cg, cb, a4[0]] });
+                        }
+                        if a4[1] != 0 {
+                            fill_pixels.push(FillPx { idx: (base + 1) as u32, color: [cr, cg, cb, a4[1]] });
+                        }
+                        if a4[2] != 0 {
+                            fill_pixels.push(FillPx { idx: (base + w) as u32, color: [cr, cg, cb, a4[2]] });
+                        }
+                        if a4[3] != 0 {
+                            fill_pixels.push(FillPx { idx: (base + w + 1) as u32, color: [cr, cg, cb, a4[3]] });
+                        }
+                    } else {
                     let from = strips.strips.len();
                     let alpha_from = strips.alphas.len();
                     let single_tile = if fast_tile.is_some() {
@@ -5602,6 +6072,7 @@ mod sequential {
                             w,
                             h,
                         );
+                    }
                     }
                 }
                 cursor = cur;
@@ -6052,7 +6523,7 @@ mod sequential {
             let parent_end = range.end;
             let bytes = buf.as_slice();
             let mut chunks = std::mem::take(&mut self.chunks);
-            split_range_into(range, 16 * 1024, &mut chunks, |pos, limit, end| {
+            split_range_into(range, 32 * 1024, &mut chunks, |pos, limit, end| {
                 let mut i = pos;
                 while i < limit {
                     let b = bytes[i];
@@ -6155,6 +6626,38 @@ mod sequential {
                     if mask_size != 0 {
                         mask.resize(mask_size, 0);
                     }
+                    if !buf.pixels.is_empty() && !mask.is_empty() {
+                        if clip_integral(clip)
+                            && clip.x0 <= 0.0
+                            && clip.y0 <= 0.0
+                            && clip.x1 >= w as f64
+                            && clip.y1 >= h as f64
+                        {
+                            for px in &buf.pixels {
+                                let i = px.idx as usize;
+                                mask[i] = mask[i].saturating_add(px.color[3]);
+                            }
+                        } else {
+                            let integral = clip_integral(clip);
+                            let cx0 = clip.x0.floor().max(0.0) as usize;
+                            let cx1 = clip.x1.ceil().min(w as f64) as usize;
+                            let cy0 = clip.y0.floor().max(0.0) as usize;
+                            let cy1 = clip.y1.ceil().min(h as f64) as usize;
+                            for px in &buf.pixels {
+                                let i = px.idx as usize;
+                                let row = i / w;
+                                let col = i - row * w;
+                                if col >= cx0 && col < cx1 && row >= cy0 && row < cy1 {
+                                    let a = if integral {
+                                        px.color[3]
+                                    } else {
+                                        (f32::from(px.color[3]) * clip_pixel_weight(col, row, clip) + 0.5) as u8
+                                    };
+                                    mask[i] = mask[i].saturating_add(a);
+                                }
+                            }
+                        }
+                    }
                     if !buf.strips.strips.is_empty() {
                         if mask.is_empty() {
                             paint_strips_pixels(canvas, &buf.strips.strips, &buf.strips.alphas, [0; 4], clip);
@@ -6208,7 +6711,7 @@ mod sequential {
             let parent_end = range.end;
             let bytes = buf.as_slice();
             let mut chunks = std::mem::take(&mut self.chunks);
-            split_range_into(range, 24 * 1024, &mut chunks, |pos, limit, end| {
+            split_range_into(range, 32 * 1024, &mut chunks, |pos, limit, end| {
                 let mut i = pos;
                 while i < limit {
                     let b = bytes[i];
@@ -6379,7 +6882,7 @@ mod sequential {
             let probe_end = (range.start + 512).min(parent_end);
             content::skip_blank_positioned_texts_slice(&bytes[range.start..probe_end], font, runs)?;
             let mut chunks = std::mem::take(&mut self.chunks);
-            split_range_into(range, 16 * 1024, &mut chunks, |pos, limit, end| {
+            split_range_into(range, 32 * 1024, &mut chunks, |pos, limit, end| {
                 let mut i = pos;
                 while i < limit {
                     if bytes[i] == b'E'
@@ -6546,7 +7049,7 @@ mod sequential {
             let snaps: Arc<[Option<GlyphSnap>; 256]> = Arc::new(snap_arr);
             self.settle();
             let mut chunks = std::mem::take(&mut self.chunks);
-            split_range_into(range, 16 * 1024, &mut chunks, |pos, limit, end| {
+            split_range_into(range, 32 * 1024, &mut chunks, |pos, limit, end| {
                 let mut i = pos;
                 while i < limit {
                     if bytes[i] == b'E'

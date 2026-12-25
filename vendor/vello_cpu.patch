@@ -1,3 +1,233 @@
+diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
+--- a/src/coarse/bucketer.rs
++++ b/src/coarse/bucketer.rs
+@@ -75,16 +75,21 @@
+         match cmd {
+             RenderCmd::PaintFill(cmd) => self.include_current_span(cmd.span),
+             RenderCmd::LayerFill(cmd) => self.include_current_span(cmd.span),
+-            RenderCmd::PushBuf(_) | RenderCmd::PopBuf => {}
++            RenderCmd::PushBuf(_) | RenderCmd::PushBackdropBuf(_) | RenderCmd::PopBuf => {}
+         }
+ 
+         self.render_cmds.push(cmd);
+     }
+ 
+     #[inline]
+-    pub(super) fn push_buf(&mut self) {
++    pub(super) fn push_buf(&mut self, non_isolated: bool) {
+         let push_cmd_idx = self.render_cmds.len();
+-        self.render_cmds.push(RenderCmd::PushBuf(None));
++        let cmd = if non_isolated {
++            RenderCmd::PushBackdropBuf(None)
++        } else {
++            RenderCmd::PushBuf(None)
++        };
++        self.render_cmds.push(cmd);
+         self.layer_stack.push(RowLayerState {
+             push_cmd_idx,
+             span: None,
+@@ -96,7 +101,9 @@
+     pub(super) fn pop_buf(&mut self) {
+         let layer = self.layer_stack.pop().unwrap();
+         match &mut self.render_cmds[layer.push_cmd_idx] {
+-            RenderCmd::PushBuf(push_span) => *push_span = layer.span,
++            RenderCmd::PushBuf(push_span) | RenderCmd::PushBackdropBuf(push_span) => {
++                *push_span = layer.span;
++            }
+             _ => unreachable!("layer stack must point to a PushBuf command"),
+         }
+ 
+@@ -273,7 +280,8 @@
+         }
+ 
+         for layer_idx in layer_depth..self.active_layers.len() {
+-            self.rows[row_idx].push_buf();
++            let non_isolated = self.active_layers[layer_idx].non_isolated;
++            self.rows[row_idx].push_buf(non_isolated);
+             self.active_layers[layer_idx].occupied_rows.push(row_idx);
+         }
+     }
+@@ -392,6 +400,7 @@
+             blend_mode: props.blend_mode,
+             opacity: props.opacity,
+             clip: props.clip_path.clone(),
++            non_isolated: props.non_isolated,
+             span: Self::bbox_span(bbox),
+             occupied_rows: self.occupied_rows_pool.take(),
+         });
+@@ -433,6 +442,7 @@
+                 mask: layer.mask.clone(),
+                 draw_id,
+                 thread_idx: clip.thread_idx,
++                non_isolated: layer.non_isolated,
+             });
+             self.clip_bboxes.pop();
+ 
+@@ -494,6 +504,7 @@
+                 mask: layer.mask.clone(),
+                 draw_id,
+                 thread_idx: 0,
++                non_isolated: layer.non_isolated,
+             });
+ 
+             for row_idx in layer.occupied_rows.drain(..) {
+@@ -747,6 +758,7 @@
+     pub(crate) blend_mode: BlendMode,
+     pub(crate) opacity: f32,
+     pub(crate) clip: Option<LayerClip>,
++    pub(crate) non_isolated: bool,
+     pub(crate) span: TileAlignedSpan,
+     /// Which rows have been drawn into and thus contain lazily-allocated `PushBuf` instructions.
+     pub(crate) occupied_rows: Vec<usize>,
+@@ -803,6 +815,7 @@
+             opacity: 1.0,
+             mask: None,
+             clip_path: None,
++            non_isolated: false,
+         }
+     }
+ 
+@@ -816,6 +829,7 @@
+                 thread_idx: 0,
+                 bbox,
+             }),
++            non_isolated: false,
+         }
+     }
+ 
+@@ -839,6 +853,7 @@
+                 thread_idx: 0,
+                 bbox,
+             }),
++            non_isolated: false,
+         }
+     }
+ 
+diff -ruN a/src/coarse/cmd.rs b/src/coarse/cmd.rs
+--- a/src/coarse/cmd.rs
++++ b/src/coarse/cmd.rs
+@@ -19,8 +19,10 @@
+ pub(crate) enum RenderCmd {
+     /// See [`PaintFill`].
+     PaintFill(PaintFill),
+-    /// Push a new temporary layer buffer.
++    /// Push a new temporary layer buffer initialized to transparent black.
+     PushBuf(Option<TileAlignedSpan>),
++    /// Push a new temporary layer buffer initialized from the parent backdrop.
++    PushBackdropBuf(Option<TileAlignedSpan>),
+     /// Pop the last temporary layer buffer.
+     PopBuf,
+     /// See [`LayerFill`].
+@@ -131,6 +133,9 @@
+     /// In case there is any alpha associated with the layer command, this stores
+     /// the index of the thread that stores the alpha.
+     pub(crate) thread_idx: u8,
++    /// Whether this layer carries a copy of the parent backdrop and must be
++    /// composited by linear interpolation with `opacity * mask * alpha`.
++    pub(crate) non_isolated: bool,
+ }
+ 
+ #[cfg(test)]
+diff -ruN a/src/dispatch/mod.rs b/src/dispatch/mod.rs
+--- a/src/dispatch/mod.rs
++++ b/src/dispatch/mod.rs
+@@ -64,6 +64,7 @@
+         aliasing_threshold: Option<u8>,
+         mask: Option<Mask>,
+         filter_data: Option<FilterData>,
++        non_isolated: bool,
+     );
+     fn pop_layer(&mut self);
+     fn reset(&mut self, width: u16, height: u16);
+diff -ruN a/src/dispatch/multi_threaded/worker.rs b/src/dispatch/multi_threaded/worker.rs
+--- a/src/dispatch/multi_threaded/worker.rs
++++ b/src/dispatch/multi_threaded/worker.rs
+@@ -171,6 +171,7 @@
+                     mask,
+                     fill_rule,
+                     aliasing_threshold,
++                    non_isolated,
+                 } => {
+                     let (clip, clip_bbox) = if let Some((path_range, transform)) = clip_path {
+                         let start = self.strip_storage.strips.len() as u32;
+@@ -205,6 +206,7 @@
+                         blend_mode,
+                         mask,
+                         opacity,
++                        non_isolated,
+                     };
+ 
+                     render_task
+diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
+--- a/src/dispatch/multi_threaded.rs
++++ b/src/dispatch/multi_threaded.rs
+@@ -337,6 +337,7 @@
+                                 blend_mode,
+                                 mask,
+                                 opacity,
++                                non_isolated,
+                             } => {
+                                 let clip_path = clip_path.map(|strip_range| {
+                                     let strip_range = self.append_strips(
+@@ -356,6 +357,7 @@
+                                         opacity,
+                                         mask,
+                                         clip_path,
++                                        non_isolated,
+                                     },
+                                     None,
+                                 );
+@@ -537,6 +539,7 @@
+         aliasing_threshold: Option<u8>,
+         mask: Option<Mask>,
+         filter_data: Option<FilterData>,
++        non_isolated: bool,
+     ) {
+         // TODO: Implement filter support in multi-threaded dispatcher.
+         // The single-threaded dispatcher has full filter support, but multi-threaded needs
+@@ -560,6 +563,7 @@
+             mask,
+             fill_rule,
+             aliasing_threshold,
++            non_isolated,
+         });
+         self.layer_depth += 1;
+     }
+@@ -867,6 +871,7 @@
+         mask: Option<Mask>,
+         fill_rule: Fill,
+         aliasing_threshold: Option<u8>,
++        non_isolated: bool,
+     },
+     PopLayer,
+ }
+@@ -891,6 +896,7 @@
+         blend_mode: BlendMode,
+         mask: Option<Mask>,
+         opacity: f32,
++        non_isolated: bool,
+     },
+     PopLayer,
+ }
+diff -ruN a/src/dispatch/single_threaded.rs b/src/dispatch/single_threaded.rs
+--- a/src/dispatch/single_threaded.rs
++++ b/src/dispatch/single_threaded.rs
+@@ -366,6 +366,7 @@
+         aliasing_threshold: Option<u8>,
+         mask: Option<Mask>,
+         filter_data: Option<FilterData>,
++        non_isolated: bool,
+     ) {
+         if let Some(filter_data) = &filter_data {
+             self.viewport.push_root_viewport(filter_data);
+@@ -401,6 +402,7 @@
+                 opacity,
+                 mask,
+                 clip_path,
++                non_isolated,
+             },
+             filter_data,
+         );
 diff -ruN a/src/fine/common/image.rs b/src/fine/common/image.rs
 --- a/src/fine/common/image.rs
 +++ b/src/fine/common/image.rs
@@ -56,6 +286,35 @@ diff -ruN a/src/fine/common/image.rs b/src/fine/common/image.rs
  
          Some(samples)
      }
+diff -ruN a/src/fine/highp/mod.rs b/src/fine/highp/mod.rs
+--- a/src/fine/highp/mod.rs
++++ b/src/fine/highp/mod.rs
+@@ -99,6 +99,25 @@
+         );
+     }
+ 
++    fn lerp_buffer(
++        simd: S,
++        dest: &mut [Self::Numeric],
++        src: &[Self::Numeric],
++        mut weights: impl Iterator<Item = Self::NumericVec>,
++    ) {
++        simd.vectorize(
++            #[inline(always)]
++            || {
++                for (d_el, s_el) in dest.chunks_exact_mut(16).zip(src.chunks_exact(16)) {
++                    let d = f32x16::from_slice(simd, d_el);
++                    let s = f32x16::from_slice(simd, s_el);
++                    let t = weights.next().unwrap();
++                    (d + (s - d) * t).store_slice(d_el);
++                }
++            },
++        );
++    }
++
+     /// Applies a painter's output to the destination buffer.
+     ///
+     /// Delegates to the painter's f32-specific implementation.
 diff -ruN a/src/fine/lowp/image.rs b/src/fine/lowp/image.rs
 --- a/src/fine/lowp/image.rs
 +++ b/src/fine/lowp/image.rs
@@ -120,3 +379,260 @@ diff -ruN a/src/fine/lowp/image.rs b/src/fine/lowp/image.rs
  
          Some(res)
      }
+diff -ruN a/src/fine/lowp/mod.rs b/src/fine/lowp/mod.rs
+--- a/src/fine/lowp/mod.rs
++++ b/src/fine/lowp/mod.rs
+@@ -31,7 +31,7 @@
+ use vello_common::paint::{PremulColor, Tint, TintMode};
+ use vello_common::pixmap::Pixmap;
+ use vello_common::tile::Tile;
+-use vello_common::util::{narrow, normalized_mul_u8};
++use vello_common::util::{Div255Ext, narrow, normalized_mul_u8, widen};
+ 
+ /// The kernel for doing rendering using u8/u16.
+ #[derive(Clone, Copy, Debug)]
+@@ -143,6 +143,27 @@
+                 }
+             },
+         );
++    }
++
++    fn lerp_buffer(
++        simd: S,
++        dest: &mut [Self::Numeric],
++        src: &[Self::Numeric],
++        mut weights: impl Iterator<Item = Self::NumericVec>,
++    ) {
++        simd.vectorize(
++            #[inline(always)]
++            || {
++                let max = u16x16::splat(simd, 255);
++                for (d_el, s_el) in dest.chunks_exact_mut(16).zip(src.chunks_exact(16)) {
++                    let d = widen(u8x16::from_slice(simd, d_el));
++                    let s = widen(u8x16::from_slice(simd, s_el));
++                    let t = widen(weights.next().unwrap());
++                    let out = narrow((d * (max - t) + s * t).div_255());
++                    out.store_slice(d_el);
++                }
++            },
++        );
+     }
+ 
+     /// Applies a painter's output to the destination buffer.
+diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
+--- a/src/fine/mod.rs
++++ b/src/fine/mod.rs
+@@ -406,6 +406,14 @@
+     /// effectively masking out or reducing the opacity of pixels.
+     fn apply_mask(simd: S, dest: &mut [Self::Numeric], src: impl Iterator<Item = Self::NumericVec>);
+ 
++    /// Linearly interpolate `dest = (1 - t) * dest + t * src` per component.
++    fn lerp_buffer(
++        simd: S,
++        dest: &mut [Self::Numeric],
++        src: &[Self::Numeric],
++        weights: impl Iterator<Item = Self::NumericVec>,
++    );
++
+     /// Apply a painter to render content into the destination buffer.
+     ///
+     /// Invokes the painter to generate pixel values and writes them to the destination.
+@@ -661,6 +669,18 @@
+         self.blend_buffers.push(buf);
+     }
+ 
++    fn push_backdrop_buf(&mut self, span: Option<TileAlignedSpan>) {
++        let mut buf = self.buffer_pool.take();
++        buf.resize(self.blend_buffers[0].len(), T::Numeric::ZERO);
++
++        if let Some(span) = span.and_then(|span| span.intersect(self.buffer_span)) {
++            let range = Self::scratch_range(span);
++            let parent = self.blend_buffers.last().unwrap();
++            buf[range.clone()].copy_from_slice(&parent[range]);
++        }
++        self.blend_buffers.push(buf);
++    }
++
+     fn pop_buf(&mut self) {
+         let popped = self.blend_buffers.pop().unwrap();
+         self.buffer_pool.submit(popped);
+@@ -737,6 +757,7 @@
+                 }
+             }
+             RenderCmd::PushBuf(span) => self.push_buf(span),
++            RenderCmd::PushBackdropBuf(span) => self.push_backdrop_buf(span),
+             RenderCmd::PopBuf => self.pop_buf(),
+             RenderCmd::LayerFill(cmd) => {
+                 let Some(span) = cmd.span.intersect(self.buffer_span) else {
+@@ -754,14 +775,24 @@
+                         &alpha_buffer[alpha_offset..]
+                     });
+ 
+-                    fine.layer_fill(
+-                        row_y,
+-                        span,
+-                        attrs.blend_mode,
+-                        attrs.opacity,
+-                        attrs.mask.as_ref(),
+-                        alphas,
+-                    );
++                    if attrs.non_isolated {
++                        fine.backdrop_layer_fill(
++                            row_y,
++                            span,
++                            attrs.opacity,
++                            attrs.mask.as_ref(),
++                            alphas,
++                        );
++                    } else {
++                        fine.layer_fill(
++                            row_y,
++                            span,
++                            attrs.blend_mode,
++                            attrs.opacity,
++                            attrs.mask.as_ref(),
++                            alphas,
++                        );
++                    }
+                 };
+ 
+                 // Same as for paint fills.
+@@ -826,6 +857,63 @@
+         T::apply_mask(self.simd, target, iter);
+     }
+ 
++    /// Composite a non-isolated Normal-blend layer initialized from `B`.
++    /// With backdrop removal `P = L - (1 - s) * B` (ISO 32000-1 §11.4.4),
++    /// Normal compositing with effective weight `t = opacity * mask * alpha`
++    /// simplifies to `(1 - t * s) * B + t * P = (1 - t) * B + t * L` for all
++    /// backdrop alphas, without dividing by `s`.
++    fn backdrop_layer_fill(
++        &mut self,
++        row_y: u16,
++        span: TileAlignedSpan,
++        opacity: f32,
++        mask: Option<&Mask>,
++        alphas: Option<&[u8]>,
++    ) {
++        let x0 = span.pixel_x();
++        let width = span.pixel_width();
++        let (source, rest) = self.blend_buffers.split_last_mut().unwrap();
++        let target = rest.last_mut().unwrap();
++        let range = Self::scratch_range(span);
++        let source = &source[range.clone()];
++        let target = &mut target[range];
++        let simd = self.simd;
++        let y = u32::from(row_y) + u32x4::from_slice(simd, &[0, 1, 2, 3]);
++        let inv_255 = 1.0 / 255.0;
++        let weights = (0..width).map(|dx| {
++            let x = x0.saturating_add(dx);
++            let mut w = [opacity; 4];
++            if let Some(mask) = mask {
++                let x_in_range = x < mask.width();
++                for (i, wi) in w.iter_mut().enumerate() {
++                    let m = if x_in_range && (y[i] as u16) < mask.height() {
++                        mask.sample(x, y[i] as u16)
++                    } else {
++                        0
++                    };
++                    *wi *= f32::from(m) * inv_255;
++                }
++            }
++            if let Some(alphas) = alphas {
++                let base = usize::from(dx) * Tile::HEIGHT as usize;
++                for (i, wi) in w.iter_mut().enumerate() {
++                    *wi *= f32::from(alphas[base + i]) * inv_255;
++                }
++            }
++            let [w0, w1, w2, w3] = w;
++            T::NumericVec::from_f32(
++                simd,
++                <f32x16<S> as SimdBase<S>>::from_slice(
++                    simd,
++                    &[
++                        w0, w0, w0, w0, w1, w1, w1, w1, w2, w2, w2, w2, w3, w3, w3, w3,
++                    ],
++                ),
++            )
++        });
++        T::lerp_buffer(simd, target, source, weights);
++    }
++
+     fn layer_fill(
+         &mut self,
+         row_y: u16,
+diff -ruN a/src/render.rs b/src/render.rs
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -508,6 +508,25 @@
+         mask: Option<Mask>,
+         filter: Option<Filter>,
+     ) {
++        self.push_layer_inner(clip_path, blend_mode, opacity, mask, filter, false);
++    }
++
++    /// Push a non-isolated layer initialized from a copy of the current backdrop
++    /// and composited back with Normal blending as `(1 - t) * B + t * L`, where
++    /// `t = opacity * mask` (ISO 32000-1 §11.4.3–11.4.4).
++    pub fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
++        self.push_layer_inner(None, Some(BlendMode::default()), opacity, mask, None, true);
++    }
++
++    fn push_layer_inner(
++        &mut self,
++        clip_path: Option<&BezPath>,
++        blend_mode: Option<BlendMode>,
++        opacity: Option<f32>,
++        mask: Option<Mask>,
++        filter: Option<Filter>,
++        non_isolated: bool,
++    ) {
+         let mask = mask.and_then(|m| {
+             if m.width() != self.width || m.height() != self.height {
+                 None
+@@ -544,6 +563,7 @@
+             self.aliasing_threshold,
+             mask,
+             filter_data,
++            non_isolated,
+         );
+     }
+ 
+diff -ruN a/src/util.rs b/src/util.rs
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -23,18 +23,17 @@
+     ///    normal division by 255, but is much faster (see <https://github.com/linebender/vello/issues/904>)
+     ///    and therefore preferable for the high-performance pipeline.
+     ///
+-    /// Four properties worth mentioning:
+-    /// - This actually calculates the ceiling of `val / 256`.
+-    /// - Within the allowed range for `val`, rounding errors do not appear for values divisible by 255, i.e. any call `div_255(val * 255)` will always yield `val`.
+-    /// - If there is a discrepancy, this division will always yield a value 1 higher than the original.
+-    /// - This holds for values of `val` up to and including `65279`. You should not call this function with higher values.
++    /// Exact round-to-nearest division by 255 for all `val` in `0..=65152`
++    /// without `u16` overflow (`65152 + 128 + 255 == 65535`), matching
++    /// `vello_common::util::Div255Ext`.
+     #[inline(always)]
+     pub(crate) const fn div_255(val: u16) -> u16 {
+         debug_assert!(
+-            val < 65280,
+-            "the properties of `div_255` do not hold for values of `65280` or greater"
++            val <= 65152,
++            "the properties of `div_255` do not hold for values greater than `65152`"
+         );
+-        (val + 255) >> 8
++        let t = val + 128;
++        (t + (t >> 8)) >> 8
+     }
+ 
+     #[cfg(test)]
+@@ -43,7 +42,7 @@
+ 
+         #[test]
+         fn div_255_properties() {
+-            for i in 0_u16..256 * 255 {
++            for i in 0_u16..=255 * 255 {
+                 let expected = i / 255;
+                 let actual = div_255(i);
+ 

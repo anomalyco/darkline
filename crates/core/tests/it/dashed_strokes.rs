@@ -63,3 +63,18 @@ fn very_long_dashed_subpaths_reset_phase_and_cycle_odd_arrays() {
         assert_eq!(gray(x, 13), want, "dash reset at x {x}");
     }
 }
+
+#[test]
+fn fine_dashed_strokes_keep_unquantized_device_rgb_before_blending() {
+    // 0.0019 * 255 = 0.4845 rounds to 0 as u8; blended at 50% duty over white (255),
+    // exact is (0.5 * 0.4845 + 0.5 * 255) = 127.742 -> 128, and with 100.49/255 = 0.394078
+    // at 50% duty over 255: exact is 177.745 -> 178, while u8-rounded 100 gives 177.5.
+    // With 100.49/255 at 0.8 duty over white: exact = 0.8*100.49 + 0.2*255 = 131.392 -> 131;
+    // with 100.51/255 at 0.8 duty: exact = 131.408 -> 131, whereas u8-rounded 101 gives
+    // 0.8*101 + 51 = 131.8 -> 132.
+    let content = "0.394157 0.394157 0.394157 RG [0.0008 0.0002] 0 d 20 w 0 10 m 40 10 l S";
+    let doc = Document::from_bytes(pdf(content), None).unwrap();
+    let page = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let r = page.data[((10 * page.width + 20) * 4) as usize];
+    assert_eq!(r, 131, "expected unquantized blend 131, got {r}");
+}

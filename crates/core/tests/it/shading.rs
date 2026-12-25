@@ -238,3 +238,82 @@ fn separation_tint_transform_receives_the_exact_fractional_tint() {
     assert_eq!(px(&b, 32, 11), [0, 255, 0]);
     assert_eq!(px(&b, 32, 4), [255, 0, 0]);
 }
+
+#[test]
+fn nonlinear_radial_shading_stays_within_one_lsb() {
+    // Concave FunctionType 2 (1 - t^1.5) must not sag by multiple LSBs between
+    // piecewise-linear native gradient stops (ISO 32000-1 §8.7.4.5.4, §7.10.3).
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 20] /Resources << /Shading << /Sh 6 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/Sh sh"),
+        obj("<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1.5 >>"),
+        obj("<< /ShadingType 3 /ColorSpace /DeviceGray /Coords [0 10 0 0 10 200] /Function 5 0 R /Extend [true true] >>"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    for x in [2u32, 5, 10, 15, 25, 50, 100, 150, 190] {
+        let t = ((x as f64 + 0.5).hypot(0.5) / 200.0).clamp(0.0, 1.0);
+        let want = ((1.0 - t.powf(1.5)) * 255.0).round() as u8;
+        let got = px(&b, x, 10)[0];
+        assert!(got.abs_diff(want) <= 1, "at x={x}: got {got}, want {want}");
+    }
+}
+
+#[test]
+fn type4_calculator_preserves_f64_precision_and_page_f64_snaps_exact_side() {
+    // 1.0 + 1e-10 rounds back to 1.0 in f32, so (1.0000000001 - 1.0) * 1e10 is 0 in f32 and 1 in f64.
+    let program = "{ pop pop 1.0000000001 1.0 sub 10000000000 mul }";
+    let b = type4_image(program, 4, 1, "DeviceGray", "0 1");
+    assert_eq!(px(&b, 1, 0)[0], 255, "Type 4 lost f64 precision");
+
+    // Exact f64 fit scales that previously rounded up by 1 px under f32 ceil.
+    for (pt, side) in [(14400.0_f64, 1000u32), (595.2, 1008), (1000.0, 992)] {
+        let bytes = pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pt} {pt}] /Contents 4 0 R >>")),
+            stream("", b""),
+        ]);
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        let sz = doc.page_size(0).unwrap();
+        let scale = f64::from(side) / f64::from(sz.w.max(sz.h));
+        let bm = doc.render(&RenderRequest::page_f64(0, scale), &CancelToken::new()).unwrap();
+        assert_eq!((bm.width, bm.height), (side, side), "pt={pt} side={side}");
+    }
+
+    // f32 callers must keep exact f32 sizing (no +1 px from widening f32 roundoff to f64).
+    let letter = reader_core::Size { w: 612.0, h: 792.0 };
+    assert_eq!(RenderRequest::full_pixels(letter, 96.0_f32 / 72.0), (816, 1056));
+    assert_eq!(RenderRequest::full_pixels(letter, 110.0_f32 / 72.0), (935, 1210));
+    assert_eq!(RenderRequest::full_pixels(letter, 192.0_f32 / 72.0), (1632, 2112));
+    assert_eq!(RenderRequest::page(0, 96.0_f32 / 72.0).page_pixels(letter), (816, 1056));
+}
+
+#[test]
+fn type1_shading_integer_pixel_centers_do_not_flip_cvi_branches() {
+    let program = "{ pop cvi 3 mod 0 eq { 1 } { 0 } ifelse }";
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 4] /Resources << /Shading << /Sh 6 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/Sh sh"),
+        stream("/FunctionType 4 /Domain [0 612 0 4] /Range [0 1]", program.as_bytes()),
+        obj("<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [0 612 0 4] /Function 5 0 R >>"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    for (num, den, scale) in [(3u32, 2u32, 1.5_f32), (3, 4, 0.75_f32)] {
+        let b = doc.render(&RenderRequest::page(0, scale), &CancelToken::new()).unwrap();
+        let mut wrong = 0usize;
+        for x in 0..b.width {
+            // Exact rational floor((x + 0.5) / (num / den)) = floor((2*x + 1) * den / (2 * num)).
+            let ix = ((2 * x + 1) * den) / (2 * num);
+            let want = if ix % 3 == 0 { 255 } else { 0 };
+            if px(&b, x, 0)[0] != want {
+                wrong += 1;
+            }
+        }
+        assert_eq!(wrong, 0, "scale={scale}: {wrong} of {} columns flipped", b.width);
+    }
+}

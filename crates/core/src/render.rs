@@ -33,6 +33,8 @@ pub struct RenderRequest {
     pub theme: PageTheme,
     /// Device pixels per page-space point (zoom × display scale; 1.0 is 72 dpi).
     pub scale: f32,
+    /// Full-precision scale when requested through [`RenderRequest::page_f64`].
+    pub scale_exact: Option<f64>,
     /// The pixels to produce, in the page's pixel grid at `scale`. `None` renders the whole page.
     pub region: Option<PixelRect>,
     /// Draw annotation appearances (form fields, stamps). On by default.
@@ -60,7 +62,16 @@ pub struct RenderRequest {
 
 impl RenderRequest {
     pub fn page(page: usize, scale: f32) -> Self {
-        Self { page, theme: PageTheme::Original, scale, region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
+        Self { page, theme: PageTheme::Original, scale, scale_exact: None, region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
+    }
+    /// Like [`Self::page`], keeping `scale` at full `f64` precision for page-to-pixel mapping.
+    pub fn page_f64(page: usize, scale: f64) -> Self {
+        Self { page, theme: PageTheme::Original, scale: scale as f32, scale_exact: Some(scale), region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
+    }
+    /// The exact scale of this request: the `f64` value from [`Self::page_f64`], or the
+    /// widened `f32` from [`Self::page`].
+    pub fn scale_f64(&self) -> f64 {
+        self.scale_exact.unwrap_or(f64::from(self.scale))
     }
     pub fn threads(mut self, threads: u16) -> Self {
         self.threads = threads;
@@ -72,7 +83,29 @@ impl RenderRequest {
     }
     /// The whole page's pixel size at `scale`.
     pub fn full_pixels(page_size: Size, scale: f32) -> (u32, u32) {
-        ((page_size.w * scale).ceil().max(1.0) as u32, (page_size.h * scale).ceil().max(1.0) as u32)
+        (
+            (page_size.w * scale).ceil().max(1.0) as u32,
+            (page_size.h * scale).ceil().max(1.0) as u32,
+        )
+    }
+    /// The whole page's pixel size for this request, using `f64` snapping only when
+    /// constructed with an exact `f64` scale so `f32` callers keep their exact sizing.
+    pub fn page_pixels(&self, page_size: Size) -> (u32, u32) {
+        match self.scale_exact {
+            Some(s) => Self::full_pixels_f64(page_size, s),
+            None => Self::full_pixels(page_size, self.scale),
+        }
+    }
+    /// The whole page's pixel size at a double-precision `scale`, snapping values
+    /// within floating-point roundoff of an integer before `ceil`.
+    pub fn full_pixels_f64(page_size: Size, scale: f64) -> (u32, u32) {
+        fn extent(dim: f32, scale: f64) -> u32 {
+            let v = f64::from(dim) * scale;
+            let r = v.round();
+            let v = if (v - r).abs() <= v.abs().max(1.0) * 1e-9 { r } else { v.ceil() };
+            v.max(1.0).min(f64::from(u32::MAX)) as u32
+        }
+        (extent(page_size.w, scale), extent(page_size.h, scale))
     }
     /// Whether one render can draw `w` x `h` pixels: 2^28 at most, 16384 x 16384 or 1 GiB of RGBA
     /// (each side within `u16` let a page ask for 17 GB; the fidelity sweep's largest whole page is
@@ -97,7 +130,7 @@ impl RenderRequest {
     }
     /// The region this request covers, clamped to the page.
     pub fn resolved_region(&self, page_size: Size) -> PixelRect {
-        let (fw, fh) = Self::full_pixels(page_size, self.scale);
+        let (fw, fh) = self.page_pixels(page_size);
         match self.region {
             None => PixelRect::new(0, 0, fw, fh),
             Some(r) => {

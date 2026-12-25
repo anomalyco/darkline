@@ -59,7 +59,7 @@ impl Renderer<'_> {
         blend_mode: BlendMode,
     ) {
         self.groups.push(super::Group { layer: true, knockout: false });
-        self.push_group_layer(opacity, mask, blend_mode);
+        self.push_group_layer(opacity, mask, blend_mode, false);
     }
 
     /// A form XObject's transparency group.
@@ -79,13 +79,17 @@ impl Renderer<'_> {
             !isolated && (self.shape != 0 || (opacity == 1.0 && mask.is_none() && blend_mode == BlendMode::Normal));
         // A knockout group's elements composite with its initial backdrop, which for a
         // non-isolated one is what's under it: left out (docs/plans.md), its elements blend.
+        // A non-isolated, non-knockout group with Normal outer blend and opacity < 1 or a soft
+        // mask starts from a copy of the backdrop so inner blend modes see it, then interpolates
+        // back with opacity * mask (ISO 32000-1 §11.4.3–11.4.4, §11.6.5.2).
+        let backdrop = !isolated && !knockout && blend_mode == BlendMode::Normal;
         self.groups.push(super::Group { layer: !direct, knockout: knockout && isolated });
         if !direct {
-            self.push_group_layer(opacity, mask, blend_mode);
+            self.push_group_layer(opacity, mask, blend_mode, backdrop);
         }
     }
 
-    fn push_group_layer(&mut self, opacity: f32, mask: Option<SoftMask<'_>>, blend_mode: BlendMode) {
+    fn push_group_layer(&mut self, opacity: f32, mask: Option<SoftMask<'_>>, blend_mode: BlendMode, backdrop: bool) {
         // A knockout shape is all coverage.
         let (opacity, mask, blend_mode) =
             if self.shape != 0 { (1.0, None, BlendMode::Normal) } else { (opacity, mask, blend_mode) };
@@ -100,7 +104,11 @@ impl Renderer<'_> {
             self.highlight_depth += 1;
         }
         let coverage = mask.as_ref().map(|m| self.draw_soft_mask(m));
-        self.ctx.push_layer(None, Some(blend), Some(opacity), coverage, None);
+        if backdrop && self.shape == 0 {
+            self.ctx.push_backdrop_layer(Some(opacity), coverage);
+        } else {
+            self.ctx.push_layer(None, Some(blend), Some(opacity), coverage, None);
+        }
     }
 
     pub(super) fn pop_transparency_group(&mut self) {

@@ -251,7 +251,7 @@ struct ListKey {
     theme: crate::PageTheme,
     doc: u64,
     page: usize,
-    scale: u32,
+    scale: u64,
     annotations: bool,
     no_zoom: bool,
     /// Glyphs as outlines (lists for other rasterisers, `crate::display`).
@@ -283,10 +283,10 @@ struct Lists {
 enum Source {
     /// The page's list at the tile's scale.
     Exact(Arc<DisplayList>),
-    /// A list at another scale (`f32`), while the exact one records.
-    Nearest(Arc<DisplayList>, f32),
-    /// A list recorded at a smaller scale (`f32`) that draws this one exactly (`DisplayList::serves`).
-    Scaled(Arc<DisplayList>, f32),
+    /// A list at another scale, while the exact one records.
+    Nearest(Arc<DisplayList>, f64),
+    /// A list recorded at a smaller scale that draws this one exactly (`DisplayList::serves`).
+    Scaled(Arc<DisplayList>, f64),
     /// No list (the page can't be recorded): draw directly. `heavy`: it was too big to record.
     None { heavy: bool },
 }
@@ -372,12 +372,12 @@ pub(crate) fn page_list(b: &HayroBackend, page: usize, scale: f32, opts: crate::
 
 /// The list recorded at the largest scale below `scale` that draws the page at `scale` exactly
 /// (`DisplayList::serves`), marked used.
-fn serving(l: &mut Lists, key: ListKey, scale: f32) -> Option<(f32, Arc<DisplayList>)> {
+fn serving(l: &mut Lists, key: ListKey, scale: f64) -> Option<(f64, Arc<DisplayList>)> {
     let (k, from, list) = l
         .map
         .iter()
         .filter(|(k, _)| **k == ListKey { scale: k.scale, ..key })
-        .filter_map(|(k, e)| Some((*k, f32::from_bits(k.scale), e.cell.get()?.clone()?)))
+        .filter_map(|(k, e)| Some((*k, f64::from_bits(k.scale), e.cell.get()?.clone()?)))
         .filter(|(_, from, list)| list.serves(*from, scale))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
     l.tick += 1;
@@ -391,13 +391,13 @@ fn serving(l: &mut Lists, key: ListKey, scale: f32) -> Option<(f32, Arc<DisplayL
 fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::InterpreterSettings, vector: bool) -> Source {
     let _tag = crate::memtag::scope(crate::memtag::Tag::Record);
     let layers = settings.ocg_visibility.as_ref().map_or(0, |v| v.fingerprint());
-    let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector, layers };
+    let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale_f64().to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector, layers };
     let cell = {
         let mut l = lists().lock().unwrap();
         // Zoomed in on a page whose list doesn't depend on its scale: that list, no new one.
         if !vector
             && !l.map.get(&key).is_some_and(|e| e.cell.get().is_some())
-            && let Some((from, list)) = serving(&mut l, key, req.scale)
+            && let Some((from, list)) = serving(&mut l, key, req.scale_f64())
         {
             if l.map.get(&key).is_some_and(|e| Arc::strong_count(&e.cell) == 1) {
                 l.map.remove(&key);
@@ -416,8 +416,8 @@ fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret
                 .map
                 .iter()
                 .filter(|(k, _)| k.scale != key.scale && **k == ListKey { scale: k.scale, ..key })
-                .filter_map(|(k, e)| e.cell.get().and_then(|v| v.clone()).map(|list| (f32::from_bits(k.scale), list)))
-                .min_by(|a, b| (a.0 / req.scale).ln().abs().total_cmp(&(b.0 / req.scale).ln().abs()));
+                .filter_map(|(k, e)| e.cell.get().and_then(|v| v.clone()).map(|list| (f64::from_bits(k.scale), list)))
+                .min_by(|a, b| (a.0 / req.scale_f64()).ln().abs().total_cmp(&(b.0 / req.scale_f64()).ln().abs()));
             if let Some((scale, list)) = nearest {
                 return Source::Nearest(list, scale);
             }
@@ -467,7 +467,7 @@ fn page_transform(page: &hayro_interpret::hayro_syntax::page::Page<'_>, scale: f
 /// size or drawing budget) rather than for a feature lists don't have.
 fn record(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::InterpreterSettings, vector: bool) -> (Option<DisplayList>, bool) {
     let Ok(size) = crate::backend::Backend::page_size(b, req.page) else { return (None, false) };
-    let (w, h) = RenderRequest::full_pixels(size, req.scale);
+    let (w, h) = req.page_pixels(size);
     if !RenderRequest::fits(w, h) {
         return (None, false);
     }
@@ -480,7 +480,7 @@ fn record(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::Int
         with_cache(b, |pdf, cache| {
             let Some(page) = page(pdf, cache, req.page) else { return };
             let render_settings = RenderSettings { theme: req.theme, glyph_caching: !vector, ..RenderSettings::default() };
-            render_into(&page, cache, settings, &render_settings, &mut rec, page_transform(&page, req.scale as f64), guard.clone(), SequentialMode::Auto);
+            render_into(&page, cache, settings, &render_settings, &mut rec, page_transform(&page, req.scale_f64()), guard.clone(), SequentialMode::Auto);
         })
     });
     let too_big = !done || rec.truncated;
@@ -522,7 +522,7 @@ fn heavy_slot(cancel: &CancelToken) -> Option<HeavySlot> {
 fn heavy_note(what: &str, b: &HayroBackend, req: &RenderRequest) {
     let high = crate::memtag::watched_high();
     if crate::memtag::installed() && high > 50 << 20 {
-        eprintln!("heavy: {what} doc {} page {} at {:.2}: {:.0} MB net", b.id, req.page + 1, req.scale, high as f64 / 1048576.0);
+        eprintln!("heavy: {what} doc {} page {} at {:.2}: {:.0} MB net", b.id, req.page + 1, req.scale_f64(), high as f64 / 1048576.0);
     }
 }
 
@@ -691,9 +691,9 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     }
     settings.hidden_annotations.extend(req.hidden_annot);
     let (w, h) = (region.w as u16, region.h as u16);
-    let (fw, fh) = RenderRequest::full_pixels(size, req.scale);
+    let (fw, fh) = req.page_pixels(size);
     let whole = region.x == 0 && region.y == 0 && region.w == fw && region.h == fh;
-    let page_to_pixel = Transform::scale(req.scale).then(&Transform::translate(-(region.x as f32), -(region.y as f32)));
+    let page_to_pixel = Transform::scale(req.scale_f64() as f32).then(&Transform::translate(-(region.x as f32), -(region.y as f32)));
     let mut heavy_tile = false;
 
     // A tile: replay the page's display list, built once per page and scale (or from a smaller
@@ -701,14 +701,14 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     // placeholder). A whole page uses a list only if one is there already.
     let reuse = whole && req.display_list && {
         let mut l = lists().lock().unwrap();
-        let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale.to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector: false, layers: layer_key };
-        l.map.get(&key).is_some_and(|e| e.cell.get().is_some_and(Option::is_some)) || serving(&mut l, key, req.scale).is_some()
+        let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale_f64().to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector: false, layers: layer_key };
+        l.map.get(&key).is_some_and(|e| e.cell.get().is_some_and(Option::is_some)) || serving(&mut l, key, req.scale_f64()).is_some()
     };
     if (!whole || reuse) && req.display_list && req.hidden_annot.is_none() {
         let (list, ratio, provisional) = match display_list(b, req, &settings) {
             Source::Exact(l) => (Some(l), None, false),
-            Source::Scaled(l, s) => (Some(l), Some(req.scale as f64 / s as f64), false),
-            Source::Nearest(l, s) => (Some(l), Some(req.scale as f64 / s as f64), true),
+            Source::Scaled(l, s) => (Some(l), Some(req.scale_f64() / s), false),
+            Source::Nearest(l, s) => (Some(l), Some(req.scale_f64() / s), true),
             Source::None { heavy } => {
                 heavy_tile = heavy;
                 (None, None, false)
@@ -760,7 +760,7 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
             let finished = guarded(b, || {
                 with_cache(b, |pdf, cache| {
                     let Some(page) = page(pdf, cache, req.page) else { return };
-                    let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale as f64);
+                    let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale_f64());
                     sequential_outcome = Some(render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), SequentialMode::Only));
                 });
             });
@@ -781,7 +781,7 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
         let finished = guarded(b, || {
             with_cache(b, |pdf, cache| {
                 let Some(page) = page(pdf, cache, req.page) else { return };
-                let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale as f64);
+                let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale_f64());
                 render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), mode);
             })
         });
@@ -805,11 +805,11 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
 // ---- Exact coverage of dense fills ----
 
 /// Subscanlines per pixel row where [`ExactFill`] samples a union, each with exact horizontal
-/// coverage. Only pixels with overlapping parts take it (elsewhere coverage is analytic). Two
-/// took half the time of four, for a mean error of 6.54 against 6.47 on 333,334 crossing
-/// triangles; one, 6.64 and a quarter less time again, but a horizontal edge in such a pixel
-/// could then be off by half its coverage.
-const SUBSCANLINES: u32 = 2;
+/// coverage. Only pixels with overlapping parts take it (elsewhere coverage is analytic).
+/// Sixteen subscanlines balance vertical quadrature accuracy on near-horizontal overlapping
+/// edges against sweep cost (exact union MAE drops from ~0.99 at 2 to ~0.37 at 16, vs ~0.29 at 32
+/// for half the runtime of 32), while keeping `u16::MAX * 16 < 2^31`.
+const SUBSCANLINES: u32 = 16;
 /// Fraction bits of the crossing positions [`ExactFill`] sorts (1/1024 px).
 const CROSSING_FRACTION: u32 = 10;
 
@@ -903,10 +903,9 @@ fn clip_segment((tx, ty, bx, by): (f64, f64, f64, f64), dir: f32, width: f64, he
 /// where they do, and too light where parts winding opposite ways sit side by side. Here a sweep
 /// along [`SUBSCANLINES`] subscanlines a row, with exact horizontal extent, finds those pixels and
 /// gives them the union's coverage; the others keep the analytic one, so edges antialias as
-/// finely as before. 333,334 thin triangles crossing a page in one path came out with coverage
-/// `min(1, area)` where their union is nearer `1 - e^-area`: a mean error of 14.2 of 255 a channel
-/// against that statistical model of the union, 6.54 this way (6.37 with sixteen subscanlines
-/// everywhere; the rest is the model's, as the triangles aren't independent).
+/// finely as before. Because each subscanline measures exact horizontal union intervals,
+/// overlapping subpaths are neither double-counted nor cancelled against adjacent opposite-wound
+/// regions; [`SUBSCANLINES`] controls vertical quadrature error on near-horizontal overlaps.
 pub(crate) struct ExactFill {
     /// Sorted by `first`; those starting on subscanline `k` are `starts[k]..starts[k + 1]`.
     edges: Vec<Edge>,
@@ -929,13 +928,13 @@ pub(crate) struct ExactBand {
     pub(crate) max_carry: usize,
 }
 
-/// An edge crossing the current subscanline at `x`, `step` further on the next, until
-/// subscanline `end` (the low 31 bits; the top bit its winding, set going up). Sixteen
-/// bytes: a dense fill sweeps hundreds of thousands of these a subscanline. The step's
-/// single precision drifts `x` by at most `6e-8` of the edge's horizontal extent.
+/// An edge crossing subscanlines `first..end` (low 31 bits of `end`; top bit is winding, set
+/// going up). Evaluated directly from `x0 + (k - first) * step` in `f64` so crossing positions
+/// are identical regardless of how rows are partitioned across worker bands (no stepping drift).
 struct Active {
-    x: f64,
-    step: f32,
+    x0: f64,
+    step: f64,
+    first: u32,
     end: u32,
 }
 
@@ -1197,7 +1196,7 @@ impl ExactFill {
         let edge0 = self.starts[top as usize] as usize;
         for e in &self.edges[..edge0] {
             if e.end_line() > top {
-                active.push(Active { x: e.x + f64::from(top - e.first) * e.step, step: e.step as f32, end: e.end });
+                active.push(Active { x0: e.x, step: e.step, first: e.first, end: e.end });
             }
         }
         for (idx, g) in self.segments[..self.segment_rows[rows.start] as usize].iter().enumerate() {
@@ -1221,14 +1220,14 @@ impl ExactFill {
             }
             for k in r as u32 * SUBSCANLINES..(r as u32 + 1) * SUBSCANLINES {
                 let new = &self.edges[self.starts[k as usize] as usize..self.starts[k as usize + 1] as usize];
-                active.extend(new.iter().map(|e| Active { x: e.x, step: e.step as f32, end: e.end }));
+                active.extend(new.iter().map(|e| Active { x0: e.x, step: e.step, first: e.first, end: e.end }));
                 if active.is_empty() {
                     continue;
                 }
                 let keys = sorter.keys();
-                active.retain_mut(|e| {
-                    keys.push(((e.x.clamp(0.0, right) * scale) as u32) << 1 | e.end >> 31);
-                    e.x += f64::from(e.step);
+                active.retain(|e| {
+                    let x = e.x0 + f64::from(k - e.first) * e.step;
+                    keys.push(((x.clamp(0.0, right) * scale) as u32) << 1 | e.end >> 31);
                     e.end & !EDGE_UP > k + 1
                 });
                 // Each stretch between neighbouring crossings, and the last to the right edge (the
@@ -1529,18 +1528,17 @@ pub(crate) fn exact_workers(settings: &vello_cpu::RenderSettings) -> usize {
 }
 
 /// Subscanlines a pixel row of a [`NestedClip`], sampled at their centres.
-const CLIP_ROWS: usize = 4;
+const CLIP_ROWS: usize = 8;
 /// Horizontal fixed-point units a pixel in a [`NestedClip`]: a pixel holds `CLIP_ROWS * CLIP_UNIT`
 /// = 256 units, so a channel's colour times units sums to 255 * 256 at most, in 16 bits.
-const CLIP_UNIT: i32 = 64;
+const CLIP_UNIT: i32 = 32;
 /// How far a flattened clip path may stray inside its curves, in device pixels. Chords sit
-/// inside a curve, so a stack of curved clips loses that much at every edge: 100,000 nested
-/// circles came out 0.97 of 255 a channel off at the rasteriser's quarter pixel, 0.52 at an
-/// eighth, 0.2 at this.
-const CLIP_TOLERANCE: f64 = 1.0 / 32.0;
+/// inside a curve, so deeply nested curved clips accumulate inward shrinkage at every edge;
+/// 1/512 px keeps chord error below half an 8-bit coverage step across stacked clips.
+const CLIP_TOLERANCE: f64 = 1.0 / 512.0;
 /// Rows a band of a [`NestedClip`]: bands are what threads share out, and each costs a little
-/// a step.
-const CLIP_BAND_ROWS: usize = 32;
+/// a step (`CLIP_BAND_ROWS * CLIP_ROWS <= u8::MAX`).
+const CLIP_BAND_ROWS: usize = 16;
 
 /// A step of a [`NestedClip`]: intersect the region with a path (device space) or a rectangle,
 /// or fill all of it with an opaque colour.
@@ -1565,7 +1563,7 @@ impl ClipStep {
 /// Intersecting antialiased masks multiplies their coverage where edges share a pixel, and
 /// painting each fill over the last mixes them by coverage there: right for one edge, but a
 /// stack of nearly the same shapes, each filled, darkens and blends its edges by the product of
-/// all of them. Here the region is spans on [`CLIP_ROWS`] subscanlines a row, exact to 1/64 px
+/// all of them. Here the region is spans on [`CLIP_ROWS`] subscanlines a row, exact to 1/32 px
 /// across, so an intersection is exact; a fill only colours the region, and each part of a pixel
 /// takes the colour the region had when the part left it (or at the end). A fill of the region
 /// costs nothing until then, where painting it costs its area.

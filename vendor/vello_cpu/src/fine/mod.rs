@@ -406,6 +406,14 @@ pub trait FineKernel<S: Simd>: Send + Sync + 'static {
     /// effectively masking out or reducing the opacity of pixels.
     fn apply_mask(simd: S, dest: &mut [Self::Numeric], src: impl Iterator<Item = Self::NumericVec>);
 
+    /// Linearly interpolate `dest = (1 - t) * dest + t * src` per component.
+    fn lerp_buffer(
+        simd: S,
+        dest: &mut [Self::Numeric],
+        src: &[Self::Numeric],
+        weights: impl Iterator<Item = Self::NumericVec>,
+    );
+
     /// Apply a painter to render content into the destination buffer.
     ///
     /// Invokes the painter to generate pixel values and writes them to the destination.
@@ -661,6 +669,18 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
         self.blend_buffers.push(buf);
     }
 
+    fn push_backdrop_buf(&mut self, span: Option<TileAlignedSpan>) {
+        let mut buf = self.buffer_pool.take();
+        buf.resize(self.blend_buffers[0].len(), T::Numeric::ZERO);
+
+        if let Some(span) = span.and_then(|span| span.intersect(self.buffer_span)) {
+            let range = Self::scratch_range(span);
+            let parent = self.blend_buffers.last().unwrap();
+            buf[range.clone()].copy_from_slice(&parent[range]);
+        }
+        self.blend_buffers.push(buf);
+    }
+
     fn pop_buf(&mut self) {
         let popped = self.blend_buffers.pop().unwrap();
         self.buffer_pool.submit(popped);
@@ -737,6 +757,7 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                 }
             }
             RenderCmd::PushBuf(span) => self.push_buf(span),
+            RenderCmd::PushBackdropBuf(span) => self.push_backdrop_buf(span),
             RenderCmd::PopBuf => self.pop_buf(),
             RenderCmd::LayerFill(cmd) => {
                 let Some(span) = cmd.span.intersect(self.buffer_span) else {
@@ -754,14 +775,24 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                         &alpha_buffer[alpha_offset..]
                     });
 
-                    fine.layer_fill(
-                        row_y,
-                        span,
-                        attrs.blend_mode,
-                        attrs.opacity,
-                        attrs.mask.as_ref(),
-                        alphas,
-                    );
+                    if attrs.non_isolated {
+                        fine.backdrop_layer_fill(
+                            row_y,
+                            span,
+                            attrs.opacity,
+                            attrs.mask.as_ref(),
+                            alphas,
+                        );
+                    } else {
+                        fine.layer_fill(
+                            row_y,
+                            span,
+                            attrs.blend_mode,
+                            attrs.opacity,
+                            attrs.mask.as_ref(),
+                            alphas,
+                        );
+                    }
                 };
 
                 // Same as for paint fills.
@@ -824,6 +855,63 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
         });
 
         T::apply_mask(self.simd, target, iter);
+    }
+
+    /// Composite a non-isolated Normal-blend layer initialized from `B`.
+    /// With backdrop removal `P = L - (1 - s) * B` (ISO 32000-1 §11.4.4),
+    /// Normal compositing with effective weight `t = opacity * mask * alpha`
+    /// simplifies to `(1 - t * s) * B + t * P = (1 - t) * B + t * L` for all
+    /// backdrop alphas, without dividing by `s`.
+    fn backdrop_layer_fill(
+        &mut self,
+        row_y: u16,
+        span: TileAlignedSpan,
+        opacity: f32,
+        mask: Option<&Mask>,
+        alphas: Option<&[u8]>,
+    ) {
+        let x0 = span.pixel_x();
+        let width = span.pixel_width();
+        let (source, rest) = self.blend_buffers.split_last_mut().unwrap();
+        let target = rest.last_mut().unwrap();
+        let range = Self::scratch_range(span);
+        let source = &source[range.clone()];
+        let target = &mut target[range];
+        let simd = self.simd;
+        let y = u32::from(row_y) + u32x4::from_slice(simd, &[0, 1, 2, 3]);
+        let inv_255 = 1.0 / 255.0;
+        let weights = (0..width).map(|dx| {
+            let x = x0.saturating_add(dx);
+            let mut w = [opacity; 4];
+            if let Some(mask) = mask {
+                let x_in_range = x < mask.width();
+                for (i, wi) in w.iter_mut().enumerate() {
+                    let m = if x_in_range && (y[i] as u16) < mask.height() {
+                        mask.sample(x, y[i] as u16)
+                    } else {
+                        0
+                    };
+                    *wi *= f32::from(m) * inv_255;
+                }
+            }
+            if let Some(alphas) = alphas {
+                let base = usize::from(dx) * Tile::HEIGHT as usize;
+                for (i, wi) in w.iter_mut().enumerate() {
+                    *wi *= f32::from(alphas[base + i]) * inv_255;
+                }
+            }
+            let [w0, w1, w2, w3] = w;
+            T::NumericVec::from_f32(
+                simd,
+                <f32x16<S> as SimdBase<S>>::from_slice(
+                    simd,
+                    &[
+                        w0, w0, w0, w0, w1, w1, w1, w1, w2, w2, w2, w2, w3, w3, w3, w3,
+                    ],
+                ),
+            )
+        });
+        T::lerp_buffer(simd, target, source, weights);
     }
 
     fn layer_fill(

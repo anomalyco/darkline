@@ -134,3 +134,48 @@ fn large_zero_crossing_fill_is_blank() {
     let page = render(&format!("0 g {path}f"), 0);
     assert!(page.data.iter().all(|&v| v == 255), "zero-crossing fill was not blank");
 }
+
+#[test]
+fn dense_fill_with_non_dyadic_slopes_is_thread_invariant() {
+    // Non-dyadic slopes spanning many rows previously drifted across worker band splits
+    // when active edge steps were truncated to f32 and accumulated incrementally.
+    let mut path = String::new();
+    for i in 0..2100 {
+        let a = 0.137 + ((i * 13) % 29) as f64 * 0.973;
+        let b = a + 0.031;
+        let c = 0.419 + ((i * 7 + 5) % 29) as f64 * 0.911;
+        path.push_str(&format!("{a:.6} 0.1 m {b:.6} 0.1 l {c:.6} 511.7 l h "));
+    }
+    let content = format!("0 g {path}f");
+    let render_t = |threads: u16| {
+        let doc = Document::from_bytes(pdf_page(&content, 32, 512), None).unwrap();
+        doc.render(&RenderRequest::page(0, 1.0).threads(threads), &CancelToken::new()).unwrap()
+    };
+    let t1 = render_t(1);
+    let t4 = render_t(4);
+    let t8 = render_t(8);
+    assert_eq!(t1.data, t4.data, "1 vs 4 threads diverged");
+    assert_eq!(t1.data, t8.data, "1 vs 8 threads diverged");
+}
+
+#[test]
+fn streamed_thin_bevel_rect_strokes_match_single_threaded() {
+    // File-backed stream > 8 MiB of real operators exercises the sequential stroke_bytes
+    // path (a multi-megabyte comment aborts streaming). Integer-aligned and subpixel 2x2
+    // bevel-stroked rects placed past the first flush must preserve +-w/2 edge spread.
+    let pad = "100 100 1 1 re\n";
+    let content = format!(
+        "0 G 2 j 0.25 w\n{}3 3 5 5 re 12.2 12.2 0.8 0.8 re 20.2 20.2 0.3 0.3 re\n{}S\n",
+        pad.repeat(2000),
+        pad.repeat(600_000),
+    );
+    let path = std::env::temp_dir().join(format!("reader_thin_bevel_{}.pdf", std::process::id()));
+    std::fs::write(&path, pdf_page(&content, 32, 32)).unwrap();
+    let doc = Document::open(&path).unwrap();
+    let t1 = doc.render(&RenderRequest::page(0, 1.0).threads(1), &CancelToken::new()).unwrap();
+    let t8 = doc.render(&RenderRequest::page(0, 1.0).threads(8), &CancelToken::new()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(t1.data.iter().any(|&v| v < 255), "bevel stroke rendered blank");
+    let max_diff = t1.data.iter().zip(&t8.data).map(|(&a, &b)| a.abs_diff(b)).max().unwrap_or(0);
+    assert!(max_diff <= 1, "1 vs 8 threads differed by {max_diff}");
+}

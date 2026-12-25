@@ -616,7 +616,10 @@ fn premultiply_rgba8_impl<S: Simd>(simd: S, data: &mut [u8]) -> bool {
     for pixel in tail.chunks_exact_mut(4) {
         let alpha = u16::from(pixel[3]);
         may_have_transparency |= alpha != 255;
-        let premultiply = |component| ((u16::from(component) * alpha + 255) >> 8) as u8;
+        let premultiply = |component| {
+            let t = u16::from(component) * alpha + 128;
+            ((t + (t >> 8)) >> 8) as u8
+        };
         pixel[0] = premultiply(pixel[0]);
         pixel[1] = premultiply(pixel[1]);
         pixel[2] = premultiply(pixel[2]);

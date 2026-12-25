@@ -23,6 +23,22 @@ pub struct EncodedShadingPattern {
     pub(crate) transfer_function: Option<ActiveTransferFunction>,
 }
 
+/// Snap coordinates within `f64` affine roundoff of an integer so integer-branching
+/// Type 4 operators (`cvi`, `floor`, `idiv`) do not flip at exact pixel-center integers.
+#[inline]
+fn snap_near_int_point(p: Point) -> Point {
+    #[inline]
+    fn snap(v: f64) -> f64 {
+        let r = v.round();
+        if (v - r).abs() <= 1e-12 * v.abs().max(1.0) {
+            r
+        } else {
+            v
+        }
+    }
+    Point::new(snap(p.x), snap(p.y))
+}
+
 /// The encoded shading type.
 #[derive(Clone, Debug)]
 pub enum EncodedShadingType {
@@ -109,9 +125,9 @@ impl EncodedShadingPattern {
         components
     }
 
-    /// First sample of each row, horizontal step and texture transform. Advance
-    /// incrementally even when sampling rows in parallel: reassociating these
-    /// additions can move a coordinate across a calculator's branch boundary.
+    /// First sample of each row, horizontal step and texture transform.
+    /// Each row start is evaluated directly from its index in `f64` so rows do
+    /// not accumulate incremental stepping drift.
     pub fn texture_rows(
         &self,
         bbox: Rect,
@@ -119,14 +135,12 @@ impl EncodedShadingPattern {
     ) -> (impl Iterator<Item = Point> + use<>, kurbo::Vec2, Affine) {
         let (_, height) = texture_dimensions(bbox, scale);
         let inv_scale = 1.0 / scale as f64;
-        let (dx, dy) = x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
-        let mut point = self.base_transform
-            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
-            * Point::new(bbox.x0, bbox.y0);
-        let rows = (0..height).map(move |_| {
-            let start = point;
-            point += dy;
-            start
+        let (dx, _) = x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
+        let base = self.base_transform;
+        let x0 = bbox.x0 + 0.5 * inv_scale;
+        let y0 = bbox.y0;
+        let rows = (0..height).map(move |row| {
+            base * Point::new(x0, y0 + (f64::from(row) + 0.5) * inv_scale)
         });
         (
             rows,
@@ -159,26 +173,35 @@ impl EncodedShadingPattern {
             }
             return;
         }
-        let mut input = Vec::with_capacity(width * 2);
-        let mut output = Vec::with_capacity(width * channels);
-        let mut remaining = width;
-        while remaining > 0 {
-            if !shading.domain.contains(point) {
+        let mut input: Vec<f64> = Vec::with_capacity(width * 2);
+        let mut output: Vec<f64> = Vec::with_capacity(width * channels);
+        let mut components32 = [0.0f32; MAX_COMPONENTS];
+        let row_start = point;
+        let mut col = 0usize;
+        while col < width {
+            let p = snap_near_int_point(row_start + dx * (col as f64));
+            if !shading.domain.contains(p) {
                 f(self.finish(self.background_color));
-                point += dx;
-                remaining -= 1;
+                col += 1;
                 continue;
             }
             input.clear();
-            while remaining > 0 && shading.domain.contains(point) {
-                input.extend([point.x as f32, point.y as f32]);
-                point += dx;
-                remaining -= 1;
+            while col < width {
+                let p = snap_near_int_point(row_start + dx * (col as f64));
+                if !shading.domain.contains(p) {
+                    break;
+                }
+                input.extend([p.x, p.y]);
+                col += 1;
             }
             output.resize(input.len() / 2 * channels, 0.0);
-            if shading.function.eval_pairs(&input, &mut output).is_some() {
+            if shading.function.eval_pairs_f64(&input, &mut output).is_some() {
                 for components in output.chunks_exact(channels) {
-                    f(self.finish(self.color_space.to_rgba(components, 1.0)));
+                    let n = components.len().min(MAX_COMPONENTS);
+                    for (dst, src) in components32[..n].iter_mut().zip(components) {
+                        *dst = *src as f32;
+                    }
+                    f(self.finish(self.color_space.to_rgba(&components32[..n], 1.0)));
                 }
             } else {
                 // One invalid sample must not blank the rest of the span.
@@ -186,8 +209,14 @@ impl EncodedShadingPattern {
                     let components = &mut output[..channels];
                     let color = shading
                         .function
-                        .eval(pair, components)
-                        .map(|()| self.finish(self.color_space.to_rgba(components, 1.0)));
+                        .eval_f64(pair, components)
+                        .map(|()| {
+                            let n = components.len().min(MAX_COMPONENTS);
+                            for (dst, src) in components32[..n].iter_mut().zip(components.iter()) {
+                                *dst = *src as f32;
+                            }
+                            self.finish(self.color_space.to_rgba(&components32[..n], 1.0))
+                        });
                     f(color.unwrap_or([0.0; 4]));
                 }
             }
@@ -445,13 +474,8 @@ fn sample_triangle(map: &mut FxHashMap<(u16, u16), ColorComponents>, t: &Triangl
     }
 }
 
-fn encode_function_shading(domain: &[f32; 4], function: &ShadingFunction) -> EncodedShadingType {
-    let domain = Rect::new(
-        domain[0] as f64,
-        domain[2] as f64,
-        domain[1] as f64,
-        domain[3] as f64,
-    );
+fn encode_function_shading(domain: &[f64; 4], function: &ShadingFunction) -> EncodedShadingType {
+    let domain = Rect::new(domain[0], domain[2], domain[1], domain[3]);
 
     EncodedShadingType::FunctionBased(EncodedFunctionBasedShading {
         domain,
@@ -474,12 +498,18 @@ impl EncodedShadingType {
     ) -> Option<AlphaColor> {
         match self {
             Self::FunctionBased(EncodedFunctionBasedShading { domain, function }) => {
+                let pos = snap_near_int_point(pos);
                 if !domain.contains(pos) {
                     Some(bg_color)
                 } else {
-                    let mut out = [0.0; MAX_COMPONENTS];
+                    let mut out_f64 = [0.0; MAX_COMPONENTS];
+                    let out_f64 = &mut out_f64[..function.num_outputs()];
+                    function.eval_f64(&[pos.x, pos.y], out_f64)?;
+                    let mut out = [0.0f32; MAX_COMPONENTS];
                     let out = &mut out[..function.num_outputs()];
-                    function.eval(&[pos.x as f32, pos.y as f32], out)?;
+                    for (dst, src) in out.iter_mut().zip(out_f64.iter()) {
+                        *dst = *src as f32;
+                    }
                     // TODO: Clamp out-of-range values.
                     Some(color_space.to_rgba(out, 1.0))
                 }

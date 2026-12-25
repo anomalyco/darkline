@@ -99,6 +99,25 @@ impl<S: Simd> FineKernel<S> for F32Kernel {
         );
     }
 
+    fn lerp_buffer(
+        simd: S,
+        dest: &mut [Self::Numeric],
+        src: &[Self::Numeric],
+        mut weights: impl Iterator<Item = Self::NumericVec>,
+    ) {
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                for (d_el, s_el) in dest.chunks_exact_mut(16).zip(src.chunks_exact(16)) {
+                    let d = f32x16::from_slice(simd, d_el);
+                    let s = f32x16::from_slice(simd, s_el);
+                    let t = weights.next().unwrap();
+                    (d + (s - d) * t).store_slice(d_el);
+                }
+            },
+        );
+    }
+
     /// Applies a painter's output to the destination buffer.
     ///
     /// Delegates to the painter's f32-specific implementation.

@@ -1173,6 +1173,81 @@ diff -ruN a/src/mask.rs b/src/mask.rs
 +        repr.data[y as usize * repr.size.0 as usize + x as usize]
      }
  }
+diff -ruN a/src/pixmap.rs b/src/pixmap.rs
+--- a/src/pixmap.rs
++++ b/src/pixmap.rs
+@@ -616,7 +616,10 @@
+     for pixel in tail.chunks_exact_mut(4) {
+         let alpha = u16::from(pixel[3]);
+         may_have_transparency |= alpha != 255;
+-        let premultiply = |component| ((u16::from(component) * alpha + 255) >> 8) as u8;
++        let premultiply = |component| {
++            let t = u16::from(component) * alpha + 128;
++            ((t + (t >> 8)) >> 8) as u8
++        };
+         pixel[0] = premultiply(pixel[0]);
+         pixel[1] = premultiply(pixel[1]);
+         pixel[2] = premultiply(pixel[2]);
+diff -ruN a/src/record.rs b/src/record.rs
+--- a/src/record.rs
++++ b/src/record.rs
+@@ -110,6 +110,10 @@
+     pub mask: Option<Mask>,
+     /// Optional clip path applied when compositing the layer.
+     pub clip_path: Option<LayerClip>,
++    /// Whether the layer is initialized with a copy of its parent backdrop and
++    /// composited back by linear interpolation (ISO 32000-1 §11.4.3–11.4.4,
++    /// non-isolated group with Normal outer blend mode).
++    pub non_isolated: bool,
+ }
+ 
+ /// Clip path associated with a recorded layer.
+@@ -287,7 +291,7 @@
+         if layer.props.blend_mode != BlendMode::default() {
+             self.has_non_default_blend = true;
+ 
+-            if parent_layer.is_none() {
++            if self.reaches_root_backdrop() {
+                 self.root_is_blend_target = true;
+             }
+         }
+@@ -381,6 +385,13 @@
+         }
+     }
+ 
++    #[inline]
++    fn reaches_root_backdrop(&self) -> bool {
++        self.layer_stack
++            .iter()
++            .all(|open| self.layers[open.id as usize].props.non_isolated)
++    }
++
+     fn push_layer_node(&mut self, layer_id: u32) {
+         let draw_idx = self.draws.len() as u32;
+ 
+@@ -424,10 +435,10 @@
+     /// Push a draw command.
+     #[inline]
+     pub fn push_draw(&mut self, draw: D, strips: &[Strip]) {
+-        if self.active_layer.is_none()
+-            && draw
+-                .blend_mode()
+-                .is_some_and(|blend_mode| *blend_mode != BlendMode::default())
++        if draw
++            .blend_mode()
++            .is_some_and(|blend_mode| *blend_mode != BlendMode::default())
++            && self.reaches_root_backdrop()
+         {
+             self.root_is_blend_target = true;
+         }
+@@ -515,6 +526,7 @@
+             opacity: 1.0,
+             mask: None,
+             clip_path: None,
++            non_isolated: false,
+         }
+     }
+ 
 diff -ruN a/src/strip_generator.rs b/src/strip_generator.rs
 --- a/src/strip_generator.rs
 +++ b/src/strip_generator.rs

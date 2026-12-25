@@ -337,6 +337,7 @@ impl MultiThreadedDispatcher {
                                 blend_mode,
                                 mask,
                                 opacity,
+                                non_isolated,
                             } => {
                                 let clip_path = clip_path.map(|strip_range| {
                                     let strip_range = self.append_strips(
@@ -356,6 +357,7 @@ impl MultiThreadedDispatcher {
                                         opacity,
                                         mask,
                                         clip_path,
+                                        non_isolated,
                                     },
                                     None,
                                 );
@@ -537,6 +539,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
         filter_data: Option<FilterData>,
+        non_isolated: bool,
     ) {
         // TODO: Implement filter support in multi-threaded dispatcher.
         // The single-threaded dispatcher has full filter support, but multi-threaded needs
@@ -560,6 +563,7 @@ impl Dispatcher for MultiThreadedDispatcher {
             mask,
             fill_rule,
             aliasing_threshold,
+            non_isolated,
         });
         self.layer_depth += 1;
     }
@@ -867,6 +871,7 @@ pub(crate) enum RenderTaskType {
         mask: Option<Mask>,
         fill_rule: Fill,
         aliasing_threshold: Option<u8>,
+        non_isolated: bool,
     },
     PopLayer,
 }
@@ -891,6 +896,7 @@ pub(crate) enum RecordedCommand {
         blend_mode: BlendMode,
         mask: Option<Mask>,
         opacity: f32,
+        non_isolated: bool,
     },
     PopLayer,
 }

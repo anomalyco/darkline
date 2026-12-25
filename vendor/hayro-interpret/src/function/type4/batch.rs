@@ -12,12 +12,12 @@ const LANES: usize = 64;
 #[derive(Clone, Copy, Default)]
 struct Slot {
     reg: Option<Reg>,
-    value: f32,
+    value: f64,
     boolean: bool,
 }
 
 impl Slot {
-    fn literal(value: f32, boolean: bool) -> Self {
+    fn literal(value: f64, boolean: bool) -> Self {
         Self {
             reg: None,
             value,
@@ -33,14 +33,14 @@ impl Slot {
         }
     }
 
-    fn constant(self) -> Option<f32> {
+    fn constant(self) -> Option<f64> {
         self.reg.is_none().then_some(self.value)
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Instruction {
-    Load(f32, Reg),
+    Load(f64, Reg),
     Apply(Math, Reg, Reg, Reg),
     Select(Reg, Reg, Reg, Reg),
 }
@@ -75,8 +75,8 @@ impl Program {
 
     pub(super) fn eval(
         &self,
-        input: &[f32],
-        output: &mut [f32],
+        input: &[f64],
+        output: &mut [f64],
         domain: &[Interval],
         range: &[Interval],
     ) -> Option<()> {
@@ -157,7 +157,7 @@ impl Compiler {
     fn walk(&mut self, ops: &[PostScriptOp], stack: &mut Stack) -> Option<()> {
         for op in ops {
             match op {
-                PostScriptOp::Number(n) => stack.push(Slot::literal(n.as_f64() as f32, false))?,
+                PostScriptOp::Number(n) => stack.push(Slot::literal(n.as_f64(), false))?,
                 PostScriptOp::True => stack.push(Slot::literal(1.0, true))?,
                 PostScriptOp::False => stack.push(Slot::literal(0.0, true))?,
                 PostScriptOp::Math(op) => {

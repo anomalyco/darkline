@@ -150,8 +150,8 @@ impl DisplayList {
     /// Whether this list, recorded at `from`, draws the page at `to` as one recorded there would
     /// (up to rounding): nothing in it was made at its scale's pixels, and no glyph is small
     /// enough at `to` to be hinted.
-    pub(crate) fn serves(&self, from: f32, to: f32) -> bool {
-        to == from || (self.scale_free && to > from && self.min_ppem * f64::from(to / from) > super::glyph::MAX_HINTING_PPEM)
+    pub(crate) fn serves(&self, from: f64, to: f64) -> bool {
+        to == from || (self.scale_free && to > from && self.min_ppem * (to / from) > super::glyph::MAX_HINTING_PPEM)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -302,6 +302,9 @@ pub(crate) struct Recorder {
     paths: Vec<BezPath>,
     /// Open pushes: item index and the union of what was drawn inside.
     open: Vec<(usize, Rect)>,
+    /// Per open layer: whether it is a non-isolated backdrop layer (recorded as an
+    /// ordinary layer as long as only Normal/SrcOver content draws directly into it).
+    layer_backdrop: Vec<bool>,
     width: u16,
     height: u16,
     transform: Affine,
@@ -328,6 +331,7 @@ impl Recorder {
             items: Vec::new(),
             paths: Vec::new(),
             open: Vec::new(),
+            layer_backdrop: Vec::new(),
             width,
             height,
             transform: Affine::IDENTITY,
@@ -390,6 +394,10 @@ impl Recorder {
     }
 
     fn draw(&mut self, op: Op, bbox: Rect) {
+        if self.blend != BlendMode::default() && self.layer_backdrop.last() == Some(&true) {
+            self.unsupported("non-isolated transparency group");
+            return;
+        }
         let bbox = if bbox.is_finite() { bbox } else { EVERYTHING };
         if let Some((_, u)) = self.open.last_mut() {
             *u = u.union(bbox);
@@ -557,14 +565,31 @@ impl Canvas for Recorder {
         if filter.is_some() {
             self.unsupported("filter layer");
         }
+        if blend.is_some_and(|b| b != BlendMode::default()) && self.layer_backdrop.last() == Some(&true) {
+            self.unsupported("non-isolated transparency group");
+        }
         if self.live() {
             let bbox = clip.map(|c| self.device_bbox(c.bounding_box()).inflate(1.0, 1.0));
             let clip = clip.map(|c| self.add_path(c));
             self.push_group(Op::PushLayer { clip, blend, opacity, filter }, bbox);
+            self.layer_backdrop.push(false);
+        }
+    }
+    fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
+        // With Normal-only content, SrcOver associativity makes a non-isolated
+        // Normal-blend group identical to an isolated layer; fall back only if a
+        // non-Normal blend (or soft mask) is actually used inside it.
+        if mask.is_some() {
+            self.unsupported("mask layer");
+        }
+        if self.live() {
+            self.push_group(Op::PushLayer { clip: None, blend: Some(BlendMode::default()), opacity, filter: None }, None);
+            self.layer_backdrop.push(true);
         }
     }
     fn pop_layer(&mut self) {
         if self.live() {
+            self.layer_backdrop.pop();
             self.pop_group(Op::PopLayer);
         }
     }

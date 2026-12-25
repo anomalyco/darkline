@@ -1077,3 +1077,93 @@ fn nested_isolated_form_dag_with_subpixel_leaves_keeps_coverage() {
         assert_eq!(px(&b, x, y), [255; 3], "outside the leaf grid at ({x}, {y})");
     }
 }
+
+#[test]
+fn non_isolated_group_with_soft_mask_blends_against_backdrop() {
+    // ISO 32000-1 §11.4.3–11.4.4, §11.6.5.2: a non-isolated group (/I false) with a
+    // soft mask and Normal outer blend seeds its backdrop from the parent so inner
+    // Screen blending sees the parent color rather than transparent black.
+    let mask_form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 40] /Group << /S /Transparency /CS /DeviceGray >>",
+        b"1 g 0 0 50 40 re f 0.5 g 50 0 50 40 re f",
+    );
+    let inner_group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 40] /Group << /S /Transparency /I false /K false >> /Resources << /ExtGState << /Scr << /BM /Screen >> >> >>",
+        b"/Scr gs 0.5 0.5 0.5 rg 0 0 100 40 re f",
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 40] /Resources << /ExtGState << /M << /BM /Normal /SMask << /Type /Mask /S /Luminosity /G 5 0 R /BC [0] >> >> >> /XObject << /G 6 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"0.5 0.2 0 rg 0 0 100 40 re f q /M gs /G Do Q"),
+        mask_form,
+        inner_group,
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let mut prev: Option<Vec<u8>> = None;
+    for threads in [1u16, 4] {
+        let b = doc.render(&RenderRequest::page(0, 1.0).threads(threads), &CancelToken::new()).unwrap();
+        let left = px(&b, 25, 20);
+        let right = px(&b, 75, 20);
+        assert!(near(left, [191, 153, 128]), "threads={threads} left={left:?}");
+        assert!(near(right, [159, 102, 64]), "threads={threads} right={right:?}");
+        if let Some(p) = &prev {
+            assert_eq!(p, &b.data, "single- and multi-threaded renders diverged");
+        }
+        prev = Some(b.data);
+    }
+}
+
+#[test]
+fn non_isolated_group_with_opacity_over_translucent_backdrop_keeps_untouched_alpha() {
+    // Inside an isolated parent group with a 50% red backdrop (premul [0.5, 0, 0, 0.5]),
+    // a non-isolated group at ca=0.5 draws Multiply green on the left half only.
+    // Left: L=[0, 0.5, 0, 1], lerp(B, L, 0.5)=[0.25, 0.25, 0, 0.75] -> over white [128, 128, 64].
+    // Right: untouched L=B -> lerp(B, B, 0.5)=B -> over white [255, 128, 128] (no double-compositing).
+    let child = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 40] /Group << /S /Transparency /I false /K false >> /Resources << /ExtGState << /Mul << /BM /Multiply /ca 1 >> >> >>",
+        b"/Mul gs 0 1 0 rg 0 0 50 40 re f",
+    );
+    let parent = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 40] /Group << /S /Transparency /CS /DeviceRGB /I true /K false >> /Resources << /ExtGState << /Half << /BM /Normal /ca 0.5 >> >> /XObject << /C 5 0 R >> >>",
+        b"/Half gs 1 0 0 rg 0 0 100 40 re f /Half gs /C Do",
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 40] /Resources << /XObject << /P 6 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/P Do"),
+        child,
+        parent,
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    for threads in [1u16, 4] {
+        let b = doc.render(&RenderRequest::page(0, 1.0).threads(threads), &CancelToken::new()).unwrap();
+        let left = px(&b, 25, 20);
+        let right = px(&b, 75, 20);
+        assert!(near(left, [128, 128, 64]), "threads={threads} left={left:?}");
+        assert!(near(right, [255, 128, 128]), "threads={threads} right={right:?}");
+    }
+}
+
+#[test]
+fn non_isolated_normal_only_group_keeps_display_list() {
+    let make = |inner_bm: &str| {
+        let group = stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 64 64] /Group << /S /Transparency /I false >> /Resources << /ExtGState << /B << /BM /{inner_bm} >> >> >>"),
+            b"/B gs 0 1 0 rg 0 0 64 64 re f",
+        );
+        pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /ExtGState << /H << /ca 0.5 >> >> /XObject << /G 5 0 R >> >> /Contents 4 0 R >>"),
+            stream("", b"1 0 0 rg 0 0 64 64 re f /H gs /G Do"),
+            group,
+        ])
+    };
+    let opts = reader_core::display::ListOptions::default();
+    let normal = Document::from_bytes(make("Normal"), None).unwrap();
+    assert!(normal.display_list(0, 1.0, opts).is_some(), "Normal-only non-isolated group should record");
+    let multiply = Document::from_bytes(make("Multiply"), None).unwrap();
+    assert!(multiply.display_list(0, 1.0, opts).is_none(), "Multiply inside non-isolated group must fall back");
+}

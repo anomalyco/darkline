@@ -74,6 +74,16 @@ impl PdfData {
         self
     }
 
+    /// Borrow a byte slice directly only when no positional reader is attached,
+    /// so large mapped files using `with_read_at` are not faulted into RSS.
+    #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
+    pub(crate) fn borrowed(&self, range: core::ops::Range<usize>) -> Option<&[u8]> {
+        if self.read_at.is_some() {
+            return None;
+        }
+        self.as_ref().get(range)
+    }
+
     pub(crate) fn reader(&self, range: core::ops::Range<usize>) -> Box<dyn std::io::BufRead + '_> {
         use std::io::{BufReader, Read};
 

@@ -413,7 +413,7 @@ diff -ruN a/src/content/mod.rs b/src/content/mod.rs
  
  use crate::content::ops::TypedInstruction;
  use crate::object;
-@@ -394,29 +401,773 @@
+@@ -394,29 +401,777 @@
      }
  }
  
@@ -480,15 +480,19 @@ diff -ruN a/src/content/mod.rs b/src/content/mod.rs
 +
 +#[inline(always)]
 +fn skip_pdf_space(data: &[u8], pos: &mut usize) {
-+    while let Some(&b) = data.get(*pos) {
-+        if PDF_SPACE[usize::from(b)] == 0 {
++    let mut p = *pos;
++    let len = data.len();
++    while p < len {
++        let b = data[p];
++        if b > b' ' || PDF_SPACE[usize::from(b)] == 0 {
 +            break;
 +        }
-+        *pos += 1;
++        p += 1;
 +    }
++    *pos = p;
 +}
 +
-+#[inline]
++#[inline(always)]
 +fn text_token(data: &[u8], pos: &mut usize, op: &[u8]) -> Option<()> {
 +    skip_pdf_space(data, pos);
 +    if !data.get(*pos..)?.starts_with(op) {
@@ -1209,7 +1213,7 @@ diff -ruN a/src/content/stream.rs b/src/content/stream.rs
 +
 +/// Decode work unit. Hold only a few blocks, even when a page is made
 +/// up of hundreds of megabytes of operators.
-+pub const BLOCK_SIZE: usize = 1024 * 1024;
++pub const BLOCK_SIZE: usize = 4 * 1024 * 1024;
 +
 +/// Grow an owned block buffer so that its prefix and filled range exist
 +/// without touching bytes that are already long enough.
@@ -1810,7 +1814,7 @@ diff -ruN a/src/data.rs b/src/data.rs
      }
  }
  
-@@ -47,6 +53,45 @@
+@@ -47,6 +53,55 @@
      fn from(data: Vec<u8>) -> Self {
          Self {
              inner: Arc::new(data),
@@ -1833,6 +1837,16 @@ diff -ruN a/src/data.rs b/src/data.rs
 +    ) -> Self {
 +        self.read_at = Some(Arc::new(read));
 +        self
++    }
++
++    /// Borrow a byte slice directly only when no positional reader is attached,
++    /// so large mapped files using `with_read_at` are not faulted into RSS.
++    #[cfg(all(target_pointer_width = "64", not(target_arch = "wasm32")))]
++    pub(crate) fn borrowed(&self, range: core::ops::Range<usize>) -> Option<&[u8]> {
++        if self.read_at.is_some() {
++            return None;
++        }
++        self.as_ref().get(range)
 +    }
 +
 +    pub(crate) fn reader(&self, range: core::ops::Range<usize>) -> Box<dyn std::io::BufRead + '_> {
@@ -2579,7 +2593,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let mut result = Vec::new();
              decoder.read_to_end(&mut result).ok().map(|_| result)
          }
-@@ -41,6 +149,1567 @@
+@@ -41,6 +149,1595 @@
          apply_predictor(decoded, &params)
      }
  
@@ -2962,6 +2976,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +                }
 +            }
 +
++            #[inline(never)]
 +            fn expand(
 +                &mut self,
 +                source: &PdfData,
@@ -2971,11 +2986,18 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +            ) -> Option<Piece> {
 +                let n = (range.len() - offset).min(self.step + LOOK);
 +                let start = range.start + offset;
-+                source
-+                    .reader(start..start + n)
-+                    .read_exact(&mut self.input[..n])
-+                    .ok()?;
-+                let bytes = &self.input[..n + 16];
++                // Borrow directly from the mapped/in-memory PDF when 16 lookahead bytes
++                // follow; copy into the padded scratch buffer only at the tail of the file.
++                let padded_end = start.checked_add(n).and_then(|e| e.checked_add(16));
++                let bytes = if let Some(slice) = padded_end.and_then(|end| source.borrowed(start..end)) {
++                    slice
++                } else {
++                    source
++                        .reader(start..start + n)
++                        .read_exact(&mut self.input[..n])
++                        .ok()?;
++                    &self.input[..n + 16]
++                };
 +                let safe_bits = bytes.len().saturating_sub(16) * 8;
 +                let first = if offset == 0 {
 +                    16
@@ -3497,13 +3519,27 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +            }
 +        }
 +
++        #[inline(never)]
 +        fn resolve(out: &mut [u8], symbols: &[u16], history: &[u8]) {
 +            let map: &[u8; 65536] = history.try_into().unwrap();
-+            for (d, &v) in out.iter_mut().zip(symbols) {
++            let mut dc = out.chunks_exact_mut(8);
++            let mut sc = symbols.chunks_exact(8);
++            for (d, s) in (&mut dc).zip(&mut sc) {
++                d[0] = map[usize::from(s[0])];
++                d[1] = map[usize::from(s[1])];
++                d[2] = map[usize::from(s[2])];
++                d[3] = map[usize::from(s[3])];
++                d[4] = map[usize::from(s[4])];
++                d[5] = map[usize::from(s[5])];
++                d[6] = map[usize::from(s[6])];
++                d[7] = map[usize::from(s[7])];
++            }
++            for (d, &v) in dc.into_remainder().iter_mut().zip(sc.remainder()) {
 +                *d = map[usize::from(v)];
 +            }
 +        }
 +
++        #[inline(never)]
 +        fn resolve_extend(out: &mut Vec<u8>, symbols: &[u16], history: &[u8]) {
 +            let map: &[u8; 65536] = history.try_into().unwrap();
 +            let len = symbols.len();
@@ -3511,13 +3547,19 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +            let old = out.len();
 +            let dst = &mut out.spare_capacity_mut()[..len];
 +            let mut i = 0;
-+            let n4 = len & !3;
-+            while i < n4 {
-+                dst[i].write(map[usize::from(symbols[i])]);
-+                dst[i + 1].write(map[usize::from(symbols[i + 1])]);
-+                dst[i + 2].write(map[usize::from(symbols[i + 2])]);
-+                dst[i + 3].write(map[usize::from(symbols[i + 3])]);
-+                i += 4;
++            let n8 = len & !7;
++            while i < n8 {
++                let s = &symbols[i..i + 8];
++                let d = &mut dst[i..i + 8];
++                d[0].write(map[usize::from(s[0])]);
++                d[1].write(map[usize::from(s[1])]);
++                d[2].write(map[usize::from(s[2])]);
++                d[3].write(map[usize::from(s[3])]);
++                d[4].write(map[usize::from(s[4])]);
++                d[5].write(map[usize::from(s[5])]);
++                d[6].write(map[usize::from(s[6])]);
++                d[7].write(map[usize::from(s[7])]);
++                i += 8;
 +            }
 +            while i < len {
 +                dst[i].write(map[usize::from(symbols[i])]);
@@ -3598,7 +3640,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +                    .take()
 +                    .map(|(small, bytes)| (std::mem::replace(&mut scratch.symbols, small), bytes));
 +                let baseline = WINDOW + scratch.capacity + 258;
-+                if scratch.symbols.len() > WINDOW + 1024 * 1024 + 258 {
++                if scratch.symbols.len() > WINDOW + MAX + 258 {
 +                    scratch.symbols.truncate(baseline);
 +                    scratch.symbols.shrink_to_fit();
 +                }
@@ -3672,7 +3714,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +                // piece. Start small and grow only a rare piece that needs
 +                // more, then shrink the scratch back after resolving it.
 +                let (workers, step, capacity, overflow) = if content {
-+                    (5, STEP / 2, 512 * 1024, 0)
++                    (6, STEP, 1024 * 1024, 0)
 +                } else {
 +                    (8, STEP, USUAL, 2)
 +                };
@@ -3743,7 +3785,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +                    );
 +                }
 +                let (inflight, initial) = if content {
-+                    (threads + 3, 320 * 1024)
++                    (threads + 6, 640 * 1024)
 +                } else {
 +                    (threads + 2, capacity)
 +                };
@@ -3799,9 +3841,9 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
 +                    } else {
 +                        data
 +                    };
-+                    if self.content && buf.capacity() > 1024 * 1024 {
++                    if self.content && buf.capacity() > MAX {
 +                        buf.clear();
-+                        buf.shrink_to(512 * 1024);
++                        buf.shrink_to(1024 * 1024);
 +                    }
 +                    self.schedule(buf, piece.checkpoints)?;
 +                }
@@ -4147,7 +4189,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      /// Ported from <https://github.com/mozilla/pdf.js/blob/master/src/core/flate_stream.js>
      /// TODO: Rewrite this in idiomatic Rust.
      mod fallback {
-@@ -91,9 +1760,12 @@
+@@ -91,9 +1788,12 @@
              }
  
              fn decode(&mut self) -> Option<Vec<u8>> {
@@ -4161,7 +4203,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
  
                  Some(core::mem::take(&mut self.output))
              }
-@@ -576,8 +2248,14 @@
+@@ -576,8 +2276,14 @@
          let mut reader = BitReader::new(data);
          let mut decoded = vec![];
          let mut prev = None;
@@ -4176,7 +4218,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              let next = match reader.read(bit_size) {
                  Some(code) => code as usize,
                  None => {
-@@ -701,12 +2379,16 @@
+@@ -701,12 +2407,16 @@
  }
  
  impl PredictorParams {
@@ -4197,7 +4239,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
      }
  }
  
-@@ -740,26 +2422,37 @@
+@@ -740,26 +2450,37 @@
          i => {
              let is_png_predictor = i >= 10;
  
@@ -4241,7 +4283,7 @@ diff -ruN a/src/filter/lzw_flate.rs b/src/filter/lzw_flate.rs
              } else {
                  (params.bits_per_component, params.colors as usize)
              };
-@@ -778,10 +2471,14 @@
+@@ -778,10 +2499,14 @@
                  );
              }
  

@@ -272,7 +272,10 @@ impl Batch {
         if self.bounds.is_zero_area() || !rect.overlaps(self.bounds) {
             return true;
         }
-        if !self.clips.is_empty() && rect.contains_rect(self.bounds.expand()) {
+        // Compare against the exact clip bounds with a sub-half-LSB tolerance so a
+        // full-region fill does not split the active clip run on rounding noise and
+        // double-composite partial-coverage boundary pixels when replaying clips.
+        if !self.clips.is_empty() && rect.inflate(1.0 / 512.0, 1.0 / 512.0).contains_rect(self.bounds) {
             self.cover(color);
         } else {
             self.settle();
@@ -560,7 +563,7 @@ impl Batch {
         let w = usize::from(self.pixels.width());
         let crossings = run.clip.finish(self.pixels.data_as_u8_slice_mut().as_chunks_mut::<4>().0, w);
         // Charged as the strip rasteriser's work is, an edge a pixel row.
-        self.guard.stream(crossings as usize / 4);
+        self.guard.stream(crossings as usize / 8);
         self.dirty = true;
         self.empty_at = None;
     }
@@ -568,9 +571,12 @@ impl Batch {
 
 /// The rectangle a path of four sides parallel to the axes outlines (filling closes the last).
 fn rect_shape(path: &BezPath) -> Option<Rect> {
-    if let [PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d)] = path.elements()
-        && ((a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y) || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x))
-    {
+    let (a, b, c, d) = match path.elements() {
+        [PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d)]
+        | [PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d), PathEl::ClosePath] => (a, b, c, d),
+        _ => return None,
+    };
+    if (a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y) || (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x) {
         return Some(Rect::from_points(*a, *c));
     }
     None
@@ -589,7 +595,8 @@ fn data(storage: &StripStorage) -> PathDataRef<'_> {
 fn over(dst: &mut Color, src: Color, a: u8) {
     let a = u16::from(a);
     for c in 0..4 {
-        dst[c] = ((u16::from(src[c]) * a + u16::from(dst[c]) * (255 - a) + 255) >> 8) as u8;
+        let t = u16::from(src[c]) * a + u16::from(dst[c]) * (255 - a) + 128;
+        dst[c] = ((t + (t >> 8)) >> 8) as u8;
     }
 }
 
