@@ -1,5 +1,5 @@
 //! Operations: values that describe one edit. Applying one changes the document's overlay; the
-//! document keeps the list, so undo is rebuilding without the last one.
+//! document keeps the list, and with it what each replaced, which undo puts back.
 
 use super::{AssembleOptions, EditDoc, Pick, StampSpec};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
