@@ -1195,6 +1195,213 @@ impl Test for SearchLineBreaksTest {
     }
 }
 
+const ACTUAL_TEXT_BUG: &str = "actual-text-ignored";
+const ACTUAL_TEXT_HOST: &str = "actual-text";
+
+#[derive(Default, Serialize)]
+pub struct ActualTextState;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActualTextCheckAction;
+
+struct ActualTextHost;
+
+fn actual_text_ttf(advances: &[u16]) -> Vec<u8> {
+    let n = advances.len() as u32;
+    let fields = |out: &mut Vec<u8>, values: &[u32], widths: &[usize]| {
+        for (v, w) in values.iter().zip(widths) {
+            out.extend_from_slice(&v.to_be_bytes()[4 - w..]);
+        }
+    };
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
+    let mut head = Vec::new();
+    fields(&mut head, &[0x10000, 0x10000, 0, 0x5F0F_3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0], &[4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"head", head));
+    let mut hhea = Vec::new();
+    fields(&mut hhea, &[0x10000, 880, 0xFF88, 0, 1000, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, n], &[4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"hhea", hhea));
+    let mut maxp = Vec::new();
+    fields(&mut maxp, &[0x10000, n], &[4, 2]);
+    maxp.resize(32, 0);
+    tables.push((b"maxp", maxp));
+    let hmtx: Vec<u8> = advances.iter().flat_map(|&w| [w.to_be_bytes()[0], w.to_be_bytes()[1], 0, 0]).collect();
+    tables.push((b"hmtx", hmtx));
+    tables.push((b"loca", vec![0; (advances.len() + 1) * 2]));
+    tables.push((b"glyf", Vec::new()));
+    tables.sort_by_key(|t| *t.0);
+    let mut out = Vec::new();
+    fields(&mut out, &[0x10000, tables.len() as u32, 0, 0, 0], &[4, 2, 2, 2, 2]);
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend_from_slice(*tag);
+        fields(&mut out, &[0, offset as u32, data.len() as u32], &[4, 4, 4]);
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+fn actual_text_pdf(strip_actual_text: bool) -> Vec<u8> {
+    let font = actual_text_ttf(&[500, 600, 300, 300, 0, 500, 500, 500, 500]);
+    let cmap = "\
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+/CMapName /Tear-ActualText def /CMapType 2 def\n\
+1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+8 beginbfchar\n\
+<0001> <0926093E>\n\
+<0002> <093E>\n\
+<0003> <0940>\n\
+<0004> <06460651>\n\
+<0005> <062F0651>\n\
+<0006> <062C>\n\
+<0007> <062A>\n\
+<0008> <064A>\n\
+endbfchar\n\
+endcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut content = String::from(
+        "BT /F1 16 Tf 20 140 Td \
+         /Span << /ActualText <FEFF0926093E> >> BDC <00010002> Tj EMC \
+         /Span << /ActualText <FEFF09260940> >> BDC <00010003> Tj EMC ET \
+         BT /F1 16 Tf \
+         1 0 0 1 20 100 Tm <0008> Tj \
+         1 0 0 1 28 100 Tm <0007> Tj \
+         /Span << /ActualText <FEFF062F0651> >> BDC 1 0 0 1 36 101 Tm <0004> Tj EMC \
+         1 0 0 1 36 100 Tm <0005> Tj \
+         1 0 0 1 44 100 Tm <0006> Tj ET \
+         BT /F2 12 Tf 20 60 Td /Span << /ActualText (Fake) >> BDC (Confidential) Tj EMC \
+         ( ) Tj /Span << /ActualText (S E C R E T) >> BDC (SECRET) Tj EMC ET",
+    );
+    if strip_actual_text {
+        // Planted bug: drop /ActualText keys as if begin_marked_content ignored them.
+        content = content.replace("/ActualText", "/IgnoredActualText");
+    }
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R /F2 9 0 R >> >> /Contents 10 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+TearShaped /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 8 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+TearShaped /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [0 [500 600 300 300 0 500 500 500 500]] /FontDescriptor 6 0 R >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /ABCDEF+TearShaped /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>".to_vec(),
+        {
+            let mut v = format!("<< /Length1 {} /Length {} >>\nstream\n", font.len(), font.len()).into_bytes();
+            v.extend_from_slice(&font);
+            v.extend_from_slice(b"\nendstream");
+            v
+        },
+        format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()).into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+impl Host for ActualTextHost {
+    type App = bool;
+    type Action = ActualTextCheckAction;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, ctx: &HostCtx) -> Result<bool, Failure> {
+        Ok(ctx.bug.as_deref() == Some(ACTUAL_TEXT_BUG))
+    }
+
+    fn act(&self, plant: &mut bool, _action: ActualTextCheckAction, _ctx: &HostCtx) -> Result<Value, Failure> {
+        let doc = common::ok("open-actual-text", Document::from_bytes(actual_text_pdf(*plant), None))?;
+        let tp = common::ok("text-actual-text", doc.text_page(0))?;
+        let (tp_styled, _) = common::ok("styled-actual-text", doc.styled_page(0))?;
+        let text = tp.text();
+        let hindi_hits = tp.find("दादी", SearchOptions::default());
+        let arabic_hits = tp.find("جدّتي", SearchOptions::default());
+        let secret_hits = tp.find("Confidential", SearchOptions::default());
+        let spaced_secret_hits = tp.find("SECRET", SearchOptions::default());
+        let spoof_hits = tp.find("Fake", SearchOptions::default());
+        Ok(json!({
+            "has_hindi": text.contains("दादी"),
+            "has_arabic": text.contains("جدّتي"),
+            "styled_matches": tp_styled.text() == text,
+            "hindi_hits": hindi_hits.len(),
+            "arabic_hits": arabic_hits.len(),
+            "secret_hits": secret_hits.len(),
+            "spaced_secret_hits": spaced_secret_hits.len(),
+            "spoof_hits": spoof_hits.len(),
+        }))
+    }
+
+    fn observe(&self, _plant: &bool, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({}))
+    }
+
+    fn close(&self, _plant: bool, _ctx: &HostCtx) {}
+}
+
+pub struct ActualTextTest;
+
+impl Test for ActualTextTest {
+    type State = ActualTextState;
+    type Action = ActualTextCheckAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "reading-actual-text".into(),
+            description: Some("Marked-content /ActualText decodes complex-script clusters, deduplicates zero-advance mark pieces, and refuses Latin spoofing".into()),
+            max_steps: Some(1),
+            bug: Some(ACTUAL_TEXT_BUG.into()),
+            ..Default::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(ACTUAL_TEXT_HOST, ActualTextHost)
+    }
+
+    fn state(&self) -> ActualTextState {
+        ActualTextState
+    }
+
+    fn choices(&self, _w: &World<'_, ActualTextState>) -> Vec<Choice<ActualTextCheckAction>> {
+        vec![Choice::generated("check-actual-text", g::constant(ActualTextCheckAction))]
+    }
+
+    fn act(&self, w: &mut World<'_, ActualTextState>, action: ActualTextCheckAction) -> Result<(), Failure> {
+        w.send(ACTUAL_TEXT_HOST, action);
+        Ok(())
+    }
+
+    fn reply(&self, _w: &mut World<'_, ActualTextState>, _sent: &Sent, reply: Value) -> Result<(), Failure> {
+        expect_eq!("actual-text-hindi", &reply["has_hindi"], &json!(true));
+        expect_eq!("actual-text-arabic", &reply["has_arabic"], &json!(true));
+        expect_eq!("actual-text-hindi-search", &reply["hindi_hits"], &json!(1));
+        expect_eq!("actual-text-arabic-search", &reply["arabic_hits"], &json!(1));
+        expect_eq!("actual-text-styled-matches", &reply["styled_matches"], &json!(true));
+        expect_eq!("actual-text-secret-preserved", &reply["secret_hits"], &json!(1));
+        expect_eq!("actual-text-spaced-secret-preserved", &reply["spaced_secret_hits"], &json!(1));
+        expect_eq!("actual-text-spoof-blocked", &reply["spoof_hits"], &json!(0));
+        Ok(())
+    }
+
+    fn check(&self, _w: &World<'_, ActualTextState>) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(ReadingTest), Box::new(CjkFallbackTest), Box::new(SearchLineBreaksTest)]
+    vec![Box::new(ReadingTest), Box::new(CjkFallbackTest), Box::new(SearchLineBreaksTest), Box::new(ActualTextTest)]
 }

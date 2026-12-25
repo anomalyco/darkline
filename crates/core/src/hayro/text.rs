@@ -10,9 +10,11 @@ use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps, Paint, SoftMask,
     interpret_page,
 };
-use hayro_interpret::hayro_syntax::object::{Array, Dict, Name, Object};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, Name, Object, String as PdfString};
 use kurbo::{Affine, BezPath, PathEl, Rect as KRect};
 use rustc_hash::FxHashMap;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 /// Glyph-space box of an em, in the 1000-units-per-em space glyph transforms map from.
 const ASCENT: f64 = 880.0;
@@ -39,6 +41,297 @@ fn closed(path: &BezPath) -> BezPath {
     out
 }
 
+struct Marked {
+    mcid: Option<i32>,
+    actual: Option<ActualText>,
+}
+
+struct ActualText {
+    text: String,
+    start: usize,
+}
+
+/// Invisible format characters that carry no visible ink of their own (joiners, BiDi controls,
+/// word joiner, combining grapheme joiner). Never allowed to be the sole content of `/ActualText`
+/// or injected into ordinary Latin text to evade search/redaction.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{034F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Decode a PDF `/ActualText` string (UTF-16BE/LE, UTF-8 BOM, or PDFDocEncoding), rejecting
+/// truncated UTF-16, empty, whitespace-only, format-only (e.g. lone ZWNJ/ZWJ/ALM), or malformed
+/// strings so `/ActualText` can never erase drawn glyphs.
+fn decode_actual_text(bytes: &[u8]) -> Option<String> {
+    if (bytes.starts_with(&[0xFE, 0xFF]) || bytes.starts_with(&[0xFF, 0xFE])) && !(bytes.len() - 2).is_multiple_of(2) {
+        return None;
+    }
+    let raw = super::strings::decode_text_raw(bytes);
+    let mut cleaned = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if c == '\u{FEFF}' {
+            continue;
+        }
+        if c == '\t' || c == '\n' || c == '\r' {
+            cleaned.push(' ');
+        } else if !c.is_control() {
+            cleaned.push(c);
+        }
+    }
+    if cleaned.is_empty() || cleaned.contains('\u{FFFD}') {
+        return None;
+    }
+    if cleaned != "\u{00AD}" && cleaned.chars().all(|c| c.is_whitespace() || is_invisible_format(c)) {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// Combining marks (Mn/Mc/Me, excluding U+034F CGJ), RTL letters (excluding U+061C ALM), and
+/// Indic/SE-Asian complex scripts whose glyph shaping reorders or reuses glyphs across clusters
+/// so ToUnicode cannot spell them 1:1.
+fn is_complex_char(c: char) -> bool {
+    if is_invisible_format(c) {
+        return false;
+    }
+    if is_combining_mark(c) || crate::text::is_rtl(c) {
+        return true;
+    }
+    matches!(
+        c as u32,
+        0x0660..=0x0669
+            | 0x06F0..=0x06F9
+            | 0x0900..=0x109F
+            | 0x1780..=0x18AF
+            | 0x19E0..=0x19FF
+            | 0x1A20..=0x1AAF
+            | 0x1B00..=0x1B7F
+            | 0xA8E0..=0xA8FF
+            | 0xA980..=0xA9DF
+            | 0xAA00..=0xAA7F
+            | 0xABC0..=0xABFF
+            | 0x11B00..=0x11B5F
+    )
+}
+
+fn is_pua_or_replacement(c: char) -> bool {
+    c == '\u{FFFD}' || matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
+fn is_hyphen_char(c: char) -> bool {
+    matches!(c, '-' | '\u{00AD}' | '\u{2010}' | '\u{2011}' | '\u{2212}')
+}
+
+fn is_unmapped_glyph(g: &RawGlyph) -> bool {
+    g.text.is_empty() || g.text.chars().all(|c| is_pua_or_replacement(c) || c.is_control())
+}
+
+fn adds_formula_markup(drawn: &str, actual: &str) -> bool {
+    const MARKUP: [char; 6] = ['$', '\\', '{', '}', '^', '_'];
+    MARKUP.iter().any(|&ch| actual.contains(ch) && !drawn.contains(ch))
+}
+
+/// Check that every contiguous run of mapped glyphs appears verbatim (after NFKC, preserving case
+/// and punctuation) in `actual_nfkc` in order, so an unmapped glyph in a span can only supply
+/// characters at its own position and cannot split or hide mapped words.
+fn preserves_mapped_runs(glyphs: &[RawGlyph], actual_nfkc: &str) -> bool {
+    let mut rest = actual_nfkc;
+    let mut run = String::new();
+    let flush = |run: &mut String, rest: &mut &str| -> bool {
+        if run.is_empty() {
+            return true;
+        }
+        let nfkc: String = run.nfkc().collect();
+        run.clear();
+        if let Some(pos) = rest.find(&nfkc) {
+            *rest = &rest[pos + nfkc.len()..];
+            true
+        } else {
+            false
+        }
+    };
+    for g in glyphs {
+        if is_unmapped_glyph(g) {
+            if !flush(&mut run, &mut rest) {
+                return false;
+            }
+        } else {
+            run.push_str(&g.text);
+        }
+    }
+    flush(&mut run, &mut rest)
+}
+
+/// Whether `actual` may replace the `drawn` text of `glyphs`.
+///
+/// Complex scripts (Devanagari/Indic, Arabic/Hebrew/RTL, combining marks) and unmapped/PUA glyphs
+/// rely on `/ActualText` because glyph-to-character mapping is many-to-many or reordered. For
+/// ordinary Latin/numeric text, `/ActualText` is only accepted when it preserves exact NFKC
+/// equivalence (when all glyphs are mapped) or keeps every contiguous mapped substring verbatim
+/// (when an unmapped glyph sits beside mapped glyphs), without injecting whitespace, invisible
+/// format characters, combining marks, or formula markup, so a PDF cannot hide drawn text from
+/// search or redaction.
+fn should_use_actual(drawn: &str, actual: &str, glyphs: &[RawGlyph]) -> bool {
+    // 1. Soft hyphen (ISO 32000-1 §14.9.4): allow U+00AD only over drawn hyphen glyphs.
+    if actual == "\u{00AD}" {
+        return !drawn.is_empty() && drawn.chars().all(is_hyphen_char);
+    }
+
+    // 2. Unmapped / PUA / replacement-only drawn glyphs: nothing readable can be hidden.
+    if glyphs.iter().all(is_unmapped_glyph) {
+        return true;
+    }
+
+    // 3. Complex scripts / RTL / combining marks: require complex-script content on both sides
+    //    and no plain non-complex alphanumeric letters in `drawn` (prevents hiding Latin words
+    //    or ASCII punctuation like `@` behind fake RTL/combining-mark `/ActualText`), and keep
+    //    ToUnicode when a single mark-free ligature glyph expands strictly further than `/ActualText`
+    //    (InDesign Arabic ligatures where `/ActualText` truncates a 2-letter ligature to 1 letter).
+    let has_plain_drawn = drawn.chars().any(|c| c.is_alphanumeric() && !is_complex_char(c) && !is_pua_or_replacement(c));
+    if actual.chars().any(is_complex_char) && drawn.chars().any(is_complex_char) && !has_plain_drawn {
+        if glyphs.len() == 1
+            && !actual.chars().any(is_combining_mark)
+            && !drawn.chars().any(is_combining_mark)
+            && drawn.len() > actual.len()
+            && drawn.starts_with(actual)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    // 4. Ordinary text: reject mixed-size icon+label spans (e.g. 13pt icon + 6.7pt text).
+    let (mut min_size, mut max_size) = (f32::INFINITY, 0.0f32);
+    for g in glyphs {
+        if g.size.is_finite() && g.size > 0.0 {
+            min_size = min_size.min(g.size);
+            max_size = max_size.max(g.size);
+        }
+    }
+    if max_size > 0.0 && min_size.is_finite() && min_size * 1.5 < max_size {
+        return false;
+    }
+
+    // Pure mapped punctuation/whitespace (e.g. InDesign space-to-dot leaders or Cairo mirrored
+    // RTL brackets that `text::mirror_brackets` already handles): keep the drawn glyph.
+    if !drawn.chars().any(|c| c.is_alphanumeric() && !is_pua_or_replacement(c)) {
+        return false;
+    }
+    if adds_formula_markup(drawn, actual) || actual.chars().any(|c| is_invisible_format(c) && !drawn.contains(c)) {
+        return false;
+    }
+
+    let has_unmapped = glyphs.iter().any(is_unmapped_glyph);
+    if !has_unmapped {
+        // Every glyph already has a Unicode mapping: only accept compatibility-equivalent text
+        // (e.g. ligature `ﬁ` -> `fi`), preserving case, whitespace, punctuation, and marks.
+        actual.nfkc().eq(drawn.nfkc())
+    } else {
+        if actual.chars().any(char::is_whitespace) {
+            return false;
+        }
+        let actual_nfkc: String = actual.nfkc().collect();
+        preserves_mapped_runs(glyphs, &actual_nfkc)
+    }
+}
+
+fn dot(a: Point, b: Point) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+/// Joint quad over `glyphs` (preferring positive-advance glyphs so zero-advance combining marks'
+/// fallback width never overhangs neighbours), projected into the run's text direction.
+/// Returns `None` if the glyphs do not lie on a single line in one direction.
+fn joint_quad(glyphs: &[RawGlyph], zero_advs: &[bool]) -> Option<Quad> {
+    if glyphs.len() == 1 {
+        return Some(glyphs[0].quad);
+    }
+    let d0 = glyphs[0].quad.direction();
+    let raw_n = Point::new(-d0.y, d0.x);
+    let bl_tl = Point::new(glyphs[0].quad.points[3].x - glyphs[0].quad.points[0].x, glyphs[0].quad.points[3].y - glyphs[0].quad.points[0].y);
+    let n = if dot(bl_tl, raw_n) >= 0.0 { raw_n } else { Point::new(-raw_n.x, -raw_n.y) };
+
+    let mut max_size = 0.0f32;
+    let mut across_min = f32::INFINITY;
+    let mut across_max = f32::NEG_INFINITY;
+    for g in glyphs {
+        if dot(g.quad.direction(), d0) < 0.98 {
+            return None;
+        }
+        max_size = max_size.max(g.size);
+        let bl = g.quad.points[3];
+        let a = dot(bl, n);
+        across_min = across_min.min(a);
+        across_max = across_max.max(a);
+    }
+    let size = max_size.max(1.0);
+    if across_max - across_min > 0.85 * size {
+        return None;
+    }
+
+    let has_pos = zero_advs.iter().any(|&z| !z);
+    let mut intervals: Vec<(f32, f32)> = Vec::with_capacity(glyphs.len());
+    let (mut u_min, mut u_max) = (f32::INFINITY, f32::NEG_INFINITY);
+    let (mut v_min, mut v_max) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (g, &z) in glyphs.iter().zip(zero_advs) {
+        if has_pos && z {
+            continue;
+        }
+        let (mut gu0, mut gu1) = (f32::INFINITY, f32::NEG_INFINITY);
+        for p in g.quad.points {
+            let u = dot(p, d0);
+            let v = dot(p, n);
+            gu0 = gu0.min(u);
+            gu1 = gu1.max(u);
+            u_min = u_min.min(u);
+            u_max = u_max.max(u);
+            v_min = v_min.min(v);
+            v_max = v_max.max(v);
+        }
+        intervals.push((gu0, gu1));
+    }
+    if intervals.len() > 1 {
+        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cur_end = intervals[0].1;
+        for &(a, b) in &intervals[1..] {
+            if a - cur_end > 4.0 * size {
+                return None;
+            }
+            cur_end = cur_end.max(b);
+        }
+    }
+    if !u_min.is_finite() || !v_min.is_finite() {
+        return Some(glyphs[0].quad);
+    }
+    let pt = |u: f32, v: f32| Point::new(d0.x * u + n.x * v, d0.y * u + n.y * v);
+    Some(Quad { points: [pt(u_min, v_min), pt(u_max, v_min), pt(u_max, v_max), pt(u_min, v_max)] })
+}
+
+/// Whether two glyphs belong to the same visual cluster (same text direction and nearby origins;
+/// tighter when comparing two zero-advance glyphs so distinct consecutive clusters in a
+/// zero-advance font are never collapsed).
+fn same_cluster_place(a: &RawGlyph, b: &RawGlyph, both_zero: bool) -> bool {
+    let d = a.quad.direction();
+    if dot(d, b.quad.direction()) < 0.98 {
+        return false;
+    }
+    let n = Point::new(-d.y, d.x);
+    let size = a.size.max(b.size).max(1.0);
+    let diff = Point::new(a.quad.points[3].x - b.quad.points[3].x, a.quad.points[3].y - b.quad.points[3].y);
+    let (max_u, max_v) = if both_zero { (0.25 * size, 0.5 * size) } else { (1.2 * size, 0.85 * size) };
+    dot(diff, d).abs() <= max_u && dot(diff, n).abs() <= max_v
+}
+
+fn has_combining_mark(s: &str) -> bool {
+    s.nfd().any(|c| is_combining_mark(c) && !is_invisible_format(c))
+}
 struct Collect {
     /// Styled: glyphs' inked areas, the thread's (`RenderCache::glyph_areas`) while a page is read.
     areas: FxHashMap<u128, f64>,
@@ -55,8 +348,12 @@ struct Collect {
     calls: u64,
     /// Measure fonts and ink (`Backend::content_styled`).
     styled: bool,
-    /// Marked-content ids, innermost last (`None` for a sequence without one).
-    marked: Vec<Option<i32>>,
+    /// Active marked-content frames, innermost last (tracks `/MCID` and `/ActualText`).
+    marked: Vec<Marked>,
+    /// Whether each collected glyph had a non-positive advance in the font (before fallback).
+    zero_advance: Vec<bool>,
+    /// Whether each collected glyph came from an accepted `/ActualText` sequence.
+    from_actual: Vec<bool>,
     /// Fonts read so far (styled): the font dictionary's identity, its `RawGlyph::font` key and
     /// weight. A page uses a handful, so a list.
     fonts: Vec<(u64, u32, u16)>,
@@ -337,9 +634,223 @@ impl Collect {
     }
 
     fn charge(&mut self) {
-        self.calls += 1;
+        self.charge_n(1);
+    }
+
+    fn charge_n(&mut self, n: u64) {
+        self.calls = self.calls.saturating_add(n);
         if self.calls > MAX_TEXT_CALLS {
             std::panic::resume_unwind(Box::new(super::render::StopRender));
+        }
+    }
+
+    fn add_cell(&mut self, index: usize, q: Quad) {
+        let g = q.bbox();
+        let cell = |v: f32| (v as f64 / COVER_CELL).floor() as i32;
+        for cx in cell(g.x0)..=cell(g.x1).min(cell(g.x0).saturating_add(4)) {
+            for cy in cell(g.y0)..=cell(g.y1).min(cell(g.y0).saturating_add(4)) {
+                self.cells.entry((cx, cy)).or_default().push(index);
+            }
+        }
+    }
+
+    fn remove_cell(&mut self, index: usize, q: Quad) {
+        let g = q.bbox();
+        let cell = |v: f32| (v as f64 / COVER_CELL).floor() as i32;
+        for cx in cell(g.x0)..=cell(g.x1).min(cell(g.x0).saturating_add(4)) {
+            for cy in cell(g.y0)..=cell(g.y1).min(cell(g.y0).saturating_add(4)) {
+                if let Some(ids) = self.cells.get_mut(&(cx, cy)) {
+                    if ids.last() == Some(&index) {
+                        ids.pop();
+                    } else {
+                        ids.retain(|&id| id != index);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Resolve a completed `/ActualText` marked-content span over `actual.start..`.
+    fn finish_actual_text(&mut self, actual: ActualText) {
+        let start = actual.start;
+        let end = self.out.glyphs.len();
+        if start >= end {
+            return;
+        }
+        // Charge proportional to span length so deeply nested `/ActualText` BDCs around a large
+        // glyph run cannot bypass `MAX_TEXT_CALLS`.
+        self.charge_n((end - start) as u64);
+        let glyphs = &self.out.glyphs[start..end];
+        let zero_advs = &self.zero_advance[start..end];
+        let mut drawn = String::new();
+        for g in glyphs {
+            drawn.push_str(&g.text);
+        }
+        // When ToUnicode already matches `/ActualText` with no unmapped glyphs, no zero-advance
+        // marks, and no complex-script clustering, keep the original per-glyph boxes intact
+        // instead of collapsing proportional glyphs into a single equal-split quad. Complex
+        // clusters with empty-ToUnicode companion glyphs (e.g. Typst Hindi `दा`) or zero-advance
+        // marks (e.g. CoreText `सें`) still coalesce so their joint advance box stays whole.
+        if drawn == actual.text
+            && (glyphs.len() == 1
+                || (!actual.text.chars().any(is_complex_char)
+                    && !zero_advs.iter().any(|&z| z)
+                    && !glyphs.iter().any(is_unmapped_glyph)))
+        {
+            if glyphs.len() == 1 {
+                self.from_actual[start] = true;
+            }
+            return;
+        }
+        let Some(quad) = joint_quad(glyphs, zero_advs) else {
+            return;
+        };
+        if !should_use_actual(&drawn, &actual.text, glyphs) {
+            return;
+        }
+        let rep_offset = zero_advs.iter().position(|&z| !z).unwrap_or(0);
+        let rep = &glyphs[rep_offset];
+        let size = rep.size;
+        let font = rep.font;
+        let weight = glyphs.iter().map(|g| g.weight).max().unwrap_or(0);
+        let ink = glyphs.iter().map(|g| g.ink).fold(0.0f32, f32::max);
+        let invisible = glyphs.iter().all(|g| g.invisible);
+        let has_pos = zero_advs.iter().any(|&z| !z);
+        let covered = glyphs
+            .iter()
+            .zip(zero_advs)
+            .filter(|&(_, &z)| !has_pos || !z)
+            .all(|(g, _)| g.covered);
+        let mcid = rep.mcid.or_else(|| glyphs.iter().find_map(|g| g.mcid));
+        let all_zero = !has_pos;
+
+        if self.styled {
+            // Remove in reverse order so `remove_cell` hits its O(1) `pop()` fast path on every glyph.
+            for i in (start..end).rev() {
+                let old_q = self.out.glyphs[i].quad;
+                self.remove_cell(i, old_q);
+            }
+            self.painted.truncate(start);
+            self.stamp.truncate(start);
+        }
+        self.out.glyphs.truncate(start);
+        self.zero_advance.truncate(start);
+        self.from_actual.truncate(start);
+
+        // `text::glyph_name` drops single glyphs whose text looks like an all-caps icon glyph name
+        // (e.g. "SECRET" or "HTML"). Split such `/ActualText` words into per-character glyphs so
+        // real text supplied via `/ActualText` is never mistaken for an icon glyph name.
+        if crate::text::glyph_name(&actual.text) {
+            let chars: Vec<char> = actual.text.chars().collect();
+            let n = chars.len() as f32;
+            let [tl, tr, br, bl] = quad.points;
+            let lerp = |a: Point, b: Point, t: f32| Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            for (i, ch) in chars.into_iter().enumerate() {
+                let (t0, t1) = (i as f32 / n, (i + 1) as f32 / n);
+                let q = Quad { points: [lerp(tl, tr, t0), lerp(tl, tr, t1), lerp(bl, br, t1), lerp(bl, br, t0)] };
+                if self.styled {
+                    self.add_cell(self.out.glyphs.len(), q);
+                    self.painted.push(0.0);
+                    self.stamp.push(0);
+                }
+                // Sequential characters of one word are never independent zero-advance mark pieces.
+                self.zero_advance.push(false);
+                self.from_actual.push(false);
+                self.out.glyphs.push(RawGlyph { text: ch.to_string(), quad: q, size, invisible, covered, mcid, font, weight, ink });
+            }
+        } else {
+            if self.styled {
+                self.add_cell(start, quad);
+                self.painted.push(0.0);
+                self.stamp.push(0);
+            }
+            self.zero_advance.push(all_zero);
+            self.from_actual.push(true);
+            self.out.glyphs.push(RawGlyph { text: actual.text, quad, size, invisible, covered, mcid, font, weight, ink });
+        }
+    }
+
+    /// Drop zero-advance combining-mark pieces that repeat an adjacent cluster's full text (e.g.
+    /// Typst drawing a combining mark in its own `/ActualText` span whose text repeats the
+    /// neighbouring base glyph's cluster, as in Arabic `جدّتي`). Single O(N) pass over contiguous
+    /// non-empty runs so repeated glyphs at one position cannot go quadratic.
+    fn drop_duplicate_zero_advance_marks(&mut self) {
+        let n = self.out.glyphs.len();
+        if n < 2 || !self.zero_advance.iter().any(|&z| z) {
+            return;
+        }
+        let mut drop = vec![false; n];
+        let mut run: Vec<usize> = Vec::new();
+        let mut run_key = String::new();
+        let mut run_has_mark = false;
+
+        let flush = |run: &mut Vec<usize>, run_has_mark: bool, glyphs: &[RawGlyph], zero_adv: &[bool], from_actual: &[bool], drop: &mut [bool]| {
+            if run.len() < 2 || !run_has_mark {
+                run.clear();
+                return;
+            }
+            let pos_peer = run.iter().copied().find(|&idx| !zero_adv[idx]);
+            if let Some(peer) = pos_peer {
+                for &idx in run.iter() {
+                    if zero_adv[idx]
+                        && (from_actual[idx] || glyphs[idx].text.chars().count() > 1)
+                        && same_cluster_place(&glyphs[idx], &glyphs[peer], false)
+                    {
+                        drop[idx] = true;
+                    }
+                }
+            } else {
+                // All glyphs in the run have zero advance: only drop subsequent copies that sit
+                // right on top of the first kept glyph, so distinct clusters (e.g. "दादा" in a
+                // zero-advance font) stay intact.
+                let first = run[0];
+                for &idx in &run[1..] {
+                    if (from_actual[idx] || glyphs[idx].text.chars().count() > 1)
+                        && same_cluster_place(&glyphs[idx], &glyphs[first], true)
+                    {
+                        drop[idx] = true;
+                    }
+                }
+            }
+            run.clear();
+        };
+
+        for i in 0..n {
+            if self.out.glyphs[i].text.is_empty() {
+                continue;
+            }
+            let same = if let Some(&first) = run.first() {
+                let both_zero = self.zero_advance[first] && self.zero_advance[i];
+                let place_ok = same_cluster_place(&self.out.glyphs[first], &self.out.glyphs[i], false)
+                    || (!both_zero && same_cluster_place(&self.out.glyphs[i], &self.out.glyphs[first], false));
+                if place_ok {
+                    let t = &self.out.glyphs[i].text;
+                    t == &run_key || t.nfkc().eq(run_key.chars())
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if same {
+                run.push(i);
+            } else {
+                flush(&mut run, run_has_mark, &self.out.glyphs, &self.zero_advance, &self.from_actual, &mut drop);
+                run_key.clear();
+                run_key.extend(self.out.glyphs[i].text.nfkc());
+                run_has_mark = has_combining_mark(&run_key);
+                run.push(i);
+            }
+        }
+        flush(&mut run, run_has_mark, &self.out.glyphs, &self.zero_advance, &self.from_actual, &mut drop);
+
+        if drop.iter().any(|&d| d) {
+            let mut idx = 0;
+            self.out.glyphs.retain(|_| {
+                let keep = !drop[idx];
+                idx += 1;
+                keep
+            });
         }
     }
 }
@@ -387,7 +898,7 @@ impl<'a> Device<'a> for Collect {
         self.charge();
         let invisible = matches!(mode, DrawMode::Invisible);
         let vertical = run.writing_mode() == WritingMode::Vertical;
-        let mcid = self.marked.iter().rev().find_map(|m| *m);
+        let mcid = self.marked.iter().rev().find_map(|m| m.mcid);
         // The run's font: its dictionary's name and descriptor, and its program's weight.
         let (font, weight) = if self.styled { self.font_of(run) } else { (0, 0) };
         let em = match run.font_dict() {
@@ -419,13 +930,15 @@ impl<'a> Device<'a> for Collect {
                 Glyph::Outline(o) if vertical => o.vertical_metrics(),
                 _ => None,
             };
-            let advance = match &**g {
+            let raw_advance = match &**g {
                 Glyph::Outline(_) if vertical => column.map(|c| c.1),
                 Glyph::Outline(o) => o.advance_width(),
                 Glyph::Type3(t3) => t3.advance_width(),
-            }
-            .filter(|a| a.is_finite() && *a > 0.0)
-            .unwrap_or(if vertical { 1000.0 } else { 500.0 }) as f64;
+            };
+            let zero_adv = raw_advance.is_some_and(|a| a.is_finite() && a <= 0.0);
+            let advance = raw_advance
+                .filter(|a| a.is_finite() && *a > 0.0)
+                .unwrap_or(if vertical { 1000.0 } else { 500.0 }) as f64;
             let em = if matches!(&**g, Glyph::Type3(_)) { em } else { 1.0 };
             let q = if vertical { column_quad(t, column.map_or(kurbo::Vec2::new(500.0, 880.0), |c| c.0), advance) } else { quad(t, 0.0, DESCENT * em, advance, ASCENT * em) };
             // Form appearances can place text outside their /BBox. Such text is clipped
@@ -451,23 +964,32 @@ impl<'a> Device<'a> for Collect {
                 _ => 0.0,
             };
             if self.styled {
-                let g = q.bbox();
-                let cell = |v: f32| (v as f64 / COVER_CELL).floor() as i32;
-                for cx in cell(g.x0)..=cell(g.x1).min(cell(g.x0) + 4) {
-                    for cy in cell(g.y0)..=cell(g.y1).min(cell(g.y0) + 4) {
-                        self.cells.entry((cx, cy)).or_default().push(self.out.glyphs.len());
-                    }
-                }
+                self.add_cell(self.out.glyphs.len(), q);
                 self.painted.push(0.0);
                 self.stamp.push(0);
             }
+            self.zero_advance.push(zero_adv);
+            self.from_actual.push(false);
             self.out.glyphs.push(RawGlyph { text, quad: q, size, invisible, covered: false, mcid, font, weight, ink });
         }
     }
     fn begin_marked_content(&mut self, _tag: &[u8], properties: Option<&hayro_interpret::hayro_syntax::object::Dict<'_>>) {
-        self.marked.push(properties.and_then(|p| p.get::<i32>(b"MCID")));
+        self.charge();
+        let mcid = properties.and_then(|p| p.get::<i32>(b"MCID"));
+        let actual = properties
+            .and_then(|p| p.get::<PdfString<'_>>(b"ActualText"))
+            .and_then(|s| decode_actual_text(s.as_bytes()))
+            .map(|text| ActualText { text, start: self.out.glyphs.len() });
+        self.marked.push(Marked { mcid, actual });
     }
     fn end_marked_content(&mut self) {
+        if let Some(frame) = self.marked.pop()
+            && let Some(actual) = frame.actual
+        {
+            self.finish_actual_text(actual);
+        }
+    }
+    fn abort_marked_content(&mut self) {
         self.marked.pop();
     }
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
@@ -493,7 +1015,7 @@ pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> PageContent {
 }
 
 fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
-    let mut dev = Collect { areas: Default::default(), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
+    let mut dev = Collect { areas: Default::default(), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), zero_advance: Vec::new(), from_actual: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
     // The thread's render cache holds the document's parsed fonts: a fresh cache per page spent
     // 37% of extraction parsing them again. A stop at the call cap keeps what was collected.
     super::raster::guarded(b, || {
@@ -520,5 +1042,6 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
             cache.glyph_areas.replace(std::mem::take(&mut dev.areas));
         })
     });
+    dev.drop_duplicate_zero_advance_marks();
     dev.out
 }

@@ -864,6 +864,32 @@ fn named_marked_content_properties_lose_their_text() {
     assert!(!holds(&scan(&out, None), b"stands for it"));
 }
 
+/// Spoofed `/ActualText` (Latin replacement, inserted spaces/punctuation, combining marks,
+/// invisible format chars, fake RTL, or soft hyphen) cannot hide drawn `SECRET` from
+/// search-to-redact.
+fn spoofed_actual_text_cannot_hide_secret_from_search_and_redaction() {
+    for actual in [
+        "(Hello)",
+        "(S E C R E T)",
+        "(S.E.C.R.E.T)",
+        "(secret)",
+        "<FEFF0053030100450043005200450054>",
+        "<FEFF0053206200450043005200450054>",
+        "<FEFF06270644>",
+        "<FEFF200C>",
+        "<FEFF00AD>",
+    ] {
+        let content = format!(
+            "/Span << /ActualText {actual} >> BDC BT /F1 20 Tf 20 150 Td (SECRET) Tj ET EMC BT /F1 20 Tf 20 50 Td (public) Tj ET"
+        );
+        let bytes = page_res("/Font << /F1 5 0 R >>", content.as_bytes(), vec![]);
+        let areas = secret_areas(&bytes, None);
+        assert!(!areas.is_empty(), "spoofed /ActualText {actual} hid SECRET from search");
+        let out = redact_save(&bytes, &Ask::new(areas)).unwrap();
+        assert_eq!(leaks(&out, None), Vec::<String>::new(), "SECRET leaked with /ActualText {actual}");
+    }
+}
+
 /// H-4 (security review): every channel a redacted secret leaked through, one case each.
 /// L-2 (security review): codes counted on past `u32::MAX` wrapped to 0 (a panic where overflow is
 /// checked): a font's /Widths from /FirstChar 4294967295, and a CID font's /W list from
@@ -926,6 +952,7 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("a_mesh_shading_under_an_area_is_cut", a_mesh_shading_under_an_area_is_cut),
         ("a_picture_lands_where_it_was_drawn_from_on_a_turned_page", a_picture_lands_where_it_was_drawn_from_on_a_turned_page),
         ("named_marked_content_properties_lose_their_text", named_marked_content_properties_lose_their_text),
+        ("spoofed_actual_text_cannot_hide_secret_from_search_and_redaction", spoofed_actual_text_cannot_hide_secret_from_search_and_redaction),
         ("codes_counted_past_u32_max_dont_move_the_text", codes_counted_past_u32_max_dont_move_the_text),
     ];
     for (name, case) in cases {

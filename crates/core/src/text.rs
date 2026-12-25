@@ -90,7 +90,7 @@ fn is_arabic(c: char) -> bool {
     matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
 }
 
-fn is_rtl(c: char) -> bool {
+pub(crate) fn is_rtl(c: char) -> bool {
     !is_bidi_digit(c)
         && matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
 }
@@ -842,6 +842,20 @@ impl TextPage {
         };
         // The page's characters, each with the direction it's drawn in.
         let mut items: Vec<(G, Point)> = Vec::with_capacity(glyphs.len());
+        let (mut glyph_rtl_n, mut glyph_ltr_n) = (0usize, 0usize);
+        for g in glyphs {
+            if glyph_name(&g.text) {
+                continue;
+            }
+            for c in g.text.chars() {
+                if is_rtl(c) {
+                    glyph_rtl_n += 1;
+                } else if is_strong_ltr(c) {
+                    glyph_ltr_n += 1;
+                }
+            }
+        }
+        let glyphs_rtl = glyph_rtl_n > 0 && glyph_rtl_n > glyph_ltr_n;
         for g in glyphs {
             if glyph_name(&g.text) {
                 continue;
@@ -859,9 +873,18 @@ impl TextPage {
             }
             let dir = g.quad.direction();
             let mut parts = if one.is_some() { Vec::new() } else { split_quad(&g.quad, chars.len()) };
-            // A right-to-left ligature's characters run from its right edge.
-            if chars.len() > 1 && is_rtl(chars[0]) {
-                parts.reverse();
+            // A multi-character glyph (ligature or `/ActualText`) holds characters in logical
+            // order, whereas `push_line` sorts visually left-to-right and then runs `to_logical`.
+            // When any character is right-to-left, assign quad slices in the visual order that
+            // `to_logical` inverts back to `chars` (handles leading neutrals and mixed RTL/LTR/digits).
+            if chars.len() > 1 && chars.iter().any(|&c| is_rtl(c)) {
+                let mut cells: Vec<(char, usize)> = chars.iter().copied().enumerate().map(|(i, c)| (c, i)).collect();
+                let _ = to_logical(&mut cells, |c| c.0, |_| 1.0, glyphs_rtl, &mut Vec::new());
+                let mut ordered = vec![parts[0]; chars.len()];
+                for (vis_pos, (_, idx)) in cells.into_iter().enumerate() {
+                    ordered[idx] = parts[vis_pos];
+                }
+                parts = ordered;
             }
             let style = style_of(g);
             let size = g.size.max(0.1);
