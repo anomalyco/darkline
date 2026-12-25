@@ -340,6 +340,16 @@ diff -ruN a/src/device.rs b/src/device.rs
      /// Draw a run of positioned glyphs.
      fn draw_glyph_run(
          &mut self,
+@@ -49,6 +84,9 @@
+     fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
+     /// Called at the end of a marked content sequence (EMC).
+     fn end_marked_content(&mut self) {}
++    /// Called once for each unclosed marked content sequence when its content stream ends,
++    /// so devices unwind their marked-content stack without closing it as an EMC.
++    fn abort_marked_content(&mut self) {}
+ }
+ 
+ /// A device that discards all drawing operations.
 diff -ruN a/src/encode.rs b/src/encode.rs
 --- a/src/encode.rs
 +++ b/src/encode.rs
@@ -4706,9 +4716,9 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    } else {
 +        // No appearance at all: the kinds readers draw from their data get one.
 +        appearance::draw(annot, resources, context, device);
-+    }
-+}
-+
+     }
+ }
+ 
 +/// Whether the annotation's optional content (its `/OC`, a group or a membership dictionary) is
 +/// on: an annotation on a layer that's off must not be drawn, as its content would not be.
 +fn annotation_visible(annot: &Dict<'_>, context: &Context<'_>) -> bool {
@@ -4762,7 +4772,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +        && rh > 1e-9)
 +    {
 +        return;
-     }
++    }
 +
 +    // 2) A matrix A shall be computed that scales and translates
 +    // the transformed appearance box to align with the edges
@@ -4793,8 +4803,8 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    apx.draw(resources, context, device);
 +    context.pop_root_transform();
 +    context.restore_state(device);
- }
- 
++}
++
 +/// Draw an image XObject that's itself an annotation's normal appearance. An image draws into
 +/// the unit square, so the annotation's rectangle is the whole of it.
 +fn draw_image_appearance<'a>(
@@ -4923,18 +4933,19 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  /// Interpret the instructions from `ops` and render them into the device.
  pub fn interpret<'a>(
      mut ops: TypedIter<'_>,
-@@ -252,11 +457,35 @@
+@@ -252,11 +457,41 @@
      device: &mut impl Device<'a>,
  ) {
      let num_states = context.num_states();
 -    let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
 +    let ocg_scope = context.ocg_state.push_scope();
 +    let mut font_cache = FontResolutionCache::new();
++    let mut mc_depth: usize = 0;
  
      context.save_state();
  
      while let Some(op) = ops.next() {
-+        dispatch(op, resources, context, device, &mut font_cache);
++        dispatch(op, resources, context, device, &mut font_cache, &mut mc_depth);
 +    }
 +
 +    // A path object, including a pending `W` or `W*`, can't continue beyond the content
@@ -4947,6 +4958,10 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    }
 +
 +    // Whatever this stream left open, including an unclosed `BDC`, ends here.
++    while mc_depth > 0 {
++        mc_depth -= 1;
++        device.abort_marked_content();
++    }
 +    context.ocg_state.pop_scope(ocg_scope);
 +}
 +
@@ -4956,11 +4971,12 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    context: &mut Context<'a>,
 +    device: &mut impl Device<'a>,
 +    font_cache: &mut FontResolutionCache<'a, 'b>,
++    mc_depth: &mut usize,
 +) {
          match op {
              TypedInstruction::SaveState(_) => context.save_state(),
              TypedInstruction::StrokeColorDeviceRgb(s) => {
-@@ -356,14 +585,8 @@
+@@ -356,14 +591,8 @@
              }
              TypedInstruction::LineTo(m) => {
                  if !context.path().elements().is_empty() {
@@ -4976,7 +4992,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                      context.path_mut().line_to(p);
                  }
              }
-@@ -463,11 +686,7 @@
+@@ -463,11 +692,7 @@
              }
              TypedInstruction::DashPattern(p) => {
                  context.stroke_props_mut().dash_offset = p.1.as_f32();
@@ -4989,7 +5005,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::RenderingIntent(_) => {
                  // Ignore for now.
-@@ -493,36 +712,48 @@
+@@ -493,48 +718,65 @@
                  // 1. A Name that references an entry in the Resources/Properties dictionary
                  // 2. An inline property-list dictionary
  
@@ -5061,8 +5077,26 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +                    None => context.ocg_state.begin_marked_content(),
                  }
  
++                *mc_depth += 1;
                  device.begin_marked_content(bdc.0, properties.as_ref());
-@@ -556,13 +787,14 @@
+             }
+             TypedInstruction::MarkedContentPointWithProperties(_) => {}
+             TypedInstruction::EndMarkedContent(_) => {
+                 context.ocg_state.end_marked_content();
+-                device.end_marked_content();
++                if *mc_depth > 0 {
++                    *mc_depth -= 1;
++                    device.end_marked_content();
++                }
+             }
+             TypedInstruction::MarkedContentPoint(_) => {}
+             TypedInstruction::BeginMarkedContent(bmc) => {
+                 context.ocg_state.begin_marked_content();
++                *mc_depth += 1;
+                 device.begin_marked_content(bmc.0, None);
+             }
+             TypedInstruction::BeginText(_) => {
+@@ -556,13 +798,14 @@
              TypedInstruction::EndText(_) => {
                  let has_outline = context.text_state().clip_paths.segments().next().is_some();
  
@@ -5078,7 +5112,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
-@@ -573,17 +805,25 @@
+@@ -573,17 +816,25 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -5109,7 +5143,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -694,7 +934,7 @@
+@@ -694,7 +945,7 @@
              }
              TypedInstruction::Shading(s) => {
                  if !context.ocg_state.is_visible() {
@@ -5118,7 +5152,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
  
                  let transfer_function = context.compositing().transfer_function.clone();
-@@ -744,14 +984,4 @@
+@@ -744,14 +995,4 @@
              }
              _ => {}
          }
@@ -5438,7 +5472,7 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
 diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 --- a/src/interpret/stream.rs
 +++ b/src/interpret/stream.rs
-@@ -0,0 +1,941 @@
+@@ -0,0 +1,947 @@
 +use super::{dispatch, text::TextRenderingMode};
 +use crate::{
 +    Context, Device, DrawProps, StrokeProps,
@@ -5551,6 +5585,8 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +    fill_color: Option<[u8; 4]>,
 +    /// Remaining visible-text probe skips before trying the parallel text reader again.
 +    visible_text_cooldown: u8,
++    /// Open marked-content sequences within this content stream.
++    mc_depth: usize,
 +}
 +
 +struct Letter {
@@ -5590,6 +5626,10 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +            RunEnd::Abort => false,
 +            RunEnd::Done(consumed) => {
 +                if last {
++                    while self.mc_depth > 0 {
++                        self.mc_depth -= 1;
++                        device.abort_marked_content();
++                    }
 +                    return !self.stroking && device.supported();
 +                }
 +                if consumed == 0 && buf.len() >= hayro_syntax::content::stream::BLOCK_SIZE {
@@ -5993,7 +6033,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                        self.fill_color = None;
 +                        self.visible_text_cooldown = 0;
 +                    }
-+                    dispatch(op, resources, ctx, device, &mut fonts);
++                    dispatch(op, resources, ctx, device, &mut fonts, &mut self.mc_depth);
 +                    self.stroking = false;
 +                    if device.supported() && ctx.ocg_state.is_visible() {
 +                        if point {
@@ -6023,7 +6063,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                    if !keeps_fill_color(&op) {
 +                        self.fill_color = None;
 +                    }
-+                    dispatch(op, resources, ctx, device, &mut fonts);
++                    dispatch(op, resources, ctx, device, &mut fonts, &mut self.mc_depth);
 +                    if let Some(dict) = &ctx.text_state().font_dict
 +                        && matches!(
 +                            dict.get::<Name<'_>>(b"Subtype").as_deref(),
@@ -6076,7 +6116,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                self.fill_color = None;
 +                self.visible_text_cooldown = 0;
 +            }
-+            dispatch(op, resources, ctx, device, &mut fonts);
++            dispatch(op, resources, ctx, device, &mut fonts, &mut self.mc_depth);
 +            if is_fill {
 +                self.in_fill_run = true;
 +            }
