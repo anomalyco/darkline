@@ -61,9 +61,74 @@ pub(super) struct Batch {
     /// after them starts a [`Run`] with both; anything else paints it as it would have been.
     deferred: Option<(Color, usize, Rect)>,
     run: Option<Run>,
+    /// Number of single operations delegated to a temporary backdrop-seeded context.
+    /// After enough delegations, leaving the batch avoids repeated full-target copies.
+    delegations: u32,
 }
 
+const MAX_BATCH_DELEGATE_CLIPS: usize = 16;
+const MAX_BATCH_DELEGATIONS: u32 = 32;
+
 impl Renderer<'_> {
+    /// Whether an operation unsupported by `Batch` can be executed in place on a
+    /// temporary backdrop-seeded `Renderer` while keeping the batch alive for later
+    /// streamed fills and nested-clip runs.
+    pub(super) fn can_delegate_batch(&self) -> bool {
+        let Some(batch) = &self.batch else { return false };
+        let b = batch.borrow();
+        b.delegations < MAX_BATCH_DELEGATIONS && b.clips.len() <= MAX_BATCH_DELEGATE_CLIPS
+    }
+
+    /// Execute `draw` against the active batch's pixels (with its current clip stack
+    /// replayed), writing the result back into the batch. Caller must check
+    /// `can_delegate_batch` first.
+    pub(super) fn run_in_batch(&self, draw: impl FnOnce(&mut Renderer<'_>)) {
+        let Some(batch_cell) = &self.batch else { return };
+        let mut batch = batch_cell.borrow_mut();
+        batch.settle();
+        let guard = &self.global.guard;
+        batch.restore(guard);
+        if batch.bounds.is_zero_area() {
+            return;
+        }
+        batch.delegations += 1;
+        let (w, h) = (batch.pixels.width(), batch.pixels.height());
+        let target = batch.target;
+        let mut ctx = vello_cpu::RenderContext::new_with(w, h, super::derive_settings(&batch.settings));
+        ctx.set_aliasing_threshold(self.global.aliasing_threshold);
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_paint_transform(Affine::IDENTITY);
+        ctx.set_paint(Image {
+            image: ImageSource::Pixmap(Arc::new(batch.pixels.clone())),
+            sampler: ImageSampler {
+                quality: ImageQuality::Low,
+                ..Default::default()
+            },
+        });
+        ctx.fill_rect(&target);
+        {
+            let mut sub = Renderer::new(&mut ctx, self.global);
+            sub.theme = self.theme;
+            sub.page_area = self.page_area;
+            sub.page_extent = self.page_extent;
+            for clip in &batch.clips {
+                match clip {
+                    Clip::Path(p) => sub.push_clip_path(p),
+                    Clip::Rect(r) => sub.push_clip_rect(r),
+                }
+            }
+            draw(&mut sub);
+            sub.finish_strokes();
+            for _ in &batch.clips {
+                sub.pop_clip();
+            }
+        }
+        ctx.flush();
+        ctx.render(&mut batch.pixels, &mut vello_cpu::Resources::default());
+        batch.pixels.set_may_have_transparency(false);
+        guard.account((u64::from(w) * u64::from(h)) / 256, 0);
+    }
+
     pub(super) fn finish_batch(&mut self) {
         if let Some(batch) = self.batch.take() {
             self.submit_batch(batch.into_inner());
@@ -106,20 +171,7 @@ fn solid(props: &DrawProps<'_>) -> Option<Color> {
 
 impl Batch {
     pub(super) fn for_page(page: &Page<'_>, ctx: &dyn Canvas, guard: &Guard, paper: Color) -> Option<Box<RefCell<Self>>> {
-        if paper[3] != 255 {
-            return None;
-        }
-        let res = page.resources();
-        if !res.ext_g_states.is_empty()
-            || !res.x_objects.is_empty()
-            || !res.patterns.is_empty()
-            || page.raw().contains_key(b"Annots")
-            || !res.fonts.keys().all(|name| {
-                res.get_font(&name)
-                    .and_then(|f| f.get::<Name<'_>>(b"Subtype"))
-                    .is_some_and(|t| matches!(t.as_ref(), b"Type1" | b"TrueType" | b"Type0"))
-            })
-        {
+        if paper[3] != 255 || page.raw().contains_key(b"Annots") {
             return None;
         }
         // Stay on the command path for ordinary streams. A stream shorter
@@ -156,6 +208,7 @@ impl Batch {
             guard: guard.clone(),
             deferred: None,
             run: None,
+            delegations: 0,
         })))
     }
 
@@ -570,7 +623,7 @@ impl Batch {
 }
 
 /// The rectangle a path of four sides parallel to the axes outlines (filling closes the last).
-fn rect_shape(path: &BezPath) -> Option<Rect> {
+pub(super) fn rect_shape(path: &BezPath) -> Option<Rect> {
     let (a, b, c, d) = match path.elements() {
         [PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d)]
         | [PathEl::MoveTo(a), PathEl::LineTo(b), PathEl::LineTo(c), PathEl::LineTo(d), PathEl::ClosePath] => (a, b, c, d),

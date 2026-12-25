@@ -397,7 +397,9 @@ pub(crate) fn handle_gs_single<'a>(
 
 fn convert_blend_mode(name: &str) -> Option<BlendMode> {
     let bm = match name {
-        "Normal" => BlendMode::Normal,
+        // ISO 32000-1 §11.3.5 / Table 145: Compatible is a recognized alias for Normal,
+        // so it must terminate /BM fallback-array scanning rather than being skipped.
+        "Normal" | "Compatible" => BlendMode::Normal,
         "Multiply" => BlendMode::Multiply,
         "Screen" => BlendMode::Screen,
         "Overlay" => BlendMode::Overlay,

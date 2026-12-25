@@ -1266,7 +1266,7 @@ pub(crate) mod flate {
                 // piece. Start small and grow only a rare piece that needs
                 // more, then shrink the scratch back after resolving it.
                 let (workers, step, capacity, overflow) = if content {
-                    (6, STEP, 1024 * 1024, 0)
+                    (8, STEP, 1024 * 1024, 0)
                 } else {
                     (8, STEP, USUAL, 2)
                 };

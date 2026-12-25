@@ -20,7 +20,26 @@ impl Renderer<'_> {
     }
 
     pub(super) fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        const MAX_BACKDROP_CLIP_LAYERS: usize = 4;
         self.clip_bounds.push(self.visible_bounds().intersect(clip_path.path.control_box()));
+        let can_layer = self.clip_layer_depth < MAX_BACKDROP_CLIP_LAYERS
+            && self.shape == 0
+            && !self.inside_pattern
+            && !self.in_type3_glyph
+            && !self.groups.iter().any(|g| g.knockout);
+        if can_layer {
+            let old_transform = *self.ctx.transform();
+            self.ctx.set_fill_rule(convert_fill_rule(clip_path.fill));
+            self.ctx.set_transform(Affine::IDENTITY);
+            let layered = self.ctx.push_backdrop_clip_layer(&clip_path.path);
+            self.ctx.set_transform(old_transform);
+            if layered {
+                self.clip_is_layer.push(true);
+                self.clip_layer_depth += 1;
+                return;
+            }
+        }
+        self.clip_is_layer.push(false);
         self.push_clip_path_inner(&clip_path.path, clip_path.fill);
     }
 
@@ -28,12 +47,21 @@ impl Renderer<'_> {
         self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
         self.ctx.set_transform(Affine::IDENTITY);
         self.clip_bounds.push(self.visible_bounds().intersect(*rect));
+        self.clip_is_layer.push(false);
         self.ctx.push_clip_rect(rect);
     }
 
     pub(super) fn pop_clip(&mut self) {
         self.clip_bounds.pop();
+        let is_layer = self.clip_is_layer.pop().unwrap_or(false);
+        // Pixels outside the popped clip may hold a different backdrop.
+        self.paper = None;
         self.ctx.reset_mask();
-        self.ctx.pop_clip();
+        if is_layer {
+            self.clip_layer_depth = self.clip_layer_depth.saturating_sub(1);
+            self.ctx.pop_layer();
+        } else {
+            self.ctx.pop_clip();
+        }
     }
 }

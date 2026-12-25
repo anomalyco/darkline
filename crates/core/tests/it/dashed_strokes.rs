@@ -78,3 +78,18 @@ fn fine_dashed_strokes_keep_unquantized_device_rgb_before_blending() {
     let r = page.data[((10 * page.width + 20) * 4) as usize];
     assert_eq!(r, 131, "expected unquantized blend 131, got {r}");
 }
+
+#[test]
+fn fine_dashed_strokes_after_opaque_cover_fill_round_once() {
+    // An opaque solid fill covering the active clip restores the known uniform
+    // backdrop so subsequent subpixel-dashed strokes blend in float and round once.
+    // c = 1.4/255 = 0.00549, duty a = 0.3005 over white (255):
+    //   single-rounded: 1.4 * 0.3005 + 255 * 0.6995 = 178.793 -> 179.
+    //   double-rounded premul RGBA8: a_u8 = round(76.63) = 77, r_u8 = round(0.42) = 0,
+    //     0 + (255 - 77) = 178.
+    let content = "q 0 0 40 20 re W n 1 1 1 rg 0 0 40 20 re f 0.00549 0.00549 0.00549 RG [0.0003005 0.0006995] 0 d 20 w 0 10 m 40 10 l S Q";
+    let doc = Document::from_bytes(pdf(content), None).unwrap();
+    let page = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let r = page.data[((10 * page.width + 20) * 4) as usize];
+    assert_eq!(r, 179, "expected single-rounded blend 179, got {r}");
+}

@@ -518,6 +518,15 @@ impl RenderContext {
         self.push_layer_inner(None, Some(BlendMode::default()), opacity, mask, None, true);
     }
 
+    /// Push a backdrop-seeded clip layer using the current fill rule and transform.
+    ///
+    /// Unlike `push_clip_path`, which multiplies each draw's coverage by the clip mask
+    /// (double-compositing overlapping shapes along antialiased clip edges), this draws
+    /// onto a copy of the backdrop and interpolates back once on `pop_layer`.
+    pub fn push_backdrop_clip_layer(&mut self, clip_path: &BezPath) {
+        self.push_layer_inner(Some(clip_path), Some(BlendMode::default()), None, None, None, true);
+    }
+
     fn push_layer_inner(
         &mut self,
         clip_path: Option<&BezPath>,
