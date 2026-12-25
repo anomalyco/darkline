@@ -526,11 +526,19 @@ impl Renderer<'_> {
 
         self.apply_image_props(&props);
         self.ctx.set_paint_transform(Affine::IDENTITY);
-        self.ctx.set_aliasing_threshold(Some(1));
+        let [a, b, c, d, ..] = props.transform.as_coeffs();
+        let (iw, ih) = (f64::from(image.width()), f64::from(image.height()));
+        // Allow sub-pixel rounding skew (e.g. cos(90 deg) residue) so axis-aligned
+        // tiled image strips keep seam protection.
+        let rectilinear = (b.abs() * iw < 0.01 && c.abs() * ih < 0.01)
+            || (a.abs() * iw < 0.01 && d.abs() * ih < 0.01);
+        // Keep axis-aligned images seam-free against adjacent tiled strips; rotated or
+        // skewed images retain normal antialiased edges instead of 1-bit staircases.
+        if rectilinear {
+            self.ctx.set_aliasing_threshold(Some(1));
+        }
         // Decoded, resized, or grid-fitted for this scale's pixels: a list keeps its scale
         // so zooming in never stretches a baked snap or skips grid-fitting on a later fractional zoom.
-        let [a, b, c, d, ..] = props.transform.as_coeffs();
-        let rectilinear = (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
         if self.ctx.recording()
             && (image.width() > target_width || image.height() > target_height || (fit && rectilinear))
         {

@@ -46,11 +46,14 @@ impl<S: Simd> Iterator for GradientPainter<'_, S> {
         let extend = self.gradient.extend;
         let pos = f32x16::from_slice(self.simd, self.t_vals.next()?);
         let t_vals = apply_extend(pos, extend);
-        let indices = (t_vals * self.scale_factor).to_int::<u32x16<S>>();
+        let indices = t_vals
+            .mul_add(self.scale_factor, 0.5)
+            .to_int::<u32x16<S>>();
+        let max_idx = self.lut.len() - 1;
 
         let mut vals = [0_u8; 64];
         for (val, idx) in vals.chunks_exact_mut(4).zip(*indices) {
-            val.copy_from_slice(&self.lut[idx as usize]);
+            val.copy_from_slice(&self.lut[(idx as usize).min(max_idx)]);
         }
 
         Some(u8x64::from_slice(self.simd, &vals))

@@ -29,8 +29,23 @@ const MAX_DASHES: f64 = 100_000.0;
 
 const EXACT_MAX_VERTS: usize = 64;
 const EXACT_EPS: f64 = 1e-16;
-const EXACT_FLATTEN_TOLERANCE: f64 = 0.1;
+/// Curve flattening tolerance for exact cells, relative to the shorter cell step
+/// (so a 1x1 cell and a 100x100 cell flatten with the same relative accuracy).
+const EXACT_FLATTEN_REL: f64 = 1e-3;
+/// Maximum allowed device-space chord error (in pixels) when an exact cell's
+/// pre-flattened curve boundary crosses a pixel; beyond this, fall back to the
+/// device-space rasterizer.
+const EXACT_FLATTEN_PX: f64 = 0.25;
 const EXACT_MAX_DEPTH: u32 = 80;
+/// Maximum inclusion-exclusion steps when compiling an optional exact cell mean;
+/// above this the 128x128 rasterized mean and general raster path are cheaper.
+const EXACT_COMPILE_MAX_STEPS: u64 = (MEAN_GRID as u64) * (MEAN_GRID as u64) * 4;
+/// Maximum pending signed-region tasks on the explicit evaluation stack (~1 KiB each).
+const EXACT_MAX_STACK: usize = 1024;
+/// Maximum inclusion-exclusion / tile-copy steps allowed per pixel in exact rendering.
+const EXACT_PIXEL_MAX_STEPS: u64 = 16_384;
+/// Exact-integrator steps per `Guard` budget unit (shared across all rows/threads).
+const EXACT_STEPS_PER_UNIT: u64 = 16;
 
 #[derive(Clone, Copy)]
 struct Poly {
@@ -188,6 +203,59 @@ impl Poly {
         true
     }
 
+    fn contains_poly_margin(&self, inner: &Poly, margin: f64) -> bool {
+        if self.len < 3 || inner.len < 3 {
+            return false;
+        }
+        if inner.bounds.x0 < self.bounds.x0 + margin
+            || inner.bounds.x1 > self.bounds.x1 - margin
+            || inner.bounds.y0 < self.bounds.y0 + margin
+            || inner.bounds.y1 > self.bounds.y1 - margin
+        {
+            return false;
+        }
+        for i in 0..self.len {
+            let a = self.points[i];
+            let b = self.points[(i + 1) % self.len];
+            let ex = b.x - a.x;
+            let ey = b.y - a.y;
+            let min_cross = margin * ex.hypot(ey);
+            for j in 0..inner.len {
+                let p = inner.points[j];
+                if ex * (p.y - a.y) - ey * (p.x - a.x) < min_cross {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// True when every vertex of `other` lies at least `margin` outside some edge of
+    /// this CCW convex polygon (so the two are guaranteed disjoint even after inflating
+    /// this polygon by `margin`).
+    fn separates_poly_margin(&self, other: &Poly, margin: f64) -> bool {
+        if !rects_overlap(other.bounds, self.bounds.inflate(margin, margin)) {
+            return true;
+        }
+        if self.len < 3 || other.len < 3 {
+            return true;
+        }
+        for i in 0..self.len {
+            let a = self.points[i];
+            let b = self.points[(i + 1) % self.len];
+            let ex = b.x - a.x;
+            let ey = b.y - a.y;
+            let limit = -margin * ex.hypot(ey);
+            if (0..other.len).all(|j| {
+                let p = other.points[j];
+                ex * (p.y - a.y) - ey * (p.x - a.x) <= limit
+            }) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn contains_view(&self, view: &View) -> bool {
         if self.len < 3 {
             return false;
@@ -321,6 +389,12 @@ struct ExactMark {
     mean_color: Color,
     opaque: bool,
     bounds: Rect,
+    /// Pattern-space curve flattening tolerance used for this mark, or 0.0 if line-only.
+    curve_tol: f64,
+    /// Original unflattened path, fill rule, and control-point box for curved marks so
+    /// pixels crossing a boundary zoomed past `EXACT_FLATTEN_PX` can be evaluated
+    /// against the true Bezier geometry instead of the pre-flattened polygon.
+    curve_source: Option<(BezPath, FillRule, Rect)>,
 }
 
 struct ExactCell {
@@ -554,7 +628,7 @@ impl Compiler<'_, '_> {
         }
         let guard = &self.renderer.global.guard;
         let mean = mean_general(&general, bounds, step, guard)?;
-        let exact = compile_exact(&general, bounds, step);
+        let exact = compile_exact(&general, bounds, step, guard);
         Some(Cell {
             bounds,
             step,
@@ -789,15 +863,66 @@ fn union_poly_bounds(polys: &[Poly]) -> Option<Rect> {
     Some(r)
 }
 
-fn compile_exact(general: &[GeneralMark], bounds: Rect, step: Vec2) -> Option<ExactCell> {
-    let tol_x = 1e-4 * step.x.max(1.0);
-    let tol_y = 1e-4 * step.y.max(1.0);
+/// True if `path` contains a quadratic or cubic segment whose control points deviate
+/// from its endpoint chord by more than `eps` (straight-line Beziers are exact chords).
+fn has_non_linear_curve(path: &BezPath, eps: f64) -> bool {
+    let off_chord = |a: Point, b: Point, p: Point| -> bool {
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len2 = dx * dx + dy * dy;
+        if len2 > 1e-24 {
+            let cross = (p.x - a.x) * dy - (p.y - a.y) * dx;
+            cross * cross > eps * eps * len2
+        } else {
+            let px = p.x - a.x;
+            let py = p.y - a.y;
+            px * px + py * py > eps * eps
+        }
+    };
+    let mut cur = Point::ZERO;
+    let mut start = Point::ZERO;
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                cur = p;
+                start = p;
+            }
+            PathEl::LineTo(p) => cur = p,
+            PathEl::QuadTo(c, p) => {
+                if off_chord(cur, p, c) {
+                    return true;
+                }
+                cur = p;
+            }
+            PathEl::CurveTo(c1, c2, p) => {
+                if off_chord(cur, p, c1) || off_chord(cur, p, c2) {
+                    return true;
+                }
+                cur = p;
+            }
+            PathEl::ClosePath => cur = start,
+        }
+    }
+    false
+}
+
+fn compile_exact(general: &[GeneralMark], bounds: Rect, step: Vec2, guard: &Guard) -> Option<ExactCell> {
+    let min_step = step.x.min(step.y);
+    if !(min_step.is_finite() && min_step > 1e-6) {
+        return None;
+    }
+    let tol_x = 1e-4 * step.x;
+    let tol_y = 1e-4 * step.y;
     if (bounds.width() - step.x).abs() > tol_x || (bounds.height() - step.y).abs() > tol_y {
         return None;
     }
+    // Scale-invariant for small cells (e.g. 1x1), and never coarser than 0.1 units
+    // for large cells (e.g. 1000x1000).
+    let flatten_tol = (min_step * EXACT_FLATTEN_REL).min(0.1);
     let mut marks: Vec<ExactMark> = Vec::new();
     for mark in general {
-        let contours = vector::flatten_contours(&mark.path, EXACT_FLATTEN_TOLERANCE)?;
+        let has_curves = has_non_linear_curve(&mark.path, min_step * 1e-12);
+        let contours = vector::flatten_contours(&mark.path, flatten_tol)?;
         if contours.len() > 64 {
             return None;
         }
@@ -839,6 +964,8 @@ fn compile_exact(general: &[GeneralMark], bounds: Rect, step: Vec2) -> Option<Ex
             mean_color,
             opaque,
             bounds: mark_bounds,
+            curve_tol: if has_curves { flatten_tol } else { 0.0 },
+            curve_source: has_curves.then(|| (mark.path.clone(), mark.rule, mark.bounds)),
         });
     }
     if marks.is_empty() {
@@ -858,9 +985,16 @@ fn compile_exact(general: &[GeneralMark], bounds: Rect, step: Vec2) -> Option<Ex
         }
     }
     let bounds_poly = Poly::from_rect(bounds)?;
-    let covered = flat_stack_integral(&marks, marks.len(), &bounds_poly, true)?;
+    let initial = guard.left().min(EXACT_COMPILE_MAX_STEPS);
+    let mut budget = initial;
+    let covered = flat_stack_integral(&marks, marks.len(), &bounds_poly, true, &mut budget);
+    let integral = covered.and_then(|c| {
+        let i = flat_stack_integral(&marks, marks.len(), &bounds_poly, false, &mut budget)?;
+        Some((c, i))
+    });
+    guard.charge(initial - budget);
+    let (covered, integral) = integral?;
     let opaque = covered[3] >= bounds.area() * (1.0 - 1e-6);
-    let integral = flat_stack_integral(&marks, marks.len(), &bounds_poly, false)?;
     let step_area = step.x * step.y;
     if !(step_area.is_finite() && step_area > 0.0) {
         return None;
@@ -877,47 +1011,139 @@ fn compile_exact(general: &[GeneralMark], bounds: Rect, step: Vec2) -> Option<Ex
     Some(ExactCell { marks, mean, opaque })
 }
 
-fn flat_stack_integral(marks: &[ExactMark], up_to: usize, region: &Poly, opaque_only: bool) -> Option<Color> {
+/// Iterative, bounded inclusion-exclusion integral of `marks[..up_to]` over `region`.
+/// Uses an explicit stack of signed `(up_to, region, weight)` tasks so call-stack depth
+/// is independent of mark count, and short-circuits when an opaque mark covers `region`
+/// so nested opaque stacks stay linear instead of exponential.
+fn flat_stack_integral(
+    marks: &[ExactMark],
+    up_to: usize,
+    region: &Poly,
+    opaque_only: bool,
+    budget: &mut u64,
+) -> Option<Color> {
     if up_to == 0 || region.len < 3 {
         return Some([0.; 4]);
     }
-    let mark = &marks[up_to - 1];
-    if opaque_only && !mark.opaque {
-        return flat_stack_integral(marks, up_to - 1, region, opaque_only);
-    }
-    let base = flat_stack_integral(marks, up_to - 1, region, opaque_only)?;
-    if !rects_overlap(region.bounds, mark.bounds) {
-        return Some(base);
-    }
-    let color = if opaque_only { [0., 0., 0., 1.] } else { mark.mean_color };
-    let mut delta = [0.; 4];
-    for (list, sign) in [(&mark.adds, 1.0), (&mark.holes, -1.0)] {
-        for poly in list {
-            if !rects_overlap(region.bounds, poly.bounds) {
+    let mut total = [0.; 4];
+    let mut stack: Vec<(usize, Poly, f64)> = vec![(up_to, *region, 1.0)];
+    while let Some((mut k, reg, weight)) = stack.pop() {
+        while k > 0 {
+            if *budget == 0 {
+                return None;
+            }
+            *budget -= 1;
+            k -= 1;
+            let mark = &marks[k];
+            if (opaque_only && !mark.opaque) || !rects_overlap(reg.bounds, mark.bounds) {
                 continue;
             }
-            let Some(piece) = clip_convex(region, poly) else {
-                continue;
-            };
-            let area = piece.area();
-            if area <= EXACT_EPS {
+            if mark.holes.iter().any(|hole| hole.contains_poly(&reg)) {
                 continue;
             }
-            for k in 0..4 {
-                delta[k] += sign * color[k] * area;
+            let color = if opaque_only { [0., 0., 0., 1.] } else { mark.mean_color };
+            if mark.opaque && mark.adds.iter().any(|add| add.contains_poly(&reg)) {
+                add_color(&mut total, color, weight * reg.area());
+                for hole in &mark.holes {
+                    if !rects_overlap(reg.bounds, hole.bounds) {
+                        continue;
+                    }
+                    if *budget == 0 {
+                        return None;
+                    }
+                    *budget -= 1;
+                    let Some(piece) = clip_convex(&reg, hole) else {
+                        continue;
+                    };
+                    let area = piece.area();
+                    if area <= EXACT_EPS {
+                        continue;
+                    }
+                    add_color(&mut total, color, -weight * area);
+                    if k > 0 {
+                        if stack.len() >= EXACT_MAX_STACK {
+                            return None;
+                        }
+                        stack.push((k, piece, weight));
+                    }
+                }
+                break;
             }
-            let under = flat_stack_integral(marks, up_to - 1, &piece, opaque_only)?;
-            for k in 0..4 {
-                delta[k] -= sign * under[k];
+            // Push the remaining base region first (only if any piece branches) so the
+            // smaller clipped pieces are drained before scanning further marks on `reg`.
+            let mut branched = false;
+            for (list, sign) in [(&mark.adds, 1.0), (&mark.holes, -1.0)] {
+                for poly in list {
+                    if !rects_overlap(reg.bounds, poly.bounds) {
+                        continue;
+                    }
+                    if *budget == 0 {
+                        return None;
+                    }
+                    *budget -= 1;
+                    let Some(piece) = clip_convex(&reg, poly) else {
+                        continue;
+                    };
+                    let area = piece.area();
+                    if area <= EXACT_EPS {
+                        continue;
+                    }
+                    add_color(&mut total, color, weight * sign * area);
+                    if k > 0 {
+                        if !branched {
+                            if stack.len() >= EXACT_MAX_STACK {
+                                return None;
+                            }
+                            stack.push((k, reg, weight));
+                            branched = true;
+                        }
+                        if stack.len() >= EXACT_MAX_STACK {
+                            return None;
+                        }
+                        stack.push((k, piece, -weight * sign));
+                    }
+                }
+            }
+            if branched {
+                break;
             }
         }
     }
-    Some([
-        base[0] + delta[0],
-        base[1] + delta[1],
-        base[2] + delta[2],
-        base[3] + delta[3],
-    ])
+    Some(total)
+}
+
+/// Inclusive tile-copy index range covering `bbox`, returning `None` if non-finite,
+/// out of `i64` range, or exceeding the per-region copy limit.
+fn tile_copy_range(bbox: Rect, bounds: Rect, step: Vec2) -> Option<Option<(i64, i64, i64, i64)>> {
+    const LIMIT: f64 = 1e15;
+    let fx0 = ((bbox.x0 - bounds.x1) / step.x).floor();
+    let fx1 = ((bbox.x1 - bounds.x0) / step.x).floor();
+    let fy0 = ((bbox.y0 - bounds.y1) / step.y).floor();
+    let fy1 = ((bbox.y1 - bounds.y0) / step.y).floor();
+    if !(fx0.is_finite()
+        && fx1.is_finite()
+        && fy0.is_finite()
+        && fy1.is_finite()
+        && fx0.abs() < LIMIT
+        && fx1.abs() < LIMIT
+        && fy0.abs() < LIMIT
+        && fy1.abs() < LIMIT)
+    {
+        return None;
+    }
+    let kx0 = (fx0 as i64) + 1;
+    let kx1 = fx1 as i64;
+    let ky0 = (fy0 as i64) + 1;
+    let ky1 = fy1 as i64;
+    if kx1 < kx0 || ky1 < ky0 {
+        return Some(None);
+    }
+    let cols = kx1.abs_diff(kx0).saturating_add(1);
+    let rows = ky1.abs_diff(ky0).saturating_add(1);
+    if cols.saturating_mul(rows) > 4096 {
+        return None;
+    }
+    Some(Some((kx0, kx1, ky0, ky1)))
 }
 
 fn exact_work(lines: &[Line], w: u16, h: u16) -> u64 {
@@ -1004,8 +1230,14 @@ impl Collector<'_, '_, '_> {
     fn resolve_ink(&mut self, paint: Paint<'_>, stroke: bool) -> Option<Ink> {
         match paint {
             Paint::Color(color) => {
-                let rgba = self.compiler.renderer.solid_color(color.to_rgba().to_rgba8());
-                Some(Ink::Flat(rgba.premultiply().components.map(f64::from)))
+                let r = self.compiler.renderer;
+                if r.theme == crate::PageTheme::Original && r.shape == 0 {
+                    let [cr, cg, cb, ca] = color.to_rgba().components().map(f64::from);
+                    Some(Ink::Flat([cr * ca, cg * ca, cb * ca, ca]))
+                } else {
+                    let rgba = r.solid_color(color.to_rgba().to_rgba8());
+                    Some(Ink::Flat(rgba.premultiply().components.map(f64::from)))
+                }
             }
             Paint::Pattern(p) => {
                 let Pattern::Tiling(t) = *p else { return None };
@@ -1354,6 +1586,7 @@ fn mark_integral(
     matrix: Affine,
     det: f64,
     depth: u32,
+    budget: &mut u64,
 ) -> Option<[f64; 4]> {
     match &mark.ink {
         ExactInk::Flat(color) => {
@@ -1364,7 +1597,7 @@ fn mark_integral(
             Some([color[0] * area, color[1] * area, color[2] * area, color[3] * area])
         }
         ExactInk::Tile(child, child_matrix) => {
-            integrate_tile_region(child, *child_matrix, matrix, piece, depth)
+            integrate_tile_region(child, *child_matrix, matrix, piece, depth, budget)
         }
     }
 }
@@ -1375,6 +1608,7 @@ fn integrate_tile_region(
     parent_matrix: Affine,
     region_parent: &Poly,
     depth: u32,
+    budget: &mut u64,
 ) -> Option<[f64; 4]> {
     if depth > EXACT_MAX_DEPTH {
         return None;
@@ -1410,22 +1644,19 @@ fn integrate_tile_region(
     let bounds = child.bounds;
     let step = child.step;
     if bbox.x0 >= bounds.x0 && bbox.x1 <= bounds.x1 && bbox.y0 >= bounds.y0 && bbox.y1 <= bounds.y1 {
-        return integrate_cell_region(child, child_exact, &q, m_dev, depth + 1);
+        return integrate_cell_region(child, child_exact, &q, m_dev, depth + 1, budget);
     }
-    let kx0 = ((bbox.x0 - bounds.x1) / step.x).floor() as i64 + 1;
-    let kx1 = ((bbox.x1 - bounds.x0) / step.x).floor() as i64;
-    let ky0 = ((bbox.y0 - bounds.y1) / step.y).floor() as i64 + 1;
-    let ky1 = ((bbox.y1 - bounds.y0) / step.y).floor() as i64;
-    if kx1 < kx0 || ky1 < ky0 {
+    let Some((kx0, kx1, ky0, ky1)) = tile_copy_range(bbox, bounds, step)? else {
         return Some([0.; 4]);
-    }
-    if (kx1 - kx0).unsigned_abs().saturating_mul((ky1 - ky0).unsigned_abs()) > 4096 {
-        return None;
-    }
+    };
     let mut total = [0.; 4];
     for j in ky0..=ky1 {
         let oy = j as f64 * step.y;
         for i in kx0..=kx1 {
+            if *budget == 0 {
+                return None;
+            }
+            *budget -= 1;
             let ox = i as f64 * step.x;
             let rect = Rect::new(bounds.x0 + ox, bounds.y0 + oy, bounds.x1 + ox, bounds.y1 + oy);
             if !rects_overlap(q.bounds, rect) {
@@ -1440,7 +1671,7 @@ fn integrate_tile_region(
             }
             let local = piece.translate(-ox, -oy)?;
             let m_cur = m_dev * Affine::translate((ox, oy));
-            let val = integrate_cell_region(child, child_exact, &local, m_cur, depth + 1)?;
+            let val = integrate_cell_region(child, child_exact, &local, m_cur, depth + 1, budget)?;
             add_color(&mut total, val, 1.0);
         }
     }
@@ -1453,6 +1684,7 @@ fn integrate_cell_region(
     region: &Poly,
     matrix: Affine,
     depth: u32,
+    budget: &mut u64,
 ) -> Option<[f64; 4]> {
     if depth > EXACT_MAX_DEPTH || region.len < 3 {
         return None;
@@ -1477,16 +1709,16 @@ fn integrate_cell_region(
             mean[3] * area_dev,
         ]);
     }
-    integrate_marks(cell, exact, exact.marks.len(), region, matrix, depth)
+    integrate_marks(exact, exact.marks.len(), region, matrix, depth, budget)
 }
 
 fn integrate_marks(
-    cell: &Cell,
     exact: &ExactCell,
     up_to: usize,
     region: &Poly,
     matrix: Affine,
     depth: u32,
+    budget: &mut u64,
 ) -> Option<[f64; 4]> {
     if up_to == 0 || region.len < 3 {
         return Some([0.; 4]);
@@ -1498,57 +1730,188 @@ fn integrate_marks(
     if !(det.is_finite() && det > 0.0) {
         return None;
     }
-    let mark = &exact.marks[up_to - 1];
-    if !rects_overlap(region.bounds, mark.bounds) {
-        return integrate_marks(cell, exact, up_to - 1, region, matrix, depth);
-    }
-    if mark.holes.iter().any(|hole| hole.contains_poly(region)) {
-        return integrate_marks(cell, exact, up_to - 1, region, matrix, depth);
-    }
-    if mark.opaque && mark.adds.iter().any(|add| add.contains_poly(region)) {
-        let mut out = mark_integral(mark, region, matrix, det, depth + 1)?;
-        for hole in &mark.holes {
-            if !rects_overlap(region.bounds, hole.bounds) {
-                continue;
+    let scale = max_factor(&matrix);
+    let mut total = [0.; 4];
+    let mut stack: Vec<(usize, Poly, f64)> = Vec::new();
+    let mut next = Some((up_to, *region, 1.0));
+    while let Some((mut k, reg, weight)) = next.take().or_else(|| stack.pop()) {
+        while k > 0 {
+            if *budget == 0 {
+                return None;
             }
-            let Some(piece) = clip_convex(region, hole) else {
-                continue;
-            };
-            if piece.area() <= EXACT_EPS {
-                continue;
+            *budget -= 1;
+            k -= 1;
+            let mark = &exact.marks[k];
+            let coarse_curve = mark.curve_tol > 0.0 && mark.curve_tol * scale > EXACT_FLATTEN_PX;
+            if coarse_curve {
+                let Some((src_path, src_rule, ctrl_box)) = &mark.curve_source else {
+                    return None;
+                };
+                let t = mark.curve_tol;
+                if !rects_overlap(reg.bounds, *ctrl_box)
+                    || mark.adds.iter().all(|add| add.separates_poly_margin(&reg, t))
+                {
+                    continue;
+                }
+                if mark.holes.iter().any(|hole| hole.contains_poly_margin(&reg, t)) {
+                    continue;
+                }
+                let inside_add = mark.adds.iter().any(|add| add.contains_poly_margin(&reg, t));
+                let clear_of_holes = mark
+                    .holes
+                    .iter()
+                    .all(|hole| hole.separates_poly_margin(&reg, t));
+                if !(inside_add && clear_of_holes) {
+                    // Evaluate the true Bezier curve on a 4x4 subpixel partition of `reg`
+                    // (or a single centroid test if `reg` is already <= 1/16 px^2).
+                    let cost = src_path.elements().len() as u64 + 1;
+                    let hit = |p: Point| -> bool {
+                        let w = src_path.winding(p);
+                        match src_rule {
+                            FillRule::NonZero => w != 0,
+                            FillRule::EvenOdd => (w & 1) != 0,
+                        }
+                    };
+                    let centroid = |poly: &Poly| -> Point {
+                        let mut sx = 0.0;
+                        let mut sy = 0.0;
+                        for i in 0..poly.len {
+                            sx += poly.points[i].x;
+                            sy += poly.points[i].y;
+                        }
+                        let inv_n = 1.0 / (poly.len as f64);
+                        Point::new(sx * inv_n, sy * inv_n)
+                    };
+                    if reg.area() * det <= 1.0 / 16.0 {
+                        if *budget < cost {
+                            return None;
+                        }
+                        *budget -= cost;
+                        if hit(centroid(&reg)) {
+                            let val = mark_integral(mark, &reg, matrix, det, depth + 1, budget)?;
+                            add_color(&mut total, val, weight);
+                            if mark.opaque {
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                    const SUB: usize = 4;
+                    let b = reg.bounds;
+                    let dx = b.width() / SUB as f64;
+                    let dy = b.height() / SUB as f64;
+                    if !(dx.is_finite() && dy.is_finite() && dx > 0.0 && dy > 0.0) {
+                        return None;
+                    }
+                    for sy in 0..SUB {
+                        let y0 = b.y0 + sy as f64 * dy;
+                        let y1 = if sy + 1 == SUB { b.y1 } else { y0 + dy };
+                        for sx in 0..SUB {
+                            let x0 = b.x0 + sx as f64 * dx;
+                            let x1 = if sx + 1 == SUB { b.x1 } else { x0 + dx };
+                            let Some(cell_poly) = Poly::from_rect(Rect::new(x0, y0, x1, y1)) else {
+                                continue;
+                            };
+                            let Some(sub) = clip_convex(&reg, &cell_poly) else {
+                                continue;
+                            };
+                            if sub.area() <= EXACT_EPS {
+                                continue;
+                            }
+                            if *budget < cost {
+                                return None;
+                            }
+                            *budget -= cost;
+                            let inside = hit(centroid(&sub));
+                            if inside {
+                                let val = mark_integral(mark, &sub, matrix, det, depth + 1, budget)?;
+                                add_color(&mut total, val, weight);
+                            }
+                            if (!inside || !mark.opaque) && k > 0 {
+                                if stack.len() >= EXACT_MAX_STACK {
+                                    return None;
+                                }
+                                stack.push((k, sub, weight));
+                            }
+                        }
+                    }
+                    break;
+                }
+            } else {
+                if !rects_overlap(reg.bounds, mark.bounds) {
+                    continue;
+                }
+                if mark.holes.iter().any(|hole| hole.contains_poly(&reg)) {
+                    continue;
+                }
             }
-            let hole_mark = mark_integral(mark, &piece, matrix, det, depth + 1)?;
-            add_color(&mut out, hole_mark, -1.0);
-            let under = integrate_marks(cell, exact, up_to - 1, &piece, matrix, depth)?;
-            add_color(&mut out, under, 1.0);
+            if mark.opaque && mark.adds.iter().any(|add| add.contains_poly(&reg)) {
+                let out = mark_integral(mark, &reg, matrix, det, depth + 1, budget)?;
+                add_color(&mut total, out, weight);
+                for hole in &mark.holes {
+                    if !rects_overlap(reg.bounds, hole.bounds) {
+                        continue;
+                    }
+                    if *budget == 0 {
+                        return None;
+                    }
+                    *budget -= 1;
+                    let Some(piece) = clip_convex(&reg, hole) else {
+                        continue;
+                    };
+                    if piece.area() <= EXACT_EPS {
+                        continue;
+                    }
+                    let hole_mark = mark_integral(mark, &piece, matrix, det, depth + 1, budget)?;
+                    add_color(&mut total, hole_mark, -weight);
+                    if k > 0 {
+                        if stack.len() >= EXACT_MAX_STACK {
+                            return None;
+                        }
+                        stack.push((k, piece, weight));
+                    }
+                }
+                break;
+            }
+            let mut branched = false;
+            for (list, sign) in [(&mark.adds, 1.0), (&mark.holes, -1.0)] {
+                for poly in list {
+                    if !rects_overlap(reg.bounds, poly.bounds) {
+                        continue;
+                    }
+                    if *budget == 0 {
+                        return None;
+                    }
+                    *budget -= 1;
+                    let Some(piece) = clip_convex(&reg, poly) else {
+                        continue;
+                    };
+                    if piece.area() <= EXACT_EPS {
+                        continue;
+                    }
+                    let val = mark_integral(mark, &piece, matrix, det, depth + 1, budget)?;
+                    add_color(&mut total, val, weight * sign);
+                    if k > 0 {
+                        if !branched {
+                            if stack.len() >= EXACT_MAX_STACK {
+                                return None;
+                            }
+                            stack.push((k, reg, weight));
+                            branched = true;
+                        }
+                        if stack.len() >= EXACT_MAX_STACK {
+                            return None;
+                        }
+                        stack.push((k, piece, -weight * sign));
+                    }
+                }
+            }
+            if branched {
+                break;
+            }
         }
-        return Some(out);
     }
-    let base = integrate_marks(cell, exact, up_to - 1, region, matrix, depth)?;
-    let mut delta = [0.; 4];
-    for (list, sign) in [(&mark.adds, 1.0), (&mark.holes, -1.0)] {
-        for poly in list {
-            if !rects_overlap(region.bounds, poly.bounds) {
-                continue;
-            }
-            let Some(piece) = clip_convex(region, poly) else {
-                continue;
-            };
-            if piece.area() <= EXACT_EPS {
-                continue;
-            }
-            let val = mark_integral(mark, &piece, matrix, det, depth + 1)?;
-            add_color(&mut delta, val, sign);
-            let under = integrate_marks(cell, exact, up_to - 1, &piece, matrix, depth)?;
-            add_color(&mut delta, under, -sign);
-        }
-    }
-    Some([
-        base[0] + delta[0],
-        base[1] + delta[1],
-        base[2] + delta[2],
-        base[3] + delta[3],
-    ])
+    Some(total)
 }
 
 fn view_within_rect(view: &View, rect: Rect) -> bool {
@@ -1692,27 +2055,25 @@ fn integrate_root_region(
     exact: &ExactCell,
     q: &Poly,
     matrix: Affine,
+    budget: &mut u64,
 ) -> Option<[f64; 4]> {
     let bbox = q.bounds;
     let bounds = cell.bounds;
     let step = cell.step;
     if bbox.x0 >= bounds.x0 && bbox.x1 <= bounds.x1 && bbox.y0 >= bounds.y0 && bbox.y1 <= bounds.y1 {
-        return integrate_cell_region(cell, exact, q, matrix, 0);
+        return integrate_cell_region(cell, exact, q, matrix, 0, budget);
     }
-    let kx0 = ((bbox.x0 - bounds.x1) / step.x).floor() as i64 + 1;
-    let kx1 = ((bbox.x1 - bounds.x0) / step.x).floor() as i64;
-    let ky0 = ((bbox.y0 - bounds.y1) / step.y).floor() as i64 + 1;
-    let ky1 = ((bbox.y1 - bounds.y0) / step.y).floor() as i64;
-    if kx1 < kx0 || ky1 < ky0 {
+    let Some((kx0, kx1, ky0, ky1)) = tile_copy_range(bbox, bounds, step)? else {
         return Some([0.; 4]);
-    }
-    if (kx1 - kx0).unsigned_abs().saturating_mul((ky1 - ky0).unsigned_abs()) > 4096 {
-        return None;
-    }
+    };
     let mut total = [0.; 4];
     for j in ky0..=ky1 {
         let oy = j as f64 * step.y;
         for i in kx0..=kx1 {
+            if *budget == 0 {
+                return None;
+            }
+            *budget -= 1;
             let ox = i as f64 * step.x;
             let rect = Rect::new(bounds.x0 + ox, bounds.y0 + oy, bounds.x1 + ox, bounds.y1 + oy);
             if !rects_overlap(q.bounds, rect) {
@@ -1727,13 +2088,14 @@ fn integrate_root_region(
             }
             let local = piece.translate(-ox, -oy)?;
             let m_cur = matrix * Affine::translate((ox, oy));
-            let val = integrate_cell_region(cell, exact, &local, m_cur, 0)?;
+            let val = integrate_cell_region(cell, exact, &local, m_cur, 0, budget)?;
             add_color(&mut total, val, 1.0);
         }
     }
     Some(total)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_row(
     cell: &Cell,
     exact: &ExactCell,
@@ -1742,9 +2104,27 @@ fn render_row(
     width: u16,
     y: u16,
     row: &mut [u8],
+    steps_used: &std::sync::atomic::AtomicU64,
+    step_limit: u64,
+    cancel: Option<&crate::CancelToken>,
 ) -> Option<()> {
     let yf = f64::from(y);
+    let mut pending = 0u64;
     for x in 0..width {
+        if (x & 63) == 0 {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
+                return None;
+            }
+            if pending > 0 {
+                let prev = steps_used.fetch_add(pending, std::sync::atomic::Ordering::Relaxed);
+                if prev.saturating_add(pending) > step_limit {
+                    return None;
+                }
+                pending = 0;
+            } else if steps_used.load(std::sync::atomic::Ordering::Relaxed) > step_limit {
+                return None;
+            }
+        }
         let xf = f64::from(x);
         let pixel = Poly::from_slice(&[
             Point::new(xf, yf),
@@ -1753,13 +2133,25 @@ fn render_row(
             Point::new(xf, yf + 1.0),
         ])?;
         let q = pixel.transform(inv)?;
-        let val = integrate_root_region(cell, exact, &q, matrix)?;
+        let mut budget = EXACT_PIXEL_MAX_STEPS;
+        let val = integrate_root_region(cell, exact, &q, matrix, &mut budget);
+        pending = pending.saturating_add(EXACT_PIXEL_MAX_STEPS - budget);
+        let Some(val) = val else {
+            steps_used.fetch_add(pending, std::sync::atomic::Ordering::Relaxed);
+            return None;
+        };
         let off = usize::from(x) * 4;
         let a = (val[3].clamp(0., 1.) * 255.).round() as u8;
         for (k, &value) in val[..3].iter().enumerate() {
             row[off + k] = ((value.clamp(0., 1.) * 255.).round() as u8).min(a);
         }
         row[off + 3] = a;
+    }
+    if pending > 0 {
+        let prev = steps_used.fetch_add(pending, std::sync::atomic::Ordering::Relaxed);
+        if prev.saturating_add(pending) > step_limit {
+            return None;
+        }
     }
     Some(())
 }
@@ -1816,6 +2208,11 @@ fn exact_render(
             if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                 return None;
             }
+            // Reserve half of the remaining guard budget so if exact integration
+            // exhausts its step allowance and declines, the Raster fallback still runs.
+            let step_units = guard.left() / 2;
+            let step_limit = step_units.saturating_mul(EXACT_STEPS_PER_UNIT);
+            let steps_used = std::sync::atomic::AtomicU64::new(0);
             let failed = std::sync::atomic::AtomicBool::new(false);
             let rows_per = rows.div_ceil(threads);
             let cell_ref: &Cell = cell.as_ref();
@@ -1830,6 +2227,7 @@ fn exact_render(
                         let row_count = chunk.len() / row_bytes;
                         let cancel_ref = &cancel;
                         let failed_ref = &failed;
+                        let steps_ref = &steps_used;
                         handles.push(scope.spawn(move || {
                             for offset in 0..row_count {
                                 if failed_ref.load(std::sync::atomic::Ordering::Relaxed)
@@ -1850,6 +2248,9 @@ fn exact_render(
                                     width,
                                     y as u16,
                                     row,
+                                    steps_ref,
+                                    step_limit,
+                                    cancel_ref.as_ref(),
                                 )
                                 .is_none()
                                 {
@@ -1868,6 +2269,8 @@ fn exact_render(
                         .all(|handle| handle.join().unwrap_or(false))
                 })
             };
+            let used = steps_used.load(std::sync::atomic::Ordering::Relaxed);
+            guard.charge(used.div_ceil(EXACT_STEPS_PER_UNIT).min(step_units));
             if ok {
                 return Some(pixmap);
             }
@@ -1875,6 +2278,10 @@ fn exact_render(
         }
     }
     let data = pixmap.data_as_u8_slice_mut();
+    let step_units = guard.left() / 2;
+    let step_limit = step_units.saturating_mul(EXACT_STEPS_PER_UNIT);
+    let steps_used = std::sync::atomic::AtomicU64::new(0);
+    let mut charged_units = 0u64;
     for y in 0..height {
         let row_cost = u64::from(width);
         if row_cost > guard.left() {
@@ -1885,7 +2292,31 @@ fn exact_render(
             return None;
         }
         let row = &mut data[usize::from(y) * row_bytes..(usize::from(y) + 1) * row_bytes];
-        render_row(&cell, exact, inv, matrix, width, y, row)?;
+        let ok = render_row(
+            &cell,
+            exact,
+            inv,
+            matrix,
+            width,
+            y,
+            row,
+            &steps_used,
+            step_limit,
+            cancel.as_ref(),
+        )
+        .is_some();
+        let total_units = steps_used
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .div_ceil(EXACT_STEPS_PER_UNIT)
+            .min(step_units);
+        if total_units > charged_units {
+            let delta = (total_units - charged_units).min(guard.left());
+            guard.charge(delta);
+            charged_units = total_units;
+        }
+        if !ok {
+            return None;
+        }
     }
     Some(pixmap)
 }

@@ -1167,3 +1167,260 @@ fn non_isolated_normal_only_group_keeps_display_list() {
     let multiply = Document::from_bytes(make("Multiply"), None).unwrap();
     assert!(multiply.display_list(0, 1.0, opts).is_none(), "Multiply inside non-isolated group must fall back");
 }
+
+#[test]
+fn blend_mode_array_treats_compatible_as_recognized_normal() {
+    // ISO 32000-1 §11.3.5 / Table 145: /BM array picks the first recognized mode;
+    // /Compatible is a recognized alias for /Normal, so later entries are ignored.
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 90 20] /Resources << /ExtGState << /A << /BM [/UnknownMode /Multiply] >> /B << /BM [/Compatible /Multiply] >> /C << /BM [/Unknown1 /Unknown2] >> >> >> /Contents 4 0 R >>"),
+        stream(
+            "",
+            b"1 0.5 0.5 rg 0 0 90 20 re f \
+              /A gs 0.5 1 0.5 rg 0 0 30 20 re f \
+              /B gs 0.5 1 0.5 rg 30 0 30 20 re f \
+              /A gs /C gs 0.5 1 0.5 rg 60 0 30 20 re f",
+        ),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    assert!(near(px(&b, 15, 10), [128, 128, 64]), "Multiply: {:?}", px(&b, 15, 10));
+    assert!(near(px(&b, 45, 10), [128, 255, 128]), "Compatible->Normal: {:?}", px(&b, 45, 10));
+    assert!(near(px(&b, 75, 10), [128, 255, 128]), "Unknown->Normal: {:?}", px(&b, 75, 10));
+}
+
+#[test]
+fn rotated_image_edges_are_antialiased() {
+    // A solid black image rotated ~30 degrees over white must keep antialiased
+    // boundary pixels instead of being thresholded to a 1-bit staircase.
+    let img = stream(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray",
+        &[0, 0, 0, 0],
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"q 26 15 -15 26 24 12 cm /Im Do Q"),
+        img,
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let aa = b.data.as_chunks::<4>().0.iter().filter(|p| p[0] > 0 && p[0] < 255).count();
+    assert!(aa >= 20, "expected antialiased rotated image edge pixels, got {aa}");
+}
+
+#[test]
+fn magnified_unit_tiling_cell_keeps_curved_circle_shape() {
+    // A 1x1 tiling cell containing a circle of radius 0.25 centered at (0.5, 0.5),
+    // magnified 100x. Each quarter-circle cubic's control-point distance to its chord
+    // is 0.25 * 0.5523 * sin(45 deg) = 0.0976 < 0.1, so an unscaled 0.1 tolerance in
+    // pattern units collapses it into an inscribed diamond.
+    let k = 0.25 * 0.552_284_75;
+    let cell = format!(
+        "0 0 1 rg 0.75 0.5 m 0.75 {:.6} {:.6} 0.75 0.5 0.75 c {:.6} 0.75 0.25 {:.6} 0.25 0.5 c 0.25 {:.6} {:.6} 0.25 0.5 0.25 c {:.6} 0.25 0.75 {:.6} 0.75 0.5 c h f",
+        0.5 + k, 0.5 + k, 0.5 - k, 0.5 + k, 0.5 - k, 0.5 - k, 0.5 + k, 0.5 - k
+    );
+    let pat = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [100 0 0 100 0 0] /Resources << >>",
+        cell.as_bytes(),
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/Pattern cs /P scn 0 0 100 100 re f"),
+        pat,
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    // (66, 66) is at distance sqrt(16^2 + 16^2) = 22.6 < 25 (inside the circle),
+    // but |16| + |16| = 32 > 25 (outside the inscribed diamond).
+    assert_eq!(px(&b, 66, 66), [0, 0, 255], "circle diagonal must be filled, not clipped to a diamond");
+}
+
+#[test]
+fn pathological_tiling_patterns_terminate_without_overflow() {
+    // 1. 60 nested opaque triangles (would be 2^60 under naive inclusion-exclusion).
+    let mut nested = String::new();
+    for i in 0..60 {
+        let m = i as f64 * 0.4;
+        let c = if i % 2 == 0 { "1 0 0" } else { "0 1 0" };
+        nested.push_str(&format!("{c} rg {:.2} {:.2} m {:.2} {:.2} l 50 {:.2} l h f ", m, m, 100.0 - m, m, 100.0 - m));
+    }
+    // 2. 6,000 disjoint triangles (would overflow call stack under recursive evaluation).
+    let mut disjoint = String::from("0 0 1 rg ");
+    for i in 0..6_000 {
+        let x = (i % 80) as f64 * 1.2;
+        let y = (i / 80) as f64 * 1.2;
+        disjoint.push_str(&format!("{x:.1} {y:.1} m {:.1} {y:.1} l {x:.1} {:.1} l h f ", x + 0.5, y + 0.5));
+    }
+    let cases: [(&str, &[u8]); 3] = [
+        ("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << >>", nested.as_bytes()),
+        ("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources << >>", disjoint.as_bytes()),
+        // 3. Extremely anisotropic cell (single tile row, ~1e6 columns per pixel).
+        ("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [0.000001 0 0 1000000 0 0] /Resources << >>", b"1 0 0 rg 0 0 m 1 0 l 0 1 l h f"),
+    ];
+    for (idx, (dict, body)) in cases.into_iter().enumerate() {
+        let bytes = pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /Pattern << /P 5 0 R >> >> /Contents 4 0 R >>"),
+            stream("", b"/Pattern cs /P scn 0 0 64 64 re f"),
+            stream(dict, body),
+        ]);
+        let doc = Document::from_bytes(bytes, None).unwrap();
+        let b = doc.render(&RenderRequest::page(0, 1.0).threads(2), &CancelToken::new()).unwrap();
+        assert_eq!((b.width, b.height), (64, 64), "case {idx}");
+        if idx == 0 {
+            // Innermost triangle (i = 59, odd) is green and covers (50, 40) in PDF space.
+            assert_eq!(px(&b, 50, 40), [0, 255, 0], "innermost nested triangle");
+        }
+    }
+}
+
+#[test]
+fn large_stream_with_even_odd_clip_and_form_xobject_renders_all_layers() {
+    // A content stream large enough to enter the sequential pass, containing a
+    // shading/ExtGState/Form XObject in /Resources, a backdrop visible through an
+    // even-odd clip hole, a body drawn inside the clip, and a Form + dashed stroke
+    // drawn after restoring the clip.
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 40] /Resources << /ExtGState << /H << /ca 0.5 >> >> >>",
+        b"/H gs 0 1 0 rg 40 0 20 40 re f",
+    );
+    // 600,000 zero-length butt-cap strokes (7.2 MB) + real q/Q padding (> 8 MB total)
+    // force the sequential streaming pass (exceeding the normal path's 500k call cap,
+    // which would truncate before the trailing Form and dashed stroke).
+    let mut content = String::with_capacity(8_600_000);
+    content.push_str(
+        "q 1 0 0 rg 0 0 60 40 re f Q \
+         q 0 0 60 40 re 10 10 m 30 10 l 30 30 l 10 30 l h W* n \
+         0 0 1 rg 0 0 60 40 re f 0 J 1 w\n",
+    );
+    for _ in 0..600_000 {
+        content.push_str("1 1 m 1 1 l S\n");
+    }
+    for _ in 0..300_000 {
+        content.push_str("q Q\n");
+    }
+    content.push_str("Q q /Fm Do 0 0 0 RG 4 w [6 6] 0 d 0 4 m 24 4 l S Q\n");
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 40] /Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>"),
+        stream("", content.as_bytes()),
+        form,
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0).threads(2), &CancelToken::new()).unwrap();
+    assert!(!b.truncated);
+    // Inside the even-odd hole: red backdrop preserved.
+    assert_eq!(px(&b, 20, 20), [255, 0, 0]);
+    // Outside the hole, outside the Form: blue body.
+    assert_eq!(px(&b, 5, 20), [0, 0, 255]);
+    // Under the 50% green Form over blue: (0, 128, 128).
+    assert!(near(px(&b, 50, 20), [0, 128, 128]), "form blend: {:?}", px(&b, 50, 20));
+    // Trailing dashed stroke at PDF y=4 (px() uses bottom-up PDF y): dash at x=2, gap at x=9.
+    assert_eq!(px(&b, 2, 4), [0, 0, 0]);
+    assert_eq!(px(&b, 9, 4), [0, 0, 255]);
+}
+
+#[test]
+fn nested_clip_run_survives_preceding_shading_and_page_resources() {
+    // A shading drawn before a repeated curved clip on a large page must be
+    // delegated without discarding the batch renderer's exact subpixel clip run,
+    // so the second fill hides the first without leaking red along the AA edge.
+    let circle = "26 10 m 26 13.3 23.3 16 20 16 c 16.7 16 14 13.3 14 10 c 14 6.7 16.7 4 20 4 c 23.3 4 26 6.7 26 10 c W n ";
+    let mut content = String::with_capacity(8_500_000);
+    content.push_str("q /Sh sh Q 1 1 1 rg 0 0 40 20 re f\n");
+    // 10 distinct outer clips push past the sequential pass's 8-mask depth so the
+    // page exercises Batch's NestedClip after delegating the preceding shading.
+    for i in 0..10 {
+        let r = 9.0 - i as f64 * 0.1;
+        content.push_str(&format!(
+            "{:.2} 10 m {:.2} {:.2} 20 {:.2} 20 {:.2} c {:.2} {:.2} {:.2} 10 {:.2} 10 c {:.2} {:.2} 20 {:.2} 20 {:.2} c {:.2} {:.2} {:.2} 10 {:.2} 10 c W n ",
+            20.0 + r, 20.0 + r, 10.0 + r, 10.0 + r, 10.0 + r,
+            20.0 - r, 10.0 + r, 20.0 - r, 20.0 - r,
+            20.0 - r, 10.0 - r, 10.0 - r, 10.0 - r,
+            20.0 + r, 10.0 - r, 20.0 + r, 20.0 + r,
+        ));
+    }
+    content.push_str(&format!("{circle}1 0 0 rg 0 0 40 20 re f {circle}0 0 1 rg 0 0 40 20 re f\n"));
+    for _ in 0..2_100_000 {
+        content.push_str("q Q\n");
+    }
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /Shading << /Sh 6 0 R >> >> /Contents 4 0 R >>"),
+        stream("", content.as_bytes()),
+        obj("<< /FunctionType 2 /Domain [0 1] /C0 [0.2] /C1 [0.8] /N 1 >>"),
+        obj("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 40 0] /Function 5 0 R /Extend [true true] >>"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    for (i, p) in b.data.as_chunks::<4>().0.iter().enumerate() {
+        assert!(p[0].abs_diff(p[1]) <= 1, "red leaked at pixel {i}: {p:?}");
+    }
+    assert_eq!(px(&b, 20, 10), [0, 0, 255]);
+}
+
+#[test]
+fn streamed_page_budget_stop_inside_fallback_group_returns_truncated_not_error() {
+    // Entering the sequential pass and hitting the drawing budget inside an isolated
+    // transparency-group Form must close all open fallback layers/clips in LIFO order
+    // and return a truncated bitmap instead of panicking on unpopped layers.
+    let mut form_body = String::with_capacity(8_000_000);
+    form_body.push_str("10 10 m 30 10 l 30 30 l 10 30 l h W n 0 1 0 rg\n");
+    for _ in 0..550_000 {
+        form_body.push_str("12 12 2 2 re f\n");
+    }
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /I true >> /Resources << >>",
+        form_body.as_bytes(),
+    );
+    let mut content = String::with_capacity(8_500_000);
+    content.push_str("1 0 0 rg 0 0 40 40 re f\n");
+    for _ in 0..2_100_000 {
+        content.push_str("q Q\n");
+    }
+    content.push_str("/Fm Do\n");
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /Fm 5 0 R >> >> /Contents 4 0 R >>"),
+        stream("", content.as_bytes()),
+        form,
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0).threads(2), &CancelToken::new()).unwrap();
+    assert!(b.truncated, "expected clean budget truncation");
+    assert_eq!(px(&b, 2, 2), [255, 0, 0]);
+}
+
+#[test]
+fn large_page_with_many_curved_clips_declines_sequential_without_truncating() {
+    // Hundreds of sequential curved clips must decline the sequential pass's
+    // full-canvas snapshot path instead of exhausting the budget on copies.
+    let mut content = String::with_capacity(8_600_000);
+    for _ in 0..2_100_000 {
+        content.push_str("q Q\n");
+    }
+    for _ in 0..200 {
+        content.push_str("q 20 10 m 20 16 10 16 10 10 c 10 4 20 4 20 10 c W n 0 0 1 rg 0 0 40 40 re f Q\n");
+    }
+    content.push_str("1 0 0 rg 30 30 10 10 re f\n");
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >>"),
+        stream("", content.as_bytes()),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0).threads(2), &CancelToken::new()).unwrap();
+    assert!(!b.truncated, "must not truncate on sequential clip snapshots");
+    assert_eq!(px(&b, 35, 35), [255, 0, 0]);
+}

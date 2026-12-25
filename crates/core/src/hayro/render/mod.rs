@@ -220,6 +220,9 @@ pub(crate) struct Renderer<'a> {
     pub(crate) ctx: &'a mut dyn Canvas,
     pub(crate) inside_pattern: bool,
     clip_bounds: Vec<Rect>,
+    /// Parallel to `clip_bounds`: whether that clip was pushed as a backdrop-seeded layer.
+    clip_is_layer: Vec<bool>,
+    clip_layer_depth: usize,
     // Queued commands own the pixels. These indices must not extend their lifetime.
     masks: FxHashMap<(u128, u128), vello_cpu::WeakMask>,
     tiles: FxHashMap<tiling::Key, std::sync::Weak<Pixmap>>,
@@ -263,6 +266,8 @@ impl<'r> Renderer<'r> {
             ctx,
             inside_pattern: false,
             clip_bounds: Vec::new(),
+            clip_is_layer: Vec::new(),
+            clip_layer_depth: 0,
             masks: FxHashMap::default(),
             tiles: FxHashMap::default(),
             form_space: false,
@@ -282,6 +287,38 @@ impl<'r> Renderer<'r> {
     fn touch(&mut self) {
         self.finish_strokes();
         self.paper = None;
+    }
+
+    /// Record a new uniform opaque backdrop when an axis-aligned solid fill covers the
+    /// entire active visible bounds, so a subsequent subpixel-dashed `StrokeRun` can
+    /// composite in float and round once instead of double-rounding through premul RGBA8.
+    fn note_opaque_cover(&mut self, rect: Rect, props: &DrawProps<'_>, mode: &DrawMode) {
+        if !matches!(mode, DrawMode::Fill(_))
+            || self.shape != 0
+            || !self.groups.is_empty()
+            || self.in_glyph_run
+            || self.in_type3_glyph
+            || self.inside_pattern
+            || self.theme != crate::PageTheme::Original
+            || self.ctx.recording()
+            || props.blend_mode != BlendMode::Normal
+            || props.soft_mask.is_some()
+        {
+            return;
+        }
+        let hayro_interpret::Paint::Color(c) = &props.paint else { return };
+        let [a, b, cc, d, ..] = props.transform.as_coeffs();
+        if !((b == 0.0 && cc == 0.0) || (a == 0.0 && d == 0.0)) {
+            return;
+        }
+        let rgba = c.to_rgba().to_rgba8();
+        if rgba[3] != 255 {
+            return;
+        }
+        let mapped = props.transform.transform_rect_bbox(rect);
+        if mapped.inflate(1.0 / 512.0, 1.0 / 512.0).contains_rect(self.visible_bounds()) {
+            self.paper = Some(rgba);
+        }
     }
 
     /// Draw `draw` as an element of the knockout group it's in, if it is: its shape first
@@ -357,12 +394,21 @@ impl<'r> Renderer<'r> {
 impl<'a, 'r> Device<'a> for Renderer<'r> {
     fn draw_isolated(&mut self, form: &hayro_interpret::IsolatedForm<'_, 'a>) -> bool {
         self.touch();
+        if self.can_delegate_batch() {
+            let mut drew = false;
+            self.run_in_batch(|sub| drew = sub.isolated(form));
+            return drew;
+        }
         self.finish_batch();
         self.isolated(form)
     }
 
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
         self.touch();
+        if self.can_delegate_batch() {
+            self.run_in_batch(|sub| Device::draw_image(sub, image, props));
+            return;
+        }
         self.finish_batch();
         // An image costs its pixels, 256 a unit, at most the decode limit's. Only a full
         // charge permits streaming a larger source into a reduced image. One past what's left of the
@@ -481,6 +527,10 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
             if batch.borrow_mut().path(path, &props, draw_mode, self) {
                 return;
             }
+            if path.elements().len() as u64 <= self.global.guard.max_calls && self.can_delegate_batch() {
+                self.run_in_batch(|sub| Device::draw_path(sub, path, props, draw_mode));
+                return;
+            }
             self.finish_batch();
         }
         self.charge_path(path, &props, draw_mode);
@@ -489,6 +539,9 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         }
         self.touch();
         self.knock_out(|r| Self::draw_path(r, path, props.clone(), draw_mode));
+        if let Some(rect) = batch::rect_shape(path) {
+            self.note_opaque_cover(rect, &props, draw_mode);
+        }
     }
 
     fn draw_path_owned(&mut self, path: BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
@@ -497,6 +550,10 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
             match result {
                 Ok(()) => return,
                 Err(path) => {
+                    if path.elements().len() as u64 <= self.global.guard.max_calls && self.can_delegate_batch() {
+                        self.run_in_batch(|sub| Device::draw_path_owned(sub, path, props, draw_mode));
+                        return;
+                    }
                     self.finish_batch();
                     path
                 }
@@ -513,7 +570,12 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
             // Knockout draws the path twice (shape then paint), so keep it borrowed.
             self.knock_out(|r| Self::draw_path(r, &path, props.clone(), draw_mode));
         } else if let DrawMode::Fill(f) = draw_mode {
+            let cover = batch::rect_shape(&path);
+            let props_for_cover = cover.is_some().then(|| props.clone());
             Self::fill_path_owned(self, path, props, *f);
+            if let (Some(rect), Some(p)) = (cover, props_for_cover) {
+                self.note_opaque_cover(rect, &p, draw_mode);
+            }
         } else {
             Self::draw_path(self, &path, props, draw_mode);
         }
@@ -525,12 +587,17 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
             if batch.borrow_mut().rect(*rect, &props, draw_mode, self.global) {
                 return;
             }
+            if self.can_delegate_batch() {
+                self.run_in_batch(|sub| Device::draw_rect(sub, rect, props, draw_mode));
+                return;
+            }
             self.finish_batch();
         }
         if self.global.guard.charge(5) {
             return;
         }
         self.knock_out(|r| Self::draw_rect(r, rect, props.clone(), draw_mode));
+        self.note_opaque_cover(*rect, &props, draw_mode);
     }
 
     fn draw_glyph_run(
@@ -542,6 +609,10 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         self.touch();
         if let Some(batch) = &self.batch {
             if batch.borrow_mut().glyphs(glyph_run, &props, draw_mode, self) {
+                return;
+            }
+            if self.can_delegate_batch() {
+                self.run_in_batch(|sub| Device::draw_glyph_run(sub, glyph_run, props, draw_mode));
                 return;
             }
             self.finish_batch();
@@ -718,6 +789,7 @@ pub(crate) fn render_into<'a>(
             device.ctx.set_transform(transform);
             device.ctx.push_clip_rect(&crop_box);
             device.clip_bounds.push(mapped_crop_box.intersect(target));
+            device.clip_is_layer.push(false);
         }
 
         // For a normal, opaque page the source-over backdrop is paper from
@@ -984,6 +1056,9 @@ impl Canvas for Reuse<'_> {
     fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
         self.inner.push_backdrop_layer(opacity, mask)
     }
+    fn push_backdrop_clip_layer(&mut self, clip: &BezPath) -> bool {
+        self.inner.push_backdrop_clip_layer(clip)
+    }
     fn pop_layer(&mut self) { self.inner.pop_layer() }
     fn set_mask(&mut self, m: Mask) { self.inner.set_mask(m) }
     fn reset_mask(&mut self) { self.inner.reset_mask() }
@@ -1081,17 +1156,7 @@ mod sequential {
     type Color = [u8; 4];
 
     pub(super) fn eligible(page: &Page<'_>, paper: Color) -> bool {
-        let res = page.resources();
-        paper[3] == 255
-            && res.ext_g_states.is_empty()
-            && res.x_objects.is_empty()
-            && res.patterns.is_empty()
-            && !page.raw().contains_key(b"Annots")
-            && res.fonts.keys().all(|n| {
-                res.get_font(&n)
-                    .and_then(|d| d.get::<Name<'_>>(b"Subtype"))
-                    .is_some_and(|t| matches!(t.as_ref(), b"Type1" | b"TrueType" | b"Type0"))
-            })
+        paper[3] == 255 && !page.raw().contains_key(b"Annots")
     }
 
     pub(super) fn can_stream(page: &Page<'_>, threshold: usize) -> bool {
@@ -1129,6 +1194,12 @@ mod sequential {
             target,
             clip: None,
             clip_stack: Vec::new(),
+            clip_bytes: 0,
+            clip_snapshots: 0,
+            fallback: None,
+            fallback_flushes: 0,
+            copy_units: 0,
+            group_depth: 0,
             generator: StripGenerator::new(w, h, level),
             strips: StripStorage::default(),
             stamps: std::iter::repeat_with(|| None).take(256).collect(),
@@ -1173,7 +1244,14 @@ mod sequential {
         if result.as_ref().is_err_and(|e| !e.is::<StopRender>() || guard.cancelled.get()) {
             std::panic::resume_unwind(result.unwrap_err());
         }
-        if matches!(result, Ok(false)) || !surface.valid {
+        // If a budget stop only happened because of the sequential pass's own
+        // fallback/clip-snapshot copies, decline cleanly so the batch/command path
+        // renders the page without spurious truncation.
+        let copy_stopped = result.is_err()
+            && surface.copy_units > 0
+            && guard.used.get().saturating_sub(surface.copy_units) <= guard.budget
+            && guard.calls.get() <= guard.max_calls;
+        if matches!(result, Ok(false)) || !surface.valid || copy_stopped {
             guard.used.set(used);
             guard.calls.set(calls);
             guard.samples.set(samples);
@@ -1181,20 +1259,15 @@ mod sequential {
             guard.exceeded.set(exceeded);
             return false;
         }
-        let tail_clips = if stream.has_tail() {
-            let mut clips = Vec::new();
-            if let Some(last) = surface.clip {
-                if !surface.clip_stack.is_empty() {
-                    clips.extend_from_slice(&surface.clip_stack[1..]);
-                }
-                clips.push(last);
-            }
-            clips
-        } else {
-            Vec::new()
-        };
-        surface.gather(true);
-        surface.settle();
+        surface.finish_all();
+        if !surface.valid {
+            guard.used.set(used);
+            guard.calls.set(calls);
+            guard.samples.set(samples);
+            guard.scene.set(scene);
+            guard.exceeded.set(exceeded);
+            return false;
+        }
         let pixels = surface.canvas.into_pixmap();
         drop(surface.blank);
         r.ctx.set_transform(Affine::IDENTITY);
@@ -1210,10 +1283,6 @@ mod sequential {
         if let Err(e) = result {
             std::panic::resume_unwind(e);
         }
-        for clip in &tail_clips {
-            r.push_clip_rect(clip);
-        }
-        stream.finish(res, &mut context, r);
         true
     }
 
@@ -1291,12 +1360,62 @@ mod sequential {
         )
     }
 
+    /// Total memory budget for saved backdrop-seeded clip layers in the sequential pass.
+    /// Deeper nested clip stacks (e.g. tens of thousands of un-restored clips) decline
+    /// cleanly so the batch renderer's exact subpixel `NestedClip` handles them in O(1) memory.
+    const MAX_CLIP_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+    /// Maximum fallback round-trips and full-canvas clip snapshots before declining
+    /// the sequential pass so pages that alternate heavily (e.g. thousands of clipped
+    /// images or alpha/text switches) run on the batch/command path without O(N) copies.
+    const MAX_SEQ_FALLBACK_FLUSHES: u32 = 32;
+    const MAX_SEQ_CLIP_SNAPSHOTS: u32 = 32;
+
+    enum ClipEntry {
+        Rect(Rect),
+        /// Backdrop-seeded arbitrary clip layer: drawing inside the clip runs directly into
+        /// `canvas` at full speed, and `pop_clip` blends `lerp(backdrop, canvas, mask)`
+        /// so overlapping primitives do not double-composite antialiased clip edges.
+        Mask {
+            prev_clip: Rect,
+            fill: FillRule,
+            path: BezPath,
+            mask: Vec<u8>,
+            backdrop: Vec<[u16; 3]>,
+        },
+    }
+
+    /// Lazy backdrop-seeded `RenderContext` for operations the sequential fast path does
+    /// not rasterize natively (images, patterns/shadings, non-Normal blends, soft masks,
+    /// transparency groups, and general glyph runs). Kept open across consecutive fallback
+    /// operations and flushed back to `canvas` only when the fast path or an outer clip
+    /// transition needs the pixels.
+    struct Fallback {
+        ctx: RenderContext,
+        clipped: Option<Rect>,
+        /// Ordered stack of open layers (`true`) and clips (`false`) on `ctx`,
+        /// maintained through `canvas::Tracked` so `flush_fallback` always closes
+        /// them in exact LIFO order even after a `StopRender` unwind.
+        open: Vec<bool>,
+        groups: Vec<Group>,
+        shape: usize,
+        clip_bounds: Vec<Rect>,
+        clip_is_layer: Vec<bool>,
+        clip_layer_depth: usize,
+    }
+
     struct Surface<'s, 'r> {
         r: &'s Renderer<'r>,
         canvas: Canvas,
         target: Rect,
         clip: Option<Rect>,
-        clip_stack: Vec<Rect>,
+        clip_stack: Vec<ClipEntry>,
+        clip_bytes: usize,
+        clip_snapshots: u32,
+        fallback: Option<Box<Fallback>>,
+        fallback_flushes: u32,
+        /// Guard units charged solely for this pass's own canvas copies.
+        copy_units: u64,
+        group_depth: usize,
         generator: StripGenerator,
         strips: StripStorage,
         stamps: Vec<Option<glyph::Stamp>>,
@@ -1592,7 +1711,7 @@ mod sequential {
             }
         }
 
-        fn into_pixmap(self) -> Pixmap {
+        fn to_pixmap(&self) -> Pixmap {
             let mut pix = Pixmap::new(self.w as u16, self.h as u16);
             let out = pix.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
             for (dst, src) in out.iter_mut().zip(&self.data) {
@@ -1603,6 +1722,34 @@ mod sequential {
             }
             pix.set_may_have_transparency(false);
             pix
+        }
+
+        fn load_pixmap(&mut self, pix: &Pixmap, region: Option<Rect>) {
+            let src = pix.data_as_u8_slice().as_chunks::<4>().0;
+            let (x0, y0, x1, y1) = match region {
+                Some(r) => (
+                    (r.x0.floor().max(0.0) as usize).min(self.w),
+                    (r.y0.floor().max(0.0) as usize).min(self.h),
+                    (r.x1.ceil().max(0.0) as usize).min(self.w),
+                    (r.y1.ceil().max(0.0) as usize).min(self.h),
+                ),
+                None => (0, 0, self.w, self.h),
+            };
+            for y in y0..y1 {
+                let row = y * self.w;
+                for x in x0..x1 {
+                    let p = src[row + x];
+                    self.data[row + x] = [
+                        u16::from(p[0]) << 8,
+                        u16::from(p[1]) << 8,
+                        u16::from(p[2]) << 8,
+                    ];
+                }
+            }
+        }
+
+        fn into_pixmap(self) -> Pixmap {
+            self.to_pixmap()
         }
     }
 
@@ -6105,69 +6252,384 @@ mod sequential {
         }
     }
 
-    impl<'a> Device<'a> for Surface<'_, '_> {
-        fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
-            self.valid = self.valid
-                && if !self.mask.is_empty() {
-                    match mode {
-                        DrawMode::Stroke(s) => self.stroke_chunk(path, props.clone(), s),
-                        _ => false,
-                    }
-                } else {
-                    self.path(path, &props, mode)
-                };
-            if !self.mask.is_empty() && self.valid {
+    impl Surface<'_, '_> {
+        fn with_fallback<R>(&mut self, f: impl FnOnce(&mut Renderer<'_>) -> R) -> Option<R> {
+            if !self.valid {
+                return None;
+            }
+            if self.fallback.is_none() {
+                let (w, h) = (self.canvas.w as u16, self.canvas.h as u16);
+                let copy_cost = (u64::from(w) * u64::from(h)) / 256;
+                if self.fallback_flushes >= MAX_SEQ_FALLBACK_FLUSHES
+                    || copy_cost > self.r.global.guard.left()
+                {
+                    self.valid = false;
+                    return None;
+                }
                 self.gather(true);
                 self.settle();
-                self.pool.trim_scratch();
-                self.bins.trim();
-                let color = solid(&props).unwrap();
-                for (idx, a) in self.mask.drain(..).enumerate() {
-                    if a != 0 {
-                        self.canvas.blend_index(idx, color, a);
+                let mut ctx = self.r.child_context(w, h);
+                ctx.set_transform(Affine::IDENTITY);
+                ctx.set_paint_transform(Affine::IDENTITY);
+                ctx.set_paint(Image {
+                    image: ImageSource::Pixmap(Arc::new(self.canvas.to_pixmap())),
+                    sampler: ImageSampler {
+                        quality: ImageQuality::Low,
+                        ..Default::default()
+                    },
+                });
+                ctx.fill_rect(&self.target);
+                let mut open = Vec::new();
+                let mut clip_bounds = Vec::new();
+                let mut clip_is_layer = Vec::new();
+                let clipped = self.clip;
+                if let Some(clip) = clipped {
+                    ctx.push_clip_rect(&clip);
+                    open.push(false);
+                    clip_bounds.push(clip);
+                    clip_is_layer.push(false);
+                }
+                self.fallback = Some(Box::new(Fallback {
+                    ctx,
+                    clipped,
+                    open,
+                    groups: Vec::new(),
+                    shape: 0,
+                    clip_bounds,
+                    clip_is_layer,
+                    clip_layer_depth: 0,
+                }));
+            }
+            let fb = self.fallback.as_mut().unwrap();
+            let mut tracked = canvas::Tracked::with_open(&mut fb.ctx, std::mem::take(&mut fb.open));
+            let res = {
+                let mut sub = Renderer::new(&mut tracked, self.r.global);
+                sub.theme = self.r.theme;
+                sub.page_area = self.r.page_area;
+                sub.page_extent = self.r.page_extent;
+                sub.groups = std::mem::take(&mut fb.groups);
+                sub.shape = fb.shape;
+                sub.clip_bounds = std::mem::take(&mut fb.clip_bounds);
+                sub.clip_is_layer = std::mem::take(&mut fb.clip_is_layer);
+                sub.clip_layer_depth = fb.clip_layer_depth;
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let out = f(&mut sub);
+                    sub.finish_strokes();
+                    out
+                }));
+                fb.groups = sub.groups;
+                fb.shape = sub.shape;
+                fb.clip_bounds = sub.clip_bounds;
+                fb.clip_is_layer = sub.clip_is_layer;
+                fb.clip_layer_depth = sub.clip_layer_depth;
+                res
+            };
+            fb.open = tracked.into_open();
+            match res {
+                Ok(out) => Some(out),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+
+        fn flush_fallback(&mut self) {
+            let Some(mut fb) = self.fallback.take() else {
+                return;
+            };
+            let (w, h) = (self.canvas.w as u16, self.canvas.h as u16);
+            let copy_cost = (u64::from(w) * u64::from(h)) / 256;
+            if !self.r.global.guard.exceeded.get() {
+                if copy_cost > self.r.global.guard.left() {
+                    self.valid = false;
+                    self.group_depth = 0;
+                    return;
+                }
+                self.copy_units = self.copy_units.saturating_add(copy_cost);
+                self.r.global.guard.account(copy_cost, 0);
+            }
+            let mut tracked = canvas::Tracked::with_open(&mut fb.ctx, fb.open);
+            tracked.close_all();
+            drop(tracked);
+            fb.ctx.flush();
+            let mut pix = Pixmap::new(w, h);
+            fb.ctx.render(&mut pix, &mut vello_cpu::Resources::default());
+            self.canvas.load_pixmap(&pix, fb.clipped);
+            self.fallback_flushes += 1;
+            self.group_depth = 0;
+        }
+
+        fn pop_clip_entry(&mut self) -> bool {
+            match self.clip_stack.pop() {
+                Some(ClipEntry::Rect(prev)) => {
+                    self.clip = (prev != self.target).then_some(prev);
+                    true
+                }
+                Some(ClipEntry::Mask { prev_clip, mask, backdrop, .. }) => {
+                    let bytes = mask.len() + backdrop.len() * size_of::<[u16; 3]>();
+                    self.clip_bytes = self.clip_bytes.saturating_sub(bytes);
+                    for (dst, (bg, &m)) in self.canvas.data.iter_mut().zip(backdrop.iter().zip(&mask)) {
+                        match m {
+                            0 => *dst = *bg,
+                            255 => {}
+                            _ => {
+                                let a = u32::from(m);
+                                let inv = 255 - a;
+                                for c in 0..3 {
+                                    dst[c] = ((u32::from(bg[c]) * inv + u32::from(dst[c]) * a + 127) / 255) as u16;
+                                }
+                            }
+                        }
+                    }
+                    self.clip = (prev_clip != self.target).then_some(prev_clip);
+                    true
+                }
+                None => false,
+            }
+        }
+
+        fn finish_all(&mut self) {
+            self.flush_fallback();
+            self.gather(true);
+            self.settle();
+            while !self.clip_stack.is_empty() {
+                self.pop_clip_entry();
+            }
+        }
+    }
+
+    impl<'a> Device<'a> for Surface<'_, '_> {
+        fn draw_isolated(&mut self, form: &hayro_interpret::IsolatedForm<'_, 'a>) -> bool {
+            if !self.valid || !self.mask.is_empty() {
+                self.valid = false;
+                return false;
+            }
+            self.with_fallback(|sub| sub.isolated(form)).unwrap_or(false)
+        }
+        fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+            if !self.valid {
+                return;
+            }
+            if !self.mask.is_empty() {
+                self.valid = match mode {
+                    DrawMode::Stroke(s) => self.stroke_chunk(path, props.clone(), s),
+                    _ => false,
+                };
+                if self.valid {
+                    self.gather(true);
+                    self.settle();
+                    self.pool.trim_scratch();
+                    self.bins.trim();
+                    let color = solid(&props).unwrap();
+                    for (idx, a) in self.mask.drain(..).enumerate() {
+                        if a != 0 {
+                            self.canvas.blend_index(idx, color, a);
+                        }
                     }
                 }
+                return;
+            }
+            if self.group_depth > 0 {
+                self.with_fallback(|sub| Device::draw_path(sub, path, props, mode));
+                return;
+            }
+            if path.elements().len() as u64 > self.r.global.guard.max_calls {
+                self.valid = false;
+                return;
+            }
+            // Keep small paths in an already-open fallback context to avoid repeated
+            // full-canvas round-trips between consecutive mixed operations.
+            if self.fallback.is_some() && path.elements().len() <= 64 {
+                self.with_fallback(|sub| Device::draw_path(sub, path, props, mode));
+                return;
+            }
+            self.flush_fallback();
+            if !self.path(path, &props, mode) {
+                self.with_fallback(|sub| Device::draw_path(sub, path, props, mode));
             }
         }
         fn push_clip_rect(&mut self, rect: &Rect) {
-            self.gather(true);
-            self.settle();
-            if !self.mask.is_empty() {
-                self.valid = false;
+            if !self.valid {
+                return;
+            }
+            if self.group_depth > 0 {
+                self.with_fallback(|sub| sub.push_clip_rect(rect));
+                return;
             }
             // On whole pixels, as the canvas clips (crate::display::pixel_clip).
             let rect = crate::display::pixel_clip(Affine::IDENTITY, *rect).unwrap_or(rect.abs());
             let prev = self.effective_clip();
-            self.clip_stack.push(prev);
-            self.clip = Some(rect.intersect(prev));
+            let next = rect.intersect(prev);
+            if next != prev {
+                self.flush_fallback();
+                self.gather(true);
+                self.settle();
+            }
+            if !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            self.clip_stack.push(ClipEntry::Rect(prev));
+            self.clip = (next != self.target).then_some(next);
             self.r.global.guard.account(5, 0);
         }
         fn pop_clip(&mut self) {
+            if !self.valid {
+                return;
+            }
+            if self.group_depth > 0 {
+                self.with_fallback(|sub| sub.pop_clip());
+                return;
+            }
+            let noop_rect = matches!(self.clip_stack.last(), Some(ClipEntry::Rect(prev)) if *prev == self.effective_clip());
+            if !noop_rect {
+                self.flush_fallback();
+                self.gather(true);
+                self.settle();
+            }
+            if !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            if !self.pop_clip_entry() {
+                self.valid = false;
+            }
+        }
+        fn push_clip_path(&mut self, clip_path: &ClipPath) {
+            if !self.valid {
+                return;
+            }
+            if self.group_depth > 0 {
+                self.with_fallback(|sub| sub.push_clip_path(clip_path));
+                return;
+            }
+            self.flush_fallback();
             self.gather(true);
             self.settle();
             if !self.mask.is_empty() {
                 self.valid = false;
+                return;
             }
-            match self.clip_stack.pop() {
-                Some(prev) if prev == self.target => self.clip = None,
-                Some(prev) => self.clip = Some(prev),
-                None => self.valid = false,
+            // Intersecting with an identical already-active clip is a no-op (C ∩ C = C);
+            // skip snapshotting so re-clipping does not multiply its AA edge coverage.
+            let duplicate = self.clip_stack.iter().any(|entry| match entry {
+                ClipEntry::Mask { fill, path, .. } => {
+                    *fill == clip_path.fill && path.elements() == clip_path.path.elements()
+                }
+                ClipEntry::Rect(_) => false,
+            });
+            if duplicate {
+                let prev_clip = self.effective_clip();
+                self.clip_stack.push(ClipEntry::Rect(prev_clip));
+                self.r.global.guard.account(clip_path.path.elements().len() as u64 + 1, 0);
+                return;
+            }
+            let (w, h) = (self.canvas.w, self.canvas.h);
+            let pixels = w * h;
+            let need = pixels.saturating_mul(1 + size_of::<[u16; 3]>());
+            let mask_depth = self
+                .clip_stack
+                .iter()
+                .filter(|e| matches!(e, ClipEntry::Mask { .. }))
+                .count();
+            let copy_cost = (pixels as u64) / 256;
+            if self.clip_snapshots >= MAX_SEQ_CLIP_SNAPSHOTS
+                || mask_depth >= 8
+                || self.clip_bytes.saturating_add(need) > MAX_CLIP_SNAPSHOT_BYTES
+                || copy_cost > self.r.global.guard.left()
+            {
+                self.valid = false;
+                return;
+            }
+            self.clip_snapshots += 1;
+            self.r.global.guard.account(clip_path.path.elements().len() as u64 + 1, 0);
+            self.copy_units = self.copy_units.saturating_add(copy_cost);
+            self.r.global.guard.stream(pixels);
+            self.strips.clear();
+            self.generator.generate_filled_path(
+                clip_path.path.iter(),
+                convert_fill_rule(clip_path.fill),
+                Affine::IDENTITY,
+                None,
+                &mut self.strips,
+                None,
+            );
+            let mut mask = vec![0u8; pixels];
+            paint_strips_mask(&mut mask, w, h, &self.strips.strips, &self.strips.alphas, self.target);
+            let backdrop = self.canvas.data.clone();
+            let prev_clip = self.effective_clip();
+            self.clip_bytes += need;
+            self.clip_stack.push(ClipEntry::Mask {
+                prev_clip,
+                fill: clip_path.fill,
+                path: clip_path.path.clone(),
+                mask,
+                backdrop,
+            });
+        }
+        fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
+            if !self.valid || !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            self.with_fallback(|sub| Device::draw_image(sub, image, props));
+        }
+        fn push_transparency_group(&mut self, opacity: f32, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
+            if !self.valid || !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            if self.with_fallback(|sub| sub.push_transparency_group(opacity, mask, blend_mode)).is_some() {
+                self.group_depth += 1;
             }
         }
-        fn push_clip_path(&mut self, _: &ClipPath) {
-            self.valid = false;
+        fn push_group(
+            &mut self,
+            opacity: f32,
+            mask: Option<SoftMask<'a>>,
+            blend_mode: BlendMode,
+            isolated: bool,
+            knockout: bool,
+        ) {
+            if !self.valid || !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            if self.with_fallback(|sub| sub.push_group(opacity, mask, blend_mode, isolated, knockout)).is_some() {
+                self.group_depth += 1;
+            }
         }
-        fn draw_image(&mut self, _: hayro_interpret::Image<'a, '_>, _: ImageDrawProps<'a>) {
-            self.valid = false;
+        fn knocks_out(&self) -> bool {
+            self.fallback.as_ref().is_some_and(|fb| {
+                fb.shape == 0 && fb.groups.last().is_some_and(|g| g.knockout)
+            })
         }
-        fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {
-            self.valid = false;
+        fn push_knockout_shape(&mut self) {
+            if !self.valid || !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            self.with_fallback(|sub| sub.push_knockout_shape());
+        }
+        fn pop_knockout_shape(&mut self) {
+            if !self.valid || !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            self.with_fallback(|sub| sub.pop_knockout_shape());
         }
         fn pop_transparency_group(&mut self) {
-            self.valid = false;
+            if !self.valid || self.group_depth == 0 {
+                self.valid = false;
+                return;
+            }
+            self.with_fallback(|sub| sub.pop_transparency_group());
+            self.group_depth -= 1;
         }
-        fn draw_glyph_run(&mut self, _: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
-            self.valid = false;
+        fn draw_glyph_run(&mut self, glyph_run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
+            if !self.valid || !self.mask.is_empty() {
+                self.valid = false;
+                return;
+            }
+            self.with_fallback(|sub| Device::draw_glyph_run(sub, glyph_run, props, mode));
         }
     }
 
@@ -6176,23 +6638,23 @@ mod sequential {
             self.valid
         }
         fn points(&mut self, ops: &mut TypedIter<'_>, props: DrawProps<'a>, stroke: &StrokeProps) {
+            if self.group_depth > 0 {
+                return;
+            }
             let Some(color) = solid(&props) else {
-                self.valid = false;
                 return;
             };
             let t = props.transform;
             let clip = self.effective_clip();
             let radius = if stroke.line_cap == kurbo::Cap::Round {
-                match round_radius(t, stroke) {
-                    Some(r) => Some(r),
-                    None => {
-                        self.valid = false;
-                        return;
-                    }
-                }
+                let Some(r) = round_radius(t, stroke) else {
+                    return;
+                };
+                Some(r)
             } else {
                 None
             };
+            self.flush_fallback();
             let workers = if self.split {
                 self.split = false;
                 self.pool.len()
@@ -6210,12 +6672,13 @@ mod sequential {
             props: DrawProps<'a>,
             s: &StrokeProps,
         ) -> (usize, Point, Point) {
-            if !self.valid || !s.dash_array.is_empty() || !self.mask.is_empty() {
+            if !self.valid || self.group_depth > 0 || !s.dash_array.is_empty() || !self.mask.is_empty() {
                 return (0, Point::ZERO, Point::ZERO);
             }
             let Some(color) = solid(&props) else {
                 return (0, Point::ZERO, Point::ZERO);
             };
+            self.flush_fallback();
             let t = props.transform;
             let clip = self.effective_clip();
             if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
@@ -6351,9 +6814,10 @@ mod sequential {
             (total_count, last_start, last_end)
         }
         fn stroke_chunk(&mut self, path: &BezPath, props: DrawProps<'a>, s: &StrokeProps) -> bool {
-            if solid(&props).is_none() {
+            if self.group_depth > 0 || solid(&props).is_none() {
                 return false;
             }
+            self.flush_fallback();
             let t = props.transform;
             let clip = self.effective_clip();
             if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
@@ -6690,9 +7154,10 @@ mod sequential {
             x_adv_len: f64,
             y_adv_len: f64,
         ) -> Option<FillBytesResult> {
-            if !self.mask.is_empty() {
+            if self.group_depth > 0 || !self.mask.is_empty() {
                 return None;
             }
+            self.flush_fallback();
             let clip = self.effective_clip();
             if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
                 return Some(FillBytesResult {
@@ -6960,6 +7425,7 @@ mod sequential {
             }
             if !cfg!(feature = "threads")
                 || self.pool.len() < 2
+                || self.group_depth > 0
                 || self.clip.is_some()
                 || !self.mask.is_empty()
                 || !self.r.global.hinting
@@ -6968,6 +7434,7 @@ mod sequential {
             {
                 return None;
             }
+            self.flush_fallback();
             let regular = |b: u8| {
                 !matches!(
                     b,
@@ -7207,10 +7674,11 @@ mod sequential {
             ))
         }
         fn glyph(&mut self, glyph: &OutlineGlyph, id: u128, transform: Affine, color: Color) {
-            if self.clip.is_some() || !self.r.global.hinting || color[3] != 255 || !transform.is_finite() {
+            if self.group_depth > 0 || color[3] != 255 || !transform.is_finite() {
                 self.valid = false;
                 return;
             }
+            self.flush_fallback();
             let r = self.r;
             r.global.guard.stream(8);
             let code = glyph.char_code() as usize;
@@ -7219,6 +7687,16 @@ mod sequential {
                 return;
             }
             glyph::Stamp::prepare(r, glyph, id, transform, &mut self.stamps[code], &mut self.stamp_bytes);
+            if self.clip.is_some() || !r.global.hinting {
+                r.global.guard.charge(8);
+                let stamp = self.stamps[code].as_ref().unwrap();
+                let transform = stamp.outline_transform(transform);
+                self.strips.clear();
+                self.generator
+                    .generate_filled_path(stamp.outline().iter(), Fill::NonZero, transform, None, &mut self.strips, None);
+                self.apply(color);
+                return;
+            }
             let size = (self.canvas.w as u16, self.canvas.h as u16);
             let bitmap = self.stamps[code].as_mut().unwrap().bitmap(r, size, transform, &mut self.stamp_bytes);
             match bitmap {

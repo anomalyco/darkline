@@ -908,8 +908,13 @@ impl Renderer<'_> {
                 match paper {
                     Some(p) => {
                         for (i, dst) in out.iter_mut().enumerate() {
-                            let rest = 1.0 - cells.alpha[at(i)];
-                            *dst = [byte(r[at(i)] * 255.0 + p[0] * rest), byte(g[at(i)] * 255.0 + p[1] * rest), byte(b[at(i)] * 255.0 + p[2] * rest), 255];
+                            let a = cells.alpha[at(i)];
+                            if a == 0.0 {
+                                *dst = [0, 0, 0, 0];
+                            } else {
+                                let rest = 1.0 - a;
+                                *dst = [byte(r[at(i)] * 255.0 + p[0] * rest), byte(g[at(i)] * 255.0 + p[1] * rest), byte(b[at(i)] * 255.0 + p[2] * rest), 255];
+                            }
                         }
                     }
                     None => {
@@ -943,7 +948,7 @@ impl Renderer<'_> {
             }
         }
         self.global.guard.check_cancelled();
-        pixmap.set_may_have_transparency(paper.is_none());
+        pixmap.set_may_have_transparency(true);
         let blend = self.ctx.blend_mode();
         self.ctx.reset_mask();
         self.ctx.set_blend_mode(peniko::BlendMode::default());
