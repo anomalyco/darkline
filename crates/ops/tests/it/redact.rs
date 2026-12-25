@@ -23,6 +23,11 @@ fn doc() -> Vec<u8> {
     im.extend_from_slice(b"\nendstream");
     objs.push(im);
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec());
+    pdf(&objs)
+}
+
+/// The file of these objects, numbered from 1, the first its catalog.
+fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -69,6 +74,24 @@ fn a_second_redaction_keeps_the_first_ones_pixels() {
     assert_eq!(pixel(out, 175, 25), [255, 255, 255]);
 }
 
+/// Two pages with one resources dictionary, the first drawing an image whose name is written with
+/// an escape: redacting the second, which doesn't use it, once took it from the first.
+fn a_shared_resource_named_with_an_escape_stays() {
+    let stream = |s: &str| format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len()).into_bytes();
+    let mut d = open(&pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << /Im#201 7 0 R >> /Font << /F1 8 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        stream("q 200 0 0 200 0 0 cm /Im#201 Do Q"),
+        stream("BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+        b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\0\nendstream".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]));
+    d.apply(Op::Redact { areas: vec![(1, vec![[0.0, 20.0, 200.0, 60.0]])], images: vec![], fill: None, terms: vec![], remove_hidden: false }).unwrap();
+    assert_eq!(pixel(d.to_bytes(&SaveOptions::default()).unwrap(), 100, 100), [0, 0, 0], "the first page still draws its image");
+}
+
 fn images_are_found_on_pages_turned_since() {
     let mut d = open(&doc());
     d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
@@ -99,6 +122,7 @@ fn redaction_holds_on_edited_pages() {
     let cases: &[(&str, fn())] = &[
         ("a_second_redaction_keeps_the_first_ones_pixels", a_second_redaction_keeps_the_first_ones_pixels),
         ("images_are_found_on_pages_turned_since", images_are_found_on_pages_turned_since),
+        ("a_shared_resource_named_with_an_escape_stays", a_shared_resource_named_with_an_escape_stays),
         ("text_goes_on_a_page_turned_in_a_page_list", text_goes_on_a_page_turned_in_a_page_list),
     ];
     for (name, case) in cases {

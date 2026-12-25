@@ -516,61 +516,117 @@ fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added], 
     (out, gone)
 }
 
-/// Resource names page `page` no longer uses (`gone`): taken out of every resources dictionary in
-/// the page tree that maps them to the same thing, unless another page's content still names one,
-/// so what they held leaves the file. `contents` keeps the pages' content read so far.
-fn retire(d: &mut EditDoc, page: Ref, gone: &[Dropped], contents: &mut HashMap<Ref, Vec<u8>>) {
-    if gone.is_empty() {
-        return;
-    }
-    let pages: Vec<Ref> = (0..d.picks().len()).filter_map(|i| d.page(i).ok()).filter(|q| *q != page).collect();
-    let entry = |d: &EditDoc, res: Option<Obj>, cat: &[u8], name: &[u8]| -> Option<Obj> {
-        let res = d.resolve(&res?);
-        let cd = d.resolve(res.as_dict()?.get(cat)?);
-        cd.as_dict()?.get(name).cloned()
-    };
-    for (cat, name, val) in gone {
-        let used = pages.iter().any(|q| {
-            if entry(d, d.inherited(*q, b"Resources"), cat, name).as_ref() != Some(val) {
-                return false;
+/// A resource's category and name.
+type Named = (&'static [u8], Vec<u8>);
+
+/// What the rewritten pages dropped: the values each name had.
+type Retired = HashMap<Named, Vec<Obj>>;
+
+/// Resource names the rewritten pages no longer use (`gone`): taken out of every resources
+/// dictionary in the page tree that maps them to the same thing, unless a page's content still
+/// names one, so what they held leaves the file. Once, after every page is rewritten (those have
+/// dictionaries of their own by then), each shared dictionary read once: asked page by page and
+/// name by name, 100 pages sharing one dictionary took 10 s, and twice the pages 13 times as long.
+fn retire(d: &mut EditDoc, mut gone: Retired) {
+    // The names a dictionary maps to something dropped, by category.
+    let mapped = |d: &EditDoc, res: &Obj, gone: &Retired| -> Vec<Named> {
+        let res = d.resolve(res);
+        let Some(res) = res.as_dict() else { return Vec::new() };
+        let mut out = Vec::new();
+        for cat in PRUNED {
+            let Some(Obj::Dict(cd)) = res.get(cat).map(|c| d.resolve(c)) else { continue };
+            for (name, val) in cd.0 {
+                let key = (cat, name);
+                if gone.get(&key).is_some_and(|v| v.contains(&val)) {
+                    out.push(key);
+                }
             }
-            let c = contents.entry(*q).or_insert_with(|| page_content(d, *q));
-            names_in(c, name)
-        });
-        if used {
+        }
+        out
+    };
+    let mut shared: HashMap<Ref, Vec<Named>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..d.picks().len() {
+        if gone.is_empty() {
+            return;
+        }
+        let Ok(page) = d.page(i) else { continue };
+        if !seen.insert(page) {
             continue;
         }
-        // Every resources dictionary in the tree: the nodes' and the pages', direct or not.
-        let Some(root) = d.catalog().and_then(|c| c.get(b"Pages").and_then(|p| p.as_ref())) else { continue };
-        let mut stack = vec![root];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(n) = stack.pop() {
-            if !seen.insert(n) || seen.len() > 1_000_000 {
-                continue;
+        let Some(res) = d.inherited(page, b"Resources") else { continue };
+        let own;
+        let held = match &res {
+            Obj::Ref(r) => &*shared.entry(*r).or_insert_with(|| mapped(d, &res, &gone)),
+            _ => {
+                own = mapped(d, &res, &gone);
+                &own
             }
-            let Some(mut nd) = d.get_dict(n) else { continue };
-            if let Some(Obj::Array(kids)) = nd.get(b"Kids").map(|k| d.resolve(k)) {
-                stack.extend(kids.iter().filter_map(|k| k.as_ref()));
+        };
+        if held.is_empty() {
+            continue;
+        }
+        let named = names_written(&page_content(d, page));
+        let used: Vec<&Named> = held.iter().filter(|key| gone.contains_key(*key) && named.contains(&key.1)).collect();
+        if used.is_empty() {
+            continue;
+        }
+        // This page's value of each stays; another dictionary's under the same name may go.
+        let res = d.resolve(&res);
+        for key in used {
+            let val = res.as_dict().and_then(|r| r.get(key.0)).map(|c| d.resolve(c)).and_then(|c| c.as_dict().and_then(|c| c.get(&key.1).cloned()));
+            if let Some(vals) = gone.get_mut(key) {
+                vals.retain(|v| Some(v) != val.as_ref());
+                if vals.is_empty() {
+                    gone.remove(key);
+                }
             }
-            let Some(res_obj) = nd.get(b"Resources").cloned() else { continue };
-            let mut res = d.resolve(&res_obj).as_dict().cloned().unwrap_or_default();
+        }
+    }
+    // Every resources dictionary in the tree: the nodes' and the pages', direct or not.
+    let Some(root) = d.catalog().and_then(|c| c.get(b"Pages").and_then(|p| p.as_ref())) else { return };
+    let mut stack = vec![root];
+    let mut seen = std::collections::HashSet::new();
+    let mut done = std::collections::HashSet::new();
+    while let Some(n) = stack.pop() {
+        if !seen.insert(n) || seen.len() > 1_000_000 {
+            continue;
+        }
+        let Some(mut nd) = d.get_dict(n) else { continue };
+        if let Some(Obj::Array(kids)) = nd.get(b"Kids").map(|k| d.resolve(k)) {
+            stack.extend(kids.iter().filter_map(|k| k.as_ref()));
+        }
+        let Some(res_obj) = nd.get(b"Resources").cloned() else { continue };
+        if res_obj.as_ref().is_some_and(|r| !done.insert(r)) {
+            continue;
+        }
+        let mut res = d.resolve(&res_obj).as_dict().cloned().unwrap_or_default();
+        let mut changed = false;
+        for cat in PRUNED {
             let Some(cat_obj) = res.get(cat).cloned() else { continue };
-            let mut cd = d.resolve(&cat_obj).as_dict().cloned().unwrap_or_default();
-            if cd.get(name) != Some(val) {
+            if cat_obj.as_ref().is_some_and(|r| !done.insert(r)) {
                 continue;
             }
-            cd.remove(name);
+            let mut cd = d.resolve(&cat_obj).as_dict().cloned().unwrap_or_default();
+            let had = cd.0.len();
+            cd.0.retain(|(name, val)| !gone.get(&(cat, name.clone())).is_some_and(|v| v.contains(val)));
+            if cd.0.len() == had {
+                continue;
+            }
             match cat_obj {
                 Obj::Ref(r) => d.set(r, Obj::Dict(cd)),
                 _ => {
-                    res.set(*cat, Obj::Dict(cd));
-                    match res_obj {
-                        Obj::Ref(r) => d.set(r, Obj::Dict(res)),
-                        _ => {
-                            nd.set("Resources", Obj::Dict(res));
-                            d.set(n, Obj::Dict(nd));
-                        }
-                    }
+                    res.set(cat, Obj::Dict(cd));
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            match res_obj {
+                Obj::Ref(r) => d.set(r, Obj::Dict(res)),
+                _ => {
+                    nd.set("Resources", Obj::Dict(res));
+                    d.set(n, Obj::Dict(nd));
                 }
             }
         }
@@ -594,12 +650,30 @@ fn page_content(d: &EditDoc, page: Ref) -> Vec<u8> {
     out
 }
 
-/// Whether content bytes `c` name `/name` (as a whole name).
-fn names_in(c: &[u8], name: &[u8]) -> bool {
-    let delim = |b: u8| b.is_ascii_whitespace() || b"/[]()<>{}%".contains(&b);
-    let mut pat = vec![b'/'];
-    pat.extend_from_slice(name);
-    c.windows(pat.len()).enumerate().any(|(i, w)| w == pat.as_slice() && c.get(i + pat.len()).is_none_or(|b| delim(*b)))
+/// The names content bytes write (`/name`), as dictionaries hold them: `#20` read as a space.
+fn names_written(content: &[u8]) -> std::collections::HashSet<Vec<u8>> {
+    let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16)).map(|v| v as u8);
+    let mut out = std::collections::HashSet::new();
+    for (i, _) in content.iter().enumerate().filter(|(_, b)| **b == b'/') {
+        let raw = &content[i + 1..];
+        let raw = &raw[..raw.iter().position(|b| matches!(b, 0 | b' ' | b'\t' | b'\n' | b'\r' | 0x0c) || b"/[]()<>{}%".contains(b)).unwrap_or(raw.len())];
+        let mut name = Vec::with_capacity(raw.len());
+        let mut k = 0;
+        while k < raw.len() {
+            match (raw[k], hex(raw.get(k + 1)), hex(raw.get(k + 2))) {
+                (b'#', Some(a), Some(b)) => {
+                    name.push(a << 4 | b);
+                    k += 3;
+                }
+                (c, ..) => {
+                    name.push(c);
+                    k += 1;
+                }
+            }
+        }
+        out.insert(name);
+    }
+    out
 }
 
 /// Rewrite one content stream. Returns the new operations and form copies to register in its
@@ -1582,7 +1656,7 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
     // the same video must not survive on the other page.
     let mut removed: std::collections::HashSet<Ref> = std::collections::HashSet::new();
     let mut lost: HashMap<Ref, Vec<i64>> = HashMap::new();
-    let mut contents: HashMap<Ref, Vec<u8>> = HashMap::new();
+    let mut retired = Retired::new();
     for (p, rects) in areas {
         if rects.is_empty() {
             continue;
@@ -1663,7 +1737,12 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
             let (own, gone) = prune_resources(d, &res, &ops, &added, &appearance);
             pd.set("Resources", Obj::Dict(own));
             d.set(pid, Obj::Dict(pd.clone()));
-            retire(d, pid, &gone, &mut contents);
+            for (cat, name, val) in gone {
+                let vals = retired.entry((cat, name)).or_default();
+                if !vals.contains(&val) {
+                    vals.push(val);
+                }
+            }
         }
         if let Some([r, gg, b]) = fill {
             let mut s = format!("q {} {} {} rg\n", fmt(r), fmt(gg), fmt(b));
@@ -1677,6 +1756,7 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
         pd.remove(b"Thumb");
         d.set(pid, Obj::Dict(pd));
     }
+    retire(d, retired);
     // The removed annotations, their popups and their replies, out of every page (one object
     // can be listed on two pages), then the actions that pointed at them.
     if !removed.is_empty() {
