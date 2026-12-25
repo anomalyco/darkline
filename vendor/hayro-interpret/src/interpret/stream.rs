@@ -110,6 +110,8 @@ pub struct ContentStream {
     fill_color: Option<[u8; 4]>,
     /// Remaining visible-text probe skips before trying the parallel text reader again.
     visible_text_cooldown: u8,
+    /// Open marked-content sequences within this content stream.
+    mc_depth: usize,
 }
 
 struct Letter {
@@ -149,6 +151,10 @@ impl ContentStream {
             RunEnd::Abort => false,
             RunEnd::Done(consumed) => {
                 if last {
+                    while self.mc_depth > 0 {
+                        self.mc_depth -= 1;
+                        device.abort_marked_content();
+                    }
                     return !self.stroking && device.supported();
                 }
                 if consumed == 0 && buf.len() >= hayro_syntax::content::stream::BLOCK_SIZE {
@@ -552,7 +558,7 @@ impl ContentStream {
                         self.fill_color = None;
                         self.visible_text_cooldown = 0;
                     }
-                    dispatch(op, resources, ctx, device, &mut fonts);
+                    dispatch(op, resources, ctx, device, &mut fonts, &mut self.mc_depth);
                     self.stroking = false;
                     if device.supported() && ctx.ocg_state.is_visible() {
                         if point {
@@ -582,7 +588,7 @@ impl ContentStream {
                     if !keeps_fill_color(&op) {
                         self.fill_color = None;
                     }
-                    dispatch(op, resources, ctx, device, &mut fonts);
+                    dispatch(op, resources, ctx, device, &mut fonts, &mut self.mc_depth);
                     if let Some(dict) = &ctx.text_state().font_dict
                         && matches!(
                             dict.get::<Name<'_>>(b"Subtype").as_deref(),
@@ -635,7 +641,7 @@ impl ContentStream {
                 self.fill_color = None;
                 self.visible_text_cooldown = 0;
             }
-            dispatch(op, resources, ctx, device, &mut fonts);
+            dispatch(op, resources, ctx, device, &mut fonts, &mut self.mc_depth);
             if is_fill {
                 self.in_fill_run = true;
             }

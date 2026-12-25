@@ -29,9 +29,9 @@ use std::time::Duration;
 /// Default byte budget for one document's index.
 pub const DEFAULT_BUDGET: usize = 128 << 20;
 
-/// Bytes counted per indexed page beyond its text: the shared pointer, the struct and two heap
+/// Bytes counted per indexed page beyond its text: the shared pointer, the struct and three heap
 /// blocks' allocator headers.
-const PAGE_OVERHEAD: usize = 96;
+const PAGE_OVERHEAD: usize = 112;
 
 /// Earlier queries remembered for narrowing.
 const MEMOS: usize = 8;

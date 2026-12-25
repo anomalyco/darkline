@@ -459,11 +459,12 @@ pub fn interpret<'a>(
     let num_states = context.num_states();
     let ocg_scope = context.ocg_state.push_scope();
     let mut font_cache = FontResolutionCache::new();
+    let mut mc_depth: usize = 0;
 
     context.save_state();
 
     while let Some(op) = ops.next() {
-        dispatch(op, resources, context, device, &mut font_cache);
+        dispatch(op, resources, context, device, &mut font_cache, &mut mc_depth);
     }
 
     // A path object, including a pending `W` or `W*`, can't continue beyond the content
@@ -476,6 +477,10 @@ pub fn interpret<'a>(
     }
 
     // Whatever this stream left open, including an unclosed `BDC`, ends here.
+    while mc_depth > 0 {
+        mc_depth -= 1;
+        device.abort_marked_content();
+    }
     context.ocg_state.pop_scope(ocg_scope);
 }
 
@@ -485,6 +490,7 @@ fn dispatch<'a, 'b>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
     font_cache: &mut FontResolutionCache<'a, 'b>,
+    mc_depth: &mut usize,
 ) {
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
@@ -756,16 +762,21 @@ fn dispatch<'a, 'b>(
                     None => context.ocg_state.begin_marked_content(),
                 }
 
+                *mc_depth += 1;
                 device.begin_marked_content(bdc.0, properties.as_ref());
             }
             TypedInstruction::MarkedContentPointWithProperties(_) => {}
             TypedInstruction::EndMarkedContent(_) => {
                 context.ocg_state.end_marked_content();
-                device.end_marked_content();
+                if *mc_depth > 0 {
+                    *mc_depth -= 1;
+                    device.end_marked_content();
+                }
             }
             TypedInstruction::MarkedContentPoint(_) => {}
             TypedInstruction::BeginMarkedContent(bmc) => {
                 context.ocg_state.begin_marked_content();
+                *mc_depth += 1;
                 device.begin_marked_content(bmc.0, None);
             }
             TypedInstruction::BeginText(_) => {

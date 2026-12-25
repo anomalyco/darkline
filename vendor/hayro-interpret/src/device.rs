@@ -84,6 +84,9 @@ pub trait Device<'a> {
     fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
     /// Called at the end of a marked content sequence (EMC).
     fn end_marked_content(&mut self) {}
+    /// Called once for each unclosed marked content sequence when its content stream ends,
+    /// so devices unwind their marked-content stack without closing it as an EMC.
+    fn abort_marked_content(&mut self) {}
 }
 
 /// A device that discards all drawing operations.

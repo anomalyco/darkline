@@ -367,3 +367,300 @@ fn an_embedded_font_with_non_monotonic_loca_offsets_renders_its_glyphs() {
     assert!(inked(&drawn));
     assert!(drawn.data == faithful.data, "non-monotonic loca changed the rendered glyph");
 }
+
+/// A ToUnicode CMap supporting multi-codepoint `bfchar` entries (such as shaped clusters).
+fn to_unicode_strings(entries: &[(u16, &str)]) -> Vec<u8> {
+    let mut chars = String::new();
+    for &(code, text) in entries {
+        let hex: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+        writeln!(chars, "<{code:04X}> <{hex}>").unwrap();
+    }
+    let body = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /ActualText-Test def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n{} beginbfchar\n{chars}endbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end",
+        entries.len()
+    );
+    stream("", body.as_bytes())
+}
+
+/// TrueType font with per-glyph advance widths (in 1000-unit em space), so tests can construct
+/// zero-advance combining mark glyphs alongside positive-advance base glyphs.
+fn truetype_widths(advances: &[u16]) -> Vec<u8> {
+    let n = advances.len() as u32;
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
+    let mut head = Vec::new();
+    fields(&mut head, &[0x10000, 0x10000, 0, 0x5F0F_3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0], &[4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"head", head));
+    let mut hhea = Vec::new();
+    fields(&mut hhea, &[0x10000, 880, 0xFF88, 0, 1000, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, n], &[4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"hhea", hhea));
+    let mut maxp = Vec::new();
+    fields(&mut maxp, &[0x10000, n], &[4, 2]);
+    maxp.resize(32, 0);
+    tables.push((b"maxp", maxp));
+    let hmtx: Vec<u8> = advances.iter().flat_map(|&w| [w.to_be_bytes()[0], w.to_be_bytes()[1], 0, 0]).collect();
+    tables.push((b"hmtx", hmtx));
+    tables.push((b"loca", vec![0; (advances.len() + 1) * 2]));
+    tables.push((b"glyf", Vec::new()));
+    tables.sort_by_key(|t| *t.0);
+    let mut out = Vec::new();
+    fields(&mut out, &[0x10000, tables.len() as u32, 0, 0, 0], &[4, 2, 2, 2, 2]);
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend_from_slice(*tag);
+        fields(&mut out, &[0, offset as u32, data.len() as u32], &[4, 4, 4]);
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+/// Like `page`, with extra `/Resources` entries (e.g. `/Properties << /P1 ... >>`).
+fn page_with_resources(resources_extra: &str, content: &str, objs: Vec<Vec<u8>>) -> Vec<u8> {
+    let at = 4 + objs.len();
+    let mut all = vec![
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 4 0 R >> {resources_extra} >> /Contents {at} 0 R >>"
+        )),
+    ];
+    all.extend(objs);
+    all.push(stream("", content.as_bytes()));
+    pdf(&all)
+}
+
+/// Embedded CIDFontType2 with explicit PDF `/W` advance widths (so zero-advance combining marks
+/// have true 0 advance in PDF glyph space rather than `/DW 1000`).
+fn embedded_with_widths(advances: &[u16], to_unicode: Vec<u8>) -> Vec<Vec<u8>> {
+    let font = truetype_widths(advances);
+    let w_list: String = advances.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" ");
+    vec![
+        obj("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Shaped /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 8 0 R >>"),
+        obj(&format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Shaped /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [0 [{w_list}]] /FontDescriptor 6 0 R >>"
+        )),
+        obj("<< /Type /FontDescriptor /FontName /ABCDEF+Shaped /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>"),
+        stream(&format!("/Length1 {}", font.len()), &font),
+        to_unicode,
+    ]
+}
+
+#[test]
+fn actual_text_reads_devanagari_clusters_and_joint_highlight_boxes() {
+    // #783: Typst reuses glyph 1 (ToUnicode "दा") inside "दी" (<0001><0003>), and macOS draws
+    // left-side matra "ि" (<0004>) visually before "ह" (<0005>) inside "हि".
+    // Glyph 2 has no ToUnicode (matching Typst where `\001` maps to "दा" and `\002` is unmapped),
+    // verifying `drawn == actual` still coalesces to include glyph 2's advance width without a gap.
+    let map = to_unicode_strings(&[(1, "दा"), (3, "ी"), (4, "ि"), (5, "ह")]);
+    let content = "\
+BT /F1 16 Tf 1 0 0 1 20 100 Tm \
+/Span << /MCID 0 >> BDC \
+/Span << /ActualText <FEFF0926093E> >> BDC <00010002> Tj EMC \
+/Span << /ActualText <FEFF09260940> >> BDC <00010003> Tj EMC \
+EMC \
+1 0 0 1 60 100 Tm \
+/Span << /ActualText <FEFF0939093F> >> BDC <00040005> Tj EMC \
+ET";
+    let tp = text_page(page(content, embedded_with_widths(&[500, 600, 300, 300, 300, 600], map)));
+    assert_eq!(tp.text().trim(), "दादी हि");
+    let hits = tp.find("दादी", reader_core::SearchOptions::default());
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rects.len(), 1);
+    // "दा" (600+300) + "दी" (600+300) = 1800 units at 16pt = 28.8pt joint width (not 1 glyph).
+    let w = hits[0].rects[0].width();
+    assert!(w > 24.0 && w < 32.0, "expected joint highlight width ~28.8pt, got {w}");
+    assert_eq!(tp.find("हि", reader_core::SearchOptions::default()).len(), 1);
+}
+
+#[test]
+fn actual_text_reads_vowelled_arabic_dedups_zero_advance_mark_and_keeps_bidi_order() {
+    // #783: Typst draws Arabic shadda (glyph 1, advance 0, ToUnicode "نّ") inside its own
+    // /ActualText "دّ" right beside base DAL (glyph 2, positive advance, ToUnicode "دّ").
+    let map = to_unicode_strings(&[(1, "نّ"), (2, "دّ"), (3, "ج"), (4, "ت"), (5, "ي")]);
+    // Visual left-to-right: ي (x=20), ت (x=28), zero-adv mark دّ (x=36), base دّ (x=36), ج (x=44).
+    let content = "\
+BT /F1 16 Tf \
+1 0 0 1 20 100 Tm <0005> Tj \
+1 0 0 1 28 100 Tm <0004> Tj \
+/Span << /ActualText <FEFF062F0651> >> BDC 1 0 0 1 36 101 Tm <0001> Tj EMC \
+1 0 0 1 36 100 Tm <0002> Tj \
+1 0 0 1 44 100 Tm <0003> Tj \
+ET";
+    let tp = text_page(page(content, embedded_with_widths(&[500, 0, 500, 500, 500, 500], map)));
+    assert_eq!(tp.text().trim(), "جدّتي");
+    assert_eq!(tp.find("جدّتي", reader_core::SearchOptions::default()).len(), 1);
+}
+
+#[test]
+fn actual_text_supports_named_properties_utf16le_utf8_bom_and_pdfdoc_encoding() {
+    // Named /Properties indirect resource (/Span /P1 BDC -> 9 0 R), UTF-16LE BOM, UTF-8 BOM
+    // (PDF 2.0), and PDFDocEncoding over an unmapped ligature glyph.
+    let map = to_unicode_strings(&[(1, "ि"), (2, "ह"), (3, "ि"), (4, "क")]);
+    let mut objs = embedded_with_widths(&[500, 300, 600, 300, 600, 600, 600], map);
+    objs.push(obj("<< /ActualText <FEFF0939093F> >>")); // object 9 (indirect /P1)
+    let content = "\
+BT /F1 16 Tf \
+1 0 0 1 20 100 Tm /Span /P1 BDC <00010002> Tj EMC \
+1 0 0 1 50 100 Tm /Span << /ActualText <EFBBBFE0A495E0A4BF> >> BDC <00030004> Tj EMC \
+1 0 0 1 80 100 Tm /Span << /ActualText <FFFE26094009> >> BDC <0006> Tj EMC \
+1 0 0 1 110 100 Tm /Span << /ActualText (fi) >> BDC <0005> Tj EMC \
+ET";
+    let bytes = page_with_resources("/Properties << /P1 9 0 R >>", content, objs);
+    let tp = text_page(bytes);
+    assert_eq!(tp.text().trim(), "हि कि दी fi");
+}
+
+#[test]
+fn actual_text_preserves_soft_hyphen_and_blocks_spoofing_and_malformed_bdc() {
+    let helv = vec![obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")];
+    // Soft hyphen U+00AD over drawn '-' joins even before uppercase "Spec" in search.
+    let soft_pdf = page(
+        "BT /F1 12 Tf 20 120 Td (PDF) Tj /Span << /ActualText <FEFF00AD> >> BDC (-) Tj EMC ET \
+         BT /F1 12 Tf 20 100 Td (Spec) Tj ET",
+        helv.clone(),
+    );
+    let tp_soft = text_page(soft_pdf);
+    assert!(tp_soft.text().contains('\u{00AD}'), "expected soft hyphen in {:?}", tp_soft.text());
+    assert_eq!(tp_soft.find("PDFSpec", reader_core::SearchOptions::default()).len(), 1);
+
+    // Spoofed Latin / whitespace / punctuation / case / combining mark / invisible Cf / ZWNJ over
+    // `@` / LaTeX formula / empty / tab / soft-hyphen over real letters must NOT hide drawn text.
+    let spoof_pdf = page(
+        "BT /F1 12 Tf 20 175 Td \
+         /Span << /ActualText (Hello) >> BDC (Confidential) Tj EMC \
+         ( ) Tj \
+         /Span << /ActualText (S E C R E T) >> BDC (SECRET) Tj EMC \
+         ( ) Tj \
+         /Span << /ActualText (S.E.C.R.E.T) >> BDC (SECRET) Tj EMC \
+         0 -18 Td \
+         /Span << /ActualText (secret) >> BDC (SECRET) Tj EMC \
+         ( ) Tj \
+         /Span << /ActualText <FEFF0053030100450043005200450054> >> BDC (SECRET) Tj EMC \
+         ( ) Tj \
+         /Span << /ActualText <FEFF0053206200450043005200450054> >> BDC (SECRET) Tj EMC \
+         0 -18 Td \
+         /Span << /ActualText <FEFF06270644> >> BDC (Hidden) Tj EMC \
+         ( ) Tj \
+         (a) Tj /Span << /ActualText <FEFF200C> >> BDC (@) Tj EMC (b.com) Tj \
+         ( ) Tj \
+         /Span << /ActualText ($\\\\alpha^2$) >> BDC (x2) Tj EMC \
+         ( ) Tj \
+         /Span << /ActualText ($x^2$) >> BDC (x2) Tj EMC \
+         0 -18 Td \
+         /Span << /ActualText () >> BDC (Open) Tj EMC \
+         /Span << /ActualText <FEFF0009> >> BDC ( ) Tj EMC \
+         /Span << /ActualText <FEFF00AD> >> BDC (Keep) Tj EMC \
+         ET",
+        helv.clone(),
+    );
+    let tp_spoof = text_page(spoof_pdf);
+    let text = tp_spoof.text();
+    for expected in ["Confidential", "Hidden", "a@b.com", "x2", "Open Keep"] {
+        assert!(text.contains(expected), "missing {expected:?} in {text:?}");
+    }
+    assert_eq!(
+        tp_spoof.find("SECRET", reader_core::SearchOptions { case_sensitive: true, ..Default::default() }).len(),
+        5,
+        "all 5 spoofed SECRET spans must remain searchable: {text:?}"
+    );
+    assert!(!text.contains("Hello") && !text.contains("alpha") && !text.contains('$'), "spoofed ActualText leaked into {text:?}");
+
+    // Unmapped glyph + mapped word subsequence bypass (`\0SECRET` -> `SxExCxRxExT`) must be blocked.
+    let unmapped_spoof = page(
+        "BT /F1 12 Tf 20 100 Td /Span << /ActualText (SxExCxRxExT) >> BDC <0006000100020003000400020005> Tj EMC ET",
+        embedded_with_widths(
+            &[500, 500, 500, 500, 500, 500, 0],
+            to_unicode_strings(&[(1, "S"), (2, "E"), (3, "C"), (4, "R"), (5, "T")]),
+        ),
+    );
+    let tp_unm = text_page(unmapped_spoof);
+    assert_eq!(tp_unm.text().trim(), "SECRET");
+
+    // Malformed unbalanced EMC, empty-glyph BDC, multi-line BDC over unmapped glyphs (must NOT
+    // coalesce across lines even though `should_use_actual` accepts unmapped glyphs), and unclosed
+    // BDC over unmapped glyph at EOF (must NOT resolve without EMC).
+    let malformed = page(
+        "EMC /Span << /ActualText (ghost) >> BDC EMC \
+         /Span << /ActualText (MergedLines) >> BDC \
+         BT /F1 12 Tf 20 140 Td <0001> Tj ET \
+         BT /F1 12 Tf 20 100 Td <0001> Tj ET \
+         EMC \
+         /Span << /ActualText (Unclosed) >> BDC BT /F1 12 Tf 20 60 Td <0001> Tj ET",
+        embedded_with_widths(&[500, 500], to_unicode_strings(&[])),
+    );
+    let tp_mal = text_page(malformed);
+    let mal_text = tp_mal.text();
+    assert!(!mal_text.contains("ghost") && !mal_text.contains("MergedLines") && !mal_text.contains("Unclosed"), "malformed BDC leaked: {mal_text:?}");
+}
+
+#[test]
+fn actual_text_handles_zero_advance_words_bidi_mixed_form_scoping_and_styled_cover() {
+    // 1. All-caps word with doubled letters over zero-advance unmapped glyph (must NOT drop 'O'
+    //    into "BOK") and distinct consecutive clusters in a zero-advance font ("दादा").
+    let map = to_unicode_strings(&[(2, "दा")]);
+    let zero_pdf = page(
+        "BT /F1 16 Tf \
+         1 0 0 1 20 140 Tm /Span << /ActualText (BOOK) >> BDC <0001> Tj EMC \
+         1 0 0 1 20 100 Tm /Span << /ActualText <FEFF0926093E> >> BDC <0002> Tj EMC \
+         1 0 0 1 28 100 Tm /Span << /ActualText <FEFF0926093E> >> BDC <0002> Tj EMC \
+         ET",
+        embedded_with_widths(&[500, 0, 0], map),
+    );
+    let tp_zero = text_page(zero_pdf);
+    assert!(tp_zero.text().contains("BOOK"), "doubled letter lost: {:?}", tp_zero.text());
+    assert!(tp_zero.text().contains("दादा"), "zero-advance repeated cluster lost: {:?}", tp_zero.text());
+
+    // 2. Multi-character BiDi `/ActualText`: leading punctuation "(مصر)", mixed RTL+LTR "حرف AB",
+    //    mixed RTL+digits "عدد 123", and mixed LTR+RTL "Hello مرحبا".
+    let utf16_hex = |s: &str| {
+        let mut h = String::from("FEFF");
+        for u in s.encode_utf16() {
+            write!(h, "{u:04X}").unwrap();
+        }
+        h
+    };
+    let bidi_content = format!(
+        "BT /F1 12 Tf \
+         1 0 0 1 20 160 Tm /Span << /ActualText <{}> >> BDC <0001> Tj EMC \
+         1 0 0 1 20 130 Tm /Span << /ActualText <{}> >> BDC <0001> Tj EMC \
+         1 0 0 1 20 100 Tm /Span << /ActualText <{}> >> BDC <0001> Tj EMC \
+         1 0 0 1 20 70 Tm /Span << /ActualText <{}> >> BDC <0001> Tj EMC \
+         ET",
+        utf16_hex("(مصر)"),
+        utf16_hex("حرف AB"),
+        utf16_hex("عدد 123"),
+        utf16_hex("Hello مرحبا"),
+    );
+    let tp_bidi = text_page(page(&bidi_content, embedded_with_widths(&[500, 3000], to_unicode_strings(&[]))));
+    let bidi_text = tp_bidi.text();
+    let lines: Vec<&str> = bidi_text.lines().map(str::trim).collect();
+    assert_eq!(lines, vec!["(مصر)", "حرف AB", "عدد 123", "Hello مرحبا"]);
+
+    // 3. Form XObject scoping: stray EMC inside Form XObject must NOT close enclosing page
+    //    `/ActualText`, and unclosed BDC inside Form XObject must NOT leak into caller.
+    let map_form = to_unicode_strings(&[(1, "ि"), (2, "ह")]);
+    let mut objs = embedded_with_widths(&[500, 300, 600], map_form);
+    // obj 9: Form XObject with stray EMC and unclosed BDC
+    objs.push(stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 200 200]",
+        b"EMC /Span << /ActualText (Leaked) >> BDC",
+    ));
+    let form_content = "\
+/Span << /ActualText <FEFF0939093F> >> BDC \
+/Fm1 Do \
+BT /F1 16 Tf 1 0 0 1 20 120 Tm <00010002> Tj ET \
+EMC \
+q 0 0 0 rg 15 100 40 50 re f Q";
+    let form_bytes = page_with_resources("/XObject << /Fm1 9 0 R >>", form_content, objs);
+    let doc = Document::from_bytes(form_bytes, None).unwrap();
+    // Exercise both `text_page` and `styled_page` (including `remove_cell`/`add_cell` + opaque fill cover).
+    let tp_form = doc.text_page(0).unwrap();
+    assert_eq!(tp_form.text().trim(), "हि");
+    let (tp_styled, content_styled) = doc.styled_page(0).unwrap();
+    assert_eq!(tp_styled.text().trim(), "हि");
+    assert_eq!(content_styled.glyphs.len(), 1);
+    assert!(content_styled.glyphs[0].covered, "opaque fill after ActualText EMC must cover coalesced glyph");
+}
