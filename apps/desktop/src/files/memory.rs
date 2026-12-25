@@ -93,7 +93,18 @@ pub fn bytes(path: &Path) -> Result<Bytes> {
     Ok(Bytes::Owned(get(path)?.as_ref().clone()))
 }
 
-pub(crate) use read as tab_bytes;
+pub(crate) fn open_tab(path: &Path, password: Option<&str>) -> Result<Document> {
+    let bytes = read(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
+    Document::from_bytes(bytes, password)
+}
+
+pub(crate) fn open_tab_complete(path: &Path, password: Option<&str>) -> Result<Document> {
+    let bytes = read(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
+    if !bytes.trim_ascii_end().ends_with(b"%%EOF") {
+        return Err(Error::new(ErrorKind::InvalidPdf, "missing %%EOF trailer"));
+    }
+    Document::from_bytes(bytes, password)
+}
 
 pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
     Document::from_bytes(get(path)?.as_ref().clone(), password)

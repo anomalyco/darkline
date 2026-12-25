@@ -1354,7 +1354,8 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
         ed.mark_saved(mode == "rewrite", file_stamp(&path));
         #[cfg(feature = "fs")]
         {
-            // Capture it as an owned snapshot now, never by mapping or re-reading a potentially replaced path.
+            // Capture the saved revision now through open_tab (copied when small, mapped when large),
+            // never re-reading the path later after another process may have replaced it.
             ed.saved_pdf = Some(crate::files::open_tab(&path, document::password(&path).as_deref()));
             forms::refresh_targets(ed, &path, &mut tab.edit.fields);
         }

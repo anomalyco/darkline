@@ -346,3 +346,46 @@ fn sync_falls_back_on_unsupported_fullfsync_and_propagates_io_errors() {
         );
     }
 }
+
+/// Saving in place over a file larger than `MAP_ABOVE` while an open `Document` and `EditDoc`
+/// still hold read-only memory mappings of it must succeed (on Unix via `rename`, on Windows via
+/// POSIX rename semantics fallback when `ReplaceFileW`/`MoveFileExW` reject the mapped target).
+#[test]
+fn saving_over_an_open_mapped_pdf_succeeds() {
+    let d = scratch("save-over-mapped");
+    let path = d.join("large.pdf");
+    let payload = vec![b' '; reader_core::document::MAP_ABOVE as usize + 4096];
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+        stream("", &payload),
+    ]);
+    std::fs::write(&path, &bytes).unwrap();
+    let live_doc = reader_core::Document::open(&path).unwrap();
+    let mut ed = edit::open_engine(live_doc.engine_file().unwrap(), None, Some(&path)).unwrap();
+    ed.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    ed.save(&path, true, &SaveOptions::default()).expect("save over actively mapped file");
+
+    // Existing open mapping remains valid and renderable after atomic replace.
+    let cancel = reader_core::CancelToken::new();
+    let bmp = live_doc.render(&reader_core::RenderRequest::page(0, 1.0), &cancel).expect("live mapped doc remains renderable");
+    assert!(bmp.width > 0 && bmp.height > 0);
+    let reopened = reader_core::Document::open(&path).unwrap();
+    let sz = reopened.page_size(0).unwrap();
+    assert!(sz.w > sz.h, "saved rotation should persist on disk (got {sz:?})");
+    // A second consecutive save over the same path also succeeds while both mappings are live.
+    let m = std::fs::metadata(&path).unwrap();
+    let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+    let opts = SaveOptions { saved_file: Some((m.len(), at)), ..Default::default() };
+    ed.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    ed.save(&path, true, &opts).expect("second consecutive save over actively mapped file");
+    let reopened2 = reader_core::Document::open(&path).unwrap();
+    let sz2 = reopened2.page_size(0).unwrap();
+    assert!(sz2.h > sz2.w, "second rotation should persist on disk (got {sz2:?})");
+    drop(reopened2);
+    drop(ed);
+    drop(live_doc);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&d);
+}

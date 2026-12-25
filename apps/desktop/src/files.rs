@@ -1,18 +1,13 @@
 //! Where documents come from and go to.
 //!
-//! With the `fs` feature, files on disk by their paths, as ever: read into snapshots for tabs,
-//! saved beside the target and renamed over it, chosen in the system's dialogs (`disk`). Without
-//! it (the browser), files arrive as handles from the browser's file picker or a drop and are held
-//! in memory under a name that stands in for their path; a save goes back through the browser's
-//! save picker, or as a download (`memory`). The rest of the app goes through these and doesn't
-//! know which.
+//! With the `fs` feature, files on disk by their paths, as ever: copied into snapshots for small
+//! tabs and memory-mapped when large, saved beside the target and renamed over it, chosen in the
+//! system's dialogs (`disk`). Without it (the browser), files arrive as handles from the browser's
+//! file picker or a drop and are held in memory under a name that stands in for their path; a save
+//! goes back through the browser's save picker, or as a download (`memory`). The rest of the app
+//! goes through these and doesn't know which.
 
 use std::path::Path;
-
-pub(crate) fn open_tab(path: &Path, password: Option<&str>) -> reader_core::Result<reader_core::Document> {
-    let bytes = tab_bytes(path).map_err(|e| reader_core::Error::new(reader_core::ErrorKind::Io, format!("{}: {e}", path.display())))?;
-    reader_core::Document::from_bytes(bytes, password)
-}
 
 /// Number of leading bytes inspected for the `%PDF-` header (per ISO 32000-1, the header may
 /// appear anywhere within the first 1024 bytes of a PDF file).
@@ -252,6 +247,143 @@ mod tests {
         assert!(bad_tab.doc.is_none());
         assert_eq!(bad_tab.failure, Some(crate::chrome::Failure::NotPdf));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "fs")]
+    fn pdf_with_unused_stream(pages: usize, stream_len: usize, marker: &[u8]) -> (Vec<u8>, usize) {
+        let mut out = Vec::with_capacity(stream_len + 1024);
+        out.extend_from_slice(b"%PDF-1.7\n");
+        let mut offs = Vec::new();
+        offs.push(out.len());
+        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offs.push(out.len());
+        let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 3)).collect();
+        out.extend_from_slice(format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {pages} >>\nendobj\n").as_bytes());
+        for i in 0..pages {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> >>\nendobj\n", i + 3).as_bytes());
+        }
+        let stream_obj = pages + 3;
+        offs.push(out.len());
+        out.extend_from_slice(format!("{stream_obj} 0 obj\n<< /Length {stream_len} >>\nstream\n").as_bytes());
+        let marker_offset = out.len();
+        out.extend_from_slice(marker);
+        out.resize(marker_offset + stream_len, b' ');
+        out.extend_from_slice(b"\nendstream\nendobj\n");
+        let xref = out.len();
+        let total = offs.len() + 1;
+        out.extend_from_slice(format!("xref\n0 {total}\n0000000000 65535 f \n").as_bytes());
+        for off in offs {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {total} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        (out, marker_offset)
+    }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn tab_open_copies_small_maps_large_and_preserves_reload_and_save() {
+        use std::io::Write;
+
+        const { assert!(TAB_COPY_MAX > reader_core::document::MAP_ABOVE); }
+
+        let dir = std::env::temp_dir().join(format!("reader-tab-mem-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Small file (<= TAB_COPY_MAX): copied into owned memory, survives in-place truncation
+        //    and overwrite without fault (#576).
+        let small = dir.join("small.pdf");
+        let (small_bytes, small_marker_off) = pdf_with_unused_stream(1, 1024, b"MARKER_OLD");
+        std::fs::write(&small, &small_bytes).unwrap();
+        let small_doc = open_tab(&small, None).expect("open small tab");
+        let small_complete = open_tab_complete(&small, None).expect("open small complete");
+        assert_eq!(small_doc.page_count(), 1);
+        assert_eq!(small_complete.page_count(), 1);
+        std::fs::OpenOptions::new().write(true).open(&small).unwrap().set_len(0).unwrap();
+        std::fs::write(&small, b"not a pdf anymore").unwrap();
+        let cancel = reader_core::CancelToken::new();
+        let bmp = small_doc.render(&reader_core::RenderRequest::page(0, 1.0), &cancel).expect("small copied doc still renders after truncation");
+        assert!(bmp.width > 0 && bmp.height > 0);
+        assert_eq!(&small_doc.engine_file().unwrap().data().as_ref()[small_marker_off..small_marker_off + 10], b"MARKER_OLD");
+
+        // 2. Large file (> copy_max, using MAP_ABOVE as copy_max with a ~4.1 MiB PDF so the test
+        //    stays fast while exercising the real Document::open_file mmap path):
+        let big = dir.join("big.pdf");
+        let stream_len = reader_core::document::MAP_ABOVE as usize + 4096;
+        let (big_bytes, big_marker_off) = pdf_with_unused_stream(1, stream_len, b"MARKER_OLD");
+        std::fs::write(&big, &big_bytes).unwrap();
+        let copy_max = reader_core::document::MAP_ABOVE;
+
+        let big_doc = open_tab_with_limit(&big, None, false, copy_max).expect("open large mapped tab");
+        assert_eq!(big_doc.page_count(), 1);
+
+        // On Unix, page-cache coherence proves the large document is backed by an mmap rather than
+        // a private Vec<u8> copy (same-length write in the unused stream, no truncation).
+        #[cfg(unix)]
+        {
+            use std::io::{Seek, SeekFrom};
+            let mut f = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+            f.seek(SeekFrom::Start(big_marker_off as u64)).unwrap();
+            f.write_all(b"MARKER_NEW").unwrap();
+            drop(f);
+            assert_eq!(
+                &big_doc.engine_file().unwrap().data().as_ref()[big_marker_off..big_marker_off + 10],
+                b"MARKER_NEW",
+                "large tab document must be memory-mapped, not copied into a Vec<u8>"
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = big_marker_off;
+
+        // 3. Symlink safety: open_nofollow rejects a symlink even on the large mapped path.
+        #[cfg(unix)]
+        {
+            let link = dir.join("big-link.pdf");
+            std::os::unix::fs::symlink(&big, &link).unwrap();
+            let err = open_tab_with_limit(&link, None, false, copy_max).expect_err("open_nofollow must reject symlink");
+            assert_eq!(err.kind, reader_core::ErrorKind::Io);
+        }
+
+        // 4. require_eof on the large mapped path rejects a missing %%EOF trailer as InvalidPdf,
+        //    and accepts a complete large file.
+        let incomplete = dir.join("big-incomplete.pdf");
+        std::fs::write(&incomplete, &big_bytes[..big_bytes.len() - 8]).unwrap();
+        let err = open_tab_with_limit(&incomplete, None, true, copy_max).expect_err("incomplete large file must be rejected");
+        assert_eq!(err.kind, reader_core::ErrorKind::InvalidPdf);
+        let complete = open_tab_with_limit(&big, None, true, copy_max).expect("complete large file opens");
+        assert_eq!(complete.page_count(), 1);
+
+        // 5. In-place save over an open mapped large file succeeds and preserves the edit.
+        let mut ed = reader_ops::edit::open_engine(big_doc.engine_file().unwrap(), None, Some(&big)).unwrap();
+        ed.apply(reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        save_doc(&ed, &big, true, &reader_ops::edit::SaveOptions::default()).expect("in-place save over mapped large file");
+        let saved = open_tab_with_limit(&big, None, false, copy_max).expect("reopen saved large file");
+        let sz = saved.page_size(0).unwrap();
+        assert!(sz.w > sz.h, "rotation saved to disk (got {sz:?})");
+        drop(ed);
+        drop(saved);
+
+        // 6. External atomic reload of a large mapped tab swaps in the fresh mapped document.
+        let (two_page_big, _) = pdf_with_unused_stream(2, stream_len, b"MARKER_TWO");
+        let (tmp, mut tf) = reader_ops::pdf::durable::create_beside(&big, "reload").unwrap();
+        tf.write_all(&two_page_big).unwrap();
+        reader_ops::pdf::durable::sync_file(&tf).unwrap();
+        drop(tf);
+        reader_ops::pdf::durable::replace(&tmp, &big).unwrap();
+
+        let mut app = crate::app::init_headless();
+        app.tabs.clear();
+        app.open_path(big.clone());
+        let tab = app.tab_mut().expect("opened big tab");
+        tab.doc = Some(big_doc);
+        let reload = crate::edit::reload::Reload::read_with_limit(&big, copy_max).expect("reload large mapped file");
+        reload.apply(&mut app, 0);
+        assert_eq!(app.tabs[0].doc.as_ref().unwrap().page_count(), 2);
+
+        drop(app);
+        drop(complete);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
