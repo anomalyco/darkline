@@ -189,7 +189,10 @@ fn smask_of(bytes: &[u8]) -> Option<Vec<u8>> {
         Obj::Dict(d) => d.clone(),
         _ => return None,
     };
-    let Some(Obj::Ref(im)) = xo.get(b"Im1") else { return None };
+    let im = xo.iter().find_map(|(_, v)| match v {
+        Obj::Ref(r) if src.get_dict(r.num, r.gn).is_some_and(|d| d.name(b"Subtype") == Some(b"Image")) => Some(*r),
+        _ => None,
+    })?;
     let Some(Obj::Ref(sm)) = src.get_dict(im.num, im.gn)?.get(b"SMask").cloned() else { return None };
     src.decoded(sm.num, sm.gn)
 }
@@ -198,11 +201,10 @@ fn an_images_soft_mask_is_painted_too() {
     let bytes = masked_doc();
     // The left half of the page: the image's left four columns.
     let out = redact_save(&bytes, &Ask::new(vec![(0, vec![[0.0, 0.0, 100.0, 200.0]])])).unwrap();
-    if let Some(m) = smask_of(&out) {
-        assert_eq!(m.len(), 64, "8 x 8 gray");
-        let left: Vec<u8> = (0..64).filter(|i| i % 8 < 4).map(|i| m[i]).collect();
-        assert!(left.iter().all(|v| *v == left[0]), "the mask under the area still shows the shape: {left:?}");
-    }
+    let m = smask_of(&out).expect("the redacted image keeps its painted soft mask");
+    assert_eq!(m.len(), 64, "8 x 8 gray");
+    let left: Vec<u8> = (0..64).filter(|i| i % 8 < 4).map(|i| m[i]).collect();
+    assert!(left.iter().all(|v| *v == left[0]), "the mask under the area still shows the shape: {left:?}");
 }
 
 /// An 8 x 8 white image over the whole page, no mask.
@@ -1074,6 +1076,72 @@ fn escaped_and_multi_source_shared_resources_retire_without_leaks() {
     assert_eq!(leaks(&out, None), Vec::<String>::new(), "duplicated page copy leaked SECRET");
 }
 
+/// An inherited /Pages /Resources tiling pattern replaced by redact_cell under the same name
+/// must retire the original unredacted pattern stream instead of leaking it.
+fn an_inherited_pages_tiling_pattern_replaced_under_same_name_retires_old_cell() {
+    let bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> /Pattern << /P1 6 0 R >> >> >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            stream("", b"/Pattern cs /P1 scn 0 120 200 60 re f /Pattern cs /P1 scn 0 0 20 20 re f BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            stream(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 200 200] /XStep 200 /YStep 200 /Resources << /Font << /F1 5 0 R >> >>",
+                b"0 g BT /F1 20 Tf 20 150 Td (SECRET) Tj ET 150 130 30 30 re f",
+            ),
+        ],
+        "",
+    );
+    let out = redact_save(&bytes, &Ask::new(vec![(0, vec![OVER_SECRET])])).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "inherited tiling pattern under the same name leaked SECRET");
+}
+
+/// Cyclic direct Type3 and ExtGState /Resources graphs terminate cleanly in images_under/redact.
+fn cyclic_direct_type3_and_extgstate_resources_terminate() {
+    let bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 6 0 R >>"),
+            stream("", b"/T3 20 Tf 20 150 Td (a) Tj /GS1 gs 0 g 0 0 100 100 re f BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /Font << /F1 5 0 R /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources 6 0 R >> >> /ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >> >> >>"),
+            stream("", b"100 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 6 0 R", b"0 g 0 0 200 200 re f"),
+        ],
+        "",
+    );
+    let ask = Ask { terms: vec![], remove_hidden: false, ..Ask::new(vec![(0, vec![OVER_SECRET])]) };
+    let out = redact_save(&bytes, &ask).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "cyclic resources leaked SECRET");
+}
+
+/// Redacting all 100 pages sharing one /Pages /Resources dictionary stays linear and clean.
+fn hundred_page_shared_resources_redaction_is_fast() {
+    let mut objs = Vec::new();
+    objs.push(obj("<< /Type /Catalog /Pages 2 0 R >>"));
+    let kids: Vec<String> = (0..100).map(|p| format!("{} 0 R", p + 3)).collect();
+    objs.push(obj(&format!(
+        "<< /Type /Pages /Kids [{}] /Count 100 /MediaBox [0 0 200 200] /Resources << /Font << /F1 103 0 R >> /XObject << /Fm0 104 0 R >> >> >>",
+        kids.join(" ")
+    )));
+    for _ in 0..100 {
+        objs.push(obj("<< /Type /Page /Parent 2 0 R /Contents 105 0 R >>"));
+    }
+    objs.push(obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+    objs.push(stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 103 0 R >> >>", b"BT /F1 20 Tf 20 150 Td (SECRET) Tj 0 -100 Td (public) Tj ET"));
+    objs.push(stream("", b"q /Fm0 Do Q"));
+    let bytes = build(&objs, "");
+    let areas: Vec<(usize, Vec<[f64; 4]>)> = (0..100).map(|i| (i, vec![OVER_SECRET])).collect();
+    let started = std::time::Instant::now();
+    let out = redact_save(&bytes, &Ask::new(areas)).unwrap();
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("100-page shared-resource redaction: {ms:.1} ms");
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "100-page shared resource leaked SECRET");
+    assert!(ms < 30_000.0, "100-page shared-resource redaction took {ms:.1} ms");
+}
+
 #[test]
 fn redaction_leaves_nothing_in_any_channel() {
     let cases: &[(&str, fn())] = &[
@@ -1112,6 +1180,9 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("aliased_and_self_referential_resource_dicts_still_retire_secrets", aliased_and_self_referential_resource_dicts_still_retire_secrets),
         ("decoy_names_in_strings_comments_and_other_categories_dont_leak", decoy_names_in_strings_comments_and_other_categories_dont_leak),
         ("escaped_and_multi_source_shared_resources_retire_without_leaks", escaped_and_multi_source_shared_resources_retire_without_leaks),
+        ("an_inherited_pages_tiling_pattern_replaced_under_same_name_retires_old_cell", an_inherited_pages_tiling_pattern_replaced_under_same_name_retires_old_cell),
+        ("cyclic_direct_type3_and_extgstate_resources_terminate", cyclic_direct_type3_and_extgstate_resources_terminate),
+        ("hundred_page_shared_resources_redaction_is_fast", hundred_page_shared_resources_redaction_is_fast),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

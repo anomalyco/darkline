@@ -16,9 +16,22 @@ use std::sync::Arc;
 use tear_host::{expect_eq, Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
 use crate::common::{self, ok};
 
-/// Planted in this host, not in the core: the areas cover only the left part of what was found.
-const BUG: &str = "shrunk-area";
+/// Planted in this host, not in the core: multi-page image redactions flatten every page's areas
+/// onto all redacted pages (reproducing issue #790); `"shrunk-area"` is also supported.
+const BUG: &str = "cross-page-flatten";
+const BUG_SHRUNK: &str = "shrunk-area";
 const HOST: &str = "session";
+/// Unredacted gray level of each page's 30 x 30 full-page scan image (ASCII `'x'`, 120).
+const IMG_BG: u8 = b'x';
+const IMG_DIM: usize = 30;
+/// Three disjoint image slots (PDF user-space `[x0, y0, x1, y1]` on the 300 x 300 page, clear of
+/// text and annotations) and their sample pixels `(col, row)` in the 30 x 30 image.
+const IMG_SLOTS: [[f64; 4]; 3] = [
+    [20.0, 50.0, 60.0, 90.0],
+    [90.0, 50.0, 130.0, 90.0],
+    [160.0, 50.0, 200.0, 90.0],
+];
+const IMG_SAMPLES: [(usize, usize); 3] = [(4, 23), (11, 23), (18, 23)];
 /// Each page's lines of two words, Helvetica 18 pt at x 40, baselines 250, 200 and 150.
 const WORDS: [[[&str; 2]; 3]; 3] = [
     [["ALPHA", "BRAVO"], ["CHARLIE", "DELTA"], ["ECHO", "FOXTROT"]],
@@ -42,6 +55,9 @@ pub enum Target {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
     Redact { target: Target, keep_hidden: bool },
+    /// Redact distinct image slots on multiple pages in one `Op::Redact` command: each page's
+    /// image must black out ONLY its own slot, never another page's.
+    RedactImages { picks: Vec<(usize, usize)> },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -67,6 +83,8 @@ pub struct Model {
     pub annots: BTreeSet<String>,
     /// Of HIDDEN, the words still in the outline, the properties or the note.
     pub hidden: BTreeSet<String>,
+    /// Each fixture page's 3 image slots: true when redacted (pixel 0), false when untouched (IMG_BG).
+    pub img_slots: [[bool; 3]; 3],
     /// Each page's text as the app showed it in this state: undo must bring it back exactly.
     pub texts: Vec<String>,
 }
@@ -93,7 +111,7 @@ pub struct Session {
     doc: EditDoc,
     base: Document,
     dir: PathBuf,
-    bug: bool,
+    bug: Option<String>,
     /// Calls so far, naming the copies saved.
     calls: usize,
 }
@@ -121,7 +139,7 @@ fn stream(dict: &str, data: &str) -> String {
 fn fixture() -> Vec<u8> {
     let mut objs = vec![
         "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << /Font << /F1 9 0 R >> /XObject << /Im#201 16 0 R /Fm#202 17 0 R >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << /Font << /F1 9 0 R >> /XObject << /Im#201 16 0 R /Fm#202 17 0 R /Im1 18 0 R /Im2 19 0 R /Im3 20 0 R >> >> >>".to_string(),
     ];
     for p in 0..3 {
         objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {} 0 R /Annots [{} 0 R] >>", p + 6, p + 13));
@@ -131,13 +149,15 @@ fn fixture() -> Vec<u8> {
             2 => lines[..2].iter().map(|l| format!("({} {}) Tj", l[0], l[1])).collect(),
             _ => lines.iter().map(|l| format!("({} {}) Tj", l[0], l[1])).collect(),
         };
-        let mut s = format!("BT /F1 18 Tf 40 250 Td {} ET", body.join(" 0 -50 Td "));
+        let mut s = format!("q 300 0 0 300 0 0 cm /Im{} Do Q\n", p + 1);
         if p == 0 {
-            s = format!("q 20 0 0 20 140 40 cm /Im#201 Do Q\n{s}");
+            s.push_str("q 20 0 0 20 140 10 cm /Im#201 Do Q\n");
         } else if p == 1 {
-            s = format!("% /Fm#202 Do\n{s}");
-        } else if p == 2 {
-            s = format!("{s}\nq /Fm#202 Do Q");
+            s.push_str("% /Fm#202 Do\n");
+        }
+        s.push_str(&format!("BT /F1 18 Tf 40 250 Td {} ET", body.join(" 0 -50 Td ")));
+        if p == 2 {
+            s.push_str("\nq /Fm#202 Do Q");
         }
         objs.push(stream("", &s));
     }
@@ -149,8 +169,17 @@ fn fixture() -> Vec<u8> {
     objs.push("<< /Type /Annot /Subtype /Square /Rect [120 252 150 262] /NM (a-bravo) /C [1 0 0] /P 3 0 R >>".into());
     objs.push("<< /Type /Annot /Subtype /Text /Rect [230 20 250 40] /NM (n-kilo) /Contents (see KILO) /P 4 0 R >>".into());
     objs.push("<< /Type /Annot /Subtype /Square /Rect [120 202 145 212] /NM (a-papa) /C [0 0 1] /P 5 0 R >>".into());
+    // Objects 16..=20: the shared escaped-name 1x1 image (/Im#201), the shared inheriting Form
+    // XObject (/Fm#202), and one 30 x 30 full-page DeviceGray scan image per page (/Im1../Im3).
     objs.push("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x00\nendstream".into());
     objs.push(stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", &format!("BT /F1 18 Tf 40 150 Td ({} {}) Tj ET", WORDS[2][2][0], WORDS[2][2][1])));
+    let img_data = std::iter::repeat_n(IMG_BG as char, IMG_DIM * IMG_DIM).collect::<String>();
+    for _ in 0..3 {
+        objs.push(stream(
+            "/Type /XObject /Subtype /Image /Width 30 /Height 30 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &img_data,
+        ));
+    }
     let mut out = common::pdf(&objs);
     // The shared writer's trailer has no /Info; the xref offset stays right, as it comes before.
     let at = out.windows(9).rposition(|w| w == b"/Root 1 0").unwrap_or(0);
@@ -267,11 +296,184 @@ fn set_pages(doc: &mut EditDoc, picks: Vec<Pick>) -> Result<(), Failure> {
     ok("set-pages", doc.apply(Op::SetPages { picks, options: Default::default() })).map(|_| ())
 }
 
+/// Decode a PDF name token's #XX hex escapes, matching the reader.
+fn decode_pdf_name(raw: &[u8]) -> Vec<u8> {
+    let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16)).map(|v| v as u8);
+    let mut name = Vec::with_capacity(raw.len());
+    let mut k = 0;
+    while k < raw.len() {
+        match (raw[k], hex(raw.get(k + 1)), hex(raw.get(k + 2))) {
+            (b'#', Some(a), Some(b)) => {
+                name.push(a << 4 | b);
+                k += 3;
+            }
+            (c, ..) => {
+                name.push(c);
+                k += 1;
+            }
+        }
+    }
+    name
+}
+
+/// The /Name operands of Do operators in a PDF content stream.
+fn do_names(content: &[u8]) -> Vec<Vec<u8>> {
+    let ws = |b: u8| matches!(b, 0 | b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+    let delim = |b: u8| matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    let mut args: Vec<Option<&[u8]>> = Vec::new();
+    let mut nest = 0usize;
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < content.len() {
+        let b = content[i];
+        if ws(b) {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'%' => {
+                i += 1;
+                while i < content.len() && !matches!(content[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                i += 1;
+                let mut depth = 1usize;
+                while i < content.len() && depth > 0 {
+                    match content[i] {
+                        b'\\' => i = (i + 2).min(content.len()),
+                        b'(' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                if nest == 0 {
+                    args.push(None);
+                }
+            }
+            b'<' if content.get(i + 1) == Some(&b'<') => {
+                if nest == 0 {
+                    args.push(None);
+                }
+                nest += 1;
+                i += 2;
+            }
+            b'<' => {
+                i += 1;
+                while i < content.len() && content[i] != b'>' {
+                    i += 1;
+                }
+                if i < content.len() {
+                    i += 1;
+                }
+                if nest == 0 {
+                    args.push(None);
+                }
+            }
+            b'>' if content.get(i + 1) == Some(&b'>') => {
+                nest = nest.saturating_sub(1);
+                i += 2;
+            }
+            b'[' => {
+                if nest == 0 {
+                    args.push(None);
+                }
+                nest += 1;
+                i += 1;
+            }
+            b']' => {
+                nest = nest.saturating_sub(1);
+                i += 1;
+            }
+            b'/' => {
+                i += 1;
+                let s = i;
+                while i < content.len() && !ws(content[i]) && !delim(content[i]) {
+                    i += 1;
+                }
+                if nest == 0 {
+                    args.push(Some(&content[s..i]));
+                }
+            }
+            b')' | b'>' | b'{' | b'}' => i += 1,
+            _ => {
+                let s = i;
+                while i < content.len() && !ws(content[i]) && !delim(content[i]) {
+                    i += 1;
+                }
+                if nest > 0 {
+                    continue;
+                }
+                let word = &content[s..i];
+                if matches!(word[0], b'0'..=b'9' | b'+' | b'-' | b'.') || matches!(word, b"true" | b"false" | b"null") {
+                    args.push(None);
+                } else {
+                    if word == b"Do"
+                        && let Some(Some(n)) = args.first()
+                    {
+                        out.push(decode_pdf_name(n));
+                    }
+                    args.clear();
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The three slot sample pixels of the image page `i` draws in `doc`.
+fn image_slots_of(doc: &EditDoc, i: usize) -> Result<[u8; 3], Failure> {
+    let pid = ok("img-page", doc.page(i))?;
+    let pd = doc
+        .get_dict(pid)
+        .ok_or_else(|| Failure::assert("img-page-dict", format!("page {i} missing page dict")))?;
+    let parts: Vec<Obj> = match pd.get(b"Contents").map(|c| doc.resolve(c)) {
+        Some(Obj::Array(a)) => a,
+        Some(s @ Obj::Stream(_)) => vec![s],
+        _ => vec![],
+    };
+    let mut content = Vec::new();
+    for part in parts {
+        if let Obj::Stream(s) = doc.resolve(&part) {
+            content.extend(doc.stream_decoded(&s).unwrap_or_default());
+            content.push(b'\n');
+        }
+    }
+    let res = doc
+        .inherited(pid, b"Resources")
+        .map(|o| doc.resolve(&o))
+        .and_then(|o| o.as_dict().cloned())
+        .ok_or_else(|| Failure::assert("img-resources", format!("page {i} missing /Resources")))?;
+    let xo = doc
+        .dget(&res, b"XObject")
+        .and_then(|o| o.as_dict().cloned())
+        .ok_or_else(|| Failure::assert("img-xobject", format!("page {i} missing /XObject")))?;
+    for name in do_names(&content) {
+        let Some(v) = doc.dget(&xo, &name) else { continue };
+        let Obj::Stream(s) = doc.resolve(&v) else { continue };
+        if s.dict.name(b"Subtype") != Some(b"Image") {
+            continue;
+        }
+        let Some(data) = doc.stream_decoded(&s).filter(|b| b.len() == IMG_DIM * IMG_DIM) else { continue };
+        return Ok(IMG_SAMPLES.map(|(x, y)| data[y * IMG_DIM + x]));
+    }
+    Err(Failure::assert("img-stream", format!("page {i} missing {IMG_DIM}x{IMG_DIM} image XObject")))
+}
+
 /// What the app is asked: a redaction (one word wherever a search finds it, or, on a page, one
-/// area over the words of a line), a page edit, undo or redo, a save (and reopening the copy).
+/// area over the words of a line, or multi-page image slots), a page edit, undo or redo, a save
+/// (and reopening the copy).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Call {
     Redact { page: Option<usize>, words: Vec<String>, keep_hidden: bool },
+    RedactImages { picks: Vec<(usize, usize)> },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -281,9 +483,9 @@ pub enum Call {
 }
 
 /// A page as a reader sees it: the fixture words a search finds, its letters sorted, the /NM of its
-/// annotations, and the 4 rotated candidate pixels for page 0's `/Im#201` patch (at 0, 90, 180, 270
-/// degrees clockwise).
-type PageView = (Vec<String>, String, BTreeSet<String>, [[u8; 3]; 4]);
+/// annotations, the 4 rotated candidate pixels for page 0's `/Im#201` patch (at 0, 90, 180, 270
+/// degrees clockwise), and the 3 image slot sample pixels.
+type PageView = (Vec<String>, String, BTreeSet<String>, [[u8; 3]; 4], [u8; 3]);
 
 /// Where a fixture word is in a saved file: the first object holding it that isn't an outline item,
 /// the properties or an annotation; the first that is; whether its bytes are in the file at all.
@@ -329,26 +531,27 @@ fn probe_pixels(view: &Document, i: usize) -> Result<[[u8; 3]; 4], Failure> {
         let idx = ((y.min(b.height.saturating_sub(1)) * b.width + x.min(b.width.saturating_sub(1))) * 4) as usize;
         [b.data[idx], b.data[idx + 1], b.data[idx + 2]]
     };
-    // Center of `(140..160, 40..60)` in 300x300 PDF space at 0.5 scale: (75, 125) unrotated,
+    // Center of `(140..160, 10..30)` in 300x300 PDF space at 0.5 scale: (75, 140) unrotated,
     // rotating clockwise by 90 deg each turn.
-    Ok([at(75, 125), at(25, 75), at(75, 25), at(125, 75)])
+    Ok([at(75, 140), at(10, 75), at(75, 10), at(140, 75)])
 }
 
 fn pages_of(view: &Document, doc: &EditDoc) -> Result<Vec<PageView>, Failure> {
     (0..view.page_count())
         .map(|i| {
             let (words, letters) = shown(view, i)?;
-            Ok((words, letters, annots_of(doc, i)?, probe_pixels(view, i)?))
+            Ok((words, letters, annots_of(doc, i)?, probe_pixels(view, i)?, image_slots_of(doc, i)?))
         })
         .collect()
 }
 
-/// The model's pages against what a reader sees: words, letters, annotations, and page 0's shared
-/// escaped-name image `/Im#201`.
+/// The model's pages against what a reader sees: words, letters, annotations, page 0's shared
+/// escaped-name image `/Im#201`, and each page's background image slots.
 fn check_pages(stage: &str, pages: &[PageView], m: &Model) -> Result<(), Failure> {
     expect_eq!(&format!("{stage}-page-count"), pages.len(), m.pages.len());
-    for (i, (words, letters, annots, pixels)) in pages.iter().enumerate() {
+    for (i, (words, letters, annots, pixels, slots)) in pages.iter().enumerate() {
         let (want_words, want_letters) = expected(m, i);
+        let want_slots = m.img_slots[m.pages[i]].map(|redacted| if redacted { 0 } else { IMG_BG });
         expect_eq!(&format!("{stage}-page-words"), (i, words), (i, &want_words));
         expect_eq!(&format!("{stage}-page-letters"), (i, letters), (i, &want_letters));
         expect_eq!(&format!("{stage}-annotations"), (i, annots), (i, &m.annots_on(i)));
@@ -356,6 +559,7 @@ fn check_pages(stage: &str, pages: &[PageView], m: &Model) -> Result<(), Failure
             let px = pixels[(m.turns[i] % 4) as usize];
             expect_eq!(&format!("{stage}-shared-escaped-image"), (i, px), (i, [0, 0, 0]));
         }
+        expect_eq!(&format!("{stage}-image-slots"), (i, *slots), (i, want_slots));
     }
     Ok(())
 }
@@ -386,7 +590,7 @@ fn redact_areas(app: &mut Session, page: Option<usize>, words: &[String], keep_h
     if found == 0 {
         return Ok(Reply::Redacted { found, left: (0, String::new()) });
     }
-    if app.bug {
+    if app.bug.as_deref() == Some(BUG_SHRUNK) {
         for r in areas.iter_mut().flat_map(|a| a.1.iter_mut()) {
             r[2] = r[0] + (r[2] - r[0]) * 0.4;
         }
@@ -394,6 +598,37 @@ fn redact_areas(app: &mut Session, page: Option<usize>, words: &[String], keep_h
     let terms = ok("text-under", redact::text_under(&view, &areas))?;
     let images = ok("images-under", redact::images_under(&app.doc, &areas))?;
     let res = ok("redact", app.doc.apply(Op::Redact { areas: areas.clone(), images, fill: Some([0.0, 0.0, 0.0]), terms, remove_hidden: !keep_hidden }))?;
+    let OpResult::Redacted(_) = res else { return Err(Failure::assert("redact-reports", "no report")) };
+    let left = ok("leftover", redact::leftover(&app.view()?, &areas))?;
+    Ok(Reply::Redacted { found, left })
+}
+
+fn redact_image_slots(app: &mut Session, picks: &[(usize, usize)]) -> Result<Reply, Failure> {
+    let mut areas: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
+    for &(page, slot) in picks {
+        let pid = ok("slot-page", app.doc.page(page))?;
+        let [a, b, c, d, e, f] = edit::PageGeom::of(&app.doc, pid).to_page().as_coeffs();
+        let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+        let u = IMG_SLOTS[slot];
+        let (x0, y0) = map(u[0], u[1]);
+        let (x1, y1) = map(u[2], u[3]);
+        let rect = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+        if let Some((_, rs)) = areas.iter_mut().find(|(q, _)| *q == page) {
+            rs.push(rect);
+        } else {
+            areas.push((page, vec![rect]));
+        }
+    }
+    if app.bug.as_deref() == Some(BUG) && areas.len() > 1 {
+        // Planted #790 bug: flatten every page's areas onto all redacted pages.
+        let flattened: Vec<[f64; 4]> = areas.iter().flat_map(|(_, rs)| rs.iter().copied()).collect();
+        for (_, rs) in &mut areas {
+            *rs = flattened.clone();
+        }
+    }
+    let found: usize = areas.iter().map(|a| a.1.len()).sum();
+    let images = ok("images-under", redact::images_under(&app.doc, &areas))?;
+    let res = ok("redact-images", app.doc.apply(Op::Redact { areas: areas.clone(), images, fill: Some([0.0, 0.0, 0.0]), terms: vec![], remove_hidden: false }))?;
     let OpResult::Redacted(_) = res else { return Err(Failure::assert("redact-reports", "no report")) };
     let left = ok("leftover", redact::leftover(&app.view()?, &areas))?;
     Ok(Reply::Redacted { found, left })
@@ -434,6 +669,9 @@ fn applies(a: &Action, s: &State) -> bool {
     match a {
         Action::Redact { target: Target::Word(w), .. } => (0..n).any(|i| m.alive(i).contains(&w.as_str())),
         Action::Redact { target: Target::Line(i, l), .. } => *i < n && WORDS[m.pages[*i]][*l].iter().any(|w| !m.gone.contains(*w)),
+        Action::RedactImages { picks } => {
+            picks.iter().all(|&(p, _)| p < n) && picks.iter().any(|&(p, slot)| !m.img_slots[m.pages[p]][slot])
+        }
         Action::Rotate { page } => *page < n,
         Action::Delete { page } | Action::Move { from: page, .. } => *page < n && n > 1,
         Action::Undo => !s.undo.is_empty(),
@@ -455,13 +693,14 @@ impl Host for SessionHost {
         let file = dir.join("doc.pdf");
         ok("write-fixture", std::fs::write(&file, fixture()))?;
         let (doc, base) = open_file(&file)?;
-        Ok(Session { doc, base, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+        Ok(Session { doc, base, dir, bug: ctx.bug.clone(), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, call: Call, _ctx: &HostCtx) -> Result<Reply, Failure> {
         app.calls += 1;
         match call {
             Call::Redact { page, words, keep_hidden } => return redact_areas(app, page, &words, keep_hidden),
+            Call::RedactImages { picks } => return redact_image_slots(app, &picks),
             Call::Rotate { page } => {
                 ok("rotate", app.doc.apply(Op::Rotate { pages: vec![page], degrees: 90, absolute: false }))?;
             }
@@ -530,6 +769,7 @@ impl Test for RedactionTest {
             gone: BTreeSet::new(),
             annots: ANNOTS.iter().map(|a| a.2.to_string()).collect(),
             hidden: HIDDEN.iter().map(|h| h.to_string()).collect(),
+            img_slots: [[false; 3]; 3],
             texts,
         };
         State { now, undo: vec![], redo: vec![], pending: None }
@@ -552,6 +792,11 @@ impl Test for RedactionTest {
                 all.push((Action::Redact { target: Target::Line(i, l), keep_hidden: false }, 2));
             }
         }
+        // Multi-page image redactions: distinct slots across 2 or 3 pages in one command.
+        all.push((Action::RedactImages { picks: vec![(0, 0), (1, 1), (2, 2)] }, 6));
+        all.push((Action::RedactImages { picks: vec![(0, 2), (1, 0), (2, 1)] }, 5));
+        all.push((Action::RedactImages { picks: vec![(0, 1), (1, 2)] }, 5));
+        all.push((Action::RedactImages { picks: vec![(0, 0), (1, 1)] }, 5));
         for i in 0..3 {
             all.push((Action::Rotate { page: i }, 3));
             all.push((Action::Delete { page: i }, 1));
@@ -606,6 +851,12 @@ impl Test for RedactionTest {
                 }
                 (Call::Redact { page, words: sent, keep_hidden }, Kind::Redact)
             }
+            Action::RedactImages { picks } => {
+                for &(p, slot) in &picks {
+                    m.img_slots[m.pages[p]][slot] = true;
+                }
+                (Call::RedactImages { picks }, Kind::Redact)
+            }
             Action::Rotate { page } => {
                 m.turns[page] = (m.turns[page] + 1) % 4;
                 (Call::Rotate { page }, Kind::Rotate)
@@ -654,7 +905,7 @@ impl Test for RedactionTest {
         let shown = shown_of(w)?;
         let st = &mut *w.state;
         match (call, reply) {
-            (Call::Redact { .. }, Reply::Redacted { found, left }) => {
+            (Call::Redact { .. } | Call::RedactImages { .. }, Reply::Redacted { found, left }) => {
                 expect_eq!("search-finds-the-words", found > 0, true);
                 expect_eq!("nothing-left-under-areas", left, (0, String::new()));
             }

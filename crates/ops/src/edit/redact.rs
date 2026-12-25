@@ -15,18 +15,21 @@
 //! (an appended update would leave the old content in it). Callers should verify the result by
 //! extracting text again (the CLI does).
 
-use super::content::{Operation, encode, parse};
+use super::content::{Operation, encode, parse, parse_complete};
 use super::images::fmt;
 use super::stamp::{add_content, new_stream};
 use super::{EditDoc, PageGeom, catalog_of, put_sub, rect_of, sub_dict};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use kurbo::{Affine, Point};
 use reader_core::{Error, ErrorKind, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Decoded pixels of an image drawn on a redacted page, and where it is drawn (page space).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RedactImage {
+    /// 0-based page index where this image placement is drawn.
+    #[serde(default)]
+    pub page: usize,
     pub image: Ref,
     pub width: u32,
     pub height: u32,
@@ -36,6 +39,10 @@ pub struct RedactImage {
     pub data: Vec<u8>,
     /// The image's top-left, top-right, bottom-right, bottom-left pixel corners on the page.
     pub quad: [[f64; 2]; 4],
+    /// Additional overlapping placement quads on the same page when one XObject is drawn multiple
+    /// times (used only by the fallback path when a content stream cannot be rewritten cleanly).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_quads: Vec<[[f64; 2]; 4]>,
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize, schemars::JsonSchema)]
@@ -273,6 +280,7 @@ struct GState {
 }
 
 struct Ctx<'a> {
+    page: usize,
     rects: &'a [[f64; 4]],
     report: &'a mut RedactReport,
     fonts: HashMap<(Vec<u8>, usize), FontInfo>,
@@ -289,6 +297,12 @@ struct Ctx<'a> {
     raster: Vec<(Ref, reader_core::PixelRect, f32)>,
     /// Type 3 fonts' glyph procedures, by font as `fonts`.
     type3: HashMap<(Vec<u8>, usize), Option<std::rc::Rc<Type3>>>,
+    /// Decoded pixels of source/prior images available for copy-on-write per-placement redaction.
+    images: &'a HashMap<Ref, &'a RedactImage>,
+    /// Image refs whose `Do` operator was rewritten on this page.
+    rewritten_images: &'a mut HashSet<Ref>,
+    /// True while every content stream / Form visited on this page parsed completely.
+    complete: bool,
 }
 
 /// The resolution regions are drawn again at (points to pixels: 300 dpi), and the most pixels one
@@ -309,7 +323,7 @@ fn touches(rects: &[[f64; 4]], b: kurbo::Rect) -> bool {
 /// Draw `region` (page user space; content written under `ctm`) as a picture of the page as it was
 /// there, with the areas blank: the operators drawing it, and the image to register. The picture is
 /// made once the page's content is rewritten (`fill_rasters`). None when the region is off the page.
-fn raster_patch(d: &mut EditDoc, cx: &mut Ctx, ctm: Affine, region: kurbo::Rect) -> Option<(Vec<Operation>, Added)> {
+fn raster_patch(d: &mut EditDoc, cx: &mut Ctx, ctm: Affine, region: kurbo::Rect, xobjects: &Dict, forms: &[Added], taken: &mut HashMap<&'static [u8], HashSet<Vec<u8>>>) -> Option<(Vec<Operation>, Added)> {
     let r = region.intersect(cx.page_box);
     if r.width() <= 0.0 || r.height() <= 0.0 || ctm.determinant().abs() < 1e-12 {
         return None;
@@ -326,7 +340,7 @@ fn raster_patch(d: &mut EditDoc, cx: &mut Ctx, ctm: Affine, region: kurbo::Rect)
     let id = d.add(Obj::Null);
     cx.raster.push((id, px, s));
     cx.report.regions_rasterised += 1;
-    let name = format!("RdrR{}", id.num).into_bytes();
+    let name = fresh_res_name(xobjects, forms, taken, b"XObject", "RdrR", id.num);
     let m = (ctm.inverse() * place).as_coeffs();
     let ops = vec![
         Operation::new("q", vec![]),
@@ -486,10 +500,49 @@ fn names_used(ops: &[Operation]) -> HashMap<&'static [u8], std::collections::Has
     used
 }
 
+/// Pick a resource name `{prefix}{n}` not present in `existing` or already allocated in `taken`
+/// for `cat`. Keeps per-rewrite taken names so adding many copies stays linear.
+fn fresh_res_name(
+    existing: &Dict,
+    added: &[Added],
+    taken: &mut HashMap<&'static [u8], HashSet<Vec<u8>>>,
+    cat: &'static [u8],
+    prefix: &str,
+    start: u32,
+) -> Vec<u8> {
+    let names = taken.entry(cat).or_insert_with(|| {
+        let mut names: HashSet<Vec<u8>> = existing.0.iter().map(|(k, _)| k.clone()).collect();
+        for (c, n, _) in added {
+            if *c == cat {
+                names.insert(n.clone());
+            }
+        }
+        names
+    });
+    for k in 0u64.. {
+        let name = format!("{prefix}{}", u64::from(start) + k).into_bytes();
+        if names.insert(name.clone()) {
+            return name;
+        }
+    }
+    unreachable!()
+}
+
+/// Resolve an optional `/Matrix` or `/FontMatrix` array (which may be indirect, with indirect
+/// elements) to an `Affine`, defaulting to identity.
+fn dict_matrix(d: &EditDoc, dict: &Dict, key: &[u8]) -> Affine {
+    d.dget(dict, key)
+        .and_then(|m| m.as_array().cloned())
+        .map(|a| a.iter().map(|x| d.resolve(x)).collect::<Vec<_>>())
+        .and_then(|a| affine_of(&a))
+        .unwrap_or(Affine::IDENTITY)
+}
+
 /// `res` (resolved) for the rewritten content `ops`, with `added` in, in the pruned categories
 /// only what `ops`, `appearance` (the surviving annotations' appearance streams, which may
-/// inherit this dictionary), or inheriting sub-streams (Form XObjects, Type 3 fonts, soft-mask
-/// groups without their own `/Resources`) name. Also what was dropped: category, name, value.
+/// inherit this dictionary), or inheriting sub-streams (Form XObjects, tiling patterns, Type 3
+/// fonts, soft-mask groups without their own `/Resources`) name. Also what was dropped: category,
+/// name, value.
 fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added], appearance: &[Operation]) -> (Dict, Vec<Dropped>) {
     let mut used: std::collections::HashSet<Named> = std::collections::HashSet::new();
     for (cat, names) in names_used(ops) {
@@ -504,8 +557,34 @@ fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added], 
             }
         }
     }
+    let mut gone: Vec<Dropped> = Vec::new();
+    let mut built: Vec<Option<Dict>> = (0..PRUNED.len()).map(|_| None).collect();
+    let merged_owned = if added.is_empty() {
+        None
+    } else {
+        let mut m = res.clone();
+        for (i, &cat) in PRUNED.iter().enumerate() {
+            if !added.iter().any(|(c, ..)| *c == cat) {
+                continue;
+            }
+            let mut cd = d.dget(res, cat).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
+            for (c, n, r) in added.iter().filter(|(c, ..)| *c == cat) {
+                let _ = c;
+                if let Some(old) = cd.get(n)
+                    && canonical_res_val(d, old) != Obj::Ref(*r)
+                {
+                    gone.push((cat, n.clone(), old.clone()));
+                }
+                cd.set(n.clone(), Obj::Ref(*r));
+            }
+            m.set(cat, Obj::Dict(cd.clone()));
+            built[i] = Some(cd);
+        }
+        Some(m)
+    };
+    let merged = merged_owned.as_ref().unwrap_or(res);
     let mut sub_cache = HashMap::new();
-    expand_inheriting(d, res, &mut used, &mut sub_cache);
+    expand_inheriting(d, merged, &mut used, &mut sub_cache);
     // Keep only standard non-pruned /Resources entries (ISO 32000-1 Table 33) so a
     // self-referential /Resources dict (/XObject pointing to /Resources itself) cannot carry
     // retired top-level entries onto the rewritten page.
@@ -515,13 +594,8 @@ fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added], 
             out.set(keep_key, v.clone());
         }
     }
-    let mut gone = Vec::new();
-    for cat in PRUNED {
-        let mut cd = d.dget(res, cat).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
-        for (c, n, r) in added.iter().filter(|(c, ..)| *c == cat) {
-            let _ = c;
-            cd.set(n.clone(), Obj::Ref(*r));
-        }
+    for (i, &cat) in PRUNED.iter().enumerate() {
+        let cd = built[i].take().unwrap_or_else(|| d.dget(res, cat).and_then(|c| c.as_dict().cloned()).unwrap_or_default());
         let (kept, dropped): (Vec<_>, Vec<_>) = cd.0.into_iter().partition(|(k, _)| used.contains(&(cat, k.clone())));
         gone.extend(dropped.into_iter().map(|(k, v)| (cat, k, v)));
         if !kept.is_empty() {
@@ -536,6 +610,12 @@ type Named = (&'static [u8], Vec<u8>);
 
 /// What the rewritten pages dropped: the values each name had.
 type Retired = HashMap<Named, Vec<Obj>>;
+
+/// The object as it is identified in `Retired`: the final `Ref` of an indirect chain, else the
+/// value itself.
+fn canonical_res_val(d: &EditDoc, val: &Obj) -> Obj {
+    resolve_ref(d, val).map(Obj::Ref).unwrap_or_else(|| val.clone())
+}
 
 /// Identity of a `/Resources` dictionary in the page tree: either an indirect object, or a direct
 /// dictionary stored on a specific page or `/Pages` node.
@@ -561,8 +641,11 @@ impl ResInfo {
             let Some(Obj::Dict(cd)) = res.get(cat).map(|c| d.resolve(c)) else { continue };
             for (name, val) in cd.0 {
                 let key = (cat, name);
-                if gone.get(&key).is_some_and(|v| v.contains(&val)) {
-                    held.push((key, val));
+                if let Some(vs) = gone.get(&key) {
+                    let val = canonical_res_val(d, &val);
+                    if vs.contains(&val) {
+                        held.push((key, val));
+                    }
                 }
             }
         }
@@ -705,6 +788,9 @@ fn retire(d: &mut EditDoc, mut gone: Retired) {
         if let Some(Obj::Array(kids)) = nd.get(b"Kids").map(|k| d.resolve(k)) {
             stack.extend(kids.iter().filter_map(|k| k.as_ref()));
         }
+        if let Some(parent) = nd.get(b"Parent").and_then(|p| p.as_ref()) {
+            stack.push(parent);
+        }
         let Some(res_obj) = nd.get(b"Resources").cloned() else { continue };
         if res_obj.as_ref().is_some_and(|r| !done_res.insert(r)) {
             continue;
@@ -718,7 +804,10 @@ fn retire(d: &mut EditDoc, mut gone: Retired) {
             }
             let Some(mut cd) = d.resolve(&cat_obj).as_dict().cloned() else { continue };
             let had = cd.0.len();
-            cd.0.retain(|(name, val)| !gone.get(&(cat, name.clone())).is_some_and(|v| v.contains(val)));
+            cd.0.retain(|(name, val)| match gone.get(&(cat, name.clone())) {
+                Some(vs) => !vs.contains(&canonical_res_val(d, val)),
+                None => true,
+            });
             if cd.0.len() == had {
                 continue;
             }
@@ -783,15 +872,16 @@ fn scan_inheriting_appearances(d: &EditDoc, page: Ref, out: &mut std::collection
 }
 
 /// Transitively add resource names used by inheriting sub-streams referenced in `used`: Form
-/// XObjects, Type 3 font `/CharProcs`, and ExtGState `/SMask /G` groups that omit `/Resources`.
+/// XObjects, tiling patterns, Type 3 font `/CharProcs`, and ExtGState `/SMask /G` groups that
+/// omit `/Resources`.
 fn expand_inheriting(d: &EditDoc, res: &Dict, used: &mut std::collections::HashSet<Named>, cache: &mut HashMap<(&'static [u8], Ref), Vec<Named>>) {
-    let mut queue: Vec<Named> = used.iter().filter(|(cat, _)| matches!(*cat, b"XObject" | b"Font" | b"ExtGState")).cloned().collect();
+    let mut queue: Vec<Named> = used.iter().filter(|(cat, _)| matches!(*cat, b"XObject" | b"Font" | b"ExtGState" | b"Pattern")).cloned().collect();
     if queue.is_empty() {
         return;
     }
     let mut visited: std::collections::HashSet<Named> = queue.iter().cloned().collect();
-    let mut cat_dicts: [Option<Dict>; 3] = [None, None, None];
-    let mut cat_loaded = [false; 3];
+    let mut cat_dicts: [Option<Dict>; 4] = [None, None, None, None];
+    let mut cat_loaded = [false; 4];
     let mut steps = 0usize;
     while let Some((cat, name)) = queue.pop() {
         steps += 1;
@@ -802,6 +892,7 @@ fn expand_inheriting(d: &EditDoc, res: &Dict, used: &mut std::collections::HashS
             b"XObject" => 0,
             b"Font" => 1,
             b"ExtGState" => 2,
+            b"Pattern" => 3,
             _ => continue,
         };
         if !cat_loaded[slot] {
@@ -810,21 +901,21 @@ fn expand_inheriting(d: &EditDoc, res: &Dict, used: &mut std::collections::HashS
         }
         let Some(cd) = &cat_dicts[slot] else { continue };
         let Some(entry) = cd.get(&name) else { continue };
-        let found: Vec<Named> = match entry {
-            Obj::Ref(r) => cache.entry((cat, *r)).or_insert_with(|| inheriting_sub_names(d, cat, entry)).clone(),
-            _ => inheriting_sub_names(d, cat, entry),
+        let found: Vec<Named> = match resolve_ref(d, entry) {
+            Some(r) => cache.entry((cat, r)).or_insert_with(|| inheriting_sub_names(d, cat, entry)).clone(),
+            None => inheriting_sub_names(d, cat, entry),
         };
         for item in found {
             used.insert(item.clone());
-            if matches!(item.0, b"XObject" | b"Font" | b"ExtGState") && visited.insert(item.clone()) {
+            if matches!(item.0, b"XObject" | b"Font" | b"ExtGState" | b"Pattern") && visited.insert(item.clone()) {
                 queue.push(item);
             }
         }
     }
 }
 
-/// Direct resource names drawn by an inheriting sub-stream entry (`XObject` Form, `Font` Type 3,
-/// or `ExtGState` `/SMask /G`) when it omits its own `/Resources`.
+/// Direct resource names drawn by an inheriting sub-stream entry (`XObject` Form, `Pattern` tiling
+/// cell, `Font` Type 3, or `ExtGState` `/SMask /G`) when it omits its own `/Resources`.
 fn inheriting_sub_names(d: &EditDoc, cat: &[u8], entry: &Obj) -> Vec<Named> {
     let mut out = std::collections::HashSet::new();
     match (cat, d.resolve(entry)) {
@@ -856,6 +947,14 @@ fn inheriting_sub_names(d: &EditDoc, cat: &[u8], entry: &Obj) -> Vec<Named> {
                 && let Some(Obj::Stream(g)) = d.dget(&sm, b"G")
                 && d.dget(&g.dict, b"Resources").is_none()
                 && let Some(bytes) = d.stream_decoded(&g)
+            {
+                scan_used_names(&bytes, &mut out);
+            }
+        }
+        (b"Pattern", Obj::Stream(s)) => {
+            if s.dict.get(b"PatternType").and_then(|t| t.as_f64()) == Some(1.0)
+                && d.dget(&s.dict, b"Resources").is_none()
+                && let Some(bytes) = d.stream_decoded(&s)
             {
                 scan_used_names(&bytes, &mut out);
             }
@@ -1072,6 +1171,147 @@ fn scan_used_names(content: &[u8], out: &mut std::collections::HashSet<Named>) {
     }
 }
 
+/// Follow indirect references to the final object `Ref` (for identifying an XObject stream).
+fn resolve_ref(d: &EditDoc, o: &Obj) -> Option<Ref> {
+    let mut cur = o.as_ref()?;
+    for _ in 0..32 {
+        match d.edited_obj(cur) {
+            Some(Obj::Ref(next)) => cur = *next,
+            _ => return Some(cur),
+        }
+    }
+    Some(cur)
+}
+
+/// An image XObject's pixel corners (TL, TR, BR, BL) under `ctm` (unit square `[0, 1]^2`).
+fn ctm_quad(ctm: Affine) -> [[f64; 2]; 4] {
+    [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)].map(|(u, v)| {
+        let p = ctm * Point::new(u, v);
+        [p.x, p.y]
+    })
+}
+
+/// Whether `target` (an image `Ref`) is still reachable anywhere from page `pid`'s `/Resources`
+/// graph (through Form XObjects, tiling patterns, Type 3 fonts, and ExtGState `/SMask` groups).
+/// Used to guard the fallback path so a stale ref already replaced on `pid` never mutates a shared
+/// image still used by another page.
+fn ref_reachable_from_page(d: &EditDoc, pid: Ref, target: Ref) -> bool {
+    let Some(res_obj) = d.inherited(pid, b"Resources") else { return false };
+    let Some(res) = d.resolve(&res_obj).as_dict().cloned() else { return false };
+    let mut stack = vec![res];
+    let mut seen: HashSet<Ref> = HashSet::new();
+    let mut seen_res: HashSet<Ref> = HashSet::new();
+    let mut seen_g: HashSet<Ref> = HashSet::new();
+    if let Some(r) = resolve_ref(d, &res_obj) {
+        seen_res.insert(r);
+    }
+    let mut steps = 0usize;
+    while let Some(res) = stack.pop() {
+        steps += 1;
+        if steps > 4096 {
+            break;
+        }
+        if let Some(xo) = d.dget(&res, b"XObject").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in xo.iter() {
+                let r = resolve_ref(d, v);
+                if r == Some(target) {
+                    return true;
+                }
+                if r.is_some_and(|r| !seen.insert(r)) {
+                    continue;
+                }
+                if let Obj::Stream(s) = d.resolve(v)
+                    && s.dict.name(b"Subtype") == Some(b"Form")
+                    && let Some(fres_obj) = s.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null))
+                {
+                    let fresh = match resolve_ref(d, fres_obj) {
+                        Some(r) => seen_res.insert(r),
+                        None => true,
+                    };
+                    if fresh
+                        && let Some(fres) = d.resolve(fres_obj).as_dict().cloned()
+                    {
+                        stack.push(fres);
+                    }
+                }
+            }
+        }
+        if let Some(patterns) = d.dget(&res, b"Pattern").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in patterns.iter() {
+                if resolve_ref(d, v).is_some_and(|r| !seen.insert(r)) {
+                    continue;
+                }
+                if let Obj::Stream(s) = d.resolve(v)
+                    && s.dict.get(b"PatternType").and_then(|t| t.as_f64()) == Some(1.0)
+                    && let Some(pres_obj) = s.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null))
+                {
+                    let fresh = match resolve_ref(d, pres_obj) {
+                        Some(r) => seen_res.insert(r),
+                        None => true,
+                    };
+                    if fresh
+                        && let Some(pres) = d.resolve(pres_obj).as_dict().cloned()
+                    {
+                        stack.push(pres);
+                    }
+                }
+            }
+        }
+        if let Some(fonts) = d.dget(&res, b"Font").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in fonts.iter() {
+                if resolve_ref(d, v).is_some_and(|r| !seen.insert(r)) {
+                    continue;
+                }
+                if let Obj::Dict(fd) = d.resolve(v)
+                    && fd.name(b"Subtype") == Some(b"Type3")
+                    && let Some(fres_obj) = fd.get(b"Resources").filter(|o| !matches!(o, Obj::Null))
+                {
+                    let fresh = match resolve_ref(d, fres_obj) {
+                        Some(r) => seen_res.insert(r),
+                        None => true,
+                    };
+                    if fresh
+                        && let Some(fres) = d.resolve(fres_obj).as_dict().cloned()
+                    {
+                        stack.push(fres);
+                    }
+                }
+            }
+        }
+        if let Some(egs) = d.dget(&res, b"ExtGState").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in egs.iter() {
+                if resolve_ref(d, v).is_some_and(|r| !seen.insert(r)) {
+                    continue;
+                }
+                if let Obj::Dict(eg) = d.resolve(v)
+                    && let Some(sm) = d.dget(&eg, b"SMask").and_then(|o| o.as_dict().cloned())
+                    && let Some(raw_g) = sm.get(b"G")
+                {
+                    let fresh_g = match resolve_ref(d, raw_g) {
+                        Some(r) => seen_g.insert(r),
+                        None => true,
+                    };
+                    if fresh_g
+                        && let Obj::Stream(g) = d.resolve(raw_g)
+                        && let Some(gres_obj) = g.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null))
+                    {
+                        let fresh = match resolve_ref(d, gres_obj) {
+                            Some(r) => seen_res.insert(r),
+                            None => true,
+                        };
+                        if fresh
+                            && let Some(gres) = d.resolve(gres_obj).as_dict().cloned()
+                        {
+                            stack.push(gres);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Rewrite one content stream. Returns the new operations and form copies to register in its
 /// resources (name, object), or None when nothing changed.
 fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &mut Ctx) -> Option<Rewritten> {
@@ -1084,6 +1324,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
     let mut out = Vec::with_capacity(ops.len());
     let mut changed = false;
     let mut forms: Vec<Added> = Vec::new();
+    let mut taken: HashMap<&'static [u8], HashSet<Vec<u8>>> = HashMap::new();
     let mut path = super::redact_paths::PathBuild::default();
     // Patterns whose painting under an area became a picture.
     let mut pictured: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
@@ -1119,7 +1360,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                         let _ = path.take_ops();
                         Vec::new()
                     };
-                    if let Some((ops, add)) = region.and_then(|r| raster_patch(d, cx, gs.ctm, r)) {
+                    if let Some((ops, add)) = region.and_then(|r| raster_patch(d, cx, gs.ctm, r, &xobjects, &forms, &mut taken)) {
                         out.extend(ops);
                         forms.push(add);
                     }
@@ -1266,7 +1507,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                             }
                             out.push(op);
                             out.push(Operation::new("Q", vec![]));
-                        } else if let Some((ops, add)) = raster_patch(d, cx, gs.ctm, extent) {
+                        } else if let Some((ops, add)) = raster_patch(d, cx, gs.ctm, extent, &xobjects, &forms, &mut taken) {
                             out.extend(ops);
                             forms.push(add);
                         }
@@ -1274,26 +1515,51 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                     }
                 }
             }
-            // Past the depth the redactor reads, a form under an area is drawn again as a picture.
+            // Past the depth the redactor reads, a form under an area is drawn again as a picture;
+            // an image XObject never recurses and is still redacted directly at any depth.
             "Do" if cx.depth >= 12 => {
                 let name = o.first().and_then(|x| x.as_name()).map(|x| x.to_vec()).unwrap_or_default();
-                if let Some(Obj::Stream(s)) = d.dget(&xobjects, &name)
-                    && s.dict.name(b"Subtype") == Some(b"Form")
-                {
-                    let m = s.dict.get(b"Matrix").and_then(|x| x.as_array()).and_then(|a| affine_of(a)).unwrap_or(Affine::IDENTITY);
-                    let bbox = s.dict.get(b"BBox").and_then(|b| rect_of(d, b)).unwrap_or([-1e9, -1e9, 1e9, 1e9]);
-                    let mut region = xbox(gs.ctm * m, bbox);
-                    if let Some(c) = gs.clip {
-                        region = region.intersect(c);
-                    }
-                    if touches(cx.rects, region) {
-                        if let Some((ops, add)) = raster_patch(d, cx, gs.ctm, region) {
-                            out.extend(ops);
-                            forms.push(add);
+                let raw = xobjects.get(&name);
+                if let Some(Obj::Stream(s)) = raw.map(|v| d.resolve(v)) {
+                    if s.dict.name(b"Subtype") == Some(b"Form") {
+                        let m = dict_matrix(d, &s.dict, b"Matrix");
+                        let bbox = s.dict.get(b"BBox").and_then(|b| rect_of(d, b)).unwrap_or([-1e9, -1e9, 1e9, 1e9]);
+                        let mut region = xbox(gs.ctm * m, bbox);
+                        if let Some(c) = gs.clip {
+                            region = region.intersect(c);
                         }
-                        changed = true;
-                        mark(&mut spans);
-                        continue;
+                        if touches(cx.rects, region) {
+                            if let Some((ops, add)) = raster_patch(d, cx, gs.ctm, region, &xobjects, &forms, &mut taken) {
+                                out.extend(ops);
+                                forms.push(add);
+                            }
+                            changed = true;
+                            mark(&mut spans);
+                            continue;
+                        }
+                    } else if s.dict.name(b"Subtype") == Some(b"Image")
+                        && bbox_hits(cx.rects, gs.ctm, [0.0, 0.0, 1.0, 1.0])
+                        && let Some(img_ref) = raw.and_then(|v| resolve_ref(d, v))
+                        && let Some(src_img) = cx.images.get(&img_ref)
+                    {
+                        let view = ImagePixels {
+                            image: img_ref,
+                            width: src_img.width,
+                            height: src_img.height,
+                            channels: src_img.channels,
+                            data: &src_img.data,
+                            quad: ctm_quad(gs.ctm),
+                        };
+                        if let Some(stream) = build_redacted_image(d, &view, cx.rects, cx.report) {
+                            let id = d.add(Obj::Stream(Box::new(stream)));
+                            let new_name = fresh_res_name(&xobjects, &forms, &mut taken, b"XObject", "RdrI", id.num);
+                            forms.push((b"XObject", new_name.clone(), id));
+                            cx.rewritten_images.insert(img_ref);
+                            changed = true;
+                            mark(&mut spans);
+                            out.push(Operation::new("Do", vec![Obj::Name(new_name)]));
+                            continue;
+                        }
                     }
                 }
             }
@@ -1408,7 +1674,19 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                                     && let Some(Obj::Stream(ps)) = d.get(*pr)
                                 {
                                     let m = tm * Affine::new([gs.size * gs.th, 0.0, 0.0, gs.size, 0.0, gs.rise]) * t.matrix;
-                                    let body = parse(&d.stream_decoded(&ps).unwrap_or_default());
+                                    let body = match d.stream_decoded(&ps) {
+                                        Some(bytes) => {
+                                            let (body, ok) = parse_complete(&bytes);
+                                            if !ok {
+                                                cx.complete = false;
+                                            }
+                                            body
+                                        }
+                                        None => {
+                                            cx.complete = false;
+                                            Vec::new()
+                                        }
+                                    };
                                     let gbox = body.first().filter(|o| o.operator == "d1").and_then(|o| {
                                         let v: Vec<f64> = o.operands.iter().filter_map(|x| x.as_f64()).collect();
                                         (v.len() == 6).then(|| [v[2].min(v[4]), v[3].min(v[5]), v[2].max(v[4]), v[3].max(v[5])])
@@ -1429,7 +1707,7 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
                                             nd.set("Resources", Obj::Dict(gres));
                                             nd.set("Filter", Obj::name(b"FlateDecode"));
                                             let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
-                                            let name = format!("RdrT{}", id.num).into_bytes();
+                                            let name = fresh_res_name(&xobjects, &forms, &mut taken, b"XObject", "RdrT", id.num);
                                             forms.push((b"XObject", name.clone(), id));
                                             glyph_forms.push((name, m));
                                             if !keep.is_empty() {
@@ -1511,69 +1789,121 @@ fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &
             // ExtGState (the original goes with the names the page no longer uses).
             "gs" if cx.depth < 12 => {
                 let name = o.first().and_then(|x| x.as_name()).map(|x| x.to_vec()).unwrap_or_default();
-                if let Some(eg) = d.dget(res, b"ExtGState").and_then(|e| e.as_dict().cloned()).and_then(|e| d.dget(&e, &name)).and_then(|e| e.as_dict().cloned())
+                let eg_dict = d.dget(res, b"ExtGState").and_then(|e| e.as_dict().cloned()).unwrap_or_default();
+                if let Some(eg) = d.dget(&eg_dict, &name).and_then(|e| e.as_dict().cloned())
                     && let Some(sm) = d.dget(&eg, b"SMask").and_then(|s| s.as_dict().cloned())
                     && let Some(Obj::Stream(g)) = d.dget(&sm, b"G")
                 {
-                    let m = g.dict.get(b"Matrix").and_then(|x| x.as_array()).and_then(|a| affine_of(a)).unwrap_or(Affine::IDENTITY);
+                    let m = dict_matrix(d, &g.dict, b"Matrix");
                     let bbox = g.dict.get(b"BBox").and_then(|b| rect_of(d, b)).unwrap_or([-1e9, -1e9, 1e9, 1e9]);
                     let ctm = gs.ctm * m;
-                    if bbox_hits(cx.rects, ctm, bbox)
-                        && let Some(content) = d.stream_decoded(&g)
-                    {
-                        let gres = d.dget(&g.dict, b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| res.clone());
-                        cx.depth += 1;
-                        let r = rewrite(d, parse(&content), &gres, ctm, cx);
-                        cx.depth -= 1;
-                        if let Some((new_ops, sub)) = r {
-                            let gres = prune_resources(d, &gres, &new_ops, &sub, &[]).0;
-                            let mut gd = g.dict.clone();
-                            gd.remove(b"DecodeParms");
-                            gd.set("Filter", Obj::name(b"FlateDecode"));
-                            gd.set("Resources", Obj::Dict(gres));
-                            let gid = d.add(Obj::Stream(Box::new(StreamObj { dict: gd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
-                            let mut sm2 = sm.clone();
-                            sm2.set("G", gid);
-                            let mut eg2 = eg.clone();
-                            eg2.set("SMask", Obj::Dict(sm2));
-                            let eid = d.add(Obj::Dict(eg2));
-                            let new_name = format!("RdrG{}", eid.num).into_bytes();
-                            forms.push((b"ExtGState", new_name.clone(), eid));
-                            cx.report.forms_rewritten += 1;
-                            changed = true;
-                            out.push(Operation::new("gs", vec![Obj::Name(new_name)]));
-                            continue;
+                    if bbox_hits(cx.rects, ctm, bbox) {
+                        match d.stream_decoded(&g) {
+                            Some(content) => {
+                                let gres = d.dget(&g.dict, b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| res.clone());
+                                let (gops, ok) = parse_complete(&content);
+                                if !ok {
+                                    cx.complete = false;
+                                }
+                                cx.depth += 1;
+                                let r = rewrite(d, gops, &gres, ctm, cx);
+                                cx.depth -= 1;
+                                if let Some((new_ops, sub)) = r {
+                                    let gres = prune_resources(d, &gres, &new_ops, &sub, &[]).0;
+                                    let mut gd = g.dict.clone();
+                                    gd.remove(b"DecodeParms");
+                                    gd.set("Filter", Obj::name(b"FlateDecode"));
+                                    gd.set("Resources", Obj::Dict(gres));
+                                    let gid = d.add(Obj::Stream(Box::new(StreamObj { dict: gd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
+                                    let mut sm2 = sm.clone();
+                                    sm2.set("G", gid);
+                                    let mut eg2 = eg.clone();
+                                    eg2.set("SMask", Obj::Dict(sm2));
+                                    let eid = d.add(Obj::Dict(eg2));
+                                    let new_name = fresh_res_name(&eg_dict, &forms, &mut taken, b"ExtGState", "RdrG", eid.num);
+                                    forms.push((b"ExtGState", new_name.clone(), eid));
+                                    cx.report.forms_rewritten += 1;
+                                    changed = true;
+                                    out.push(Operation::new("gs", vec![Obj::Name(new_name)]));
+                                    continue;
+                                }
+                            }
+                            None => cx.complete = false,
                         }
                     }
                 }
             }
+            "gs" if cx.depth >= 12 => {
+                let name = o.first().and_then(|x| x.as_name()).map(|x| x.to_vec()).unwrap_or_default();
+                let eg_dict = d.dget(res, b"ExtGState").and_then(|e| e.as_dict().cloned()).unwrap_or_default();
+                if let Some(eg) = d.dget(&eg_dict, &name).and_then(|e| e.as_dict().cloned())
+                    && let Some(sm) = d.dget(&eg, b"SMask").and_then(|s| s.as_dict().cloned())
+                    && let Some(Obj::Stream(_)) = d.dget(&sm, b"G")
+                {
+                    cx.complete = false;
+                }
+            }
             "Do" if cx.depth < 12 => {
                 let name = o.first().and_then(|x| x.as_name()).map(|x| x.to_vec()).unwrap_or_default();
-                if let Some(Obj::Stream(s)) = d.dget(&xobjects, &name)
-                    && s.dict.name(b"Subtype") == Some(b"Form")
-                {
-                    let m = s.dict.get(b"Matrix").and_then(|x| x.as_array()).and_then(|a| affine_of(a)).unwrap_or(Affine::IDENTITY);
-                    let bbox = s.dict.get(b"BBox").and_then(|b| rect_of(d, b)).unwrap_or([-1e9, -1e9, 1e9, 1e9]);
-                    let ctm = gs.ctm * m;
-                    if bbox_hits(cx.rects, ctm, bbox)
-                        && let Some(content) = d.stream_decoded(&s)
+                let raw = xobjects.get(&name);
+                if let Some(Obj::Stream(s)) = raw.map(|v| d.resolve(v)) {
+                    if s.dict.name(b"Subtype") == Some(b"Form") {
+                        let m = dict_matrix(d, &s.dict, b"Matrix");
+                        let bbox = s.dict.get(b"BBox").and_then(|b| rect_of(d, b)).unwrap_or([-1e9, -1e9, 1e9, 1e9]);
+                        let ctm = gs.ctm * m;
+                        if bbox_hits(cx.rects, ctm, bbox) {
+                            match d.stream_decoded(&s) {
+                                Some(content) => {
+                                    let fres = d.dget(&s.dict, b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| res.clone());
+                                    let (fops, ok) = parse_complete(&content);
+                                    if !ok {
+                                        cx.complete = false;
+                                    }
+                                    cx.depth += 1;
+                                    let r = rewrite(d, fops, &fres, ctm, cx);
+                                    cx.depth -= 1;
+                                    if let Some((new_ops, sub)) = r {
+                                        // A private copy (the form may be drawn elsewhere too), its resources
+                                        // only what it still draws: the originals it no longer names go.
+                                        let fres = prune_resources(d, &fres, &new_ops, &sub, &[]).0;
+                                        let mut nd = s.dict.clone();
+                                        nd.remove(b"DecodeParms");
+                                        nd.set("Filter", Obj::name(b"FlateDecode"));
+                                        nd.set("Resources", Obj::Dict(fres));
+                                        let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
+                                        let new_name = fresh_res_name(&xobjects, &forms, &mut taken, b"XObject", "RdrX", id.num);
+                                        forms.push((b"XObject", new_name.clone(), id));
+                                        cx.report.forms_rewritten += 1;
+                                        changed = true;
+                                        mark(&mut spans);
+                                        out.push(Operation::new("Do", vec![Obj::Name(new_name)]));
+                                        continue;
+                                    }
+                                }
+                                None => cx.complete = false,
+                            }
+                        }
+                    } else if s.dict.name(b"Subtype") == Some(b"Image")
+                        && bbox_hits(cx.rects, gs.ctm, [0.0, 0.0, 1.0, 1.0])
+                        && let Some(img_ref) = raw.and_then(|v| resolve_ref(d, v))
+                        && let Some(src_img) = cx.images.get(&img_ref)
                     {
-                        let fres = d.dget(&s.dict, b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| res.clone());
-                        cx.depth += 1;
-                        let r = rewrite(d, parse(&content), &fres, ctm, cx);
-                        cx.depth -= 1;
-                        if let Some((new_ops, sub)) = r {
-                            // A private copy (the form may be drawn elsewhere too), its resources
-                            // only what it still draws: the originals it no longer names go.
-                            let fres = prune_resources(d, &fres, &new_ops, &sub, &[]).0;
-                            let mut nd = s.dict.clone();
-                            nd.remove(b"DecodeParms");
-                            nd.set("Filter", Obj::name(b"FlateDecode"));
-                            nd.set("Resources", Obj::Dict(fres));
-                            let id = d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&encode(&new_ops), 6).into()) })));
-                            let new_name = format!("RdrX{}", id.num).into_bytes();
+                        let view = ImagePixels {
+                            image: img_ref,
+                            width: src_img.width,
+                            height: src_img.height,
+                            channels: src_img.channels,
+                            data: &src_img.data,
+                            quad: ctm_quad(gs.ctm),
+                        };
+                        if let Some(stream) = build_redacted_image(d, &view, cx.rects, cx.report) {
+                            // Private copy for this placement so other pages or unredacted
+                            // placements sharing the same image XObject stay untouched; once no
+                            // page references the original name, prune_resources + retire drop it.
+                            let id = d.add(Obj::Stream(Box::new(stream)));
+                            let new_name = fresh_res_name(&xobjects, &forms, &mut taken, b"XObject", "RdrI", id.num);
                             forms.push((b"XObject", new_name.clone(), id));
-                            cx.report.forms_rewritten += 1;
+                            cx.rewritten_images.insert(img_ref);
                             changed = true;
                             mark(&mut spans);
                             out.push(Operation::new("Do", vec![Obj::Name(new_name)]));
@@ -1605,7 +1935,7 @@ fn redact_cell(d: &mut EditDoc, res: &Dict, name: &[u8], base: Affine, areas: &[
     if p.dict.get(b"PatternType").and_then(|t| t.as_f64()) != Some(1.0) {
         return None;
     }
-    let m = p.dict.get(b"Matrix").and_then(|x| x.as_array()).and_then(|a| affine_of(a)).unwrap_or(Affine::IDENTITY);
+    let m = dict_matrix(d, &p.dict, b"Matrix");
     let to_user = base * m;
     let bbox = p.dict.get(b"BBox").and_then(|b| rect_of(d, b))?;
     let (xs, ys) = (p.dict.get(b"XStep").and_then(|x| x.as_f64())?.abs(), p.dict.get(b"YStep").and_then(|x| x.as_f64())?.abs());
@@ -1636,11 +1966,19 @@ fn redact_cell(d: &mut EditDoc, res: &Dict, name: &[u8], base: Affine, areas: &[
     if rects.len() > 64 {
         rects = vec![bbox];
     }
-    let content = d.stream_decoded(&p)?;
+    let Some(content) = d.stream_decoded(&p) else {
+        cx.complete = false;
+        return None;
+    };
     let pres = d.dget(&p.dict, b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let terms = cx.terms;
-    let mut sub = Ctx { rects: &rects, report: &mut *cx.report, fonts: HashMap::new(), depth: cx.depth + 1, terms, mcids: Vec::new(), to_page: Affine::IDENTITY, page_box: kurbo::Rect::ZERO, raster: Vec::new(), type3: HashMap::new() };
-    let (ops, added) = rewrite(d, parse(&content), &pres, Affine::IDENTITY, &mut sub)?;
+    let (pops, ok) = parse_complete(&content);
+    let mut sub = Ctx { page: cx.page, rects: &rects, report: &mut *cx.report, fonts: HashMap::new(), depth: cx.depth + 1, terms, mcids: Vec::new(), to_page: Affine::IDENTITY, page_box: kurbo::Rect::ZERO, raster: Vec::new(), type3: HashMap::new(), images: cx.images, rewritten_images: &mut *cx.rewritten_images, complete: ok };
+    let res = rewrite(d, pops, &pres, Affine::IDENTITY, &mut sub);
+    if !sub.complete {
+        cx.complete = false;
+    }
+    let (ops, added) = res?;
     let pres = prune_resources(d, &pres, &ops, &added, &[]).0;
     let mut nd = p.dict.clone();
     nd.remove(b"DecodeParms");
@@ -1685,39 +2023,53 @@ fn unset_pictured(out: &mut [Operation], pictured: &std::collections::HashSet<Ve
     pictured.iter().filter(|n| painted.contains(*n)).cloned().collect()
 }
 
-/// `img`'s pixels with those under `areas` (page space) set to `value` in each colour channel (the
-/// alpha of gray+alpha and RGBA data left), or None when none are.
-fn paint_image(img: &RedactImage, areas: &[[f64; 4]], value: u8) -> Option<Vec<u8>> {
+/// Borrowed decoded pixels and placement quad for painting an image (or soft mask) without
+/// redundant cloning of the decoded buffer.
+struct ImagePixels<'a> {
+    image: Ref,
+    width: u32,
+    height: u32,
+    channels: u8,
+    data: &'a [u8],
+    quad: [[f64; 2]; 4],
+}
+
+/// `img`'s pixels with those under `areas` (in the same coordinate space as `img.quad`) set to
+/// `value` in each colour channel (the alpha of gray+alpha and RGBA data left), or None when none
+/// are.
+fn paint_image(img: &ImagePixels<'_>, areas: &[[f64; 4]], value: u8) -> Option<Vec<u8>> {
     let [tl, tr, _, bl] = img.quad;
-    let to_page = Affine::new([(tr[0] - tl[0]) / img.width as f64, (tr[1] - tl[1]) / img.width as f64, (bl[0] - tl[0]) / img.height as f64, (bl[1] - tl[1]) / img.height as f64, tl[0], tl[1]]);
-    if to_page.determinant().abs() < 1e-12 {
+    let to_space = Affine::new([(tr[0] - tl[0]) / img.width as f64, (tr[1] - tl[1]) / img.width as f64, (bl[0] - tl[0]) / img.height as f64, (bl[1] - tl[1]) / img.height as f64, tl[0], tl[1]]);
+    if to_space.determinant().abs() < 1e-12 {
         return None;
     }
-    let inv = to_page.inverse();
-    let mut data = img.data.clone();
+    let inv = to_space.inverse();
     let ch = img.channels as usize;
-    let mut any = false;
+    let mut data: Option<Vec<u8>> = None;
     for r in areas {
         let pts = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])].map(|(x, y)| inv * Point::new(x, y));
         let x0 = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min).floor().max(0.0) as u32;
         let x1 = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max).ceil().min(img.width as f64) as u32;
         let y0 = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min).floor().max(0.0) as u32;
         let y1 = pts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max).ceil().min(img.height as f64) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            continue;
+        }
+        let buf = data.get_or_insert_with(|| img.data.to_vec());
         for y in y0..y1 {
             for x in x0..x1 {
                 let i = ((y * img.width + x) as usize) * ch;
                 for c in 0..ch.clamp(1, 3) {
-                    data[i + c] = value;
+                    buf[i + c] = value;
                 }
-                any = true;
             }
         }
     }
-    any.then_some(data)
+    data
 }
 
 /// A copy of soft mask `sm` (of image `img`) opaque under `areas`: 8-bit gray, at its own size.
-fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &RedactImage, areas: &[[f64; 4]]) -> Option<Ref> {
+fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &ImagePixels<'_>, areas: &[[f64; 4]]) -> Option<Ref> {
     let Obj::Stream(s) = d.resolve(sm) else { return None };
     let (w, h) = (s.dict.get(b"Width").and_then(|x| x.as_f64())? as u32, s.dict.get(b"Height").and_then(|x| x.as_f64())? as u32);
     if s.dict.get(b"BitsPerComponent").and_then(|x| x.as_f64()) != Some(8.0) || w == 0 || h == 0 {
@@ -1725,8 +2077,8 @@ fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &RedactImage, areas: &[[f64; 4]]) 
     }
     let data = d.stream_decoded(&s).filter(|x| x.len() == w as usize * h as usize)?;
     // Placed where the image is, at the mask's own resolution.
-    let mask = RedactImage { image: img.image, width: w, height: h, channels: 1, data, quad: img.quad };
-    let painted = paint_image(&mask, areas, 255).unwrap_or(mask.data);
+    let mask = ImagePixels { image: img.image, width: w, height: h, channels: 1, data: &data, quad: img.quad };
+    let painted = paint_image(&mask, areas, 255).unwrap_or(data);
     let mut nd = Dict::new();
     nd.set("Type", Obj::name(b"XObject"));
     nd.set("Subtype", Obj::name(b"Image"));
@@ -1739,6 +2091,125 @@ fn paint_mask(d: &mut EditDoc, sm: &Obj, img: &RedactImage, areas: &[[f64; 4]]) 
         nd.set("Matte", m.clone());
     }
     Some(d.add(Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&painted, 6).into()) }))))
+}
+
+/// Build a redacted 8-bit FlateDecode image stream (and painted `/SMask` when present) for `img`
+/// with `areas` (in the same coordinate space as `img.quad`) painted black.
+fn build_redacted_image(d: &mut EditDoc, img: &ImagePixels<'_>, areas: &[[f64; 4]], report: &mut RedactReport) -> Option<StreamObj> {
+    let data = paint_image(img, areas, 0)?;
+    let old = d.get_dict(img.image).unwrap_or_default();
+    let (cs, ch): (&[u8], usize) = if img.channels <= 2 { (b"DeviceGray", 1) } else { (b"DeviceRGB", 3) };
+    let pixels: Vec<u8> = data.chunks_exact(img.channels as usize).flat_map(|px| px[..ch].to_vec()).collect();
+    let mut nd = Dict::new();
+    nd.set("Type", Obj::name(b"XObject"));
+    nd.set("Subtype", Obj::name(b"Image"));
+    nd.set("Width", Obj::Int(img.width as i64));
+    nd.set("Height", Obj::Int(img.height as i64));
+    nd.set("ColorSpace", Obj::name(cs));
+    nd.set("BitsPerComponent", Obj::Int(8));
+    nd.set("Filter", Obj::name(b"FlateDecode"));
+    for k in [b"Interpolate".as_slice(), b"OC"] {
+        if let Some(v) = old.get(k) {
+            nd.set(k, v.clone());
+        }
+    }
+    // The soft mask is the image's shape (a signature, a logo, text on a transparent ground):
+    // painted opaque under the same areas, or dropped when it can't be read. An explicit mask
+    // (an image) is dropped; a colour-key mask (numbers) shows nothing and stays.
+    if let Some(sm) = old.get(b"SMask") {
+        if let Some(r) = paint_mask(d, sm, img, areas) {
+            nd.set("SMask", r);
+        }
+        report.masks_redacted += 1;
+    }
+    match old.get(b"Mask") {
+        Some(Obj::Array(a)) => nd.set("Mask", Obj::Array(a.clone())),
+        Some(_) => report.masks_redacted += 1,
+        None => {}
+    }
+    report.images_redacted += 1;
+    Some(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&pixels, 6).into()) })
+}
+
+type ImageQuad = [[f64; 2]; 4];
+type PlacementAreas<'a> = (ImageQuad, &'a [[f64; 4]]);
+
+/// Accumulative fallback builder: paint every `(quad, areas)` pair onto a single pixel buffer and
+/// a single `/SMask` stream when an image XObject could not be rewritten via `Do` (e.g. malformed
+/// content stream), so multiple pages or multiple placements sharing one `Ref` never revert each
+/// other.
+fn build_redacted_image_multi(
+    d: &mut EditDoc,
+    src: &RedactImage,
+    placements: &[PlacementAreas<'_>],
+    report: &mut RedactReport,
+) -> Option<StreamObj> {
+    let mut cur: Option<Vec<u8>> = None;
+    for &(quad, areas) in placements {
+        let slice = cur.as_deref().unwrap_or(&src.data);
+        let view = ImagePixels { image: src.image, width: src.width, height: src.height, channels: src.channels, data: slice, quad };
+        if let Some(next) = paint_image(&view, areas, 0) {
+            cur = Some(next);
+        }
+    }
+    let data = cur?;
+    let old = d.get_dict(src.image).unwrap_or_default();
+    let (cs, ch): (&[u8], usize) = if src.channels <= 2 { (b"DeviceGray", 1) } else { (b"DeviceRGB", 3) };
+    let pixels: Vec<u8> = data.chunks_exact(src.channels as usize).flat_map(|px| px[..ch].to_vec()).collect();
+    let mut nd = Dict::new();
+    nd.set("Type", Obj::name(b"XObject"));
+    nd.set("Subtype", Obj::name(b"Image"));
+    nd.set("Width", Obj::Int(src.width as i64));
+    nd.set("Height", Obj::Int(src.height as i64));
+    nd.set("ColorSpace", Obj::name(cs));
+    nd.set("BitsPerComponent", Obj::Int(8));
+    nd.set("Filter", Obj::name(b"FlateDecode"));
+    for k in [b"Interpolate".as_slice(), b"OC"] {
+        if let Some(v) = old.get(k) {
+            nd.set(k, v.clone());
+        }
+    }
+    if let Some(sm) = old.get(b"SMask") {
+        if let Obj::Stream(s) = d.resolve(sm)
+            && s.dict.get(b"BitsPerComponent").and_then(|x| x.as_f64()) == Some(8.0)
+            && let (Some(w), Some(h)) = (s.dict.get(b"Width").and_then(|x| x.as_f64()), s.dict.get(b"Height").and_then(|x| x.as_f64()))
+            && w.is_finite()
+            && h.is_finite()
+            && (1.0..=u32::MAX as f64).contains(&w)
+            && (1.0..=u32::MAX as f64).contains(&h)
+        {
+            let (w, h) = (w as u32, h as u32);
+            if let Some(mut mask_data) = d.stream_decoded(&s).filter(|x| Some(x.len()) == (w as usize).checked_mul(h as usize)) {
+                for &(quad, areas) in placements {
+                    let mask = ImagePixels { image: src.image, width: w, height: h, channels: 1, data: &mask_data, quad };
+                    if let Some(next) = paint_image(&mask, areas, 255) {
+                        mask_data = next;
+                    }
+                }
+                let mut md = Dict::new();
+                md.set("Type", Obj::name(b"XObject"));
+                md.set("Subtype", Obj::name(b"Image"));
+                md.set("Width", Obj::Int(w as i64));
+                md.set("Height", Obj::Int(h as i64));
+                md.set("ColorSpace", Obj::name(b"DeviceGray"));
+                md.set("BitsPerComponent", Obj::Int(8));
+                md.set("Filter", Obj::name(b"FlateDecode"));
+                if let Some(m) = s.dict.get(b"Matte") {
+                    md.set("Matte", m.clone());
+                }
+                let sm_ref = d.add(Obj::Stream(Box::new(StreamObj { dict: md, data: Data::Bytes(crate::pdf::write::deflate(&mask_data, 6).into()) })));
+                nd.set("SMask", sm_ref);
+            }
+        }
+        report.masks_redacted += 1;
+    }
+    match old.get(b"Mask") {
+        Some(Obj::Array(a)) => nd.set("Mask", Obj::Array(a.clone())),
+        Some(_) => report.masks_redacted += 1,
+        None => {}
+    }
+    report.images_redacted += 1;
+    Some(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&pixels, 6).into()) })
 }
 
 /// What the surviving annotations draw through their appearance streams (N, then R and D as a
@@ -1767,7 +2238,12 @@ fn appearance_stream(d: &EditDoc, o: &Obj, out: &mut Vec<Operation>, depth: usiz
     }
     match o {
         Obj::Stream(s) => {
-            if let Some(c) = d.stream_decoded(s) {
+            // Only an appearance stream without its own `/Resources` inherits the page's; one
+            // with its own `/Resources` (e.g. a stamp/signature/widget naming its own `/Im0`)
+            // never references the page's `/Im0` and must not keep an unredacted scan alive.
+            if d.dget(&s.dict, b"Resources").is_none()
+                && let Some(c) = d.stream_decoded(s)
+            {
                 out.extend(parse(&c));
             }
         }
@@ -2053,10 +2529,10 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
     let mut removed: std::collections::HashSet<Ref> = std::collections::HashSet::new();
     let mut lost: HashMap<Ref, Vec<i64>> = HashMap::new();
     let mut retired = Retired::new();
-    for (p, rects) in areas {
-        if rects.is_empty() {
-            continue;
-        }
+    let by_page = group_areas(areas);
+    let images_by_ref: HashMap<Ref, &RedactImage> = images.iter().map(|img| (img.image, img)).collect();
+    let mut handled_images: HashSet<(usize, Ref)> = HashSet::new();
+    for (p, rects) in &by_page {
         let pid = d.page(*p)?;
         let g = PageGeom::of(d, pid);
         let user: Vec<[f64; 4]> = rects.iter().map(|r| g.user_rect(*r)).collect();
@@ -2076,11 +2552,35 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
         }
         let res = d.inherited(pid, b"Resources").map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
         let v = g.visible();
-        let mut cx = Ctx { rects: &user, report: &mut report, fonts: HashMap::new(), depth: 0, terms: &terms, mcids: Vec::new(), to_page: g.to_page(), page_box: kurbo::Rect::new(v[0], v[1], v[2], v[3]), raster: Vec::new(), type3: HashMap::new() };
-        let rewritten = rewrite(d, parse(&content), &res, Affine::IDENTITY, &mut cx);
+        let (parsed_ops, parsed_ok) = parse_complete(&content);
+        let mut rewritten_images: HashSet<Ref> = HashSet::new();
+        let mut cx = Ctx {
+            page: *p,
+            rects: &user,
+            report: &mut report,
+            fonts: HashMap::new(),
+            depth: 0,
+            terms: &terms,
+            mcids: Vec::new(),
+            to_page: g.to_page(),
+            page_box: kurbo::Rect::new(v[0], v[1], v[2], v[3]),
+            raster: Vec::new(),
+            type3: HashMap::new(),
+            images: &images_by_ref,
+            rewritten_images: &mut rewritten_images,
+            complete: parsed_ok,
+        };
+        let rewritten = rewrite(d, parsed_ops, &res, Affine::IDENTITY, &mut cx);
+        let complete = cx.complete;
         lost.insert(pid, std::mem::take(&mut cx.mcids));
         // The pictures of what couldn't be cut, from the page as it still is in `d`.
         let patches = std::mem::take(&mut cx.raster);
+        drop(cx);
+        if complete {
+            for r in rewritten_images {
+                handled_images.insert((*p, r));
+            }
+        }
         fill_rasters(d, *p, &patches, rects)?;
         // Annotations touching an area go first: the resources of the ones that survive are
         // still needed when the page's are pruned below.
@@ -2134,6 +2634,7 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
             pd.set("Resources", Obj::Dict(own));
             d.set(pid, Obj::Dict(pd.clone()));
             for (cat, name, val) in gone {
+                let val = canonical_res_val(d, &val);
                 let vals = retired.entry((cat, name)).or_default();
                 if !vals.contains(&val) {
                     vals.push(val);
@@ -2160,42 +2661,35 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
         report.actions_removed = sweep_actions(d, &removed);
     }
     retire(d, retired);
-    // Image pixels (the image is changed wherever it is used).
-    let all: Vec<[f64; 4]> = areas.iter().flat_map(|(_, r)| r.iter().copied()).collect();
+    // Fallback for any image still reachable from its redacted page that was not completely
+    // rewritten via `Do` (e.g. a malformed content stream that stopped parsing early): group by
+    // image `Ref` and accumulate every unhandled page's/placement's areas into one painted stream
+    // so shared refs never revert each other and stale refs never corrupt unredacted pages.
+    let mut fallback_order: Vec<Ref> = Vec::new();
+    let mut fallback_by_ref: HashMap<Ref, (&RedactImage, Vec<PlacementAreas<'_>>)> = HashMap::new();
     for img in images {
-        let Some(data) = paint_image(img, &all, 0) else { continue };
-        let old = d.get_dict(img.image).unwrap_or_default();
-        let (cs, ch): (&[u8], usize) = if img.channels <= 2 { (b"DeviceGray", 1) } else { (b"DeviceRGB", 3) };
-        let pixels: Vec<u8> = data.chunks_exact(img.channels as usize).flat_map(|px| px[..ch].to_vec()).collect();
-        let mut nd = Dict::new();
-        nd.set("Type", Obj::name(b"XObject"));
-        nd.set("Subtype", Obj::name(b"Image"));
-        nd.set("Width", Obj::Int(img.width as i64));
-        nd.set("Height", Obj::Int(img.height as i64));
-        nd.set("ColorSpace", Obj::name(cs));
-        nd.set("BitsPerComponent", Obj::Int(8));
-        nd.set("Filter", Obj::name(b"FlateDecode"));
-        for k in [b"Interpolate".as_slice(), b"OC"] {
-            if let Some(v) = old.get(k) {
-                nd.set(k, v.clone());
-            }
+        if handled_images.contains(&(img.page, img.image)) {
+            continue;
         }
-        // The soft mask is the image's shape (a signature, a logo, text on a transparent ground):
-        // painted opaque under the same areas, or dropped when it can't be read. An explicit mask
-        // (an image) is dropped; a colour-key mask (numbers) shows nothing and stays.
-        if let Some(sm) = old.get(b"SMask") {
-            if let Some(r) = paint_mask(d, sm, img, &all) {
-                nd.set("SMask", r);
-            }
-            report.masks_redacted += 1;
+        let Some((_, page_rects)) = by_page.iter().find(|(p, _)| *p == img.page) else { continue };
+        let Ok(pid) = d.page(img.page) else { continue };
+        if !ref_reachable_from_page(d, pid, img.image) {
+            continue;
         }
-        match old.get(b"Mask") {
-            Some(Obj::Array(a)) => nd.set("Mask", Obj::Array(a.clone())),
-            Some(_) => report.masks_redacted += 1,
-            None => {}
+        if !fallback_by_ref.contains_key(&img.image) {
+            fallback_order.push(img.image);
         }
-        d.set(img.image, Obj::Stream(Box::new(StreamObj { dict: nd, data: Data::Bytes(crate::pdf::write::deflate(&pixels, 6).into()) })));
-        report.images_redacted += 1;
+        let entry = fallback_by_ref.entry(img.image).or_insert_with(|| (img, Vec::new()));
+        entry.1.push((img.quad, page_rects.as_slice()));
+        for &q in &img.extra_quads {
+            entry.1.push((q, page_rects.as_slice()));
+        }
+    }
+    for img_ref in fallback_order {
+        let Some((first, placements)) = fallback_by_ref.remove(&img_ref) else { continue };
+        if let Some(stream) = build_redacted_image_multi(d, first, &placements, &mut report) {
+            d.set(img_ref, Obj::Stream(Box::new(stream)));
+        }
     }
     scrub_form(d, &gone, &terms, &mut report);
     scrub_structure(d, &lost, &terms, &mut report);
@@ -2856,6 +3350,373 @@ fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Re
 }
 
 
+/// Group `areas` by 0-based page index, preserving first-seen page order and skipping empty pages.
+fn group_areas(areas: &[(usize, Vec<[f64; 4]>)]) -> Vec<(usize, Vec<[f64; 4]>)> {
+    let mut out: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
+    for (p, rects) in areas {
+        if rects.is_empty() {
+            continue;
+        }
+        if let Some((_, existing)) = out.iter_mut().find(|(q, _)| *q == *p) {
+            existing.extend_from_slice(rects);
+        } else {
+            out.push((*p, rects.clone()));
+        }
+    }
+    out
+}
+
+fn quad_overlaps(quad: [[f64; 2]; 4], rects: &[[f64; 4]]) -> bool {
+    let (xs, ys) = (quad.map(|q| q[0]), quad.map(|q| q[1]));
+    let b = [
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ];
+    rects.iter().any(|r| b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1])
+}
+
+/// Whether `page_ref`'s `/Contents` points to at least one newly created stream (directly or in a
+/// stream array, e.g. after a prior redaction appended a fill-box stream).
+fn has_new_content(d: &EditDoc, page_ref: Ref) -> bool {
+    let Some(pd) = d.get_dict(page_ref) else { return false };
+    match pd.get(b"Contents") {
+        Some(Obj::Ref(r)) => {
+            r.is_new()
+                || matches!(d.resolve(&Obj::Ref(*r)), Obj::Array(a) if a.iter().any(|x| x.as_ref().is_some_and(|r| r.is_new())))
+        }
+        Some(Obj::Array(a)) => a.iter().any(|x| x.as_ref().is_some_and(|r| r.is_new())),
+        _ => false,
+    }
+}
+
+/// Decode an 8-bit `DeviceGray` or `DeviceRGB` stream stored directly in `d.st.objs` (as written
+/// by an earlier redaction).
+fn decode_edited_image(d: &EditDoc, r: Ref) -> Option<(u32, u32, u8, Vec<u8>)> {
+    let Some(Obj::Stream(s)) = d.st.objs.get(&r) else { return None };
+    if s.dict.get(b"BitsPerComponent").and_then(|x| x.as_f64()) != Some(8.0) {
+        return None;
+    }
+    let (w, h) = (s.dict.get(b"Width").and_then(|x| x.as_f64())? as u32, s.dict.get(b"Height").and_then(|x| x.as_f64())? as u32);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let channels = match s.dict.name(b"ColorSpace") {
+        Some(b"DeviceGray") => 1u8,
+        Some(b"DeviceRGB") => 3u8,
+        _ => return None,
+    };
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(channels as usize)?;
+    let data = d.stream_decoded(s).filter(|x| x.len() == expected)?;
+    Some((w, h, channels, data))
+}
+
+struct PageImageWalkOut {
+    live_refs: HashSet<Ref>,
+    new_placements: Vec<(Ref, [[f64; 2]; 4])>,
+    /// Newly created (`Ref::is_new()`) images inside auxiliary streams (tiling patterns, Type 3
+    /// glyphs, ExtGState `/SMask` groups) that must stay decodable on sequential redactions.
+    aux_new_refs: HashSet<Ref>,
+    complete: bool,
+}
+
+/// Walk a page's current content in `d` (recursing into Form XObjects and ExtGState `/SMask`
+/// groups, plus a linear visited-set scan of auxiliary resource streams) to find live image refs
+/// and `Ref::is_new()` images from earlier edits.
+struct PageImageWalk<'a> {
+    d: &'a EditDoc,
+    to_page: Affine,
+    live_refs: HashSet<Ref>,
+    new_placements: Vec<(Ref, [[f64; 2]; 4])>,
+    aux_new_refs: HashSet<Ref>,
+    /// Linear-time visited set for auxiliary resource scanning (prevents DAG blowup).
+    visited_res: HashSet<Ref>,
+    /// Raw `/Resources` dictionary refs already scanned or queued.
+    scanned_res: HashSet<Ref>,
+    /// `sm.get(b"G")` refs already queued.
+    visited_g: HashSet<Ref>,
+    complete: bool,
+}
+
+impl PageImageWalk<'_> {
+    fn walk_page(d: &EditDoc, pid: Ref, to_page: Affine) -> PageImageWalkOut {
+        let mut w = PageImageWalk {
+            d,
+            to_page,
+            live_refs: HashSet::new(),
+            new_placements: Vec::new(),
+            aux_new_refs: HashSet::new(),
+            visited_res: HashSet::new(),
+            scanned_res: HashSet::new(),
+            visited_g: HashSet::new(),
+            complete: true,
+        };
+        let Some(pd) = d.get_dict(pid) else {
+            return PageImageWalkOut { live_refs: w.live_refs, new_placements: w.new_placements, aux_new_refs: w.aux_new_refs, complete: false };
+        };
+        let parts: Vec<Obj> = match pd.get(b"Contents").map(|c| d.resolve(c)) {
+            Some(Obj::Array(a)) => a,
+            Some(s @ Obj::Stream(_)) => vec![s],
+            _ => vec![],
+        };
+        let mut content = Vec::new();
+        for part in parts {
+            if let Obj::Stream(s) = d.resolve(&part) {
+                match d.stream_decoded(&s) {
+                    Some(bytes) => {
+                        content.extend(bytes);
+                        content.push(b'\n');
+                    }
+                    None => {
+                        w.complete = false;
+                    }
+                }
+            }
+        }
+        let res_raw = d.inherited(pid, b"Resources");
+        let res = res_raw.as_ref().map(|o| d.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+        let (ops, ok) = parse_complete(&content);
+        if !ok {
+            w.complete = false;
+        }
+        let mut form_stack = Vec::new();
+        w.walk_ops(&ops, &res, Affine::IDENTITY, 0, &mut form_stack);
+        if let Some(raw) = res_raw.as_ref()
+            && let Some(r) = resolve_ref(d, raw)
+        {
+            w.scanned_res.insert(r);
+        }
+        w.scan_resources(&res);
+        PageImageWalkOut { live_refs: w.live_refs, new_placements: w.new_placements, aux_new_refs: w.aux_new_refs, complete: w.complete }
+    }
+
+    fn walk_ops(&mut self, ops: &[Operation], res: &Dict, base: Affine, depth: usize, stack: &mut Vec<Ref>) {
+        let xobjects = self.d.dget(res, b"XObject").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+        let egs = self.d.dget(res, b"ExtGState").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+        let mut ctm = base;
+        let mut saved: Vec<Affine> = Vec::new();
+        for op in ops {
+            match op.operator.as_str() {
+                "q" => saved.push(ctm),
+                "Q" => {
+                    if let Some(c) = saved.pop() {
+                        ctm = c;
+                    }
+                }
+                "cm" => {
+                    if let Some(m) = affine_of(&op.operands) {
+                        ctm *= m;
+                    }
+                }
+                "gs" => {
+                    let Some(name) = op.operands.first().and_then(|x| x.as_name()) else { continue };
+                    let Some(eg) = self.d.dget(&egs, name).and_then(|e| e.as_dict().cloned()) else { continue };
+                    let Some(sm) = self.d.dget(&eg, b"SMask").and_then(|s| s.as_dict().cloned()) else { continue };
+                    let Some(raw_g) = sm.get(b"G") else { continue };
+                    let Obj::Stream(g) = self.d.resolve(raw_g) else { continue };
+                    let g_ref = resolve_ref(self.d, raw_g);
+                    if g_ref.is_some_and(|r| stack.contains(&r)) {
+                        continue;
+                    }
+                    if depth >= 12 {
+                        self.complete = false;
+                        continue;
+                    }
+                    let m = dict_matrix(self.d, &g.dict, b"Matrix");
+                    let g_raw_res = g.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null)).cloned();
+                    let gres = g_raw_res.as_ref().map(|o| self.d.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_else(|| res.clone());
+                    let Some(bytes) = self.d.stream_decoded(&g) else {
+                        self.complete = false;
+                        continue;
+                    };
+                    let (gops, ok) = parse_complete(&bytes);
+                    if !ok {
+                        self.complete = false;
+                    }
+                    if let Some(r) = g_ref {
+                        stack.push(r);
+                    }
+                    self.walk_ops(&gops, &gres, ctm * m, depth + 1, stack);
+                    if let Some(raw) = g_raw_res.as_ref() {
+                        self.scan_own_resources(raw, &gres);
+                    }
+                    if g_ref.is_some() {
+                        stack.pop();
+                    }
+                }
+                "Do" => {
+                    let Some(name) = op.operands.first().and_then(|x| x.as_name()) else { continue };
+                    let Some(raw) = xobjects.get(name) else { continue };
+                    let Obj::Stream(s) = self.d.resolve(raw) else { continue };
+                    match s.dict.name(b"Subtype") {
+                        Some(b"Image") => {
+                            if let Some(r) = resolve_ref(self.d, raw) {
+                                self.live_refs.insert(r);
+                                if r.is_new() {
+                                    self.new_placements.push((r, ctm_quad(self.to_page * ctm)));
+                                }
+                            }
+                        }
+                        Some(b"Form") => {
+                            let form_ref = resolve_ref(self.d, raw);
+                            if form_ref.is_some_and(|r| stack.contains(&r)) {
+                                continue;
+                            }
+                            if depth >= 12 {
+                                self.complete = false;
+                                continue;
+                            }
+                            let m = dict_matrix(self.d, &s.dict, b"Matrix");
+                            let f_raw_res = s.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null)).cloned();
+                            let fres = f_raw_res.as_ref().map(|o| self.d.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_else(|| res.clone());
+                            let Some(bytes) = self.d.stream_decoded(&s) else {
+                                self.complete = false;
+                                continue;
+                            };
+                            let (fops, ok) = parse_complete(&bytes);
+                            if !ok {
+                                self.complete = false;
+                            }
+                            if let Some(r) = form_ref {
+                                stack.push(r);
+                            }
+                            self.walk_ops(&fops, &fres, ctm * m, depth + 1, stack);
+                            if let Some(raw) = f_raw_res.as_ref() {
+                                self.scan_own_resources(raw, &fres);
+                            }
+                            if form_ref.is_some() {
+                                stack.pop();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Scan a sub-stream's own `/Resources` only once per indirect dictionary.
+    fn scan_own_resources(&mut self, raw: &Obj, res: &Dict) {
+        let fresh = match resolve_ref(self.d, raw) {
+            Some(r) => self.scanned_res.insert(r),
+            None => true,
+        };
+        if fresh {
+            self.scan_resources(res);
+        }
+    }
+
+    /// Queue a raw `/Resources` dictionary unless its indirect ref was already scanned or queued.
+    fn queue_resources(&mut self, raw: &Obj, queue: &mut Vec<Dict>) {
+        let fresh = match resolve_ref(self.d, raw) {
+            Some(r) => self.scanned_res.insert(r),
+            None => true,
+        };
+        if fresh
+            && let Some(res) = self.d.resolve(raw).as_dict().cloned()
+        {
+            queue.push(res);
+        }
+    }
+
+    /// Linear-time graph scan of auxiliary resource streams (tiling patterns, Type 3 glyphs,
+    /// ExtGState SMask groups) so live source images are never falsely treated as retired and
+    /// newly created `RdrI...` images inside them remain available on sequential redactions.
+    fn scan_resources(&mut self, res: &Dict) {
+        let mut queue: Vec<Dict> = Vec::new();
+        self.enqueue_aux(res, &mut queue);
+        let mut steps = 0usize;
+        while let Some(sub) = queue.pop() {
+            steps += 1;
+            if steps > 4096 {
+                self.complete = false;
+                break;
+            }
+            if let Some(xo) = self.d.dget(&sub, b"XObject").and_then(|o| o.as_dict().cloned()) {
+                for (_, v) in xo.iter() {
+                    let r = resolve_ref(self.d, v);
+                    if let Some(r) = r
+                        && !self.visited_res.insert(r)
+                    {
+                        continue;
+                    }
+                    let Obj::Stream(s) = self.d.resolve(v) else { continue };
+                    match s.dict.name(b"Subtype") {
+                        Some(b"Image") => {
+                            if let Some(r) = r {
+                                self.live_refs.insert(r);
+                                if r.is_new() {
+                                    self.aux_new_refs.insert(r);
+                                }
+                            }
+                        }
+                        Some(b"Form") => {
+                            if let Some(raw) = s.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null)).cloned() {
+                                self.queue_resources(&raw, &mut queue);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            self.enqueue_aux(&sub, &mut queue);
+        }
+    }
+
+    fn enqueue_aux(&mut self, res: &Dict, queue: &mut Vec<Dict>) {
+        if let Some(patterns) = self.d.dget(res, b"Pattern").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in patterns.iter() {
+                if resolve_ref(self.d, v).is_some_and(|r| !self.visited_res.insert(r)) {
+                    continue;
+                }
+                if let Obj::Stream(s) = self.d.resolve(v)
+                    && s.dict.get(b"PatternType").and_then(|n| n.as_f64()) == Some(1.0)
+                    && let Some(raw) = s.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null)).cloned()
+                {
+                    self.queue_resources(&raw, queue);
+                }
+            }
+        }
+        if let Some(fonts) = self.d.dget(res, b"Font").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in fonts.iter() {
+                if resolve_ref(self.d, v).is_some_and(|r| !self.visited_res.insert(r)) {
+                    continue;
+                }
+                if let Obj::Dict(fd) = self.d.resolve(v)
+                    && fd.name(b"Subtype") == Some(b"Type3")
+                    && let Some(raw) = fd.get(b"Resources").filter(|o| !matches!(o, Obj::Null)).cloned()
+                {
+                    self.queue_resources(&raw, queue);
+                }
+            }
+        }
+        if let Some(egs) = self.d.dget(res, b"ExtGState").and_then(|o| o.as_dict().cloned()) {
+            for (_, v) in egs.iter() {
+                if resolve_ref(self.d, v).is_some_and(|r| !self.visited_res.insert(r)) {
+                    continue;
+                }
+                if let Obj::Dict(eg) = self.d.resolve(v)
+                    && let Some(sm) = self.d.dget(&eg, b"SMask").and_then(|o| o.as_dict().cloned())
+                    && let Some(raw_g) = sm.get(b"G").cloned()
+                {
+                    let fresh_g = match resolve_ref(self.d, &raw_g) {
+                        Some(r) => self.visited_g.insert(r),
+                        None => true,
+                    };
+                    if fresh_g
+                        && let Obj::Stream(g) = self.d.resolve(&raw_g)
+                        && let Some(raw) = g.dict.get(b"Resources").filter(|o| !matches!(o, Obj::Null)).cloned()
+                    {
+                        self.queue_resources(&raw, queue);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The images drawn under `areas` (pages of `d` as edited, page space), decoded, for
 /// [`super::Op::Redact`] to paint their pixels over. They're found in each page's own file and placed
 /// through the page as it is now (turned or cropped since); an image an earlier redaction already
@@ -2863,13 +3724,13 @@ fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Re
 /// aren't listed (the redactor removes them).
 pub fn images_under(d: &EditDoc, areas: &[(usize, Vec<[f64; 4]>)]) -> Result<Vec<RedactImage>> {
     use crate::inspect::{ExtractMode, Inspector, PixelData};
-    use std::collections::HashSet;
     use std::sync::Mutex;
     let picks = d.picks();
+    let by_page = group_areas(areas);
     let mut inspectors: HashMap<usize, Inspector> = HashMap::new();
+    let mut decoded_cache: HashMap<Ref, (u32, u32, u8, Vec<u8>)> = HashMap::new();
     let mut out: Vec<RedactImage> = Vec::new();
-    let mut seen: HashSet<Ref> = HashSet::new();
-    for (p, rects) in areas {
+    for (p, rects) in &by_page {
         let Some(pick) = picks.get(*p).copied() else { return Err(Error::page(*p, picks.len())) };
         let src = d.sources[pick.source].clone();
         if let std::collections::hash_map::Entry::Vacant(e) = inspectors.entry(pick.source) {
@@ -2887,54 +3748,120 @@ pub fn images_under(d: &EditDoc, areas: &[(usize, Vec<[f64; 4]>)]) -> Result<Vec
         let was = PageGeom::of(&EditDoc::open(src.clone()), file_ref);
         let now = PageGeom::of(d, page_ref);
         let map = now.to_page() * was.to_page().inverse();
-        let none = Mutex::new(HashSet::new());
-        let found = insp.page_images(file_page, None, &none)?;
-        let mut wanted: HashMap<String, [[f64; 2]; 4]> = HashMap::new();
-        for pl in found.placements.iter().filter(|pl| !pl.image.starts_with("inline")) {
-            let quad = pl.quad.map(|q| {
-                let t = map * Point::new(q[0] as f64, q[1] as f64);
-                [t.x, t.y]
-            });
-            let (xs, ys) = (quad.map(|q| q[0]), quad.map(|q| q[1]));
-            let b = [xs.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::INFINITY, f64::min), xs.iter().copied().fold(f64::NEG_INFINITY, f64::max), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)];
-            if rects.iter().any(|r| b[0] < r[2] && b[2] > r[0] && b[1] < r[3] && b[3] > r[1]) {
-                wanted.insert(pl.image.clone(), quad);
+        let mut page_slots: HashMap<Ref, usize> = HashMap::new();
+
+        // If earlier edits replaced or appended to this page's content (e.g. a prior redaction
+        // that made a private copy `RdrI...` of an image, or appended a fill box stream so
+        // `/Contents` became an array), walk the page's current content so we pick up those new
+        // images with their already-redacted pixels and skip source refs this page no longer draws.
+        let page_rewritten = !d.st.objs.is_empty() && has_new_content(d, page_ref);
+        let mut live_filter: Option<HashSet<Ref>> = None;
+        if page_rewritten {
+            let walk = PageImageWalk::walk_page(d, page_ref, now.to_page());
+            for (r, quad) in walk.new_placements {
+                if !quad_overlaps(quad, rects) {
+                    continue;
+                }
+                if let Some(&idx) = page_slots.get(&r) {
+                    out[idx].extra_quads.push(quad);
+                    continue;
+                }
+                let decoded = if let Some(cached) = decoded_cache.get(&r) {
+                    Some(cached.clone())
+                } else if let Some(dec) = decode_edited_image(d, r) {
+                    decoded_cache.insert(r, dec.clone());
+                    Some(dec)
+                } else {
+                    None
+                };
+                if let Some((width, height, channels, data)) = decoded {
+                    page_slots.insert(r, out.len());
+                    out.push(RedactImage { page: *p, image: r, width, height, channels, data, quad, extra_quads: Vec::new() });
+                }
+            }
+            for r in walk.aux_new_refs {
+                if page_slots.contains_key(&r) {
+                    continue;
+                }
+                let decoded = if let Some(cached) = decoded_cache.get(&r) {
+                    Some(cached.clone())
+                } else if let Some(dec) = decode_edited_image(d, r) {
+                    decoded_cache.insert(r, dec.clone());
+                    Some(dec)
+                } else {
+                    None
+                };
+                if let Some((width, height, channels, data)) = decoded {
+                    page_slots.insert(r, out.len());
+                    out.push(RedactImage { page: *p, image: r, width, height, channels, data, quad: [[0.0, 0.0]; 4], extra_quads: Vec::new() });
+                }
+            }
+            if walk.complete {
+                live_filter = Some(walk.live_refs);
             }
         }
-        if wanted.is_empty() {
-            continue;
-        }
+
+        let none = Mutex::new(HashSet::new());
+        let found = insp.page_images(file_page, None, &none)?;
         let id_ref = |id: &str| -> Option<Ref> {
             let (n, g) = id.split_once(' ')?;
             Some(Ref { src: pick.source as u16, num: n.parse().ok()?, gn: g.parse().ok()? })
         };
-        // Painted by an earlier redaction: its pixels as they are now (8-bit gray or RGB).
-        let mut fresh = HashSet::new();
-        for (id, quad) in &wanted {
-            let Some(r) = id_ref(id) else { continue };
-            if !seen.insert(r) {
+        let mut wanted_order: Vec<Ref> = Vec::new();
+        let mut wanted: HashMap<Ref, (String, Vec<ImageQuad>)> = HashMap::new();
+        for pl in found.placements.iter().filter(|pl| !pl.image.starts_with("inline")) {
+            let Some(r) = id_ref(&pl.image) else { continue };
+            if live_filter.as_ref().is_some_and(|live| !live.contains(&r)) {
                 continue;
             }
-            match d.st.objs.get(&r) {
-                Some(Obj::Stream(s)) => {
-                    let (Some(w), Some(h)) = (s.dict.get(b"Width").and_then(|x| x.as_f64()), s.dict.get(b"Height").and_then(|x| x.as_f64())) else { continue };
-                    let channels = if s.dict.name(b"ColorSpace") == Some(b"DeviceGray") { 1 } else { 3 };
-                    if let Some(data) = d.stream_decoded(s).filter(|x| x.len() == w as usize * h as usize * channels as usize) {
-                        out.push(RedactImage { image: r, width: w as u32, height: h as u32, channels, data, quad: *quad });
-                    }
-                }
-                _ => {
-                    fresh.insert(id.clone());
-                }
+            let quad = pl.quad.map(|q| {
+                let t = map * Point::new(q[0] as f64, q[1] as f64);
+                [t.x, t.y]
+            });
+            if !quad_overlaps(quad, rects) {
+                continue;
             }
+            if let Some(&idx) = page_slots.get(&r) {
+                out[idx].extra_quads.push(quad);
+                continue;
+            }
+            if !wanted.contains_key(&r) {
+                wanted_order.push(r);
+            }
+            wanted.entry(r).or_insert_with(|| (pl.image.clone(), Vec::new())).1.push(quad);
+        }
+        if wanted_order.is_empty() {
+            continue;
+        }
+        // Painted by an earlier redaction or already decoded on another page: reuse decoded pixels.
+        let mut fresh: HashMap<String, (Ref, Vec<ImageQuad>)> = HashMap::new();
+        for r in wanted_order {
+            let Some((id, mut quads)) = wanted.remove(&r) else { continue };
+            let first_quad = quads.remove(0);
+            if let Some((width, height, channels, data)) = decoded_cache.get(&r) {
+                page_slots.insert(r, out.len());
+                out.push(RedactImage { page: *p, image: r, width: *width, height: *height, channels: *channels, data: data.clone(), quad: first_quad, extra_quads: quads });
+                continue;
+            }
+            if let Some((width, height, channels, data)) = decode_edited_image(d, r) {
+                decoded_cache.insert(r, (width, height, channels, data.clone()));
+                page_slots.insert(r, out.len());
+                out.push(RedactImage { page: *p, image: r, width, height, channels, data, quad: first_quad, extra_quads: quads });
+                continue;
+            }
+            quads.insert(0, first_quad);
+            fresh.insert(id, (r, quads));
         }
         if fresh.is_empty() {
             continue;
         }
-        let skip: HashSet<String> = found.images.iter().map(|i| i.id.clone()).filter(|i| !fresh.contains(i)).collect();
+        let skip: HashSet<String> = found.images.iter().map(|i| i.id.clone()).filter(|i| !fresh.contains_key(i)).collect();
         for (id, px) in insp.page_images(file_page, Some(ExtractMode::Decoded), &Mutex::new(skip))?.pixels {
-            let (Some(r), Some(quad), PixelData::Raw { width, height, channels, data }) = (id_ref(&id), wanted.get(&id), px) else { continue };
-            out.push(RedactImage { image: r, width, height, channels, data, quad: *quad });
+            let (Some((r, mut quads)), PixelData::Raw { width, height, channels, data }) = (fresh.remove(&id), px) else { continue };
+            let first_quad = quads.remove(0);
+            decoded_cache.insert(r, (width, height, channels, data.clone()));
+            page_slots.insert(r, out.len());
+            out.push(RedactImage { page: *p, image: r, width, height, channels, data, quad: first_quad, extra_quads: quads });
         }
     }
     Ok(out)
