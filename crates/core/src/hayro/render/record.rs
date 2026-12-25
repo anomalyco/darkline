@@ -182,11 +182,6 @@ impl DisplayList {
                 Op::Solid(c) => ctx.set_paint_dyn(PaintType::Solid(*c)),
                 Op::Paint(p) => ctx.set_paint_dyn((**p).clone()),
                 Op::PaintTransform(t) => ctx.set_paint_transform(*t),
-                // The gradient's device transform, and its half pixel, at the target's scale.
-                Op::GradientTransform(g) if ratio != 1.0 => {
-                    let half = Affine::scale(1.0 / ratio) * Affine::translate((-0.5, -0.5)) * Affine::scale(ratio);
-                    ctx.set_paint_transform(g.0 * half * g.1);
-                }
                 Op::GradientTransform(g) => ctx.set_gradient_transform(g.0, g.1),
                 Op::Stroke(s) => ctx.set_stroke((**s).clone()),
                 Op::StrokeSpec(s) => {
@@ -247,6 +242,8 @@ impl DisplayList {
                 Op::Solid(c) => sink.set_paint(&PaintType::Solid(*c)),
                 Op::Paint(p) => sink.set_paint(p),
                 Op::PaintTransform(t) => sink.set_paint_transform(*t),
+                // Unlike vello_cpu (which adds PIXEL_CENTER_OFFSET = 0.5), vello's GPU
+                // fine.wgsl evaluates gradients at integer pixel corners, so keep (-0.5, -0.5).
                 Op::GradientTransform(g) => sink.set_paint_transform(g.0 * Affine::translate((-0.5, -0.5)) * g.1),
                 Op::Stroke(s) => sink.set_stroke(s),
                 Op::StrokeSpec(s) => sink.set_stroke(&s.stroke(&transform)),

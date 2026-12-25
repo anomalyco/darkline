@@ -100,7 +100,6 @@ pub trait StreamDevice<'a>: Device<'a> {
 pub struct ContentStream {
     pending: Vec<u8>,
     started: bool,
-    command_tail: bool,
     stroking: bool,
     in_fill_run: bool,
     font: Option<Vec<u8>>,
@@ -122,7 +121,6 @@ struct Letter {
 
 enum RunEnd {
     Done(usize),
-    Tail(usize),
     Abort,
 }
 
@@ -143,28 +141,12 @@ impl ContentStream {
             self.visible_text_cooldown = 0;
             self.started = true;
         }
-        if self.command_tail {
-            if self.pending.len() + block.len() > hayro_syntax::content::stream::BLOCK_SIZE {
-                return false;
-            }
-            self.pending.extend_from_slice(block);
-            return true;
-        }
         let last = block.is_empty();
         let mut buf = std::mem::take(&mut self.pending);
         buf.extend_from_slice(block);
         let outcome = self.run(&buf, 0, None, 0, last, false, resources, ctx, device);
         match outcome {
             RunEnd::Abort => false,
-            RunEnd::Tail(off) => {
-                if buf.len().saturating_sub(off) > hayro_syntax::content::stream::BLOCK_SIZE {
-                    return false;
-                }
-                buf.drain(..off);
-                self.pending = buf;
-                self.command_tail = true;
-                true
-            }
             RunEnd::Done(consumed) => {
                 if last {
                     return !self.stroking && device.supported();
@@ -200,13 +182,6 @@ impl ContentStream {
             self.visible_text_cooldown = 0;
             self.started = true;
         }
-        if self.command_tail {
-            if self.pending.len() + filled > hayro_syntax::content::stream::BLOCK_SIZE {
-                return (false, block);
-            }
-            self.pending.extend_from_slice(&block[prefix..prefix + filled]);
-            return (true, block);
-        }
         if self.pending.len() > prefix {
             let ok = self.push(&block[prefix..prefix + filled], resources, ctx, device);
             return (ok, block);
@@ -232,17 +207,6 @@ impl ContentStream {
             RunEnd::Abort => {
                 let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
                 (false, block)
-            }
-            RunEnd::Tail(off) => {
-                let tail_start = slice_start + off;
-                if slice_end.saturating_sub(tail_start) > hayro_syntax::content::stream::BLOCK_SIZE {
-                    let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
-                    return (false, block);
-                }
-                self.pending.extend_from_slice(&arc[tail_start..slice_end]);
-                self.command_tail = true;
-                let block = std::sync::Arc::try_unwrap(arc).unwrap_or_default();
-                (true, block)
             }
             RunEnd::Done(consumed) => {
                 if consumed == 0 && slice_end - slice_start >= hayro_syntax::content::stream::BLOCK_SIZE {
@@ -378,6 +342,7 @@ impl ContentStream {
             }
             if !self.stroking
                 && let Some(font) = &self.font
+                && simple_fill_text(ctx)
             {
                 if let Some((size, matrix, text)) = ops.positioned_text(font) {
                     let bytes = text.as_bytes();
@@ -517,6 +482,7 @@ impl ContentStream {
                     // an undashed stroke, but apply no paint until S. A fill,
                     // clip or state change instead restarts from the source.
                     if ctx.clip_mut().is_some()
+                        || !ctx.ocg_state.is_visible()
                         || !ctx.stroke_props().dash_array.is_empty()
                         || !device.stroke_chunk(
                             ctx.path(),
@@ -565,23 +531,12 @@ impl ContentStream {
                     | Op::FillPathEvenOdd(_)
             );
             match &op {
+                // Inline image binary payloads can straddle decoded block boundaries.
                 Op::Fallback(name) if name.as_ref() == b"BI" => return RunEnd::Abort,
-                Op::InlineImage(_)
-                | Op::XObject(_)
-                | Op::Shading(_)
-                | Op::SetGraphicsState(_)
-                | Op::BeginMarkedContentWithProperties(_)
-                | Op::TextRenderingMode(_) => return RunEnd::Abort,
-                Op::RestoreState(_) => self.font = None,
+                Op::InlineImage(_) => return RunEnd::Abort,
+                // ExtGState may replace /Font as well as paint/compositing parameters.
+                Op::SetGraphicsState(_) | Op::RestoreState(_) => self.font = None,
                 Op::MoveTo(_) | Op::RectPath(_) => {}
-                // The normal opaque batch ends on a stroked rectangle. Keep
-                // that boundary: subsequent text is tinted by the command
-                // renderer, with different rounding at antialiased edges.
-                Op::StrokePath(_) | Op::CloseAndStrokePath(_)
-                    if !self.stroking && crate::context::path_as_rect(ctx.path()).is_some() =>
-                {
-                    return RunEnd::Tail(start);
-                }
                 Op::StrokePath(_) => {
                     let point = match ctx.path().elements() {
                         [PathEl::MoveTo(p), PathEl::LineTo(_)] => p == ctx.last_point(),
@@ -622,13 +577,6 @@ impl ContentStream {
                         ctx.text_state_mut().font_size = t.1.as_f32();
                         continue;
                     }
-                    let simple = resources
-                        .get_font(t.0)
-                        .and_then(|d| d.get::<Name<'_>>(b"Subtype"))
-                        .is_some_and(|s| matches!(s.as_ref(), b"Type1" | b"TrueType"));
-                    if !simple {
-                        return RunEnd::Tail(start);
-                    }
                     self.font = None;
                     self.visible_text_cooldown = 0;
                     if !keeps_fill_color(&op) {
@@ -653,13 +601,13 @@ impl ContentStream {
                     }
                     continue;
                 }
-                Op::ShowText(s) if self.font.is_some() => {
+                Op::ShowText(s) if self.font.is_some() && simple_fill_text(ctx) => {
                     if !self.show(s.0.as_bytes(), ctx, device) {
                         return RunEnd::Abort;
                     }
                     continue;
                 }
-                Op::ShowTexts(s) if self.font.is_some() => {
+                Op::ShowTexts(s) if self.font.is_some() && simple_fill_text(ctx) => {
                     for obj in s.0.iter::<Object<'_>>() {
                         match obj {
                             Object::String(text) => {
@@ -673,10 +621,6 @@ impl ContentStream {
                     }
                     continue;
                 }
-                Op::ShowText(_)
-                | Op::NextLineAndShowText(_)
-                | Op::ShowTextWithParameters(_)
-                | Op::ShowTexts(_) => return RunEnd::Tail(start),
                 _ => {}
             }
             let starts_path = matches!(
@@ -702,32 +646,6 @@ impl ContentStream {
             }
         }
         RunEnd::Done(offset_base + ops.offset())
-    }
-
-    /// Whether a command-rendered suffix remains after decoding.
-    pub fn has_tail(&self) -> bool {
-        self.command_tail
-    }
-
-    /// Continue from the first unbatched operator, with the same graphics
-    /// stack and unfinished path, after committing the streamed surface.
-    pub fn finish<'a>(
-        self,
-        resources: &Resources<'a>,
-        ctx: &mut Context<'a>,
-        device: &mut impl Device<'a>,
-    ) {
-        if !self.command_tail {
-            return;
-        }
-        let mut ops = TypedIter::new(&self.pending);
-        let mut fonts = super::FontResolutionCache::new();
-        while let Some(op) = ops.next() {
-            dispatch(op, resources, ctx, device, &mut fonts);
-        }
-        while ctx.num_states() > 1 {
-            ctx.restore_state(device);
-        }
     }
 
     fn show<'a>(
@@ -799,6 +717,18 @@ impl ContentStream {
         }
         true
     }
+}
+
+/// Whether text can take the opaque, normal-blended simple-font fast path.
+#[inline]
+fn simple_fill_text(ctx: &Context<'_>) -> bool {
+    matches!(ctx.text_state().render_mode, TextRenderingMode::Fill)
+        && ctx.ocg_state.is_visible()
+        && ctx.fill_paint().pattern.is_none()
+        && ctx.fill_paint().alpha == 1.0
+        && ctx.compositing().blend_mode == crate::BlendMode::Normal
+        && ctx.compositing().soft_mask.is_none()
+        && ctx.compositing().transfer_function.is_none()
 }
 
 /// Whether an operator can leave the fill colour `show` resolves unchanged. Everything else

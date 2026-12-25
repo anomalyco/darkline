@@ -317,3 +317,24 @@ fn type1_shading_integer_pixel_centers_do_not_flip_cvi_branches() {
         assert_eq!(wrong, 0, "scale={scale}: {wrong} of {} columns flipped", b.width);
     }
 }
+
+#[test]
+fn native_axial_gradient_samples_at_pixel_centers() {
+    // A 0..1 DeviceGray axial shading across x in [0, 10] at scale 1.0 evaluates
+    // pixel x at its center (x + 0.5) / 10, not shifted by half a pixel to (x + 1) / 10.
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 4] /Resources << /Shading << /Sh 6 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/Sh sh"),
+        obj("<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>"),
+        obj("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 10 0] /Function 5 0 R /Extend [true true] >>"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let b = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    for x in 0..10u32 {
+        let want = (((x as f64 + 0.5) / 10.0) * 255.0).round() as u8;
+        let got = px(&b, x, 1)[0];
+        assert!(got.abs_diff(want) <= 1, "x={x}: expected ~{want}, got {got}");
+    }
+}
