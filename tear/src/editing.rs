@@ -88,6 +88,10 @@ pub enum Action {
     Watermark { page: Option<usize>, turn: u8, under: bool },
     /// Remove watermarks: the ones it finds drawn in the pages' content, as one edit.
     Unwatermark,
+    /// Two edits applied as one `apply_batch`: an immediate Undo takes back only the second.
+    Batch { page: usize },
+    Metadata { tag: u8 },
+    Outline { on: bool },
     Undo,
     Redo,
     SaveCopy { incremental: bool },
@@ -105,6 +109,7 @@ pub struct State {
 
 pub struct Session {
     doc: EditDoc,
+    file: PathBuf,
     dir: PathBuf,
     bug: bool,
     font_bug: bool,
@@ -116,6 +121,36 @@ pub struct Session {
 fn open_file(path: &std::path::Path) -> Result<EditDoc, Failure> {
     let bytes = Bytes::open(path).map_err(|e| Failure::assert("open", e.to_string()))?;
     edit::open(Arc::new(bytes), None, Some(path)).map_err(|e| Failure::assert("open", e.to_string()))
+}
+
+/// Replay `doc.history()` onto a fresh open of `file` and check that delta undo/redo kept the
+/// document's observable state, overlay flags, metadata/root presence, and auto-save plan
+/// identical to from-scratch replay.
+fn replay_check(file: &std::path::Path, doc: &EditDoc) -> Result<(), String> {
+    let mut fresh = open_file(file).map_err(|f| f.message)?;
+    for op in doc.history() {
+        fresh.apply(op.clone()).map_err(|e| format!("replay apply: {e}"))?;
+    }
+    let live = pages_of(doc).map_err(|f| f.message)?;
+    let replayed = pages_of(&fresh).map_err(|f| f.message)?;
+    if live != replayed {
+        return Err(format!("pages differ from replay: live={live:?}, replayed={replayed:?}"));
+    }
+    if doc.has_overlay() != fresh.has_overlay() {
+        return Err(format!("has_overlay differs: live={}, replayed={}", doc.has_overlay(), fresh.has_overlay()));
+    }
+    if doc.info_ref().is_some() != fresh.info_ref().is_some() {
+        return Err(format!("info_ref presence differs: live={:?}, replayed={:?}", doc.info_ref(), fresh.info_ref()));
+    }
+    if doc.root().is_some() != fresh.root().is_some() {
+        return Err(format!("root presence differs: live={:?}, replayed={:?}", doc.root(), fresh.root()));
+    }
+    let ra = doc.save_to(&mut Vec::new(), &SaveOptions::default()).map_err(|e| format!("save live: {e}"))?;
+    let rb = fresh.save_to(&mut Vec::new(), &SaveOptions::default()).map_err(|e| format!("save replay: {e}"))?;
+    if (&ra.mode, &ra.reason, ra.objects) != (&rb.mode, &rb.reason, rb.objects) {
+        return Err(format!("save plan differs: live=({}, {}, {}), replayed=({}, {}, {})", ra.mode, ra.reason, ra.objects, rb.mode, rb.reason, rb.objects));
+    }
+    Ok(())
 }
 
 /// The document as a reader of the file sees it: each page's width, rotation and highlights.
@@ -311,6 +346,9 @@ pub struct Shown {
     /// What saving writes names only images its pages draw.
     #[serde(default = "drawn_ok")]
     pub named: Result<(), String>,
+    /// Replaying `history()` from scratch matches the live delta-undo state.
+    #[serde(default = "drawn_ok")]
+    pub replay: Result<(), String>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub history: usize,
@@ -334,7 +372,7 @@ impl Host for SessionHost {
         std::fs::write(&file, common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
         let doc = open_file(&file)?;
         let bug = |name: &str| ctx.bug.as_deref() == Some(name);
-        Ok(Session { doc, dir, bug: bug(BUG), font_bug: bug(BUG_FONT), watermark_bug: bug(BUG_WATERMARK), calls: 0 })
+        Ok(Session { doc, file, dir, bug: bug(BUG), font_bug: bug(BUG_FONT), watermark_bug: bug(BUG_WATERMARK), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -440,6 +478,27 @@ impl Host for SessionHost {
                 }
                 app.doc.apply(Op::RemoveWatermarks { ids }).map_err(|e| Failure::assert("remove-watermarks", e.to_string()))?;
             }
+            Action::Batch { page } => {
+                let id = format!("mb{}", app.calls);
+                let ops = vec![
+                    Op::Rotate { pages: vec![page], degrees: 90, absolute: false },
+                    Op::AddMarkup { page, markup: highlight(), id, date: "D:20261204000000Z".into() },
+                ];
+                app.doc.apply_batch(ops).map_err(|e| Failure::assert("apply-batch", e.to_string()))?;
+            }
+            Action::Metadata { tag } => {
+                app.doc
+                    .apply(Op::SetMetadata { changes: vec![("Title".into(), Some(format!("Doc-{tag}")))], clear: false, strip_xmp: false })
+                    .map_err(|e| Failure::assert("metadata", e.to_string()))?;
+            }
+            Action::Outline { on } => {
+                let items = if on {
+                    vec![reader_ops::edit::outline::Entry { title: "Ch 1".into(), ..Default::default() }]
+                } else {
+                    vec![]
+                };
+                app.doc.apply(Op::SetOutline { items }).map_err(|e| Failure::assert("outline", e.to_string()))?;
+            }
             Action::Undo => {
                 if app.bug && app.doc.can_undo() {
                     let _ = app.doc.undo_many(2);
@@ -483,7 +542,8 @@ impl Host for SessionHost {
         let shown = (|| {
             let marks = (0..app.doc.page_count()).map(|i| live_marks(&app.doc, i)).collect::<Result<_, _>>()?;
             let (written, fits, named) = written(&app.doc)?;
-            Ok(Shown { marks, written, fits, named, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo(), history: app.doc.history().len() })
+            let replay = replay_check(&app.file, &app.doc);
+            Ok(Shown { marks, written, fits, named, replay, can_undo: app.doc.can_undo(), can_redo: app.doc.can_redo(), history: app.doc.history().len() })
         })();
         Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
     }
@@ -557,6 +617,9 @@ impl Test for EditingTest {
         if s.pages.iter().any(|p| p.images > 0) {
             c.push(Choice::exact(Action::Unwatermark).weight(2));
         }
+        c.push(Choice::exact(Action::Batch { page: (w.seed as usize + s.undo.len()) % n }).weight(2));
+        c.push(Choice::exact(Action::Metadata { tag: (s.undo.len() % 4) as u8 }));
+        c.push(Choice::exact(Action::Outline { on: s.undo.len().is_multiple_of(2) }));
         c.push(Choice::exact(Action::SaveCopy { incremental: true }).weight(2));
         c.push(Choice::exact(Action::SaveCopy { incremental: false }).weight(2));
         c.push(Choice::exact(Action::Crash).weight(2));
@@ -604,6 +667,15 @@ impl Test for EditingTest {
                 // Deleting an annotation removes data: an appended update would keep it.
                 s.rewrite = true;
             }
+            Action::Batch { page } => {
+                edited = false;
+                s.undo.push(Snap { pages: before.clone(), rewrite: before_rewrite });
+                s.pages[*page].rot = (s.pages[*page].rot + 90).rem_euclid(360);
+                s.undo.push(Snap { pages: s.pages.clone(), rewrite: s.rewrite });
+                s.pages[*page].marks += 1;
+                s.redo.clear();
+            }
+            Action::Metadata { .. } | Action::Outline { .. } => {}
             Action::Undo => {
                 edited = false;
                 let prev = s.undo.pop().ok_or_else(|| Failure::assert("undo-offered", "nothing to undo"))?;
@@ -671,6 +743,7 @@ impl Test for EditingTest {
         expect_eq!("written-document", shown.written, s.pages);
         shown.fits.map_err(|e| Failure::assert("text-boxes-fit", e))?;
         shown.named.map_err(|e| Failure::assert("named-images-drawn", e))?;
+        shown.replay.map_err(|e| Failure::assert("matches-replay", e))?;
         expect_eq!("history", shown.history, s.undo.len());
         expect_eq!("can-undo", shown.can_undo, !s.undo.is_empty());
         expect_eq!("can-redo", shown.can_redo, !s.redo.is_empty());
