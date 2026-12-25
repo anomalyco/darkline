@@ -592,6 +592,9 @@ pub fn init_with(headless: bool) -> App {
                 crate::split::restore(&mut app, sp, [a, b]);
             }
         }
+        if !b.images.is_empty() {
+            crate::edit::image_pages::new_document(&mut app, &b.images);
+        }
         if app.tabs.is_empty() {
             crate::launch::release();
         }
@@ -616,8 +619,15 @@ pub fn init_with(headless: bool) -> App {
             app.window = sess.window;
         }
         app.last_view = sess.view.clone();
+        let mut restored_images: Vec<PathBuf> = Vec::new();
         for t in &sess.tabs {
             if t.path.exists() {
+                if crate::edit::image_pages::is_image(&t.path) {
+                    if !restored_images.contains(&t.path) {
+                        restored_images.push(t.path.clone());
+                    }
+                    continue;
+                }
                 let group = t.group.filter(|g| app.tab_groups.iter().any(|x| x.id == *g));
                 let id = app.add_tab(t.path.clone());
                 let tab = app.tabs.last_mut().unwrap();
@@ -649,6 +659,9 @@ pub fn init_with(headless: bool) -> App {
         }
         for (id, path) in order {
             app.start_open(id, path);
+        }
+        if !restored_images.is_empty() {
+            crate::edit::image_pages::new_document(&mut app, &restored_images);
         }
     }
     for p in args {
