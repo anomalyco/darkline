@@ -262,7 +262,6 @@ pub(crate) fn new_document(n: usize, mut make: impl FnMut(&mut EditDoc, usize, c
     cat.set("Pages", pages_id);
     let root = doc.add(Obj::Dict(cat));
     doc.st.root = Some(root);
-    doc.freeze_initial();
     Ok(doc)
 }
 

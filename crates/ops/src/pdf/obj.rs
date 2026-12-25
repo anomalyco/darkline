@@ -85,7 +85,7 @@ impl PartialEq for Data {
     fn eq(&self, o: &Data) -> bool {
         match (self, o) {
             (Data::Source { src: a, num: b, gn: c }, Data::Source { src: x, num: y, gn: z }) => a == x && b == y && c == z,
-            (Data::Bytes(a), Data::Bytes(b)) => a == b,
+            (Data::Bytes(a), Data::Bytes(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
             (Data::Shared { bytes: a, off: b, len: c }, Data::Shared { bytes: x, off: y, len: z }) => std::sync::Arc::ptr_eq(a, x) && b == y && c == z,
             _ => false,
         }
