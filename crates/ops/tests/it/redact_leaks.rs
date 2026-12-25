@@ -919,6 +919,161 @@ fn codes_counted_past_u32_max_dont_move_the_text() {
     }
 }
 
+/// An indirect category dictionary shared across categories (`/XObject 10 0 R /Properties 10 0 R`)
+/// or aliased with `/Resources` itself (`/Resources 10 0 R`, `/XObject 10 0 R`) must still have
+/// dropped secret entries stripped without being skipped or overwritten by a stale snapshot.
+fn aliased_and_self_referential_resource_dicts_still_retire_secrets() {
+    // Cross-category alias: Properties and XObject point to the same indirect dictionary 6 0 R.
+    let cross = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources << /XObject 6 0 R /Properties 6 0 R /Font << /F1 5 0 R >> >> >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            stream("", b"/Span /MC0 BDC BT /F1 20 Tf 20 150 Td (SECRET) Tj 0 -100 Td (public) Tj ET EMC"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /MC0 7 0 R >>"),
+            obj("<< /ActualText (SECRET) >>"),
+        ],
+        "",
+    );
+    let out = redact_save(&cross, &Ask::new(secret_areas(&cross, None))).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "cross-category aliased dict leaked SECRET");
+
+    // Self-referential /Resources 6 0 R with /XObject 6 0 R and a direct /Font entry also dropped.
+    let self_ref = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources 6 0 R >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"),
+            stream("", b"q /Fm0 Do Q BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /XObject 6 0 R /Fm0 7 0 R /Font << /F1 5 0 R /F2 8 0 R >> >>"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200]", b"BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        ],
+        "",
+    );
+    let out = redact_save(&self_ref, &Ask::new(vec![(0, vec![[0.0, 20.0, 200.0, 60.0]])])).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "self-referential /Resources leaked SECRET");
+}
+
+/// Another page writing `/Fm0` inside a literal string, comment, inline image payload, inline
+/// dictionary, or a different resource category (`/F1` font vs `/F1` dropped XObject) must not
+/// keep a redacted Form XObject reachable in a shared `/Resources` dictionary.
+fn decoy_names_in_strings_comments_and_other_categories_dont_leak() {
+    let cases: [(&str, &str, &str); 5] = [
+        ("literal-string", "/Fm0", "BT /F1 14 Tf 20 100 Td (See https://example.com/Fm0) Tj ET"),
+        ("escaped-in-string", "/Fm#200", "BT /F1 14 Tf 20 100 Td (path /Fm#200) Tj ET"),
+        ("comment", "/Fm0", "% /Fm0 Do\nBT /F1 14 Tf 20 100 Td (public) Tj ET"),
+        ("inline-image", "/Fm0", "BI /W 1 /H 1 /CS /G /BPC 8 ID /Fm0 EI BT /F1 14 Tf 20 100 Td (public) Tj ET"),
+        ("cross-category", "/F1", "/F1 << /F1 1 >> BDC BT /F1 14 Tf 20 100 Td (public) Tj ET EMC"),
+    ];
+    for (label, res_name, page2) in cases {
+        let bytes = build(
+            &[
+                obj("<< /Type /Catalog /Pages 2 0 R >>"),
+                obj(&format!(
+                    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << {res_name} 7 0 R >> /Font << /F1 8 0 R >> >> >>"
+                )),
+                obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
+                obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
+                stream("", format!("q {res_name} Do Q").as_bytes()),
+                stream("", page2.as_bytes()),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200]", b"BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+                obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            ],
+            "",
+        );
+        let out = redact_save(&bytes, &Ask::new(secret_areas(&bytes, None))).unwrap();
+        assert_eq!(leaks(&out, None), Vec::<String>::new(), "{label}: decoy kept redacted XObject alive");
+    }
+}
+
+/// Escaped resource names (`/Fm#201`, `/Fm#231`, `/Fm#2f1`) retire cleanly when unused, and
+/// retirement covers secondary sources' page trees and duplicated pages created by `SetPages`.
+fn escaped_and_multi_source_shared_resources_retire_without_leaks() {
+    for name in ["/Fm#201", "/Fm#231", "/Fm#2f1"] {
+        let bytes = build(
+            &[
+                obj("<< /Type /Catalog /Pages 2 0 R >>"),
+                obj(&format!(
+                    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << {name} 7 0 R >> /Font << /F1 8 0 R >> >> >>"
+                )),
+                obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
+                obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
+                stream("", format!("q {name} Do Q").as_bytes()),
+                stream("", b"BT /F1 14 Tf 20 100 Td (public) Tj ET"),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200]", b"BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+                obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            ],
+            "",
+        );
+        let out = redact_save(&bytes, &Ask::new(secret_areas(&bytes, None))).unwrap();
+        assert_eq!(leaks(&out, None), Vec::<String>::new(), "{name}: escaped XObject leaked");
+    }
+
+    // Secondary source with shared /Pages /Resources: redacting page 0 of src1 must retire /Fm0
+    // from src1's /Pages tree so src1 page 1 doesn't carry it into the saved file.
+    let src0 = page_doc("", "", "", b"BT /F1 14 Tf 20 100 Td (cover) Tj ET", vec![], "");
+    let src1 = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 7 0 R >> /Font << /F1 8 0 R >> >> >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>"),
+            stream("", b"q /Fm0 Do Q"),
+            stream("", b"BT /F1 14 Tf 20 100 Td (other) Tj ET"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200]", b"BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        ],
+        "",
+    );
+    let mut d = edit::open(Arc::new(Bytes::Owned(src0)), None, None).unwrap();
+    let s1 = d.add_source(Arc::new(Source::open(Arc::new(Bytes::Owned(src1.clone())), None, 1).unwrap()));
+    d.apply(Op::SetPages {
+        picks: vec![
+            edit::Pick { source: 0, page: 0, rotate: 0 },
+            edit::Pick { source: s1, page: 0, rotate: 0 },
+            edit::Pick { source: s1, page: 1, rotate: 0 },
+        ],
+        options: Default::default(),
+    })
+    .unwrap();
+    let rects = secret_areas(&src1, None)[0].1.clone();
+    d.apply(Op::Redact { areas: vec![(1, rects)], images: vec![], fill: None, terms: vec!["SECRET".into()], remove_hidden: true }).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "secondary source shared /Resources leaked SECRET");
+
+    // Duplicated page (SetPages creates an unlinked Ref::NEW copy with its own direct /Resources).
+    let dup = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /XObject << /Fm0 7 0 R >> /Font << /F1 8 0 R >> >> >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /XObject << /Fm0 7 0 R >> /Font << /F1 8 0 R >> >> >>"),
+            stream("", b"q /Fm0 Do Q"),
+            stream("", b"BT /F1 14 Tf 20 100 Td (other) Tj ET"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200]", b"BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        ],
+        "",
+    );
+    let rects = secret_areas(&dup, None)[0].1.clone();
+    let mut d = edit::open(Arc::new(Bytes::Owned(dup)), None, None).unwrap();
+    d.apply(Op::SetPages {
+        picks: vec![
+            edit::Pick { source: 0, page: 0, rotate: 0 },
+            edit::Pick { source: 0, page: 1, rotate: 0 },
+            edit::Pick { source: 0, page: 1, rotate: 0 },
+        ],
+        options: Default::default(),
+    })
+    .unwrap();
+    d.apply(Op::Redact { areas: vec![(0, rects)], images: vec![], fill: None, terms: vec!["SECRET".into()], remove_hidden: true }).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "duplicated page copy leaked SECRET");
+}
+
 #[test]
 fn redaction_leaves_nothing_in_any_channel() {
     let cases: &[(&str, fn())] = &[
@@ -954,6 +1109,9 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("named_marked_content_properties_lose_their_text", named_marked_content_properties_lose_their_text),
         ("spoofed_actual_text_cannot_hide_secret_from_search_and_redaction", spoofed_actual_text_cannot_hide_secret_from_search_and_redaction),
         ("codes_counted_past_u32_max_dont_move_the_text", codes_counted_past_u32_max_dont_move_the_text),
+        ("aliased_and_self_referential_resource_dicts_still_retire_secrets", aliased_and_self_referential_resource_dicts_still_retire_secrets),
+        ("decoy_names_in_strings_comments_and_other_categories_dont_leak", decoy_names_in_strings_comments_and_other_categories_dont_leak),
+        ("escaped_and_multi_source_shared_resources_retire_without_leaks", escaped_and_multi_source_shared_resources_retire_without_leaks),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

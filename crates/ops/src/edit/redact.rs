@@ -487,16 +487,34 @@ fn names_used(ops: &[Operation]) -> HashMap<&'static [u8], std::collections::Has
 }
 
 /// `res` (resolved) for the rewritten content `ops`, with `added` in, in the pruned categories
-/// only what `ops` or `appearance` (the surviving annotations' appearance streams, which may
-/// inherit this dictionary) names. Also what was dropped: category, name, value.
+/// only what `ops`, `appearance` (the surviving annotations' appearance streams, which may
+/// inherit this dictionary), or inheriting sub-streams (Form XObjects, Type 3 fonts, soft-mask
+/// groups without their own `/Resources`) name. Also what was dropped: category, name, value.
 fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added], appearance: &[Operation]) -> (Dict, Vec<Dropped>) {
-    let mut used = names_used(ops);
-    if !appearance.is_empty() {
-        for (cat, names) in names_used(appearance) {
-            used.entry(cat).or_default().extend(names);
+    let mut used: std::collections::HashSet<Named> = std::collections::HashSet::new();
+    for (cat, names) in names_used(ops) {
+        for n in names {
+            used.insert((cat, n));
         }
     }
-    let mut out = res.clone();
+    if !appearance.is_empty() {
+        for (cat, names) in names_used(appearance) {
+            for n in names {
+                used.insert((cat, n));
+            }
+        }
+    }
+    let mut sub_cache = HashMap::new();
+    expand_inheriting(d, res, &mut used, &mut sub_cache);
+    // Keep only standard non-pruned /Resources entries (ISO 32000-1 Table 33) so a
+    // self-referential /Resources dict (/XObject pointing to /Resources itself) cannot carry
+    // retired top-level entries onto the rewritten page.
+    let mut out = Dict::new();
+    for keep_key in [b"ColorSpace".as_slice(), b"ProcSet"] {
+        if let Some(v) = res.get(keep_key) {
+            out.set(keep_key, v.clone());
+        }
+    }
     let mut gone = Vec::new();
     for cat in PRUNED {
         let mut cd = d.dget(res, cat).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
@@ -504,77 +522,347 @@ fn prune_resources(d: &EditDoc, res: &Dict, ops: &[Operation], added: &[Added], 
             let _ = c;
             cd.set(n.clone(), Obj::Ref(*r));
         }
-        let keep = used.get(cat);
-        let (kept, dropped): (Vec<_>, Vec<_>) = cd.0.into_iter().partition(|(k, _)| keep.is_some_and(|u| u.contains(k)));
+        let (kept, dropped): (Vec<_>, Vec<_>) = cd.0.into_iter().partition(|(k, _)| used.contains(&(cat, k.clone())));
         gone.extend(dropped.into_iter().map(|(k, v)| (cat, k, v)));
-        if kept.is_empty() {
-            out.remove(cat);
-        } else {
+        if !kept.is_empty() {
             out.set(cat, Obj::Dict(Dict(kept)));
         }
     }
     (out, gone)
 }
 
-/// Resource names page `page` no longer uses (`gone`): taken out of every resources dictionary in
-/// the page tree that maps them to the same thing, unless another page's content still names one,
-/// so what they held leaves the file. `contents` keeps the pages' content read so far.
-fn retire(d: &mut EditDoc, page: Ref, gone: &[Dropped], contents: &mut HashMap<Ref, Vec<u8>>) {
+/// A resource's category and name.
+type Named = (&'static [u8], Vec<u8>);
+
+/// What the rewritten pages dropped: the values each name had.
+type Retired = HashMap<Named, Vec<Obj>>;
+
+/// Identity of a `/Resources` dictionary in the page tree: either an indirect object, or a direct
+/// dictionary stored on a specific page or `/Pages` node.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ResKey {
+    Indirect(Ref),
+    DirectOn(Ref),
+}
+
+/// Cached view of one `/Resources` dictionary for `retire`: the entries that matched `gone` when
+/// first read, and the resolved dictionary for lazy inspection of inheriting sub-streams.
+struct ResInfo {
+    held: Vec<(Named, Obj)>,
+    dict: Option<Dict>,
+}
+
+impl ResInfo {
+    fn from_obj(d: &EditDoc, res_obj: &Obj, gone: &Retired) -> Self {
+        let res = d.resolve(res_obj);
+        let Some(res) = res.as_dict() else { return ResInfo { held: Vec::new(), dict: None } };
+        let mut held = Vec::new();
+        for cat in PRUNED {
+            let Some(Obj::Dict(cd)) = res.get(cat).map(|c| d.resolve(c)) else { continue };
+            for (name, val) in cd.0 {
+                let key = (cat, name);
+                if gone.get(&key).is_some_and(|v| v.contains(&val)) {
+                    held.push((key, val));
+                }
+            }
+        }
+        let dict = (!held.is_empty()).then(|| res.clone());
+        ResInfo { held, dict }
+    }
+}
+
+/// Find `page`'s inherited `/Resources` dictionary without re-cloning a parent's direct dictionary
+/// on every child page. `parent_res` caches the resolved key for each ancestor `/Pages` node.
+fn find_resources(
+    d: &EditDoc,
+    page: Ref,
+    parent_res: &mut HashMap<Ref, Option<ResKey>>,
+    shared: &mut HashMap<ResKey, ResInfo>,
+    gone: &Retired,
+) -> Option<ResKey> {
+    if let Some(v) = d.key(page, b"Resources")
+        && !matches!(v, Obj::Null)
+    {
+        let key = match &v {
+            Obj::Ref(r) => ResKey::Indirect(*r),
+            _ => ResKey::DirectOn(page),
+        };
+        shared.entry(key).or_insert_with(|| ResInfo::from_obj(d, &v, gone));
+        return Some(key);
+    }
+    let mut cur = d.key(page, b"Parent")?.as_ref()?;
+    let mut trail = Vec::new();
+    let mut found = None;
+    for _ in 0..64 {
+        if let Some(&cached) = parent_res.get(&cur) {
+            found = cached;
+            break;
+        }
+        trail.push(cur);
+        if let Some(v) = d.key(cur, b"Resources")
+            && !matches!(v, Obj::Null)
+        {
+            let key = match &v {
+                Obj::Ref(r) => ResKey::Indirect(*r),
+                _ => ResKey::DirectOn(cur),
+            };
+            shared.entry(key).or_insert_with(|| ResInfo::from_obj(d, &v, gone));
+            found = Some(key);
+            break;
+        }
+        let Some(next) = d.key(cur, b"Parent").and_then(|p| p.as_ref()) else { break };
+        if trail.contains(&next) {
+            break;
+        }
+        cur = next;
+    }
+    for anc in trail {
+        parent_res.insert(anc, found);
+    }
+    found
+}
+
+/// Resource names the rewritten pages no longer use (`gone`): taken out of every resources
+/// dictionary in the document that maps them to the same thing, unless a page's content (or an
+/// inheriting appearance stream, Form XObject, Type 3 font, or soft-mask group) still uses one,
+/// so what they held leaves the file. Once, after every page is rewritten (those have dictionaries
+/// of their own by then), each shared dictionary read once: asked page by page and name by name,
+/// 100 pages sharing one dictionary took 10 s, and twice the pages 13 times as long.
+fn retire(d: &mut EditDoc, mut gone: Retired) {
     if gone.is_empty() {
         return;
     }
-    let pages: Vec<Ref> = (0..d.picks().len()).filter_map(|i| d.page(i).ok()).filter(|q| *q != page).collect();
-    let entry = |d: &EditDoc, res: Option<Obj>, cat: &[u8], name: &[u8]| -> Option<Obj> {
-        let res = d.resolve(&res?);
-        let cd = d.resolve(res.as_dict()?.get(cat)?);
-        cd.as_dict()?.get(name).cloned()
-    };
-    for (cat, name, val) in gone {
-        let used = pages.iter().any(|q| {
-            if entry(d, d.inherited(*q, b"Resources"), cat, name).as_ref() != Some(val) {
-                return false;
-            }
-            let c = contents.entry(*q).or_insert_with(|| page_content(d, *q));
-            names_in(c, name)
-        });
-        if used {
+    let mut parent_res: HashMap<Ref, Option<ResKey>> = HashMap::new();
+    let mut shared: HashMap<ResKey, ResInfo> = HashMap::new();
+    let mut sub_cache: HashMap<(&'static [u8], Ref), Vec<Named>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..d.page_count() {
+        if gone.is_empty() {
+            return;
+        }
+        let Ok(page) = d.page(i) else { continue };
+        if !seen.insert(page) {
             continue;
         }
-        // Every resources dictionary in the tree: the nodes' and the pages', direct or not.
-        let Some(root) = d.catalog().and_then(|c| c.get(b"Pages").and_then(|p| p.as_ref())) else { continue };
-        let mut stack = vec![root];
-        let mut seen = std::collections::HashSet::new();
-        while let Some(n) = stack.pop() {
-            if !seen.insert(n) || seen.len() > 1_000_000 {
+        d.relax(i);
+        let Some(res_key) = find_resources(d, page, &mut parent_res, &mut shared, &gone) else { continue };
+        let Some(info) = shared.get_mut(&res_key) else { continue };
+        info.held.retain(|(k, v)| gone.get(k).is_some_and(|vs| vs.contains(v)));
+        if info.held.is_empty() {
+            info.dict = None;
+            continue;
+        }
+        let mut used: std::collections::HashSet<Named> = std::collections::HashSet::new();
+        scan_used_names(&page_content(d, page), &mut used);
+        scan_inheriting_appearances(d, page, &mut used);
+        let needs_expand = info.held.iter().any(|(k, _)| !used.contains(k));
+        if needs_expand
+            && let Some(res_dict) = &info.dict
+        {
+            expand_inheriting(d, res_dict, &mut used, &mut sub_cache);
+        }
+        // This page's value of each stays; another dictionary's under the same name may go.
+        for (key, val) in &info.held {
+            if !used.contains(key) {
                 continue;
             }
-            let Some(mut nd) = d.get_dict(n) else { continue };
-            if let Some(Obj::Array(kids)) = nd.get(b"Kids").map(|k| d.resolve(k)) {
-                stack.extend(kids.iter().filter_map(|k| k.as_ref()));
-            }
-            let Some(res_obj) = nd.get(b"Resources").cloned() else { continue };
-            let mut res = d.resolve(&res_obj).as_dict().cloned().unwrap_or_default();
-            let Some(cat_obj) = res.get(cat).cloned() else { continue };
-            let mut cd = d.resolve(&cat_obj).as_dict().cloned().unwrap_or_default();
-            if cd.get(name) != Some(val) {
-                continue;
-            }
-            cd.remove(name);
-            match cat_obj {
-                Obj::Ref(r) => d.set(r, Obj::Dict(cd)),
-                _ => {
-                    res.set(*cat, Obj::Dict(cd));
-                    match res_obj {
-                        Obj::Ref(r) => d.set(r, Obj::Dict(res)),
-                        _ => {
-                            nd.set("Resources", Obj::Dict(res));
-                            d.set(n, Obj::Dict(nd));
-                        }
-                    }
+            if let Some(vals) = gone.get_mut(key) {
+                vals.retain(|v| v != val);
+                if vals.is_empty() {
+                    gone.remove(key);
                 }
             }
         }
     }
+    if gone.is_empty() {
+        return;
+    }
+    // Every resources dictionary in the document: all sources' page trees, the active catalog,
+    // and every active page (including unlinked copies made by `pages::copy`).
+    let mut stack = Vec::new();
+    if let Some(root) = d.catalog().and_then(|c| c.get(b"Pages").and_then(|p| p.as_ref())) {
+        stack.push(root);
+    }
+    for s in 0..d.sources.len() {
+        let root = d.sources[s].root();
+        if let Some(pages) = d.get_dict(root).and_then(|c| c.get(b"Pages").and_then(|p| p.as_ref())) {
+            stack.push(pages);
+        }
+    }
+    for i in 0..d.page_count() {
+        if let Ok(page) = d.page(i) {
+            stack.push(page);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut done_res = std::collections::HashSet::new();
+    let mut done_cat: std::collections::HashSet<(&'static [u8], Ref)> = std::collections::HashSet::new();
+    while let Some(n) = stack.pop() {
+        if !seen.insert(n) || seen.len() > 1_000_000 {
+            continue;
+        }
+        let Some(nd) = d.get_dict(n) else { continue };
+        if let Some(Obj::Array(kids)) = nd.get(b"Kids").map(|k| d.resolve(k)) {
+            stack.extend(kids.iter().filter_map(|k| k.as_ref()));
+        }
+        let Some(res_obj) = nd.get(b"Resources").cloned() else { continue };
+        if res_obj.as_ref().is_some_and(|r| !done_res.insert(r)) {
+            continue;
+        }
+        let Some(res_snap) = d.resolve(&res_obj).as_dict().cloned() else { continue };
+        let mut direct_updates: Vec<(&'static [u8], Dict)> = Vec::new();
+        for cat in PRUNED {
+            let Some(cat_obj) = res_snap.get(cat).cloned() else { continue };
+            if cat_obj.as_ref().is_some_and(|r| !done_cat.insert((cat, r))) {
+                continue;
+            }
+            let Some(mut cd) = d.resolve(&cat_obj).as_dict().cloned() else { continue };
+            let had = cd.0.len();
+            cd.0.retain(|(name, val)| !gone.get(&(cat, name.clone())).is_some_and(|v| v.contains(val)));
+            if cd.0.len() == had {
+                continue;
+            }
+            match cat_obj {
+                Obj::Ref(r) => d.set(r, Obj::Dict(cd)),
+                _ => direct_updates.push((cat, cd)),
+            }
+        }
+        if !direct_updates.is_empty() {
+            // Re-read `res_obj` and `n` from `d` so an indirect `cat_obj` aliased with `res_obj`
+            // or `n` doesn't get overwritten by a pre-loop snapshot.
+            let mut res = d.resolve(&res_obj).as_dict().cloned().unwrap_or_default();
+            for (cat, cd) in direct_updates {
+                res.set(cat, Obj::Dict(cd));
+            }
+            match res_obj {
+                Obj::Ref(r) => d.set(r, Obj::Dict(res)),
+                _ => {
+                    let mut nd = d.get_dict(n).unwrap_or_default();
+                    nd.set("Resources", Obj::Dict(res));
+                    d.set(n, Obj::Dict(nd));
+                }
+            }
+        }
+    }
+}
+
+/// Scan surviving annotations' `/AP` streams on `page` that omit their own `/Resources` (and thus
+/// inherit the page's `/Resources`).
+fn scan_inheriting_appearances(d: &EditDoc, page: Ref, out: &mut std::collections::HashSet<Named>) {
+    fn walk(d: &EditDoc, o: &Obj, out: &mut std::collections::HashSet<Named>, depth: usize) {
+        if depth > 4 {
+            return;
+        }
+        match o {
+            Obj::Stream(s) => {
+                if d.dget(&s.dict, b"Resources").is_none()
+                    && let Some(bytes) = d.stream_decoded(s)
+                {
+                    scan_used_names(&bytes, out);
+                }
+            }
+            Obj::Dict(m) => {
+                for (_, v) in &m.0 {
+                    walk(d, &d.resolve(v), out, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(annots) = d.key(page, b"Annots").map(|a| d.resolve(&a)) else { return };
+    let Some(list) = annots.as_array() else { return };
+    for a in list.iter().take(1_000) {
+        let Some(ad) = d.resolve(a).as_dict().cloned() else { continue };
+        let Some(ap) = d.dget(&ad, b"AP").and_then(|o| o.as_dict().cloned()) else { continue };
+        for k in [b"N".as_slice(), b"R", b"D"] {
+            if let Some(v) = ap.get(k) {
+                walk(d, &d.resolve(v), out, 0);
+            }
+        }
+    }
+}
+
+/// Transitively add resource names used by inheriting sub-streams referenced in `used`: Form
+/// XObjects, Type 3 font `/CharProcs`, and ExtGState `/SMask /G` groups that omit `/Resources`.
+fn expand_inheriting(d: &EditDoc, res: &Dict, used: &mut std::collections::HashSet<Named>, cache: &mut HashMap<(&'static [u8], Ref), Vec<Named>>) {
+    let mut queue: Vec<Named> = used.iter().filter(|(cat, _)| matches!(*cat, b"XObject" | b"Font" | b"ExtGState")).cloned().collect();
+    if queue.is_empty() {
+        return;
+    }
+    let mut visited: std::collections::HashSet<Named> = queue.iter().cloned().collect();
+    let mut cat_dicts: [Option<Dict>; 3] = [None, None, None];
+    let mut cat_loaded = [false; 3];
+    let mut steps = 0usize;
+    while let Some((cat, name)) = queue.pop() {
+        steps += 1;
+        if steps > 1024 {
+            break;
+        }
+        let slot = match cat {
+            b"XObject" => 0,
+            b"Font" => 1,
+            b"ExtGState" => 2,
+            _ => continue,
+        };
+        if !cat_loaded[slot] {
+            cat_loaded[slot] = true;
+            cat_dicts[slot] = d.dget(res, cat).and_then(|c| c.as_dict().cloned());
+        }
+        let Some(cd) = &cat_dicts[slot] else { continue };
+        let Some(entry) = cd.get(&name) else { continue };
+        let found: Vec<Named> = match entry {
+            Obj::Ref(r) => cache.entry((cat, *r)).or_insert_with(|| inheriting_sub_names(d, cat, entry)).clone(),
+            _ => inheriting_sub_names(d, cat, entry),
+        };
+        for item in found {
+            used.insert(item.clone());
+            if matches!(item.0, b"XObject" | b"Font" | b"ExtGState") && visited.insert(item.clone()) {
+                queue.push(item);
+            }
+        }
+    }
+}
+
+/// Direct resource names drawn by an inheriting sub-stream entry (`XObject` Form, `Font` Type 3,
+/// or `ExtGState` `/SMask /G`) when it omits its own `/Resources`.
+fn inheriting_sub_names(d: &EditDoc, cat: &[u8], entry: &Obj) -> Vec<Named> {
+    let mut out = std::collections::HashSet::new();
+    match (cat, d.resolve(entry)) {
+        (b"XObject", Obj::Stream(s)) => {
+            if s.dict.name(b"Subtype") == Some(b"Form")
+                && d.dget(&s.dict, b"Resources").is_none()
+                && let Some(bytes) = d.stream_decoded(&s)
+            {
+                scan_used_names(&bytes, &mut out);
+            }
+        }
+        (b"Font", Obj::Dict(fd)) => {
+            if fd.name(b"Subtype") == Some(b"Type3")
+                && d.dget(&fd, b"Resources").is_none()
+                && let Some(procs) = d.dget(&fd, b"CharProcs").and_then(|p| p.as_dict().cloned())
+            {
+                for (_, pv) in &procs.0 {
+                    if let Obj::Stream(ps) = d.resolve(pv)
+                        && d.dget(&ps.dict, b"Resources").is_none()
+                        && let Some(bytes) = d.stream_decoded(&ps)
+                    {
+                        scan_used_names(&bytes, &mut out);
+                    }
+                }
+            }
+        }
+        (b"ExtGState", Obj::Dict(eg)) => {
+            if let Some(sm) = d.dget(&eg, b"SMask").and_then(|s| s.as_dict().cloned())
+                && let Some(Obj::Stream(g)) = d.dget(&sm, b"G")
+                && d.dget(&g.dict, b"Resources").is_none()
+                && let Some(bytes) = d.stream_decoded(&g)
+            {
+                scan_used_names(&bytes, &mut out);
+            }
+        }
+        _ => {}
+    }
+    out.into_iter().collect()
 }
 
 /// A page's content, its streams decoded and joined.
@@ -594,12 +882,194 @@ fn page_content(d: &EditDoc, page: Ref) -> Vec<u8> {
     out
 }
 
-/// Whether content bytes `c` name `/name` (as a whole name).
-fn names_in(c: &[u8], name: &[u8]) -> bool {
-    let delim = |b: u8| b.is_ascii_whitespace() || b"/[]()<>{}%".contains(&b);
-    let mut pat = vec![b'/'];
-    pat.extend_from_slice(name);
-    c.windows(pat.len()).enumerate().any(|(i, w)| w == pat.as_slice() && c.get(i + pat.len()).is_none_or(|b| delim(*b)))
+/// Decode a PDF name token's `#XX` hex escapes, matching `hayro-syntax`.
+fn decode_pdf_name(raw: &[u8]) -> Vec<u8> {
+    let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16)).map(|v| v as u8);
+    let mut name = Vec::with_capacity(raw.len());
+    let mut k = 0;
+    while k < raw.len() {
+        match (raw[k], hex(raw.get(k + 1)), hex(raw.get(k + 2))) {
+            (b'#', Some(a), Some(b)) => {
+                name.push(a << 4 | b);
+                k += 3;
+            }
+            (c, ..) => {
+                name.push(c);
+                k += 1;
+            }
+        }
+    }
+    name
+}
+
+/// Lex a PDF content stream without building an AST and record `(category, name)` for every
+/// resource-consuming operator (`Tf`, `Do`, `gs`, `sh`, `scn`/`SCN`, `BDC`/`DP`). Skips literal
+/// strings, hex strings, comments, inline dictionaries/arrays, and inline image bodies (`BI..EI`)
+/// so `/Name` bytes inside text or comments never keep a retired resource alive.
+fn scan_used_names(content: &[u8], out: &mut std::collections::HashSet<Named>) {
+    let ws = |b: u8| matches!(b, 0 | b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+    let delim = |b: u8| matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    let mut args: Vec<Option<&[u8]>> = Vec::with_capacity(8);
+    let mut nest = 0usize;
+    let mut i = 0;
+    while i < content.len() {
+        let b = content[i];
+        if ws(b) {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'%' => {
+                i += 1;
+                while i < content.len() && !matches!(content[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                i += 1;
+                let mut depth = 1usize;
+                while i < content.len() && depth > 0 {
+                    match content[i] {
+                        b'\\' => i = (i + 2).min(content.len()),
+                        b'(' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b')' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                if nest == 0 {
+                    args.push(None);
+                }
+            }
+            b'<' if content.get(i + 1) == Some(&b'<') => {
+                if nest == 0 {
+                    args.push(None);
+                }
+                nest += 1;
+                i += 2;
+            }
+            b'<' => {
+                i += 1;
+                while i < content.len() && content[i] != b'>' {
+                    i += 1;
+                }
+                if i < content.len() {
+                    i += 1;
+                }
+                if nest == 0 {
+                    args.push(None);
+                }
+            }
+            b'>' if content.get(i + 1) == Some(&b'>') => {
+                nest = nest.saturating_sub(1);
+                i += 2;
+            }
+            b'[' => {
+                if nest == 0 {
+                    args.push(None);
+                }
+                nest += 1;
+                i += 1;
+            }
+            b']' => {
+                nest = nest.saturating_sub(1);
+                i += 1;
+            }
+            b'/' => {
+                i += 1;
+                let s = i;
+                while i < content.len() && !ws(content[i]) && !delim(content[i]) {
+                    i += 1;
+                }
+                if nest == 0 {
+                    args.push(Some(&content[s..i]));
+                }
+            }
+            b')' | b'>' | b'{' | b'}' => i += 1,
+            _ => {
+                let s = i;
+                while i < content.len() && !ws(content[i]) && !delim(content[i]) {
+                    i += 1;
+                }
+                if nest > 0 {
+                    continue;
+                }
+                let word = &content[s..i];
+                if matches!(word[0], b'0'..=b'9' | b'+' | b'-' | b'.') || matches!(word, b"true" | b"false" | b"null") {
+                    args.push(None);
+                } else if word == b"BI" {
+                    // Skip inline image dict (`BI..ID`) and binary payload (`ID..EI`).
+                    let mut j = i;
+                    let mut found_id = false;
+                    while j + 2 <= content.len() {
+                        if &content[j..j + 2] == b"ID"
+                            && (j == i || ws(content[j - 1]) || delim(content[j - 1]))
+                            && content.get(j + 2).is_some_and(|&c| ws(c))
+                        {
+                            j += 3;
+                            found_id = true;
+                            break;
+                        }
+                        j += 1;
+                    }
+                    if !found_id {
+                        j = i;
+                    }
+                    let end = loop {
+                        if j + 2 > content.len() {
+                            break content.len();
+                        }
+                        if &content[j..j + 2] == b"EI" && j > 0 && ws(content[j - 1]) && content.get(j + 2).is_none_or(|&c| ws(c) || delim(c)) {
+                            break j + 2;
+                        }
+                        j += 1;
+                    };
+                    i = end;
+                    args.clear();
+                } else {
+                    match word {
+                        b"Tf" => {
+                            if let Some(Some(n)) = args.first() {
+                                out.insert((b"Font", decode_pdf_name(n)));
+                            }
+                        }
+                        b"Do" => {
+                            if let Some(Some(n)) = args.first() {
+                                out.insert((b"XObject", decode_pdf_name(n)));
+                            }
+                        }
+                        b"gs" => {
+                            if let Some(Some(n)) = args.first() {
+                                out.insert((b"ExtGState", decode_pdf_name(n)));
+                            }
+                        }
+                        b"sh" => {
+                            if let Some(Some(n)) = args.first() {
+                                out.insert((b"Shading", decode_pdf_name(n)));
+                            }
+                        }
+                        b"scn" | b"SCN" => {
+                            if let Some(Some(n)) = args.last() {
+                                out.insert((b"Pattern", decode_pdf_name(n)));
+                            }
+                        }
+                        b"BDC" | b"DP" => {
+                            if let Some(Some(n)) = args.get(1) {
+                                out.insert((b"Properties", decode_pdf_name(n)));
+                            }
+                        }
+                        _ => {}
+                    }
+                    args.clear();
+                }
+            }
+        }
+    }
 }
 
 /// Rewrite one content stream. Returns the new operations and form copies to register in its
@@ -1582,7 +2052,7 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
     // the same video must not survive on the other page.
     let mut removed: std::collections::HashSet<Ref> = std::collections::HashSet::new();
     let mut lost: HashMap<Ref, Vec<i64>> = HashMap::new();
-    let mut contents: HashMap<Ref, Vec<u8>> = HashMap::new();
+    let mut retired = Retired::new();
     for (p, rects) in areas {
         if rects.is_empty() {
             continue;
@@ -1663,7 +2133,12 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
             let (own, gone) = prune_resources(d, &res, &ops, &added, &appearance);
             pd.set("Resources", Obj::Dict(own));
             d.set(pid, Obj::Dict(pd.clone()));
-            retire(d, pid, &gone, &mut contents);
+            for (cat, name, val) in gone {
+                let vals = retired.entry((cat, name)).or_default();
+                if !vals.contains(&val) {
+                    vals.push(val);
+                }
+            }
         }
         if let Some([r, gg, b]) = fill {
             let mut s = format!("q {} {} {} rg\n", fmt(r), fmt(gg), fmt(b));
@@ -1678,11 +2153,13 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
         d.set(pid, Obj::Dict(pd));
     }
     // The removed annotations, their popups and their replies, out of every page (one object
-    // can be listed on two pages), then the actions that pointed at them.
+    // can be listed on two pages), then the actions that pointed at them. Runs before `retire` so
+    // a purged annotation's appearance stream on another page cannot keep a dropped resource alive.
     if !removed.is_empty() {
         report.annotations_removed += purge_annots(d, &mut removed);
         report.actions_removed = sweep_actions(d, &removed);
     }
+    retire(d, retired);
     // Image pixels (the image is changed wherever it is used).
     let all: Vec<[f64; 4]> = areas.iter().flat_map(|(_, r)| r.iter().copied()).collect();
     for img in images {

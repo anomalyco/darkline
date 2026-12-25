@@ -4,7 +4,7 @@
 //! exactly the others; after a save, that the redacted words are nowhere in the file (page text,
 //! decoded streams, raw bytes), outside an outline title, property or note's text kept on purpose.
 
-use reader_core::Document;
+use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::edit::{self, redact, EditDoc, Op, OpResult, Pick, SaveMode, SaveOptions};
 use reader_ops::pdf::{Obj, Source};
 use reader_ops::Bytes;
@@ -61,6 +61,8 @@ pub enum Kind {
 pub struct Model {
     /// The fixture page shown at each position.
     pub pages: Vec<usize>,
+    /// Quarter-turns (0..4) applied to each page position.
+    pub turns: Vec<u8>,
     pub gone: BTreeSet<String>,
     pub annots: BTreeSet<String>,
     /// Of HIDDEN, the words still in the outline, the properties or the note.
@@ -110,17 +112,34 @@ fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
 }
 
+/// Shared `/Pages /Resources` across all 3 pages:
+/// - `/Im#201` (escaped name, obj 16): a black 1x1 image drawn only on page 0 at `(140, 40)-(160, 60)`,
+///   which must stay intact whenever other pages are redacted.
+/// - `/Fm#202` (escaped name, obj 17): an inheriting Form XObject drawn only on page 2 holding
+///   page 2's third line (`QUEBEC ROMEO`), which must retire cleanly when redacted despite a
+///   `% /Fm#202 Do` comment decoy on page 1.
 fn fixture() -> Vec<u8> {
     let mut objs = vec![
         "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << /Font << /F1 9 0 R >> /XObject << /Im#201 16 0 R /Fm#202 17 0 R >> >> >>".to_string(),
     ];
     for p in 0..3 {
-        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {} 0 R /Resources << /Font << /F1 9 0 R >> >> /Annots [{} 0 R] >>", p + 6, p + 13));
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {} 0 R /Annots [{} 0 R] >>", p + 6, p + 13));
     }
-    for lines in WORDS {
-        let body: Vec<String> = lines.iter().map(|l| format!("({} {}) Tj", l[0], l[1])).collect();
-        objs.push(stream("", &format!("BT /F1 18 Tf 40 250 Td {} ET", body.join(" 0 -50 Td "))));
+    for (p, lines) in WORDS.iter().enumerate() {
+        let body: Vec<String> = match p {
+            2 => lines[..2].iter().map(|l| format!("({} {}) Tj", l[0], l[1])).collect(),
+            _ => lines.iter().map(|l| format!("({} {}) Tj", l[0], l[1])).collect(),
+        };
+        let mut s = format!("BT /F1 18 Tf 40 250 Td {} ET", body.join(" 0 -50 Td "));
+        if p == 0 {
+            s = format!("q 20 0 0 20 140 40 cm /Im#201 Do Q\n{s}");
+        } else if p == 1 {
+            s = format!("% /Fm#202 Do\n{s}");
+        } else if p == 2 {
+            s = format!("{s}\nq /Fm#202 Do Q");
+        }
+        objs.push(stream("", &s));
     }
     objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
     objs.push("<< /Type /Outlines /First 11 0 R /Last 11 0 R /Count 1 >>".into());
@@ -130,6 +149,8 @@ fn fixture() -> Vec<u8> {
     objs.push("<< /Type /Annot /Subtype /Square /Rect [120 252 150 262] /NM (a-bravo) /C [1 0 0] /P 3 0 R >>".into());
     objs.push("<< /Type /Annot /Subtype /Text /Rect [230 20 250 40] /NM (n-kilo) /Contents (see KILO) /P 4 0 R >>".into());
     objs.push("<< /Type /Annot /Subtype /Square /Rect [120 202 145 212] /NM (a-papa) /C [0 0 1] /P 5 0 R >>".into());
+    objs.push("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x00\nendstream".into());
+    objs.push(stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", &format!("BT /F1 18 Tf 40 150 Td ({} {}) Tj ET", WORDS[2][2][0], WORDS[2][2][1])));
     let mut out = common::pdf(&objs);
     // The shared writer's trailer has no /Info; the xref offset stays right, as it comes before.
     let at = out.windows(9).rposition(|w| w == b"/Root 1 0").unwrap_or(0);
@@ -260,8 +281,9 @@ pub enum Call {
 }
 
 /// A page as a reader sees it: the fixture words a search finds, its letters sorted, the /NM of its
-/// annotations.
-type PageView = (Vec<String>, String, BTreeSet<String>);
+/// annotations, and the 4 rotated candidate pixels for page 0's `/Im#201` patch (at 0, 90, 180, 270
+/// degrees clockwise).
+type PageView = (Vec<String>, String, BTreeSet<String>, [[u8; 3]; 4]);
 
 /// Where a fixture word is in a saved file: the first object holding it that isn't an outline item,
 /// the properties or an annotation; the first that is; whether its bytes are in the file at all.
@@ -301,23 +323,39 @@ pub struct Shown {
     pub can_redo: bool,
 }
 
+fn probe_pixels(view: &Document, i: usize) -> Result<[[u8; 3]; 4], Failure> {
+    let b = ok("render", view.render(&RenderRequest { annotations: false, ..RenderRequest::page(i, 0.5) }, &CancelToken::new()))?;
+    let at = |x: u32, y: u32| -> [u8; 3] {
+        let idx = ((y.min(b.height.saturating_sub(1)) * b.width + x.min(b.width.saturating_sub(1))) * 4) as usize;
+        [b.data[idx], b.data[idx + 1], b.data[idx + 2]]
+    };
+    // Center of `(140..160, 40..60)` in 300x300 PDF space at 0.5 scale: (75, 125) unrotated,
+    // rotating clockwise by 90 deg each turn.
+    Ok([at(75, 125), at(25, 75), at(75, 25), at(125, 75)])
+}
+
 fn pages_of(view: &Document, doc: &EditDoc) -> Result<Vec<PageView>, Failure> {
     (0..view.page_count())
         .map(|i| {
             let (words, letters) = shown(view, i)?;
-            Ok((words, letters, annots_of(doc, i)?))
+            Ok((words, letters, annots_of(doc, i)?, probe_pixels(view, i)?))
         })
         .collect()
 }
 
-/// The model's pages against what a reader sees: words, letters, annotations.
+/// The model's pages against what a reader sees: words, letters, annotations, and page 0's shared
+/// escaped-name image `/Im#201`.
 fn check_pages(stage: &str, pages: &[PageView], m: &Model) -> Result<(), Failure> {
     expect_eq!(&format!("{stage}-page-count"), pages.len(), m.pages.len());
-    for (i, (words, letters, annots)) in pages.iter().enumerate() {
+    for (i, (words, letters, annots, pixels)) in pages.iter().enumerate() {
         let (want_words, want_letters) = expected(m, i);
         expect_eq!(&format!("{stage}-page-words"), (i, words), (i, &want_words));
         expect_eq!(&format!("{stage}-page-letters"), (i, letters), (i, &want_letters));
         expect_eq!(&format!("{stage}-annotations"), (i, annots), (i, &m.annots_on(i)));
+        if m.pages[i] == 0 {
+            let px = pixels[(m.turns[i] % 4) as usize];
+            expect_eq!(&format!("{stage}-shared-escaped-image"), (i, px), (i, [0, 0, 0]));
+        }
     }
     Ok(())
 }
@@ -488,6 +526,7 @@ impl Test for RedactionTest {
         let texts = Document::from_bytes(fixture(), None).ok().and_then(|d| texts(&d).ok()).unwrap_or_default();
         let now = Model {
             pages: vec![0, 1, 2],
+            turns: vec![0, 0, 0],
             gone: BTreeSet::new(),
             annots: ANNOTS.iter().map(|a| a.2.to_string()).collect(),
             hidden: HIDDEN.iter().map(|h| h.to_string()).collect(),
@@ -567,14 +606,20 @@ impl Test for RedactionTest {
                 }
                 (Call::Redact { page, words: sent, keep_hidden }, Kind::Redact)
             }
-            Action::Rotate { page } => (Call::Rotate { page }, Kind::Rotate),
+            Action::Rotate { page } => {
+                m.turns[page] = (m.turns[page] + 1) % 4;
+                (Call::Rotate { page }, Kind::Rotate)
+            }
             Action::Delete { page } => {
                 m.pages.remove(page);
+                m.turns.remove(page);
                 (Call::Delete { page }, Kind::Pages)
             }
             Action::Move { from, to } => {
                 let p = m.pages.remove(from);
                 m.pages.insert(to, p);
+                let t = m.turns.remove(from);
+                m.turns.insert(to, t);
                 (Call::Move { from, to }, Kind::Pages)
             }
             Action::Undo => {
