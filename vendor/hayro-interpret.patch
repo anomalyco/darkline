@@ -6487,7 +6487,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 diff -ruN a/src/ocg.rs b/src/ocg.rs
 --- a/src/ocg.rs
 +++ b/src/ocg.rs
-@@ -1,17 +1,139 @@
+@@ -1,30 +1,174 @@
 -use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
 -use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
 -use std::collections::HashSet;
@@ -6497,7 +6497,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 +use rustc_hash::FxHashSet;
 +use std::sync::{Arc, OnceLock};
-+
+ 
 +/// The set of optional content groups that are switched off, as one resolved layer state.
 +///
 +/// A renderer that has already resolved the document's layers passes one of these in
@@ -6508,9 +6508,21 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +pub struct OcgVisibility {
 +    inactive: FxHashSet<ObjectIdentifier>,
 +    fingerprint: u64,
++    /// Show all content, whatever its groups and membership rules say.
++    everything: bool,
 +}
 +
 +impl OcgVisibility {
++    /// A state that shows all content. Unlike [`Self::all_visible`], also what a membership rule
++    /// (`/P /AllOff`, `/VE [/Not ..]`) hides while its groups are on.
++    pub fn everything() -> Arc<Self> {
++        Arc::new(Self {
++            inactive: FxHashSet::default(),
++            fingerprint: u64::MAX,
++            everything: true,
++        })
++    }
++
 +    /// A visibility state in which every optional content group is on.
 +    ///
 +    /// The empty state is created once and shared.
@@ -6522,6 +6534,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +                Arc::new(Self {
 +                    inactive: FxHashSet::default(),
 +                    fingerprint: 0,
++                    everything: false,
 +                })
 +            })
 +            .clone()
@@ -6562,6 +6575,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +        Self {
 +            inactive: ids.into_iter().collect(),
 +            fingerprint,
++            everything: false,
 +        }
 +    }
 +
@@ -6587,7 +6601,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    /// The same test the interpreter applies to marked content and annotations, so a viewer can
 +    /// ask it about a link or an annotation's `/OC` without drawing anything.
 +    pub fn evaluate_oc_dict(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
-+        evaluate_oc_dict_with(&|id| self.is_active(id), props, ref_id)
++        self.everything || evaluate_oc_dict_with(&|id| self.is_active(id), props, ref_id)
 +    }
 +}
 +
@@ -6604,7 +6618,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    Shared(Arc<OcgVisibility>),
 +    Owned(FxHashSet<ObjectIdentifier>),
 +}
- 
++
  pub(crate) struct OcgState {
 -    inactive_ocgs: HashSet<ObjectIdentifier>,
 +    inactive: InactiveSet,
@@ -6618,21 +6632,22 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
          Self {
 -            inactive_ocgs: HashSet::default(),
 +            inactive: InactiveSet::Owned(FxHashSet::default()),
-+            visibility_stack: vec![],
-+            base_depth: 0,
-+        }
-+    }
-+
-+    /// Use a visibility state that was resolved elsewhere: no catalog lookup and no set copy.
-+    pub(crate) fn from_visibility(visibility: Arc<OcgVisibility>) -> Self {
-+        Self {
-+            inactive: InactiveSet::Shared(visibility),
              visibility_stack: vec![],
 +            base_depth: 0,
          }
      }
  
-@@ -20,11 +142,19 @@
++    /// Use a visibility state that was resolved elsewhere: no catalog lookup and no set copy.
++    pub(crate) fn from_visibility(visibility: Arc<OcgVisibility>) -> Self {
++        Self {
++            inactive: InactiveSet::Shared(visibility),
++            visibility_stack: vec![],
++            base_depth: 0,
++        }
++    }
++
+     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
+         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
              return Self::dummy();
          };
  
@@ -6654,7 +6669,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
  
          let base_state = config
              .get::<Name<'_>>(BASE_STATE)
-@@ -41,74 +171,57 @@
+@@ -41,74 +185,59 @@
              }
          }
  
@@ -6684,30 +6699,30 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 -            }
 -        };
 +            };
-+
+ 
+-        read_ocg_array(ON, true);
+-        read_ocg_array(OFF, false);
 +            read_ocg_array(ON, true);
 +            read_ocg_array(OFF, false);
 +        }
  
--        read_ocg_array(ON, true);
--        read_ocg_array(OFF, false);
 +        apply_view_usage(&config, &mut inactive);
- 
++
          Self {
 -            inactive_ocgs: inactive,
 +            inactive: InactiveSet::Owned(inactive),
              visibility_stack: Vec::new(),
 +            base_depth: 0,
-+        }
-+    }
-+
+         }
+     }
+ 
 +    fn is_ocg_active(&self, id: ObjectIdentifier) -> bool {
 +        match &self.inactive {
 +            InactiveSet::Shared(visibility) => visibility.is_active(id),
 +            InactiveSet::Owned(inactive) => !inactive.contains(&id),
-         }
-     }
- 
++        }
++    }
++
      pub(crate) fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
 -        let is_active = !self.inactive_ocgs.contains(&ocg_id);
 +        let is_active = self.is_ocg_active(ocg_id);
@@ -6757,11 +6772,13 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    /// Whether an annotation's `/OC` is visible without entering it: the same test as marked
 +    /// content's `BDC`, for content that isn't drawn through a marked-content operator.
 +    pub(crate) fn oc_visible(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
-+        self.is_visible() && evaluate_oc_dict_with(&|id| self.is_ocg_active(id), props, ref_id)
++        self.shows_everything()
++            || self.is_visible()
++                && evaluate_oc_dict_with(&|id| self.is_ocg_active(id), props, ref_id)
      }
  
      pub(crate) fn begin_marked_content(&mut self) {
-@@ -117,7 +230,26 @@
+@@ -117,17 +246,263 @@
      }
  
      pub(crate) fn end_marked_content(&mut self) {
@@ -6771,8 +6788,8 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +        if self.visibility_stack.len() > self.base_depth {
 +            self.visibility_stack.pop();
 +        }
-+    }
-+
+     }
+ 
 +    /// Start a scope whose marked-content frames can't be popped from inside it.
 +    ///
 +    /// Returns the previous base depth, to be passed to [`Self::pop_scope`].
@@ -6786,13 +6803,24 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    pub(crate) fn pop_scope(&mut self, previous_base: usize) {
 +        self.visibility_stack.truncate(self.base_depth);
 +        self.base_depth = previous_base;
-     }
- 
++    }
++
      pub(crate) fn is_visible(&self) -> bool {
-@@ -131,6 +263,229 @@
+-        self.visibility_stack.last().copied().unwrap_or(true)
++        self.shows_everything() || self.visibility_stack.last().copied().unwrap_or(true)
      }
++
++    fn shows_everything(&self) -> bool {
++        matches!(&self.inactive, InactiveSet::Shared(visibility) if visibility.everything)
++    }
  }
  
+ impl Default for OcgState {
+     fn default() -> Self {
+         Self::dummy()
++    }
++}
++
 +/// The visibility test shared by [`OcgVisibility`] and [`OcgState`].
 +fn evaluate_oc_dict_with(
 +    is_ocg_active: &dyn Fn(ObjectIdentifier) -> bool,
@@ -7013,12 +7041,9 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +            _ => Some(is_ocg_active(ref_.into())),
 +        },
 +        _ => None,
-+    }
-+}
-+
- #[derive(Debug, PartialEq, Eq, Copy, Clone)]
- enum BaseState {
-     On,
+     }
+ }
+ 
 diff -ruN a/src/pattern.rs b/src/pattern.rs
 --- a/src/pattern.rs
 +++ b/src/pattern.rs

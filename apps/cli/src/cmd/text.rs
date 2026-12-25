@@ -5,7 +5,7 @@ use crate::Global;
 use crate::input::Common;
 use crate::out::{Fail, emit, line, par_stream, print_json, quad, r2, rect, schema};
 use clap::{Args, ValueEnum};
-use reader_core::{Rect, TextPage, TextSource};
+use reader_core::{HiddenBy, Rect, TextPage, TextSource};
 use reader_export::layout;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -338,5 +338,83 @@ pub fn chars(a: &CharsArgs, g: &Global) -> Result<(), Fail> {
             }
             emit(s.as_bytes())
         })
+    })
+}
+
+#[derive(Args, Debug)]
+pub struct HiddenArgs {
+    #[command(flatten)]
+    pub common: Common,
+}
+
+#[derive(Serialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    /// Outside the clip in force, or outside the page.
+    Clipped,
+    /// Under an opaque fill drawn after it.
+    PaintedOver,
+    /// In a layer that is off.
+    LayerOff,
+    /// Drawn in the invisible render mode, as the text layer of a scan is.
+    Invisible,
+}
+
+impl Reason {
+    fn of(by: HiddenBy) -> (Self, &'static str) {
+        match by {
+            HiddenBy::Clip => (Reason::Clipped, "clipped"),
+            HiddenBy::Fill => (Reason::PaintedOver, "painted_over"),
+            HiddenBy::Layer => (Reason::LayerOff, "layer_off"),
+            HiddenBy::RenderMode => (Reason::Invisible, "invisible"),
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+struct HiddenLine {
+    text: String,
+    bbox: [f32; 4],
+    reason: Reason,
+}
+
+/// `reader.hidden/1`, one per page.
+#[derive(Serialize, JsonSchema)]
+pub struct PageHidden {
+    schema: String,
+    file: String,
+    page: usize,
+    width: f32,
+    height: f32,
+    lines: Vec<HiddenLine>,
+}
+
+pub fn hidden(a: &HiddenArgs, g: &Global) -> Result<(), Fail> {
+    a.common.each(g.json, |input| {
+        let pages = a.common.pages(input)?;
+        let doc = input.doc()?;
+        if !g.json {
+            line("page\tx0\ty0\tx1\ty1\treason\ttext")?;
+        }
+        let mut err = None;
+        par_stream(&pages, g.threads, |&p| doc.hidden_text(p).and_then(|h| Ok((p, doc.page_size(p)?, h))).map_err(Fail::from), |_, r| {
+            let written = r.and_then(|(p, size, hidden)| {
+                if g.json {
+                    let lines = hidden.iter().flat_map(|(by, tp)| tp.lines.iter().map(|l| HiddenLine { text: tp.text_range(l.chars.clone()), bbox: rect(&l.bbox), reason: Reason::of(*by).0 })).collect();
+                    return print_json(&PageHidden { schema: schema("hidden"), file: input.name.clone(), page: p + 1, width: r2(size.w), height: r2(size.h), lines });
+                }
+                let mut s = String::new();
+                for (by, tp) in &hidden {
+                    for l in &tp.lines {
+                        let b = rect(&l.bbox);
+                        s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", p + 1, b[0], b[1], b[2], b[3], Reason::of(*by).1, tp.text_range(l.chars.clone())));
+                    }
+                }
+                emit(s.as_bytes())
+            });
+            err = written.err();
+            err.is_none()
+        });
+        err.map_or(Ok(()), Err)
     })
 }

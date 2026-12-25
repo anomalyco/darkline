@@ -1,6 +1,6 @@
 //! An open document: the engine plus lazily built, bounded text and analysis caches.
 
-use crate::backend::{Backend, DocInfo, PageContent};
+use crate::backend::{Backend, DocInfo, HiddenBy, PageContent};
 use crate::error::{Error, ErrorKind, Result};
 use crate::geom::{Rect, Size};
 use crate::hayro::HayroBackend;
@@ -644,6 +644,15 @@ impl Document {
             tp = tp.with_ocr(&ocr);
         }
         Ok((tp, content))
+    }
+
+    /// The text the page holds and doesn't show, by reason, each laid out as a page of its own.
+    /// Text that is also shown at the same place isn't listed. Not cached. Text drawn in the
+    /// colour of what's under it, or under a picture, isn't found: that takes its pixels.
+    pub fn hidden_text(&self, page: usize) -> Result<Vec<(HiddenBy, TextPage)>> {
+        let size = self.page_size(page)?;
+        let hidden = self.inner.backend.hidden_glyphs(page)?;
+        Ok(hidden.into_iter().map(|(by, glyphs)| (by, TextPage::from_glyphs(page, size, &glyphs))).filter(|(_, tp)| !tp.lines.is_empty()).collect())
     }
 
     /// The page's text layer (PDF text, plus OCR words once [`Document::set_ocr`] gave them).
