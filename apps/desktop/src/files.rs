@@ -196,7 +196,7 @@ mod tests {
         assert!(is_pdf_only_options(&pdf_opts));
         assert!(web_open_options(pdf_opts).filters.is_empty());
 
-        let stamp_opts = rune::FileDialogOptions::new().filter("Images", &["png", "jpg", "pdf"]);
+        let stamp_opts = rune::FileDialogOptions::new().filter("Images", &["png", "jpg", "nef", "pdf"]);
         assert!(!is_pdf_only_options(&stamp_opts));
         assert!(web_open_options(stamp_opts).filters.is_empty());
 

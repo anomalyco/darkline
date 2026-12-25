@@ -1107,6 +1107,18 @@ impl App {
     /// files, Open…, a drop) the file takes that tab, in its place and group; one already open
     /// comes forward and the Start tab goes.
     pub fn open_path(&mut self, path: PathBuf) {
+        // A camera RAW or image opened (Open…, Open Recent, the command line, Open With): a
+        // document made from it, as a drop makes one.
+        if crate::edit::image_pages::is_image(&path) {
+            let files = vec![path];
+            if self.tabs.is_empty() || self.start_active() {
+                crate::edit::image_pages::new_document(self, &files);
+            } else if let Some(ed) = crate::edit::editor(self) {
+                let at = ed.doc.page_count();
+                crate::edit::image_pages::insert(self, &files, at);
+            }
+            return;
+        }
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let start = self.tab().filter(|t| t.start && !crate::split::choosing(self)).map(|t| t.id);
         if let Some(i) = self.tabs.iter().position(|t| !t.start && t.path == path) {

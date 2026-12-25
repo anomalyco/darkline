@@ -98,6 +98,58 @@ pub fn encode_rgba(width: u32, height: u32, rgba: &[u8], format: PageImageFormat
     }
 }
 
+/// Decoded pixels: straight-alpha RGBA8, with the source format's name.
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// `nef`, `jpeg`, `png` or `webp`.
+    pub format: &'static str,
+}
+
+fn decode_error(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::new(ErrorKind::InvalidArgument, format!("{what}: {e}"))
+}
+
+/// Decode an image to straight-alpha RGBA8: a NEF's embedded JPEG preview, JPEG, PNG or WebP.
+pub fn decode_rgba(bytes: &[u8]) -> Result<DecodedImage> {
+    if reader_ops::edit::raw::is_raw(bytes) {
+        let n = reader_ops::edit::raw::decode(bytes)?;
+        let mut d = decode_rgba(&n.jpeg)?;
+        d.format = n.format;
+        return Ok(d);
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).map_err(|e| decode_error("JPEG", e))?;
+        let (width, height) = (img.width(), img.height());
+        return Ok(DecodedImage { width, height, rgba: img.into_rgba8().into_raw(), format: "jpeg" });
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).map_err(|e| decode_error("PNG", e))?;
+        let (width, height) = (img.width(), img.height());
+        return Ok(DecodedImage { width, height, rgba: img.into_rgba8().into_raw(), format: "png" });
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let mut dec = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| decode_error("WebP", e))?;
+        let (width, height) = dec.dimensions();
+        let alpha = dec.has_alpha();
+        let size = dec.output_buffer_size().ok_or_else(|| Error::new(ErrorKind::InvalidArgument, "WebP: image too large"))?;
+        let mut buf = vec![0u8; size];
+        dec.read_image(&mut buf).map_err(|e| decode_error("WebP", e))?;
+        let rgba = if alpha {
+            buf
+        } else {
+            let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
+            for px in buf.as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            out
+        };
+        return Ok(DecodedImage { width, height, rgba, format: "webp" });
+    }
+    Err(Error::new(ErrorKind::InvalidArgument, "unsupported image: expected NEF, JPEG, PNG or WebP"))
+}
+
 /// Render a page (or a region of it, in page points with a top-left origin) at `dpi` and encode
 /// the result. Returns the encoded bytes and the pixel dimensions rendered.
 pub fn render_page_image(

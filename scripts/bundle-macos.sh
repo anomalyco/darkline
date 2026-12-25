@@ -115,6 +115,12 @@ cat > "$APP/Contents/Info.plist" <<EOF
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Image</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.image</string><string>public.camera-raw-image</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

@@ -561,7 +561,7 @@ pub fn tool(id: &str) -> Option<&'static Command> {
 // ---- Actions that live nowhere else ----
 
 pub fn open_dialog(tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::open_dialog_title().into(), ..Default::default() }.filter("PDF", &["pdf"]);
+    let options = FileDialogOptions { title: t::open_dialog_title().into(), ..Default::default() }.filter("PDF or images", &["pdf", "png", "jpg", "jpeg", "nef", "arw", "cr2", "cr3", "raf", "dng", "orf", "rw2", "pef", "srw", "3fr", "iiq"]);
     crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
         for p in paths {
             s.open_path(p);

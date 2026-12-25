@@ -280,14 +280,25 @@ pub(crate) struct ImageMade {
     pub(crate) dpi_y: Option<f64>,
 }
 
-/// An image XObject (and its soft mask) from a JPEG (kept as it is) or a PNG (Flate).
+/// An image XObject (and its soft mask) from a JPEG (kept as it is), a PNG (Flate) or a NEF
+/// (its embedded JPEG preview, kept as it is).
 pub(crate) fn image_object(doc: &mut EditDoc, name: &str, bytes: &[u8]) -> Result<(crate::pdf::Ref, ImageMade)> {
     let dec = match jpeg(bytes) {
         Some(d) => d,
         None => match png(bytes) {
             Some(Ok(d)) => d,
             Some(Err(e)) => return Err(invalid(format!("{}: {e}", name))),
-            None => return Err(invalid(format!("{}: only JPEG and PNG images are supported", name))),
+            None if super::raw::is_raw(bytes) => {
+                let n = super::raw::decode(bytes).map_err(|e| invalid(format!("{}: {e}", name)))?;
+                match jpeg(&n.jpeg) {
+                    Some(mut d) => {
+                        d.dpi = d.dpi.or(n.dpi);
+                        d
+                    }
+                    None => return Err(invalid(format!("{}: the RAW file's preview is not a JPEG", name))),
+                }
+            }
+            None => return Err(invalid(format!("{}: only JPEG, PNG and camera RAW images are supported", name))),
         },
     };
     if dec.w == 0 || dec.h == 0 {
