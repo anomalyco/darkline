@@ -111,6 +111,10 @@ pub struct State {
     pub settled: usize,
     pub after: Vec<Who>,
     pub qty: u32,
+    /// Current `clock` value written by timer ticks, and what each recorded step restores on undo.
+    pub clock: u32,
+    pub step_clocks: Vec<u32>,
+    pub pending_tick: Option<u32>,
     /// What the session had unsaved before the step (what `this.dirty` must have said).
     pub before: bool,
 }
@@ -193,6 +197,7 @@ pub struct Shown {
     journal: usize,
     qty: String,
     total: String,
+    clock: String,
 }
 
 pub struct ScriptsHost;
@@ -251,7 +256,7 @@ impl Host for ScriptsHost {
         let shown = (|| {
             let mut st = ReaderEditState::default();
             status("edit-state", unsafe { reader::reader_edit_state(app.edit, &mut st) })?;
-            Ok(Shown { unsaved: st.unsaved == 1, journaled: st.journaled == 1, journal: app.journaled()?, qty: app.field("qty")?, total: app.field("total")? })
+            Ok(Shown { unsaved: st.unsaved == 1, journaled: st.journaled == 1, journal: app.journaled()?, qty: app.field("qty")?, total: app.field("total")?, clock: app.field("clock")? })
         })();
         Some(shown.map_err(|f: Failure| format!("{}: {}", f.name.unwrap_or_default(), f.message)))
     }
@@ -287,7 +292,7 @@ impl Test for ScriptEditsTest {
 
     fn state(&self) -> State {
         // The open script's change is the document as it opens.
-        State { settled: 1, ..Default::default() }
+        State { settled: 1, step_clocks: vec![0], ..Default::default() }
     }
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
@@ -317,12 +322,40 @@ impl Test for ScriptEditsTest {
         };
         match (&action, who) {
             // The document's own on a document with nothing unsaved is its clean point.
-            (_, Some(Who::Document)) if s.after.is_empty() => s.settled += 1,
-            (_, Some(w)) => s.after.push(w),
+            (_, Some(Who::Document)) if s.after.is_empty() => {
+                s.settled += 1;
+                if s.step_clocks.is_empty() {
+                    s.step_clocks.push(s.pending_tick.take().unwrap_or(s.clock));
+                } else {
+                    s.pending_tick = None;
+                    s.step_clocks.push(s.clock);
+                }
+            }
+            (_, Some(w)) => {
+                s.after.push(w);
+                if s.step_clocks.is_empty() {
+                    s.step_clocks.push(s.pending_tick.take().unwrap_or(s.clock));
+                } else {
+                    s.pending_tick = None;
+                    s.step_clocks.push(s.clock);
+                }
+            }
+            (Action::Tick, None) => {
+                s.pending_tick.get_or_insert(s.clock);
+                s.clock += 1;
+            }
             (Action::Undo, None) => {
                 s.after.pop();
+                s.pending_tick = None;
+                if let Some(prev) = s.step_clocks.pop() {
+                    s.clock = prev;
+                }
             }
-            (Action::Save, None) => (s.settled, s.after) = (0, Vec::new()),
+            (Action::Save, None) => {
+                (s.settled, s.after) = (0, Vec::new());
+                s.step_clocks.clear();
+                s.pending_tick = None;
+            }
             _ => {}
         }
         if let Action::Type(v) = action {
@@ -354,6 +387,7 @@ impl Test for ScriptEditsTest {
         // the clean point, then the person's (and the document's after them).
         expect_eq!("journal", app.journal, if unsaved { s.settled + s.after.len() } else { 0 });
         expect_eq!("total-calculated", app.total, (app.qty.parse::<u32>().unwrap_or(0) * 2).to_string());
+        expect_eq!("clock", app.clock, s.clock.to_string());
         Ok(())
     }
 }

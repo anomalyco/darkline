@@ -207,6 +207,46 @@ fn only_docmdp_level_three_permits_appending_markup() {
     }
 }
 
+#[test]
+fn undo_keeps_unrecorded_guard_on_certified_doc() {
+    let sig = "<< /Type /Sig /ByteRange [0 10 20 10] /Contents <0102> /Reference [<< /TransformMethod /DocMDP /TransformParams << /P 3 >> >>] >>";
+    let base = docmdp(sig);
+    let mut d = open(&base);
+    let mark = |id: &str| Op::AddMarkup { page: 0, markup: Default::default(), id: id.into(), date: "D:20261225000000Z".into() };
+
+    d.apply(mark("m1")).unwrap();
+    assert!(!d.requires_signed_copy());
+
+    // An unrecorded write between two permitted edits stays in the document when the later edit
+    // is undone, so it must still block incremental saving onto the certified original.
+    d.apply_unrecorded(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    assert!(d.requires_signed_copy());
+    d.apply(mark("m2")).unwrap();
+    assert!(d.requires_signed_copy());
+
+    d.undo().unwrap();
+    let p0 = d.page(0).unwrap();
+    assert_eq!(d.inherited(p0, b"Rotate"), Some(Obj::Int(90)), "unrecorded write between edits survives undoing the later edit");
+    assert!(d.requires_signed_copy(), "surviving unrecorded write must keep requires_signed_copy true");
+    let inc = SaveOptions { mode: reader_ops::edit::SaveMode::Incremental, ..Default::default() };
+    assert!(d.save_to(&mut Vec::new(), &inc).is_err());
+
+    // Undoing the earlier edit takes back the absorbed unrecorded write too.
+    d.undo().unwrap();
+    assert_eq!(d.inherited(p0, b"Rotate"), None);
+    assert!(!d.requires_signed_copy());
+    assert!(d.save_to(&mut Vec::new(), &inc).is_ok());
+
+    // Partial undo of a batch matches replaying its remaining prefix.
+    let mut b = open(&base);
+    b.apply_batch(vec![mark("b1"), mark("b2"), mark("b3")]).unwrap();
+    b.undo_many(1).unwrap();
+    assert_eq!(b.history().len(), 2);
+    assert!(!b.requires_signed_copy());
+    b.redo().unwrap();
+    assert_eq!(b.history().len(), 3);
+}
+
 /// A one-page document whose catalog's `/Perms /DocMDP` is `sig`: a whole signature dictionary
 /// (its /Contents, /ByteRange and /Reference) exactly as a forger might paste it.
 fn docmdp(sig: &str) -> Vec<u8> {
