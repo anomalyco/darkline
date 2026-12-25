@@ -584,3 +584,191 @@ fn image_edge_frame_thickness_stays_even_at_fractional_placements() {
         }
     }
 }
+
+/// Synthetic pixel-verifier checks (CPU-only, runs by default): proves the GPU self-test rejects
+/// all-white (blank page), all-black, all-transparent, missing Presenter blit, channel-swapped,
+/// missing nested layer, and missing anti-aliasing outputs.
+#[test]
+fn self_test_verifier_rejects_blank_corrupted_or_unpresented_output() {
+    use reader_render_gpu::{SELF_TEST_SIZE, verify_self_test_pixels};
+
+    let n = (SELF_TEST_SIZE * SELF_TEST_SIZE * 4) as usize;
+    let mut good = vec![255u8; n];
+    let set = |buf: &mut [u8], x: u32, y: u32, rgba: [u8; 4]| {
+        let i = ((y * SELF_TEST_SIZE + x) * 4) as usize;
+        buf[i..i + 4].copy_from_slice(&rgba);
+    };
+    // 1. Solid dark rect (6..26, 6..26).
+    for y in 6..26 {
+        for x in 6..26 {
+            set(&mut good, x, y, [16, 16, 16, 255]);
+        }
+    }
+    // 2. Curved navy blob centered at (46, 18), radius 10.
+    for y in 8..29 {
+        for x in 36..57 {
+            let dx = x as f32 - 46.0;
+            let dy = y as f32 - 18.0;
+            if dx * dx + dy * dy <= 9.5 * 9.5 {
+                set(&mut good, x, y, [18, 40, 80, 255]);
+            }
+        }
+    }
+    // 3. Nested 50% blue layer over white paper (10..34, 32..54).
+    for y in 32..54 {
+        for x in 10..34 {
+            set(&mut good, x, y, [138, 198, 238, 255]);
+        }
+    }
+    // 4. Diagonal stroke (38, 56) -> (58, 34) with core and AA edge pixels.
+    for y in 32..58 {
+        for x in 36..60 {
+            // Signed distance to segment (38, 56) -> (58, 34).
+            let (ax, ay, bx, by) = (38.0f32, 56.0f32, 58.0f32, 34.0f32);
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (vx, vy) = (bx - ax, by - ay);
+            let t = (((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+            let d = (px - (ax + t * vx)).hypot(py - (ay + t * vy));
+            let cov = (1.25 - d + 0.5).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let blend = |fg: f32| (fg * cov + 255.0 * (1.0 - cov)).round() as u8;
+                set(&mut good, x, y, [blend(128.0), blend(24.0), blend(24.0), 255]);
+            }
+        }
+    }
+
+    assert!(verify_self_test_pixels(&good, &good, SELF_TEST_SIZE, SELF_TEST_SIZE).is_ok(), "valid synthetic image must pass");
+
+    let all_white = vec![255u8; n];
+    assert!(verify_self_test_pixels(&all_white, &all_white, SELF_TEST_SIZE, SELF_TEST_SIZE).is_err(), "all-white must fail");
+
+    let mut all_black = vec![0u8; n];
+    for px in all_black.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    assert!(verify_self_test_pixels(&all_black, &all_black, SELF_TEST_SIZE, SELF_TEST_SIZE).is_err(), "all-black must fail");
+
+    let all_transparent = vec![0u8; n];
+    assert!(verify_self_test_pixels(&all_transparent, &all_transparent, SELF_TEST_SIZE, SELF_TEST_SIZE).is_err(), "all-transparent must fail");
+
+    // Target rendered properly, but Presenter left white background untouched.
+    assert!(verify_self_test_pixels(&good, &all_white, SELF_TEST_SIZE, SELF_TEST_SIZE).is_err(), "unpresented white output must fail");
+
+    // Channel swap (BGRA not converted to RGBA).
+    let mut swapped = good.clone();
+    for px in swapped.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    assert!(verify_self_test_pixels(&good, &swapped, SELF_TEST_SIZE, SELF_TEST_SIZE).is_err(), "swapped R/B channels must fail");
+
+    // Missing nested layer (e.g. broken blend_stack).
+    let mut no_layer = good.clone();
+    for y in 32..54 {
+        for x in 10..34 {
+            set(&mut no_layer, x, y, [255, 255, 255, 255]);
+        }
+    }
+    assert!(verify_self_test_pixels(&no_layer, &no_layer, SELF_TEST_SIZE, SELF_TEST_SIZE).is_err(), "missing nested layer must fail");
+
+    // Hard-aliased stroke with zero intermediate AA pixels.
+    let mut no_aa = good.clone();
+    for y in 32..58 {
+        for x in 36..60 {
+            let i = ((y * SELF_TEST_SIZE + x) * 4) as usize;
+            if no_aa[i + 1] > 45 && no_aa[i + 1] < 235 {
+                set(&mut no_aa, x, y, [255, 255, 255, 255]);
+            }
+        }
+    }
+    assert!(verify_self_test_pixels(&no_aa, &no_aa, SELF_TEST_SIZE, SELF_TEST_SIZE).is_err(), "missing anti-aliasing must fail");
+}
+
+/// Real GPU end-to-end self-test across all four standard 8-bit swapchain formats, plus isolated
+/// layer presentation (`Presenter::draw_isolated`). Opt-in via `READER_TEST_GPU=1`.
+#[test]
+fn gpu_self_test_passes_across_standard_surface_formats() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+    let mut presenter = Presenter::new(&gpu.device);
+
+    for fmt in [
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    ] {
+        renderer.self_test(&gpu, &mut presenter, fmt).unwrap_or_else(|e| panic!("self_test failed for {fmt:?}: {e}"));
+    }
+
+    // Verify isolated-layer presentation with non-zero layer origin matches direct target pixels.
+    let doc = test_pdf();
+    let scene = PageScene::build_with(&doc, 0, 1.0, ListOptions::default()).unwrap();
+    let target = target_texture(&gpu.device, 64, 64);
+    let target_view = target.create_view(&Default::default());
+    renderer
+        .render_complete(&gpu, &target_view, 64, 64, Color::TRANSPARENT, &[Placement { scene: &scene, transform: Affine::IDENTITY, clip: None }])
+        .unwrap();
+
+    // Layer covers window pixels [16..48, 12..44] (32x32 target, origin [16, 12]).
+    let layer = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("isolated-layer-dst"),
+        size: wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TARGET_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let layer_view = layer.create_view(&Default::default());
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("isolated-layer-test"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &layer_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        presenter.draw_isolated(
+            &gpu.device,
+            &mut pass,
+            &target_view,
+            TARGET_FORMAT,
+            [-16.0, -12.0, 48.0, 52.0],
+            Clip::NONE,
+            (32, 32),
+            [16.0, 12.0],
+            [16.0, 12.0],
+            false,
+            0,
+        );
+    }
+    gpu.queue.submit([enc.finish()]);
+    let layer_px = readback(&gpu, &layer, 32, 32);
+    let target_px = pixels(&gpu, &target);
+    let mut mismatches = 0usize;
+    for y in 0..32usize {
+        for x in 0..32usize {
+            let l = &layer_px[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
+            let t = &target_px[((y + 12) * 64 + (x + 16)) * 4..((y + 12) * 64 + (x + 16)) * 4 + 4];
+            if l != t {
+                mismatches += 1;
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "draw_isolated must match window target pixels at non-zero layer origin");
+}

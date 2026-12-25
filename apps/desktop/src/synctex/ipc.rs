@@ -269,8 +269,8 @@ fn serve_connection<R: Read, W: Write>(reader: R, mut writer: W) {
 type PreparedReload = (Reload, Stamp);
 type IndexResult = Result<Option<Arc<SyncTexIndex>>, String>;
 
-/// Read an owned-bytes snapshot via the unified reloader (`Reload::read`) and verify the file
-/// stamp did not change during the read, avoiding mmap `SIGBUS` and torn builds.
+/// Read via the unified reloader (`Reload::read`: owned snapshot up to `TAB_COPY_MAX`, mapped
+/// above it) and verify the file stamp did not change during the read, avoiding torn builds.
 fn read_reload(pdf: &Path) -> Option<PreparedReload> {
     let stamp = Stamp::read(pdf)?;
     let reload = Reload::read(pdf).ok()?;

@@ -8,6 +8,7 @@
 use crate::document::Document;
 use crate::geom::PixelRect;
 use crate::render::{Bitmap, CancelToken, PageTheme, RenderRequest};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -124,9 +125,23 @@ struct State {
     #[cfg(not(feature = "threads"))]
     last_preview: Option<(u64, PageTheme)>,
     queue: VecDeque<TileJob>,
+    /// Wanted jobs skipped while higher-priority wanted entries already fill `budget`;
+    /// moved back to `queue` as soon as `take`, `forget*`, or `set_budget` frees room.
+    deferred: Vec<TileJob>,
     in_flight: HashMap<TileKey, CancelToken>,
     cache: HashMap<TileKey, Entry>,
+    /// Keys from the latest `want`, mapped to priority rank (0 = highest priority).
+    wanted: HashMap<TileKey, usize>,
+    /// Documents referenced by `wanted`, kept so bystander-evicted wanted keys can move to
+    /// `deferred` and resume as soon as room opens up.
+    docs: HashMap<u64, Document>,
+    /// Wanted keys whose rendered bitmap did not fit behind higher-priority wanted entries
+    /// in `budget`, mapped to their last rendered `byte_len`.
+    overflow: HashMap<TileKey, usize>,
     failed: HashSet<TileKey>,
+    /// Number of `notify` callbacks currently executing outside the state lock; counted in
+    /// `busy()` so `wait_idle()` never returns before a landed tile's notification runs.
+    notifying: usize,
     bytes: usize,
     budget: usize,
     tick: u64,
@@ -157,25 +172,106 @@ impl State {
         self.queue.iter().any(|j| !self.in_flight.contains_key(&j.key))
     }
 
-    fn evict(&mut self, keep: Option<TileKey>) {
+    /// Bytes committed to higher-priority wanted entries (`r < rank`): both those currently
+    /// cached and previously overflowed ones already queued or rendering again.
+    fn higher_wanted_bytes(&self, rank: usize) -> usize {
+        let mut total = 0usize;
+        for (k, e) in &self.cache {
+            if self.wanted.get(k).is_some_and(|&r| r < rank) {
+                total = total.saturating_add(e.tile.bitmap.byte_len());
+            }
+        }
+        for (k, &len) in &self.overflow {
+            if self.cache.contains_key(k) {
+                continue;
+            }
+            if !self.wanted.get(k).is_some_and(|&r| r < rank) {
+                continue;
+            }
+            let active = self.in_flight.get(k).is_some_and(|c| !c.is_cancelled()) || self.queue.iter().any(|q| q.key == *k);
+            if active {
+                total = total.saturating_add(len);
+            }
+        }
+        total
+    }
+
+    fn evict(&mut self, keep_single_wanted: bool) {
         while self.bytes > self.budget {
-            // Tiles go before previews: a preview is the fallback everything else draws on.
-            let victim = self
-                .cache
-                .iter()
-                .filter(|(k, _)| Some(**k) != keep)
-                .min_by_key(|(k, e)| (matches!(k.kind, TileKind::Preview), e.tick))
-                .map(|(k, _)| *k);
-            let Some(k) = victim else { break };
+            // Evict unwanted entries before wanted ones so stale off-screen previews cannot
+            // crowd out the view's active tiles into a redraw loop. Among unwanted entries,
+            // sharp tiles still go before previews to preserve scroll-back fallbacks. Only when
+            // wanted entries alone exceed the budget do we drop the lowest-priority ones first.
+            // Zero-byte solid tiles free no budget and are left in place.
+            let mut non_empty = 0usize;
+            let mut victim = None;
+            for (k, e) in &self.cache {
+                if e.tile.bitmap.byte_len() == 0 {
+                    continue;
+                }
+                non_empty += 1;
+                let score = match self.wanted.get(k).copied() {
+                    None => (false, matches!(k.kind, TileKind::Preview), Reverse(0), e.tick),
+                    Some(rank) => (true, false, Reverse(rank), e.tick),
+                };
+                if victim.is_none_or(|(_, best)| score < best) {
+                    victim = Some((*k, score));
+                }
+            }
+            let Some((k, _)) = victim else { break };
+            // Keep a single wanted tile that just landed so a caller can still consume it even
+            // when its bitmap alone exceeds a tiny budget.
+            if keep_single_wanted && non_empty == 1 && self.wanted.contains_key(&k) {
+                break;
+            }
             if let Some(e) = self.cache.remove(&k) {
-                self.bytes -= e.tile.bitmap.byte_len();
+                let len = e.tile.bitmap.byte_len();
+                self.bytes -= len;
                 self.evicted += 1;
+                if self.wanted.contains_key(&k) {
+                    self.overflow.insert(k, len);
+                    if let Some(doc) = self.docs.get(&k.doc)
+                        && !self.deferred.iter().any(|j| j.key == k)
+                    {
+                        self.deferred.push(TileJob { doc: doc.clone(), key: k });
+                    }
+                }
                 #[cfg(target_arch = "wasm32")]
                 if let Ok(tile) = Arc::try_unwrap(e.tile) {
                     crate::hayro::raster::recycle(tile.bitmap.data);
                 }
             }
         }
+    }
+
+    /// Re-queues deferred wanted jobs that now fit in `budget` behind higher-priority wanted
+    /// entries currently cached, queued, or in flight.
+    fn requeue_deferred(&mut self) -> bool {
+        if self.deferred.is_empty() || self.budget == 0 {
+            return false;
+        }
+        let mut deferred = std::mem::take(&mut self.deferred);
+        deferred.sort_by_key(|j| self.wanted.get(&j.key).copied().unwrap_or(usize::MAX));
+        let mut woke = false;
+        for j in deferred {
+            let Some(&rank) = self.wanted.get(&j.key) else { continue };
+            if self.failed.contains(&j.key)
+                || self.cache.get(&j.key).is_some_and(|e| !e.tile.provisional())
+                || self.in_flight.get(&j.key).is_some_and(|c| !c.is_cancelled())
+                || self.queue.iter().any(|q| q.key == j.key)
+            {
+                continue;
+            }
+            let need = self.overflow.get(&j.key).copied().unwrap_or(1);
+            let base = self.higher_wanted_bytes(rank);
+            if base == 0 || base.saturating_add(need) <= self.budget {
+                self.queue.push_back(j);
+                woke = true;
+            } else {
+                self.deferred.push(j);
+            }
+        }
+        woke
     }
 }
 
@@ -219,9 +315,14 @@ impl PageRenderer {
                 #[cfg(not(feature = "threads"))]
                 last_preview: None,
                 queue: VecDeque::new(),
+                deferred: Vec::new(),
                 in_flight: HashMap::new(),
                 cache: HashMap::new(),
+                wanted: HashMap::new(),
+                docs: HashMap::new(),
+                overflow: HashMap::new(),
                 failed: HashSet::new(),
+                notifying: 0,
                 bytes: 0,
                 budget,
                 tick: 0,
@@ -292,13 +393,23 @@ impl PageRenderer {
     /// Takes a cached tile out of the cache for a view that shows it: its pixels move to the
     /// view instead of being copied, and `put` gives them back when the view lets go. (Copied
     /// only when someone holds the tile from `get` right now.)
+    fn wake(&self) {
+        self.shared.work.notify_all();
+        #[cfg(not(feature = "threads"))]
+        kick(&self.shared);
+    }
+
     pub fn take(&self, key: &TileKey) -> Option<Tile> {
-        let tile = {
+        let (tile, woke) = {
             let mut s = self.shared.state.lock().unwrap();
             let e = s.cache.remove(key)?;
             s.bytes -= e.tile.bitmap.byte_len();
-            e.tile
+            let woke = s.requeue_deferred();
+            (e.tile, woke)
         };
+        if woke {
+            self.wake();
+        }
         Some(Arc::try_unwrap(tile).unwrap_or_else(|t| Tile { key: t.key, bitmap: t.bitmap.clone(), x: t.x, y: t.y, ms: t.ms, solid: t.solid }))
     }
 
@@ -318,7 +429,10 @@ impl PageRenderer {
         let tick = s.tick;
         let tile = Tile { key, bitmap: Bitmap { data, ..lent.bitmap.clone() }, x: lent.x, y: lent.y, ms: lent.ms, solid: lent.solid };
         s.cache.insert(key, Entry { tile: Arc::new(tile), tick });
-        s.evict(Some(key));
+        s.evict(false);
+        if s.cache.contains_key(&key) {
+            s.overflow.remove(&key);
+        }
     }
 
     /// Replace the queue with `jobs` (highest priority first). Jobs already cached or in
@@ -326,7 +440,8 @@ impl PageRenderer {
     /// render was told to cancel (scrolled away and back before it noticed) is queued again: that
     /// render ends without pixels. Cached entries for these jobs are kept out of eviction.
     pub fn want(&self, jobs: Vec<TileJob>) {
-        let mut s = self.shared.state.lock().unwrap();
+        let mut guard = self.shared.state.lock().unwrap();
+        let s = &mut *guard;
         // With no workers a queued preview lands several browser frames after the paper
         // changes. On a switch, draw just the leading visible preview in the same turn.
         #[cfg(not(feature = "threads"))]
@@ -334,38 +449,64 @@ impl PageRenderer {
             let (doc, theme) = s.last_preview.replace((j.key.doc, j.key.theme))?;
             (doc == j.key.doc && theme != j.key.theme).then_some(j.key)
         });
-        // On a single-threaded browser there is no concurrent draw. Don't build a
-        // second copy of the viewport's key set on every scroll event.
-        if !s.in_flight.is_empty() {
-            let wanted: HashSet<TileKey> = jobs.iter().map(|j| j.key).collect();
-            for (k, c) in &s.in_flight {
-                if !wanted.contains(k) {
-                    c.cancel();
-                }
-            }
-        }
+        s.wanted.clear();
+        s.docs.clear();
+        s.deferred.clear();
         s.tick += 1;
         let tick = s.tick;
         let mut queue = std::mem::take(&mut s.queue);
         queue.clear();
         let mut redo = Vec::new();
+        let mut higher_bytes = 0usize;
         for j in jobs {
-            let exact = s.cache.get_mut(&j.key).map(|e| {
-                e.tick = tick;
-                !e.tile.provisional()
-            });
-            let drawing = s.in_flight.get(&j.key).is_some_and(|c| !c.is_cancelled());
-            if exact == Some(true) || drawing || s.failed.contains(&j.key) {
+            let rank = s.wanted.len();
+            if s.wanted.contains_key(&j.key) {
                 continue;
             }
-            // Provisional tiles are asked for again, after every tile without pixels: the exact
-            // one records the page, and the workers asking for it wait on that.
-            if exact.is_some() {
+            s.wanted.insert(j.key, rank);
+            s.docs.entry(j.key.doc).or_insert_with(|| j.doc.clone());
+            let cached = s.cache.get_mut(&j.key).map(|e| {
+                e.tick = tick;
+                (e.tile.bitmap.byte_len(), !e.tile.provisional())
+            });
+            if let Some((len, exact)) = cached {
+                higher_bytes = higher_bytes.saturating_add(len);
+                let drawing = s.in_flight.get(&j.key).is_some_and(|c| !c.is_cancelled());
+                if exact || drawing || s.failed.contains(&j.key) {
+                    continue;
+                }
+                // Provisional tiles are asked for again, after every tile without pixels: the exact
+                // one records the page, and the workers asking for it wait on that.
                 redo.push(j);
-            } else {
-                queue.push_back(j);
+                continue;
+            }
+            let drawing = s.in_flight.get(&j.key).is_some_and(|c| !c.is_cancelled());
+            if drawing {
+                if let Some(&need) = s.overflow.get(&j.key) {
+                    higher_bytes = higher_bytes.saturating_add(need);
+                }
+                continue;
+            }
+            if s.failed.contains(&j.key) {
+                continue;
+            }
+            if let Some(&need) = s.overflow.get(&j.key) {
+                if higher_bytes > 0 && higher_bytes.saturating_add(need) > s.budget {
+                    s.deferred.push(j);
+                    continue;
+                }
+                higher_bytes = higher_bytes.saturating_add(need);
+            }
+            queue.push_back(j);
+        }
+        if !s.in_flight.is_empty() {
+            for (k, c) in &s.in_flight {
+                if !s.wanted.contains_key(k) {
+                    c.cancel();
+                }
             }
         }
+        s.overflow.retain(|k, _| s.wanted.contains_key(k));
         queue.extend(redo);
         s.queue = queue;
         #[cfg(not(feature = "threads"))]
@@ -373,7 +514,7 @@ impl PageRenderer {
         if s.queue.is_empty() {
             return;
         }
-        drop(s);
+        drop(guard);
         #[cfg(not(feature = "threads"))]
         if let Some((doc, key)) = preview
             && let Ok(size) = doc.page_size(key.page as usize)
@@ -389,29 +530,51 @@ impl PageRenderer {
 
     /// Drop everything cached or queued for a document (its tab closed).
     pub fn forget(&self, doc: u64) {
-        let mut s = self.shared.state.lock().unwrap();
-        s.queue.retain(|j| j.key.doc != doc);
-        s.failed.retain(|k| k.doc != doc);
-        let keys: Vec<TileKey> = s.cache.keys().filter(|k| k.doc == doc).copied().collect();
-        for k in keys {
-            if let Some(e) = s.cache.remove(&k) {
-                s.bytes -= e.tile.bitmap.byte_len();
+        let woke = {
+            let mut s = self.shared.state.lock().unwrap();
+            s.queue.retain(|j| j.key.doc != doc);
+            s.deferred.retain(|j| j.key.doc != doc);
+            s.wanted.retain(|k, _| k.doc != doc);
+            s.docs.remove(&doc);
+            s.overflow.retain(|k, _| k.doc != doc);
+            s.failed.retain(|k| k.doc != doc);
+            let keys: Vec<TileKey> = s.cache.keys().filter(|k| k.doc == doc).copied().collect();
+            for k in keys {
+                if let Some(e) = s.cache.remove(&k) {
+                    s.bytes -= e.tile.bitmap.byte_len();
+                }
             }
-        }
-        drop(s);
+            s.requeue_deferred()
+        };
         // Idle workers wake to drop their render caches of the closed document.
         self.shared.work.notify_all();
+        #[cfg(not(feature = "threads"))]
+        if woke {
+            kick(&self.shared);
+        }
+        #[cfg(feature = "threads")]
+        let _ = woke;
     }
 
     /// Drop the sharp tiles cached for `pages` of `doc` (another renderer draws them now);
     /// previews stay.
     pub fn forget_tiles(&self, doc: u64, pages: std::ops::Range<usize>) {
-        let mut s = self.shared.state.lock().unwrap();
-        let keys: Vec<TileKey> = s.cache.keys().filter(|k| k.doc == doc && pages.contains(&(k.page as usize)) && matches!(k.kind, TileKind::Tile { .. })).copied().collect();
-        for k in keys {
-            if let Some(e) = s.cache.remove(&k) {
-                s.bytes -= e.tile.bitmap.byte_len();
+        let woke = {
+            let mut s = self.shared.state.lock().unwrap();
+            let matches = |k: &TileKey| k.doc == doc && pages.contains(&(k.page as usize)) && matches!(k.kind, TileKind::Tile { .. });
+            s.deferred.retain(|j| !matches(&j.key));
+            s.wanted.retain(|k, _| !matches(k));
+            s.overflow.retain(|k, _| !matches(k));
+            let keys: Vec<TileKey> = s.cache.keys().filter(|k| matches(k)).copied().collect();
+            for k in keys {
+                if let Some(e) = s.cache.remove(&k) {
+                    s.bytes -= e.tile.bitmap.byte_len();
+                }
             }
+            s.requeue_deferred()
+        };
+        if woke {
+            self.wake();
         }
     }
 
@@ -419,12 +582,22 @@ impl PageRenderer {
     /// is sharp at a new zoom, and the old zoom's tiles would only hold memory until the budget
     /// pushed them out. Previews stay.
     pub fn forget_other_scales(&self, doc: u64, keep: &[u32]) {
-        let mut s = self.shared.state.lock().unwrap();
-        let keys: Vec<TileKey> = s.cache.keys().filter(|k| k.doc == doc && matches!(k.kind, TileKind::Tile { .. }) && !keep.contains(&k.scale_q)).copied().collect();
-        for k in keys {
-            if let Some(e) = s.cache.remove(&k) {
-                s.bytes -= e.tile.bitmap.byte_len();
+        let woke = {
+            let mut s = self.shared.state.lock().unwrap();
+            let matches = |k: &TileKey| k.doc == doc && matches!(k.kind, TileKind::Tile { .. }) && !keep.contains(&k.scale_q);
+            s.deferred.retain(|j| !matches(&j.key));
+            s.wanted.retain(|k, _| !matches(k));
+            s.overflow.retain(|k, _| !matches(k));
+            let keys: Vec<TileKey> = s.cache.keys().filter(|k| matches(k)).copied().collect();
+            for k in keys {
+                if let Some(e) = s.cache.remove(&k) {
+                    s.bytes -= e.tile.bitmap.byte_len();
+                }
             }
+            s.requeue_deferred()
+        };
+        if woke {
+            self.wake();
         }
     }
 
@@ -433,35 +606,52 @@ impl PageRenderer {
     /// for `old` is dropped (the view asks again). A tile's `key` stays the one it was
     /// rendered for.
     pub fn replace_doc(&self, old: u64, new: u64, pages: &[(usize, usize)]) {
-        let mut s = self.shared.state.lock().unwrap();
-        s.queue.retain(|j| j.key.doc != old);
-        // Index the small resident set, not every page of a long document. A page
-        // may map to several destinations (duplicate) or move within the same id.
-        let mut resident: HashMap<u32, Vec<(TileKey, Entry)>> = HashMap::new();
-        let mut removed = 0;
-        for (k, e) in s.cache.extract_if(|k, _| k.doc == old) {
-            removed += e.tile.bitmap.byte_len();
-            resident.entry(k.page).or_default().push((k, e));
-        }
-        s.bytes -= removed;
-        for &(from, to) in pages {
-            let Some(entries) = resident.get(&(from as u32)) else { continue };
-            for &(key, ref e) in entries {
-                let k = TileKey { doc: new, page: to as u32, ..key };
-                s.bytes += e.tile.bitmap.byte_len();
-                if let Some(replaced) = s.cache.insert(k, Entry { tile: e.tile.clone(), tick: e.tick }) {
-                    s.bytes -= replaced.tile.bitmap.byte_len();
+        let woke = {
+            let mut s = self.shared.state.lock().unwrap();
+            s.queue.retain(|j| j.key.doc != old);
+            s.deferred.retain(|j| j.key.doc != old);
+            s.wanted.retain(|k, _| k.doc != old);
+            s.docs.remove(&old);
+            s.overflow.retain(|k, _| k.doc != old);
+            // Index the small resident set, not every page of a long document. A page
+            // may map to several destinations (duplicate) or move within the same id.
+            let mut resident: HashMap<u32, Vec<(TileKey, Entry)>> = HashMap::new();
+            let mut removed = 0;
+            for (k, e) in s.cache.extract_if(|k, _| k.doc == old) {
+                removed += e.tile.bitmap.byte_len();
+                resident.entry(k.page).or_default().push((k, e));
+            }
+            s.bytes -= removed;
+            for &(from, to) in pages {
+                let Some(entries) = resident.get(&(from as u32)) else { continue };
+                for &(key, ref e) in entries {
+                    let k = TileKey { doc: new, page: to as u32, ..key };
+                    s.bytes += e.tile.bitmap.byte_len();
+                    if let Some(replaced) = s.cache.insert(k, Entry { tile: e.tile.clone(), tick: e.tick }) {
+                        s.bytes -= replaced.tile.bitmap.byte_len();
+                    }
                 }
             }
+            s.evict(false);
+            s.failed.retain(|k| k.doc != old);
+            s.requeue_deferred()
+        };
+        if woke {
+            self.wake();
         }
-        s.evict(None);
-        s.failed.retain(|k| k.doc != old);
     }
 
     pub fn set_budget(&self, bytes: usize) {
-        let mut s = self.shared.state.lock().unwrap();
-        s.budget = bytes;
-        s.evict(None);
+        let woke = {
+            let mut s = self.shared.state.lock().unwrap();
+            let grew = bytes > s.budget;
+            s.budget = bytes;
+            s.evict(false);
+            if grew { s.requeue_deferred() } else { false }
+        };
+        if woke {
+            self.wake();
+        }
     }
 
     pub fn stats(&self) -> CacheStats {
@@ -494,10 +684,10 @@ impl PageRenderer {
         true
     }
 
-    /// True while there is queued or running work.
+    /// True while there is queued, running, or notifying work.
     pub fn busy(&self) -> bool {
         let s = self.shared.state.lock().unwrap();
-        !s.queue.is_empty() || !s.in_flight.is_empty()
+        !s.queue.is_empty() || !s.in_flight.is_empty() || s.notifying > 0
     }
 }
 
@@ -575,14 +765,9 @@ fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
         }
         match result {
             Ok((bitmap, solid)) => {
-                // A placeholder: the exact tile goes to the back of the queue, after the
-                // other placeholders.
-                if bitmap.provisional && !s.queue.iter().any(|j| j.key == job.key) {
-                    s.queue.push_back(job.clone());
-                    shared.work.notify_one();
-                }
+                let provisional = bitmap.provisional;
                 // A cancelled render that finished anyway: the tile asked for again is here.
-                if !bitmap.provisional && cancel.is_cancelled() {
+                if !provisional && cancel.is_cancelled() {
                     s.queue.retain(|j| j.key != job.key);
                 }
                 let (x, y) = match job.key.kind {
@@ -596,19 +781,40 @@ fn draw(shared: &Shared, job: TileJob, cancel: CancelToken) {
                 if let Some(old) = s.cache.insert(job.key, Entry { tile: Arc::new(Tile { key: job.key, bitmap, x, y, ms, solid }), tick }) {
                     s.bytes -= old.tile.bitmap.byte_len();
                 }
-                s.evict(Some(job.key));
-                true
+                s.evict(true);
+                let kept = s.cache.contains_key(&job.key);
+                if kept {
+                    s.overflow.remove(&job.key);
+                    // A placeholder: the exact tile goes to the back of the queue, after the
+                    // other placeholders.
+                    if provisional && s.wanted.contains_key(&job.key) && !s.queue.iter().any(|j| j.key == job.key) {
+                        s.queue.push_back(job.clone());
+                        shared.work.notify_one();
+                    }
+                    s.notifying += 1;
+                }
+                kept
             }
             Err(e) if e.kind == crate::error::ErrorKind::Cancelled => false,
             Err(_) => {
                 s.failed.insert(job.key);
                 s.queue.retain(|j| j.key != job.key);
+                s.deferred.retain(|j| j.key != job.key);
                 false
             }
         }
     };
-    if landed && let Some(n) = shared.notify.lock().unwrap().clone() {
-        n();
+    if landed {
+        struct Done<'a>(&'a Shared);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.state.lock().unwrap().notifying -= 1;
+            }
+        }
+        let _done = Done(shared);
+        if let Some(n) = shared.notify.lock().unwrap().clone() {
+            n();
+        }
     }
 }
 

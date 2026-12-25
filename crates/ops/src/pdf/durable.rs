@@ -238,7 +238,21 @@ mod windows {
         let (f, t) = (wide(from), wide(to));
         // SAFETY: NUL-terminated wide paths that outlive the call.
         let ok = unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
-        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        // `MoveFileExW` uses legacy non-POSIX rename semantics and fails with ACCESS_DENIED (5)
+        // when `to` has an open handle or memory mapping (such as a large mapped tab saving edits
+        // over itself). Fall back to `std::fs::rename`, which uses `FileRenameInfoEx` with
+        // `FILE_RENAME_FLAG_POSIX_SEMANTICS` on Windows 10 1809+ NTFS and atomically unlinks the
+        // mapped target while keeping its mapping valid until dropped.
+        if err.raw_os_error() == Some(5) {
+            std::fs::rename(from, to)?;
+            let _ = std::fs::OpenOptions::new().write(true).open(to).and_then(|f| super::sync_file(&f));
+            return Ok(());
+        }
+        Err(err)
     }
 
     /// Atomic no-replace move (omits `MOVEFILE_REPLACE_EXISTING`): fails with `AlreadyExists`

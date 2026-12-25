@@ -52,11 +52,21 @@ impl Reload {
     pub fn read(path: &Path) -> Result<Self, ReadError> {
         // A writer interrupted before the trailer can still produce a PDF that opens via repair.
         // Keep showing the last complete build instead.
-        let bytes = crate::files::tab_bytes(path).map_err(|_| ReadError::Transient)?;
-        if !bytes.trim_ascii_end().ends_with(b"%%EOF") {
-            return Err(ReadError::Invalid);
-        }
-        let doc = Document::from_bytes(bytes, document::password(path).as_deref()).map_err(|_| ReadError::Invalid)?;
+        let doc = crate::files::open_tab_complete(path, document::password(path).as_deref()).map_err(|e| {
+            if e.kind == reader_core::ErrorKind::Io { ReadError::Transient } else { ReadError::Invalid }
+        })?;
+        Self::from_doc(doc, path)
+    }
+
+    #[cfg(all(test, feature = "fs"))]
+    pub(crate) fn read_with_limit(path: &Path, copy_max: u64) -> Result<Self, ReadError> {
+        let doc = crate::files::open_tab_with_limit(path, document::password(path).as_deref(), true, copy_max).map_err(|e| {
+            if e.kind == reader_core::ErrorKind::Io { ReadError::Transient } else { ReadError::Invalid }
+        })?;
+        Self::from_doc(doc, path)
+    }
+
+    fn from_doc(doc: Document, path: &Path) -> Result<Self, ReadError> {
         if doc.page_count() == 0 {
             return Err(ReadError::Invalid);
         }
