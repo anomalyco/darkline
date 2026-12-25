@@ -25,26 +25,26 @@ pub(crate) const MAX_FUNCTION_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Interval {
-    pub(crate) min: f32,
-    pub(crate) max: f32,
+    pub(crate) min: f64,
+    pub(crate) max: f64,
 }
 
 impl Interval {
-    pub(crate) fn clamp(self, x: f32) -> f32 {
+    pub(crate) fn clamp(self, x: f64) -> f64 {
         x.min(self.max).max(self.min)
     }
 
-    pub(crate) fn map(self, x: f32, to: Self) -> f32 {
+    pub(crate) fn map(self, x: f64, to: Self) -> f64 {
         if self.min == self.max {
             return to.min;
         }
 
-        interpolate(x, self.min, self.max, to.min, to.max)
+        interpolate_f64(x, self.min, self.max, to.min, to.max)
     }
 }
 
 fn read_intervals(dict: &Dict<'_>, key: &[u8]) -> Option<Vec<Interval>> {
-    let intervals = dict.get::<Vec<(f32, f32)>>(key)?;
+    let intervals = dict.get::<Vec<(f64, f64)>>(key)?;
 
     Some(
         intervals
@@ -145,13 +145,13 @@ impl Function {
         self.0.num_outputs
     }
 
-    /// Evaluate the function for one or more samples.
+    /// Evaluate the function for one or more samples in double precision.
     ///
     /// `input` needs to consist of samples with [`Self::num_inputs`] values each, and
     /// `output` needs to have space for the same number of samples with
     /// [`Self::num_outputs`] values each. Returns `None` if the lengths don't match or the
     /// function couldn't be evaluated.
-    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+    pub fn eval_f64(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
         let repr = &self.0;
         let (num_inputs, num_outputs) = (self.num_inputs(), self.num_outputs());
 
@@ -199,7 +199,40 @@ impl Function {
         Some(())
     }
 
+    /// Evaluate the function for one or more samples.
+    ///
+    /// Thin `f32` wrapper around [`Self::eval_f64`].
+    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+        let (num_inputs, num_outputs) = (self.num_inputs(), self.num_outputs());
+        if !input.len().is_multiple_of(num_inputs)
+            || input.len() / num_inputs * num_outputs != output.len()
+        {
+            return None;
+        }
+        let mut in_buf = [0.0; MAX_COMPONENTS];
+        let mut out_buf = [0.0; MAX_COMPONENTS];
+        let in_buf = &mut in_buf[..num_inputs];
+        let out_buf = &mut out_buf[..num_outputs];
+        for (src, dst) in input
+            .chunks_exact(num_inputs)
+            .zip(output.chunks_exact_mut(num_outputs))
+        {
+            for (dst, src) in in_buf.iter_mut().zip(src) {
+                *dst = f64::from(*src);
+            }
+            self.eval_f64(in_buf, out_buf)?;
+            for (dst, src) in dst.iter_mut().zip(out_buf.iter()) {
+                *dst = *src as f32;
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
+        self.stitching_bounds_f64().into_iter().map(|v| v as f32).collect()
+    }
+
+    pub(crate) fn stitching_bounds_f64(&self) -> Vec<f64> {
         match &self.0.function_type {
             FunctionType::Type3(t3) => t3.stitching_bounds(),
             _ => vec![],
@@ -257,6 +290,10 @@ impl TransferFunction {
 /// Linearly interpolate the value `x`, assuming that it lies within the range `x_min` and `x_max`,
 /// to the range `y_min` and `y_max`.
 pub(crate) fn interpolate(x: f32, x_min: f32, x_max: f32, y_min: f32, y_max: f32) -> f32 {
+    interpolate_f64(f64::from(x), f64::from(x_min), f64::from(x_max), f64::from(y_min), f64::from(y_max)) as f32
+}
+
+pub(crate) fn interpolate_f64(x: f64, x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> f64 {
     y_min + (x - x_min) * (y_max - y_min) / (x_max - x_min)
 }
 

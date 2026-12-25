@@ -72,8 +72,12 @@ fn page_dims(p: &hayro_interpret::hayro_syntax::page::Page<'_>) -> Size {
 
 /// A render scale the raster paths can use: any positive finite value. Output size limits are
 /// enforced on the resolved pixel region, not on the points-to-pixels scale.
-fn valid_scale(scale: f32) -> bool {
+fn valid_scale(scale: f64) -> bool {
     scale.is_finite() && scale > 0.0
+}
+
+fn valid_request_scale(req: &RenderRequest) -> bool {
+    valid_scale(f64::from(req.scale)) && valid_scale(req.scale_f64())
 }
 
 /// The interpreter's settings: hayro's, with the system's fonts for non-embedded CJK fonts
@@ -543,7 +547,7 @@ impl Backend for HayroBackend {
     }
 
     fn display_list(&self, page: usize, scale: f32, opts: crate::display::ListOptions) -> Option<crate::display::PageList> {
-        if self.check(page).is_err() || !valid_scale(scale) {
+        if self.check(page).is_err() || !valid_scale(f64::from(scale)) {
             return None;
         }
         // Pages with posterless 3D models draw their cached 3D default view through the CPU
@@ -557,8 +561,8 @@ impl Backend for HayroBackend {
 
     fn render_with_layers(&self, req: &RenderRequest, turn_on: &[crate::layers::LayerId], turn_off: &[crate::layers::LayerId], preserve_rb: bool, cancel: &CancelToken) -> Result<Bitmap> {
         self.check(req.page)?;
-        if !valid_scale(req.scale) {
-            return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} must be finite and positive", req.scale)));
+        if !valid_request_scale(req) {
+            return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} must be finite and positive", req.scale_f64())));
         }
         let visibility = match &self.layers {
             Some(layers) => layers.compute_override(turn_on, turn_off, preserve_rb),
@@ -575,16 +579,16 @@ impl Backend for HayroBackend {
 impl Rasterizer for HayroBackend {
     fn render(&self, req: &RenderRequest, cancel: &CancelToken) -> Result<Bitmap> {
         self.check(req.page)?;
-        if !valid_scale(req.scale) {
-            return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} must be finite and positive", req.scale)));
+        if !valid_request_scale(req) {
+            return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} must be finite and positive", req.scale_f64())));
         }
         raster::render(self, req, cancel, None, None)
     }
 
     fn render_into(&self, req: &RenderRequest, pixels: &mut [u8], stride: u32, cancel: &CancelToken) -> Result<Bitmap> {
         self.check(req.page)?;
-        if !valid_scale(req.scale) {
-            return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} must be finite and positive", req.scale)));
+        if !valid_request_scale(req) {
+            return Err(Error::new(ErrorKind::InvalidArgument, format!("scale {} must be finite and positive", req.scale_f64())));
         }
         raster::render(self, req, cancel, Some((pixels, stride)), None)
     }

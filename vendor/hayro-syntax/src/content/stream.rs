@@ -11,7 +11,7 @@ use std::io::Read;
 
 /// Decode work unit. Hold only a few blocks, even when a page is made
 /// up of hundreds of megabytes of operators.
-pub const BLOCK_SIZE: usize = 1024 * 1024;
+pub const BLOCK_SIZE: usize = 4 * 1024 * 1024;
 
 /// Grow an owned block buffer so that its prefix and filled range exist
 /// without touching bytes that are already long enough.

@@ -59,13 +59,30 @@ impl ShadingFunction {
         }
     }
 
-    pub(crate) fn eval_pairs(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+    pub(crate) fn eval_f64(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
         match self {
-            Self::Single(function) => function.eval(input, output),
+            Self::Single(function) => function.eval_f64(input, output),
+            Self::Multiple(functions) => {
+                if functions.len() != output.len() {
+                    return None;
+                }
+
+                for (function, output) in functions.iter().zip(output.iter_mut()) {
+                    function.eval_f64(input, std::slice::from_mut(output))?;
+                }
+
+                Some(())
+            }
+        }
+    }
+
+    pub(crate) fn eval_pairs_f64(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
+        match self {
+            Self::Single(function) => function.eval_f64(input, output),
             Self::Multiple(functions) => {
                 let mut channel = vec![0.0; input.len() / 2];
                 for (i, function) in functions.iter().enumerate() {
-                    function.eval(input, &mut channel)?;
+                    function.eval_f64(input, &mut channel)?;
                     for (pixel, &v) in output.chunks_exact_mut(functions.len()).zip(&channel) {
                         pixel[i] = v;
                     }
@@ -99,7 +116,7 @@ pub enum ShadingType {
     /// A function-based shading.
     FunctionBased {
         /// The domain of the function.
-        domain: [f32; 4],
+        domain: [f64; 4],
         /// A transform to apply to the shading.
         matrix: Affine,
         /// The function that should be used to evaluate the shading.
@@ -182,7 +199,7 @@ impl Shading {
         let mut mesh_bounds = None;
         let shading_type = match shading_num {
             1 => {
-                let domain = dict.get::<[f32; 4]>(DOMAIN).unwrap_or([0.0, 1.0, 0.0, 1.0]);
+                let domain = dict.get::<[f64; 4]>(DOMAIN).unwrap_or([0.0, 1.0, 0.0, 1.0]);
                 let matrix = dict
                     .get::<[f64; 6]>(MATRIX)
                     .map(Affine::new)

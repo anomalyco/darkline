@@ -19,8 +19,10 @@ use vello_common::paint::Paint;
 pub(crate) enum RenderCmd {
     /// See [`PaintFill`].
     PaintFill(PaintFill),
-    /// Push a new temporary layer buffer.
+    /// Push a new temporary layer buffer initialized to transparent black.
     PushBuf(Option<TileAlignedSpan>),
+    /// Push a new temporary layer buffer initialized from the parent backdrop.
+    PushBackdropBuf(Option<TileAlignedSpan>),
     /// Pop the last temporary layer buffer.
     PopBuf,
     /// See [`LayerFill`].
@@ -131,6 +133,9 @@ pub(crate) struct LayerFillAttrs {
     /// In case there is any alpha associated with the layer command, this stores
     /// the index of the thread that stores the alpha.
     pub(crate) thread_idx: u8,
+    /// Whether this layer carries a copy of the parent backdrop and must be
+    /// composited by linear interpolation with `opacity * mask * alpha`.
+    pub(crate) non_isolated: bool,
 }
 
 #[cfg(test)]

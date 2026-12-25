@@ -31,7 +31,7 @@ use vello_common::mask::Mask;
 use vello_common::paint::{PremulColor, Tint, TintMode};
 use vello_common::pixmap::Pixmap;
 use vello_common::tile::Tile;
-use vello_common::util::{narrow, normalized_mul_u8};
+use vello_common::util::{Div255Ext, narrow, normalized_mul_u8, widen};
 
 /// The kernel for doing rendering using u8/u16.
 #[derive(Clone, Copy, Debug)]
@@ -140,6 +140,27 @@ impl<S: Simd> FineKernel<S> for U8Kernel {
                     let loaded = u8x16::from_slice(simd, el);
                     let mulled = narrow(normalized_mul_u8(loaded, src.next().unwrap()));
                     mulled.store_slice(el);
+                }
+            },
+        );
+    }
+
+    fn lerp_buffer(
+        simd: S,
+        dest: &mut [Self::Numeric],
+        src: &[Self::Numeric],
+        mut weights: impl Iterator<Item = Self::NumericVec>,
+    ) {
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                let max = u16x16::splat(simd, 255);
+                for (d_el, s_el) in dest.chunks_exact_mut(16).zip(src.chunks_exact(16)) {
+                    let d = widen(u8x16::from_slice(simd, d_el));
+                    let s = widen(u8x16::from_slice(simd, s_el));
+                    let t = widen(weights.next().unwrap());
+                    let out = narrow((d * (max - t) + s * t).div_255());
+                    out.store_slice(d_el);
                 }
             },
         );

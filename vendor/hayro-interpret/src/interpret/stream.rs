@@ -287,7 +287,7 @@ impl ContentStream {
                 && ctx.stroke_props().dash_array.is_empty()
             {
                 let at = offset_base + ops.offset();
-                if data.len() - at >= 32 * 1024 {
+                if data.len() - at >= 8 * 1024 {
                     let props = ctx.draw_props(true);
                     let stroke = ctx.stroke_props().clone();
                     match device.stroke_bytes(
@@ -388,7 +388,7 @@ impl ContentStream {
                         let at = offset_base + ops.offset();
                         let skipped = if speculative
                             && let Some(arc) = arc
-                            && data.len() - at >= 32 * 1024
+                            && data.len() - at >= 8 * 1024
                             && let Some(runs) = ops.blank_all_marks(font)
                         {
                             match device.blank_text_bytes(

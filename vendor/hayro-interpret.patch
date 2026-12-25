@@ -177,6 +177,35 @@ diff -ruN a/src/color/mod.rs b/src/color/mod.rs
      }
  
      pub(crate) fn encode_values(&self, input: &[f32]) -> SmallVec<[u8; 4]> {
+@@ -442,17 +478,20 @@
+     pub fn to_rgba(&self, c: &[f32], opacity: f32) -> AlphaColor {
+         let alpha = f32_to_u8(opacity);
+ 
++        let clamp01 = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
++        let alpha_f = clamp01(opacity);
++
+         match self.0.as_ref() {
+             ColorSpaceType::DeviceGray(_) => {
+-                let gray = c.first().copied().map(f32_to_u8).unwrap_or(0);
+-                AlphaColor::from_rgba8(gray, gray, gray, alpha)
++                let gray = c.first().copied().map(clamp01).unwrap_or(0.0);
++                AlphaColor::new([gray, gray, gray, alpha_f])
+             }
+-            ColorSpaceType::DeviceRgb(_) => AlphaColor::from_rgba8(
+-                c.first().copied().map(f32_to_u8).unwrap_or(0),
+-                c.get(1).copied().map(f32_to_u8).unwrap_or(0),
+-                c.get(2).copied().map(f32_to_u8).unwrap_or(0),
+-                alpha,
+-            ),
++            ColorSpaceType::DeviceRgb(_) => AlphaColor::new([
++                c.first().copied().map(clamp01).unwrap_or(0.0),
++                c.get(1).copied().map(clamp01).unwrap_or(0.0),
++                c.get(2).copied().map(clamp01).unwrap_or(0.0),
++                alpha_f,
++            ]),
+             ColorSpaceType::DeviceCmyk(device_cmyk) if c.len() == 4 => {
+                 let input = [
+                     f32_to_u8(c[0]),
 diff -ruN a/src/color/separation.rs b/src/color/separation.rs
 --- a/src/color/separation.rs
 +++ b/src/color/separation.rs
@@ -314,7 +343,30 @@ diff -ruN a/src/device.rs b/src/device.rs
 diff -ruN a/src/encode.rs b/src/encode.rs
 --- a/src/encode.rs
 +++ b/src/encode.rs
-@@ -96,17 +96,102 @@
+@@ -23,6 +23,22 @@
+     pub(crate) transfer_function: Option<ActiveTransferFunction>,
+ }
+ 
++/// Snap coordinates within `f64` affine roundoff of an integer so integer-branching
++/// Type 4 operators (`cvi`, `floor`, `idiv`) do not flip at exact pixel-center integers.
++#[inline]
++fn snap_near_int_point(p: Point) -> Point {
++    #[inline]
++    fn snap(v: f64) -> f64 {
++        let r = v.round();
++        if (v - r).abs() <= 1e-12 * v.abs().max(1.0) {
++            r
++        } else {
++            v
++        }
++    }
++    Point::new(snap(p.x), snap(p.y))
++}
++
+ /// The encoded shading type.
+ #[derive(Clone, Debug)]
+ pub enum EncodedShadingType {
+@@ -96,17 +112,115 @@
      pub fn sample(&self, pos: Point) -> [f32; 4] {
          self.shading_type
              .eval(pos, self.background_color, &self.color_space)
@@ -340,9 +392,9 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 -                components
 -            })
 -            .unwrap_or([0.0, 0.0, 0.0, 0.0])
-+    /// First sample of each row, horizontal step and texture transform. Advance
-+    /// incrementally even when sampling rows in parallel: reassociating these
-+    /// additions can move a coordinate across a calculator's branch boundary.
++    /// First sample of each row, horizontal step and texture transform.
++    /// Each row start is evaluated directly from its index in `f64` so rows do
++    /// not accumulate incremental stepping drift.
 +    pub fn texture_rows(
 +        &self,
 +        bbox: Rect,
@@ -350,14 +402,12 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 +    ) -> (impl Iterator<Item = Point> + use<>, kurbo::Vec2, Affine) {
 +        let (_, height) = texture_dimensions(bbox, scale);
 +        let inv_scale = 1.0 / scale as f64;
-+        let (dx, dy) = x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
-+        let mut point = self.base_transform
-+            * Affine::translate((0.5 * inv_scale, 0.5 * inv_scale))
-+            * Point::new(bbox.x0, bbox.y0);
-+        let rows = (0..height).map(move |_| {
-+            let start = point;
-+            point += dy;
-+            start
++        let (dx, _) = x_y_advances(&(Affine::scale(inv_scale) * self.base_transform));
++        let base = self.base_transform;
++        let x0 = bbox.x0 + 0.5 * inv_scale;
++        let y0 = bbox.y0;
++        let rows = (0..height).map(move |row| {
++            base * Point::new(x0, y0 + (f64::from(row) + 0.5) * inv_scale)
 +        });
 +        (
 +            rows,
@@ -390,26 +440,35 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 +            }
 +            return;
 +        }
-+        let mut input = Vec::with_capacity(width * 2);
-+        let mut output = Vec::with_capacity(width * channels);
-+        let mut remaining = width;
-+        while remaining > 0 {
-+            if !shading.domain.contains(point) {
++        let mut input: Vec<f64> = Vec::with_capacity(width * 2);
++        let mut output: Vec<f64> = Vec::with_capacity(width * channels);
++        let mut components32 = [0.0f32; MAX_COMPONENTS];
++        let row_start = point;
++        let mut col = 0usize;
++        while col < width {
++            let p = snap_near_int_point(row_start + dx * (col as f64));
++            if !shading.domain.contains(p) {
 +                f(self.finish(self.background_color));
-+                point += dx;
-+                remaining -= 1;
++                col += 1;
 +                continue;
 +            }
 +            input.clear();
-+            while remaining > 0 && shading.domain.contains(point) {
-+                input.extend([point.x as f32, point.y as f32]);
-+                point += dx;
-+                remaining -= 1;
++            while col < width {
++                let p = snap_near_int_point(row_start + dx * (col as f64));
++                if !shading.domain.contains(p) {
++                    break;
++                }
++                input.extend([p.x, p.y]);
++                col += 1;
 +            }
 +            output.resize(input.len() / 2 * channels, 0.0);
-+            if shading.function.eval_pairs(&input, &mut output).is_some() {
++            if shading.function.eval_pairs_f64(&input, &mut output).is_some() {
 +                for components in output.chunks_exact(channels) {
-+                    f(self.finish(self.color_space.to_rgba(components, 1.0)));
++                    let n = components.len().min(MAX_COMPONENTS);
++                    for (dst, src) in components32[..n].iter_mut().zip(components) {
++                        *dst = *src as f32;
++                    }
++                    f(self.finish(self.color_space.to_rgba(&components32[..n], 1.0)));
 +                }
 +            } else {
 +                // One invalid sample must not blank the rest of the span.
@@ -417,8 +476,14 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 +                    let components = &mut output[..channels];
 +                    let color = shading
 +                        .function
-+                        .eval(pair, components)
-+                        .map(|()| self.finish(self.color_space.to_rgba(components, 1.0)));
++                        .eval_f64(pair, components)
++                        .map(|()| {
++                            let n = components.len().min(MAX_COMPONENTS);
++                            for (dst, src) in components32[..n].iter_mut().zip(components.iter()) {
++                                *dst = *src as f32;
++                            }
++                            self.finish(self.color_space.to_rgba(&components32[..n], 1.0))
++                        });
 +                    f(color.unwrap_or([0.0; 4]));
 +                }
 +            }
@@ -426,7 +491,7 @@ diff -ruN a/src/encode.rs b/src/encode.rs
      }
  
      /// Sample the shading on a pixel grid covering `bbox`, with `scale`
-@@ -125,32 +210,11 @@
+@@ -125,32 +239,11 @@
          mut f: impl FnMut([f32; 4]),
      ) -> (u32, u32, Affine) {
          let (width, height) = texture_dimensions(bbox, scale);
@@ -463,7 +528,7 @@ diff -ruN a/src/encode.rs b/src/encode.rs
      }
  
      /// Rasterize the shading into a straight (non-premultiplied) RGBA8
-@@ -226,6 +290,18 @@
+@@ -226,6 +319,18 @@
                      function: function.clone(),
                  })
              }
@@ -482,7 +547,7 @@ diff -ruN a/src/encode.rs b/src/encode.rs
              ShadingType::CoonsPatchMesh { patches, function } => {
                  let mut triangles = vec![];
                  for patch in patches {
-@@ -351,19 +427,22 @@
+@@ -351,28 +456,26 @@
              Triangle::new(v0, v1, v2)
          };
  
@@ -513,8 +578,40 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 -    map
  }
  
- fn encode_function_shading(domain: &[f32; 4], function: &ShadingFunction) -> EncodedShadingType {
-@@ -555,3 +634,416 @@
+-fn encode_function_shading(domain: &[f32; 4], function: &ShadingFunction) -> EncodedShadingType {
+-    let domain = Rect::new(
+-        domain[0] as f64,
+-        domain[2] as f64,
+-        domain[1] as f64,
+-        domain[3] as f64,
+-    );
++fn encode_function_shading(domain: &[f64; 4], function: &ShadingFunction) -> EncodedShadingType {
++    let domain = Rect::new(domain[0], domain[2], domain[1], domain[3]);
+ 
+     EncodedShadingType::FunctionBased(EncodedFunctionBasedShading {
+         domain,
+@@ -395,12 +498,18 @@
+     ) -> Option<AlphaColor> {
+         match self {
+             Self::FunctionBased(EncodedFunctionBasedShading { domain, function }) => {
++                let pos = snap_near_int_point(pos);
+                 if !domain.contains(pos) {
+                     Some(bg_color)
+                 } else {
+-                    let mut out = [0.0; MAX_COMPONENTS];
++                    let mut out_f64 = [0.0; MAX_COMPONENTS];
++                    let out_f64 = &mut out_f64[..function.num_outputs()];
++                    function.eval_f64(&[pos.x, pos.y], out_f64)?;
++                    let mut out = [0.0f32; MAX_COMPONENTS];
+                     let out = &mut out[..function.num_outputs()];
+-                    function.eval(&[pos.x as f32, pos.y as f32], out)?;
++                    for (dst, src) in out.iter_mut().zip(out_f64.iter()) {
++                        *dst = *src as f32;
++                    }
+                     // TODO: Clamp out-of-range values.
+                     Some(color_space.to_rgba(out, 1.0))
+                 }
+@@ -555,3 +664,416 @@
          (None, None) => None,
      }
  }
@@ -1052,7 +1149,7 @@ diff -ruN a/src/font/type3.rs b/src/font/type3.rs
 diff -ruN a/src/function/mod.rs b/src/function/mod.rs
 --- a/src/function/mod.rs
 +++ b/src/function/mod.rs
-@@ -19,6 +19,10 @@
+@@ -19,28 +19,32 @@
  
  pub(crate) const MAX_COMPONENTS: usize = 32;
  
@@ -1062,7 +1159,35 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
 +
  #[derive(Debug, Clone, Copy, PartialEq)]
  pub(crate) struct Interval {
-     pub(crate) min: f32,
+-    pub(crate) min: f32,
+-    pub(crate) max: f32,
++    pub(crate) min: f64,
++    pub(crate) max: f64,
+ }
+ 
+ impl Interval {
+-    pub(crate) fn clamp(self, x: f32) -> f32 {
++    pub(crate) fn clamp(self, x: f64) -> f64 {
+         x.min(self.max).max(self.min)
+     }
+ 
+-    pub(crate) fn map(self, x: f32, to: Self) -> f32 {
++    pub(crate) fn map(self, x: f64, to: Self) -> f64 {
+         if self.min == self.max {
+             return to.min;
+         }
+ 
+-        interpolate(x, self.min, self.max, to.min, to.max)
++        interpolate_f64(x, self.min, self.max, to.min, to.max)
+     }
+ }
+ 
+ fn read_intervals(dict: &Dict<'_>, key: &[u8]) -> Option<Vec<Interval>> {
+-    let intervals = dict.get::<Vec<(f32, f32)>>(key)?;
++    let intervals = dict.get::<Vec<(f64, f64)>>(key)?;
+ 
+     Some(
+         intervals
 @@ -73,6 +77,13 @@
  impl Function {
      /// Create a new function.
@@ -1086,6 +1211,22 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
                  let num_outputs = function.num_outputs();
  
                  (FunctionType::Type3(function), num_outputs)
+@@ -134,13 +145,13 @@
+         self.0.num_outputs
+     }
+ 
+-    /// Evaluate the function for one or more samples.
++    /// Evaluate the function for one or more samples in double precision.
+     ///
+     /// `input` needs to consist of samples with [`Self::num_inputs`] values each, and
+     /// `output` needs to have space for the same number of samples with
+     /// [`Self::num_outputs`] values each. Returns `None` if the lengths don't match or the
+     /// function couldn't be evaluated.
+-    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
++    pub fn eval_f64(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
+         let repr = &self.0;
+         let (num_inputs, num_outputs) = (self.num_inputs(), self.num_outputs());
+ 
 @@ -150,6 +161,16 @@
              return None;
          }
@@ -1103,17 +1244,87 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
          let mut clamped = [0.0; MAX_COMPONENTS];
          let clamped = &mut clamped[..num_inputs];
  
+@@ -178,7 +199,40 @@
+         Some(())
+     }
+ 
++    /// Evaluate the function for one or more samples.
++    ///
++    /// Thin `f32` wrapper around [`Self::eval_f64`].
++    pub fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
++        let (num_inputs, num_outputs) = (self.num_inputs(), self.num_outputs());
++        if !input.len().is_multiple_of(num_inputs)
++            || input.len() / num_inputs * num_outputs != output.len()
++        {
++            return None;
++        }
++        let mut in_buf = [0.0; MAX_COMPONENTS];
++        let mut out_buf = [0.0; MAX_COMPONENTS];
++        let in_buf = &mut in_buf[..num_inputs];
++        let out_buf = &mut out_buf[..num_outputs];
++        for (src, dst) in input
++            .chunks_exact(num_inputs)
++            .zip(output.chunks_exact_mut(num_outputs))
++        {
++            for (dst, src) in in_buf.iter_mut().zip(src) {
++                *dst = f64::from(*src);
++            }
++            self.eval_f64(in_buf, out_buf)?;
++            for (dst, src) in dst.iter_mut().zip(out_buf.iter()) {
++                *dst = *src as f32;
++            }
++        }
++        Some(())
++    }
++
+     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
++        self.stitching_bounds_f64().into_iter().map(|v| v as f32).collect()
++    }
++
++    pub(crate) fn stitching_bounds_f64(&self) -> Vec<f64> {
+         match &self.0.function_type {
+             FunctionType::Type3(t3) => t3.stitching_bounds(),
+             _ => vec![],
+@@ -236,6 +290,10 @@
+ /// Linearly interpolate the value `x`, assuming that it lies within the range `x_min` and `x_max`,
+ /// to the range `y_min` and `y_max`.
+ pub(crate) fn interpolate(x: f32, x_min: f32, x_max: f32, y_min: f32, y_max: f32) -> f32 {
++    interpolate_f64(f64::from(x), f64::from(x_min), f64::from(x_max), f64::from(y_min), f64::from(y_max)) as f32
++}
++
++pub(crate) fn interpolate_f64(x: f64, x_min: f64, x_max: f64, y_min: f64, y_max: f64) -> f64 {
+     y_min + (x - x_min) * (y_max - y_min) / (x_max - x_min)
+ }
+ 
 diff -ruN a/src/function/type0.rs b/src/function/type0.rs
 --- a/src/function/type0.rs
 +++ b/src/function/type0.rs
-@@ -72,9 +72,16 @@
+@@ -10,7 +10,7 @@
+     inputs: Vec<SampledInput>,
+     decode: Vec<Interval>,
+     sample_range: Interval,
+-    samples: Vec<f32>,
++    samples: Vec<f64>,
+ }
+ 
+ #[derive(Debug)]
+@@ -49,7 +49,7 @@
+                 .iter()
+                 .map(|size| Interval {
+                     min: 0.0,
+-                    max: (size - 1) as f32,
++                    max: (size - 1) as f64,
+                 })
+                 .collect()
+         });
+@@ -72,15 +72,22 @@
              stride = stride.checked_mul(size as usize)?;
          }
  
 +        // Patched: bound the derived `Vec<f32>` samples buffer by the decode limit before
 +        // decoding the stream. At 1 bit per sample, each decoded byte expands 32x into `f32`
 +        // values, so a bounded stream could otherwise allocate up to 32x `max_decoded_len()`.
-+        if stride.checked_mul(size_of::<f32>())? > hayro_syntax::max_decoded_len() {
++        if stride.checked_mul(size_of::<f64>())? > hayro_syntax::max_decoded_len() {
 +            return None;
 +        }
 +
@@ -1124,10 +1335,97 @@ diff -ruN a/src/function/type0.rs b/src/function/type0.rs
              return None;
          }
  
+         let mut reader = BitReader::new(&decoded);
+         let samples = (0..stride)
+-            .map(|_| reader.read(bits_per_sample).map(|sample| sample as f32))
++            .map(|_| reader.read(bits_per_sample).map(|sample| sample as f64))
+             .collect::<Option<Vec<_>>>()?;
+ 
+         Some(Self {
+@@ -88,14 +95,14 @@
+             decode,
+             sample_range: Interval {
+                 min: 0.0,
+-                max: ((1_u64 << bits_per_sample) - 1) as f32,
++                max: ((1_u64 << bits_per_sample) - 1) as f64,
+             },
+             samples,
+         })
+     }
+ 
+     /// Evaluate a type 0 function with the given input.
+-    pub(crate) fn eval(&self, input: &[f32], output: &mut [f32]) {
++    pub(crate) fn eval(&self, input: &[f64], output: &mut [f64]) {
+         let mut offset = 0;
+         let mut fractions = [(0, 0.0); MAX_COMPONENTS];
+         let mut num_fractions = 0;
+@@ -105,7 +112,7 @@
+                 .domain
+                 .map(*x, input.encode)
+                 .max(0.0)
+-                .min(input.size as f32 - 1.0);
++                .min(input.size as f64 - 1.0);
+             let index = position.floor();
+             offset += index as usize * input.stride;
+ 
+diff -ruN a/src/function/type2.rs b/src/function/type2.rs
+--- a/src/function/type2.rs
++++ b/src/function/type2.rs
+@@ -5,22 +5,22 @@
+ /// A type 2 function (exponential function).
+ #[derive(Debug)]
+ pub(crate) struct Type2 {
+-    c0: Vec<f32>,
+-    delta: Vec<f32>,
+-    n: f32,
++    c0: Vec<f64>,
++    delta: Vec<f64>,
++    n: f64,
+ }
+ 
+ impl Type2 {
+     /// Create a new type 2 function.
+     pub(crate) fn new(dict: &Dict<'_>) -> Option<Self> {
+-        let c0 = dict.get::<Vec<f32>>(C0).unwrap_or(vec![0.0]);
+-        let c1 = dict.get::<Vec<f32>>(C1).unwrap_or(vec![1.0]);
++        let c0 = dict.get::<Vec<f64>>(C0).unwrap_or(vec![0.0]);
++        let c1 = dict.get::<Vec<f64>>(C1).unwrap_or(vec![1.0]);
+         if c0.len() != c1.len() {
+             return None;
+         }
+ 
+         let delta = c0.iter().zip(&c1).map(|(c0, c1)| c1 - c0).collect();
+-        let n = dict.get::<Number>(N)?.as_f64() as f32;
++        let n = dict.get::<Number>(N)?.as_f64();
+ 
+         Some(Self { c0, delta, n })
+     }
+@@ -30,7 +30,7 @@
+     }
+ 
+     /// Evaluate the function with the given input.
+-    pub(crate) fn eval(&self, input: f32, output: &mut [f32]) {
++    pub(crate) fn eval(&self, input: f64, output: &mut [f64]) {
+         let factor = if self.n == 1.0 {
+             input
+         } else {
 diff -ruN a/src/function/type3.rs b/src/function/type3.rs
 --- a/src/function/type3.rs
 +++ b/src/function/type3.rs
-@@ -14,11 +14,11 @@
+@@ -1,4 +1,4 @@
+-use crate::function::{Function, Interval, interpolate, read_intervals};
++use crate::function::{Function, Interval, interpolate_f64, read_intervals};
+ use hayro_syntax::object::Array;
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Object;
+@@ -8,17 +8,17 @@
+ #[derive(Debug)]
+ pub(crate) struct Type3 {
+     functions: Vec<Function>,
+-    bounds: Vec<f32>,
++    bounds: Vec<f64>,
+     encode: Vec<Interval>,
+ }
  
  impl Type3 {
      /// Create a new type 3 function.
@@ -1141,6 +1439,72 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
              .collect::<Option<Vec<_>>>()?;
  
          let num_outputs = functions.first().map(Function::num_outputs)?;
+@@ -32,7 +32,7 @@
+ 
+         let inner_bounds = dict
+             .get::<Array<'_>>(BOUNDS)
+-            .map(|a| a.iter::<f32>().collect::<Vec<_>>())
++            .map(|a| a.iter::<f64>().collect::<Vec<_>>())
+             .unwrap_or_default();
+         let encode = read_intervals(dict, ENCODE)?;
+ 
+@@ -56,17 +56,17 @@
+     }
+ 
+     /// Evaluate the function with the given input.
+-    pub(crate) fn eval(&self, input: f32, output: &mut [f32]) -> Option<()> {
++    pub(crate) fn eval(&self, input: f64, output: &mut [f64]) -> Option<()> {
+         let index = self.find_interval(input);
+         let interval = Interval {
+             min: self.bounds[index],
+             max: self.bounds[index + 1],
+         };
+ 
+-        self.functions[index].eval(&[interval.map(input, self.encode[index])], output)
++        self.functions[index].eval_f64(&[interval.map(input, self.encode[index])], output)
+     }
+ 
+-    fn find_interval(&self, x: f32) -> usize {
++    fn find_interval(&self, x: f64) -> usize {
+         let inner = &self.bounds[1..self.bounds.len() - 1];
+ 
+         if inner.first() == Some(&self.bounds[0]) && x == self.bounds[0] {
+@@ -76,7 +76,7 @@
+         inner.partition_point(|bound| *bound <= x)
+     }
+ 
+-    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
++    pub(crate) fn stitching_bounds(&self) -> Vec<f64> {
+         let mut stitching_bounds = self.bounds[1..self.bounds.len() - 1].to_vec();
+ 
+         for (index, function) in self.functions.iter().enumerate() {
+@@ -86,12 +86,12 @@
+                 max: encode_max,
+             } = self.encode[index];
+ 
+-            if (encode_max - encode_min).abs() <= f32::EPSILON {
++            if (encode_max - encode_min).abs() <= f64::EPSILON {
+                 continue;
+             }
+ 
+-            for child_bound in function.stitching_bounds() {
+-                let bound = interpolate(
++            for child_bound in function.stitching_bounds_f64() {
++                let bound = interpolate_f64(
+                     child_bound,
+                     encode_min,
+                     encode_max,
+@@ -106,8 +106,8 @@
+             }
+         }
+ 
+-        stitching_bounds.sort_by(f32::total_cmp);
+-        stitching_bounds.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
++        stitching_bounds.sort_by(f64::total_cmp);
++        stitching_bounds.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON);
+ 
+         stitching_bounds
+     }
 diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
 --- a/src/function/type4/batch.rs
 +++ b/src/function/type4/batch.rs
@@ -1159,12 +1523,12 @@ diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
 +#[derive(Clone, Copy, Default)]
 +struct Slot {
 +    reg: Option<Reg>,
-+    value: f32,
++    value: f64,
 +    boolean: bool,
 +}
 +
 +impl Slot {
-+    fn literal(value: f32, boolean: bool) -> Self {
++    fn literal(value: f64, boolean: bool) -> Self {
 +        Self {
 +            reg: None,
 +            value,
@@ -1180,14 +1544,14 @@ diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
 +        }
 +    }
 +
-+    fn constant(self) -> Option<f32> {
++    fn constant(self) -> Option<f64> {
 +        self.reg.is_none().then_some(self.value)
 +    }
 +}
 +
 +#[derive(Debug, Clone, Copy)]
 +enum Instruction {
-+    Load(f32, Reg),
++    Load(f64, Reg),
 +    Apply(Math, Reg, Reg, Reg),
 +    Select(Reg, Reg, Reg, Reg),
 +}
@@ -1222,8 +1586,8 @@ diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
 +
 +    pub(super) fn eval(
 +        &self,
-+        input: &[f32],
-+        output: &mut [f32],
++        input: &[f64],
++        output: &mut [f64],
 +        domain: &[Interval],
 +        range: &[Interval],
 +    ) -> Option<()> {
@@ -1304,7 +1668,7 @@ diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
 +    fn walk(&mut self, ops: &[PostScriptOp], stack: &mut Stack) -> Option<()> {
 +        for op in ops {
 +            match op {
-+                PostScriptOp::Number(n) => stack.push(Slot::literal(n.as_f64() as f32, false))?,
++                PostScriptOp::Number(n) => stack.push(Slot::literal(n.as_f64(), false))?,
 +                PostScriptOp::True => stack.push(Slot::literal(1.0, true))?,
 +                PostScriptOp::False => stack.push(Slot::literal(0.0, true))?,
 +                PostScriptOp::Math(op) => {
@@ -1393,7 +1757,7 @@ diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
 diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 --- a/src/function/type4.rs
 +++ b/src/function/type4.rs
-@@ -4,20 +4,59 @@
+@@ -4,36 +4,75 @@
  use hayro_syntax::reader::Reader;
  use hayro_syntax::reader::{ReaderContext, ReaderExt};
  use std::array;
@@ -1436,8 +1800,8 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +
 +    pub(super) fn eval_span(
 +        &self,
-+        input: &[f32],
-+        output: &mut [f32],
++        input: &[f64],
++        output: &mut [f64],
 +        domain: &[super::Interval],
 +        range: &[super::Interval],
 +    ) -> Option<()> {
@@ -1459,6 +1823,43 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      }
  
      /// Evaluate the function with the given input.
+-    pub(crate) fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
++    pub(crate) fn eval(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
+         let stack = self.run(input)?;
+         let items = stack.items();
+         let values = &items[items.len().checked_sub(output.len())?..];
+ 
+         for (output, value) in output.iter_mut().zip(values) {
+-            *output = value.as_f32();
++            *output = value.as_f64();
+         }
+ 
+         Some(())
+     }
+ 
+-    fn run(&self, input: &[f32]) -> Option<InterpreterStack> {
++    fn run(&self, input: &[f64]) -> Option<InterpreterStack> {
+         let mut stack = InterpreterStack::new();
+ 
+         for input in input {
+@@ -48,7 +87,7 @@
+ 
+ #[derive(Clone, Copy)]
+ enum Argument {
+-    Float(f32),
++    Float(f64),
+     Bool(bool),
+ }
+ 
+@@ -66,7 +105,7 @@
+         }
+     }
+ 
+-    fn as_f32(&self) -> f32 {
++    fn as_f64(&self) -> f64 {
+         match self {
+             Self::Float(f) => *f,
+             Self::Bool(b) => {
 @@ -80,6 +119,7 @@
      }
  }
@@ -1467,7 +1868,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
  struct ArgumentsStack<T: Default, const C: usize> {
      stack: [T; C],
      len: usize,
-@@ -154,267 +194,1482 @@
+@@ -154,267 +194,1469 @@
      }
  }
  
@@ -1486,7 +1887,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +fn shuffle<T: Copy + Default>(
 +    op: &PostScriptOp,
 +    stack: &mut ArgumentsStack<T, STACK_SIZE>,
-+    value: impl Fn(T) -> Option<f32>,
++    value: impl Fn(T) -> Option<f64>,
 +) -> Option<()> {
 +    match op {
 +        PostScriptOp::Copy => {
@@ -1512,11 +1913,12 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            stack.pop()?;
 +        }
 +        PostScriptOp::Roll => {
-+            let j = value(stack.pop()?)? as i32;
++            let j = value(stack.pop()?)? as i64;
 +            let n = value(stack.pop()?)? as u32 as usize;
 +            let start = stack.len().checked_sub(n)?;
 +            if n != 0 {
-+                stack.items_mut()[start..].rotate_right(j.rem_euclid(n as i32) as usize);
++                let shift = j.rem_euclid(n as i64) as usize;
++                stack.items_mut()[start..].rotate_right(shift);
 +            }
 +        }
 +        _ => return None,
@@ -1531,14 +1933,14 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +fn eval_inner(procedure: &[PostScriptOp], stack: &mut InterpreterStack) -> Option<()> {
 +    for op in procedure {
 +        let result = match op {
-+            PostScriptOp::Number(n) => Argument::Float(n.as_f64() as f32),
++            PostScriptOp::Number(n) => Argument::Float(n.as_f64()),
 +            PostScriptOp::True => Argument::Bool(true),
 +            PostScriptOp::False => Argument::Bool(false),
 +            PostScriptOp::Math(op) => {
 +                let b = stack.pop()?;
 +                let a = if op.unary() { b } else { stack.pop()? };
 +                let op = op.typed(matches!(a, Argument::Bool(_)) || matches!(b, Argument::Bool(_)));
-+                let [value] = op.apply(&[a.as_f32()], &[b.as_f32()])?;
++                let [value] = op.apply(&[a.as_f64()], &[b.as_f64()])?;
 +                if op.boolean() {
 +                    Argument::Bool(value != 0.0)
 +                } else {
@@ -1555,7 +1957,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                continue;
 +            }
 +            _ => {
-+                shuffle(op, stack, |v| Some(v.as_f32()))?;
++                shuffle(op, stack, |v| Some(v.as_f64()))?;
 +                continue;
 +            }
          };
@@ -1664,7 +2066,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +
 +    // Dispatch once for all lanes. The interpreter uses the same kernels with N = 1.
 +    #[inline]
-+    fn apply<const N: usize>(self, a: &[f32; N], b: &[f32; N]) -> Option<[f32; N]> {
++    fn apply<const N: usize>(self, a: &[f64; N], b: &[f64; N]) -> Option<[f64; N]> {
 +        use Math::*;
 +        macro_rules! lanes {
 +            ($i:ident, $expr:expr) => {
@@ -1689,7 +2091,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                // Zero and MIN / -1 must fail the evaluation, not panic.
 +                let mut values = [0.0; N];
 +                for i in 0..N {
-+                    values[i] = (a[i] as i32).checked_div(b[i] as i32)? as f32;
++                    values[i] = (a[i] as i32).checked_div(b[i] as i32)? as f64;
                  }
 -                (Argument::Bool(f1), Argument::Float(_)) => {
 -                    Argument::Bool($eval_b(f1, n2.as_bool()))
@@ -1717,7 +2119,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            Sin => lanes!(i, b[i].to_radians().sin()),
 +            Sqrt => lanes!(i, b[i].sqrt()),
 +            Sub => lanes!(i, a[i] - b[i]),
-+            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f32),
++            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f64),
 +            Bitshift => lanes!(i, {
 +                let num = a[i] as i32 as u32;
 +                let shift = b[i] as i32;
@@ -1727,42 +2129,29 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    let n = shift.unsigned_abs();
 +                    if n >= 32 { 0 } else { num >> n }
 +                };
-+                (result as i32) as f32
++                (result as i32) as f64
 +            }),
-+            Eq => lanes!(i, u8::from(a[i] == b[i]) as f32),
-+            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f32),
-+            Gt => lanes!(i, u8::from(a[i] > b[i]) as f32),
-+            Le => lanes!(i, u8::from(a[i] <= b[i]) as f32),
-+            Lt => lanes!(i, u8::from(a[i] < b[i]) as f32),
-+            Ne => lanes!(i, u8::from(a[i] != b[i]) as f32),
-+            Not => lanes!(i, (!(b[i] as i32)) as f32),
-+            Or => lanes!(i, (a[i] as i32 | b[i] as i32) as f32),
-+            Xor => lanes!(i, (a[i] as i32 ^ b[i] as i32) as f32),
-+            BoolAnd => lanes!(i, u8::from(a[i] != 0.0 && b[i] != 0.0) as f32),
-+            BoolNot => lanes!(i, u8::from(b[i] == 0.0) as f32),
-+            BoolOr => lanes!(i, u8::from(a[i] != 0.0 || b[i] != 0.0) as f32),
-+            BoolXor => lanes!(i, u8::from((a[i] != 0.0) ^ (b[i] != 0.0)) as f32),
++            Eq => lanes!(i, u8::from(a[i] == b[i]) as f64),
++            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f64),
++            Gt => lanes!(i, u8::from(a[i] > b[i]) as f64),
++            Le => lanes!(i, u8::from(a[i] <= b[i]) as f64),
++            Lt => lanes!(i, u8::from(a[i] < b[i]) as f64),
++            Ne => lanes!(i, u8::from(a[i] != b[i]) as f64),
++            Not => lanes!(i, (!(b[i] as i32)) as f64),
++            Or => lanes!(i, (a[i] as i32 | b[i] as i32) as f64),
++            Xor => lanes!(i, (a[i] as i32 ^ b[i] as i32) as f64),
++            BoolAnd => lanes!(i, u8::from(a[i] != 0.0 && b[i] != 0.0) as f64),
++            BoolNot => lanes!(i, u8::from(b[i] == 0.0) as f64),
++            BoolOr => lanes!(i, u8::from(a[i] != 0.0 || b[i] != 0.0) as f64),
++            BoolXor => lanes!(i, u8::from((a[i] != 0.0) ^ (b[i] != 0.0)) as f64),
 +        })
      }
 +}
  
 -    fn bf(cond: bool) -> f32 {
 -        (cond as i32) as f32
-+// For a quotient with at most 28 integer bits, division in f64 cannot
-+// round across an integer: a nonintegral ratio of f32 mantissas near an
-+// integer is at least 2^-24 away, and the rounding error is < 2^-25.
-+// The truncated quotient times the divisor fits in 28 + 24 bits, so the
-+// subtraction is exact too. This avoids a scalar library call per lane.
-+fn remainder<const N: usize>(a: &[f32; N], b: &[f32; N]) -> [f32; N] {
-+    if N > 1 {
-+        let q: [f64; N] = array::from_fn(|i| f64::from(a[i]) / f64::from(b[i]));
-+        if (0..N).all(|i| q[i].abs() < f64::from(1 << 28) && b[i].is_finite()) {
-+            return array::from_fn(|i| {
-+                let product = f64::from(q[i] as i32) * f64::from(b[i]);
-+                ((f64::from(a[i]) - product) as f32).copysign(a[i])
-+            });
-+        }
-     }
+-    }
++fn remainder<const N: usize>(a: &[f64; N], b: &[f64; N]) -> [f64; N] {
 +    array::from_fn(|i| a[i] % b[i])
 +}
  
@@ -1794,7 +2183,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +
 +    type Reg = u16;
 +    const LANES: usize = 16;
-+    type Values = [f32; LANES];
++    type Values = [f64; LANES];
 +
 +    #[derive(Clone, Copy, Default)]
 +    struct Slot {
@@ -1807,7 +2196,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 +    enum Expr {
 +        Input(Reg),
-+        Literal(u32),
++        Literal(u64),
 +        Apply(Math, Reg, Reg),
 +        Select(Reg, Reg, Reg),
 +    }
@@ -1831,7 +2220,11 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
  
 -                    res
 -                });
--            }
++        fn literal(&self, r: Reg) -> Option<f64> {
++            match self.nodes[r as usize] {
++                Expr::Literal(bits) => Some(f64::from_bits(bits)),
++                _ => None,
+             }
 -            PostScriptOp::Ceiling => {
 -                one_f!(|n: f32| n.ceil());
 -            }
@@ -1843,11 +2236,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 -            }
 -            PostScriptOp::Cvr => {
 -                one_f!(|n: f32| n);
-+        fn literal(&self, r: Reg) -> Option<f32> {
-+            match self.nodes[r as usize] {
-+                Expr::Literal(bits) => Some(f32::from_bits(bits)),
-+                _ => None,
-             }
+-            }
 -            PostScriptOp::Div => {
 -                two_f!(|n1: f32, n2: f32| n1 / n2);
 -            }
@@ -1903,7 +2292,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    }
 +                }
 +                Add if a == b => {
-+                    let two = self.intern(Expr::Literal(2.0f32.to_bits()))?;
++                    let two = self.intern(Expr::Literal(2.0f64.to_bits()))?;
 +                    b = two;
 +                    op = Mul;
 +                }
@@ -1933,15 +2322,15 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            for op in ops {
 +                match op {
 +                    Op::Number(n) => stack.push(Slot {
-+                        reg: self.intern(Expr::Literal((n.as_f64() as f32).to_bits()))?,
++                        reg: self.intern(Expr::Literal(n.as_f64().to_bits()))?,
 +                        boolean: false,
 +                    })?,
 +                    Op::True => stack.push(Slot {
-+                        reg: self.intern(Expr::Literal(1.0f32.to_bits()))?,
++                        reg: self.intern(Expr::Literal(1.0f64.to_bits()))?,
 +                        boolean: true,
 +                    })?,
 +                    Op::False => stack.push(Slot {
-+                        reg: self.intern(Expr::Literal(0.0f32.to_bits()))?,
++                        reg: self.intern(Expr::Literal(0.0f64.to_bits()))?,
 +                        boolean: true,
 +                    })?,
 +                    Op::Math(m) => {
@@ -2098,7 +2487,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                        let Expr::Literal(bits) = self.code[b as usize - self.inputs] else {
 +                            return false;
 +                        };
-+                        let d = f32::from_bits(bits);
++                        let d = f64::from_bits(bits);
 +                        if !(d > 0.0 && d.fract() == 0.0) {
 +                            return false;
 +                        }
@@ -2129,7 +2518,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                let r = |v: Reg| &regs[v as usize];
 +                regs[self.inputs + i] = match *e {
 +                    Expr::Input(_) => unreachable!(),
-+                    Expr::Literal(bits) => [f32::from_bits(bits); LANES],
++                    Expr::Literal(bits) => [f64::from_bits(bits); LANES],
 +                    Expr::Apply(m, a, b) => m.apply(r(a), r(b))?,
 +                    Expr::Select(c, a, b) => {
 +                        // Resolve all three registers first. A conditional
@@ -2174,13 +2563,13 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +    impl Loop<'_> {
 +        fn run(
 +            &self,
-+            data: &mut [f32],
++            data: &mut [f64],
 +            stride: usize,
 +            regs: &mut [Values],
 +            temp: &mut [Values],
 +        ) -> Option<()> {
 +            let n = self.blocks[0].inputs;
-+            let mut saved = vec![[0.0f32; LANES]; n];
++            let mut saved = vec![[0.0f64; LANES]; n];
 +            let mut jobs = [usize::MAX; LANES];
 +            let mut end = [0u64; LANES];
 +            let mut checkpoint = [0u64; LANES];
@@ -2188,7 +2577,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +            let mut next = 0;
 +            let mut live = 0;
 +            let mut step = 0;
-+            let mut changed = [0u32; LANES];
++            let mut changed = [0u64; LANES];
 +            loop {
 +                for i in 0..LANES {
 +                    if jobs[i] != usize::MAX {
@@ -2198,21 +2587,21 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                            // All intervening sums must be exact, not just
 +                            // the last. Monotone integers up to 2^24 are.
 +                            let final_value = |r: usize| {
-+                                let base = saved[r][i] as f64;
-+                                let now = regs[r][i] as f64;
++                                let base = saved[r][i];
++                                let now = regs[r][i];
 +                                let last = now + (now - base) * cycles as f64;
 +                                (base.is_sign_positive()
 +                                    && base.fract() == 0.0
 +                                    && last <= (1 << 24) as f64)
-+                                    .then_some(last as f32)
++                                    .then_some(last)
 +                            };
 +                            if cycles != 0
 +                                && self.counters.iter().all(|&r| final_value(r).is_some())
 +                            {
 +                                for &r in self.counters {
-+                                    let base = saved[r][i] as f64;
-+                                    let now = regs[r][i] as f64;
-+                                    regs[r][i] = (now + (now - base) * cycles as f64) as f32;
++                                    let base = saved[r][i];
++                                    let now = regs[r][i];
++                                    regs[r][i] = now + (now - base) * cycles as f64;
 +                                }
 +                                end[i] -= cycles * length;
 +                            }
@@ -2306,19 +2695,19 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +        }
 +    }
 +
-+    fn is_negative_zero(x: f32) -> bool {
-+        x.to_bits() == 0x8000_0000
++    fn is_negative_zero(x: f64) -> bool {
++        x.to_bits() == 0x8000_0000_0000_0000
 +    }
 +
 +    fn const_u32(block: &Block, r: Reg) -> Option<u32> {
 +        let Expr::Literal(bits) = expr_at(block, r)? else {
 +            return None;
 +        };
-+        let x = f32::from_bits(bits);
++        let x = f64::from_bits(bits);
 +        (x.is_finite()
 +            && x >= 0.0
 +            && x.fract() == 0.0
-+            && x <= MAX_EXACT_INT as f32
++            && x <= MAX_EXACT_INT
 +            && !is_negative_zero(x))
 +        .then_some(x as u32)
 +    }
@@ -2326,9 +2715,9 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +    fn expr_bounds(block: &Block, limits: &[Option<Bounds>], e: Expr) -> Option<Bounds> {
 +        match e {
 +            Expr::Literal(bits) => {
-+                let x = f32::from_bits(bits);
++                let x = f64::from_bits(bits);
 +                if x.is_finite() && x.fract() == 0.0 && !is_negative_zero(x) {
-+                    Bounds::exact_integer(x as f64, x as f64)
++                    Bounds::exact_integer(x, x)
 +                } else {
 +                    None
 +                }
@@ -2436,11 +2825,11 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +        match expr_at(block, r)? {
 +            Expr::Input(i) if i < 2 => Some(StepFactor::Slot(i as u8)),
 +            Expr::Literal(bits) => {
-+                let x = f32::from_bits(bits);
++                let x = f64::from_bits(bits);
 +                if x.is_finite()
 +                    && x >= 0.0
 +                    && x.fract() == 0.0
-+                    && x <= MAX_EXACT_INT as f32
++                    && x <= MAX_EXACT_INT
 +                    && !is_negative_zero(x)
 +                {
 +                    Some(StepFactor::Const(x as u32))
@@ -2489,10 +2878,10 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    }
 +                }
 +                Expr::Literal(bits) => {
-+                    let x = f32::from_bits(bits);
++                    let x = f64::from_bits(bits);
 +                    if x.is_finite()
 +                        && x.fract() == 0.0
-+                        && x.abs() <= MAX_EXACT_INT as f32
++                        && x.abs() <= MAX_EXACT_INT
 +                        && !is_negative_zero(x)
 +                    {
 +                        add_bias += x as i64;
@@ -2535,11 +2924,11 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                    stack.push(b);
 +                }
 +                Expr::Literal(bits) => {
-+                    let x = f32::from_bits(bits);
++                    let x = f64::from_bits(bits);
 +                    if x.is_finite()
 +                        && x >= 0.0
 +                        && x.fract() == 0.0
-+                        && x <= MAX_EXACT_INT as f32
++                        && x <= MAX_EXACT_INT
 +                        && !is_negative_zero(x)
 +                    {
 +                        xor_bias ^= x as u32;
@@ -2802,13 +3191,13 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                .iter()
 +                .map(|d| {
 +                    if d.min >= 0.0
-+                        && d.min.to_bits() != 0x8000_0000
++                        && d.min.to_bits() != 0x8000_0000_0000_0000
 +                        && d.min <= d.max
 +                        && d.max.is_finite()
 +                    {
 +                        Some(Bounds {
-+                            lo: d.min as f64,
-+                            hi: d.max as f64,
++                            lo: d.min,
++                            hi: d.max,
 +                            integral: false,
 +                        })
 +                    } else {
@@ -3014,8 +3403,8 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 -                    continue;
 +        pub(super) fn eval(
 +            &self,
-+            input: &[f32],
-+            output: &mut [f32],
++            input: &[f64],
++            output: &mut [f64],
 +            domain: &[Interval],
 +            range: &[Interval],
 +        ) -> Option<()> {
@@ -3078,8 +3467,8 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 +                        }
 +                        .dispatch();
 +                        for (i, values) in data.chunks_exact_mut(stride).enumerate() {
-+                            values[0] = x[i] as f32;
-+                            values[1] = y[i] as f32;
++                            values[0] = x[i] as f64;
++                            values[1] = y[i] as f64;
 +                        }
 +                        n = 2;
 +                        continue;
@@ -3143,7 +3532,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      let mut stack = ParseStack::new();
  
      let mut ops = vec![];
-@@ -429,7 +1684,7 @@
+@@ -429,7 +1671,7 @@
  
              break;
          } else if r.peek_byte()? == b'{' {
@@ -3152,7 +3541,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          } else {
              let op = PostScriptOp::from_reader(r, &mut stack)?;
              ops.push(op);
-@@ -440,44 +1695,12 @@
+@@ -440,44 +1682,12 @@
  }
  
  #[derive(Debug, Clone, PartialEq)]
@@ -3201,7 +3590,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
      Copy,
      Dup,
      Exch,
-@@ -494,45 +1717,45 @@
+@@ -494,45 +1704,45 @@
          } else {
              let op = r.read::<content::Operator<'_>>(&ReaderContext::dummy())?;
              match op.as_ref() {
@@ -3281,7 +3670,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
                  }
                  b"copy" => Self::Copy,
                  b"dup" => Self::Dup,
-@@ -584,11 +1807,14 @@
+@@ -584,11 +1794,14 @@
          assert_eq!(
              parsed,
              vec![
@@ -3299,16 +3688,33 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
              ]
          );
      }
-@@ -597,7 +1823,7 @@
+@@ -597,9 +1810,9 @@
          let procedure = format!("{{{prog}}}");
          let procedure = parse_procedure(procedure.as_bytes()).unwrap();
  
 -        let type4 = Type4 { program: procedure };
 +        let type4 = Type4::from_ops(procedure);
          let stack = type4.run(&[]).unwrap();
-         let res = stack.items().iter().map(|i| i.as_f32()).collect::<Vec<_>>();
+-        let res = stack.items().iter().map(|i| i.as_f32()).collect::<Vec<_>>();
++        let res = stack.items().iter().map(|i| i.as_f64() as f32).collect::<Vec<_>>();
  
-@@ -707,8 +1933,7 @@
+         assert_eq!(res.as_slice(), out);
+     }
+@@ -629,8 +1842,11 @@
+     #[test]
+     fn op_cos() {
+         op_impl("0 cos", &[1.0]);
+-        // Should be zero, but floating point impreciseness.
+-        op_impl("90 cos", &[-4.371139e-8]);
++        // Should be zero; f64 trig makes the residual far below f32 precision.
++        let procedure = parse_procedure(b"{90 cos}").unwrap();
++        let type4 = Type4::from_ops(procedure);
++        let stack = type4.run(&[]).unwrap();
++        assert!(stack.items()[0].as_f64().abs() < 1e-12);
+     }
+ 
+     #[test]
+@@ -707,8 +1923,7 @@
          op_impl("3.2 round", &[3.0]);
          op_impl("6.5 round", &[7.0]);
          op_impl("-4.8 round", &[-5.0]);
@@ -3318,7 +3724,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          op_impl("99 round", &[99.0]);
      }
  
-@@ -738,6 +1963,7 @@
+@@ -738,6 +1953,7 @@
  
      #[test]
      fn op_and() {
@@ -3326,7 +3732,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          op_impl("true true and", &[1.0]);
          op_impl("true false and", &[0.0]);
          op_impl("false true and", &[0.0]);
-@@ -754,6 +1980,7 @@
+@@ -754,6 +1970,7 @@
  
      #[test]
      fn op_eq() {
@@ -3334,7 +3740,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
          op_impl("4.0 4 eq", &[1.0]);
          op_impl("-2.0 -3 eq", &[0.0]);
      }
-@@ -890,7 +2117,7 @@
+@@ -890,7 +2107,7 @@
              ],
              range: None,
              num_outputs: 3,
@@ -5311,7 +5717,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                && ctx.stroke_props().dash_array.is_empty()
 +            {
 +                let at = offset_base + ops.offset();
-+                if data.len() - at >= 32 * 1024 {
++                if data.len() - at >= 8 * 1024 {
 +                    let props = ctx.draw_props(true);
 +                    let stroke = ctx.stroke_props().clone();
 +                    match device.stroke_bytes(
@@ -5412,7 +5818,7 @@ diff -ruN a/src/interpret/stream.rs b/src/interpret/stream.rs
 +                        let at = offset_base + ops.offset();
 +                        let skipped = if speculative
 +                            && let Some(arc) = arc
-+                            && data.len() - at >= 32 * 1024
++                            && data.len() - at >= 8 * 1024
 +                            && let Some(runs) = ops.blank_all_marks(font)
 +                        {
 +                            match device.blank_text_bytes(
@@ -6782,17 +7188,34 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
 diff -ruN a/src/shading.rs b/src/shading.rs
 --- a/src/shading.rs
 +++ b/src/shading.rs
-@@ -59,6 +59,22 @@
+@@ -59,6 +59,39 @@
          }
      }
  
-+    pub(crate) fn eval_pairs(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
++    pub(crate) fn eval_f64(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
 +        match self {
-+            Self::Single(function) => function.eval(input, output),
++            Self::Single(function) => function.eval_f64(input, output),
++            Self::Multiple(functions) => {
++                if functions.len() != output.len() {
++                    return None;
++                }
++
++                for (function, output) in functions.iter().zip(output.iter_mut()) {
++                    function.eval_f64(input, std::slice::from_mut(output))?;
++                }
++
++                Some(())
++            }
++        }
++    }
++
++    pub(crate) fn eval_pairs_f64(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
++        match self {
++            Self::Single(function) => function.eval_f64(input, output),
 +            Self::Multiple(functions) => {
 +                let mut channel = vec![0.0; input.len() / 2];
 +                for (i, function) in functions.iter().enumerate() {
-+                    function.eval(input, &mut channel)?;
++                    function.eval_f64(input, &mut channel)?;
 +                    for (pixel, &v) in output.chunks_exact_mut(functions.len()).zip(&channel) {
 +                        pixel[i] = v;
 +                    }
@@ -6805,7 +7228,16 @@ diff -ruN a/src/shading.rs b/src/shading.rs
      pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
          let mut bounds = vec![];
  
-@@ -115,6 +131,13 @@
+@@ -83,7 +116,7 @@
+     /// A function-based shading.
+     FunctionBased {
+         /// The domain of the function.
+-        domain: [f32; 4],
++        domain: [f64; 4],
+         /// A transform to apply to the shading.
+         matrix: Affine,
+         /// The function that should be used to evaluate the shading.
+@@ -115,6 +148,13 @@
          /// An optional function used for calculating the sampled color values.
          function: Option<ShadingFunction>,
      },
@@ -6819,7 +7251,16 @@ diff -ruN a/src/shading.rs b/src/shading.rs
      /// A coons-patch-mesh shading.
      CoonsPatchMesh {
          /// The patches that make up the shading.
-@@ -231,31 +254,28 @@
+@@ -159,7 +199,7 @@
+         let mut mesh_bounds = None;
+         let shading_type = match shading_num {
+             1 => {
+-                let domain = dict.get::<[f32; 4]>(DOMAIN).unwrap_or([0.0, 1.0, 0.0, 1.0]);
++                let domain = dict.get::<[f64; 4]>(DOMAIN).unwrap_or([0.0, 1.0, 0.0, 1.0]);
+                 let matrix = dict
+                     .get::<[f64; 6]>(MATRIX)
+                     .map(Affine::new)
+@@ -231,31 +271,28 @@
                  }
              }
              5 => {
@@ -6872,7 +7313,7 @@ diff -ruN a/src/shading.rs b/src/shading.rs
              }
              6 => {
                  let stream = stream?;
-@@ -659,6 +679,7 @@
+@@ -659,6 +696,7 @@
  }
  
  /// Common interpolation functions used across different shading types.
@@ -6880,7 +7321,7 @@ diff -ruN a/src/shading.rs b/src/shading.rs
  struct InterpolationHelpers {
      bp_coord: u8,
      bp_comp: u8,
-@@ -837,67 +858,269 @@
+@@ -837,67 +875,269 @@
      }
  }
  

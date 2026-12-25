@@ -110,6 +110,10 @@ pub struct LayerProps {
     pub mask: Option<Mask>,
     /// Optional clip path applied when compositing the layer.
     pub clip_path: Option<LayerClip>,
+    /// Whether the layer is initialized with a copy of its parent backdrop and
+    /// composited back by linear interpolation (ISO 32000-1 §11.4.3–11.4.4,
+    /// non-isolated group with Normal outer blend mode).
+    pub non_isolated: bool,
 }
 
 /// Clip path associated with a recorded layer.
@@ -287,7 +291,7 @@ impl<D> CommandRecorder<D> {
         if layer.props.blend_mode != BlendMode::default() {
             self.has_non_default_blend = true;
 
-            if parent_layer.is_none() {
+            if self.reaches_root_backdrop() {
                 self.root_is_blend_target = true;
             }
         }
@@ -381,6 +385,13 @@ impl<D> CommandRecorder<D> {
         }
     }
 
+    #[inline]
+    fn reaches_root_backdrop(&self) -> bool {
+        self.layer_stack
+            .iter()
+            .all(|open| self.layers[open.id as usize].props.non_isolated)
+    }
+
     fn push_layer_node(&mut self, layer_id: u32) {
         let draw_idx = self.draws.len() as u32;
 
@@ -424,10 +435,10 @@ impl<D: Drawable> CommandRecorder<D> {
     /// Push a draw command.
     #[inline]
     pub fn push_draw(&mut self, draw: D, strips: &[Strip]) {
-        if self.active_layer.is_none()
-            && draw
-                .blend_mode()
-                .is_some_and(|blend_mode| *blend_mode != BlendMode::default())
+        if draw
+            .blend_mode()
+            .is_some_and(|blend_mode| *blend_mode != BlendMode::default())
+            && self.reaches_root_backdrop()
         {
             self.root_is_blend_target = true;
         }
@@ -515,6 +526,7 @@ mod tests {
             opacity: 1.0,
             mask: None,
             clip_path: None,
+            non_isolated: false,
         }
     }
 

@@ -59,3 +59,20 @@ fn a_clip_curve_reaching_far_off_the_page_draws_at_once() {
     let page = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
     assert_eq!(&page.data[..3], &[255, 255, 255]);
 }
+
+#[test]
+fn closed_polygon_rectangle_fill_stays_in_the_same_nested_clip_run() {
+    // A rectangle written as `m l l l h f` defines the same region as `re f` and must
+    // not break the nested-clip run (which would double-composite the clipped edge).
+    let circle = "26 10 m 26 13.3 23.3 16 20 16 c 16.7 16 14 13.3 14 10 c 14 6.7 16.7 4 20 4 c 23.3 4 26 6.7 26 10 c W n ";
+    let content = format!(
+        "{circle}1 0 0 rg 0 0 m 40 0 l 40 20 l 0 20 l h f {circle}0 0 1 rg 0 0 m 40 0 l 40 20 l 0 20 l h f\n%{}",
+        "x".repeat(8_000_000)
+    );
+    let doc = Document::from_bytes(pdf(&content), None).unwrap();
+    let page = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    for (i, p) in page.data.as_chunks::<4>().0.iter().enumerate() {
+        assert!(p[0].abs_diff(p[1]) <= 1, "red leaked at pixel {i}: {p:?}");
+    }
+    assert_eq!(&page.data[((10 * page.width + 20) * 4) as usize..][..3], &[0, 0, 255]);
+}

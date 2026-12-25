@@ -464,15 +464,19 @@ const PDF_SPACE: [u8; 256] = {
 
 #[inline(always)]
 fn skip_pdf_space(data: &[u8], pos: &mut usize) {
-    while let Some(&b) = data.get(*pos) {
-        if PDF_SPACE[usize::from(b)] == 0 {
+    let mut p = *pos;
+    let len = data.len();
+    while p < len {
+        let b = data[p];
+        if b > b' ' || PDF_SPACE[usize::from(b)] == 0 {
             break;
         }
-        *pos += 1;
+        p += 1;
     }
+    *pos = p;
 }
 
-#[inline]
+#[inline(always)]
 fn text_token(data: &[u8], pos: &mut usize, op: &[u8]) -> Option<()> {
     skip_pdf_space(data, pos);
     if !data.get(*pos..)?.starts_with(op) {
