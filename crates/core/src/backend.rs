@@ -124,6 +124,19 @@ pub struct RawGlyph {
     pub ink: f32,
 }
 
+/// Why a page doesn't show text it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HiddenBy {
+    /// Outside the clip in force, or outside the page.
+    Clip,
+    /// An opaque fill drawn after it ([`RawGlyph::covered`]).
+    Fill,
+    /// Its layer is off, or a layer rule leaves it out.
+    Layer,
+    /// Drawn in render mode 3 ([`RawGlyph::invisible`]), as the text layer of a scan is.
+    RenderMode,
+}
+
 /// A font a page shows text in, as [`Backend::content_styled`] reads it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FontInfo {
@@ -344,6 +357,11 @@ pub trait Backend: Send + Sync {
     /// telling headings from body text. Slower: it measures glyph outlines.
     fn content_styled(&self, page: usize) -> Result<PageContent> {
         self.content(page)
+    }
+    /// The glyphs the page holds and doesn't show, by reason. Reads the page anew, twice when the
+    /// document has layers, so `content` stays as fast as it is.
+    fn hidden_glyphs(&self, _page: usize) -> Result<Vec<(HiddenBy, Vec<RawGlyph>)>> {
+        Ok(Vec::new())
     }
     /// The headings of the document's structure tree, in document order (none when untagged).
     fn structure_headings(&self) -> Vec<StructHeading> {

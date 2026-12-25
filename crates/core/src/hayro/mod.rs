@@ -504,6 +504,11 @@ impl Backend for HayroBackend {
         crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || Ok(text::content_styled(self, page)))
     }
 
+    fn hidden_glyphs(&self, page: usize) -> Result<Vec<(crate::backend::HiddenBy, Vec<crate::backend::RawGlyph>)>> {
+        self.check(page)?;
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || Ok(text::hidden_glyphs(self, page)))
+    }
+
     fn structure_headings(&self) -> Vec<crate::backend::StructHeading> {
         structure::headings(&self.pdf)
     }
