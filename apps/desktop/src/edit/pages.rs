@@ -94,7 +94,11 @@ pub fn jobs(s: &App, doc: &Document, out: &mut Vec<TileJob>) {
     let (rows, more) = (s.edit.rows.clone(), wanted(s));
     for i in rows.clone().chain(more.filter(|i| !rows.contains(i))) {
         if let Some(&sz) = tab.view.layout.sizes.get(i) {
-            out.push(TileJob { doc: doc.clone(), key: thumb_key(doc.id(), doc.layer_generation(), tab.view.page_theme, i, sz, s.scale) });
+            let key = thumb_key(doc.id(), doc.layer_generation(), tab.view.page_theme, i, sz, s.scale);
+            if s.edit.thumbs.get(&key).is_some_and(|t| !t.provisional) {
+                continue;
+            }
+            out.push(TileJob { doc: doc.clone(), key });
         }
     }
 }
