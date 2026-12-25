@@ -146,3 +146,259 @@ fn an_enlarged_images_columns_are_the_same_in_a_tile_and_the_page() {
         assert_eq!(page.data[(x * 4) as usize], want, "column {x} shows source column {column}");
     }
 }
+
+/// A fast multi-page backend whose every render produces a non-solid 64x64 RGBA bitmap (16 KiB),
+/// so bitmaps count against `PageRenderer`'s byte budget without solid-colour collapsing.
+struct Striped {
+    pages: usize,
+    renders: Arc<AtomicUsize>,
+}
+
+impl Backend for Striped {
+    fn name(&self) -> &'static str {
+        "striped"
+    }
+    fn page_count(&self) -> usize {
+        self.pages
+    }
+    fn page_size(&self, _page: usize) -> Result<Size> {
+        Ok(Size { w: 1000.0, h: 250.0 })
+    }
+    fn info(&self) -> DocInfo {
+        DocInfo::default()
+    }
+    fn outline(&self) -> Vec<OutlineItem> {
+        Vec::new()
+    }
+    fn content(&self, _page: usize) -> Result<PageContent> {
+        Ok(PageContent::default())
+    }
+    fn rasterizer(&self) -> &dyn Rasterizer {
+        self
+    }
+}
+
+impl Rasterizer for Striped {
+    fn render(&self, req: &RenderRequest, cancel: &CancelToken) -> Result<Bitmap> {
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        self.renders.fetch_add(1, Ordering::SeqCst);
+        let (w, h) = (64u32, 64u32);
+        let mut data = vec![0x20u8; (w * h * 4) as usize];
+        // Vary pixel 0 so solid_colour() never collapses the bitmap to 0 bytes.
+        data[0] = 0xE0;
+        Ok(Bitmap { width: w, height: h, data, page_to_pixel: Transform::scale(req.scale), truncated: false, provisional: false })
+    }
+}
+
+const ENTRY_BYTES: usize = 64 * 64 * 4;
+
+fn drive_wake_loop(renderer: &PageRenderer, jobs: &[TileJob], max_wakes: usize) -> usize {
+    let (tx, rx) = channel();
+    renderer.set_notify(move || {
+        let _ = tx.send(());
+    });
+    renderer.want(jobs.to_vec());
+    let mut wakes = 0;
+    loop {
+        assert!(renderer.wait_idle(Duration::from_secs(5)), "renderer never went idle");
+        let mut got = false;
+        while rx.try_recv().is_ok() {
+            got = true;
+        }
+        if !got {
+            break;
+        }
+        wakes += 1;
+        if wakes > max_wakes {
+            return wakes;
+        }
+        // Mirror apps/desktop/src/app.rs: a landed tile wakes the UI, which re-syncs want(jobs).
+        renderer.want(jobs.to_vec());
+    }
+    wakes
+}
+
+#[test]
+fn stale_previews_do_not_evict_wanted_tiles_in_a_loop() {
+    let renders = Arc::new(AtomicUsize::new(0));
+    let doc = Document::from_backend(Box::new(Striped { pages: 40, renders: renders.clone() }));
+    let renderer = PageRenderer::new(1, 20 * ENTRY_BYTES);
+
+    // Fill 18 of 20 slots with off-screen previews (simulating scrolling through many pages).
+    let stale: Vec<TileJob> = (0..18).map(|p| TileJob { doc: doc.clone(), key: TileKey::preview(doc.id(), p, 0.5) }).collect();
+    renderer.want(stale);
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+    assert_eq!(renderer.stats().entries, 18);
+
+    // Stop on page 30 and want 6 sharp tiles (easily fits in the 20-slot budget, but exceeds
+    // the 2 free slots left behind the 18 stale previews).
+    let before = renders.load(Ordering::SeqCst);
+    let wanted: Vec<TileJob> = (0..6).map(|col| TileJob { doc: doc.clone(), key: TileKey::tile(doc.id(), 30, 1.0, col, 0) }).collect();
+    let wakes = drive_wake_loop(&renderer, &wanted, 25);
+    assert!(wakes <= 6, "wanted tiles thrashed in an eviction loop ({wakes} wakes, {} renders)", renders.load(Ordering::SeqCst) - before);
+    assert_eq!(renders.load(Ordering::SeqCst) - before, 6, "each wanted tile should render exactly once");
+    for j in &wanted {
+        assert!(renderer.has(&j.key), "wanted tile {:?} was evicted", j.key);
+    }
+    assert!(renderer.stats().bytes <= renderer.stats().budget);
+}
+
+#[test]
+fn unwanted_tiles_still_evict_before_unwanted_previews() {
+    let renders = Arc::new(AtomicUsize::new(0));
+    let doc = Document::from_backend(Box::new(Striped { pages: 20, renders }));
+    let renderer = PageRenderer::new(1, 8 * ENTRY_BYTES);
+
+    // Cache 4 previews (older ticks) and 4 sharp tiles (newer ticks).
+    let previews: Vec<TileJob> = (0..4).map(|p| TileJob { doc: doc.clone(), key: TileKey::preview(doc.id(), p, 0.5) }).collect();
+    renderer.want(previews.clone());
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+
+    let old_tiles: Vec<TileJob> = (0..4).map(|p| TileJob { doc: doc.clone(), key: TileKey::tile(doc.id(), p, 1.0, 0, 0) }).collect();
+    renderer.want(old_tiles.clone());
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+
+    // Now move to page 10 and request 4 wanted tiles: the 4 unwanted sharp tiles must be evicted
+    // before the 4 older unwanted previews, keeping scroll-back previews cached.
+    let current: Vec<TileJob> = (0..4).map(|col| TileJob { doc: doc.clone(), key: TileKey::tile(doc.id(), 10, 1.0, col, 0) }).collect();
+    renderer.want(current.clone());
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+
+    for j in &current {
+        assert!(renderer.has(&j.key), "wanted tile {:?} missing", j.key);
+    }
+    for j in &previews {
+        assert!(renderer.has(&j.key), "unwanted preview {:?} should survive over unwanted sharp tiles", j.key);
+    }
+    for j in &old_tiles {
+        assert!(!renderer.has(&j.key), "unwanted sharp tile {:?} should evict before unwanted previews", j.key);
+    }
+}
+
+#[test]
+fn put_after_want_does_not_evict_wanted_tiles() {
+    let renders = Arc::new(AtomicUsize::new(0));
+    let doc = Document::from_backend(Box::new(Striped { pages: 10, renders }));
+    let renderer = PageRenderer::new(1, 4 * ENTRY_BYTES);
+
+    // Render an off-screen preview and take it out (simulating a shown tile before scrolling away).
+    let offscreen = TileKey::preview(doc.id(), 0, 0.5);
+    renderer.want(vec![TileJob { doc: doc.clone(), key: offscreen }]);
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+    let mut lent = renderer.take(&offscreen).expect("take preview");
+    let data = std::mem::take(&mut lent.bitmap.data);
+
+    // Fill the entire 4-slot budget with currently wanted tiles.
+    let wanted: Vec<TileJob> = (0..4).map(|col| TileJob { doc: doc.clone(), key: TileKey::tile(doc.id(), 5, 1.0, col, 0) }).collect();
+    renderer.want(wanted.clone());
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+
+    // Returning the scrolled-off preview after want() (as tiles::sync's give_back does) must not
+    // evict any currently wanted tile.
+    renderer.put(offscreen, &lent, data);
+    for j in &wanted {
+        assert!(renderer.has(&j.key), "wanted tile {:?} was evicted by off-screen put()", j.key);
+    }
+    assert!(renderer.stats().bytes <= renderer.stats().budget);
+}
+
+#[test]
+fn split_view_and_duplicate_jobs_converge_without_thrash() {
+    let renders = Arc::new(AtomicUsize::new(0));
+    let doc_a = Document::from_backend(Box::new(Striped { pages: 30, renders: renders.clone() }));
+    let doc_b = Document::from_backend(Box::new(Striped { pages: 30, renders: renders.clone() }));
+    let renderer = PageRenderer::new(2, 12 * ENTRY_BYTES);
+
+    // Fill cache with stale previews from doc_a.
+    let stale: Vec<TileJob> = (0..12).map(|p| TileJob { doc: doc_a.clone(), key: TileKey::preview(doc_a.id(), p, 0.5) }).collect();
+    renderer.want(stale);
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+
+    // Combined split-view want() with both docs plus a duplicated key.
+    let shared = TileKey::tile(doc_a.id(), 20, 1.0, 0, 0);
+    let jobs = vec![
+        TileJob { doc: doc_a.clone(), key: shared },
+        TileJob { doc: doc_a.clone(), key: TileKey::tile(doc_a.id(), 20, 1.0, 1, 0) },
+        TileJob { doc: doc_b.clone(), key: TileKey::tile(doc_b.id(), 5, 1.0, 0, 0) },
+        TileJob { doc: doc_b.clone(), key: TileKey::tile(doc_b.id(), 5, 1.0, 1, 0) },
+        TileJob { doc: doc_a.clone(), key: shared },
+    ];
+    let before = renders.load(Ordering::SeqCst);
+    let wakes = drive_wake_loop(&renderer, &jobs, 20);
+    assert!(wakes <= 4, "split-view jobs thrashed ({wakes} wakes)");
+    assert_eq!(renders.load(Ordering::SeqCst) - before, 4, "each unique wanted tile renders once");
+    for j in &jobs {
+        assert!(renderer.has(&j.key), "split-view tile {:?} missing", j.key);
+    }
+}
+
+#[test]
+fn tight_budget_wanted_set_converges_and_resumes_after_take() {
+    let renders = Arc::new(AtomicUsize::new(0));
+    let doc = Document::from_backend(Box::new(Striped { pages: 10, renders: renders.clone() }));
+    // Budget holds 4 entries, while the view asks for 8 entries in priority order.
+    let renderer = PageRenderer::new(1, 4 * ENTRY_BYTES);
+    let jobs: Vec<TileJob> = (0..8).map(|col| TileJob { doc: doc.clone(), key: TileKey::tile(doc.id(), 0, 1.0, col, 0) }).collect();
+
+    let wakes = drive_wake_loop(&renderer, &jobs, 20);
+    assert!(wakes <= 8, "tight-budget wanted set looped ({wakes} wakes)");
+    // Highest-priority 4 jobs stay cached.
+    for j in &jobs[..4] {
+        assert!(renderer.has(&j.key), "high-priority tile {:?} should stay cached", j.key);
+    }
+    assert!(renderer.stats().bytes <= renderer.stats().budget);
+
+    // Repeating want(jobs) while nothing changed must trigger 0 additional renders.
+    let settled = renders.load(Ordering::SeqCst);
+    for _ in 0..5 {
+        renderer.want(jobs.clone());
+        assert!(renderer.wait_idle(Duration::from_secs(5)));
+    }
+    assert_eq!(renders.load(Ordering::SeqCst), settled, "repeat want() re-rendered overflowed jobs");
+
+    // Taking the first 2 tiles out of cache (as show_landed does for visible tiles) frees room so
+    // the next 2 deferred jobs automatically resume and land.
+    assert!(renderer.take(&jobs[0].key).is_some());
+    assert!(renderer.take(&jobs[1].key).is_some());
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+    assert!(renderer.has(&jobs[4].key), "deferred tile 4 should render once take() frees room");
+    assert!(renderer.has(&jobs[5].key), "deferred tile 5 should render once take() frees room");
+}
+#[test]
+fn shrinking_budget_and_forget_tiles_do_not_requeue_stale_deferred_jobs() {
+    let renders = Arc::new(AtomicUsize::new(0));
+    let doc = Document::from_backend(Box::new(Striped { pages: 4, renders: renders.clone() }));
+    let renderer = PageRenderer::new(1, 2 * ENTRY_BYTES);
+    let jobs: Vec<TileJob> = (0..6).map(|col| TileJob { doc: doc.clone(), key: TileKey::tile(doc.id(), 0, 1.0, col, 0) }).collect();
+    renderer.want(jobs.clone());
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+
+    // Taking both cached tiles must respect budget (queueing only 2 deferred tiles, not all 4).
+    let before_take = renders.load(Ordering::SeqCst);
+    assert!(renderer.take(&jobs[0].key).is_some());
+    assert!(renderer.take(&jobs[1].key).is_some());
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+    assert_eq!(renders.load(Ordering::SeqCst) - before_take, 2, "take() should only wake as many deferred tiles as fit in budget");
+    assert!(renderer.has(&jobs[2].key) && renderer.has(&jobs[3].key));
+
+    // Shrinking budget to 0 must not wake deferred jobs.
+    let before_shrink = renders.load(Ordering::SeqCst);
+    renderer.set_budget(0);
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+    assert_eq!(renders.load(Ordering::SeqCst), before_shrink, "shrinking budget must not render deferred jobs");
+    assert_eq!(renderer.stats().bytes, 0);
+
+    // Growing budget resumes previously evicted wanted jobs (including bystander-evicted ones)
+    // without an intervening want().
+    renderer.set_budget(2 * ENTRY_BYTES);
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+    assert!(renderer.has(&jobs[2].key) && renderer.has(&jobs[3].key), "growing budget should resume bystander-evicted wanted tiles");
+
+    // Forgetting page 0 tiles must drop page 0's deferred jobs rather than re-queueing them.
+    let before_forget = renders.load(Ordering::SeqCst);
+    renderer.forget_tiles(doc.id(), 0..1);
+    assert!(renderer.wait_idle(Duration::from_secs(5)));
+    assert_eq!(renders.load(Ordering::SeqCst), before_forget, "forget_tiles must not re-render forgotten deferred tiles");
+}

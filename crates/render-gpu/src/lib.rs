@@ -15,8 +15,10 @@
 
 mod encode;
 mod present;
+mod selftest;
 
 pub use present::{Clip, Presenter};
+pub use selftest::{SELF_TEST_SIZE, verify_self_test_pixels};
 
 use encode::{Encoder, Images};
 use reader_core::display::ListOptions;
@@ -529,6 +531,14 @@ impl Renderer {
         Err(too_big())
     }
 
+    /// Run an end-to-end 64x64 GPU self-test exercising Vello compute rasterisation (paper fill,
+    /// solid rect, cubic Bezier path, nested semi-transparent layer, diagonal anti-aliased stroke)
+    /// followed immediately by `Presenter` compositing onto a white-cleared render target of
+    /// `surface_format` with no intermediate readback in between. Fails if any GPU validation
+    /// error occurs or if either the rendered or presented pixels diverge from expected geometry.
+    pub fn self_test(&mut self, gpu: &Gpu, presenter: &mut Presenter, surface_format: wgpu::TextureFormat) -> Result<()> {
+        selftest::run(self, gpu, presenter, surface_format)
+    }
 }
 
 /// How long a frame may take on the GPU before the device counts as stuck. A frame takes

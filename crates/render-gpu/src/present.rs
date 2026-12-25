@@ -6,19 +6,27 @@ use wgpu::util::DeviceExt;
 
 // Fuse a vetted lens into the existing copy: no full-window intermediate or extra pass.
 const LENS: &str = include_str!("../../plugins/examples/reading-lens/lens.wgsl");
-const SHADER: &str = r#"
-// rect: where the draw lands (target pixels); dst: the target size, then the target's origin in src;
-// flags.x: 1 to encode linear light; clip: the rounded rectangle it's cut to (x0 y0 x1 y1, target
-// pixels) with corner radii (top left, top right, bottom right, bottom left).
+
+// Keep vertex and fragment modules separate so the vertex shader never pulls in fragment-only
+// texture helpers (like `textureDimensions`) when lowered to DX12 HLSL `vs_5_1`.
+const VS_SHADER: &str = r#"
 struct U { rect: vec4<f32>, dst: vec4<f32>, flags: vec4<f32>, clip: vec4<f32>, radii: vec4<f32>, images: array<vec4<f32>, 10>, scale: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
-@group(0) @binding(1) var src: texture_2d<f32>;
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     let c = vec2<f32>(f32(i & 1u), f32(i >> 1u));
     let p = mix(u.rect.xy, u.rect.zw, c);
     return vec4<f32>(p.x / u.dst.x * 2.0 - 1.0, 1.0 - p.y / u.dst.y * 2.0, 0.0, 1.0);
 }
+"#;
+
+const FS_SHADER: &str = r#"
+// rect: where the draw lands (target pixels); dst: the target size, then the target's origin in src;
+// flags.x: 1 to encode linear light; clip: the rounded rectangle it's cut to (x0 y0 x1 y1, target
+// pixels) with corner radii (top left, top right, bottom right, bottom left).
+struct U { rect: vec4<f32>, dst: vec4<f32>, flags: vec4<f32>, clip: vec4<f32>, radii: vec4<f32>, images: array<vec4<f32>, 10>, scale: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var src: texture_2d<f32>;
 
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
@@ -64,7 +72,8 @@ pub struct Presenter {
     regions: Vec<[[f32; 4]; 10]>,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    shader: wgpu::ShaderModule,
+    vs_shader: wgpu::ShaderModule,
+    fs_shader: wgpu::ShaderModule,
     pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     uniforms: Option<(wgpu::Buffer, usize)>,
     bind: Option<wgpu::BindGroup>,
@@ -90,8 +99,73 @@ impl Presenter {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("present"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("present"), source: wgpu::ShaderSource::Wgsl(format!("{LENS}\n{SHADER}").into()) });
-        Self { lens: [0.; 4], regions: Vec::new(), layout, pipeline_layout, shader, pipelines: HashMap::new(), uniforms: None, bind: None }
+        let vs_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("present-vs"), source: wgpu::ShaderSource::Wgsl(VS_SHADER.into()) });
+        let fs_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("present-fs"), source: wgpu::ShaderSource::Wgsl(format!("{LENS}\n{FS_SHADER}").into()) });
+        Self { lens: [0.; 4], regions: Vec::new(), layout, pipeline_layout, vs_shader, fs_shader, pipelines: HashMap::new(), uniforms: None, bind: None }
+    }
+
+    /// Pre-compile and cache the render pipeline for `format`.
+    pub fn ensure_pipeline(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let _ = self.pipeline_for(device, format);
+    }
+
+    fn pipeline_for(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {
+        let pipeline_layout = &self.pipeline_layout;
+        let vs_shader = &self.vs_shader;
+        let fs_shader = &self.fs_shader;
+        self.pipelines.entry(format).or_insert_with(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("present"),
+                layout: Some(pipeline_layout),
+                vertex: wgpu::VertexState { module: vs_shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module: fs_shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_slot(&self, dst_slice: &mut [u8], r: [f32; 4], clip: Clip, target: (u32, u32), origin: [f32; 2], linear: bool, slot_index: usize, region_shift: [f32; 2]) {
+        let (c, k) = (clip.rect, clip.radii);
+        let scale = self.lens[3].max(0.1);
+        let u: [f32; 20] = [
+            r[0], r[1], r[2], r[3],
+            target.0 as f32, target.1 as f32, origin[0], origin[1],
+            if linear { 1.0 } else { 0.0 }, self.lens[0], self.lens[1] - region_shift[0] / scale, self.lens[2] - region_shift[1] / scale,
+            c[0], c[1], c[2], c[3],
+            k[0], k[1], k[2], k[3],
+        ];
+        dst_slice[..80].copy_from_slice(as_bytes(&u));
+        // Always populate scale.x with a non-zero floor so `pos.xy / u.scale.x` can never
+        // divide by zero even when `regions` has no entry for `slot_index`.
+        dst_slice[240..244].copy_from_slice(&scale.to_ne_bytes());
+        if let Some(regions) = self.regions.get(slot_index) {
+            let shifted = regions.map(|b| {
+                if b[2] == b[0] {
+                    b
+                } else {
+                    [b[0] - region_shift[0], b[1] - region_shift[1], b[2] - region_shift[0], b[3] - region_shift[1]]
+                }
+            });
+            for (dst, value) in dst_slice[80..240].as_chunks_mut::<4>().0.iter_mut().zip(shifted.iter().flatten()) {
+                dst.copy_from_slice(&value.to_ne_bytes());
+            }
+        }
+    }
+
+    /// Release the currently bound source texture view (used after offscreen self-tests so
+    /// temporary test textures are not retained).
+    pub(crate) fn clear_bind(&mut self) {
+        self.bind = None;
     }
 
     /// Set per-frame lens state. No image data or page bytes cross the plugin boundary.
@@ -113,18 +187,9 @@ impl Presenter {
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::TextureView, rects: &[([f32; 4], Clip)], target: (u32, u32), origin: [f32; 2], linear: bool) {
         let n = rects.len().max(1);
         let mut data = vec![0u8; n * STRIDE as usize];
-        for (i, (r, clip)) in rects.iter().enumerate() {
-            let (c, k) = (clip.rect, clip.radii);
-            let u: [f32; 20] = [r[0], r[1], r[2], r[3], target.0 as f32, target.1 as f32, origin[0], origin[1], if linear { 1.0 } else { 0.0 }, self.lens[0], self.lens[1], self.lens[2],
-                c[0], c[1], c[2], c[3], k[0], k[1], k[2], k[3]];
+        for (i, &(r, clip)) in rects.iter().enumerate() {
             let offset = i * STRIDE as usize;
-            data[offset..offset + 80].copy_from_slice(as_bytes(&u));
-            if let Some(regions) = self.regions.get(i) {
-                data[offset + 240..offset + 244].copy_from_slice(&self.lens[3].max(0.1).to_ne_bytes());
-                for (dst, value) in data[offset + 80..offset + 240].as_chunks_mut::<4>().0.iter_mut().zip(regions.iter().flatten()) {
-                    dst.copy_from_slice(&value.to_ne_bytes());
-                }
-            }
+            self.write_slot(&mut data[offset..offset + STRIDE as usize], r, clip, target, origin, linear, i, [0.0, 0.0]);
         }
         match &self.uniforms {
             Some((buf, cap)) if *cap >= n => queue.write_buffer(buf, 0, &data),
@@ -146,27 +211,54 @@ impl Presenter {
 
     /// Draw prepared rectangle `i` into `pass` (whose target has `format`).
     pub fn draw(&mut self, device: &wgpu::Device, pass: &mut wgpu::RenderPass<'_>, format: wgpu::TextureFormat, i: usize) {
-        let Some(bind) = &self.bind else { return };
-        let pipeline = self.pipelines.entry(format).or_insert_with(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("present"),
-                layout: Some(&self.pipeline_layout),
-                vertex: wgpu::VertexState { module: &self.shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
-                    entry_point: Some("fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        if self.bind.is_none() {
+            return;
+        }
+        let _ = self.pipeline_for(device, format);
+        let pipeline = &self.pipelines[&format];
+        let bind = self.bind.as_ref().unwrap();
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind, &[(i as u64 * STRIDE) as u32]);
+        pass.draw(0..4, 0..1);
+    }
+
+    /// Draw one slot into an isolated render-pass layer whose coordinate origin is `layer_origin`
+    /// in window pixels and whose target dimensions are `target`. Uses a dedicated uniform buffer
+    /// so it never collides with the main-pass uniform buffer prepared via [`Self::prepare`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_isolated(
+        &mut self,
+        device: &wgpu::Device,
+        pass: &mut wgpu::RenderPass<'_>,
+        src: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+        rect: [f32; 4],
+        clip: Clip,
+        target: (u32, u32),
+        src_origin: [f32; 2],
+        layer_origin: [f32; 2],
+        linear: bool,
+        slot_index: usize,
+    ) {
+        let mut data = [0u8; STRIDE as usize];
+        self.write_slot(&mut data, rect, clip, target, src_origin, linear, slot_index, layer_origin);
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("present-layer"),
+            contents: &data,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present-layer"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &buf, offset: 0, size: wgpu::BufferSize::new(256) }) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+            ],
+        });
+        let _ = self.pipeline_for(device, format);
+        let pipeline = &self.pipelines[&format];
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind, &[0]);
         pass.draw(0..4, 0..1);
     }
 }

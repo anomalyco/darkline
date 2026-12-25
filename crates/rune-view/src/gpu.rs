@@ -249,12 +249,18 @@ mod imp {
         std::env::var("READER_GPU").map_or(true, |v| v != "0")
     }
 
-    /// The saved cache's first bytes: what it is and which build wrote it.
-    const MAGIC: &[u8; 8] = b"DRGPUPC1";
+    /// The saved cache's first bytes: what it is and which build/adapter wrote it.
+    /// Bumped from `DRGPUPC1` so caches written before end-to-end self-testing are rebuilt cleanly.
+    const MAGIC: &[u8; 8] = b"DRGPUPC2";
 
-    /// The build a cache belongs to: another version or architecture starts afresh.
-    fn build_id() -> String {
-        format!("{} {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)
+    /// The build and adapter a cache belongs to: another version, architecture, GPU, backend,
+    /// or driver starts afresh.
+    fn build_id(adapter: &str) -> String {
+        if adapter.is_empty() {
+            format!("{} {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)
+        } else {
+            format!("{} {} {adapter}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)
+        }
     }
 
     /// The saved pipeline cache's bytes, for the device (`create_pipeline_cache` is unsafe:
@@ -262,12 +268,16 @@ mod imp {
     /// `MAGIC`, the build's id (length-prefixed), the BLAKE3 hash of both and the data, the data.
     /// Anything else is ignored, and the pipelines compiled afresh.
     pub fn load_cache(file: &Path) -> Option<Vec<u8>> {
+        load_cache_for(file, "")
+    }
+
+    fn load_cache_for(file: &Path, adapter: &str) -> Option<Vec<u8>> {
         let b = std::fs::read(file).ok()?;
         let rest = b.strip_prefix(MAGIC.as_slice())?;
         let (len, rest) = rest.split_first_chunk::<2>()?;
         let (id, rest) = rest.split_at_checked(u16::from_le_bytes(*len) as usize)?;
         let (sum, data) = rest.split_first_chunk::<32>()?;
-        if id != build_id().as_bytes() {
+        if id != build_id(adapter).as_bytes() {
             return None;
         }
         let mut h = blake3::Hasher::new();
@@ -279,10 +289,15 @@ mod imp {
     /// Save a pipeline cache's bytes for the next run, as [`load_cache`] reads them: in a folder
     /// of this user's own, a new 0600 file renamed into place (`reader_core::private`).
     pub fn save_cache(file: &Path, data: &[u8]) {
-        let id = build_id();
+        save_cache_for(file, "", data);
+    }
+
+    fn save_cache_for(file: &Path, adapter: &str, data: &[u8]) {
+        let id = build_id(adapter);
+        let Ok(id_len) = u16::try_from(id.len()) else { return };
         let mut out = Vec::with_capacity(MAGIC.len() + 2 + id.len() + 32 + data.len());
         out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&(id.len() as u16).to_le_bytes());
+        out.extend_from_slice(&id_len.to_le_bytes());
         out.extend_from_slice(id.as_bytes());
         let mut h = blake3::Hasher::new();
         h.update(&out);
@@ -322,6 +337,18 @@ mod imp {
     fn adapter_id<S>(f: &rune::Frame<'_, S>) -> Option<String> {
         let i = f.adapter()?.get_info();
         Some(format!("{} {:?} {} {}", i.name, i.backend, i.driver, i.driver_info).trim().to_string())
+    }
+
+    fn adapter_desc<S>(f: &rune::Frame<'_, S>) -> String {
+        let Some(a) = f.adapter() else { return String::from("unknown GPU") };
+        let i = a.get_info();
+        let drv = format!("{} {}", i.driver.trim(), i.driver_info.trim());
+        let drv = drv.trim();
+        if drv.is_empty() {
+            format!("{} ({:?})", i.name, i.backend)
+        } else {
+            format!("{} ({:?}, driver {drv})", i.name, i.backend)
+        }
     }
 
     const FIRST_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
@@ -439,9 +466,14 @@ mod imp {
             matches!(self.ready.load(Ordering::Acquire), RACING | READY | UNDECIDED)
         }
 
-        fn has_all(&self, doc: u64, mut pages: std::ops::Range<usize>, theme: PageTheme) -> bool {
+        fn has_all(&self, doc: u64, mut pages: std::ops::Range<usize>, theme: PageTheme, expected_scale: Option<f32>) -> bool {
             let st = self.shared.0.lock().unwrap();
-            st.failed.contains(&(doc, theme)) || pages.all(|page| st.map.get(&SceneKey { doc, page, theme }).is_some_and(|e| e.cpu_only || e.scene.is_some()))
+            st.failed.contains(&(doc, theme))
+                || pages.all(|page| {
+                    st.map.get(&SceneKey { doc, page, theme }).is_some_and(|e| {
+                        e.cpu_only || (!e.stale && e.scene.as_ref().is_some_and(|s| expected_scale.is_none_or(|want| s.scale() == want)))
+                    })
+                })
         }
 
         fn set_ready(&self, state: u8) {
@@ -518,13 +550,13 @@ mod imp {
                     }
                     e.tick = tick;
                     planned += 1;
-                    if e.cpu_only
-                        || building
-                        || (!e.stale && e.layers == layers && e.wanted == scale && e.scene.as_ref().is_some_and(|s| s.scale() == scale))
-                    {
+                    if e.cpu_only {
                         continue;
                     }
                     e.wanted = scale;
+                    if building || (!e.stale && e.layers == layers && e.scene.as_ref().is_some_and(|s| s.scale() == scale)) {
+                        continue;
+                    }
                     queue.push(Job { doc: doc.clone(), key, scale, layers });
                 }
             }
@@ -570,13 +602,13 @@ mod imp {
                 }
                 e.tick = tick;
                 planned += 1;
-                if e.cpu_only
-                    || building
-                    || (!e.stale && e.layers == layers && e.wanted == scale && e.scene.as_ref().is_some_and(|s| s.scale() == scale))
-                {
+                if e.cpu_only {
                     continue;
                 }
                 e.wanted = scale;
+                if building || (!e.stale && e.layers == layers && e.scene.as_ref().is_some_and(|s| s.scale() == scale)) {
+                    continue;
+                }
                 queue.push(Job { doc: doc.clone(), key, scale, layers });
             }
             if fresh {
@@ -667,7 +699,10 @@ mod imp {
             if st.failed.contains(&(doc, theme)) {
                 return None;
             }
-            st.map.get(&SceneKey { doc, page, theme }).and_then(|e| e.scene.clone().map(|scene| (scene, e.scene_id)))
+            st.map
+                .get(&SceneKey { doc, page, theme })
+                .filter(|e| !e.cpu_only)
+                .and_then(|e| e.scene.clone().map(|scene| (scene, e.scene_id)))
         }
 
         pub fn draws_themed(&self, doc: u64, page: usize, theme: PageTheme) -> bool {
@@ -731,7 +766,7 @@ mod imp {
             }
             match st.map.get(&SceneKey { doc: doc.id(), page, theme }) {
                 Some(e) if e.cpu_only => None,
-                Some(e) => Some(!e.stale && e.scene.is_some() && e.layers == doc.layer_generation()),
+                Some(e) => Some(!e.stale && e.layers == doc.layer_generation() && e.scene.as_ref().is_some_and(|s| s.scale() == e.wanted)),
                 None => Some(false),
             }
         }
@@ -796,14 +831,15 @@ mod imp {
                 st.building.remove(&key);
                 if let Some(e) = st.map.get_mut(&job.key)
                     && job.layers >= e.layers
+                    && job.scale == e.wanted
                 {
                     match scene {
                         Some(s) => {
                             e.scene_id = NEXT_SCENE_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1)).expect("scene identities exhausted");
                             e.scene = Some(s);
+                            e.cpu_only = false;
                         }
-                        None if e.stale => (e.cpu_only, e.scene) = (true, None),
-                        None => e.cpu_only = true,
+                        None => (e.cpu_only, e.scene) = (true, None),
                     }
                     e.stale = job.layers != job.doc.layer_generation();
                     e.layers = job.layers;
@@ -1015,69 +1051,126 @@ mod imp {
         }
     }
 
-    fn build(handle: rune::compose::GpuHandle, cache_file: Option<PathBuf>, trace: bool, wake: Option<Waker>) -> Compiling {
+    type BuildAttempt = (reader_core::Result<(Renderer, Presenter)>, Option<wgpu::PipelineCache>, f64);
+
+    fn compile_and_verify(
+        handle: &rune::compose::GpuHandle,
+        cache_bytes: Option<&[u8]>,
+        adapter_label: &str,
+        surface_format: wgpu::TextureFormat,
+        trace: bool,
+    ) -> Option<BuildAttempt> {
+        let t_build = rune::time::now();
+        handle.with(|device, queue| {
+            let cache = reader_render_gpu::pipeline_cache(device, cache_bytes);
+            let errors = device.error_gen();
+            let built = Renderer::with_cache(device, cache.clone()).and_then(|r| {
+                let presenter = Presenter::new(device);
+                if device.error_gen() != errors {
+                    return Err(reader_core::Error::new(reader_core::ErrorKind::Render, "GPU page pipeline rejected"));
+                }
+                Ok((r, presenter))
+            });
+            let build_ms = t_build.elapsed().as_secs_f64() * 1e3;
+            if trace {
+                eprintln!(
+                    "trace: {:>7.1} ms gpu: pipelines built on {adapter_label} in {build_ms:.0} ms ({} cache)",
+                    trace_ms(),
+                    if cache_bytes.is_some() { "saved" } else { "no" }
+                );
+            }
+            let built = built.and_then(|(mut renderer, mut presenter)| {
+                let t_test = rune::time::now();
+                let gpu = Gpu { device: device.clone(), queue: queue.clone(), adapter: adapter_label.to_string() };
+                let res = renderer.self_test(&gpu, &mut presenter, surface_format);
+                if trace {
+                    eprintln!(
+                        "trace: {:>7.1} ms gpu: self-test on {adapter_label} ({surface_format:?}) in {:.1} ms ({})",
+                        trace_ms(),
+                        t_test.elapsed().as_secs_f64() * 1e3,
+                        match &res {
+                            Ok(()) => "ok".to_string(),
+                            Err(e) => e.to_string(),
+                        }
+                    );
+                }
+                res?;
+                Ok((renderer, presenter))
+            });
+            (built, cache, build_ms)
+        })
+    }
+
+    fn build(
+        handle: rune::compose::GpuHandle,
+        cache_file: Option<PathBuf>,
+        adapter_key: String,
+        adapter_label: String,
+        surface_format: wgpu::TextureFormat,
+        trace: bool,
+        wake: Option<Waker>,
+    ) -> Compiling {
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("gpu-pipelines".into())
             .spawn(move || {
-                let bytes = cache_file.as_deref().and_then(load_cache);
-                let t = rune::time::now();
-                let Some((built, cache)) = handle.with(|device, _| {
-                    let cache = reader_render_gpu::pipeline_cache(device, bytes.as_deref());
-                    let errors = device.error_gen();
-                    let built = Renderer::with_cache(device, cache.clone()).and_then(|r| {
-                        let presenter = Presenter::new(device);
-                        if device.error_gen() != errors {
-                            return Err(reader_core::Error::new(reader_core::ErrorKind::Render, "GPU page pipeline rejected"));
-                        }
-                        Ok((r, presenter))
-                    });
-                    (built, cache)
-                }) else {
+                let bytes = cache_file.as_deref().and_then(|f| load_cache_for(f, &adapter_key));
+                let first = compile_and_verify(&handle, bytes.as_deref(), &adapter_label, surface_format, trace);
+                let Some((mut built, mut cache, mut ms)) = first else {
+                    let _ = tx.send(Err(reader_core::Error::new(
+                        reader_core::ErrorKind::Render,
+                        format!("GPU device lost while building pipelines on {adapter_label}"),
+                    )));
+                    if let Some(w) = wake {
+                        w();
+                    }
                     return;
                 };
-                let ms = t.elapsed().as_secs_f64() * 1e3;
-                let ok = built.is_ok();
-                if trace {
-                    eprintln!("trace: {:>7.1} ms gpu: pipelines built in {ms:.0} ms ({} cache)", trace_ms(), if bytes.is_some() { "saved" } else { "no" });
+                // If a saved pipeline cache failed self-test, delete it and retry once without
+                // cache. Do not re-save a cache if the cached build had failed on this driver.
+                let mut cache_poisoned = false;
+                if bytes.is_some()
+                    && let Err(ref cached_err) = built
+                {
+                    cache_poisoned = true;
+                    tracing::warn!("GPU page self-test failed on {adapter_label} with saved pipeline cache ({cached_err}); clearing cache and retrying without cache");
+                    if let Some(file) = &cache_file {
+                        let _ = std::fs::remove_file(file);
+                    }
+                    match compile_and_verify(&handle, None, &adapter_label, surface_format, trace) {
+                        Some((retry_built, retry_cache, retry_ms)) => {
+                            built = retry_built;
+                            cache = retry_cache;
+                            ms = retry_ms;
+                        }
+                        None => {
+                            built = Err(reader_core::Error::new(
+                                reader_core::ErrorKind::Render,
+                                format!("GPU device lost during no-cache retry on {adapter_label}"),
+                            ));
+                            cache = None;
+                        }
+                    }
                 }
-                let built = built.map(|(mut renderer, presenter)| {
-                    warm_up(&handle, &mut renderer, trace);
-                    (renderer, presenter)
-                });
+                let ok = built.is_ok();
                 let _ = tx.send(built);
                 if let Some(w) = wake {
                     w();
                 }
+                // Only persist the pipeline cache after the full render + present self-test passed.
                 if ok
+                    && !cache_poisoned
                     && (bytes.is_none() || ms > 50.0)
                     && let (Some(cache), Some(file)) = (cache, cache_file)
                     && !handle.is_lost()
                     && let Some(data) = cache.get_data()
                 {
-                    save_cache(&file, &data);
+                    save_cache_for(&file, &adapter_key, &data);
                 }
             })
             .expect("spawn gpu pipelines");
         BUILDS.lock().unwrap_or_else(|e| e.into_inner()).push(thread);
         rx
-    }
-
-    fn warm_up(handle: &rune::compose::GpuHandle, renderer: &mut Renderer, trace: bool) {
-        let t = rune::time::now();
-        let done = handle.with(|device, queue| {
-            let gpu = Gpu { device: device.clone(), queue: queue.clone(), adapter: String::new() };
-            let target = reader_render_gpu::target_texture(device, 256, 256);
-            let view = target.create_view(&Default::default());
-            renderer.render_complete(&gpu, &view, 256, 256, Color::TRANSPARENT, &[])
-        });
-        if trace {
-            eprintln!("trace: {:>7.1} ms gpu: warmed up in {:.0} ms ({})", trace_ms(), t.elapsed().as_secs_f64() * 1e3, match done {
-                Some(Ok(())) => "ok".to_string(),
-                Some(Err(e)) => e.to_string(),
-                None => "device lost".to_string(),
-            });
-        }
     }
 
     impl PageCompositor {
@@ -1093,7 +1186,7 @@ mod imp {
             self.config.cache_dir.as_ref().map(|d| d.join("gpu-slow.txt"))
         }
 
-        fn install(&mut self, gpu: Gpu, built: reader_core::Result<(Renderer, Presenter)>, scenes: Option<&Scenes>) {
+        fn install(&mut self, gpu: Gpu, built: reader_core::Result<(Renderer, Presenter)>, scenes: Option<&Scenes>, wake: Option<Waker>) {
             match built {
                 Ok((renderer, presenter)) => {
                     tracing::info!("pages drawn on the GPU: {}", gpu.adapter);
@@ -1108,10 +1201,13 @@ mod imp {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!("GPU page renderer unavailable, using the CPU: {e}");
+                    tracing::warn!("GPU page renderer unavailable on {}, using the CPU: {e}", gpu.adapter);
+                    self.settle = false;
                     FAILED.store(true, Ordering::Relaxed);
                     if let Some(s) = scenes {
-                        s.landed.store(true, Ordering::Release);
+                        s.set_ready(CPU_FOR_NOW);
+                    } else if let Some(w) = wake {
+                        w();
                     }
                 }
             }
@@ -1132,29 +1228,38 @@ mod imp {
                 }
                 self.slow |= gate::ENABLED && self.gate.record(&v, now);
             }
-            let gpu = || Gpu { device: f.device.clone(), queue: f.queue.clone(), adapter: f.adapter().map(|a| a.get_info().name).unwrap_or_default() };
+            let gpu = || Gpu { device: f.device.clone(), queue: f.queue.clone(), adapter: adapter_desc(f) };
             if self.key != Some(f.device_key()) && !FAILED.load(Ordering::Relaxed) && host.has_documents(&f.rt.state) {
                 self.key = Some(f.device_key());
                 self.eng = None;
+                self.pending = None;
+                self.settle = false;
                 let slow_path = self.slow_file();
+                let id_opt = adapter_id(f);
+                let label = adapter_desc(f);
                 if std::env::var_os("READER_GPU").is_none()
-                    && let Some(id) = adapter_id(f)
-                    && skip_at_launch(slow_path.as_deref(), &id)
+                    && let Some(id) = id_opt.as_deref()
+                    && skip_at_launch(slow_path.as_deref(), id)
                 {
                     if trace {
-                        eprintln!("trace: {:>7.1} ms gpu: slower than CPU tiles on this GPU before; CPU tiles", trace_ms());
+                        eprintln!("trace: {:>7.1} ms gpu: slower than CPU tiles on {label} before; CPU tiles", trace_ms());
                     }
                     FAILED.store(true, Ordering::Relaxed);
+                    if let Some(s) = host.scenes(&f.rt.state) {
+                        s.set_ready(CPU_FOR_NOW);
+                    }
                     draw_ui(f, overlays);
                     return;
                 }
                 let cache_path = self.cache_file();
+                let adapter_key = id_opt.unwrap_or_default();
+                let surface_format = f.format;
                 let start = |f: &rune::Frame<'_, S>| {
                     if trace {
-                        eprintln!("trace: {:>7.1} ms gpu: pipeline build starts in the frame", trace_ms());
+                        eprintln!("trace: {:>7.1} ms gpu: pipeline build starts on {label} ({surface_format:?})", trace_ms());
                     }
                     let wake = host.scenes(&f.rt.state).and_then(|s| s.landed_waker()).or_else(|| host.waker(&f.rt.state));
-                    f.gpu_handle().map(|h| build(h, cache_path.clone(), trace, wake))
+                    f.gpu_handle().map(|h| build(h, cache_path.clone(), adapter_key.clone(), label.clone(), surface_format, trace, wake))
                 };
                 let mut rx = start(f);
                 let mode = host.headless_mode(&f.rt.state);
@@ -1170,37 +1275,57 @@ mod imp {
                 }
                 match (rx, first) {
                     (Some(rx), Some(first)) => match first {
-                        Ok(built) => self.install(gpu(), built, host.scenes(&f.rt.state)),
+                        Ok(built) => self.install(gpu(), built, host.scenes(&f.rt.state), host.waker(&f.rt.state)),
                         Err(_) => {
                             if trace && mode != GpuHeadlessMode::Window {
                                 eprintln!("trace: {:>7.1} ms gpu: pipelines not ready; CPU tiles until they are", trace_ms());
                             }
                             if let Some(s) = host.scenes(&f.rt.state)
-                                && mode != GpuHeadlessMode::Window
+                                && (mode != GpuHeadlessMode::Window || s.on_gpu())
                             {
                                 s.set_ready(CPU_FOR_NOW);
                             }
                             self.pending = Some((f.device.clone(), rx));
                         }
                     },
-                    _ => self.install(gpu(), Err(reader_core::Error::new(reader_core::ErrorKind::Unsupported, "no GPU handle")), host.scenes(&f.rt.state)),
+                    _ => self.install(
+                        gpu(),
+                        Err(reader_core::Error::new(reader_core::ErrorKind::Unsupported, "no GPU handle")),
+                        host.scenes(&f.rt.state),
+                        host.waker(&f.rt.state),
+                    ),
                 }
                 f.restore_device_callbacks();
             }
-            if let Some((_, rx)) = &self.pending
-                && let Ok(built) = rx.try_recv()
-            {
-                if trace {
-                    eprintln!("trace: {:>7.1} ms gpu: pipelines in", trace_ms());
+            if let Some((_, rx)) = &self.pending {
+                match rx.try_recv() {
+                    Ok(built) => {
+                        if trace {
+                            eprintln!("trace: {:>7.1} ms gpu: pipelines in", trace_ms());
+                        }
+                        self.pending = None;
+                        self.install(gpu(), built, host.scenes(&f.rt.state), host.waker(&f.rt.state));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.pending = None;
+                        self.install(
+                            gpu(),
+                            Err(reader_core::Error::new(reader_core::ErrorKind::Render, "GPU pipeline build thread exited unexpectedly")),
+                            host.scenes(&f.rt.state),
+                            host.waker(&f.rt.state),
+                        );
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
-                self.pending = None;
-                self.install(gpu(), built, host.scenes(&f.rt.state));
             }
             if self.settle
+                && self.eng.is_some()
+                && !FAILED.load(Ordering::Relaxed)
                 && let Some(s) = host.scenes(&f.rt.state)
             {
                 let target = host.settle_target(&f.rt.state);
-                if target.as_ref().is_none_or(|(doc, pages)| s.has_all(doc.id(), pages.clone(), host.page_theme(&f.rt.state))) {
+                let expected_scale = host.active_zoom_scale(&f.rt.state).map(|(zoom, scale)| scene_scale(zoom * scale));
+                if target.as_ref().is_none_or(|(doc, pages)| s.has_all(doc.id(), pages.clone(), host.page_theme(&f.rt.state), expected_scale)) {
                     if trace {
                         eprintln!("trace: {:>7.1} ms gpu: pages on screen have their scenes; the GPU draws them", trace_ms());
                     }
@@ -1385,7 +1510,9 @@ mod imp {
                 .iter()
                 .map(|s| {
                     let inst = &f.rt.instances[s.index as usize];
-                    let radii = rune::render::unpack_clip_radii(inst.fade[3]);
+                    // Continuous (squircle) clip radii are packed as negative f32 values; take abs
+                    // so finite continuous radii are preserved while non-finite values zero out.
+                    let radii = rune::render::unpack_clip_radii(inst.fade[3]).map(|v| if v.is_finite() { v.abs() } else { 0.0 });
                     // Match Placement::visible's rounded integer clip partition (and reject
                     // non-finite/empty rects or clips) so Presenter never samples across a
                     // fractional clip edge or draws stale texels from a degenerate rect.
@@ -1405,7 +1532,9 @@ mod imp {
                 [mode as f32, x, y, scale]
             } else { [0.; 4] };
             let lens_changed = eng.presenter.set_lens(lens, sites.iter().map(|site| site.scene.photo_regions(site.rect)));
+            let prep_errors = eng.gpu.device.error_gen();
             eng.presenter.prepare(&eng.gpu.device, &eng.gpu.queue, view, &rects, (w, h), origin, !f.srgb_blend());
+            let mut present_error = eng.gpu.device.error_gen() != prep_errors;
             let index: HashMap<u32, usize> = sites.iter().enumerate().map(|(n, s)| (s.index, n)).collect();
             let extra = overlays.prepare(f);
             let clear = f.rt.clear_color();
@@ -1413,18 +1542,68 @@ mod imp {
             if !lens_changed && !rendered && shift.is_none() && extra.is_none_or(|e| !e.fresh) {
                 f.effects_unchanged();
             }
-            let device = &eng.gpu.device;
-            let presenter = &mut eng.presenter;
-            self.drew = true;
-            f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-                if let Some(&n) = index.get(&site.index) {
-                    if !site.in_layer {
-                        presenter.draw(device, pass, site.format, n);
+            {
+                let Engine { gpu, presenter, target, .. } = eng;
+                let view = &target.as_ref().unwrap().1;
+                let device = &gpu.device;
+                let queue = &gpu.queue;
+                self.drew = true;
+                f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
+                    if let Some(&n) = index.get(&site.index) {
+                        if present_error {
+                            return;
+                        }
+                        let errors = device.error_gen();
+                        if site.in_layer {
+                            let (quad, clip) = rects[n];
+                            if quad[2] > quad[0] && quad[3] > quad[1] {
+                                let (ox, oy) = (site.origin[0], site.origin[1]);
+                                let layer_rect = [quad[0] - ox, quad[1] - oy, quad[2] - ox, quad[3] - oy];
+                                let layer_clip = Clip {
+                                    rect: [clip.rect[0] - ox, clip.rect[1] - oy, clip.rect[2] - ox, clip.rect[3] - oy],
+                                    radii: clip.radii,
+                                };
+                                presenter.draw_isolated(
+                                    device,
+                                    pass,
+                                    view,
+                                    site.format,
+                                    layer_rect,
+                                    layer_clip,
+                                    (site.size[0].max(1), site.size[1].max(1)),
+                                    [origin[0] + ox, origin[1] + oy],
+                                    [ox, oy],
+                                    !site.srgb_blend,
+                                    n,
+                                );
+                            }
+                        } else {
+                            presenter.draw(device, pass, site.format, n);
+                        }
+                        if device.error_gen() != errors {
+                            present_error = true;
+                        }
+                        return;
                     }
-                    return;
+                    overlays.draw(device, queue, pass, site);
+                });
+            }
+            if present_error {
+                let adapter = eng.gpu.adapter.clone();
+                tracing::warn!("GPU page presenter failed on {adapter}; drawing pages with the CPU");
+                if trace {
+                    eprintln!("trace: {:>7.1} ms gpu: presenter error on {adapter}; CPU tiles", trace_ms());
                 }
-                overlays.draw(device, &eng.gpu.queue, pass, site);
-            });
+                FAILED.store(true, Ordering::Relaxed);
+                self.eng = None;
+                self.settle = false;
+                self.drew = false;
+                if let Some(s) = host.scenes(&f.rt.state) {
+                    s.set_ready(CPU_FOR_NOW);
+                } else if let Some(w) = host.waker(&f.rt.state) {
+                    w();
+                }
+            }
         }
 
         pub fn drew(&self) -> bool {
@@ -1617,6 +1796,103 @@ mod imp {
             let hidden_then = vec![entry(k0, [600.0, 200.0, 300.0, 400.0], left_clip)];
             let visible_now = vec![entry(k0, [580.0, 200.0, 300.0, 400.0], left_clip)];
             assert_eq!(moved_only(&hidden_then, &visible_now, target), None);
+        }
+
+        #[test]
+        fn pipeline_cache_rejects_mismatched_adapter_id() {
+            use super::{load_cache_for, save_cache_for};
+            let d = dir("adapter");
+            std::fs::create_dir_all(&d).unwrap();
+            let file = d.join("gpu-pipelines.bin");
+            save_cache_for(&file, "Intel Iris Xe Dx12 31.0.101.5333", b"cached-pso");
+            assert_eq!(load_cache_for(&file, "Intel Iris Xe Dx12 31.0.101.5333").as_deref(), Some(b"cached-pso".as_slice()));
+            assert_eq!(load_cache_for(&file, "Intel Iris Xe Dx12 32.0.101.6000"), None, "driver update must invalidate cache");
+            assert_eq!(load_cache_for(&file, "NVIDIA RTX 5090 Vulkan"), None, "different adapter must invalidate cache");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn scene_lifecycle_respects_cpu_only_and_scale() {
+            use super::{Document, PageTheme, SceneKey, Scenes, scene_scale};
+            use std::sync::{Arc, mpsc};
+            use std::time::Duration;
+
+            let content = "0 0 0 rg 10 10 80 80 re f\n";
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>".to_string(),
+                format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+            ];
+            let mut bytes = String::from("%PDF-1.4\n");
+            let mut offsets = Vec::new();
+            for (i, object) in objects.iter().enumerate() {
+                offsets.push(bytes.len());
+                bytes.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+            }
+            let xref = bytes.len();
+            bytes.push_str("xref\n0 5\n0000000000 65535 f \n");
+            for offset in offsets {
+                bytes.push_str(&format!("{offset:010} 00000 n \n"));
+            }
+            bytes.push_str(&format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
+            let doc = Document::from_bytes(bytes.into_bytes(), None).unwrap();
+
+            let scenes = Scenes::new_with_headless(false, true).expect("GPU scenes enabled");
+            let (tx, rx) = mpsc::channel();
+            scenes.set_waker(Arc::new(move || { let _ = tx.send(()); }));
+
+            // Build scene at scale 1.0 and verify has_all checks expected scale.
+            scenes.want(&doc, [0], 1.0);
+            loop {
+                if scenes.has_themed(doc.id(), 0, PageTheme::Original) {
+                    break;
+                }
+                rx.recv_timeout(Duration::from_secs(5)).expect("scene worker");
+            }
+            assert!(scenes.has_all(doc.id(), 0..1, PageTheme::Original, Some(scene_scale(1.0))));
+            assert!(!scenes.has_all(doc.id(), 0..1, PageTheme::Original, Some(scene_scale(2.0))), "has_all must require matching scale");
+            assert_eq!(scenes.current_themed(&doc, 0, PageTheme::Original), Some(true));
+
+            // Simulate cpu_only flag on an entry that still has a stale scene: get/has must ignore it.
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                let e = st.map.get_mut(&SceneKey { doc: doc.id(), page: 0, theme: PageTheme::Original }).unwrap();
+                e.cpu_only = true;
+            }
+            assert!(!scenes.has_themed(doc.id(), 0, PageTheme::Original), "cpu_only entry must never report has_themed");
+            assert!(scenes.get_themed_with_id(doc.id(), 0, PageTheme::Original).is_none(), "cpu_only entry must not return stale scene");
+            assert!(!scenes.draws_themed(doc.id(), 0, PageTheme::Original));
+            assert_eq!(scenes.current_themed(&doc, 0, PageTheme::Original), None);
+
+            // Simulate a stale entry and verify has_all rejects it until rebuilt.
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                let e = st.map.get_mut(&SceneKey { doc: doc.id(), page: 0, theme: PageTheme::Original }).unwrap();
+                e.cpu_only = false;
+                e.stale = true;
+            }
+            assert!(!scenes.has_all(doc.id(), 0..1, PageTheme::Original, Some(scene_scale(1.0))), "stale entry must not satisfy has_all");
+
+            // Scale reversal while S1 is still in `building`: want(S1) must update `e.wanted` back
+            // to S1 so the in-flight S1 worker is not discarded when it finishes.
+            let key = SceneKey { doc: doc.id(), page: 0, theme: PageTheme::Original };
+            let s1 = scene_scale(1.0);
+            let s2 = scene_scale(2.0);
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                st.building.insert((key, s1.to_bits()));
+                let e = st.map.get_mut(&key).unwrap();
+                e.wanted = s2;
+                e.stale = false;
+            }
+            scenes.want(&doc, [0], 1.0);
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                let e = st.map.get(&key).unwrap();
+                assert_eq!(e.wanted, s1, "scale reversal back to in-flight S1 must update e.wanted");
+                st.building.remove(&(key, s1.to_bits()));
+            }
         }
     }
 }
