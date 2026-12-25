@@ -171,6 +171,7 @@ impl Worker {
                     mask,
                     fill_rule,
                     aliasing_threshold,
+                    non_isolated,
                 } => {
                     let (clip, clip_bbox) = if let Some((path_range, transform)) = clip_path {
                         let start = self.strip_storage.strips.len() as u32;
@@ -205,6 +206,7 @@ impl Worker {
                         blend_mode,
                         mask,
                         opacity,
+                        non_isolated,
                     };
 
                     render_task

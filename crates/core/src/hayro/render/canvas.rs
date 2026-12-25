@@ -29,6 +29,11 @@ pub(crate) trait Canvas {
     fn push_clip_rect(&mut self, r: &Rect);
     fn pop_clip(&mut self);
     fn push_layer(&mut self, clip: Option<&BezPath>, blend: Option<BlendMode>, opacity: Option<f32>, mask: Option<Mask>, filter: Option<Filter>);
+    /// Push a non-isolated Normal-blend layer seeded with the current backdrop (ISO 32000-1 §11.4.3–11.4.4).
+    fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
+        self.unsupported("non-isolated transparency group");
+        self.push_layer(None, Some(BlendMode::default()), opacity, mask, None);
+    }
     fn pop_layer(&mut self);
     fn set_mask(&mut self, m: Mask);
     fn reset_mask(&mut self);
@@ -108,6 +113,9 @@ impl Canvas for RenderContext {
     fn push_layer(&mut self, clip: Option<&BezPath>, blend: Option<BlendMode>, opacity: Option<f32>, mask: Option<Mask>, filter: Option<Filter>) {
         RenderContext::push_layer(self, clip, blend, opacity, mask, filter)
     }
+    fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
+        RenderContext::push_backdrop_layer(self, opacity, mask)
+    }
     fn pop_layer(&mut self) { RenderContext::pop_layer(self) }
     fn set_mask(&mut self, m: Mask) { RenderContext::set_mask(self, m) }
     fn reset_mask(&mut self) { RenderContext::reset_mask(self) }
@@ -177,6 +185,10 @@ impl Canvas for Tracked<'_> {
     fn push_layer(&mut self, clip: Option<&BezPath>, blend: Option<BlendMode>, opacity: Option<f32>, mask: Option<Mask>, filter: Option<Filter>) {
         self.open.push(true);
         self.ctx.push_layer(clip, blend, opacity, mask, filter)
+    }
+    fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
+        self.open.push(true);
+        self.ctx.push_backdrop_layer(opacity, mask)
     }
     fn pop_layer(&mut self) { self.open.pop(); self.ctx.pop_layer() }
     fn set_mask(&mut self, m: Mask) { self.ctx.set_mask(m) }

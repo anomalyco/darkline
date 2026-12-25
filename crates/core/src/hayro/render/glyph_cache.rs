@@ -113,10 +113,28 @@ pub(crate) fn place(
     limit: usize,
 ) -> Option<Option<(Arc<CachedGlyph>, i32, i32)>> {
     let [a, b, c, d, e, f] = transform.as_coeffs();
-    let steps = (e * SUBPIXEL_STEPS).round() as i64;
-    let x = steps.div_euclid(SUBPIXEL_STEPS as i64) as i32;
-    let subpixel = steps.rem_euclid(SUBPIXEL_STEPS as i64) as u8;
-    let y = f.round() as i32;
+    // Unhinted display-size glyphs are not grid-fitted; fill their exact vector
+    // outline rather than quantizing their position to a subpixel bin. Keep small
+    // unhinted glyphs (including rotated ones) cached so dense rotated text runs
+    // reuse bitmaps and blank-phase stamps instead of re-flattening every glyph.
+    if !hinted && a.hypot(b).max(c.hypot(d)) * 1000.0 > super::glyph::MAX_HINTING_PPEM {
+        return None;
+    }
+    let steps_x = (e * SUBPIXEL_STEPS).round() as i64;
+    let x = steps_x.div_euclid(SUBPIXEL_STEPS as i64) as i32;
+    let sx = steps_x.rem_euclid(SUBPIXEL_STEPS as i64) as u8;
+    // Hinted glyphs align horizontal stems to integer pixel rows; unhinted small
+    // upright glyphs keep fractional vertical phase to avoid up to 0.5 px jitter.
+    let (y, sy) = if hinted {
+        (f.round() as i32, 0)
+    } else {
+        let steps_y = (f * SUBPIXEL_STEPS).round() as i64;
+        (
+            steps_y.div_euclid(SUBPIXEL_STEPS as i64) as i32,
+            steps_y.rem_euclid(SUBPIXEL_STEPS as i64) as u8,
+        )
+    };
+    let subpixel = (sx << 4) | sy;
     let key = GlyphKey {
         glyph,
         hinted,
@@ -127,8 +145,9 @@ pub(crate) fn place(
     let cached = match cache.map.get(&key) {
         Some(cached) => cached.clone(),
         None => {
-            let offset = f64::from(subpixel) / SUBPIXEL_STEPS;
-            let rasterized = rasterize(outline, Affine::new([a, b, c, d, offset, 0.0]))?.map(Arc::new);
+            let offset_x = f64::from(sx) / SUBPIXEL_STEPS;
+            let offset_y = f64::from(sy) / SUBPIXEL_STEPS;
+            let rasterized = rasterize(outline, Affine::new([a, b, c, d, offset_x, offset_y]))?.map(Arc::new);
             if cache.bytes > limit {
                 *cache = GlyphCache::default();
             }

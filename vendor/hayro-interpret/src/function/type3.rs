@@ -1,4 +1,4 @@
-use crate::function::{Function, Interval, interpolate, read_intervals};
+use crate::function::{Function, Interval, interpolate_f64, read_intervals};
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Object;
@@ -8,7 +8,7 @@ use hayro_syntax::object::dict::keys::{BOUNDS, ENCODE, FUNCTIONS};
 #[derive(Debug)]
 pub(crate) struct Type3 {
     functions: Vec<Function>,
-    bounds: Vec<f32>,
+    bounds: Vec<f64>,
     encode: Vec<Interval>,
 }
 
@@ -32,7 +32,7 @@ impl Type3 {
 
         let inner_bounds = dict
             .get::<Array<'_>>(BOUNDS)
-            .map(|a| a.iter::<f32>().collect::<Vec<_>>())
+            .map(|a| a.iter::<f64>().collect::<Vec<_>>())
             .unwrap_or_default();
         let encode = read_intervals(dict, ENCODE)?;
 
@@ -56,17 +56,17 @@ impl Type3 {
     }
 
     /// Evaluate the function with the given input.
-    pub(crate) fn eval(&self, input: f32, output: &mut [f32]) -> Option<()> {
+    pub(crate) fn eval(&self, input: f64, output: &mut [f64]) -> Option<()> {
         let index = self.find_interval(input);
         let interval = Interval {
             min: self.bounds[index],
             max: self.bounds[index + 1],
         };
 
-        self.functions[index].eval(&[interval.map(input, self.encode[index])], output)
+        self.functions[index].eval_f64(&[interval.map(input, self.encode[index])], output)
     }
 
-    fn find_interval(&self, x: f32) -> usize {
+    fn find_interval(&self, x: f64) -> usize {
         let inner = &self.bounds[1..self.bounds.len() - 1];
 
         if inner.first() == Some(&self.bounds[0]) && x == self.bounds[0] {
@@ -76,7 +76,7 @@ impl Type3 {
         inner.partition_point(|bound| *bound <= x)
     }
 
-    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
+    pub(crate) fn stitching_bounds(&self) -> Vec<f64> {
         let mut stitching_bounds = self.bounds[1..self.bounds.len() - 1].to_vec();
 
         for (index, function) in self.functions.iter().enumerate() {
@@ -86,12 +86,12 @@ impl Type3 {
                 max: encode_max,
             } = self.encode[index];
 
-            if (encode_max - encode_min).abs() <= f32::EPSILON {
+            if (encode_max - encode_min).abs() <= f64::EPSILON {
                 continue;
             }
 
-            for child_bound in function.stitching_bounds() {
-                let bound = interpolate(
+            for child_bound in function.stitching_bounds_f64() {
+                let bound = interpolate_f64(
                     child_bound,
                     encode_min,
                     encode_max,
@@ -106,8 +106,8 @@ impl Type3 {
             }
         }
 
-        stitching_bounds.sort_by(f32::total_cmp);
-        stitching_bounds.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
+        stitching_bounds.sort_by(f64::total_cmp);
+        stitching_bounds.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON);
 
         stitching_bounds
     }

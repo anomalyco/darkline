@@ -478,17 +478,20 @@ impl ColorSpace {
     pub fn to_rgba(&self, c: &[f32], opacity: f32) -> AlphaColor {
         let alpha = f32_to_u8(opacity);
 
+        let clamp01 = |v: f32| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        let alpha_f = clamp01(opacity);
+
         match self.0.as_ref() {
             ColorSpaceType::DeviceGray(_) => {
-                let gray = c.first().copied().map(f32_to_u8).unwrap_or(0);
-                AlphaColor::from_rgba8(gray, gray, gray, alpha)
+                let gray = c.first().copied().map(clamp01).unwrap_or(0.0);
+                AlphaColor::new([gray, gray, gray, alpha_f])
             }
-            ColorSpaceType::DeviceRgb(_) => AlphaColor::from_rgba8(
-                c.first().copied().map(f32_to_u8).unwrap_or(0),
-                c.get(1).copied().map(f32_to_u8).unwrap_or(0),
-                c.get(2).copied().map(f32_to_u8).unwrap_or(0),
-                alpha,
-            ),
+            ColorSpaceType::DeviceRgb(_) => AlphaColor::new([
+                c.first().copied().map(clamp01).unwrap_or(0.0),
+                c.get(1).copied().map(clamp01).unwrap_or(0.0),
+                c.get(2).copied().map(clamp01).unwrap_or(0.0),
+                alpha_f,
+            ]),
             ColorSpaceType::DeviceCmyk(device_cmyk) if c.len() == 4 => {
                 let input = [
                     f32_to_u8(c[0]),

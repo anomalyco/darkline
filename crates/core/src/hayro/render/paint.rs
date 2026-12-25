@@ -40,6 +40,9 @@ impl Renderer<'_> {
     }
 
     fn sampled_texture(&self, encoded: &EncodedShadingPattern, bbox: Rect) -> (Pixmap, Affine) {
+        // Align to integer device pixels so shading samples land on exact pixel
+        // centers and avoid bilinear resampling blur on fractional-origin bounds.
+        let bbox = if bbox.is_zero_area() { bbox } else { bbox.expand() };
         let (width, height) = texture_dimensions(bbox, 1.0);
         let len = width as usize * height as usize;
         let function = matches!(encoded.shading_type, EncodedShadingType::FunctionBased(_));
@@ -177,7 +180,9 @@ impl Renderer<'_> {
 
                 match *p {
                     Pattern::Shading(s) => {
-                        const NATIVE_GRADIENT_TOLERANCE: f32 = 0.01;
+                        // Keep piecewise-linear stop approximation of non-linear axial/radial
+                        // shading functions within ~0.25/255 (below half an 8-bit LSB).
+                        const NATIVE_GRADIENT_TOLERANCE: f32 = 0.001;
 
                         clip_path = s.shading.clip_path.clone();
                         if let Some((pixmap, transform)) = mesh_texture(&s, bbox, self.theme, self.shading_workers(), &self.global.guard) {

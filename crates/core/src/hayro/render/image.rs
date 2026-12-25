@@ -1024,13 +1024,15 @@ trait Div255Ext {
 impl<S: Simd> Div255Ext for u16x16<S> {
     #[inline(always)]
     fn div_255(self) -> Self {
-        (self + Self::splat(self.simd, 255)) >> 8
+        let t = self + Self::splat(self.simd, 128);
+        (t + (t >> 8)) >> 8
     }
 }
 
 #[inline(always)]
 const fn div_255(value: u16) -> u16 {
-    (value + 255) >> 8
+    let t = value + 128;
+    (t + (t >> 8)) >> 8
 }
 
 /// Stencils of at most this many pixels painted with a pattern are filled as paths.

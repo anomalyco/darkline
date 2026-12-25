@@ -376,9 +376,9 @@ fn accumulate_pair_area(a: &mut [u32], b: &mut [u32], src: &[u8], w0: u32, w1: u
 }
 
 #[inline(always)]
-fn finish_channel(full: u32, edge: u64, scale_fixed: u64, max: u32) -> u8 {
+fn finish_channel(full: u32, edge: u64, scale: f64, max: u32) -> u8 {
     let total = (u64::from(full) << 16) + edge;
-    let value = ((total * scale_fixed + (1u64 << 39)) >> 40) as u32;
+    let value = (total as f64 * scale + 0.5) as u32;
     value.min(max) as u8
 }
 
@@ -386,7 +386,7 @@ fn finish_channel(full: u32, edge: u64, scale_fixed: u64, max: u32) -> u8 {
 fn horizontal_area<const N: usize>(
     row: &[u32],
     x: &AreaAxis,
-    scale_fixed: u64,
+    scale_fixed: f64,
     cov_y: u32,
     dst: &mut [u8],
 ) {
@@ -500,7 +500,9 @@ fn streamed_axis_aligned(
         return None;
     }
 
-    let a_fixed = (a.abs() * f64::from(AREA_COVERAGE)).round() as u64;
+    // Keep the horizontal area scale in f64 (divided by 2^24 for the 16-bit x-weight
+    // and 8-bit y-sum fractional precision) so strong reductions have no 16-bit bias.
+    let a_fixed = a.abs() / f64::from(1u32 << 24);
     let y_factor =
         (d.abs() * 256.0 / f64::from(AREA_Y_FULL) * 4_294_967_296.0).round() as u64;
 
@@ -658,7 +660,7 @@ fn streamed_rotated(
         return None;
     }
 
-    let b_fixed = (b.abs() * f64::from(AREA_COVERAGE)).round() as u64;
+    let b_fixed = b.abs() / f64::from(1u32 << 8);
     let mut accum: Option<Vec<u32>> = None;
     let mut channels = 0usize;
     let mut row_integral: Vec<u32> = Vec::new();
@@ -752,7 +754,7 @@ fn streamed_rotated(
 }
 
 #[inline(always)]
-fn horizontal_rotated(out: &mut [u32], src: &[u8], y: &AreaAxis, scale_fixed: u64, channels: usize) {
+fn horizontal_rotated(out: &mut [u32], src: &[u8], y: &AreaAxis, scale_fixed: f64, channels: usize) {
     if channels == 3 {
         horizontal_rotated_impl::<3>(out, src, y, scale_fixed);
     } else {
@@ -761,7 +763,7 @@ fn horizontal_rotated(out: &mut [u32], src: &[u8], y: &AreaAxis, scale_fixed: u6
 }
 
 #[inline(always)]
-fn horizontal_rotated_impl<const N: usize>(out: &mut [u32], src: &[u8], y: &AreaAxis, scale_fixed: u64) {
+fn horizontal_rotated_impl<const N: usize>(out: &mut [u32], src: &[u8], y: &AreaAxis, scale_fixed: f64) {
     const MAX_FIXED: u32 = 255 << 8;
     for t in 0..y.starts.len() {
         let start = y.starts[t];
@@ -783,7 +785,7 @@ fn horizontal_rotated_impl<const N: usize>(out: &mut [u32], src: &[u8], y: &Area
         }
         for ((&f, &e), slot) in full.iter().zip(&edge).zip(&mut out[t * N..t * N + N]) {
             let total = (u64::from(f) << 16) + e;
-            let value = ((total * scale_fixed + (1u64 << 23)) >> 24) as u32;
+            let value = (total as f64 * scale_fixed + 0.5) as u32;
             *slot = value.min(MAX_FIXED);
         }
     }

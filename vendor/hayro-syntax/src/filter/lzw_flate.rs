@@ -528,6 +528,7 @@ pub(crate) mod flate {
                 }
             }
 
+            #[inline(never)]
             fn expand(
                 &mut self,
                 source: &PdfData,
@@ -537,11 +538,18 @@ pub(crate) mod flate {
             ) -> Option<Piece> {
                 let n = (range.len() - offset).min(self.step + LOOK);
                 let start = range.start + offset;
-                source
-                    .reader(start..start + n)
-                    .read_exact(&mut self.input[..n])
-                    .ok()?;
-                let bytes = &self.input[..n + 16];
+                // Borrow directly from the mapped/in-memory PDF when 16 lookahead bytes
+                // follow; copy into the padded scratch buffer only at the tail of the file.
+                let padded_end = start.checked_add(n).and_then(|e| e.checked_add(16));
+                let bytes = if let Some(slice) = padded_end.and_then(|end| source.borrowed(start..end)) {
+                    slice
+                } else {
+                    source
+                        .reader(start..start + n)
+                        .read_exact(&mut self.input[..n])
+                        .ok()?;
+                    &self.input[..n + 16]
+                };
                 let safe_bits = bytes.len().saturating_sub(16) * 8;
                 let first = if offset == 0 {
                     16
@@ -1063,13 +1071,27 @@ pub(crate) mod flate {
             }
         }
 
+        #[inline(never)]
         fn resolve(out: &mut [u8], symbols: &[u16], history: &[u8]) {
             let map: &[u8; 65536] = history.try_into().unwrap();
-            for (d, &v) in out.iter_mut().zip(symbols) {
+            let mut dc = out.chunks_exact_mut(8);
+            let mut sc = symbols.chunks_exact(8);
+            for (d, s) in (&mut dc).zip(&mut sc) {
+                d[0] = map[usize::from(s[0])];
+                d[1] = map[usize::from(s[1])];
+                d[2] = map[usize::from(s[2])];
+                d[3] = map[usize::from(s[3])];
+                d[4] = map[usize::from(s[4])];
+                d[5] = map[usize::from(s[5])];
+                d[6] = map[usize::from(s[6])];
+                d[7] = map[usize::from(s[7])];
+            }
+            for (d, &v) in dc.into_remainder().iter_mut().zip(sc.remainder()) {
                 *d = map[usize::from(v)];
             }
         }
 
+        #[inline(never)]
         fn resolve_extend(out: &mut Vec<u8>, symbols: &[u16], history: &[u8]) {
             let map: &[u8; 65536] = history.try_into().unwrap();
             let len = symbols.len();
@@ -1077,13 +1099,19 @@ pub(crate) mod flate {
             let old = out.len();
             let dst = &mut out.spare_capacity_mut()[..len];
             let mut i = 0;
-            let n4 = len & !3;
-            while i < n4 {
-                dst[i].write(map[usize::from(symbols[i])]);
-                dst[i + 1].write(map[usize::from(symbols[i + 1])]);
-                dst[i + 2].write(map[usize::from(symbols[i + 2])]);
-                dst[i + 3].write(map[usize::from(symbols[i + 3])]);
-                i += 4;
+            let n8 = len & !7;
+            while i < n8 {
+                let s = &symbols[i..i + 8];
+                let d = &mut dst[i..i + 8];
+                d[0].write(map[usize::from(s[0])]);
+                d[1].write(map[usize::from(s[1])]);
+                d[2].write(map[usize::from(s[2])]);
+                d[3].write(map[usize::from(s[3])]);
+                d[4].write(map[usize::from(s[4])]);
+                d[5].write(map[usize::from(s[5])]);
+                d[6].write(map[usize::from(s[6])]);
+                d[7].write(map[usize::from(s[7])]);
+                i += 8;
             }
             while i < len {
                 dst[i].write(map[usize::from(symbols[i])]);
@@ -1164,7 +1192,7 @@ pub(crate) mod flate {
                     .take()
                     .map(|(small, bytes)| (std::mem::replace(&mut scratch.symbols, small), bytes));
                 let baseline = WINDOW + scratch.capacity + 258;
-                if scratch.symbols.len() > WINDOW + 1024 * 1024 + 258 {
+                if scratch.symbols.len() > WINDOW + MAX + 258 {
                     scratch.symbols.truncate(baseline);
                     scratch.symbols.shrink_to_fit();
                 }
@@ -1238,7 +1266,7 @@ pub(crate) mod flate {
                 // piece. Start small and grow only a rare piece that needs
                 // more, then shrink the scratch back after resolving it.
                 let (workers, step, capacity, overflow) = if content {
-                    (5, STEP / 2, 512 * 1024, 0)
+                    (6, STEP, 1024 * 1024, 0)
                 } else {
                     (8, STEP, USUAL, 2)
                 };
@@ -1309,7 +1337,7 @@ pub(crate) mod flate {
                     );
                 }
                 let (inflight, initial) = if content {
-                    (threads + 3, 320 * 1024)
+                    (threads + 6, 640 * 1024)
                 } else {
                     (threads + 2, capacity)
                 };
@@ -1365,9 +1393,9 @@ pub(crate) mod flate {
                     } else {
                         data
                     };
-                    if self.content && buf.capacity() > 1024 * 1024 {
+                    if self.content && buf.capacity() > MAX {
                         buf.clear();
-                        buf.shrink_to(512 * 1024);
+                        buf.shrink_to(1024 * 1024);
                     }
                     self.schedule(buf, piece.checkpoints)?;
                 }

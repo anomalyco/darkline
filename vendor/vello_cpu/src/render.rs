@@ -508,6 +508,25 @@ impl RenderContext {
         mask: Option<Mask>,
         filter: Option<Filter>,
     ) {
+        self.push_layer_inner(clip_path, blend_mode, opacity, mask, filter, false);
+    }
+
+    /// Push a non-isolated layer initialized from a copy of the current backdrop
+    /// and composited back with Normal blending as `(1 - t) * B + t * L`, where
+    /// `t = opacity * mask` (ISO 32000-1 §11.4.3–11.4.4).
+    pub fn push_backdrop_layer(&mut self, opacity: Option<f32>, mask: Option<Mask>) {
+        self.push_layer_inner(None, Some(BlendMode::default()), opacity, mask, None, true);
+    }
+
+    fn push_layer_inner(
+        &mut self,
+        clip_path: Option<&BezPath>,
+        blend_mode: Option<BlendMode>,
+        opacity: Option<f32>,
+        mask: Option<Mask>,
+        filter: Option<Filter>,
+        non_isolated: bool,
+    ) {
         let mask = mask.and_then(|m| {
             if m.width() != self.width || m.height() != self.height {
                 None
@@ -544,6 +563,7 @@ impl RenderContext {
             self.aliasing_threshold,
             mask,
             filter_data,
+            non_isolated,
         );
     }
 

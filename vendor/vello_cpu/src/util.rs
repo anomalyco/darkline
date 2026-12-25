@@ -23,18 +23,17 @@ pub(crate) mod scalar {
     ///    normal division by 255, but is much faster (see <https://github.com/linebender/vello/issues/904>)
     ///    and therefore preferable for the high-performance pipeline.
     ///
-    /// Four properties worth mentioning:
-    /// - This actually calculates the ceiling of `val / 256`.
-    /// - Within the allowed range for `val`, rounding errors do not appear for values divisible by 255, i.e. any call `div_255(val * 255)` will always yield `val`.
-    /// - If there is a discrepancy, this division will always yield a value 1 higher than the original.
-    /// - This holds for values of `val` up to and including `65279`. You should not call this function with higher values.
+    /// Exact round-to-nearest division by 255 for all `val` in `0..=65152`
+    /// without `u16` overflow (`65152 + 128 + 255 == 65535`), matching
+    /// `vello_common::util::Div255Ext`.
     #[inline(always)]
     pub(crate) const fn div_255(val: u16) -> u16 {
         debug_assert!(
-            val < 65280,
-            "the properties of `div_255` do not hold for values of `65280` or greater"
+            val <= 65152,
+            "the properties of `div_255` do not hold for values greater than `65152`"
         );
-        (val + 255) >> 8
+        let t = val + 128;
+        (t + (t >> 8)) >> 8
     }
 
     #[cfg(test)]
@@ -43,7 +42,7 @@ pub(crate) mod scalar {
 
         #[test]
         fn div_255_properties() {
-            for i in 0_u16..256 * 255 {
+            for i in 0_u16..=255 * 255 {
                 let expected = i / 255;
                 let actual = div_255(i);
 

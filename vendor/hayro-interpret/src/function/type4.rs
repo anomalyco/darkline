@@ -37,8 +37,8 @@ impl Type4 {
 
     pub(super) fn eval_span(
         &self,
-        input: &[f32],
-        output: &mut [f32],
+        input: &[f64],
+        output: &mut [f64],
         domain: &[super::Interval],
         range: &[super::Interval],
     ) -> Option<()> {
@@ -60,19 +60,19 @@ impl Type4 {
     }
 
     /// Evaluate the function with the given input.
-    pub(crate) fn eval(&self, input: &[f32], output: &mut [f32]) -> Option<()> {
+    pub(crate) fn eval(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
         let stack = self.run(input)?;
         let items = stack.items();
         let values = &items[items.len().checked_sub(output.len())?..];
 
         for (output, value) in output.iter_mut().zip(values) {
-            *output = value.as_f32();
+            *output = value.as_f64();
         }
 
         Some(())
     }
 
-    fn run(&self, input: &[f32]) -> Option<InterpreterStack> {
+    fn run(&self, input: &[f64]) -> Option<InterpreterStack> {
         let mut stack = InterpreterStack::new();
 
         for input in input {
@@ -87,7 +87,7 @@ impl Type4 {
 
 #[derive(Clone, Copy)]
 enum Argument {
-    Float(f32),
+    Float(f64),
     Bool(bool),
 }
 
@@ -105,7 +105,7 @@ impl Argument {
         }
     }
 
-    fn as_f32(&self) -> f32 {
+    fn as_f64(&self) -> f64 {
         match self {
             Self::Float(f) => *f,
             Self::Bool(b) => {
@@ -203,7 +203,7 @@ type ParseStack = ArgumentsStack<Vec<PostScriptOp>, 2>;
 fn shuffle<T: Copy + Default>(
     op: &PostScriptOp,
     stack: &mut ArgumentsStack<T, STACK_SIZE>,
-    value: impl Fn(T) -> Option<f32>,
+    value: impl Fn(T) -> Option<f64>,
 ) -> Option<()> {
     match op {
         PostScriptOp::Copy => {
@@ -229,11 +229,12 @@ fn shuffle<T: Copy + Default>(
             stack.pop()?;
         }
         PostScriptOp::Roll => {
-            let j = value(stack.pop()?)? as i32;
+            let j = value(stack.pop()?)? as i64;
             let n = value(stack.pop()?)? as u32 as usize;
             let start = stack.len().checked_sub(n)?;
             if n != 0 {
-                stack.items_mut()[start..].rotate_right(j.rem_euclid(n as i32) as usize);
+                let shift = j.rem_euclid(n as i64) as usize;
+                stack.items_mut()[start..].rotate_right(shift);
             }
         }
         _ => return None,
@@ -244,14 +245,14 @@ fn shuffle<T: Copy + Default>(
 fn eval_inner(procedure: &[PostScriptOp], stack: &mut InterpreterStack) -> Option<()> {
     for op in procedure {
         let result = match op {
-            PostScriptOp::Number(n) => Argument::Float(n.as_f64() as f32),
+            PostScriptOp::Number(n) => Argument::Float(n.as_f64()),
             PostScriptOp::True => Argument::Bool(true),
             PostScriptOp::False => Argument::Bool(false),
             PostScriptOp::Math(op) => {
                 let b = stack.pop()?;
                 let a = if op.unary() { b } else { stack.pop()? };
                 let op = op.typed(matches!(a, Argument::Bool(_)) || matches!(b, Argument::Bool(_)));
-                let [value] = op.apply(&[a.as_f32()], &[b.as_f32()])?;
+                let [value] = op.apply(&[a.as_f64()], &[b.as_f64()])?;
                 if op.boolean() {
                     Argument::Bool(value != 0.0)
                 } else {
@@ -268,7 +269,7 @@ fn eval_inner(procedure: &[PostScriptOp], stack: &mut InterpreterStack) -> Optio
                 continue;
             }
             _ => {
-                shuffle(op, stack, |v| Some(v.as_f32()))?;
+                shuffle(op, stack, |v| Some(v.as_f64()))?;
                 continue;
             }
         };
@@ -362,7 +363,7 @@ impl Math {
 
     // Dispatch once for all lanes. The interpreter uses the same kernels with N = 1.
     #[inline]
-    fn apply<const N: usize>(self, a: &[f32; N], b: &[f32; N]) -> Option<[f32; N]> {
+    fn apply<const N: usize>(self, a: &[f64; N], b: &[f64; N]) -> Option<[f64; N]> {
         use Math::*;
         macro_rules! lanes {
             ($i:ident, $expr:expr) => {
@@ -387,7 +388,7 @@ impl Math {
                 // Zero and MIN / -1 must fail the evaluation, not panic.
                 let mut values = [0.0; N];
                 for i in 0..N {
-                    values[i] = (a[i] as i32).checked_div(b[i] as i32)? as f32;
+                    values[i] = (a[i] as i32).checked_div(b[i] as i32)? as f64;
                 }
                 values
             }
@@ -408,7 +409,7 @@ impl Math {
             Sin => lanes!(i, b[i].to_radians().sin()),
             Sqrt => lanes!(i, b[i].sqrt()),
             Sub => lanes!(i, a[i] - b[i]),
-            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f32),
+            And => lanes!(i, (a[i] as i32 & b[i] as i32) as f64),
             Bitshift => lanes!(i, {
                 let num = a[i] as i32 as u32;
                 let shift = b[i] as i32;
@@ -418,40 +419,26 @@ impl Math {
                     let n = shift.unsigned_abs();
                     if n >= 32 { 0 } else { num >> n }
                 };
-                (result as i32) as f32
+                (result as i32) as f64
             }),
-            Eq => lanes!(i, u8::from(a[i] == b[i]) as f32),
-            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f32),
-            Gt => lanes!(i, u8::from(a[i] > b[i]) as f32),
-            Le => lanes!(i, u8::from(a[i] <= b[i]) as f32),
-            Lt => lanes!(i, u8::from(a[i] < b[i]) as f32),
-            Ne => lanes!(i, u8::from(a[i] != b[i]) as f32),
-            Not => lanes!(i, (!(b[i] as i32)) as f32),
-            Or => lanes!(i, (a[i] as i32 | b[i] as i32) as f32),
-            Xor => lanes!(i, (a[i] as i32 ^ b[i] as i32) as f32),
-            BoolAnd => lanes!(i, u8::from(a[i] != 0.0 && b[i] != 0.0) as f32),
-            BoolNot => lanes!(i, u8::from(b[i] == 0.0) as f32),
-            BoolOr => lanes!(i, u8::from(a[i] != 0.0 || b[i] != 0.0) as f32),
-            BoolXor => lanes!(i, u8::from((a[i] != 0.0) ^ (b[i] != 0.0)) as f32),
+            Eq => lanes!(i, u8::from(a[i] == b[i]) as f64),
+            Ge => lanes!(i, u8::from(a[i] >= b[i]) as f64),
+            Gt => lanes!(i, u8::from(a[i] > b[i]) as f64),
+            Le => lanes!(i, u8::from(a[i] <= b[i]) as f64),
+            Lt => lanes!(i, u8::from(a[i] < b[i]) as f64),
+            Ne => lanes!(i, u8::from(a[i] != b[i]) as f64),
+            Not => lanes!(i, (!(b[i] as i32)) as f64),
+            Or => lanes!(i, (a[i] as i32 | b[i] as i32) as f64),
+            Xor => lanes!(i, (a[i] as i32 ^ b[i] as i32) as f64),
+            BoolAnd => lanes!(i, u8::from(a[i] != 0.0 && b[i] != 0.0) as f64),
+            BoolNot => lanes!(i, u8::from(b[i] == 0.0) as f64),
+            BoolOr => lanes!(i, u8::from(a[i] != 0.0 || b[i] != 0.0) as f64),
+            BoolXor => lanes!(i, u8::from((a[i] != 0.0) ^ (b[i] != 0.0)) as f64),
         })
     }
 }
 
-// For a quotient with at most 28 integer bits, division in f64 cannot
-// round across an integer: a nonintegral ratio of f32 mantissas near an
-// integer is at least 2^-24 away, and the rounding error is < 2^-25.
-// The truncated quotient times the divisor fits in 28 + 24 bits, so the
-// subtraction is exact too. This avoids a scalar library call per lane.
-fn remainder<const N: usize>(a: &[f32; N], b: &[f32; N]) -> [f32; N] {
-    if N > 1 {
-        let q: [f64; N] = array::from_fn(|i| f64::from(a[i]) / f64::from(b[i]));
-        if (0..N).all(|i| q[i].abs() < f64::from(1 << 28) && b[i].is_finite()) {
-            return array::from_fn(|i| {
-                let product = f64::from(q[i] as i32) * f64::from(b[i]);
-                ((f64::from(a[i]) - product) as f32).copysign(a[i])
-            });
-        }
-    }
+fn remainder<const N: usize>(a: &[f64; N], b: &[f64; N]) -> [f64; N] {
     array::from_fn(|i| a[i] % b[i])
 }
 
@@ -468,7 +455,7 @@ mod regions {
 
     type Reg = u16;
     const LANES: usize = 16;
-    type Values = [f32; LANES];
+    type Values = [f64; LANES];
 
     #[derive(Clone, Copy, Default)]
     struct Slot {
@@ -481,7 +468,7 @@ mod regions {
     #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
     enum Expr {
         Input(Reg),
-        Literal(u32),
+        Literal(u64),
         Apply(Math, Reg, Reg),
         Select(Reg, Reg, Reg),
     }
@@ -503,9 +490,9 @@ mod regions {
             Some(r)
         }
 
-        fn literal(&self, r: Reg) -> Option<f32> {
+        fn literal(&self, r: Reg) -> Option<f64> {
             match self.nodes[r as usize] {
-                Expr::Literal(bits) => Some(f32::from_bits(bits)),
+                Expr::Literal(bits) => Some(f64::from_bits(bits)),
                 _ => None,
             }
         }
@@ -555,7 +542,7 @@ mod regions {
                     }
                 }
                 Add if a == b => {
-                    let two = self.intern(Expr::Literal(2.0f32.to_bits()))?;
+                    let two = self.intern(Expr::Literal(2.0f64.to_bits()))?;
                     b = two;
                     op = Mul;
                 }
@@ -579,15 +566,15 @@ mod regions {
             for op in ops {
                 match op {
                     Op::Number(n) => stack.push(Slot {
-                        reg: self.intern(Expr::Literal((n.as_f64() as f32).to_bits()))?,
+                        reg: self.intern(Expr::Literal(n.as_f64().to_bits()))?,
                         boolean: false,
                     })?,
                     Op::True => stack.push(Slot {
-                        reg: self.intern(Expr::Literal(1.0f32.to_bits()))?,
+                        reg: self.intern(Expr::Literal(1.0f64.to_bits()))?,
                         boolean: true,
                     })?,
                     Op::False => stack.push(Slot {
-                        reg: self.intern(Expr::Literal(0.0f32.to_bits()))?,
+                        reg: self.intern(Expr::Literal(0.0f64.to_bits()))?,
                         boolean: true,
                     })?,
                     Op::Math(m) => {
@@ -738,7 +725,7 @@ mod regions {
                         let Expr::Literal(bits) = self.code[b as usize - self.inputs] else {
                             return false;
                         };
-                        let d = f32::from_bits(bits);
+                        let d = f64::from_bits(bits);
                         if !(d > 0.0 && d.fract() == 0.0) {
                             return false;
                         }
@@ -767,7 +754,7 @@ mod regions {
                 let r = |v: Reg| &regs[v as usize];
                 regs[self.inputs + i] = match *e {
                     Expr::Input(_) => unreachable!(),
-                    Expr::Literal(bits) => [f32::from_bits(bits); LANES],
+                    Expr::Literal(bits) => [f64::from_bits(bits); LANES],
                     Expr::Apply(m, a, b) => m.apply(r(a), r(b))?,
                     Expr::Select(c, a, b) => {
                         // Resolve all three registers first. A conditional
@@ -806,13 +793,13 @@ mod regions {
     impl Loop<'_> {
         fn run(
             &self,
-            data: &mut [f32],
+            data: &mut [f64],
             stride: usize,
             regs: &mut [Values],
             temp: &mut [Values],
         ) -> Option<()> {
             let n = self.blocks[0].inputs;
-            let mut saved = vec![[0.0f32; LANES]; n];
+            let mut saved = vec![[0.0f64; LANES]; n];
             let mut jobs = [usize::MAX; LANES];
             let mut end = [0u64; LANES];
             let mut checkpoint = [0u64; LANES];
@@ -820,7 +807,7 @@ mod regions {
             let mut next = 0;
             let mut live = 0;
             let mut step = 0;
-            let mut changed = [0u32; LANES];
+            let mut changed = [0u64; LANES];
             loop {
                 for i in 0..LANES {
                     if jobs[i] != usize::MAX {
@@ -830,21 +817,21 @@ mod regions {
                             // All intervening sums must be exact, not just
                             // the last. Monotone integers up to 2^24 are.
                             let final_value = |r: usize| {
-                                let base = saved[r][i] as f64;
-                                let now = regs[r][i] as f64;
+                                let base = saved[r][i];
+                                let now = regs[r][i];
                                 let last = now + (now - base) * cycles as f64;
                                 (base.is_sign_positive()
                                     && base.fract() == 0.0
                                     && last <= (1 << 24) as f64)
-                                    .then_some(last as f32)
+                                    .then_some(last)
                             };
                             if cycles != 0
                                 && self.counters.iter().all(|&r| final_value(r).is_some())
                             {
                                 for &r in self.counters {
-                                    let base = saved[r][i] as f64;
-                                    let now = regs[r][i] as f64;
-                                    regs[r][i] = (now + (now - base) * cycles as f64) as f32;
+                                    let base = saved[r][i];
+                                    let now = regs[r][i];
+                                    regs[r][i] = now + (now - base) * cycles as f64;
                                 }
                                 end[i] -= cycles * length;
                             }
@@ -936,19 +923,19 @@ mod regions {
         }
     }
 
-    fn is_negative_zero(x: f32) -> bool {
-        x.to_bits() == 0x8000_0000
+    fn is_negative_zero(x: f64) -> bool {
+        x.to_bits() == 0x8000_0000_0000_0000
     }
 
     fn const_u32(block: &Block, r: Reg) -> Option<u32> {
         let Expr::Literal(bits) = expr_at(block, r)? else {
             return None;
         };
-        let x = f32::from_bits(bits);
+        let x = f64::from_bits(bits);
         (x.is_finite()
             && x >= 0.0
             && x.fract() == 0.0
-            && x <= MAX_EXACT_INT as f32
+            && x <= MAX_EXACT_INT
             && !is_negative_zero(x))
         .then_some(x as u32)
     }
@@ -956,9 +943,9 @@ mod regions {
     fn expr_bounds(block: &Block, limits: &[Option<Bounds>], e: Expr) -> Option<Bounds> {
         match e {
             Expr::Literal(bits) => {
-                let x = f32::from_bits(bits);
+                let x = f64::from_bits(bits);
                 if x.is_finite() && x.fract() == 0.0 && !is_negative_zero(x) {
-                    Bounds::exact_integer(x as f64, x as f64)
+                    Bounds::exact_integer(x, x)
                 } else {
                     None
                 }
@@ -1062,11 +1049,11 @@ mod regions {
         match expr_at(block, r)? {
             Expr::Input(i) if i < 2 => Some(StepFactor::Slot(i as u8)),
             Expr::Literal(bits) => {
-                let x = f32::from_bits(bits);
+                let x = f64::from_bits(bits);
                 if x.is_finite()
                     && x >= 0.0
                     && x.fract() == 0.0
-                    && x <= MAX_EXACT_INT as f32
+                    && x <= MAX_EXACT_INT
                     && !is_negative_zero(x)
                 {
                     Some(StepFactor::Const(x as u32))
@@ -1107,10 +1094,10 @@ mod regions {
                     }
                 }
                 Expr::Literal(bits) => {
-                    let x = f32::from_bits(bits);
+                    let x = f64::from_bits(bits);
                     if x.is_finite()
                         && x.fract() == 0.0
-                        && x.abs() <= MAX_EXACT_INT as f32
+                        && x.abs() <= MAX_EXACT_INT
                         && !is_negative_zero(x)
                     {
                         add_bias += x as i64;
@@ -1149,11 +1136,11 @@ mod regions {
                     stack.push(b);
                 }
                 Expr::Literal(bits) => {
-                    let x = f32::from_bits(bits);
+                    let x = f64::from_bits(bits);
                     if x.is_finite()
                         && x >= 0.0
                         && x.fract() == 0.0
-                        && x <= MAX_EXACT_INT as f32
+                        && x <= MAX_EXACT_INT
                         && !is_negative_zero(x)
                     {
                         xor_bias ^= x as u32;
@@ -1392,13 +1379,13 @@ mod regions {
                 .iter()
                 .map(|d| {
                     if d.min >= 0.0
-                        && d.min.to_bits() != 0x8000_0000
+                        && d.min.to_bits() != 0x8000_0000_0000_0000
                         && d.min <= d.max
                         && d.max.is_finite()
                     {
                         Some(Bounds {
-                            lo: d.min as f64,
-                            hi: d.max as f64,
+                            lo: d.min,
+                            hi: d.max,
                             integral: false,
                         })
                     } else {
@@ -1555,8 +1542,8 @@ mod regions {
 
         pub(super) fn eval(
             &self,
-            input: &[f32],
-            output: &mut [f32],
+            input: &[f64],
+            output: &mut [f64],
             domain: &[Interval],
             range: &[Interval],
         ) -> Option<()> {
@@ -1612,8 +1599,8 @@ mod regions {
                         }
                         .dispatch();
                         for (i, values) in data.chunks_exact_mut(stride).enumerate() {
-                            values[0] = x[i] as f32;
-                            values[1] = y[i] as f32;
+                            values[0] = x[i] as f64;
+                            values[1] = y[i] as f64;
                         }
                         n = 2;
                         continue;
@@ -1825,7 +1812,7 @@ mod tests {
 
         let type4 = Type4::from_ops(procedure);
         let stack = type4.run(&[]).unwrap();
-        let res = stack.items().iter().map(|i| i.as_f32()).collect::<Vec<_>>();
+        let res = stack.items().iter().map(|i| i.as_f64() as f32).collect::<Vec<_>>();
 
         assert_eq!(res.as_slice(), out);
     }
@@ -1855,8 +1842,11 @@ mod tests {
     #[test]
     fn op_cos() {
         op_impl("0 cos", &[1.0]);
-        // Should be zero, but floating point impreciseness.
-        op_impl("90 cos", &[-4.371139e-8]);
+        // Should be zero; f64 trig makes the residual far below f32 precision.
+        let procedure = parse_procedure(b"{90 cos}").unwrap();
+        let type4 = Type4::from_ops(procedure);
+        let stack = type4.run(&[]).unwrap();
+        assert!(stack.items()[0].as_f64().abs() < 1e-12);
     }
 
     #[test]

@@ -366,6 +366,7 @@ impl Dispatcher for SingleThreadedDispatcher {
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
         filter_data: Option<FilterData>,
+        non_isolated: bool,
     ) {
         if let Some(filter_data) = &filter_data {
             self.viewport.push_root_viewport(filter_data);
@@ -401,6 +402,7 @@ impl Dispatcher for SingleThreadedDispatcher {
                 opacity,
                 mask,
                 clip_path,
+                non_isolated,
             },
             filter_data,
         );
