@@ -16,4 +16,6 @@ pub use link_leak::{leaked_fields_in_doc, leaked_form_fields};
 pub use parse::{DocumentActions, MAX_DOC_BYTES, MAX_SCRIPT_BYTES, MAX_SCRIPTS, Script, action_chain, document_actions};
 pub use submit::{MAX_REDIRECTS, PreparedSubmit, SubmitDecision, SubmitFormat, SubmitOutcome, SubmitRefusal, prepare_submit};
 #[cfg(not(target_arch = "wasm32"))]
-pub use submit::{SubmitLookup, SubmitRequest, SubmitResponse, SubmitTransport, SystemLookup, TransportError, UreqTransport, send_submit, send_submit_with};
+pub use submit::{SubmitLookup, SubmitRequest, SubmitResponse, SubmitTransport, SystemLookup, TransportError, send_submit_with};
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-submit"))]
+pub use submit::{UreqTransport, send_submit};
