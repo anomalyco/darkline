@@ -1,5 +1,5 @@
 //! Settings' pages besides Keyboard shortcuts: General, Appearance (theme colour, tab position,
-//! dark pages), Text recognition (Windows: its models), Troubleshooting (debug logs, the log
+//! page appearance), Text recognition (Windows: its models), Troubleshooting (debug logs, the log
 //! file) and About.
 
 use super::{Page, section, setting};
@@ -180,18 +180,25 @@ fn tab_position(s: &App, k: &Kit) -> El {
 }
 
 fn appearance(s: &App, k: &Kit) -> El {
-    let dark = crate::tab::default_page_theme() == reader_core::PageTheme::Night;
-    let switch = Switch::new(dark)
-        .flat()
-        .label(t::dark_pages_default())
-        .hide_label()
-        .on_toggle(move |s: &mut App| {
-            crate::config::set("dark-pages", (!dark).then_some(true));
-            s.apply_page_theme_default();
+    use crate::tab::PageAppearance;
+    let labels = [t::mobile_appearance_system(), t::mobile_appearance_light(), t::mobile_appearance_dark()];
+    let current = PageAppearance::configured();
+    let picked = PageAppearance::ALL.iter().position(|&a| a == current);
+    let control = SegmentedControl::new(&labels, picked)
+        .fit()
+        .label(t::page_appearance())
+        .on_pick(|s: &mut App, i, tx: &mut Tx| {
+            if let Some(&choice) = PageAppearance::ALL.get(i)
+                && choice != PageAppearance::configured()
+            {
+                tx.instant();
+                choice.save();
+                s.apply_page_theme_default();
+            }
         })
-        .build(crate::chrome::switch_kit(k.dark))
-        .key("dark-pages-switch");
-    let pages = setting(k, "dark-pages", t::dark_pages_default(), Some(t::mobile_dark_pages_about()), Some(switch));
+        .build(k)
+        .key("page-appearance");
+    let pages = setting(k, "page-appearance", t::page_appearance(), Some(t::page_appearance_about()), Some(control));
     section(k, "appearance", None, vec![crate::theme_color::setting(k), tab_position(s, k), pages])
 }
 
@@ -335,6 +342,110 @@ mod tests {
             // Beside them, the launch's and the recent files' switches (#529, #522).
             assert_eq!(rt.find("reopen-documents-switch").is_some(), cfg!(feature = "fs"));
             assert!(rt.find("recent-files-switch").is_some());
+        });
+    }
+
+    /// Page appearance supports Light, Dark and System (following OS light/dark live across open
+    /// tabs and split panes while preserving per-tab overrides), keeps legacy `dark-pages`
+    /// configs working without warnings, and writes only non-default values.
+    #[test]
+    fn page_appearance_system_follows_os_theme_and_keeps_legacy_dark_pages() {
+        use crate::tab::{PageAppearance, Tab};
+        use reader_core::PageTheme;
+
+        // System resolution in light and dark modes.
+        assert_eq!(PageAppearance::System.resolve(false), PageTheme::Original);
+        assert_eq!(PageAppearance::System.resolve(true), PageTheme::Night);
+        assert_eq!(PageAppearance::Light.resolve(true), PageTheme::Original);
+        assert_eq!(PageAppearance::Dark.resolve(false), PageTheme::Night);
+
+        // Legacy `dark-pages = true` and `dark-pages = false` work with zero config warnings.
+        crate::config::with_test("version = 1\ndark-pages = true\n", || {
+            assert!(crate::config::problems().is_empty());
+            assert_eq!(PageAppearance::configured(), PageAppearance::Dark);
+            assert_eq!(crate::tab::default_page_theme(false), PageTheme::Night);
+
+            // Switching to System writes `page-theme = "system"` and clears legacy `dark-pages`.
+            PageAppearance::System.save();
+            assert!(crate::config::problems().is_empty());
+            assert_eq!(crate::config::string("page-theme").as_deref(), Some("system"));
+            assert_eq!(crate::config::switch("dark-pages"), None);
+
+            // Switching back to Light (the default) leaves no non-default page-theme entry.
+            PageAppearance::Light.save();
+            assert!(crate::config::problems().is_empty());
+            assert_eq!(crate::config::string("page-theme"), None);
+            assert_eq!(crate::config::switch("dark-pages"), None);
+        });
+
+        crate::config::with_test("version = 1\ndark-pages = false\n", || {
+            assert!(crate::config::problems().is_empty());
+            assert_eq!(PageAppearance::configured(), PageAppearance::Light);
+            assert_eq!(crate::tab::default_page_theme(true), PageTheme::Original);
+        });
+
+        // Invalid `page-theme` string falls back to a valid legacy `dark-pages` boolean.
+        crate::config::with_test("version = 1\npage-theme = \"bogus\"\ndark-pages = true\n", || {
+            assert_eq!(PageAppearance::configured(), PageAppearance::Dark);
+            assert_eq!(crate::tab::default_page_theme(false), PageTheme::Night);
+        });
+
+        // Live OS theme flips update non-overridden tabs (including split second panes) through
+        // `view()` + `Runtime::set_system_dark`, while preserving explicit per-tab overrides even
+        // across unrelated config reloads.
+        crate::config::with_test("version = 1\npage-theme = \"system\"\n", || {
+            assert!(crate::config::problems().is_empty());
+            let mut app = crate::app::init_headless();
+            let mut tab_follow = Tab::new_themed(1, std::path::PathBuf::from("a.pdf"), app.default_page_theme());
+            tab_follow.second = Some(crate::tab::new_view(tab_follow.view.page_theme));
+            let tab_pinned = Tab::new_themed(2, std::path::PathBuf::from("b.pdf"), app.default_page_theme());
+            app.tabs = vec![tab_follow, tab_pinned];
+            app.active = 0;
+
+            // Pin tab 1 to Night while OS is light.
+            app.set_dark_pages(1, true);
+            assert_eq!(app.tabs[0].view.page_theme, PageTheme::Original);
+            assert_eq!(app.tabs[1].view.page_theme, PageTheme::Night);
+            assert_eq!(app.tabs[1].page_theme_override, Some(PageTheme::Night));
+
+            // Drive the real `view` through Rune's headless runtime: flip OS to dark, then reload
+            // an unrelated setting while `page-theme` stays `"system"`, then flip back to light.
+            let mut rt = rune::Runtime::new(app, crate::view, (900.0, 800.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert_eq!(rt.state.tabs[0].view.page_theme, PageTheme::Original);
+            assert_eq!(rt.state.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Original);
+
+            rt.set_system_dark(true);
+            rt.frame(0.016);
+            assert_eq!(rt.state.tabs[0].view.page_theme, PageTheme::Night);
+            assert_eq!(rt.state.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Night);
+            assert!(rt.state.dark_pages());
+            assert_eq!(rt.state.tabs[1].view.page_theme, PageTheme::Night);
+            assert_eq!(rt.state.tabs[1].page_theme_override, Some(PageTheme::Night));
+
+            // Unrelated config reload / import must not erase tab 1's per-tab override.
+            crate::config::set("auto-save", Some(true));
+            let before_agents = crate::app::agents_prefs();
+            crate::app::apply_config(&mut rt.state, before_agents);
+            assert_eq!(rt.state.tabs[1].page_theme_override, Some(PageTheme::Night));
+
+            rt.set_system_dark(false);
+            rt.frame(0.032);
+            assert_eq!(rt.state.tabs[0].view.page_theme, PageTheme::Original);
+            assert_eq!(rt.state.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Original);
+            assert!(!rt.state.dark_pages());
+            assert_eq!(rt.state.tabs[1].view.page_theme, PageTheme::Night);
+            assert_eq!(rt.state.tabs[1].page_theme_override, Some(PageTheme::Night));
+
+            // Toggling tab 1 back to match the current system theme clears its override so it
+            // follows the OS again on the next flip.
+            rt.state.set_dark_pages(1, false);
+            assert_eq!(rt.state.tabs[1].page_theme_override, None);
+            assert_eq!(rt.state.tabs[1].view.page_theme, PageTheme::Original);
+
+            rt.set_system_dark(true);
+            rt.frame(0.048);
+            assert_eq!(rt.state.tabs[1].view.page_theme, PageTheme::Night);
         });
     }
 }

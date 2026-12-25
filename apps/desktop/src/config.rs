@@ -40,6 +40,8 @@ const KNOWN: &[(&str, Kind)] = &[
     ("version", Kind::Integer),
     ("language", Kind::Text),
     ("theme-color", Kind::Text),
+    // `light`, `dark` or `system`; unset is `light`, falling back to the legacy `dark-pages` switch.
+    ("page-theme", Kind::Text),
     ("dark-pages", Kind::Switch),
     ("show-notes", Kind::Switch),
     ("print.auto-orientation", Kind::Switch),

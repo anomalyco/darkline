@@ -257,7 +257,7 @@ pub struct MobileView {
     pub dark: bool,
     pub appearance: Appearance,
     system_dark: bool,
-    dark_pages_default: bool,
+    page_appearance: Appearance,
     page_theme_override: Option<PageTheme>,
     pub reading: bool,
     pub serif: bool,
@@ -339,7 +339,7 @@ impl MobileView {
             dark: false,
             appearance: Appearance::System,
             system_dark: false,
-            dark_pages_default: false,
+            page_appearance: Appearance::Light,
             page_theme_override: None,
             reading: false,
             serif: true,
@@ -902,42 +902,86 @@ impl MobileView {
 
     /// The system's light/dark preference; System follows it live while Light and Dark keep their choice.
     pub fn set_system_dark(&mut self, dark: bool) -> bool {
+        let before_default = self.default_page_theme();
+        let before_theme = self.page_theme();
         self.system_dark = dark;
         let effective = self.appearance.dark(dark);
-        let changed = self.dark != effective;
+        let ui_changed = self.dark != effective;
         self.dark = effective;
-        changed
+        if self.default_page_theme() != before_default {
+            for slot in &mut self.pages {
+                if let Some(st) = &mut slot.state
+                    && st.page_theme_override.is_none()
+                {
+                    st.thumbs.clear();
+                }
+            }
+        }
+        let page_changed = self.page_theme() != before_theme;
+        if page_changed {
+            self.thumbs.clear();
+        }
+        ui_changed || page_changed
     }
     /// Settings' Appearance choice, applied at once.
     pub fn set_appearance(&mut self, appearance: Appearance) {
         self.appearance = appearance;
         self.dark = appearance.dark(self.system_dark);
     }
+    fn default_page_theme(&self) -> PageTheme {
+        PageTheme::from_dark(self.page_appearance.dark(self.system_dark))
+    }
     /// Override page colours for this document only, including previews of edits.
     pub fn set_dark_pages(&mut self, dark: bool) {
-        if dark != self.dark_pages() {
+        let default = self.default_page_theme();
+        let theme = PageTheme::from_dark(dark);
+        if theme != self.page_theme() {
             self.thumbs.clear();
         }
-        self.page_theme_override = (dark != self.dark_pages_default).then_some(PageTheme::from_dark(dark));
+        self.page_theme_override = (theme != default).then_some(theme);
     }
     fn page_theme(&self) -> PageTheme {
-        self.page_theme_override.unwrap_or(PageTheme::from_dark(self.dark_pages_default))
+        self.page_theme_override.unwrap_or_else(|| self.default_page_theme())
     }
     pub fn dark_pages(&self) -> bool {
         self.page_theme() == PageTheme::Night
     }
     /// Only the Settings choice is persisted by the host.
-    pub fn set_dark_pages_default(&mut self, dark: bool) {
-        if self.page_theme_override.is_none() && self.dark_pages_default != dark {
-            self.thumbs.clear();
+    pub fn set_page_appearance(&mut self, appearance: Appearance) {
+        if appearance == self.page_appearance {
+            return;
         }
-        if self.page_theme_override == Some(PageTheme::from_dark(dark)) {
+        let before_default = self.default_page_theme();
+        let before_theme = self.page_theme();
+        self.page_appearance = appearance;
+        let default = self.default_page_theme();
+        if self.page_theme_override == Some(default) {
             self.page_theme_override = None;
         }
-        self.dark_pages_default = dark;
+        if self.page_theme() != before_theme {
+            self.thumbs.clear();
+        }
+        for slot in &mut self.pages {
+            if let Some(st) = &mut slot.state {
+                let before = st.page_theme_override.unwrap_or(before_default);
+                if st.page_theme_override == Some(default) {
+                    st.page_theme_override = None;
+                }
+                let after = st.page_theme_override.unwrap_or(default);
+                if after != before {
+                    st.thumbs.clear();
+                }
+            }
+        }
+    }
+    pub fn page_appearance(&self) -> Appearance {
+        self.page_appearance
+    }
+    pub fn set_dark_pages_default(&mut self, dark: bool) {
+        self.set_page_appearance(if dark { Appearance::Dark } else { Appearance::Light });
     }
     pub fn dark_pages_default(&self) -> bool {
-        self.dark_pages_default
+        self.page_appearance == Appearance::Dark
     }
     pub fn open(&mut self, name: impl Into<String>, bytes: Arc<[u8]>) -> Result<(), String> {
         self.open_bytes(name, bytes.to_vec())
@@ -1452,5 +1496,49 @@ impl MobileView {
 
     fn live_pan(&self, visible: std::ops::Range<usize>, page: usize) -> bool {
         !self.reading && self.sheet.is_none() && self.selection.is_none() && self.visible() == visible && self.page() == page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stashed_tabs_clear_stale_thumbs_and_preserve_overrides() {
+        let pdf = reader_ops::edit::blank_pdf(200., 200.);
+        let mut mv = MobileView::new();
+        mv.set_tablet_hint(true);
+        mv.open_bytes("a.pdf", pdf.clone()).expect("open a");
+        mv.thumbs.push((0, rune::Pixels::new()));
+        mv.open_bytes("b.pdf", pdf).expect("open b");
+        mv.thumbs.push((0, rune::Pixels::new()));
+
+        // Follow system while light, then pin active tab (b) to Night.
+        mv.set_page_appearance(Appearance::System);
+        mv.set_dark_pages(true);
+        assert_eq!(mv.page_theme_override, Some(PageTheme::Night));
+
+        // Re-selecting already-active System is a no-op and preserves active override.
+        mv.set_system_dark(true);
+        mv.set_page_appearance(Appearance::System);
+        assert_eq!(mv.page_theme_override, Some(PageTheme::Night));
+        // Stashed tab (a) had no override and switched Light -> Night: its thumbnails cleared.
+        let stashed_a = mv.pages[0].state.as_ref().expect("tab a stashed");
+        assert!(stashed_a.thumbs.is_empty());
+
+        // Flip OS back to light: active tab (b) keeps its Night override, stashed tab (a) stays light.
+        mv.set_system_dark(false);
+        assert!(mv.dark_pages());
+        assert_eq!(mv.page_theme_override, Some(PageTheme::Night));
+
+        // Seed thumbs on stashed tab (a) and switch preference to Dark: stashed tab (a) changes
+        // effective theme (Original -> Night), clearing its thumbs, while active tab (b)'s
+        // matching override normalizes to None without losing its Night thumbs.
+        mv.pages[0].state.as_mut().expect("tab a stashed").thumbs.push((0, rune::Pixels::new()));
+        mv.thumbs.push((0, rune::Pixels::new()));
+        mv.set_page_appearance(Appearance::Dark);
+        assert_eq!(mv.page_theme_override, None);
+        assert!(!mv.thumbs.is_empty());
+        assert!(mv.pages[0].state.as_ref().expect("tab a stashed").thumbs.is_empty());
     }
 }

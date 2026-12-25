@@ -50,10 +50,10 @@ export function mobileSetAppearance(value) {
   try { localStorage.setItem(appearanceKey, value); } catch {}
 }
 export function mobileDarkPages() {
-  try { return localStorage.getItem(darkPagesKey) === 'true'; } catch { return false; }
+  try { return localStorage.getItem(darkPagesKey) || ''; } catch { return ''; }
 }
 export function mobileSetDarkPages(value) {
-  try { localStorage.setItem(darkPagesKey, String(value)); } catch {}
+  try { localStorage.setItem(darkPagesKey, value); } catch {}
 }
 export function mobileWatch(wake) {
   // The page came back, or another tab (the desktop view's Settings) wrote storage.
@@ -155,9 +155,9 @@ extern "C" {
     #[wasm_bindgen(js_name=mobileSetAppearance)]
     fn save_appearance(value: &str);
     #[wasm_bindgen(js_name=mobileDarkPages)]
-    fn dark_pages_default() -> bool;
+    fn page_appearance() -> String;
     #[wasm_bindgen(js_name=mobileSetDarkPages)]
-    fn save_dark_pages_default(value: bool);
+    fn save_page_appearance(value: &str);
     #[wasm_bindgen(js_name=mobileWatch)]
     fn watch(callback: &JsValue);
     #[wasm_bindgen(js_name=mobileInsets)]
@@ -190,8 +190,15 @@ struct Browser {
     recents: recents::Store,
     appearance: Appearance,
     tab_layout: reader_core::tabs::TabLayout,
-    dark_pages_default: bool,
+    page_appearance: Appearance,
     keep_recents: bool,
+}
+fn parse_page_appearance(value: &str) -> Appearance {
+    match value {
+        "true" | "dark" => Appearance::Dark,
+        "system" => Appearance::System,
+        _ => Appearance::Light,
+    }
 }
 impl Host for Browser {
     fn mobile(&mut self) -> &mut MobileView {
@@ -209,8 +216,8 @@ fn init() -> Browser {
     reader.brand = brand::NAME.into();
     reader.set_system_dark(init_browser());
     reader.set_appearance(Appearance::from_id(&appearance()));
-    let dark_pages_default = dark_pages_default();
-    reader.set_dark_pages_default(dark_pages_default);
+    let page_appearance = parse_page_appearance(&page_appearance());
+    reader.set_page_appearance(page_appearance);
     reader.whats_new = crate::whats_new::launch();
     reader.recognizes = true;
     // The desktop view's Keep recent files: off, what an earlier visit kept goes too.
@@ -235,7 +242,7 @@ fn init() -> Browser {
         recents: Default::default(),
         appearance: chosen,
         tab_layout,
-        dark_pages_default,
+        page_appearance,
         keep_recents,
     }
 }
@@ -275,9 +282,9 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
         save_appearance(s.appearance.id());
         changed = true;
     }
-    if s.dark_pages_default() != b.dark_pages_default {
-        b.dark_pages_default = s.dark_pages_default();
-        save_dark_pages_default(b.dark_pages_default);
+    if s.page_appearance() != b.page_appearance {
+        b.page_appearance = s.page_appearance();
+        save_page_appearance(b.page_appearance.id());
         changed = true;
     }
     // The switch turned here is written first, so a reload in the same poll reads it back.

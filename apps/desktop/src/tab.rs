@@ -21,8 +21,65 @@ pub struct OutlineRow {
     pub action: Option<LinkTarget>,
 }
 
-pub fn default_page_theme() -> PageTheme {
-    PageTheme::from_dark(crate::config::switch("dark-pages").unwrap_or(false))
+/// Default appearance for PDF pages (`page-theme` in settings.toml; legacy `dark-pages` bool).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageAppearance {
+    #[default]
+    Light,
+    Dark,
+    System,
+}
+
+impl PageAppearance {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "light" | "original" => Some(Self::Light),
+            "dark" | "night" => Some(Self::Dark),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    pub fn resolve(self, system_dark: bool) -> PageTheme {
+        match self {
+            Self::Light => PageTheme::Original,
+            Self::Dark => PageTheme::Night,
+            Self::System => PageTheme::from_dark(system_dark),
+        }
+    }
+
+    /// The configured preference, falling back to the legacy `dark-pages` switch.
+    pub fn configured() -> Self {
+        if let Some(parsed) = crate::config::string("page-theme").as_deref().and_then(Self::parse) {
+            return parsed;
+        }
+        if crate::config::switch("dark-pages").unwrap_or(false) {
+            Self::Dark
+        } else {
+            Self::Light
+        }
+    }
+
+    /// Persist to `settings.toml`: only non-default values are written, and any legacy
+    /// `dark-pages` switch is cleared so it cannot shadow the new choice.
+    pub fn save(self) {
+        crate::config::set("page-theme", (self != Self::default()).then_some(self.id()));
+        crate::config::set("dark-pages", None::<bool>);
+    }
+}
+
+pub fn default_page_theme(system_dark: bool) -> PageTheme {
+    PageAppearance::configured().resolve(system_dark)
 }
 
 pub fn new_view(theme: PageTheme) -> View {
@@ -89,6 +146,10 @@ pub struct Tab {
 
 impl Tab {
     pub fn new(id: u64, path: PathBuf) -> Self {
+        Self::new_themed(id, path, default_page_theme(false))
+    }
+
+    pub fn new_themed(id: u64, path: PathBuf, theme: PageTheme) -> Self {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         Self {
             id,
@@ -111,7 +172,7 @@ impl Tab {
             opened_at: Instant::now(),
             first_paint: None,
             edit: Default::default(),
-            view: new_view(default_page_theme()),
+            view: new_view(theme),
             second: None,
             page_theme_override: None,
             damaged: None,
@@ -126,7 +187,11 @@ impl Tab {
 
     /// A Start tab: no file, the start screen, called New tab.
     pub fn start(id: u64) -> Self {
-        Self { start: true, title: reader_i18n::t::mobile_new_tab().into(), ..Self::new(id, PathBuf::new()) }
+        Self::start_themed(id, default_page_theme(false))
+    }
+
+    pub fn start_themed(id: u64, theme: PageTheme) -> Self {
+        Self { start: true, title: reader_i18n::t::mobile_new_tab().into(), ..Self::new_themed(id, PathBuf::new(), theme) }
     }
 
     /// Keep both cameras in step, including the one behind an inactive split.
@@ -139,6 +204,19 @@ impl Tab {
         self.view.page_theme = theme;
         if let Some(v) = &mut self.second {
             v.page_theme = theme;
+        }
+        changed
+    }
+
+    /// Update both cameras when the OS theme flips, keeping explicit per-tab overrides intact.
+    pub fn apply_system_page_theme(&mut self, default: PageTheme) -> bool {
+        if self.page_theme_override.is_some() {
+            return false;
+        }
+        let changed = self.view.page_theme != default;
+        self.view.page_theme = default;
+        if let Some(v) = &mut self.second {
+            v.page_theme = default;
         }
         changed
     }

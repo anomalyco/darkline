@@ -2147,6 +2147,9 @@ mobile-dark-pages = Dark pages
 mobile-dark-pages-about = Use light text on dark paper without changing the file.
 use-dark-pages = Use dark pages
 dark-pages-default = Dark pages by default
+# Settings ▸ Appearance: whether PDF pages show light, dark, or follow the system appearance.
+page-appearance = Page appearance
+page-appearance-about = Show pages light, dark, or following the system, without changing the file.
 # Both apps, the reader's More menu, a switch: darkens the pages (and what's around them) without changing their colours.
 mobile-dim-pages = Dim pages
 # Both apps, the list of a search's matches, each with the words around it: its title, and on iOS the search bar's button that opens it.

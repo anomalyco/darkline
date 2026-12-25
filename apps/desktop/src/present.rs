@@ -306,7 +306,8 @@ pub fn exit(s: &mut App, tx: &mut Tx) {
     let resume_reading = sess.saved_reading;
     if let Some(i) = s.tabs.iter().position(|t| t.id == sess.tab_id) {
         s.active = i;
-        s.tabs[i].apply_page_theme(crate::tab::default_page_theme());
+        let default = s.default_page_theme();
+        s.tabs[i].apply_system_page_theme(default);
         s.go_to_page(page, None);
         if let Some(t) = s.tabs.get_mut(i) {
             t.reading.resume = resume_reading;
