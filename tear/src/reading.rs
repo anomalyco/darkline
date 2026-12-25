@@ -953,6 +953,248 @@ impl Test for CjkFallbackTest {
     }
 }
 
+const LB_HOST: &str = "search-line-breaks";
+const LB_BUG: &str = "line-break-drops-compound-hyphen";
+
+fn unicode_lines_pdf(lines: &[&str]) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let mut content = String::new();
+    let page_h = (lines.len() * 18 + 80).max(200);
+    for (i, line) in lines.iter().enumerate() {
+        let y = page_h - 40 - i * 18;
+        let _ = write!(content, "BT /F1 12 Tf 1 0 0 1 20 {y} Tm <");
+        for u in line.encode_utf16() {
+            let _ = write!(content, "{u:04X}");
+        }
+        content.push_str("> Tj ET\n");
+    }
+    common::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 {page_h}] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>"),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /TestUnicode /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode /Identity-H >>".into(),
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestUnicode /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R /DW 600 >>".into(),
+        "<< /Type /FontDescriptor /FontName /TestUnicode /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>".into(),
+        stream(&content),
+    ])
+}
+
+/// Queries exercised against the line-break fixture:
+/// (query, whole_word, case_sensitive, ignore_diacritics, expected_hits, expected_rects_of_first).
+const LB_CASES: [(&str, bool, bool, bool, usize, usize); 20] = [
+    ("self", false, false, false, 1, 1),
+    ("self-", false, false, false, 1, 1),
+    ("self-a", false, false, false, 1, 2),
+    ("self-attention", false, false, false, 1, 2),
+    ("selfattention", false, false, false, 1, 2),
+    ("self", true, false, false, 0, 0),
+    ("self-attention", true, false, false, 1, 2),
+    ("Self-attention", false, true, false, 0, 0),
+    ("self-attention", false, true, false, 1, 2),
+    ("-", false, false, false, 3, 1),
+    ("-attention", false, false, false, 1, 2),
+    ("GPT-4", false, false, false, 1, 2),
+    ("GPT- 4", false, false, false, 0, 0),
+    ("其余的时候，大概", false, false, false, 1, 2),
+    ("\"好\"然后", false, false, false, 1, 2),
+    ("덕분에", false, false, false, 1, 2),
+    ("덕분 에", false, false, false, 1, 2),
+    ("วิจัยไว้ในโฟลเดอร์", false, false, true, 1, 2),
+    ("re-sign", false, false, false, 0, 0),
+    ("foobar", false, false, false, 0, 0),
+];
+
+fn lb_fixture() -> &'static Vec<u8> {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        unicode_lines_pdf(&[
+            "We use self-",
+            "attention with GPT-",
+            "4 here.",
+            "其余的时候，",
+            "大概也只是在那儿。",
+            "他说“好”",
+            "然后走了。",
+            "많은 프로젝트 덕분",
+            "에 만들 수 있었습니다.",
+            "ห้องสมุดนี้เก็บบทความวิจัยไว้",
+            "ในโฟลเดอร์ธรรมดา",
+            "They resign and foo",
+            "bar and state-",
+            "of-the-art.",
+        ])
+    })
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum LbAction {
+    Find { case: usize },
+    FindOnPage { case: usize },
+    Trim,
+    Budget { budget: usize },
+}
+
+#[derive(Default, Serialize)]
+pub struct LbState;
+
+struct LbApp {
+    doc: Document,
+    bug: bool,
+}
+
+struct LbHost;
+
+impl Host for LbHost {
+    type App = LbApp;
+    type Action = LbAction;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, ctx: &HostCtx) -> Result<LbApp, Failure> {
+        let doc = common::ok("open-lb", Document::from_bytes(lb_fixture().clone(), None))?;
+        Ok(LbApp { doc, bug: ctx.bug.as_deref() == Some(LB_BUG) })
+    }
+
+    fn act(&self, app: &mut LbApp, action: LbAction, _ctx: &HostCtx) -> Result<Value, Failure> {
+        match action {
+            LbAction::Find { case } => {
+                let (query, whole_word, case_sensitive, ignore_diacritics, _, _) = LB_CASES[case];
+                let opts = SearchOptions { whole_word, case_sensitive, ignore_diacritics, regex: false };
+                let q = common::ok("query", Query::new(query, opts))?;
+                let req = FindRequest::new(q);
+                let mut hits = Vec::new();
+                let mut resolve_err = None;
+                common::ok(
+                    "find",
+                    app.doc.find(&req, &CancelToken::new(), |ev| {
+                        if let FindEvent::Page(pm) = ev {
+                            match app.doc.resolve_matches(pm.page, &pm.matches) {
+                                Ok(resolved) => hits.extend(resolved),
+                                Err(e) => {
+                                    resolve_err = Some(e);
+                                    return false;
+                                }
+                            }
+                        }
+                        true
+                    }),
+                )?;
+                if let Some(e) = resolve_err {
+                    return Err(Failure::assert("resolve", e.to_string()));
+                }
+                if app.bug && query == "self-attention" {
+                    hits.clear();
+                }
+                let direct = common::ok("text-page", app.doc.text_page(0))?.find(query, opts);
+                let first_rects = hits.first().map_or(0, |h| h.rects.len());
+                let valid_ranges = hits.iter().all(|h| h.start < h.end && !h.rects.is_empty());
+                let matches_direct = hits.len() == direct.len()
+                    && hits.iter().zip(&direct).all(|(a, b)| a.start == b.start && a.end == b.end && a.rects.len() == b.rects.len());
+                Ok(json!({
+                    "count": hits.len(),
+                    "first_rects": first_rects,
+                    "valid_ranges": valid_ranges,
+                    "matches_direct": matches_direct,
+                }))
+            }
+            LbAction::FindOnPage { case } => {
+                let (query, whole_word, case_sensitive, ignore_diacritics, _, _) = LB_CASES[case];
+                let opts = SearchOptions { whole_word, case_sensitive, ignore_diacritics, regex: false };
+                let q = common::ok("query", Query::new(query, opts))?;
+                let (n, matches) = common::ok("find-on-page", app.doc.find_on_page(0, &q, 100))?;
+                let mut hits = common::ok("resolve", app.doc.resolve_matches(0, &matches))?;
+                if app.bug && query == "self-attention" {
+                    hits.clear();
+                }
+                let direct = common::ok("text-page", app.doc.text_page(0))?.find(query, opts);
+                let first_rects = hits.first().map_or(0, |h| h.rects.len());
+                let valid_ranges = hits.iter().all(|h| h.start < h.end && !h.rects.is_empty());
+                let matches_direct = hits.len() == direct.len()
+                    && n == hits.len()
+                    && hits.iter().zip(&direct).all(|(a, b)| a.start == b.start && a.end == b.end && a.rects.len() == b.rects.len());
+                Ok(json!({
+                    "count": hits.len(),
+                    "first_rects": first_rects,
+                    "valid_ranges": valid_ranges,
+                    "matches_direct": matches_direct,
+                }))
+            }
+            LbAction::Trim => {
+                app.doc.trim_text();
+                Ok(Value::Null)
+            }
+            LbAction::Budget { budget } => {
+                app.doc.set_text_index_budget(BUDGETS[budget]);
+                Ok(Value::Null)
+            }
+        }
+    }
+
+    fn observe(&self, _app: &LbApp, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({}))
+    }
+
+    fn close(&self, _app: LbApp, _ctx: &HostCtx) {}
+}
+
+pub struct SearchLineBreaksTest;
+
+impl Test for SearchLineBreaksTest {
+    type State = LbState;
+    type Action = LbAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "reading-search-line-breaks".into(),
+            description: Some("Search across line breaks (hyphenated compounds, CJK punctuation/quotes, Korean, Thai) stays exact under text-index narrowing, trims, and budgets".into()),
+            max_steps: Some(18),
+            bug: Some(LB_BUG.into()),
+            ..Default::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host(LB_HOST, LbHost)
+    }
+
+    fn state(&self) -> LbState {
+        LbState
+    }
+
+    fn choices(&self, _w: &World<'_, LbState>) -> Vec<Choice<LbAction>> {
+        let case = || ("case", g::int(0, LB_CASES.len() as i64 - 1));
+        vec![
+            Choice::generated("find", variant("Find", vec![case()])).weight(8),
+            Choice::generated("find-on-page", variant("FindOnPage", vec![case()])).weight(4),
+            Choice::generated("trim", g::constant(LbAction::Trim)).weight(1),
+            Choice::generated("budget", variant("Budget", vec![("budget", g::int(0, BUDGETS.len() as i64 - 1))])).weight(1),
+        ]
+    }
+
+    fn act(&self, w: &mut World<'_, LbState>, action: LbAction) -> Result<(), Failure> {
+        w.send(LB_HOST, action);
+        Ok(())
+    }
+
+    fn reply(&self, _w: &mut World<'_, LbState>, sent: &Sent, reply: Value) -> Result<(), Failure> {
+        let a: LbAction = sent.decode()?;
+        let case = match a {
+            LbAction::Find { case } | LbAction::FindOnPage { case } => case,
+            LbAction::Trim | LbAction::Budget { .. } => return Ok(()),
+        };
+        let (query, _, _, _, want_count, want_rects) = LB_CASES[case];
+        expect_eq!(&format!("count:{query}"), &reply["count"], &json!(want_count));
+        expect_eq!(&format!("rects:{query}"), &reply["first_rects"], &json!(want_rects));
+        expect_eq!(&format!("valid:{query}"), &reply["valid_ranges"], &json!(true));
+        expect_eq!(&format!("direct:{query}"), &reply["matches_direct"], &json!(true));
+        Ok(())
+    }
+
+    fn check(&self, _w: &World<'_, LbState>) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(ReadingTest), Box::new(CjkFallbackTest)]
+    vec![Box::new(ReadingTest), Box::new(CjkFallbackTest), Box::new(SearchLineBreaksTest)]
 }
