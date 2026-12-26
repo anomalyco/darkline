@@ -108,13 +108,62 @@ fn clean_text(s: &str) -> String {
     out
 }
 
-fn block_text(ops: &[Operation]) -> String {
-    let mut pieces: Vec<String> = Vec::new();
+// A subset's glyph ids are local to the font. Reading them as PDF strings would give
+// different Chinese watermarks the same label and therefore the same removal id.
+struct LabelFont {
+    bytes: usize,
+    map: HashMap<u32, String>,
+}
+
+impl LabelFont {
+    fn read(d: &EditDoc, fonts: &Dict, name: &[u8]) -> Option<Self> {
+        let font = d.dget(fonts, name)?;
+        let dict = font.as_dict()?;
+        let bytes = match dict.name(b"Subtype")? {
+            b"Type0" if dict.name(b"Encoding") == Some(b"Identity-H") => 2,
+            b"Type3" => 1,
+            _ => return None,
+        };
+        let map = super::text::unicode_map(d, dict);
+        (!map.is_empty()).then_some(Self { bytes, map })
+    }
+
+    fn decode(&self, data: &[u8]) -> Option<String> {
+        let mut out = String::new();
+        for chunk in data.chunks(self.bytes) {
+            let code = match chunk {
+                [hi, lo] => u16::from_be_bytes([*hi, *lo]),
+                [b] if self.bytes == 1 => u16::from(*b),
+                _ => return None,
+            };
+            let text = self.map.get(&u32::from(code))?;
+            if out.len() + text.len() > 65536 {
+                return None;
+            }
+            out.push_str(text);
+        }
+        Some(out)
+    }
+}
+
+fn block_text(ops: &[Operation], d: &EditDoc, res: &Dict) -> String {
+    let fonts = resource_dict(d, res, b"Font");
+    let mut cache = HashMap::new();
+    let mut font: Option<&LabelFont> = None;
+    let mut pieces = Vec::new();
+    let mut mapped = false;
     for op in ops {
+        let decode = |s: &[u8]| font.and_then(|f| f.decode(s)).unwrap_or_else(|| decode_text_raw(s));
         match op.operator.as_str() {
+            "Tf" => {
+                font = op.operands.first().and_then(Obj::as_name).and_then(|name| {
+                    cache.entry(name).or_insert_with(|| LabelFont::read(d, &fonts, name)).as_ref()
+                });
+                mapped |= font.is_some();
+            }
             "Tj" | "'" | "\"" => {
                 if let Some(Obj::Str(s)) = op.operands.last() {
-                    pieces.push(decode_text_raw(s));
+                    pieces.push(decode(s));
                 }
             }
             "TJ" => {
@@ -122,7 +171,7 @@ fn block_text(ops: &[Operation]) -> String {
                     let mut t = String::new();
                     for x in a {
                         if let Obj::Str(s) = x {
-                            t.push_str(&decode_text_raw(s));
+                            t.push_str(&decode(s));
                         }
                     }
                     pieces.push(t);
@@ -131,7 +180,8 @@ fn block_text(ops: &[Operation]) -> String {
             _ => {}
         }
     }
-    clean_text(&pieces.join(" "))
+    // Switching to and from a fallback font splits one word into several runs.
+    clean_text(&pieces.join(if mapped { "" } else { " " }))
 }
 
 fn text_value(d: &EditDoc, dict: &Dict, key: &[u8]) -> Option<String> {
@@ -265,7 +315,7 @@ fn artifact_watermark(d: &EditDoc, props: &Dict, operand: Option<&Obj>) -> bool 
     resolved.as_dict().and_then(|x| x.name(b"Subtype")).is_some_and(|n| n.eq_ignore_ascii_case(b"Watermark"))
 }
 
-fn collect_marked_spans(ops: &[Operation], d: &EditDoc, props: &Dict) -> Vec<MarkedSpan> {
+fn collect_marked_spans(ops: &[Operation], d: &EditDoc, props: &Dict, res: &Dict) -> Vec<MarkedSpan> {
     let mut stack: Vec<OpenMark> = Vec::new();
     let mut spans = Vec::new();
     for (i, op) in ops.iter().enumerate() {
@@ -287,7 +337,7 @@ fn collect_marked_spans(ops: &[Operation], d: &EditDoc, props: &Dict) -> Vec<Mar
                 if let Some(open) = stack.pop() {
                     match open.kind {
                         Some(MarkKind::Artifact) => {
-                            let label = block_text(&ops[open.start + 1..i]);
+                            let label = block_text(&ops[open.start + 1..i], d, res);
                             let label = if label.is_empty() { "Watermark".to_string() } else { label };
                             spans.push(MarkedSpan { start: open.start, end: i, artifact: Some(label), ocg: None });
                         }
@@ -510,7 +560,7 @@ pub fn scan_watermarks(d: &EditDoc, cancel: &reader_core::CancelToken) -> Result
         let res = page_resources(d, pid);
         let props = resource_dict(d, &res, b"Properties");
         let Some((ops, _)) = page_ops(d, pid) else { continue };
-        let spans = collect_marked_spans(&ops, d, &props);
+        let spans = collect_marked_spans(&ops, d, &props, &res);
         for span in spans {
             if let Some(label) = span.artifact {
                 let id = format!("marked:{label}");
@@ -578,7 +628,7 @@ where
         }
         let res = page_resources(d, pid);
         let props = resource_dict(d, &res, b"Properties");
-        let spans = collect_marked_spans(&ops, d, &props);
+        let spans = collect_marked_spans(&ops, d, &props, &res);
         let ranges = pick(&*d, &props, &spans);
         if ranges.is_empty() {
             continue;
