@@ -413,10 +413,17 @@ impl EditDoc {
     // ---- Operations, undo, redo ----
 
     pub fn apply(&mut self, op: Op) -> Result<crate::edit::OpResult> {
+        self.apply_with(|d| {
+            let result = op.apply(d)?;
+            Ok((op, result))
+        })
+    }
+
+    pub(crate) fn apply_with<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<(Op, T)>) -> Result<T> {
         let saved = self.st.clone();
         let saved_sources = self.sources.len();
-        match op.apply(self) {
-            Ok(r) => {
+        match edit(self) {
+            Ok((op, r)) => {
                 self.record(saved, 1);
                 self.history.push(op);
                 self.next_mark += 1;
