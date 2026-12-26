@@ -357,6 +357,7 @@ markup-move-left = انقل لليسار
 markup-move-right = انقل لليمين
 markup-move-up = انقل للأعلى
 markup-move-down = انقل للأسفل
+markup-move-pill = نقل شريط الأدوات
 markup-delete-note = حذف الملاحظة
 page-n = صفحة { $n }
 page-failed = تعذر عرض هذه الصفحة

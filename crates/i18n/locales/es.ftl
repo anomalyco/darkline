@@ -340,6 +340,7 @@ markup-move-left = Mover a la izquierda
 markup-move-right = Mover a la derecha
 markup-move-up = Mover arriba
 markup-move-down = Mover abajo
+markup-move-pill = Mover barra de herramientas
 markup-delete-note = Eliminar nota
 page-n = Página { $n }
 page-failed = No se pudo mostrar esta página

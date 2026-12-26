@@ -19,7 +19,7 @@ use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::{FontSpec, Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
-use rune::{Color, Cursor, Drag, El, Icon, LineCap, Phase, TextEdit, Tx, canvas, el, row, text, text_input};
+use rune::{Color, Cursor, Drag, El, Icon, LineCap, Phase, TextEdit, Tx, canvas, col, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover};
 use rune_theme_opencode::icons as ic;
 
@@ -122,6 +122,10 @@ pub struct State {
     pub fill: Option<usize>,
     /// A new drawing's line width (one of `WIDTHS`).
     pub width: f64,
+    /// Where Drawing's pill sits over the pages: 0–2 along the top, 3–5 along the foot (left,
+    /// middle, right), as `at_*` names them. Moved by its grip, and kept for the next launch
+    /// (`PILL_KEY` in the machine's state).
+    pub pill_at: usize,
     /// The picked annotation's colours, or the drawing pill's, are showing; and its fills.
     color_open: bool,
     ink_open: bool,
@@ -167,6 +171,7 @@ impl Default for State {
             ink: BLACK,
             fill: None,
             width: WIDTH,
+            pill_at: crate::store::state().get::<usize>(PILL_KEY).filter(|&i| i < 6).unwrap_or(4),
             color_open: false,
             ink_open: false,
             fill_open: false,
@@ -247,6 +252,8 @@ static LINE: Icon = Icon { name: "markup-line", view: 16.0, body: r#"<path d="M3
 /// Width: three strokes, thin to thick.
 static WIDTH_ICON: Icon = Icon { name: "markup-width", view: 16.0, body: r#"<path d="M2.5 3.5H13.5" stroke="currentColor" stroke-width="0.75"/><path d="M2.5 7.5H13.5" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 12H13.5" stroke="currentColor" stroke-width="3"/>"# };
 static ELLIPSE: Icon = Icon { name: "markup-ellipse", view: 16.0, body: r#"<ellipse cx="8" cy="8" rx="5.5" ry="4.5" stroke="currentColor"/>"# };
+/// The pill's grip: two columns of three dots.
+static GRIP: Icon = Icon { name: "markup-grip", view: 16.0, body: r#"<g fill="currentColor"><circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/></g>"# };
 static RECT: Icon = Icon { name: "markup-rect", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="0.5" stroke="currentColor"/>"# };
 pub use reader_view_core::icons::REDACT;
 pub use reader_view_core::icons::UNDO;
@@ -1278,18 +1285,21 @@ pub fn strip_rule(k: &Kit) -> El {
 /// The colours' popover over a strip's Colour (`ink`: the drawing pill's).
 fn colours(s: &App, k: &Kit, ink: bool) -> Popover {
     let (i, open, key) = if ink { (s.edit.mk.ink, s.edit.mk.ink_open, "pill-colours") } else { (current_color(s), s.edit.mk.color_open, "strip-colours") };
+    let press = move |s: &mut App| {
+        let mk = &mut s.edit.mk;
+        if ink { mk.ink_open = !mk.ink_open } else { mk.color_open = !mk.color_open }
+    };
     let trigger = strip_button(k, None, t::colour(), false)
-        .label_with(move |font, ink_| row().gap(6.0).center_y().child(swatch(color(i, !ink), 14.0, crate::chrome::kit(false))).child(text(t::colour()).font(font).color(ink_)))
-        .on_press(move |s: &mut App| {
-            let mk = &mut s.edit.mk;
-            if ink { mk.ink_open = !mk.ink_open } else { mk.color_open = !mk.color_open }
-        })
-        .build(k)
+        .label_with(move |font, ink_| row().gap(6.0).center_y().child(el().size(16.0, 16.0).center().child(swatch(color(i, !ink), 14.0, crate::chrome::kit(false)))).child(text(t::colour()).font(font).color(ink_)))
+        .on_press(press)
+        .build(k);
+    let trigger = if ink { pill_shape(s, trigger) } else { trigger }
         .key(format!("{key}-button"))
         .preserve_focus_on_press(true);
-    let placement = if ink { Placement::Top } else { Placement::BottomStart };
+    let placement = if ink { pill_placement(s) } else { Placement::BottomStart };
     // Closed with the box being typed in, its field takes the keys again.
-    Popover::new(key).label(t::colour()).trigger(trigger).open(open).placement(placement).on_close(move |s: &mut App| {
+    // As wide as its swatches: the kit's 200-point minimum left a gap after the last.
+    Popover::new(key).label(t::colour()).trigger(trigger).open(open).placement(placement).min_width(0.0).on_close(move |s: &mut App| {
         if ink {
             s.edit.mk.ink_open = false
         } else {
@@ -1302,13 +1312,17 @@ fn colours(s: &App, k: &Kit, ink: bool) -> Popover {
 /// Draw's Fill over its pill, with Rectangle: none (the outline alone) or a colour inside.
 fn fills(s: &App, k: &Kit) -> Popover {
     let now = s.edit.mk.fill;
-    let trigger = strip_button(k, None, t::markup_fill(), false)
-        .label_with(move |font, ink| row().gap(6.0).center_y().child(fill_swatch(now, 14.0, crate::chrome::kit(false))).child(text(t::markup_fill()).font(font).color(ink)))
-        .on_press(|s: &mut App| s.edit.mk.fill_open = !s.edit.mk.fill_open)
-        .build(k)
-        .key("pill-fills-button")
+    let press = |s: &mut App| s.edit.mk.fill_open = !s.edit.mk.fill_open;
+    let trigger = pill_shape(
+        s,
+        strip_button(k, None, t::markup_fill(), false)
+            .label_with(move |font, ink| row().gap(6.0).center_y().child(el().size(16.0, 16.0).center().child(fill_swatch(now, 14.0, crate::chrome::kit(false)))).child(text(t::markup_fill()).font(font).color(ink)))
+            .on_press(press)
+            .build(k),
+    )
+    .key("pill-fills-button")
         .preserve_focus_on_press(true);
-    Popover::new("pill-fills").label(t::markup_fill()).trigger(trigger).open(s.edit.mk.fill_open).placement(Placement::Top).on_close(|s: &mut App| s.edit.mk.fill_open = false)
+    Popover::new("pill-fills").label(t::markup_fill()).trigger(trigger).open(s.edit.mk.fill_open).placement(pill_placement(s)).min_width(0.0).on_close(|s: &mut App| s.edit.mk.fill_open = false)
 }
 
 /// The colours, the sizes or the menu of a text box being typed in are open (its field gives them
@@ -1577,41 +1591,157 @@ pub fn menu_from_keys(s: &mut App) {
     }
 }
 
-/// Drawing's pill at the foot of the pages, or redaction's while its tool is on or anything is
-/// marked.
+/// The drawing pill's items' height, and their inset from its edge: along an edge the pill is a
+/// capsule `PILL_ITEM + 2 * PILL_INSET` high, every item inside a concentric one (DESIGN.md); in a
+/// corner a panel of rows with `PANEL_RADIUS` corners, its rows' concentric with them.
+const PILL_ITEM: f32 = 36.0;
+const PILL_INSET: f32 = 4.0;
+const PANEL_RADIUS: f32 = 12.0;
+
+fn capsule(e: El) -> El {
+    e.h(PILL_ITEM).radius(PILL_ITEM / 2.0)
+}
+
+/// An item's shape: a capsule in the pill, a row (its icon and words from the start) in the panel.
+fn pill_shape(s: &App, e: El) -> El {
+    // `w_full`: Colour and Fill sit in their popovers' wrappers, which the panel stretches, not them.
+    if upright(s) { e.h(PILL_ITEM).w_full().radius(PANEL_RADIUS - PILL_INSET).justify_start() } else { capsule(e) }
+}
+
+/// In a corner Drawing's pill stands upright as a panel listing its tools, to cover less of the
+/// page's width; across a canvas too short for it (about 470 points) it stays a row.
+pub(crate) fn upright(s: &App) -> bool {
+    s.edit.mk.tool.draws() && s.edit.mk.pill_at % 3 != 1 && s.canvas[1] >= 520.0
+}
+
+/// Where the pill's popovers open: away from the edge or the corner it sits in.
+fn pill_placement(s: &App) -> Placement {
+    match (upright(s), s.edit.mk.pill_at) {
+        (true, 0 | 3) => Placement::Right,
+        (true, _) => Placement::Left,
+        (false, 0..=2) => Placement::Bottom,
+        _ => Placement::Top,
+    }
+}
+
+/// One of the pill's buttons: its icon and words.
+fn pill_button<M>(s: &App, k: &Kit, glyph: &'static Icon, label: &str, pressed: Option<bool>, press: impl rune::IntoPressHandler<M>) -> El {
+    let b = strip_button(k, Some(glyph), label, false);
+    let b = match pressed { Some(p) => b.pressed(p), None => b };
+    pill_shape(s, b.on_press(press).build(k))
+}
+
+/// Where Drawing's pill was put, in `state.json` (or the browser's storage).
+const PILL_KEY: &str = "draw_pill";
+
+/// Puts the pill at place `i`, remembered for the next launch.
+fn place_pill(s: &mut App, i: usize) {
+    if s.edit.mk.pill_at != i {
+        s.edit.mk.pill_at = i;
+        if let Err(e) = crate::store::state().set(PILL_KEY, &i) {
+            tracing::warn!("couldn't keep the drawing pill's place: {e}");
+        }
+    }
+}
+
+/// Where the pill goes from a point over the pages (canvas points): the nearest of its six places,
+/// by third across and half down.
+fn pill_place(s: &App, at: [f32; 2]) -> usize {
+    let [w, h] = s.canvas;
+    let col = if at[0] < w / 3.0 { 0 } else if at[0] < w * 2.0 / 3.0 { 1 } else { 2 };
+    col + if at[1] < h / 2.0 { 0 } else { 3 }
+}
+
+/// The pill's grip: dragged, the pill follows to the nearest place; pressed (or from the keys),
+/// a menu of the six. Dots at the row's start; across the panel's top, a handle bar.
+fn grip(s: &App, k: &Kit) -> El {
+    let up = upright(s);
+    let b = if up { IconButton::from_el(el().size(24.0, 4.0).radius(2.0).fill(k.c.icon_muted)) } else { IconButton::new(&GRIP) };
+    let b = b
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .help(t::markup_move_pill())
+        .on_press(|s: &mut App| {
+            let names = [t::at_top_left(), t::at_top(), t::at_top_right(), t::at_bottom_left(), t::at_bottom(), t::at_bottom_right()];
+            let now = s.edit.mk.pill_at;
+            let rows = names.iter().enumerate().map(|(i, n)| crate::own_menu::Row::Item(crate::own_menu::Item::new(format!("{i}"), *n).checked(i == now))).collect();
+            crate::own_menu::open(s, t::markup_move_pill(), rows, crate::own_menu::At::Under("pill-grip".into()), |s, picked, _| {
+                if let Ok(i) = picked.parse::<usize>() {
+                    place_pill(s, i.min(5));
+                }
+            });
+        })
+        .build(k)
+        .key("pill-grip");
+    // Across the panel, the whole strip above its first tool takes the press (the panel has no top padding).
+    let b = if up { b.h(22.0).w_full().radius(PANEL_RADIUS - PILL_INSET) } else { b.size(PILL_ITEM, PILL_ITEM).radius(PILL_ITEM / 2.0) };
+    b.cursor(Cursor::Grab)
+        .drag_threshold(4.0)
+        .on_drag(|s: &mut App, d: &mut Drag, _tx: &mut Tx| {
+            // Only a drag past the threshold moves it: a plain press's Up opens the menu instead.
+            if d.phase == Phase::Move {
+                let [x, y] = d.window_point();
+                let i = pill_place(s, [x - s.canvas_at[0], y - s.canvas_at[1]]);
+                place_pill(s, i);
+            }
+        })
+        .preserve_focus_on_press(true)
+}
+
+/// Drawing's pill over the pages (at the foot's middle until its grip moves it), or redaction's
+/// while its tool is on or anything is marked.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let mk = &s.edit.mk;
+    let up = upright(s);
     let tool_b = |t_: Tool, glyph: &'static Icon, label: &'static str| {
-        strip_button(k, Some(glyph), label, false).pressed(mk.tool == t_).on_press(move |s: &mut App| set_tool(s, t_)).build(k).key(format!("pill-{label}")).preserve_focus_on_press(true)
+        pill_button(s, k, glyph, label, Some(mk.tool == t_), move |s: &mut App| set_tool(s, t_)).key(format!("pill-{label}")).preserve_focus_on_press(true)
     };
-    let done = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(k).key("pill-done").preserve_focus_on_press(true);
+    let rule = || if up { el().h(1.0).mx(8.0).my(2.0).fill(k.c.border_muted) } else { strip_rule(k) };
+    let to_select = |s: &mut App| set_tool(s, Tool::Select);
+    let done = pill_shape(s, Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(to_select).build(k))
+        .justify_center()
+        .key("pill-done")
+    .preserve_focus_on_press(true);
     let items = if mk.tool.draws() {
         let mut items = vec![
+            grip(s, k),
             tool_b(Tool::Ink, &INK, t::pen()),
             tool_b(Tool::Rect, &RECT, t::markup_rectangle()),
             tool_b(Tool::Ellipse, &ELLIPSE, t::markup_ellipse()),
             tool_b(Tool::Arrow, &ic::ARROW_UP_RIGHT, t::markup_arrow()),
             tool_b(Tool::Line, &LINE, t::markup_line()),
-            strip_rule(k),
+            rule(),
             colours(s, k, true).build(k, &mut Vec::new()),
         ];
         // Only rectangles and ellipses are filled: Fill shows with them.
         if matches!(mk.tool, Tool::Rect | Tool::Ellipse) {
             items.push(fills(s, k).build(k, &mut Vec::new()));
         }
-        items.extend([
-            strip_rule(k),
-            strip_button(k, Some(&UNDO), t::undo(), false).shortcut(crate::keymap::label("undo")).on_press(super::undo).build(k).key("pill-undo").preserve_focus_on_press(true),
-            el().w(4.0),
-            done,
-        ]);
+        let undo = pill_button(s, k, &UNDO, t::undo(), None, super::undo);
+        items.extend([rule(), undo.key("pill-undo").preserve_focus_on_press(true), done]);
         items
     } else {
         let redact = mk.tool == Tool::Redact;
         let controls = super::redact::controls(s, k, redact)?;
         vec![controls].into_iter().chain(redact.then_some(done)).collect()
     };
-    Some(row().key("pill-bar").pin(Some(crate::chrome::INSET), None, Some(crate::chrome::INSET), Some(20.0)).justify_center().child(strip("markup-pill", k, items).min_h(44.0).radius(22.0).px(6.0)))
+    // Redaction's pill keeps the foot's middle; Drawing's goes where its grip put it.
+    let at = if mk.tool.draws() { mk.pill_at } else { 4 };
+    // As far from the top or the foot as from the sides.
+    let inset = crate::chrome::INSET;
+    // Along the top, below the selected pages' strip when it shows there.
+    let under = if super::pages::strip_shown(s) { super::pages::STRIP_H + inset } else { 0.0 };
+    let (top, bottom) = if at < 3 { (Some(inset + under), None) } else { (None, Some(inset)) };
+    let bar = row().key("pill-bar").pin(Some(crate::chrome::INSET), top, Some(crate::chrome::INSET), bottom);
+    let bar = match at % 3 { 0 => bar.justify_start(), 1 => bar.justify_center(), _ => bar.justify_end() };
+    let side = PILL_ITEM + 2.0 * PILL_INSET;
+    let pill = if up {
+        let c = col().key("markup-pill").padding(PILL_INSET).pt(0.0).gap(2.0).items_stretch().radius(PANEL_RADIUS).fill(k.c.bg_base).border(1.0, k.c.border_base).hit().children(items);
+        k.elevate(c, &k.elevation.floating)
+    } else {
+        strip("markup-pill", k, items).min_h(side).padding(PILL_INSET).radius(side / 2.0)
+    };
+    Some(bar.child(pill))
 }
 
 pub fn swatch(c: Color, size: f32, k: &Kit) -> El {

@@ -299,6 +299,7 @@ markup-move-left = Pindahkan ke kiri
 markup-move-right = Pindahkan ke kanan
 markup-move-up = Pindahkan ke atas
 markup-move-down = Pindahkan ke bawah
+markup-move-pill = Pindahkan bilah alat
 markup-delete-note = Hapus catatan
 page-n = Halaman { $n }
 page-failed = Halaman ini tidak dapat ditampilkan

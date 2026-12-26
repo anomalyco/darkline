@@ -626,6 +626,8 @@ markup-move-left = Move left
 markup-move-right = Move right
 markup-move-up = Move up
 markup-move-down = Move down
+# Tooltip and menu title of the drawing pill's grip, which moves the pill to a corner or an edge's middle.
+markup-move-pill = Move toolbar
 # Tooltip of the trash button in a note's editor.
 markup-delete-note = Delete note
 ## Editing pages: the sidebar's thumbnails, crop mode, Page Size, saving and the errors editing reports.

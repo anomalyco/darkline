@@ -328,6 +328,7 @@ markup-move-left = Nach links verschieben
 markup-move-right = Nach rechts verschieben
 markup-move-up = Nach oben verschieben
 markup-move-down = Nach unten verschieben
+markup-move-pill = Werkzeugleiste verschieben
 markup-delete-note = Notiz löschen
 page-n = Seite { $n }
 page-failed = Seite konnte nicht dargestellt werden

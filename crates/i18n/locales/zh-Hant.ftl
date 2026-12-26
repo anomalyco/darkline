@@ -299,6 +299,7 @@ markup-move-left = 左移
 markup-move-right = 右移
 markup-move-up = 上移
 markup-move-down = 下移
+markup-move-pill = 移動工具列
 markup-delete-note = 刪除註記
 page-n = 第 { $n } 頁
 page-failed = 無法顯示此頁面

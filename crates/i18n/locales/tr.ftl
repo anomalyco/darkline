@@ -313,6 +313,7 @@ markup-move-left = Sola taşı
 markup-move-right = Sağa taşı
 markup-move-up = Yukarı taşı
 markup-move-down = Aşağı taşı
+markup-move-pill = Araç çubuğunu taşı
 markup-delete-note = Notu Sil
 page-n = Sayfa { $n }
 page-failed = Bu sayfa gösterilemedi

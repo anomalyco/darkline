@@ -299,6 +299,7 @@ markup-move-left = 왼쪽으로 이동
 markup-move-right = 오른쪽으로 이동
 markup-move-up = 위로 이동
 markup-move-down = 아래로 이동
+markup-move-pill = 도구 막대 이동
 markup-delete-note = 메모 삭제
 page-n = 페이지 { $n }
 page-failed = 이 페이지를 표시할 수 없음

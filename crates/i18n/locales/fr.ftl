@@ -340,6 +340,7 @@ markup-move-left = Déplacer à gauche
 markup-move-right = Déplacer à droite
 markup-move-up = Déplacer vers le haut
 markup-move-down = Déplacer vers le bas
+markup-move-pill = Déplacer la barre d’outils
 markup-delete-note = Supprimer la note
 page-n = Page { $n }
 page-failed = Impossible d’afficher cette page

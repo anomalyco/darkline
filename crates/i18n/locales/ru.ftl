@@ -336,6 +336,7 @@ markup-move-left = Сдвинуть влево
 markup-move-right = Сдвинуть вправо
 markup-move-up = Сдвинуть вверх
 markup-move-down = Сдвинуть вниз
+markup-move-pill = Переместить панель инструментов
 markup-delete-note = Удалить примечание
 page-n = Страница { $n }
 page-failed = Не удалось показать эту страницу

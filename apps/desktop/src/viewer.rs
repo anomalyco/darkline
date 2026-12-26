@@ -832,8 +832,9 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // redaction their pill.
     over.extend(crate::edit::pages::strip(app, k));
     let drawing = crate::edit::markup::pill(app, k);
-    // An agent's pill and the status pills stack over Drawing's or redaction's pill.
-    let foot = if drawing.is_some() { 76.0 } else { 12.0 };
+    // An agent's pill and the status pills stack over Drawing's or redaction's pill when it lies
+    // along the foot.
+    let foot = if drawing.is_some() && !(app.edit.mk.tool.draws() && (app.edit.mk.pill_at < 3 || crate::edit::markup::upright(app))) { 64.0 } else { 12.0 };
     over.extend(drawing);
     over.extend(crate::chrome::find_bar(app, k));
     over.extend(crate::edit::replace::toast(app, k));

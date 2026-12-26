@@ -299,6 +299,7 @@ markup-move-left = 左へ移動
 markup-move-right = 右へ移動
 markup-move-up = 上へ移動
 markup-move-down = 下へ移動
+markup-move-pill = ツールバーを移動
 markup-delete-note = ノートを削除
 page-n = ページ{ $n }
 page-failed = このページを表示できませんでした
