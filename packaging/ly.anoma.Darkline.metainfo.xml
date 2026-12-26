@@ -53,6 +53,16 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.0" date="2026-12-26">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.0</url>
+      <description>
+        <ul>
+          <li>Added drag-to-resize sidebar, internal link hover previews, Page Grid toggle, smooth scrolling and quit-on-last-tab settings, and Recents dismissal.</li>
+          <li>Added last-used signature memory, clipboard signature paste, signature and stamp placement previews, eight-handle drawing resize, text-markup handles, highlight recolouring, and a text style eyedropper.</li>
+          <li>Added Show hidden text across Desktop, Web, CLI, and MCP, macOS Finder PDF icon and unsaved close indicator, Arabic RTL extraction and search fixes, and update-restart session restoration.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.3" date="2026-12-26">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.3</url>
       <description>
