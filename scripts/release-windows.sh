@@ -48,7 +48,11 @@ case "$signer" in
   *) echo "$dxc isn't validly signed by Microsoft." >&2; exit 1 ;;
 esac
 # The setup built without an app is the uninstaller the setup's app carries (apps/setup/build.rs).
+SHELL_DLL="$LOWER-shell.dll"
 READER_DXC=$(cygpath -w "$dxc") READER_SETUP_PAYLOAD= cargo build --locked --profile "$PROFILE" -p reader-desktop -p reader-cli -p reader-setup --target "$triple"
+# Built separately so reader-win-shell's default engine feature does not unify into reader-setup's
+# registry-only dependency (keeps uninstall.exe small and free of COM DLL exports).
+cargo build --locked --profile "$PROFILE" -p reader-win-shell --target "$triple"
 bin="$TARGET/$triple/$PROFILE"
 stage=$(mktemp -d)
 payload=$(mktemp -d)
@@ -57,7 +61,8 @@ mkdir -p "$payload/bin"
 cp "$bin/reader-setup.exe" "$payload/uninstall.exe"
 cp "$bin/reader-desktop.exe" "$stage/$APP.exe"
 cp "$bin/$CLI.exe" "$stage/$CLI.exe"
-for exe in "$stage/$APP.exe" "$stage/$CLI.exe"; do
+cp "$bin/reader_win_shell.dll" "$stage/$SHELL_DLL"
+for exe in "$stage/$APP.exe" "$stage/$CLI.exe" "$stage/$SHELL_DLL"; do
   [ "$(head -c 2 "$exe")" = MZ ] || { echo "$exe is not a Windows executable." >&2; exit 1; }
 done
 # An executable for the other architecture cannot run here.
@@ -71,6 +76,7 @@ cp "$stage/$APP.exe" "$portable"
 # The setup: the install folder (the app, the CLI in bin, the uninstaller), packed and compressed
 # into it (apps/setup/build.rs).
 cp "$stage/$APP.exe" "$payload/"
+cp "$stage/$SHELL_DLL" "$payload/"
 cp "$stage/$CLI.exe" "$payload/bin/"
 READER_SETUP_PAYLOAD=$(cygpath -w "$payload") cargo build --locked --profile "$PROFILE" -p reader-setup --target "$triple"
 cp "$bin/reader-setup.exe" "$setup"

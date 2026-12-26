@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Fallback PDF document icon for Windows Explorer DefaultIcon (warm paper sheet, folded
+       corner, subtle ink lines, crisp crimson PDF badge). -->
+  <path d="M208 64 H640 L832 256 V904 C832 935 807 960 776 960 H208 C177 960 152 935 152 904 V120 C152 89 177 64 208 64 Z"
+        fill="#f7f2e7" stroke="#c9bfa9" stroke-width="24" stroke-linejoin="round"/>
+  <path d="M640 64 V216 C640 238 658 256 680 256 H832 Z"
+        fill="#e5dcc8" stroke="#c9bfa9" stroke-width="24" stroke-linejoin="round"/>
+  <!-- Subtle document text lines in warm ink -->
+  <rect x="256" y="344" width="472" height="40" rx="20" fill="#b8ae99"/>
+  <rect x="256" y="432" width="380" height="40" rx="20" fill="#b8ae99"/>
+  <!-- Crimson PDF badge -->
+  <rect x="112" y="560" width="760" height="288" rx="56" fill="#c82829"/>
+  <!-- Bold geometric "PDF" lettering (pure paths, no font dependency) -->
+  <!-- P -->
+  <path d="M232 624 H322 C368 624 396 648 396 686 C396 724 368 748 322 748 H276 V784 H232 Z M276 660 V712 H318 C339 712 351 702 351 686 C351 670 339 660 318 660 Z"
+        fill="#ffffff" fill-rule="evenodd"/>
+  <!-- D -->
+  <path d="M432 624 H514 C570 624 606 656 606 704 C606 752 570 784 514 784 H432 Z M476 660 V748 H512 C543 748 561 731 561 704 C561 677 543 660 512 660 Z"
+        fill="#ffffff" fill-rule="evenodd"/>
+  <!-- F -->
+  <path d="M644 624 H780 V660 H688 V690 H766 V725 H688 V784 H644 Z"
+        fill="#ffffff"/>
+</svg>

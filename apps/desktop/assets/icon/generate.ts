@@ -65,7 +65,28 @@ sizes.forEach((size, i) => {
   header.setUint32(at + 12, offset, true)
   offset += bytes.length
 })
+const writeIco = async (svgFile: string, outFile: string) => {
+  const imgs = new Map<number, Uint8Array>()
+  for (const size of sizes) imgs.set(size, await render(svgFile, size))
+  const hdr = new DataView(new ArrayBuffer(6 + 16 * sizes.length))
+  hdr.setUint16(2, 1, true)
+  hdr.setUint16(4, sizes.length, true)
+  let off = hdr.byteLength
+  sizes.forEach((size, i) => {
+    const at = 6 + 16 * i, bytes = imgs.get(size)!
+    hdr.setUint8(at, size % 256)
+    hdr.setUint8(at + 1, size % 256)
+    hdr.setUint16(at + 4, 1, true)
+    hdr.setUint16(at + 6, 32, true)
+    hdr.setUint32(at + 8, bytes.length, true)
+    hdr.setUint32(at + 12, off, true)
+    off += bytes.length
+  })
+  await Bun.write(join(dir, outFile), new Blob([hdr.buffer, ...sizes.map(size => imgs.get(size)!)]))
+}
 await Bun.write(join(dir, "icon.ico"), new Blob([header.buffer, ...sizes.map(size => win.get(size)!)]))
+// Windows fallback PDF document icon (resource 2 in apps/desktop/build.rs, ProgID DefaultIcon).
+await writeIco("pdf-doc.svg", "pdf-doc.ico")
 const svg = (file: string) => Bun.file(join(dir, file)).text()
 /** The SVG `drawing` at `size` px on `background`, as a PNG with no alpha channel (App Store
  * Connect turns down an app icon that has one, opaque or not). */

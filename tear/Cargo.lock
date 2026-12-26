@@ -3523,6 +3523,7 @@ dependencies = [
  "reader-render-gpu",
  "reader-rune-view",
  "reader-scan",
+ "reader-win-shell",
  "rune-gpu",
  "serde",
  "serde_json",
@@ -3538,6 +3539,15 @@ dependencies = [
  "reader-core",
  "rune",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "reader-win-shell"
+version = "0.1.0"
+dependencies = [
+ "reader-core",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]
