@@ -11,7 +11,7 @@ headless = []
 [dependencies]
 reader-core = { path = "../core", default-features = false }
 reader-view-core = { path = "../view-core" }
-reader-ops = { path = "../ops", default-features = false }
+reader-ops = { path = "../ops", default-features = false, features = ["jpeg-encode"] }
 reader-export = { path = "../export", default-features = false, features = ["docx", "xlsx", "edit"] }
 reader-i18n = { path = "../i18n" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = [
