@@ -171,6 +171,8 @@ pub(crate) fn annots(pdf: &Pdf, page: usize, vis: &OcgVisibility) -> Vec<PageAnn
             [c, m, y, k] => Some([(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
             _ => None,
         });
+        let is_measurement = a.get::<Object<'_>>(b"ReaderMeasure").is_some_and(|o| !matches!(o, Object::Null(_)))
+            || a.get::<Name<'_>>(b"IT").is_some_and(|n| matches!(n.as_str(), "LineDimension" | "PolyLineDimension" | "PolygonDimension" | "CountDimension"));
         let mut annot = PageAnnot {
             subtype,
             index,
@@ -185,6 +187,7 @@ pub(crate) fn annots(pdf: &Pdf, page: usize, vis: &OcgVisibility) -> Vec<PageAnn
             color,
             reply_to,
             state: text(b"State"),
+            is_measurement,
         };
         if annot.text_mark() {
             let q: Vec<f64> = a.get::<Array<'_>>(b"QuadPoints").map(|q| q.iter::<f64>().collect()).unwrap_or_default();

@@ -442,6 +442,11 @@ impl Document {
         if page < self.page_count() { self.inner.backend.page_presentation(page) } else { crate::transition::PagePresentation::default() }
     }
 
+    /// The page's drawing scale from its `/VP` measurement viewports (ISO 32000-1), or `None`.
+    pub fn page_scale(&self, page: usize) -> Option<crate::measure::Scale> {
+        self.inner.backend.page_scale(page)
+    }
+
     /// A named destination as a page (0-based) and the destination's top in page space.
     pub fn resolve_named_dest(&self, name: &str) -> Option<(usize, Option<f32>)> {
         self.inner.backend.resolve_named_dest(name)

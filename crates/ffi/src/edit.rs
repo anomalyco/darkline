@@ -454,6 +454,7 @@ impl Session {
         match op {
             Op::AddMarkup { page, markup, .. } => vec![dirty(*page, annots::bounds(markup))],
             Op::EditMarkup { page, annot, markup, .. } => old(*page, *annot).into_iter().chain([dirty(*page, annots::bounds(markup))]).collect(),
+            Op::SetAnnotMeta { page, .. } => vec![whole(*page)],
             Op::DeleteAnnots { items } | Op::DeleteLinks { items } => items.iter().filter_map(|&(p, a)| old(p, a)).collect(),
             Op::AddLink { page, spec } => vec![dirty(*page, spec.rect)],
             Op::AddSound { spec } => if spec.hidden { Vec::new() } else { vec![dirty(spec.page, spec.rect)] },
@@ -527,12 +528,13 @@ impl Session {
             | Op::Uncrop { pages: p }
             | Op::Resize { pages: p, .. }
             | Op::SetPageTransition { pages: p, .. }
-            | Op::SetPageDuration { pages: p, .. } => pages(p.clone()),
+            | Op::SetPageDuration { pages: p, .. }
+            | Op::SetPageScale { pages: p, .. } => pages(p.clone()),
             Op::Crop { boxes } => pages(boxes.iter().map(|(p, _)| *p).collect()),
             // Areas alone are their pages'; an image redacted is redrawn wherever it shows, and terms
             // and hidden text are looked for on every page.
             Op::Redact { areas, images, terms, remove_hidden, .. } if images.is_empty() && terms.is_empty() && !remove_hidden => pages(areas.iter().map(|(p, _)| *p).collect()),
-            Op::Redact { .. } | Op::SetPages { .. } | Op::InsertImages { .. } | Op::InsertScans { .. } | Op::ReplaceImages(_) => every(),
+            Op::Redact { .. } | Op::SetPages { .. } | Op::ReplacePages { .. } | Op::InsertImages { .. } | Op::InsertScans { .. } | Op::ReplaceImages(_) => every(),
             // A layer's visibility changes every page that draws it, and an attachment's removal
             // whichever page held its icon.
             Op::AddLayer { .. } | Op::EditLayer { .. } | Op::DeleteLayer { .. } | Op::SetLayerOrder { .. } | Op::RemoveAttachment { .. } => every(),

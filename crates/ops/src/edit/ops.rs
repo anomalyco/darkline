@@ -56,11 +56,24 @@ pub enum Op {
     SetPages { picks: Vec<Pick>, options: AssembleOptions },
     /// Replace image objects (recompression).
     ReplaceImages(Vec<ReplaceImage>),
+    /// Replace pages with revised pages from another source, mapped onto this document's pages. `id` names the
+    /// copied annotations and `date` stamps them, kept here so undo and redo rebuild the same objects.
+    ReplacePages {
+        source: usize,
+        mappings: Vec<(usize, usize)>,
+        append_unmatched: bool,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        date: String,
+    },
     /// Add a markup annotation to a page; `id` is its unique name and `date` a PDF date
     /// (`annots::stamp`), kept here so undo and redo rebuild the same objects.
     AddMarkup { page: usize, markup: super::annots::Markup, id: String, date: String },
     /// Change a markup annotation.
     EditMarkup { page: usize, annot: Ref, markup: super::annots::Markup, date: String },
+    /// Change an annotation's review status, subject, contents and date.
+    SetAnnotMeta { page: usize, annot: Ref, status: Option<reader_core::measure::AnnotStatus>, subject: Option<String>, contents: Option<String>, date: String },
     /// Remove annotations from pages.
     DeleteAnnots { items: Vec<(usize, Ref)> },
     /// Add a link annotation to a page (see [`super::links`]).
@@ -196,6 +209,14 @@ pub enum Op {
     /// Set (`Some`, seconds) or remove (`None`) how long these pages stay up before an automatic
     /// advance.
     SetPageDuration { pages: Vec<usize>, seconds: Option<f32> },
+    /// Set the drawing scale of pages (points to real units), or clear it; `date` stamps the
+    /// recalculated annotations.
+    SetPageScale {
+        pages: Vec<usize>,
+        scale: Option<reader_core::measure::Scale>,
+        #[serde(default)]
+        date: String,
+    },
     /// Remove form fields and their widgets.
     DeleteFields { names: Vec<String> },
     /// Bake form widgets into the pages' content (all pages when `pages` is None).
@@ -288,6 +309,7 @@ impl Op {
             Op::Redact { .. } => Some("redaction"),
             Op::SetMetadata { changes, clear, strip_xmp } if *clear || *strip_xmp || changes.iter().any(|(_, v)| v.is_none()) => Some("removing metadata"),
             Op::SetPages { .. } => Some("removing pages"),
+            Op::ReplacePages { .. } => Some("replaced pages"),
             Op::DeleteAnnots { .. } | Op::DeleteLinks { .. } => Some("removing annotations"),
             Op::DeleteFields { .. } => Some("removing form fields"),
             Op::StripScripts => Some("removing document scripts"),
@@ -306,6 +328,8 @@ impl Op {
             Op::SetPageLabels { ranges } if ranges.is_empty() => Some("removing page labels"),
             Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
             Op::SetPageTransition { transition: None, .. } | Op::SetPageDuration { seconds: None, .. } => Some("removing page timing"),
+            Op::SetPageScale { .. } => None,
+            Op::SetAnnotMeta { .. } => None,
             Op::Group(ops) => ops.iter().find_map(Op::removes_data),
             _ => None,
         }
@@ -334,7 +358,11 @@ impl Op {
             Op::SetMetadata { changes, clear, strip_xmp } => super::pages::set_metadata(d, changes, *clear, *strip_xmp).map(|_| OpResult::None),
             Op::Stamp { items, spec } => super::stamp::stamp(d, items, spec).map(OpResult::Boxes),
             Op::StampImage { pages, image, spec } => super::stamp::stamp_image(d, pages, image, spec).map(OpResult::Boxes),
-            Op::InsertBlank { at, count, size } => super::blank::insert_blank(d, *at, *count, *size).map(|_| OpResult::None),
+            Op::InsertBlank { at, count, size } => {
+                super::blank::insert_blank(d, *at, *count, *size)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
             Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
             Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(|_| OpResult::None),
             Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
@@ -359,10 +387,12 @@ impl Op {
                 super::pages::widgets_to_first(d, &picks);
                 d.st.pages = Some(picks);
                 d.st.assemble = options.clone();
+                d.st.labels_set = false;
                 Ok(OpResult::None)
             }
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
+            Op::SetAnnotMeta { page, annot, status, subject, contents, date } => super::measure::set_annot_meta(d, *page, *annot, *status, subject.clone(), contents.clone(), date).map(|()| OpResult::None),
             Op::DeleteAnnots { items } => super::annots::delete(d, items).map(|_| OpResult::None),
             Op::AddLink { page, spec } => super::links::add(d, *page, spec).map(OpResult::Annot),
             Op::AddSound { spec } => super::media_author::add_sound(d, spec).map(OpResult::Annot),
@@ -385,6 +415,7 @@ impl Op {
             Op::SetTabOrder { pages, order } => super::form_author::set_tab_order(d, pages, *order).map(|_| OpResult::None),
             Op::SetPageTransition { pages, transition } => super::transition::set_transitions(d, pages, transition.as_ref()).map(|_| OpResult::None),
             Op::SetPageDuration { pages, seconds } => super::transition::set_durations(d, pages, *seconds).map(|_| OpResult::None),
+            Op::SetPageScale { pages, scale, date } => super::measure::set_page_scale_at(d, pages, scale.as_ref(), date).map(OpResult::Count),
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::Flatten { forms, annotations, pages } => super::form_author::flatten_doc(d, *forms, *annotations, pages.as_deref()).map(|(f, a)| OpResult::Count(f + a)),
@@ -407,7 +438,11 @@ impl Op {
             Op::RemoveAttachment { name } => super::attachments::remove_attachment(d, name).map(|_| OpResult::None),
             Op::SetDests { dests, replace } => super::catalog::set_dests(d, dests, *replace).map(|_| OpResult::None),
             Op::DeleteDests { names } => super::catalog::delete_dests(d, names).map(|_| OpResult::None),
-            Op::SetPageLabels { ranges } => super::catalog::set_page_labels(d, ranges).map(|_| OpResult::None),
+            Op::SetPageLabels { ranges } => {
+                super::catalog::set_page_labels(d, ranges)?;
+                d.st.labels_set = true;
+                Ok(OpResult::None)
+            }
             Op::SetOpenAction { action } => super::catalog::set_open_action(d, action).map(|_| OpResult::None),
             Op::SetViewerSettings { settings } => super::catalog::set_viewer_settings(d, settings).map(|_| OpResult::None),
             Op::AddImage { page, rect, image, id, opts } => super::picture::add_with(d, *page, *rect, image, id, opts).map(|_| OpResult::None),
@@ -418,8 +453,16 @@ impl Op {
             Op::RemovePageImage { page, index } => super::page_images::change(d, *page, *index, super::page_images::Change::Remove).map(|_| OpResult::None),
             Op::PlacePdfPage { page, bytes, src_page, rect, opts } => super::artwork::place_pdf_page(d, *page, bytes.clone(), *src_page, *rect, opts).map(|_| OpResult::None),
             Op::PlaceSvg { page, bytes, rect, opts } => super::artwork::place_svg(d, *page, bytes, *rect, opts).map(|_| OpResult::None),
-            Op::InsertImages { at, images } => super::images::insert(d, *at, images).map(|_| OpResult::None),
-            Op::InsertScans { at, pages } => super::scan::insert(d, *at, pages).map(|_| OpResult::None),
+            Op::InsertImages { at, images } => {
+                super::images::insert(d, *at, images)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
+            Op::InsertScans { at, pages } => {
+                super::scan::insert(d, *at, pages)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
             Op::AddTextLayer { page, words } => super::scan::add_text_layer(d, *page, words).map(|_| OpResult::None),
             Op::EditText { page, index, text, font } => match font {
                 Some(face) => super::text::edit_in(d, *page, *index, text, face).map(OpResult::Text),
@@ -445,6 +488,7 @@ impl Op {
                 }
                 Ok(OpResult::None)
             }
+            Op::ReplacePages { source, mappings, append_unmatched, id, date } => super::replace_pages::apply_replace_pages_at(d, *source, mappings, *append_unmatched, id, date).map(OpResult::Count),
             Op::ReplaceImages(list) => {
                 for r in list {
                     let old = d.get_dict(r.image).unwrap_or_default();
