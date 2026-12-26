@@ -208,6 +208,7 @@ pub fn run(a: &RedactArgs, g: &Global) -> Result<(), Fail> {
             "pieceinfo" => format!("the application data {} holds redacted text (--remove-hidden removes it)", h.name),
             "ocg" => format!("the layer {:?} holds redacted text (--remove-hidden takes it out)", h.name),
             "page-xmp" => format!("the XMP metadata of {} holds redacted text (--remove-hidden removes it)", h.name),
+            "viewport" => format!("a page viewport ({}) holds redacted text (--remove-hidden takes it out)", h.name),
             _ => "the XMP metadata holds redacted text (--remove-hidden removes it)".to_string(),
         });
     }

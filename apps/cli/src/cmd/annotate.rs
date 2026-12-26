@@ -1075,6 +1075,8 @@ fn markup_of(doc: &EditDoc, page: usize, a: &AnnotateAddArgs) -> Result<Markup, 
         ocg: None,
         open: a.open.unwrap_or(false),
         insert_at: None,
+        measure: None,
+        status: Default::default(),
     };
     if let Some(id) = &a.reply_to {
         let r = obj_id(id)?;

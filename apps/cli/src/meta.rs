@@ -89,6 +89,11 @@ pub const META: &[CmdMeta] = &[
     m("certs", "transform", true, false, &["certificates", "certificate"]),
     m("sign", "transform", true, false, &["write", "certificates", "pkcs11-tokens"]),
     m("annotate", "transform", true, false, &["write"]),
+    m("takeoff", "inspect", true, false, &["takeoff"]),
+    m("overlay", "transform", true, false, &["overlay"]),
+    m("replace-pages", "transform", true, false, &["replace-pages"]),
+    m("scale", "transform", true, false, &["scale", "write"]),
+    m("measure", "transform", true, false, &["write"]),
     m("images-to-pdf", "transform", true, false, &["write"]),
     m("create", "transform", true, false, &["write"]),
     m("draw", "transform", true, false, &["write"]),
@@ -115,7 +120,7 @@ pub fn meta(name: &str) -> Option<&'static CmdMeta> {
 }
 
 /// The flags through which a command writes files.
-const WRITING_ARGS: &[&str] = &["output", "in_place", "extract", "images_dir", "printer", "default_printer"];
+const WRITING_ARGS: &[&str] = &["output", "in_place", "extract", "images_dir", "printer", "default_printer", "csv", "summary_pdf"];
 
 /// Whether command `c` can write files: its table entry says so, or it takes a flag that does.
 /// What MCP's tool hints are made from, so a command missing from [`META`] is never offered as
@@ -194,6 +199,10 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
         "print-job" => schema_for!(cmd::print::PrintJobDoc),
         "printers" => schema_for!(cmd::print::PrintersDoc),
         "update" => schema_for!(cmd::update::UpdateDoc),
+        "takeoff" => schema_for!(cmd::takeoff::TakeoffDoc),
+        "overlay" => schema_for!(cmd::overlay::OverlayDoc),
+        "replace-pages" => schema_for!(cmd::overlay::ReplacePagesDoc),
+        "scale" => schema_for!(cmd::takeoff::ScaleDoc),
         _ => return None,
     })
 }
@@ -201,7 +210,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "print-job", "printers", "plugin", "batch", "commands", "update", "error",
+    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "print-job", "printers", "plugin", "batch", "commands", "update", "error", "takeoff", "scale", "overlay", "replace-pages",
 ];
 
 /// `reader.error/1`, on stderr.

@@ -121,6 +121,10 @@ pub enum Command {
     Diff(cmd::diff::DiffArgs),
     /// Text diff of two PDFs, page by page.
     Textdiff(cmd::diff::TextdiffArgs),
+    /// Overlay an old and a new PDF as blended pages: shared ink neutral, old-only red, new-only blue.
+    Overlay(cmd::overlay::OverlayArgs),
+    /// Replace revised pages in a base PDF, carrying the base pages' annotations and markups across.
+    ReplacePages(cmd::overlay::ReplacePagesArgs),
     /// List signing identities or create a local test certificate and private key.
     Certs(cmd::sign::CertsArgs),
     /// Sign an incremental copy of an unencrypted PDF with a certificate, or list the available identities.
@@ -183,6 +187,12 @@ pub enum Command {
     Link(cmd::annotate::LinkArgs),
     /// Add, edit and delete annotation marks: highlight, underline, strike, squiggly, note, ink, shapes, lines, polygons, carets and text boxes.
     Annotate(cmd::annotate::AnnotateArgs),
+    /// Extract measurement annotations (length, perimeter, area, count) as a table, CSV or JSON.
+    Takeoff(cmd::takeoff::TakeoffArgs),
+    /// Show, set or clear per-page drawing scales by ratio, preset or two-point calibration.
+    Scale(cmd::takeoff::ScaleArgs),
+    /// Add length, perimeter, area and count measurements, and set their review status.
+    Measure(cmd::takeoff::MeasureArgs),
     /// Number pages: page numbers or Bates numbers, with prefix, start and position.
     Number(cmd::stamp::NumberArgs),
     /// Make a PDF from images (JPEG embedded as is, PNG lossless), one per page.
@@ -263,6 +273,8 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Printers(a) => cmd::print::printers(a, g),
         Command::Diff(a) => cmd::diff::run(a, g),
         Command::Textdiff(a) => cmd::diff::textdiff(a, g),
+        Command::Overlay(a) => cmd::overlay::overlay(a, g),
+        Command::ReplacePages(a) => cmd::overlay::replace_pages(a, g),
         Command::Split(a) => cmd::edit::split(a, g),
         Command::Merge(a) => cmd::edit::merge(a, g),
         Command::Pages(a) => cmd::edit::pages(a, g),
@@ -292,6 +304,9 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Number(a) => cmd::stamp::number(a, g),
         Command::Link(a) => cmd::annotate::link(a, g),
         Command::Annotate(a) => cmd::annotate::annotate(a, g),
+        Command::Takeoff(a) => cmd::takeoff::takeoff(a, g),
+        Command::Scale(a) => cmd::takeoff::scale(a, g),
+        Command::Measure(a) => cmd::takeoff::measure(a, g),
         Command::ImagesToPdf(a) => cmd::edit::images_to_pdf(a, g),
         Command::Create(a) => cmd::create::create(a, g),
         Command::Draw(a) => cmd::draw::draw(a, g),
