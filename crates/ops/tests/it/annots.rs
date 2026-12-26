@@ -320,3 +320,103 @@ fn a_page_turned_after_a_delete_keeps_its_text_box_in_place() {
     assert_eq!(rect(&saved), [140.0, 250.0, 260.0, 280.0]);
     assert_eq!(rect(&d), rect(&saved), "the live document reads the box in another place than the saved file");
 }
+
+#[test]
+fn text_style_sampling_round_trip() {
+    use reader_ops::edit::{FontSpec, StandardFont, text};
+
+    let content = concat!(
+        "BT 0.1 0.2 0.7 rg /TB 18 Tf 1 0 0 1 30 340 Tm (Heading) Tj ET\n",
+        "BT 0 0 0 rg /HR 12 Tf 1 0 0 1 30 280 Tm (Normal ) Tj /HI 12 Tf (Italic) Tj ET\n",
+        "BT 3 Tr /HR 24 Tf 1 0 0 1 30 340 Tm (HiddenOCR) Tj ET\n",
+        "BT 7 Tr /HR 24 Tf 1 0 0 1 30 320 Tm (ClipOnly) Tj ET\n",
+    );
+    let source = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 4 0 R /Resources << /Font << /TB 5 0 R /HR 6 0 R /HI 7 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>".into(),
+    ]);
+    let mut d = open(&source);
+
+    // Invisible 3 Tr / 7 Tr text is skipped; Heading samples Times-Bold 18 pt blue.
+    let spans = text::page_styles(&d, 0).unwrap();
+    assert_eq!(spans.len(), 3, "{spans:?}");
+    let heading = spans.iter().find(|s| (s.style.size - 18.0).abs() < 0.1).unwrap();
+    assert_eq!(heading.style.font, Some(FontSpec::Standard(StandardFont::TimesBold)));
+    assert!(heading.style.bold && !heading.style.italic);
+    assert!((heading.style.color[0] - 0.1).abs() < 0.01 && (heading.style.color[2] - 0.7).abs() < 0.01);
+
+    // Inline font switch on the second line keeps distinct regular and italic styles.
+    let italic = spans.iter().find(|s| s.style.italic).unwrap();
+    assert_eq!(italic.style.font, Some(FontSpec::Standard(StandardFont::HelveticaOblique)));
+    assert_eq!(italic.style.size, 12.0);
+    let mid = [(italic.rect[0] + italic.rect[2]) / 2.0, (italic.rect[1] + italic.rect[3]) / 2.0];
+    assert_eq!(text::sample_style_at(&d, 0, mid).unwrap().unwrap().style.font, Some(FontSpec::Standard(StandardFont::HelveticaOblique)));
+
+    // A FreeText annotation is sampled ahead of page text underneath it.
+    let (id, date) = annots::stamp();
+    let box_shape = Shape::FreeText {
+        rect: [30.0, 180.0, 200.0, 210.0],
+        size: 14.0,
+        align: None,
+        border_color: None,
+        fill_color: None,
+        font: Some(FontSpec::Standard(StandardFont::CourierBold)),
+        fit: false,
+    };
+    d.apply(Op::AddMarkup { page: 0, markup: Markup { shape: box_shape, color: [0.6, 0.1, 0.1], contents: Some("Callout".into()), ..Markup::default() }, id, date }).unwrap();
+    let box_sample = text::sample_style_at(&d, 0, [60.0, 192.0]).unwrap().unwrap();
+    assert_eq!(box_sample.style.font, Some(FontSpec::Standard(StandardFont::CourierBold)));
+    assert_eq!(box_sample.style.size, 14.0);
+    assert!(box_sample.style.bold);
+    assert!((box_sample.style.color[0] - 0.6).abs() < 0.01);
+
+    // Multi-byte UTF-8 system family names must never panic during suffix stripping.
+    let _ = annots::text_box_font_available(&FontSpec::System("メイリオ".into()));
+
+    // Opt-in system font check: styled bold system family embeds and round-trips cleanly.
+    if std::env::var_os("READER_TEST_SYSTEM_FONTS").is_some()
+        && let Some(bold_sys) = ["Georgia Bold", "Arial Bold"].map(|n| FontSpec::System(n.into())).into_iter().find(annots::text_box_font_available)
+    {
+        let (id, date) = annots::stamp();
+        let shape = Shape::FreeText { rect: [30.0, 230.0, 240.0, 265.0], size: 16.0, align: None, border_color: None, fill_color: None, font: Some(bold_sys.clone()), fit: false };
+        d.apply(Op::AddMarkup { page: 0, markup: Markup { shape, color: [0.2, 0.3, 0.4], contents: Some("Bold system".into()), ..Markup::default() }, id, date }).unwrap();
+        let bytes = d.to_bytes(&SaveOptions::default()).unwrap();
+        let reopened = open(&bytes);
+        let sampled = text::sample_style_at(&reopened, 0, [60.0, 245.0]).unwrap().unwrap();
+        assert_eq!(sampled.style.font.as_ref(), Some(&bold_sys));
+        assert!(sampled.style.bold);
+    }
+}
+
+/// Style sampling walks Form XObjects iteratively: a broken self-referencing form ends cleanly,
+/// while a valid form placed twice on the page is sampled at both placements.
+#[test]
+fn page_styles_end_on_a_form_cycle_and_sample_reused_forms() {
+    use reader_ops::edit::{FontSpec, StandardFont, text};
+
+    let page_stream = "q 1 0 0 1 20 300 cm /Box Do Q\nq 1 0 0 1 20 200 cm /Box Do Q\nq 1 0 0 1 20 100 cm /Loop Do Q\n";
+    let reused_form = "BT /C 14 Tf 0 0 Td (Placed) Tj ET\n";
+    let cyclic_form = "BT /T 16 Tf 0 0 Td (Looped) Tj ET\n/Loop Do\n";
+    let source = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 4 0 R /Resources 5 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{page_stream}\nendstream", page_stream.len()),
+        "<< /Font << /C 6 0 R /T 7 0 R >> /XObject << /Box 8 0 R /Loop 9 0 R >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 120 30] /Resources 5 0 R /Length {} >>\nstream\n{reused_form}\nendstream", reused_form.len()),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 120 30] /Resources 5 0 R /Length {} >>\nstream\n{cyclic_form}\nendstream", cyclic_form.len()),
+    ]);
+    let spans = text::page_styles(&open(&source), 0).unwrap();
+    let placed: Vec<_> = spans.iter().filter(|s| s.style.font == Some(FontSpec::Standard(StandardFont::CourierBold))).collect();
+    let looped: Vec<_> = spans.iter().filter(|s| s.style.font == Some(FontSpec::Standard(StandardFont::TimesItalic))).collect();
+    assert_eq!(placed.len(), 2, "reused form should sample at both placements: {spans:?}");
+    assert!((placed[0].rect[1] - placed[1].rect[1]).abs() > 50.0);
+    assert_eq!(looped.len(), 1, "cyclic form should terminate after one visit: {spans:?}");
+}
