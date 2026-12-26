@@ -102,8 +102,19 @@ struct ImageDecoder<'a, 'b> {
 
 impl<'a, 'b> ImageDecoder<'a, 'b> {
     fn new(obj: &'a ImageXObject<'b>, target_dimension: Option<(u32, u32)>) -> Option<Self> {
+        let dict = obj.stream.dict();
+        let color_key_mask = dict.get::<SmallVec<[u16; 4]>>(MASK);
+        // Colour-key masking compares exact sample values and `/Matte` un-premultiplication
+        // pairs image and soft-mask pixels 1:1, so keep both at full decoded resolution.
+        let has_matte = dict
+            .get::<Stream<'_>>(SMASK)
+            .is_some_and(|s| s.dict().contains_key(MATTE));
+        let target_dimension = if color_key_mask.is_some() || has_matte {
+            None
+        } else {
+            target_dimension
+        };
         let ctx = decode_context(obj, target_dimension)?;
-        let color_key_mask = obj.stream.dict().get::<SmallVec<[u16; 4]>>(MASK);
 
         Some(Self {
             obj,

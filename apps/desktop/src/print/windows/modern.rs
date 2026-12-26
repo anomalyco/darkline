@@ -9,17 +9,19 @@
 //! the paper's tray and colour from the PrintTicket; we apply the pages, the layout and Comments
 //! and Markups, our one option among the dialog's settings.
 
-use super::super::{Job, prepare, trace};
+use super::super::windows_outcome::{Completion, ModernRun, Outcome, decide};
+use super::super::{Job, Layout, prepare, trace};
 use super::{BAND_BYTES, MAX_DPI, threads};
 use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
 use reader_i18n::t;
+use reader_ops::edit::EditDoc;
 use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Sheet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use windows::Foundation::{IPropertyValue, PropertyValue, TypedEventHandler};
 use windows::Graphics::Printing::OptionDetails::{PrintTaskOptionChangedEventArgs, PrintTaskOptionDetails};
 use windows::Graphics::Printing::{
-    IPrintDocumentSource, IPrintDocumentSource_Impl, PrintColorMode, PrintManager, PrintOrientation, PrintTaskCompletedEventArgs, PrintTaskCompletion, PrintTaskOptions,
+    IPrintDocumentSource, IPrintDocumentSource_Impl, PrintColorMode, PrintManager, PrintOrientation, PrintTask, PrintTaskCompletedEventArgs, PrintTaskCompletion, PrintTaskOptions,
     PrintTaskRequestedEventArgs, PrintTaskSourceRequestedHandler, StandardPrintTaskOptions,
 };
 use windows::Win32::Foundation::{E_FAIL, HWND};
@@ -51,6 +53,9 @@ const MARKUPS: &str = "markups";
 /// `MakePage`'s "the page the app shows first": the dialog's preview opens on it, and its
 /// "Current page" prints it.
 const JOB_PAGE_APPLICATION_DEFINED: u32 = u32::MAX;
+/// Maximum wait after `ShowPrintUIForWindowAsync` succeeds before giving up if Windows never even
+/// raises `PrintTaskRequested` (once raised, the dialog can stay open indefinitely).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How the dialog went.
 pub enum Shown {
@@ -61,6 +66,7 @@ pub enum Shown {
 }
 
 /// What the dialog's settings print.
+#[derive(Clone)]
 struct Plan {
     /// The document's pages (0-based), one a sheet.
     pages: Vec<usize>,
@@ -70,36 +76,69 @@ struct Plan {
     markups: bool,
 }
 
+/// Fast lifecycle signals polled by the STA `pump()` loop. Never held across COM calls, I/O, or
+/// rendering so the STA message pump can never stall on a worker callback.
+#[derive(Default)]
+struct Signal {
+    /// `PrintTaskRequested` was invoked by Windows.
+    requested: bool,
+    /// `CreatePrintTask` and `task.Completed` succeeded.
+    task_registered: bool,
+    /// Setup error in `PrintTaskRequested` before `task.Completed` was registered.
+    setup_error: Option<String>,
+    /// Number of in-flight `MakeDocument` calls (so `show()` waits for `st.failed` before exiting).
+    document_active: usize,
+    completion: Option<Completion>,
+}
+
 /// Shared by the dialog's callbacks, which come from the print system's threads.
+/// Lock discipline: never acquire `state` and `signal` while holding the other, and never hold
+/// either mutex across outbound COM calls, COM `Release`, I/O, or rendering.
 struct Shared {
     state: Mutex<State>,
+    signal: Mutex<Signal>,
     owner: isize,
-    /// The dialog asked for a print task.
-    requested: AtomicBool,
-    completion: Mutex<Option<PrintTaskCompletion>>,
 }
 
 struct State {
-    /// Taken back when the dialog can't show.
+    /// Taken back when the dialog can't show or fails before `MakeDocument`.
     job: Option<Job>,
+    /// The modern panel's orientation seed (All pages, unlike classic's Selection), kept separate
+    /// from `job.layout` so classic fallback preserves the selection-based orientation seed.
+    layout: Layout,
     markups: bool,
     suggested: bool,
+    /// `MakeDocument` was entered (the user clicked Print).
+    submitted: bool,
     /// The last `Paginate`'s settings, which `MakePage` draws.
     plan: Option<Plan>,
     preview: Option<IPrintPreviewDxgiPackageTarget>,
     /// The preview's textures' device.
     device: Option<ID3D11Device>,
+    preview_error: Option<String>,
     failed: Option<String>,
 }
 
 // SAFETY: the COM objects here are the print system's preview target, which it calls from its
-// own threads, and a Direct3D 11 device, which is thread-safe; all are used under the lock.
+// own threads, and a Direct3D 11 device, which is thread-safe; references are cloned/taken under
+// the lock and called/dropped outside it.
 #[allow(unsafe_code)]
 unsafe impl Send for State {}
 
-impl State {
-    fn job(&self) -> windows::core::Result<&Job> {
-        self.job.as_ref().ok_or_else(|| E_FAIL.into())
+/// Keeps `signal.document_active > 0` for the full lifetime of a `MakeDocument` invocation.
+struct DocumentGuard(Arc<Shared>);
+
+impl DocumentGuard {
+    fn enter(shared: &Arc<Shared>) -> Self {
+        shared.signal.lock().unwrap().document_active += 1;
+        Self(shared.clone())
+    }
+}
+
+impl Drop for DocumentGuard {
+    fn drop(&mut self) {
+        let mut sig = self.0.signal.lock().unwrap();
+        sig.document_active = sig.document_active.saturating_sub(1);
     }
 }
 
@@ -109,6 +148,49 @@ fn fail(e: impl std::fmt::Display) -> windows::core::Error {
 
 fn string(v: &IInspectable) -> windows::core::Result<String> {
     Ok(v.cast::<IPropertyValue>()?.GetString()?.to_string())
+}
+
+fn map_completion(c: PrintTaskCompletion) -> Completion {
+    match c {
+        PrintTaskCompletion::Abandoned => Completion::Abandoned,
+        PrintTaskCompletion::Canceled => Completion::Canceled,
+        PrintTaskCompletion::Failed => Completion::Failed,
+        PrintTaskCompletion::Submitted => Completion::Submitted,
+        _ => Completion::Failed,
+    }
+}
+
+fn finish(shared: &Shared, show_error: Option<String>) -> Shown {
+    let (setup_error, completion) = {
+        let mut sig = shared.signal.lock().unwrap();
+        (sig.setup_error.take(), sig.completion.take())
+    };
+    // Take COM handles and any dropped Job out before releasing the mutex so `IUnknown::Release`
+    // and `Job::drop` never run while `shared.state` is locked.
+    let (shown, _preview, _device, _dropped_job) = {
+        let mut st = shared.state.lock().unwrap();
+        let preview = st.preview.take();
+        let device = st.device.take();
+        let submitted = st.submitted;
+        let run = ModernRun {
+            show_error,
+            setup_error,
+            preview_error: st.preview_error.take(),
+            submitted,
+            spool_error: st.failed.take(),
+            completion,
+        };
+        trace(&format!("print task {completion:?} (submitted: {submitted})"));
+        match decide(run) {
+            Outcome::Ok => (Shown::Done(Ok(())), preview, device, st.job.take()),
+            Outcome::FallbackToClassic(why) => match st.job.take() {
+                Some(job) => (Shown::Unavailable(Box::new(job), why), preview, device, None),
+                None => (Shown::Done(Err(why)), preview, device, None),
+            },
+            Outcome::Error(err) => (Shown::Done(Err(err)), preview, device, st.job.take()),
+        }
+    };
+    shown
 }
 
 /// The dialog over `owner`, and the job it asks for.
@@ -127,14 +209,25 @@ pub fn show(job: Job, owner: isize) -> Shown {
         Ok(m) => m,
         Err(e) => return Shown::Unavailable(Box::new(job), format!("GetForWindow: {}", e.message())),
     };
+    let initial_layout = job.layout;
     let shared = Arc::new(Shared {
-        state: Mutex::new(State { job: Some(job), markups: true, suggested: false, plan: None, preview: None, device: None, failed: None }),
+        state: Mutex::new(State {
+            job: Some(job),
+            layout: initial_layout,
+            markups: true,
+            suggested: false,
+            submitted: false,
+            plan: None,
+            preview: None,
+            device: None,
+            preview_error: None,
+            failed: None,
+        }),
+        signal: Mutex::new(Signal::default()),
         owner,
-        requested: AtomicBool::new(false),
-        completion: Mutex::new(None),
     });
     let s = shared.clone();
-    let handler = TypedEventHandler::<PrintManager, PrintTaskRequestedEventArgs>::new(move |_, args| requested(&s, args.ok()?));
+    let handler = TypedEventHandler::<PrintManager, PrintTaskRequestedEventArgs>::new(move |_, args| requested(&s, args));
     let token = match manager.PrintTaskRequested(&handler) {
         Ok(t) => t,
         Err(e) => return Shown::Unavailable(Box::new(shared.state.lock().unwrap().job.take().unwrap()), e.message()),
@@ -151,26 +244,36 @@ pub fn show(job: Job, owner: isize) -> Shown {
     });
     if let Err(why) = shown {
         let _ = manager.RemovePrintTaskRequested(token);
-        if !shared.requested.load(Ordering::SeqCst) {
-            return Shown::Unavailable(Box::new(shared.state.lock().unwrap().job.take().unwrap()), why);
-        }
-        return Shown::Done(Err(why));
+        // Wait for any in-flight MakeDocument to record its result before taking state.
+        pump(|| shared.signal.lock().unwrap().document_active == 0);
+        return finish(&shared, Some(why));
     }
     trace(&format!("print dialog shown in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0));
-    // The dialog is modeless and the job spools after it closes: until the task says it's done.
-    pump(|| shared.completion.lock().unwrap().is_some());
+    // The dialog is modeless and the job spools after it closes: pump until the task finishes,
+    // task setup fails, or PrintTaskRequested never arrives within REQUEST_TIMEOUT. Only lock
+    // `shared.signal` here so the STA message pump never stalls on worker rendering/spooling.
+    let wait_start = rune::time::now();
+    pump(|| {
+        let sig = shared.signal.lock().unwrap();
+        if sig.document_active > 0 {
+            return false;
+        }
+        sig.completion.is_some() || sig.setup_error.is_some() || (!sig.requested && wait_start.elapsed() >= REQUEST_TIMEOUT)
+    });
     let _ = manager.RemovePrintTaskRequested(token);
-    let completion = shared.completion.lock().unwrap().take();
-    let mut st = shared.state.lock().unwrap();
-    // The dialog's references to us outlive it a little: let go of the document now.
-    st.job = None;
-    st.preview = None;
-    trace(&format!("print task {completion:?}"));
-    Shown::Done(match (st.failed.take(), completion) {
-        (Some(e), _) => Err(e),
-        (None, Some(PrintTaskCompletion::Failed)) => Err("the print system failed the job".into()),
-        _ => Ok(()),
-    })
+    // If PrintTaskRequested raced right before RemovePrintTaskRequested, wait for its completion
+    // rather than abandoning a live print task.
+    let in_flight = {
+        let sig = shared.signal.lock().unwrap();
+        sig.requested && sig.setup_error.is_none() && sig.completion.is_none()
+    };
+    if in_flight {
+        pump(|| {
+            let sig = shared.signal.lock().unwrap();
+            sig.document_active == 0 && (sig.completion.is_some() || sig.setup_error.is_some())
+        });
+    }
+    finish(&shared, None)
 }
 
 /// This thread's messages (the dialog's calls to us arrive as messages) until `done`; completion
@@ -191,17 +294,36 @@ fn pump(done: impl Fn() -> bool) {
 }
 
 /// The dialog wants a print task: its pages are ours, its options the standard ones and ours.
-fn requested(shared: &Arc<Shared>, args: &PrintTaskRequestedEventArgs) -> windows::core::Result<()> {
-    shared.requested.store(true, Ordering::SeqCst);
-    // This panel opens on All, unlike the classic dialog's Selection. Wait
-    // until the task is requested (no classic fallback) to change its seed.
+fn requested(shared: &Arc<Shared>, args: Ref<PrintTaskRequestedEventArgs>) -> windows::core::Result<()> {
+    let res = requested_inner(shared, args);
+    if let Err(e) = &res {
+        let mut sig = shared.signal.lock().unwrap();
+        if !sig.task_registered && sig.setup_error.is_none() {
+            sig.setup_error = Some(format!("PrintTaskRequested: {}", e.message()));
+        }
+    }
+    res
+}
+
+fn requested_inner(shared: &Arc<Shared>, args: Ref<PrintTaskRequestedEventArgs>) -> windows::core::Result<()> {
+    {
+        let mut sig = shared.signal.lock().unwrap();
+        if sig.requested {
+            return Err(E_FAIL.into());
+        }
+        sig.requested = true;
+    }
+    let args = args.ok()?;
+    // This panel opens on All, unlike the classic dialog's Selection. Seed `st.layout` without
+    // mutating `job.layout`, so classic fallback keeps the selection-based seed if this dialog
+    // fails before submission.
     let (title, landscape) = {
         let mut st = shared.state.lock().unwrap();
-        let job = st.job.as_mut().ok_or(E_FAIL)?;
-        if !job.selected.is_empty() {
-            job.layout = job.layout.mode.layout(&job.sizes, &[]);
-        }
-        (job.title.clone(), job.layout.landscape)
+        let job = st.job.as_ref().ok_or(E_FAIL)?;
+        let title = job.title.clone();
+        let layout = if job.selected.is_empty() { job.layout } else { job.layout.mode.layout(&job.sizes, &[]) };
+        st.layout = layout;
+        (title, layout.landscape)
     };
     let s = shared.clone();
     let source = PrintTaskSourceRequestedHandler::new(move |a| {
@@ -209,31 +331,62 @@ fn requested(shared: &Arc<Shared>, args: &PrintTaskRequestedEventArgs) -> window
         a.ok()?.SetSource(&source)
     });
     let task = args.Request()?.CreatePrintTask(&HSTRING::from(title), &source)?;
+    // Register Completed immediately after CreatePrintTask so any error while configuring optional
+    // panel controls below can never leave `pump()` waiting forever for a completion callback.
+    let s = shared.clone();
+    task.Completed(&TypedEventHandler::<_, PrintTaskCompletedEventArgs>::new(move |_, e| {
+        let completion = e.ok().and_then(|e| e.Completion()).map(map_completion).unwrap_or(Completion::Failed);
+        s.signal.lock().unwrap().completion = Some(completion);
+        Ok(())
+    }))?;
+    shared.signal.lock().unwrap().task_registered = true;
+    if let Err(e) = configure_options(shared, &task, landscape) {
+        trace(&format!("print dialog option setup skipped: {}", e.message()));
+    }
+    Ok(())
+}
+
+/// Best-effort setup for orientation seed, page range controls, and our Comments and Markups
+/// toggle. Failures here must not abort `PrintTaskRequested` or prevent printing.
+fn configure_options(shared: &Arc<Shared>, task: &PrintTask, landscape: bool) -> windows::core::Result<()> {
     let options = task.Options()?;
     let suggested = options.SetOrientation(if landscape { PrintOrientation::Landscape } else { PrintOrientation::Portrait }).is_ok();
     shared.state.lock().unwrap().suggested = suggested;
-    let ranges = options.PageRangeOptions()?;
-    ranges.SetAllowAllPages(true)?;
-    ranges.SetAllowCurrentPage(true)?;
-    ranges.SetAllowCustomSetOfPages(true)?;
+    if let Ok(ranges) = options.PageRangeOptions() {
+        let _ = ranges.SetAllowAllPages(true);
+        let _ = ranges.SetAllowCurrentPage(true);
+        let _ = ranges.SetAllowCustomSetOfPages(true);
+    }
     let details = PrintTaskOptionDetails::GetFromPrintTaskOptions(&options)?;
-    let shown = details.DisplayedOptions()?;
-    shown.Clear()?;
-    for o in [
+    // Gather standard option ids and snapshot the existing list before clearing `DisplayedOptions`
+    // so an unsupported option or Append error on an older/LTSC build never leaves the panel empty.
+    let standard = [
         StandardPrintTaskOptions::Copies()?,
         StandardPrintTaskOptions::CustomPageRanges()?,
         StandardPrintTaskOptions::Orientation()?,
         StandardPrintTaskOptions::MediaSize()?,
         StandardPrintTaskOptions::ColorMode()?,
         StandardPrintTaskOptions::Duplex()?,
-    ] {
-        shown.Append(&o)?;
+    ];
+    let shown = details.DisplayedOptions()?;
+    let existing: Vec<HSTRING> = (0..shown.Size().unwrap_or(0)).filter_map(|i| shown.GetAt(i).ok()).collect();
+    shown.Clear()?;
+    let mut added = 0usize;
+    for o in standard {
+        if shown.Append(&o).is_ok() {
+            added += 1;
+        }
+    }
+    if added == 0 {
+        for o in existing {
+            let _ = shown.Append(&o);
+        }
+        return Err(E_FAIL.into());
     }
     let markups = details.CreateItemListOption(&HSTRING::from(MARKUPS), &HSTRING::from(t::print_markups()))?;
     markups.AddItem(&HSTRING::from("on"), &HSTRING::from(t::print_on()))?;
     markups.AddItem(&HSTRING::from("off"), &HSTRING::from(t::print_off()))?;
     markups.TrySetValue(&PropertyValue::CreateString(&HSTRING::from("on"))?)?;
-    shown.Append(&HSTRING::from(MARKUPS))?;
     let s = shared.clone();
     details.OptionChanged(&TypedEventHandler::<PrintTaskOptionDetails, PrintTaskOptionChangedEventArgs>::new(move |d, e| {
         if string(&e.ok()?.OptionId()?)? != MARKUPS {
@@ -249,17 +402,13 @@ fn requested(shared: &Arc<Shared>, args: &PrintTaskRequestedEventArgs) -> window
         #[allow(unsafe_code)]
         preview.map_or(Ok(()), |p| unsafe { p.InvalidatePreview() })
     }))?;
-    let s = shared.clone();
-    task.Completed(&TypedEventHandler::<_, PrintTaskCompletedEventArgs>::new(move |_, e| {
-        *s.completion.lock().unwrap() = Some(e.ok()?.Completion()?);
-        Ok(())
-    }))?;
+    shown.Append(&HSTRING::from(MARKUPS))?;
     Ok(())
 }
 
-/// The dialog's settings for `job`: its pages (the Pages choice: none listed is all), the paper
+/// The dialog's settings for `doc`: its pages (the Pages choice: none listed is all), the paper
 /// and printable area of its first sheet, the printer's resolution and colour.
-fn plan(job: &Job, options: &PrintTaskOptions, markups: bool, suggested: bool) -> windows::core::Result<Plan> {
+fn plan(doc: &EditDoc, permission: PrintPermission, layout: Layout, options: &PrintTaskOptions, markups: bool, suggested: bool) -> windows::core::Result<Plan> {
     let d = options.GetPageDescription(1)?;
     let pt = |dip: f32| dip as f64 * 72.0 / 96.0;
     let (w, h, r) = (d.PageSize.Width, d.PageSize.Height, d.ImageableRect);
@@ -271,25 +420,29 @@ fn plan(job: &Job, options: &PrintTaskOptions, markups: bool, suggested: bool) -
         Some(PrintOrientation::Portrait | PrintOrientation::Landscape) => true,
         _ => suggested,
     };
-    let mut sheet = job.layout.sheet(Sheet::new(pt(w), pt(h)), can_choose);
+    let mut sheet = layout.sheet(Sheet::new(pt(w), pt(h)), can_choose);
     if matches!(orientation, Some(PrintOrientation::PortraitFlipped | PrintOrientation::LandscapeFlipped)) {
         sheet.auto_rotate = false;
     }
     sheet.margins = [pt(r.X), pt(r.Y), pt(w - r.X - r.Width), pt(h - r.Y - r.Height)].map(|m| m.max(0.0));
-    let n = job.doc.page_count();
-    let ranges = options.CustomPageRanges()?;
+    let n = doc.page_count();
     let mut pages = Vec::new();
-    for i in 0..ranges.Size()? {
-        let r = ranges.GetAt(i)?;
-        let (a, b) = (r.FirstPageNumber()?.max(1) as usize, (r.LastPageNumber()?.max(0) as usize).min(n));
-        pages.extend((a - 1)..b);
+    if let Ok(ranges) = options.CustomPageRanges() {
+        for i in 0..ranges.Size().unwrap_or(0) {
+            if let Ok(r) = ranges.GetAt(i)
+                && let (Ok(first), Ok(last)) = (r.FirstPageNumber(), r.LastPageNumber())
+            {
+                let (a, b) = (first.max(1) as usize, (last.max(0) as usize).min(n));
+                pages.extend((a - 1)..b);
+            }
+        }
     }
     if pages.is_empty() {
         pages = (0..n).collect();
     }
-    let low = job.permission == PrintPermission::LowQuality;
+    let low = permission == PrintPermission::LowQuality;
     let dpi = (d.DpiX.max(d.DpiY).max(72) as f32).min(if low { LOW_QUALITY_DPI } else { MAX_DPI });
-    let grey = matches!(options.ColorMode()?, PrintColorMode::Grayscale | PrintColorMode::Monochrome);
+    let grey = matches!(options.ColorMode().ok(), Some(PrintColorMode::Grayscale | PrintColorMode::Monochrome));
     Ok(Plan { pages, sheet, dpi, grey, markups })
 }
 
@@ -302,21 +455,58 @@ impl IPrintDocumentSource_Impl for Source_Impl {}
 #[allow(unsafe_code)]
 impl IPrintDocumentPageSource_Impl for Source_Impl {
     fn GetPreviewPageCollection(&self, target: Ref<IPrintDocumentPackageTarget>) -> windows::core::Result<IPrintPreviewPageCollection> {
-        // SAFETY: the dialog's package target, asked for its preview's.
-        let preview: IPrintPreviewDxgiPackageTarget = unsafe { target.ok()?.GetPackageTarget(&IPrintPreviewDxgiPackageTarget::IID) }?;
-        self.0.state.lock().unwrap().preview = Some(preview);
+        if self.0.state.lock().unwrap().job.is_none() {
+            return Err(E_FAIL.into());
+        }
+        // SAFETY: the dialog's package target, asked for its preview's (outside any mutex).
+        let preview: IPrintPreviewDxgiPackageTarget = match target.ok().and_then(|t| unsafe { t.GetPackageTarget(&IPrintPreviewDxgiPackageTarget::IID) }) {
+            Ok(p) => p,
+            Err(e) => {
+                self.0.state.lock().unwrap().preview_error = Some(format!("GetPreviewPageCollection: {}", e.message()));
+                return Err(e);
+            }
+        };
+        let (accepted, _old) = {
+            let mut st = self.0.state.lock().unwrap();
+            if st.job.is_some() {
+                (true, st.preview.replace(preview))
+            } else {
+                (false, Some(preview))
+            }
+        };
+        if !accepted {
+            return Err(E_FAIL.into());
+        }
         Ok(Collection(self.0.clone()).into())
     }
 
     fn MakeDocument(&self, options: Ref<IInspectable>, target: Ref<IPrintDocumentPackageTarget>) -> windows::core::Result<()> {
-        let options: PrintTaskOptions = options.ok()?.cast()?;
-        let mut st = self.0.state.lock().unwrap();
-        let plan = plan(st.job()?, &options, st.markups, st.suggested)?;
-        let r = print(st.job()?, &plan, target.ok()?);
-        if let Err(e) = &r {
-            st.failed = Some(e.clone());
+        let _active = DocumentGuard::enter(&self.0);
+        let (doc, permission, layout, markups, suggested) = {
+            let mut st = self.0.state.lock().unwrap();
+            let Some(job) = st.job.as_ref() else {
+                return Err(E_FAIL.into());
+            };
+            let (doc, permission) = (job.doc.clone(), job.permission);
+            // Mark submitted as soon as MakeDocument starts so any failure while planning or
+            // spooling reports the real error instead of reopening the classic print dialog.
+            st.submitted = true;
+            (doc, permission, st.layout, st.markups, st.suggested)
+        };
+        let r = (|| -> Result<(), (String, windows::core::Error)> {
+            let options: PrintTaskOptions = options.ok().and_then(|o| o.cast()).map_err(|e| (e.message(), e))?;
+            let plan = plan(&doc, permission, layout, &options, markups, suggested).map_err(|e| (e.message(), e))?;
+            let target = target.ok().map_err(|e| (e.message(), e))?;
+            print(&doc, &plan, target).map_err(|msg| {
+                let err = fail(&msg);
+                (msg, err)
+            })
+        })();
+        if let Err((msg, err)) = r {
+            self.0.state.lock().unwrap().failed = Some(msg);
+            return Err(err);
         }
-        r.map_err(fail)
+        Ok(())
     }
 }
 
@@ -327,75 +517,124 @@ struct Collection(Arc<Shared>);
 #[allow(unsafe_code)]
 impl IPrintPreviewPageCollection_Impl for Collection_Impl {
     fn Paginate(&self, _current: u32, options: Ref<IInspectable>) -> windows::core::Result<()> {
-        let options: PrintTaskOptions = options.ok()?.cast()?;
+        let (doc, permission, layout, markups, suggested, preview) = {
+            let st = self.0.state.lock().unwrap();
+            let Some(job) = st.job.as_ref() else {
+                return Err(E_FAIL.into());
+            };
+            (job.doc.clone(), job.permission, st.layout, st.markups, st.suggested, st.preview.clone())
+        };
+        let r = (|| -> windows::core::Result<Plan> {
+            let options: PrintTaskOptions = options.ok()?.cast()?;
+            let plan = plan(&doc, permission, layout, &options, markups, suggested)?;
+            let preview = preview.ok_or_else(|| fail("no preview target"))?;
+            trace(&format!(
+                "print preview: {} sheets of {:.0}x{:.0} pt, margins {:?}, {} dpi{}{}",
+                plan.pages.len(),
+                plan.sheet.width,
+                plan.sheet.height,
+                plan.sheet.margins.map(|m| m.round()),
+                plan.dpi,
+                if plan.grey { ", grey" } else { "" },
+                if plan.markups { "" } else { ", no markups" }
+            ));
+            let n = plan.pages.len() as u32;
+            // SAFETY: the dialog's preview target (called outside any mutex).
+            unsafe { preview.SetJobPageCount(FinalPageCount, n) }?;
+            Ok(plan)
+        })();
         let mut st = self.0.state.lock().unwrap();
-        let plan = plan(st.job()?, &options, st.markups, st.suggested)?;
-        let preview = st.preview.clone().ok_or_else(|| fail("no preview target"))?;
-        trace(&format!(
-            "print preview: {} sheets of {:.0}x{:.0} pt, margins {:?}, {} dpi{}{}",
-            plan.pages.len(),
-            plan.sheet.width,
-            plan.sheet.height,
-            plan.sheet.margins.map(|m| m.round()),
-            plan.dpi,
-            if plan.grey { ", grey" } else { "" },
-            if plan.markups { "" } else { ", no markups" }
-        ));
-        let n = plan.pages.len() as u32;
-        st.plan = Some(plan);
-        // SAFETY: the dialog's preview target.
-        unsafe { preview.SetJobPageCount(FinalPageCount, n) }
+        match r {
+            Ok(plan) => {
+                if st.job.is_some() {
+                    st.plan = Some(plan);
+                    st.preview_error = None;
+                }
+                Ok(())
+            }
+            Err(e) => {
+                st.preview_error = Some(format!("Paginate: {}", e.message()));
+                Err(e)
+            }
+        }
     }
 
     fn MakePage(&self, page: u32, width: f32, height: f32) -> windows::core::Result<()> {
         let t0 = rune::time::now();
-        let mut st = self.0.state.lock().unwrap();
-        let (plan, job) = (st.plan.as_ref().ok_or_else(|| fail("not paginated"))?, st.job()?);
-        // The sheet of the page the view is on (else the first, as the pages chosen may leave it out).
-        let page = if page == JOB_PAGE_APPLICATION_DEFINED { plan.pages.iter().position(|&p| p == job.current).map_or(1, |i| i as u32 + 1) } else { page };
-        let Some(&index) = plan.pages.get(page as usize - 1) else { return Ok(()) };
-        // The sheet fills the preview's box (in DIPs), in the window's pixels.
-        // SAFETY: the app's window.
-        let px = unsafe { GetDpiForWindow(HWND(self.0.owner as *mut _)) }.max(96) as f64 / 96.0;
-        let fit = (width as f64 / (plan.sheet.width * 96.0 / 72.0)).min(height as f64 / (plan.sheet.height * 96.0 / 72.0));
-        let scale = (fit * px * 96.0 / 72.0) as f32;
-        let o = PrintOptions { pages: vec![index], markups: plan.markups, sheet: Some(plan.sheet), as_image: None, drawn_by_us: true };
-        let grey = plan.grey;
-        let handoff = prepare(&job.doc, &o).map_err(fail)?;
-        let bmp = Document::open(handoff.path()).map_err(|e| fail(reader_log::chain(&e))).and_then(|sheets| {
-            let mut req = RenderRequest::page(0, scale);
-            req.threads = threads();
-            sheets.render_complete(&req, &CancelToken::new()).map_err(|e| fail(super::super::print_error(e)))
-        });
-        handoff.done();
-        let bmp = bmp?;
-        let pixels = bgra(&bmp.data, grey);
-        if st.device.is_none() {
-            st.device = Some(device().map_err(fail)?);
-        }
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: bmp.width,
-            Height: bmp.height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
+        let (doc, current, plan, preview, mut d3d) = {
+            let st = self.0.state.lock().unwrap();
+            let Some(job) = st.job.as_ref() else {
+                return Err(E_FAIL.into());
+            };
+            (job.doc.clone(), job.current, st.plan.clone(), st.preview.clone(), st.device.clone())
         };
-        let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: bmp.width * 4, SysMemSlicePitch: 0 };
-        let mut texture = None;
-        // SAFETY: `pixels` holds the texture's rows as `desc` and `data` describe.
-        unsafe { st.device.as_ref().unwrap().CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }?;
-        let surface: IDXGISurface = texture.ok_or_else(|| fail("no texture"))?.cast()?;
-        let dpi = scale * 72.0;
-        let preview = st.preview.clone().ok_or_else(|| fail("no preview target"))?;
-        // SAFETY: the dialog's preview target, given the page's pixels.
-        unsafe { preview.DrawPage(page, &surface, dpi, dpi) }?;
-        trace(&format!("print preview page {page}: {}x{} px in {:.0} ms (box {width:.0}x{height:.0})", bmp.width, bmp.height, t0.elapsed().as_secs_f64() * 1000.0));
-        Ok(())
+        let r = (|| -> windows::core::Result<()> {
+            let plan = plan.ok_or_else(|| fail("not paginated"))?;
+            let preview = preview.ok_or_else(|| fail("no preview target"))?;
+            // The sheet of the page the view is on (else the first, as the pages chosen may leave it out).
+            let page = if page == JOB_PAGE_APPLICATION_DEFINED { plan.pages.iter().position(|&p| p == current).map_or(1, |i| i as u32 + 1) } else { page };
+            let Some(&index) = page.checked_sub(1).and_then(|i| plan.pages.get(i as usize)) else { return Ok(()) };
+            // The sheet fills the preview's box (in DIPs), in the window's pixels.
+            // SAFETY: the app's window.
+            let px = unsafe { GetDpiForWindow(HWND(self.0.owner as *mut _)) }.max(96) as f64 / 96.0;
+            let fit = (width as f64 / (plan.sheet.width * 96.0 / 72.0)).min(height as f64 / (plan.sheet.height * 96.0 / 72.0));
+            let scale = (fit * px * 96.0 / 72.0) as f32;
+            let o = PrintOptions { pages: vec![index], markups: plan.markups, sheet: Some(plan.sheet), as_image: None, drawn_by_us: true };
+            let grey = plan.grey;
+            let handoff = prepare(&doc, &o).map_err(fail)?;
+            let bmp = Document::open(handoff.path()).map_err(|e| fail(reader_log::chain(&e))).and_then(|sheets| {
+                let mut req = RenderRequest::page(0, scale);
+                req.threads = threads();
+                sheets.render_complete(&req, &CancelToken::new()).map_err(|e| fail(super::super::print_error(e)))
+            });
+            handoff.done();
+            let bmp = bmp?;
+            let pixels = bgra(&bmp.data, grey);
+            let dev = match d3d.take() {
+                Some(d) => d,
+                None => {
+                    let created = device().map_err(fail)?;
+                    let _discarded = {
+                        let mut st = self.0.state.lock().unwrap();
+                        if st.job.is_some() && st.device.is_none() {
+                            st.device = Some(created.clone());
+                            None
+                        } else {
+                            Some(created.clone())
+                        }
+                    };
+                    created
+                }
+            };
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: bmp.width,
+                Height: bmp.height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let data = D3D11_SUBRESOURCE_DATA { pSysMem: pixels.as_ptr().cast(), SysMemPitch: bmp.width * 4, SysMemSlicePitch: 0 };
+            let mut texture = None;
+            // SAFETY: `pixels` holds the texture's rows as `desc` and `data` describe.
+            unsafe { dev.CreateTexture2D(&desc, Some(&data), Some(&mut texture)) }?;
+            let surface: IDXGISurface = texture.ok_or_else(|| fail("no texture"))?.cast()?;
+            let dpi = scale * 72.0;
+            // SAFETY: the dialog's preview target, given the page's pixels (called outside any mutex).
+            unsafe { preview.DrawPage(page, &surface, dpi, dpi) }?;
+            trace(&format!("print preview page {page}: {}x{} px in {:.0} ms (box {width:.0}x{height:.0})", bmp.width, bmp.height, t0.elapsed().as_secs_f64() * 1000.0));
+            Ok(())
+        })();
+        let mut st = self.0.state.lock().unwrap();
+        match &r {
+            Ok(()) => st.preview_error = None,
+            Err(e) => st.preview_error = Some(format!("MakePage: {}", e.message())),
+        }
+        r
     }
 }
 
@@ -429,7 +668,7 @@ fn bgra(rgba: &[u8], grey: bool) -> Vec<u8> {
 /// pages: Direct2D's print control hands the spooler raw bitmaps, some 135 MB a letter page at
 /// 600 dpi with three in flight (535 MB at the peak against GDI's 353 for the same 15 pages).
 #[allow(unsafe_code)]
-fn print(job: &Job, plan: &Plan, target: &IPrintDocumentPackageTarget) -> Result<(), String> {
+fn print(doc: &EditDoc, plan: &Plan, target: &IPrintDocumentPackageTarget) -> Result<(), String> {
     let options = PrintOptions { pages: plan.pages.clone(), markups: plan.markups, sheet: Some(plan.sheet), as_image: None, drawn_by_us: true };
     trace(&format!(
         "print job: {} pages on {:.0}x{:.0} pt at {} dpi, margins {:?}{}",
@@ -440,7 +679,7 @@ fn print(job: &Job, plan: &Plan, target: &IPrintDocumentPackageTarget) -> Result
         plan.sheet.margins.map(|m| m.round()),
         if plan.grey { ", grey" } else { "" }
     ));
-    let handoff = prepare(&job.doc, &options)?;
+    let handoff = prepare(doc, &options)?;
     let sheets = Document::open(handoff.path()).map_err(|e| reader_log::chain(&e));
     let e = |e: windows::core::Error| e.message();
     let r = sheets.and_then(|sheets| {

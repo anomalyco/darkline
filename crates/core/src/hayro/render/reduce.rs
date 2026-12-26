@@ -92,7 +92,7 @@ pub(super) fn gridfit(transform: Affine, width: u32, height: u32) -> Affine {
 /// in place, and only once the image is known to go on the grid. Hermite's weights are never
 /// negative and sum to 256, and colour and alpha round the same way, so the reduced colour
 /// never exceeds its alpha.
-pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform: Affine, night: bool, level: Level) -> Option<(Pixmap, Affine, Rect)> {
+pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform: Affine, night: bool, level: Level, workers: usize) -> Option<(Pixmap, Affine, Rect)> {
     let (w, h, pixels) = match image {
         ImageData::Rgb(i) => (i.width, i.height, i.data.len() / 3),
         ImageData::Luma(i) => (i.width, i.height, i.data.len()),
@@ -111,22 +111,22 @@ pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform
                 ImageData::Luma(i) => super::image::premultiply_with_alpha::<1>(level, &mut i.data, alpha),
             }
         }
-        Some(fearless_simd::dispatch!(level, _simd => match image {
-            ImageData::Rgb(i) => reduce::<3>(&i.data, alpha, w as usize, horizontal, vertical, false),
-            ImageData::Luma(i) => reduce::<1>(&i.data, alpha, w as usize, horizontal, vertical, night),
-        }))
+        Some(match image {
+            ImageData::Rgb(i) => reduce_par::<3>(&i.data, alpha, w as usize, horizontal, vertical, false, level, workers),
+            ImageData::Luma(i) => reduce_par::<1>(&i.data, alpha, w as usize, horizontal, vertical, night, level, workers),
+        })
     })
 }
 
 /// A soft mask of another size than its image, as the image's coverage: black premultiplied by
 /// the mask, for a `DestIn` layer.
-pub(super) fn mask_on_grid(mask: &LumaData, transform: Affine, level: Level) -> Option<(Pixmap, Affine, Rect)> {
+pub(super) fn mask_on_grid(mask: &LumaData, transform: Affine, level: Level, workers: usize) -> Option<(Pixmap, Affine, Rect)> {
     let (w, h) = (mask.width, mask.height);
     if u64::from(w) * u64::from(h) != mask.data.len() as u64 {
         return None;
     }
     grid(w, h, transform, true, |horizontal, vertical| {
-        let mut out = fearless_simd::dispatch!(level, _simd => reduce::<1>(&mask.data, None, w as usize, horizontal, vertical, false));
+        let mut out = reduce_par::<1>(&mask.data, None, w as usize, horizontal, vertical, false, level, workers);
         for p in out.as_chunks_mut::<4>().0 {
             *p = [0, 0, 0, p[0]];
         }
@@ -1002,21 +1002,80 @@ impl Axis {
     }
 }
 
+/// Split large reductions by destination row bands across `workers`; each row
+/// is independent, so the output is bit-identical to a single-threaded run.
+#[allow(clippy::too_many_arguments)]
+fn reduce_par<const N: usize>(
+    src: &[u8],
+    alpha: Option<&[u8]>,
+    width: usize,
+    x: &Axis,
+    y: &Axis,
+    night: bool,
+    level: Level,
+    workers: usize,
+) -> Vec<u8> {
+    const MIN_WORK_BYTES: usize = 524_288;
+    let cols = x.starts.len();
+    let rows = y.starts.len();
+    let row_bytes = cols * 4;
+    let mut out = vec![0u8; rows * row_bytes];
+    let work = (cols * rows).max(src.len() / 2);
+    let threads = if workers > 1 && rows >= 16 && work >= MIN_WORK_BYTES {
+        workers.min(8).min(rows / 8).min(work / (MIN_WORK_BYTES / 2)).max(1)
+    } else {
+        1
+    };
+    if threads <= 1 {
+        fearless_simd::dispatch!(level, _simd => reduce_rows::<N>(src, alpha, width, x, &y.starts, &y.weights, y.taps, night, &mut out));
+        return out;
+    }
+    let band = rows.div_ceil(threads);
+    let mut starts_it = y.starts.chunks(band);
+    let mut weights_it = y.weights.chunks(band * y.taps);
+    let mut out_it = out.chunks_mut(band * row_bytes);
+    let first = (starts_it.next(), weights_it.next(), out_it.next());
+    crate::par::scope(|s| {
+        for ((ys, yw), dst) in starts_it.zip(weights_it).zip(out_it) {
+            s.spawn(move || {
+                fearless_simd::dispatch!(level, _simd => reduce_rows::<N>(src, alpha, width, x, ys, yw, y.taps, night, dst));
+            });
+        }
+        if let (Some(ys), Some(yw), Some(dst)) = first {
+            fearless_simd::dispatch!(level, _simd => reduce_rows::<N>(src, alpha, width, x, ys, yw, y.taps, night, dst));
+        }
+    });
+    out
+}
+
 // Inline into the SIMD dispatch so the contiguous row sums vectorise at the
 // machine's native width. Only a single filtered scanline lives at a time.
 #[inline(always)]
-fn reduce<const N: usize>(src: &[u8], alpha: Option<&[u8]>, width: usize, x: &Axis, y: &Axis, night: bool) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+fn reduce_rows<const N: usize>(
+    src: &[u8],
+    alpha: Option<&[u8]>,
+    width: usize,
+    x: &Axis,
+    y_starts: &[usize],
+    y_weights: &[u16],
+    y_taps: usize,
+    night: bool,
+    out: &mut [u8],
+) {
     let stride = width * N;
-    let mut row = vec![0u16; stride + x.taps * N];
-    let mut coverage = vec![0u16; alpha.map_or(0, |_| width + x.taps)];
+    let mut row = vec![128u16; stride + x.taps * N];
+    let mut coverage = vec![128u16; alpha.map_or(0, |_| width + x.taps)];
     // A masked gray image gets the paper's tint in proportion to its alpha, below.
     let tint = night && alpha.is_none();
-    let mut out = vec![0; x.starts.len() * y.starts.len() * 4];
-    for ((&start, weights), dst) in y.starts.iter().zip(y.weights.chunks_exact(y.taps)).zip(out.chunks_exact_mut(x.starts.len() * 4)) {
+    for ((&start, weights), dst) in y_starts.iter().zip(y_weights.chunks_exact(y_taps)).zip(out.chunks_exact_mut(x.starts.len() * 4)) {
         vertical(src, stride, start, weights, &mut row);
         // Specialise the common widths; wider kernels use the same loop.
         match x.taps {
+            2 => horizontal::<N>(&row, x, 2, tint, dst),
+            3 => horizontal::<N>(&row, x, 3, tint, dst),
             4 => horizontal::<N>(&row, x, 4, tint, dst),
+            5 => horizontal::<N>(&row, x, 5, tint, dst),
             6 => horizontal::<N>(&row, x, 6, tint, dst),
             8 => horizontal::<N>(&row, x, 8, tint, dst),
             10 => horizontal::<N>(&row, x, 10, tint, dst),
@@ -1027,14 +1086,36 @@ fn reduce<const N: usize>(src: &[u8], alpha: Option<&[u8]>, width: usize, x: &Ax
             opacity(&coverage, x, night, dst);
         }
     }
-    out
 }
 
 #[inline(always)]
 fn vertical(src: &[u8], stride: usize, start: usize, weights: &[u16], row: &mut [u16]) {
     let mut lines = src[start * stride..].chunks_exact(stride);
-    let (groups, tail) = weights[..weights.len().min(lines.len())].as_chunks::<4>();
-    row.fill(128);
+    let active = &weights[..weights.len().min(lines.len())];
+    // Note: trailing padding in `row[stride..]` stays initialized to 128 from
+    // `reduce_rows` (and its corresponding horizontal weights are zero).
+    match active {
+        &[w0, w1] => {
+            let a = lines.next().unwrap();
+            let b = lines.next().unwrap();
+            for (i, sum) in row[..stride].iter_mut().enumerate() {
+                *sum = 128 + a[i] as u16 * w0 + b[i] as u16 * w1;
+            }
+            return;
+        }
+        &[w0, w1, w2] => {
+            let a = lines.next().unwrap();
+            let b = lines.next().unwrap();
+            let c = lines.next().unwrap();
+            for (i, sum) in row[..stride].iter_mut().enumerate() {
+                *sum = 128 + a[i] as u16 * w0 + b[i] as u16 * w1 + c[i] as u16 * w2;
+            }
+            return;
+        }
+        _ => {}
+    }
+    let (groups, tail) = active.as_chunks::<4>();
+    row[..stride].fill(128);
     // Accumulate four source rows together to avoid reloading the sums per tap.
     for &[w0, w1, w2, w3] in groups {
         let a = lines.next().unwrap();
@@ -1046,7 +1127,7 @@ fn vertical(src: &[u8], stride: usize, start: usize, weights: &[u16], row: &mut 
         }
     }
     for (line, &weight) in lines.zip(tail) {
-        for (sum, &v) in row.iter_mut().zip(line) {
+        for (sum, &v) in row[..stride].iter_mut().zip(line) {
             *sum += u16::from(v) * weight;
         }
     }

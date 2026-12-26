@@ -76,13 +76,23 @@ impl EncodedRadialAxialShading {
             }
         }
 
+        // Colour spaces whose `to_rgba` converts through 8-bit integers (CMYK, ICC,
+        // Lab, Separation, etc.) produce a 1/255 staircase even for a straight ramp.
+        // A tolerance below one 8-bit LSB can never converge on that rounding noise
+        // and subdivides every interval to `MAX_GRADIENT_SUBDIVISION_DEPTH`.
+        let effective_tolerance = if pattern.color_space.is_quantized_u8() {
+            tolerance.max(1.0 / 255.0 + 1.0e-5)
+        } else {
+            tolerance
+        };
+
         Some(SvgGradient {
             kind: self.native_gradient_kind(),
             transform: pattern.base_transform.inverse(),
             stops: approximate_gradient_stops(
                 |t| self.sample_t(pattern, t),
                 &self.normalized_stitching_bounds(),
-                tolerance,
+                effective_tolerance,
             ),
         })
     }
@@ -242,6 +252,8 @@ fn approximate_gradient_stops(
         });
 
         let end_color = sample(end_offset);
+        let mid_offset = start_offset + (end_offset - start_offset) * 0.5;
+        let mid_color = sample(mid_offset);
 
         approximate_gradient_interval(
             &mut sample,
@@ -249,6 +261,10 @@ fn approximate_gradient_stops(
             GradientSample {
                 offset: start_offset,
                 color: start_color,
+            },
+            GradientSample {
+                offset: mid_offset,
+                color: mid_color,
             },
             GradientSample {
                 offset: end_offset,
@@ -272,26 +288,36 @@ fn approximate_gradient_interval(
     sample: &mut impl FnMut(f32) -> [f32; 4],
     stops: &mut Vec<SvgGradientStop>,
     start: GradientSample,
+    mid: GradientSample,
     end: GradientSample,
     tolerance: f32,
     depth: u8,
 ) {
+    if depth == MAX_GRADIENT_SUBDIVISION_DEPTH {
+        stops.push(SvgGradientStop {
+            offset: end.offset,
+            color: end.color,
+        });
+
+        return;
+    }
+
     let offset_delta = end.offset - start.offset;
-    let quarter_offset = start.offset + offset_delta * 0.25;
-    let mid_offset = start.offset + offset_delta * 0.5;
-    let three_quarter_offset = start.offset + offset_delta * 0.75;
+    let quarter = GradientSample {
+        offset: start.offset + offset_delta * 0.25,
+        color: sample(start.offset + offset_delta * 0.25),
+    };
+    let three_quarter = GradientSample {
+        offset: start.offset + offset_delta * 0.75,
+        color: sample(start.offset + offset_delta * 0.75),
+    };
 
-    let quarter_color = sample(quarter_offset);
-    let mid_color = sample(mid_offset);
-    let three_quarter_color = sample(three_quarter_offset);
-
-    if color_error(quarter_color, lerp_color(start.color, end.color, 0.25)) <= tolerance
-        && color_error(mid_color, lerp_color(start.color, end.color, 0.5)) <= tolerance
+    if color_error(quarter.color, lerp_color(start.color, end.color, 0.25)) <= tolerance
+        && color_error(mid.color, lerp_color(start.color, end.color, 0.5)) <= tolerance
         && color_error(
-            three_quarter_color,
+            three_quarter.color,
             lerp_color(start.color, end.color, 0.75),
         ) <= tolerance
-        || depth == MAX_GRADIENT_SUBDIVISION_DEPTH
     {
         stops.push(SvgGradientStop {
             offset: end.offset,
@@ -301,13 +327,8 @@ fn approximate_gradient_interval(
         return;
     }
 
-    let mid = GradientSample {
-        offset: mid_offset,
-        color: mid_color,
-    };
-
-    approximate_gradient_interval(sample, stops, start, mid, tolerance, depth + 1);
-    approximate_gradient_interval(sample, stops, mid, end, tolerance, depth + 1);
+    approximate_gradient_interval(sample, stops, start, quarter, mid, tolerance, depth + 1);
+    approximate_gradient_interval(sample, stops, mid, three_quarter, end, tolerance, depth + 1);
 }
 
 fn lerp_color(c0: [f32; 4], c1: [f32; 4], t: f32) -> [f32; 4] {

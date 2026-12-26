@@ -86,12 +86,47 @@ impl RenderImageData {
 /// slide drew one 2x2 image with a 34862x4332 1-bit soft mask 40 times, each decoding and
 /// reducing the mask's 151 M pixels again: 16 ms a draw, 0.65 s for the page.
 #[derive(Default)]
-pub(super) struct DecodedImages {
+pub(crate) struct DecodedImages {
     images: FxHashMap<(u128, u32, u32), Option<(ImageData, Option<LumaData>)>>,
+    order: std::collections::VecDeque<(u128, u32, u32)>,
     bytes: usize,
 }
 
 const DECODED_IMAGES_BYTES: usize = 32 << 20;
+const DECODED_IMAGES_MAX_KEYS: usize = 4096;
+
+impl DecodedImages {
+    fn insert(&mut self, key: (u128, u32, u32), value: Option<(ImageData, Option<LumaData>)>) {
+        let prev = self.images.remove(&key);
+        if let Some(Some((old_img, old_alpha))) = &prev {
+            self.bytes = self.bytes.saturating_sub(decoded_bytes(old_img, old_alpha.as_ref()));
+        }
+        let add = value.as_ref().map_or(0, |(img, alpha)| decoded_bytes(img, alpha.as_ref()));
+        if add > DECODED_IMAGES_BYTES {
+            if prev.is_some() {
+                self.order.retain(|k| *k != key);
+            }
+            return;
+        }
+        let mut still_queued = prev.is_some();
+        while (self.bytes + add > DECODED_IMAGES_BYTES || self.images.len() >= DECODED_IMAGES_MAX_KEYS)
+            && let Some(oldest) = self.order.pop_front()
+        {
+            if oldest == key {
+                still_queued = false;
+                continue;
+            }
+            if let Some(Some((old_img, old_alpha))) = self.images.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(decoded_bytes(&old_img, old_alpha.as_ref()));
+            }
+        }
+        self.bytes += add;
+        self.images.insert(key, value);
+        if !still_queued {
+            self.order.push_back(key);
+        }
+    }
+}
 
 fn decoded_bytes(image: &ImageData, alpha: Option<&LumaData>) -> usize {
     let color = match image {
@@ -435,16 +470,17 @@ impl Renderer<'_> {
     /// is reduced on its own and applied as `draw_image_with_alpha_mask` applies it.
     fn draw_on_grid(&mut self, image: &mut ImageData, alpha: &mut Option<LumaData>, transform: Affine, night: bool) -> bool {
         let level = self.global.level;
+        let workers = self.shading_workers();
         let (width, height) = (image.width(), image.height());
         let Some(mask) = alpha.as_ref().filter(|a| (a.width, a.height) != (width, height)) else {
-            let Some((pixmap, at, bounds)) = reduce::on_grid(image, alpha.as_ref(), transform, night, level) else {
+            let Some((pixmap, at, bounds)) = reduce::on_grid(image, alpha.as_ref(), transform, night, level, workers) else {
                 return false;
             };
             self.ctx.scale_bound();
             self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
             return true;
         };
-        let Some((pixmap, at, bounds)) = reduce::on_grid(image, None, transform, night, level) else {
+        let Some((pixmap, at, bounds)) = reduce::on_grid(image, None, transform, night, level, workers) else {
             return false;
         };
         let mask_transform = transform
@@ -453,7 +489,7 @@ impl Renderer<'_> {
         self.ctx.push_layer(None, None, None, None, None);
         self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
         self.ctx.push_layer(None, Some(peniko::BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-        if let Some((pixmap, at, bounds)) = reduce::mask_on_grid(mask, mask_transform, level) {
+        if let Some((pixmap, at, bounds)) = reduce::mask_on_grid(mask, mask_transform, level, workers) {
             self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
         } else if let Some(mask) = alpha.take() {
             // An enlarged mask goes through the scaler.
@@ -711,9 +747,8 @@ impl Renderer<'_> {
             }
             hayro_interpret::Image::Raster(r) => {
                 let key = r.reusable().then(|| (r.cache_key(), target_width, target_height));
-                let kept = key.and_then(|k| self.decoded_images.images.get(&k).cloned());
+                let kept = key.and_then(|k| self.global.decoded_images.borrow().images.get(&k).cloned());
                 let hit = matches!(kept, Some(Some(_)));
-                let room = DECODED_IMAGES_BYTES - self.decoded_images.bytes;
                 let mut keep = None;
                 let mut draw =
                     |mut image: ImageData, mut alpha: Option<LumaData>| {
@@ -753,7 +788,7 @@ impl Renderer<'_> {
                     Some(Some((image, alpha))) => draw(image, alpha),
                     seen => r.with_rgba(
                         |image, alpha| {
-                            if seen.is_some() && decoded_bytes(&image, alpha.as_ref()) <= room {
+                            if seen.is_some() && decoded_bytes(&image, alpha.as_ref()) <= DECODED_IMAGES_BYTES {
                                 keep = Some((image.clone(), alpha.clone()));
                             }
                             draw(image, alpha);
@@ -764,10 +799,7 @@ impl Renderer<'_> {
                 if let Some(key) = key
                     && !hit
                 {
-                    if let Some((image, alpha)) = &keep {
-                        self.decoded_images.bytes += decoded_bytes(image, alpha.as_ref());
-                    }
-                    self.decoded_images.images.insert(key, keep);
+                    self.global.decoded_images.borrow_mut().insert(key, keep);
                 }
             }
         }
