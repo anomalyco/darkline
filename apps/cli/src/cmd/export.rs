@@ -3,7 +3,7 @@
 use crate::Global;
 use crate::input::Common;
 use crate::out::{Fail, emit, line, print_json, schema};
-use crate::write::{check_not_input, write_file};
+use crate::write::{InputPaths, write_file};
 use clap::{Args, ValueEnum};
 use reader_core::CancelToken;
 use reader_export::{Format, Options, Report, Sheets, Tables, TextMode};
@@ -181,12 +181,6 @@ fn stem(name: &str) -> String {
 pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
     let files = a.common.inputs()?;
     let many = files.len() > 1;
-    if let Some(o) = &a.output {
-        check_not_input(o, &files)?;
-        if many && !Path::new(o).is_dir() {
-            return Err(Fail::usage(format!("{o}: with several inputs, -o names a folder")).hint("create it first"));
-        }
-    }
     let mut opts = options(a);
     opts.threads = g.threads;
     let ext = match a.to {
@@ -196,15 +190,28 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
         To::Xlsx => "xlsx",
         To::Json => "json",
     };
+    let destination = |o: &str, name: &str| Path::new(o).join(format!("{}.{ext}", stem(name))).to_string_lossy().into_owned();
+    if let Some(o) = &a.output {
+        let inputs = InputPaths::new(&files);
+        inputs.check_export(o)?;
+        if many {
+            if !Path::new(o).is_dir() {
+                return Err(Fail::usage(format!("{o}: with several inputs, -o names a folder")).hint("create it first"));
+            }
+            for name in &files {
+                inputs.check_export(&destination(o, name))?;
+            }
+        }
+    }
     if matches!(a.to, To::Docx | To::Xlsx) && g.json && a.output.is_none() {
         return Err(Fail::usage(format!("--to {ext} with --json writes a file")).hint(format!("add -o NAME.{ext}")));
     }
     let mut first = true;
-    a.common.each(g.json, |input| {
+    crate::input::each_input(&files, a.common.password.get()?, g.json, |input| {
         let pages = a.common.pages(input)?;
         let doc = input.doc_for_ocr(a.ocr)?;
         crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
-        let out_path = a.output.as_ref().map(|o| if many { Path::new(o).join(format!("{}.{ext}", stem(&input.name))).to_string_lossy().into_owned() } else { o.clone() }).filter(|o| o != "-");
+        let out_path = a.output.as_ref().map(|o| if many { destination(o, &input.name) } else { o.clone() }).filter(|o| o != "-");
         if a.to == To::Json {
             return flow(&doc, &pages, opts.tables, out_path.as_deref());
         }

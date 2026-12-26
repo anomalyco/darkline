@@ -521,6 +521,38 @@ fn render_trailing_output_and_help_discovery() {
 }
 
 #[test]
+fn render_preserves_its_input() {
+    let d = tmp("render-input");
+    let input = d.join("page-2.pdf");
+    std::fs::rename(fixture(&d), &input).unwrap();
+    let original = std::fs::read(&input).unwrap();
+    // The second page's expanded name, or the contact sheet, would replace the PDF.
+    for (flag, target) in [("-o", d.join("page-{page}.pdf")), ("--sheet", input.clone())] {
+        let o = run(&["render", s(&input), "--thumbnail", "32", flag, s(&target), "--json"]);
+        assert_eq!(o.status.code(), Some(2));
+        let err: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+        assert_eq!(err["error"]["code"], "would_overwrite_input");
+        assert!(std::fs::read(&input).unwrap() == original);
+        assert!(!d.join("page-1.pdf").exists());
+    }
+}
+
+#[test]
+fn export_folder_preserves_its_inputs() {
+    let d = tmp("export-input");
+    let first = fixture(&d);
+    // A PDF can already have the name the exporter derives inside the folder.
+    let second = d.join("second.txt");
+    std::fs::copy(&first, &second).unwrap();
+    let o = run(&["export", s(&first), s(&second), "--to", "txt", "-o", s(&d), "--json"]);
+    assert_eq!(o.status.code(), Some(2));
+    let err: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "would_overwrite_input");
+    assert!(std::fs::read(&second).unwrap() == std::fs::read(&first).unwrap());
+    assert!(!first.with_extension("txt").exists());
+}
+
+#[test]
 fn incomplete_render_fails_before_writing() {
     let d = tmp("incomplete-render");
     let input = d.join("page.pdf");

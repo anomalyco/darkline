@@ -280,14 +280,18 @@ impl Docs {
 
 /// Open each input in turn and run `f`; a failing file is reported and the run goes on (the
 /// exit status is the first failure's).
-pub fn each_file(patterns: &[String], password: Option<&str>, json: bool, mut f: impl FnMut(&Input) -> Result<(), Fail>) -> Result<(), Fail> {
-    let files = expand(patterns)?;
+pub fn each_file(patterns: &[String], password: Option<&str>, json: bool, f: impl FnMut(&Input) -> Result<(), Fail>) -> Result<(), Fail> {
+    each_input(&expand(patterns)?, password, json, f)
+}
+
+/// Use the same expanded list that the command checked its output paths against.
+pub fn each_input(files: &[String], password: Option<&str>, json: bool, mut f: impl FnMut(&Input) -> Result<(), Fail>) -> Result<(), Fail> {
     if files.len() == 1 {
         let input = Input::open(&files[0], password)?;
         return f(&input).map_err(|e| e.file(&files[0]));
     }
     let mut fails = Failures::default();
-    for name in &files {
+    for name in files {
         let r = Input::open(name, password).and_then(|i| f(&i));
         if let Err(e) = r {
             if e.code == "broken_pipe" {
