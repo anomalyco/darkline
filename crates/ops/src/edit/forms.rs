@@ -709,7 +709,7 @@ fn code(f: &Font, c: char) -> Option<u8> {
     if !f.simple {
         return None;
     }
-    super::stamp::win_ansi(&c.to_string()).ok().and_then(|b| b.first().copied())
+    super::stamp::win_ansi_code(c)
 }
 
 fn width(l: &Line, size: f64) -> f64 {

@@ -3,21 +3,23 @@ use crate::program::FontProgram;
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::true_type::{Width, read_encoding, read_widths};
 use crate::{
-    Encoding, FallbackFontQuery, glyph_name_to_unicode, normalized_glyph_name, read_to_unicode,
+    Encoding, FallbackFontQuery, LazyToUnicode, glyph_name_to_unicode, normalized_glyph_name,
+    read_to_unicode_lazy,
 };
 use crate::{FontLoader, ProgramLoader};
-use hayro_cmap::{BfString, CMap};
+use hayro_cmap::BfString;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3};
 use rustc_hash::FxHashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Debug)]
-pub(crate) struct Type1Font(Kind, Option<CMap>);
+pub(crate) struct Type1Font(Kind, Option<LazyToUnicode>);
 
 impl Type1Font {
     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
-        let to_unicode = read_to_unicode(dict, loader.cmap_resolver);
+        let to_unicode = read_to_unicode_lazy(dict, loader.cmap_resolver);
 
         let fallback = || {
             // TODO: Actually use fallback fonts
@@ -88,7 +90,7 @@ impl Type1Font {
     }
 
     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
-        if let Some(to_unicode) = &self.1
+        if let Some(to_unicode) = self.1.as_ref().and_then(LazyToUnicode::get)
             && let Some(c) = to_unicode.lookup_bf_string(char_code)
         {
             // Skip null character mappings and fall back to glyph name
@@ -121,6 +123,9 @@ struct EmbeddedKind {
     missing_width: f32,
     encodings: FxHashMap<u8, String>,
     standard_font: Option<StandardFont>,
+    /// Patched: lazy per-byte glyph ID cache (`u32::MAX` = uncached) so repeated
+    /// characters avoid binary-searching the font's glyph name table on every glyph.
+    code_to_glyph: [AtomicU32; 256],
 }
 
 impl EmbeddedKind {
@@ -142,6 +147,7 @@ impl EmbeddedKind {
             missing_width,
             encodings,
             standard_font,
+            code_to_glyph: std::array::from_fn(|_| AtomicU32::new(u32::MAX)),
         })
     }
 
@@ -151,7 +157,20 @@ impl EmbeddedKind {
             .or_else(|| self.program.glyph_by_name(normalized_glyph_name(name)))
     }
 
+    #[inline]
     fn map_code(&self, code: u8) -> GlyphId {
+        let cached = self.code_to_glyph[code as usize].load(Ordering::Relaxed);
+        if cached != u32::MAX {
+            return GlyphId::new(cached);
+        }
+        let gid = self.lookup_glyph(code);
+        if gid.to_u32() != u32::MAX {
+            self.code_to_glyph[code as usize].store(gid.to_u32(), Ordering::Relaxed);
+        }
+        gid
+    }
+
+    fn lookup_glyph(&self, code: u8) -> GlyphId {
         if let Some(entry) = self.encodings.get(&code) {
             self.glyph_by_name(entry)
         } else {

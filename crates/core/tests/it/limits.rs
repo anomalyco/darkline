@@ -1048,3 +1048,176 @@ fn heavy_page_is_complete() {
         assert_eq!(count, 1000);
     }
 }
+
+#[test]
+fn jbig2_zero_length_export_runs_terminate() {
+    // ISO/IEC 14492 §6.5.10: a 1-symbol arithmetic-coded symbol dictionary whose IAEX
+    // export run-length stream yields repeated zero-length runs must fail cleanly instead
+    // of looping forever without advancing EXINDEX.
+    let seg = |num: u32, kind: u8, data: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(11 + data.len());
+        out.extend_from_slice(&num.to_be_bytes());
+        out.extend_from_slice(&[kind, 0, 1]);
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        out.extend_from_slice(data);
+        out
+    };
+    let mut page_info = Vec::new();
+    for v in [64u32, 64, 0, 0] {
+        page_info.extend_from_slice(&v.to_be_bytes());
+    }
+    page_info.extend_from_slice(&[0, 0, 0]);
+    let at = [3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe];
+    let dict_data = [
+        &[0x00, 0x00][..],
+        &at,
+        &1u32.to_be_bytes(),
+        &1u32.to_be_bytes(),
+        &[0x94, 0xa8, 0xba, 0x7f, 0xff, 0x7f, 0xff, 0xac],
+    ]
+    .concat();
+    let jbig2 = [seg(0, 48, &page_info), seg(1, 0, &dict_data)].concat();
+    let decoded = within(2, move || {
+        let img_dict = "/Type /XObject /Subtype /Image /Width 64 /Height 64 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode";
+        let doc = open(pdf("[0 0 100 100]", b"q 64 0 0 64 10 10 cm /Im Do Q", Some((img_dict, &jbig2))));
+        let _ = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new());
+        decode_image("/Filter /JBIG2Decode", &jbig2, 64, 64, None)
+    });
+    assert!(decoded.is_none(), "malformed zero-run JBIG2 export table must be rejected");
+}
+
+#[test]
+fn degenerate_page_boxes_fall_back_and_render() {
+    // ISO 32000-1 §7.7.3.3 / §14.11.2: a zero-area /MediaBox falls back to US Letter,
+    // and a zero-area or disjoint /CropBox falls back to the valid /MediaBox without
+    // clipping the page to an empty rectangle.
+    let objects = vec![
+        b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+        b"<</Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3>>".to_vec(),
+        b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Contents 6 0 R /Resources <<>>>>".to_vec(),
+        b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /CropBox [0 0 0 0] /Contents 7 0 R /Resources <<>>>>".to_vec(),
+        b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /CropBox [200 300 400 400] /Contents 7 0 R /Resources <<>>>>".to_vec(),
+        stream("", b"0 0 0 rg 50 700 100 50 re f"),
+        stream("", b"0 0 0 rg 20 20 80 80 re f"),
+    ];
+    let doc = open(with_xref(objects));
+    let expected = [(612.0, 792.0), (200.0, 150.0), (200.0, 300.0)];
+    for (page, (ew, eh)) in expected.into_iter().enumerate() {
+        let size = doc.page_size(page).unwrap();
+        assert_eq!((size.w, size.h), (ew, eh), "page {page} dimensions");
+        let bm = doc.render(&RenderRequest::page(page, 0.5), &CancelToken::new()).unwrap();
+        let inked = bm.data.as_chunks::<4>().0.iter().any(|px| px[0] < 200 || px[1] < 200 || px[2] < 200);
+        assert!(inked, "page {page} rendered blank");
+    }
+}
+
+#[test]
+fn repeated_form_with_oversized_indirect_bbox_terminates_quickly() {
+    for suffix in ["", "/X"] {
+        let mut bbox = String::from("[0 0 1 1 ");
+        bbox.push_str(&"0 ".repeat(8100));
+        bbox.push_str(suffix);
+        bbox.push(']');
+        let mut content = b"0 0 1 rg 10 10 40 40 re f\n".to_vec();
+        content.extend_from_slice(b"/X Do ".repeat(20_000).as_slice());
+        let form = stream("/Type /XObject /Subtype /Form /BBox 6 0 R /Resources <<>>", b"");
+        let bytes = pdf_with_resources(
+            "[0 0 100 100]",
+            &content,
+            "<</XObject <</X 5 0 R>>>>",
+            vec![form, bbox.into_bytes()],
+        );
+        let bm = within(3, move || {
+            let doc = open(bytes);
+            doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap()
+        });
+        let idx = (70 * bm.width as usize + 30) * 4;
+        assert_eq!(&bm.data[idx..idx + 3], &[0, 0, 255], "suffix={suffix:?}");
+    }
+}
+
+#[test]
+fn type3_stitching_function_dag_terminates_quickly() {
+    // 4 levels of 32-way fanout sharing indirect Type 3 functions (32^4 = 1,048,576 paths,
+    // 5 distinct function objects), plus a self-referential Type 3 cycle.
+    let levels = 4usize;
+    let fanout = 32usize;
+    let bounds: String = (1..fanout)
+        .map(|i| format!("{:.4}", i as f64 / fanout as f64))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let encode = "0 1 ".repeat(fanout);
+    let mut objs = vec![
+        b"<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Function 6 0 R /Extend [true true]>>".to_vec(),
+    ];
+    for k in 0..levels {
+        let refs = format!("{} 0 R ", 7 + k).repeat(fanout);
+        objs.push(
+            format!("<</FunctionType 3 /Domain [0 1] /Functions [{refs}] /Bounds [{bounds}] /Encode [{encode}]>>")
+                .into_bytes(),
+        );
+    }
+    objs.push(b"<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>".to_vec());
+    let dag_bytes = pdf_with_resources("[0 0 100 100]", b"/S sh", "<</Shading <</S 5 0 R>>>>", objs);
+
+    let cycle_bytes = pdf_with_resources(
+        "[0 0 100 100]",
+        b"/S sh",
+        "<</Shading <</S 5 0 R>>>>",
+        vec![
+            b"<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Function 6 0 R>>".to_vec(),
+            b"<</FunctionType 3 /Domain [0 1] /Functions [6 0 R] /Bounds [] /Encode [0 1]>>".to_vec(),
+        ],
+    );
+
+    within(5, move || {
+        let doc = open(dag_bytes);
+        let bm = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        assert!(!bm.data.is_empty());
+        // The shading must actually paint the page (not silently return None and leave it white).
+        let painted = bm.data.as_chunks::<4>().0.iter().any(|px| px[0] < 200);
+        assert!(painted, "Type 3 DAG shading rendered blank");
+        let cyc = open(cycle_bytes);
+        let _ = cyc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    });
+}
+
+#[test]
+fn type3_stitching_function_with_inline_children_renders() {
+    // Inline child dictionaries inherit the enclosing indirect object's ID in hayro-syntax;
+    // memoization must key only on indirect references so inline children are never treated
+    // as a cycle.
+    let inline_fn = "<</FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [\
+        <</FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 1 0] /N 1>> \
+        <</FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [0 0 1] /N 1>>\
+    ]>>";
+    let indirect_parent = pdf_with_resources(
+        "[0 0 100 20]",
+        b"/S sh",
+        "<</Shading <</S 5 0 R>>>>",
+        vec![
+            b"<</ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function 6 0 R /Extend [true true]>>".to_vec(),
+            inline_fn.as_bytes().to_vec(),
+        ],
+    );
+    let inline_parent = pdf_with_resources(
+        "[0 0 100 20]",
+        b"/S sh",
+        "<</Shading <</S 5 0 R>>>>",
+        vec![
+            format!("<</ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Function {inline_fn} /Extend [true true]>>").into_bytes(),
+        ],
+    );
+    for (label, bytes) in [("indirect parent", indirect_parent), ("inline parent", inline_parent)] {
+        let doc = open(bytes);
+        let bm = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        let px = |x: usize| {
+            let i = (10 * bm.width as usize + x) * 4;
+            [bm.data[i], bm.data[i + 1], bm.data[i + 2]]
+        };
+        let (left, mid, right) = (px(2), px(50), px(97));
+        assert!(left[0] > 200 && left[1] < 50 && left[2] < 20, "{label}: left={left:?}");
+        assert!(mid[1] > 200 && mid[0] < 30 && mid[2] < 30, "{label}: mid={mid:?}");
+        assert!(right[2] > 200 && right[1] < 50 && right[0] < 20, "{label}: right={right:?}");
+    }
+}

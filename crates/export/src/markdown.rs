@@ -16,6 +16,21 @@ fn escape(s: &str) -> String {
     out
 }
 
+// The report keeps the filesystem path. Only Markdown reads it as a URL.
+fn image_path(path: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(path.len());
+    let drive = cfg!(windows) && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(1..3) == Some(b":/");
+    for (i, c) in path.chars().enumerate() {
+        if c.is_ascii_control() || (matches!(c, ' ' | '%' | '#' | '?' | ':' | '(' | ')' | '<' | '>' | '&' | '\\') && !(drive && i == 1)) {
+            let _ = write!(out, "%{:02X}", c as u8);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A line start that would be a heading, quote, list or rule.
 fn escape_start(s: String) -> String {
     let t = s.trim_start();
@@ -199,7 +214,7 @@ pub(crate) fn write(blocks: &[Block], opts: &Options, info: &DocInfo) -> String 
                 }
                 s.trim_end().to_string()
             }
-            Block::Figure { path: Some(p), alt } => format!("![{}]({})", escape(alt), p.replace(' ', "%20")),
+            Block::Figure { path: Some(p), alt } => format!("![{}]({})", escape(alt), image_path(p)),
             Block::Figure { path: None, .. } => continue,
             Block::Footnote { n, mark, text, referenced } => {
                 if *referenced {

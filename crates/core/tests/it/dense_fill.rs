@@ -179,3 +179,113 @@ fn streamed_thin_bevel_rect_strokes_match_single_threaded() {
     let max_diff = t1.data.iter().zip(&t8.data).map(|(&a, &b)| a.abs_diff(b)).max().unwrap_or(0);
     assert!(max_diff <= 1, "1 vs 8 threads differed by {max_diff}");
 }
+
+#[test]
+fn subpixel_curved_stroke_preserves_coverage() {
+    // ISO 32000-1 §8.5.3.2: a subpixel-width curved stroke must preserve its
+    // geometric coverage rather than losing ink when left and right offset
+    // curves are flattened independently at device-space tolerance.
+    let mut content = String::from("0.2 w 0 0 0 RG 1 j\n");
+    for i in 0..100 {
+        let x = 100 + i * 8;
+        content.push_str(&format!("{x} 500 m {} 540 {} 540 {} 500 c\n", x + 1, x + 3, x + 4));
+    }
+    content.push_str("S\n");
+    let doc = Document::from_bytes(pdf_page(&content, 1000, 1000), None).unwrap();
+    let mean_ink = |side: u32| -> f64 {
+        let scale = f64::from(side) / 1000.0;
+        let bm = doc.render(&RenderRequest::page_f64(0, scale).threads(1), &CancelToken::new()).unwrap();
+        let sum: u64 = bm.data.as_chunks::<4>().0.iter().map(|p| u64::from(255 - p[0])).sum();
+        sum as f64 / (f64::from(bm.width) * f64::from(bm.height))
+    };
+    // Each loop has arc length ~60.3 pt, width 0.2 pt -> 100 * 60.3 * 0.2 / 1e6 * 255 ~= 0.308.
+    let expected = 0.308;
+    for side in [64u32, 128, 256] {
+        let ink = mean_ink(side);
+        assert!(
+            (ink - expected).abs() < expected * 0.15,
+            "at {side}px expected mean ink ~{expected:.3}, got {ink:.4}"
+        );
+    }
+}
+
+#[test]
+fn streamed_overlapping_opaque_subpixel_marks_cover_union() {
+    // ISO 32000-1 §8.1: repeated opaque marks of the same color at the same
+    // subpixel location cover their geometric union, not 1 - (1 - a)^n.
+    // Pad past 8 MiB with off-page zero-length strokes to enter the sequential
+    // streaming pass.
+    let pad = "100 100 m 100 100 l S\n";
+    let mut content = String::with_capacity(8_600_000);
+    content.push_str("0 0 0 RG 0 0 0 rg 0.4 w 1 J 1 j\n");
+    for _ in 0..200 {
+        // Round-cap zero-length dot at (2.5, 5.5), r = 0.2 px -> area ~0.126.
+        content.push_str("2.5 5.5 m 2.5 5.5 l S\n");
+    }
+    for _ in 0..200 {
+        // Tiny round-cap segment at (5.5, 5.5), r = 0.2 px, len = 0.01 px.
+        content.push_str("5.495 5.5 m 5.505 5.5 l S\n");
+    }
+    for _ in 0..200 {
+        // Tiny filled square [8.25, 8.5] x [5.25, 5.5] -> area 0.0625.
+        content.push_str("8.25 5.25 0.25 0.25 re f\n");
+    }
+    // Single isolated round-cap dot at (11.5, 5.5), r = 0.2 px -> area ~0.126 (~223).
+    content.push_str("11.5 5.5 m 11.5 5.5 l S\n");
+    // Minimum-threshold dot at a half-pixel lattice corner (13.5, 5.5), r = 0.0625 px:
+    // must not fall between samples and vanish (area ~0.0123, ~252).
+    content.push_str("0.125 w 13.5 5.5 m 13.5 5.5 l S\n");
+    // Grid-aligned butt-cap segment of width 0.125 px and length 0.5 px at y = 5.5:
+    // exact area 0.0625 (~239); half-open edges must not double-count.
+    content.push_str("0 J 0.125 w 14.25 5.5 m 14.75 5.5 l S\n");
+    content.push_str("1 J 0.4 w\n");
+    for _ in 0..380_000 {
+        content.push_str(pad);
+    }
+    let path = std::env::temp_dir().join(format!("reader_subpixel_union_{}.pdf", std::process::id()));
+    std::fs::write(&path, pdf_page(&content, 16, 16)).unwrap();
+    let doc = Document::open(&path).unwrap();
+    let t1 = doc.render(&RenderRequest::page(0, 1.0).threads(1), &CancelToken::new()).unwrap();
+    let t4 = doc.render(&RenderRequest::page(0, 1.0).threads(4), &CancelToken::new()).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(t1.data, t4.data, "1 vs 4 threads must be bit-identical");
+    // PDF y=5.5 on a 16-pt page maps to pixel row 10 (16 - 5.5 = 10.5).
+    let dot = px(&t1, 2, 10)[0];
+    let seg = px(&t1, 5, 10)[0];
+    let sq = px(&t1, 8, 10)[0];
+    let single = px(&t1, 11, 10)[0];
+    let tiny = px(&t1, 13, 10)[0];
+    let butt = px(&t1, 14, 10)[0];
+    assert!((218..=228).contains(&dot), "overlapping dots wrong: {dot} (want ~223)");
+    assert!((218..=228).contains(&seg), "overlapping short segments wrong: {seg} (want ~223)");
+    assert!((236..=242).contains(&sq), "overlapping tiny squares wrong: {sq} (want ~239)");
+    assert!((218..=228).contains(&single), "single isolated dot wrong: {single} (want ~223)");
+    assert!((249..=253).contains(&tiny), "r=0.0625 dot vanished or wrong: {tiny} (want ~252)");
+    assert!((236..=242).contains(&butt), "grid-aligned butt segment wrong: {butt} (want ~239)");
+}
+
+#[test]
+fn repeated_subpixel_curved_stroke_matches_across_reuse_and_threads() {
+    // Stroking the exact same subpixel-width curved path 6 times (translated
+    // across the page) exercises the cached stroke-outline reuse path; every
+    // copy must match the uncached expansion and stay deterministic across
+    // thread counts.
+    let mut content = String::from("0.2 w 0 0 0 RG 1 j\n");
+    for row in 0..6 {
+        let ty = 100 + row * 140;
+        content.push_str(&format!("q 1 0 0 1 0 {ty} cm "));
+        for i in 0..50 {
+            let x = 100 + i * 16;
+            content.push_str(&format!("{x} 0 m {} 40 {} 40 {} 0 c ", x + 1, x + 3, x + 4));
+        }
+        content.push_str("S Q\n");
+    }
+    let doc = Document::from_bytes(pdf_page(&content, 1000, 1000), None).unwrap();
+    let t1 = doc.render(&RenderRequest::page_f64(0, 0.128).threads(1), &CancelToken::new()).unwrap();
+    let t4 = doc.render(&RenderRequest::page_f64(0, 0.128).threads(4), &CancelToken::new()).unwrap();
+    assert_eq!(t1.data, t4.data, "1 vs 4 threads diverged on repeated thin curved stroke");
+    // 6 * 50 loops * ~60.3 pt * 0.2 pt / 1e6 * 255 ~= 0.923.
+    let sum: u64 = t1.data.as_chunks::<4>().0.iter().map(|p| u64::from(255 - p[0])).sum();
+    let ink = sum as f64 / (f64::from(t1.width) * f64::from(t1.height));
+    assert!((ink - 0.923).abs() < 0.923 * 0.15, "expected mean ink ~0.923, got {ink:.4}");
+}

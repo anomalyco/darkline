@@ -126,6 +126,7 @@ impl SingleThreadedDispatcher {
             params,
             target_init,
             self.recorder.root_is_blend_target,
+            settings.target_precleared,
             encoded_paints,
             image_resolver,
         );
@@ -141,6 +142,7 @@ impl SingleThreadedDispatcher {
         params: FineRenderParams,
         target_init: TargetInit<PremulColor>,
         root_is_blend_target: bool,
+        target_precleared: bool,
         encoded_paints: &[EncodedPaint],
         image_resolver: &dyn ImageResolver,
     ) {
@@ -175,6 +177,7 @@ impl SingleThreadedDispatcher {
             &mut regions,
             target_init,
             root_is_blend_target,
+            target_precleared,
         );
     }
 
@@ -185,6 +188,7 @@ impl SingleThreadedDispatcher {
         regions: &mut Regions<'_>,
         target_init: TargetInit<PremulColor>,
         root_is_blend_target: bool,
+        target_precleared: bool,
     ) {
         // TODO: Reuse fine and depth buffer across targets?
         let mut fine = Fine::<S, F>::new(simd, bucketer.width());
@@ -198,6 +202,7 @@ impl SingleThreadedDispatcher {
                 resources,
                 target_init,
                 root_is_blend_target,
+                target_precleared,
             );
         });
     }
@@ -260,6 +265,7 @@ impl SingleThreadedDispatcher {
                 (&mut pixmap).into(),
                 params,
                 TargetInit::Clear(PremulColor::from_alpha_color(AlphaColor::TRANSPARENT)),
+                false,
                 false,
                 encoded_paints,
                 image_resolver,

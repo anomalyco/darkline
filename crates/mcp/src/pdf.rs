@@ -3183,10 +3183,9 @@ impl Run<'_> {
                         if dry_run {
                             reader_export::export(&view, &pages, &opts, None, &cancel, &mut out).map_err(|e| e.to_string())?;
                         } else {
-                            let href = dir.strip_prefix(base).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| dir.to_string_lossy().into_owned());
                             let bytes = if self.d.history().is_empty() { self.d.source(0).bytes.clone() } else { Arc::new(Bytes::Owned(self.d.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).map_err(|e| e.to_string())?)) };
                             let insp = reader_ops::inspect::Inspector::open(bytes, self.host.password().as_deref()).map_err(|e| e.to_string())?;
-                            let files = reader_export::files::ImageFiles::new(&insp, &dir, &href);
+                            let files = reader_export::files::ImageFiles::for_output(&insp, &dir, &to);
                             let r = reader_export::export(&view, &pages, &opts, Some(&files), &cancel, &mut out).map_err(|e| e.to_string())?;
                             images = (r.images, files.errors());
                         }

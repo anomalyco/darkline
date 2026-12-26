@@ -135,7 +135,7 @@ fn is_simple_paint(props: &DrawProps<'_>) -> bool {
         && props.soft_mask.is_none()
         && matches!(
             &props.paint,
-            Paint::Color(color) if color.to_rgba().components()[3] == 1.0
+            Paint::Color(color) if color.is_opaque()
         )
 }
 

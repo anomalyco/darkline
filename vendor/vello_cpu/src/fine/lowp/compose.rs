@@ -7,33 +7,8 @@ use crate::util::NormalizedMulExt;
 use vello_common::fearless_simd::*;
 use vello_common::util::{Div255Ext, narrow, widen};
 
-pub(crate) trait ComposeExt {
-    fn compose<S: Simd>(
-        &self,
-        simd: S,
-        src_c: u8x32<S>,
-        bg_c: u8x32<S>,
-        alpha_mask: Option<u8x32<S>>,
-    ) -> u8x32<S>;
-}
-
-impl ComposeExt for BlendMode {
-    fn compose<S: Simd>(
-        &self,
-        simd: S,
-        src_c: u8x32<S>,
-        bg_c: u8x32<S>,
-        alpha_mask: Option<u8x32<S>>,
-    ) -> u8x32<S> {
-        simd.vectorize(
-            #[inline(always)]
-            || compose_inner(*self, simd, src_c, bg_c, alpha_mask),
-        )
-    }
-}
-
 #[inline(always)]
-fn compose_inner<S: Simd>(
+pub(crate) fn compose_inner<S: Simd>(
     blend_mode: BlendMode,
     simd: S,
     src_c: u8x32<S>,

@@ -111,7 +111,61 @@ diff -ruN a/src/decode/symbol.rs b/src/decode/symbol.rs
          if ctx.header.flags.use_huffman && !ctx.header.flags.use_refagg {
              // In case we have huffman coding and no refinement-aggregation, we use
              // the previously decoded symbol widths to decode the collective bitmap
-@@ -861,3 +873,135 @@
+@@ -690,6 +702,10 @@
+ /// Exported symbols (6.5.10).
+ fn export_symbols(ctx: &mut SymbolDecodeContext<'_>) -> Result<Vec<Bitmap>> {
+     let total_symbols = ctx.total_symbols();
++    let num_exported = ctx.header.num_exported_symbols;
++    if num_exported > total_symbols {
++        bail!(SymbolError::OutOfRange);
++    }
+ 
+     let mut read_run_length = || -> Result<u32> {
+         let value = if ctx.header.flags.use_huffman {
+@@ -705,12 +721,27 @@
+ 
+         u32::try_from(value).map_err(|_| HuffmanError::InvalidCode.into())
+     };
+-    let mut exported = Vec::with_capacity(ctx.header.num_exported_symbols as usize);
++    let mut exported = Vec::with_capacity(num_exported as usize);
+     let mut index: u32 = 0;
+     let mut should_export = false;
++    // Patched (robustness bound): ISO/IEC 14492 §6.5.10 permits zero-length export runs
++    // (such as a leading 0 when symbol 0 is exported, or splitting a run by toggling
++    // CUREXFLAG) and does not explicitly forbid redundant `0, 0` pairs, but past the end of
++    // a truncated arithmetic-coded stream IAEX can emit 0 indefinitely without advancing
++    // EXINDEX. Cap consecutive zero-length runs at a small bound so decoding always terminates.
++    const MAX_CONSECUTIVE_ZERO_EXPORT_RUNS: u32 = 16;
++    let mut consecutive_zero_runs: u32 = 0;
+ 
+     while index < total_symbols {
+         let run_length = read_run_length()?;
++        if run_length == 0 {
++            consecutive_zero_runs += 1;
++            if consecutive_zero_runs > MAX_CONSECUTIVE_ZERO_EXPORT_RUNS {
++                bail!(SymbolError::Invalid);
++            }
++        } else {
++            consecutive_zero_runs = 0;
++        }
+ 
+         let end_index = index.checked_add(run_length).ok_or(OverflowError::Index)?;
+         if end_index > total_symbols {
+@@ -718,6 +749,13 @@
+         }
+ 
+         if should_export {
++            let next_len = exported
++                .len()
++                .checked_add(run_length as usize)
++                .ok_or(OverflowError::Index)?;
++            if next_len > num_exported as usize {
++                bail!(SymbolError::OutOfRange);
++            }
+             for symbol_idx in index..end_index {
+                 let symbol = ctx
+                     .symbols
+@@ -861,3 +899,159 @@
          strict,
      })
  }
@@ -245,6 +299,30 @@ diff -ruN a/src/decode/symbol.rs b/src/decode/symbol.rs
 +        });
 +        let done = rx.recv_timeout(std::time::Duration::from_secs(10));
 +        assert_eq!(done, Ok(true), "still decoding after 10 s");
++    }
++
++    // ISO/IEC 14492 §6.5.10: consecutive zero-length export runs make no progress and must
++    // return an error instead of looping forever past the end of the arithmetic stream.
++    #[test]
++    fn zero_length_export_runs_fail() {
++        const STREAM: &[u8] = &[
++            // Segment 0: page information (64x64).
++            0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19,
++            0, 0, 0, 64, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++            // Segment 1: symbol dictionary (1 exported, 1 new, repeated zero IAEX runs).
++            0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 26,
++            0, 0, 3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe,
++            0, 0, 0, 1, 0, 0, 0, 1,
++            0x94, 0xa8, 0xba, 0x7f, 0xff, 0x7f, 0xff, 0xac,
++        ];
++        let (tx, rx) = std::sync::mpsc::channel();
++        std::thread::spawn(move || {
++            let settings = DecodeSettings { strict: false };
++            let page = Page::new_embedded(STREAM, None, &settings).unwrap();
++            let _ = tx.send(page.decode(&mut Discard).is_err());
++        });
++        let done = rx.recv_timeout(std::time::Duration::from_secs(2));
++        assert_eq!(done, Ok(true), "still decoding after 2 s");
 +    }
 +}
 diff -ruN a/src/gray_scale.rs b/src/gray_scale.rs
