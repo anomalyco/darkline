@@ -107,7 +107,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
         },
         |mut e| {
             if grid {
-                e = grid_marks(tab, v, i, r, k, e);
+                e = grid_marks(app, tab, v, i, r, k, e);
             }
             // Comparing: what changed (compare.rs).
             e = crate::compare::marks(app, tab, i, z, (r.width(), r.height()), k, e);
@@ -134,29 +134,44 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
     )
 }
 
-/// A grid page's number under it, and its ring: the page holding the current search hit in the
-/// accent, the current page in the focus colour (the thumbnails' look).
-fn grid_marks(tab: &Tab, v: &View, i: usize, r: Rect, k: &Kit, e: El) -> El {
+/// A grid page's number under it, and its highlight: every selected page gets an accent ring and
+/// subtle tint (turning grey when the window isn't active), the page holding the current search hit
+/// gets the accent ring, and the current page gets the focus ring when not selected. Drawn inside
+/// the page element so it paints above the page bitmap and rides layout moves.
+fn grid_marks(app: &App, tab: &Tab, v: &View, i: usize, r: Rect, k: &Kit, e: El) -> El {
     let c = &k.c;
     let current = v.vis.current == i;
+    let selected = tab.edit.selected.contains(&i);
     let hit = tab.search.current.is_some_and(|(p, _)| p == i);
     let label = rune::row().absolute(-6.0, r.height() + 3.0).w(r.width() + 12.0).justify_center().child(
-        rune::text((i + 1).to_string()).font(k.ty.small.features(crate::chrome::TNUM)).color(if current { c.text_base } else { c.text_muted }),
+        rune::text((i + 1).to_string()).font(k.ty.small.features(crate::chrome::TNUM)).color(if current || selected { c.text_base } else { c.text_muted }),
     );
     let mut e = e.child(label);
-    if hit || current {
-        e = e.child(el().absolute(-4.0, -4.0).size(r.width() + 8.0, r.height() + 8.0).radius(4.0).border(2.0, if hit { c.bg_accent } else { c.border_focus }));
+    if selected {
+        let accent = if app.window_focused { c.border_focus } else { c.icon_muted };
+        let tint = accent.alpha(if k.dark { 0.16 } else { 0.12 });
+        e = e.child(
+            el().key(format!("sel-{i}"))
+                .absolute(-4.0, -4.0)
+                .size(r.width() + 8.0, r.height() + 8.0)
+                .radius(4.0)
+                .fill(tint)
+                .border(2.0, if hit { c.bg_accent } else { accent })
+                .motion(rune::Spring::NONE)
+                .transition(rune::Transition::none()),
+        );
+    } else if hit || current {
+        e = e.child(
+            el().key(format!("ring-{i}"))
+                .absolute(-4.0, -4.0)
+                .size(r.width() + 8.0, r.height() + 8.0)
+                .radius(4.0)
+                .border(2.0, if hit { c.bg_accent } else { c.border_focus })
+                .motion(rune::Spring::NONE)
+                .transition(rune::Transition::none()),
+        );
     }
     e
-}
-
-/// Pages selected in the grid (shared with the thumbnails), behind them.
-fn grid_selection(tab: &Tab, v: &View, i: usize, k: &Kit) -> Option<El> {
-    if !tab.edit.selected.contains(&i) {
-        return None;
-    }
-    let r = v.layout.page_rect(i);
-    Some(el().key(format!("sel-{i}")).absolute(r.x0 - 8.0, r.y0 - v.origin_y - 8.0).size(r.width() + 16.0, r.height() + crate::layout::LABEL + 12.0).radius(6.0).fill(k.c.pressed))
 }
 
 
@@ -1074,9 +1089,6 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     world = world.size(l.width, (l.height - v.origin_y).max(1.0)).live_offset(v.offset.smooth(crate::tab::RETURN)).live_scale(&v.scale);
     let height = if focused { app.viewport[1] } else { v.viewport[1] };
     let vis = l.range(v.scroll[1] - 1.0, v.scroll[1] + height / v.pinch.min(1.0) + 1.0);
-    if l.arrange.grid() {
-        world = world.children(vis.clone().filter_map(|i| grid_selection(tab, v, i, k)));
-    }
     // Pages coming into the view or leaving it pass under those that stay.
     let pages = v.with_flips(vis);
     let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
@@ -1760,5 +1772,115 @@ mod tests {
             frame(&mut rt);
         }
         assert_eq!(view(&rt.state).scroll[1], at);
+    }
+
+    /// #793: multi-page selection in grid view renders a visible, non-overlapping selection ring
+    /// and tint over every selected page (not only the current page), across grid column counts,
+    /// light/dark appearances, and unfocused windows.
+    #[test]
+    fn grid_multi_page_selection_highlights_every_selected_page() {
+        for (dark, per_row) in [(true, 4u8), (false, 4), (true, 8), (false, 16)] {
+            let mut s = app([1180.0, 860.0]);
+            crate::arrange::set(&mut s, per_row);
+            s.tab_mut().unwrap().view.flips.clear();
+            let mut rt = rune::Runtime::new(
+                s,
+                |s: &App, cx: &mut rune::Cx<App>| {
+                    let dark = cx.system_dark();
+                    rune::col().w_full().h_full().child(pane(s, crate::chrome::kit(dark), dark, None))
+                },
+                (1180.0, 860.0),
+                rune::Env::new(dark, 1.0),
+            );
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+
+            let click_page = |rt: &mut rune::Runtime<App>, p: usize, mods: rune::Mods| {
+                let (x, y) = rt.find(&format!("page-{p}")).unwrap_or_else(|| panic!("page-{p} visible in {per_row}-up grid"));
+                rt.physical_with_fallback(rune::PhysicalInput::Modifiers(mods), None);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.physical_with_fallback(rune::PhysicalInput::Modifiers(rune::Mods::default()), None);
+                rt.frame(1.0 / 60.0);
+            };
+
+            // Click page 0, then Shift+click page 3 -> pages 0..=3 selected, current = 3.
+            click_page(&mut rt, 0, rune::Mods::default());
+            rt.frame(1.0);
+            click_page(&mut rt, 3, rune::Mods { shift: true, ..rune::Mods::default() });
+            let selected: Vec<usize> = rt.state.tab().unwrap().edit.selected.iter().copied().collect();
+            assert_eq!(selected, vec![0, 1, 2, 3], "multi-page selection registered");
+            assert_eq!(crate::edit::page_commands::count(&rt.state), 4);
+
+            let elems = rt.elements();
+            let mut sel_rects = Vec::new();
+            for p in 0..=3 {
+                let key = format!("sel-{p}");
+                let page_seg = format!("page-{p}");
+                let sel = elems
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key.as_str()))
+                    .unwrap_or_else(|| panic!("{key} missing in dark={dark} {per_row}-up grid"));
+                assert!(
+                    sel.path.split('/').any(|seg| seg == page_seg),
+                    "{key} must paint inside {page_seg} (above page paper/bitmap), got path {}",
+                    sel.path
+                );
+                let border = sel.border_color.unwrap_or_else(|| panic!("{key} missing visible border color"));
+                assert!(border.a > 0.5, "{key} border must be clearly visible, got {:?}", border);
+                let fill = sel.fill;
+                assert!(fill.a > 0.05, "{key} fill must be visible, got {:?}", fill);
+                sel_rects.push(sel.rect);
+            }
+            for w in sel_rects.windows(2) {
+                let right0 = w[0][0] + w[0][2];
+                let left1 = w[1][0];
+                assert!(right0 <= left1 + 0.5, "adjacent selection highlights overlap: {right0} > {left1} in {per_row}-up");
+            }
+            assert!(elems.iter().all(|e| e.key.as_deref() != Some("sel-4")), "unselected page 4 must not have sel-4");
+
+            // Cmd+click toggles page 1 off, leaving {0, 2, 3}.
+            click_page(&mut rt, 1, rune::Mods { cmd: true, ..rune::Mods::default() });
+            let selected: Vec<usize> = rt.state.tab().unwrap().edit.selected.iter().copied().collect();
+            assert_eq!(selected, vec![0, 2, 3]);
+            let elems = rt.elements();
+            if let Some(stale) = elems.iter().find(|e| e.key.as_deref() == Some("sel-1")) {
+                panic!("stale sel-1 after Cmd+click deselect: path={} visible={:?} exiting={} opacity={} rect={:?}", stale.path, stale.visible, stale.exiting, stale.opacity, stale.rect);
+            }
+            for p in [0, 2, 3] {
+                assert!(elems.iter().any(|e| e.key.as_deref() == Some(&format!("sel-{p}"))));
+            }
+
+            // Unfocused window turns selection grey, and regaining focus restores the active accent.
+            let active_border = elems.iter().find(|e| e.key.as_deref() == Some("sel-0")).unwrap().border_color.expect("active border");
+            rt.state.window_focused = false;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            let inactive_border = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sel-0")).unwrap().border_color.expect("inactive border");
+            assert!(inactive_border.a > 0.5);
+            assert_ne!(inactive_border, active_border, "inactive window selection should turn grey");
+        }
+
+        // Verify real window_focus(false -> true) through crate::view repaints sel-0 back to the
+        // active accent even when a routed modifier event precedes WindowFocus(true) in the frame.
+        let mut s = app([1180.0, 860.0]);
+        crate::arrange::set(&mut s, 4);
+        s.tab_mut().unwrap().view.flips.clear();
+        s.tab_mut().unwrap().edit.selected = [0, 1].into();
+        let mut rt = rune::Runtime::new(s, crate::view, (1180.0, 860.0), rune::Env::new(true, 1.0));
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let active = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sel-0")).unwrap().border_color.expect("active");
+        rt.window_focus(false);
+        rt.frame(1.0 / 60.0);
+        let inactive = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sel-0")).unwrap().border_color.expect("inactive");
+        assert_ne!(inactive, active, "window_focus(false) turns grid selection grey");
+        rt.physical_with_fallback(rune::PhysicalInput::Modifiers(rune::Mods::default()), None);
+        rt.window_focus(true);
+        rt.frame(1.0 / 60.0);
+        let restored = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sel-0")).unwrap().border_color.expect("restored");
+        assert_eq!(restored, active, "window_focus(true) must restore active accent without stalling on live_only");
     }
 }

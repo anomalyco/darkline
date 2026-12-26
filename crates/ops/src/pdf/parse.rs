@@ -67,6 +67,8 @@ impl<'a> P<'a> {
                 while k < t.len() {
                     if t[k] == b'#'
                         && k + 2 < t.len()
+                        && t[k + 1].is_ascii_hexdigit()
+                        && t[k + 2].is_ascii_hexdigit()
                         && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&t[k + 1..k + 3]).unwrap_or(""), 16)
                     {
                         n.push(v);

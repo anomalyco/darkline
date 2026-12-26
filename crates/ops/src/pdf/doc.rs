@@ -624,6 +624,11 @@ impl EditDoc {
         self.sources.get(r.src as usize)?.get(r.num, r.gn)
     }
 
+    /// An object changed or created in the edit overlay, without touching the sources.
+    pub(crate) fn edited_obj(&self, r: Ref) -> Option<&Obj> {
+        self.st.objs.get(&r)
+    }
+
     /// Follow references to a direct value.
     pub fn resolve(&self, o: &Obj) -> Obj {
         let mut cur = o.clone();
