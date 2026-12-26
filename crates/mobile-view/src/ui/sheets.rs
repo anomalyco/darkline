@@ -426,7 +426,7 @@ impl<H: Host> Ui<'_, H> {
                 items.push(
                     self.item(&t::whats_new_in(reader_view_core::releases::current().version), |s| {
                         s.show(None);
-                        s.whats_new.show();
+                        s.open_whats_new();
                     })
                     .key("whats-new"),
                 );

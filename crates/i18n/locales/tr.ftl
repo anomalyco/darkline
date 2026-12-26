@@ -81,6 +81,7 @@ start-more-recent = { $count ->
    *[other] { $count } tane daha: Son kullanılanı aç
 }
 start-recent-detail = { $folder } · { $pages } sf.
+start-recent-pages-short = { $pages } sf.
 start-recent-pages = { $count ->
     [one] { $count } sayfa
    *[other] { $count } sayfa

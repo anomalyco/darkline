@@ -85,6 +85,7 @@ start-more-recent = { $count ->
    *[other] { $count } ملف آخر في «فتح ملف حديث»
 }
 start-recent-detail = { $folder } · { $pages } ص
+start-recent-pages-short = { $pages } ص
 start-recent-pages = { $count ->
     [zero] لا صفحات
     [one] صفحة واحدة

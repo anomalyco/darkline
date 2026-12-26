@@ -259,6 +259,16 @@ fn recent_menu(s: &mut App, path: PathBuf, p: PointerPress) {
     });
 }
 
+/// Subtitle line under a recent file's card: omits the folder separator when `folder` is empty
+/// (for example a file picked directly in the browser).
+fn recent_detail(folder: &str, pages: Option<u32>) -> String {
+    match pages {
+        Some(n) if folder.is_empty() => t::start_recent_pages_short(n),
+        Some(n) => t::start_recent_detail(folder, n),
+        None => folder.to_string(),
+    }
+}
+
 /// A recent file: its first page (plain paper until its thumbnail comes), its name cut in the
 /// middle, its folder and pages. A press or Return opens it; a right-click or the corner dismiss
 /// button (shown on hover or keyboard focus) removes it from the list.
@@ -268,11 +278,9 @@ fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> 
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = path.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     let pages = s.recents.meta.get(path).and_then(|m| m.pages);
-    let detail = match pages {
-        Some(n) => t::start_recent_detail(&folder, n),
-        None => folder.clone(),
-    };
+    let detail = recent_detail(&folder, pages);
     let heard = match pages {
+        Some(n) if folder.is_empty() => t::start_recent_pages(n as u64),
         Some(n) => format!("{folder}, {}", t::start_recent_pages(n as u64)),
         None => folder,
     };
@@ -562,4 +570,17 @@ pub fn open_sample(s: &mut App) {
     #[cfg(not(feature = "fs"))]
     let path = crate::files::hold(SAMPLE_NAME, SAMPLE.to_vec());
     s.open_path(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_detail_omits_leading_dot_when_folder_empty() {
+        assert_eq!(recent_detail("", Some(2)), "2 pp");
+        assert_eq!(recent_detail("Folder", Some(2)), "Folder · 2 pp");
+        assert_eq!(recent_detail("", None), "");
+        assert_eq!(recent_detail("Folder", None), "Folder");
+    }
 }

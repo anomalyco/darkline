@@ -77,6 +77,7 @@ start-more-recent = { $count ->
    *[other] 나머지 { $count }개는 최근 사용 열기에서
 }
 start-recent-detail = { $folder } · { $pages }쪽
+start-recent-pages-short = { $pages }쪽
 start-recent-pages = { $count ->
    *[other] { $count }페이지
 }

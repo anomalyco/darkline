@@ -1646,6 +1646,9 @@ impl App {
         if crate::drive::defer_close(self, i) {
             return;
         }
+        if i == self.active || self.split.is_some() {
+            crate::edit::markup::leave_tab(self);
+        }
         crate::js::closing(self, i);
         // The last view goes on to the next document opened, also once no tab is left.
         if let Some(v) = self.tabs.get(i).and_then(|t| self.last_view_of(&t.view)) {

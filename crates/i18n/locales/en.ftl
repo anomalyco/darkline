@@ -173,6 +173,8 @@ start-more-recent = { $count ->
 }
 # Under a recent file's page: the folder it's in, and how many pages it has (pp: pages, abbreviated).
 start-recent-detail = { $folder } · { $pages } pp
+# Under a recent file's page when it has no folder (such as a file picked in the browser): how many pages it has (pp: pages, abbreviated).
+start-recent-pages-short = { $pages } pp
 # A recent file's page count, as a screen reader says it.
 start-recent-pages = { $count ->
     [one] { $count } page

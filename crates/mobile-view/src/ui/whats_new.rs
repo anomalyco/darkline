@@ -1,11 +1,92 @@
 use super::*;
 use reader_view_core::releases;
-use rune::ScrollSpec;
+use rune::time::Instant;
+use rune::{LineCap, ScrollSpec, Shape, Tween, canvas};
+use std::time::Duration;
+
+/// How long the post-update toast stays unless hovered, matching desktop and Web (#765 / #848).
+const SHOWN: Duration = Duration::from_secs(6);
+const TOAST_RADIUS: f32 = 28.;
+
+/// Countdown for the post-update toast (DESIGN.md: thin line along its foot draining linearly;
+/// hover pauses it). Uses `rune::time::Instant` so `wasm32` and native behave identically.
+pub(crate) struct ToastTimer {
+    pub(crate) until: Option<Instant>,
+    life: Duration,
+    left: Duration,
+    line: Tween<[f32; 2]>,
+}
+
+impl ToastTimer {
+    fn new(life: Duration, now: Instant) -> Self {
+        Self::run(life, life, now)
+    }
+
+    fn run(life: Duration, left: Duration, now: Instant) -> Self {
+        let share = left.as_secs_f32() / life.as_secs_f32();
+        Self { until: Some(now + left), life, left, line: Tween::linear([0., share], [0., 0.], left) }
+    }
+
+    fn hover(&mut self, over: bool, tx: &mut Tx) {
+        let now = Instant::now();
+        if over {
+            if let Some(until) = self.until.take() {
+                self.left = until.saturating_duration_since(now);
+                let share = self.left.as_secs_f32() / self.life.as_secs_f32();
+                self.line = Tween::linear([0., share], [0., share], Duration::ZERO);
+            }
+        } else if self.until.is_none() {
+            *self = Self::run(self.life, self.left, now);
+            tx.wake_after(self.left);
+        }
+    }
+
+    fn line(&self, key: &str, w: f32, radius: f32, k: &Kit) -> El {
+        let ends = if reader_i18n::Language::current().rtl() { [w, 0.] } else { [0., w] };
+        let shape = Shape::new().stroke_with(vec![[ends[0], 1.], [ends[1], 1.]], false, 2., LineCap::Butt, k.c.bg_accent);
+        el()
+            .key(key)
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .clip_rounded(radius)
+            .child(canvas(shape).size(w, 2.).pin(Some(0.), None, None, Some(0.)).live_trim(&self.line))
+    }
+}
 
 impl MobileView {
+    pub(crate) fn open_whats_new(&mut self) {
+        self.whats_new.show();
+        self.whats_new_timer = None;
+    }
+
+    pub(crate) fn dismiss_whats_new_notice(&mut self) {
+        self.whats_new.notice = false;
+        self.whats_new_timer = None;
+    }
+
     pub(crate) fn dismiss_whats_new(&mut self) {
         self.whats_new.open = false;
         self.sheet_offset = 0.;
+    }
+
+    /// Advance the post-update toast's 6 s countdown. Dropped while a sheet or the dialog hides
+    /// the toast so it neither expires unseen nor returns stuck paused from a prior hover.
+    pub(crate) fn tick_whats_new_at(&mut self, now: Instant) -> (bool, Option<Duration>) {
+        if !self.whats_new.notice || self.whats_new.open || self.sheet.is_some() {
+            self.whats_new_timer = None;
+            return (false, None);
+        }
+        let Some(timer) = &self.whats_new_timer else {
+            self.whats_new_timer = Some(ToastTimer::new(SHOWN, now));
+            return (true, Some(SHOWN));
+        };
+        let Some(until) = timer.until else {
+            return (false, None);
+        };
+        if now >= until {
+            self.dismiss_whats_new_notice();
+            return (true, None);
+        }
+        (false, Some(until - now))
     }
 }
 
@@ -128,11 +209,16 @@ impl<H: Host> Ui<'_, H> {
             .min_h(56.)
             .center_y()
             .padding(4.)
-            .radius(28.)
+            .radius(TOAST_RADIUS)
             .fill(k.c.bg_base)
             .border(1., k.c.border_base)
             .role("status")
-            .on_escape(|h: &mut H, _: &mut Tx| h.mobile().whats_new.notice = false)
+            .on_escape(|h: &mut H, _: &mut Tx| h.mobile().dismiss_whats_new_notice())
+            .on_hover_change(|h: &mut H, over, tx| {
+                if let Some(timer) = h.mobile().whats_new_timer.as_mut() {
+                    timer.hover(over, tx);
+                }
+            })
             .child(
                 text(t::now_using(version))
                     .font(k.ty.ui)
@@ -142,14 +228,104 @@ impl<H: Host> Ui<'_, H> {
                     .min_w(0.)
                     .px(8.),
             )
-            .child(self.glyph(t::close(), &ic::CLOSE, |s| s.whats_new.notice = false).key("dismiss-whats-new"))
+            .child(self.glyph(t::close(), &ic::CLOSE, MobileView::dismiss_whats_new_notice).key("dismiss-whats-new"))
             .child(
                 self.primary(t::see_whats_new(), |s| {
                     s.show(None);
-                    s.whats_new.show();
+                    s.open_whats_new();
                 })
                 .key("see-whats-new")
                 .shrink(),
             )
+            .children(self.s.whats_new_timer.as_ref().map(|timer| timer.line("whats-new-toast-time", width, TOAST_RADIUS, k)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn headless() -> Runtime<MobileView> {
+        let mut rt = Runtime::new(
+            MobileView::new(),
+            |s, _| s.view(crate::kit(s.dark)),
+            (390., 844.),
+            Env::new(false, 1.),
+        );
+        rt.frame(0.);
+        rt
+    }
+
+    #[test]
+    fn toast_auto_dismisses_after_six_seconds_and_respects_sheet_and_hover() {
+        let mut seen = Some("0.9.0".to_string());
+        let mut rt = headless();
+        rt.state.whats_new = releases::launch(&mut seen);
+        assert!(rt.state.whats_new.notice);
+
+        // First tick starts the 6 s countdown and mounts the toast with its draining line.
+        let t0 = Instant::now();
+        assert_eq!(rt.state.tick_whats_new_at(t0), (true, Some(SHOWN)));
+        assert_eq!(rt.state.whats_new_timer.as_ref().and_then(|t| t.until), Some(t0 + SHOWN));
+        rt.invalidate();
+        rt.frame(1. / 60.);
+        assert!(rt.presented("whats-new-toast").is_some());
+        assert!(rt.presented("whats-new-toast-time").is_some());
+
+        // While a sheet hides the toast, it does not expire unseen and restarts once closed.
+        rt.state.sheet = Some(Sheet::Settings);
+        assert_eq!(rt.state.tick_whats_new_at(t0 + SHOWN + Duration::from_secs(60)), (false, None));
+        assert!(rt.state.whats_new.notice);
+        assert!(rt.state.whats_new_timer.is_none());
+        rt.state.sheet = None;
+        let t1 = Instant::now();
+        assert_eq!(rt.state.tick_whats_new_at(t1), (true, Some(SHOWN)));
+
+        // Hover pauses the countdown; leaving resumes from the remaining time.
+        let (x, y) = rt.find("whats-new-toast").expect("toast center");
+        rt.pointer_move(x, y);
+        rt.frame(1. / 60.);
+        assert!(rt.state.whats_new_timer.as_ref().expect("timer kept").until.is_none());
+        assert_eq!(rt.state.tick_whats_new_at(t1 + SHOWN + Duration::from_secs(60)), (false, None));
+        assert!(rt.state.whats_new.notice);
+        rt.pointer_move(0., 0.);
+        rt.frame(1. / 60.);
+        let until = rt.state.whats_new_timer.as_ref().and_then(|t| t.until).expect("timer resumed");
+        assert_eq!(rt.state.tick_whats_new_at(until - Duration::from_millis(1)), (false, Some(Duration::from_millis(1))));
+        assert!(rt.state.whats_new.notice);
+
+        // Expiry through MobileView::poll dismisses the toast and clears the timer.
+        rt.state.whats_new_timer.as_mut().expect("timer active").until = Some(Instant::now());
+        let mut changed = false;
+        rt.update(|s, tx| changed = s.poll(0., tx));
+        assert!(changed);
+        assert!(!rt.state.whats_new.notice);
+        assert!(rt.state.whats_new_timer.is_none());
+        rt.frame(1. / 60.);
+        assert!(rt.find("whats-new-toast").is_none());
+        assert!(!releases::launch(&mut seen).notice);
+
+        // Clicking "See what's new" and "Close" both clear the timer cleanly.
+        rt.state.whats_new.notice = true;
+        rt.update(|s, tx| { s.poll(0., tx); });
+        rt.frame(1. / 60.);
+        assert!(rt.state.whats_new_timer.is_some());
+        rt.try_click("see-whats-new").expect("click see-whats-new");
+        rt.frame(1. / 60.);
+        assert!(rt.state.whats_new.open);
+        assert!(!rt.state.whats_new.notice);
+        assert!(rt.state.whats_new_timer.is_none());
+        rt.state.dismiss_whats_new();
+
+        rt.state.whats_new.notice = true;
+        rt.update(|s, tx| { s.poll(0., tx); });
+        rt.frame(1. / 60.);
+        assert!(rt.state.whats_new_timer.is_some());
+        rt.try_click("dismiss-whats-new").expect("click dismiss-whats-new");
+        rt.frame(1. / 60.);
+        assert!(!rt.state.whats_new.open);
+        assert!(!rt.state.whats_new.notice);
+        assert!(rt.state.whats_new_timer.is_none());
     }
 }

@@ -979,7 +979,7 @@ pub(super) fn discard_note(s: &mut App) {
 
 pub(crate) fn dragging(s: &App) -> bool {
     let mk = &s.edit.mk;
-    mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.stretch.is_some() || mk.boxing.is_some()
+    mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.handling.is_some() || mk.stretch.is_some() || mk.boxing.is_some()
 }
 
 /// A drag scrolls the pages at their edge except when placing a signature or stamp or turning a handle.
@@ -3011,6 +3011,83 @@ mod tests {
     fn fake_annot(shape: Shape, width: f64) -> annots::PageAnnot {
         let m = Markup { shape, width, ..Markup::default() };
         annots::PageAnnot { annot: Ref { src: 0, num: 1, gn: 0 }, subtype: "Square".into(), rect: annots::bounds(&m), markup: Some(m) }
+    }
+
+    #[test]
+    fn close_duplicated_tab_clears_picked_and_eyedropper() {
+        let mut b = Bench::new("close-dup-picked", 0);
+        // Save a highlight into the file on disk so both tabs share the same annotation object
+        // and closing the duplicate does not pause on an unsaved-changes prompt.
+        let rect = [100.0, 200.0, 260.0, 224.0];
+        let _ = b.add_and_pick(Markup { shape: Shape::Highlight(vec![rect]), ..Markup::default() });
+        let saved = b.rt.state.tab().unwrap().edit.editor.as_ref().unwrap().doc.to_bytes(&reader_ops::edit::SaveOptions::default()).unwrap();
+        let path = b.dir.join("highlighted.pdf");
+        std::fs::write(&path, saved).unwrap();
+
+        b.rt.update(|s, _| {
+            s.tabs.clear();
+            s.active = 0;
+            s.edit.mk.picked = None;
+            s.open_path(path.clone());
+            set_tool(s, Tool::Select);
+        });
+        let wait_doc = |b: &mut Bench, idx: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while b.rt.state.tabs.get(idx).is_some_and(|t| t.doc.is_none()) {
+                assert!(std::time::Instant::now() < deadline, "timed out opening tab {idx}");
+                b.rt.frame(1.0 / 60.0);
+                std::thread::yield_now();
+            }
+            b.settle();
+        };
+        wait_doc(&mut b, 0);
+        let orig_id = b.rt.state.tabs[0].id;
+
+        // Duplicate the tab, click the highlight in the copy, then close the copy.
+        b.rt.update(|s, _| s.duplicate_tab(orig_id));
+        wait_doc(&mut b, 1);
+        assert_eq!(b.rt.state.active, 1);
+        let (cx, cy) = b.window(0, [180.0, 212.0]);
+        b.rt.pointer_down(cx, cy);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(cx, cy);
+        b.settle();
+        let picked = b.rt.state.edit.mk.picked.expect("highlight picked in duplicate tab");
+
+        b.rt.update(|s, _| s.close_tab(1));
+        b.settle();
+        assert_eq!(b.rt.state.tabs.len(), 1);
+        assert!(b.rt.state.edit.mk.picked.is_none(), "closing active tab must clear mk.picked");
+        assert!(!sampling(&b.rt.state), "eyedropper must not remain armed");
+
+        // Also disarm an open-text-box style eyedropper when closing the copy.
+        b.rt.update(|s, _| s.duplicate_tab(orig_id));
+        wait_doc(&mut b, 1);
+        let copy_id = b.rt.state.tabs[1].id;
+        b.rt.update(|s, _| {
+            s.edit.mk.picked = Some(picked);
+            start_sample_style(s, SampleTarget::OpenTextBox(copy_id));
+        });
+        assert!(sampling(&b.rt.state));
+        b.rt.update(|s, _| s.close_tab(1));
+        b.settle();
+        assert_eq!(b.rt.state.tabs.len(), 1);
+        assert!(b.rt.state.edit.mk.picked.is_none());
+        assert!(!sampling(&b.rt.state), "open-text-box eyedropper must disarm on tab close");
+    }
+
+    #[test]
+    fn dragging_includes_active_handle_resize() {
+        let mut b = Bench::new("dragging-handle", 0);
+        let _ = b.add_and_pick(Markup { shape: Shape::Square([100.0, 100.0, 200.0, 200.0]), width: 2.0, ..Markup::default() });
+        assert!(!dragging(&b.rt.state));
+        b.hold(0, [200.0, 200.0], [230.0, 230.0]);
+        assert!(b.rt.state.edit.mk.handling.is_some(), "corner drag should start handling");
+        assert!(dragging(&b.rt.state), "dragging() must report an active handle resize");
+        let (x, y) = b.window(0, [230.0, 230.0]);
+        b.rt.pointer_up(x, y);
+        b.settle();
+        assert!(!dragging(&b.rt.state));
     }
 
     #[test]

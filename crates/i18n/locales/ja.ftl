@@ -77,6 +77,7 @@ start-more-recent = { $count ->
    *[other] ほか{ $count }件は「最近使った項目を開く」から
 }
 start-recent-detail = { $folder } · { $pages }ページ
+start-recent-pages-short = { $pages }ページ
 start-recent-pages = { $count ->
    *[other] { $count }ページ
 }

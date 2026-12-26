@@ -96,6 +96,7 @@ start-more-recent = { $count ->
    *[other] Mais { $count } em Abrir recentes
 }
 start-recent-detail = { $folder } · { $pages } págs.
+start-recent-pages-short = { $pages } págs.
 start-recent-pages = { $count ->
     [one] { $count } página
    *[other] { $count } páginas

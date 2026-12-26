@@ -77,6 +77,7 @@ start-more-recent = { $count ->
    *[other] 另有 { $count } 个在“打开最近使用”中
 }
 start-recent-detail = { $folder } · { $pages } 页
+start-recent-pages-short = { $pages } 页
 start-recent-pages = { $count ->
    *[other] { $count } 页
 }

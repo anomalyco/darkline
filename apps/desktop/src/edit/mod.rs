@@ -286,7 +286,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         }
     }
     sign_changed
-        | document::poll(s)
+        | document::poll(s, tx)
         | stamps::poll(s)
         | bookmarks::poll(s)
         | text_edit::poll(s)

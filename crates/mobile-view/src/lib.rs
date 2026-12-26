@@ -280,6 +280,7 @@ pub struct MobileView {
     pub recognizes: bool,
     ocr: ocr::Ocr,
     pub whats_new: reader_view_core::releases::WhatsNew,
+    whats_new_timer: Option<ui::ToastTimer>,
     sheet_offset: f32,
     grid: usize,
     thumbs: Vec<(usize, rune::Pixels)>,
@@ -358,6 +359,7 @@ impl MobileView {
             recognizes: false,
             ocr: Default::default(),
             whats_new: Default::default(),
+            whats_new_timer: None,
             sheet_offset: 0.,
             grid: 0,
             thumbs: vec![],
@@ -1416,11 +1418,16 @@ impl MobileView {
     /// A live translation needs another animation tick, but not a rebuild of
     /// the document, toolbar and every page overlay.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let (changed, moving) = self.update(now);
+        let (mut changed, moving) = self.update(now);
+        let (wn_changed, wn_wake) = self.tick_whats_new_at(rune::time::Instant::now());
+        changed |= wn_changed;
         if changed || moving {
             tx.wake_after(std::time::Duration::ZERO);
-        } else if self.ocr.again {
-            tx.wake_after(std::time::Duration::from_millis(16));
+        } else {
+            let ocr_wake = self.ocr.again.then_some(std::time::Duration::from_millis(16));
+            if let Some(delay) = [ocr_wake, wn_wake].into_iter().flatten().min() {
+                tx.wake_after(delay);
+            }
         }
         changed
     }

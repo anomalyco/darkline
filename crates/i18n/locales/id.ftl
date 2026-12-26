@@ -77,6 +77,7 @@ start-more-recent = { $count ->
    *[other] { $count } lainnya di Buka terbaru
 }
 start-recent-detail = { $folder } · { $pages } hlm.
+start-recent-pages-short = { $pages } hlm.
 start-recent-pages = { $count ->
    *[other] { $count } halaman
 }

@@ -78,6 +78,7 @@ start-more-recent = { $count ->
    *[other] { $count } और, हाल की फ़ाइल खोलें में
 }
 start-recent-detail = { $folder } · { $pages } पृ.
+start-recent-pages-short = { $pages } पृ.
 start-recent-pages = { $count ->
     [one] { $count } पृष्ठ
    *[other] { $count } पृष्ठ

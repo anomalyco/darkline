@@ -145,6 +145,12 @@ pub struct State {
     /// Properties: active tab and its cached inspector data, read once as the dialog opens (and
     /// refreshed after attachment edits). The inspector shares the preview document's parsed PDF.
     pub props_tab: PropsTab,
+    /// Section key of the Pages tab to scroll into view once Properties is laid out and its
+    /// initial workers (colour/annotations, hidden text) finish sizing the content.
+    props_scroll: Option<&'static str>,
+    /// Remaining polls to re-issue `scroll_key_to` after opening or after a worker updates the
+    /// Pages tab's height, so the scroll lands against the laid-out dialog.
+    props_scroll_frames: u8,
     inspector: Option<reader_ops::inspect::Inspector>,
     summary: Option<reader_ops::inspect::Summary>,
     security: Option<reader_ops::inspect::Security>,
@@ -452,6 +458,8 @@ fn close(s: &mut App) {
     st.hidden_state = Load::Idle;
     st.hidden_rows.clear();
     st.hidden_total = 0;
+    st.props_scroll = None;
+    st.props_scroll_frames = 0;
     st.linearize = false;
     st.pw = TextEdit::new("");
     st.pw2 = TextEdit::new("");
@@ -653,7 +661,7 @@ fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, linearize: boo
 
 /// Results from the compress, breakdown, text-stats and properties workers, and expired hints.
 /// True when the dialog changed.
-pub fn poll(s: &mut App) -> bool {
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
     let mut copy_ready: Option<PathBuf> = None;
     let mut copy_clear = false;
@@ -760,6 +768,28 @@ pub fn poll(s: &mut App) -> bool {
         }
         if hidden_done {
             st.hidden_rx = None;
+        }
+        if st.open == Some(Which::Properties) && st.props_tab == PropsTab::Pages {
+            if let Some(key) = st.props_scroll {
+                if props_done || (key == "props-hidden" && hidden_done) {
+                    st.props_scroll_frames = st.props_scroll_frames.max(2);
+                }
+                if st.props_scroll_frames > 0 {
+                    st.props_scroll_frames -= 1;
+                    tx.scroll_key_to(key, 0.0);
+                    changed = true;
+                    if st.props_scroll_frames > 0 {
+                        tx.wake_after(std::time::Duration::ZERO);
+                    }
+                }
+                let waiting = st.props_rx.is_some() || (key == "props-hidden" && st.hidden_rx.is_some());
+                if st.props_scroll_frames == 0 && !waiting {
+                    st.props_scroll = None;
+                }
+            }
+        } else {
+            st.props_scroll = None;
+            st.props_scroll_frames = 0;
         }
         if let Some(hint) = &st.hint
             && Instant::now() >= hint.at + HINT_SHOWN
@@ -1518,15 +1548,25 @@ fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, section: Pr
     start_text_stats(s);
     start_props_analysis(s);
     tx.focus_when_shown(if tab == PropsTab::Info { "doc-title" } else { "props-tabs" }, false);
+    s.edit.dc.props_scroll = None;
+    s.edit.dc.props_scroll_frames = 0;
     if tab == PropsTab::Pages {
-        match section {
-            PropsSection::Top => {}
-            PropsSection::Colour => tx.scroll_key_to("props-colour", 0.0),
-            PropsSection::Annotations => tx.scroll_key_to("props-annots", 0.0),
+        let key = match section {
+            PropsSection::Top => None,
+            PropsSection::Colour => Some("props-colour"),
+            PropsSection::Annotations => Some("props-annots"),
             PropsSection::HiddenText => {
                 start_hidden_text(s);
-                tx.scroll_key_to("props-hidden", 0.0);
+                Some("props-hidden")
             }
+        };
+        if let Some(key) = key {
+            // Defer a follow-up scroll past the first layout and initial worker updates so a
+            // newly opened dialog does not leave the target section clipped at the bottom edge.
+            s.edit.dc.props_scroll = Some(key);
+            s.edit.dc.props_scroll_frames = 2;
+            tx.scroll_key_to(key, 0.0);
+            tx.wake_after(std::time::Duration::ZERO);
         }
     }
 }
@@ -2543,7 +2583,7 @@ fn hidden_reason_label(reason: reader_core::HiddenBy) -> &'static str {
 
 fn props_hidden_section(st: &State, k: &Kit) -> El {
     let c = &k.c;
-    let mut section = col().key("props-hidden").w_full().gap(6.0).pt(8.0);
+    let mut section = col().key("props-hidden").w_full().gap(6.0).pt(8.0).pb(8.0);
     let mut heading = row()
         .w_full()
         .gap(8.0)
@@ -2810,6 +2850,8 @@ fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         .on_pick(|s: &mut App, i, _tx: &mut Tx| {
             let tab = PropsTab::from_index(i);
             s.edit.dc.props_tab = tab;
+            s.edit.dc.props_scroll = None;
+            s.edit.dc.props_scroll_frames = 0;
         })
         .build(k)
         .key("props-tabs");
@@ -3710,6 +3752,101 @@ mod tests {
             }
         }
         violations
+    }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn show_hidden_text_scrolls_section_into_view_on_open() {
+        crate::init_headless_process();
+        // One-page PDF with RGB drawing and two annotations so the async colour/annotation
+        // sections populate above `props-hidden`, and no hidden text so `props-hidden-empty`
+        // renders at the foot of the Pages tab.
+        let content = "1 0 0 rg 10 10 100 100 re f 0 0 1 RG 20 20 50 50 re S";
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Annot /Subtype /Highlight /Rect [50 700 200 720] /QuadPoints [50 720 200 720 50 700 200 700] >>".to_string(),
+            "<< /Type /Annot /Subtype /Square /Rect [50 600 150 660] >>".to_string(),
+        ];
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+        }
+        let xref = pdf.len();
+        pdf += &format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
+        for o in offsets {
+            pdf += &format!("{o:010} 00000 n \n");
+        }
+        pdf += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1);
+
+        let dir = std::env::temp_dir().join(format!("reader-props-hidden-scroll-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.pdf");
+        std::fs::write(&path, pdf.as_bytes()).unwrap();
+
+        let window = (1180.0, 620.0);
+        let mut rt = crate::build_headless_app(window).headless_runtime(window, rune::Env::new(false, 1.0));
+        rt.frame(FRAME);
+        rt.update(|s, _| {
+            s.bench = true;
+            s.tabs.clear();
+            s.open_path(path.clone());
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while rt.state.tab().is_none_or(|t| t.doc.is_none()) {
+            assert!(std::time::Instant::now() < deadline, "timed out opening PDF");
+            rt.frame(FRAME);
+            std::thread::yield_now();
+        }
+        settle(&mut rt);
+
+        rt.update(|s, tx| open_properties_section(s, PropsTab::Pages, PropsSection::HiddenText, tx));
+        while rt.state.edit.dc.props_rx.is_some()
+            || rt.state.edit.dc.hidden_rx.is_some()
+            || rt.state.edit.dc.props_scroll.is_some()
+        {
+            assert!(std::time::Instant::now() < deadline, "timed out settling Show hidden text");
+            rt.frame(FRAME);
+            std::thread::yield_now();
+        }
+        settle(&mut rt);
+
+        let els = rt.elements();
+        let find = |key: &str| {
+            els.iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing element {key}"))
+        };
+        let body = find("props-body-4");
+        let hidden = find("props-hidden");
+        let empty = find("props-hidden-empty");
+        let close_btn = find("properties-close");
+        let body_bottom = body.rect[1] + body.rect[3];
+        assert!(
+            hidden.rect[1] >= body.rect[1] - 0.5 && hidden.rect[1] + hidden.rect[3] <= body_bottom + 0.5,
+            "props-hidden clipped: hidden={:?} visible={:?} body={:?}",
+            hidden.rect,
+            hidden.visible,
+            body.rect
+        );
+        assert!(
+            (empty.visible[3] - empty.rect[3]).abs() <= 0.5 && empty.rect[1] + empty.rect[3] <= body_bottom + 0.5,
+            "props-hidden-empty clipped: empty={:?} visible={:?} body={:?}",
+            empty.rect,
+            empty.visible,
+            body.rect
+        );
+        assert!(
+            empty.rect[1] + empty.rect[3] <= close_btn.rect[1] + 0.5,
+            "props-hidden-empty overlaps Close: empty={:?} close={:?}",
+            empty.rect,
+            close_btn.rect
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

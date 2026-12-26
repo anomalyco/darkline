@@ -80,6 +80,7 @@ start-more-recent = { $count ->
    *[other] Ещё { $count } — в «Открыть недавние»
 }
 start-recent-detail = { $folder } · { $pages } стр.
+start-recent-pages-short = { $pages } стр.
 start-recent-pages = { $count ->
     [one] { $count } страница
     [few] { $count } страницы
