@@ -294,7 +294,8 @@ pub fn arrow_button(k: &Kit, key: &str, name: &str, open: bool, f: impl Fn(&mut 
 }
 
 /// Highlight's and Draw's ▾ menus: the mark or the drawing tool, and the colour; with Rectangle
-/// or Ellipse, its fill too. Picking one turns the tool on with it.
+/// or Ellipse, its fill too. Picking a colour in Highlight's recolours a picked text mark in
+/// place; otherwise picking an option turns the tool on with it.
 fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
     let key = format!("{id}-options");
     let open = s.custom.menu == Some(id);
@@ -326,7 +327,7 @@ fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
         }));
     }
     m = m.separator().group_label(t::colour());
-    let at = if draw { mk.ink } else { mk.color };
+    let at = if draw { mk.ink } else { markup::mark_color(s) };
     for (i, (name, _)) in markup::COLORS.iter().enumerate() {
         let swatch = markup::swatch(markup::color(i, !draw), 14.0, crate::chrome::kit(false));
         m = m.item(MenuItem::new(name.text()).lead(swatch).checked(i == at).on_select(move |s: &mut App| {
@@ -338,11 +339,7 @@ fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
                     markup::set_tool(s, pen);
                 }
             } else {
-                s.edit.mk.color = i;
-                let mark = s.edit.mk.mark;
-                if s.edit.mk.tool != mark {
-                    markup::command(s, mark);
-                }
+                markup::pick_mark_color(s, i);
             }
         }));
     }

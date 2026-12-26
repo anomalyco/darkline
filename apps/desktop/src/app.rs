@@ -2176,6 +2176,7 @@ impl App {
         }
         let end = TextPos::new(n - 1, usize::MAX);
         tab.view.selection = Some(Selection { anchor_start: TextPos::new(0, 0), anchor_end: end, focus: end, granularity: reader_core::Granularity::Char });
+        self.edit.mk.picked = None;
     }
 
     /// Copy the selection; the text is gathered on a worker (a whole-book selection reads

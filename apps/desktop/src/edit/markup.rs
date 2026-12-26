@@ -403,6 +403,10 @@ pub fn leave_tab(s: &mut App) {
         s.edit.mk.tool = Tool::Select;
         let _ = super::text_box::commit(s);
     }
+    // `mk.picked` holds a `(page, Ref)` of the outgoing tab only: flush its note bubble against
+    // that tab and drop the pick so the incoming tab cannot reuse its object id.
+    close_note(s);
+    s.edit.mk.picked = None;
 }
 
 /// The pointer left the pages: drop any style-eyedropper hover highlight and readout.
@@ -554,9 +558,19 @@ fn clear_selection(s: &mut App) {
 }
 
 /// The selected text, highlighted, underlined or struck through: one annotation per page, one
-/// rectangle per line.
+/// rectangle per line. When the selection lies inside an existing mark of the same kind, that mark
+/// is recoloured in place instead of stacking a second annotation on top; a selection extending
+/// onto unmarked text adds a new mark.
 fn mark_selection(s: &mut App, tool: Tool) {
-    for (p, rects) in selection_rects(s) {
+    let pages = selection_rects(s);
+    if !pages.is_empty() {
+        let _ = super::editor(s);
+    }
+    for (p, rects) in pages {
+        if let Some((annot, m)) = matching_text_mark(s, p, tool, &rects) {
+            recolor_markup(s, p, annot, m, s.edit.mk.color);
+            continue;
+        }
         let shape = match tool {
             Tool::Underline => Shape::Underline(rects),
             Tool::StrikeOut => Shape::StrikeOut(rects),
@@ -627,6 +641,55 @@ pub(super) fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
     annots::list(&ed.doc, page).ok()?.into_iter().find(|a| a.annot == r).map(|a| (page, a))
 }
 
+fn is_text_mark(shape: &Shape) -> bool {
+    matches!(shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_))
+}
+
+/// Whether every rectangle in `inner` lies inside a line rectangle of `outer` within 1.5 pt, so
+/// selecting all or part of an existing mark (including one with slightly different quad padding
+/// from another reader) matches it, while a selection extending onto unmarked text does not.
+fn rects_within(inner: &[[f64; 4]], outer: &[[f64; 4]]) -> bool {
+    const TOL: f64 = 1.5;
+    !inner.is_empty()
+        && inner.iter().all(|r| {
+            outer.iter().any(|e| r[0] >= e[0] - TOL && r[1] >= e[1] - TOL && r[2] <= e[2] + TOL && r[3] <= e[3] + TOL)
+        })
+}
+
+/// Same RGB within `annots::edit`'s 0.002 tolerance, so re-picking a saved mark's own colour does
+/// not record a no-op edit or dirty the document.
+fn same_color(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() < 0.002)
+}
+
+fn picked_text_mark(s: &App) -> Option<(usize, Ref, Markup)> {
+    let (page, a) = picked_annot(s)?;
+    let m = a.markup?;
+    is_text_mark(&m.shape).then_some((page, a.annot, m))
+}
+
+fn matching_text_mark(s: &App, page: usize, tool: Tool, rects: &[[f64; 4]]) -> Option<(Ref, Markup)> {
+    let ed = s.tab()?.edit.editor.as_ref()?;
+    annots::list(&ed.doc, page).ok()?.into_iter().rev().find_map(|a| {
+        let m = a.markup?;
+        let existing = match (tool, &m.shape) {
+            (Tool::Underline, Shape::Underline(rs))
+            | (Tool::StrikeOut, Shape::StrikeOut(rs))
+            | (Tool::Highlight, Shape::Highlight(rs)) => rs,
+            _ => return None,
+        };
+        rects_within(rects, existing).then_some((a.annot, m))
+    })
+}
+
+fn recolor_markup(s: &mut App, page: usize, annot: Ref, mut m: Markup, i: usize) {
+    let next = rgb(color(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))));
+    if !same_color(m.color, next) {
+        m.color = next;
+        super::apply(s, Op::EditMarkup { page, annot, markup: m, date: annots::stamp().1 });
+    }
+}
+
 /// A colour from the strip's swatches: the picked annotation takes it, or the selected text is
 /// highlighted in it.
 fn pick_color(s: &mut App, i: usize) {
@@ -637,16 +700,61 @@ fn pick_color(s: &mut App, i: usize) {
         return;
     }
     if let Some((page, a)) = picked_annot(s)
-        && let Some(mut m) = a.markup
+        && let Some(m) = a.markup
     {
         if matches!(m.shape, Shape::FreeText { .. }) {
             set_ink(s, i);
         }
-        m.color = rgb(color(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))));
-        super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: m, date: annots::stamp().1 });
+        recolor_markup(s, page, a.annot, m, i);
     } else if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
         mark_selection(s, Tool::Highlight);
     }
+}
+
+/// A colour from the toolbar's Highlight ▾ menu: acts on a non-empty text selection first
+/// (recolouring an enclosing mark of the same kind in place), else recolours the picked text mark
+/// in place (keeping it picked and the active tool unchanged), else arms the active text mark in
+/// the new colour.
+pub fn pick_mark_color(s: &mut App, i: usize) {
+    let i = i % COLORS.len();
+    s.edit.mk.color = i;
+    let mark = s.edit.mk.mark;
+    if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
+        command(s, mark);
+        return;
+    }
+    if s.edit.mk.picked.is_some() {
+        let _ = super::editor(s);
+    }
+    if let Some((page, annot, m)) = picked_text_mark(s) {
+        recolor_markup(s, page, annot, m, i);
+        return;
+    }
+    if s.edit.mk.tool != mark {
+        command(s, mark);
+    }
+}
+
+/// The colour checked in the toolbar's Highlight ▾ menu: for a non-empty text selection, the
+/// enclosing mark's colour when it is on one page and the editor is already open; else the picked
+/// text mark's; else the last used.
+pub fn mark_color(s: &App) -> usize {
+    if let Some(sel) = s.tab().and_then(|t| t.view.selection).filter(|sel| !sel.is_empty()) {
+        // Single-page only so opening the menu with a whole-document selection stays fast.
+        let (a, b) = sel.range();
+        if a.page == b.page
+            && s.tab().and_then(|t| t.edit.editor.as_ref()).is_some()
+            && let [(p, rects)] = selection_rects(s).as_slice()
+            && let Some((_, m)) = matching_text_mark(s, *p, s.edit.mk.mark, rects)
+        {
+            return nearest_color(m.color, matches!(m.shape, Shape::Highlight(_)));
+        }
+        return s.edit.mk.color;
+    }
+    if let Some((_, _, m)) = picked_text_mark(s) {
+        return nearest_color(m.color, matches!(m.shape, Shape::Highlight(_)));
+    }
+    s.edit.mk.color
 }
 
 /// A fill from Draw's pill or a picked rectangle's menu (none: its outline alone): the picked
@@ -922,12 +1030,23 @@ fn pick(s: &mut App, page: usize, pt: [f64; 2]) -> Option<Ref> {
 }
 
 /// A click on the pages that selected nothing (the viewer's): an annotation there is picked, so
-/// a text mark (which a press leaves to the text selection) is picked by a click. True when one was.
+/// a text mark (which a press leaves to the text selection) is picked by a click; with a text mark
+/// tool armed, only a text mark is picked so it can be recoloured or deleted without disarming.
+/// True when one was.
 pub fn click(s: &mut App, page: usize, pt: [f64; 2]) -> bool {
-    if s.edit.mk.tool != Tool::Select {
+    let tool = s.edit.mk.tool;
+    if tool != Tool::Select && !tool.marks() {
         return false;
     }
-    let found = pick(s, page, pt);
+    let found = pick(s, page, pt).filter(|&r| {
+        tool == Tool::Select
+            || s.tab()
+                .and_then(|t| t.edit.editor.as_ref())
+                .and_then(|ed| annots::list(&ed.doc, page).ok())
+                .and_then(|list| list.into_iter().find(|a| a.annot == r))
+                .and_then(|a| a.markup)
+                .is_some_and(|m| is_text_mark(&m.shape))
+    });
     s.edit.mk.picked = found.map(|r| (page, r));
     // Only picked: its comment opens from its marker (or Edit text), not over the lines below
     // when the words were clicked to place the caret or select there.
@@ -1015,7 +1134,13 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
     }
     let tool = s.edit.mk.tool;
     match tool {
-        Tool::Highlight | Tool::Underline | Tool::StrikeOut => false,
+        Tool::Highlight | Tool::Underline | Tool::StrikeOut => {
+            if d.phase == Phase::Down {
+                close_note(s);
+                s.edit.mk.picked = None;
+            }
+            false
+        }
         Tool::Text => {
             super::elements::on_drag(s, page, pt, d, alt, shift);
             true
@@ -1929,11 +2054,7 @@ fn current_color(s: &App) -> usize {
         (None, Some(m)) => (m.color, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))),
         (None, None) => return s.edit.mk.color,
     };
-    let near = |i: usize| {
-        let c = rgb(color(i, light));
-        (0..3).map(|j| (c[j] - now[j]).abs()).sum::<f64>()
-    };
-    (0..COLORS.len()).min_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(0)
+    nearest_color(now, light)
 }
 
 /// A right-click on the pages at view point (`x`, `y`): the annotation there (not a stamp,
@@ -2843,5 +2964,268 @@ mod tests {
         b.drag(0, right, [right[0] + 40.0, right[1]]);
         assert!(near(b.extent(over), [100.0, 120.0, 240.0, 200.0], 0.5), "got {:?}, win={:?}, pi={:?}", b.extent(over), b.window(0, right), b.rt.state.edit.pi.picked);
         assert!(b.rt.state.edit.pi.picked.is_none(), "image beneath must not be picked");
+    }
+}
+
+#[cfg(test)]
+mod recolor_tests {
+    use super::*;
+    use reader_core::{Granularity, Selection};
+
+    fn text_pdf() -> Vec<u8> {
+        let content = b"BT /F1 14 Tf 40 700 Td (Hello world) Tj ET\n";
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        push(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+        push(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n");
+        push(b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n");
+        let stream = format!("5 0 obj << /Length {} >>\nstream\n{}endstream\nendobj\n", content.len(), std::str::from_utf8(content).unwrap());
+        push(stream.as_bytes());
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        pdf
+    }
+
+    fn test_app() -> App {
+        let doc = reader_core::Document::from_bytes(text_pdf(), None).expect("open text pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init();
+        app.viewport = [1200.0, 760.0];
+        app.canvas = [1200.0, 800.0];
+        app.scale = 1.0;
+        let mut tab = Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+        tab.view.placed = true;
+        tab.view.viewport = app.viewport;
+        tab.view.vis = crate::tiles::vis_key(&tab.view, app.viewport, app.scale);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn toolbar_view(s: &App, _: &mut rune::Cx<App>) -> El {
+        let k = crate::chrome::kit(false);
+        let mut layer = Vec::new();
+        let base = rune::col().w_full().h_full().child(crate::chrome::toolbar(s, k).w(s.canvas[0]));
+        crate::tools::layers(s, k, &mut layer);
+        rune_kit::root(base, layer)
+    }
+
+    fn press(rt: &mut rune::Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing element {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Opens the toolbar's Highlight dropdown and clicks colour swatch `idx`.
+    /// Entries: 0 Style label, 1..=3 styles, 4 separator, 5 Colour label, 6..12 colours.
+    fn pick_toolbar_color(rt: &mut rune::Runtime<App>, idx: usize) {
+        press(rt, "highlight-arrow");
+        assert_eq!(rt.state.custom.menu, Some("highlight"));
+        press(rt, &format!("highlight-options-item{}", 6 + idx));
+        assert_eq!(rt.state.custom.menu, None);
+    }
+
+    fn page_annots(s: &App) -> Vec<annots::PageAnnot> {
+        let ed = s.tab().unwrap().edit.editor.as_ref().expect("editor open");
+        annots::list(&ed.doc, 0).expect("list annots")
+    }
+
+    fn annot_color(s: &App, r: Ref) -> [f64; 3] {
+        page_annots(s).into_iter().find(|a| a.annot == r).and_then(|a| a.markup).expect("markup annot").color
+    }
+
+    fn history_len(s: &App) -> usize {
+        s.tab().unwrap().edit.editor.as_ref().unwrap().doc.history().len()
+    }
+
+    fn select_chars(s: &mut App, start: usize, end: usize) {
+        let tp = s.tab().unwrap().doc.as_ref().unwrap().text_page(0).expect("text page");
+        let mut sel = Selection::start(&tp, start, Granularity::Char);
+        sel.extend(&tp, end);
+        s.tab_mut().unwrap().view.selection = Some(sel);
+    }
+
+    #[test]
+    fn toolbar_highlight_dropdown_recolors_picked_highlight_and_undoes() {
+        let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        let rect = [40.0, 80.0, 140.0, 100.0];
+        let mut hl = None;
+        rt.update(|s, _| {
+            hl = add(s, 0, mark(Shape::Highlight(vec![rect]), 0));
+            crate::edit::settle_clean(s, 0);
+            s.edit.mk.color = 2;
+        });
+        let hl = hl.expect("added highlight");
+        let yellow = rgb(color(0, true));
+        let green = rgb(color(1, true));
+        let before_len = history_len(&rt.state);
+        let before_doc = rt.state.tab().unwrap().doc.as_ref().unwrap().id();
+
+        // Clicking the highlight picks it and shows its own colour in the dropdown.
+        rt.update(|s, _| assert!(click(s, 0, [90.0, 90.0])));
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+        assert_eq!(mark_color(&rt.state), 0);
+
+        // Picking the highlight's existing colour is a no-op (no undo step, stays clean).
+        pick_toolbar_color(&mut rt, 0);
+        assert_eq!(history_len(&rt.state), before_len);
+        assert!(!rt.state.tab().unwrap().edit.dirty());
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+
+        // Picking a new colour updates the highlight in place, keeps it picked, and leaves Select active.
+        pick_toolbar_color(&mut rt, 1);
+        assert_eq!(page_annots(&rt.state).len(), 1);
+        assert!(same_color(annot_color(&rt.state, hl), green));
+        assert_eq!(history_len(&rt.state), before_len + 1);
+        assert!(rt.state.tab().unwrap().edit.dirty());
+        assert_ne!(rt.state.tab().unwrap().doc.as_ref().unwrap().id(), before_doc);
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+        assert_eq!(rt.state.edit.mk.tool, Tool::Select);
+        assert_eq!(rt.state.edit.mk.color, 1);
+
+        // Undo restores the original colour and clean state; redo reapplies the new colour.
+        rt.update(|s, _| crate::edit::undo(s));
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        assert!(!rt.state.tab().unwrap().edit.dirty());
+        rt.update(|s, _| crate::edit::redo(s));
+        assert!(same_color(annot_color(&rt.state, hl), green));
+        assert!(rt.state.tab().unwrap().edit.dirty());
+    }
+
+    #[test]
+    fn toolbar_highlight_dropdown_without_selection_only_sets_default() {
+        let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        let (mut hl, mut sq) = (None, None);
+        rt.update(|s, _| {
+            hl = add(s, 0, mark(Shape::Highlight(vec![[40.0, 80.0, 140.0, 100.0]]), 0));
+            sq = add(s, 0, mark(Shape::Square([200.0, 200.0, 260.0, 260.0]), BLACK));
+            crate::edit::settle_clean(s, 0);
+        });
+        let (hl, sq) = (hl.unwrap(), sq.unwrap());
+        let yellow = rgb(color(0, true));
+        let purple = rgb(color(3, true));
+        let sq_before = annot_color(&rt.state, sq);
+        let before_len = history_len(&rt.state);
+
+        // Nothing selected: picking Blue sets the default and arms Highlight without mutating existing marks.
+        pick_toolbar_color(&mut rt, 2);
+        assert_eq!(rt.state.edit.mk.color, 2);
+        assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
+        assert_eq!(history_len(&rt.state), before_len);
+        assert!(!rt.state.tab().unwrap().edit.dirty());
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+
+        // While Highlight is armed, clicking an existing highlight picks it for recolouring without disarming.
+        rt.update(|s, _| assert!(click(s, 0, [90.0, 90.0])));
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+        pick_toolbar_color(&mut rt, 3);
+        assert!(same_color(annot_color(&rt.state, hl), purple));
+        assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+
+        // A non-text-mark annotation is not picked while Highlight is armed and is not recoloured by Highlight's menu.
+        rt.update(|s, _| {
+            assert!(!click(s, 0, [200.0, 230.0]));
+            set_tool(s, Tool::Select);
+            s.edit.mk.picked = Some((0, sq));
+        });
+        pick_toolbar_color(&mut rt, 4);
+        assert!(same_color(annot_color(&rt.state, sq), sq_before));
+        assert_eq!(rt.state.edit.mk.color, 4);
+        assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
+    }
+
+    #[test]
+    fn toolbar_highlight_dropdown_recolors_matching_text_selection_in_place() {
+        let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        let yellow = rgb(color(0, true));
+        let green = rgb(color(1, true));
+        let blue = rgb(color(2, true));
+
+        // Highlight "Hello" in Yellow via the toolbar dropdown.
+        rt.update(|s, _| select_chars(s, 0, 5));
+        pick_toolbar_color(&mut rt, 0);
+        let first = page_annots(&rt.state);
+        assert_eq!(first.len(), 1);
+        let hl = first[0].annot;
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        assert!(rt.state.tab().unwrap().view.selection.is_none());
+
+        // Re-selecting the exact same text and picking Blue recolours the existing highlight in place.
+        rt.update(|s, _| {
+            s.edit.mk.color = 4;
+            select_chars(s, 0, 5);
+        });
+        assert_eq!(mark_color(&rt.state), 0);
+        pick_toolbar_color(&mut rt, 2);
+        assert_eq!(page_annots(&rt.state).len(), 1);
+        assert!(same_color(annot_color(&rt.state, hl), blue));
+        assert!(rt.state.tab().unwrap().view.selection.is_none());
+
+        rt.update(|s, _| crate::edit::undo(s));
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        rt.update(|s, _| crate::edit::redo(s));
+        assert!(same_color(annot_color(&rt.state, hl), blue));
+
+        // Selecting only part of an existing highlight ("Hell" inside "Hello") also recolours it in place.
+        let purple = rgb(color(3, true));
+        rt.update(|s, _| {
+            s.edit.mk.color = 0;
+            select_chars(s, 0, 4);
+        });
+        assert_eq!(mark_color(&rt.state), 2);
+        pick_toolbar_color(&mut rt, 3);
+        assert_eq!(page_annots(&rt.state).len(), 1);
+        assert!(same_color(annot_color(&rt.state, hl), purple));
+
+        // Selecting a range that extends past the highlight (via Select All while picked) marks the
+        // selection instead of only recolouring the picked highlight.
+        rt.update(|s, _| {
+            s.edit.mk.picked = Some((0, hl));
+            s.select_all();
+        });
+        assert_eq!(rt.state.edit.mk.picked, None);
+        pick_toolbar_color(&mut rt, 1);
+        let all = page_annots(&rt.state);
+        assert_eq!(all.len(), 2);
+        assert!(same_color(annot_color(&rt.state, hl), purple));
+        let second = all.iter().find(|a| a.annot != hl).unwrap().annot;
+        assert!(same_color(annot_color(&rt.state, second), green));
+
+        // Switching tabs drops the outgoing tab's pick so a matching Ref in another tab is untouched.
+        let mut other = test_app().tabs.pop().unwrap();
+        other.id = 2;
+        rt.update(|s, _| {
+            s.tabs.push(other);
+            s.activate(1);
+            let other_hl = add(s, 0, mark(Shape::Highlight(vec![[40.0, 80.0, 140.0, 100.0]]), 0)).unwrap();
+            assert_eq!(other_hl, hl);
+            crate::edit::settle_clean(s, 1);
+            s.activate(0);
+            s.edit.mk.picked = Some((0, hl));
+            s.activate(1);
+        });
+        assert_eq!(rt.state.edit.mk.picked, None);
+        pick_toolbar_color(&mut rt, 4);
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        assert!(!rt.state.tab().unwrap().edit.dirty());
     }
 }
