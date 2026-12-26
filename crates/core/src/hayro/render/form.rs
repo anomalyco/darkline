@@ -257,10 +257,10 @@ impl Renderer<'_> {
                 let fits = cached.is_some()
                     || cache.borrow().dense_used.saturating_add(render_pixels) <= MAX_DENSE_PIXELS;
                 if fits {
-                    guard.charge(render_pixels / 256);
                     let source_surface = if let Some(surface) = cached {
                         surface
                     } else {
+                        guard.charge(render_pixels / 256);
                         let surface = self.render_isolated_surface(
                             form,
                             render_width,
@@ -276,7 +276,62 @@ impl Renderer<'_> {
                         }
                         surface
                     };
-                    Some(Arc::new(downsample(&source_surface, width, height)))
+                    // While both dimensions stay even, downsample by exact factors
+                    // of two down to the smallest
+                    // mip at least (width, height), leaving the remaining < 2x
+                    // minification to the bilinear sampler below. Fractional box
+                    // filtering followed by bilinear sampling double-blurs
+                    // high-frequency content, biasing non-linear blend modes (e.g.
+                    // Difference under-estimates |X - Y| when inputs are smoothed).
+                    let (mut mw, mut mh) = (render_width, render_height);
+                    while mw.is_multiple_of(2)
+                        && mh.is_multiple_of(2)
+                        && mw / 2 >= width
+                        && mh / 2 >= height
+                    {
+                        mw /= 2;
+                        mh /= 2;
+                    }
+                    // If an odd dimension stopped exact 2x halving while either
+                    // axis is still at least 2x the target, area-average
+                    // straight to the target to avoid bilinear aliasing.
+                    if u32::from(mw) >= 2 * u32::from(width)
+                        || u32::from(mh) >= 2 * u32::from(height)
+                    {
+                        (mw, mh) = (width, height);
+                    }
+                    if (mw, mh) == (render_width, render_height) {
+                        Some(source_surface)
+                    } else {
+                        let mip_local = Affine::scale_non_uniform(
+                            f64::from(mw) / bounds.width(),
+                            f64::from(mh) / bounds.height(),
+                        ) * Affine::translate(-bounds.origin().to_vec2());
+                        let mip_key = (
+                            source,
+                            mip_local.cache_key(),
+                            mw,
+                            mh,
+                            self.theme,
+                            highlight,
+                            self.form_space,
+                        );
+                        let cached_mip = cache.borrow().surfaces.get(&mip_key).cloned();
+                        let mip = if let Some(mip) = cached_mip {
+                            mip
+                        } else {
+                            guard.charge(render_pixels / 256);
+                            let mip = Arc::new(downsample(&source_surface, mw, mh));
+                            let mip_pixels = u64::from(mw) * u64::from(mh);
+                            let mut cache = cache.borrow_mut();
+                            if cache.dense_used.saturating_add(mip_pixels) <= MAX_DENSE_PIXELS {
+                                cache.dense_used += mip_pixels;
+                                cache.surfaces.insert(mip_key, mip.clone());
+                            }
+                            mip
+                        };
+                        Some(mip)
+                    }
                 } else {
                     None
                 }
@@ -284,11 +339,6 @@ impl Renderer<'_> {
                 None
             };
             if let Some(surface) = canonical_surface {
-                let mut cache = cache.borrow_mut();
-                if cache.dense_used.saturating_add(pixels) <= MAX_DENSE_PIXELS {
-                    cache.dense_used += pixels;
-                    cache.surfaces.insert(key, surface.clone());
-                }
                 surface
             } else {
                 // Across all groups keep at most one extra page of cached source pixels.
@@ -343,7 +393,18 @@ impl Renderer<'_> {
         self.ctx.set_tint(None);
         self.ctx.set_blend_mode(Default::default());
         self.ctx.set_transform(transform);
-        self.ctx.set_paint_transform(transform.inverse() * placement);
+        let paint_transform = if self.form_space
+            && (surface.width() != width || surface.height() != height)
+        {
+            Affine::translate(bounds.origin().to_vec2())
+                * Affine::scale_non_uniform(
+                    bounds.width() / f64::from(surface.width()),
+                    bounds.height() / f64::from(surface.height()),
+                )
+        } else {
+            transform.inverse() * placement
+        };
+        self.ctx.set_paint_transform(paint_transform);
         self.ctx.set_paint(Image {
             image: ImageSource::Pixmap(surface),
             sampler: ImageSampler {

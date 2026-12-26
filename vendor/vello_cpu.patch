@@ -875,6 +875,111 @@ diff -ruN a/src/fine/lowp/blend.rs b/src/fine/lowp/blend.rs
      if let Some(res) = try_u8_mix(blend_mode, src_c, bg_c) {
          return res;
      }
+@@ -107,23 +108,24 @@
+ // Multiply:
+ //   B(Cb, Cs) = Cb * Cs
+ //   M = S * (1 - Ab) + As * Ab * Cb * Cs
+-//     = S * (1 - Ab) + S * D
++//     = S * (1 - Ab + D)
++// Combined before a single div_255 so the two terms are not rounded twice.
++// Clamping D <= Ab guarantees 255 - Ab + D <= 255 without u8 overflow.
+ u8_mix!(Multiply, |src_c: u8x32<S>, bg_c: u8x32<S>| {
+-    let one_minus_bg_a = 255 - bg_c.splat_4th();
+-    let p1 = normalized_mul_u8(src_c, one_minus_bg_a);
+-    let p2 = normalized_mul_u8(src_c, bg_c);
++    let bg_a = bg_c.splat_4th();
++    let factor = (255 - bg_a) + bg_c.min(bg_a);
+ 
+-    saturating_narrow(p1 + p2)
++    saturating_narrow(normalized_mul_u8(src_c, factor))
+ });
+ 
+ // Screen:
+ //   B(Cb, Cs) = Cb + Cs - Cb * Cs
+ //   M = S * (1 - Ab) + As * D + S * Ab - S * D
+-//     = S + As * D - S * D
++//     = S + (As - S) * D
+ u8_mix!(Screen, |src_c: u8x32<S>, bg_c: u8x32<S>| {
+-    let p1 = normalized_mul_u8(src_c.splat_4th(), bg_c);
+-    let p2 = normalized_mul_u8(src_c, bg_c);
+-    let res = widen(src_c) + p1 - p2;
++    let src_a = src_c.splat_4th();
++    let src = src_c.min(src_a);
++    let res = widen(src) + normalized_mul_u8(src_a - src, bg_c);
+ 
+     saturating_narrow(res)
+ });
+@@ -136,25 +138,33 @@
+ // Darken:
+ //   B(Cb, Cs) = min(Cb, Cs)
+ //   M = S * (1 - Ab) + min(S * Ab, D * As)
++// Sum <= S * 255 <= 65025 <= 65152, so a single div_255 cannot overflow u16.
+ u8_mix!(Darken, |src_c: u8x32<S>, bg_c: u8x32<S>| {
+-    let src_a = src_c.splat_4th();
+-    let bg_a = bg_c.splat_4th();
+-    let p1 = normalized_mul_u8(src_c, 255 - bg_a);
+-    let p2 = normalized_mul_u8(src_c, bg_a).min(normalized_mul_u8(bg_c, src_a));
++    let src_a = widen(src_c.splat_4th());
++    let bg_a = widen(bg_c.splat_4th());
++    let src = widen(src_c);
++    let bg = widen(bg_c);
++    let p1 = src * (255 - bg_a);
++    let p2 = (src * bg_a).min(bg * src_a);
+ 
+-    saturating_narrow(p1 + p2)
++    saturating_narrow((p1 + p2).div_255())
+ });
+ 
+ // Lighten:
+ //   B(Cb, Cs) = max(Cb, Cs)
+ //   M = S * (1 - Ab) + max(S * Ab, D * As)
++// With S <= As and D <= Ab, sum <= As * 255 <= 65025 <= 65152.
+ u8_mix!(Lighten, |src_c: u8x32<S>, bg_c: u8x32<S>| {
+-    let src_a = src_c.splat_4th();
+-    let bg_a = bg_c.splat_4th();
+-    let p1 = normalized_mul_u8(src_c, 255 - bg_a);
+-    let p2 = normalized_mul_u8(src_c, bg_a).max(normalized_mul_u8(bg_c, src_a));
++    let src_a8 = src_c.splat_4th();
++    let bg_a8 = bg_c.splat_4th();
++    let src = widen(src_c.min(src_a8));
++    let bg = widen(bg_c.min(bg_a8));
++    let src_a = widen(src_a8);
++    let bg_a = widen(bg_a8);
++    let p1 = src * (255 - bg_a);
++    let p2 = (src * bg_a).max(bg * src_a);
+ 
+-    saturating_narrow(p1 + p2)
++    saturating_narrow((p1 + p2).div_255())
+ });
+ 
+ // Hard-light:
+@@ -167,15 +177,20 @@
+ // Difference:
+ //   B(Cb, Cs) = abs(Cb - Cs)
+ //   M = S * (1 - Ab) + abs(S * Ab - D * As)
++// With S <= As and D <= Ab, |S*Ab - D*As| <= As*Ab, so sum <= As * 255 <= 65025.
+ u8_mix!(Difference, |src_c: u8x32<S>, bg_c: u8x32<S>| {
+-    let src_a = src_c.splat_4th();
+-    let bg_a = bg_c.splat_4th();
+-    let p1 = normalized_mul_u8(src_c, 255 - bg_a);
+-    let p2 = normalized_mul_u8(src_c, bg_a);
+-    let p3 = normalized_mul_u8(bg_c, src_a);
++    let src_a8 = src_c.splat_4th();
++    let bg_a8 = bg_c.splat_4th();
++    let src = widen(src_c.min(src_a8));
++    let bg = widen(bg_c.min(bg_a8));
++    let src_a = widen(src_a8);
++    let bg_a = widen(bg_a8);
++    let p1 = src * (255 - bg_a);
++    let p2 = src * bg_a;
++    let p3 = bg * src_a;
+     let diff = p2.max(p3) - p2.min(p3);
+ 
+-    saturating_narrow(p1 + diff)
++    saturating_narrow((p1 + diff).div_255())
+ });
+ 
+ // Exclusion:
 diff -ruN a/src/fine/lowp/compose.rs b/src/fine/lowp/compose.rs
 --- a/src/fine/lowp/compose.rs
 +++ b/src/fine/lowp/compose.rs

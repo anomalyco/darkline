@@ -869,7 +869,7 @@ const QUEUED_ELEMENTS: usize = 1 << 18;
 /// any (at most one stroke's expansion, which the drawing thread would have done itself);
 /// nothing waits for it, so a cancelled page returns at once.
 struct Expander {
-    jobs: std::sync::mpsc::Sender<(u64, Vec<u64>, BezPath, kurbo::Stroke, f64)>,
+    jobs: std::sync::mpsc::Sender<(u64, Vec<u64>, BezPath, kurbo::Stroke, f64, bool)>,
     done: std::sync::mpsc::Receiver<(u64, Vec<u64>, std::sync::Arc<BezPath>)>,
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -883,17 +883,22 @@ impl Drop for Expander {
 impl Expander {
     #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
     fn spawn() -> Option<Self> {
-        let (jobs, inbox) = std::sync::mpsc::channel::<(u64, Vec<u64>, BezPath, kurbo::Stroke, f64)>();
+        let (jobs, inbox) = std::sync::mpsc::channel::<(u64, Vec<u64>, BezPath, kurbo::Stroke, f64, bool)>();
         let (outbox, done) = std::sync::mpsc::channel();
         let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let open = closed.clone();
         std::thread::Builder::new()
             .spawn(move || {
-                for (hash, key, path, stroke, tolerance) in inbox {
+                for (hash, key, path, stroke, tolerance, force_union) in inbox {
                     if open.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
-                    let outline = vello_common::flatten::stroke_outline(path.elements(), &stroke, tolerance);
+                    let outline = vello_common::flatten::stroke_outline_with(
+                        path.elements(),
+                        &stroke,
+                        tolerance,
+                        force_union,
+                    );
                     if outbox.send((hash, key, std::sync::Arc::new(outline))).is_err() {
                         break;
                     }
@@ -938,14 +943,19 @@ impl<'c> Reuse<'c> {
         if !stroke.dash_pattern.is_empty() {
             return None;
         }
-        let [a, _, _, d, ..] = self.inner.transform().as_coeffs();
-        // vello_common's flatten::TOL.
-        let tolerance = 0.25 / a.abs().max(d.abs()).max(1.0);
+        let (tolerance, force_union) = vello_common::flatten::stroke_expansion_params(
+            path.elements(),
+            stroke,
+            *self.inner.transform(),
+        );
         let style = [
             stroke.width.to_bits(),
             stroke.miter_limit.to_bits(),
             tolerance.to_bits(),
-            stroke.join as u64 | (stroke.start_cap as u64) << 8 | (stroke.end_cap as u64) << 16,
+            stroke.join as u64
+                | (stroke.start_cap as u64) << 8
+                | (stroke.end_cap as u64) << 16
+                | u64::from(force_union) << 24,
         ];
         // The stroke and every element, bit for bit.
         let words = |f: &mut dyn FnMut(u64)| {
@@ -999,12 +1009,20 @@ impl<'c> Reuse<'c> {
             self.expander = Expander::spawn();
         }
         if let Some(expander) = &self.expander
-            && expander.jobs.send((hash, key.clone(), path.clone(), stroke.clone(), tolerance)).is_ok()
+            && expander
+                .jobs
+                .send((hash, key.clone(), path.clone(), stroke.clone(), tolerance, force_union))
+                .is_ok()
         {
             self.expanding.insert(hash);
             return None;
         }
-        let outline = std::sync::Arc::new(vello_common::flatten::stroke_outline(path.elements(), stroke, tolerance));
+        let outline = std::sync::Arc::new(vello_common::flatten::stroke_outline_with(
+            path.elements(),
+            stroke,
+            tolerance,
+            force_union,
+        ));
         self.outlines.insert(hash, (key, outline.clone()));
         Some(outline)
     }
@@ -1472,9 +1490,20 @@ mod sequential {
         color: [u8; 4],
     }
 
+    /// 16x16 subpixel coverage bitmask for one pixel (4 rows of 16 bits per `u64`).
+    type SubMask = [u64; 4];
+
     /// A worker's fills drawn: pixels compacted from single-tile fills up to `px_end`,
-    /// then strips `from..to` painted with `color`.
-    type FillRange = (u32, usize, usize, Color);
+    /// then either strips `from..to` (`is_mask == false`) or 16x16 subpixel union masks
+    /// `from..to` (`is_mask == true`) painted with `color`.
+    #[derive(Clone, Copy)]
+    struct FillRange {
+        px_end: u32,
+        from: usize,
+        to: usize,
+        color: Color,
+        is_mask: bool,
+    }
 
     /// A worker's batch of fills drawn: each one's strips (a range of the storage's, with
     /// their sentinel) and colour.
@@ -1486,13 +1515,15 @@ mod sequential {
         strips: StripStorage,
         ranges: Vec<FillRange>,
         pixels: Vec<FillPx>,
+        masks: Vec<(u32, SubMask)>,
     }
 
-    /// One painted pixel of a short stroke and the strips of a longer one,
-    /// kept in emission order.
+    /// One painted pixel of a short stroke, a 16x16 subpixel union mask, or the
+    /// strips of a longer one, kept in emission order.
     #[derive(Clone, Copy)]
     enum ShortOp {
         Pixels(u32, u32),
+        Masks(u32, u32),
         Strips(u32, u32),
     }
 
@@ -1500,6 +1531,7 @@ mod sequential {
     struct ShortChunkBuf {
         strips: StripStorage,
         pixels: Vec<(u32, u8)>,
+        masks: Vec<(u32, SubMask)>,
         ops: Vec<ShortOp>,
     }
 
@@ -1528,6 +1560,7 @@ mod sequential {
         const PLACEMENTS_CAP: usize = 64;
         const STRIPS_MAX_BYTES: usize = 512 * 1024;
         const FILL_PIXELS_MAX_CAP: usize = 64 * 1024;
+        const FILL_MASKS_MAX_CAP: usize = 16 * 1024;
         const PLACEMENTS_MAX_CAP: usize = 64 * 1024;
 
         fn take_fill_chunk(&self) -> FillChunkBuf {
@@ -1549,6 +1582,11 @@ mod sequential {
                 chunk.pixels = Vec::new();
             } else {
                 chunk.pixels.clear();
+            }
+            if chunk.masks.capacity() > Self::FILL_MASKS_MAX_CAP {
+                chunk.masks = Vec::new();
+            } else {
+                chunk.masks.clear();
             }
             let mut guard = self.fill_chunks.lock().unwrap_or_else(|p| p.into_inner());
             if guard.len() < Self::CHUNKS_CAP {
@@ -1574,6 +1612,11 @@ mod sequential {
                 chunk.pixels = Vec::new();
             } else {
                 chunk.pixels.clear();
+            }
+            if chunk.masks.capacity() > Self::FILL_MASKS_MAX_CAP {
+                chunk.masks = Vec::new();
+            } else {
+                chunk.masks.clear();
             }
             if chunk.ops.capacity() > Self::FILL_PIXELS_MAX_CAP {
                 chunk.ops = Vec::new();
@@ -1608,6 +1651,7 @@ mod sequential {
             const STRIPS_KEEP_BYTES: usize = 128 * 1024;
             const RANGES_KEEP_CAP: usize = 4096;
             const FILL_PIXELS_KEEP_CAP: usize = 8 * 1024;
+            const FILL_MASKS_KEEP_CAP: usize = 2 * 1024;
             const PLACEMENTS_KEEP_CAP: usize = 16 * 1024;
             self.fill_chunks
                 .lock()
@@ -1619,6 +1663,7 @@ mod sequential {
                         <= STRIPS_KEEP_BYTES
                         && chunk.ranges.capacity() <= RANGES_KEEP_CAP
                         && chunk.pixels.capacity() <= FILL_PIXELS_KEEP_CAP
+                        && chunk.masks.capacity() <= FILL_MASKS_KEEP_CAP
                 });
             self.short_chunks
                 .lock()
@@ -1629,6 +1674,7 @@ mod sequential {
                         + chunk.strips.alphas.capacity()
                         <= STRIPS_KEEP_BYTES
                         && chunk.pixels.capacity() <= FILL_PIXELS_KEEP_CAP
+                        && chunk.masks.capacity() <= FILL_MASKS_KEEP_CAP
                         && chunk.ops.capacity() <= FILL_PIXELS_KEEP_CAP
                 });
             self.placements
@@ -1657,6 +1703,24 @@ mod sequential {
         })
     }
 
+    /// Maximum canvas size eligible for the sparse 16x16 subpixel union table
+    /// (keeps the block directory at most 32 KiB: 4M / 256 * 2 bytes).
+    const MAX_SUBPIXEL_UNION_PIXELS: usize = 4 * 1024 * 1024;
+    const SUB_BLOCK_SHIFT: usize = 8;
+    const SUB_BLOCK_LEN: usize = 1 << SUB_BLOCK_SHIFT;
+    /// Hard cap on the sparse 16x16 subpixel union pool: 4096 * 256 * 32 B = 32 MiB.
+    /// Reaching the cap flushes and reuses the pool, so a run spanning more than
+    /// 4096 blocks splits its union at the flush boundary (deterministically).
+    const MAX_SUB_BLOCKS: usize = 4096;
+    /// Minimum radius (in device pixels) for the 16x16 subpixel union mask.
+    /// Strictly above the 16x16 cell half-diagonal sqrt(2)/32 (~0.0442 px), so
+    /// no disk can fall between samples and vanish; smaller marks keep exact
+    /// analytic coverage.
+    const MIN_SUBPIXEL_RADIUS: f64 = 0.0625;
+    /// Minimum side/length (in device pixels) for a tiny axis-aligned rect or
+    /// butt-capped segment in the 16x16 subpixel union mask (two 1/16 px cells).
+    const MIN_SUBPIXEL_SIDE: f64 = 0.125;
+
     /// Eight fractional bits per channel for sequential compositing. Many tiny
     /// same-colour source-over draws converge to the source colour instead of
     /// stalling on 8-bit rounding.
@@ -1664,6 +1728,15 @@ mod sequential {
         w: usize,
         h: usize,
         data: Vec<[u16; 3]>,
+        // Lazy sparse 16x16 subpixel coverage bitmask for consecutive same-color
+        // opaque subpixel marks. Under ISO 32000-1 §8.1, overlapping opaque
+        // marks of one color cover their geometric union rather than 1 - (1 - a)^n.
+        sub_blocks: Vec<u16>,
+        sub_pool: Vec<SubMask>,
+        sub_active_blocks: Vec<u32>,
+        sub_used_blocks: u16,
+        sub_dirty: Vec<u32>,
+        sub_color: Color,
     }
 
     impl Canvas {
@@ -1673,24 +1746,82 @@ mod sequential {
                 u16::from(paper[1]) << 8,
                 u16::from(paper[2]) << 8,
             ];
-            Self { w, h, data: vec![p; w * h] }
+            Self {
+                w,
+                h,
+                data: vec![p; w * h],
+                sub_blocks: Vec::new(),
+                sub_pool: Vec::new(),
+                sub_active_blocks: Vec::new(),
+                sub_used_blocks: 0,
+                sub_dirty: Vec::new(),
+                sub_color: [0; 4],
+            }
         }
 
         #[inline(always)]
-        fn set_index(&mut self, idx: usize, color: Color) {
-            self.data[idx] = [
-                u16::from(color[0]) << 8,
-                u16::from(color[1]) << 8,
-                u16::from(color[2]) << 8,
-            ];
+        fn can_subpixel(&self) -> bool {
+            self.data.len() <= MAX_SUBPIXEL_UNION_PIXELS
         }
 
         #[inline(always)]
-        fn blend_index(&mut self, idx: usize, color: Color, a: u8) {
-            if a == 0 {
+        fn or_subpixel(&mut self, idx: usize, color: Color, mask: SubMask) {
+            if mask == [0; 4] || idx >= self.data.len() {
                 return;
             }
-            let dst = &mut self.data[idx];
+            if !self.sub_dirty.is_empty() && self.sub_color != color {
+                self.flush_subpixel();
+            }
+            if self.sub_blocks.is_empty() {
+                self.sub_blocks.resize(self.data.len().div_ceil(SUB_BLOCK_LEN), u16::MAX);
+            }
+            let bi = idx >> SUB_BLOCK_SHIFT;
+            let mut slot_block = self.sub_blocks[bi];
+            if slot_block == u16::MAX {
+                if usize::from(self.sub_used_blocks) == MAX_SUB_BLOCKS {
+                    self.flush_subpixel();
+                }
+                slot_block = self.sub_used_blocks;
+                self.sub_used_blocks += 1;
+                self.sub_blocks[bi] = slot_block;
+                self.sub_active_blocks.push(bi as u32);
+                let need = usize::from(self.sub_used_blocks) * SUB_BLOCK_LEN;
+                if self.sub_pool.len() < need {
+                    self.sub_pool.resize(need, [0; 4]);
+                }
+            }
+            self.sub_color = color;
+            let slot = &mut self.sub_pool[usize::from(slot_block) * SUB_BLOCK_LEN + (idx & (SUB_BLOCK_LEN - 1))];
+            if *slot == [0; 4] {
+                self.sub_dirty.push(idx as u32);
+            }
+            or_mask(slot, mask);
+        }
+
+        fn flush_subpixel(&mut self) {
+            if self.sub_dirty.is_empty() {
+                return;
+            }
+            let color = self.sub_color;
+            for idx in self.sub_dirty.drain(..) {
+                let idx = idx as usize;
+                let slot_block = self.sub_blocks[idx >> SUB_BLOCK_SHIFT];
+                let slot = &mut self.sub_pool[usize::from(slot_block) * SUB_BLOCK_LEN + (idx & (SUB_BLOCK_LEN - 1))];
+                let m = std::mem::replace(slot, [0; 4]);
+                let ones = m[0].count_ones() + m[1].count_ones() + m[2].count_ones() + m[3].count_ones();
+                if ones != 0 {
+                    let a = ((ones * 255 + 128) >> 8) as u8;
+                    Self::blend_raw(&mut self.data[idx], color, a);
+                }
+            }
+            for bi in self.sub_active_blocks.drain(..) {
+                self.sub_blocks[bi as usize] = u16::MAX;
+            }
+            self.sub_used_blocks = 0;
+        }
+
+        #[inline(always)]
+        fn blend_raw(dst: &mut [u16; 3], color: Color, a: u8) {
             if a == 255 {
                 dst[0] = u16::from(color[0]) << 8;
                 dst[1] = u16::from(color[1]) << 8;
@@ -1706,6 +1837,29 @@ mod sequential {
         }
 
         #[inline(always)]
+        fn set_index(&mut self, idx: usize, color: Color) {
+            if !self.sub_dirty.is_empty() {
+                self.flush_subpixel();
+            }
+            self.data[idx] = [
+                u16::from(color[0]) << 8,
+                u16::from(color[1]) << 8,
+                u16::from(color[2]) << 8,
+            ];
+        }
+
+        #[inline(always)]
+        fn blend_index(&mut self, idx: usize, color: Color, a: u8) {
+            if a == 0 {
+                return;
+            }
+            if !self.sub_dirty.is_empty() {
+                self.flush_subpixel();
+            }
+            Self::blend_raw(&mut self.data[idx], color, a);
+        }
+
+        #[inline(always)]
         fn blend(&mut self, x: usize, y: usize, color: Color, a: u8) {
             if x < self.w && y < self.h {
                 let idx = y * self.w + x;
@@ -1713,7 +1867,8 @@ mod sequential {
             }
         }
 
-        fn to_pixmap(&self) -> Pixmap {
+        fn to_pixmap(&mut self) -> Pixmap {
+            self.flush_subpixel();
             let mut pix = Pixmap::new(self.w as u16, self.h as u16);
             let out = pix.data_as_u8_slice_mut().as_chunks_mut::<4>().0;
             for (dst, src) in out.iter_mut().zip(&self.data) {
@@ -1727,6 +1882,7 @@ mod sequential {
         }
 
         fn load_pixmap(&mut self, pix: &Pixmap, region: Option<Rect>) {
+            self.flush_subpixel();
             let src = pix.data_as_u8_slice().as_chunks::<4>().0;
             let (x0, y0, x1, y1) = match region {
                 Some(r) => (
@@ -1750,7 +1906,7 @@ mod sequential {
             }
         }
 
-        fn into_pixmap(self) -> Pixmap {
+        fn into_pixmap(mut self) -> Pixmap {
             self.to_pixmap()
         }
     }
@@ -2006,7 +2162,13 @@ mod sequential {
                 for &(end, rule, t, color) in &fills.items {
                     let from = strips.strips.len();
                     generator.generate_filled_path(fills.elements[start..end].iter().copied(), rule, t, None, strips, None);
-                    ranges.push((0, from, strips.strips.len(), color));
+                    ranges.push(FillRange {
+                        px_end: 0,
+                        from,
+                        to: strips.strips.len(),
+                        color,
+                        is_mask: false,
+                    });
                     start = end;
                 }
                 strips.set_generation_mode(GenerationMode::Replace);
@@ -2030,8 +2192,8 @@ mod sequential {
 
         fn paint(&mut self, (chunk, mut fills): Painted) {
             let clip = self.effective_clip();
-            for &(_, from, to, color) in &chunk.ranges {
-                paint_strips_pixels(&mut self.canvas, &chunk.strips.strips[from..to], &chunk.strips.alphas, color, clip);
+            for &r in &chunk.ranges {
+                paint_strips_pixels(&mut self.canvas, &chunk.strips.strips[r.from..r.to], &chunk.strips.alphas, r.color, clip);
             }
             self.bins.put_fill_chunk(chunk);
             if self.fills.items.is_empty() {
@@ -2118,6 +2280,20 @@ mod sequential {
                         guard.account(path.elements().len() as u64, 0);
                     }
                     guard.stream(clipped_area(b, self.target) as usize);
+                    let coeffs = t.as_coeffs();
+                    if self.canvas.can_subpixel()
+                        && coeffs[1] == 0.0
+                        && coeffs[2] == 0.0
+                        && is_subpixel_rect(b)
+                        && is_axis_rect_poly(path.elements())
+                    {
+                        self.settle();
+                        let (w, h) = (self.canvas.w, self.canvas.h);
+                        rect_subpixel_masks(b, clip, w, h, |idx, m| {
+                            self.canvas.or_subpixel(idx as usize, color, m);
+                        });
+                        return true;
+                    }
                     if self.batch_fills {
                         self.fills.elements.extend_from_slice(path.elements());
                         self.fills.items.push((self.fills.elements.len(), convert_fill_rule(*rule), t, color));
@@ -2140,7 +2316,13 @@ mod sequential {
                                 let Some(r) = round_radius(t, s) else {
                                     return false;
                                 };
-                                if let Some(dot) = Dot::new(t * points[0], clip, r) {
+                                if r >= MIN_SUBPIXEL_RADIUS && self.canvas.can_subpixel() {
+                                    self.settle();
+                                    let (w, h) = (self.canvas.w, self.canvas.h);
+                                    dot_subpixel_masks(t * points[0], clip, r, w, h, |idx, m| {
+                                        self.canvas.or_subpixel(idx as usize, color, m);
+                                    });
+                                } else if let Some(dot) = Dot::new(t * points[0], clip, r) {
                                     self.settle();
                                     dot.paint(&mut self.canvas, color);
                                 }
@@ -2159,17 +2341,27 @@ mod sequential {
                         let pb = t * *b;
                         let len = (pb.x - pa.x).hypot(pb.y - pa.y);
                         if len.is_finite() && len > 0.0 && len + 2.0 * r <= 1.0 + 1e-12 {
-                            let mut px = std::mem::take(&mut self.short_pixels);
-                            px.clear();
-                            tiny_segment_pixels(pa, pb, r, s.line_cap, clip, self.canvas.w, self.canvas.h, &mut px);
                             self.gather(true);
                             self.settle();
-                            for &(idx, alpha) in &px {
-                                if alpha != 0 {
-                                    self.canvas.blend_index(idx as usize, color, alpha);
+                            if r >= MIN_SUBPIXEL_RADIUS
+                                && (s.line_cap != kurbo::Cap::Butt || len >= MIN_SUBPIXEL_SIDE)
+                                && self.canvas.can_subpixel()
+                            {
+                                let dims = (self.canvas.w, self.canvas.h);
+                                tiny_segment_masks(pa, pb, r, s.line_cap, clip, dims, |idx, m| {
+                                    self.canvas.or_subpixel(idx as usize, color, m);
+                                });
+                            } else {
+                                let mut px = std::mem::take(&mut self.short_pixels);
+                                px.clear();
+                                tiny_segment_pixels(pa, pb, r, s.line_cap, clip, self.canvas.w, self.canvas.h, &mut px);
+                                for &(idx, alpha) in &px {
+                                    if alpha != 0 {
+                                        self.canvas.blend_index(idx as usize, color, alpha);
+                                    }
                                 }
+                                self.short_pixels = px;
                             }
-                            self.short_pixels = px;
                             return true;
                         }
                     }
@@ -2738,6 +2930,312 @@ mod sequential {
         }
     }
 
+    #[inline(always)]
+    fn or_mask(dst: &mut SubMask, src: SubMask) {
+        dst[0] |= src[0];
+        dst[1] |= src[1];
+        dst[2] |= src[2];
+        dst[3] |= src[3];
+    }
+
+    #[inline(always)]
+    fn push_sub_mask(out: &mut Vec<(u32, SubMask)>, start: usize, idx: u32, mask: SubMask) {
+        if mask == [0; 4] {
+            return;
+        }
+        let len = out.len();
+        if len > start && out[len - 1].0 == idx {
+            or_mask(&mut out[len - 1].1, mask);
+        } else if len - start >= 2
+            && out[len - 2].0 == idx
+            // Only fold past out[len - 1] when it shares the same block so it
+            // cannot trigger a MAX_SUB_BLOCKS flush between the two writes and
+            // diverge from the unmerged single-worker path.
+            && (out[len - 1].0 >> SUB_BLOCK_SHIFT) == (idx >> SUB_BLOCK_SHIFT)
+        {
+            or_mask(&mut out[len - 2].1, mask);
+        } else {
+            out.push((idx, mask));
+        }
+    }
+
+    #[inline(always)]
+    fn is_subpixel_rect(b: Rect) -> bool {
+        let bw = b.width();
+        let bh = b.height();
+        (MIN_SUBPIXEL_SIDE..=1.0).contains(&bw) && (MIN_SUBPIXEL_SIDE..=1.0).contains(&bh)
+    }
+
+    #[inline]
+    fn is_axis_rect_points(points: [Point; 5]) -> bool {
+        let mut previous_axis = None;
+        for edge in points.windows(2) {
+            let same_x = edge[0].x == edge[1].x;
+            let same_y = edge[0].y == edge[1].y;
+            if same_x == same_y || previous_axis == Some(same_x) {
+                return false;
+            }
+            previous_axis = Some(same_x);
+        }
+        true
+    }
+
+    #[inline]
+    fn is_axis_rect_poly(poly: &[PathEl]) -> bool {
+        // Fill operators implicitly close an open subpath (ISO 32000-1 §8.5.3.3.1).
+        let points = match poly {
+            [
+                PathEl::MoveTo(p0),
+                PathEl::LineTo(p1),
+                PathEl::LineTo(p2),
+                PathEl::LineTo(p3),
+            ]
+            | [
+                PathEl::MoveTo(p0),
+                PathEl::LineTo(p1),
+                PathEl::LineTo(p2),
+                PathEl::LineTo(p3),
+                PathEl::ClosePath,
+            ] => [*p0, *p1, *p2, *p3, *p0],
+            [
+                PathEl::MoveTo(p0),
+                PathEl::LineTo(p1),
+                PathEl::LineTo(p2),
+                PathEl::LineTo(p3),
+                PathEl::LineTo(p4),
+            ] if p0.x == p4.x && p0.y == p4.y => [*p0, *p1, *p2, *p3, *p4],
+            _ => return false,
+        };
+        is_axis_rect_points(points)
+    }
+
+    #[inline]
+    fn rect_subpixel_masks(
+        rect: Rect,
+        clip: Rect,
+        w: usize,
+        h: usize,
+        mut emit: impl FnMut(u32, SubMask),
+    ) {
+        let x0 = rect.x0.max(clip.x0).max(0.0);
+        let y0 = rect.y0.max(clip.y0).max(0.0);
+        let x1 = rect.x1.min(clip.x1).min(w as f64);
+        let y1 = rect.y1.min(clip.y1).min(h as f64);
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let px0 = x0.floor() as usize;
+        let py0 = y0.floor() as usize;
+        let px1 = (x1.ceil() as usize).min(w);
+        let py1 = (y1.ceil() as usize).min(h);
+        for py in py0..py1 {
+            let fy = py as f64;
+            let j0 = ((y0 - fy) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+            let j1 = ((y1 - fy) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+            if j1 <= j0 {
+                continue;
+            }
+            for px in px0..px1 {
+                let fx = px as f64;
+                let i0 = ((x0 - fx) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+                let i1 = ((x1 - fx) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+                if i1 <= i0 {
+                    continue;
+                }
+                let row_bits = ((1u64 << (i1 - i0)) - 1) << i0;
+                let mut mask = [0u64; 4];
+                for j in j0..j1 {
+                    mask[(j >> 2) as usize] |= row_bits << ((j & 3) * 16);
+                }
+                emit((py * w + px) as u32, mask);
+            }
+        }
+    }
+
+    #[inline]
+    fn dot_subpixel_masks(
+        p: Point,
+        clip: Rect,
+        r: f64,
+        w: usize,
+        h: usize,
+        mut emit: impl FnMut(u32, SubMask),
+    ) {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return;
+        }
+        let x0 = (p.x - r).max(clip.x0).max(0.0);
+        let y0 = (p.y - r).max(clip.y0).max(0.0);
+        let x1 = (p.x + r).min(clip.x1).min(w as f64);
+        let y1 = (p.y + r).min(clip.y1).min(h as f64);
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let r2 = r * r;
+        let px0 = x0.floor() as usize;
+        let py0 = y0.floor() as usize;
+        let px1 = (x1.ceil() as usize).min(w);
+        let py1 = (y1.ceil() as usize).min(h);
+        for py in py0..py1 {
+            let fy = py as f64;
+            let j0 = ((y0 - fy) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+            let j1 = ((y1 - fy) * 16.0 + 0.5).floor().clamp(0.0, 16.0) as u32;
+            if j1 <= j0 {
+                continue;
+            }
+            for px in px0..px1 {
+                let fx = px as f64;
+                let i0 = ((x0 - fx) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+                let i1 = ((x1 - fx) * 16.0 + 0.5).floor().clamp(0.0, 16.0) as u32;
+                if i1 <= i0 {
+                    continue;
+                }
+                let mut mask = [0u64; 4];
+                for j in j0..j1 {
+                    let dy = fy + (f64::from(j) + 0.5) * 0.0625 - p.y;
+                    let rem = r2 - dy * dy;
+                    if rem < 0.0 {
+                        continue;
+                    }
+                    let word = &mut mask[(j >> 2) as usize];
+                    let row_shift = (j & 3) * 16;
+                    for i in i0..i1 {
+                        let dx = fx + (f64::from(i) + 0.5) * 0.0625 - p.x;
+                        if dx * dx <= rem {
+                            *word |= 1u64 << (row_shift + i);
+                        }
+                    }
+                }
+                if mask != [0; 4] {
+                    emit((py * w + px) as u32, mask);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn tiny_segment_masks(
+        a: Point,
+        b: Point,
+        r: f64,
+        cap: kurbo::Cap,
+        clip: Rect,
+        (w, h): (usize, usize),
+        mut emit: impl FnMut(u32, SubMask),
+    ) {
+        if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() {
+            return;
+        }
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let len2 = dx * dx + dy * dy;
+        if !len2.is_finite() {
+            return;
+        }
+        if len2 == 0.0 {
+            if cap == kurbo::Cap::Round {
+                dot_subpixel_masks(a, clip, r, w, h, emit);
+            }
+            return;
+        }
+        let pad = if cap == kurbo::Cap::Square {
+            r * std::f64::consts::SQRT_2
+        } else {
+            r
+        };
+        let x0 = (a.x.min(b.x) - pad).max(clip.x0).max(0.0);
+        let y0 = (a.y.min(b.y) - pad).max(clip.y0).max(0.0);
+        let x1 = (a.x.max(b.x) + pad).min(clip.x1).min(w as f64);
+        let y1 = (a.y.max(b.y) + pad).min(clip.y1).min(h as f64);
+        if !(x1 > x0 && y1 > y0) {
+            return;
+        }
+        let px0 = x0.floor() as usize;
+        let py0 = y0.floor() as usize;
+        let px1 = (x1.ceil() as usize).min(w);
+        let py1 = (y1.ceil() as usize).min(h);
+        if cap == kurbo::Cap::Round {
+            let r2 = r * r;
+            let inv_len2 = 1.0 / len2;
+            for py in py0..py1 {
+                let fy = py as f64;
+                let j0 = ((y0 - fy) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+                let j1 = ((y1 - fy) * 16.0 + 0.5).floor().clamp(0.0, 16.0) as u32;
+                if j1 <= j0 {
+                    continue;
+                }
+                for px in px0..px1 {
+                    let fx = px as f64;
+                    let i0 = ((x0 - fx) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+                    let i1 = ((x1 - fx) * 16.0 + 0.5).floor().clamp(0.0, 16.0) as u32;
+                    if i1 <= i0 {
+                        continue;
+                    }
+                    let mut mask = [0u64; 4];
+                    for j in j0..j1 {
+                        let sy = fy + (f64::from(j) + 0.5) * 0.0625 - a.y;
+                        let word = &mut mask[(j >> 2) as usize];
+                        let row_shift = (j & 3) * 16;
+                        for i in i0..i1 {
+                            let sx = fx + (f64::from(i) + 0.5) * 0.0625 - a.x;
+                            let t = ((sx * dx + sy * dy) * inv_len2).clamp(0.0, 1.0);
+                            let ex = sx - t * dx;
+                            let ey = sy - t * dy;
+                            if ex * ex + ey * ey <= r2 {
+                                *word |= 1u64 << (row_shift + i);
+                            }
+                        }
+                    }
+                    if mask != [0; 4] {
+                        emit((py * w + px) as u32, mask);
+                    }
+                }
+            }
+        } else {
+            let len = len2.sqrt();
+            let (ux, uy) = (dx / len, dy / len);
+            let (lo, hi) = if cap == kurbo::Cap::Square {
+                (-r, len + r)
+            } else {
+                (0.0, len)
+            };
+            for py in py0..py1 {
+                let fy = py as f64;
+                let j0 = ((y0 - fy) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+                let j1 = ((y1 - fy) * 16.0 + 0.5).floor().clamp(0.0, 16.0) as u32;
+                if j1 <= j0 {
+                    continue;
+                }
+                for px in px0..px1 {
+                    let fx = px as f64;
+                    let i0 = ((x0 - fx) * 16.0 - 0.5).ceil().clamp(0.0, 16.0) as u32;
+                    let i1 = ((x1 - fx) * 16.0 + 0.5).floor().clamp(0.0, 16.0) as u32;
+                    if i1 <= i0 {
+                        continue;
+                    }
+                    let mut mask = [0u64; 4];
+                    for j in j0..j1 {
+                        let sy = fy + (f64::from(j) + 0.5) * 0.0625 - a.y;
+                        let word = &mut mask[(j >> 2) as usize];
+                        let row_shift = (j & 3) * 16;
+                        for i in i0..i1 {
+                            let sx = fx + (f64::from(i) + 0.5) * 0.0625 - a.x;
+                            let along = sx * ux + sy * uy;
+                            let across = -sx * uy + sy * ux;
+                            // Half-open on both axes so grid-aligned edges are not double-counted.
+                            if along >= lo && along < hi && across >= -r && across < r {
+                                *word |= 1u64 << (row_shift + i);
+                            }
+                        }
+                    }
+                    if mask != [0; 4] {
+                        emit((py * w + px) as u32, mask);
+                    }
+                }
+            }
+        }
+    }
+
     #[derive(Clone, Copy)]
     struct ScratchConfig {
         width: u16,
@@ -3292,8 +3790,11 @@ mod sequential {
             strips.set_generation_mode(GenerationMode::Append);
             let mut pixels = std::mem::take(&mut chunk.pixels);
             pixels.clear();
+            let mut masks = std::mem::take(&mut chunk.masks);
+            masks.clear();
             let mut ops = std::mem::take(&mut chunk.ops);
             ops.clear();
+            let use_subpixel = w.saturating_mul(h) <= MAX_SUBPIXEL_UNION_PIXELS;
             let mut stream_samples = 0u64;
             let mut account_units = 0u64;
             let clip_empty = clip.x1 <= clip.x0 || clip.y1 <= clip.y0;
@@ -3359,11 +3860,34 @@ mod sequential {
                     return true;
                 }
                 if let Some(r) = tiny {
-                    let from = pixels.len();
-                    tiny_segment_pixels(pa, pb, r, cap, clip, w, h, &mut pixels);
-                    let to = pixels.len();
-                    if to > from {
-                        ops.push(ShortOp::Pixels(from as u32, to as u32));
+                    if use_subpixel
+                        && r >= MIN_SUBPIXEL_RADIUS
+                        && (cap != kurbo::Cap::Butt
+                            || (pb.x - pa.x).hypot(pb.y - pa.y) >= MIN_SUBPIXEL_SIDE)
+                    {
+                        let from = masks.len();
+                        let merge_start = match ops.last() {
+                            Some(ShortOp::Masks(op_from, _)) => *op_from as usize,
+                            _ => from,
+                        };
+                        tiny_segment_masks(pa, pb, r, cap, clip, (w, h), |idx, m| {
+                            push_sub_mask(&mut masks, merge_start, idx, m);
+                        });
+                        let to = masks.len();
+                        if to > from {
+                            if let Some(ShortOp::Masks(_, end)) = ops.last_mut() {
+                                *end = to as u32;
+                            } else {
+                                ops.push(ShortOp::Masks(from as u32, to as u32));
+                            }
+                        }
+                    } else {
+                        let from = pixels.len();
+                        tiny_segment_pixels(pa, pb, r, cap, clip, w, h, &mut pixels);
+                        let to = pixels.len();
+                        if to > from {
+                            ops.push(ShortOp::Pixels(from as u32, to as u32));
+                        }
                     }
                 } else {
                     let from = strips.strips.len();
@@ -3386,6 +3910,7 @@ mod sequential {
             strips.set_generation_mode(GenerationMode::Replace);
             chunk.strips = std::mem::take(strips);
             chunk.pixels = pixels;
+            chunk.masks = masks;
             chunk.ops = ops;
             let (last_start, last_end) = last
                 .map(|(s, e)| (Point::new(s.0, s.1), Point::new(e.0, e.1)))
@@ -3411,6 +3936,11 @@ mod sequential {
                         if a != 0 {
                             canvas.blend_index(idx as usize, color, a);
                         }
+                    }
+                }
+                ShortOp::Masks(from, to) => {
+                    for &(idx, m) in &buf.masks[from as usize..to as usize] {
+                        canvas.or_subpixel(idx as usize, color, m);
                     }
                 }
                 ShortOp::Strips(from, to) => {
@@ -3474,6 +4004,48 @@ mod sequential {
         color: Color,
         radius: Option<f64>,
     ) -> usize {
+        if let Some(r) = radius
+            && r >= MIN_SUBPIXEL_RADIUS
+            && canvas.can_subpixel()
+        {
+            let (w, h) = (canvas.w, canvas.h);
+            if workers < 2 || !cfg!(feature = "threads") {
+                return ops.points(|x, y| {
+                    dot_subpixel_masks(t * Point::new(x, y), clip, r, w, h, |idx, m| {
+                        canvas.or_subpixel(idx as usize, color, m);
+                    });
+                });
+            }
+            let mut jobs = Vec::with_capacity(workers);
+            for part in ops.point_parts(workers) {
+                let bytes = part.to_vec();
+                jobs.push(pool.submit(move |_| {
+                    let mut stamps = Vec::new();
+                    let mut iter = TypedIter::new(&bytes);
+                    let n = iter.points(|x, y| {
+                        dot_subpixel_masks(t * Point::new(x, y), clip, r, w, h, |idx, m| {
+                            push_sub_mask(&mut stamps, 0, idx, m);
+                        });
+                    });
+                    (iter.offset(), bytes.len(), n, stamps)
+                }));
+            }
+            let mut count = 0;
+            let mut contiguous = true;
+            for job in jobs {
+                let (used, len, n, stamps) = job.recv().unwrap();
+                if !contiguous {
+                    continue;
+                }
+                count += n;
+                for (idx, m) in stamps {
+                    canvas.or_subpixel(idx as usize, color, m);
+                }
+                ops.advance(used);
+                contiguous = used + 1 == len;
+            }
+            return count;
+        }
         let project = move |x, y| radius.and_then(|r| Dot::new(t * Point::new(x, y), clip, r));
         if workers < 2 || !cfg!(feature = "threads") {
             return ops.points(|x, y| {
@@ -5700,7 +6272,13 @@ mod sequential {
             strips.strips.truncate(from);
             strips.alphas.truncate(alpha_from);
         } else if count > from {
-            ranges.push((fill_pixels.len() as u32, from, count, rgba));
+            ranges.push(FillRange {
+                px_end: fill_pixels.len() as u32,
+                from,
+                to: count,
+                color: rgba,
+                is_mask: false,
+            });
         }
     }
 
@@ -5758,6 +6336,9 @@ mod sequential {
             ranges.clear();
             let mut fill_pixels = std::mem::take(&mut chunk.pixels);
             fill_pixels.clear();
+            let mut fill_masks = std::mem::take(&mut chunk.masks);
+            fill_masks.clear();
+            let use_subpixel = w.saturating_mul(h) <= MAX_SUBPIXEL_UNION_PIXELS;
             let mut state = init;
             let mut any_fill = false;
             let mut committed = chunk_start;
@@ -6030,17 +6611,27 @@ mod sequential {
                     } else {
                         acc.finish_lines();
                         let b = acc.bbox_px();
-                        if axis_aligned
-                            && acc.el_count == 5
-                            && let Some(rect) = rect_from_head(&acc.head, b)
-                        {
-                            acc.rebuild_rect_lines(rect);
+                        let mut is_aa_rect = false;
+                        if axis_aligned {
+                            if acc.el_count == 5
+                                && let Some(rect) = rect_from_head(&acc.head, b)
+                            {
+                                acc.rebuild_rect_lines(rect);
+                                is_aa_rect = true;
+                            } else if acc.el_count == 4
+                                && let [(0, p0), (1, p1), (1, p2), (1, p3), _] = acc.head
+                                && is_axis_rect_points([p0, p1, p2, p3, p0])
+                            {
+                                is_aa_rect = true;
+                            }
                         }
                         let degenerate =
                             ((acc.max_x - acc.min_x) * x_adv_len) as f32 <= SCALAR_NEARLY_ZERO
                                 || ((acc.max_y - acc.min_y) * y_adv_len) as f32
                                     <= SCALAR_NEARLY_ZERO;
+                        let sub_rect = !degenerate && use_subpixel && is_aa_rect && is_subpixel_rect(b);
                         let tiny = if !degenerate
+                            && !sub_rect
                             && acc.has_non_horiz
                             && let Some(rule) = rule
                         {
@@ -6057,7 +6648,7 @@ mod sequential {
                         } else {
                             None
                         };
-                        let fast_tile = if degenerate || tiny.is_some() {
+                        let fast_tile = if degenerate || sub_rect || tiny.is_some() {
                             None
                         } else if let Some(rule) = rule
                             && let Some((tx, ty)) = acc.single_tile(w, h)
@@ -6077,13 +6668,13 @@ mod sequential {
                         } else {
                             None
                         };
-                        Some((rule, cur, item, started, acc.el_count, b, degenerate, fast_tile, tiny))
+                        Some((rule, cur, item, started, acc.el_count, b, degenerate, fast_tile, tiny, sub_rect))
                     }
                 } else {
                     None
                 };
-                let (rule, cur, item, has_curve, el_count, b, degenerate, fast_tile, tiny) =
-                    if let Some((rule, cur, item, started, el_count, b, degenerate, fast_tile, tiny)) =
+                let (rule, cur, item, has_curve, el_count, b, degenerate, fast_tile, tiny, sub_rect) =
+                    if let Some((rule, cur, item, started, el_count, b, degenerate, fast_tile, tiny, sub_rect)) =
                         hot
                     {
                         let Some(rule) = rule else {
@@ -6092,7 +6683,7 @@ mod sequential {
                         if !started || el_count == 0 {
                             break 'items;
                         }
-                        (rule, cur, item, false, el_count, b, degenerate, fast_tile, tiny)
+                        (rule, cur, item, false, el_count, b, degenerate, fast_tile, tiny, sub_rect)
                     } else {
                         let Some(curved_item) = parse_curved_fill_item(
                             src,
@@ -6129,6 +6720,7 @@ mod sequential {
                             degenerate,
                             None,
                             None,
+                            false,
                         )
                     };
                 if el_count as u64 > max_calls {
@@ -6154,7 +6746,35 @@ mod sequential {
                     }
                     stream_samples = stream_samples.saturating_add(clipped_area(b, canvas) as u64);
                     let rgba = item.as_ref().map_or(state.rgba, |it| it.rgba);
-                    if let Some((ix, iy, a4)) = tiny {
+                    if sub_rect {
+                        let px_end = fill_pixels.len() as u32;
+                        let can_merge = ranges.last().is_some_and(|r| {
+                            r.is_mask && r.px_end == px_end && r.color == rgba
+                        });
+                        let merge_start = if can_merge {
+                            ranges.last().unwrap().from
+                        } else {
+                            fill_masks.len()
+                        };
+                        let from = fill_masks.len();
+                        rect_subpixel_masks(b, target, w, h, |idx, m| {
+                            push_sub_mask(&mut fill_masks, merge_start, idx, m);
+                        });
+                        let to = fill_masks.len();
+                        if to > from {
+                            if can_merge {
+                                ranges.last_mut().unwrap().to = to;
+                            } else {
+                                ranges.push(FillRange {
+                                    px_end,
+                                    from,
+                                    to,
+                                    color: rgba,
+                                    is_mask: true,
+                                });
+                            }
+                        }
+                    } else if let Some((ix, iy, a4)) = tiny {
                         let [cr, cg, cb, _] = rgba;
                         let base = iy * w + ix;
                         if a4[0] != 0 {
@@ -6238,6 +6858,7 @@ mod sequential {
             chunk.strips = std::mem::take(strips);
             chunk.ranges = ranges;
             chunk.pixels = fill_pixels;
+            chunk.masks = fill_masks;
             FillChunkResult {
                 consumed: committed - chunk_start,
                 chunk_len,
@@ -6366,6 +6987,7 @@ mod sequential {
                     true
                 }
                 Some(ClipEntry::Mask { prev_clip, mask, backdrop, .. }) => {
+                    self.canvas.flush_subpixel();
                     let bytes = mask.len() + backdrop.len() * size_of::<[u16; 3]>();
                     self.clip_bytes = self.clip_bytes.saturating_sub(bytes);
                     for (dst, (bg, &m)) in self.canvas.data.iter_mut().zip(backdrop.iter().zip(&mask)) {
@@ -6556,6 +7178,7 @@ mod sequential {
             );
             let mut mask = vec![0u8; pixels];
             paint_strips_mask(&mut mask, w, h, &self.strips.strips, &self.strips.alphas, self.target);
+            self.canvas.flush_subpixel();
             let backdrop = self.canvas.data.clone();
             let prev_clip = self.effective_clip();
             self.clip_bytes += need;
@@ -7297,13 +7920,19 @@ mod sequential {
                         guard.account(account_units, 0);
                     }
                     let mut px_cursor = 0usize;
-                    for &(px_end, from, to, color) in &buf.ranges {
-                        let end = px_end as usize;
+                    for &r in &buf.ranges {
+                        let end = r.px_end as usize;
                         if end > px_cursor {
                             paint_fill_pixels(canvas, &buf.pixels[px_cursor..end], clip);
                             px_cursor = end;
                         }
-                        paint_strips_pixels(canvas, &buf.strips.strips[from..to], &buf.strips.alphas, color, clip);
+                        if r.is_mask {
+                            for &(idx, m) in &buf.masks[r.from..r.to] {
+                                canvas.or_subpixel(idx as usize, r.color, m);
+                            }
+                        } else {
+                            paint_strips_pixels(canvas, &buf.strips.strips[r.from..r.to], &buf.strips.alphas, r.color, clip);
+                        }
                     }
                     if px_cursor < buf.pixels.len() {
                         paint_fill_pixels(canvas, &buf.pixels[px_cursor..], clip);

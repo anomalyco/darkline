@@ -31,8 +31,8 @@ impl Renderer<'_> {
         // zero to a nonzero alpha. Keep that constant rather than clipping the paint.
         let mut outside = [0];
         if mask.mask_type() == MaskType::Luminosity {
-            let [r, g, b, _] = mask.background_color().to_rgba().to_rgba8().map(f32::from);
-            outside[0] = (0.2126 * r + 0.7152 * g + 0.0722 * b).round() as u8;
+            let [r, g, b, _] = mask.background_color().to_rgba().to_rgba8();
+            outside[0] = rgb_luminosity(r, g, b);
         }
         if let Some(transfer) = mask.transfer_function() {
             transfer.apply_to(&mut outside);
@@ -158,26 +158,31 @@ fn raster_mask(
     let mut resources = vello_cpu::Resources::default();
     renderer.ctx.render_to(&mut pix, &mut resources);
 
-    let mut rendered_mask = match mask.mask_type() {
-        MaskType::Luminosity => Mask::new_luminance(&pix),
-        MaskType::Alpha => Mask::new_alpha(&pix),
+    let mut data: Vec<u8> = match mask.mask_type() {
+        // Use PDF's DeviceRGB-to-DeviceGray weights rather than
+        // Mask::new_luminance's CSS Rec.709 coefficients.
+        MaskType::Luminosity => pix.data().iter().map(|p| rgb_luminosity(p.r, p.g, p.b)).collect(),
+        MaskType::Alpha => {
+            if mask.transfer_function().is_none() {
+                return Mask::new_alpha(&pix);
+            }
+            pix.data().iter().map(|p| p.a).collect()
+        }
     };
 
     if let Some(transfer_function) = mask.transfer_function() {
-        // TODO: Allow deconstructing a mask in Vello CPU.
-        let mut map = Vec::with_capacity(
-            usize::from(rendered_mask.width()) * usize::from(rendered_mask.height()),
-        );
-
-        for y in 0..rendered_mask.height() {
-            for x in 0..rendered_mask.width() {
-                map.push(rendered_mask.sample(x, y));
-            }
-        }
-
-        transfer_function.apply_to(&mut map);
-        rendered_mask = Mask::from_parts(map, rendered_mask.width(), rendered_mask.height());
+        transfer_function.apply_to(&mut data);
     }
 
-    rendered_mask
+    Mask::from_parts(data, pix.width(), pix.height())
+}
+
+/// Convert a premultiplied (over black) or opaque RGB triple to PDF luminosity
+/// per ISO 32000-1 §11.5.3 and §10.3.2 (`0.30 * R + 0.59 * G + 0.11 * B`).
+/// Note: §11.5.3 specifies CIE Y for CIE-based group spaces; here all mask
+/// groups are already rasterized into RGB, so these weights are applied
+/// uniformly as in common PDF viewers.
+#[inline]
+fn rgb_luminosity(r: u8, g: u8, b: u8) -> u8 {
+    (0.3 * f32::from(r) + 0.59 * f32::from(g) + 0.11 * f32::from(b) + 0.5) as u8
 }

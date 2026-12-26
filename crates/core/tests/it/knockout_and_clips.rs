@@ -1424,3 +1424,54 @@ fn large_page_with_many_curved_clips_declines_sequential_without_truncating() {
     assert!(!b.truncated, "must not truncate on sequential clip snapshots");
     assert_eq!(px(&b, 35, 35), [255, 0, 0]);
 }
+
+#[test]
+fn rgb_luminosity_soft_mask_uses_iso_device_gray_weights() {
+    // ISO 32000-1 §11.5.3 and §10.3.2: DeviceRGB luminosity is
+    // 0.30 * R + 0.59 * G + 0.11 * B (not CSS Rec.709 0.2126/0.7152/0.0722).
+    // Masking black over white yields round(255 * (1 - lum)).
+    let mask_form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 20] /Group << /S /Transparency /CS /DeviceRGB >>",
+        b"1 0 0 rg 0 0 20 20 re f 0 1 0 rg 20 0 20 20 re f 0 0 1 rg 40 0 20 20 re f",
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 20] /Resources << /ExtGState << /M << /SMask << /Type /Mask /S /Luminosity /G 5 0 R /BC [0 1 0] >> >> >> >> /Contents 4 0 R >>"),
+        stream("", b"q /M gs 0 0 0 rg 0 0 80 20 re f Q"),
+        mask_form,
+    ]);
+    let b = render(bytes);
+    let r = px(&b, 10, 10);
+    let g = px(&b, 30, 10);
+    let bl = px(&b, 50, 10);
+    let bc = px(&b, 70, 10);
+    assert!(near(r, [178, 178, 178]), "red mask: expected ~178, got {r:?}");
+    assert!(near(g, [105, 105, 105]), "green mask: expected ~105, got {g:?}");
+    assert!(near(bl, [227, 227, 227]), "blue mask: expected ~227, got {bl:?}");
+    assert!(near(bc, [105, 105, 105]), "green /BC outside BBox: expected ~105, got {bc:?}");
+}
+
+#[test]
+fn separable_blend_modes_avoid_double_rounding() {
+    // ISO 32000-1 §11.3.6: inside an isolated group over a translucent backdrop
+    // (Ab = 102/255 = 0.4), an opaque source (As = 1, S = 51/255 = 0.2) must
+    // round the combined premultiplied blend once rather than summing two
+    // independently rounded /255 terms.
+    // Multiply with D = 53/255 (Cb = 132.5/255): (51*153 + 51*53)/255 = 41.2 -> 41.
+    // Difference with D = 100/255 (Cb = 250/255): (51*153 + |51*102 - 100*255|)/255 = 110.2 -> 110.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /I true /CS /DeviceRGB >> /Resources << /ExtGState << /BG << /ca 0.4 >> /MUL << /ca 1 /BM /Multiply >> /DIF << /ca 1 /BM /Difference >> >> >>",
+        b"q /BG gs 0.519608 0.519608 0.519608 rg 0 0 20 20 re f 0.980392 0.980392 0.980392 rg 20 0 20 20 re f Q q /MUL gs 0.2 0.2 0.2 rg 0 0 20 20 re f Q q /DIF gs 0.2 0.2 0.2 rg 20 0 20 20 re f Q",
+    );
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /XObject << /G 5 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/G Do"),
+        group,
+    ]);
+    let b = render(bytes);
+    assert_eq!(px(&b, 10, 10), [41, 41, 41], "Multiply double-rounded");
+    assert_eq!(px(&b, 30, 10), [110, 110, 110], "Difference double-rounded");
+}

@@ -14,7 +14,7 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInf
 
 const HOST: &str = "render-invariants";
 const DEFAULT_BUG: &str = "stale-image-cache";
-const NAMED_BUGS: [&str; 9] = [
+const NAMED_BUGS: [&str; 12] = [
     "thread-nondeterminism",
     "bm-skip-compatible",
     "isolated-group-backdrop",
@@ -24,6 +24,9 @@ const NAMED_BUGS: [&str; 9] = [
     "font-fallback-drift",
     "clip-leak",
     "degenerate-box-blank",
+    "rec709-luminosity-mask",
+    "blend-double-rounding",
+    "thin-stroke-dropped",
 ];
 const MAX_STEPS: usize = 14;
 const THREADS: [i64; 5] = [0, 1, 2, 4, 8];
@@ -57,7 +60,10 @@ fn plant_code(plant: Option<&str>) -> u8 {
         Some("font-fallback-drift") => 8,
         Some("clip-leak") => 9,
         Some("degenerate-box-blank") => 10,
-        Some(_) => 11,
+        Some("rec709-luminosity-mask") => 11,
+        Some("blend-double-rounding") => 12,
+        Some("thin-stroke-dropped") => 13,
+        Some(_) => 14,
     }
 }
 
@@ -290,7 +296,7 @@ fn build_doc(kind: DocKind, plant: Option<&str>) -> Vec<u8> {
         DocKind::Images => build_images(plant),
         DocKind::Clip => build_clip(plant),
         DocKind::Trans => build_trans(plant),
-        DocKind::Precision => build_precision(),
+        DocKind::Precision => build_precision(plant),
         DocKind::Fonts => build_fonts(),
         DocKind::Cjk => build_cjk(),
         DocKind::Recovery => build_recovery(plant),
@@ -701,10 +707,44 @@ fn build_trans(plant: Option<&str>) -> Vec<u8> {
     let p5 = b.add_str(format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /Pattern << /P {aniso_cell} 0 R >> >> /Contents {c5} 0 R >>"
     ));
-    b.finish(&[p0, p1, p2, p3, p4, p5])
+    // Page 6: DeviceRGB luminosity soft mask (ISO 32000-1 §11.5.3, §10.3.2).
+    let (lum_ops, lum_bc) = if plant == Some("rec709-luminosity-mask") {
+        (
+            "0.2126 0.2126 0.2126 rg 0 0 20 20 re f 0.7152 0.7152 0.7152 rg 20 0 20 20 re f 0.0722 0.0722 0.0722 rg 40 0 20 20 re f",
+            "[0.7152 0.7152 0.7152]",
+        )
+    } else {
+        (
+            "1 0 0 rg 0 0 20 20 re f 0 1 0 rg 20 0 20 20 re f 0 0 1 rg 40 0 20 20 re f",
+            "[0 1 0]",
+        )
+    };
+    let lum_form = b.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 20] /Group << /S /Transparency /CS /DeviceRGB >>",
+        lum_ops.as_bytes(),
+    );
+    let c6 = b.stream("", b"q /M gs 0 0 0 rg 0 0 80 20 re f Q");
+    let p6 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 20] /Resources << /ExtGState << /M << /SMask << /Type /Mask /S /Luminosity /G {lum_form} 0 R /BC {lum_bc} >> >> >> >> /Contents {c6} 0 R >>"
+    ));
+    // Page 7: separable blend modes over a translucent backdrop in an isolated group.
+    let bg_mul = if plant == Some("blend-double-rounding") { "0.56" } else { "0.519608" };
+    let blend_ops = format!(
+        "q /BG gs {bg_mul} {bg_mul} {bg_mul} rg 0 0 20 20 re f 0.980392 0.980392 0.980392 rg 20 0 20 20 re f Q \
+         q /MUL gs 0.2 0.2 0.2 rg 0 0 20 20 re f Q q /DIF gs 0.2 0.2 0.2 rg 20 0 20 20 re f Q"
+    );
+    let blend_form = b.stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /I true /CS /DeviceRGB >> /Resources << /ExtGState << /BG << /ca 0.4 >> /MUL << /ca 1 /BM /Multiply >> /DIF << /ca 1 /BM /Difference >> >> >>",
+        blend_ops.as_bytes(),
+    );
+    let c7 = b.stream("", b"/G Do");
+    let p7 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /XObject << /G {blend_form} 0 R >> >> /Contents {c7} 0 R >>"
+    ));
+    b.finish(&[p0, p1, p2, p3, p4, p5, p6, p7])
 }
 
-fn build_precision() -> Vec<u8> {
+fn build_precision(plant: Option<&str>) -> Vec<u8> {
     let mut b = PdfBuilder::new();
     let c0 = b.stream("", b"0.2 0.4 0.6 rg 0 0 14400 14400 re f");
     let p0 = b.add_str(format!(
@@ -721,7 +761,19 @@ fn build_precision() -> Vec<u8> {
     let p1 = b.add_str(format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 1] /Resources << /Shading << /Sh {sh} 0 R >> >> /Contents {c1} 0 R >>"
     ));
-    b.finish(&[p0, p1])
+    // Page 2: subpixel-width curved strokes must preserve their geometric coverage.
+    let width = if plant == Some("thin-stroke-dropped") { "0.08" } else { "0.2" };
+    let mut loops = format!("{width} w 0 0 0 RG 1 j\n");
+    for i in 0..100 {
+        let x = 100 + i * 8;
+        loops.push_str(&format!("{x} 500 m {} 540 {} 540 {} 500 c\n", x + 1, x + 3, x + 4));
+    }
+    loops.push_str("S\n");
+    let c2 = b.stream("", loops.as_bytes());
+    let p2 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 1000] /Contents {c2} 0 R >>"
+    ));
+    b.finish(&[p0, p1, p2])
 }
 
 fn build_fonts() -> Vec<u8> {
@@ -869,6 +921,8 @@ const TILED_CASES: &[(DocKind, u8, f64)] = &[
     (DocKind::Trans, 3, 1.0),
     (DocKind::Trans, 4, 1.0),
     (DocKind::Trans, 5, 1.0),
+    (DocKind::Trans, 6, 1.0),
+    (DocKind::Trans, 7, 1.0),
     (DocKind::Images, 0, 1.0),
     (DocKind::Images, 0, 0.5),
     (DocKind::Images, 0, 0.25),
@@ -882,6 +936,8 @@ const TILED_CASES: &[(DocKind, u8, f64)] = &[
     (DocKind::Precision, 0, 128.0 / 14400.0),
     (DocKind::Precision, 0, 256.0 / 14400.0),
     (DocKind::Precision, 1, 1.0),
+    (DocKind::Precision, 2, 0.064),
+    (DocKind::Precision, 2, 0.128),
     (DocKind::Fonts, 0, 1.0),
     (DocKind::Fonts, 1, 1.0),
     (DocKind::Fonts, 2, 1.0),
@@ -1673,11 +1729,36 @@ impl Trial {
                     return Err(Failure::assert("page-f64-exact-size", format!("{label}: got {}x{}, want {target}x{target}", bm.width, bm.height)));
                 }
             }
+            (DocKind::Trans, 6) if !night && scale == 1.0 => {
+                let (w, h) = (bm.width, bm.height);
+                for (x, want, name) in [(10, 178u8, "red"), (30, 105, "green"), (50, 227, "blue"), (70, 105, "bc-green")] {
+                    let got = rgb_pdf(&bm.data, w, h, x, 10)?;
+                    if !near(got, [want; 3], 2) {
+                        return Err(Failure::assert("rgb-luminosity-mask-weights", format!("{label} {name}: got {got:?}, want ~{want}")));
+                    }
+                }
+            }
+            (DocKind::Trans, 7) if !night && scale == 1.0 => {
+                let (w, h) = (bm.width, bm.height);
+                let mul = rgb_pdf(&bm.data, w, h, 10, 10)?;
+                let dif = rgb_pdf(&bm.data, w, h, 30, 10)?;
+                if mul != [41, 41, 41] || dif != [110, 110, 110] {
+                    return Err(Failure::assert("separable-blend-single-rounding", format!("{label}: mul={mul:?} dif={dif:?}")));
+                }
+            }
             (DocKind::Precision, 1) if !night && scale == 1.0 => {
                 for (i, px) in bm.data.chunks(4).enumerate() {
                     if px[0] < 250 || px[1] < 250 || px[2] < 250 {
                         return Err(Failure::assert("type4-shading-f64-precision", format!("{label} pixel {i}: {px:?}")));
                     }
+                }
+            }
+            (DocKind::Precision, 2) if !night => {
+                let sum: u64 = bm.data.as_chunks::<4>().0.iter().map(|p| u64::from(255 - p[0])).sum();
+                let ink = sum as f64 / (f64::from(bm.width) * f64::from(bm.height));
+                let expected = 0.308;
+                if (ink - expected).abs() >= expected * 0.15 {
+                    return Err(Failure::assert("subpixel-curved-stroke-coverage", format!("{label}: ink={ink:.4}, want ~{expected:.3}")));
                 }
             }
             (DocKind::Recovery, 0) if scale == 0.25 => {

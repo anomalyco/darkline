@@ -233,18 +233,13 @@ pub fn stroke(
     stroke_ctx: &mut StrokeCtx,
     cull_bbox: RectU16,
 ) {
-    // Scale the tolerance by the largest column norm of the transform so that
-    // rotations and skews do not under- or over-estimate the device-space error.
-    let [a, b, c, d, _, _] = affine.as_coeffs();
-    let scale = a.hypot(b).max(c.hypot(d)).max(1.0);
-    let tolerance = TOL / scale;
-
     let elements: SmallVec<[PathEl; 8]> = path.into_iter().collect();
     if !stroke_width_is_valid(style) {
         line_buf.clear();
         return;
     }
-    if stroke_needs_union(&elements, style) {
+    let (tolerance, force_union) = stroke_expansion_params(&elements, style, affine);
+    if force_union || stroke_needs_union(&elements, style) {
         let expanded = expand_stroke_union(elements.into_iter(), style, tolerance);
         fill(level, &expanded, affine, line_buf, flatten_ctx, cull_bbox);
     } else {
@@ -288,6 +283,56 @@ pub fn expand_stroke_path(
 /// elements and is suitable for filling with the nonzero winding rule.
 pub fn stroke_outline(path: &[PathEl], style: &Stroke, tolerance: f64) -> BezPath {
     expand_stroke_path(path.iter().copied(), style, tolerance)
+}
+
+/// Return the `(tolerance, force_union)` expansion parameters that [`stroke`]
+/// uses for `path` under `style` and `affine`, so callers that cache or
+/// pre-expand stroke outlines produce the exact same geometry.
+pub fn stroke_expansion_params(path: &[PathEl], style: &Stroke, affine: Affine) -> (f64, bool) {
+    // Scale the tolerance by the largest column norm of the transform so that
+    // rotations and skews do not under- or over-estimate the device-space error.
+    let [a, b, c, d, _, _] = affine.as_coeffs();
+    let col0 = a.hypot(b);
+    let col1 = c.hypot(d);
+    let max_scale = col0.max(col1);
+    let min_scale = col0.min(col1);
+    // When a curved stroke is thinner than 4 * TOL (1 px) in device space,
+    // expanding into separate left/right offset Beziers and flattening each
+    // contour independently at device-space TOL lets the two edges pinch or
+    // cross, cancelling signed winding and dropping most of the stroke's ink.
+    // Flatten the centerline first so each segment's two edges are parallel
+    // straight lines separated by the exact stroke width.
+    let thin_curved = style.width * min_scale < 4.0 * TOL
+        && max_scale.is_finite()
+        && max_scale > 0.0
+        && path
+            .iter()
+            .any(|el| matches!(el, PathEl::QuadTo(..) | PathEl::CurveTo(..)));
+    if thin_curved {
+        // 0.1 device pixels preserves the arc length of tight subpixel curves
+        // without over-subdividing large user-space paths scaled far down.
+        ((0.1 / max_scale).max(f64::MIN_POSITIVE), true)
+    } else {
+        (TOL / max_scale.max(1.0), false)
+    }
+}
+
+/// Expand a stroked path slice using `(tolerance, force_union)` from
+/// [`stroke_expansion_params`], matching [`stroke`] identically.
+pub fn stroke_outline_with(
+    path: &[PathEl],
+    style: &Stroke,
+    tolerance: f64,
+    force_union: bool,
+) -> BezPath {
+    if !stroke_width_is_valid(style) {
+        return BezPath::new();
+    }
+    if force_union || stroke_needs_union(path, style) {
+        expand_stroke_union(path.iter().copied(), style, tolerance)
+    } else {
+        kurbo::stroke(path.iter().copied(), style, &StrokeOpts::default(), tolerance)
+    }
 }
 
 /// Expand a stroked path to a filled path in a reusable context.
@@ -659,6 +704,7 @@ struct SubpathBuilder {
     current: KurboPoint,
     valid: bool,
     closed: bool,
+    has_segment: bool,
 }
 
 impl SubpathBuilder {
@@ -674,6 +720,7 @@ impl SubpathBuilder {
             current: start,
             valid: point_is_finite(start),
             closed: false,
+            has_segment: false,
         }
     }
 
@@ -705,6 +752,7 @@ impl SubpathBuilder {
             self.valid = false;
             return;
         }
+        self.has_segment = true;
         if same_point(self.current, p) {
             return;
         }
@@ -719,6 +767,7 @@ impl SubpathBuilder {
             self.valid = false;
             return;
         }
+        self.has_segment = true;
         let p0 = self.current;
         if same_point(p1, p0) && same_point(p2, p0) {
             self.current = p2;
@@ -742,6 +791,7 @@ impl SubpathBuilder {
             self.valid = false;
             return;
         }
+        self.has_segment = true;
         let p0 = self.current;
         if same_point(p1, p0) && same_point(p2, p0) && same_point(p3, p0) {
             self.current = p3;
@@ -999,6 +1049,7 @@ impl<'a> StrokeExpander<'a> {
                 PathEl::ClosePath => {
                     if let Some(mut previous) = builder.take() {
                         previous.closed = true;
+                        previous.has_segment = true;
                         let start = previous.start;
                         self.flush_subpath(previous);
                         pending_start = Some(start);
@@ -1021,6 +1072,18 @@ impl<'a> StrokeExpander<'a> {
             count -= 1;
         }
         if count < 2 {
+            // A zero-length subpath with a segment or close and round caps
+            // paints a filled circle of diameter line_width (ISO 32000-1 §8.5.3.2).
+            if count == 1
+                && builder.has_segment
+                && self.style.start_cap == Cap::Round
+                && self.style.end_cap == Cap::Round
+            {
+                let steps =
+                    arc_steps(core::f64::consts::PI, self.half_width, self.tolerance).max(8);
+                self.push_semicircle(builder.points[0], (1.0, 0.0), steps);
+                self.push_semicircle(builder.points[0], (-1.0, 0.0), steps);
+            }
             return;
         }
         self.expand_polyline(
