@@ -31,6 +31,29 @@ pub struct EditFiles {
     pub write: WriteOpts,
 }
 
+impl EditFiles {
+    pub fn inputs(&self) -> Result<Vec<String>, Fail> {
+        let files = expand(&self.files)?;
+        if files.len() > 1 {
+            if let Some(pattern) = self.write.output.as_ref().filter(|o| o.contains("{stem}")) {
+                let mut outputs = crate::write::OutputPaths::default();
+                for file in &files {
+                    let path = pattern.replace("{stem}", &stem(file));
+                    crate::confine::write(&path)?;
+                    outputs.reserve(&path)?;
+                }
+            } else if self.write.in_place {
+                let mut outputs = crate::write::OutputPaths::default();
+                for file in &files {
+                    crate::confine::write(file)?;
+                    outputs.reserve(file)?;
+                }
+            }
+        }
+        Ok(files)
+    }
+}
+
 pub fn stem(name: &str) -> String {
     if name == "-" {
         return "stdin".into();
@@ -161,7 +184,7 @@ fn edit_each_inner(
     mut f: impl FnMut(&Input, &mut EditDoc) -> Result<(SaveOptions, serde_json::Value, Vec<String>, Option<String>), Fail>,
     mut after: impl FnMut(&SaveReport, &mut serde_json::Value),
 ) -> Result<(), Fail> {
-    let files = expand(&e.files)?;
+    let files = e.inputs()?;
     let many = files.len() > 1;
     let mut fails = crate::out::Failures::default();
     for name in &files {
@@ -277,8 +300,10 @@ pub fn split(a: &SplitArgs, g: &Global) -> Result<(), Fail> {
                 .replace("{stem}", &stem(&a.file))
         })
         .collect();
+    let mut outputs = crate::write::OutputPaths::default();
     for o in &outs {
         check_not_input(o, std::slice::from_ref(&a.file))?;
+        outputs.reserve(o)?;
     }
     let w = WriteOpts { dry_run: a.dry_run, ..Default::default() };
     let save = SaveOptions { encrypt: crypt::kept(&src).map_err(Fail::from)?, ..Default::default() };
@@ -940,7 +965,7 @@ fn reduced(f: edit::compress::Failed) -> Fail {
 /// thrown away and the input written unchanged, unless --force. With `fit` (bytes), the finest
 /// copy that fits it (`compress::reduce_to_target`), by the same rule.
 fn compress_run(command: &str, e: &EditFiles, g: &Global, images: Option<(f32, u8)>, fit: Option<u64>, force: bool, linearize: bool) -> Result<(), Fail> {
-    let files = expand(&e.files)?;
+    let files = e.inputs()?;
     let many = files.len() > 1;
     let mut fails = crate::out::Failures::default();
     if e.write.incremental {

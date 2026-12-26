@@ -201,6 +201,7 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
             for name in &files {
                 inputs.check_export(&destination(o, name))?;
             }
+            crate::write::OutputPaths::check_stems(&files, stem)?;
         }
     }
     if matches!(a.to, To::Docx | To::Xlsx) && g.json && a.output.is_none() {
