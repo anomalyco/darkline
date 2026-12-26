@@ -5,9 +5,9 @@ use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
     Encoding, FallbackFontQuery, FontFlags, FontQuery, glyph_fit, glyph_name_to_unicode,
-    read_to_unicode, strip_subset_prefix, unicode_from_name,
+    LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix, unicode_from_name,
 };
-use hayro_cmap::{BfString, CMap};
+use hayro_cmap::BfString;
 use hayro_syntax::object::Array;
 use hayro_syntax::object::Dict;
 use hayro_syntax::object::Name;
@@ -20,12 +20,12 @@ use std::ops::Deref;
 #[derive(Debug)]
 pub(crate) struct TrueTypeFont {
     kind: Kind,
-    to_unicode: Option<CMap>,
+    to_unicode: Option<LazyToUnicode>,
 }
 
 impl TrueTypeFont {
     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
-        let to_unicode = read_to_unicode(dict, loader.cmap_resolver);
+        let to_unicode = read_to_unicode_lazy(dict, loader.cmap_resolver);
 
         if let Some(embedded) = EmbeddedKind::new(dict, loader) {
             return Some(Self {
@@ -175,7 +175,7 @@ impl TrueTypeFont {
     }
 
     pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
-        if let Some(to_unicode) = &self.to_unicode
+        if let Some(to_unicode) = self.to_unicode.as_ref().and_then(LazyToUnicode::get)
             && let Some(c) = to_unicode.lookup_bf_string(code)
         {
             return Some(c);
@@ -322,9 +322,8 @@ impl EmbeddedKind {
                 if subtable.platform() == CmapPlatform::Windows && subtable.encoding_id() == 1 {
                     glyph = glyph.or_else(|| {
                         glyph_names::get(lookup)
-                            .map(|n| n.to_string())
-                            .or_else(|| unicode_from_name(lookup).map(|n| n.to_string()))
                             .and_then(|n| n.chars().next())
+                            .or_else(|| unicode_from_name(lookup))
                             .and_then(|c| subtable.map(u32::from(c)))
                             .filter(|g| *g != GlyphId::NOTDEF)
                     });

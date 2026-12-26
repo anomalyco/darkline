@@ -94,7 +94,7 @@ pub(crate) enum GlyphAt {
 }
 
 impl GlyphOp {
-    fn replay(&self, ctx: &mut dyn Canvas, off: Affine, target: Rect, ratio: f64) {
+    fn replay(&self, ctx: &mut dyn Canvas, doc: u64, off: Affine, target: Rect, ratio: f64) {
         use super::glyph_cache::{draw_placed, draw_rescaled, fill_glyph_path};
         if ratio == 1.0 {
             match &self.at {
@@ -103,7 +103,7 @@ impl GlyphOp {
             }
         } else {
             let base = Affine::translate((-target.x0, -target.y0));
-            draw_rescaled(ctx, self.id, &self.outline, Affine::scale(ratio) * self.transform, self.color, base);
+            draw_rescaled(ctx, doc, self.id, &self.outline, Affine::scale(ratio) * self.transform, self.color, base);
         }
     }
 
@@ -161,13 +161,13 @@ impl DisplayList {
     /// Draw the part of the list inside `tile` (device pixels of the recorded page) into
     /// `ctx`, whose origin is the tile's top-left.
     pub(crate) fn replay(&self, ctx: &mut dyn Canvas, tile: Rect) {
-        self.replay_scaled(ctx, tile, 1.0);
+        self.replay_scaled(ctx, 0, tile, 1.0);
     }
 
     /// Replay at `ratio` times the recorded scale: `target` is in the target's pixels. Paths and
     /// glyphs are drawn afresh there; images are resampled, so unless the list `serves` the target
     /// scale this is a placeholder until the page is recorded there.
-    pub(crate) fn replay_scaled(&self, ctx: &mut dyn Canvas, target: Rect, ratio: f64) {
+    pub(crate) fn replay_scaled(&self, ctx: &mut dyn Canvas, doc: u64, target: Rect, ratio: f64) {
         let off = Affine::translate((-target.x0, -target.y0)) * Affine::scale(ratio);
         let tile = Rect::new(target.x0 / ratio, target.y0 / ratio, target.x1 / ratio, target.y1 / ratio);
         let mut skip_until = 0usize;
@@ -203,7 +203,7 @@ impl DisplayList {
                 },
                 Op::StrokePath(p) if hit => ctx.stroke_path(&self.paths[*p as usize]),
                 Op::FillRect(r) if hit => ctx.fill_rect(r),
-                Op::Glyph(g) if hit => g.replay(ctx, off, target, ratio),
+                Op::Glyph(g) if hit => g.replay(ctx, doc, off, target, ratio),
                 Op::Fill(_) | Op::FillSegment(..) | Op::StrokePath(_) | Op::FillRect(_) | Op::Glyph(_) => {}
                 Op::PushClipPath(_) | Op::PushClipRect(_) | Op::PushLayer { .. } if !hit => {
                     skip_until = it.end as usize + 1;

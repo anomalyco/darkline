@@ -387,26 +387,50 @@ impl<'a, 'b> ImageDecoder<'a, 'b> {
 }
 
 fn unpremultiply(image: &mut ImageData, alpha: &[u8], matte_rgb: &[u8]) {
+    // Patched: skip opaque (a == 255) pixels where `m + (c - m) * 1.0 == c`,
+    // and look up `255.0 / a as f32` from a table (bit-identical to dividing).
+    const INV_ALPHA: [f32; 256] = {
+        let mut t = [0.0f32; 256];
+        let mut i = 1;
+        while i < 256 {
+            t[i] = 255.0 / i as f32;
+            i += 1;
+        }
+        t
+    };
     match image {
         ImageData::Rgb(rgb) => {
-            for (pixel, &a) in rgb.data.as_chunks_mut::<3>().0.iter_mut().zip(alpha.iter()) {
-                if a == 0 {
-                    continue;
+            if let &[m0, m1, m2, ..] = matte_rgb {
+                let (m0, m1, m2) = (m0 as f32, m1 as f32, m2 as f32);
+                for (pixel, &a) in rgb.data.as_chunks_mut::<3>().0.iter_mut().zip(alpha.iter()) {
+                    if a == 0 || a == 255 {
+                        continue;
+                    }
+                    let inv_alpha = INV_ALPHA[a as usize];
+                    pixel[0] = (m0 + (pixel[0] as f32 - m0) * inv_alpha) as u8;
+                    pixel[1] = (m1 + (pixel[1] as f32 - m1) * inv_alpha) as u8;
+                    pixel[2] = (m2 + (pixel[2] as f32 - m2) * inv_alpha) as u8;
                 }
-                let inv_alpha = 255.0 / a as f32;
-                for (c, &m) in pixel.iter_mut().zip(matte_rgb.iter()) {
-                    let m = m as f32;
-                    *c = (m + (*c as f32 - m) * inv_alpha) as u8;
+            } else {
+                for (pixel, &a) in rgb.data.as_chunks_mut::<3>().0.iter_mut().zip(alpha.iter()) {
+                    if a == 0 || a == 255 {
+                        continue;
+                    }
+                    let inv_alpha = INV_ALPHA[a as usize];
+                    for (c, &m) in pixel.iter_mut().zip(matte_rgb.iter()) {
+                        let m = m as f32;
+                        *c = (m + (*c as f32 - m) * inv_alpha) as u8;
+                    }
                 }
             }
         }
         ImageData::Luma(luma) => {
             let m = matte_rgb[0] as f32;
             for (c, &a) in luma.data.iter_mut().zip(alpha.iter()) {
-                if a == 0 {
+                if a == 0 || a == 255 {
                     continue;
                 }
-                let inv_alpha = 255.0 / a as f32;
+                let inv_alpha = INV_ALPHA[a as usize];
                 *c = (m + (*c as f32 - m) * inv_alpha) as u8;
             }
         }

@@ -600,3 +600,105 @@ fn standard_font_draws_missing_letters_with_a_system_face() {
     let widths = "/FirstChar 65 /LastChar 66 /Widths [1500 600]";
     assert_eq!(extent("AB", widths), extent("B", widths) + 36, "explicit width must advance by 1.5 em");
 }
+
+#[cfg(feature = "system-fonts")]
+#[test]
+fn default_watermark_preserves_chinese_text() {
+    // Needs an embeddable Chinese font, e.g. Microsoft YaHei.
+    if std::env::var_os("READER_TEST_SYSTEM_FONTS").is_none() {
+        return;
+    }
+    let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    use reader_ops::edit::{self, Anchor, Op, SaveOptions, StampFont, StampSpec};
+    let bytes = edit::blank_pdf(595.0, 842.0);
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap();
+    let spec = StampSpec {
+        font: StampFont::HelveticaBold, size: 72.0, color: [0.5; 3], opacity: 0.25, rotate: 45.0,
+        anchor: Anchor::Center, margin: 28.0, offset: (0.0, 0.0), under: false, face: None,
+        origin: None, invisible: false, letter_spacing: 0.0, ocg: None, artifact_subtype: Some("Watermark".into()),
+    };
+    let items = edit::stamp_labels("金色文件 {page}", &[0], 1, "");
+    d.apply(Op::Stamp { items, spec }).unwrap();
+    let bytes = d.to_bytes(&SaveOptions::default()).unwrap();
+    let mut reopened = edit::open(Arc::new(Bytes::Owned(bytes.clone())), None, None).unwrap();
+    let saved = reader_core::Document::from_bytes(bytes, None).unwrap();
+    assert!(saved.text_page(0).unwrap().text().contains("金色文件 1"));
+    let marks = edit::watermarks::scan_watermarks(&reopened, &reader_core::CancelToken::new()).unwrap();
+    assert_eq!(marks[0].label, "金色文件 1");
+    assert_eq!(edit::watermarks::remove_watermarks(&mut reopened, &[marks[0].id.clone()]).unwrap(), 1);
+}
+
+#[test]
+fn fallback_watermark_labels_scan_remove_and_keep_one_box() {
+    let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    use reader_core::CancelToken;
+    use reader_ops::edit::{self, Anchor, Op, OpResult, SaveOptions, StampFont, StampSpec};
+    let watermark = |font, face| StampSpec {
+        font, size: 36.0, color: [0.5; 3], opacity: 0.25, rotate: 0.0,
+        anchor: Anchor::Center, margin: 28.0, offset: (0.0, 0.0), under: false, face,
+        origin: None, invisible: false, letter_spacing: 0.0, ocg: None,
+        artifact_subtype: Some("Watermark".into()),
+    };
+
+    let mut d = edit::open(Arc::new(Bytes::Owned(edit::blank_pdf(595.0, 842.0))), None, None).unwrap();
+    let mut items = edit::stamp_labels("Привіт {page}", &[0], 1, "");
+    items.extend(edit::stamp_labels("Секрет {page}", &[0], 1, ""));
+    d.apply(Op::Stamp { items, spec: watermark(StampFont::Helvetica, None) }).unwrap();
+    let bytes = d.to_bytes(&SaveOptions::default()).unwrap();
+    let mut reopened = edit::open(Arc::new(Bytes::Owned(bytes.clone())), None, None).unwrap();
+    let saved = reader_core::Document::from_bytes(bytes, None).unwrap();
+    let text = saved.text_page(0).unwrap().text();
+    assert!(text.contains("Привіт 1") && text.contains("Секрет 1"), "{text}");
+    let marks = edit::watermarks::scan_watermarks(&reopened, &CancelToken::new()).unwrap();
+    assert_eq!(marks.len(), 2);
+    let first = marks.iter().find(|m| m.label == "Привіт 1").expect("first label");
+    let second = marks.iter().find(|m| m.label == "Секрет 1").expect("second label");
+    assert_ne!(first.id, second.id);
+    assert_eq!(edit::watermarks::remove_watermarks(&mut reopened, std::slice::from_ref(&first.id)).unwrap(), 1);
+    let rest = edit::watermarks::scan_watermarks(&reopened, &CancelToken::new()).unwrap();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(rest[0].label, "Секрет 1");
+
+    let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n\
+2 beginbfchar\n<0001> <0041>\n<0003> <0042>\nendbfchar\n\
+1 beginbfrange\n<0005> <0006> <0043>\nendbfrange\n\
+endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+    let content = "\
+/Artifact << /Subtype /Watermark >> BDC /U0 12 Tf BT 20 150 Td [<000100020005>] TJ ET EMC\n\
+/Artifact << /Subtype /Watermark >> BDC /U0 12 Tf BT 20 130 Td [<0003>] TJ 0.05 Ts [<0004>] TJ 0 Ts ET EMC\n\
+/Artifact << /Subtype /Watermark >> BDC /U0 12 Tf BT 20 110 Td [<0001>] TJ 0 -14 Td [<0003>] TJ ET BT 20 70 Td <0005> ' <0006> ' EMC\n\
+/Artifact << /Subtype /Watermark >> BDC /F1 12 Tf q /U0 12 Tf BT 20 40 Td [<0001>] TJ ET Q BT 20 20 Td (COPY) Tj ET EMC\n";
+    let doc = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /U0 5 0 R /F1 6 0 R >> >> >>".to_vec(),
+        stream("", content.as_bytes()),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /Test0 /Encoding /Identity-H /ToUnicode 7 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        stream("", cmap.as_bytes()),
+    ]);
+    let synthetic = edit::open(Arc::new(Bytes::Owned(doc)), None, None).unwrap();
+    let marks = edit::watermarks::scan_watermarks(&synthetic, &CancelToken::new()).unwrap();
+    let labels: Vec<&str> = marks.iter().map(|m| m.label.as_str()).collect();
+    for want in ["AC", "B", "A B C D", "A COPY"] {
+        assert!(labels.contains(&want), "missing {want:?} in {labels:?}");
+    }
+    assert_eq!(marks.len(), 4);
+    assert!(marks.iter().all(|m| m.label.chars().all(|c| !c.is_control())));
+    assert_eq!(marks.iter().map(|m| m.id.as_str()).collect::<std::collections::BTreeSet<_>>().len(), 4);
+
+    let mut two = edit::new_blank(2, [595.0, 842.0]).unwrap();
+    let spec = StampSpec { anchor: Anchor::Top, ..watermark(StampFont::Courier, None) };
+    let OpResult::Boxes(boxes) = two
+        .apply(Op::Stamp { items: vec![(0, "Page 1".into()), (1, "Страница 2".into())], spec })
+        .unwrap()
+    else {
+        panic!("stamp boxes");
+    };
+    assert_eq!(boxes.len(), 2);
+    assert!((boxes[0][1] - boxes[1][1]).abs() <= 1e-6);
+    assert!((boxes[0][3] - boxes[1][3]).abs() <= 1e-6);
+}

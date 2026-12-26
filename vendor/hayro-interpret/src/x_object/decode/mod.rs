@@ -282,19 +282,37 @@ fn decode_u8_samples(
 
             Some(buf)
         }
-        16 => Some(
-            data.as_chunks::<2>()
-                .0
-                .iter()
-                .enumerate()
-                .map(|(index, value)| {
-                    decode_component(
-                        u16::from_be_bytes([value[0], value[1]]) as u32,
-                        index % num_components,
-                    )
-                })
-                .collect::<Option<Vec<_>>>()?,
-        ),
+        16 => {
+            let samples = data.as_chunks::<2>().0;
+            if samples.is_empty() {
+                return Some(Vec::new());
+            }
+            let needed = num_components.min(samples.len());
+            if decode.len() < needed || (indexed_hival.is_none() && ranges.len() < needed) {
+                return None;
+            }
+            // Patched: 65535 = 255 * 257, so `(v + 128) / 257` matches
+            // `(v as f32 / 65535.0 * 255.0 + 0.5) as u8` for all 65,536 u16 values.
+            let is_unit_identity = indexed_hival.is_none()
+                && (0..needed)
+                    .all(|c| decode[c] == (0.0, 1.0) && ranges[c] == (0.0, 1.0));
+            if is_unit_identity {
+                let mut buf = Vec::with_capacity(samples.len());
+                for &v in samples {
+                    let s = u32::from(u16::from_be_bytes(v));
+                    buf.push(((s + 128) / 257) as u8);
+                }
+                Some(buf)
+            } else {
+                let mut buf = Vec::with_capacity(samples.len());
+                for pixel in samples.chunks(num_components) {
+                    for (c, &v) in pixel.iter().enumerate() {
+                        buf.push(decode_component(u32::from(u16::from_be_bytes(v)), c)?);
+                    }
+                }
+                Some(buf)
+            }
+        }
         _ => None,
     }
 }

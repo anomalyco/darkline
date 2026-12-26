@@ -404,9 +404,10 @@ impl Renderer<'_> {
             remainder = &dashed;
         }
         let stroke = self.ctx.stroke().clone();
-        let [a, b, c, d, ..] = props.transform.as_coeffs();
-        let tolerance = 0.25 / a.hypot(b).max(c.hypot(d)).max(1.0);
-        let expanded = vello_common::flatten::stroke_outline(remainder.elements(), &stroke, tolerance);
+        let (tolerance, force_union) =
+            vello_common::flatten::stroke_expansion_params(remainder.elements(), &stroke, props.transform);
+        let expanded =
+            vello_common::flatten::stroke_outline_with(remainder.elements(), &stroke, tolerance, force_union);
         if expanded.elements().is_empty() {
             self.fill_path(circles, props, FillRule::NonZero);
             return;

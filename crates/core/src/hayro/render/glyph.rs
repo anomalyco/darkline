@@ -214,8 +214,22 @@ impl Renderer<'_> {
                         continue;
                     };
 
-                    let id = outline.identifier().cache_key();
+                    let id = outline.cache_key();
                     let full = props.transform * glyph.transform();
+                    // Check the glyph bitmap cache before fetching/cloning the
+                    // `Arc<BezPath>` outline on the non-recording fast path.
+                    if use_cache && !self.ctx.recording() {
+                        let [a, b, c, d, e, f] = full.as_coeffs();
+                        let try_hint = hint && b == 0.0 && (MIN_HINTING_PPEM..=MAX_HINTING_PPEM).contains(&(d.abs() * 1000.0));
+                        let probe_tf = if try_hint { Affine::new([a, b, c, d, e, f.round()]) } else { full };
+                        let hit = super::glyph_cache::lookup(&self.global.glyph_cache.borrow(), id, try_hint, probe_tf);
+                        if let Some(placed) = hit {
+                            if let Some((cached, x, y)) = placed {
+                                super::glyph_cache::draw_placed_identity_paint(self.ctx, &cached, x, y, color);
+                            }
+                            continue;
+                        }
+                    }
                     let (path, transform, hinted) = self.fill_outline(outline, id, full, hint);
 
                     if use_cache && self.ctx.recording() {

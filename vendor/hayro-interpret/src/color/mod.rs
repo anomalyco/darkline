@@ -647,6 +647,19 @@ impl Color {
         self.color_space.to_rgba(&self.components, self.opacity)
     }
 
+    /// Patched: whether `self.to_rgba().components()[3] == 1.0`, without running
+    /// ICC/Separation/DeviceN/function color conversion in the common opaque case.
+    #[inline]
+    pub(crate) fn is_opaque(&self) -> bool {
+        if self.opacity >= 1.0 && !self.color_space.is_none() {
+            return true;
+        }
+        match self.color_space.0.as_ref() {
+            ColorSpaceType::DeviceGray(_) | ColorSpaceType::DeviceRgb(_) => false,
+            _ => self.to_rgba().components()[3] == 1.0,
+        }
+    }
+
     /// Create a color from RGBA.
     #[inline]
     pub fn from_rgba(rgba: AlphaColor) -> Self {

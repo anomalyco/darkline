@@ -552,16 +552,72 @@ fn export_folder_preserves_its_inputs() {
     assert!(!first.with_extension("txt").exists());
 }
 
-#[test]
-fn export_markdown_images_preserve_input() {
-    let d = tmp("export-images-input");
-    let pdf = pdf_bytes(&[
+fn pdf_with_figure(gray: u8) -> Vec<u8> {
+    pdf_bytes(&[
         b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
         b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec(),
         b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources <</XObject <</X 5 0 R>>>>>>".to_vec(),
         stream_obj("", b"q 100 0 0 100 50 50 cm /X Do Q\n"),
-        stream_obj("/Type /XObject /Subtype /Image /Width 40 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8", &vec![255u8; 40 * 40]),
-    ]);
+        stream_obj("/Type /XObject /Subtype /Image /Width 40 /Height 40 /ColorSpace /DeviceGray /BitsPerComponent 8", &vec![gray; 40 * 40]),
+    ])
+}
+
+#[test]
+fn export_markdown_images_keep_previous_exports_intact() {
+    let d = tmp("export-images-shared");
+    let export = |name: &str, gray, images: &Path| {
+        let input = d.join(format!("{name}.pdf"));
+        let out = d.join(name);
+        std::fs::write(&input, pdf_with_figure(gray)).unwrap();
+        let result = json(&["export", s(&input), "--to", "md", "-o", s(&out), "--images-dir", s(images)]);
+        let link = result["images"][0].as_str().unwrap();
+        assert!(std::fs::read_to_string(out).unwrap().contains(&format!("]({link})")));
+        d.join(link)
+    };
+    let images = d.join("assets");
+    let first = export("first.md", 127, &images);
+    let pixels = std::fs::read(&first).unwrap();
+    let second = export("second.md", 255, &images);
+    assert_eq!(std::fs::read(first).unwrap(), pixels);
+    assert_ne!(std::fs::read(&second).unwrap(), pixels);
+    assert_eq!(export("second.md", 255, &images), second);
+
+    // The Markdown output itself can occupy the first generated image name.
+    let image = export("image-5.png", 127, &d);
+    assert!(std::fs::read(image).unwrap().starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn markdown_links_to_a_sibling_image_folder() {
+    let d = tmp("export-images-sibling");
+    let input = d.join("doc.pdf");
+    std::fs::write(&input, pdf_with_figure(127)).unwrap();
+    let out = d.join("docs/out.md");
+    std::fs::create_dir(d.join("docs")).unwrap();
+    let images = d.join("figures #1");
+    let result = json(&["export", s(&input), "--to", "md", "-o", s(&out), "--images-dir", s(&images)]);
+    let link = result["images"][0].as_str().unwrap();
+    assert!(out.parent().unwrap().join(link).is_file());
+    assert!(std::fs::read_to_string(out).unwrap().contains("](../figures%20%231/image-5.png)"));
+
+    #[cfg(unix)] {
+        let docs = d.join("real/sub/docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        let link_dir = d.join("link");
+        std::os::unix::fs::symlink(&docs, &link_dir).unwrap();
+        let out = link_dir.join("out.md");
+        let images = d.join("linked figures");
+        let result = json(&["export", s(&input), "--to", "md", "-o", s(&out), "--images-dir", s(&images)]);
+        let link = result["images"][0].as_str().unwrap();
+        assert!(out.parent().unwrap().join(link).is_file());
+        assert!(std::fs::read_to_string(out).unwrap().contains("](../../../linked%20figures/image-5.png)"));
+    }
+}
+
+#[test]
+fn export_markdown_images_preserve_input() {
+    let d = tmp("export-images-input");
+    let pdf = pdf_with_figure(255);
     let images = d.join("out_images");
     std::fs::create_dir_all(&images).unwrap();
     let input = images.join("image-5.png");

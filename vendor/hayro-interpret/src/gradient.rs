@@ -86,12 +86,14 @@ impl EncodedRadialAxialShading {
             tolerance
         };
 
+        let breakpoints = self.normalized_stitching_bounds()?;
+
         Some(SvgGradient {
             kind: self.native_gradient_kind(),
             transform: pattern.base_transform.inverse(),
             stops: approximate_gradient_stops(
                 |t| self.sample_t(pattern, t),
-                &self.normalized_stitching_bounds(),
+                &breakpoints,
                 effective_tolerance,
             ),
         })
@@ -175,16 +177,16 @@ impl EncodedRadialAxialShading {
         inner_extend_ok && outer_extend_ok
     }
 
-    fn normalized_stitching_bounds(&self) -> Vec<f32> {
+    fn normalized_stitching_bounds(&self) -> Option<Vec<f32>> {
         let [t0, t1] = self.domain;
         let dt = t1 - t0;
         if dt.abs() <= f32::EPSILON {
-            return vec![];
+            return Some(vec![]);
         }
 
         let mut bounds = self
             .function
-            .stitching_bounds()
+            .stitching_bounds()?
             .into_iter()
             .map(|bound| (bound - t0) / dt)
             .filter(|bound| *bound > 0.0 && *bound < 1.0)
@@ -194,7 +196,7 @@ impl EncodedRadialAxialShading {
             bounds.reverse();
         }
 
-        bounds
+        Some(bounds)
     }
 }
 

@@ -475,6 +475,33 @@ pub trait FineKernel<S: Simd>: Send + Sync + 'static {
     }
 }
 
+/// Patched: fill (or skip) a strip row that has no commands directly in the
+/// destination pixmap, avoiding `depth.clear()`, filling the column-major
+/// scratch buffer, and transposing it back in `Fine::pack`.
+#[inline]
+pub(crate) fn clear_empty_region(
+    region: &mut Region<'_>,
+    target_init: TargetInit<PremulColor>,
+    target_precleared: bool,
+) {
+    if let TargetInit::Clear(color) = target_init
+        && !target_precleared
+    {
+        let rgba = color.as_premul_rgba8().to_u8_array();
+        let uniform = rgba[0] == rgba[1] && rgba[1] == rgba[2] && rgba[2] == rgba[3];
+        for y in 0..region.height {
+            let row = region.row_mut(y);
+            if uniform {
+                row.fill(rgba[0]);
+            } else {
+                for px in row.as_chunks_mut::<4>().0 {
+                    *px = rgba;
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn rasterize_region<S: Simd, T: FineKernel<S>>(
     fine: &mut Fine<S, T>,
     depth: &mut DepthBuffer,
@@ -483,15 +510,61 @@ pub(crate) fn rasterize_region<S: Simd, T: FineKernel<S>>(
     resources: FineResources<'_>,
     mut target_init: TargetInit<PremulColor>,
     root_is_blend_target: bool,
+    target_precleared: bool,
 ) {
-    let scene_y = region.row_idx as u16 * Tile::HEIGHT;
     let row = &bucketer.rows()[region.row_idx];
-    let span = Span::new(0, region.width()).tile_aligned();
+    let has_cmds = !row.depth_cmds.is_empty() || !row.render_cmds.is_empty();
+    if !has_cmds {
+        clear_empty_region(region, target_init, target_precleared);
+        return;
+    }
+
+    let scene_y = region.row_idx as u16 * Tile::HEIGHT;
+    let region_w = region.width();
+    let full_span = Span::new(0, region_w).tile_aligned();
+    let full_end = full_span.pixel_end();
+
+    // Patched: restrict scratch initialization and column-to-row packing to the
+    // horizontal span actually touched by this row's commands. Untouched left
+    // and right margins are cleared directly (or skipped when pre-cleared).
+    let mut min_x = full_end;
+    let mut max_x = 0u16;
+    for &cmd in &row.depth_cmds {
+        let s = cmd.span();
+        min_x = min_x.min(s.pixel_x());
+        max_x = max_x.max(s.pixel_end());
+        if min_x == 0 && max_x >= full_end {
+            break;
+        }
+    }
+    if !(min_x == 0 && max_x >= full_end) {
+        for cmd in &row.render_cmds {
+            let s = match *cmd {
+                RenderCmd::PaintFill(c) => c.span,
+                RenderCmd::LayerFill(c) => c.span,
+                RenderCmd::PushBuf(Some(s)) | RenderCmd::PushBackdropBuf(Some(s)) => s,
+                RenderCmd::PushBuf(None) | RenderCmd::PushBackdropBuf(None) | RenderCmd::PopBuf => {
+                    continue;
+                }
+            };
+            min_x = min_x.min(s.pixel_x());
+            max_x = max_x.max(s.pixel_end());
+            if min_x == 0 && max_x >= full_end {
+                break;
+            }
+        }
+    }
+    let ax0 = min_x.min(full_end);
+    let ax1 = max_x.min(full_end);
+    if ax0 >= ax1 {
+        clear_empty_region(region, target_init, target_precleared);
+        return;
+    }
+    let span = Span::new(ax0, ax1 - ax0).tile_aligned();
+    let orig_target_init = target_init;
 
     fine.set_row_y(scene_y);
     depth.clear();
-
-    let has_cmds = !row.depth_cmds.is_empty() || !row.render_cmds.is_empty();
     let isolate_bg = root_is_blend_target
         && has_cmds
         && match target_init {
@@ -529,7 +602,24 @@ pub(crate) fn rasterize_region<S: Simd, T: FineKernel<S>>(
     }
 
     // Pack the composited result back into the pixmap.
-    fine.pack(region);
+    let px0 = span.pixel_x().min(region_w);
+    let px1 = span.pixel_end().min(region_w);
+    if px0 == 0 && px1 == region_w {
+        fine.pack(region);
+    } else {
+        if px0 > 0 {
+            let mut left = region.sub_span(0, px0);
+            clear_empty_region(&mut left, orig_target_init, target_precleared);
+        }
+        if px1 > px0 {
+            let mut mid = region.sub_span(px0, px1 - px0);
+            fine.pack_at(px0, &mut mid);
+        }
+        if px1 < region_w {
+            let mut right = region.sub_span(px1, region_w - px1);
+            clear_empty_region(&mut right, orig_target_init, target_precleared);
+        }
+    }
 }
 
 /// Fine rasterizer for processing strip rows at the pixel level.
@@ -657,13 +747,16 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
 
     fn push_buf(&mut self, span: Option<TileAlignedSpan>) {
         let mut buf = self.buffer_pool.take();
+        let was_empty = buf.is_empty();
         // Reused vectors will retain their length, so in most cases this
         // will be a no-op.
         buf.resize(self.blend_buffers[0].len(), T::Numeric::ZERO);
 
         // Instead of always zeroing out the whole buffer, only zero the
         // row-local span that will be read when compositing this layer.
-        if let Some(span) = span.and_then(|span| span.intersect(self.buffer_span)) {
+        if !was_empty
+            && let Some(span) = span.and_then(|span| span.intersect(self.buffer_span))
+        {
             buf[Self::scratch_range(span)].fill(T::Numeric::ZERO);
         }
         self.blend_buffers.push(buf);
@@ -689,10 +782,15 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
     /// Writes the current buffer contents to the output row.
     #[doc(hidden)]
     pub fn pack(&self, region: &mut Region<'_>) {
+        self.pack_at(0, region);
+    }
+
+    fn pack_at(&self, scratch_x_start: u16, region: &mut Region<'_>) {
         let width = usize::from(region.width());
         let scratch = self.blend_buffers.last().unwrap();
+        let start = usize::from(scratch_x_start) * TILE_HEIGHT_COMPONENTS;
 
-        T::pack(self.simd, scratch, width, region);
+        T::pack(self.simd, &scratch[start..], width, region);
     }
 
     /// Reads the pixels of the target back into the buffer.
@@ -878,6 +976,48 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
         let source = &source[range.clone()];
         let target = &mut target[range];
         let simd = self.simd;
+        // Patched: fast paths when there is no per-pixel mask or clip alpha,
+        // avoiding a per-column f32x16 build and conversion.
+        if mask.is_none() && alphas.is_none() {
+            if opacity == 1.0 {
+                target.copy_from_slice(source);
+            } else if opacity != 0.0 {
+                let w = T::NumericVec::from_f32(simd, f32x16::splat(simd, opacity));
+                T::lerp_buffer(simd, target, source, iter::repeat(w));
+            }
+            return;
+        }
+        if let Some(mask) = mask
+            && alphas.is_none()
+            && opacity == 1.0
+        {
+            let mw = mask.width();
+            let mh = mask.height();
+            let y0 = row_y;
+            let y1 = row_y.saturating_add(1);
+            let y2 = row_y.saturating_add(2);
+            let y3 = row_y.saturating_add(3);
+            let weights = (0..width).map(|dx| {
+                let x = x0.saturating_add(dx);
+                let (s0, s1, s2, s3) = if x < mw {
+                    (
+                        if y0 < mh { mask.sample(x, y0) } else { 0 },
+                        if y1 < mh && row_y < u16::MAX { mask.sample(x, y1) } else { 0 },
+                        if y2 < mh && row_y < u16::MAX - 1 { mask.sample(x, y2) } else { 0 },
+                        if y3 < mh && row_y < u16::MAX - 2 { mask.sample(x, y3) } else { 0 },
+                    )
+                } else {
+                    (0, 0, 0, 0)
+                };
+                let samples = u8x16::from_slice(
+                    simd,
+                    &[s0, s0, s0, s0, s1, s1, s1, s1, s2, s2, s2, s2, s3, s3, s3, s3],
+                );
+                T::NumericVec::from_u8(simd, samples)
+            });
+            T::lerp_buffer(simd, target, source, weights);
+            return;
+        }
         let y = u32::from(row_y) + u32x4::from_slice(simd, &[0, 1, 2, 3]);
         let inv_255 = 1.0 / 255.0;
         let weights = (0..width).map(|dx| {
@@ -1165,12 +1305,18 @@ impl<S: Simd, T: FineKernel<S>> Fine<S, T> {
                 }
             }
             EncodedPaint::Image(image) => {
-                let pixmap = match &image.source {
-                    ImageSource::Pixmap(pixmap) => pixmap.clone(),
-                    ImageSource::OpaqueId { id, .. } => resources
-                        .image_resolver
-                        .resolve(*id)
-                        .unwrap_or_else(|| panic!("Image {:?} not found in registry", id)),
+                // Patched: borrow `ImageSource::Pixmap` directly instead of cloning its
+                // `Arc` on every strip, avoiding cross-thread atomic refcount contention.
+                let resolved;
+                let pixmap: &Pixmap = match &image.source {
+                    ImageSource::Pixmap(pixmap) => pixmap.as_ref(),
+                    ImageSource::OpaqueId { id, .. } => {
+                        resolved = resources
+                            .image_resolver
+                            .resolve(*id)
+                            .unwrap_or_else(|| panic!("Image {:?} not found in registry", id));
+                        resolved.as_ref()
+                    }
                     ImageSource::ExternalTexture { .. } => {
                         unimplemented!("External textures are not supported by `vello_cpu`")
                     }

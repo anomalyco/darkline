@@ -19,7 +19,7 @@ use super::chain::{self, Style};
 use super::content::{Operation, parse, parse_spans, splice};
 use super::redact::{FontInfo, font_info};
 use super::scripts::Setter;
-use super::stamp::{add_resource, new_stream, win_ansi};
+use super::stamp::{add_resource, new_stream, win_ansi_code};
 use super::{EditDoc, PageGeom};
 use crate::pdf::{Dict, Obj, Ref};
 use crate::util::invalid;
@@ -400,7 +400,7 @@ pub(crate) fn cmaps() -> hayro_font::CMapResolverFn {
 /// WinAnsi codes and their characters, for fonts whose program doesn't load.
 fn win_ansi_table() -> HashMap<u32, char> {
     let extra = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
-    (0x20u32..0x7f).chain(0xa0..=0xff).filter_map(char::from_u32).chain(extra.chars()).filter_map(|c| win_ansi(&c.to_string()).ok().filter(|b| b.len() == 1).map(|b| (b[0] as u32, c))).collect()
+    (0x20u32..0x7f).chain(0xa0..=0xff).filter_map(char::from_u32).chain(extra.chars()).filter_map(|c| win_ansi_code(c).map(|b| (b as u32, c))).collect()
 }
 
 /// A font's name without a subset's tag (`ABCDEF+`).

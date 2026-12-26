@@ -330,7 +330,7 @@ diff -ruN a/src/mcu.rs b/src/mcu.rs
 diff -ruN a/src/scaled.rs b/src/scaled.rs
 --- a/src/scaled.rs
 +++ b/src/scaled.rs
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,504 @@
 +/*
 + * Patched: decoding at 1/2, 1/4 or 1/8 of the image's size, as libjpeg's `scale_denom` does, for
 + * an image too large to decode whole.
@@ -428,18 +428,32 @@ diff -ruN a/src/scaled.rs b/src/scaled.rs
 +#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 +pub(crate) fn compact(block: &[i16; 64], shift: Shift, stored: &mut [i16]) {
 +    let (w, h) = shift.size();
++    let row_keep = if w >= 8 { 0xff_u64 } else { (1_u64 << w) - 1 };
++    let mut keep_mask = 0_u64;
++    for v in 0..h {
++        keep_mask |= row_keep << (v * 8);
++    }
 +    let mut mask = 0_u64;
-+    for (p, &c) in block.iter().enumerate() {
-+        if c != 0 && (p % 8 >= w || p / 8 >= h) {
-+            mask |= 1 << p;
++    // Most AC coefficients in a progressive block are zero; skip 4 at a time.
++    for (q, chunk) in block.chunks_exact(4).enumerate() {
++        let (a, b, c, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
++        if (a | b | c | d) != 0 {
++            let bits = u64::from(a != 0)
++                | (u64::from(b != 0) << 1)
++                | (u64::from(c != 0) << 2)
++                | (u64::from(d != 0) << 3);
++            mask |= bits << (q * 4);
 +        }
 +    }
++    mask &= !keep_mask;
 +    for v in 0..h {
 +        stored[v * w..v * w + w].copy_from_slice(&block[v * 8..v * 8 + w]);
 +    }
-+    for (i, s) in stored[w * h..w * h + 4].iter_mut().enumerate() {
-+        *s = (mask >> (16 * i)) as u16 as i16;
-+    }
++    let tail = &mut stored[w * h..w * h + 4];
++    tail[0] = mask as u16 as i16;
++    tail[1] = (mask >> 16) as u16 as i16;
++    tail[2] = (mask >> 32) as u16 as i16;
++    tail[3] = (mask >> 48) as u16 as i16;
 +}
 +
 +/// 2^14 C(u)/2 cos((2x + 1)u pi / 2k), C(0) = 1/sqrt(2), for k = 2, 4 and 8: the k-point inverse

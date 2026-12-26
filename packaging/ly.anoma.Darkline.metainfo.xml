@@ -53,6 +53,16 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.6.2" date="2026-12-26">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.2</url>
+      <description>
+        <ul>
+          <li>Cut high-DPI zoom, cold open, and page-flip CPU rendering latency with overlapped output pre-fill and faster glyph and image paths.</li>
+          <li>Improved ISO 32000-1 rendering fidelity, JBIG2 zero-run bounds, degenerate page-box recovery, and CID font fallback.</li>
+          <li>Preserved existing images across Markdown exports and enabled Chinese and other non-Latin text in watermarks and removal labels.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.1" date="2026-12-26">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.1</url>
       <description>

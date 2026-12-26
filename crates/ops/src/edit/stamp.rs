@@ -1,7 +1,8 @@
-//! Stamps: watermarks (text or an image), headers and footers, page and Bates numbers. Text is
-//! drawn with a standard font (no embedding), and everything is placed in page space so it sits
-//! the same way on rotated pages.
+//! Stamps: watermarks (text or an image), headers and footers, page and Bates numbers.
+//! Standard fonts cover WinAnsi text. Other glyphs use embedded fallback fonts.
+//! Everything is placed in page space so it sits the same way on rotated pages.
 
+use super::fonts::{FontSpec, StandardFont};
 use super::images::fmt;
 use super::{EditDoc, PageGeom};
 use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
@@ -18,12 +19,12 @@ pub enum StampFont {
 }
 
 impl StampFont {
-    fn base(self) -> &'static [u8] {
+    fn standard(self) -> StandardFont {
         match self {
-            StampFont::Helvetica => b"Helvetica",
-            StampFont::HelveticaBold => b"Helvetica-Bold",
-            StampFont::Courier => b"Courier",
-            StampFont::CourierBold => b"Courier-Bold",
+            StampFont::Helvetica => StandardFont::Helvetica,
+            StampFont::HelveticaBold => StandardFont::HelveticaBold,
+            StampFont::Courier => StandardFont::Courier,
+            StampFont::CourierBold => StandardFont::CourierBold,
         }
     }
     /// Advance width of a WinAnsi code, in 1/1000 em.
@@ -175,13 +176,6 @@ pub(crate) fn win_ansi_code(c: char) -> Option<u8> {
         0x2122 => 0x99,
         _ => return None,
     })
-}
-
-/// Text as WinAnsi bytes (what the standard fonts can show).
-pub(crate) fn win_ansi(s: &str) -> Result<Vec<u8>> {
-    s.chars()
-        .map(|c| win_ansi_code(c).ok_or_else(|| invalid(format!("`{c}` can't be drawn with the standard fonts; stamps support Latin-1 text"))))
-        .collect()
 }
 
 pub(crate) fn pdf_string(b: &[u8]) -> String {
@@ -355,14 +349,7 @@ pub fn header_footer(d: &mut EditDoc, hf: &HeaderFooterSpec) -> Result<usize> {
             }
             .to_string(),
         );
-        spec.face = Some(hf.spec.face.clone().unwrap_or(
-            super::fonts::FontSpec::Standard(match hf.spec.font {
-                StampFont::Helvetica => super::fonts::StandardFont::Helvetica,
-                StampFont::HelveticaBold => super::fonts::StandardFont::HelveticaBold,
-                StampFont::Courier => super::fonts::StandardFont::Courier,
-                StampFont::CourierBold => super::fonts::StandardFont::CourierBold,
-            }),
-        ));
+        spec.face.get_or_insert_with(|| FontSpec::Standard(spec.font.standard()));
         placed += stamp(d, &items, &spec)?.len();
     }
     Ok(placed)
@@ -447,44 +434,29 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
     if !(spec.size > 0.0 && spec.size < 2000.0) {
         return Err(invalid("the font size must be between 0 and 2000 points"));
     }
-    // The standard-font path writes its font and opacity state once for every page; a caller's
-    // face needs its subset per page (the page's resources are), which `fonts::draw_line` makes.
-    let legacy = spec.face.is_none();
-    let font_id = legacy.then(|| {
-        let mut font = Dict::new();
-        font.set("Type", Obj::name(b"Font"));
-        font.set("Subtype", Obj::name(b"Type1"));
-        font.set("BaseFont", Obj::name(spec.font.base()));
-        font.set("Encoding", Obj::name(b"WinAnsiEncoding"));
-        d.add(Obj::Dict(font))
-    });
-    let gs_id = (legacy && spec.opacity < 1.0).then(|| {
-        let mut gs = Dict::new();
-        gs.set("Type", Obj::name(b"ExtGState"));
-        gs.set("ca", Obj::Real(spec.opacity.clamp(0.0, 1.0)));
-        gs.set("CA", Obj::Real(spec.opacity.clamp(0.0, 1.0)));
-        d.add(Obj::Dict(gs))
-    });
+    // Share the font and opacity state across WinAnsi stamps. Choose the path per label
+    // after macro expansion, so previewing one page and stamping all pages agree.
+    let standard = spec.font.standard();
+    let default_face = FontSpec::Standard(standard);
+    let face = spec.face.as_ref().unwrap_or(&default_face);
+    let mut shared = None;
     let artifact = artifact_markers(spec.artifact_subtype.as_deref());
     let mut boxes = Vec::new();
     for (i, (p, text)) in items.iter().enumerate() {
         d.relax(i);
         let id = d.page(*p)?;
         let size = spec.size;
-        let bytes = legacy.then(|| win_ansi(text)).transpose()?;
+        let bytes = if spec.face.is_none() { text.chars().map(win_ansi_code).collect::<Option<Vec<_>>>() } else { None };
         let spacing = if spec.letter_spacing.is_finite() { spec.letter_spacing } else { 0.0 };
         // Between the characters, not after the last: what the line's drawn width gains.
         let gaps = text.chars().count().saturating_sub(1) as f64 * spacing;
-        let (w, cap, desc) = match &spec.face {
-            Some(face) => {
-                let w = super::fonts::measure(face, text, size)? + gaps;
-                let (cap, desc) = super::fonts::vertical_metrics(face, size);
-                (w, cap, desc)
-            }
-            None => {
-                let bytes = bytes.as_ref().expect("read for the standard font");
-                (bytes.iter().map(|&c| spec.font.width(c)).sum::<f64>() * size / 1000.0 + gaps, stamp_ascent(spec.font, size), stamp_descent(spec.font, size))
-            }
+        let w = match &bytes {
+            None => super::fonts::measure(face, text, size)? + gaps,
+            Some(bytes) => bytes.iter().map(|&c| spec.font.width(c)).sum::<f64>() * size / 1000.0 + gaps,
+        };
+        let (cap, desc) = match &spec.face {
+            Some(face) => super::fonts::vertical_metrics(face, size),
+            None => (stamp_ascent(spec.font, size), stamp_descent(spec.font, size)),
         };
         let g = PageGeom::of(d, id);
         let (pw, ph) = g.size();
@@ -507,8 +479,8 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
             corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max),
             corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max),
         ]);
-        match (&spec.face, &bytes) {
-            (Some(face), _) => {
+        match &bytes {
+            None => {
                 // The text starts where it did, turned about the anchor as before.
                 let o = local * kurbo::Point::new(0.0, 0.0);
                 let place = super::fonts::LinePlace {
@@ -526,9 +498,20 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
                     wrap_artifact_stream(d, id, spec.under, open, close);
                 }
             }
-            (None, Some(bytes)) => {
+            Some(bytes) => {
+                let (font_id, gs_id) = *shared.get_or_insert_with(|| {
+                    let font_id = super::fonts::write_standard_font(d, standard);
+                    let gs_id = (spec.opacity < 1.0).then(|| {
+                        let mut gs = Dict::new();
+                        gs.set("Type", Obj::name(b"ExtGState"));
+                        gs.set("ca", Obj::Real(spec.opacity.clamp(0.0, 1.0)));
+                        gs.set("CA", Obj::Real(spec.opacity.clamp(0.0, 1.0)));
+                        d.add(Obj::Dict(gs))
+                    });
+                    (font_id, gs_id)
+                });
                 let mut pd = d.get_dict(id).ok_or_else(|| invalid("page object missing"))?;
-                let fname = add_resource(d, id, &mut pd, b"Font", "RdrF", font_id.expect("made for the standard font"));
+                let fname = add_resource(d, id, &mut pd, b"Font", "RdrF", font_id);
                 let gs = match gs_id {
                     Some(g) => format!("/{} gs ", add_resource(d, id, &mut pd, b"ExtGState", "RdrGS", g)),
                     None => String::new(),
@@ -558,7 +541,6 @@ pub fn stamp(d: &mut EditDoc, items: &[(usize, String)], spec: &StampSpec) -> Re
                 add_content(d, &mut pd, content.as_bytes(), spec.under);
                 d.set(id, Obj::Dict(pd));
             }
-            (None, None) => unreachable!("the standard font's text was read"),
         }
     }
     Ok(boxes)

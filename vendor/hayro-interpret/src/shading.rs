@@ -92,21 +92,22 @@ impl ShadingFunction {
         }
     }
 
-    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
+    pub(crate) fn stitching_bounds(&self) -> Option<Vec<f32>> {
         let mut bounds = vec![];
+        let mut budget = crate::function::MAX_STITCHING_BOUNDS;
 
         match self {
-            Self::Single(function) => bounds.extend(function.stitching_bounds()),
+            Self::Single(function) => bounds.extend(function.stitching_bounds(&mut budget)?),
             Self::Multiple(functions) => {
                 for function in functions {
-                    bounds.extend(function.stitching_bounds());
+                    bounds.extend(function.stitching_bounds(&mut budget)?);
                 }
             }
         }
 
         bounds.sort_by(f32::total_cmp);
         bounds.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
-        bounds
+        Some(bounds)
     }
 }
 

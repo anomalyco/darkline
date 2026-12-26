@@ -157,6 +157,8 @@ thread_local! {
 /// kept until the thread renders again.
 pub fn trim_thread_caches() {
     super::render::trim_replayed_glyphs();
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+    let _ = SPARE_CTX.try_with(|c| drop(c.take()));
     let _ = CACHES.try_with(|c| {
         if let Some(mut slots) = c.try_slots() {
             slots.retain(|s| s.alive.strong_count() > 0);
@@ -536,7 +538,7 @@ fn raster_settings(threads: u16) -> vello_cpu::RenderSettings {
 /// so shapes drawn beside a page (a line being edited) look as the page's own would: `w` x `h`
 /// RGBA8 pixels.
 pub fn fill_paths(paths: &[kurbo::BezPath], color: [u8; 4], background: [u8; 4], w: u16, h: u16) -> Vec<u8> {
-    let mut ctx = RenderContext::new_with(w, h, raster_settings(1));
+    let mut ctx = RenderContext::new_with(w, h, raster_settings(0));
     let [r, g, b, a] = color;
     ctx.set_paint(AlphaColor::from_rgba8(r, g, b, a));
     for p in paths {
@@ -547,7 +549,7 @@ pub fn fill_paths(paths: &[kurbo::BezPath], color: [u8; 4], background: [u8; 4],
 
 /// [`fill_paths`] with each path in its own colour (a paragraph's words in theirs), in order.
 pub fn fill_paths_each(paths: &[(kurbo::BezPath, [u8; 4])], background: [u8; 4], w: u16, h: u16) -> Vec<u8> {
-    let mut ctx = RenderContext::new_with(w, h, raster_settings(1));
+    let mut ctx = RenderContext::new_with(w, h, raster_settings(0));
     for (p, [r, g, b, a]) in paths {
         ctx.set_paint(AlphaColor::from_rgba8(*r, *g, *b, *a));
         ctx.fill_path(p);
@@ -575,18 +577,171 @@ pub(crate) fn recycle(data: Vec<u8>) {
     }
 }
 
+// A single reusable multi-threaded `RenderContext` per rendering thread so
+// sequential page flips reuse the worker pool and scratch buffers instead of
+// spawning and tearing down OS threads on every page. Always reset (dropping
+// `encoded_paints`, bucketed `Arc` masks, and any `Arc<Pixmap>`s) before
+// returning to the slot. Dropped immediately by `trim_thread_caches()`, and
+// after `trim_caches(true)` on the thread's next eligible render (or exit).
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+const SPARE_CTX_MAX_PIXELS: usize = 4096 * 4096;
+
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+thread_local! {
+    static SPARE_CTX: std::cell::Cell<Option<(u16, u64, RenderContext)>> = const { std::cell::Cell::new(None) };
+}
+
+fn take_render_context(w: u16, h: u16, threads: u16) -> RenderContext {
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+    if threads > 0 && usize::from(w) * usize::from(h) <= SPARE_CTX_MAX_PIXELS {
+        let trims = TRIMS.load(Ordering::Relaxed);
+        if let Some((t, seen_trims, mut ctx)) = SPARE_CTX.take()
+            && t == threads
+            && seen_trims == trims
+        {
+            ctx.reset_and_resize(w, h);
+            return ctx;
+        }
+    }
+    RenderContext::new_with(w, h, raster_settings(threads))
+}
+
+fn put_render_context(mut ctx: RenderContext, w: u16, h: u16, threads: u16) {
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+    if threads > 0 && usize::from(w) * usize::from(h) <= SPARE_CTX_MAX_PIXELS {
+        ctx.reset();
+        SPARE_CTX.set(Some((threads, TRIMS.load(Ordering::Relaxed), ctx)));
+        return;
+    }
+    let _ = (&mut ctx, w, h, threads);
+}
+
+/// Minimum output bitmap size (bytes) to allocate and pre-fill on a background
+/// thread while the page is being interpreted (e.g. high-DPI zooms, ~32-64 MB).
+/// Overlapping page faults and background clearing with interpretation also
+/// avoids heavy kernel VM-object lock contention when 8 rasterizer workers
+/// fault a fresh anonymous mapping simultaneously.
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+const PREFILL_MIN_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+struct Prefill {
+    handle: std::thread::JoinHandle<Option<Vec<u8>>>,
+}
+
+#[cfg(not(all(feature = "threads", not(target_arch = "wasm32"))))]
+struct Prefill;
+
+
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+fn fill_rgba_cancellable(buf: &mut [u8], paper: [u8; 4], cancel: &CancelToken) -> bool {
+    const CHUNK: usize = 4 * 1024 * 1024;
+    let uniform = paper[0] == paper[1] && paper[1] == paper[2] && paper[2] == paper[3];
+    for part in buf.chunks_mut(CHUNK) {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        if uniform {
+            part.fill(paper[0]);
+        } else {
+            for px in part.as_chunks_mut::<4>().0 {
+                *px = paper;
+            }
+        }
+    }
+    true
+}
+
+fn start_prefill(w: u16, h: u16, paper: [u8; 4], threads: u16, has_dest: bool, cancel: &CancelToken) -> Option<Prefill> {
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+    {
+        if has_dest || threads < 2 || paper[3] != 255 {
+            return None;
+        }
+        let len = usize::from(w).checked_mul(usize::from(h))?.checked_mul(4)?;
+        if len < PREFILL_MIN_BYTES {
+            return None;
+        }
+        let cancel = cancel.clone();
+        let workers = if len >= 24 * 1024 * 1024 && threads >= 4 { 2usize } else { 1usize };
+        let handle = std::thread::Builder::new()
+            .name("reader-prefill".into())
+            .spawn(move || {
+                if cancel.is_cancelled() {
+                    return None;
+                }
+                let mut data = {
+                    let _tag = crate::memtag::scope(crate::memtag::Tag::Pixels);
+                    vec![0u8; len]
+                };
+                let ok = if workers == 1 {
+                    fill_rgba_cancellable(&mut data, paper, &cancel)
+                } else {
+                    let mid = (len / 2) & !3;
+                    let (left, right) = data.split_at_mut(mid);
+                    std::thread::scope(|s| {
+                        let c2 = &cancel;
+                        let h = s.spawn(move || fill_rgba_cancellable(right, paper, c2));
+                        let ok_l = fill_rgba_cancellable(left, paper, &cancel);
+                        let ok_r = h.join().unwrap_or(false);
+                        ok_l && ok_r
+                    })
+                };
+                ok.then_some(data)
+            })
+            .ok()?;
+        Some(Prefill { handle })
+    }
+    #[cfg(not(all(feature = "threads", not(target_arch = "wasm32"))))]
+    {
+        let _ = (w, h, paper, threads, has_dest, cancel);
+        None
+    }
+}
+
+impl Prefill {
+    fn take(self) -> Option<Vec<u8>> {
+        #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+        {
+            self.handle.join().ok().flatten()
+        }
+        #[cfg(not(all(feature = "threads", not(target_arch = "wasm32"))))]
+        {
+            None
+        }
+    }
+}
+
 /// Rasterise `ctx` over `background`: into the caller's pixels (`dest`; nothing is returned), or
 /// a new bitmap's, straight alpha.
-fn finish(mut ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Dest<'_>) -> Vec<u8> {
+fn finish(ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Dest<'_>) -> Vec<u8> {
+    finish_with(ctx, w, h, background, dest, None, 0)
+}
+
+fn finish_with(
+    mut ctx: RenderContext,
+    w: u16,
+    h: u16,
+    background: [u8; 4],
+    dest: Dest<'_>,
+    prefill: Option<Prefill>,
+    reuse_threads: u16,
+) -> Vec<u8> {
     ctx.flush();
     let [r, g, b, a] = background;
-    let settings = RasterizerSettings { target_init: TargetInit::Clear(AlphaColor::from_rgba8(r, g, b, a)), ..Default::default() };
+    let mut settings = RasterizerSettings { target_init: TargetInit::Clear(AlphaColor::from_rgba8(r, g, b, a)), ..Default::default() };
     if let Some((px, stride)) = dest {
+        if let Some(p) = prefill {
+            let _ = p.take();
+        }
         // Checked by `render`: a stride of at least `w` and room for `h` such rows. The columns
         // past `w` are padding vello clears with the background.
         let n = stride as usize * h as usize * 4;
         if let Some(target) = PixmapMut::new(stride as u16, h, &mut px[..n]) {
             ctx.render_with(target, &mut Resources::default(), settings);
+        }
+        if reuse_threads > 0 {
+            put_render_context(ctx, w, h, reuse_threads);
         }
         return Vec::new();
     }
@@ -598,20 +753,28 @@ fn finish(mut ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Des
             return data;
         }
     }
-    // `vec![0u8; n]` uses `alloc_zeroed` (calloc), so large pages (such as
-    // high-resolution zooms) stay backed by OS zero pages until rasterizer
-    // workers write them in parallel instead of faulting the whole buffer on
-    // the calling thread first.
     let len = usize::from(w)
         .checked_mul(usize::from(h))
         .and_then(|n| n.checked_mul(4))
         .expect("pixmap byte size overflow");
-    let mut data = {
-        let _tag = crate::memtag::scope(crate::memtag::Tag::Pixels);
-        vec![0u8; len]
+    let mut data = match prefill.and_then(Prefill::take) {
+        Some(buf) if buf.len() == len => {
+            settings.target_precleared = true;
+            buf
+        }
+        _ => {
+            // `vec![0u8; n]` uses `alloc_zeroed` (calloc), so large pages stay
+            // backed by OS zero pages until rasterizer workers write them in
+            // parallel instead of faulting the whole buffer on the calling thread.
+            let _tag = crate::memtag::scope(crate::memtag::Tag::Pixels);
+            vec![0u8; len]
+        }
     };
     if let Some(target) = PixmapMut::new(w, h, &mut data) {
         ctx.render_with(target, &mut Resources::default(), settings);
+    }
+    if reuse_threads > 0 {
+        put_render_context(ctx, w, h, reuse_threads);
     }
     // Over an opaque background premultiplied equals straight alpha; otherwise unpremultiply.
     if a < 255 {
@@ -728,7 +891,7 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
             }
             let mut ctx = RenderContext::new_with(w, h, raster_settings(req.threads));
             let tile = Rect::new(region.x as f64, region.y as f64, (region.x + region.w) as f64, (region.y + region.h) as f64);
-            list.replay_scaled(&mut ctx as &mut dyn Canvas, tile, ratio.unwrap_or(1.0));
+            list.replay_scaled(&mut ctx as &mut dyn Canvas, b.id, tile, ratio.unwrap_or(1.0));
             // Rasterising is the rest of the work: not for a tile no longer wanted.
             if cancel.is_cancelled() {
                 return Err(Error::cancelled());
@@ -760,7 +923,8 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     // spawned for a page it draws; only a page it declines builds the threaded context.
     let sequential_first = req.threads > 0
         && b.pdf.pages().get(req.page).is_some_and(|p| can_stream(p, w, h, DRAW_BUDGET, &settings, &render_settings));
-    let mut ctx = RenderContext::new_with(w, h, raster_settings(if sequential_first { 0 } else { req.threads }));
+    let mut ctx_threads = if sequential_first { 0 } else { req.threads };
+    let mut ctx = take_render_context(w, h, ctx_threads);
     let mut sequential_outcome = None;
     if sequential_first {
         {
@@ -779,10 +943,12 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
         if sequential_outcome == Some(false) {
             // Sequential declined the page and left no drawing behind: drop the
             // single-threaded context and render it normally with worker threads.
-            ctx = RenderContext::new_with(w, h, raster_settings(req.threads));
+            ctx_threads = req.threads;
+            ctx = take_render_context(w, h, ctx_threads);
         }
     }
     let normal = !sequential_first || sequential_outcome == Some(false);
+    let prefill = if normal { start_prefill(w, h, paper, req.threads, dest.is_some(), cancel) } else { None };
     if normal {
         let mode = if req.threads > 0 { SequentialMode::Skip } else { SequentialMode::Auto };
         let mut tracked = Tracked::new(&mut ctx);
@@ -804,9 +970,15 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     // Also a cancel that came after the last drawing call: rasterising can take longer than
     // interpreting did.
     if guard.cancelled.get() || cancel.is_cancelled() {
+        if let Some(p) = prefill {
+            let _ = p.take();
+        }
         return Err(Error::cancelled());
     }
-    let mut data = finish(ctx, w, h, paper, dest.take());
+    // Drop the context after an unusually heavy page so its internal recorder
+    // and bucketer capacities do not stay pinned in the thread-local slot.
+    let reuse_threads = if guard.exceeded.get() || guard.calls.get() > 50_000 { 0 } else { ctx_threads };
+    let mut data = finish_with(ctx, w, h, paper, dest.take(), prefill, reuse_threads);
     if cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
