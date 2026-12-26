@@ -1,7 +1,7 @@
 //! Arrays.
 
 use crate::object::macros::object;
-use crate::object::r#ref::MaybeRef;
+use crate::object::r#ref::{MaybeRef, ObjRef};
 use crate::object::{FromBytes, Object, ObjectLike};
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
@@ -51,6 +51,12 @@ impl<'a> Array<'a> {
     /// Return the raw data of the array.
     pub fn data(&self) -> &'a [u8] {
         self.data
+    }
+
+    /// Patched: resolve an indirect reference yielded by [`Self::raw_iter`] using this array's
+    /// reader context (preserving the indirect-resolution depth chain).
+    pub fn resolve_ref(&self, obj_ref: ObjRef) -> Option<Object<'a>> {
+        self.ctx.xref().get_with::<Object<'a>>(obj_ref.into(), &self.ctx)
     }
 }
 

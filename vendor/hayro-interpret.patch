@@ -1340,13 +1340,41 @@ diff -ruN a/src/font/type3.rs b/src/font/type3.rs
 diff -ruN a/src/function/mod.rs b/src/function/mod.rs
 --- a/src/function/mod.rs
 +++ b/src/function/mod.rs
-@@ -19,28 +19,32 @@
+@@ -12,35 +12,58 @@
+ use crate::function::type2::Type2;
+ use crate::function::type3::Type3;
+ use crate::function::type4::Type4;
+-use hayro_syntax::object::Dict;
+ use hayro_syntax::object::dict::keys::{DOMAIN, FUNCTION_TYPE, RANGE};
+-use hayro_syntax::object::{Object, dict_or_stream};
++use hayro_syntax::object::{Dict, Object, ObjectIdentifier, dict_or_stream};
++use rustc_hash::FxHashMap;
+ use std::sync::{Arc, OnceLock};
  
  pub(crate) const MAX_COMPONENTS: usize = 32;
  
 +/// Patched: cap nested stitching-function depth so neither indirect nor inline Type 3 chains can
 +/// overflow the stack on smaller thread or wasm stacks.
 +pub(crate) const MAX_FUNCTION_DEPTH: usize = 64;
++
++/// Patched: cap distinct function objects parsed for a single function tree/DAG.
++const MAX_FUNCTION_NODES: usize = 65_536;
++
++/// Patched: cap expanded Type 3 stitching breakpoints (and recursive node visits) when
++/// converting a shading to a native SVG-like gradient; past this, callers sample the shading
++/// directly instead of expanding an exponential DAG of breakpoints.
++pub(crate) const MAX_STITCHING_BOUNDS: usize = 4096;
++
++pub(crate) enum MemoEntry {
++    Visiting,
++    Done(Function, usize),
++}
++
++#[derive(Default)]
++pub(crate) struct FunctionMemo {
++    entries: FxHashMap<ObjectIdentifier, MemoEntry>,
++    nodes: usize,
++}
 +
  #[derive(Debug, Clone, Copy, PartialEq)]
  pub(crate) struct Interval {
@@ -1379,30 +1407,121 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
  
      Some(
          intervals
-@@ -73,6 +77,13 @@
+@@ -73,7 +96,59 @@
  impl Function {
      /// Create a new function.
      pub fn new(obj: &Object<'_>) -> Option<Self> {
-+        Self::new_with_depth(obj, 0)
++        let mut memo = FunctionMemo::default();
++        // Pass `None` for the root: `dict.obj_id()` is the enclosing indirect object, which
++        // inline child dicts inherit. A cycle back to the root is still caught one level down
++        // through its `MaybeRef::Ref`.
++        Self::new_with_memo(obj, None, 0, &mut memo).map(|(f, _)| f)
 +    }
 +
-+    pub(crate) fn new_with_depth(obj: &Object<'_>, depth: usize) -> Option<Self> {
++    /// Look up an already-seen indirect function reference before resolving it from the xref.
++    pub(crate) fn lookup_memo(
++        id: ObjectIdentifier,
++        depth: usize,
++        memo: &FunctionMemo,
++    ) -> Option<Option<(Self, usize)>> {
++        match memo.entries.get(&id)? {
++            MemoEntry::Visiting => Some(None),
++            MemoEntry::Done(func, height) => {
++                if depth + *height > MAX_FUNCTION_DEPTH {
++                    Some(None)
++                } else {
++                    Some(Some((func.clone(), *height)))
++                }
++            }
++        }
++    }
++
++    /// Patched: memoize indirect function objects by the caller-supplied `ObjectIdentifier`
++    /// (taken from `MaybeRef::Ref`, never `dict.obj_id()`, since inline child dictionaries
++    /// inherit the enclosing indirect object's ID). Shared Type 3 stitching-function DAGs are
++    /// parsed once and share their `Arc<Repr>`, cycles are rejected immediately, and subtree
++    /// height is tracked so `depth + height <= MAX_FUNCTION_DEPTH` holds on every path.
++    pub(crate) fn new_with_memo(
++        obj: &Object<'_>,
++        obj_id: Option<ObjectIdentifier>,
++        depth: usize,
++        memo: &mut FunctionMemo,
++    ) -> Option<(Self, usize)> {
 +        if depth >= MAX_FUNCTION_DEPTH {
 +            return None;
 +        }
++        if let Some(id) = obj_id
++            && let Some(hit) = Self::lookup_memo(id, depth, memo)
++        {
++            return hit;
++        }
          let (dict, stream) = dict_or_stream(obj)?;
++        if memo.nodes >= MAX_FUNCTION_NODES {
++            return None;
++        }
++        memo.nodes += 1;
++        if let Some(id) = obj_id {
++            memo.entries.insert(id, MemoEntry::Visiting);
++        }
++
          let function_type = dict.get::<u8>(FUNCTION_TYPE)?;
          let domain = read_intervals(dict, DOMAIN)?;
-@@ -100,7 +111,7 @@
-                 (FunctionType::Type2(function), num_outputs)
+         let range = read_intervals(dict, RANGE);
+@@ -86,28 +161,29 @@
+             return None;
+         }
+ 
+-        let (function_type, num_outputs) = match function_type {
++        let (function_type, num_outputs, height) = match function_type {
+             0 => {
+                 let range = range.as_ref()?;
+                 let function = Type0::new(stream?, &domain, range)?;
+ 
+-                (FunctionType::Type0(function), range.len())
++                (FunctionType::Type0(function), range.len(), 1)
+             }
+             2 => {
+                 let function = Type2::new(dict)?;
+                 let num_outputs = function.num_outputs();
+ 
+-                (FunctionType::Type2(function), num_outputs)
++                (FunctionType::Type2(function), num_outputs, 1)
              }
              3 => {
 -                let function = Type3::new(dict, domain[0])?;
-+                let function = Type3::new(dict, domain[0], depth + 1)?;
++                let (function, child_height) = Type3::new(dict, domain[0], depth + 1, memo)?;
                  let num_outputs = function.num_outputs();
  
-                 (FunctionType::Type3(function), num_outputs)
-@@ -134,13 +145,13 @@
+-                (FunctionType::Type3(function), num_outputs)
++                (FunctionType::Type3(function), num_outputs, 1 + child_height)
+             }
+             4 => (
+                 FunctionType::Type4(Type4::new(stream?)?),
+                 range.as_ref()?.len(),
++                1,
+             ),
+             _ => return None,
+         };
+@@ -116,12 +192,16 @@
+             return None;
+         }
+ 
+-        Some(Self(Arc::new(Repr {
++        let func = Self(Arc::new(Repr {
+             domain,
+             range,
+             num_outputs,
+             function_type,
+-        })))
++        }));
++        if let Some(id) = obj_id {
++            memo.entries.insert(id, MemoEntry::Done(func.clone(), height));
++        }
++        Some((func, height))
+     }
+ 
+     /// The number of input values of each sample.
+@@ -134,13 +214,13 @@
          self.0.num_outputs
      }
  
@@ -1418,7 +1537,7 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
          let repr = &self.0;
          let (num_inputs, num_outputs) = (self.num_inputs(), self.num_outputs());
  
-@@ -150,6 +161,16 @@
+@@ -150,6 +230,16 @@
              return None;
          }
  
@@ -1435,10 +1554,11 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
          let mut clamped = [0.0; MAX_COMPONENTS];
          let clamped = &mut clamped[..num_inputs];
  
-@@ -178,7 +199,40 @@
+@@ -178,10 +268,48 @@
          Some(())
      }
  
+-    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
 +    /// Evaluate the function for one or more samples.
 +    ///
 +    /// Thin `f32` wrapper around [`Self::eval_f64`].
@@ -1468,15 +1588,25 @@ diff -ruN a/src/function/mod.rs b/src/function/mod.rs
 +        Some(())
 +    }
 +
-     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
-+        self.stitching_bounds_f64().into_iter().map(|v| v as f32).collect()
++    pub(crate) fn stitching_bounds(&self, budget: &mut usize) -> Option<Vec<f32>> {
++        Some(
++            self.stitching_bounds_f64(budget)?
++                .into_iter()
++                .map(|v| v as f32)
++                .collect(),
++        )
 +    }
 +
-+    pub(crate) fn stitching_bounds_f64(&self) -> Vec<f64> {
++    pub(crate) fn stitching_bounds_f64(&self, budget: &mut usize) -> Option<Vec<f64>> {
          match &self.0.function_type {
-             FunctionType::Type3(t3) => t3.stitching_bounds(),
-             _ => vec![],
-@@ -236,6 +290,10 @@
+-            FunctionType::Type3(t3) => t3.stitching_bounds(),
+-            _ => vec![],
++            FunctionType::Type3(t3) => t3.stitching_bounds(budget),
++            _ => Some(vec![]),
+         }
+     }
+ }
+@@ -236,6 +364,10 @@
  /// Linearly interpolate the value `x`, assuming that it lies within the range `x_min` and `x_max`,
  /// to the range `y_min` and `y_max`.
  pub(crate) fn interpolate(x: f32, x_min: f32, x_max: f32, y_min: f32, y_max: f32) -> f32 {
@@ -1603,13 +1733,16 @@ diff -ruN a/src/function/type2.rs b/src/function/type2.rs
 diff -ruN a/src/function/type3.rs b/src/function/type3.rs
 --- a/src/function/type3.rs
 +++ b/src/function/type3.rs
-@@ -1,4 +1,4 @@
+@@ -1,25 +1,42 @@
 -use crate::function::{Function, Interval, interpolate, read_intervals};
-+use crate::function::{Function, Interval, interpolate_f64, read_intervals};
- use hayro_syntax::object::Array;
- use hayro_syntax::object::Dict;
- use hayro_syntax::object::Object;
-@@ -8,17 +8,17 @@
+-use hayro_syntax::object::Array;
+-use hayro_syntax::object::Dict;
+-use hayro_syntax::object::Object;
++use crate::function::{Function, FunctionMemo, Interval, interpolate_f64, read_intervals};
+ use hayro_syntax::object::dict::keys::{BOUNDS, ENCODE, FUNCTIONS};
++use hayro_syntax::object::{Array, Dict, MaybeRef, ObjectIdentifier};
+ 
+ /// A type 3 function (stitching function).
  #[derive(Debug)]
  pub(crate) struct Type3 {
      functions: Vec<Function>,
@@ -1619,18 +1752,43 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
  }
  
  impl Type3 {
-     /// Create a new type 3 function.
+-    /// Create a new type 3 function.
 -    pub(crate) fn new(dict: &Dict<'_>, domain: Interval) -> Option<Self> {
-+    pub(crate) fn new(dict: &Dict<'_>, domain: Interval, depth: usize) -> Option<Self> {
-         let functions = dict
-             .get::<Array<'_>>(FUNCTIONS)?
-             .iter::<Object<'_>>()
+-        let functions = dict
+-            .get::<Array<'_>>(FUNCTIONS)?
+-            .iter::<Object<'_>>()
 -            .map(|o| Function::new(&o))
-+            .map(|o| Function::new_with_depth(&o, depth))
-             .collect::<Option<Vec<_>>>()?;
+-            .collect::<Option<Vec<_>>>()?;
++    /// Create a new type 3 function, returning it along with the maximum child subtree height.
++    pub(crate) fn new(
++        dict: &Dict<'_>,
++        domain: Interval,
++        depth: usize,
++        memo: &mut FunctionMemo,
++    ) -> Option<(Self, usize)> {
++        let mut functions = Vec::new();
++        let mut max_child_height = 0usize;
++        let raw_functions = dict.get::<Array<'_>>(FUNCTIONS)?;
++        for item in raw_functions.raw_iter() {
++            let (func, height) = match item {
++                MaybeRef::Ref(obj_ref) => {
++                    let id: ObjectIdentifier = obj_ref.into();
++                    if let Some(hit) = Function::lookup_memo(id, depth, memo) {
++                        hit?
++                    } else {
++                        let resolved = raw_functions.resolve_ref(obj_ref)?;
++                        Function::new_with_memo(&resolved, Some(id), depth, memo)?
++                    }
++                }
++                MaybeRef::NotRef(obj) => Function::new_with_memo(&obj, None, depth, memo)?,
++            };
++            max_child_height = max_child_height.max(height);
++            functions.push(func);
++        }
  
          let num_outputs = functions.first().map(Function::num_outputs)?;
-@@ -32,7 +32,7 @@
+ 
+@@ -32,7 +49,7 @@
  
          let inner_bounds = dict
              .get::<Array<'_>>(BOUNDS)
@@ -1639,7 +1797,27 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
              .unwrap_or_default();
          let encode = read_intervals(dict, ENCODE)?;
  
-@@ -56,17 +56,17 @@
+@@ -44,11 +61,14 @@
+         bounds.extend(inner_bounds);
+         bounds.push(domain.max);
+ 
+-        Some(Self {
+-            functions,
+-            bounds,
+-            encode,
+-        })
++        Some((
++            Self {
++                functions,
++                bounds,
++                encode,
++            },
++            max_child_height,
++        ))
+     }
+ 
+     pub(crate) fn num_outputs(&self) -> usize {
+@@ -56,17 +76,17 @@
      }
  
      /// Evaluate the function with the given input.
@@ -1660,16 +1838,23 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
          let inner = &self.bounds[1..self.bounds.len() - 1];
  
          if inner.first() == Some(&self.bounds[0]) && x == self.bounds[0] {
-@@ -76,7 +76,7 @@
+@@ -76,8 +96,13 @@
          inner.partition_point(|bound| *bound <= x)
      }
  
 -    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
-+    pub(crate) fn stitching_bounds(&self) -> Vec<f64> {
-         let mut stitching_bounds = self.bounds[1..self.bounds.len() - 1].to_vec();
+-        let mut stitching_bounds = self.bounds[1..self.bounds.len() - 1].to_vec();
++    pub(crate) fn stitching_bounds(&self, budget: &mut usize) -> Option<Vec<f64>> {
++        let inner = &self.bounds[1..self.bounds.len() - 1];
++        // Charge 1 for visiting this Type 3 node plus each of its own inner bounds so a
++        // high-fanout DAG cannot blow up either output size or recursion work.
++        let cost = inner.len().checked_add(1)?;
++        *budget = budget.checked_sub(cost)?;
++        let mut stitching_bounds = inner.to_vec();
  
          for (index, function) in self.functions.iter().enumerate() {
-@@ -86,12 +86,12 @@
+             let (bounds_i_minus_1, bounds_i) = (self.bounds[index], self.bounds[index + 1]);
+@@ -86,12 +111,12 @@
                  max: encode_max,
              } = self.encode[index];
  
@@ -1680,12 +1865,12 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
  
 -            for child_bound in function.stitching_bounds() {
 -                let bound = interpolate(
-+            for child_bound in function.stitching_bounds_f64() {
++            for child_bound in function.stitching_bounds_f64(budget)? {
 +                let bound = interpolate_f64(
                      child_bound,
                      encode_min,
                      encode_max,
-@@ -106,8 +106,8 @@
+@@ -106,17 +131,17 @@
              }
          }
  
@@ -1694,8 +1879,19 @@ diff -ruN a/src/function/type3.rs b/src/function/type3.rs
 +        stitching_bounds.sort_by(f64::total_cmp);
 +        stitching_bounds.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON);
  
-         stitching_bounds
+-        stitching_bounds
++        Some(stitching_bounds)
      }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use hayro_syntax::object::FromBytes;
++    use hayro_syntax::object::{FromBytes, Object};
+ 
+     #[test]
+     fn simple() {
 diff -ruN a/src/function/type4/batch.rs b/src/function/type4/batch.rs
 --- a/src/function/type4/batch.rs
 +++ b/src/function/type4/batch.rs
@@ -3943,7 +4139,7 @@ diff -ruN a/src/function/type4.rs b/src/function/type4.rs
 diff -ruN a/src/gradient.rs b/src/gradient.rs
 --- a/src/gradient.rs
 +++ b/src/gradient.rs
-@@ -76,13 +76,23 @@
+@@ -76,13 +76,25 @@
              }
          }
  
@@ -3957,18 +4153,50 @@ diff -ruN a/src/gradient.rs b/src/gradient.rs
 +            tolerance
 +        };
 +
++        let breakpoints = self.normalized_stitching_bounds()?;
++
          Some(SvgGradient {
              kind: self.native_gradient_kind(),
              transform: pattern.base_transform.inverse(),
              stops: approximate_gradient_stops(
                  |t| self.sample_t(pattern, t),
-                 &self.normalized_stitching_bounds(),
+-                &self.normalized_stitching_bounds(),
 -                tolerance,
++                &breakpoints,
 +                effective_tolerance,
              ),
          })
      }
-@@ -242,6 +252,8 @@
+@@ -165,16 +177,16 @@
+         inner_extend_ok && outer_extend_ok
+     }
+ 
+-    fn normalized_stitching_bounds(&self) -> Vec<f32> {
++    fn normalized_stitching_bounds(&self) -> Option<Vec<f32>> {
+         let [t0, t1] = self.domain;
+         let dt = t1 - t0;
+         if dt.abs() <= f32::EPSILON {
+-            return vec![];
++            return Some(vec![]);
+         }
+ 
+         let mut bounds = self
+             .function
+-            .stitching_bounds()
++            .stitching_bounds()?
+             .into_iter()
+             .map(|bound| (bound - t0) / dt)
+             .filter(|bound| *bound > 0.0 && *bound < 1.0)
+@@ -184,7 +196,7 @@
+             bounds.reverse();
+         }
+ 
+-        bounds
++        Some(bounds)
+     }
+ }
+ 
+@@ -242,6 +254,8 @@
          });
  
          let end_color = sample(end_offset);
@@ -3977,7 +4205,7 @@ diff -ruN a/src/gradient.rs b/src/gradient.rs
  
          approximate_gradient_interval(
              &mut sample,
-@@ -251,6 +263,10 @@
+@@ -251,6 +265,10 @@
                  color: start_color,
              },
              GradientSample {
@@ -3988,7 +4216,7 @@ diff -ruN a/src/gradient.rs b/src/gradient.rs
                  offset: end_offset,
                  color: end_color,
              },
-@@ -272,26 +288,36 @@
+@@ -272,26 +290,36 @@
      sample: &mut impl FnMut(f32) -> [f32; 4],
      stops: &mut Vec<SvgGradientStop>,
      start: GradientSample,
@@ -4036,7 +4264,7 @@ diff -ruN a/src/gradient.rs b/src/gradient.rs
      {
          stops.push(SvgGradientStop {
              offset: end.offset,
-@@ -301,13 +327,8 @@
+@@ -301,13 +329,8 @@
          return;
      }
  
@@ -7462,10 +7690,11 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
 diff -ruN a/src/shading.rs b/src/shading.rs
 --- a/src/shading.rs
 +++ b/src/shading.rs
-@@ -59,6 +59,39 @@
+@@ -59,21 +59,55 @@
          }
      }
  
+-    pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
 +    pub(crate) fn eval_f64(&self, input: &[f64], output: &mut [f64]) -> Option<()> {
 +        match self {
 +            Self::Single(function) => function.eval_f64(input, output),
@@ -7499,10 +7728,29 @@ diff -ruN a/src/shading.rs b/src/shading.rs
 +        }
 +    }
 +
-     pub(crate) fn stitching_bounds(&self) -> Vec<f32> {
++    pub(crate) fn stitching_bounds(&self) -> Option<Vec<f32>> {
          let mut bounds = vec![];
++        let mut budget = crate::function::MAX_STITCHING_BOUNDS;
  
-@@ -83,7 +116,7 @@
+         match self {
+-            Self::Single(function) => bounds.extend(function.stitching_bounds()),
++            Self::Single(function) => bounds.extend(function.stitching_bounds(&mut budget)?),
+             Self::Multiple(functions) => {
+                 for function in functions {
+-                    bounds.extend(function.stitching_bounds());
++                    bounds.extend(function.stitching_bounds(&mut budget)?);
+                 }
+             }
+         }
+ 
+         bounds.sort_by(f32::total_cmp);
+         bounds.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
+-        bounds
++        Some(bounds)
+     }
+ }
+ 
+@@ -83,7 +117,7 @@
      /// A function-based shading.
      FunctionBased {
          /// The domain of the function.
@@ -7511,7 +7759,7 @@ diff -ruN a/src/shading.rs b/src/shading.rs
          /// A transform to apply to the shading.
          matrix: Affine,
          /// The function that should be used to evaluate the shading.
-@@ -115,6 +148,13 @@
+@@ -115,6 +149,13 @@
          /// An optional function used for calculating the sampled color values.
          function: Option<ShadingFunction>,
      },
@@ -7525,7 +7773,7 @@ diff -ruN a/src/shading.rs b/src/shading.rs
      /// A coons-patch-mesh shading.
      CoonsPatchMesh {
          /// The patches that make up the shading.
-@@ -159,7 +199,7 @@
+@@ -159,7 +200,7 @@
          let mut mesh_bounds = None;
          let shading_type = match shading_num {
              1 => {
@@ -7534,7 +7782,7 @@ diff -ruN a/src/shading.rs b/src/shading.rs
                  let matrix = dict
                      .get::<[f64; 6]>(MATRIX)
                      .map(Affine::new)
-@@ -231,31 +271,28 @@
+@@ -231,31 +272,28 @@
                  }
              }
              5 => {
@@ -7587,7 +7835,7 @@ diff -ruN a/src/shading.rs b/src/shading.rs
              }
              6 => {
                  let stream = stream?;
-@@ -659,6 +696,7 @@
+@@ -659,6 +697,7 @@
  }
  
  /// Common interpolation functions used across different shading types.
@@ -7595,7 +7843,7 @@ diff -ruN a/src/shading.rs b/src/shading.rs
  struct InterpolationHelpers {
      bp_coord: u8,
      bp_comp: u8,
-@@ -837,67 +875,269 @@
+@@ -837,67 +876,269 @@
      }
  }
  
@@ -8733,7 +8981,7 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
 diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 --- a/src/x_object/form.rs
 +++ b/src/x_object/form.rs
-@@ -1,29 +1,141 @@
+@@ -1,46 +1,289 @@
  use super::xobject_oc;
 +use crate::CacheKey;
 +use crate::cache::Cache;
@@ -8742,10 +8990,11 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 +use crate::util::hash128;
  use crate::{ClipPath, FillRule, interpret};
  use hayro_syntax::content::TypedIter;
+-use hayro_syntax::object::Dict;
+-use hayro_syntax::object::Stream;
 +use hayro_syntax::content::ops::TypedInstruction;
- use hayro_syntax::object::Dict;
- use hayro_syntax::object::Stream;
  use hayro_syntax::object::dict::keys::*;
++use hayro_syntax::object::{Dict, ObjectIdentifier, Stream};
  use hayro_syntax::page::Resources;
  use kurbo::{Affine, Rect, Shape};
 +use rustc_hash::FxHashMap;
@@ -8771,16 +9020,50 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 +const FORM_CONTENT_BYTES: usize = 32 << 20;
 +/// What a form kept costs besides its bytes: its entry and allocation.
 +const FORM_ENTRY_BYTES: usize = 128;
++/// Maximum cached resolved form headers and indirect `/BBox` arrays per document.
++const MAX_FORM_META_ENTRIES: usize = 4096;
 +
-+/// Patched: the decoded content of the document's forms, the least recently drawn dropped
-+/// past `FORM_CONTENT_BYTES`. A form is decoded at every placement otherwise: a page placing
-+/// one 3,125 times inflated the same stream each time, 18% of its drawing thread.
++/// Resolved fixed metadata of a Form XObject (excluding its borrowed `Dict` and `Resources`).
++#[derive(Clone, Copy)]
++struct FormMeta {
++    matrix: Affine,
++    bbox: [f32; 4],
++    is_transparency_group: bool,
++    isolated: bool,
++    knockout: bool,
++}
++
++/// Patched: the decoded content and resolved header metadata of the document's forms, the least
++/// recently drawn dropped past `FORM_CONTENT_BYTES` / `MAX_FORM_META_ENTRIES`. A form is decoded
++/// and its `/BBox` (including oversized or invalid indirect arrays) re-parsed at every placement
++/// otherwise.
 +#[derive(Default)]
 +struct FormContents {
 +    /// By stream: the bytes, the decode limit they were decoded within, and when last used.
 +    forms: FxHashMap<u128, (Arc<[u8]>, usize, u64)>,
++    /// By indirect form stream: resolved metadata, or `Err(limit)` when resolution failed under
++    /// a stream decode limit of `limit` (so a later, larger limit can retry an object stream).
++    meta: FxHashMap<u128, (Result<FormMeta, usize>, u64)>,
++    /// By indirect `/BBox` object identifier: resolved rectangle, or `Err(limit)` when invalid,
++    /// so distinct forms sharing one large indirect `/BBox` parse it once.
++    bboxes: FxHashMap<ObjectIdentifier, (Result<[f32; 4], usize>, u64)>,
 +    bytes: usize,
 +    clock: u64,
++}
++
++fn evict_lru<K: Copy + Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, (V, u64)>, max: usize) {
++    if map.len() <= max {
++        return;
++    }
++    let target = max / 4 * 3;
++    let mut by_use: Vec<(u64, K)> = map.iter().map(|(k, (_, used))| (*used, *k)).collect();
++    by_use.sort_unstable_by_key(|&(used, _)| used);
++    for (_, k) in by_use {
++        if map.len() <= target {
++            break;
++        }
++        map.remove(&k);
++    }
 +}
 +
 +impl FormContents {
@@ -8824,17 +9107,109 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 +    }
 +}
 +
-+/// The decoded content of `stream`, kept in `cache` for the document's other placements of it.
-+fn decoded_content<'a>(stream: &Stream<'a>, cache: &Cache) -> Option<FormContent<'a>> {
-+    // A key of the document's own: an indirect stream's object number.
-+    if stream.dict().obj_id().is_none() {
-+        return stream.decoded_data().ok().map(FormContent::Decoded);
-+    }
++fn form_store(cache: &Cache) -> Option<Arc<Mutex<FormContents>>> {
 +    const FORMS: u128 = 0x6861_7972_6f2d_666f_726d_2d63_6f6e_7465;
-+    let forms = cache.get_or_insert_with(FORMS, || Some(Arc::new(Mutex::new(FormContents::default()))))?;
-+    let key = stream.cache_key();
++    cache.get_or_insert_with(FORMS, || Some(Arc::new(Mutex::new(FormContents::default()))))
++}
++
++fn read_form_meta(dict: &Dict<'_>, store: Option<&Mutex<FormContents>>) -> Option<FormMeta> {
++    let bbox = if let (Some(store), Some(bbox_ref)) = (store, dict.get_ref(BBOX)) {
++        let id: ObjectIdentifier = bbox_ref.into();
++        let limit = hayro_syntax::max_decoded_len();
++        let cached = {
++            let mut locked = store.lock().unwrap();
++            locked.clock += 1;
++            let now = locked.clock;
++            locked.bboxes.get_mut(&id).and_then(|(val, used)| match *val {
++                Ok(v) => {
++                    *used = now;
++                    Some(Some(v))
++                }
++                Err(failed_limit) if failed_limit >= limit => {
++                    *used = now;
++                    Some(None)
++                }
++                Err(_) => None,
++            })
++        };
++        match cached {
++            Some(val) => val?,
++            None => {
++                let val = dict.get::<[f32; 4]>(BBOX);
++                let mut locked = store.lock().unwrap();
++                locked.clock += 1;
++                let now = locked.clock;
++                locked.bboxes.insert(id, (val.ok_or(limit), now));
++                evict_lru(&mut locked.bboxes, MAX_FORM_META_ENTRIES);
++                val?
++            }
++        }
++    } else {
++        dict.get::<[f32; 4]>(BBOX)?
++    };
++
++    let matrix = Affine::new(
++        dict.get::<[f64; 6]>(MATRIX)
++            .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
++    );
++    let group = dict.get::<Dict<'_>>(GROUP);
++    let is_transparency_group = group.is_some();
++    let flag = |key| {
++        group
++            .as_ref()
++            .and_then(|g| g.get::<bool>(key))
++            .unwrap_or(false)
++    };
++    let (isolated, knockout) = (flag(I), flag(K));
++
++    Some(FormMeta {
++        matrix,
++        bbox,
++        is_transparency_group,
++        isolated,
++        knockout,
++    })
++}
++
++/// The resolved metadata of `stream`, kept in `store` (including `None` for invalid `/BBox`) so
++/// repeated placements of the same form do not re-parse indirect `/BBox`, `/Matrix` or `/Group`.
++fn cached_meta(stream: &Stream<'_>, store: &Mutex<FormContents>, key: u128) -> Option<FormMeta> {
 +    let limit = hayro_syntax::max_decoded_len();
-+    if let Some(bytes) = forms.lock().unwrap().get(key, limit) {
++    {
++        let mut locked = store.lock().unwrap();
++        locked.clock += 1;
++        let now = locked.clock;
++        if let Some((meta, used)) = locked.meta.get_mut(&key) {
++            match *meta {
++                Ok(m) => {
++                    *used = now;
++                    return Some(m);
++                }
++                Err(failed_limit) if failed_limit >= limit => {
++                    *used = now;
++                    return None;
++                }
++                Err(_) => {}
++            }
++        }
++    }
++    let meta = read_form_meta(stream.dict(), Some(store));
++    let mut locked = store.lock().unwrap();
++    locked.clock += 1;
++    let now = locked.clock;
++    locked.meta.insert(key, (meta.ok_or(limit), now));
++    evict_lru(&mut locked.meta, MAX_FORM_META_ENTRIES);
++    meta
++}
++
++/// The decoded content of `stream`, kept in `store` for the document's other placements of it.
++fn decoded_content<'a>(
++    stream: &Stream<'a>,
++    store: &Mutex<FormContents>,
++    key: u128,
++) -> Option<FormContent<'a>> {
++    let limit = hayro_syntax::max_decoded_len();
++    if let Some(bytes) = store.lock().unwrap().get(key, limit) {
 +        return Some(FormContent::Shared(bytes));
 +    }
 +    match stream.decoded_data().ok()? {
@@ -8842,7 +9217,7 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 +        Cow::Borrowed(bytes) => Some(FormContent::Decoded(Cow::Borrowed(bytes))),
 +        Cow::Owned(bytes) => {
 +            let bytes: Arc<[u8]> = bytes.into();
-+            forms.lock().unwrap().insert(key, bytes.clone(), limit);
++            store.lock().unwrap().insert(key, bytes.clone(), limit);
 +            Some(FormContent::Shared(bytes))
 +        }
 +    }
@@ -8862,46 +9237,58 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
  
  impl<'a> FormXObject<'a> {
      pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
-+        Self::with_content(stream, FormContent::Decoded(stream.decoded_data().ok()?))
+-        let dict = stream.dict();
++        let meta = read_form_meta(stream.dict(), None)?;
++        let decoded = FormContent::Decoded(stream.decoded_data().ok()?);
++        Some(Self::from_parts(stream, meta, decoded))
 +    }
-+
-+    /// Patched: as `new`, the content decoded once for the document's placements of it.
-+    pub(crate) fn new_in(stream: &Stream<'a>, cache: &Cache) -> Option<Self> {
-+        Self::with_content(stream, decoded_content(stream, cache)?)
-+    }
-+
-+    fn with_content(stream: &Stream<'a>, decoded: FormContent<'a>) -> Option<Self> {
-         let dict = stream.dict();
  
 -        let decoded = stream.decoded_data().ok()?;
-         let resources = dict.get(RESOURCES).map(Resources::new);
+-        let resources = dict.get(RESOURCES).map(Resources::new);
++    /// Patched: as `new`, the header metadata and content resolved once for the document's
++    /// placements of it (and invalid `/BBox` rejected before decoding the stream).
++    pub(crate) fn new_in(stream: &Stream<'a>, cache: &Cache) -> Option<Self> {
++        let store = form_store(cache)?;
++        if stream.dict().obj_id().is_none() {
++            let meta = read_form_meta(stream.dict(), Some(&store))?;
++            let decoded = FormContent::Decoded(stream.decoded_data().ok()?);
++            return Some(Self::from_parts(stream, meta, decoded));
++        }
++        let key = stream.cache_key();
++        let meta = cached_meta(stream, &store, key)?;
++        let decoded = decoded_content(stream, &store, key)?;
++        Some(Self::from_parts(stream, meta, decoded))
++    }
  
-         let matrix = Affine::new(
-@@ -31,12 +143,22 @@
-                 .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
-         );
-         let bbox = dict.get::<[f32; 4]>(BBOX)?;
+-        let matrix = Affine::new(
+-            dict.get::<[f64; 6]>(MATRIX)
+-                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+-        );
+-        let bbox = dict.get::<[f32; 4]>(BBOX)?;
 -        let is_transparency_group = dict.get::<Dict<'_>>(GROUP).is_some();
-+        let group = dict.get::<Dict<'_>>(GROUP);
-+        let is_transparency_group = group.is_some();
-+        let flag = |key| {
-+            group
-+                .as_ref()
-+                .and_then(|g| g.get::<bool>(key))
-+                .unwrap_or(false)
-+        };
-+        let (isolated, knockout) = (flag(I), flag(K));
++    fn from_parts(stream: &Stream<'a>, meta: FormMeta, decoded: FormContent<'a>) -> Self {
++        let dict = stream.dict();
++        let resources = dict.get(RESOURCES).map(Resources::new);
  
-         Some(Self {
+-        Some(Self {
++        Self {
              decoded,
-             matrix,
-             is_transparency_group,
-+            isolated,
-+            knockout,
-             bbox,
+-            matrix,
+-            is_transparency_group,
+-            bbox,
++            matrix: meta.matrix,
++            is_transparency_group: meta.is_transparency_group,
++            isolated: meta.isolated,
++            knockout: meta.knockout,
++            bbox: meta.bbox,
              dict: dict.clone(),
              resources,
-@@ -57,15 +179,37 @@
+-        })
++        }
+     }
+ 
+     pub(crate) fn draw(
+@@ -57,15 +300,37 @@
              return;
          }
  
@@ -8943,7 +9330,7 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
          let iter = TypedIter::new(self.decoded.as_ref());
  
          context.path_mut().truncate(0);
-@@ -73,37 +217,51 @@
+@@ -73,37 +338,51 @@
          context.pre_concat_affine(self.matrix);
          context.push_root_transform();
  
@@ -9017,7 +9404,7 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
  
          if self.is_transparency_group {
              device.pop_transparency_group();
-@@ -111,11 +269,176 @@
+@@ -111,11 +390,176 @@
  
          context.pop_root_transform();
          context.restore_state(device);
@@ -9051,7 +9438,7 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 +            || ctx.compositing().transfer_function.is_some()
 +        {
 +            return None;
-         }
++        }
 +        let mut colors = Vec::new();
 +        for paint in [ctx.fill_paint(), ctx.stroke_paint()] {
 +            if paint.pattern.is_some() {
@@ -9061,7 +9448,7 @@ diff -ruN a/src/x_object/form.rs b/src/x_object/form.rs
 +                paint.color_space.device_kind()?,
 +                paint.color.iter().map(|c| c.to_bits()).collect::<Vec<_>>(),
 +            ));
-+        }
+         }
 +        let stroke = ctx.stroke_props();
 +        Some(hash128(&(
 +            self.form.dict.obj_id()?,

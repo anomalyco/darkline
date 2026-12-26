@@ -7,9 +7,8 @@ use crate::util::hash128;
 use crate::{ClipPath, FillRule, interpret};
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
-use hayro_syntax::object::Dict;
-use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
+use hayro_syntax::object::{Dict, ObjectIdentifier, Stream};
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, Rect, Shape};
 use rustc_hash::FxHashMap;
@@ -35,16 +34,50 @@ impl AsRef<[u8]> for FormContent<'_> {
 const FORM_CONTENT_BYTES: usize = 32 << 20;
 /// What a form kept costs besides its bytes: its entry and allocation.
 const FORM_ENTRY_BYTES: usize = 128;
+/// Maximum cached resolved form headers and indirect `/BBox` arrays per document.
+const MAX_FORM_META_ENTRIES: usize = 4096;
 
-/// Patched: the decoded content of the document's forms, the least recently drawn dropped
-/// past `FORM_CONTENT_BYTES`. A form is decoded at every placement otherwise: a page placing
-/// one 3,125 times inflated the same stream each time, 18% of its drawing thread.
+/// Resolved fixed metadata of a Form XObject (excluding its borrowed `Dict` and `Resources`).
+#[derive(Clone, Copy)]
+struct FormMeta {
+    matrix: Affine,
+    bbox: [f32; 4],
+    is_transparency_group: bool,
+    isolated: bool,
+    knockout: bool,
+}
+
+/// Patched: the decoded content and resolved header metadata of the document's forms, the least
+/// recently drawn dropped past `FORM_CONTENT_BYTES` / `MAX_FORM_META_ENTRIES`. A form is decoded
+/// and its `/BBox` (including oversized or invalid indirect arrays) re-parsed at every placement
+/// otherwise.
 #[derive(Default)]
 struct FormContents {
     /// By stream: the bytes, the decode limit they were decoded within, and when last used.
     forms: FxHashMap<u128, (Arc<[u8]>, usize, u64)>,
+    /// By indirect form stream: resolved metadata, or `Err(limit)` when resolution failed under
+    /// a stream decode limit of `limit` (so a later, larger limit can retry an object stream).
+    meta: FxHashMap<u128, (Result<FormMeta, usize>, u64)>,
+    /// By indirect `/BBox` object identifier: resolved rectangle, or `Err(limit)` when invalid,
+    /// so distinct forms sharing one large indirect `/BBox` parse it once.
+    bboxes: FxHashMap<ObjectIdentifier, (Result<[f32; 4], usize>, u64)>,
     bytes: usize,
     clock: u64,
+}
+
+fn evict_lru<K: Copy + Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, (V, u64)>, max: usize) {
+    if map.len() <= max {
+        return;
+    }
+    let target = max / 4 * 3;
+    let mut by_use: Vec<(u64, K)> = map.iter().map(|(k, (_, used))| (*used, *k)).collect();
+    by_use.sort_unstable_by_key(|&(used, _)| used);
+    for (_, k) in by_use {
+        if map.len() <= target {
+            break;
+        }
+        map.remove(&k);
+    }
 }
 
 impl FormContents {
@@ -88,17 +121,109 @@ impl FormContents {
     }
 }
 
-/// The decoded content of `stream`, kept in `cache` for the document's other placements of it.
-fn decoded_content<'a>(stream: &Stream<'a>, cache: &Cache) -> Option<FormContent<'a>> {
-    // A key of the document's own: an indirect stream's object number.
-    if stream.dict().obj_id().is_none() {
-        return stream.decoded_data().ok().map(FormContent::Decoded);
-    }
+fn form_store(cache: &Cache) -> Option<Arc<Mutex<FormContents>>> {
     const FORMS: u128 = 0x6861_7972_6f2d_666f_726d_2d63_6f6e_7465;
-    let forms = cache.get_or_insert_with(FORMS, || Some(Arc::new(Mutex::new(FormContents::default()))))?;
-    let key = stream.cache_key();
+    cache.get_or_insert_with(FORMS, || Some(Arc::new(Mutex::new(FormContents::default()))))
+}
+
+fn read_form_meta(dict: &Dict<'_>, store: Option<&Mutex<FormContents>>) -> Option<FormMeta> {
+    let bbox = if let (Some(store), Some(bbox_ref)) = (store, dict.get_ref(BBOX)) {
+        let id: ObjectIdentifier = bbox_ref.into();
+        let limit = hayro_syntax::max_decoded_len();
+        let cached = {
+            let mut locked = store.lock().unwrap();
+            locked.clock += 1;
+            let now = locked.clock;
+            locked.bboxes.get_mut(&id).and_then(|(val, used)| match *val {
+                Ok(v) => {
+                    *used = now;
+                    Some(Some(v))
+                }
+                Err(failed_limit) if failed_limit >= limit => {
+                    *used = now;
+                    Some(None)
+                }
+                Err(_) => None,
+            })
+        };
+        match cached {
+            Some(val) => val?,
+            None => {
+                let val = dict.get::<[f32; 4]>(BBOX);
+                let mut locked = store.lock().unwrap();
+                locked.clock += 1;
+                let now = locked.clock;
+                locked.bboxes.insert(id, (val.ok_or(limit), now));
+                evict_lru(&mut locked.bboxes, MAX_FORM_META_ENTRIES);
+                val?
+            }
+        }
+    } else {
+        dict.get::<[f32; 4]>(BBOX)?
+    };
+
+    let matrix = Affine::new(
+        dict.get::<[f64; 6]>(MATRIX)
+            .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+    );
+    let group = dict.get::<Dict<'_>>(GROUP);
+    let is_transparency_group = group.is_some();
+    let flag = |key| {
+        group
+            .as_ref()
+            .and_then(|g| g.get::<bool>(key))
+            .unwrap_or(false)
+    };
+    let (isolated, knockout) = (flag(I), flag(K));
+
+    Some(FormMeta {
+        matrix,
+        bbox,
+        is_transparency_group,
+        isolated,
+        knockout,
+    })
+}
+
+/// The resolved metadata of `stream`, kept in `store` (including `None` for invalid `/BBox`) so
+/// repeated placements of the same form do not re-parse indirect `/BBox`, `/Matrix` or `/Group`.
+fn cached_meta(stream: &Stream<'_>, store: &Mutex<FormContents>, key: u128) -> Option<FormMeta> {
     let limit = hayro_syntax::max_decoded_len();
-    if let Some(bytes) = forms.lock().unwrap().get(key, limit) {
+    {
+        let mut locked = store.lock().unwrap();
+        locked.clock += 1;
+        let now = locked.clock;
+        if let Some((meta, used)) = locked.meta.get_mut(&key) {
+            match *meta {
+                Ok(m) => {
+                    *used = now;
+                    return Some(m);
+                }
+                Err(failed_limit) if failed_limit >= limit => {
+                    *used = now;
+                    return None;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    let meta = read_form_meta(stream.dict(), Some(store));
+    let mut locked = store.lock().unwrap();
+    locked.clock += 1;
+    let now = locked.clock;
+    locked.meta.insert(key, (meta.ok_or(limit), now));
+    evict_lru(&mut locked.meta, MAX_FORM_META_ENTRIES);
+    meta
+}
+
+/// The decoded content of `stream`, kept in `store` for the document's other placements of it.
+fn decoded_content<'a>(
+    stream: &Stream<'a>,
+    store: &Mutex<FormContents>,
+    key: u128,
+) -> Option<FormContent<'a>> {
+    let limit = hayro_syntax::max_decoded_len();
+    if let Some(bytes) = store.lock().unwrap().get(key, limit) {
         return Some(FormContent::Shared(bytes));
     }
     match stream.decoded_data().ok()? {
@@ -106,7 +231,7 @@ fn decoded_content<'a>(stream: &Stream<'a>, cache: &Cache) -> Option<FormContent
         Cow::Borrowed(bytes) => Some(FormContent::Decoded(Cow::Borrowed(bytes))),
         Cow::Owned(bytes) => {
             let bytes: Arc<[u8]> = bytes.into();
-            forms.lock().unwrap().insert(key, bytes.clone(), limit);
+            store.lock().unwrap().insert(key, bytes.clone(), limit);
             Some(FormContent::Shared(bytes))
         }
     }
@@ -125,44 +250,40 @@ pub(crate) struct FormXObject<'a> {
 
 impl<'a> FormXObject<'a> {
     pub(crate) fn new(stream: &Stream<'a>) -> Option<Self> {
-        Self::with_content(stream, FormContent::Decoded(stream.decoded_data().ok()?))
+        let meta = read_form_meta(stream.dict(), None)?;
+        let decoded = FormContent::Decoded(stream.decoded_data().ok()?);
+        Some(Self::from_parts(stream, meta, decoded))
     }
 
-    /// Patched: as `new`, the content decoded once for the document's placements of it.
+    /// Patched: as `new`, the header metadata and content resolved once for the document's
+    /// placements of it (and invalid `/BBox` rejected before decoding the stream).
     pub(crate) fn new_in(stream: &Stream<'a>, cache: &Cache) -> Option<Self> {
-        Self::with_content(stream, decoded_content(stream, cache)?)
+        let store = form_store(cache)?;
+        if stream.dict().obj_id().is_none() {
+            let meta = read_form_meta(stream.dict(), Some(&store))?;
+            let decoded = FormContent::Decoded(stream.decoded_data().ok()?);
+            return Some(Self::from_parts(stream, meta, decoded));
+        }
+        let key = stream.cache_key();
+        let meta = cached_meta(stream, &store, key)?;
+        let decoded = decoded_content(stream, &store, key)?;
+        Some(Self::from_parts(stream, meta, decoded))
     }
 
-    fn with_content(stream: &Stream<'a>, decoded: FormContent<'a>) -> Option<Self> {
+    fn from_parts(stream: &Stream<'a>, meta: FormMeta, decoded: FormContent<'a>) -> Self {
         let dict = stream.dict();
-
         let resources = dict.get(RESOURCES).map(Resources::new);
 
-        let matrix = Affine::new(
-            dict.get::<[f64; 6]>(MATRIX)
-                .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
-        );
-        let bbox = dict.get::<[f32; 4]>(BBOX)?;
-        let group = dict.get::<Dict<'_>>(GROUP);
-        let is_transparency_group = group.is_some();
-        let flag = |key| {
-            group
-                .as_ref()
-                .and_then(|g| g.get::<bool>(key))
-                .unwrap_or(false)
-        };
-        let (isolated, knockout) = (flag(I), flag(K));
-
-        Some(Self {
+        Self {
             decoded,
-            matrix,
-            is_transparency_group,
-            isolated,
-            knockout,
-            bbox,
+            matrix: meta.matrix,
+            is_transparency_group: meta.is_transparency_group,
+            isolated: meta.isolated,
+            knockout: meta.knockout,
+            bbox: meta.bbox,
             dict: dict.clone(),
             resources,
-        })
+        }
     }
 
     pub(crate) fn draw(

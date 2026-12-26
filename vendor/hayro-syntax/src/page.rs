@@ -1128,24 +1128,38 @@ impl<'a> Page<'a> {
     }
 
     /// Return the intersection of crop box and media box.
+    ///
+    /// Patched: when the media box is degenerate or non-finite, fall back to US Letter (as for
+    /// a missing media box); when the crop box is degenerate, non-finite, or disjoint from the
+    /// media box, fall back to the media box (ISO 32000-1 §7.7.3.3, §14.11.2). Keeping
+    /// `media_box()` and `crop_box()` raw lets inspection callers still see the file's values,
+    /// while rendering, `base_dimensions()` and `initial_transform()` agree on a non-empty box.
     pub fn intersected_crop_box(&self) -> Rect {
-        self.crop_box().intersect(self.media_box())
+        let media = if is_valid_page_box(self.media_box) {
+            self.media_box
+        } else {
+            LETTER
+        };
+        if !is_valid_page_box(self.crop_box) {
+            return media;
+        }
+        let intersected = self.crop_box.intersect(media);
+        if is_valid_page_box(intersected) {
+            intersected
+        } else {
+            media
+        }
     }
 
-    /// Return the base dimensions of the page (same as `intersected_crop_box`, but with special
-    /// handling applied for zero-area pages: US Letter, as for a missing media box).
+    /// Return the base dimensions of the page (same as `intersected_crop_box`, clamped to at
+    /// least 1 pt per side; degenerate boxes fall back in `intersected_crop_box`).
     pub fn base_dimensions(&self) -> (f32, f32) {
         let crop_box = self.intersected_crop_box();
 
-        if (crop_box.width() as f32).is_nearly_zero() || (crop_box.height() as f32).is_nearly_zero()
-        {
-            (LETTER.width() as f32, LETTER.height() as f32)
-        } else {
-            (
-                crop_box.width().max(1.0) as f32,
-                crop_box.height().max(1.0) as f32,
-            )
-        }
+        (
+            crop_box.width().max(1.0) as f32,
+            crop_box.height().max(1.0) as f32,
+        )
     }
 
     /// Return the with and height of the page that should be assumed when rendering the page.
@@ -1230,6 +1244,21 @@ impl<'a> Page<'a> {
             * inversion_transform
             * Transform::translate((-crop_box.x0, -crop_box.y0))
     }
+}
+
+fn is_valid_page_box(r: Rect) -> bool {
+    let w = r.width() as f32;
+    let h = r.height() as f32;
+    r.x0.is_finite()
+        && r.y0.is_finite()
+        && r.x1.is_finite()
+        && r.y1.is_finite()
+        && w.is_finite()
+        && h.is_finite()
+        && w > 0.0
+        && h > 0.0
+        && !w.is_nearly_zero()
+        && !h.is_nearly_zero()
 }
 
 /// A structure keeping track of the resources of a page.
@@ -1411,7 +1440,27 @@ mod tests {
     fn zero_area_media_box_is_letter() {
         let pdf = Pdf::new(one_page("/MediaBox [0 0 0 0]")).unwrap();
         assert_eq!(pdf.pages()[0].render_dimensions(), (612.0, 792.0));
+        let ib = pdf.pages()[0].intersected_crop_box();
+        assert_eq!((ib.x0, ib.y0, ib.x1, ib.y1), (0.0, 0.0, 612.0, 792.0));
         let pdf = Pdf::new(one_page("/MediaBox [0 0 200 300]")).unwrap();
         assert_eq!(pdf.pages()[0].render_dimensions(), (200.0, 300.0));
+    }
+
+    #[test]
+    fn degenerate_or_disjoint_crop_box_falls_back_to_media_box() {
+        let pdf = Pdf::new(one_page("/MediaBox [0 0 800 600] /CropBox [0 0 0 0]")).unwrap();
+        assert_eq!(pdf.pages()[0].render_dimensions(), (800.0, 600.0));
+        let ib = pdf.pages()[0].intersected_crop_box();
+        assert_eq!((ib.x0, ib.y0, ib.x1, ib.y1), (0.0, 0.0, 800.0, 600.0));
+
+        let pdf = Pdf::new(one_page("/MediaBox [0 0 600 800] /CropBox [600 800 1000 1000]")).unwrap();
+        assert_eq!(pdf.pages()[0].render_dimensions(), (600.0, 800.0));
+        let ib = pdf.pages()[0].intersected_crop_box();
+        assert_eq!((ib.x0, ib.y0, ib.x1, ib.y1), (0.0, 0.0, 600.0, 800.0));
+
+        let pdf = Pdf::new(one_page("/MediaBox [0 0 600 800] /CropBox [10 20 110 220]")).unwrap();
+        assert_eq!(pdf.pages()[0].render_dimensions(), (100.0, 200.0));
+        let ib = pdf.pages()[0].intersected_crop_box();
+        assert_eq!((ib.x0, ib.y0, ib.x1, ib.y1), (10.0, 20.0, 110.0, 220.0));
     }
 }

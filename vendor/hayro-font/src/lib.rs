@@ -1579,4 +1579,37 @@ mod cid_tests {
         let font = FontCache::new().font(&dict, &fonts, &cmaps).unwrap();
         assert_ne!(font.map_code(600), crate::GlyphId::NOTDEF, "wide installed glyph #600 must remain covered");
     }
+
+    #[test]
+    fn identity_cid_type2_without_tounicode_prefers_wider_sfnt_fallback() {
+        // ISO 32000-1 §9.7.4.2: a non-embedded Adobe-Identity CIDFontType2 without /ToUnicode
+        // addresses glyphs by the named TrueType font's GIDs. A keyword-matched standard-14
+        // substitute (e.g. Helvetica for Arial) lacks glyphs past its Latin set, so a wider
+        // SFNT returned by the fallback resolver must be preferred.
+        let wide_chars: Vec<char> = (0x0100u32..0x0400).filter_map(char::from_u32).collect();
+        let wide: crate::FontData = Arc::new(cjk_substitute(&wide_chars));
+        let fonts: FontResolverFn = Arc::new(move |q| match q {
+            FontQuery::Standard(s) => s.try_get_font_data(),
+            FontQuery::Fallback(_) => Some((wide.clone(), 0)),
+        });
+        let cmaps: CMapResolverFn = Arc::new(|_| None);
+
+        let pdf = Pdf::new(type0_pdf("Arial", "CIDFontType2", "Identity-H", "Identity", 4, 400, None)).unwrap();
+        let dict: Dict<'_> = pdf.xref().get(ObjectIdentifier::new(1, 0)).unwrap();
+        let font = FontCache::new().font(&dict, &fonts, &cmaps).unwrap();
+        let gid = font.map_code(589);
+        assert_eq!(gid, crate::GlyphId::new(589));
+        let crate::FontGlyph::Outline(g) = font.glyph(gid, 589) else {
+            panic!("expected outline glyph");
+        };
+        assert!(!g.outline().is_empty(), "GID 589 must draw from the wider SFNT fallback");
+
+        // When the fallback resolver returns None, loading still succeeds on the standard font.
+        let std_only: FontResolverFn = Arc::new(|q| match q {
+            FontQuery::Standard(s) => s.try_get_font_data(),
+            FontQuery::Fallback(_) => None,
+        });
+        let font = FontCache::new().font(&dict, &std_only, &cmaps);
+        assert!(font.is_some());
+    }
 }

@@ -87,6 +87,10 @@ impl FontProgram {
         self.font().is_cid_keyed()
     }
 
+    pub(crate) fn num_glyphs(&self) -> u32 {
+        self.font().num_glyphs()
+    }
+
     pub(crate) fn glyph_by_name(&self, name: &str) -> Option<GlyphId> {
         self.font().glyph_by_name(name).map(GlyphId::from_skrifa)
     }

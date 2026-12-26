@@ -154,7 +154,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  
          let descendant_font = dict
              .get::<Array<'_>>(DESCENDANT_FONTS)?
-@@ -61,25 +131,42 @@
+@@ -61,25 +131,54 @@
              .clone()
              .filter(|cc| cc.family != CidFamily::AdobeIdentity)
              .or_else(|| read_cid_system_info(&descendant_font));
@@ -165,9 +165,10 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +        let to_unicode = read_to_unicode_lazy(dict, cmap_resolver);
  
 -        let (program, fallback, _is_standard_fallback) =
-+        let (program, fallback, is_standard_fallback) =
++        let (program, fallback, is_standard_fallback, standard_exact) =
              match load_program(&font_descriptor, loader) {
-                 Some(program) => (program, false, false),
+-                Some(program) => (program, false, false),
++                Some(program) => (program, false, false, false),
                  None => {
 -                    let (query, is_standard) =
 -                        if let Some((standard, _)) = select_standard_font(dict, &font_descriptor) {
@@ -179,18 +180,25 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +                    // `NotoSansCJKsc`): the standard 14 have no CJK glyphs. Build the query
 +                    // from `descendant_font` so its `/FontDescriptor` flags and weight are
 +                    // preserved, degrading to standard only if the resolver declines Fallback.
-+                    let standard = select_standard_font(dict, &font_descriptor).map(|(s, _)| s);
++                    let standard_match = select_standard_font(dict, &font_descriptor);
++                    let standard = standard_match.map(|(s, _)| s);
++                    let exact = standard_match.is_some_and(|(_, exact)| exact);
 +                    if !is_cjk_collection
 +                        && let Some(standard) = standard
 +                    {
-+                        (loader.programs.resolve(&FontQuery::Standard(standard))?, true, true)
++                        (
++                            loader.programs.resolve(&FontQuery::Standard(standard))?,
++                            true,
++                            true,
++                            exact,
++                        )
 +                    } else {
 +                        let query =
 +                            fallback_query(dict, &descendant_font, character_collection.clone());
 +                        if let Some(program) =
 +                            loader.programs.resolve(&FontQuery::Fallback(query.clone()))
 +                        {
-+                            (program, true, false)
++                            (program, true, false, false)
                          } else {
 -                            let mut query = FallbackFontQuery::new(dict);
 -                            query.character_collection = character_collection.clone();
@@ -200,7 +208,12 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 -
 -                    (loader.programs.resolve(&query)?, true, is_standard)
 +                            let standard = standard.unwrap_or_else(|| query.pick_standard_font());
-+                            (loader.programs.resolve(&FontQuery::Standard(standard))?, true, true)
++                            (
++                                loader.programs.resolve(&FontQuery::Standard(standard))?,
++                                true,
++                                true,
++                                exact,
++                            )
 +                        }
 +                    }
                  }
@@ -209,7 +222,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          let default_width = descendant_font.get::<f32>(DW).unwrap_or(1000.0);
          let dw2 = descendant_font
              .get::<[f32; 2]>(DW2)
-@@ -94,24 +181,69 @@
+@@ -94,24 +193,99 @@
              .get::<Array<'_>>(W2)
              .and_then(|a| read_widths2(&a))
              .unwrap_or_default();
@@ -235,6 +248,36 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +                    &query,
 +                    loader,
 +                )
++            }
++            None if fallback
++                && is_standard_fallback
++                && !is_cjk_collection
++                && !unicode_encoding
++                && descendant_font.get::<Name<'_>>(SUBTYPE).as_deref() == Some(CID_FONT_TYPE2)
++                && character_collection
++                    .as_ref()
++                    .is_none_or(|cc| cc.family == CidFamily::AdobeIdentity)
++                && (!standard_exact
++                    || widths
++                        .max_cid()
++                        .is_some_and(|max| max >= program.num_glyphs())) =>
++            {
++                // Patched: a non-embedded Adobe-Identity CIDFontType2 without /ToUnicode
++                // addresses glyphs by the original TrueType font's GIDs (ISO 32000-1 §9.7.4.2;
++                // only 0..258 map through the standard Macintosh glyph order). A keyword-matched
++                // standard-14 substitute carries only Latin glyphs in its own order, so glyphs
++                // past its count vanish. Ask the resolver for the named family and prefer a
++                // wider SFNT face when one is available.
++                let query = fallback_query(dict, &descendant_font, character_collection.clone());
++                match loader.programs.resolve(&FontQuery::Fallback(query)) {
++                    Some(other)
++                        if other.kind() == ProgramKind::Sfnt
++                            && other.num_glyphs() > program.num_glyphs() =>
++                    {
++                        other
++                    }
++                    _ => program,
++                }
 +            }
 +            _ => program,
 +        };
@@ -287,7 +330,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  
          let postscript_name = dict
              .get::<Name<'_>>(BASE_FONT)
-@@ -126,6 +258,7 @@
+@@ -126,6 +300,7 @@
              horizontal,
              encoding: cmap,
              to_unicode,
@@ -295,7 +338,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
              program,
              dw: default_width,
              dw2,
-@@ -136,10 +269,23 @@
+@@ -136,10 +311,23 @@
              font_flags,
              fallback,
              to_unicode_is_cid_indexed,
@@ -319,7 +362,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          let Some(cid) = self.code_to_cid(code) else {
              return GlyphId::NOTDEF;
          };
-@@ -159,6 +305,27 @@
+@@ -159,6 +347,27 @@
              return glyph;
          }
  
@@ -347,7 +390,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          // At this point, not much we can do anymore. Just hope that the
          // selected font has the right glyph order, and map via that.
  
-@@ -187,33 +354,136 @@
+@@ -187,33 +396,136 @@
      /// Map a character code (or CID) to a glyph ID
      /// by first getting its Unicode and then looking up the codepoint in the
      /// font's cmap.
@@ -406,7 +449,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +            .get_or_init(|| self.program.vertical_substitutes());
 +        if let Some(vertical) = substitutes.get(&glyph) {
 +            return Some(*vertical);
-         }
++        }
 +        Some(
 +            vertical_form(character)
 +                .and_then(|form| self.horizontal_glyph(form))
@@ -465,7 +508,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +    fn glyph_char(&self, glyph: GlyphId) -> Option<char> {
 +        if glyph == GlyphId::NOTDEF {
 +            return None;
-+        }
+         }
 +        let chars = self.glyph_chars.get_or_init(|| {
 +            let compatibility = |c: char| {
 +                matches!(c as u32, 0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F)
@@ -506,7 +549,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      fn code_to_cid(&self, code: u32) -> Option<u32> {
-@@ -230,18 +500,18 @@
+@@ -230,18 +542,18 @@
          self.program.clone()
      }
  
@@ -529,7 +572,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn font_data(&self) -> Option<crate::FontData> {
-@@ -294,15 +564,15 @@
+@@ -294,15 +606,15 @@
          let cid = self.code_to_cid(code).unwrap_or(0);
          if self.horizontal {
              Vec2::new(self.horizontal_width(cid) as f64, 0.0)
@@ -548,7 +591,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn is_horizontal(&self) -> bool {
-@@ -321,6 +591,13 @@
+@@ -321,6 +633,13 @@
              }
          }
  
@@ -562,7 +605,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          (0, 1)
      }
  
-@@ -329,20 +606,50 @@
+@@ -329,20 +648,50 @@
  
          if self.is_horizontal() {
              Vec2::default()
@@ -621,7 +664,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
              return to_unicode.lookup_bf_string(key);
          }
  
-@@ -411,6 +718,246 @@
+@@ -411,6 +760,246 @@
      }
  }
  
@@ -868,7 +911,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  fn load_program(descriptor: &Dict<'_>, loader: &FontLoader<'_>) -> Option<FontProgram> {
      // PDF has a distinction between CIDFontType0 and CIDFontType 2, with
      // specific requirements what font type can appear where. However, some
-@@ -425,52 +972,170 @@
+@@ -425,52 +1014,178 @@
      loader.programs.load(&stream)
  }
  
@@ -904,6 +947,14 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +        match self {
 +            Self::Map(map) => Box::new(map.keys().copied()),
 +            Self::Runs(runs) => Box::new(runs.runs.iter().flat_map(|(&first, &(last, _))| first..=last)),
++        }
++    }
++
++    /// Patched: the largest CID given a value, without expanding runs.
++    fn max_cid(&self) -> Option<u32> {
++        match self {
++            Self::Map(map) => map.keys().copied().max(),
++            Self::Runs(runs) => runs.runs.values().next_back().map(|&(last, _)| last),
 +        }
 +    }
 +}
@@ -1057,7 +1108,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  }
  
  fn read_cid_system_info(descendant_font: &Dict<'_>) -> Option<CharacterCollection> {
-@@ -506,3 +1171,84 @@
+@@ -506,3 +1221,84 @@
          _ => None,
      }
  }
@@ -1309,14 +1360,14 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  
          self.program.hinted_outline(self.id, ppem, cache)
      }
-@@ -347,9 +400,23 @@
+@@ -347,7 +400,21 @@
          GlyphIdentifier {
              program: self.program.clone(),
              glyph: (!self.hidden).then_some(self.id),
 +            turn: self.turn.map(|t| t.as_coeffs().map(f64::to_bits)),
-         }
-     }
- 
++        }
++    }
++
 +    /// Patched: cache key for this glyph's outline, matching [`GlyphIdentifier::cache_key`]
 +    /// without cloning the font program `Arc` or running SipHash on every glyph.
 +    #[inline]
@@ -1326,13 +1377,11 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +                self.program.content_hash(),
 +                (!self.hidden).then_some(self.id),
 +            );
-+        }
+         }
 +        self.identifier().cache_key()
-+    }
-+
+     }
+ 
      /// Returns the Unicode code point for this glyph, if available.
-     pub fn as_unicode(&self) -> Option<BfString> {
-         self.font.char_code_to_unicode(self.char_code)
 @@ -359,7 +426,7 @@
      ///
      /// Returns `None` for Type1 fonts.
@@ -1607,7 +1656,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  // When mapping to glyphs, some fonts might only have a glyph for the "normalized"
  // name.
  pub(crate) fn normalized_glyph_name(mut name: &str) -> &str {
-@@ -849,3 +1092,491 @@
+@@ -849,3 +1092,524 @@
          assert_eq!(map("u110000"), None);
      }
  }
@@ -2098,6 +2147,39 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +        let font = FontCache::new().font(&dict, &fonts, &cmaps).unwrap();
 +        assert_ne!(font.map_code(600), crate::GlyphId::NOTDEF, "wide installed glyph #600 must remain covered");
 +    }
++
++    #[test]
++    fn identity_cid_type2_without_tounicode_prefers_wider_sfnt_fallback() {
++        // ISO 32000-1 §9.7.4.2: a non-embedded Adobe-Identity CIDFontType2 without /ToUnicode
++        // addresses glyphs by the named TrueType font's GIDs. A keyword-matched standard-14
++        // substitute (e.g. Helvetica for Arial) lacks glyphs past its Latin set, so a wider
++        // SFNT returned by the fallback resolver must be preferred.
++        let wide_chars: Vec<char> = (0x0100u32..0x0400).filter_map(char::from_u32).collect();
++        let wide: crate::FontData = Arc::new(cjk_substitute(&wide_chars));
++        let fonts: FontResolverFn = Arc::new(move |q| match q {
++            FontQuery::Standard(s) => s.try_get_font_data(),
++            FontQuery::Fallback(_) => Some((wide.clone(), 0)),
++        });
++        let cmaps: CMapResolverFn = Arc::new(|_| None);
++
++        let pdf = Pdf::new(type0_pdf("Arial", "CIDFontType2", "Identity-H", "Identity", 4, 400, None)).unwrap();
++        let dict: Dict<'_> = pdf.xref().get(ObjectIdentifier::new(1, 0)).unwrap();
++        let font = FontCache::new().font(&dict, &fonts, &cmaps).unwrap();
++        let gid = font.map_code(589);
++        assert_eq!(gid, crate::GlyphId::new(589));
++        let crate::FontGlyph::Outline(g) = font.glyph(gid, 589) else {
++            panic!("expected outline glyph");
++        };
++        assert!(!g.outline().is_empty(), "GID 589 must draw from the wider SFNT fallback");
++
++        // When the fallback resolver returns None, loading still succeeds on the standard font.
++        let std_only: FontResolverFn = Arc::new(|q| match q {
++            FontQuery::Standard(s) => s.try_get_font_data(),
++            FontQuery::Fallback(_) => None,
++        });
++        let font = FontCache::new().font(&dict, &std_only, &cmaps);
++        assert!(font.is_some());
++    }
 +}
 diff -ruN a/src/outline.rs b/src/outline.rs
 --- a/src/outline.rs
@@ -2198,7 +2280,18 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
          let mut font = Font::new(data.clone(), index)?;
  
          // OpenType fonts embedded in PDFs sometimes only contain the tables needed for their
-@@ -123,6 +125,48 @@
+@@ -85,6 +87,10 @@
+         self.font().is_cid_keyed()
+     }
+ 
++    pub(crate) fn num_glyphs(&self) -> u32 {
++        self.font().num_glyphs()
++    }
++
+     pub(crate) fn glyph_by_name(&self, name: &str) -> Option<GlyphId> {
+         self.font().glyph_by_name(name).map(GlyphId::from_skrifa)
+     }
+@@ -123,6 +129,48 @@
              .map(GlyphId::from_skrifa)
      }
  
@@ -2247,7 +2340,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
      pub(crate) fn cmap_subtables(&self) -> Vec<CmapSubtable<'_>> {
          let charmap = self.font().charmap();
          charmap
-@@ -292,6 +336,279 @@
+@@ -292,6 +340,279 @@
      scaler: ScalerFont,
  }
  
@@ -2527,7 +2620,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
  fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
      let bytes = data.as_ref().as_ref();
      let record = *FontRef::from_index(bytes, index)
-@@ -322,6 +639,35 @@
+@@ -322,6 +643,35 @@
      }
  }
  
@@ -2563,7 +2656,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
  fn cff_glyph_name<'a>(cff: &CffFontRef<'a>, glyph: skrifa::GlyphId) -> Option<&'a str> {
      if cff.is_cid() {
          return None;
-@@ -331,8 +677,60 @@
+@@ -331,8 +681,60 @@
      std::str::from_utf8(cff.string(sid)?).ok()
  }
  

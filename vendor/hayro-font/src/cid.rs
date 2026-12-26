@@ -137,9 +137,9 @@ impl Type0Font {
 
         let to_unicode = read_to_unicode_lazy(dict, cmap_resolver);
 
-        let (program, fallback, is_standard_fallback) =
+        let (program, fallback, is_standard_fallback, standard_exact) =
             match load_program(&font_descriptor, loader) {
-                Some(program) => (program, false, false),
+                Some(program) => (program, false, false, false),
                 None => {
                     // Patched: a CID font of a CJK character collection (Adobe-GB1, CNS1,
                     // Japan1, Korea1) must ask the resolver for a collection fallback rather
@@ -148,21 +148,33 @@ impl Type0Font {
                     // `NotoSansCJKsc`): the standard 14 have no CJK glyphs. Build the query
                     // from `descendant_font` so its `/FontDescriptor` flags and weight are
                     // preserved, degrading to standard only if the resolver declines Fallback.
-                    let standard = select_standard_font(dict, &font_descriptor).map(|(s, _)| s);
+                    let standard_match = select_standard_font(dict, &font_descriptor);
+                    let standard = standard_match.map(|(s, _)| s);
+                    let exact = standard_match.is_some_and(|(_, exact)| exact);
                     if !is_cjk_collection
                         && let Some(standard) = standard
                     {
-                        (loader.programs.resolve(&FontQuery::Standard(standard))?, true, true)
+                        (
+                            loader.programs.resolve(&FontQuery::Standard(standard))?,
+                            true,
+                            true,
+                            exact,
+                        )
                     } else {
                         let query =
                             fallback_query(dict, &descendant_font, character_collection.clone());
                         if let Some(program) =
                             loader.programs.resolve(&FontQuery::Fallback(query.clone()))
                         {
-                            (program, true, false)
+                            (program, true, false, false)
                         } else {
                             let standard = standard.unwrap_or_else(|| query.pick_standard_font());
-                            (loader.programs.resolve(&FontQuery::Standard(standard))?, true, true)
+                            (
+                                loader.programs.resolve(&FontQuery::Standard(standard))?,
+                                true,
+                                true,
+                                exact,
+                            )
                         }
                     }
                 }
@@ -203,6 +215,36 @@ impl Type0Font {
                     &query,
                     loader,
                 )
+            }
+            None if fallback
+                && is_standard_fallback
+                && !is_cjk_collection
+                && !unicode_encoding
+                && descendant_font.get::<Name<'_>>(SUBTYPE).as_deref() == Some(CID_FONT_TYPE2)
+                && character_collection
+                    .as_ref()
+                    .is_none_or(|cc| cc.family == CidFamily::AdobeIdentity)
+                && (!standard_exact
+                    || widths
+                        .max_cid()
+                        .is_some_and(|max| max >= program.num_glyphs())) =>
+            {
+                // Patched: a non-embedded Adobe-Identity CIDFontType2 without /ToUnicode
+                // addresses glyphs by the original TrueType font's GIDs (ISO 32000-1 §9.7.4.2;
+                // only 0..258 map through the standard Macintosh glyph order). A keyword-matched
+                // standard-14 substitute carries only Latin glyphs in its own order, so glyphs
+                // past its count vanish. Ask the resolver for the named family and prefer a
+                // wider SFNT face when one is available.
+                let query = fallback_query(dict, &descendant_font, character_collection.clone());
+                match loader.programs.resolve(&FontQuery::Fallback(query)) {
+                    Some(other)
+                        if other.kind() == ProgramKind::Sfnt
+                            && other.num_glyphs() > program.num_glyphs() =>
+                    {
+                        other
+                    }
+                    _ => program,
+                }
             }
             _ => program,
         };
@@ -1002,6 +1044,14 @@ impl<T: Copy> CidValues<T> {
         match self {
             Self::Map(map) => Box::new(map.keys().copied()),
             Self::Runs(runs) => Box::new(runs.runs.iter().flat_map(|(&first, &(last, _))| first..=last)),
+        }
+    }
+
+    /// Patched: the largest CID given a value, without expanding runs.
+    fn max_cid(&self) -> Option<u32> {
+        match self {
+            Self::Map(map) => map.keys().copied().max(),
+            Self::Runs(runs) => runs.runs.values().next_back().map(|&(last, _)| last),
         }
     }
 }

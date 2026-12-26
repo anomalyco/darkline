@@ -79,7 +79,7 @@ panic = "abort"
 # too, an image's share of a render's drawing budget; at most eight filters a stream; a predictor's sizes checked (/Columns 0 divided by zero); the page tree
 # read lazily (10k pages: open 8.2 -> 0.8 ms); a broken xref rebuilt by a parallel scan; pages
 # detached from their decoded content (one search kept ~700 MB of the Arm manual's); overlays (an
-# edit shown without writing the file); repairs noted; Letter for a missing media box;
+# edit shown without writing the file); repairs noted; Letter for a missing or degenerate media box, and media box for a degenerate or disjoint crop box;
 # attachment-only encryption; an object read at an offset that points at white space before it
 # (Microsoft Print to PDF's all do), not taken for a broken xref; predictor row and output
 # allocations bounded by the decode limit; indirect-object resolution depth capped at 256;
@@ -96,7 +96,7 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # over 2^26 columns not drawn, a reduced cell's share in u64; notes (Text) and their pop-ups
 # left out on request (RenderContent::NO_ZOOM), for a viewer that draws them at one size; an
 # annotation left out of a drawing by its place in the page's list (what the editor draws
-# itself while it's moved); Type 3 function depth capped at 64; Type 0 sampled functions and
+# itself while it's moved); Type 3 function depth capped at 64 with indirect DAG memoization and bounded stitching-bound expansion; resolved form headers and indirect /BBox arrays cached (bounded LRU); Type 0 sampled functions and
 # packed/sub-byte image and mask grids bounded by the decode limit; a JPEG 2000 image's own
 # opacity channel under /SMaskInData 2 its soft mask, its colour unblended from its /Matte (it
 # was drawn opaque); a form's group flags (/I, /K) and a knockout pass for groups and images
@@ -124,7 +124,7 @@ hayro-interpret = { path = "vendor/hayro-interpret" }
 # the loca's length; a glyph's vertical origin and advance, for its box down a column; a non-embedded CJK CID font
 # routes through Fallback with its descendant's FontDescriptor rather than matching a Latin
 # standard-14 font by substring (Sans/Serif/Mono, #688), and an Identity CID font with CJK
-# ToUnicode upgrades to an inferred CJK collection when its substitute lacks those glyphs.
+# ToUnicode upgrades to an inferred CJK collection when its substitute lacks those glyphs; a non-embedded Adobe-Identity CIDFontType2 without ToUnicode prefers a wider SFNT fallback over a keyword-matched standard-14 font.
 hayro-font = { path = "vendor/hayro-font" }
 # hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771);
 # a token it can't read between sections skipped, not the end of the CMap (a stray `>` after
@@ -135,7 +135,7 @@ hayro-cmap = { path = "vendor/hayro-cmap" }
 # tiles asked for 400 MB and minutes).
 hayro-jpeg2000 = { path = "vendor/hayro-jpeg2000" }
 # hayro-jbig2: a symbol dictionary with more empty height classes than symbols refused (past its
-# data's end they repeated for 38 s); a refinement region refining the page on it; a pattern's
+# data's end they repeated for 38 s); consecutive zero-length exported-symbol runs capped at 16 as a robustness bound against non-advancing streams (ISO/IEC 14492 6.5.10); a refinement region refining the page on it; a pattern's
 # adaptive pixel one pattern width to the left past 127 (an i8 wrapped: the patterns wrong).
 hayro-jbig2 = { path = "vendor/hayro-jbig2" }
 # zune-jpeg (hayro-syntax's JPEG decoder): decoding at 1/2, 1/4 or 1/8 (libjpeg's scaled IDCT, a

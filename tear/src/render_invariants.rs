@@ -14,7 +14,7 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInf
 
 const HOST: &str = "render-invariants";
 const DEFAULT_BUG: &str = "stale-image-cache";
-const NAMED_BUGS: [&str; 8] = [
+const NAMED_BUGS: [&str; 9] = [
     "thread-nondeterminism",
     "bm-skip-compatible",
     "isolated-group-backdrop",
@@ -23,6 +23,7 @@ const NAMED_BUGS: [&str; 8] = [
     "f32-scale-truncation",
     "font-fallback-drift",
     "clip-leak",
+    "degenerate-box-blank",
 ];
 const MAX_STEPS: usize = 14;
 const THREADS: [i64; 5] = [0, 1, 2, 4, 8];
@@ -38,9 +39,10 @@ enum DocKind {
     Precision = 5,
     Fonts = 6,
     Cjk = 7,
+    Recovery = 8,
 }
 
-const DOCS: [DocKind; 8] = [DocKind::Multi, DocKind::Other, DocKind::Images, DocKind::Clip, DocKind::Trans, DocKind::Precision, DocKind::Fonts, DocKind::Cjk];
+const DOCS: [DocKind; 9] = [DocKind::Multi, DocKind::Other, DocKind::Images, DocKind::Clip, DocKind::Trans, DocKind::Precision, DocKind::Fonts, DocKind::Cjk, DocKind::Recovery];
 
 fn plant_code(plant: Option<&str>) -> u8 {
     match plant {
@@ -54,7 +56,8 @@ fn plant_code(plant: Option<&str>) -> u8 {
         Some("f32-scale-truncation") => 7,
         Some("font-fallback-drift") => 8,
         Some("clip-leak") => 9,
-        Some(_) => 10,
+        Some("degenerate-box-blank") => 10,
+        Some(_) => 11,
     }
 }
 
@@ -290,7 +293,64 @@ fn build_doc(kind: DocKind, plant: Option<&str>) -> Vec<u8> {
         DocKind::Precision => build_precision(),
         DocKind::Fonts => build_fonts(),
         DocKind::Cjk => build_cjk(),
+        DocKind::Recovery => build_recovery(plant),
     }
+}
+
+fn build_recovery(plant: Option<&str>) -> Vec<u8> {
+    let mut b = PdfBuilder::new();
+    let clip = if plant == Some("degenerate-box-blank") { "0 0 0 0 re W n " } else { "" };
+
+    // Page 0: zero-area /MediaBox falls back to US Letter (612x792).
+    let c0 = b.stream("", format!("{clip}1 0 0 rg 100 100 200 200 re f").as_bytes());
+    let p0 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Contents {c0} 0 R /Resources << >> >>"));
+
+    // Page 1: zero-area /CropBox falls back to /MediaBox (80x60).
+    let c1 = b.stream("", format!("{clip}0 1 0 rg 10 10 60 40 re f").as_bytes());
+    let p1 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 60] /CropBox [0 0 0 0] /Contents {c1} 0 R /Resources << >> >>"));
+
+    // Page 2: disjoint /CropBox falls back to /MediaBox (60x80).
+    let c2 = b.stream("", format!("{clip}0 0 1 rg 10 10 40 60 re f").as_bytes());
+    let p2 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 80] /CropBox [60 80 120 160] /Contents {c2} 0 R /Resources << >> >>"));
+
+    // Page 3: JBIG2 symbol dictionary with repeated zero-length export runs alongside a valid rect.
+    const BAD_JBIG2: &[u8] = &[
+        0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19,
+        0, 0, 0, 64, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 26,
+        0, 0, 3, 0xff, 0xfd, 0xff, 2, 0xfe, 0xfe, 0xfe,
+        0, 0, 0, 1, 0, 0, 0, 1,
+        0x94, 0xa8, 0xba, 0x7f, 0xff, 0x7f, 0xff, 0xac,
+    ];
+    let jb = b.stream("/Type /XObject /Subtype /Image /Width 64 /Height 64 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode", BAD_JBIG2);
+    let c3 = b.stream("", b"1 0 0 rg 8 8 24 24 re f q 16 0 0 16 40 40 cm /J Do Q");
+    let p3 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents {c3} 0 R /Resources << /XObject << /J {jb} 0 R >> >> >>"));
+
+    // Page 4: repeated Form XObject referencing an oversized indirect /BBox array.
+    let mut bbox = String::from("[0 0 1 1 ");
+    bbox.push_str(&"0 ".repeat(4000));
+    bbox.push_str("/X]");
+    let bbox_obj = b.add_str(bbox);
+    let form = b.stream(&format!("/Type /XObject /Subtype /Form /BBox {bbox_obj} 0 R /Resources << >>"), b"");
+    let mut body4 = b"0 0 1 rg 8 8 24 24 re f\n".to_vec();
+    body4.extend_from_slice(b"/F Do ".repeat(500).as_slice());
+    let c4 = b.stream("", &body4);
+    let p4 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents {c4} 0 R /Resources << /XObject << /F {form} 0 R >> >> >>"));
+
+    // Page 5: 4-level 16-way Type 3 stitching-function DAG (65,536 paths, 5 distinct objects).
+    let fanout = 16usize;
+    let bounds: String = (1..fanout).map(|i| format!("{:.4}", i as f64 / fanout as f64)).collect::<Vec<_>>().join(" ");
+    let encode = "0 1 ".repeat(fanout);
+    let mut next_fn = b.add_str("<< /FunctionType 2 /Domain [0 1] /C0 [0.25] /C1 [0.75] /N 1 >>".into());
+    for _ in 0..4 {
+        let refs = format!("{next_fn} 0 R ").repeat(fanout);
+        next_fn = b.add_str(format!("<< /FunctionType 3 /Domain [0 1] /Functions [{refs}] /Bounds [{bounds}] /Encode [{encode}] >>"));
+    }
+    let sh = b.add_str(format!("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 64 0] /Function {next_fn} 0 R /Extend [true true] >>"));
+    let c5 = b.stream("", b"/S sh");
+    let p5 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents {c5} 0 R /Resources << /Shading << /S {sh} 0 R >> >> >>"));
+
+    b.finish(&[p0, p1, p2, p3, p4, p5])
 }
 
 fn build_multi(plant: Option<&str>) -> Vec<u8> {
@@ -830,6 +890,12 @@ const TILED_CASES: &[(DocKind, u8, f64)] = &[
     (DocKind::Fonts, 5, 1.0),
     (DocKind::Cjk, 0, 1.0),
     (DocKind::Cjk, 1, 1.0),
+    (DocKind::Recovery, 0, 0.25),
+    (DocKind::Recovery, 1, 1.0),
+    (DocKind::Recovery, 2, 1.0),
+    (DocKind::Recovery, 3, 1.0),
+    (DocKind::Recovery, 4, 1.0),
+    (DocKind::Recovery, 5, 1.0),
 ];
 
 const PARALLEL_CASES: &[(DocKind, u8, f64)] = &[
@@ -1612,6 +1678,57 @@ impl Trial {
                     if px[0] < 250 || px[1] < 250 || px[2] < 250 {
                         return Err(Failure::assert("type4-shading-f64-precision", format!("{label} pixel {i}: {px:?}")));
                     }
+                }
+            }
+            (DocKind::Recovery, 0) if scale == 0.25 => {
+                if (bm.width, bm.height) != (153, 198) {
+                    return Err(Failure::assert("empty-mediabox-letter-size", format!("{label}: got {}x{}, want 153x198", bm.width, bm.height)));
+                }
+                if !night {
+                    let got = rgb_pdf(&bm.data, bm.width, bm.height, 50, 50)?;
+                    if !near(got, [255, 0, 0], 4) {
+                        return Err(Failure::assert("empty-mediabox-renders", format!("{label}: got {got:?}")));
+                    }
+                }
+            }
+            (DocKind::Recovery, 1) if scale == 1.0 => {
+                if (bm.width, bm.height) != (80, 60) {
+                    return Err(Failure::assert("empty-cropbox-mediabox-size", format!("{label}: got {}x{}, want 80x60", bm.width, bm.height)));
+                }
+                if !night {
+                    let got = rgb_pdf(&bm.data, bm.width, bm.height, 40, 30)?;
+                    if !near(got, [0, 255, 0], 4) {
+                        return Err(Failure::assert("empty-cropbox-renders", format!("{label}: got {got:?}")));
+                    }
+                }
+            }
+            (DocKind::Recovery, 2) if scale == 1.0 => {
+                if (bm.width, bm.height) != (60, 80) {
+                    return Err(Failure::assert("disjoint-cropbox-mediabox-size", format!("{label}: got {}x{}, want 60x80", bm.width, bm.height)));
+                }
+                if !night {
+                    let got = rgb_pdf(&bm.data, bm.width, bm.height, 30, 40)?;
+                    if !near(got, [0, 0, 255], 4) {
+                        return Err(Failure::assert("disjoint-cropbox-renders", format!("{label}: got {got:?}")));
+                    }
+                }
+            }
+            (DocKind::Recovery, 3) if !night && scale == 1.0 => {
+                let got = rgb_pdf(&bm.data, bm.width, bm.height, 20, 20)?;
+                if !near(got, [255, 0, 0], 4) {
+                    return Err(Failure::assert("jbig2-zero-run-sibling-rect", format!("{label}: got {got:?}")));
+                }
+            }
+            (DocKind::Recovery, 4) if !night && scale == 1.0 => {
+                let got = rgb_pdf(&bm.data, bm.width, bm.height, 20, 20)?;
+                if !near(got, [0, 0, 255], 4) {
+                    return Err(Failure::assert("oversized-indirect-bbox-sibling-rect", format!("{label}: got {got:?}")));
+                }
+            }
+            (DocKind::Recovery, 5) if !night && scale == 1.0 => {
+                let got = rgb_pdf(&bm.data, bm.width, bm.height, 32, 32)?;
+                if !(55..=200).contains(&got[0]) {
+                    return Err(Failure::assert("type3-dag-shading-range", format!("{label}: got {got:?}")));
                 }
             }
             _ => {}

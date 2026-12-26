@@ -1,8 +1,6 @@
-use crate::function::{Function, Interval, interpolate_f64, read_intervals};
-use hayro_syntax::object::Array;
-use hayro_syntax::object::Dict;
-use hayro_syntax::object::Object;
+use crate::function::{Function, FunctionMemo, Interval, interpolate_f64, read_intervals};
 use hayro_syntax::object::dict::keys::{BOUNDS, ENCODE, FUNCTIONS};
+use hayro_syntax::object::{Array, Dict, MaybeRef, ObjectIdentifier};
 
 /// A type 3 function (stitching function).
 #[derive(Debug)]
@@ -13,13 +11,32 @@ pub(crate) struct Type3 {
 }
 
 impl Type3 {
-    /// Create a new type 3 function.
-    pub(crate) fn new(dict: &Dict<'_>, domain: Interval, depth: usize) -> Option<Self> {
-        let functions = dict
-            .get::<Array<'_>>(FUNCTIONS)?
-            .iter::<Object<'_>>()
-            .map(|o| Function::new_with_depth(&o, depth))
-            .collect::<Option<Vec<_>>>()?;
+    /// Create a new type 3 function, returning it along with the maximum child subtree height.
+    pub(crate) fn new(
+        dict: &Dict<'_>,
+        domain: Interval,
+        depth: usize,
+        memo: &mut FunctionMemo,
+    ) -> Option<(Self, usize)> {
+        let mut functions = Vec::new();
+        let mut max_child_height = 0usize;
+        let raw_functions = dict.get::<Array<'_>>(FUNCTIONS)?;
+        for item in raw_functions.raw_iter() {
+            let (func, height) = match item {
+                MaybeRef::Ref(obj_ref) => {
+                    let id: ObjectIdentifier = obj_ref.into();
+                    if let Some(hit) = Function::lookup_memo(id, depth, memo) {
+                        hit?
+                    } else {
+                        let resolved = raw_functions.resolve_ref(obj_ref)?;
+                        Function::new_with_memo(&resolved, Some(id), depth, memo)?
+                    }
+                }
+                MaybeRef::NotRef(obj) => Function::new_with_memo(&obj, None, depth, memo)?,
+            };
+            max_child_height = max_child_height.max(height);
+            functions.push(func);
+        }
 
         let num_outputs = functions.first().map(Function::num_outputs)?;
 
@@ -44,11 +61,14 @@ impl Type3 {
         bounds.extend(inner_bounds);
         bounds.push(domain.max);
 
-        Some(Self {
-            functions,
-            bounds,
-            encode,
-        })
+        Some((
+            Self {
+                functions,
+                bounds,
+                encode,
+            },
+            max_child_height,
+        ))
     }
 
     pub(crate) fn num_outputs(&self) -> usize {
@@ -76,8 +96,13 @@ impl Type3 {
         inner.partition_point(|bound| *bound <= x)
     }
 
-    pub(crate) fn stitching_bounds(&self) -> Vec<f64> {
-        let mut stitching_bounds = self.bounds[1..self.bounds.len() - 1].to_vec();
+    pub(crate) fn stitching_bounds(&self, budget: &mut usize) -> Option<Vec<f64>> {
+        let inner = &self.bounds[1..self.bounds.len() - 1];
+        // Charge 1 for visiting this Type 3 node plus each of its own inner bounds so a
+        // high-fanout DAG cannot blow up either output size or recursion work.
+        let cost = inner.len().checked_add(1)?;
+        *budget = budget.checked_sub(cost)?;
+        let mut stitching_bounds = inner.to_vec();
 
         for (index, function) in self.functions.iter().enumerate() {
             let (bounds_i_minus_1, bounds_i) = (self.bounds[index], self.bounds[index + 1]);
@@ -90,7 +115,7 @@ impl Type3 {
                 continue;
             }
 
-            for child_bound in function.stitching_bounds_f64() {
+            for child_bound in function.stitching_bounds_f64(budget)? {
                 let bound = interpolate_f64(
                     child_bound,
                     encode_min,
@@ -109,14 +134,14 @@ impl Type3 {
         stitching_bounds.sort_by(f64::total_cmp);
         stitching_bounds.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON);
 
-        stitching_bounds
+        Some(stitching_bounds)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hayro_syntax::object::FromBytes;
+    use hayro_syntax::object::{FromBytes, Object};
 
     #[test]
     fn simple() {
