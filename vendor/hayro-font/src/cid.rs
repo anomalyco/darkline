@@ -5,7 +5,8 @@ use crate::generated::glyph_names;
 use crate::program::{FontProgram, ProgramKind};
 use crate::standard_font::select_standard_font;
 use crate::{
-    FallbackFontQuery, FontFlags, FontQuery, glyph_fit, mac_glyph_char, read_to_unicode,
+    FallbackFontQuery, FontFlags, FontQuery, LazyToUnicode, glyph_fit, mac_glyph_char,
+    read_to_unicode_lazy,
     strip_subset_prefix, to_unicode_lookup,
 };
 use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
@@ -78,7 +79,7 @@ pub(crate) struct Type0Font {
     dw2: (f32, f32),
     widths: CidValues<f32>,
     encoding: CMap,
-    to_unicode: Option<CMap>,
+    to_unicode: Option<LazyToUnicode>,
     lazy_ucs2: Option<LazyUcs2>,
     widths2: CidValues<[f32; 3]>,
     cid_to_gid_map: CidToGIdMap,
@@ -134,7 +135,7 @@ impl Type0Font {
             .as_ref()
             .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
 
-        let to_unicode = read_to_unicode(dict, cmap_resolver);
+        let to_unicode = read_to_unicode_lazy(dict, cmap_resolver);
 
         let (program, fallback, is_standard_fallback) =
             match load_program(&font_descriptor, loader) {
@@ -180,8 +181,8 @@ impl Type0Font {
             .get::<Array<'_>>(W2)
             .and_then(|a| read_widths2(&a))
             .unwrap_or_default();
-        let program = match &to_unicode {
-            Some(to_unicode) if fallback && !is_cjk_collection => {
+        let program = match to_unicode.as_ref().filter(|_| fallback && !is_cjk_collection).and_then(LazyToUnicode::get) {
+            Some(to_unicode) => {
                 // The codes it maps, and in an Identity encoding (whose codes are its CIDs)
                 // the ones /W gives widths: a `/ToUnicode /Identity-H` maps no range of its own.
                 let identity = cmap
@@ -219,12 +220,22 @@ impl Type0Font {
         // Patched: for an embedded font too, whose text is otherwise lost (an Adobe-Japan1
         // TrueType subset without a `cmap` table, Identity-V: pdf.js's vertical.pdf); a
         // substitute's glyphs are still the only ones found through it (`map_code`).
-        let lazy_ucs2 = if to_unicode.is_none()
+        // Keep a fallback UCS2 handle whenever the collection defines one and
+        // `/ToUnicode` is either absent or (for an embedded font, parsed lazily)
+        // could turn out to be unparseable.
+        let fallback_has_to_unicode = if fallback {
+            to_unicode.as_ref().and_then(LazyToUnicode::get).is_some()
+        } else {
+            to_unicode.is_some()
+        };
+        let lazy_ucs2 = if (!fallback || !fallback_has_to_unicode)
             && let Some(cc) = character_collection.as_ref()
             && let Some(ucs2_name) = cc.family.ucs2_cmap()
             && (cmap_resolver)(ucs2_name).is_some()
         {
-            to_unicode_is_cid_indexed = true;
+            if !fallback_has_to_unicode {
+                to_unicode_is_cid_indexed = true;
+            }
             Some(LazyUcs2 {
                 name: ucs2_name,
                 resolver: cmap_resolver.clone(),
@@ -303,6 +314,7 @@ impl Type0Font {
             let said = self
                 .to_unicode
                 .as_ref()
+                .and_then(LazyToUnicode::get)
                 .and_then(|to_unicode| to_unicode_lookup(to_unicode, code));
             if matches!(said, Some(BfString::Char(_))) {
                 return GlyphId::NOTDEF;
@@ -343,7 +355,7 @@ impl Type0Font {
     /// by first getting its Unicode and then looking up the codepoint in the
     /// font's cmap.
     fn to_unicode_map(&self) -> Option<&CMap> {
-        if let Some(map) = self.to_unicode.as_ref() {
+        if let Some(map) = self.to_unicode.as_ref().and_then(LazyToUnicode::get) {
             return Some(map);
         }
         self.lazy_ucs2.as_ref().and_then(LazyUcs2::get)
@@ -610,6 +622,7 @@ impl Type0Font {
             && let Some(found) = self
                 .to_unicode
                 .as_ref()
+                .and_then(LazyToUnicode::get)
                 .and_then(|to_unicode| to_unicode_lookup(to_unicode, code))
         {
             return Some(found);
@@ -630,14 +643,13 @@ impl Type0Font {
         if let Some(c) = self.code_to_cid(code).and_then(|cid| self.mac_glyph(cid)) {
             return Some(BfString::Char(c));
         }
-        if self.to_unicode_is_cid_indexed
-            && let Some(to_unicode) = self.to_unicode_map()
+        let use_ucs2 = self.to_unicode_is_cid_indexed
+            || (self.lazy_ucs2.is_some()
+                && self.to_unicode.as_ref().and_then(LazyToUnicode::get).is_none());
+        if use_ucs2
+            && let Some(to_unicode) = self.lazy_ucs2.as_ref().and_then(LazyUcs2::get)
         {
-            let key = if self.to_unicode_is_cid_indexed {
-                self.code_to_cid(code).unwrap_or(0)
-            } else {
-                code
-            };
+            let key = self.code_to_cid(code).unwrap_or(0);
             return to_unicode.lookup_bf_string(key);
         }
 

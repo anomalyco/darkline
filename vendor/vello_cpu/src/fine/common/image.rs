@@ -12,10 +12,21 @@ use vello_common::pixmap::Pixmap;
 use vello_common::simd::element_wise_splat;
 
 /// A painter for nearest-neighbor images with no skewing.
+///
+/// Patched: precomputes the four source row slices once per strip (since `y` is
+/// constant along an unskewed row) and provides a 1:1 `Extend::Pad` fast path
+/// (used by cached glyph bitmaps and grid-aligned reduced images) that
+/// transposes four columns at a time with `store_four_interleaved_u32x4`.
 #[derive(Debug)]
 pub(crate) struct PlainNNImagePainter<'a, S: Simd> {
-    data: ImagePainterData<'a, S>,
-    y_positions: f32x4<S>,
+    rows: [&'a [vello_common::color::PremulRgba8]; 4],
+    cur_x: f64,
+    x_advance: f64,
+    y_advance_x: f32,
+    x_extend: crate::peniko::Extend,
+    width: usize,
+    width_f32: f32,
+    width_inv: f32,
     simd: S,
 }
 
@@ -27,30 +38,62 @@ impl<'a, S: Simd> PlainNNImagePainter<'a, S> {
         start_x: f64,
         start_y: f64,
     ) -> Self {
-        let data = ImagePainterData::new(simd, image, pixmap, start_x, start_y);
+        let w = usize::from(pixmap.width());
+        let h = usize::from(pixmap.height());
+        let width_f32 = w as f32;
+        let height_f32 = h as f32;
+        let start_pos = image.transform * Point::new(start_x, start_y);
+        let x_extend = image.sampler.x_extend;
+        let y_extend = image.sampler.y_extend;
+        let width_inv = if matches!(x_extend, crate::peniko::Extend::Pad) {
+            0.0
+        } else {
+            1.0 / width_f32
+        };
+        let height_inv = if matches!(y_extend, crate::peniko::Extend::Pad) {
+            0.0
+        } else {
+            1.0 / height_f32
+        };
 
-        simd.vectorize(
+        let y_idx: [u32; 4] = simd.vectorize(
             #[inline(always)]
             || {
-                let y_positions = extend_mode(
+                let y_pos = extend_mode(
                     f32x4::splat_pos(
                         simd,
-                        data.cur_pos.y as f32,
-                        data.x_advances.1,
-                        data.y_advances.1,
+                        start_pos.y as f32,
+                        image.x_advance.y as f32,
+                        image.y_advance.y as f32,
                     ),
-                    image.sampler.y_extend,
-                    data.height,
-                    data.height_inv,
+                    y_extend,
+                    f32x4::splat(simd, height_f32),
+                    f32x4::splat(simd, height_inv),
                 );
-
-                Self {
-                    data,
-                    y_positions,
-                    simd,
-                }
+                let yi = y_pos.to_int::<u32x4<S>>();
+                [yi[0], yi[1], yi[2], yi[3]]
             },
-        )
+        );
+
+        let pixels = pixmap.data();
+        let max_y = h.saturating_sub(1);
+        let row = |yi: u32| {
+            let start = (yi as usize).min(max_y) * w;
+            &pixels[start..start + w]
+        };
+        let rows = [row(y_idx[0]), row(y_idx[1]), row(y_idx[2]), row(y_idx[3])];
+
+        Self {
+            rows,
+            cur_x: start_pos.x,
+            x_advance: image.x_advance.x,
+            y_advance_x: image.y_advance.x as f32,
+            x_extend,
+            width: w,
+            width_f32,
+            width_inv,
+            simd,
+        }
     }
 }
 
@@ -60,30 +103,190 @@ impl<S: Simd> Iterator for PlainNNImagePainter<'_, S> {
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let x_pos = extend_mode(
-            f32x4::splat_pos(
-                self.simd,
-                self.data.cur_pos.x as f32,
-                self.data.x_advances.0,
-                self.data.y_advances.0,
-            ),
-            self.data.image.sampler.x_extend,
-            self.data.width,
-            self.data.width_inv,
+            f32x4::splat_pos(self.simd, self.cur_x as f32, 0.0, self.y_advance_x),
+            self.x_extend,
+            f32x4::splat(self.simd, self.width_f32),
+            f32x4::splat(self.simd, self.width_inv),
         );
-
-        let samples = sample(self.simd, &self.data, x_pos, self.y_positions);
+        let xi = x_pos.to_int::<u32x4<S>>();
+        let [r0, r1, r2, r3] = self.rows;
+        let max_x = self.width - 1;
+        let samples = u32x4::from_slice(
+            self.simd,
+            &[
+                r0[(xi[0] as usize).min(max_x)].to_u32(),
+                r1[(xi[1] as usize).min(max_x)].to_u32(),
+                r2[(xi[2] as usize).min(max_x)].to_u32(),
+                r3[(xi[3] as usize).min(max_x)].to_u32(),
+            ],
+        )
+        .to_bytes();
 
         // Step in f64, as `NNImagePainter` does. An f32 running sum drifted (a hundredth
         // of a source pixel 1537 pixels along a row at 1.875 pixels a sample), so where a pixel's
         // centre is near a sample's edge a long row took the sample beside it and a shorter one
         // (a tile's, starting nearer) didn't: a one-pixel seam between a page and its tiles.
-        self.data.cur_pos.x += self.data.image.x_advance.x;
+        self.cur_x += self.x_advance;
 
         Some(samples)
     }
 }
 
-u8x16_painter!(PlainNNImagePainter<'_, S>);
+impl<S: Simd> crate::fine::Painter for PlainNNImagePainter<'_, S> {
+    fn paint_u8(mut self, buf: &mut [u8]) {
+        let simd = self.simd;
+        if matches!(self.x_extend, crate::peniko::Extend::Pad)
+            && self.y_advance_x == 0.0
+            && self.width > 0
+        {
+            let [r0, r1, r2, r3] = self.rows;
+            let w = self.width;
+            let max_x = (w - 1) as isize;
+            let x0 = self.cur_x;
+            // 1:1 translation fast path: require the fractional part to stay well
+            // clear of integer boundaries so `(x0 + i) as f32` has the exact same
+            // truncated integer as `x0.floor() + i` for every column in the strip.
+            if self.x_advance == 1.0
+                && x0.is_finite()
+                && (-1_000_000.0..=1_000_000.0).contains(&x0)
+                && (0.01..=0.99).contains(&(x0 - x0.floor()))
+            {
+                let start = x0.floor() as isize;
+                let cols = buf.len() / 16;
+                simd.vectorize(
+                    #[inline(always)]
+                    || {
+                        let mut i = 0usize;
+                        let mut x = start;
+                        // Leading clamped columns (x < 0).
+                        while i < cols && x < 0 {
+                            let v = u32x4::from_slice(
+                                simd,
+                                &[r0[0].to_u32(), r1[0].to_u32(), r2[0].to_u32(), r3[0].to_u32()],
+                            )
+                            .to_bytes();
+                            v.store_slice(&mut buf[i * 16..(i + 1) * 16]);
+                            i += 1;
+                            x += 1;
+                        }
+                        // In-bounds interior: 4 columns at a time (4x4 u32 transpose).
+                        if i < cols && (x as usize) < w {
+                            let mut ux = x as usize;
+                            let in_end = (cols - i).min(w - ux);
+                            let blocks = in_end / 4;
+                            for _ in 0..blocks {
+                                let load = |r: &[vello_common::color::PremulRgba8]| {
+                                    u32x4::from_slice(
+                                        simd,
+                                        &[
+                                            r[ux].to_u32(),
+                                            r[ux + 1].to_u32(),
+                                            r[ux + 2].to_u32(),
+                                            r[ux + 3].to_u32(),
+                                        ],
+                                    )
+                                };
+                                let mut tmp = [0u32; 16];
+                                simd.store_four_interleaved_u32x4(
+                                    [load(r0), load(r1), load(r2), load(r3)],
+                                    &mut tmp,
+                                );
+                                buf[i * 16..(i + 4) * 16]
+                                    .copy_from_slice(bytemuck::bytes_of(&tmp));
+                                i += 4;
+                                ux += 4;
+                            }
+                            let rem = in_end - blocks * 4;
+                            for _ in 0..rem {
+                                let v = u32x4::from_slice(
+                                    simd,
+                                    &[
+                                        r0[ux].to_u32(),
+                                        r1[ux].to_u32(),
+                                        r2[ux].to_u32(),
+                                        r3[ux].to_u32(),
+                                    ],
+                                )
+                                .to_bytes();
+                                v.store_slice(&mut buf[i * 16..(i + 1) * 16]);
+                                i += 1;
+                                ux += 1;
+                            }
+                            x = ux as isize;
+                        }
+                        // Trailing clamped columns (x >= w).
+                        if i < cols {
+                            let last = max_x as usize;
+                            let _ = x;
+                            let v = u32x4::from_slice(
+                                simd,
+                                &[
+                                    r0[last].to_u32(),
+                                    r1[last].to_u32(),
+                                    r2[last].to_u32(),
+                                    r3[last].to_u32(),
+                                ],
+                            )
+                            .to_bytes();
+                            while i < cols {
+                                v.store_slice(&mut buf[i * 16..(i + 1) * 16]);
+                                i += 1;
+                            }
+                        }
+                    },
+                );
+                return;
+            }
+
+            // General unskewed `Pad` fast path: scalar x (same f64 step and f32
+            // clamp as `Iterator::next`), reusing the four precomputed row slices.
+            let max_f = self.width_f32 - 1.0;
+            let mut cur_x = self.cur_x;
+            let adv = self.x_advance;
+            simd.vectorize(
+                #[inline(always)]
+                || {
+                    for chunk in buf.chunks_exact_mut(16) {
+                        let xf = (cur_x as f32).min(max_f).max(0.0);
+                        let xi = xf as usize;
+                        let v = u32x4::from_slice(
+                            simd,
+                            &[r0[xi].to_u32(), r1[xi].to_u32(), r2[xi].to_u32(), r3[xi].to_u32()],
+                        )
+                        .to_bytes();
+                        v.store_slice(chunk);
+                        cur_x += adv;
+                    }
+                },
+            );
+            return;
+        }
+
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                for chunk in buf.chunks_exact_mut(16) {
+                    let next = self.next().unwrap();
+                    next.store_slice(chunk);
+                }
+            },
+        );
+    }
+
+    fn paint_f32(mut self, buf: &mut [f32]) {
+        use crate::fine::NumericVec;
+        self.simd.vectorize(
+            #[inline(always)]
+            || {
+                for chunk in buf.chunks_exact_mut(16) {
+                    let next = self.next().unwrap();
+                    let converted = f32x16::<S>::from_u8(next.simd, next);
+                    converted.store_slice(chunk);
+                }
+            },
+        );
+    }
+}
 
 /// A painter for nearest-neighbor images with arbitrary transforms.
 #[derive(Debug)]

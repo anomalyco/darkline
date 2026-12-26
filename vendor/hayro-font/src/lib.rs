@@ -404,6 +404,19 @@ impl OutlineGlyph {
         }
     }
 
+    /// Patched: cache key for this glyph's outline, matching [`GlyphIdentifier::cache_key`]
+    /// without cloning the font program `Arc` or running SipHash on every glyph.
+    #[inline]
+    pub fn cache_key(&self) -> u128 {
+        if self.turn.is_none() {
+            return fast_glyph_cache_key(
+                self.program.content_hash(),
+                (!self.hidden).then_some(self.id),
+            );
+        }
+        self.identifier().cache_key()
+    }
+
     /// Returns the Unicode code point for this glyph, if available.
     pub fn as_unicode(&self) -> Option<BfString> {
         self.font.char_code_to_unicode(self.char_code)
@@ -468,9 +481,28 @@ pub struct GlyphIdentifier {
     turn: Option<[u64; 6]>,
 }
 
+#[inline(always)]
+fn fast_glyph_cache_key(program_hash: u128, glyph: Option<GlyphId>) -> u128 {
+    let tag: u64 = match glyph {
+        Some(id) => u64::from(id.to_u32()) | (1u64 << 32),
+        None => 0,
+    };
+    let lo = (program_hash as u64) ^ tag.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let hi = ((program_hash >> 64) as u64) ^ tag.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let m0 = u128::from(lo ^ 0xa076_1d64_78bd_642f).wrapping_mul(u128::from(hi ^ 0xe703_7ed1_a0b4_28db));
+    let m1 = u128::from(hi ^ 0x8ebc_6af0_9c88_c6e3).wrapping_mul(u128::from(lo ^ 0x5899_65cc_7537_4cc3));
+    let out_lo = (m0 as u64) ^ ((m0 >> 64) as u64);
+    let out_hi = (m1 as u64) ^ ((m1 >> 64) as u64);
+    (u128::from(out_hi) << 64) | u128::from(out_lo)
+}
+
 impl GlyphIdentifier {
     /// Return the cache key of the glyph.
+    #[inline]
     pub fn cache_key(&self) -> u128 {
+        if self.turn.is_none() {
+            return fast_glyph_cache_key(self.program.content_hash(), self.glyph);
+        }
         hash128(self)
     }
 }
@@ -908,6 +940,59 @@ pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
                 .then(|| name.get(1..).and_then(convert))
         })
         .flatten()
+}
+
+/// Patched: a `/ToUnicode` CMap whose PostScript parsing is deferred until the
+/// first lookup (text extraction or fallback CID font mapping). Rendering an
+/// embedded font never consults `/ToUnicode`.
+#[derive(Clone)]
+pub(crate) struct LazyToUnicode(Arc<LazyToUnicodeInner>);
+
+struct LazyToUnicodeInner {
+    data: std::sync::Mutex<Option<Vec<u8>>>,
+    resolver: CMapResolverFn,
+    parsed: std::sync::OnceLock<Option<CMap>>,
+}
+
+impl Debug for LazyToUnicode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyToUnicode")
+            .field("parsed", &self.0.parsed.get().is_some())
+            .finish()
+    }
+}
+
+impl LazyToUnicode {
+    pub(crate) fn get(&self) -> Option<&CMap> {
+        self.0
+            .parsed
+            .get_or_init(|| {
+                let data = self.0.data.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+                let resolver = self.0.resolver.clone();
+                CMap::parse(&data, move |name| (resolver)(name))
+            })
+            .as_ref()
+    }
+}
+
+pub(crate) fn read_to_unicode_lazy(
+    dict: &Dict<'_>,
+    cmap_resolver: &CMapResolverFn,
+) -> Option<LazyToUnicode> {
+    let data = dict
+        .get::<Stream<'_>>(TO_UNICODE)
+        .and_then(|s| s.decoded_data().ok())
+        .map(Cow::into_owned)
+        .or_else(|| {
+            dict.get::<Name<'_>>(TO_UNICODE)
+                .and_then(|name| (cmap_resolver)(CMapName::from_bytes(name.as_ref())))
+                .map(|d| d.to_vec())
+        })?;
+    Some(LazyToUnicode(Arc::new(LazyToUnicodeInner {
+        data: std::sync::Mutex::new(Some(data)),
+        resolver: cmap_resolver.clone(),
+        parsed: std::sync::OnceLock::new(),
+    })))
 }
 
 pub(crate) fn read_to_unicode(dict: &Dict<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {

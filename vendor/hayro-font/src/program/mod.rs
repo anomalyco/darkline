@@ -2,7 +2,6 @@ use crate::FontData;
 use crate::GlyphId;
 use crate::{HintingCache, UNITS_PER_EM};
 use kurbo::{Affine, BezPath};
-use siphasher::sip128::{Hasher128, SipHasher13};
 use skrifa::font::Kind;
 use skrifa::raw::model::attribute::Style;
 use skrifa::raw::model::charmap::Encoding;
@@ -678,8 +677,60 @@ fn cff_glyph_name<'a>(cff: &CffFontRef<'a>, glyph: skrifa::GlyphId) -> Option<&'
     std::str::from_utf8(cff.string(sid)?).ok()
 }
 
+#[inline(always)]
+fn wymix(a: u64, b: u64) -> u64 {
+    let r = u128::from(a).wrapping_mul(u128::from(b));
+    (r as u64) ^ ((r >> 64) as u64)
+}
+
+/// Patched: fast 128-bit content hash for in-process font/glyph cache keys.
+/// SipHasher13 over a multi-megabyte embedded CJK font took ~6 ms on open;
+/// four independent 64x64->128 multiply-mix lanes hash all bytes in ~0.1 ms.
+/// Not collision-resistant against crafted input: any cache shared across
+/// documents must also scope entries by document id.
 pub(crate) fn content_hash(data: &[u8], index: u32) -> u128 {
-    let mut state = SipHasher13::new();
-    (data, index).hash(&mut state);
-    state.finish128().as_u128()
+    const S0: u64 = 0xa076_1d64_78bd_642f;
+    const S1: u64 = 0xe703_7ed1_a0b4_28db;
+    const S2: u64 = 0x8ebc_6af0_9c88_c6e3;
+    const S3: u64 = 0x5899_65cc_7537_4cc3;
+    const S4: u64 = 0x1d8e_4e27_c47d_124f;
+    const S5: u64 = 0xeb44_accb_455d_165b;
+
+    let len = data.len() as u64;
+    let mut h0 = S0 ^ len ^ u64::from(index).wrapping_mul(S4);
+    let mut h1 = S1 ^ len.rotate_left(17) ^ u64::from(index).wrapping_mul(S5);
+    let mut h2 = S2 ^ len.rotate_left(31);
+    let mut h3 = S3 ^ len.rotate_left(47);
+
+    let (blocks, rem) = data.as_chunks::<64>();
+    for b in blocks {
+        let (w, _) = b.as_chunks::<8>();
+        h0 = wymix(u64::from_le_bytes(w[0]) ^ S0, u64::from_le_bytes(w[1]) ^ h0) ^ h0.rotate_left(29);
+        h1 = wymix(u64::from_le_bytes(w[2]) ^ S1, u64::from_le_bytes(w[3]) ^ h1) ^ h1.rotate_left(29);
+        h2 = wymix(u64::from_le_bytes(w[4]) ^ S2, u64::from_le_bytes(w[5]) ^ h2) ^ h2.rotate_left(29);
+        h3 = wymix(u64::from_le_bytes(w[6]) ^ S3, u64::from_le_bytes(w[7]) ^ h3) ^ h3.rotate_left(29);
+    }
+
+    let (words, tail) = rem.as_chunks::<8>();
+    for (i, w) in words.iter().enumerate() {
+        let v = u64::from_le_bytes(*w);
+        if i & 1 == 0 {
+            h0 = wymix(v ^ S4, h0 ^ S1);
+        } else {
+            h1 = wymix(v ^ S5, h1 ^ S2);
+        }
+    }
+    if !tail.is_empty() {
+        let mut buf = [0u8; 8];
+        buf[..tail.len()].copy_from_slice(tail);
+        let v = u64::from_le_bytes(buf);
+        h2 = wymix(v ^ S0, h2 ^ (tail.len() as u64));
+        h3 = wymix(v ^ S3, h3 ^ S4);
+    }
+
+    let lo = wymix(h0 ^ h2 ^ S0, h1 ^ h3 ^ S1 ^ len);
+    let hi = wymix(h0 ^ h3 ^ S2, h1 ^ h2 ^ S3 ^ u64::from(index));
+    let lo = wymix(lo ^ S4, hi ^ S5);
+    let hi = wymix(hi ^ S0, lo ^ S2);
+    (u128::from(hi) << 64) | u128::from(lo)
 }

@@ -485,10 +485,33 @@ mod fill {
 
     use crate::fine::Splat4thExt;
     use crate::fine::lowp::blend;
-    use crate::fine::lowp::compose::ComposeExt;
-    use crate::peniko::{BlendMode, Mix};
+    use crate::fine::lowp::compose::compose_inner;
+    use crate::peniko::{BlendMode, Compose, Mix};
     use vello_common::fearless_simd::*;
     use vello_common::util::{narrow, normalized_mul_u8};
+
+    #[inline(always)]
+    pub(super) fn is_zero_u8x32<S: Simd>(v: u8x32<S>) -> bool {
+        let mut b = [0u8; 32];
+        v.store_slice(&mut b);
+        let w: [u64; 4] = bytemuck::cast(b);
+        (w[0] | w[1] | w[2] | w[3]) == 0
+    }
+
+    #[inline(always)]
+    pub(super) fn zero_src_preserves_bg(compose: Compose) -> bool {
+        matches!(
+            compose,
+            Compose::SrcOver
+                | Compose::DestOver
+                | Compose::Dest
+                | Compose::DestOut
+                | Compose::SrcAtop
+                | Compose::Xor
+                | Compose::Plus
+                | Compose::PlusLighter
+        )
+    }
 
     /// Applies blend mode compositing to a buffer without per-pixel masks.
     pub(super) fn blend<S: Simd, T: Iterator<Item = u8x32<S>>>(
@@ -501,14 +524,24 @@ mod fill {
             #[inline(always)]
             || {
                 let default_mix = matches!(blend_mode.mix, Mix::Normal);
+                let skip_zero = zero_src_preserves_bg(blend_mode.compose);
                 for (next_dest, next_src) in dest.chunks_exact_mut(32).zip(src) {
+                    if is_zero_u8x32(next_src) {
+                        // Every Porter-Duff mode outside `zero_src_preserves_bg`
+                        // (Clear, Copy, SrcIn, DestIn, SrcOut, DestAtop) yields 0
+                        // when the premultiplied source is 0.
+                        if !skip_zero {
+                            next_dest.fill(0);
+                        }
+                        continue;
+                    }
                     let bg_v = u8x32::from_slice(simd, next_dest);
                     let src_v = if default_mix {
                         next_src
                     } else {
-                        blend::mix(next_src, bg_v, blend_mode)
+                        blend::mix_inner(next_src, bg_v, blend_mode)
                     };
-                    let res = blend_mode.compose(simd, src_v, bg_v, None);
+                    let res = compose_inner(blend_mode, simd, src_v, bg_v, None);
                     res.store_slice(next_dest);
                 }
             },
@@ -551,6 +584,9 @@ mod fill {
             #[inline(always)]
             || {
                 for (next_dest, next_src) in dest.chunks_exact_mut(32).zip(src) {
+                    if is_zero_u8x32(next_src) {
+                        continue;
+                    }
                     let one_minus_alpha = 255 - next_src.splat_4th();
                     let bg_v = u8x32::from_slice(simd, next_dest);
                     let res = alpha_composite_inner(simd, bg_v, next_src, one_minus_alpha);
@@ -582,7 +618,6 @@ mod alpha_fill {
     //! (e.g., from anti-aliasing or clip masks) that modulates the source alpha.
 
     use crate::fine::Splat4thExt;
-    use crate::fine::lowp::compose::ComposeExt;
     use crate::fine::lowp::{blend, extract_masks};
     use crate::peniko::{BlendMode, Mix};
     use vello_common::fearless_simd::*;
@@ -600,18 +635,26 @@ mod alpha_fill {
             #[inline(always)]
             || {
                 let default_mix = matches!(blend_mode.mix, Mix::Normal);
+                let skip_zero = super::fill::zero_src_preserves_bg(blend_mode.compose);
 
                 for ((next_bg, next_mask), next_src) in
                     dest.chunks_exact_mut(32).zip(alphas).zip(src)
                 {
+                    if u64::from_ne_bytes(next_mask) == 0 {
+                        continue;
+                    }
+                    let src_zero = super::fill::is_zero_u8x32(next_src);
+                    if src_zero && skip_zero {
+                        continue;
+                    }
                     let bg_v = u8x32::from_slice(simd, next_bg);
-                    let src_c = if default_mix {
+                    let src_c = if default_mix || src_zero {
                         next_src
                     } else {
-                        blend::mix(next_src, bg_v, blend_mode)
+                        blend::mix_inner(next_src, bg_v, blend_mode)
                     };
                     let masks = extract_masks(simd, &next_mask);
-                    let res = blend_mode.compose(simd, src_c, bg_v, Some(masks));
+                    let res = super::compose::compose_inner(blend_mode, simd, src_c, bg_v, Some(masks));
 
                     res.store_slice(next_bg);
                 }

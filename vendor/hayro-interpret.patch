@@ -367,6 +367,26 @@ diff -ruN a/src/color/mod.rs b/src/color/mod.rs
              ColorSpaceType::DeviceCmyk(device_cmyk) if c.len() == 4 => {
                  let input = [
                      f32_to_u8(c[0]),
+@@ -597,6 +647,19 @@
+         self.color_space.to_rgba(&self.components, self.opacity)
+     }
+ 
++    /// Patched: whether `self.to_rgba().components()[3] == 1.0`, without running
++    /// ICC/Separation/DeviceN/function color conversion in the common opaque case.
++    #[inline]
++    pub(crate) fn is_opaque(&self) -> bool {
++        if self.opacity >= 1.0 && !self.color_space.is_none() {
++            return true;
++        }
++        match self.color_space.0.as_ref() {
++            ColorSpaceType::DeviceGray(_) | ColorSpaceType::DeviceRgb(_) => false,
++            _ => self.to_rgba().components()[3] == 1.0,
++        }
++    }
++
+     /// Create a color from RGBA.
+     #[inline]
+     pub fn from_rgba(rgba: AlphaColor) -> Self {
 diff -ruN a/src/color/separation.rs b/src/color/separation.rs
 --- a/src/color/separation.rs
 +++ b/src/color/separation.rs
@@ -5581,7 +5601,7 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
 +        && props.soft_mask.is_none()
 +        && matches!(
 +            &props.paint,
-+            Paint::Color(color) if color.to_rgba().components()[3] == 1.0
++            Paint::Color(color) if color.is_opaque()
 +        )
 +}
 +
@@ -8140,6 +8160,66 @@ diff -ruN a/src/x_object/decode/image.rs b/src/x_object/decode/image.rs
  
          for pixel in components.chunks_exact(num_components) {
              let mut value = 0;
+@@ -288,26 +387,50 @@
+ }
+ 
+ fn unpremultiply(image: &mut ImageData, alpha: &[u8], matte_rgb: &[u8]) {
++    // Patched: skip opaque (a == 255) pixels where `m + (c - m) * 1.0 == c`,
++    // and look up `255.0 / a as f32` from a table (bit-identical to dividing).
++    const INV_ALPHA: [f32; 256] = {
++        let mut t = [0.0f32; 256];
++        let mut i = 1;
++        while i < 256 {
++            t[i] = 255.0 / i as f32;
++            i += 1;
++        }
++        t
++    };
+     match image {
+         ImageData::Rgb(rgb) => {
+-            for (pixel, &a) in rgb.data.as_chunks_mut::<3>().0.iter_mut().zip(alpha.iter()) {
+-                if a == 0 {
+-                    continue;
++            if let &[m0, m1, m2, ..] = matte_rgb {
++                let (m0, m1, m2) = (m0 as f32, m1 as f32, m2 as f32);
++                for (pixel, &a) in rgb.data.as_chunks_mut::<3>().0.iter_mut().zip(alpha.iter()) {
++                    if a == 0 || a == 255 {
++                        continue;
++                    }
++                    let inv_alpha = INV_ALPHA[a as usize];
++                    pixel[0] = (m0 + (pixel[0] as f32 - m0) * inv_alpha) as u8;
++                    pixel[1] = (m1 + (pixel[1] as f32 - m1) * inv_alpha) as u8;
++                    pixel[2] = (m2 + (pixel[2] as f32 - m2) * inv_alpha) as u8;
+                 }
+-                let inv_alpha = 255.0 / a as f32;
+-                for (c, &m) in pixel.iter_mut().zip(matte_rgb.iter()) {
+-                    let m = m as f32;
+-                    *c = (m + (*c as f32 - m) * inv_alpha) as u8;
++            } else {
++                for (pixel, &a) in rgb.data.as_chunks_mut::<3>().0.iter_mut().zip(alpha.iter()) {
++                    if a == 0 || a == 255 {
++                        continue;
++                    }
++                    let inv_alpha = INV_ALPHA[a as usize];
++                    for (c, &m) in pixel.iter_mut().zip(matte_rgb.iter()) {
++                        let m = m as f32;
++                        *c = (m + (*c as f32 - m) * inv_alpha) as u8;
++                    }
+                 }
+             }
+         }
+         ImageData::Luma(luma) => {
+             let m = matte_rgb[0] as f32;
+             for (c, &a) in luma.data.iter_mut().zip(alpha.iter()) {
+-                if a == 0 {
++                if a == 0 || a == 255 {
+                     continue;
+                 }
+-                let inv_alpha = 255.0 / a as f32;
++                let inv_alpha = INV_ALPHA[a as usize];
+                 *c = (m + (*c as f32 - m) * inv_alpha) as u8;
+             }
+         }
 diff -ruN a/src/x_object/decode/mask.rs b/src/x_object/decode/mask.rs
 --- a/src/x_object/decode/mask.rs
 +++ b/src/x_object/decode/mask.rs
@@ -8574,7 +8654,58 @@ diff -ruN a/src/x_object/decode/mod.rs b/src/x_object/decode/mod.rs
                  num_components,
                  bits_per_component,
                  |value, index| {
-@@ -330,15 +399,21 @@
+@@ -213,19 +282,37 @@
+ 
+             Some(buf)
+         }
+-        16 => Some(
+-            data.as_chunks::<2>()
+-                .0
+-                .iter()
+-                .enumerate()
+-                .map(|(index, value)| {
+-                    decode_component(
+-                        u16::from_be_bytes([value[0], value[1]]) as u32,
+-                        index % num_components,
+-                    )
+-                })
+-                .collect::<Option<Vec<_>>>()?,
+-        ),
++        16 => {
++            let samples = data.as_chunks::<2>().0;
++            if samples.is_empty() {
++                return Some(Vec::new());
++            }
++            let needed = num_components.min(samples.len());
++            if decode.len() < needed || (indexed_hival.is_none() && ranges.len() < needed) {
++                return None;
++            }
++            // Patched: 65535 = 255 * 257, so `(v + 128) / 257` matches
++            // `(v as f32 / 65535.0 * 255.0 + 0.5) as u8` for all 65,536 u16 values.
++            let is_unit_identity = indexed_hival.is_none()
++                && (0..needed)
++                    .all(|c| decode[c] == (0.0, 1.0) && ranges[c] == (0.0, 1.0));
++            if is_unit_identity {
++                let mut buf = Vec::with_capacity(samples.len());
++                for &v in samples {
++                    let s = u32::from(u16::from_be_bytes(v));
++                    buf.push(((s + 128) / 257) as u8);
++                }
++                Some(buf)
++            } else {
++                let mut buf = Vec::with_capacity(samples.len());
++                for pixel in samples.chunks(num_components) {
++                    for (c, &v) in pixel.iter().enumerate() {
++                        buf.push(decode_component(u32::from(u16::from_be_bytes(v)), c)?);
++                    }
++                }
++                Some(buf)
++            }
++        }
+         _ => None,
+     }
+ }
+@@ -330,15 +417,21 @@
      num_components: usize,
      bits_per_component: u8,
  ) -> Option<Vec<u16>> {

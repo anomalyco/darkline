@@ -36,17 +36,18 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 diff -ruN a/src/cid.rs b/src/cid.rs
 --- a/src/cid.rs
 +++ b/src/cid.rs
-@@ -5,7 +5,8 @@
+@@ -5,7 +5,9 @@
  use crate::program::{FontProgram, ProgramKind};
  use crate::standard_font::select_standard_font;
  use crate::{
 -    FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_factor, strip_subset_prefix,
-+    FallbackFontQuery, FontFlags, FontQuery, glyph_fit, mac_glyph_char, read_to_unicode,
++    FallbackFontQuery, FontFlags, FontQuery, LazyToUnicode, glyph_fit, mac_glyph_char,
++    read_to_unicode_lazy,
 +    strip_subset_prefix, to_unicode_lookup,
  };
  use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
  use hayro_syntax::object;
-@@ -14,9 +15,60 @@
+@@ -14,9 +16,60 @@
  use hayro_syntax::object::Stream;
  use hayro_syntax::object::dict::keys::*;
  use hayro_syntax::object::{Array, Object};
@@ -108,21 +109,22 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  
  #[derive(Debug)]
  pub(crate) struct Type0Font {
-@@ -24,10 +76,11 @@
+@@ -24,10 +77,11 @@
      horizontal: bool,
      dw: f32,
      dw2: (f32, f32),
 -    widths: FxHashMap<u32, f32>,
 +    widths: CidValues<f32>,
      encoding: CMap,
-     to_unicode: Option<CMap>,
+-    to_unicode: Option<CMap>,
 -    widths2: FxHashMap<u32, [f32; 3]>,
++    to_unicode: Option<LazyToUnicode>,
 +    lazy_ucs2: Option<LazyUcs2>,
 +    widths2: CidValues<[f32; 3]>,
      cid_to_gid_map: CidToGIdMap,
      /// PostScript name from the PDF.
      postscript_name: Option<String>,
-@@ -38,6 +91,19 @@
+@@ -38,6 +92,19 @@
      /// Whether the `to_unicode` map is a UCS2 `CMap` (CID-indexed) rather than
      /// a `ToUnicode` `CMap` (code-indexed).
      to_unicode_is_cid_indexed: bool,
@@ -142,7 +144,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  }
  
  impl Type0Font {
-@@ -46,6 +112,9 @@
+@@ -46,6 +113,9 @@
          let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
  
          let horizontal = cmap.metadata().writing_mode != Some(WritingMode::Vertical);
@@ -152,7 +154,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  
          let descendant_font = dict
              .get::<Array<'_>>(DESCENDANT_FONTS)?
-@@ -61,25 +130,42 @@
+@@ -61,25 +131,42 @@
              .clone()
              .filter(|cc| cc.family != CidFamily::AdobeIdentity)
              .or_else(|| read_cid_system_info(&descendant_font));
@@ -160,7 +162,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +            .as_ref()
 +            .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
 +
-+        let to_unicode = read_to_unicode(dict, cmap_resolver);
++        let to_unicode = read_to_unicode_lazy(dict, cmap_resolver);
  
 -        let (program, fallback, _is_standard_fallback) =
 +        let (program, fallback, is_standard_fallback) =
@@ -207,12 +209,12 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          let default_width = descendant_font.get::<f32>(DW).unwrap_or(1000.0);
          let dw2 = descendant_font
              .get::<[f32; 2]>(DW2)
-@@ -94,24 +180,59 @@
+@@ -94,24 +181,69 @@
              .get::<Array<'_>>(W2)
              .and_then(|a| read_widths2(&a))
              .unwrap_or_default();
-+        let program = match &to_unicode {
-+            Some(to_unicode) if fallback && !is_cjk_collection => {
++        let program = match to_unicode.as_ref().filter(|_| fallback && !is_cjk_collection).and_then(LazyToUnicode::get) {
++            Some(to_unicode) => {
 +                // The codes it maps, and in an Identity encoding (whose codes are its CIDs)
 +                // the ones /W gives widths: a `/ToUnicode /Identity-H` maps no range of its own.
 +                let identity = cmap
@@ -253,7 +255,15 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +        // Patched: for an embedded font too, whose text is otherwise lost (an Adobe-Japan1
 +        // TrueType subset without a `cmap` table, Identity-V: pdf.js's vertical.pdf); a
 +        // substitute's glyphs are still the only ones found through it (`map_code`).
-+        let lazy_ucs2 = if to_unicode.is_none()
++        // Keep a fallback UCS2 handle whenever the collection defines one and
++        // `/ToUnicode` is either absent or (for an embedded font, parsed lazily)
++        // could turn out to be unparseable.
++        let fallback_has_to_unicode = if fallback {
++            to_unicode.as_ref().and_then(LazyToUnicode::get).is_some()
++        } else {
++            to_unicode.is_some()
++        };
++        let lazy_ucs2 = if (!fallback || !fallback_has_to_unicode)
              && let Some(cc) = character_collection.as_ref()
              && let Some(ucs2_name) = cc.family.ucs2_cmap()
 -            && let Some(data) = (cmap_resolver)(ucs2_name)
@@ -262,10 +272,10 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 -            let resolver = cmap_resolver.clone();
 -            if let Some(ucs2_cmap) = CMap::parse(data, move |n| (resolver)(n)) {
 -                to_unicode = Some(ucs2_cmap);
--                to_unicode_is_cid_indexed = true;
--            }
++            if !fallback_has_to_unicode {
+                 to_unicode_is_cid_indexed = true;
+             }
 -        }
-+            to_unicode_is_cid_indexed = true;
 +            Some(LazyUcs2 {
 +                name: ucs2_name,
 +                resolver: cmap_resolver.clone(),
@@ -277,7 +287,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  
          let postscript_name = dict
              .get::<Name<'_>>(BASE_FONT)
-@@ -126,6 +247,7 @@
+@@ -126,6 +258,7 @@
              horizontal,
              encoding: cmap,
              to_unicode,
@@ -285,7 +295,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
              program,
              dw: default_width,
              dw2,
-@@ -136,10 +258,23 @@
+@@ -136,10 +269,23 @@
              font_flags,
              fallback,
              to_unicode_is_cid_indexed,
@@ -309,7 +319,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          let Some(cid) = self.code_to_cid(code) else {
              return GlyphId::NOTDEF;
          };
-@@ -159,6 +294,26 @@
+@@ -159,6 +305,27 @@
              return glyph;
          }
  
@@ -322,6 +332,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +            let said = self
 +                .to_unicode
 +                .as_ref()
++                .and_then(LazyToUnicode::get)
 +                .and_then(|to_unicode| to_unicode_lookup(to_unicode, code));
 +            if matches!(said, Some(BfString::Char(_))) {
 +                return GlyphId::NOTDEF;
@@ -336,12 +347,12 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          // At this point, not much we can do anymore. Just hope that the
          // selected font has the right glyph order, and map via that.
  
-@@ -187,33 +342,136 @@
+@@ -187,33 +354,136 @@
      /// Map a character code (or CID) to a glyph ID
      /// by first getting its Unicode and then looking up the codepoint in the
      /// font's cmap.
 +    fn to_unicode_map(&self) -> Option<&CMap> {
-+        if let Some(map) = self.to_unicode.as_ref() {
++        if let Some(map) = self.to_unicode.as_ref().and_then(LazyToUnicode::get) {
 +            return Some(map);
 +        }
 +        self.lazy_ucs2.as_ref().and_then(LazyUcs2::get)
@@ -495,7 +506,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      fn code_to_cid(&self, code: u32) -> Option<u32> {
-@@ -230,18 +488,18 @@
+@@ -230,18 +500,18 @@
          self.program.clone()
      }
  
@@ -518,7 +529,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn font_data(&self) -> Option<crate::FontData> {
-@@ -294,15 +552,15 @@
+@@ -294,15 +564,15 @@
          let cid = self.code_to_cid(code).unwrap_or(0);
          if self.horizontal {
              Vec2::new(self.horizontal_width(cid) as f64, 0.0)
@@ -537,7 +548,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn is_horizontal(&self) -> bool {
-@@ -321,6 +579,13 @@
+@@ -321,6 +591,13 @@
              }
          }
  
@@ -551,7 +562,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          (0, 1)
      }
  
-@@ -329,15 +594,45 @@
+@@ -329,20 +606,50 @@
  
          if self.is_horizontal() {
              Vec2::default()
@@ -566,6 +577,11 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  
      pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
 -        if let Some(to_unicode) = &self.to_unicode {
+-            let key = if self.to_unicode_is_cid_indexed {
+-                self.code_to_cid(code).unwrap_or(0)
+-            } else {
+-                code
+-            };
 +        // The document's own ToUnicode map comes first; without it, a Unicode encoding's code
 +        // is its character. Patched: the map is an override, as Poppler and pdf.js read it: a
 +        // code it leaves out is read from the next source, not lost (pdf.js's issue2537r.pdf
@@ -574,6 +590,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +            && let Some(found) = self
 +                .to_unicode
 +                .as_ref()
++                .and_then(LazyToUnicode::get)
 +                .and_then(|to_unicode| to_unicode_lookup(to_unicode, code))
 +        {
 +            return Some(found);
@@ -594,13 +611,17 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +        if let Some(c) = self.code_to_cid(code).and_then(|cid| self.mac_glyph(cid)) {
 +            return Some(BfString::Char(c));
 +        }
-+        if self.to_unicode_is_cid_indexed
-+            && let Some(to_unicode) = self.to_unicode_map()
++        let use_ucs2 = self.to_unicode_is_cid_indexed
++            || (self.lazy_ucs2.is_some()
++                && self.to_unicode.as_ref().and_then(LazyToUnicode::get).is_none());
++        if use_ucs2
++            && let Some(to_unicode) = self.lazy_ucs2.as_ref().and_then(LazyUcs2::get)
 +        {
-             let key = if self.to_unicode_is_cid_indexed {
-                 self.code_to_cid(code).unwrap_or(0)
-             } else {
-@@ -411,6 +706,246 @@
++            let key = self.code_to_cid(code).unwrap_or(0);
+             return to_unicode.lookup_bf_string(key);
+         }
+ 
+@@ -411,6 +718,246 @@
      }
  }
  
@@ -847,7 +868,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  fn load_program(descriptor: &Dict<'_>, loader: &FontLoader<'_>) -> Option<FontProgram> {
      // PDF has a distinction between CIDFontType0 and CIDFontType 2, with
      // specific requirements what font type can appear where. However, some
-@@ -425,52 +960,170 @@
+@@ -425,52 +972,170 @@
      loader.programs.load(&stream)
  }
  
@@ -1036,7 +1057,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  }
  
  fn read_cid_system_info(descendant_font: &Dict<'_>) -> Option<CharacterCollection> {
-@@ -506,3 +1159,84 @@
+@@ -506,3 +1171,84 @@
          _ => None,
      }
  }
@@ -1288,7 +1309,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  
          self.program.hinted_outline(self.id, ppem, cache)
      }
-@@ -347,6 +400,7 @@
+@@ -347,9 +400,23 @@
          GlyphIdentifier {
              program: self.program.clone(),
              glyph: (!self.hidden).then_some(self.id),
@@ -1296,7 +1317,23 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          }
      }
  
-@@ -359,7 +413,7 @@
++    /// Patched: cache key for this glyph's outline, matching [`GlyphIdentifier::cache_key`]
++    /// without cloning the font program `Arc` or running SipHash on every glyph.
++    #[inline]
++    pub fn cache_key(&self) -> u128 {
++        if self.turn.is_none() {
++            return fast_glyph_cache_key(
++                self.program.content_hash(),
++                (!self.hidden).then_some(self.id),
++            );
++        }
++        self.identifier().cache_key()
++    }
++
+     /// Returns the Unicode code point for this glyph, if available.
+     pub fn as_unicode(&self) -> Option<BfString> {
+         self.font.char_code_to_unicode(self.char_code)
+@@ -359,7 +426,7 @@
      ///
      /// Returns `None` for Type1 fonts.
      pub fn font_data(&self) -> Option<OutlineFontData> {
@@ -1305,7 +1342,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      }
  
      /// Get the glyph ID within the font.
-@@ -380,11 +434,25 @@
+@@ -380,11 +447,25 @@
          self.font.glyph_advance_width(self.char_code)
      }
  
@@ -1332,16 +1369,40 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              font,
              char_code,
          }
-@@ -396,6 +464,8 @@
+@@ -396,11 +477,32 @@
  pub struct GlyphIdentifier {
      program: FontProgram,
      glyph: Option<GlyphId>,
 +    /// Patched: a turned glyph's outline is another one (`OutlineGlyph::turn`).
 +    turn: Option<[u64; 6]>,
++}
++
++#[inline(always)]
++fn fast_glyph_cache_key(program_hash: u128, glyph: Option<GlyphId>) -> u128 {
++    let tag: u64 = match glyph {
++        Some(id) => u64::from(id.to_u32()) | (1u64 << 32),
++        None => 0,
++    };
++    let lo = (program_hash as u64) ^ tag.wrapping_mul(0x9e37_79b9_7f4a_7c15);
++    let hi = ((program_hash >> 64) as u64) ^ tag.wrapping_mul(0xbf58_476d_1ce4_e5b9);
++    let m0 = u128::from(lo ^ 0xa076_1d64_78bd_642f).wrapping_mul(u128::from(hi ^ 0xe703_7ed1_a0b4_28db));
++    let m1 = u128::from(hi ^ 0x8ebc_6af0_9c88_c6e3).wrapping_mul(u128::from(lo ^ 0x5899_65cc_7537_4cc3));
++    let out_lo = (m0 as u64) ^ ((m0 >> 64) as u64);
++    let out_hi = (m1 as u64) ^ ((m1 >> 64) as u64);
++    (u128::from(out_hi) << 64) | u128::from(out_lo)
  }
  
  impl GlyphIdentifier {
-@@ -456,12 +526,20 @@
+     /// Return the cache key of the glyph.
++    #[inline]
+     pub fn cache_key(&self) -> u128 {
++        if self.turn.is_none() {
++            return fast_glyph_cache_key(self.program.content_hash(), self.glyph);
++        }
+         hash128(self)
+     }
+ }
+@@ -456,12 +558,20 @@
          };
  
          if let Some(descriptor) = dict.get::<Dict<'_>>(FONT_DESC) {
@@ -1364,7 +1425,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              data.font_stretch = descriptor
                  .get::<Name<'_>>(FONT_STRETCH)
                  .map(|n| FontStretch::from_string(n.as_str()))
-@@ -476,6 +554,12 @@
+@@ -476,6 +586,12 @@
                  data.is_italic = flags.contains(FontFlags::ITALIC);
                  data.is_small_cap = flags.contains(FontFlags::SMALL_CAP);
              }
@@ -1377,7 +1438,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          }
  
          data.is_italic |= data
-@@ -577,10 +661,48 @@
+@@ -577,10 +693,48 @@
  
  #[derive(Default)]
  struct FontCacheInner<'a> {
@@ -1427,7 +1488,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  type ProgramMap = RefCell<FxHashMap<u128, Option<FontProgram>>>;
  type HintedScalers = FxHashMap<(u128, u32), Option<Rc<ScalerFont>>>;
  
-@@ -676,11 +798,18 @@
+@@ -676,11 +830,18 @@
      }
  }
  
@@ -1450,7 +1511,67 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      }
  }
  
-@@ -797,6 +926,35 @@
+@@ -781,6 +942,59 @@
+         .flatten()
+ }
+ 
++/// Patched: a `/ToUnicode` CMap whose PostScript parsing is deferred until the
++/// first lookup (text extraction or fallback CID font mapping). Rendering an
++/// embedded font never consults `/ToUnicode`.
++#[derive(Clone)]
++pub(crate) struct LazyToUnicode(Arc<LazyToUnicodeInner>);
++
++struct LazyToUnicodeInner {
++    data: std::sync::Mutex<Option<Vec<u8>>>,
++    resolver: CMapResolverFn,
++    parsed: std::sync::OnceLock<Option<CMap>>,
++}
++
++impl Debug for LazyToUnicode {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("LazyToUnicode")
++            .field("parsed", &self.0.parsed.get().is_some())
++            .finish()
++    }
++}
++
++impl LazyToUnicode {
++    pub(crate) fn get(&self) -> Option<&CMap> {
++        self.0
++            .parsed
++            .get_or_init(|| {
++                let data = self.0.data.lock().unwrap_or_else(|e| e.into_inner()).take()?;
++                let resolver = self.0.resolver.clone();
++                CMap::parse(&data, move |name| (resolver)(name))
++            })
++            .as_ref()
++    }
++}
++
++pub(crate) fn read_to_unicode_lazy(
++    dict: &Dict<'_>,
++    cmap_resolver: &CMapResolverFn,
++) -> Option<LazyToUnicode> {
++    let data = dict
++        .get::<Stream<'_>>(TO_UNICODE)
++        .and_then(|s| s.decoded_data().ok())
++        .map(Cow::into_owned)
++        .or_else(|| {
++            dict.get::<Name<'_>>(TO_UNICODE)
++                .and_then(|name| (cmap_resolver)(CMapName::from_bytes(name.as_ref())))
++                .map(|d| d.to_vec())
++        })?;
++    Some(LazyToUnicode(Arc::new(LazyToUnicodeInner {
++        data: std::sync::Mutex::new(Some(data)),
++        resolver: cmap_resolver.clone(),
++        parsed: std::sync::OnceLock::new(),
++    })))
++}
++
+ pub(crate) fn read_to_unicode(dict: &Dict<'_>, cmap_resolver: &CMapResolverFn) -> Option<CMap> {
+     dict.get::<Stream<'_>>(TO_UNICODE)
+         .and_then(|s| s.decoded_data().ok())
+@@ -797,6 +1011,35 @@
          })
  }
  
@@ -1486,7 +1607,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  // When mapping to glyphs, some fonts might only have a glyph for the "normalized"
  // name.
  pub(crate) fn normalized_glyph_name(mut name: &str) -> &str {
-@@ -849,3 +1007,491 @@
+@@ -849,3 +1092,491 @@
          assert_eq!(map("u110000"), None);
      }
  }
@@ -2053,7 +2174,15 @@ diff -ruN a/src/outline.rs b/src/outline.rs
 diff -ruN a/src/program/mod.rs b/src/program/mod.rs
 --- a/src/program/mod.rs
 +++ b/src/program/mod.rs
-@@ -20,12 +20,15 @@
+@@ -2,7 +2,6 @@
+ use crate::GlyphId;
+ use crate::{HintingCache, UNITS_PER_EM};
+ use kurbo::{Affine, BezPath};
+-use siphasher::sip128::{Hasher128, SipHasher13};
+ use skrifa::font::Kind;
+ use skrifa::raw::model::attribute::Style;
+ use skrifa::raw::model::charmap::Encoding;
+@@ -20,12 +19,15 @@
  mod pen;
  
  use pen::OutlinePath;
@@ -2069,7 +2198,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
          let mut font = Font::new(data.clone(), index)?;
  
          // OpenType fonts embedded in PDFs sometimes only contain the tables needed for their
-@@ -123,6 +126,48 @@
+@@ -123,6 +125,48 @@
              .map(GlyphId::from_skrifa)
      }
  
@@ -2118,7 +2247,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
      pub(crate) fn cmap_subtables(&self) -> Vec<CmapSubtable<'_>> {
          let charmap = self.font().charmap();
          charmap
-@@ -292,6 +337,279 @@
+@@ -292,6 +336,279 @@
      scaler: ScalerFont,
  }
  
@@ -2398,7 +2527,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
  fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
      let bytes = data.as_ref().as_ref();
      let record = *FontRef::from_index(bytes, index)
-@@ -322,6 +640,35 @@
+@@ -322,6 +639,35 @@
      }
  }
  
@@ -2434,6 +2563,70 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
  fn cff_glyph_name<'a>(cff: &CffFontRef<'a>, glyph: skrifa::GlyphId) -> Option<&'a str> {
      if cff.is_cid() {
          return None;
+@@ -331,8 +677,60 @@
+     std::str::from_utf8(cff.string(sid)?).ok()
+ }
+ 
++#[inline(always)]
++fn wymix(a: u64, b: u64) -> u64 {
++    let r = u128::from(a).wrapping_mul(u128::from(b));
++    (r as u64) ^ ((r >> 64) as u64)
++}
++
++/// Patched: fast 128-bit content hash for in-process font/glyph cache keys.
++/// SipHasher13 over a multi-megabyte embedded CJK font took ~6 ms on open;
++/// four independent 64x64->128 multiply-mix lanes hash all bytes in ~0.1 ms.
++/// Not collision-resistant against crafted input: any cache shared across
++/// documents must also scope entries by document id.
+ pub(crate) fn content_hash(data: &[u8], index: u32) -> u128 {
+-    let mut state = SipHasher13::new();
+-    (data, index).hash(&mut state);
+-    state.finish128().as_u128()
++    const S0: u64 = 0xa076_1d64_78bd_642f;
++    const S1: u64 = 0xe703_7ed1_a0b4_28db;
++    const S2: u64 = 0x8ebc_6af0_9c88_c6e3;
++    const S3: u64 = 0x5899_65cc_7537_4cc3;
++    const S4: u64 = 0x1d8e_4e27_c47d_124f;
++    const S5: u64 = 0xeb44_accb_455d_165b;
++
++    let len = data.len() as u64;
++    let mut h0 = S0 ^ len ^ u64::from(index).wrapping_mul(S4);
++    let mut h1 = S1 ^ len.rotate_left(17) ^ u64::from(index).wrapping_mul(S5);
++    let mut h2 = S2 ^ len.rotate_left(31);
++    let mut h3 = S3 ^ len.rotate_left(47);
++
++    let (blocks, rem) = data.as_chunks::<64>();
++    for b in blocks {
++        let (w, _) = b.as_chunks::<8>();
++        h0 = wymix(u64::from_le_bytes(w[0]) ^ S0, u64::from_le_bytes(w[1]) ^ h0) ^ h0.rotate_left(29);
++        h1 = wymix(u64::from_le_bytes(w[2]) ^ S1, u64::from_le_bytes(w[3]) ^ h1) ^ h1.rotate_left(29);
++        h2 = wymix(u64::from_le_bytes(w[4]) ^ S2, u64::from_le_bytes(w[5]) ^ h2) ^ h2.rotate_left(29);
++        h3 = wymix(u64::from_le_bytes(w[6]) ^ S3, u64::from_le_bytes(w[7]) ^ h3) ^ h3.rotate_left(29);
++    }
++
++    let (words, tail) = rem.as_chunks::<8>();
++    for (i, w) in words.iter().enumerate() {
++        let v = u64::from_le_bytes(*w);
++        if i & 1 == 0 {
++            h0 = wymix(v ^ S4, h0 ^ S1);
++        } else {
++            h1 = wymix(v ^ S5, h1 ^ S2);
++        }
++    }
++    if !tail.is_empty() {
++        let mut buf = [0u8; 8];
++        buf[..tail.len()].copy_from_slice(tail);
++        let v = u64::from_le_bytes(buf);
++        h2 = wymix(v ^ S0, h2 ^ (tail.len() as u64));
++        h3 = wymix(v ^ S3, h3 ^ S4);
++    }
++
++    let lo = wymix(h0 ^ h2 ^ S0, h1 ^ h3 ^ S1 ^ len);
++    let hi = wymix(h0 ^ h3 ^ S2, h1 ^ h2 ^ S3 ^ u64::from(index));
++    let lo = wymix(lo ^ S4, hi ^ S5);
++    let hi = wymix(hi ^ S0, lo ^ S2);
++    (u128::from(hi) << 64) | u128::from(lo)
+ }
 diff -ruN a/src/standard_font.rs b/src/standard_font.rs
 --- a/src/standard_font.rs
 +++ b/src/standard_font.rs
@@ -2833,17 +3026,35 @@ diff -ruN a/src/standard_font.rs b/src/standard_font.rs
 diff -ruN a/src/true_type.rs b/src/true_type.rs
 --- a/src/true_type.rs
 +++ b/src/true_type.rs
-@@ -4,8 +4,8 @@
+@@ -4,10 +4,10 @@
  use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
  use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
  use crate::{
 -    Encoding, FallbackFontQuery, FontFlags, glyph_name_to_unicode, read_to_unicode,
 -    strip_subset_prefix, unicode_from_name,
 +    Encoding, FallbackFontQuery, FontFlags, FontQuery, glyph_fit, glyph_name_to_unicode,
-+    read_to_unicode, strip_subset_prefix, unicode_from_name,
++    LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix, unicode_from_name,
  };
- use hayro_cmap::{BfString, CMap};
+-use hayro_cmap::{BfString, CMap};
++use hayro_cmap::BfString;
  use hayro_syntax::object::Array;
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Name;
+@@ -20,12 +20,12 @@
+ #[derive(Debug)]
+ pub(crate) struct TrueTypeFont {
+     kind: Kind,
+-    to_unicode: Option<CMap>,
++    to_unicode: Option<LazyToUnicode>,
+ }
+ 
+ impl TrueTypeFont {
+     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
+-        let to_unicode = read_to_unicode(dict, loader.cmap_resolver);
++        let to_unicode = read_to_unicode_lazy(dict, loader.cmap_resolver);
+ 
+         if let Some(embedded) = EmbeddedKind::new(dict, loader) {
+             return Some(Self {
 @@ -49,6 +49,24 @@
              })
          };
@@ -2902,6 +3113,15 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
          }
      }
  
+@@ -153,7 +175,7 @@
+     }
+ 
+     pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
+-        if let Some(to_unicode) = &self.to_unicode
++        if let Some(to_unicode) = self.to_unicode.as_ref().and_then(LazyToUnicode::get)
+             && let Some(c) = to_unicode.lookup_bf_string(code)
+         {
+             return Some(c);
 @@ -191,20 +213,40 @@
      /// PostScript name from the PDF.
      postscript_name: Option<String>,
@@ -2965,7 +3185,18 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
          }));
  
          Some(kind)
-@@ -298,7 +345,10 @@
+@@ -275,9 +322,8 @@
+                 if subtable.platform() == CmapPlatform::Windows && subtable.encoding_id() == 1 {
+                     glyph = glyph.or_else(|| {
+                         glyph_names::get(lookup)
+-                            .map(|n| n.to_string())
+-                            .or_else(|| unicode_from_name(lookup).map(|n| n.to_string()))
+                             .and_then(|n| n.chars().next())
++                            .or_else(|| unicode_from_name(lookup))
+                             .and_then(|c| subtable.map(u32::from(c)))
+                             .filter(|g| *g != GlyphId::NOTDEF)
+                     });
+@@ -298,7 +344,10 @@
              if glyph.is_none() {
                  if let Some(gid) = self.base_font.glyph_by_name(lookup) {
                      glyph = Some(gid);
@@ -2977,7 +3208,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
                      glyph = Some(GlyphId::new(gid));
                  }
              }
-@@ -327,6 +377,47 @@
+@@ -327,6 +376,47 @@
          glyph.unwrap_or(GlyphId::NOTDEF)
      }
  
@@ -3025,7 +3256,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
      fn glyph_width(&self, code: u8) -> f32 {
          match self.widths.get(code as usize).copied() {
              Some(Width::Value(w)) => w,
-@@ -403,7 +494,8 @@
+@@ -403,7 +493,8 @@
                          if let Ok(code) = code.try_into() {
                              map.insert(code, name.as_str().to_string());
                          }
@@ -3035,7 +3266,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
                      }
                      _ => {}
                  }
-@@ -429,3 +521,22 @@
+@@ -429,3 +520,22 @@
  
      s[1..].parse::<u32>().ok()
  }
@@ -3061,7 +3292,35 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
 diff -ruN a/src/type1.rs b/src/type1.rs
 --- a/src/type1.rs
 +++ b/src/type1.rs
-@@ -62,9 +62,9 @@
+@@ -3,21 +3,23 @@
+ use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
+ use crate::true_type::{Width, read_encoding, read_widths};
+ use crate::{
+-    Encoding, FallbackFontQuery, glyph_name_to_unicode, normalized_glyph_name, read_to_unicode,
++    Encoding, FallbackFontQuery, LazyToUnicode, glyph_name_to_unicode, normalized_glyph_name,
++    read_to_unicode_lazy,
+ };
+ use crate::{FontLoader, ProgramLoader};
+-use hayro_cmap::{BfString, CMap};
++use hayro_cmap::BfString;
+ use hayro_syntax::object::Dict;
+ use hayro_syntax::object::Stream;
+ use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3};
+ use rustc_hash::FxHashMap;
++use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ #[derive(Debug)]
+-pub(crate) struct Type1Font(Kind, Option<CMap>);
++pub(crate) struct Type1Font(Kind, Option<LazyToUnicode>);
+ 
+ impl Type1Font {
+     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
+-        let to_unicode = read_to_unicode(dict, loader.cmap_resolver);
++        let to_unicode = read_to_unicode_lazy(dict, loader.cmap_resolver);
+ 
+         let fallback = || {
+             // TODO: Actually use fallback fonts
+@@ -62,9 +64,9 @@
          }
      }
  
@@ -3073,7 +3332,7 @@ diff -ruN a/src/type1.rs b/src/type1.rs
              Kind::Embedded(e) => e.program.clone(),
          }
      }
-@@ -73,10 +73,10 @@
+@@ -73,10 +75,10 @@
          matches!(self.0, Kind::Standard(_))
      }
  
@@ -3087,6 +3346,54 @@ diff -ruN a/src/type1.rs b/src/type1.rs
          }
      }
  
+@@ -88,7 +90,7 @@
+     }
+ 
+     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
+-        if let Some(to_unicode) = &self.1
++        if let Some(to_unicode) = self.1.as_ref().and_then(LazyToUnicode::get)
+             && let Some(c) = to_unicode.lookup_bf_string(char_code)
+         {
+             // Skip null character mappings and fall back to glyph name
+@@ -121,6 +123,9 @@
+     missing_width: f32,
+     encodings: FxHashMap<u8, String>,
+     standard_font: Option<StandardFont>,
++    /// Patched: lazy per-byte glyph ID cache (`u32::MAX` = uncached) so repeated
++    /// characters avoid binary-searching the font's glyph name table on every glyph.
++    code_to_glyph: [AtomicU32; 256],
+ }
+ 
+ impl EmbeddedKind {
+@@ -142,6 +147,7 @@
+             missing_width,
+             encodings,
+             standard_font,
++            code_to_glyph: std::array::from_fn(|_| AtomicU32::new(u32::MAX)),
+         })
+     }
+ 
+@@ -151,7 +157,20 @@
+             .or_else(|| self.program.glyph_by_name(normalized_glyph_name(name)))
+     }
+ 
++    #[inline]
+     fn map_code(&self, code: u8) -> GlyphId {
++        let cached = self.code_to_glyph[code as usize].load(Ordering::Relaxed);
++        if cached != u32::MAX {
++            return GlyphId::new(cached);
++        }
++        let gid = self.lookup_glyph(code);
++        if gid.to_u32() != u32::MAX {
++            self.code_to_glyph[code as usize].store(gid.to_u32(), Ordering::Relaxed);
++        }
++        gid
++    }
++
++    fn lookup_glyph(&self, code: u8) -> GlyphId {
+         if let Some(entry) = self.encodings.get(&code) {
+             self.glyph_by_name(entry)
+         } else {
 diff -ruN a/src/type3.rs b/src/type3.rs
 --- a/src/type3.rs
 +++ b/src/type3.rs

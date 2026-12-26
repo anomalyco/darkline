@@ -82,7 +82,7 @@ pub(crate) struct GuardInner {
     max_calls: u64,
     used: std::cell::Cell<u64>,
     scene: std::cell::Cell<u64>,
-    calls: std::cell::Cell<u64>,
+    pub(crate) calls: std::cell::Cell<u64>,
     samples: std::cell::Cell<u64>,
     pub(crate) exceeded: std::cell::Cell<bool>,
     pub(crate) cancelled: std::cell::Cell<bool>,

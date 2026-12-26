@@ -161,7 +161,121 @@ diff -ruN a/src/dispatch/multi_threaded/worker.rs b/src/dispatch/multi_threaded/
 diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
 --- a/src/dispatch/multi_threaded.rs
 +++ b/src/dispatch/multi_threaded.rs
-@@ -337,6 +337,7 @@
+@@ -8,7 +8,7 @@
+ use crate::dispatch::multi_threaded::cost::{COST_THRESHOLD, estimate_render_task_cost};
+ use crate::dispatch::multi_threaded::worker::Worker;
+ use crate::filter::context::FilterContext;
+-use crate::fine::{Fine, FineKernel, FineRenderParams, FineResources, rasterize_region};
++use crate::fine::{Fine, FineKernel, FineRenderParams, FineResources, clear_empty_region, rasterize_region};
+ use crate::kurbo::{Affine, BezPath, PathEl, Rect, Stroke};
+ use crate::peniko::{BlendMode, Fill};
+ use crate::record::RecordedFill;
+@@ -23,7 +23,7 @@
+ use std::cell::RefCell;
+ use std::ops::Range;
+ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+-use std::sync::{Barrier, Mutex};
++use std::sync::Mutex;
+ use thread_local::ThreadLocal;
+ use vello_common::clip::{ClipContext, ClipShape};
+ use vello_common::encode::EncodedPaint;
+@@ -101,8 +101,6 @@
+     /// Since we are rendering the paths on different threads, we need to make sure that they
+     /// come back in the right order. The `task_idx` is used to keep track of that order.
+     task_idx: u32,
+-    /// The number of threads active in the thread pool.
+-    num_threads: u16,
+     /// The strip generator for the main thread, used for clip path rasterization.
+     strip_generator: StripGenerator,
+     level: Level,
+@@ -110,6 +108,9 @@
+     // So that we can reuse memory allocations across different runs.
+     allocations: Allocations,
+     layer_depth: usize,
++    cached_clip: Option<Arc<OwnedClip>>,
++    scene_size: (u16, u16),
++    needs_worker_reset: bool,
+ }
+ 
+ impl MultiThreadedDispatcher {
+@@ -155,8 +156,10 @@
+             strip_storage: StripStorage::new(GenerationMode::Append),
+             level,
+             alpha_storage,
+-            num_threads,
+             layer_depth: 0,
++            cached_clip: None,
++            scene_size: (width, height),
++            needs_worker_reset: false,
+         }
+     }
+ 
+@@ -197,12 +200,18 @@
+         self.task_sender = Some(render_task_sender);
+         self.recorded_command_receiver = Some(recorded_command_receiver);
+ 
++        let reset_size = self.needs_worker_reset.then_some(self.scene_size);
++        self.needs_worker_reset = false;
++
+         // Spawn the loop for the worker threads.
+         self.thread_pool.spawn_broadcast(move |_| {
+             let render_task_receiver = render_task_receiver.clone();
+             let mut recorded_command_sender = recorded_command_sender.clone();
+             let worker = workers.get().unwrap();
+             let mut worker = worker.borrow_mut();
++            if let Some((w, h)) = reset_size {
++                worker.reset(w, h);
++            }
+             let thread_id = worker.thread_id();
+ 
+             // Take out the allocation for alphas and store it in the worker.
+@@ -265,12 +274,22 @@
+         let allocation_group =
+             std::mem::replace(&mut self.allocation_group, self.allocations.get());
+         let task_sender = self.task_sender.as_mut().unwrap();
+-        let clip_path = self.clip_context.get().map(|c| OwnedClip {
+-            strips: c.path.strips.into(),
+-            alphas: c.path.alphas.into(),
+-            bbox: c.path.bbox,
+-            shape: c.shape,
+-        });
++        // Patched: share the active clip across batches with `Arc` instead of
++        // cloning its strip and alpha slices on every batch.
++        let clip_path = if let Some(cached) = &self.cached_clip {
++            Some(cached.clone())
++        } else if let Some(c) = self.clip_context.get() {
++            let arc = Arc::new(OwnedClip {
++                strips: c.path.strips.into(),
++                alphas: c.path.alphas.into(),
++                bbox: c.path.bbox,
++                shape: c.shape,
++            });
++            self.cached_clip = Some(arc.clone());
++            Some(arc)
++        } else {
++            None
++        };
+         let task = RenderTask {
+             idx: task_idx,
+             clip_path,
+@@ -302,7 +321,15 @@
+ 
+     fn record_finished_commands(&mut self, abort_empty: bool) {
+         loop {
+-            match self.recorded_command_receiver.as_mut().unwrap().try_recv() {
++            // Patched: block on `recv()` during flush instead of busy-spinning on
++            // `try_recv()`, freeing the calling core for worker threads.
++            let rx = self.recorded_command_receiver.as_mut().unwrap();
++            let next = if abort_empty {
++                rx.try_recv()
++            } else {
++                rx.recv().map_err(|_| TryRecvError::Disconnected)
++            };
++            match next {
+                 Ok(mut task) => {
+                     let num_tasks = task.allocation_group.recorded_commands.len();
+                     for cmd in task.allocation_group.recorded_commands.drain(0..num_tasks) {
+@@ -337,6 +364,7 @@
                                  blend_mode,
                                  mask,
                                  opacity,
@@ -169,7 +283,7 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
                              } => {
                                  let clip_path = clip_path.map(|strip_range| {
                                      let strip_range = self.append_strips(
-@@ -356,6 +357,7 @@
+@@ -356,6 +384,7 @@
                                          opacity,
                                          mask,
                                          clip_path,
@@ -177,7 +291,29 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
                                      },
                                      None,
                                  );
-@@ -537,6 +539,7 @@
+@@ -431,7 +460,13 @@
+             );
+             let fines = ThreadLocal::new();
+             self.thread_pool.install(|| {
++                let target_precleared = settings.target_precleared;
+                 regions.update_par(|region| {
++                    let row = &bucketer.rows()[region.row_idx];
++                    if row.depth_cmds.is_empty() && row.render_cmds.is_empty() {
++                        clear_empty_region(region, target_init, target_precleared);
++                        return;
++                    }
+                     let mut fine = fines
+                         .get_or(|| {
+                             RefCell::new((
+@@ -450,6 +485,7 @@
+                         resources,
+                         target_init,
+                         self.recorder.root_is_blend_target,
++                        target_precleared,
+                     );
+                 });
+             });
+@@ -537,6 +573,7 @@
          aliasing_threshold: Option<u8>,
          mask: Option<Mask>,
          filter_data: Option<FilterData>,
@@ -185,7 +321,7 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
      ) {
          // TODO: Implement filter support in multi-threaded dispatcher.
          // The single-threaded dispatcher has full filter support, but multi-threaded needs
-@@ -560,6 +563,7 @@
+@@ -560,6 +597,7 @@
              mask,
              fill_rule,
              aliasing_threshold,
@@ -193,7 +329,91 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
          });
          self.layer_depth += 1;
      }
-@@ -867,6 +871,7 @@
+@@ -575,10 +613,19 @@
+     fn reset(&mut self, width: u16, height: u16) {
+         self.flush();
+ 
+-        // Bucketer will be reset lazily during rasterization with the active viewport.
++        // Patched: clear the bucketer eagerly so `PaintFillAttrs`/`LayerFillAttrs`
++        // do not retain the previous render's `Arc` masks while a context is pooled.
++        self.bucketer
++            .get_mut()
++            .unwrap_or_else(|e| e.into_inner())
++            .reset(RectU16::new(0, 0, 0, 0));
+         self.clip_context.reset();
++        self.cached_clip = None;
+         self.recorder.reset(width, height);
+         self.strip_storage.clear();
++        if self.strip_storage.strips.capacity() > 65_536 {
++            self.strip_storage.strips.shrink_to(65_536);
++        }
+         self.allocation_group.clear();
+         self.batch_cost = 0.0;
+         self.task_idx = 0;
+@@ -589,22 +636,17 @@
+         self.alpha_storage.with_inner(|alphas| {
+             for alpha in alphas {
+                 alpha.clear();
++                if alpha.capacity() > 262_144 {
++                    alpha.shrink_to(262_144);
++                }
+             }
+         });
+ 
+-        let workers = self.workers.clone();
+-        // + 1 since we also wait on the main thread.
+-        let barrier = Arc::new(Barrier::new(usize::from(self.num_threads) + 1));
+-        let t_barrier = barrier.clone();
+-
+-        self.thread_pool.spawn_broadcast(move |_| {
+-            let worker = workers.get().unwrap();
+-            let mut borrowed = worker.borrow_mut();
+-            borrowed.reset(width, height);
+-            t_barrier.wait();
+-        });
+-
+-        barrier.wait();
++        // Patched: defer `worker.reset(width, height)` into the next `init()`
++        // broadcast so resetting a reused context does not wake and barrier-sync
++        // every worker thread.
++        self.scene_size = (width, height);
++        self.needs_worker_reset = true;
+     }
+ 
+     fn flush(&mut self) {
+@@ -692,6 +734,7 @@
+         aliasing_threshold: Option<u8>,
+     ) {
+         self.flush_tasks();
++        self.cached_clip = None;
+         self.clip_context.push_clip_path(
+             path.iter(),
+             &mut self.strip_generator,
+@@ -703,12 +746,14 @@
+ 
+     fn push_clip_rect(&mut self, rect: &Rect) {
+         self.flush_tasks();
++        self.cached_clip = None;
+         self.clip_context
+             .push_clip_rect(rect, &mut self.strip_generator);
+     }
+ 
+     fn pop_clip(&mut self) {
+         self.flush_tasks();
++        self.cached_clip = None;
+         self.clip_context.pop_clip();
+     }
+ 
+@@ -830,7 +875,7 @@
+ #[derive(Debug)]
+ pub(crate) struct RenderTask {
+     pub(crate) idx: u32,
+-    pub(crate) clip_path: Option<OwnedClip>,
++    pub(crate) clip_path: Option<Arc<OwnedClip>>,
+     pub(crate) allocation_group: AllocationGroup,
+ }
+ 
+@@ -867,6 +912,7 @@
          mask: Option<Mask>,
          fill_rule: Fill,
          aliasing_threshold: Option<u8>,
@@ -201,7 +421,7 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
      },
      PopLayer,
  }
-@@ -891,6 +896,7 @@
+@@ -891,6 +937,7 @@
          blend_mode: BlendMode,
          mask: Option<Mask>,
          opacity: f32,
@@ -212,7 +432,55 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
 diff -ruN a/src/dispatch/single_threaded.rs b/src/dispatch/single_threaded.rs
 --- a/src/dispatch/single_threaded.rs
 +++ b/src/dispatch/single_threaded.rs
-@@ -366,6 +366,7 @@
+@@ -126,6 +126,7 @@
+             params,
+             target_init,
+             self.recorder.root_is_blend_target,
++            settings.target_precleared,
+             encoded_paints,
+             image_resolver,
+         );
+@@ -141,6 +142,7 @@
+         params: FineRenderParams,
+         target_init: TargetInit<PremulColor>,
+         root_is_blend_target: bool,
++        target_precleared: bool,
+         encoded_paints: &[EncodedPaint],
+         image_resolver: &dyn ImageResolver,
+     ) {
+@@ -175,6 +177,7 @@
+             &mut regions,
+             target_init,
+             root_is_blend_target,
++            target_precleared,
+         );
+     }
+ 
+@@ -185,6 +188,7 @@
+         regions: &mut Regions<'_>,
+         target_init: TargetInit<PremulColor>,
+         root_is_blend_target: bool,
++        target_precleared: bool,
+     ) {
+         // TODO: Reuse fine and depth buffer across targets?
+         let mut fine = Fine::<S, F>::new(simd, bucketer.width());
+@@ -198,6 +202,7 @@
+                 resources,
+                 target_init,
+                 root_is_blend_target,
++                target_precleared,
+             );
+         });
+     }
+@@ -261,6 +266,7 @@
+                 params,
+                 TargetInit::Clear(PremulColor::from_alpha_color(AlphaColor::TRANSPARENT)),
+                 false,
++                false,
+                 encoded_paints,
+                 image_resolver,
+             );
+@@ -366,6 +372,7 @@
          aliasing_threshold: Option<u8>,
          mask: Option<Mask>,
          filter_data: Option<FilterData>,
@@ -220,7 +488,7 @@ diff -ruN a/src/dispatch/single_threaded.rs b/src/dispatch/single_threaded.rs
      ) {
          if let Some(filter_data) = &filter_data {
              self.viewport.push_root_viewport(filter_data);
-@@ -401,6 +402,7 @@
+@@ -401,6 +408,7 @@
                  opacity,
                  mask,
                  clip_path,
@@ -245,61 +513,319 @@ diff -ruN a/src/fine/common/gradient/mod.rs b/src/fine/common/gradient/mod.rs
 diff -ruN a/src/fine/common/image.rs b/src/fine/common/image.rs
 --- a/src/fine/common/image.rs
 +++ b/src/fine/common/image.rs
-@@ -16,8 +16,6 @@
+@@ -12,12 +12,21 @@
+ use vello_common::simd::element_wise_splat;
+ 
+ /// A painter for nearest-neighbor images with no skewing.
++///
++/// Patched: precomputes the four source row slices once per strip (since `y` is
++/// constant along an unskewed row) and provides a 1:1 `Extend::Pad` fast path
++/// (used by cached glyph bitmaps and grid-aligned reduced images) that
++/// transposes four columns at a time with `store_four_interleaved_u32x4`.
+ #[derive(Debug)]
  pub(crate) struct PlainNNImagePainter<'a, S: Simd> {
-     data: ImagePainterData<'a, S>,
-     y_positions: f32x4<S>,
+-    data: ImagePainterData<'a, S>,
+-    y_positions: f32x4<S>,
 -    cur_x_pos: f32x4<S>,
 -    advance: f32,
++    rows: [&'a [vello_common::color::PremulRgba8]; 4],
++    cur_x: f64,
++    x_advance: f64,
++    y_advance_x: f32,
++    x_extend: crate::peniko::Extend,
++    width: usize,
++    width_f32: f32,
++    width_inv: f32,
      simd: S,
  }
  
-@@ -46,18 +44,9 @@
-                     data.height_inv,
-                 );
+@@ -29,39 +38,62 @@
+         start_x: f64,
+         start_y: f64,
+     ) -> Self {
+-        let data = ImagePainterData::new(simd, image, pixmap, start_x, start_y);
++        let w = usize::from(pixmap.width());
++        let h = usize::from(pixmap.height());
++        let width_f32 = w as f32;
++        let height_f32 = h as f32;
++        let start_pos = image.transform * Point::new(start_x, start_y);
++        let x_extend = image.sampler.x_extend;
++        let y_extend = image.sampler.y_extend;
++        let width_inv = if matches!(x_extend, crate::peniko::Extend::Pad) {
++            0.0
++        } else {
++            1.0 / width_f32
++        };
++        let height_inv = if matches!(y_extend, crate::peniko::Extend::Pad) {
++            0.0
++        } else {
++            1.0 / height_f32
++        };
  
+-        simd.vectorize(
++        let y_idx: [u32; 4] = simd.vectorize(
+             #[inline(always)]
+             || {
+-                let y_positions = extend_mode(
++                let y_pos = extend_mode(
+                     f32x4::splat_pos(
+                         simd,
+-                        data.cur_pos.y as f32,
+-                        data.x_advances.1,
+-                        data.y_advances.1,
++                        start_pos.y as f32,
++                        image.x_advance.y as f32,
++                        image.y_advance.y as f32,
+                     ),
+-                    image.sampler.y_extend,
+-                    data.height,
+-                    data.height_inv,
+-                );
+-
 -                let cur_x_pos = f32x4::splat_pos(
 -                    simd,
 -                    data.cur_pos.x as f32,
 -                    data.x_advances.0,
 -                    data.y_advances.0,
--                );
++                    y_extend,
++                    f32x4::splat(simd, height_f32),
++                    f32x4::splat(simd, height_inv),
+                 );
 -
-                 Self {
-                     data,
+-                Self {
+-                    data,
 -                    advance: image.x_advance.x as f32,
-                     y_positions,
+-                    y_positions,
 -                    cur_x_pos,
-                     simd,
-                 }
+-                    simd,
+-                }
++                let yi = y_pos.to_int::<u32x4<S>>();
++                [yi[0], yi[1], yi[2], yi[3]]
              },
-@@ -71,7 +60,12 @@
+-        )
++        );
++
++        let pixels = pixmap.data();
++        let max_y = h.saturating_sub(1);
++        let row = |yi: u32| {
++            let start = (yi as usize).min(max_y) * w;
++            &pixels[start..start + w]
++        };
++        let rows = [row(y_idx[0]), row(y_idx[1]), row(y_idx[2]), row(y_idx[3])];
++
++        Self {
++            rows,
++            cur_x: start_pos.x,
++            x_advance: image.x_advance.x,
++            y_advance_x: image.y_advance.x as f32,
++            x_extend,
++            width: w,
++            width_f32,
++            width_inv,
++            simd,
++        }
+     }
+ }
+ 
+@@ -71,21 +103,190 @@
      #[inline(always)]
      fn next(&mut self) -> Option<Self::Item> {
          let x_pos = extend_mode(
 -            self.cur_x_pos,
-+            f32x4::splat_pos(
-+                self.simd,
-+                self.data.cur_pos.x as f32,
-+                self.data.x_advances.0,
-+                self.data.y_advances.0,
-+            ),
-             self.data.image.sampler.x_extend,
-             self.data.width,
-             self.data.width_inv,
-@@ -79,7 +73,11 @@
+-            self.data.image.sampler.x_extend,
+-            self.data.width,
+-            self.data.width_inv,
++            f32x4::splat_pos(self.simd, self.cur_x as f32, 0.0, self.y_advance_x),
++            self.x_extend,
++            f32x4::splat(self.simd, self.width_f32),
++            f32x4::splat(self.simd, self.width_inv),
+         );
++        let xi = x_pos.to_int::<u32x4<S>>();
++        let [r0, r1, r2, r3] = self.rows;
++        let max_x = self.width - 1;
++        let samples = u32x4::from_slice(
++            self.simd,
++            &[
++                r0[(xi[0] as usize).min(max_x)].to_u32(),
++                r1[(xi[1] as usize).min(max_x)].to_u32(),
++                r2[(xi[2] as usize).min(max_x)].to_u32(),
++                r3[(xi[3] as usize).min(max_x)].to_u32(),
++            ],
++        )
++        .to_bytes();
  
-         let samples = sample(self.simd, &self.data, x_pos, self.y_positions);
- 
+-        let samples = sample(self.simd, &self.data, x_pos, self.y_positions);
+-
 -        self.cur_x_pos += self.advance;
 +        // Step in f64, as `NNImagePainter` does. An f32 running sum drifted (a hundredth
 +        // of a source pixel 1537 pixels along a row at 1.875 pixels a sample), so where a pixel's
 +        // centre is near a sample's edge a long row took the sample beside it and a shorter one
 +        // (a tile's, starting nearer) didn't: a one-pixel seam between a page and its tiles.
-+        self.data.cur_pos.x += self.data.image.x_advance.x;
++        self.cur_x += self.x_advance;
  
          Some(samples)
      }
+ }
+ 
+-u8x16_painter!(PlainNNImagePainter<'_, S>);
++impl<S: Simd> crate::fine::Painter for PlainNNImagePainter<'_, S> {
++    fn paint_u8(mut self, buf: &mut [u8]) {
++        let simd = self.simd;
++        if matches!(self.x_extend, crate::peniko::Extend::Pad)
++            && self.y_advance_x == 0.0
++            && self.width > 0
++        {
++            let [r0, r1, r2, r3] = self.rows;
++            let w = self.width;
++            let max_x = (w - 1) as isize;
++            let x0 = self.cur_x;
++            // 1:1 translation fast path: require the fractional part to stay well
++            // clear of integer boundaries so `(x0 + i) as f32` has the exact same
++            // truncated integer as `x0.floor() + i` for every column in the strip.
++            if self.x_advance == 1.0
++                && x0.is_finite()
++                && (-1_000_000.0..=1_000_000.0).contains(&x0)
++                && (0.01..=0.99).contains(&(x0 - x0.floor()))
++            {
++                let start = x0.floor() as isize;
++                let cols = buf.len() / 16;
++                simd.vectorize(
++                    #[inline(always)]
++                    || {
++                        let mut i = 0usize;
++                        let mut x = start;
++                        // Leading clamped columns (x < 0).
++                        while i < cols && x < 0 {
++                            let v = u32x4::from_slice(
++                                simd,
++                                &[r0[0].to_u32(), r1[0].to_u32(), r2[0].to_u32(), r3[0].to_u32()],
++                            )
++                            .to_bytes();
++                            v.store_slice(&mut buf[i * 16..(i + 1) * 16]);
++                            i += 1;
++                            x += 1;
++                        }
++                        // In-bounds interior: 4 columns at a time (4x4 u32 transpose).
++                        if i < cols && (x as usize) < w {
++                            let mut ux = x as usize;
++                            let in_end = (cols - i).min(w - ux);
++                            let blocks = in_end / 4;
++                            for _ in 0..blocks {
++                                let load = |r: &[vello_common::color::PremulRgba8]| {
++                                    u32x4::from_slice(
++                                        simd,
++                                        &[
++                                            r[ux].to_u32(),
++                                            r[ux + 1].to_u32(),
++                                            r[ux + 2].to_u32(),
++                                            r[ux + 3].to_u32(),
++                                        ],
++                                    )
++                                };
++                                let mut tmp = [0u32; 16];
++                                simd.store_four_interleaved_u32x4(
++                                    [load(r0), load(r1), load(r2), load(r3)],
++                                    &mut tmp,
++                                );
++                                buf[i * 16..(i + 4) * 16]
++                                    .copy_from_slice(bytemuck::bytes_of(&tmp));
++                                i += 4;
++                                ux += 4;
++                            }
++                            let rem = in_end - blocks * 4;
++                            for _ in 0..rem {
++                                let v = u32x4::from_slice(
++                                    simd,
++                                    &[
++                                        r0[ux].to_u32(),
++                                        r1[ux].to_u32(),
++                                        r2[ux].to_u32(),
++                                        r3[ux].to_u32(),
++                                    ],
++                                )
++                                .to_bytes();
++                                v.store_slice(&mut buf[i * 16..(i + 1) * 16]);
++                                i += 1;
++                                ux += 1;
++                            }
++                            x = ux as isize;
++                        }
++                        // Trailing clamped columns (x >= w).
++                        if i < cols {
++                            let last = max_x as usize;
++                            let _ = x;
++                            let v = u32x4::from_slice(
++                                simd,
++                                &[
++                                    r0[last].to_u32(),
++                                    r1[last].to_u32(),
++                                    r2[last].to_u32(),
++                                    r3[last].to_u32(),
++                                ],
++                            )
++                            .to_bytes();
++                            while i < cols {
++                                v.store_slice(&mut buf[i * 16..(i + 1) * 16]);
++                                i += 1;
++                            }
++                        }
++                    },
++                );
++                return;
++            }
++
++            // General unskewed `Pad` fast path: scalar x (same f64 step and f32
++            // clamp as `Iterator::next`), reusing the four precomputed row slices.
++            let max_f = self.width_f32 - 1.0;
++            let mut cur_x = self.cur_x;
++            let adv = self.x_advance;
++            simd.vectorize(
++                #[inline(always)]
++                || {
++                    for chunk in buf.chunks_exact_mut(16) {
++                        let xf = (cur_x as f32).min(max_f).max(0.0);
++                        let xi = xf as usize;
++                        let v = u32x4::from_slice(
++                            simd,
++                            &[r0[xi].to_u32(), r1[xi].to_u32(), r2[xi].to_u32(), r3[xi].to_u32()],
++                        )
++                        .to_bytes();
++                        v.store_slice(chunk);
++                        cur_x += adv;
++                    }
++                },
++            );
++            return;
++        }
++
++        simd.vectorize(
++            #[inline(always)]
++            || {
++                for chunk in buf.chunks_exact_mut(16) {
++                    let next = self.next().unwrap();
++                    next.store_slice(chunk);
++                }
++            },
++        );
++    }
++
++    fn paint_f32(mut self, buf: &mut [f32]) {
++        use crate::fine::NumericVec;
++        self.simd.vectorize(
++            #[inline(always)]
++            || {
++                for chunk in buf.chunks_exact_mut(16) {
++                    let next = self.next().unwrap();
++                    let converted = f32x16::<S>::from_u8(next.simd, next);
++                    converted.store_slice(chunk);
++                }
++            },
++        );
++    }
++}
+ 
+ /// A painter for nearest-neighbor images with arbitrary transforms.
+ #[derive(Debug)]
 diff -ruN a/src/fine/highp/mod.rs b/src/fine/highp/mod.rs
 --- a/src/fine/highp/mod.rs
 +++ b/src/fine/highp/mod.rs
@@ -329,6 +855,64 @@ diff -ruN a/src/fine/highp/mod.rs b/src/fine/highp/mod.rs
      /// Applies a painter's output to the destination buffer.
      ///
      /// Delegates to the painter's f32-specific implementation.
+diff -ruN a/src/fine/lowp/blend.rs b/src/fine/lowp/blend.rs
+--- a/src/fine/lowp/blend.rs
++++ b/src/fine/lowp/blend.rs
+@@ -6,6 +6,7 @@
+ use vello_common::fearless_simd::*;
+ use vello_common::util::{Div255Ext, f32_to_u8, normalized_mul_u8, saturating_narrow, widen};
+ 
++#[cfg(test)]
+ pub(crate) fn mix<S: Simd>(src_c: u8x32<S>, bg_c: u8x32<S>, blend_mode: BlendMode) -> u8x32<S> {
+     src_c.simd.vectorize(
+         #[inline(always)]
+@@ -14,7 +15,7 @@
+ }
+ 
+ #[inline(always)]
+-fn mix_inner<S: Simd>(src_c: u8x32<S>, bg_c: u8x32<S>, blend_mode: BlendMode) -> u8x32<S> {
++pub(crate) fn mix_inner<S: Simd>(src_c: u8x32<S>, bg_c: u8x32<S>, blend_mode: BlendMode) -> u8x32<S> {
+     if let Some(res) = try_u8_mix(blend_mode, src_c, bg_c) {
+         return res;
+     }
+diff -ruN a/src/fine/lowp/compose.rs b/src/fine/lowp/compose.rs
+--- a/src/fine/lowp/compose.rs
++++ b/src/fine/lowp/compose.rs
+@@ -7,33 +7,8 @@
+ use vello_common::fearless_simd::*;
+ use vello_common::util::{Div255Ext, narrow, widen};
+ 
+-pub(crate) trait ComposeExt {
+-    fn compose<S: Simd>(
+-        &self,
+-        simd: S,
+-        src_c: u8x32<S>,
+-        bg_c: u8x32<S>,
+-        alpha_mask: Option<u8x32<S>>,
+-    ) -> u8x32<S>;
+-}
+-
+-impl ComposeExt for BlendMode {
+-    fn compose<S: Simd>(
+-        &self,
+-        simd: S,
+-        src_c: u8x32<S>,
+-        bg_c: u8x32<S>,
+-        alpha_mask: Option<u8x32<S>>,
+-    ) -> u8x32<S> {
+-        simd.vectorize(
+-            #[inline(always)]
+-            || compose_inner(*self, simd, src_c, bg_c, alpha_mask),
+-        )
+-    }
+-}
+-
+ #[inline(always)]
+-fn compose_inner<S: Simd>(
++pub(crate) fn compose_inner<S: Simd>(
+     blend_mode: BlendMode,
+     simd: S,
+     src_c: u8x32<S>,
 diff -ruN a/src/fine/lowp/gradient.rs b/src/fine/lowp/gradient.rs
 --- a/src/fine/lowp/gradient.rs
 +++ b/src/fine/lowp/gradient.rs
@@ -425,12 +1009,10 @@ diff -ruN a/src/fine/lowp/mod.rs b/src/fine/lowp/mod.rs
  
  /// The kernel for doing rendering using u8/u16.
  #[derive(Clone, Copy, Debug)]
-@@ -143,6 +143,27 @@
-                 }
-             },
+@@ -145,6 +145,27 @@
          );
-+    }
-+
+     }
+ 
 +    fn lerp_buffer(
 +        simd: S,
 +        dest: &mut [Self::Numeric],
@@ -450,9 +1032,123 @@ diff -ruN a/src/fine/lowp/mod.rs b/src/fine/lowp/mod.rs
 +                }
 +            },
 +        );
-     }
- 
++    }
++
      /// Applies a painter's output to the destination buffer.
+     ///
+     /// Delegates to the painter's u8-specific implementation.
+@@ -464,11 +485,34 @@
+ 
+     use crate::fine::Splat4thExt;
+     use crate::fine::lowp::blend;
+-    use crate::fine::lowp::compose::ComposeExt;
+-    use crate::peniko::{BlendMode, Mix};
++    use crate::fine::lowp::compose::compose_inner;
++    use crate::peniko::{BlendMode, Compose, Mix};
+     use vello_common::fearless_simd::*;
+     use vello_common::util::{narrow, normalized_mul_u8};
+ 
++    #[inline(always)]
++    pub(super) fn is_zero_u8x32<S: Simd>(v: u8x32<S>) -> bool {
++        let mut b = [0u8; 32];
++        v.store_slice(&mut b);
++        let w: [u64; 4] = bytemuck::cast(b);
++        (w[0] | w[1] | w[2] | w[3]) == 0
++    }
++
++    #[inline(always)]
++    pub(super) fn zero_src_preserves_bg(compose: Compose) -> bool {
++        matches!(
++            compose,
++            Compose::SrcOver
++                | Compose::DestOver
++                | Compose::Dest
++                | Compose::DestOut
++                | Compose::SrcAtop
++                | Compose::Xor
++                | Compose::Plus
++                | Compose::PlusLighter
++        )
++    }
++
+     /// Applies blend mode compositing to a buffer without per-pixel masks.
+     pub(super) fn blend<S: Simd, T: Iterator<Item = u8x32<S>>>(
+         simd: S,
+@@ -480,14 +524,24 @@
+             #[inline(always)]
+             || {
+                 let default_mix = matches!(blend_mode.mix, Mix::Normal);
++                let skip_zero = zero_src_preserves_bg(blend_mode.compose);
+                 for (next_dest, next_src) in dest.chunks_exact_mut(32).zip(src) {
++                    if is_zero_u8x32(next_src) {
++                        // Every Porter-Duff mode outside `zero_src_preserves_bg`
++                        // (Clear, Copy, SrcIn, DestIn, SrcOut, DestAtop) yields 0
++                        // when the premultiplied source is 0.
++                        if !skip_zero {
++                            next_dest.fill(0);
++                        }
++                        continue;
++                    }
+                     let bg_v = u8x32::from_slice(simd, next_dest);
+                     let src_v = if default_mix {
+                         next_src
+                     } else {
+-                        blend::mix(next_src, bg_v, blend_mode)
++                        blend::mix_inner(next_src, bg_v, blend_mode)
+                     };
+-                    let res = blend_mode.compose(simd, src_v, bg_v, None);
++                    let res = compose_inner(blend_mode, simd, src_v, bg_v, None);
+                     res.store_slice(next_dest);
+                 }
+             },
+@@ -530,6 +584,9 @@
+             #[inline(always)]
+             || {
+                 for (next_dest, next_src) in dest.chunks_exact_mut(32).zip(src) {
++                    if is_zero_u8x32(next_src) {
++                        continue;
++                    }
+                     let one_minus_alpha = 255 - next_src.splat_4th();
+                     let bg_v = u8x32::from_slice(simd, next_dest);
+                     let res = alpha_composite_inner(simd, bg_v, next_src, one_minus_alpha);
+@@ -561,7 +618,6 @@
+     //! (e.g., from anti-aliasing or clip masks) that modulates the source alpha.
+ 
+     use crate::fine::Splat4thExt;
+-    use crate::fine::lowp::compose::ComposeExt;
+     use crate::fine::lowp::{blend, extract_masks};
+     use crate::peniko::{BlendMode, Mix};
+     use vello_common::fearless_simd::*;
+@@ -579,18 +635,26 @@
+             #[inline(always)]
+             || {
+                 let default_mix = matches!(blend_mode.mix, Mix::Normal);
++                let skip_zero = super::fill::zero_src_preserves_bg(blend_mode.compose);
+ 
+                 for ((next_bg, next_mask), next_src) in
+                     dest.chunks_exact_mut(32).zip(alphas).zip(src)
+                 {
++                    if u64::from_ne_bytes(next_mask) == 0 {
++                        continue;
++                    }
++                    let src_zero = super::fill::is_zero_u8x32(next_src);
++                    if src_zero && skip_zero {
++                        continue;
++                    }
+                     let bg_v = u8x32::from_slice(simd, next_bg);
+-                    let src_c = if default_mix {
++                    let src_c = if default_mix || src_zero {
+                         next_src
+                     } else {
+-                        blend::mix(next_src, bg_v, blend_mode)
++                        blend::mix_inner(next_src, bg_v, blend_mode)
+                     };
+                     let masks = extract_masks(simd, &next_mask);
+-                    let res = blend_mode.compose(simd, src_c, bg_v, Some(masks));
++                    let res = super::compose::compose_inner(blend_mode, simd, src_c, bg_v, Some(masks));
+ 
+                     res.store_slice(next_bg);
+                 }
 diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
 --- a/src/fine/mod.rs
 +++ b/src/fine/mod.rs
@@ -471,7 +1167,149 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
      /// Apply a painter to render content into the destination buffer.
      ///
      /// Invokes the painter to generate pixel values and writes them to the destination.
-@@ -661,6 +669,18 @@
+@@ -467,6 +475,33 @@
+     }
+ }
+ 
++/// Patched: fill (or skip) a strip row that has no commands directly in the
++/// destination pixmap, avoiding `depth.clear()`, filling the column-major
++/// scratch buffer, and transposing it back in `Fine::pack`.
++#[inline]
++pub(crate) fn clear_empty_region(
++    region: &mut Region<'_>,
++    target_init: TargetInit<PremulColor>,
++    target_precleared: bool,
++) {
++    if let TargetInit::Clear(color) = target_init
++        && !target_precleared
++    {
++        let rgba = color.as_premul_rgba8().to_u8_array();
++        let uniform = rgba[0] == rgba[1] && rgba[1] == rgba[2] && rgba[2] == rgba[3];
++        for y in 0..region.height {
++            let row = region.row_mut(y);
++            if uniform {
++                row.fill(rgba[0]);
++            } else {
++                for px in row.as_chunks_mut::<4>().0 {
++                    *px = rgba;
++                }
++            }
++        }
++    }
++}
++
+ pub(crate) fn rasterize_region<S: Simd, T: FineKernel<S>>(
+     fine: &mut Fine<S, T>,
+     depth: &mut DepthBuffer,
+@@ -475,15 +510,61 @@
+     resources: FineResources<'_>,
+     mut target_init: TargetInit<PremulColor>,
+     root_is_blend_target: bool,
++    target_precleared: bool,
+ ) {
+-    let scene_y = region.row_idx as u16 * Tile::HEIGHT;
+     let row = &bucketer.rows()[region.row_idx];
+-    let span = Span::new(0, region.width()).tile_aligned();
++    let has_cmds = !row.depth_cmds.is_empty() || !row.render_cmds.is_empty();
++    if !has_cmds {
++        clear_empty_region(region, target_init, target_precleared);
++        return;
++    }
++
++    let scene_y = region.row_idx as u16 * Tile::HEIGHT;
++    let region_w = region.width();
++    let full_span = Span::new(0, region_w).tile_aligned();
++    let full_end = full_span.pixel_end();
++
++    // Patched: restrict scratch initialization and column-to-row packing to the
++    // horizontal span actually touched by this row's commands. Untouched left
++    // and right margins are cleared directly (or skipped when pre-cleared).
++    let mut min_x = full_end;
++    let mut max_x = 0u16;
++    for &cmd in &row.depth_cmds {
++        let s = cmd.span();
++        min_x = min_x.min(s.pixel_x());
++        max_x = max_x.max(s.pixel_end());
++        if min_x == 0 && max_x >= full_end {
++            break;
++        }
++    }
++    if !(min_x == 0 && max_x >= full_end) {
++        for cmd in &row.render_cmds {
++            let s = match *cmd {
++                RenderCmd::PaintFill(c) => c.span,
++                RenderCmd::LayerFill(c) => c.span,
++                RenderCmd::PushBuf(Some(s)) | RenderCmd::PushBackdropBuf(Some(s)) => s,
++                RenderCmd::PushBuf(None) | RenderCmd::PushBackdropBuf(None) | RenderCmd::PopBuf => {
++                    continue;
++                }
++            };
++            min_x = min_x.min(s.pixel_x());
++            max_x = max_x.max(s.pixel_end());
++            if min_x == 0 && max_x >= full_end {
++                break;
++            }
++        }
++    }
++    let ax0 = min_x.min(full_end);
++    let ax1 = max_x.min(full_end);
++    if ax0 >= ax1 {
++        clear_empty_region(region, target_init, target_precleared);
++        return;
++    }
++    let span = Span::new(ax0, ax1 - ax0).tile_aligned();
++    let orig_target_init = target_init;
+ 
+     fine.set_row_y(scene_y);
+     depth.clear();
+-
+-    let has_cmds = !row.depth_cmds.is_empty() || !row.render_cmds.is_empty();
+     let isolate_bg = root_is_blend_target
+         && has_cmds
+         && match target_init {
+@@ -521,7 +602,24 @@
+     }
+ 
+     // Pack the composited result back into the pixmap.
+-    fine.pack(region);
++    let px0 = span.pixel_x().min(region_w);
++    let px1 = span.pixel_end().min(region_w);
++    if px0 == 0 && px1 == region_w {
++        fine.pack(region);
++    } else {
++        if px0 > 0 {
++            let mut left = region.sub_span(0, px0);
++            clear_empty_region(&mut left, orig_target_init, target_precleared);
++        }
++        if px1 > px0 {
++            let mut mid = region.sub_span(px0, px1 - px0);
++            fine.pack_at(px0, &mut mid);
++        }
++        if px1 < region_w {
++            let mut right = region.sub_span(px1, region_w - px1);
++            clear_empty_region(&mut right, orig_target_init, target_precleared);
++        }
++    }
+ }
+ 
+ /// Fine rasterizer for processing strip rows at the pixel level.
+@@ -649,18 +747,33 @@
+ 
+     fn push_buf(&mut self, span: Option<TileAlignedSpan>) {
+         let mut buf = self.buffer_pool.take();
++        let was_empty = buf.is_empty();
+         // Reused vectors will retain their length, so in most cases this
+         // will be a no-op.
+         buf.resize(self.blend_buffers[0].len(), T::Numeric::ZERO);
+ 
+         // Instead of always zeroing out the whole buffer, only zero the
+         // row-local span that will be read when compositing this layer.
+-        if let Some(span) = span.and_then(|span| span.intersect(self.buffer_span)) {
++        if !was_empty
++            && let Some(span) = span.and_then(|span| span.intersect(self.buffer_span))
++        {
+             buf[Self::scratch_range(span)].fill(T::Numeric::ZERO);
+         }
          self.blend_buffers.push(buf);
      }
  
@@ -490,7 +1328,24 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
      fn pop_buf(&mut self) {
          let popped = self.blend_buffers.pop().unwrap();
          self.buffer_pool.submit(popped);
-@@ -737,6 +757,7 @@
+@@ -669,10 +782,15 @@
+     /// Writes the current buffer contents to the output row.
+     #[doc(hidden)]
+     pub fn pack(&self, region: &mut Region<'_>) {
++        self.pack_at(0, region);
++    }
++
++    fn pack_at(&self, scratch_x_start: u16, region: &mut Region<'_>) {
+         let width = usize::from(region.width());
+         let scratch = self.blend_buffers.last().unwrap();
++        let start = usize::from(scratch_x_start) * TILE_HEIGHT_COMPONENTS;
+ 
+-        T::pack(self.simd, scratch, width, region);
++        T::pack(self.simd, &scratch[start..], width, region);
+     }
+ 
+     /// Reads the pixels of the target back into the buffer.
+@@ -737,6 +855,7 @@
                  }
              }
              RenderCmd::PushBuf(span) => self.push_buf(span),
@@ -498,7 +1353,7 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
              RenderCmd::PopBuf => self.pop_buf(),
              RenderCmd::LayerFill(cmd) => {
                  let Some(span) = cmd.span.intersect(self.buffer_span) else {
-@@ -754,14 +775,24 @@
+@@ -754,14 +873,24 @@
                          &alpha_buffer[alpha_offset..]
                      });
  
@@ -531,7 +1386,7 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
                  };
  
                  // Same as for paint fills.
-@@ -826,6 +857,63 @@
+@@ -826,6 +955,105 @@
          T::apply_mask(self.simd, target, iter);
      }
  
@@ -556,6 +1411,48 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
 +        let source = &source[range.clone()];
 +        let target = &mut target[range];
 +        let simd = self.simd;
++        // Patched: fast paths when there is no per-pixel mask or clip alpha,
++        // avoiding a per-column f32x16 build and conversion.
++        if mask.is_none() && alphas.is_none() {
++            if opacity == 1.0 {
++                target.copy_from_slice(source);
++            } else if opacity != 0.0 {
++                let w = T::NumericVec::from_f32(simd, f32x16::splat(simd, opacity));
++                T::lerp_buffer(simd, target, source, iter::repeat(w));
++            }
++            return;
++        }
++        if let Some(mask) = mask
++            && alphas.is_none()
++            && opacity == 1.0
++        {
++            let mw = mask.width();
++            let mh = mask.height();
++            let y0 = row_y;
++            let y1 = row_y.saturating_add(1);
++            let y2 = row_y.saturating_add(2);
++            let y3 = row_y.saturating_add(3);
++            let weights = (0..width).map(|dx| {
++                let x = x0.saturating_add(dx);
++                let (s0, s1, s2, s3) = if x < mw {
++                    (
++                        if y0 < mh { mask.sample(x, y0) } else { 0 },
++                        if y1 < mh && row_y < u16::MAX { mask.sample(x, y1) } else { 0 },
++                        if y2 < mh && row_y < u16::MAX - 1 { mask.sample(x, y2) } else { 0 },
++                        if y3 < mh && row_y < u16::MAX - 2 { mask.sample(x, y3) } else { 0 },
++                    )
++                } else {
++                    (0, 0, 0, 0)
++                };
++                let samples = u8x16::from_slice(
++                    simd,
++                    &[s0, s0, s0, s0, s1, s1, s1, s1, s2, s2, s2, s2, s3, s3, s3, s3],
++                );
++                T::NumericVec::from_u8(simd, samples)
++            });
++            T::lerp_buffer(simd, target, source, weights);
++            return;
++        }
 +        let y = u32::from(row_y) + u32x4::from_slice(simd, &[0, 1, 2, 3]);
 +        let inv_255 = 1.0 / 255.0;
 +        let weights = (0..width).map(|dx| {
@@ -595,10 +1492,124 @@ diff -ruN a/src/fine/mod.rs b/src/fine/mod.rs
      fn layer_fill(
          &mut self,
          row_y: u16,
+@@ -1077,12 +1305,18 @@
+                 }
+             }
+             EncodedPaint::Image(image) => {
+-                let pixmap = match &image.source {
+-                    ImageSource::Pixmap(pixmap) => pixmap.clone(),
+-                    ImageSource::OpaqueId { id, .. } => resources
+-                        .image_resolver
+-                        .resolve(*id)
+-                        .unwrap_or_else(|| panic!("Image {:?} not found in registry", id)),
++                // Patched: borrow `ImageSource::Pixmap` directly instead of cloning its
++                // `Arc` on every strip, avoiding cross-thread atomic refcount contention.
++                let resolved;
++                let pixmap: &Pixmap = match &image.source {
++                    ImageSource::Pixmap(pixmap) => pixmap.as_ref(),
++                    ImageSource::OpaqueId { id, .. } => {
++                        resolved = resources
++                            .image_resolver
++                            .resolve(*id)
++                            .unwrap_or_else(|| panic!("Image {:?} not found in registry", id));
++                        resolved.as_ref()
++                    }
+                     ImageSource::ExternalTexture { .. } => {
+                         unimplemented!("External textures are not supported by `vello_cpu`")
+                     }
 diff -ruN a/src/render.rs b/src/render.rs
 --- a/src/render.rs
 +++ b/src/render.rs
-@@ -508,6 +508,34 @@
+@@ -122,6 +122,10 @@
+     ///
+     /// See [`RenderContext::render_with`] for more information.
+     pub offset: (u16, u16),
++    /// Patched: when `true` and `target_init` is `TargetInit::Clear(c)`, the
++    /// caller guarantees every pixel of the target region already holds the
++    /// premultiplied RGBA8 value of `c`, so empty strip rows skip clearing.
++    pub target_precleared: bool,
+ }
+ 
+ impl Default for RasterizerSettings {
+@@ -131,6 +135,7 @@
+             target_init: TargetInit::Clear(AlphaColor::TRANSPARENT),
+             pixel_format: PixelFormat::Rgba8,
+             offset: (0, 0),
++            target_precleared: false,
+         }
+     }
+ }
+@@ -244,19 +249,21 @@
+ 
+     /// Returns `None` if the current paint cannot cover any pixels (see [`Self::paint_has_area`]).
+     fn encode_current_paint(&mut self) -> Option<Paint> {
+-        match self.state.paint.clone() {
+-            PaintType::Solid(s) => Some(s.into()),
++        // Patched: borrow `self.state.paint` instead of cloning it (avoids an
++        // atomic `Arc` increment/decrement per image or cached-glyph draw).
++        match &self.state.paint {
++            PaintType::Solid(s) => Some((*s).into()),
+             PaintType::Gradient(g) => {
+                 let transform = self
+                     .root_transforms
+-                    .effective_paint_transform(self.transforms());
++                    .effective_paint_transform(&self.state.transforms);
+                 // TODO: Add caching?
+                 g.encode_into(&mut self.encoded_paints, transform, None)
+             }
+             PaintType::Image(i) => {
+                 let transform = self
+                     .root_transforms
+-                    .effective_paint_transform(self.transforms());
++                    .effective_paint_transform(&self.state.transforms);
+                 i.encode_into(&mut self.encoded_paints, transform, self.state.tint)
+             }
+         }
+@@ -281,7 +288,9 @@
+ 
+     /// Fill a path.
+     pub fn fill_path(&mut self, path: &BezPath) {
+-        if !self.paint_has_area() {
++        // Patched: `encode_current_paint` already rejects singular transforms;
++        // only pre-check when a filter layer would otherwise be pushed empty.
++        if self.filter.is_some() && !self.paint_has_area() {
+             return;
+         }
+ 
+@@ -308,7 +317,9 @@
+ 
+     /// Stroke a path.
+     pub fn stroke_path(&mut self, path: &BezPath) {
+-        if !self.paint_has_area() {
++        // Patched: `encode_current_paint` already rejects singular transforms;
++        // only pre-check when a filter layer would otherwise be pushed empty.
++        if self.filter.is_some() && !self.paint_has_area() {
+             return;
+         }
+ 
+@@ -333,7 +344,9 @@
+ 
+     /// Fill a rectangle.
+     pub fn fill_rect(&mut self, rect: &Rect) {
+-        if !self.paint_has_area() {
++        // Patched: `encode_current_paint` already rejects singular transforms;
++        // only pre-check when a filter layer would otherwise be pushed empty.
++        if self.filter.is_some() && !self.paint_has_area() {
+             return;
+         }
+ 
+@@ -375,7 +388,9 @@
+ 
+     /// Stroke a rectangle.
+     pub fn stroke_rect(&mut self, rect: &Rect) {
+-        if !self.paint_has_area() {
++        // Patched: `encode_current_paint` already rejects singular transforms;
++        // only pre-check when a filter layer would otherwise be pushed empty.
++        if self.filter.is_some() && !self.paint_has_area() {
+             return;
+         }
+ 
+@@ -508,6 +523,34 @@
          mask: Option<Mask>,
          filter: Option<Filter>,
      ) {
@@ -633,7 +1644,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          let mask = mask.and_then(|m| {
              if m.width() != self.width || m.height() != self.height {
                  None
-@@ -544,6 +572,7 @@
+@@ -544,6 +587,7 @@
              self.aliasing_threshold,
              mask,
              filter_data,
@@ -641,6 +1652,21 @@ diff -ruN a/src/render.rs b/src/render.rs
          );
      }
  
+@@ -746,10 +790,14 @@
+     pub fn reset(&mut self) {
+         self.dispatcher.reset(self.width, self.height);
+         self.encoded_paints.clear();
++        if self.encoded_paints.capacity() > 4096 {
++            self.encoded_paints.shrink_to(4096);
++        }
+         self.mask = None;
+         self.root_transforms.reset();
+         self.state.reset();
+         self.aliasing_threshold = None;
++        self.filter = None;
+     }
+ 
+     /// Push a new clip path to the clip stack.
 diff -ruN a/src/util.rs b/src/util.rs
 --- a/src/util.rs
 +++ b/src/util.rs
