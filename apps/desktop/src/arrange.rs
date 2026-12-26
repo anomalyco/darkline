@@ -33,6 +33,11 @@ pub fn grid(s: &App) -> bool {
     s.tab().is_some_and(|t| t.view.layout.arrange.grid())
 }
 
+/// Whether the page grid is what the reader currently sees (false while Reading mode covers it).
+pub fn grid_shown(s: &App) -> bool {
+    grid(s) && !crate::reading::active(s)
+}
+
 /// Auto: pages per row follow the zoom (the default), rather than a count the reader locked.
 pub fn auto(s: &App) -> bool {
     s.tab().is_none_or(|t| !t.view.per_row_locked)
@@ -98,6 +103,63 @@ pub fn set_auto(s: &mut App) {
     crate::split::also(s, set_auto);
 }
 
+/// The Page grid command and toolbar button: into a 4-up grid, or back to the layout, zoom, fit,
+/// lock and scroll position from before the grid.
+pub fn toggle_grid(s: &mut App) {
+    if s.tab().is_none_or(|t| t.view.layout.is_empty()) {
+        return;
+    }
+    // From Reading mode (shortcut, menu or palette), leave it and show the grid at the reading
+    // position instead of toggling an underlying grid closed.
+    if crate::reading::active(s) {
+        crate::reading::leave(s);
+        set(s, per_row(s).max(4));
+        return;
+    }
+    if grid(s) {
+        return_from_grid(s);
+    } else {
+        set(s, 4);
+    }
+}
+
+/// Out of the grid back to the view state saved on entry (or a fitted single column when none was
+/// saved, such as a restored grid). A synced split exits the other pane too without flipping a
+/// non-grid pane into the grid.
+fn return_from_grid(s: &mut App) {
+    let (viewport, scale) = (s.viewport, s.scale);
+    let Some(tab) = s.tab_mut() else { return };
+    if !tab.view.layout.arrange.grid() || tab.view.layout.is_empty() {
+        return;
+    }
+    let (b, zoom, fit, locked) = tab
+        .view
+        .back
+        .take()
+        .filter(|(b, ..)| !b.grid())
+        .unwrap_or((Arrange::default(), 0.0, Fit::Width, false));
+    let saved_scroll = tab.view.back_scroll.take();
+    tab.view.zoomed_from = None;
+    let a = tab.arrangement(b.per_row);
+    if let Some((scroll, vp)) = saved_scroll
+        && a == b
+        && vp == viewport
+        && zoom > 0.0
+    {
+        tab.view.per_row_locked = locked;
+        tab.view.rearrange(a, zoom, [viewport[0] * 0.5, viewport[1] * 0.5], None, Some(scroll), false, viewport, scale);
+        tab.view.fit = fit;
+        crate::tiles::sync(s);
+        s.mark_dirty();
+        if let Some(w) = &s.waker {
+            w();
+        }
+    } else {
+        to(s, b.per_row, zoom, fit, None, None, Some(locked));
+    }
+    crate::split::also(s, return_from_grid);
+}
+
 /// Out of the grid (a set zoom or a fit): one page per row, keeping Auto untouched.
 /// A grid the reader locked comes back to the lock the layout before it had.
 pub fn leave_grid(s: &mut App) {
@@ -136,6 +198,9 @@ fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: O
     });
     if a.grid() && !from.grid() {
         tab.view.back = Some((from, tab.view.layout.zoom, tab.view.fit, tab.view.per_row_locked));
+        tab.view.back_scroll = Some((tab.view.scroll, viewport));
+    } else if !a.grid() && from.grid() {
+        tab.view.back_scroll = None;
     }
     if let Some(locked) = lock {
         tab.view.per_row_locked = locked;
@@ -285,6 +350,9 @@ fn back_or_to(s: &mut App, n: u8, anchor: Option<[f32; 2]>) {
     let Some((from, _)) = tab.view.zoomed_from.filter(|(from, left)| from.arrange.per_row == n && *left == now) else {
         return to(s, n, 0.0, Fit::Page, anchor, None, None);
     };
+    if !from.arrange.grid() {
+        tab.view.back_scroll = None;
+    }
     tab.view.rearrange(from.arrange, from.zoom, [viewport[0] * 0.5, viewport[1] * 0.5], None, Some(from.scroll), false, viewport, scale);
     (tab.view.fit, tab.view.current) = (from.fit, from.current);
     crate::tiles::sync(s);
@@ -467,5 +535,150 @@ mod tests {
         let view = &app.tab().unwrap().view;
         assert_eq!(view.layout.arrange.per_row, 1, "the spread became {} per row", view.layout.arrange.per_row);
         assert!(view.zoom() > before, "the column zoomed from {before} to {}", view.zoom());
+    }
+
+    fn snapshot(app: &App) -> (Arrange, f32, Fit, bool, [f32; 2]) {
+        let v = &app.tab().unwrap().view;
+        (v.layout.arrange, v.layout.zoom, v.fit, v.per_row_locked, v.scroll)
+    }
+
+    /// #830: toggling Page grid off returns to the exact layout (Single, TwoUp, Cover), lock
+    /// (Auto or locked), zoom, fit and scroll position saved on entry.
+    #[test]
+    fn toggle_grid_restores_previous_single_two_up_and_cover_view() {
+        // Single (Auto, Fit::Width, scrolled down).
+        let mut app = locked(1);
+        app.tabs[0].view.per_row_locked = false;
+        app.fit(Fit::Width);
+        app.tabs[0].view.pan([0.0, 640.0], false, VP, 1.0);
+        let before = snapshot(&app);
+        assert_eq!((before.0.per_row, before.2, before.3), (1, Fit::Width, false));
+        assert!(before.4[1] > 0.0);
+        toggle_grid(&mut app);
+        assert!(grid(&app) && per_row(&app) == 4 && app.tab().unwrap().view.per_row_locked);
+        app.tabs[0].view.pan([0.0, 120.0], false, VP, 1.0);
+        toggle_grid(&mut app);
+        assert_eq!(snapshot(&app), before);
+        assert_eq!(app.tab().unwrap().view.current, None);
+
+        // Single (locked, custom zoom, scrolled both horizontally and vertically).
+        let mut app = locked(1);
+        app.set_zoom(2.0, None);
+        app.tabs[0].view.pan([80.0, 1450.0], false, VP, 1.0);
+        let before = snapshot(&app);
+        assert_eq!((before.0.per_row, before.2, before.3), (1, Fit::None, true));
+        assert!(before.4[0] > 0.0 && before.4[1] > 0.0);
+        toggle_grid(&mut app);
+        assert!(grid(&app));
+        toggle_grid(&mut app);
+        assert_eq!(snapshot(&app), before);
+
+        // TwoUp (cover off) -> 4-up -> 8-up -> toggle off -> exact TwoUp.
+        let mut app = locked(2);
+        app.fit(Fit::Page);
+        app.tabs[0].view.pan([0.0, 520.0], false, VP, 1.0);
+        let before = snapshot(&app);
+        assert_eq!(before.0, Arrange { per_row: 2, cover: false, r2l: false });
+        assert!(before.4[1] > 0.0);
+        toggle_grid(&mut app);
+        assert_eq!(per_row(&app), 4);
+        set(&mut app, 8);
+        assert_eq!(per_row(&app), 8);
+        toggle_grid(&mut app);
+        assert_eq!(snapshot(&app), before);
+
+        // Cover (TwoUp with cover page alone) -> grid -> toggle off -> exact Cover.
+        let mut app = locked(2);
+        toggle_cover(&mut app);
+        app.fit(Fit::Page);
+        app.tabs[0].view.pan([0.0, 480.0], false, VP, 1.0);
+        let before = snapshot(&app);
+        assert_eq!(before.0, Arrange { per_row: 2, cover: true, r2l: false });
+        assert!(before.4[1] > 0.0);
+        toggle_grid(&mut app);
+        assert!(grid(&app));
+        toggle_grid(&mut app);
+        assert_eq!(snapshot(&app), before);
+
+        // Viewport resize while in grid still restores Cover and refits instead of reusing stale scroll.
+        toggle_grid(&mut app);
+        app.viewport = [1280.0, 900.0];
+        app.tabs[0].view.viewport = app.viewport;
+        toggle_grid(&mut app);
+        let after = snapshot(&app);
+        assert_eq!((after.0, after.2, after.3), (Arrange { per_row: 2, cover: true, r2l: false }, Fit::Page, true));
+        assert!((after.1 - before.1).abs() > 1e-3, "expected refit to the resized viewport");
+
+        // A grid with no saved previous view falls back to a fitted single column in Auto.
+        let mut app = locked(4);
+        assert!(app.tab().unwrap().view.back.is_none());
+        toggle_grid(&mut app);
+        let after = snapshot(&app);
+        assert_eq!((after.0, after.2, after.3), (Arrange::default(), Fit::Width, false));
+    }
+
+    /// #830: in split view each pane remembers its own previous layout and scroll position with
+    /// no cross-pane clobbering, and a synced exit never flips a non-grid pane into the grid.
+    #[test]
+    fn toggle_grid_keeps_split_panes_independent() {
+        let mut app = locked(1);
+        app.sync_two = false;
+        let mut second = crate::tab::Tab::new(2, std::path::PathBuf::from("other.pdf"));
+        second.hints = Some((false, false));
+        second.view.layout = app.tabs[0].view.layout.clone();
+        (second.view.placed, second.view.viewport) = (true, VP);
+        app.tabs.push(second);
+        crate::split::open_with(&mut app, 2);
+        crate::split::arrange(&mut app);
+        assert!(!crate::split::synced(&app));
+
+        // Pane 0: Single, Auto, custom zoom and scroll.
+        crate::split::focus(&mut app, 0);
+        let vp0 = app.viewport;
+        app.tab_mut().unwrap().view.per_row_locked = false;
+        app.set_zoom(1.5, None);
+        app.tab_mut().unwrap().view.pan([0.0, 420.0], false, vp0, 1.0);
+        let pane0_before = snapshot(&app);
+
+        // Pane 1: TwoUp with Cover, locked, Fit::Page and its own scroll.
+        crate::split::focus(&mut app, 1);
+        let vp1 = app.viewport;
+        set(&mut app, 2);
+        toggle_cover(&mut app);
+        app.fit(Fit::Page);
+        app.tab_mut().unwrap().view.pan([0.0, 310.0], false, vp1, 1.0);
+        let pane1_before = snapshot(&app);
+        assert_eq!(pane1_before.0, Arrange { per_row: 2, cover: true, r2l: false });
+
+        // Enter grid on pane 0 only.
+        crate::split::focus(&mut app, 0);
+        toggle_grid(&mut app);
+        assert!(grid(&app));
+        assert_eq!(crate::split::other_view(&app).unwrap().1.layout.arrange, pane1_before.0);
+
+        // Enter grid on pane 1 too, then toggle pane 1 off while pane 0 stays in grid.
+        crate::split::focus(&mut app, 1);
+        assert!(!grid(&app));
+        toggle_grid(&mut app);
+        assert!(grid(&app));
+        toggle_grid(&mut app);
+        assert_eq!(snapshot(&app), pane1_before);
+        assert!(crate::split::other_view(&app).unwrap().1.layout.arrange.grid());
+
+        // Toggle pane 0 off: restores pane 0's Single state without touching pane 1.
+        crate::split::focus(&mut app, 0);
+        assert!(grid(&app));
+        toggle_grid(&mut app);
+        assert_eq!(snapshot(&app), pane0_before);
+        assert_eq!(crate::split::other_view(&app).unwrap().1.layout.arrange, pane1_before.0);
+
+        // Synced split with only pane 0 in grid: toggling pane 0 off leaves pane 1 out of grid.
+        toggle_grid(&mut app);
+        assert!(grid(&app));
+        crate::split::toggle_sync(&mut app);
+        assert!(crate::split::synced(&app));
+        toggle_grid(&mut app);
+        assert_eq!(app.tab().unwrap().view.layout.arrange, pane0_before.0);
+        assert_eq!(crate::split::other_view(&app).unwrap().1.layout.arrange, pane1_before.0);
     }
 }

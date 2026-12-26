@@ -2105,6 +2105,103 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
+    /// #830: clicking the Page grid toolbar button enters grid view with the button pressed, and
+    /// clicking it again returns to the previous view state (Single, TwoUp, Cover, and per pane
+    /// in a same-document split) and clears the pressed state.
+    #[test]
+    fn toolbar_page_grid_button_toggles_and_shows_pressed_state() {
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            col().w_full().h_full().child(toolbar(s, kit(false)).w(s.canvas[0]))
+        }
+        fn press_grid(rt: &mut rune::Runtime<App>) {
+            let (x, y) = rt.find("tool-page-grid").expect("page-grid toolbar button");
+            click(rt, x, y);
+        }
+        fn snap(s: &App) -> (crate::layout::Arrange, f32, crate::tab::Fit, bool, [f32; 2]) {
+            let v = &s.tab().unwrap().view;
+            (v.layout.arrange, v.layout.zoom, v.fit, v.per_row_locked, v.scroll)
+        }
+
+        let mut app = test_app_with_outline();
+        app.tool_ids = Some(vec!["page-grid".into()]);
+        let mut rt = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        for (per_row, cover) in [(1u8, false), (2, false), (2, true)] {
+            rt.update(|s, _| {
+                crate::arrange::set(s, per_row);
+                if s.tab().unwrap().view.layout.arrange.cover != cover && per_row > 1 {
+                    crate::arrange::toggle_cover(s);
+                }
+                let vp = s.viewport;
+                s.tab_mut().unwrap().view.pan([0.0, 180.0], false, vp, 1.0);
+            });
+            rt.frame(1.0 / 60.0);
+            let before = snap(&rt.state);
+            assert_eq!((before.0.per_row, before.0.cover), (per_row, cover));
+            assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+
+            press_grid(&mut rt);
+            assert!(crate::arrange::grid(&rt.state));
+            assert!(crate::tools::pressed(&rt.state, "page-grid"));
+
+            press_grid(&mut rt);
+            assert!(!crate::arrange::grid(&rt.state));
+            assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+            assert_eq!(snap(&rt.state), before);
+        }
+
+        // Same-document split: pane 0 stays Cover, pane 1 switches to Single, each toggles alone.
+        rt.update(|s, _| {
+            crate::split::toggle(s);
+            crate::split::pick_this(s);
+            crate::arrange::set(s, 1);
+        });
+        rt.frame(1.0 / 60.0);
+        let pane1_before = snap(&rt.state);
+        assert_eq!(pane1_before.0.per_row, 1);
+        press_grid(&mut rt);
+        assert!(crate::tools::pressed(&rt.state, "page-grid"));
+
+        rt.update(|s, _| crate::split::focus(s, 0));
+        rt.frame(1.0 / 60.0);
+        let pane0_before = snap(&rt.state);
+        assert_eq!((pane0_before.0.per_row, pane0_before.0.cover), (2, true));
+        assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+        press_grid(&mut rt);
+        assert!(crate::tools::pressed(&rt.state, "page-grid"));
+        press_grid(&mut rt);
+        assert_eq!(snap(&rt.state), pane0_before);
+
+        rt.update(|s, _| crate::split::focus(s, 1));
+        rt.frame(1.0 / 60.0);
+        assert!(crate::tools::pressed(&rt.state, "page-grid"));
+        press_grid(&mut rt);
+        assert_eq!(snap(&rt.state), pane1_before);
+        assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+
+        // Invoking Page grid from Reading mode over an underlying grid leaves Reading mode and
+        // shows the grid (keeping its page) instead of toggling it closed; while reading, Page
+        // grid does not report as pressed/shown.
+        crate::config::with_test("", || {
+            let cmd = crate::commands::by_id("page-grid").expect("page-grid command");
+            rt.update(|s, tx| {
+                crate::split::separate(s);
+                cmd.run(s, tx);
+                assert!(crate::arrange::grid_shown(s));
+                s.go_to_page(2, None);
+                s.tab_mut().unwrap().reading.on = true;
+                assert!(!crate::arrange::grid_shown(s));
+                assert!(!crate::tools::pressed(s, "page-grid"));
+                cmd.run(s, tx);
+            });
+            assert!(!crate::reading::active(&rt.state));
+            assert!(crate::arrange::grid_shown(&rt.state));
+            assert!(crate::tools::pressed(&rt.state, "page-grid"));
+            assert_eq!(rt.state.tab().unwrap().view.current, Some(2));
+        });
+    }
+
     #[test]
     fn toolbar_undo_and_redo_buttons_reverse_and_reapply_edits() {
         use crate::edit::{apply, can_redo, can_undo};

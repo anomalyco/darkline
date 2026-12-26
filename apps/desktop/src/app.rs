@@ -1010,6 +1010,7 @@ impl App {
                 let fix = |v: &mut crate::tab::View| {
                     v.ui_scale = new_k;
                     v.zoomed_from = None;
+                    v.back_scroll = None;
                     if let Some(b) = &mut v.back {
                         b.1 *= ratio;
                     }

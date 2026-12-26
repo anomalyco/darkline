@@ -869,6 +869,9 @@ pub struct View {
     /// The layout before the grid (with its zoom, fit and locked count), where opening a page
     /// goes back to.
     pub back: Option<(Arrange, f32, Fit, bool)>,
+    /// The scroll offset and viewport when entering the grid, so toggling the grid back off
+    /// returns to the exact place while the viewport, arrangement and pages stay the same.
+    pub back_scroll: Option<([f32; 2], [f32; 2])>,
     /// Where a zoom out began, and where it has left the view since.
     pub zoomed_from: Option<(Place, Place)>,
     /// Pages moving to a new layout, `flip_first` onwards; released after `flip_arm` polls,
@@ -938,6 +941,7 @@ impl View {
             current: None,
             per_row_locked: false,
             back: None,
+            back_scroll: None,
             zoomed_from: None,
             flips: Vec::new(),
             flip_first: 0,
@@ -1013,11 +1017,14 @@ impl View {
             Fit::None => (to.zoom / k).clamp(min_z, max_z),
             f => fit_zoom_of_scaled(&self.layout.sizes, page, to.arrange, f, viewport, self.ui_scale).unwrap_or(to.zoom / k).clamp(min_z, max_z),
         };
-        self.fit = to.fit;
         let from = self.layout.arrange;
         if to.arrange.grid() && !from.grid() {
             self.back = Some((from, self.layout.zoom, self.fit, self.per_row_locked));
+            self.back_scroll = Some((self.scroll, viewport));
+        } else if !to.arrange.grid() && from.grid() {
+            self.back_scroll = None;
         }
+        self.fit = to.fit;
         self.per_row_locked = to.per_row_locked;
         if (zoom - self.layout.zoom).abs() > 1e-4 || to.arrange != from {
             self.layout = Layout::arranged(self.layout.sizes.clone(), zoom, viewport, scale, to.arrange);
@@ -1047,6 +1054,7 @@ impl View {
     /// at the top of the view where it is.
     pub fn set_sizes(&mut self, sizes: std::sync::Arc<Vec<Size>>, viewport: [f32; 2], scale: f32) {
         if sizes.len() != self.layout.len() && !self.layout.is_empty() {
+            self.back_scroll = None;
             let width = self.layout.width;
             self.layout = Layout::arranged(sizes, self.layout.zoom.max(self.zoom_bounds().0), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
             self.scroll[0] += (self.layout.width - width) * 0.5;
@@ -1063,6 +1071,7 @@ impl View {
     /// New page sizes, page `p` now `moved(p)`: re-lay out, keeping the page at the top of the
     /// view where it is, and the pages' middle where it is across.
     pub fn relay(&mut self, sizes: std::sync::Arc<Vec<Size>>, moved: impl Fn(usize) -> usize, viewport: [f32; 2], scale: f32) {
+        self.back_scroll = None;
         let l = &self.layout;
         let top = if !l.is_empty() { l.page_at(self.scroll[1]) } else { 0 };
         let frac = if !l.is_empty() { (self.scroll[1] - l.tops[top]) / (l.sizes[top].h * l.zoom + GAP) } else { 0.0 };

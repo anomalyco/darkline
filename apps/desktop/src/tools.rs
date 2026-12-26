@@ -231,9 +231,17 @@ fn run(s: &mut App, e: &'static Command, tx: &mut Tx) {
     }
 }
 
+/// Whether a toolbar tool button is currently on (active tool or toggle mode).
+pub(crate) fn pressed(s: &App, id: &str) -> bool {
+    match id {
+        "page-grid" => crate::arrange::grid_shown(s),
+        _ => markup::pressed(s, id),
+    }
+}
+
 fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     let Some((id, glyph)) = e.tool else { return el() };
-    let on = markup::pressed(s, id);
+    let on = pressed(s, id);
     let keys = crate::keymap::label(id);
     let k = if on { crate::chrome::toolbar_on_kit(k.dark, s.large_icons) } else { k };
     let arrow = match id {
@@ -436,7 +444,8 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) }).separator();
     }
     for e in rest {
-        m = m.item(item(e));
+        let i = item(e);
+        m = m.item(if e.id() == "page-grid" { i.checked(crate::arrange::grid_shown(s)) } else { i });
     }
     if !rest.is_empty() {
         m = m.separator();
