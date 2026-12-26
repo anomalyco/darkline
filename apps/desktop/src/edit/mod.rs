@@ -1691,7 +1691,9 @@ pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
     }
     match next_unsaved(s) {
         Some(i) => {
-            s.edit.closing = Some(Closing::Window);
+            if s.edit.closing != Some(Closing::Quit) {
+                s.edit.closing = Some(Closing::Window);
+            }
             s.activate(i);
             rune::CloseResponse::Defer
         }
@@ -1742,19 +1744,27 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     };
     let Some(i) = asked(s, closing) else { return };
     if keep && (s.tabs[i].edit.untitled || !crate::files::has_place(&s.tabs[i].path)) {
-        // Where to, first; the closing goes on once it's saved (cancelling keeps the tab). A
-        // cancelled picker never calls back, so the rest of a closing group waits with the
-        // callback rather than in `rail.closing`, where a later close would pick it up.
+        // Where to, first; the closing goes on once it's saved (cancelling keeps the tab). The
+        // rest of a closing group waits with the callback rather than in `rail.closing`, where a
+        // later close would pick it up.
         let id = s.tabs[i].id;
         let queue = std::mem::take(&mut s.rail.closing);
         let options = FileDialogOptions { title: t::save_as_title().into(), file_name: Some(crate::files::pdf_file_name(&s.tabs[i].title)), ..Default::default() }.filter("PDF", &["pdf"]);
-        crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
-            if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
-                s.rail.closing = queue;
-                if save(s, i, Some(crate::files::path_of(&target))) {
-                    go_on(s, closing, tx);
-                } else if !crate::scan::defer_closing(s, id, closing) {
-                    s.edit.closing = Some(closing);
+        crate::files::ask_save_result(tx, options, move |s: &mut App, target, tx| {
+            match (target, s.tabs.iter().position(|t| t.id == id)) {
+                (Some(target), Some(i)) => {
+                    s.rail.closing = queue;
+                    if save(s, i, Some(crate::files::path_of(&target))) {
+                        go_on(s, closing, tx);
+                    } else if !crate::scan::defer_closing(s, id, closing) {
+                        s.edit.closing = Some(closing);
+                    }
+                }
+                _ => {
+                    s.edit.discarding.clear();
+                    if matches!(closing, Closing::Quit) {
+                        crate::updater::view::quit_cancelled(s);
+                    }
                 }
             }
         });
@@ -1851,6 +1861,28 @@ mod tests {
         let base = doc.engine_document(0).unwrap();
         let (keys, ckeys) = (doc.page_keys(), doc.content_keys());
         TabEdit { editor: Some(Editor::new(doc, base, keys, ckeys)), ..Default::default() }
+    }
+
+    /// #867: a window close during an update-restart quit prompt keeps Closing::Quit, so
+    /// cancelling clears s.updates.restarting instead of leaving the restart flag set.
+    #[test]
+    fn window_close_does_not_downgrade_quit_and_cancel_clears_update_restart() {
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        let mut tab = crate::tab::Tab::new(1, PathBuf::from("/a.pdf"));
+        tab.edit = editor();
+        turn(&mut tab.edit);
+        assert!(tab.edit.dirty());
+        s.tabs.push(tab);
+        s.active = 0;
+        s.edit.closing = Some(Closing::Quit);
+        s.updates.restarting = true;
+        let mut tx = rune::Tx::default();
+        assert_eq!(on_close_request(&mut s, &mut tx), rune::CloseResponse::Defer);
+        assert_eq!(s.edit.closing, Some(Closing::Quit), "window close must not downgrade an update-restart quit");
+        cancel_closing(&mut s);
+        assert!(s.edit.closing.is_none());
+        assert!(!s.updates.restarting, "cancelling the quit clears the update restart");
     }
 
     /// Save As over a file another tab shows: that tab closes when it's clean (one file, one tab;

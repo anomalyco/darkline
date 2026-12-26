@@ -45,7 +45,9 @@ pub fn set_waker(w: rune::Waker) {
     });
 }
 
-pub fn on_quit(_relaunch: bool) {}
+pub fn on_quit(_relaunch: bool) -> bool {
+    false
+}
 
 /// The page's state, read again if it changed: true when it did.
 fn refresh() -> bool {

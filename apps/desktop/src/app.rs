@@ -13,7 +13,7 @@ use rune::{TextEdit, Tx, Waker};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use rune::time::Instant;
 use std::time::Duration;
@@ -200,6 +200,8 @@ pub struct App {
     /// The name typed in Save as (Drive)…, while it asks (the browser's Google Drive, src/drive).
     pub drive_name: Option<TextEdit>,
     pub session_dirty: Option<Instant>,
+    /// Serializes session saves: an in-flight background save can't overwrite a newer quit save.
+    pub session_save: Arc<(AtomicUsize, std::sync::Mutex<()>)>,
     pub dirs: Option<AppDirs>,
     pub trace: bool,
     pub headless: bool,
@@ -543,6 +545,7 @@ fn restored(headless: bool) -> App {
         goto_edit: TextEdit::new(""),
         drive_name: None,
         session_dirty: None,
+        session_save: Arc::new((AtomicUsize::new(0), std::sync::Mutex::new(()))),
         dirs: app_dirs(),
         trace: std::env::var_os(brand::env_var("TRACE")).is_some(),
         headless,
@@ -1850,12 +1853,28 @@ impl App {
     }
 
     pub fn session(&self) -> Session {
+        self.session_with(false)
+    }
+
+    /// The session as it is kept: `reopen_once` marks an update restart so the next launch
+    /// restores the tabs once even when Reopen documents on launch is off.
+    pub fn session_with(&self, reopen_once: bool) -> Session {
         // Untitled documents live in the cache until saved: not brought back, nor Start tabs,
         // which have no file. No tab is, when they don't reopen (Settings ▸ General): none is left
         // in the session either.
-        let reopen = session::reopens();
+        let reopen = session::reopens() || reopen_once;
         let kept = || self.tabs.iter().filter(move |t| reopen && !t.edit.untitled && !t.start);
         let active = self.tabs.iter().take(self.active).filter(|t| reopen && !t.edit.untitled && !t.start).count();
+        let tabs: Vec<SavedTab> = kept()
+            .map(|t| {
+                let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(self.camera(v, &t.path))), ..self.camera(&t.view, &t.path) };
+                if let Some((page, offset)) = crate::reading::kept_place(t) {
+                    (saved.page, saved.page_offset) = (page, offset);
+                }
+                saved
+            })
+            .collect();
+        let reopen_once = reopen_once && !tabs.is_empty();
         Session {
             version: session::VERSION,
             active,
@@ -1868,15 +1887,8 @@ impl App {
             recent_meta: crate::recents::saved(self),
             folds: self.folds.clone(),
             reading: self.reading_docs.clone(),
-            tabs: kept()
-                .map(|t| {
-                    let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(self.camera(v, &t.path))), ..self.camera(&t.view, &t.path) };
-                    if let Some((page, offset)) = crate::reading::kept_place(t) {
-                        (saved.page, saved.page_offset) = (page, offset);
-                    }
-                    saved
-                })
-                .collect(),
+            tabs,
+            reopen_once,
             split: crate::split::saved(self, |id| kept().position(|t| t.id == id)),
             sync_two: self.sync_two,
             settings_page: self.settings.page_id(),
@@ -1928,16 +1940,34 @@ impl App {
     /// Save the session: on a worker thread, or right here when quitting (and in headless
     /// tests, which have no quit).
     pub fn save_session(&self, now: bool) {
+        self.save_session_with(now, false);
+    }
+
+    /// Save at quit, carrying `reopen_once` for an update restart.
+    pub fn save_session_for_quit(&self, reopen_once: bool) {
+        self.save_session_with(true, reopen_once);
+    }
+
+    fn save_session_with(&self, now: bool, reopen_once: bool) {
         if !self.use_session() {
             return;
         }
         let now = now || self.headless;
         let Some(dir) = self.dirs.as_ref().map(|d| d.state().to_path_buf()) else { return };
-        let sess = self.session();
-        if now {
+        let sess = self.session_with(reopen_once);
+        let seq = self.session_save.0.fetch_add(1, Ordering::AcqRel) + 1;
+        let save = Arc::clone(&self.session_save);
+        let write = move || {
+            let _guard = save.1.lock().unwrap_or_else(|e| e.into_inner());
+            if save.0.load(Ordering::Acquire) != seq {
+                return;
+            }
             session::save_or_log(&dir, &sess);
+        };
+        if now {
+            write();
         } else {
-            let _ = crate::background::spawn("session", move || session::save_or_log(&dir, &sess));
+            let _ = crate::background::spawn("session", write);
         }
     }
 

@@ -271,11 +271,16 @@ fn recents(mut options: FileDialogOptions) -> FileDialogOptions {
     options
 }
 
+/// The system's Save dialog; `then` on every outcome, with `None` when cancelled or failed.
+pub fn ask_save_result(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Option<Target>, &mut Tx) + 'static) {
+    tx.save_file(recents(options), move |s: &mut App, result, tx| then(s, result.ok().flatten(), tx));
+}
+
 /// The system's Save dialog; `then` when a place was chosen.
 pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Target, &mut Tx) + 'static) {
-    tx.save_file(recents(options), move |s: &mut App, result, tx| {
-        if let Ok(Some(path)) = result {
-            then(s, path, tx);
+    ask_save_result(tx, options, move |s, target, tx| {
+        if let Some(target) = target {
+            then(s, target, tx);
         }
     });
 }

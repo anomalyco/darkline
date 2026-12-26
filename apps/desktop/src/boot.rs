@@ -378,4 +378,31 @@ mod tests {
         });
     }
 
+    /// #867: an update restart's `reopen_once` brings the saved tabs, active tab and split
+    /// back once with `reopen-documents` off, still joins and deduplicates CLI files, and the
+    /// next normal launch opens empty (or only the CLI file).
+    #[test]
+    fn update_restart_boot_plan_reopens_once_and_keeps_cli_args() {
+        crate::config::with_test("version = 1\nreopen-documents = false\n", || {
+            let mut once = saved();
+            once.reopen_once = true;
+            let s = for_launch(once);
+            assert!(!s.reopen_once);
+            assert!(s.split.is_some());
+            let (tabs, active) = super::plan(Some(&s), Vec::new(), None);
+            assert_eq!((paths(&tabs), active), (vec!["/a.pdf", "/b.pdf"], 1));
+            let (tabs, active) = super::plan(Some(&s), vec![PathBuf::from("/d.pdf")], None);
+            assert_eq!((paths(&tabs), active), (vec!["/a.pdf", "/b.pdf", "/d.pdf"], 2));
+            let (tabs, active) = super::plan(Some(&s), vec![PathBuf::from("/a.pdf")], None);
+            assert_eq!((paths(&tabs), active), (vec!["/a.pdf", "/b.pdf"], 0));
+
+            let normal = for_launch(saved());
+            assert!(normal.tabs.is_empty() && normal.split.is_none());
+            let (tabs, active) = super::plan(Some(&normal), Vec::new(), None);
+            assert!(tabs.is_empty() && active == 0);
+            let (tabs, active) = super::plan(Some(&normal), vec![PathBuf::from("/d.pdf")], None);
+            assert_eq!((paths(&tabs), active), (vec!["/d.pdf"], 0));
+        });
+    }
+
 }

@@ -4,7 +4,9 @@
 pub const BUILT: bool = false;
 
 pub fn set_waker(_: rune::Waker) {}
-pub fn on_quit(_relaunch: bool) {}
+pub fn on_quit(_relaunch: bool) -> bool {
+    false
+}
 
 pub mod view {
     use crate::app::App;
@@ -20,7 +22,9 @@ pub mod view {
     pub fn poll(_: &mut App, _: &mut Tx) -> bool {
         false
     }
-    pub fn quit_cancelled(_: &mut App) {}
+    pub fn quit_cancelled(s: &mut App) {
+        s.updates.restarting = false;
+    }
     pub fn menu_title() -> &'static str {
         reader_i18n::t::check_for_updates()
     }

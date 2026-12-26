@@ -371,6 +371,19 @@ pub fn init_headless_process() {
     });
 }
 
+/// Save the session at quit, preserving open tabs for the next launch when an update is
+/// restarting the app (`s.updates.restarting`). If installing or spawning the relaunch does
+/// not happen, rewrite the session without `reopen_once` so a later manual launch still
+/// honours `reopen-documents = false`.
+pub(crate) fn quit_session_and_update(s: &mut App, run_updater: impl FnOnce(bool) -> bool) {
+    let relaunch = s.updates.restarting;
+    s.save_session_for_quit(relaunch);
+    let relaunched = run_updater(relaunch);
+    if relaunch && !relaunched {
+        s.save_session(true);
+    }
+}
+
 /// A Rune app over this window's state with no window: Rune's headless runtime drives `view` and
 /// every hook exactly as the window does, without a compositor, a titlebar or a GPU warm-up. The
 /// runtime owns the app on its own thread (a `Runtime` is not `Send`).
@@ -408,9 +421,8 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         .on_quit(|s: &mut App, _tx: &mut Tx| {
             s.plugins.entries.clear();
             recents::flush(s);
-            s.save_session(true);
             recovery::flush(s);
-            updater::on_quit(s.updates.restarting);
+            quit_session_and_update(s, updater::on_quit);
             gpu::settle();
             reader_log::flush();
         })
@@ -573,13 +585,12 @@ pub fn run() {
             synctex::stop();
             s.plugins.entries.clear();
             recents::flush(s);
-            s.save_session(true);
             recovery::flush(s);
             for t in s.tabs.iter().filter(|t| t.edit.untitled) {
                 edit::image_pages::forget(&t.path);
             }
             // A staged update goes in now, and Restart to update opens it once this process is gone.
-            updater::on_quit(s.updates.restarting);
+            quit_session_and_update(s, updater::on_quit);
             // The process may end inside Rune's quit (macOS): no GPU build may outlive it.
             gpu::settle();
             reader_log::flush();

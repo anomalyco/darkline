@@ -252,7 +252,7 @@ fn swap(staged: &Staged) -> Result<(), String> {
 
 /// At quit: swaps in the update, then its CLI (a failure there leaves the CLI as it was), and with
 /// `relaunch` opens it once this process has gone.
-pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
+pub fn install(staged: &Staged, relaunch: bool) -> Result<bool, String> {
     if let Err(e) = swap(staged) {
         if let Some(c) = &staged.cli {
             cli::discard(c);
@@ -279,7 +279,7 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("can't open the updated app: {e}"))?;
     }
-    Ok(())
+    Ok(relaunch)
 }
 
 #[cfg(test)]
