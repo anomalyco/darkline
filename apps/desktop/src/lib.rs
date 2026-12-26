@@ -447,9 +447,9 @@ pub fn run() {
     i18n::start();
     logs::init();
     launch::mark("logs.started");
-    // Wayland app_id and X11 WM_CLASS: desktops match it to the .desktop entry and its icon
-    // (scripts/package-linux.sh names both after it).
-    rune::set_app_id(brand::BUNDLE_ID);
+    // Wayland app_id and X11 WM_CLASS: desktops match it to the .desktop entry and its icon.
+    // Flatpak launches with the sandbox's app id; native packages use the bundle id.
+    rune::set_app_id(brand::app_id());
     // The windows' icon where the desktop doesn't take it from the bundle or the desktop entry:
     // the executable's own icon on Windows (build.rs), on Linux the
     // 256 px PNG (X11, and Wayland compositors with xdg-toplevel-icon).

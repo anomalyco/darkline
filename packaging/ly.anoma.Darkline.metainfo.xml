@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Anomaly Innovations, Inc. -->
+<component type="desktop-application">
+  <id>ly.anoma.Darkline</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>Darkline</name>
+  <summary>Fast native PDF reader and editor</summary>
+  <developer id="ly.anoma">
+    <name>Anomaly Innovations, Inc.</name>
+  </developer>
+  <description>
+    <p>Darkline is a fast, native PDF reader and editor for Linux. It opens large documents quickly and works entirely on your device: files are never uploaded and there are no built-in AI features.</p>
+    <p>Features include:</p>
+    <ul>
+      <li>Read, search and navigate PDFs with tabs, outline, thumbnails and text selection.</li>
+      <li>Edit text and images, annotate, fill and sign forms, redact, add comments and stamps, and arrange pages.</li>
+      <li>Recognise scanned pages with local OCR and export to Markdown, plain text, Word, Excel and JSON.</li>
+      <li>Print with the system print dialog and scan from local or network scanners.</li>
+      <li>A command-line tool, <code>darkline</code>, and an MCP server for scripts and agents.</li>
+    </ul>
+    <p>The interface is translated into 15 languages.</p>
+  </description>
+  <launchable type="desktop-id">ly.anoma.Darkline.desktop</launchable>
+  <url type="homepage">https://anoma.ly/darkline</url>
+  <url type="bugtracker">https://github.com/anomalyco/darkline/issues</url>
+  <url type="vcs-browser">https://github.com/anomalyco/darkline</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://anoma.ly/darkline/screenshots/darkline-main.png</image>
+      <caption>Reading and annotating a PDF in Darkline</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://anoma.ly/darkline/screenshots/darkline-edit.png</image>
+      <caption>Editing text and filling forms</caption>
+    </screenshot>
+  </screenshots>
+  <branding>
+    <color type="primary" scheme_preference="light">#f2ead9</color>
+    <color type="primary" scheme_preference="dark">#191512</color>
+  </branding>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <internet>offline-only</internet>
+  </supports>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <content_rating type="oars-1.1" />
+  <categories>
+    <category>Office</category>
+    <category>Viewer</category>
+  </categories>
+  <releases>
+    <release version="1.5.22" date="2026-12-26">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.5.22</url>
+      <description>
+        <p>What's new in 1.5.22</p>
+        <p>Speed and Windows printing:</p>
+        <ul>
+          <li>Accelerated PDF opening, 4× zooming, and page flipping with lazy system-font lookup, scaled JPEG IDCT, and cross-page image caching.</li>
+          <li>Parallelized large ICC/CMYK color conversions and grid-fitted image reductions, and deferred predefined UCS2 CMap parsing.</li>
+          <li>Fell back to the classic Windows print dialog when the modern dialog fails before showing, fixing printing on Windows 11 IoT LTSC.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="1.5.21" date="2026-12-26">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.5.21</url>
+      <description>
+        <p>What's new in 1.5.21</p>
+        <p>Redaction and page organization:</p>
+        <ul>
+          <li>Scoped scanned-image and soft-mask redactions per page using copy-on-write XObjects so multi-page redactions never black out other pages.</li>
+          <li>Retired unused redaction resources in a single end pass with hex-escaped PDF name parsing and content-stream lexing.</li>
+          <li>Rendered multi-page selection highlights on every selected page in grid view and fixed sidebar row-0 Insert Page button clipping.</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+  <custom>
+    <value key="x-privacy">https://anoma.ly/darkline/privacy/</value>
+  </custom>
+</component>

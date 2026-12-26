@@ -35,9 +35,13 @@ case "$(uname -m)" in
   *) LABEL=$(uname -m) DEB_ARCH=$(uname -m) ;;
 esac
 
-# fetch <url> <sha256> <file>: downloads a build tool once, checked against its SHA-256.
+# fetch <url> <sha256> <file>: downloads a build tool once, checked against its SHA-256; a cached
+# copy that no longer matches is downloaded again.
 fetch() {
-  [ -f "$3" ] && return
+  if [ -f "$3" ]; then
+    if echo "$2  $3" | sha256sum -c - >/dev/null 2>&1; then return; fi
+    rm -f "$3"
+  fi
   mkdir -p "$(dirname "$3")"
   curl -fsSL -o "$3.part" "$1"
   echo "$2  $3.part" | sha256sum -c - >/dev/null || { echo "$1 does not have the pinned SHA-256." >&2; rm -f "$3.part"; exit 1; }
@@ -193,23 +197,48 @@ appimage)
   A=target/release/AppDir
   rm -rf "$A"
   stage "$A" /usr "$APP"
+  # Do not bundle libxkbcommon-x11.so.0 on its own: it shares private struct layouts with
+  # libxkbcommon.so.0 and segfaults against a newer host copy despite the matching SONAME. When
+  # the host lacks it on X11, Rune exits cleanly with an error naming libxkbcommon-x11-0.
   cp "$A/usr/share/applications/$ID.desktop" "$A/usr/share/icons/hicolor/scalable/apps/$ID.svg" "$A/"
   printf '#!/bin/sh\nHERE=$(dirname "$(readlink -f "$0")")\nexec "$HERE/usr/bin/%s" "$@"\n' "$APP" > "$A/AppRun"
   chmod +x "$A/AppRun"
   # appimagetool and the AppImage runtime it embeds, pinned (not published, not run from the AppDir).
   T=target/tools/appimagetool
   case "$ARCH" in
-    x86_64) tool=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 runtime=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
-    aarch64) tool=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158 runtime=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+    x86_64)
+      tool=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      runtime=95fcae18298788ee08e8fc29c4e33ac85dcd2b01fb631dda33d60b8ab8e5b4a5
+      ;;
+    aarch64)
+      tool=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+      runtime=48dbb5d7ff4bdfdbfbfaf675e6ab21fa6646df693915c066a7443576967045e1
+      ;;
     *) echo "No AppImage tools for $ARCH." >&2; exit 1 ;;
   esac
   fetch "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$ARCH.AppImage" "$tool" "$T/appimagetool-1.9.1-$ARCH"
-  fetch "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$ARCH" "$runtime" "$T/runtime-20251108-$ARCH"
-  chmod +x "$T/appimagetool-1.9.1-$ARCH"
+  fetch "https://github.com/VHSgunzo/uruntime/releases/download/v0.8.5/uruntime-appimage-squashfs-lite-$ARCH" "$runtime" "$T/uruntime-0.8.5-squashfs-lite-$ARCH"
+  # uruntime stores its launch policy as fixed-width text in the runtime ELF (docs/CONFIGURATION.md):
+  # URUNTIME_EXTRACT=2 tries FUSE first, then extracts on any failure whatever the image size (3,
+  # the default, extracts only up to 350 MiB). Patch a staged copy, never the cached download, and
+  # keep its byte length: the image follows the runtime at fixed offsets.
+  RT=target/release/uruntime-0.8.5-squashfs-lite-$ARCH
+  trap 'rm -f "$RT"' EXIT
+  cp "$T/uruntime-0.8.5-squashfs-lite-$ARCH" "$RT"
+  size=$(wc -c < "$RT")
+  [ "$(LC_ALL=C grep -ao 'URUNTIME_EXTRACT=[0-9]' "$RT" | wc -l)" -eq 1 ] || {
+    echo "uruntime 0.8.5 has no single URUNTIME_EXTRACT setting." >&2; exit 1; }
+  LC_ALL=C sed -i 's|URUNTIME_EXTRACT=[0-9]|URUNTIME_EXTRACT=2|' "$RT"
+  if [ "$(wc -c < "$RT")" -ne "$size" ] || ! LC_ALL=C grep -aq 'URUNTIME_EXTRACT=2' "$RT"; then
+    echo "Could not set URUNTIME_EXTRACT=2 in the AppImage runtime." >&2
+    exit 1
+  fi
+  chmod +x "$T/appimagetool-1.9.1-$ARCH" "$RT"
   OUTFILE="$OUT/$CLI-$VERSION-linux-$LABEL.AppImage"
   # No FUSE needed: the tool extracts itself.
   APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH "$T/appimagetool-1.9.1-$ARCH" --no-appstream \
-    --runtime-file "$T/runtime-20251108-$ARCH" "$A" "$OUTFILE" >/dev/null
+    --runtime-file "$RT" "$A" "$OUTFILE" >/dev/null
+  rm -f "$RT"
   echo "$OUTFILE"
   ;;
 *)
