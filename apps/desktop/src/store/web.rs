@@ -359,6 +359,10 @@ pub fn state() -> State {
     State(load_state_map())
 }
 
+pub fn state_at(_: Option<&AppDirs>) -> State {
+    state()
+}
+
 impl State {
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         serde_json::from_value(self.0.get(key)?.clone()).ok()
@@ -377,6 +381,22 @@ impl State {
                     request_persist();
                 }
             }
+            Err(e) => {
+                STATE_FALLBACK.store(true, Ordering::Release);
+                mark_unavailable(js_error(e));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, key: &str) -> Result<(), String> {
+        if self.0.remove(key).is_none() {
+            return Ok(());
+        }
+        *STATE_MEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.0.clone());
+        let json = serde_json::to_string(&self.0).map_err(|e| e.to_string())?;
+        match ls_set(&keys().state, &json) {
+            Ok(()) => STATE_FALLBACK.store(false, Ordering::Release),
             Err(e) => {
                 STATE_FALLBACK.store(true, Ordering::Release);
                 mark_unavailable(js_error(e));

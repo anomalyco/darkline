@@ -104,6 +104,9 @@ const HEIGHT: f64 = 36.0;
 const MAX_W: f64 = 220.0;
 /// Corner handles, in view points.
 const HANDLE: f32 = 8.0;
+/// Machine-local state key (`store::state_at`): the id of the signature last picked or created.
+/// Kept out of `settings.toml` because saved signatures themselves live only on this device.
+const LAST_USED: &str = "last_signature";
 
 /// Pixels and their size in points.
 type Thumb = (Pixels, f32, f32);
@@ -154,6 +157,8 @@ pub struct State {
     library: Option<Vec<Saved>>,
     /// Store generation when `library` was last loaded (refreshes when browser IndexedDB arrives).
     loaded_gen: u64,
+    /// The last-used signature's id, cached from machine state (`None` until first read).
+    last_used: Option<Option<String>>,
     pub menu_open: bool,
     /// The signature the next click on a page puts down.
     pub placing: Option<usize>,
@@ -195,18 +200,50 @@ pub(crate) fn saved(s: &App) -> Vec<(String, Signature)> {
     crate::store::signatures_load(s.dirs.as_ref())
 }
 
+/// Which saved signature Sign arms by default: the last one used when it is still in `lib`,
+/// otherwise the newest (`lib.len() - 1`), or `None` when `lib` is empty.
+fn default_index(lib: &[Saved], last_used: Option<&str>) -> Option<usize> {
+    if lib.is_empty() {
+        return None;
+    }
+    last_used.and_then(|id| lib.iter().position(|sv| sv.id == id)).or(Some(lib.len() - 1))
+}
+
+fn set_last_used(s: &mut App, id: Option<String>) {
+    if s.edit.sg.last_used.as_ref() == Some(&id) {
+        return;
+    }
+    let mut st = crate::store::state_at(s.dirs.as_ref());
+    let res = match id.as_deref() {
+        Some(id) => st.set(LAST_USED, id),
+        None => st.remove(LAST_USED),
+    };
+    if let Err(e) = res {
+        tracing::warn!("can't save last-used signature: {e}");
+    }
+    s.edit.sg.last_used = Some(id);
+}
+
 /// Refreshes the loaded library when asynchronous browser storage finishes preloading.
 pub fn sync_store(s: &mut App) {
     let rev = crate::store::blobs_generation();
     if s.edit.sg.library.is_some() && s.edit.sg.loaded_gen != rev {
+        let placing_id = s.edit.sg.placing.and_then(|i| s.edit.sg.library.as_ref()?.get(i)).map(|sv| sv.id.clone());
         s.edit.sg.library = None;
-        if s.edit.sg.menu_open {
-            library(s);
+        if s.edit.sg.menu_open || placing_id.is_some() {
+            let lib = library(s);
+            if let Some(id) = placing_id {
+                s.edit.sg.placing = lib.iter().position(|sv| sv.id == id);
+            }
         }
     }
 }
 
 fn library(s: &mut App) -> &mut Vec<Saved> {
+    if s.edit.sg.last_used.is_none() {
+        // Keep an unmatched id untouched here: in the browser, IndexedDB may still be preloading.
+        s.edit.sg.last_used = Some(crate::store::state_at(s.dirs.as_ref()).get(LAST_USED));
+    }
     let rev = crate::store::blobs_generation();
     if s.edit.sg.library.is_none() || s.edit.sg.loaded_gen != rev {
         let scale = s.scale.max(1.0);
@@ -356,6 +393,9 @@ fn remove(s: &mut App, i: usize) {
     }
     let gone = lib.remove(i);
     crate::store::signature_remove(dirs.as_ref(), &gone.id);
+    if s.edit.sg.last_used.as_ref().and_then(Option::as_deref) == Some(gone.id.as_str()) {
+        set_last_used(s, None);
+    }
     s.edit.sg.placing = None;
     if library(s).is_empty() {
         s.edit.sg.menu_open = false;
@@ -577,6 +617,10 @@ fn start_placing(s: &mut App, i: usize) {
         s.edit.sg.cert.placed = None;
         return;
     }
+    let Some(id) = s.edit.sg.library.as_ref().and_then(|lib| lib.get(i)).map(|sv| sv.id.clone()) else {
+        return;
+    };
+    set_last_used(s, Some(id));
     s.edit.sg.menu_open = false;
     s.edit.sg.placing = Some(i);
     s.edit.sg.plugin_placement = None;
@@ -855,8 +899,8 @@ pub fn reset(s: &mut App) {
 
 // ---- Sign's ▾, its menu and the dialog ----
 
-/// Sign (the toolbar, Edit ▸ Sign…): the newest signature kept, to put down with a click (again:
-/// put away), or New Signature with none kept yet. Sign's ▾ lists them all.
+/// Sign (the toolbar, Edit ▸ Sign…): the last-used signature (or the newest kept), to put down
+/// with a click (again: put away), or New Signature with none kept yet. Sign's ▾ lists them all.
 pub fn start(s: &mut App) {
     if placing(s) {
         reset(s);
@@ -866,9 +910,12 @@ pub fn start(s: &mut App) {
     if super::editor(s).is_none() {
         return;
     }
-    match library(s).len() {
-        0 => open_create(s),
-        n => start_placing(s, n - 1),
+    library(s);
+    let lib = s.edit.sg.library.as_deref().unwrap_or(&[]);
+    let last = s.edit.sg.last_used.as_ref().and_then(Option::as_deref);
+    match default_index(lib, last) {
+        None => open_create(s),
+        Some(i) => start_placing(s, i),
     }
 }
 
@@ -906,15 +953,22 @@ fn paper_box(key: &str, k: &Kit) -> El {
 
 fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let lib = s.edit.sg.library.as_deref().unwrap_or(&[]);
-    let mut list = col().gap(4.0).w(240.0);
+    let active = default_index(lib, s.edit.sg.last_used.as_ref().and_then(Option::as_deref));
+    let mut list = col().gap(4.0).w(260.0);
     for (i, sv) in lib.iter().enumerate() {
-        let mut pick = paper_box(&format!("sign-{i}"), k).role("button").label(t::sign_signature_n(i + 1)).help(t::sign_place()).focusable(true).press_on_return().grow(1.0).h(48.0).center().cursor(Cursor::Pointer).on_press(move |s: &mut App| start_placing(s, i));
+        let on = active == Some(i);
+        let mark = if on {
+            row().w(16.0).center().child(rune::icon(&ic::CHECK, 12.0).color(k.c.icon_accent).a11y_hidden())
+        } else {
+            el().w(16.0)
+        };
+        let mut pick = paper_box(&format!("sign-{i}"), k).role("button").label(t::sign_signature_n(i + 1)).help(t::sign_place()).checked(on).focusable(true).press_on_return().grow(1.0).h(48.0).center().cursor(Cursor::Pointer).on_press(move |s: &mut App| start_placing(s, i));
         if let Some(t) = &sv.thumb {
             let [w, h] = fit(t, [184.0, 40.0]);
             pick = pick.child(el().size(w, h).pixels(&t.0));
         }
         let delete = IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostMuted).help(t::sign_delete()).on_press(move |s: &mut App| remove(s, i)).build(k).key(format!("sign-delete-{i}"));
-        list = list.child(row().w_full().gap(4.0).center_y().child(pick).child(delete));
+        list = list.child(row().w_full().gap(4.0).center_y().child(mark).child(pick).child(delete));
     }
     list = list.child(el().h(2.0)).child(Button::new(t::sign_create()).variant(ButtonVariant::Ghost).on_press(open_create).build(k).key("sign-new"));
     #[cfg(feature = "fs")]
@@ -1343,5 +1397,187 @@ mod tests {
             let (_, bluest_t) = darkest_and_bluest(&rgba_t);
             assert!(bluest_t[2] >= 180 && bluest_t[0] <= 40, "expected blue typed pixels, got {bluest_t:?}");
         }
+    }
+
+    struct TempRoot(std::path::PathBuf);
+
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("reader-sign-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp root");
+            Self(dir)
+        }
+
+        fn dirs(&self) -> rune::dirs::AppDirs {
+            rune::dirs::AppDirs::rooted(self.0.clone(), crate::brand::BUNDLE_ID)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample_sig(y: f32) -> Signature {
+        engine::drawn(&[vec![[10.0, y], [120.0, y + 20.0]]], STROKE, ink_rgb(0)).expect("sample signature")
+    }
+
+    fn app_at(root: &TempRoot) -> App {
+        let mut s = crate::app::init_headless();
+        let mut tab = crate::tab::Tab::new(1, "sign.pdf".into());
+        tab.doc = Some(reader_core::Document::from_bytes(reader_ops::edit::blank_pdf(300.0, 400.0), None).unwrap());
+        s.tabs = vec![tab];
+        s.active = 0;
+        s.viewport = [600.0, 800.0];
+        s.canvas = [1600.0, 800.0];
+        s.scale = 1.0;
+        s.dirs = Some(root.dirs());
+        crate::edit::editor(&mut s).unwrap();
+        crate::edit::show(&mut s, 0);
+        s
+    }
+
+    fn toolbar_view(s: &App, _: &mut rune::Cx<App>) -> El {
+        let k = crate::chrome::kit(false);
+        let mut layer = Vec::new();
+        super::super::markup::layers(s, k, &mut layer);
+        rune_kit::root(col().w_full().h_full().child(crate::chrome::toolbar(s, k).w(s.canvas[0])), layer)
+    }
+
+    fn a11y_node<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+        if v.get("key").and_then(|k| k.as_str()) == Some(key) {
+            return Some(v);
+        }
+        v.get("children")?.as_array()?.iter().find_map(|c| a11y_node(c, key))
+    }
+
+    fn a11y_checked(rt: &rune::Runtime<App>, key: &str) -> Option<bool> {
+        let tree = rt.accessibility_json();
+        let node = a11y_node(&tree, key)?;
+        let states = node.get("states")?.as_array()?;
+        Some(states.iter().any(|s| s.as_str() == Some("checked")))
+    }
+
+    #[test]
+    fn remembers_last_used_signature_across_pick_create_delete_and_reload() {
+        crate::config::with_test("", || {
+            let root = TempRoot::new("last-used");
+            let dirs = root.dirs();
+            let id0 = "0000000000000001";
+            let id1 = "0000000000000002";
+            crate::store::signature_save(Some(&dirs), id0, &sample_sig(20.0)).unwrap();
+            crate::store::signature_save(Some(&dirs), id1, &sample_sig(60.0)).unwrap();
+
+            // With no prior choice, Sign arms the newest signature (#1).
+            let mut rt = rune::Runtime::new(app_at(&root), toolbar_view, (1600.0, 800.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.update(|s, _| start(s));
+            assert_eq!(rt.state.edit.sg.placing, Some(1));
+            rt.update(|s, _| reset(s));
+            assert_eq!(rt.state.edit.sg.placing, None);
+
+            // Open the dropdown, pick #0, cancel, then click Sign again: arms #0 (not #1).
+            let (ax, ay) = rt.find("sign-arrow").expect("sign-arrow");
+            rt.pointer_down(ax, ay);
+            rt.pointer_up(ax, ay);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.edit.sg.menu_open);
+            assert_eq!(a11y_checked(&rt, "sign-0"), Some(false));
+            assert_eq!(a11y_checked(&rt, "sign-1"), Some(true));
+
+            let (sx, sy) = rt.find("sign-0").expect("sign-0");
+            rt.pointer_down(sx, sy);
+            rt.pointer_up(sx, sy);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edit.sg.placing, Some(0));
+            assert!(!rt.state.edit.sg.menu_open);
+
+            rt.update(|s, _| reset(s));
+            rt.update(|s, _| start(s));
+            assert_eq!(rt.state.edit.sg.placing, Some(0));
+
+            // Reopening the dropdown marks #0 as the active default.
+            rt.update(|s, _| open_menu(s));
+            rt.frame(1.0 / 60.0);
+            assert_eq!(a11y_checked(&rt, "sign-0"), Some(true));
+            assert_eq!(a11y_checked(&rt, "sign-1"), Some(false));
+            drop(rt);
+
+            // Persists across a fresh App / state.json round-trip.
+            assert_eq!(crate::store::state_at(Some(&dirs)).get::<String>(LAST_USED).as_deref(), Some(id0));
+            let mut s = app_at(&root);
+            start(&mut s);
+            assert_eq!(s.edit.sg.placing, Some(0));
+            reset(&mut s);
+
+            // Creating a new signature (#2) arms #2 and remembers it.
+            keep(&mut s, sample_sig(100.0), None);
+            assert_eq!(s.edit.sg.placing, Some(2));
+            let id2 = s.edit.sg.library.as_ref().unwrap()[2].id.clone();
+            assert_eq!(crate::store::state_at(Some(&dirs)).get::<String>(LAST_USED).as_deref(), Some(id2.as_str()));
+            reset(&mut s);
+            start(&mut s);
+            assert_eq!(s.edit.sg.placing, Some(2));
+            reset(&mut s);
+
+            // Deleting an earlier non-active signature (#0) keeps #1 selected by id (now index 0).
+            start_placing(&mut s, 1);
+            reset(&mut s);
+            remove(&mut s, 0);
+            assert_eq!(s.edit.sg.library.as_ref().unwrap().len(), 2);
+            assert_eq!(crate::store::state_at(Some(&dirs)).get::<String>(LAST_USED).as_deref(), Some(id1));
+            start(&mut s);
+            assert_eq!(s.edit.sg.placing, Some(0));
+            assert_eq!(s.edit.sg.library.as_ref().unwrap()[0].id, id1);
+            reset(&mut s);
+
+            // Deleting the active signature (#0) clears the saved id and falls back to newest.
+            remove(&mut s, 0);
+            assert_eq!(crate::store::state_at(Some(&dirs)).get::<String>(LAST_USED), None);
+            start(&mut s);
+            assert_eq!(s.edit.sg.placing, Some(0));
+            assert_eq!(s.edit.sg.library.as_ref().unwrap()[0].id, id2);
+            reset(&mut s);
+
+            // Deleting the last remaining signature closes the menu and opens Create on Sign.
+            s.edit.sg.menu_open = true;
+            remove(&mut s, 0);
+            assert!(!s.edit.sg.menu_open);
+            assert_eq!(crate::store::state_at(Some(&dirs)).get::<String>(LAST_USED), None);
+            start(&mut s);
+            assert_eq!(s.edit.sg.placing, None);
+            assert!(s.edit.sg.create.is_some());
+        });
+    }
+
+    #[test]
+    fn stale_or_deleted_active_signature_falls_back_to_newest() {
+        crate::config::with_test("", || {
+            let root = TempRoot::new("fallback");
+            let dirs = root.dirs();
+            crate::store::signature_save(Some(&dirs), "0000000000000001", &sample_sig(20.0)).unwrap();
+            crate::store::signature_save(Some(&dirs), "0000000000000002", &sample_sig(50.0)).unwrap();
+            crate::store::signature_save(Some(&dirs), "0000000000000003", &sample_sig(80.0)).unwrap();
+            crate::store::state_at(Some(&dirs)).set(LAST_USED, "missing-id").unwrap();
+
+            // Stale persisted id falls back to newest (#2) without panicking.
+            let mut s = app_at(&root);
+            start(&mut s);
+            assert_eq!(s.edit.sg.placing, Some(2));
+            reset(&mut s);
+
+            // Pick #0 of 3, delete #0 -> falls back to newest remaining (#1, id ...0003), not #0.
+            start_placing(&mut s, 0);
+            remove(&mut s, 0);
+            assert_eq!(s.edit.sg.placing, None);
+            assert_eq!(crate::store::state_at(Some(&dirs)).get::<String>(LAST_USED), None);
+
+            let mut reloaded = app_at(&root);
+            start(&mut reloaded);
+            assert_eq!(reloaded.edit.sg.placing, Some(1));
+            assert_eq!(reloaded.edit.sg.library.as_ref().unwrap()[1].id, "0000000000000003");
+        });
     }
 }
