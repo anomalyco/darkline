@@ -53,6 +53,17 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.6.0" date="2026-12-26">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.0</url>
+      <description>
+        <ul>
+          <li>Move, resize, reflow, and delete existing PDF text blocks, images, and table rows and columns on Desktop and Web.</li>
+          <li>Added calibrated drawing scale and measurements, Markups list, Saved tools, visual revision overlay, and Replace pages.</li>
+          <li>Exposed every PDF tool under All tools with web deep links, native desktop batch OCR and searchable PDF export, and silent and batch printing.</li>
+          <li>Added Windows Explorer PDF thumbnails and preview pane, FUSE-less AppImage support, and crash and export-overwrite fixes.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.5.22" date="2026-12-26">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.5.22</url>
       <description>
