@@ -63,6 +63,16 @@ fn clear(s: &mut App) {
     }
 }
 
+/// Forget one file: off the list, and its thumbnail out of the cache (the file itself stays).
+pub fn remove(s: &mut App, path: &Path) {
+    s.recent.retain(|p| p != path);
+    s.recents.meta.remove(path);
+    let dir = folder(s);
+    let keep = s.recent.iter().map(|p| path_key(p)).collect();
+    s.recents.send(dir, Job::Sweep(keep));
+    s.mark_dirty();
+}
+
 /// What the start screen knows of a recent file without reading it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta {
@@ -93,6 +103,8 @@ enum Job {
     /// Draw `doc`'s first page for `path`, then remove every thumbnail but `keep`'s (the recent
     /// files' path keys).
     Make { path: PathBuf, doc: Document, keep: Vec<String> },
+    /// Remove every thumbnail but these files' (their path keys).
+    Sweep(Vec<String>),
     /// Remove every thumbnail.
     Clear,
 }
@@ -216,6 +228,12 @@ fn work(dir: Option<&Path>, job: Job, tx: &Sender<Done>) {
             }
             let _ = tx.send(Done { path: Some(path), name, w, h, rgba });
         }
+        Job::Sweep(keep) => {
+            if let Some(dir) = dir {
+                sweep(dir, &keep, "");
+            }
+            return;
+        }
         Job::Clear => {
             if let Some(dir) = dir {
                 let _ = std::fs::remove_dir_all(dir);
@@ -257,7 +275,8 @@ fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     ok.then_some((info.width, info.height, buf))
 }
 
-/// Remove the thumbnails of files no longer recent, and `name`'s file's older ones.
+/// Remove the thumbnails of files no longer recent, and `name`'s file's older ones (`name` empty:
+/// only the former).
 fn sweep(dir: &Path, keep: &[String], name: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let own = name.split('-').next().unwrap_or_default();

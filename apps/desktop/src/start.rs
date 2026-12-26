@@ -8,7 +8,7 @@ use crate::app::App;
 use crate::brand;
 use reader_i18n::t;
 use crate::chrome::TITLE;
-use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, PointerPress, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::shell::SidebarRow;
 use rune_kit::{Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as ic;
@@ -220,8 +220,15 @@ fn shelf(s: &App, k: &Kit, w: f32, dark: bool) -> Option<El> {
     )
 }
 
+/// A recent file's right-click menu.
+fn recent_menu(s: &mut App, path: PathBuf, p: PointerPress) {
+    use crate::own_menu::{Item, Rows};
+    let rows = Rows::new().item(Item::new("remove", t::mobile_remove_recent()).icon(&ic::TRASH).danger()).done();
+    crate::own_menu::open(s, t::recent(), rows, p, move |s, _, _| crate::recents::remove(s, &path));
+}
+
 /// A recent file: its first page (plain paper until its thumbnail comes), its name cut in the
-/// middle, its folder and pages. A press or Return opens it.
+/// middle, its folder and pages. A press or Return opens it, a right-click offers to remove it.
 fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> El {
     let c = &k.c;
     // The name without its .pdf, as the page itself says what it is.
@@ -247,7 +254,7 @@ fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> 
         .clip_rounded(4.0)
         .children(s.recents.thumb(path).map(|px| el().size(size[0], size[1]).pixels_fit(px, SurfaceFit::Fill)))
         .children(edge);
-    let open = path.to_path_buf();
+    let (open, menu) = (path.to_path_buf(), path.to_path_buf());
     col()
         .key(format!("recent-{i}"))
         .w(size[0])
@@ -261,6 +268,7 @@ fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> 
         .focus_ring(2.0, 4.0, c.border_focus)
         .radius(6.0)
         .on_press(move |s: &mut App| s.open_path(open.clone()))
+        .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| recent_menu(s, menu.clone(), p))
         .child(k.elevate(paper, &k.elevation.raised))
         .child(text(name).font(k.ty.small_medium).color(c.text_base).truncate_middle().max_w(size[0]).pt(10.0).a11y_hidden())
         .child(text(detail).font(k.ty.small).color(c.text_faint).truncate_middle().max_w(size[0]).pt(2.0).a11y_hidden())
@@ -297,8 +305,9 @@ fn rows(s: &App, k: &Kit, w: f32) -> El {
     let rows = s.recent.iter().enumerate().map(|(i, path)| {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = path.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let open = path.clone();
+        let (open, menu) = (path.clone(), path.clone());
         SidebarRow::new(name).icon(&ic::FILE_DOCUMENT).detail(dir).on_select(move |s: &mut App, _tx: &mut Tx| s.open_path(open.clone())).build(k).key(format!("recent-{i}"))
+            .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| recent_menu(s, menu.clone(), p))
     });
     col()
         .items_center()
