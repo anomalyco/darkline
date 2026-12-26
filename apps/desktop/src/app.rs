@@ -1173,6 +1173,7 @@ impl App {
         self.tabs[i].task = task;
         // Opened from the split's chooser: into its pane.
         if start.is_none() && !crate::split::into_chooser(self, i) {
+            crate::edit::markup::leave_tab(self);
             if let Some(t) = self.tabs.get_mut(self.active) {
                 t.view.stop_scroll_motion();
             }
@@ -1482,6 +1483,7 @@ impl App {
 
     pub fn activate(&mut self, i: usize) {
         if i < self.tabs.len() && i != self.active {
+            crate::edit::markup::leave_tab(self);
             // One of the split's tabs: the split, with its pane focused.
             self.prev_tab = self.tabs.get(self.active).map(|t| t.id);
             if crate::split::activated(self, i) {

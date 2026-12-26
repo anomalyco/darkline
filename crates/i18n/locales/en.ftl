@@ -619,6 +619,12 @@ markup-edit-text = Edit text
 markup-text-size = Size
 # A text box's menu and options: its font family.
 markup-text-font = Font
+# Text box Font menu and options: samples font, size and colour from existing text on the page.
+markup-sample-style = Sample from page
+# Bottom pill while the style eyedropper is waiting for a click on text.
+markup-sample-prompt = Click text to sample its style
+# Sampled or hovered text style shown in the style eyedropper's pill.
+markup-style-summary = { $font } · { $size } pt
 # The field a text box is typed in where it sits, for screen readers.
 markup-text-box = Text box
 # Arrow keys on a picked annotation: moves it a point (ten with Shift).

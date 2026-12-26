@@ -306,6 +306,9 @@ pub fn focus(s: &mut App, side: usize) {
         return;
     }
     let same = sp.same();
+    if !same && other(s).is_some() {
+        crate::edit::markup::leave_tab(s);
+    }
     if !swap(s) {
         return;
     }
@@ -332,6 +335,7 @@ pub fn activated(s: &mut App, i: usize) -> bool {
     if let Some(side) = sp.sides.iter().position(|t| *t == Some(id))
         && !shown(s)
     {
+        crate::edit::markup::leave_tab(s);
         s.active = i;
         if let Some(sp) = &mut s.split
             && !sp.same()

@@ -324,7 +324,7 @@ fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
         m = m.item(MenuItem::new(name.text()).lead(swatch).checked(i == at).on_select(move |s: &mut App| {
             s.custom.menu = None;
             if draw {
-                s.edit.mk.ink = i;
+                markup::set_ink(s, i);
                 if !s.edit.mk.tool.draws() {
                     let pen = s.edit.mk.pen;
                     markup::set_tool(s, pen);

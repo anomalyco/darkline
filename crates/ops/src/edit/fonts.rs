@@ -301,6 +301,77 @@ fn standard_base(font: &FontSpec) -> StandardFont {
     }
 }
 
+/// Strip an ASCII suffix case-insensitively without slicing inside multi-byte UTF-8 characters.
+pub(crate) fn strip_suffix_ascii_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = s.len().checked_sub(suffix.len())?;
+    (split > 0 && s.is_char_boundary(split) && s[split..].eq_ignore_ascii_case(suffix)).then(|| &s[..split])
+}
+
+/// Resolve a system family name, supporting style suffixes (`Georgia Bold`, `Georgia Italic`,
+/// `Georgia Bold Italic`, `Georgia Oblique`, `Georgia Bold Oblique`) while preferring an exact
+/// family match first so families that include those words resolve verbatim.
+pub(crate) fn system_face(name: &str) -> Option<reader_core::fonts::Face> {
+    if let Some(face) = reader_core::fonts::family(name, false, false) {
+        return Some(face);
+    }
+    let trimmed = name.trim();
+    for (suffix, bold, italic) in [
+        (" Bold Italic", true, true),
+        (" Bold Oblique", true, true),
+        (" Italic Bold", true, true),
+        (" Oblique Bold", true, true),
+        (" Bold", true, false),
+        (" Italic", false, true),
+        (" Oblique", false, true),
+    ] {
+        if let Some(prefix) = strip_suffix_ascii_ci(trimmed, suffix) {
+            let base = prefix.trim_end_matches([' ', '-', ',']);
+            if !base.is_empty()
+                && let Some(face) = reader_core::fonts::family(base, bold, italic)
+            {
+                return Some(face);
+            }
+        }
+    }
+    None
+}
+
+/// Format a canonical system family name with bold and/or italic suffixes without duplicating
+/// style words already part of the family name.
+pub(crate) fn styled_system_family(canonical: &str, bold: bool, italic: bool) -> String {
+    let lower = canonical.to_ascii_lowercase();
+    let add_bold = bold && !["bold", "black", "heavy", "semibold", "demibold", "extrabold", "ultrabold"].iter().any(|w| lower.contains(w));
+    let add_italic = italic && !["italic", "oblique"].iter().any(|w| lower.contains(w));
+    match (add_bold, add_italic) {
+        (true, true) => format!("{canonical} Bold Italic"),
+        (true, false) => format!("{canonical} Bold"),
+        (false, true) => format!("{canonical} Italic"),
+        (false, false) => canonical.to_string(),
+    }
+}
+
+/// Whether `font` (`None` = standard Helvetica) is bold and/or italic.
+pub fn font_style(font: Option<&FontSpec>) -> (bool, bool) {
+    match font {
+        None => (false, false),
+        Some(FontSpec::Standard(f)) => {
+            use StandardFont as F;
+            let bold = matches!(f, F::HelveticaBold | F::HelveticaBoldOblique | F::TimesBold | F::TimesBoldItalic | F::CourierBold | F::CourierBoldOblique);
+            let italic = matches!(f, F::HelveticaOblique | F::HelveticaBoldOblique | F::TimesItalic | F::TimesBoldItalic | F::CourierOblique | F::CourierBoldOblique);
+            (bold, italic)
+        }
+        Some(FontSpec::System(name)) => style_flags_from_name(name),
+        Some(FontSpec::Embedded { name, .. }) => name.as_deref().map_or((false, false), style_flags_from_name),
+    }
+}
+
+fn style_flags_from_name(name: &str) -> (bool, bool) {
+    let lower = name.to_ascii_lowercase();
+    let bold = ["bold", "black", "heavy", "semibold", "demi"].iter().any(|w| lower.contains(w));
+    let italic = ["italic", "oblique"].iter().any(|w| lower.contains(w));
+    (bold, italic)
+}
+
 fn seed(setter: &mut Setter, font: &FontSpec) -> Result<()> {
     match font {
         FontSpec::Standard(_) => Ok(()),
@@ -313,7 +384,7 @@ fn seed(setter: &mut Setter, font: &FontSpec) -> Result<()> {
             }
         }
         FontSpec::System(name) => {
-            let (data, index) = reader_core::fonts::family(name, false, false)
+            let (data, index) = system_face(name)
                 .ok_or_else(|| invalid(format!("no font family {name:?} is installed here, or this build has no system fonts: give a font file instead")))?;
             if setter.seed(data, index) {
                 Ok(())

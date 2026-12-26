@@ -628,7 +628,7 @@ fn apply_properties(s: &mut App, tool: &PaletteTool) {
     let ci = tool_color_index(tool);
     let uses_ink = matches!(tool.kind, PaletteKind::TextBox | PaletteKind::Stamp | PaletteKind::Ink | PaletteKind::Rect | PaletteKind::Ellipse | PaletteKind::Arrow | PaletteKind::Line);
     if uses_ink {
-        s.edit.mk.ink = ci;
+        super::markup::set_ink(s, ci);
     } else {
         s.edit.mk.color = ci;
     }

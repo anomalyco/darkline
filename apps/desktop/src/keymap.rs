@@ -339,7 +339,8 @@ impl Layer {
             OutlineFilter => crate::outline::filter_close(s, tx),
             // A text box keeps what was typed (and stays picked: Esc again lets go of it), or closes
             // as it was when what was typed can't be kept; a line of the page's goes back to what
-            // it was.
+            // it was. Esc during style sampling from an open text box cancels only sampling.
+            TextEdit if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
             TextEdit if crate::edit::markups_list::is_editing(s) => {
                 crate::edit::markups_list::cancel_edit(s);
                 tx.blur();
@@ -360,6 +361,7 @@ impl Layer {
             }
             FormField => crate::edit::forms::cancel(s),
             OutlinePreview => crate::edit::bookmarks::dismiss(s),
+            Picked if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
             Picked => crate::edit::markup::let_go(s),
             Thumbnails if s.tab().is_some_and(|t| !t.edit.selected.is_empty()) => {
                 if let Some(t) = s.tab_mut() {
@@ -383,6 +385,7 @@ impl Layer {
                 }
             }
             Markup if crate::edit::measure::active(s) => crate::edit::measure::escape(s),
+            Markup if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
             Markup => crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select),
             SplitChooser => crate::split::separate(s),
             Scan => crate::scan::escape(s),

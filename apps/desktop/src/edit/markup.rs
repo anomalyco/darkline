@@ -16,12 +16,16 @@ use crate::app::App;
 use crate::tab::Tab;
 use reader_core::Point;
 use reader_ops::edit::annots::{self, Markup, Shape};
+use reader_ops::edit::text::{self as page_text, StyledSpan, TextStyle};
 use reader_ops::edit::{FontSpec, Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, Icon, LineCap, Phase, TextEdit, Tx, canvas, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover};
 use rune_theme_opencode::icons as ic;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// What the pointer is over with nothing armed: an annotation a drag moves, a picked text box's
 /// edge (its width, or its height), a picked drawing's handle, or nothing.
@@ -75,6 +79,20 @@ pub enum Tool {
     Redact,
     /// Edit: changes what the page itself draws, its text, images and tables (see `elements`).
     Text,
+    /// Style eyedropper from the Add text / text box menu: samples text on the page for a text box.
+    SampleStyle,
+}
+
+/// What `Tool::SampleStyle` applies the sampled style to once clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SampleTarget {
+    /// Set new text box defaults and arm `Tool::TextBox`.
+    #[default]
+    NewTextBox,
+    /// Restyle the currently open text box being typed in on `tab_id` and keep typing.
+    OpenTextBox(u64),
+    /// Restyle a picked text box annotation on `(tab_id, page, annot)`.
+    Picked(u64, usize, Ref),
 }
 
 impl Tool {
@@ -108,6 +126,9 @@ const BOX_SIZE: f64 = 12.0;
 /// How near a picked text box's left or right edge a press takes the edge (its width), in view
 /// points.
 const EDGE_GRAB: f32 = 5.0;
+
+/// Cached page style spans per `(doc_id, page)` so pointer hover stays instantaneous.
+type StyleCache = RefCell<HashMap<(u64, usize), Rc<Vec<StyledSpan>>>>;
 
 pub struct State {
     pub tool: Tool,
@@ -143,6 +164,14 @@ pub struct State {
     /// The size of a new text box (one of `SIZES`), and the size presets are showing.
     pub size: f64,
     pub font: Option<FontSpec>,
+    /// Custom RGB colour captured by the style eyedropper (`None` uses the preset `ink` swatch).
+    pub sampled_color: Option<[f64; 3]>,
+    /// Where `Tool::SampleStyle` applies the sampled style.
+    sample_target: SampleTarget,
+    /// Text span under the pointer while `Tool::SampleStyle` is active.
+    sample_hover: Option<(u64, usize, StyledSpan)>,
+    /// Cached page style spans per `(doc_id, page)` so pointer hover stays instantaneous.
+    style_cache: StyleCache,
     size_open: bool,
     /// What the pointer is over with nothing armed, for its cursor.
     hover: Hover,
@@ -179,6 +208,10 @@ impl Default for State {
             boxing: None,
             size: BOX_SIZE,
             font: None,
+            sampled_color: None,
+            sample_target: SampleTarget::NewTextBox,
+            sample_hover: None,
+            style_cache: RefCell::new(HashMap::new()),
             size_open: false,
             hover: Hover::Nothing,
             placing: false,
@@ -250,6 +283,12 @@ static ELLIPSE: Icon = Icon { name: "markup-ellipse", view: 16.0, body: r#"<elli
 static RECT: Icon = Icon { name: "markup-rect", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="0.5" stroke="currentColor"/>"# };
 pub use reader_view_core::icons::REDACT;
 pub use reader_view_core::icons::UNDO;
+/// Eyedropper for sampling a font, size and colour directly from existing document text.
+pub static EYEDROPPER: Icon = Icon {
+    name: "eyedropper",
+    view: 16.0,
+    body: r#"<path d="M10.3 3.2C11.1 2.4 12.4 2.4 13.2 3.2C14 4 14 5.3 13.2 6.1L11.3 8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.3 4.8L11.5 8" fill="none" stroke="currentColor" stroke-linecap="round"/><path d="M9.1 5.6L3.9 10.8L2.5 13.5L5.2 12.1L10.4 6.9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 
 // ---- Commands ----
@@ -293,6 +332,8 @@ pub fn set_tool(s: &mut App, t: Tool) {
     s.edit.mk.tool = t;
     s.edit.mk.picked = None;
     s.edit.mk.handling = None;
+    s.edit.mk.sample_target = SampleTarget::NewTextBox;
+    s.edit.mk.sample_hover = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
     if t.draws() {
         s.edit.mk.pen = t;
@@ -304,6 +345,82 @@ pub fn set_tool(s: &mut App, t: Tool) {
     if t == Tool::Text {
         super::text_edit::started(s);
     }
+}
+
+/// Whether the font/style eyedropper is currently waiting for a click on the page.
+pub fn sampling(s: &App) -> bool {
+    s.edit.mk.tool == Tool::SampleStyle
+}
+
+/// Cancel style sampling without discarding an open or picked text box that invoked it.
+pub fn cancel_sample(s: &mut App) {
+    let target = std::mem::take(&mut s.edit.mk.sample_target);
+    s.edit.mk.sample_hover = None;
+    s.edit.mk.tool = Tool::Select;
+    match target {
+        SampleTarget::OpenTextBox(tab_id) if super::text_box::typing(s) && s.tab().is_some_and(|t| t.id == tab_id) => s.edit.tb.focus = true,
+        SampleTarget::Picked(tab_id, page, annot) if s.tab().is_some_and(|t| t.id == tab_id) => s.edit.mk.picked = Some((page, annot)),
+        _ => {}
+    }
+}
+
+/// Leaving the active tab (tab switch, new tab, or focusing the other split pane): an open text
+/// box kept alive by the style eyedropper (`choosing`) skipped its blur commit, so end sampling
+/// and commit it while its own tab is still active.
+pub fn leave_tab(s: &mut App) {
+    s.edit.mk.sample_hover = None;
+    if s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)) {
+        s.edit.mk.sample_target = SampleTarget::NewTextBox;
+        s.edit.mk.tool = Tool::Select;
+        let _ = super::text_box::commit(s);
+    }
+}
+
+/// The pointer left the pages: drop any style-eyedropper hover highlight and readout.
+pub fn left(s: &mut App) -> bool {
+    s.edit.mk.sample_hover.take().is_some()
+}
+
+/// Pick a preset drawing/text-box ink swatch, clearing any custom colour captured by the style
+/// eyedropper so new text boxes follow the chosen swatch.
+pub fn set_ink(s: &mut App, i: usize) {
+    s.edit.mk.ink = i;
+    s.edit.mk.sampled_color = None;
+}
+
+fn start_sample_style(s: &mut App, target: SampleTarget) {
+    if !super::forms::leave_focused(s) || !super::elements::commit(s) {
+        return;
+    }
+    let _ = super::editor(s);
+    super::tool_palette::cancel_placing(s);
+    if super::measure::active(s) {
+        super::measure::close(s);
+    }
+    close_note(s);
+    super::text_edit::commit(s);
+    super::elements::reset(s);
+    clear_selection(s);
+    s.edit.pi.picked = None;
+    s.edit.te.note = None;
+    super::sign::reset(s);
+    super::stamping::reset(s);
+    s.edit.mk.handling = None;
+    s.edit.mk.sample_hover = None;
+    (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
+    match target {
+        SampleTarget::OpenTextBox(_) => {}
+        SampleTarget::Picked(_, page, annot) => {
+            super::text_box::commit(s);
+            s.edit.mk.picked = Some((page, annot));
+        }
+        SampleTarget::NewTextBox => {
+            super::text_box::commit(s);
+            s.edit.mk.picked = None;
+        }
+    }
+    s.edit.mk.sample_target = target;
+    s.edit.mk.tool = Tool::SampleStyle;
 }
 
 /// Whether a press on the pages goes to a tool (armed, or a signature or stamp waiting to be
@@ -328,9 +445,35 @@ fn markup(s: &App, shape: Shape) -> Markup {
     m
 }
 
-/// A new text box's colour: the drawing colour (`markup`).
+/// A new text box's colour: the sampled colour when captured via the style eyedropper, else the
+/// drawing colour (`markup`).
 pub(super) fn text_box_color(s: &App) -> [f64; 3] {
-    rgb(color(s.edit.mk.ink, false))
+    s.edit.mk.sampled_color.unwrap_or_else(|| rgb(color(s.edit.mk.ink, false)))
+}
+
+fn srgb_color(c: [f64; 3]) -> Color {
+    Color {
+        r: rune::color::srgb_decode(c[0].clamp(0.0, 1.0) as f32),
+        g: rune::color::srgb_decode(c[1].clamp(0.0, 1.0) as f32),
+        b: rune::color::srgb_decode(c[2].clamp(0.0, 1.0) as f32),
+        a: 1.0,
+    }
+}
+
+fn nearest_color(now: [f64; 3], light: bool) -> usize {
+    let near = |i: usize| {
+        let c = rgb(color(i, light));
+        (0..3).map(|j| (c[j] - now[j]).abs()).sum::<f64>()
+    };
+    (0..COLORS.len()).min_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(BLACK)
+}
+
+fn format_size(size: f64) -> String {
+    if (size - size.round()).abs() < 0.05 { format!("{:.0}", size.round()) } else { format!("{size:.1}") }
+}
+
+fn style_summary(style: &TextStyle) -> String {
+    t::markup_style_summary(annots::text_box_font_label(style.font.as_ref()), format_size(style.size))
 }
 
 /// The colours' English names, as agents give them (`agents::live`), in [`COLORS`]' order.
@@ -461,14 +604,14 @@ fn pick_color(s: &mut App, i: usize) {
     s.edit.mk.color = i;
     s.edit.mk.color_open = false;
     if super::text_box::restyle(s, None, Some(rgb(color(i, false))), None) {
-        s.edit.mk.ink = i;
+        set_ink(s, i);
         return;
     }
     if let Some((page, a)) = picked_annot(s)
         && let Some(mut m) = a.markup
     {
         if matches!(m.shape, Shape::FreeText { .. }) {
-            s.edit.mk.ink = i;
+            set_ink(s, i);
         }
         m.color = rgb(color(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))));
         super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: m, date: annots::stamp().1 });
@@ -586,6 +729,8 @@ pub(super) fn discard_note(s: &mut App) {
     s.edit.mk.picked = None;
     s.edit.mk.handling = None;
     s.edit.mk.linger = None;
+    s.edit.mk.sample_hover = None;
+    s.edit.mk.style_cache.borrow_mut().clear();
 }
 
 pub(crate) fn dragging(s: &App) -> bool {
@@ -985,6 +1130,13 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
             }
             true
         }
+        Tool::SampleStyle => {
+            if d.phase == Phase::Down {
+                press_sample_style(s, page, pt);
+                s.edit.mk.placing = true;
+            }
+            true
+        }
         Tool::Ink | Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Redact => {
             match d.phase {
                 Phase::Down => {
@@ -1056,6 +1208,9 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     if t == Tool::Text {
         return super::elements::cursor(s);
     }
+    if t == Tool::SampleStyle {
+        return Some(if mk.sample_hover.is_some() { Cursor::Pointer } else { Cursor::Crosshair });
+    }
     if t == Tool::Select && !super::text_box::typing(s) {
         // What's picked, or could be, moves where it's dragged; a text box's edges set its width.
         if let Some((side, _)) = mk.sizing {
@@ -1085,10 +1240,115 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     (!(t == Tool::Select || t.marks())).then_some(Cursor::Crosshair)
 }
 
+/// Cached styled spans on `page` for the active document (cleared automatically when `doc.id()`
+/// changes after an edit).
+fn page_style_spans(s: &App, page: usize) -> Option<Rc<Vec<StyledSpan>>> {
+    let tab = s.tab()?;
+    let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
+    let key = (doc.id(), page);
+    let mut cache = s.edit.mk.style_cache.borrow_mut();
+    if let Some(spans) = cache.get(&key) {
+        return Some(spans.clone());
+    }
+    cache.retain(|k, _| k.0 == key.0);
+    if cache.len() >= 8 {
+        cache.clear();
+    }
+    let spans = Rc::new(page_text::page_styles(&ed.doc, page).ok()?);
+    cache.insert(key, spans.clone());
+    Some(spans)
+}
+
+fn sample_at(s: &mut App, page: usize, pt: [f64; 2]) -> Option<StyledSpan> {
+    let _ = super::editor(s)?;
+    let spans = page_style_spans(s, page)?;
+    page_text::hit_style(&spans, pt).cloned()
+}
+
+/// Apply a style captured by the font/style eyedropper to its target (open text box, picked text
+/// box, or new text box defaults with `Tool::TextBox` armed).
+fn apply_sampled_style(s: &mut App, style: TextStyle) {
+    let font = annots::normalize_text_box_font(style.font);
+    s.edit.mk.font = font.clone();
+    s.edit.mk.size = style.size;
+    if let Some(color) = style.color {
+        s.edit.mk.sampled_color = Some(color);
+        s.edit.mk.ink = nearest_color(color, false);
+    }
+    let target = std::mem::take(&mut s.edit.mk.sample_target);
+    s.edit.mk.sample_hover = None;
+    match target {
+        SampleTarget::OpenTextBox(tab_id) if super::text_box::typing(s) && s.tab().is_some_and(|t| t.id == tab_id) => {
+            s.edit.mk.tool = Tool::Select;
+            let _ = super::text_box::restyle(s, Some(style.size), style.color, Some(font));
+        }
+        SampleTarget::Picked(tab_id, page, annot) if s.tab().is_some_and(|t| t.id == tab_id) => {
+            s.edit.mk.tool = Tool::Select;
+            s.edit.mk.picked = Some((page, annot));
+            if let Some((p, a)) = picked_annot(s)
+                && let Some(m) = a.markup.clone()
+            {
+                apply_style_to_text_box(s, p, &a, m, &TextStyle { font, ..style });
+            }
+        }
+        _ => {
+            s.edit.mk.tool = Tool::TextBox;
+        }
+    }
+}
+
+fn apply_style_to_text_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup, style: &TextStyle) {
+    let font = annots::normalize_text_box_font(style.font.clone());
+    let Shape::FreeText { size, font: old_font, .. } = &mut m.shape else { return };
+    let same_color = style.color.is_none_or(|c| (0..3).all(|j| (m.color[j] - c[j]).abs() < 0.002));
+    let same = same_font(old_font, &font) && (*size - style.size).abs() < 0.05 && same_color;
+    if same {
+        return;
+    }
+    *size = style.size;
+    *old_font = font;
+    if let Some(c) = style.color {
+        m.color = c;
+    }
+    reflow_box(s, page, a, m);
+    s.edit.mk.style_cache.borrow_mut().clear();
+    s.edit.mk.sample_hover = None;
+}
+
+pub(super) fn press_sample_style(s: &mut App, page: usize, pt: [f64; 2]) {
+    if s.edit.mk.tool == Tool::SampleStyle
+        && let Some(span) = sample_at(s, page, pt)
+    {
+        apply_sampled_style(s, span.style);
+    }
+}
+
 /// The pointer at view point (x, y) of the pages with nothing armed (the viewer's hover): over an
 /// annotation a drag moves, or a picked text box's edge. From the shown document's listing
 /// (`Document::annot_at`): microseconds, no editor. True when that changed (the cursor with it).
 pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
+    if s.edit.mk.tool == Tool::SampleStyle {
+        let next = (|| {
+            let (tab_id, page, pt) = {
+                let tab = s.tab()?;
+                if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.layout.arrange.grid() {
+                    return None;
+                }
+                let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
+                let l = &tab.view.layout;
+                let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
+                (tab.id, page, pt)
+            };
+            // Open the editor on demand (e.g. after switching to an unedited tab or a file reload)
+            // so hover feedback matches what a click samples.
+            let _ = super::editor(s)?;
+            let spans = page_style_spans(s, page)?;
+            let span = page_text::hit_style(&spans, pt)?.clone();
+            Some((tab_id, page, span))
+        })();
+        return std::mem::replace(&mut s.edit.mk.sample_hover, next) != s.edit.mk.sample_hover;
+    }
+    let mut changed = s.edit.mk.sample_hover.take().is_some();
     let h = (|| {
         let tab = s.tab()?;
         if s.edit.mk.tool != Tool::Select || tab.doc.is_none() || tab.view.layout.is_empty() || super::text_box::typing(s) {
@@ -1106,7 +1366,8 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         hit(s, page, pt).filter(|a| !a.text_mark()).map(|_| Hover::Movable)
     })()
     .unwrap_or(Hover::Nothing);
-    std::mem::replace(&mut s.edit.mk.hover, h) != h
+    changed |= std::mem::replace(&mut s.edit.mk.hover, h) != h;
+    changed
 }
 
 /// The picked text box's edge under page point `pt` of `page`: its left or right, or the foot
@@ -1334,20 +1595,42 @@ fn fills(s: &App, k: &Kit) -> Popover {
     Popover::new("pill-fills").label(t::markup_fill()).trigger(trigger).open(s.edit.mk.fill_open).placement(Placement::Top).on_close(|s: &mut App| s.edit.mk.fill_open = false)
 }
 
-/// The colours, the sizes or the menu of a text box being typed in are open (its field gives them
-/// the keys and stays).
+/// The colours, the sizes, the menu or the style eyedropper of a text box being typed in are open
+/// (its field gives them the keys and stays open).
 pub fn choosing(s: &App) -> bool {
-    s.edit.mk.color_open || s.edit.mk.size_open || (super::text_box::typing(s) && s.own_menu.is_some())
+    s.edit.mk.color_open
+        || s.edit.mk.size_open
+        || (super::text_box::typing(s)
+            && (s.own_menu.is_some()
+                || (s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)))))
 }
 
-/// Rewrap after a width, size or family change. A box drawn to fit keeps its height.
+/// Rewrap after a width, size or family change. A box drawn to fit keeps its height; a single-click
+/// non-wrapping box expands or contracts its width cleanly when its font or size changes.
 fn reflow_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup) {
     let Shape::FreeText { rect, size, fit, font, .. } = &mut m.shape else { return };
     let text = m.contents.as_deref().unwrap_or_default();
-    let set = super::text_box::set_size(text, *rect, *size, *fit, font.as_ref());
-    match annots::text_box_preview_with_font(text, *rect, set, font.as_ref()) {
+    let old_unwrapped = if let Some(Markup { shape: Shape::FreeText { rect: old_rect, size: old_size, fit: old_fit, font: old_font, .. }, .. }) = &a.markup {
+        let width_unchanged = ((old_rect[2] - old_rect[0]) - (rect[2] - rect[0])).abs() < 0.01;
+        !*fit
+            && !old_fit
+            && width_unchanged
+            && annots::text_box_preview_with_font(text, *old_rect, *old_size, old_font.as_ref())
+                .ok()
+                .is_some_and(|p| p.lines.len() == text.split('\n').count())
+    } else {
+        false
+    };
+    let page_w = s.tab().and_then(|t| t.view.layout.sizes.get(page)).map_or(612.0, |z| z.w as f64);
+    let measure_rect = if old_unwrapped { [rect[0], rect[1], (page_w - 8.0).max(rect[0] + *size * 2.0), rect[3]] } else { *rect };
+    let set = super::text_box::set_size(text, measure_rect, *size, *fit, font.as_ref());
+    match annots::text_box_preview_with_font(text, measure_rect, set, font.as_ref()) {
         Ok(p) => {
             if !*fit {
+                if old_unwrapped {
+                    let max_w = (page_w - 8.0 - rect[0]).max(*size);
+                    rect[2] = rect[0] + (p.width + 1.0).ceil().max(*size).min(max_w);
+                }
                 rect[3] = rect[1] + p.height;
             }
             let op = Op::EditMarkup { page, annot: a.annot, markup: m.clone(), date: annots::stamp().1 };
@@ -1404,9 +1687,9 @@ fn font_submenu(s: &App, page: Option<usize>, current: &Option<FontSpec>) -> (Ve
             fonts.push(font);
         }
     }
-    let mut rows = Rows::new();
+    let mut rows = Rows::new().item(Item::new("font-sample-style", t::markup_sample_style()).icon(&EYEDROPPER)).group();
     for (i, font) in fonts.iter().enumerate() {
-        if i == on_page {
+        if i == on_page && on_page > 0 {
             rows = rows.group();
         }
         rows = rows.item(Item::new(format!("font-{i}"), annots::text_box_font_label(font.as_ref())).checked(same_font(font, current)));
@@ -1414,28 +1697,49 @@ fn font_submenu(s: &App, page: Option<usize>, current: &Option<FontSpec>) -> (Ve
     (rows.done(), fonts)
 }
 
-fn colour_item(now: usize, light: bool) -> crate::own_menu::Item {
+fn colour_item(now: usize, custom: Option<[f64; 3]>, light: bool) -> crate::own_menu::Item {
     use crate::own_menu::{Item, Row};
-    let swatches = COLORS.iter().enumerate().map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(i == now))).collect();
-    Item::new("colours", t::colour()).swatch(color(now, light)).submenu(swatches)
+    let custom_differs = custom.filter(|c| (0..3).any(|j| (rgb(color(now, light))[j] - c[j]).abs() > 0.03));
+    let swatches = COLORS
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(custom_differs.is_none() && i == now)))
+        .collect();
+    let lead = custom_differs.map_or_else(|| color(now, light), srgb_color);
+    Item::new("colours", t::colour()).swatch(lead).submenu(swatches)
 }
 
-fn text_rows(s: &App, page: Option<usize>, size: f64, font: &Option<FontSpec>, ink: usize) -> (crate::own_menu::Rows, Vec<Option<FontSpec>>) {
+fn text_rows(s: &App, page: Option<usize>, size: f64, font: &Option<FontSpec>, ink: usize, custom_color: Option<[f64; 3]>) -> (crate::own_menu::Rows, Vec<Option<FontSpec>>) {
     use crate::own_menu::{Item, Row, Rows};
     let (families, fonts) = font_submenu(s, page, font);
-    let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked((*v - size).abs() < 0.01))).collect();
-    let rows = Rows::new().item(Item::new("fonts", t::markup_text_font()).submenu(families)).item(Item::new("sizes", t::markup_text_size()).submenu(presets)).item(colour_item(ink, false));
+    let mut sizes: Vec<f64> = SIZES.to_vec();
+    if !sizes.iter().any(|v| (*v - size).abs() < 0.05) {
+        sizes.push(size);
+        sizes.sort_by(f64::total_cmp);
+    }
+    let presets = sizes.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format_size(*v)).checked((*v - size).abs() < 0.05))).collect();
+    let rows = Rows::new()
+        .item(Item::new("fonts", t::markup_text_font()).submenu(families))
+        .item(Item::new("sizes", t::markup_text_size()).submenu(presets))
+        .item(colour_item(ink, custom_color, false))
+        .group()
+        .item(Item::new("sample-style", t::markup_sample_style()).icon(&EYEDROPPER));
     (rows, fonts)
 }
 
-fn pick_text_option(s: &mut App, picked: &str, fonts: &[Option<FontSpec>], new_box: bool) {
+fn pick_text_option(s: &mut App, picked: &str, fonts: &[Option<FontSpec>], target: SampleTarget) {
+    if matches!(picked, "sample-style" | "font-sample-style") {
+        start_sample_style(s, target);
+        return;
+    }
+    let new_box = target == SampleTarget::NewTextBox;
     if let Some(font) = picked.strip_prefix("font-").and_then(|i| i.parse::<usize>().ok()).and_then(|i| fonts.get(i)) {
         pick_font(s, font.clone());
     } else if let Some(v) = picked.strip_prefix("size-").and_then(|v| v.parse::<f64>().ok()) {
         pick_size(s, v);
     } else if let Some(i) = picked.strip_prefix("colour-").and_then(|i| i.parse::<usize>().ok()) {
         if new_box {
-            s.edit.mk.ink = i;
+            set_ink(s, i);
         } else {
             pick_color(s, i);
         }
@@ -1454,17 +1758,30 @@ pub fn text_box_arrow(s: &App, k: &Kit) -> El {
 pub(super) fn open_text_box_options(s: &mut App) {
     use crate::own_menu::At;
     let _ = super::editor(s);
-    let active = s.edit.tb.open.as_ref().map(|o| (o.page, o.size, o.font.clone())).or_else(|| {
-        let (page, a) = picked_annot(s)?;
-        let Shape::FreeText { size, font, .. } = a.markup?.shape else { return None };
-        Some((page, size, font))
-    });
-    let new_box = active.is_none();
-    let (rows, fonts) = match active {
-        Some((page, size, font)) => text_rows(s, Some(page), size, &font, current_color(s)),
-        None => text_rows(s, s.tab().map(|t| t.view.current_page(s.viewport)), s.edit.mk.size, &s.edit.mk.font, s.edit.mk.ink),
+    let tab_id = s.tab().map(|t| t.id).unwrap_or(0);
+    let active = s
+        .edit
+        .tb
+        .open
+        .as_ref()
+        .map(|o| (o.page, o.size, o.font.clone(), Some(o.color), SampleTarget::OpenTextBox(o.tab)))
+        .or_else(|| {
+            let (page, a) = picked_annot(s)?;
+            let m = a.markup?;
+            let Shape::FreeText { size, font, .. } = m.shape else { return None };
+            Some((page, size, font, Some(m.color), SampleTarget::Picked(tab_id, page, a.annot)))
+        });
+    let (rows, fonts, target) = match active {
+        Some((page, size, font, custom, target)) => {
+            let (rows, fonts) = text_rows(s, Some(page), size, &font, current_color(s), custom);
+            (rows, fonts, target)
+        }
+        None => {
+            let (rows, fonts) = text_rows(s, s.tab().map(|t| t.view.current_page(s.viewport)), s.edit.mk.size, &s.edit.mk.font, s.edit.mk.ink, s.edit.mk.sampled_color);
+            (rows, fonts, SampleTarget::NewTextBox)
+        }
     };
-    crate::own_menu::open(s, t::markup_text_box(), rows.done(), At::Under("text-box-arrow".into()), move |s, picked, _| pick_text_option(s, picked, &fonts, new_box));
+    crate::own_menu::open(s, t::markup_text_box(), rows.done(), At::Under("text-box-arrow".into()), move |s, picked, _| pick_text_option(s, picked, &fonts, target));
 }
 
 /// The colour a strip shows: the box being typed in's or the picked annotation's (as near as the
@@ -1513,13 +1830,15 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     let light = matches!(m.shape, Shape::Highlight(_) | Shape::Note(_));
     let words = matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Note(_));
     let now = current_color(s);
-    let (mut rows, fonts) = if let Shape::FreeText { size, ref font, .. } = m.shape { text_rows(s, Some(page), size, font, now) } else { (Rows::new(), Vec::new()) };
+    let tab_id = s.tab().map(|t| t.id).unwrap_or(0);
+    let target = SampleTarget::Picked(tab_id, page, a.annot);
+    let (mut rows, fonts) = if let Shape::FreeText { size, ref font, .. } = m.shape { text_rows(s, Some(page), size, font, now, Some(m.color)) } else { (Rows::new(), Vec::new()) };
     if words {
         let label = if m.contents.is_some() || matches!(m.shape, Shape::Note(_)) { t::markup_edit_text() } else { t::add_note() };
         rows = rows.item(Item::new("words", label).icon(&super::text_edit::ICON)).group();
     }
     if !matches!(m.shape, Shape::FreeText { .. }) {
-        rows = rows.item(colour_item(now, light));
+        rows = rows.item(colour_item(now, None, light));
     }
     if filled(&m.shape) {
         let now = current_fill(s);
@@ -1551,7 +1870,7 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
                 pick_width(s, w);
             }
         }
-        _ => pick_text_option(s, picked, &fonts, false),
+        _ => pick_text_option(s, picked, &fonts, target),
     });
 }
 
@@ -1559,13 +1878,14 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
 pub fn typing_menu(s: &mut App, at: crate::own_menu::At) {
     use crate::own_menu::Item;
     let Some(o) = &s.edit.tb.open else { return };
-    let (rows, fonts) = text_rows(s, Some(o.page), o.size, &o.font, current_color(s));
+    let tab_id = o.tab;
+    let (rows, fonts) = text_rows(s, Some(o.page), o.size, &o.font, current_color(s), Some(o.color));
     let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).danger()).done();
     crate::own_menu::open(s, t::markup_text_box(), rows, at, move |s, picked, _| {
         if picked == "delete" {
             super::text_box::discard(s);
         } else {
-            pick_text_option(s, picked, &fonts, false);
+            pick_text_option(s, picked, &fonts, SampleTarget::OpenTextBox(tab_id));
         }
     });
 }
@@ -1603,15 +1923,40 @@ pub fn menu_from_keys(s: &mut App) {
     }
 }
 
-/// Drawing's pill at the foot of the pages, or redaction's while its tool is on or anything is
-/// marked.
+/// Drawing's, style eyedropper's or redaction's pill at the foot of the pages.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let mk = &s.edit.mk;
     let tool_b = |t_: Tool, glyph: &'static Icon, label: &'static str| {
         strip_button(k, Some(glyph), label, false).pressed(mk.tool == t_).on_press(move |s: &mut App| set_tool(s, t_)).build(k).key(format!("pill-{label}")).preserve_focus_on_press(true)
     };
     let done = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(k).key("pill-done").preserve_focus_on_press(true);
-    let items = if mk.tool.draws() {
+    let items = if mk.tool == Tool::SampleStyle {
+        let info = match mk.sample_hover.as_ref().filter(|(tab_id, _, _)| s.tab().is_some_and(|t| t.id == *tab_id)) {
+            Some((_, _, span)) => {
+                let lead = match span.style.color {
+                    Some(c) => swatch(srgb_color(c), 14.0, k),
+                    None => rune::icon(&EYEDROPPER, 16.0).color(k.c.icon_base),
+                };
+                row()
+                    .key("pill-sample-info")
+                    .px(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(lead)
+                    .child(text(style_summary(&span.style)).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_base))
+            }
+            None => row()
+                .key("pill-sample-info")
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .child(rune::icon(&EYEDROPPER, 16.0).color(k.c.icon_base))
+                .child(text(t::markup_sample_prompt()).font(k.ty.ui).color(k.c.text_muted)),
+        };
+        let ck = crate::chrome::capsule_kit(k.dark);
+        let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(cancel_sample).build(ck).key("pill-done").preserve_focus_on_press(true);
+        vec![info, el().w(4.0), finish]
+    } else if mk.tool.draws() {
         let mut items = vec![
             tool_b(Tool::Ink, &INK, t::pen()),
             tool_b(Tool::Rect, &RECT, t::markup_rectangle()),
@@ -1675,7 +2020,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             let e = el().key(format!("color-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).focusable(true).press_on_return().focus_selected(i == at);
             if i == at { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(swatch(color(i, !ink), 18.0, k)).on_press(move |s: &mut App| {
                 if ink {
-                    (s.edit.mk.ink, s.edit.mk.ink_open) = (i, false);
+                    set_ink(s, i);
+                    s.edit.mk.ink_open = false;
                 } else {
                     pick_color(s, i);
                 }
@@ -1924,6 +2270,22 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             }
         }
     }
+    // The text area under the pointer while the style eyedropper is active.
+    if mk.tool == Tool::SampleStyle
+        && let Some((tab_id, page, span)) = &mk.sample_hover
+        && *tab_id == tab.id
+        && *page == i
+    {
+        let [x0, y0, x1, y1] = span.rect.map(|v| v as f32 * z);
+        e = e.child(
+            el().key("sample-style-hover")
+                .absolute(x0 - 2.0, y0 - 1.0)
+                .size((x1 - x0).max(4.0) + 4.0, (y1 - y0).max(4.0) + 2.0)
+                .radius(2.0)
+                .fill(Color { a: 0.14, ..ink })
+                .border(1.5, ink),
+        );
+    }
     // What an agent is working on, over everything on the page but the strips.
     e = crate::agents::view::pointers(s, i, z, paper, e);
     e = crate::reading::view::page_mark(s, i, z, k, e);
@@ -2035,7 +2397,7 @@ pub fn pressed(s: &App, id: &str) -> bool {
         "underline" => t == Tool::Underline,
         "strike-through" => t == Tool::StrikeOut,
         "note" => t == Tool::Note,
-        "text-box" => t == Tool::TextBox,
+        "text-box" => t == Tool::TextBox || (t == Tool::SampleStyle && s.edit.mk.sample_target == SampleTarget::NewTextBox),
         "draw" => t.draws(),
         "redact" => t == Tool::Redact,
         "edit-text" => t == Tool::Text,

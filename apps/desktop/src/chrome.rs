@@ -2174,7 +2174,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.find("undo").is_some() && rt.find("redo").is_none());
         press(&mut rt, "text-box-arrow");
-        assert_eq!(rt.state.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours"]);
+        assert_eq!(rt.state.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours", "sample-style"]);
         rt.update(|s, _| s.canvas = [380.0, 800.0]);
         rt.frame(1.0 / 60.0);
         assert!(narrow_frame(&rt.state));

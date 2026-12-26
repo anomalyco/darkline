@@ -1101,7 +1101,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
-            if !inside && crate::edit::elements::left(s) {
+            if !inside && (crate::edit::elements::left(s) | crate::edit::markup::left(s)) {
                 tx.live_only = false;
             }
         });
