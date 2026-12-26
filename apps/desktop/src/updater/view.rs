@@ -212,6 +212,18 @@ fn mark(k: &Kit, icon: &'static rune::Icon) -> El {
     rune::icon(icon, 16.0).color(crate::chrome::progress(k, k.c.icon_base))
 }
 
+/// Whether `toast` will render, taking the bottom-right slot ahead of `whats_new::toast`.
+pub fn has_toast(s: &App) -> bool {
+    let Some(status) = super::peek() else { return false };
+    let dismissed = s.updates.dismissed.as_ref().and_then(|d| d.as_deref());
+    let new = |v: &str| s.updates.asked || dismissed != Some(v);
+    match &status {
+        Status::Ready { version } | Status::Available { version } | Status::Download { version, .. } => new(version),
+        Status::Checking | Status::Downloading { .. } | Status::Current { .. } | Status::Failed(_) => s.updates.asked,
+        _ => false,
+    }
+}
+
 /// The toast, bottom right where the offers' shows: an update out or ready (not dismissed), and
 /// after Check for updates, how that check goes.
 pub fn toast(s: &App, k: &Kit, window_w: Option<f32>) -> Option<El> {

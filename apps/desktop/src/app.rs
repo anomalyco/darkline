@@ -311,6 +311,7 @@ pub struct App {
     pub about: crate::about::About,
     pub(crate) signatures: Box<crate::signatures::Viewer>,
     pub whats_new: crate::releases::WhatsNew,
+    pub(crate) whats_new_timer: Option<crate::chrome::Countdown>,
     /// The updater's toast and Restart to update (src/updater).
     pub updates: crate::updater::view::Updates,
     #[cfg(feature = "scanner")]
@@ -507,6 +508,7 @@ fn restored(headless: bool) -> App {
         about: Default::default(),
         signatures: Default::default(),
         whats_new: Default::default(),
+        whats_new_timer: None,
         #[cfg(feature = "scanner")]
         scan: Default::default(),
         recovery: Default::default(),
@@ -867,6 +869,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::edit::sign::graph::tick(s, tx);
     changed |= crate::about::poll(s, now, tx);
     changed |= crate::edit::replace::tick(s, tx);
+    changed |= crate::whats_new::tick(s, tx);
     // The browser's prompt moves on its own, between inputs: the models' download starting and
     // its bytes arriving, a batch's pages, a failure. Its pill follows, as the touch surface's
     // does (`mobile_web::poll`); a frame that only woke for the bridge rebuilt nothing, and the

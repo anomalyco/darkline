@@ -32,6 +32,9 @@ pub mod view {
     pub fn popup_item() -> Option<crate::own_menu::Item> {
         None
     }
+    pub fn has_toast(_: &App) -> bool {
+        false
+    }
     pub fn toast(_: &App, _: &Kit, _: Option<f32>) -> Option<El> {
         None
     }

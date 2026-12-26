@@ -258,6 +258,15 @@ pub mod view {
         rune::icon(icon, 16.0).color(crate::chrome::progress(k, k.c.icon_base))
     }
 
+    /// Whether `toast` will render, taking the bottom-right slot ahead of `whats_new::toast`.
+    pub fn has_toast(s: &App) -> bool {
+        match &status() {
+            Status::Available(v) => s.updates.asked || s.updates.dismissed() != Some(v.as_deref().unwrap_or("")),
+            Status::Checking | Status::Downloading(_) | Status::Current | Status::Failed(_) => s.updates.asked,
+            _ => false,
+        }
+    }
+
     /// The toast, bottom right where the desktop's shows: a new build ready (not dismissed), and
     /// after Check for updates, how that check goes.
     pub fn toast(s: &App, k: &Kit, window_w: Option<f32>) -> Option<El> {
