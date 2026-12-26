@@ -113,12 +113,18 @@ pub enum Command {
     // Render
     /// Render pages or a region to PNG or JPEG: scale, DPI or size, background, thumbnails, contact sheets, and layers turned on or off for this render. `render FILE.pdf out.png` takes a trailing image path as -o.
     Render(cmd::render::RenderArgs),
-    /// The print-ready PDF a print job sends: chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images.
+    /// Print silently to a printer (--printer / --default-printer) or write a print-ready PDF (-o): chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images.
     Print(cmd::print::PrintArgs),
+    /// List installed printers, the default printer, and each printer's supported paper sizes and trays.
+    Printers(cmd::print::PrintersArgs),
     /// Compare two PDFs. With --json, the change list: text aligned across the whole documents, words, moved blocks, whole pages, pixels of pages with little text, form values (and annotations). Without it, or with --schema 1, the visual diff: changed regions per page as boxes, and diff images.
     Diff(cmd::diff::DiffArgs),
     /// Text diff of two PDFs, page by page.
     Textdiff(cmd::diff::TextdiffArgs),
+    /// Overlay an old and a new PDF as blended pages: shared ink neutral, old-only red, new-only blue.
+    Overlay(cmd::overlay::OverlayArgs),
+    /// Replace revised pages in a base PDF, carrying the base pages' annotations and markups across.
+    ReplacePages(cmd::overlay::ReplacePagesArgs),
     /// List signing identities or create a local test certificate and private key.
     Certs(cmd::sign::CertsArgs),
     /// Sign an incremental copy of an unencrypted PDF with a certificate, or list the available identities.
@@ -181,6 +187,12 @@ pub enum Command {
     Link(cmd::annotate::LinkArgs),
     /// Add, edit and delete annotation marks: highlight, underline, strike, squiggly, note, ink, shapes, lines, polygons, carets and text boxes.
     Annotate(cmd::annotate::AnnotateArgs),
+    /// Extract measurement annotations (length, perimeter, area, count) as a table, CSV or JSON.
+    Takeoff(cmd::takeoff::TakeoffArgs),
+    /// Show, set or clear per-page drawing scales by ratio, preset or two-point calibration.
+    Scale(cmd::takeoff::ScaleArgs),
+    /// Add length, perimeter, area and count measurements, and set their review status.
+    Measure(cmd::takeoff::MeasureArgs),
     /// Number pages: page numbers or Bates numbers, with prefix, start and position.
     Number(cmd::stamp::NumberArgs),
     /// Make a PDF from images (JPEG embedded as is, PNG lossless), one per page.
@@ -195,8 +207,12 @@ pub enum Command {
     AddImage(cmd::draw::AddImageArgs),
     /// Move, resize (--to), replace (--replace) or remove (--remove) an image a page draws, given by page and its place among the page's images, numbered 1-based as images lists them.
     EditImage(cmd::edit::EditImageArgs),
-    /// Change a run of page text where it stands, given by page and its 1-based place among the page's runs (-r) or by its exact text (--match, with --occurrence or --all when several runs say it): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned). With --font or --font-file, set the run in that face at its size and place.
+    /// Move a run or paragraph of original PDF text by an offset in page points.
+    MoveText(cmd::edit::MoveTextArgs),
+    /// Change a run of page text where it stands, given by page and its 1-based place among the page's runs (-r) or by its exact text (--match, with --occurrence or --all when several runs say it): kept glyphs as they were, what its font lacks set down the font chain, which the report says. With --block, set a block of text anew as a paragraph (lines broken one at a time, as the block's lines are spaced and aligned), or reflow it to --width X0,X1. With --delete, remove the run or block. With --font or --font-file, set the run in that face at its size and place.
     EditText(cmd::edit::EditTextArgs),
+    /// Edit an existing table's cell, or add or delete rows, columns or the whole table.
+    EditTable(cmd::edit::EditTableArgs),
     /// Replace text everywhere it matches (or everywhere a kind of text matches: email, phone, iban, card, date, url), as editing it in the app would.
     Replace(cmd::edit::ReplaceArgs),
     /// Repair accessibility metadata and structure, and set title, language, figure alt text or decorative figures.
@@ -258,8 +274,11 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Ocr(a) => cmd::ocr::run(a, g),
         Command::Render(a) => cmd::render::run(a, g),
         Command::Print(a) => cmd::print::run(a, g),
+        Command::Printers(a) => cmd::print::printers(a, g),
         Command::Diff(a) => cmd::diff::run(a, g),
         Command::Textdiff(a) => cmd::diff::textdiff(a, g),
+        Command::Overlay(a) => cmd::overlay::overlay(a, g),
+        Command::ReplacePages(a) => cmd::overlay::replace_pages(a, g),
         Command::Split(a) => cmd::edit::split(a, g),
         Command::Merge(a) => cmd::edit::merge(a, g),
         Command::Pages(a) => cmd::edit::pages(a, g),
@@ -289,13 +308,18 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Number(a) => cmd::stamp::number(a, g),
         Command::Link(a) => cmd::annotate::link(a, g),
         Command::Annotate(a) => cmd::annotate::annotate(a, g),
+        Command::Takeoff(a) => cmd::takeoff::takeoff(a, g),
+        Command::Scale(a) => cmd::takeoff::scale(a, g),
+        Command::Measure(a) => cmd::takeoff::measure(a, g),
         Command::ImagesToPdf(a) => cmd::edit::images_to_pdf(a, g),
         Command::Create(a) => cmd::create::create(a, g),
         Command::Draw(a) => cmd::draw::draw(a, g),
         Command::AddText(a) => cmd::draw::add_text(a, g),
         Command::AddImage(a) => cmd::draw::add_image(a, g),
         Command::EditImage(a) => cmd::edit::edit_image(a, g),
+        Command::MoveText(a) => cmd::edit::move_text(a, g),
         Command::EditText(a) => cmd::edit::edit_text(a, g),
+        Command::EditTable(a) => cmd::edit::edit_table(a, g),
         Command::Replace(a) => cmd::edit::replace(a, g),
         Command::AccessibilityRepair(a) => cmd::standards::repair(a, g),
         Command::Scan(a) => cmd::scan::run(a, g),

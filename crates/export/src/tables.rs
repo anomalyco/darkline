@@ -32,6 +32,86 @@ fn check_cancel(cancel: &CancelToken, ops: &mut usize) -> Result<()> {
     Ok(())
 }
 
+/// Edges `[lo, cuts..., hi]` for a table axis, strictly increasing. Degenerate cuts fall
+/// back to even spacing across the box so geometry stays valid.
+fn axis_edges(lo: f32, hi: f32, cuts: &[f32]) -> Vec<f32> {
+    if !lo.is_finite() || !hi.is_finite() || hi <= lo {
+        return Vec::new();
+    }
+    let valid = cuts.iter().all(|c| c.is_finite() && *c > lo && *c < hi)
+        && cuts.windows(2).all(|w| w[0] < w[1]);
+    let mut out = Vec::with_capacity(cuts.len() + 2);
+    out.push(lo);
+    if valid {
+        out.extend_from_slice(cuts);
+    } else {
+        let n = (cuts.len() + 1) as f32;
+        for i in 1..=cuts.len() {
+            out.push(lo + (hi - lo) * i as f32 / n);
+        }
+    }
+    out.push(hi);
+    out
+}
+
+/// Column edges from column ranges over `bbox`: the box's sides and the midpoint of each gutter
+/// between adjacent columns (or the left column's start when they overlap).
+fn x_edges(bbox: Rect, cols: &[(f32, f32)]) -> Vec<f32> {
+    let cuts: Vec<f32> = cols
+        .windows(2)
+        .map(|w| {
+            let (left, right) = (w[0].1, w[1].0);
+            if left < right { (left + right) / 2.0 } else { w[0].0 }
+        })
+        .collect();
+    axis_edges(bbox.x0, bbox.x1, &cuts)
+}
+
+/// A row's top and bottom from its words.
+fn band_of<'a>(words: impl Iterator<Item = &'a Word>) -> Option<(f32, f32)> {
+    let mut band: Option<(f32, f32)> = None;
+    for w in words {
+        if !finite_rect(&w.bbox) {
+            continue;
+        }
+        band = Some(match band {
+            Some((a, b)) => (a.min(w.bbox.y0), b.max(w.bbox.y1)),
+            None => (w.bbox.y0, w.bbox.y1),
+        });
+    }
+    band
+}
+
+/// Row edges from row bands over `bbox`: the box's sides and the midpoint of each gap between
+/// consecutive rows.
+fn y_edges(bbox: Rect, bands: &[(f32, f32)]) -> Vec<f32> {
+    let cuts: Vec<f32> = bands.windows(2).map(|w| (w[0].1 + w[1].0) / 2.0).collect();
+    axis_edges(bbox.y0, bbox.y1, &cuts)
+}
+
+/// Grid edges for the kept rows or columns: an outer edge stays the grid's outer rule, and an
+/// empty dropped row or column is absorbed by its kept neighbour.
+fn kept_axis_edges(grid: &[f32], kept: &[usize]) -> Vec<f32> {
+    if grid.len() < 2 || kept.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(kept.len() + 1);
+    out.push(grid[0]);
+    for &k in kept.iter().skip(1) {
+        if let Some(&e) = grid.get(k) {
+            out.push(e);
+        }
+    }
+    out.push(grid[grid.len() - 1]);
+    out
+}
+
+/// Per-pass cancellation and work budget for a lattice scan.
+struct Budget<'a> {
+    cancel: &'a CancelToken,
+    scan_ops: &'a mut usize,
+}
+
 /// A table found on a page.
 pub(crate) struct Found {
     pub bbox: Rect,
@@ -45,6 +125,10 @@ pub(crate) struct Found {
     /// Its cells over several rows or columns, and its columns' shares of its width.
     pub spans: Vec<CellSpan>,
     pub widths: Vec<f32>,
+    /// Column edge x-coordinates, strictly increasing (`cols + 1`).
+    pub(crate) xs: Vec<f32>,
+    /// Row edge y-coordinates, strictly increasing (`rows + 1`).
+    pub(crate) ys: Vec<f32>,
     /// The characters of the words its cells hold: its sources, and what leaves the flow.
     pub chars: Vec<Range<usize>>,
 }
@@ -240,7 +324,7 @@ fn find_root(p: &mut [usize], i: usize) -> usize {
 
 /// Ruled tables: cells are the grid of the rules' positions, merged where an inner rule is
 /// missing.
-fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>, cancel: &CancelToken, scan_ops: &mut usize) -> Result<Vec<bool>> {
+fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut Vec<Found>, budget: &mut Budget<'_>, keep_empty: bool) -> Result<Vec<bool>> {
     let mut h_used = vec![false; hs.len()];
     if hs.is_empty() || vs.is_empty() {
         return Ok(h_used);
@@ -260,9 +344,9 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
             if v.at > h.b + 3.0 {
                 break;
             }
-            check_cancel(cancel, &mut ops)?;
+            check_cancel(budget.cancel, &mut ops)?;
             if ops > MAX_LATTICE_OPS {
-                *scan_ops = scan_ops.saturating_add(ops);
+                *budget.scan_ops = budget.scan_ops.saturating_add(ops);
                 return Ok(h_used);
             }
             if h.at >= v.a - 3.0 && h.at <= v.b + 3.0 {
@@ -414,7 +498,7 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
         let mut aborted = false;
         'anchor: for r in 0..nr {
             for c in 0..nc {
-                check_cancel(cancel, &mut ops)?;
+                check_cancel(budget.cancel, &mut ops)?;
                 if ops > MAX_LATTICE_OPS {
                     aborted = true;
                     break 'anchor;
@@ -429,7 +513,7 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
             }
         }
         if aborted {
-            *scan_ops = scan_ops.saturating_add(ops);
+            *budget.scan_ops = budget.scan_ops.saturating_add(ops);
             return Ok(h_used);
         }
         let mut cells: Vec<Vec<Vec<&Word>>> = vec![vec![Vec::new(); nc]; nr];
@@ -449,9 +533,18 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
             continue;
         }
         let grid: Vec<Vec<String>> = cells.into_iter().map(|row| row.into_iter().map(|mut ws| cell_text(&mut ws)).collect()).collect();
-        // Rows and columns with nothing in them were drawn for spacing.
-        let kept: Vec<usize> = (0..nr).filter(|&r| grid[r].iter().any(|c| !c.is_empty())).collect();
-        let keep: Vec<usize> = (0..nc).filter(|&c| kept.iter().any(|&r| !grid[r][c].is_empty())).collect();
+        // Rows and columns with nothing in them were drawn for spacing; export drops them, while
+        // the editing geometry keeps drawn blank rows and columns as part of the grid.
+        let kept: Vec<usize> = if keep_empty {
+            (0..nr).collect()
+        } else {
+            (0..nr).filter(|&r| grid[r].iter().any(|c| !c.is_empty())).collect()
+        };
+        let keep: Vec<usize> = if keep_empty {
+            (0..nc).collect()
+        } else {
+            (0..nc).filter(|&c| kept.iter().any(|&r| !grid[r][c].is_empty())).collect()
+        };
         let rows: Vec<Vec<String>> = kept.iter().map(|&r| keep.iter().map(|&c| grid[r][c].clone()).collect()).collect();
         if rows.len() < 2 || keep.len() < 2 {
             continue;
@@ -480,9 +573,11 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
         let ends: Vec<f32> = keep.iter().skip(1).map(|&c| xs[c]).chain([xs[nc]]).collect();
         let widths = keep.iter().zip(&ends).map(|(&c, e)| (e - xs[c]) / (xs[nc] - xs[0]).max(1.0)).collect();
         let cols = keep.iter().map(|&c| (xs[c], xs[c + 1])).collect();
-        out.push(Found { bbox, rows, header_rows: 1, method: TableMethod::Lattice, order: None, cols, spans, widths, chars: Vec::new() });
+        let xs = kept_axis_edges(&xs, &keep);
+        let ys = kept_axis_edges(&ys, &kept);
+        out.push(Found { bbox, rows, header_rows: 1, method: TableMethod::Lattice, order: None, cols, spans, widths, xs, ys, chars: Vec::new() });
     }
-    *scan_ops = scan_ops.saturating_add(ops);
+    *budget.scan_ops = budget.scan_ops.saturating_add(ops);
     Ok(h_used)
 }
 
@@ -957,7 +1052,28 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         let mut spans = header_spans(&grid_rows[0], &extent, &starts, 0.5 * size);
         spans.extend(bands.iter().map(|&(i, n)| CellSpan { row: i - flat, col: 0, rows: n, cols: 1 }));
         spans.extend(across.iter().map(|&(r, c, n)| CellSpan { row: r - flat, col: c, rows: 1, cols: n }));
-        let found = Found { bbox: region, rows: grid_rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans, widths: Vec::new(), chars: Vec::new() };
+        // Row bands for the columns' grid: the header rows collapse into one row in grid_rows.
+        let collapsed = header_rows > 1 && rows.len() > header_rows;
+        let mut row_bands: Vec<(f32, f32)> = Vec::new();
+        if collapsed {
+            if let Some(b) = band_of(rows[..header_rows].iter().flatten().copied()) {
+                row_bands.push(b);
+            }
+            for r in &rows[header_rows..] {
+                if let Some(b) = band_of(r.iter().copied()) {
+                    row_bands.push(b);
+                }
+            }
+        } else {
+            for r in &rows {
+                if let Some(b) = band_of(r.iter().copied()) {
+                    row_bands.push(b);
+                }
+            }
+        }
+        let xs = x_edges(region, &cols);
+        let ys = y_edges(region, &row_bands);
+        let found = Found { bbox: region, rows: grid_rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans, widths: Vec::new(), xs, ys, chars: Vec::new() };
         if let Some(enclosed_rows) = defer_rows {
             deferred.push(Deferred { mine, top, bottom, region, enclosed_rows, found });
         } else {
@@ -989,7 +1105,17 @@ fn header_columns(header: &[&Word], right: f32) -> Vec<(f32, f32)> {
 /// The table a header leads: its row in the header's columns, then the body's rows; its words
 /// used.
 fn led_by_header(header: &[&Word], body: Vec<Vec<Vec<&Word>>>, bbox: Rect, mine: Vec<usize>, words: &[Word], used: &mut [bool]) -> Option<Found> {
-    let mut rows = grid(&[header.to_vec()], &header_columns(header, bbox.x1), 1);
+    let cols = header_columns(header, bbox.x1);
+    let mut rows = grid(&[header.to_vec()], &cols, 1);
+    let mut bands: Vec<(f32, f32)> = Vec::new();
+    if let Some(b) = band_of(header.iter().copied()) {
+        bands.push(b);
+    }
+    for r in &body {
+        if let Some(b) = band_of(r.iter().flatten().copied()) {
+            bands.push(b);
+        }
+    }
     rows.extend(body.iter().map(|r| r.iter().map(|c| cell_text(&mut c.clone())).collect::<Vec<String>>()));
     // A justified list's first line under a link's rule is no header.
     if justified_list(&rows) {
@@ -1000,7 +1126,9 @@ fn led_by_header(header: &[&Word], body: Vec<Vec<Vec<&Word>>>, bbox: Rect, mine:
     for k in mine {
         used[k] = true;
     }
-    Some(Found { bbox, rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans: Vec::new(), widths: Vec::new(), chars: Vec::new() })
+    let xs = x_edges(bbox, &cols);
+    let ys = y_edges(bbox, &bands);
+    Some(Found { bbox, rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans: Vec::new(), widths: Vec::new(), xs, ys, chars: Vec::new() })
 }
 
 /// A body's rows as text, its words used.
@@ -1513,8 +1641,22 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
                     extent[k] = Some(extent[k].map_or((*x, *x1), |(a, b)| (a.min(*x), b.max(*x1))));
                 }
                 let spans = header_spans(&table[0], &extent, &anchors, 0.5 * gap);
+                let mut bands: Vec<(f32, f32)> = Vec::new();
+                for (r, row) in rows.iter().enumerate().take(j).skip(i) {
+                    let Some(b) = band_of(row.iter().copied()) else { continue };
+                    let own = keyed.binary_search(&r).is_ok() || groups.binary_search(&r).is_ok() || bands.is_empty();
+                    if own {
+                        bands.push(b);
+                    } else if let Some(last) = bands.last_mut() {
+                        last.0 = last.0.min(b.0);
+                        last.1 = last.1.max(b.1);
+                    }
+                }
+                let cols: Vec<(f32, f32)> = anchors.iter().map(|&a| (a, a)).collect();
+                let xs = x_edges(bbox, &cols);
+                let ys = y_edges(bbox, &bands);
                 previous = Some((i, j));
-                out.push(Found { bbox, rows: table, header_rows: 1, method: TableMethod::Stream, order, cols: Vec::new(), spans, widths: Vec::new(), chars: Vec::new() });
+                out.push(Found { bbox, rows: table, header_rows: 1, method: TableMethod::Stream, order, cols: Vec::new(), spans, widths: Vec::new(), xs, ys, chars: Vec::new() });
             }
         }
         i = j;
@@ -1550,16 +1692,30 @@ fn ruled_heads(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut [Found])
             }
         }
         let n = head.len();
+        let top = t.ys.first().copied().unwrap_or(t.bbox.y0);
+        let header_bottom = t.ys.get(n).copied().unwrap_or(bottom);
+        let raw_bands: Vec<(f32, f32)> = body
+            .iter()
+            .map(|r| band_of(r.iter().flatten().copied()).unwrap_or((f32::NAN, f32::NAN)))
+            .collect();
         // A label wrapped over two lines is one row's: the first line alone (not a section's
         // heading, which ends in ':') before the line with the figures.
         let mut rows: Vec<Vec<String>> = Vec::new();
-        for row in body_rows(&body, used) {
+        let mut bands: Vec<(f32, f32)> = Vec::new();
+        for (row, band) in body_rows(&body, used).into_iter().zip(raw_bands) {
             match rows.last_mut() {
                 Some(prev) if prev[1..].iter().all(String::is_empty) && !prev[0].ends_with(':') && row[1..].iter().any(|c| !c.is_empty()) => {
                     prev[0] = format!("{} {}", prev[0], row[0]);
                     prev[1..].clone_from_slice(&row[1..]);
+                    if let Some(last) = bands.last_mut() {
+                        last.0 = last.0.min(band.0);
+                        last.1 = last.1.max(band.1);
+                    }
                 }
-                _ => rows.push(row),
+                _ => {
+                    rows.push(row);
+                    bands.push(band);
+                }
             }
         }
         head.extend(rows);
@@ -1567,6 +1723,20 @@ fn ruled_heads(hs: &[Seg], words: &[Word], used: &mut [bool], out: &mut [Found])
         // Its header rows are one now, each column headed: no cell spans them.
         t.spans.clear();
         t.bbox.y1 = bottom;
+        // The header's rule stays its bottom edge; the unruled body rows split at their gaps.
+        let mut ys = Vec::with_capacity(t.rows.len() + 1);
+        ys.push(top);
+        ys.push(header_bottom);
+        for pair in bands.windows(2) {
+            ys.push((pair[0].1 + pair[1].0) / 2.0);
+        }
+        ys.push(bottom);
+        if ys.len() != t.rows.len() + 1 || !ys.windows(2).all(|w| w[0] < w[1]) {
+            let rows_n = t.rows.len();
+            let cuts: Vec<f32> = (1..rows_n).map(|i| top + (bottom - top) * i as f32 / rows_n as f32).collect();
+            ys = axis_edges(top, bottom, &cuts);
+        }
+        t.ys = ys;
     }
 }
 
@@ -1634,7 +1804,7 @@ fn checkboxes(rules: &[Rect], cancel: &CancelToken, scan_ops: &mut usize) -> Res
     Ok(out)
 }
 
-pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], cancel: &CancelToken, scan_ops: &mut usize) -> Result<Vec<Found>> {
+pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], cancel: &CancelToken, scan_ops: &mut usize, keep_empty: bool) -> Result<Vec<Found>> {
     let words = words(tp);
     let mut used = vec![false; words.len()];
     let mut out = Vec::new();
@@ -1646,7 +1816,7 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
         let hs = merge(rules.iter().filter(|r| r.width() >= r.height()).map(|r| Seg { at: (r.y0 + r.y1) / 2.0, a: r.x0, b: r.x1 }).collect());
         let vs = merge(rules.iter().filter(|r| r.width() < r.height()).map(|r| Seg { at: (r.x0 + r.x1) / 2.0, a: r.y0, b: r.y1 }).collect());
         if matches!(mode, Tables::Auto | Tables::Lattice) {
-            let h_used = lattice(&hs, &vs, &words, &mut used, &mut out, cancel, scan_ops)?;
+            let h_used = lattice(&hs, &vs, &words, &mut used, &mut out, &mut Budget { cancel, scan_ops }, keep_empty)?;
             ruled_heads(&hs, &words, &mut used, &mut out);
             deferred = hybrid(&hs, &h_used, &words, code, &mut used, &mut out, &mut Scan { auto: mode == Tables::Auto, page_w: tp.size.w, cancel, scan_ops })?;
         }

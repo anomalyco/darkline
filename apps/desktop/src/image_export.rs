@@ -455,8 +455,9 @@ fn choose(s: &mut App, tx: &mut Tx) {
         if let Some((name, ext)) = filter {
             options = options.filter(name, &[ext]);
         }
-        crate::files::ask_save(tx, options, move |s: &mut App, target, _tx: &mut Tx| {
-            start_job(s, input.clone(), make_file_sink(target), 1);
+        crate::files::ask_export(s, tx, options, move |s, result| match result {
+            Ok(target) => start_job(s, input, make_file_sink(target), 1),
+            Err(e) => s.image_export.error = Some(e),
         });
         return;
     }

@@ -204,6 +204,7 @@ encrypt = Verschlüsseln …
 properties = Eigenschaften …
 save-as-pdf = Als PDF speichern …
 print = Drucken …
+print-all-tabs = Alle Tabs drucken …
 export = Exportieren
 export-text = Text …
 export-markdown = Markdown …
@@ -624,6 +625,33 @@ text-fit = Einpassen ({ $size } pt)
 text-fit-none = Auch ein Zehntel kleiner passt es nicht
 text-overlap = Überlappen lassen
 text-close-up = Lücke schließen
+# Seite bearbeiten: Name und Langname des Werkzeugs, seine Hinweise, Tabellenbefehle und Fehler.
+# $alt ist der Name einer Taste, $why der Grund des Editors.
+edit-page = Bearbeiten
+edit-page-long = Text, Bilder und Tabellen bearbeiten
+edit-hint = Anklicken zum Auswählen · Doppelklick zum Eingeben · { $alt } für eine Zeile
+edit-hint-mac = Anklicken zum Auswählen · Doppelklick zum Eingeben · ⌥ für eine Zeile
+edit-scan-hint = Diese Seite ist ein Scan: Die Wörter sind Teil des Bildes
+edit-image = Bild bearbeiten
+edit-table = Tabelle bearbeiten
+edit-select-image = Bild auswählen
+table-add-row-above = Zeile darüber einfügen
+table-add-row-below = Zeile darunter einfügen
+table-delete-row = Zeile löschen
+table-add-column-left = Spalte links einfügen
+table-add-column-right = Spalte rechts einfügen
+table-delete-column = Spalte löschen
+table-delete = Tabelle löschen
+table-clear-cell = Zelle leeren
+table-next-cell = Nächste Zelle
+table-previous-cell = Vorherige Zelle
+edit-couldnt-move-text = Text konnte nicht verschoben werden: { $why }
+edit-couldnt-move-image = Bild konnte nicht verschoben werden: { $why }
+edit-couldnt-resize-image = Bildgröße konnte nicht geändert werden: { $why }
+edit-couldnt-delete = Es konnte nicht gelöscht werden: { $why }
+edit-couldnt-change-table = Tabelle konnte nicht geändert werden: { $why }
+edit-fonts-missing = Die Schriften für diese Zeichen konnten nicht geladen werden
+
 signed-notice = Digitale Signaturen erkannt, aber nicht geprüft. Änderungen am Seiteninhalt machen sie ungültig.
 signed-save-about = Beim Speichern dieser Änderungen werden die digitalen Signaturen ungültig. Speichere eine Kopie, um das signierte Original zu behalten.
 signed-copy-name = { $name } (Kopie).pdf
@@ -674,6 +702,7 @@ ocr-web-find = Text erkennen
 ocr-recognize-all = Text auf allen Seiten erkennen
 ocr-recognize-page = Text auf dieser Seite erkennen
 ocr-save-searchable = Durchsuchbares PDF speichern …
+ocr-saved-searchable = Durchsuchbares PDF „{ $name }“ gespeichert
 ocr-models-row-title = Erkennungsmodelle
 ocr-models-download = Herunterladen
 ocr-models-try-again = Erneut versuchen
@@ -710,6 +739,14 @@ print-markups = Kommentare und Markierungen
 print-as-image = Als Bild drucken
 print-on = Ein
 print-off = Aus
+print-all-tabs-title = Alle Tabs drucken
+print-all-tabs-about = Offene PDF-Tabs ({ $count }) zu einem Druckauftrag zusammenfassen. „Automatisch“ dreht jede Seite passend zum Papier.
+print-all-tabs-preparing = Tab { $done } von { $total } wird vorbereitet …
+print-all-tabs-partial = { $included } von { $total } Tabs bereit zum Drucken; { $failed } übersprungen
+print-all-tabs-partial-about = Details öffnen, um zu sehen, welche Tabs nicht gedruckt werden konnten
+print-all-tabs-failed = Kein offener Tab konnte gedruckt werden
+print-all-tabs-job-title = Alle offenen Tabs ({ $count })
+print-all-tabs-not-open = Dieser Tab ist noch nicht geöffnet oder konnte nicht gelesen werden
 general = Allgemein
 language = Sprache
 language-about = Menüs, Schaltflächen und Meldungen der App
@@ -1547,6 +1584,8 @@ default-app-failed = { $name } konnte nicht als PDF-Reader festgelegt werden: { 
 default-app-toast = PDFs mit { $name } öffnen
 default-app-toast-about = PDF-Dateien werden jetzt in einer anderen App geöffnet.
 ocr-models = Texterkennung
+ocr-auto = Automatische Texterkennung
+ocr-auto-about = Erkennt Text in gescannten Seiten beim Lesen. Ist die Option aus, werden Seiten bei Bedarf über das Menü „Datei“ erkannt.
 ocr-models-about = Liest Scans besser. 31 MB, werden bei Bedarf heruntergeladen.
 all-commands = Alle Befehle …
 mark-up = Markieren
@@ -2724,6 +2763,7 @@ kw-pdfa = Archiv, Archivierung, PDF/A-2b, Langzeit
 kw-watermarks = Wasserzeichen löschen, Stempel, Hintergrundtext
 kw-header-footer = Kopfzeile, Fußzeile, Datum, Seitenzahl
 kw-size = analysieren, warum so groß, belegter Speicherplatz
+kw-print-all-tabs = Sammeldruck, alle Tabs drucken, offene Dokumente drucken
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Auf Blättern anordnen
@@ -3364,3 +3404,252 @@ synctex-choose-editor = Editor wählen
 synctex-confirm-title = { $name } im TeX-Editor öffnen?
 synctex-confirm-body = { $name } liegt außerhalb des Ordners dieses Dokuments.
 synctex-confirm-open = Im Editor öffnen
+
+start-from-images = Aus Bildern …
+all-tools = Alle Werkzeuge …
+menu-tools = Werkzeuge
+tools-organize = Seiten organisieren
+tools-protect = Optimieren und schützen
+tools-convert = Konvertieren und exportieren
+tools-inspect = Prüfen
+task-merge = PDFs zum Zusammenführen ablegen
+task-images-to-pdf = Bilder ablegen, um ein PDF zu erstellen
+task-split = PDF zum Teilen ablegen
+task-compress = PDF zum Komprimieren ablegen
+task-sign = PDF zum Signieren ablegen
+task-redact = PDF zum Schwärzen ablegen
+task-check-redaction = PDF ablegen, um die Schwärzungen zu prüfen
+task-edit = PDF ablegen, um den Text zu bearbeiten
+task-word = PDF ablegen, um es als Word zu exportieren
+task-excel = PDF ablegen, um es als Excel zu exportieren
+task-export-images = PDF ablegen, um die Seiten als Bilder zu exportieren
+task-flatten = PDF zum Reduzieren von Formularen und Markierungen ablegen
+task-metadata = PDF ablegen, um die Metadaten zu entfernen
+task-encrypt = PDF zum Verschlüsseln ablegen
+task-booklet = PDF ablegen, um eine Broschüre zu erstellen
+task-watermark = PDF ablegen, um ein Wasserzeichen hinzuzufügen
+task-pdfa = PDF ablegen, um es als PDF/A zu speichern
+task-split-one-page = „{ $name }“ hat nur eine Seite, es gibt also nichts zu teilen.
+task-flatten-nothing = „{ $name }“ enthält keine Formulare oder Markierungen zum Reduzieren.
+# Desktop-Messwerkzeuge und kalibrierter Zeichnungsmaßstab.
+measure-tool = Messen
+measure-length = Länge
+measure-perimeter = Umfang
+measure-area = Fläche
+measure-count = Anzahl
+measure-set-scale = Maßstab festlegen …
+measure-scale-title = Zeichnungsmaßstab
+measure-scale-this-page = Diese Seite
+measure-scale-all-pages = Alle Seiten
+measure-scale-presets-arch = Architektonisch
+measure-scale-presets-metric = Metrisch
+measure-scale-clear = Maßstab löschen
+measure-calibrate = Auf Seite kalibrieren …
+measure-calibrate-first = Ersten Punkt anklicken
+measure-calibrate-second = Zweiten Punkt anklicken
+measure-calibrate-distance = Bekannte Entfernung
+measure-calibrate-unit = Einheit
+measure-calibrate-apply = Maßstab anwenden
+measure-calibrate-invalid = Eine Zahl größer als null eingeben.
+measure-depth = Tiefe
+measure-depth-placeholder = Optional (für Volumen)
+measure-depth-invalid = Null oder eine positive Zahl eingeben.
+measure-subject = Thema
+measure-label = Beschriftung
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } Messung aktualisiert
+   *[other] { $count } Messungen aktualisiert
+}
+measure-scale-applied = Maßstab angewendet
+measure-scale-cleared = Maßstab gelöscht
+measure-finish-shape = Messung abschließen
+measure-remove-point = Letzten Punkt entfernen
+measure-export-csv = Mengenermittlung als CSV exportieren …
+measure-export-csv-menu = Mengenermittlung (CSV) …
+measure-export-saved = Mengenermittlung in { $name } gespeichert
+measure-export-failed = Mengenermittlung konnte nicht exportiert werden.
+measure-more-tools = Messoptionen
+measure-keywords = Maßstab Lineal Länge Umfang Fläche Volumen Anzahl Mengenermittlung Abmessung
+
+# Unteres Bedienfeld der Markierungsliste.
+markups-title = Markierungen
+markups-keywords = Anmerkungen Kommentare Liste Tabelle Prüfung Status Mengenermittlung Zusammenfassung
+markups-count = { $count ->
+    [one] { $count } Markierung
+   *[other] { $count } Markierungen
+}
+markups-count-filtered = { $shown } von { $total }
+markups-search-placeholder = Markierungen filtern …
+markups-filter-page = Seite
+markups-filter-page-all = Alle Seiten
+markups-filter-page-current = Aktuelle Seite
+markups-filter-type = Typ
+markups-filter-type-all = Alle Typen
+markups-filter-type-measurements = Messungen
+markups-filter-type-drawings = Zeichnungen
+markups-filter-type-text = Text
+markups-filter-type-notes = Notizen
+markups-filter-status = Status
+markups-filter-status-all = Alle Status
+markups-filter-clear = Filter zurücksetzen
+markups-col-page = Seite
+markups-col-type = Typ
+markups-col-subject = Thema
+markups-col-label = Beschriftung
+markups-col-value = Wert
+markups-col-author = Autor
+markups-col-status = Status
+markups-col-colour = Farbe
+markups-col-modified = Geändert
+markups-status-none = Keiner
+markups-status-accepted = Akzeptiert
+markups-status-rejected = Abgelehnt
+markups-status-completed = Abgeschlossen
+markups-status-cancelled = Abgebrochen
+markups-export-csv = CSV exportieren …
+markups-export-summary = Zusammenfassung exportieren …
+markups-export-summary-menu = Markierungsübersicht (PDF) …
+markups-summary-saved = Markierungsübersicht in { $name } gespeichert
+markups-summary-failed = Markierungsübersicht konnte nicht exportiert werden.
+markups-empty = Keine Markierungen in diesem Dokument.
+markups-empty-action = Messen
+markups-empty-filtered = Keine Markierungen entsprechen dem aktuellen Filter.
+markups-total-length = Länge { $value }
+markups-total-area = Fläche { $value }
+markups-total-volume = Volumen { $value }
+markups-total-count = { $count ->
+    [one] { $count } Zählung
+   *[other] { $count } Zählungen
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } ohne Maßstab
+   *[other] { $count } ohne Maßstab
+}
+markups-resize-help = Ziehen, um die Größe des Markierungsbereichs zu ändern
+markups-sort-asc = Aufsteigend sortiert
+markups-sort-desc = Absteigend sortiert
+
+# Seitenleisten-Bedienfeld „Gespeicherte Werkzeuge“.
+tool-palette-title = Gespeicherte Werkzeuge
+tool-palette-tab = Werkzeuge
+tool-palette-keywords = Palette gespeicherte Markierungen Voreinstellungen Stempel wiederverwendbare Symbole
+tool-palette-new-set = Neues Set …
+tool-palette-new-set-title = Werkzeugset erstellen
+tool-palette-new-set-placeholder = Name des Sets
+tool-palette-new-set-create = Set erstellen
+tool-palette-new-set-default = Eigene Werkzeuge
+tool-palette-import = Werkzeugset importieren …
+tool-palette-export = Werkzeugset exportieren …
+tool-palette-save-selection = Auswahl als Werkzeug speichern
+tool-palette-saved-hint = In { $set } gespeichert
+tool-palette-empty-hint = Eine Markierung auswählen, um sie hier zu speichern.
+tool-palette-empty-set = Keine Werkzeuge in diesem Set.
+tool-palette-mode-properties = Neu mit diesem Stil zeichnen
+tool-palette-mode-drawing = Exakte Kopie platzieren
+tool-palette-switch-properties = Stilmodus verwenden
+tool-palette-switch-drawing = Modus „Exakte Kopie“ verwenden
+tool-palette-rename = Umbenennen …
+tool-palette-rename-title = Werkzeug umbenennen
+tool-palette-rename-save = Namen speichern
+tool-palette-duplicate = Duplizieren
+tool-palette-move-up = Nach oben verschieben
+tool-palette-move-down = Nach unten verschieben
+tool-palette-remove = Werkzeug entfernen
+tool-palette-delete-set = Set löschen
+tool-palette-rename-set = Set umbenennen …
+tool-palette-export-set = Set exportieren …
+tool-palette-import-failed = Werkzeugset konnte nicht importiert werden.
+tool-palette-import-done = { $name } importiert
+tool-palette-export-done = { $name } exportiert
+tool-palette-export-failed = Werkzeugset konnte nicht exportiert werden.
+tool-palette-starter-set = Prüfung & Mengenermittlung
+tool-palette-starter-wall = Wandlänge
+tool-palette-starter-room = Raumfläche
+tool-palette-starter-door = Türanzahl
+tool-palette-starter-issue = Problemnotiz
+tool-palette-starter-box = Revisionsrahmen
+tool-palette-starter-callout = Hinweispfeil
+tool-palette-more = Optionen für gespeicherte Werkzeuge
+tool-palette-set-count = { $count ->
+    [one] { $count } Werkzeug
+   *[other] { $count } Werkzeuge
+}
+tool-palette-place-hint = Auf eine Seite klicken, um { $name } zu platzieren
+
+# Visuelle Revisionsüberlagerung und Seitenersetzung.
+overlay-command = Überlagern mit …
+overlay-keywords = Vergleichen Revisionen Bauplan Differenz rot blau Ausrichtung
+overlay-old = Alt
+overlay-both = Beide
+overlay-new = Neu
+overlay-adjust = Anpassen
+overlay-opacity-old = Deckkraft alt
+overlay-opacity-new = Deckkraft neu
+overlay-offset-x = Horizontaler Versatz (pt)
+overlay-offset-y = Vertikaler Versatz (pt)
+overlay-align-two = Mit zwei Punkten ausrichten
+overlay-align-first = Referenzpunkt auf der alten Zeichnung anklicken
+overlay-align-second = Passenden Punkt auf der neuen Zeichnung anklicken
+overlay-reset = Zurücksetzen
+overlay-export = PDF exportieren …
+overlay-export-done = Überlagerung in { $name } gespeichert
+overlay-export-failed = Überlagerung konnte nicht exportiert werden.
+overlay-open-failed = Vergleichsdatei konnte nicht geöffnet werden.
+overlay-pick-title = Datei zum Überlagern auswählen
+overlay-legend = Rot: alt ({ $old }), Blau: neu ({ $new }), neutral: unverändert
+overlay-toggle = Überlagerung
+overlay-side-by-side = Nebeneinander
+
+replace-pages-command = Seiten ersetzen …
+replace-pages-keywords = ersetzen Revision Blatt Aktualisierung Markierungen beibehalten
+replace-pages-title = Seiten ersetzen
+replace-pages-choose = Überarbeitete PDF auswählen …
+replace-pages-change = Datei ändern …
+replace-pages-match-label = Über Seitenbeschriftung
+replace-pages-match-index = Über Seitennummer
+replace-pages-col-current = Aktuelle Seite
+replace-pages-col-replace = Ersetzen durch
+replace-pages-col-markups = Markierungen
+replace-pages-keep-existing = Vorhandene behalten
+replace-pages-size-differs = Größe weicht ab
+replace-pages-markups-kept = { $count ->
+    [one] { $count } behalten
+   *[other] { $count } behalten
+}
+replace-pages-markups-none = Keine
+replace-pages-summary = { $markups ->
+    [one] { $matched } von { $total } Seiten zugeordnet, { $markups } Markierung beibehalten
+   *[other] { $matched } von { $total } Seiten zugeordnet, { $markups } Markierungen beibehalten
+}
+replace-pages-append-unmatched = { $count ->
+    [one] { $count } nicht zugeordnete Seite am Ende hinzufügen
+   *[other] { $count } nicht zugeordnete Seiten am Ende hinzufügen
+}
+replace-pages-apply = { $count ->
+    [one] { $count } Seite ersetzen
+   *[other] { $count } Seiten ersetzen
+}
+replace-pages-no-match-hint = Eine Seite zum Ersetzen auswählen.
+replace-pages-done = { $count ->
+    [one] { $count } Seite ersetzt
+   *[other] { $count } Seiten ersetzt
+}
+replace-pages-failed = Seiten konnten nicht ersetzt werden.
+replace-pages-empty-prompt = Überarbeitete PDF auswählen, die mit dem aktuellen Dokument abgeglichen wird, wobei dessen Markierungen beibehalten werden.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } überarbeitete Seite wurde nicht zugeordnet
+   *[other] { $count } überarbeitete Seiten wurden nicht zugeordnet
+}
+replace-pages-page-n = Seite { $n }
+tool-palette-rename-set-title = Set umbenennen
+tool-palette-save-failed = Die gespeicherten Werkzeuge konnten nicht gespeichert werden.
+overlay-render-failed = Die Überlagerung konnte nicht dargestellt werden.
+replace-pages-open-failed = Die überarbeitete PDF-Datei konnte nicht geöffnet werden.

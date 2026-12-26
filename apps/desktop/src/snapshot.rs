@@ -95,6 +95,8 @@ pub fn active(s: &App) -> bool {
 
 /// Take snapshot: leaves crop mode, puts markup's tool down and opens the mode with no box.
 pub fn open(s: &mut App) {
+    crate::edit::tool_palette::cancel_placing(s);
+    crate::edit::measure::close(s);
     if s.edit.cr.on {
         crate::edit::crop::close(s);
     }
@@ -429,19 +431,17 @@ pub fn save(s: &mut App, tx: &mut Tx) {
     let title = t::snapshot_save().trim_end_matches('…').trim_end().to_string();
     let options = FileDialogOptions { title, file_name: Some(format!("{stem} – page {} snapshot.png", page + 1)), ..Default::default() }
         .filter(PageImageFormat::Png.filter_name(), &[PageImageFormat::Png.extension()]);
-    crate::files::ask_save(tx, options, move |_s: &mut App, target, _tx| {
-        crate::files::write_target(&target, png, move |s: &mut App, result| match result {
-            Ok(()) => {
-                s.snapshot.error = None;
-                s.snapshot.copy_failed = false;
-                s.snapshot.hint = Some((t::snapshot_saved().to_string(), Instant::now()));
-            }
-            Err(_) => {
-                s.snapshot.error = Some(t::snapshot_save_failed().to_string());
-                s.snapshot.copy_failed = false;
-                s.snapshot.hint = None;
-            }
-        });
+    crate::files::export_bytes(s, tx, options, png, t::snapshot_save_failed().to_string(), |s, result| match result {
+        Ok(_) => {
+            s.snapshot.error = None;
+            s.snapshot.copy_failed = false;
+            s.snapshot.hint = Some((t::snapshot_saved().to_string(), Instant::now()));
+        }
+        Err(e) => {
+            s.snapshot.error = Some(e);
+            s.snapshot.copy_failed = false;
+            s.snapshot.hint = None;
+        }
     });
 }
 

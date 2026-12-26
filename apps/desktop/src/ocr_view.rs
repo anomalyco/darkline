@@ -1,6 +1,6 @@
-//! The browser build's text recognition prompt (`ocr::web_prompt`): a pill for how far the models'
-//! download (which starts by itself on the first scanned page) or a batch is, and what went wrong.
-//! Every build has it; only the browser's `web_prompt` ever returns one.
+//! Text recognition's prompt (`ocr::web_prompt`): a pill for how far the models' download or a
+//! batch is, saving a searchable PDF, its completion toast, and what went wrong. Shared by the
+//! desktop and browser builds.
 
 use crate::app::App;
 use crate::chrome::{Details, Failed, TNUM};
@@ -76,6 +76,22 @@ fn busy(key: &'static str, label: String, share: f32, cancel: fn(&mut App), k: &
     let lead = col().shrink().min_w(0.0).py(5.0).gap(3.0).child(words(label, k)).child(line);
     let p = capsule(key, lead, k).role("status").child(Button::new(t::cancel()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Small).on_press(cancel).build(k).key(format!("{key}-cancel")));
     centred(p, k)
+}
+
+/// Confirmation pill after saving a searchable PDF: a neutral note with its countdown line along
+/// the foot (DESIGN.md: hover pauses it).
+pub fn done_pill(s: &App, k: &Kit) -> Option<El> {
+    let (words, timer) = crate::ocr::done_toast(s)?;
+    let mut width = rune::text::measure(words, &[], k.ty.small_medium, None).0.ceil() + 20.0;
+    if s.viewport[0] > 0.0 {
+        width = width.min((s.viewport[0] - 32.0).max(40.0));
+    }
+    let line = timer.line("ocr-saved-time", width, 12.0, k);
+    let note = crate::chrome::note("ocr-saved-pill".into(), words, k)
+        .role("status")
+        .child(line)
+        .on_hover_change(crate::ocr::hover_done);
+    Some(crate::chrome::lifted(note, k))
 }
 
 /// Lifted and centred in the pill row, 16 from the sides.

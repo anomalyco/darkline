@@ -17,7 +17,7 @@ use rune::time::Instant;
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 use wasm_bindgen::JsValue;
@@ -264,6 +264,7 @@ struct Web {
     prepare_gen: u64,
     batch: Option<Batch>,
     error: Option<(WebOcrErrorKind, String, bool)>,
+    done: Option<(String, crate::chrome::Countdown)>,
     saving: bool,
     jobs: HashMap<u64, Job>,
     next_job: u64,
@@ -294,6 +295,7 @@ impl Default for Web {
             prepare_gen: 0,
             batch: None,
             error: None,
+            done: None,
             saving: false,
             jobs: HashMap::new(),
             next_job: 1,
@@ -612,6 +614,10 @@ impl Ocr {
             // The pages either side come due later, when this view has stayed put.
             reader_ocr_later(NEIGHBOUR_DWELL.as_millis() as u32);
         }
+        if !auto_enabled() {
+            self.cancel_auto();
+            return;
+        }
         let mut needs = false;
         let mut unknown = false;
         for page in vis {
@@ -751,8 +757,10 @@ impl Ocr {
             self.web.render = None;
             return;
         }
-        self.enqueue_visible();
-        self.enqueue_neighbours();
+        if auto_enabled() {
+            self.enqueue_visible();
+            self.enqueue_neighbours();
+        }
         let start = Instant::now();
         'jobs: loop {
             // A page in view never waits behind a batch page already being rendered.
@@ -1026,14 +1034,23 @@ impl Ocr {
     }
     fn write_save(&mut self, save: PendingSave) {
         self.web.saving = true;
-        match build_searchable(&save.doc, save.snapshot.as_ref(), &save.source) {
+        match crate::ocr_types::build_searchable(&save.doc, save.snapshot.as_ref(), &save.source, &CancelToken::new()) {
             Ok(out) => {
                 let target = save.target.clone();
                 crate::files::write_then(&target, &out, move |s, result| {
                     s.ocr.web.saving = false;
-                    if let Err(message) = result {
-                        s.ocr.web.failed_save = Some(save);
-                        s.ocr.web.error = Some((WebOcrErrorKind::SaveFailed, message, false));
+                    match result {
+                        Ok(()) => {
+                            let name = crate::files::file_name(&save.target);
+                            s.ocr.web.done = Some((
+                                reader_i18n::t::ocr_saved_searchable(name),
+                                crate::chrome::Countdown::new(crate::ocr_types::DONE_LIFE, Instant::now()),
+                            ));
+                        }
+                        Err(message) => {
+                            s.ocr.web.failed_save = Some(save);
+                            s.ocr.web.error = Some((WebOcrErrorKind::SaveFailed, message, false));
+                        }
                     }
                     wake();
                 });
@@ -1048,6 +1065,7 @@ impl Ocr {
     fn begin_save(&mut self, doc: Document, snapshot: Option<reader_ops::edit::EditDoc>, source: PathBuf, target: crate::files::Target) {
         self.web.error = None;
         self.web.failed_save = None;
+        self.web.done = None;
         if self.web.prepare == Prepare::Failed {
             self.web.prepare = Prepare::Idle;
         }
@@ -1152,31 +1170,77 @@ fn size_scale(render: &Render) -> f32 {
     // the request was made at.
     render.transform[0].recip()
 }
-fn build_searchable(doc: &Document, snapshot: Option<&reader_ops::edit::EditDoc>, source: &Path) -> Result<Vec<u8>, String> {
-    // Export from the tab's current editor snapshot when present so unsaved edits (annotations,
-    // rotations, page edits, forms) are preserved alongside the recognised text layer.
-    let mut edit = match snapshot {
-        Some(ed) => ed.clone(),
-        None => {
-            let bytes = crate::files::bytes(source).map_err(|error| error.to_string())?;
-            // The password the tab was opened with, so a protected scan is read (and its text layer
-            // written) rather than failing as damaged.
-            let password = crate::edit::document::password(source);
-            reader_ops::edit::open(std::sync::Arc::new(bytes), password.as_deref(), Some(source)).map_err(|error| error.to_string())?
+pub use crate::ocr_types::{AUTO_SETTING, auto_enabled};
+
+pub fn set_auto_enabled(s: &mut App, on: bool) {
+    crate::config::set(AUTO_SETTING, (!on).then_some(false));
+    reread(s);
+}
+
+impl Ocr {
+    /// Drop queued, rendering and running automatic (visible/neighbour) jobs, keeping explicit
+    /// batch and searchable-PDF save jobs running.
+    fn cancel_auto(&mut self) {
+        let mut stale = Vec::new();
+        if self.web.render.as_ref().is_some_and(|r| r.job.priority <= 1)
+            && let Some(render) = self.web.render.take()
+        {
+            stale.push((render.job.doc_id, render.job.page));
         }
-    };
-    for page in 0..doc.page_count() {
-        let Some(ocr) = doc.ocr_page(page) else { continue };
-        let words = reader_ops::edit::LayerWord::from_ocr(&ocr);
-        edit.apply(reader_ops::edit::Op::AddTextLayer { page, words }).map_err(|error| error.to_string())?;
+        let mut kept = Vec::with_capacity(self.web.queue.len());
+        for job in std::mem::take(&mut self.web.queue) {
+            if job.priority <= 1 {
+                stale.push((job.doc_id, job.page));
+            } else {
+                kept.push(job);
+            }
+        }
+        self.web.queue = kept;
+        let ids: Vec<u64> = self.web.jobs.iter().filter(|(_, j)| j.priority <= 1).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(job) = self.web.jobs.remove(&id) {
+                reader_ocr_cancel(job.id as f64);
+                stale.push((job.doc_id, job.page));
+            }
+        }
+        for (doc, page) in stale {
+            self.clear_pending(doc, page);
+        }
     }
-    // A protected document's copy keeps its encryption and permissions (crypt::kept); saving
-    // without it writes the document decrypted.
-    let mut options = reader_ops::edit::SaveOptions { new_file: true, ..Default::default() };
-    options.encrypt = reader_ops::pdf::crypt::kept(edit.source(0)).map_err(|error| error.to_string())?;
-    let mut out = Vec::new();
-    edit.save_to(&mut out, &options).map_err(|error| error.to_string())?;
-    Ok(out)
+}
+
+pub fn reread(s: &mut App) {
+    if !auto_enabled() {
+        s.ocr.cancel_auto();
+    } else {
+        s.ocr.web.p0_gen = 0;
+        s.ocr.web.p1_done = false;
+        if crate::launch::page_shown() {
+            let _ = crate::tiles::sync(s);
+        }
+    }
+    wake();
+}
+
+pub fn done_toast(s: &App) -> Option<(&str, &crate::chrome::Countdown)> {
+    s.ocr.web.done.as_ref().map(|(text, timer)| (text.as_str(), timer))
+}
+
+pub fn hover_done(s: &mut App, over: bool, tx: &mut rune::Tx) {
+    if let Some((_, timer)) = s.ocr.web.done.as_mut() {
+        timer.hover(over, tx);
+    }
+}
+
+pub fn tick(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let Some(until) = s.ocr.web.done.as_ref().and_then(|(_, t)| t.until) else { return false };
+    let now = Instant::now();
+    if now >= until {
+        s.ocr.web.done = None;
+        return true;
+    }
+    tx.wake_after(until - now);
+    false
 }
 // -------------------------------------------------------------------------------------------------
 // The prompt's states and the actions behind it.
@@ -1284,7 +1348,7 @@ pub fn toggle_error_details(s: &mut App) {
         *open = !*open;
     }
 }
-/// A desktop's File ▸ Recognise text on this page (src/ocr.rs): the browser's is Recognise all pages.
+/// Forced single-page OCR is desktop-only for now (deferred in docs/plans.md; gated by Needs::NativeOcr).
 pub fn recognize_page(_s: &mut App) {}
 pub fn models_changed(_s: &App) -> bool {
     false
@@ -1323,15 +1387,7 @@ pub fn has_unread_scans(s: &App) -> bool {
 pub fn save_searchable_pdf(s: &mut App, tx: &mut rune::Tx) {
     let Some(tab) = s.tab().filter(|tab| tab.doc.is_some()) else { return };
     let id = tab.id;
-    let stem = tab.path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| tab.title.clone());
-    let directory = tab.path.parent().map(Path::to_path_buf);
-    let options = rune::FileDialogOptions {
-        title: reader_i18n::t::save_as_title().into(),
-        file_name: Some(format!("{stem}-searchable.pdf")),
-        directory,
-        ..Default::default()
-    }
-    .filter("PDF", &["pdf"]);
+    let options = crate::ocr_types::save_dialog_options(&tab.path, &tab.title);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
         let Some(i) = s.tabs.iter().position(|tab| tab.id == id) else { return };
         if i == s.active {

@@ -81,8 +81,9 @@ hayro-interpret = { version = "0.9", default-features = false, features = ["embe
 hayro-font = { version = "0.5", default-features = false, features = ["embed-fonts"] }
 
 [target.'cfg(windows)'.dependencies]
-# Saves replace files with ReplaceFileW and MoveFileExW (pdf/durable.rs); the version Rune uses.
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+# Saves replace files with ReplaceFileW and MoveFileExW (pdf/durable.rs); the spooler's GDI
+# printing (print/spool/windows.rs); the version Rune uses.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Storage_FileSystem", "Win32_Storage_Xps"] }
 
 # The browser (wasm32-unknown-unknown): random bytes from crypto.getRandomValues.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

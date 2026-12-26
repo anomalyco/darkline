@@ -113,6 +113,9 @@ pub fn pos(l: &Layout, scroll: [f32; 2], viewport: [f32; 2]) -> Option<Pos> {
 /// The scroll that puts `to` at a view's centre, clamped to its pages (the view's own edges
 /// and centring apply after, in `View::apply_scroll`).
 pub fn scroll_for(l: &Layout, to: Pos, viewport: [f32; 2]) -> [f32; 2] {
+    if l.is_empty() {
+        return [0.0, 0.0];
+    }
     let n = l.len();
     let at = to.at.clamp(0.0, n as f32);
     let p = (at.floor() as usize).min(n - 1);

@@ -1463,6 +1463,9 @@ impl View {
 
     /// Where a pinch by `f`, drawn at offset `off`, lands when it ends.
     pub fn pinched(&self, f: f32, off: [f32; 2], anchor: [f32; 2], viewport: [f32; 2], scale: f32) -> (Layout, [f32; 2], [f32; 2]) {
+        if self.layout.is_empty() {
+            return (self.layout.clone(), self.scroll, anchor);
+        }
         let w = Point::new((anchor[0] - off[0]) / f, (anchor[1] - off[1]) / f + self.origin_y);
         let (page, pt) = self.layout.to_page(w);
         let (min_z, max_z) = self.zoom_bounds();

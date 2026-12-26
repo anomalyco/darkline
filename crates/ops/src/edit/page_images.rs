@@ -42,12 +42,23 @@ pub struct PageImage {
     /// The id of an image added by the editor (see [`super::picture`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub added: Option<String>,
+    /// Whether its matrix keeps rectangles axis-aligned (no turn but by quarters, no slant).
+    #[serde(default = "always_true", skip_serializing_if = "is_true")]
+    pub axis_aligned: bool,
     /// Why it can be removed but not moved, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed: Option<String>,
     /// Page space: where it can be moved without a clip around it cutting it off (the page, or
     /// less).
     pub room: [f64; 4],
+}
+
+fn always_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 /// What to do with an image.
@@ -374,7 +385,7 @@ impl Walk<'_> {
         let m = self.to_page * gs.ctm;
         let rect = bbox([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| m * Point::new(x, y))).unwrap_or_default();
         let room = [0.0, 0.0, self.size.0, self.size.1];
-        let info = PageImage { index: self.found.len(), rect, object: object.map(|r| format!("{} {}", r.num, r.gn)), inline, in_form: s != 0, added, fixed: None, room };
+        let info = PageImage { index: self.found.len(), rect, object: object.map(|r| format!("{} {}", r.num, r.gn)), inline, in_form: s != 0, added, axis_aligned: upright(m), fixed: None, room };
         self.found.push(Paint { stream: s, op: i, ctm: gs.ctm, around: self.open.clone(), clips: gs.clips.clone(), need: gs.need, info });
     }
 
@@ -397,7 +408,7 @@ impl Walk<'_> {
         };
         let res = self.d.dget(&st.dict, b"Resources").and_then(|x| x.as_dict().cloned()).unwrap_or_else(|| parent.clone());
         let mut g = gs.clone();
-        g.ctm *= st.dict.get(b"Matrix").and_then(|x| x.as_array()).and_then(|a| affine(a)).unwrap_or(Affine::IDENTITY);
+        g.ctm *= self.d.dget(&st.dict, b"Matrix").and_then(|x| x.as_array().and_then(|a| affine(a))).unwrap_or(Affine::IDENTITY);
         let b = self.blocks.len();
         self.blocks.push(Block { stream: s, start: i, end: Some(i), ctm: gs.ctm, paints: (self.paints, self.paints) });
         self.open.push(b);
@@ -822,14 +833,65 @@ pub fn list(d: &EditDoc, page: usize) -> Result<Vec<PageImage>> {
         .collect())
 }
 
+fn inline_own_xobjects(pd: &Dict) -> bool {
+    match pd.get(b"Resources") {
+        Some(Obj::Dict(r)) => !matches!(r.get(b"XObject"), Some(Obj::Ref(_))),
+        _ => false,
+    }
+}
+
+fn may_share_resources(d: &EditDoc, pid: Ref) -> bool {
+    let Some(pd) = d.get_dict(pid) else { return false };
+    if !inline_own_xobjects(&pd) {
+        return true;
+    }
+    if d.edited_obj(pid).is_some()
+        && !pid.is_new()
+        && let Some(Obj::Dict(orig)) = d.sources.get(pid.src as usize).and_then(|s| s.get(pid.num, pid.gn))
+        && !inline_own_xobjects(&orig)
+    {
+        return true;
+    }
+    let mut cur = pd.get(b"Parent").and_then(|o| o.as_ref());
+    let mut seen = HashSet::new();
+    for _ in 0..64 {
+        let Some(p) = cur.filter(|r| seen.insert(*r)) else { break };
+        let Some(parent) = d.get_dict(p) else { break };
+        if parent.has(b"Resources") {
+            return true;
+        }
+        cur = parent.get(b"Parent").and_then(|o| o.as_ref());
+    }
+    false
+}
+
 /// Move, resize or remove image `index` of [`list`] on page `page`.
 pub fn change(d: &mut EditDoc, page: usize, index: usize, c: Change) -> Result<()> {
+    change_inner(d, page, index, c, true)
+}
+
+fn change_inner(d: &mut EditDoc, page: usize, index: usize, c: Change, cleanup: bool) -> Result<()> {
     let (pid, w) = walk(d, page)?;
     let n = w.found.len();
     let p = w.found.get(index).ok_or_else(|| invalid(format!("page {} draws {n} images; there's no image {}", page + 1, index + 1)))?;
     if !w.complete(p.stream) {
         return Err(invalid(format!("page {}: its content doesn't read cleanly, so it isn't changed", page + 1)));
     }
+    // Whether the page's resources may be shared with another page (inherited, indirect,
+    // an indirect /XObject dict, an ancestor /Pages node holding /Resources, or originally
+    // shared before an earlier edit copied /Resources inline onto this page): removing this
+    // image's name from the page's own copy alone would leave it in the shared dictionary and
+    // keep the image alive in a rewritten file.
+    let shared_res = may_share_resources(d, pid);
+    let old_xobject = if matches!(&c, Change::Remove | Change::Replace(_)) && !p.info.inline {
+        let name = w.streams[p.stream].ops.get(p.op).and_then(|op| op.operands.first()).and_then(|o| o.as_name()).map(|n| n.to_vec());
+        name.and_then(|name| {
+            let val = d.dget(&w.streams[p.stream].res, b"XObject").and_then(|o| o.as_dict().cloned()).and_then(|xo| xo.get(&name).cloned())?;
+            Some((name, val))
+        })
+    } else {
+        None
+    };
     if let Change::Replace(image) = &c {
         // Its pixels only: the same `Do`, matrix, clip and section, through a new XObject under a
         // name of its own in that stream's resources, so another use of the old image (another
@@ -868,7 +930,14 @@ pub fn change(d: &mut EditDoc, page: usize, index: usize, c: Change) -> Result<(
             op.operands = vec![Obj::Name(name.into_bytes())];
         }
         write(&streams, d, pid, stream, ops)?;
-        prune_page_xobjects(d, pid);
+        if cleanup {
+            prune_page_xobjects(d, pid);
+            if shared_res
+                && let Some((name, val)) = old_xobject
+            {
+                super::redact::retire_xobject(d, name, val);
+            }
+        }
         return Ok(());
     }
     let removing = matches!(&c, Change::Remove);
@@ -913,8 +982,138 @@ pub fn change(d: &mut EditDoc, page: usize, index: usize, c: Change) -> Result<(
     };
     let streams = w.streams;
     write(&streams, d, pid, s, ops)?;
-    if removing {
+    if removing && cleanup {
         prune_page_xobjects(d, pid);
+        if shared_res
+            && let Some((name, val)) = old_xobject
+        {
+            super::redact::retire_xobject(d, name, val);
+        }
+    }
+    Ok(())
+}
+
+/// Drop image `index` of page `page` without pruning or retiring its objects, for a lift's under
+/// layer.
+pub(crate) fn remove_for_lift(d: &mut EditDoc, page: usize, index: usize) -> Result<()> {
+    change_inner(d, page, index, Change::Remove, false)
+}
+
+/// `ops` isolated to the paint at `keep` (if any): other path paints become `n` (keeping clips),
+/// shadings, inline images and XObjects not kept are dropped, and text shows become invisible
+/// (`3 Tr`, or `7 Tr` in a clipping text rendering mode).
+fn isolate_ops(ops: &[Operation], keep: Option<usize>) -> Vec<Operation> {
+    let mut out = Vec::with_capacity(ops.len());
+    let mut state_tr = 0i64;
+    let mut emitted_tr = 0i64;
+    let mut stack: Vec<(i64, i64)> = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        if keep == Some(i) {
+            if emitted_tr != state_tr {
+                out.push(Operation::new("Tr", vec![Obj::Int(state_tr)]));
+                emitted_tr = state_tr;
+            }
+            out.push(op.clone());
+            continue;
+        }
+        match op.operator.as_str() {
+            "q" => {
+                stack.push((state_tr, emitted_tr));
+                out.push(op.clone());
+            }
+            "Q" => {
+                if let Some((s, e)) = stack.pop() {
+                    state_tr = s;
+                    emitted_tr = e;
+                }
+                out.push(op.clone());
+            }
+            "Tr" => {
+                state_tr = op.operands.first().and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                emitted_tr = state_tr;
+                out.push(op.clone());
+            }
+            "f" | "F" | "f*" | "S" | "s" | "B" | "B*" | "b" | "b*" => out.push(Operation::new("n", vec![])),
+            "sh" | "BI" | "Do" => {}
+            "Tj" | "TJ" | "'" | "\"" => {
+                if matches!(state_tr, 3 | 7) {
+                    out.push(op.clone());
+                } else {
+                    let hide = if state_tr >= 4 { 7 } else { 3 };
+                    out.push(Operation::new("Tr", vec![Obj::Int(hide)]));
+                    out.push(op.clone());
+                    out.push(Operation::new("Tr", vec![Obj::Int(state_tr)]));
+                }
+            }
+            _ => out.push(op.clone()),
+        }
+    }
+    out
+}
+
+/// Page `page` of `d` draws only image `index` of its page images: the enclosing form XObject
+/// chain is copied with the other paints, images, shadings and text drawing nothing, and clips
+/// kept.
+pub(crate) fn isolate_for_lift(d: &mut EditDoc, page: usize, index: usize) -> Result<()> {
+    let (pid, w) = walk(d, page)?;
+    let n = w.found.len();
+    let p = w.found.get(index).ok_or_else(|| invalid(format!("page {} draws {n} images; there's no image {}", page + 1, index + 1)))?;
+    if !w.complete(p.stream) {
+        return Err(invalid(format!("page {}: its content doesn't read cleanly, so it isn't changed", page + 1)));
+    }
+    let (mut s, mut keep) = (p.stream, Some(p.op));
+    // Each stream from the target's to the page's: its ops, resources, form dictionary and the
+    // operator drawing it from its parent, and the operator to keep.
+    type Level = (Vec<Operation>, Dict, Option<(Dict, usize)>, Option<usize>);
+    let mut levels: Vec<Level> = Vec::new();
+    loop {
+        let st = &w.streams[s];
+        let form = st.form.as_ref().map(|(f, parent, at)| ((f.dict.clone()), *parent, *at));
+        levels.push(((*st.ops).clone(), st.res.clone(), form.as_ref().map(|(d, _, at)| (d.clone(), *at)), keep));
+        match form {
+            None => break,
+            Some((_, parent, at)) => {
+                s = parent;
+                keep = Some(at);
+            }
+        }
+    }
+    let mut copy: Option<(Ref, usize)> = None;
+    for (ops, res, form, keep) in levels {
+        let mut ops = isolate_ops(&ops, keep);
+        match form {
+            None => {
+                let mut pd = d.get_dict(pid).ok_or_else(|| invalid("page object missing"))?;
+                if let Some((f, at)) = copy {
+                    let name = add_resource(d, pid, &mut pd, b"XObject", "RdrI", f);
+                    if let Some(op) = ops.get_mut(at) {
+                        op.operands = vec![Obj::Name(name.into_bytes())];
+                    }
+                }
+                let cid = new_stream(d, &encode(&ops));
+                pd.set("Contents", cid);
+                d.set(pid, Obj::Dict(pd));
+                return Ok(());
+            }
+            Some((form_dict, at)) => {
+                let mut res = res;
+                if let Some((f, child)) = copy {
+                    let mut xo = d.dget(&res, b"XObject").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+                    let name = (0..).map(|k| format!("RdrI{k}").into_bytes()).find(|k| !xo.has(k)).unwrap_or_default();
+                    xo.set(name.clone(), Obj::Ref(f));
+                    res.set("XObject", Obj::Dict(xo));
+                    if let Some(op) = ops.get_mut(child) {
+                        op.operands = vec![Obj::Name(name)];
+                    }
+                }
+                let mut dict = form_dict;
+                dict.remove(b"DecodeParms");
+                dict.set("Filter", Obj::name(b"FlateDecode"));
+                dict.set("Resources", Obj::Dict(res));
+                let f = d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(crate::pdf::write::deflate(&encode(&ops), 6).into()) })));
+                copy = Some((f, at));
+            }
+        }
     }
     Ok(())
 }

@@ -6,6 +6,7 @@ use crate::out::{Fail, emit, line, print_json, schema};
 use clap::Args;
 use schemars::JsonSchema;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -72,13 +73,6 @@ pub struct WriteReport {
     pub summary: Option<String>,
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
 impl WriteOpts {
     /// Where the single output goes: `--output`, the input with `--in-place`, or an error.
     pub fn target(&self, input: &str, inputs: &[String]) -> Result<String, Fail> {
@@ -96,16 +90,35 @@ impl WriteOpts {
 }
 
 pub fn check_not_input(out: &str, inputs: &[String]) -> Result<(), Fail> {
-    if out == "-" {
-        return Ok(());
+    InputPaths::new(inputs).check(out, "write somewhere else, or pass --in-place to replace the input")
+}
+
+/// Resolve the inputs once, even when a template names an output for every page.
+pub struct InputPaths(HashSet<PathBuf>);
+
+impl InputPaths {
+    pub fn new(inputs: &[String]) -> Self {
+        Self(inputs.iter().filter(|i| *i != "-").filter_map(|i| std::fs::canonicalize(i).ok()).collect())
     }
-    crate::confine::write(out)?;
-    for i in inputs.iter().filter(|i| *i != "-") {
-        if same_file(Path::new(out), Path::new(i)) {
-            return Err(Fail::new("would_overwrite_input", 2, format!("{out} is an input file")).hint("write somewhere else, or pass --in-place to replace the input"));
+
+    pub fn paths(&self) -> &HashSet<PathBuf> {
+        &self.0
+    }
+
+    pub fn check_export(&self, out: &str) -> Result<(), Fail> {
+        self.check(out, "choose a different output path")
+    }
+
+    fn check(&self, out: &str, hint: &str) -> Result<(), Fail> {
+        if out == "-" {
+            return Ok(());
         }
+        crate::confine::write(out)?;
+        if Path::new(out).canonicalize().is_ok_and(|path| self.0.contains(&path)) {
+            return Err(Fail::new("would_overwrite_input", 2, format!("{out} is an input file")).hint(hint));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Write `bytes` to `path` atomically (or to stdout for `-`).

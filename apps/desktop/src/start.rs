@@ -1,11 +1,14 @@
 //! The start screen: the window with no document, and a split's new pane under its chooser.
 //! Darkline's stroke, dimmed, over what to do: with no recent files (the browser, which keeps
-//! none, always starts so) a card to drop PDFs on over Open…, Scan…, New blank, Merge PDFs… and Try the
-//! sample; with some, their first pages (recents.rs) beside a tile to drop more on. The maker's
-//! wordmark at the foot, as About's. The owner's choice of 2026-12-11 (directions A and C).
+//! none, always starts so) a card to drop PDFs on over Open…, Scan…, New blank, Merge PDFs…, From
+//! images… and Try the sample; with some, their first pages (recents.rs) beside a tile to drop more
+//! on. Asked for a tool before there's a PDF (task.rs), the card names that job and the actions are
+//! its picker and Cancel. The maker's wordmark at the foot, as About's. The owner's choice of
+//! 2026-12-11 (directions A and C): only what works before a PDF is open belongs here.
 
 use crate::app::App;
 use crate::brand;
+use crate::task::Task;
 use reader_i18n::t;
 use crate::chrome::TITLE;
 use rune::{Color, Cursor, El, Icon, SurfaceFit, Tx, col, el, icon, row, text};
@@ -31,6 +34,8 @@ const DROP: [f32; 2] = [520.0, 212.0];
 const ONE: [f32; 2] = [140.0, 181.0];
 const SHELF: [f32; 2] = [116.0, 150.0];
 const SHELF_GAP: f32 = 24.0;
+/// A waiting tool's words over the recent files, and the room under them.
+const HEADLINE_H: f32 = 48.0;
 /// The maker's wordmark: its width, its distance from the foot, and the room it takes. It goes
 /// in a pane lower than `MAKER_MIN_H` and in a split's pane, where it would crowd what's above.
 const MAKER_W: f32 = 68.0;
@@ -43,6 +48,8 @@ const SIDE: f32 = 24.0;
 pub struct Start {
     /// The pointer is on the maker's wordmark: it shows stronger.
     maker_hover: bool,
+    /// The tool waiting for a PDF (task.rs).
+    pub task: Option<&'static Task>,
 }
 
 /// The start screen, `top` over it (a split's chooser: the open tabs and This Document).
@@ -51,6 +58,8 @@ pub fn view(s: &App, k: &Kit, top: Option<El>) -> El {
     let [w, h] = rune::memo::layout_size("empty").unwrap_or(s.viewport);
     let split = top.is_some();
     let content = match s.recent.len() {
+        // Files to merge or images are picked, not opened: the recent files have no part in it.
+        _ if crate::task::waiting(s).is_some_and(|t| !t.on_document) => fresh(s, k, w, dark),
         0 => fresh(s, k, w, dark),
         _ => match shelf(s, k, w, dark) {
             Some(e) => e,
@@ -85,7 +94,8 @@ pub fn view(s: &App, k: &Kit, top: Option<El>) -> El {
 /// `shelf` and `rows` build, near enough.
 fn content_h(s: &App, k: &Kit, w: f32) -> f32 {
     let actions = 32.0 * layout_actions(s, k, w).len() as f32 + 8.0;
-    match s.recent.len() {
+    let headline = if crate::task::waiting(s).is_some() { HEADLINE_H } else { 0.0 };
+    headline + match s.recent.len() {
         0 => DROP[1] + 24.0 + actions,
         1 => 22.0 + ONE[1] + 46.0 + 32.0 + actions,
         n => 22.0 + SHELF[1] + 46.0 + if fit(w, n) < n { 30.0 } else { 0.0 } + 28.0 + actions,
@@ -138,6 +148,13 @@ fn wordmark(s: &App, k: &Kit, dark: bool) -> El {
 /// The drop card, and the actions under it.
 fn fresh(s: &App, k: &Kit, w: f32, dark: bool) -> El {
     let c = &k.c;
+    let task = crate::task::waiting(s);
+    // Merging and images have a picker of their own: ⌘O would open a PDF instead.
+    let hint = match task {
+        Some(t) if t.on_document => Some(t::start_or_press(crate::keymap::label("open"))),
+        Some(_) => None,
+        None => Some(t::start_drop_hint_media(crate::keymap::label("open"))),
+    };
     let card = col()
         .key("drop")
         .size(DROP[0].min(w - 2.0 * SIDE), DROP[1])
@@ -149,12 +166,14 @@ fn fresh(s: &App, k: &Kit, w: f32, dark: bool) -> El {
         .hover_fill(c.hover)
         .cursor(Cursor::Pointer)
         .focusable(false)
-        .on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))
+        .on_press(move |s: &mut App, tx: &mut Tx| match task {
+            Some(task) => crate::task::choose(s, task, tx),
+            None => crate::commands::open_dialog(tx),
+        })
         .child(sheets(k, dark))
         .child(el().h(16.0))
-        .child(text(t::open_a_pdf()).font(TITLE).color(c.text_base))
-        .child(el().h(4.0))
-        .child(text(t::start_drop_hint_media(crate::keymap::label("open"))).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center));
+        .child(text(task.map_or(t::open_a_pdf(), |t| (t.headline)())).key("start-headline").font(TITLE).color(c.text_base).wrap().align(rune::Align::Center))
+        .children(hint.map(|words| text(words).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).pt(4.0)));
     col().items_center().child(card).child(el().h(24.0)).child(actions(s, k, w))
 }
 
@@ -178,6 +197,11 @@ fn sheets(k: &Kit, dark: bool) -> El {
 }
 
 // ---- Recent files ----
+
+/// What the waiting tool will do, over the recent files (with none, the card says it).
+fn headline(s: &App, k: &Kit) -> Option<El> {
+    crate::task::waiting(s).map(|t| text((t.headline)()).key("start-headline").font(TITLE).color(k.c.text_base).wrap().align(rune::Align::Center).pb(HEADLINE_H - TITLE.line_height))
+}
 
 /// How many of `n` recent files' cards fit `w` beside the drop tile.
 fn fit(w: f32, n: usize) -> usize {
@@ -209,6 +233,7 @@ fn shelf(s: &App, k: &Kit, w: f32, dark: bool) -> Option<El> {
     Some(
         col()
             .items_center()
+            .children(headline(s, k))
             .child(
                 col()
                     .child(text(t::recent()).font(k.ty.small_medium).color(c.text_faint).pb(8.0))
@@ -302,6 +327,7 @@ fn rows(s: &App, k: &Kit, w: f32) -> El {
     });
     col()
         .items_center()
+        .children(headline(s, k))
         .child(actions(s, k, w))
         .child(el().h(28.0))
         .child(col().key("recent").role("list").label(t::recent()).w_full().max_w(360.0).child(text(t::recent()).font(k.ty.small_medium).color(c.text_faint).px(8.0).pb(4.0)).children(rows))
@@ -309,8 +335,8 @@ fn rows(s: &App, k: &Kit, w: f32) -> El {
 
 // ---- The actions ----
 
-/// Open…, Scan… (where the build scans), New blank, Merge PDFs…, and with no recent files Try the sample: on as
-/// few lines as `w` allows.
+/// Open…, Scan… (where the build scans), New blank, Merge PDFs…, From images…, and with no recent
+/// files Try the sample; while a tool waits, its picker and Cancel: on as few lines as `w` allows.
 fn actions(s: &App, k: &Kit, w: f32) -> El {
     let lines = layout_actions(s, k, w).into_iter().map(|line| row().gap(8.0).center_y().children(line.into_iter().map(|a| action(k, a))));
     col().key("actions").items_center().gap(8.0).children(lines)
@@ -322,7 +348,11 @@ enum Action {
     Scan,
     Blank,
     Merge,
+    Images,
     Sample,
+    /// The picker of the tool that waits, and giving it up.
+    Choose(&'static Task),
+    Cancel,
 }
 
 fn label(a: Action) -> &'static str {
@@ -331,17 +361,25 @@ fn label(a: Action) -> &'static str {
         Action::Scan => t::start_scan(),
         Action::Blank => t::start_new_blank(),
         Action::Merge => t::merge_pdfs(),
+        Action::Images => t::start_from_images(),
         Action::Sample => t::start_try_sample(),
+        Action::Choose(task) if task.on_document => t::open(),
+        Action::Choose(task) => crate::commands::by_id(task.command).map_or(t::open(), |c| c.title()),
+        Action::Cancel => t::cancel(),
     }
 }
 
 fn wanted(s: &App) -> Vec<Action> {
+    if let Some(task) = crate::task::waiting(s) {
+        return vec![Action::Choose(task), Action::Cancel];
+    }
     let mut all = vec![Action::Open];
     if cfg!(feature = "scanner") {
         all.push(Action::Scan);
     }
     all.push(Action::Blank);
     all.push(Action::Merge);
+    all.push(Action::Images);
     if s.recent.is_empty() {
         all.push(Action::Sample);
     }
@@ -374,7 +412,13 @@ fn action(k: &Kit, a: Action) -> El {
         Action::Open => ("open", Button::new(label(a)).variant(ButtonVariant::Submit).icon(&ic::FOLDER).on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))),
         Action::Scan => ("scan", Button::new(label(a)).icon(&crate::tools::SCANNER).on_press(crate::scan::new_document)),
         Action::Blank => ("new-blank", Button::new(label(a)).icon(&crate::tools::BLANK_PAGE).on_press(|s: &mut App| new_blank(s))),
-        Action::Merge => ("merge-pdfs", Button::new(label(a)).icon(&crate::tools::SPLIT_PAGES).on_press(|s: &mut App, tx: &mut Tx| crate::edit::split_merge::open_merge(s, tx))),
+        Action::Merge => ("merge-pdfs", Button::new(label(a)).icon(&crate::toolbox::MERGE).on_press(|s: &mut App, tx: &mut Tx| crate::edit::split_merge::open_merge(s, tx))),
+        Action::Images => ("from-images", Button::new(label(a)).icon(&crate::toolbox::FROM_IMAGES).on_press(|s: &mut App, tx: &mut Tx| crate::edit::split_merge::create_from_images(s, tx))),
+        Action::Choose(task) => {
+            let glyph = crate::commands::by_id(task.command).filter(|_| !task.on_document).and_then(|c| c.tool).map_or(&ic::FOLDER, |(_, i)| i);
+            ("task-choose", Button::new(label(a)).variant(ButtonVariant::Submit).icon(glyph).on_press(move |s: &mut App, tx: &mut Tx| crate::task::choose(s, task, tx)))
+        }
+        Action::Cancel => ("task-cancel", Button::new(label(a)).variant(ButtonVariant::GhostMuted).on_press(crate::task::cancel)),
         Action::Sample => ("sample", Button::new(label(a)).variant(ButtonVariant::GhostMuted).icon(&ic::FILE_DOCUMENT).on_press(|s: &mut App| open_sample(s))),
     };
     b.build(k).key(key)

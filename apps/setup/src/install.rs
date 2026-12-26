@@ -30,6 +30,11 @@ pub fn app_exe() -> String {
     format!("{}-desktop.exe", NAME.to_lowercase())
 }
 
+/// The Windows Explorer shell extension DLL in the install folder (`<lower>-shell.dll`).
+pub fn shell_dll() -> String {
+    format!("{}-shell.dll", NAME.to_lowercase())
+}
+
 pub struct Args {
     pub silent: bool,
     pub uninstall: bool,
@@ -287,11 +292,18 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
             Ok(()) => Ok(()),
             Err(e) => {
                 // Swap restored the previous install at `root`; put its OCR models back before
-                // `staging` is removed below.
+                // retrying per-file replacement or removing `staging`.
                 if moved_models && staged_models.is_dir() && root.is_dir() && !models.exists() {
                     let _ = rename(&staged_models, &models);
                 }
-                Err(plain(e))
+                // Explorer's dllhost.exe / prevhost.exe can keep the shell extension DLL mapped,
+                // which blocks renaming the parent folder while still allowing per-file renames.
+                if root.is_dir() && swap_programs(root, &staging).is_ok() {
+                    log("replaced installed files in place (a shell surrogate held the folder)");
+                    Ok(())
+                } else {
+                    Err(plain(e))
+                }
             }
         }
     });
@@ -322,32 +334,83 @@ pub fn uninstall(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
     }
     let me = std::env::current_exe().ok();
     let mut last = None;
-    for _ in 0..40 {
+    for attempt in 0..40 {
         match remove_all_but(root, me.as_deref()) {
             Ok(()) => {
                 log(&format!("removed {}", root.display()));
                 return Ok(());
             }
-            Err(e) => last = Some(e),
+            Err(e) => {
+                // If Explorer's dllhost.exe / prevhost.exe still holds the shell extension DLL
+                // mapped after a few retries, move it aside to %TEMP% (same volume as
+                // %LOCALAPPDATA% on standard installs) so the install folder can be removed.
+                if attempt == 8 && park_in_use_shell_dlls(root) {
+                    continue;
+                }
+                last = Some(e);
+            }
         }
         std::thread::sleep(Duration::from_millis(250));
     }
     Err(Failure::Remove(format!("{}: {}", root.display(), last.map(|e| e.to_string()).unwrap_or_default())))
 }
 
+/// Moves any still-mapped shell extension DLL (at `root` or inside `.old-<pid>` backup folders
+/// left by an earlier in-place upgrade) into `%TEMP%` with a unique name so `root` can be removed.
+fn park_in_use_shell_dlls(root: &Path) -> bool {
+    let name = shell_dll();
+    let mut candidates = vec![root.join(&name)];
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if crate::running::backup(&p) && e.file_type().is_ok_and(|t| t.is_dir()) {
+                candidates.push(p.join(&name));
+            }
+        }
+    }
+    let tmp = std::env::temp_dir();
+    let pid = std::process::id();
+    let mut moved = false;
+    for (idx, dll) in candidates.into_iter().enumerate() {
+        if dll.is_file() {
+            let parked = tmp.join(format!("{name}-removed-{pid}-{idx}.old"));
+            if std::fs::rename(&dll, &parked).is_ok() {
+                log(&format!("parked in-use shell DLL at {}", parked.display()));
+                moved = true;
+            }
+        }
+    }
+    moved
+}
+
 /// Everything in `dir` but `keep` (the running uninstaller), and `dir` itself when it's empty.
+/// Continues past individual failures so one locked file does not strand unrelated files, then
+/// returns the first error encountered.
 fn remove_all_but(dir: &Path, keep: Option<&Path>) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    let mut first_err: Option<std::io::Error> = None;
     for e in entries.flatten() {
         let p = e.path();
         if keep.is_some_and(|k| k.eq(&p)) {
             continue;
         }
-        if e.file_type()?.is_dir() { remove_all_but(&p, keep)? } else { std::fs::remove_file(&p)? }
+        let res = match e.file_type() {
+            Ok(ft) if ft.is_dir() => remove_all_but(&p, keep),
+            Ok(_) => std::fs::remove_file(&p),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = res
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+    }
+    if let Some(err) = first_err {
+        return Err(err);
     }
     if keep.is_none_or(|k| !k.starts_with(dir)) {
         std::fs::remove_dir(dir)?;
@@ -383,8 +446,7 @@ fn removal(root: &Path) -> Command {
 fn swap_programs(root: &Path, staging: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(root)?.flatten() {
         if crate::running::backup(&entry.path()) && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_file(entry.path().join(app_exe()));
-            let _ = std::fs::remove_dir(entry.path());
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
     let old = root.join(format!(".old-{}", std::process::id()));

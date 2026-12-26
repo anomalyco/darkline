@@ -11,10 +11,10 @@
 
 use super::super::windows_outcome::{Completion, ModernRun, Outcome, decide};
 use super::super::{Job, Layout, prepare, trace};
-use super::{BAND_BYTES, MAX_DPI, threads};
 use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
 use reader_i18n::t;
 use reader_ops::edit::EditDoc;
+use reader_ops::print::spool::windows::MAX_DPI;
 use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Sheet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,8 +48,16 @@ use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, MWMO_INPUTA
 use windows::core::{HSTRING, IInspectable, Interface, Ref, implement};
 use windows_future::{AsyncStatus, IAsyncOperation};
 
+/// Pixels rendered and sent at once.
+const BAND_BYTES: usize = 16 << 20;
 /// Our option's id among the dialog's.
 const MARKUPS: &str = "markups";
+
+/// Rasteriser threads for a band: one render at a time, so all but one core (the window's).
+fn threads() -> u16 {
+    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)) as u16
+}
+
 /// `MakePage`'s "the page the app shows first": the dialog's preview opens on it, and its
 /// "Current page" prints it.
 const JOB_PAGE_APPLICATION_DEFINED: u32 = u32::MAX;

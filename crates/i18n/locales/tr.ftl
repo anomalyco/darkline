@@ -189,6 +189,7 @@ encrypt = Şifrele…
 properties = Özellikler…
 save-as-pdf = PDF Olarak Kaydet…
 print = Yazdır…
+print-all-tabs = Tüm sekmeleri yazdır…
 export = Dışa Aktar
 export-text = Metin…
 export-markdown = Markdown…
@@ -609,6 +610,33 @@ text-fit = Sığdır ({ $size } pt)
 text-fit-none = Onda bir küçültülse de sığmıyor
 text-overlap = Üst üste binsin
 text-close-up = Boşluğu kapat
+# Sayfa düzenleme: aracın adı ve uzun adı, ipuçları, tablo işlemleri ve hatalar. $alt bir tuşun
+# adı, $why ise düzenleyicinin nedenidir.
+edit-page = Düzenle
+edit-page-long = Metni, görüntüleri ve tabloları düzenle
+edit-hint = Seçmek için tıklayın · Yazmak için çift tıklayın · Tek satır için { $alt }
+edit-hint-mac = Seçmek için tıklayın · Yazmak için çift tıklayın · Tek satır için ⌥
+edit-scan-hint = Bu sayfa bir tarama: sözcükleri görüntünün bir parçası
+edit-image = Görüntüyü düzenle
+edit-table = Tabloyu düzenle
+edit-select-image = Görüntü seç
+table-add-row-above = Üstüne satır ekle
+table-add-row-below = Altına satır ekle
+table-delete-row = Satırı sil
+table-add-column-left = Sola sütun ekle
+table-add-column-right = Sağa sütun ekle
+table-delete-column = Sütunu sil
+table-delete = Tabloyu sil
+table-clear-cell = Hücreyi temizle
+table-next-cell = Sonraki hücre
+table-previous-cell = Önceki hücre
+edit-couldnt-move-text = Metin taşınamadı: { $why }
+edit-couldnt-move-image = Görüntü taşınamadı: { $why }
+edit-couldnt-resize-image = Görüntü yeniden boyutlandırılamadı: { $why }
+edit-couldnt-delete = Silinemedi: { $why }
+edit-couldnt-change-table = Tablo değiştirilemedi: { $why }
+edit-fonts-missing = Bu karakterlerin yazı tipleri yüklenemedi
+
 signed-notice = Dijital imzalar algılandı ancak doğrulanmadı. Sayfa içeriğini düzenlemek imzaları geçersiz kılar.
 signed-save-about = Bu değişiklikleri kaydetmek dijital imzaları geçersiz kılacak. İmzalı asıl belgeyi korumak için bir kopya kaydedin.
 signed-copy-name = { $name } (kopya).pdf
@@ -659,6 +687,7 @@ ocr-web-find = Metni Tanı
 ocr-recognize-all = Tüm Sayfaları Tanı
 ocr-recognize-page = Bu Sayfadaki Metni Tanı
 ocr-save-searchable = Aranabilir PDF Olarak Kaydet…
+ocr-saved-searchable = Aranabilir PDF “{ $name }” kaydedildi
 ocr-models-row-title = Tanıma modelleri
 ocr-models-download = İndir
 ocr-models-try-again = Yeniden Dene
@@ -695,6 +724,14 @@ print-markups = Yorumlar ve İşaretlemeler
 print-as-image = Görüntü Olarak Yazdır
 print-on = Açık
 print-off = Kapalı
+print-all-tabs-title = Tüm sekmeleri yazdır
+print-all-tabs-about = Açık PDF sekmelerini ({ $count }) tek bir yazdırma işinde birleştirin. Otomatik mod her sayfayı kâğıda sığacak şekilde döndürür.
+print-all-tabs-preparing = Sekme { $done } / { $total } hazırlanıyor…
+print-all-tabs-partial = { $total } sekmeden { $included } tanesi yazdırmaya hazır; { $failed } tanesi atlandı
+print-all-tabs-partial-about = Yazdırılamayan sekmeleri görmek için Ayrıntılar’ı açın
+print-all-tabs-failed = Açık sekmelerin hiçbiri yazdırılamadı
+print-all-tabs-job-title = Tüm açık sekmeler ({ $count })
+print-all-tabs-not-open = Bu sekme henüz açık değil veya okunamadı
 general = Genel
 language = Dil
 language-about = Uygulamanın menüleri, düğmeleri ve iletileri
@@ -1527,6 +1564,8 @@ default-app-failed = { $name } PDF okuyucu yapılamadı: { $reason }
 default-app-toast = PDF’leri { $name } ile aç
 default-app-toast-about = PDF dosyaları artık başka bir uygulamada açılıyor.
 ocr-models = Metin tanıma
+ocr-auto = Otomatik metin tanıma
+ocr-auto-about = Okurken taranan sayfalardaki metni tanır. Kapalıyken sayfaları gerektiğinde tanımak için Dosya menüsünü kullanın.
 ocr-models-about = Taramaları daha iyi okur. 31 MB, ilk gerektiğinde indirilir.
 all-commands = Tüm Komutlar…
 mark-up = İşaretleme
@@ -2700,6 +2739,7 @@ kw-pdfa = arşiv, arşivleme, PDF/A-2b, uzun vadeli
 kw-watermarks = filigran sil, kaşe, arka plan metni
 kw-header-footer = üst bilgi, alt bilgi, tarih, sayfa numarası
 kw-size = analiz et, neden bu kadar büyük, kullanılan alan
+kw-print-all-tabs = toplu yazdırma, tüm sekmeleri yazdır, açık belgeleri yazdır
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Yapraklara yerleştir
@@ -3339,3 +3379,256 @@ synctex-choose-editor = Düzenleyici seç
 synctex-confirm-title = { $name } TeX düzenleyicinizde açılsın mı?
 synctex-confirm-body = { $name } bu belgenin klasörünün dışında.
 synctex-confirm-open = Düzenleyicide aç
+
+start-from-images = Görüntülerden…
+all-tools = Tüm Araçlar…
+menu-tools = Araçlar
+tools-organize = Sayfaları düzenle
+tools-protect = İyileştir ve koru
+tools-convert = Dönüştür ve dışa aktar
+tools-inspect = İncele
+task-merge = Birleştirmek için PDF’leri bırakın
+task-images-to-pdf = PDF oluşturmak için görüntüleri bırakın
+task-split = Bölmek için bir PDF bırakın
+task-compress = Sıkıştırmak için bir PDF bırakın
+task-sign = İmzalamak için bir PDF bırakın
+task-redact = Karartmak için bir PDF bırakın
+task-check-redaction = Karartmaları denetlemek için bir PDF bırakın
+task-edit = Metnini düzenlemek için bir PDF bırakın
+task-word = Word olarak dışa aktarmak için bir PDF bırakın
+task-excel = Excel olarak dışa aktarmak için bir PDF bırakın
+task-export-images = Sayfalarını görüntü olarak dışa aktarmak için bir PDF bırakın
+task-flatten = Düzleştirmek için bir PDF bırakın
+task-metadata = Meta verilerini kaldırmak için bir PDF bırakın
+task-encrypt = Şifrelemek için bir PDF bırakın
+task-booklet = Kitapçık oluşturmak için bir PDF bırakın
+task-watermark = Filigran eklemek için bir PDF bırakın
+task-pdfa = PDF/A olarak kaydetmek için bir PDF bırakın
+task-split-one-page = “{ $name }” yalnızca bir sayfa içeriyor, bölünecek bir şey yok.
+task-flatten-nothing = “{ $name }” içinde düzleştirilecek form veya işaretleme yok.
+# Masaüstü ölçüm araçları ve kalibreli çizim ölçeği.
+
+measure-tool = Ölçüm
+measure-length = Uzunluk
+measure-perimeter = Çevre
+measure-area = Alan
+measure-count = Adet
+measure-set-scale = Ölçeği ayarla…
+measure-scale-title = Çizim ölçeği
+measure-scale-this-page = Bu sayfa
+measure-scale-all-pages = Tüm sayfalar
+measure-scale-presets-arch = Mimari
+measure-scale-presets-metric = Metrik
+measure-scale-clear = Ölçeği temizle
+measure-calibrate = Sayfada kalibre et…
+measure-calibrate-first = İlk noktaya tıklayın
+measure-calibrate-second = İkinci noktaya tıklayın
+measure-calibrate-distance = Bilinen mesafe
+measure-calibrate-unit = Birim
+measure-calibrate-apply = Ölçeği uygula
+measure-calibrate-invalid = Sıfırdan büyük bir sayı girin.
+measure-depth = Derinlik
+measure-depth-placeholder = İsteğe bağlı (hacim için)
+measure-depth-invalid = Sıfır veya pozitif bir sayı girin.
+measure-subject = Konu
+measure-label = Etiket
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } ölçüm güncellendi
+   *[other] { $count } ölçüm güncellendi
+}
+measure-scale-applied = Ölçek uygulandı
+measure-scale-cleared = Ölçek temizlendi
+measure-finish-shape = Ölçümü bitir
+measure-remove-point = Son noktayı kaldır
+measure-export-csv = Metraj CSV’sini dışa aktar…
+measure-export-csv-menu = Metraj CSV’si…
+measure-export-saved = Metraj { $name } konumuna kaydedildi
+measure-export-failed = Metraj dışa aktarılamadı.
+measure-more-tools = Ölçüm seçenekleri
+measure-keywords = ölçek cetvel uzunluk çevre alan hacim adet metraj boyut
+
+# Masaüstü işaretlemeler listesi alt paneli.
+
+markups-title = İşaretlemeler
+markups-keywords = açıklamalar notlar liste tablo inceleme durum metraj özet
+markups-count = { $count ->
+    [one] { $count } işaretleme
+   *[other] { $count } işaretleme
+}
+markups-count-filtered = { $shown } / { $total }
+markups-search-placeholder = İşaretlemeleri filtrele…
+markups-filter-page = Sayfa
+markups-filter-page-all = Tüm sayfalar
+markups-filter-page-current = Geçerli sayfa
+markups-filter-type = Tür
+markups-filter-type-all = Tüm türler
+markups-filter-type-measurements = Ölçümler
+markups-filter-type-drawings = Çizimler
+markups-filter-type-text = Metin
+markups-filter-type-notes = Notlar
+markups-filter-status = Durum
+markups-filter-status-all = Tüm durumlar
+markups-filter-clear = Filtreleri temizle
+markups-col-page = Sayfa
+markups-col-type = Tür
+markups-col-subject = Konu
+markups-col-label = Etiket
+markups-col-value = Değer
+markups-col-author = Yazar
+markups-col-status = Durum
+markups-col-colour = Renk
+markups-col-modified = Değiştirilme
+markups-status-none = Yok
+markups-status-accepted = Kabul edildi
+markups-status-rejected = Reddedildi
+markups-status-completed = Tamamlandı
+markups-status-cancelled = İptal edildi
+markups-export-csv = CSV dışa aktar…
+markups-export-summary = Özeti dışa aktar…
+markups-export-summary-menu = İşaretleme özeti (PDF)…
+markups-summary-saved = İşaretleme özeti { $name } konumuna kaydedildi
+markups-summary-failed = İşaretleme özeti dışa aktarılamadı.
+markups-empty = Bu belgede işaretleme yok.
+markups-empty-action = Ölç
+markups-empty-filtered = Geçerli filtreyle eşleşen işaretleme yok.
+markups-total-length = Uzunluk { $value }
+markups-total-area = Alan { $value }
+markups-total-volume = Hacim { $value }
+markups-total-count = { $count ->
+    [one] { $count } adet
+   *[other] { $count } adet
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } ölçeksiz
+   *[other] { $count } ölçeksiz
+}
+markups-resize-help = İşaretlemeler panelini yeniden boyutlandırmak için sürükleyin
+markups-sort-asc = Artan düzende sıralandı
+markups-sort-desc = Azalan düzende sıralandı
+
+# Masaüstü kayıtlı araçlar kenar çubuğu paneli.
+
+tool-palette-title = Kayıtlı araçlar
+tool-palette-tab = Araçlar
+tool-palette-keywords = palet kayıtlı işaretlemeler ön ayarlar kaşeler yeniden kullanılabilir simgeler
+tool-palette-new-set = Yeni küme…
+tool-palette-new-set-title = Araç kümesi oluştur
+tool-palette-new-set-placeholder = Küme adı
+tool-palette-new-set-create = Küme oluştur
+tool-palette-new-set-default = Özel araçlar
+tool-palette-import = Araç kümesi içe aktar…
+tool-palette-export = Araç kümesi dışa aktar…
+tool-palette-save-selection = Seçimi araç olarak kaydet
+tool-palette-saved-hint = { $set } kümesine kaydedildi
+tool-palette-empty-hint = Buraya kaydetmek için bir işaretleme seçin.
+tool-palette-empty-set = Bu kümede araç yok.
+tool-palette-mode-properties = Bu stille yeni çiz
+tool-palette-mode-drawing = Tam kopyayı yerleştir
+tool-palette-switch-properties = Stil modunu kullan
+tool-palette-switch-drawing = Tam kopya modunu kullan
+tool-palette-rename = Yeniden adlandır…
+tool-palette-rename-title = Aracı yeniden adlandır
+tool-palette-rename-save = Adı kaydet
+tool-palette-duplicate = Çoğalt
+tool-palette-move-up = Yukarı taşı
+tool-palette-move-down = Aşağı taşı
+tool-palette-remove = Aracı kaldır
+tool-palette-delete-set = Kümeyi sil
+tool-palette-rename-set = Kümeyi yeniden adlandır…
+tool-palette-export-set = Kümeyi dışa aktar…
+tool-palette-import-failed = Araç kümesi içe aktarılamadı.
+tool-palette-import-done = { $name } içe aktarıldı
+tool-palette-export-done = { $name } dışa aktarıldı
+tool-palette-export-failed = Araç kümesi dışa aktarılamadı.
+tool-palette-starter-set = İnceleme ve metraj
+tool-palette-starter-wall = Duvar uzunluğu
+tool-palette-starter-room = Oda alanı
+tool-palette-starter-door = Kapı adedi
+tool-palette-starter-issue = Sorun notu
+tool-palette-starter-box = Revizyon kutusu
+tool-palette-starter-callout = Açıklama oku
+tool-palette-more = Kayıtlı araç seçenekleri
+tool-palette-set-count = { $count ->
+    [one] { $count } araç
+   *[other] { $count } araç
+}
+tool-palette-place-hint = { $name } yerleştirmek için bir sayfaya tıklayın
+
+# Masaüstü görsel revizyon katmanı ve sayfa değiştirme.
+
+overlay-command = Üst üste bindir…
+overlay-keywords = karşılaştır revizyon plan fark kırmızı mavi hizalama
+overlay-old = Eski
+overlay-both = İkisi
+overlay-new = Yeni
+overlay-adjust = Ayarla
+overlay-opacity-old = Eski opaklık
+overlay-opacity-new = Yeni opaklık
+overlay-offset-x = Yatay kayma (pt)
+overlay-offset-y = Dikey kayma (pt)
+overlay-align-two = İki noktayla hizala
+overlay-align-first = Eski çizimde bir referans noktasına tıklayın
+overlay-align-second = Yeni çizimde eşleşen noktaya tıklayın
+overlay-reset = Sıfırla
+overlay-export = PDF dışa aktar…
+overlay-export-done = Üst üste bindirme { $name } konumuna kaydedildi
+overlay-export-failed = Üst üste bindirme dışa aktarılamadı.
+overlay-open-failed = Karşılaştırma dosyası açılamadı.
+overlay-pick-title = Üst üste bindirilecek dosyayı seçin
+overlay-legend = Kırmızı: eski ({ $old }), mavi: yeni ({ $new }), nötr: değişmemiş
+overlay-toggle = Üst üste bindirme
+overlay-side-by-side = Yan yana
+
+replace-pages-command = Sayfaları değiştir…
+replace-pages-keywords = değiştir revizyon sayfası güncelle koru işaretlemeler
+replace-pages-title = Sayfaları değiştir
+replace-pages-choose = Revize PDF’i seç…
+replace-pages-change = Dosyayı değiştir…
+replace-pages-match-label = Sayfa etiketine göre
+replace-pages-match-index = Sayfa numarasına göre
+replace-pages-col-current = Geçerli sayfa
+replace-pages-col-replace = Şununla değiştir
+replace-pages-col-markups = İşaretlemeler
+replace-pages-keep-existing = Mevcut olanı koru
+replace-pages-size-differs = Boyut farklı
+replace-pages-markups-kept = { $count ->
+    [one] { $count } korundu
+   *[other] { $count } korundu
+}
+replace-pages-markups-none = Yok
+replace-pages-summary = { $markups ->
+    [one] { $total } sayfanın { $matched } tanesi eşleşti, { $markups } işaretleme korundu
+   *[other] { $total } sayfanın { $matched } tanesi eşleşti, { $markups } işaretleme korundu
+}
+replace-pages-append-unmatched = { $count ->
+    [one] Sonda { $count } eşleşmeyen sayfa ekle
+   *[other] Sonda { $count } eşleşmeyen sayfa ekle
+}
+replace-pages-apply = { $count ->
+    [one] { $count } sayfayı değiştir
+   *[other] { $count } sayfayı değiştir
+}
+replace-pages-no-match-hint = Değiştirilecek bir sayfa seçin.
+replace-pages-done = { $count ->
+    [one] { $count } sayfa değiştirildi
+   *[other] { $count } sayfa değiştirildi
+}
+replace-pages-failed = Sayfalar değiştirilemedi.
+replace-pages-empty-prompt = İşaretlemelerini koruyarak geçerli belgeyle eşleştirmek için revize bir PDF seçin.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } revize sayfa eşleşmedi
+   *[other] { $count } revize sayfa eşleşmedi
+}
+replace-pages-page-n = Sayfa { $n }
+tool-palette-rename-set-title = Kümeyi yeniden adlandır
+tool-palette-save-failed = Kayıtlı araçlar kaydedilemedi.
+overlay-render-failed = Katman oluşturulamadı.
+replace-pages-open-failed = Gözden geçirilmiş PDF açılamadı.

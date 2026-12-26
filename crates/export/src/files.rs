@@ -22,12 +22,30 @@ pub struct ImageFiles<'a> {
     /// Each image saved once, by id, even when drawn on many pages.
     saved: Mutex<HashSet<String>>,
     errors: Mutex<Vec<String>>,
+    /// Paths that must not be overwritten (the command's inputs).
+    blocked: HashSet<PathBuf>,
+    /// The first input path an image would have overwritten.
+    refused: Mutex<Option<PathBuf>>,
 }
 
 impl<'a> ImageFiles<'a> {
     /// Save into `dir` (made when the first image is saved); the output refers to it as `href`.
     pub fn new(insp: &'a Inspector, dir: impl Into<PathBuf>, href: impl Into<String>) -> Self {
-        Self { insp, dir: dir.into(), href: href.into(), saved: Mutex::new(HashSet::new()), errors: Mutex::new(Vec::new()) }
+        Self { insp, dir: dir.into(), href: href.into(), saved: Mutex::new(HashSet::new()), errors: Mutex::new(Vec::new()), blocked: HashSet::new(), refused: Mutex::new(None) }
+    }
+
+    pub fn with_blocked(mut self, blocked: HashSet<PathBuf>) -> Self {
+        self.blocked = blocked;
+        self
+    }
+
+    /// The input path an image would have overwritten, if any.
+    pub fn refused(&self) -> Option<PathBuf> {
+        self.refused.lock().unwrap().clone()
+    }
+
+    fn is_blocked(&self, path: &std::path::Path) -> bool {
+        self.blocked.contains(path) || path.canonicalize().is_ok_and(|p| self.blocked.contains(&p))
     }
 
     /// Files that couldn't be written.
@@ -74,6 +92,16 @@ impl ImageWriter for ImageFiles<'_> {
                 None => format!("{id}.{ext}"),
             };
             if self.saved.lock().unwrap().insert(id.clone()) {
+                let target = self.dir.join(&name);
+                if let Some(blocked) = [&self.dir, &target].into_iter().find(|p| self.is_blocked(p)) {
+                    let mut refused = self.refused.lock().unwrap();
+                    if refused.is_none() {
+                        *refused = Some(blocked.clone());
+                    }
+                    drop(refused);
+                    self.errors.lock().unwrap().push(format!("{}: is an input file", blocked.display()));
+                    continue;
+                }
                 let bytes = match px {
                     PixelData::Encoded { bytes, .. } => Ok(bytes),
                     PixelData::Raw { width, height, channels, data } => png(width, height, channels, &data),

@@ -75,6 +75,7 @@ pub mod ocr_view;
 #[cfg(all(any(windows, target_os = "linux"), feature = "ocr-native"))]
 pub mod ocr_models;
 pub mod outline;
+pub mod overlay;
 pub mod own_menu;
 pub mod palette;
 // Presenting: full screen, one page at a time (src/present.rs), and how it's drawn.
@@ -123,8 +124,10 @@ pub mod updater;
 #[path = "off/updater.rs"]
 pub mod updater;
 pub mod tab;
+pub mod task;
 pub mod theme_color;
 pub mod tiles;
+pub mod toolbox;
 pub mod tools;
 pub mod viewer;
 pub mod whats_new;
@@ -201,6 +204,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 {
                     sp.compare_pick = true;
                 }
+                if task::dropped(s, files) {
+                    return;
+                }
                 // Images on an empty window or a Start tab: a new document of them (with a document open, images
                 // go on a page or in the sidebar, which take them first).
                 let (images, other): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) = files.iter().cloned().partition(|f| edit::image_pages::is_image(f));
@@ -253,6 +259,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::pages::layers(s, k, &mut layer);
     edit::markup::layers(s, k, &mut layer);
     arrange::layers(s, k, &mut layer);
+    overlay::layers(s, k, &mut layer);
     reading::view::layers(s, k, &mut layer);
     scan::layers(s, k, &mut layer);
     // A presentation over the window, under the dialogs (a document link's question shows over it).
@@ -442,9 +449,9 @@ pub fn run() {
     i18n::start();
     logs::init();
     launch::mark("logs.started");
-    // Wayland app_id and X11 WM_CLASS: desktops match it to the .desktop entry and its icon
-    // (scripts/package-linux.sh names both after it).
-    rune::set_app_id(brand::BUNDLE_ID);
+    // Wayland app_id and X11 WM_CLASS: desktops match it to the .desktop entry and its icon.
+    // Flatpak launches with the sandbox's app id; native packages use the bundle id.
+    rune::set_app_id(brand::app_id());
     // The windows' icon where the desktop doesn't take it from the bundle or the desktop entry:
     // the executable's own icon on Windows (build.rs), on Linux the
     // 256 px PNG (X11, and Wayland compositors with xdg-toplevel-icon).

@@ -200,19 +200,13 @@ impl TextPage {
         TextPage::empty(page, size).with_ocr(ocr)
     }
 
-    /// This page's text with OCR words joined in:
-    /// - OCR words that overlap the page's own words (IoU > 0.5) or whose middle falls on one
-    ///   of its glyphs are dropped, so live text over an image isn't doubled; spaces, broken
-    ///   glyphs (U+FFFD, private-use: a layer without a usable ToUnicode map) and words mostly
-    ///   made of them don't count, as they are no text the words would double;
-    /// - each OCR block goes into reading order where it sits: before the first native line
-    ///   that starts below its top and overlaps it horizontally (else the first line below it,
-    ///   else the end).
-    pub fn with_ocr(&self, ocr: &OcrPage) -> TextPage {
+    /// The lines of `ocr` with empty words and words overlapping this page's own readable text
+    /// (IoU > 0.5, or word centre inside a usable glyph) removed, so live text or an existing OCR
+    /// layer is not doubled on screen or when writing a searchable PDF.
+    pub fn new_ocr_lines(&self, ocr: &OcrPage) -> Vec<OcrLine> {
         let native_words: Vec<Rect> = self.words.iter().filter(|w| readable_word(&self.chars[w.chars.clone()])).map(|w| w.bbox).collect();
         let glyphs: Vec<Rect> = self.chars.iter().filter(|c| usable(c)).map(|c| c.quad.bbox()).collect();
-        let lines: Vec<OcrLine> = ocr
-            .lines
+        ocr.lines
             .iter()
             .map(|l| OcrLine {
                 words: l
@@ -229,7 +223,19 @@ impl TextPage {
                 ..l.clone()
             })
             .filter(|l| !l.words.is_empty())
-            .collect();
+            .collect()
+    }
+
+    /// This page's text with OCR words joined in:
+    /// - OCR words that overlap the page's own words (IoU > 0.5) or whose middle falls on one
+    ///   of its glyphs are dropped, so live text over an image isn't doubled; spaces, broken
+    ///   glyphs (U+FFFD, private-use: a layer without a usable ToUnicode map) and words mostly
+    ///   made of them don't count, as they are no text the words would double;
+    /// - each OCR block goes into reading order where it sits: before the first native line
+    ///   that starts below its top and overlaps it horizontally (else the first line below it,
+    ///   else the end).
+    pub fn with_ocr(&self, ocr: &OcrPage) -> TextPage {
+        let lines = self.new_ocr_lines(ocr);
         if lines.is_empty() {
             return self.clone();
         }

@@ -3,7 +3,8 @@
 //! where scripts/web.sh puts them (`fonts/`), rather than carried in app_bg.wasm: they were
 //! 1.56 MB of it that no compression shrinks, 17.7% of its download. The full set is asked for
 //! once the first page is up (on browser idle, so nothing runs before the first frame —
-//! DESIGN.md) and again when Edit text starts if any failed; reading mode asks for the four
+//! DESIGN.md), and at once when the Edit tool starts or its “Try again” is pressed, for those that
+//! haven't come; reading mode asks for the four
 //! Caladea serif faces immediately without waiting for idle. The service worker keeps them with
 //! the build, so they're there offline.
 
@@ -31,6 +32,8 @@ const TOTAL: usize = 20;
 static CLAIMED: [AtomicBool; TOTAL] = [const { AtomicBool::new(false) }; TOTAL];
 /// Whether an idle `fetch()` is already waiting to start.
 static IDLE_QUEUED: AtomicBool = AtomicBool::new(false);
+/// A face couldn't be fetched, and hasn't been asked for since.
+static FAILED: AtomicBool = AtomicBool::new(false);
 
 fn file_index(file: &str) -> Option<usize> {
     engine::BUNDLED_FILES.iter().flatten().position(|&f| f == file)
@@ -55,6 +58,8 @@ fn spawn_one(file: &'static str) {
             }
             Err(e) => {
                 CLAIMED[idx].store(false, Ordering::Release);
+                FAILED.store(true, Ordering::Release);
+                crate::boot::wake();
                 tracing::warn!("can't fetch the font {file}: {e:?}");
             }
         }
@@ -73,6 +78,22 @@ pub fn fetch() {
             spawn_one(file);
         }
     });
+}
+
+/// Fetch the bundled faces that haven't come, now: text is about to be typed that may need them.
+pub fn fetch_now() {
+    FAILED.store(false, Ordering::Release);
+    if engine::bundled_ready() {
+        return;
+    }
+    for &file in engine::BUNDLED_FILES.iter().flatten() {
+        spawn_one(file);
+    }
+}
+
+/// Some faces couldn't be fetched.
+pub fn failed() -> bool {
+    FAILED.load(Ordering::Acquire)
 }
 
 /// Fetch reading mode's four Caladea serif faces immediately (no idle wait), reusing any already

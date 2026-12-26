@@ -2,7 +2,7 @@
 //! the titlebar's start (`chrome::tab_bar`), as OpenCode does. Both are built from the commands'
 //! table (`commands::all`), those with a menu. ≡ is the app's: an update, opening and saving
 //! files and the app-wide items (macOS's app menu), and off macOS, where Rune has no menu bar,
-//! File, Edit, View, Bookmarks and Window, and Quit; the toolbar's ⋯ is the document's
+//! File, Edit, View, Bookmarks, Tools (`toolbox::GROUPS`) and Window, and Quit; the toolbar's ⋯ is the document's
 //! (`tools::more`). Menu-bar items are `keys_first`, so the keymap (`keymap::dispatch`) hears
 //! their keys first and an item runs only when it's picked. On macOS Rune adds the standard Edit
 //! and Window items; the pop-up carries its own Edit basics and Quit.
@@ -27,13 +27,14 @@ pub fn menu_name(id: &str) -> &'static str {
         "Edit" => t::menu_edit(),
         "View" => t::menu_view(),
         "Bookmarks" => t::menu_bookmarks(),
+        "Tools" => t::menu_tools(),
         "Window" => t::menu_window(),
         _ => "",
     }
 }
 
 /// The menus in the order the pop-up shows them (off macOS).
-const MENUS: [&str; 5] = ["File", "Edit", "View", "Bookmarks", "Window"];
+const MENUS: [&str; 6] = ["File", "Edit", "View", "Bookmarks", "Tools", "Window"];
 
 /// The ≡ menu's own commands by id, group by group, with their icons: opening and saving files
 /// above the menus, the app's own below them (macOS's app menu, and View ▸ All commands). The
@@ -172,7 +173,13 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
             });
         }
     };
-    for c in commands::all().iter().filter(|c| c.is_placed() && !c.is_popup_only()) {
+    let mut tools = Some(crate::toolbox::menu_bar(s));
+    for c in commands::all().iter().filter(|c| c.is_placed() && !c.is_popup_only() && c.menu() != "Tools") {
+        // Tools comes before Window, as its groups have it.
+        if c.menu() == "Window" {
+            close(&mut open, &mut out);
+            out.extend(tools.take().into_iter().flatten());
+        }
         match c.sub() {
             Some(sub) => {
                 if open.as_ref().is_none_or(|(s, ..)| *s != sub) {
@@ -273,6 +280,10 @@ fn recent(s: &App, c: &Command) -> Item {
 fn menus(s: &App, rows: Rows, item_of: &dyn Fn(usize, &Command) -> Item) -> Rows {
     let all = commands::all();
     MENUS.iter().fold(rows, |menu, name| {
+        if *name == "Tools" {
+            let sub = crate::toolbox::menu(s, item_of);
+            return menu.item_if(!sub.is_empty(), Item::new(*name, menu_name(name)).submenu(sub));
+        }
         let mine: Vec<(usize, &Command)> = all.iter().enumerate().filter(|(_, c)| c.menu() == *name && !(c.is_app_menu() && !c.is_command()) && !on_top(c.id())).collect();
         let mut sub = Rows::new();
         let mut k = 0;

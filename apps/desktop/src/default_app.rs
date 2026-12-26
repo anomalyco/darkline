@@ -395,14 +395,13 @@ mod system {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod system {
     use super::Status;
-    use crate::brand::BUNDLE_ID;
     use std::path::PathBuf;
 
     pub const CHOOSES: bool = false;
     use std::process::{Command, Stdio};
 
     fn entry() -> String {
-        format!("{BUNDLE_ID}.desktop")
+        format!("{}.desktop", crate::brand::app_id())
     }
 
     /// The desktop entry is installed where desktops look (the XDG data folders).

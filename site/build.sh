@@ -32,7 +32,8 @@ mkdir -p \
   "$OUT/sign-pdf" \
   "$OUT/pdf-to-word" \
   "$OUT/pdf-to-excel" \
-  "$OUT/check-redaction"
+  "$OUT/check-redaction" \
+  "$OUT/compare-pdf"
 
 # Real brand icons from apps/desktop/assets/icon (one source of truth)
 cp ../apps/desktop/assets/icon/icon.svg "$OUT/icon.svg"
@@ -71,6 +72,7 @@ render sign-pdf.html "$OUT/sign-pdf/index.html"
 render pdf-to-word.html "$OUT/pdf-to-word/index.html"
 render pdf-to-excel.html "$OUT/pdf-to-excel/index.html"
 render check-redaction.html "$OUT/check-redaction/index.html"
+render compare-pdf.html "$OUT/compare-pdf/index.html"
 render index.md "$OUT/index.md"
 render llms.txt "$OUT/llms.txt"
 render llms-full.txt "$OUT/llms-full.txt"
@@ -163,6 +165,7 @@ LASTMOD="${SITE_LASTMOD:-$(git -C .. log -1 --format=%cs -- site 2>/dev/null || 
   echo "  <url><loc>$SITE_URL/pdf-to-word/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo "  <url><loc>$SITE_URL/pdf-to-excel/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo "  <url><loc>$SITE_URL/check-redaction/</loc><lastmod>$LASTMOD</lastmod></url>"
+  echo "  <url><loc>$SITE_URL/compare-pdf/</loc><lastmod>$LASTMOD</lastmod></url>"
   echo '</urlset>'
 } > "$OUT/sitemap.xml"
 
