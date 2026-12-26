@@ -376,15 +376,19 @@ impl Op {
         }
     }
 
-    pub(crate) fn apply(&self, d: &mut EditDoc) -> Result<OpResult> {
-        if let Op::Group(ops) = self {
-            validate_group(ops).map_err(crate::util::invalid)?;
-        }
+    fn mark_removes_data(&self, d: &mut EditDoc) {
         if let Some(why) = self.removes_data()
             && !d.st.removes_data.iter().any(|r| r == why)
         {
             d.st.removes_data.push(why.to_string());
         }
+    }
+
+    pub(crate) fn apply(&self, d: &mut EditDoc) -> Result<OpResult> {
+        if let Op::Group(ops) = self {
+            validate_group(ops).map_err(crate::util::invalid)?;
+        }
+        self.mark_removes_data(d);
         if matches!(
             self,
             Op::EditText { .. }
@@ -557,7 +561,9 @@ impl EditDoc {
     pub fn set_pages(&mut self, picks: Vec<Pick>, options: AssembleOptions) -> Result<()> {
         self.apply_with(|d| {
             set_pages(d, &picks, &options)?;
-            Ok((Op::SetPages { picks, options }, ()))
+            let op = Op::SetPages { picks, options };
+            op.mark_removes_data(d);
+            Ok((op, ()))
         })
     }
 

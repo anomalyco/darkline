@@ -117,6 +117,11 @@ fn a_journal_brings_the_same_document_back() {
     // The same edits, the same bytes; and they're undoable.
     let o = SaveOptions::default();
     assert_eq!(without_id(r.to_bytes(&o).unwrap()), without_id(d.to_bytes(&o).unwrap()));
+    let inc = SaveOptions { mode: edit::SaveMode::Incremental, ..Default::default() };
+    let d_err = d.to_bytes(&inc).unwrap_err().to_string();
+    let r_err = r.to_bytes(&inc).unwrap_err().to_string();
+    assert_eq!(d_err, r_err);
+    assert!(d_err.contains("removing pages"), "{d_err}");
     assert!(r.can_undo());
     journal::remove(&w.join("recovery"), &path).unwrap();
     assert!(journal::list(&w.join("recovery")).is_empty());

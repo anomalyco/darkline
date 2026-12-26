@@ -657,6 +657,10 @@ fn convert_image_stream(d: &EditDoc, s: &StreamObj) -> Option<StreamObj> {
         nd.set("Filter", Obj::name(b"DCTDecode"));
         out
     } else {
+        // Flate carries no dimensions of its own; match the decoded sample buffer's size when a
+        // JPEG's header (or downscaled decode) differs from the original image dictionary.
+        nd.set("Width", Obj::Int(dw as i64));
+        nd.set("Height", Obj::Int(dh as i64));
         nd.set("Filter", Obj::name(b"FlateDecode"));
         deflate(&luma, 6)
     };
