@@ -316,9 +316,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .dir(i18n::direction())
         .on_paste_content(edit::text_box::on_paste)
         .on_window_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
+            let was = s.window_focused;
             keymap::alt_focus(s, focused, tx);
             if focused {
-                tx.live_only();
+                // Grid page selection reads window_focused in view() to switch between active
+                // accent and inactive grey; commit when regaining focus with selected grid pages.
+                let grid_selected = !was && arrange::grid(s) && s.tab().is_some_and(|t| !t.edit.selected.is_empty());
+                if !grid_selected {
+                    tx.live_only();
+                }
             } else {
                 s.clear_bars();
             }

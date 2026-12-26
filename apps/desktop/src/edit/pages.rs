@@ -428,13 +428,16 @@ fn gap_edge(s: &App, k: &Kit, row: usize, top: bool) -> El {
         .key(if top { "gap-before" } else { "gap-after" })
         .h(EDGE)
         .pin(Some(0.0), top.then_some(0.0), Some(4.0), (!top).then_some(0.0))
-        .items_end()
         .on_hover_change(move |s: &mut App, inside: bool, _tx: &mut Tx| hover_gap(s, row, gap, inside))
         .on_secondary_press(move |s: &mut App, p: PointerPress, _tx: &mut Tx| {
             s.edit.page_menu = None;
             s.edit.gap_menu = Some(GapMenu { gap, at: Some((p.x, p.y)) });
             s.mark_dirty();
         });
+    // Row 0's top gap sits at the top edge of the scroll viewport: align its 20 pt + button
+    // downward (clear of the 2 pt insertion line) so the scrollport never clips it under the
+    // Pages | Outline header; bottom gaps keep the button above their bottom insertion line.
+    e = if top { e.pt(2.0).items_start() } else { e.pb(2.0).items_end() };
     if plus {
         let title = page_commands::gap_title(s, gap);
         let button = rune_kit::IconButton::new(&rune_theme_opencode::icons::PLUS_SMALL)
@@ -565,4 +568,120 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
         r = r.fill(c.pressed);
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pdf(n: usize) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut at = Vec::new();
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", i + 3)).collect();
+        let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" "))];
+        objs.extend((0..n).map(|_| "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_string()));
+        for (i, o) in objs.iter().enumerate() {
+            at.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj {o} endobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", at.len() + 1).as_bytes());
+        for off in at {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    fn sidebar_app(n: usize) -> App {
+        let doc = reader_core::Document::from_bytes(pdf(n), None).expect("open pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        (s.viewport, s.canvas, s.scale) = ([900.0, 800.0], [900.0, 800.0], 1.0);
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, s.viewport, 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, s.viewport);
+        tab.view.apply_scroll(s.viewport, 1.0);
+        s.tabs.push(tab);
+        s.active = 0;
+        s.sidebar = true;
+        crate::edit::show_panel(&mut s, crate::edit::Panel::Pages);
+        s
+    }
+
+    /// #794: the sidebar Insert Page (`+`) button above page 1 sits completely below the
+    /// `Pages | Outline` header and inside the visible `thumbs` viewport, unclipped and clickable.
+    #[test]
+    fn sidebar_first_insert_button_sits_below_header_unclipped() {
+        for dark in [true, false] {
+            let mut rt = rune::Runtime::new(
+                sidebar_app(4),
+                |s: &App, cx: &mut rune::Cx<App>| {
+                    let dark = cx.system_dark();
+                    let k = crate::chrome::kit(dark);
+                    rune::col().w_full().h_full().child(crate::edit::sidebar(s, k, dark, None))
+                },
+                (400.0, 800.0),
+                rune::Env::new(dark, 1.0),
+            );
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+
+            let (header_rect, _) = rt.presented("sidebar-switch").expect("sidebar-switch header");
+            let (thumbs_rect, _) = rt.presented("thumbs").expect("thumbs scroll viewport");
+            let (gap_rect, _) = rt.presented("p0/gap-before").expect("p0/gap-before strip");
+
+            // Hover the top edge above page 1 to reveal gap 0's `+` button.
+            rt.pointer_move(gap_rect[0] + gap_rect[2] * 0.5, gap_rect[1] + gap_rect[3] * 0.5);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edit.gap, Some((0, 0)), "hovering p0/gap-before activates gap 0");
+
+            let (plus_rect, plus_opacity) = rt.presented("gap-plus").expect("gap 0 + button presented");
+            assert!(plus_opacity > 0.9, "gap 0 + button must be opaque");
+
+            let header_bottom = header_rect[1] + header_rect[3];
+            let thumbs_top = thumbs_rect[1];
+            let thumbs_bottom = thumbs_rect[1] + thumbs_rect[3];
+            let plus_top = plus_rect[1];
+            let plus_bottom = plus_rect[1] + plus_rect[3];
+
+            assert!(
+                plus_rect[3] >= 19.5,
+                "gap 0 + button must have full 20pt height, got {plus_rect:?}"
+            );
+            assert!(
+                plus_top >= header_bottom - 0.5,
+                "gap 0 + button top ({plus_top}) overlaps Pages|Outline header bottom ({header_bottom}); rect={plus_rect:?}"
+            );
+            assert!(
+                plus_top >= thumbs_top - 0.5 && plus_bottom <= thumbs_bottom + 0.5,
+                "gap 0 + button ({plus_top}..{plus_bottom}) clipped outside thumbs viewport ({thumbs_top}..{thumbs_bottom})"
+            );
+
+            // Moving over the lower half of the + button must keep gap 0 hovered and open the menu on click.
+            let click_x = plus_rect[0] + plus_rect[2] * 0.5;
+            let click_y = plus_rect[1] + plus_rect[3] * 0.75;
+            rt.pointer_move(click_x, click_y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edit.gap, Some((0, 0)), "hovering lower half of gap 0 + keeps gap active");
+            rt.pointer_down(click_x, click_y);
+            rt.pointer_up(click_x, click_y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edit.gap_menu.map(|m| m.gap), Some(0), "clicking gap 0 + opens Insert before page 1 menu");
+
+            // Close menu, then verify gap 1 (between page 1 and 2) is also unclipped and clickable.
+            rt.state.edit.gap_menu = None;
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+            let (gap1_rect, _) = rt.presented("p0/gap-after").expect("p0/gap-after strip");
+            rt.pointer_move(gap1_rect[0] + gap1_rect[2] * 0.5, gap1_rect[1] + gap1_rect[3] * 0.5);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.state.edit.gap, Some((1, 0)));
+            let (plus1_rect, _) = rt.presented("gap-plus").expect("gap 1 + button presented");
+            assert!(plus1_rect[1] >= thumbs_top - 0.5 && plus1_rect[1] + plus1_rect[3] <= thumbs_bottom + 0.5);
+            assert!(plus1_rect[3] >= 19.5);
+        }
+    }
 }
