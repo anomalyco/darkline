@@ -56,6 +56,8 @@ pub struct Source {
     /// scans the whole dictionary, and every page looks its inherited attributes up in the same
     /// node (3,120 pages under one node, the PostgreSQL manual: crop 1.99 s, 0.87 s with this).
     nodes: Arc<RwLock<Nodes>>,
+    /// The objects each page's contents and annotations name (`page_links`), shared across clones.
+    page_links: OnceLock<Arc<HashMap<Ref, Vec<Ref>>>>,
 }
 
 impl Source {
@@ -100,7 +102,7 @@ impl Source {
         let rid = pdf.xref().root_id();
         let root = Ref { src: index, num: rid.obj_number, gn: rid.gen_number as u16 };
         let password = password.filter(|p| !p.is_empty()).map(str::to_owned);
-        let mut s = Source { pdf, bytes, index, trailer: Trailer::default(), path: None, password, pages, root, view_pages, max_obj: OnceLock::new(), annot_pages: OnceLock::new(), nodes: Arc::default() };
+        let mut s = Source { pdf, bytes, index, trailer: Trailer::default(), path: None, password, pages, root, view_pages, max_obj: OnceLock::new(), annot_pages: OnceLock::new(), nodes: Arc::default(), page_links: OnceLock::new() };
         if (check_pages && s.page_refs().is_empty()) || view_pages == 0 {
             return Err(bad_pdf("the document has no pages the engine can read"));
         }
@@ -261,6 +263,33 @@ impl Source {
             self.pdf.pages().iter().filter_map(|p| p.raw().obj_id())
                 .map(|id| Ref { src: self.index, num: id.obj_number, gn: id.gen_number as u16 }).collect()
         })
+    }
+
+    /// The objects each page's `/Contents` and `/Annots` name in this unmodified source, an
+    /// indirect array and its items both. Read once: every edit asks which pages it changed, and
+    /// reading 756 pages for that took 32 ms of the 45 an edit held the window.
+    pub(crate) fn page_links(&self) -> &HashMap<Ref, Vec<Ref>> {
+        self.page_links
+            .get_or_init(|| {
+                let mut map = HashMap::new();
+                for (i, &p) in self.page_refs().iter().enumerate() {
+                    if i % 128 == 127 {
+                        self.release_all();
+                    }
+                    let mut refs = Vec::new();
+                    for v in [b"Contents".as_slice(), b"Annots"].into_iter().filter_map(|k| self.get_key(p.num, p.gn, k)) {
+                        v.refs(&mut refs);
+                        if let Obj::Ref(r) = v
+                            && let Some(a @ Obj::Array(_)) = self.get(r.num, r.gn)
+                        {
+                            a.refs(&mut refs);
+                        }
+                    }
+                    map.insert(p, refs);
+                }
+                Arc::new(map)
+            })
+            .as_ref()
     }
 
     /// Map of indirect annotation references to their owning page in this unmodified source.

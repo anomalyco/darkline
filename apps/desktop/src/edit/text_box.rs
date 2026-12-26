@@ -62,8 +62,8 @@ pub struct State {
     shown: RefCell<Option<(Key, Rc<Shown>)>>,
     /// A box just kept: drawn over the page until the page's new pixels are on screen.
     linger: Option<Linger>,
-    /// The page under where a box was drawn, without it (none: it couldn't be drawn).
-    under: RefCell<Option<(UnderKey, Option<Rc<Under>>)>>,
+    /// The page under where a box was drawn, without it.
+    under: RefCell<Option<(UnderKey, Rc<Under>)>>,
     /// Missing characters or a face that can't be embedded, for this text and font only.
     unset: RefCell<Option<Unset>>,
     /// The text box copied last (`copy`), for a paste.
@@ -78,9 +78,9 @@ pub struct Clip {
     pub page: usize,
 }
 
-/// What the page under a box is drawn for: the shown document, the page, the box's place in its
-/// list, its rectangle (as bits) and the pixels per point.
-type UnderKey = (PageTheme, u64, usize, usize, [u64; 4], u32, u32);
+/// What the page under a box is drawn for: the shown document and its layer generation, the
+/// page, the box's place in its list, its rectangle (as bits) and the pixels per point.
+type UnderKey = (PageTheme, u64, u64, usize, usize, [u64; 4], u32, u32);
 
 /// The page where a box was drawn, without the box: its annotation left out by the renderer, at
 /// the tiles' pixels, `origin` (view points on the page), `size` big. Over the page's old
@@ -90,6 +90,13 @@ pub struct Under {
     pixels: rune::Pixels,
     origin: [f32; 2],
     size: [f32; 2],
+    cancel: CancelToken,
+}
+
+impl Drop for Under {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 /// What a box is drawn for: its text, rectangle, size, whether it fits its rectangle, font and colour
@@ -182,37 +189,49 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, fit: bool, font: Op
 }
 
 /// The page under `rect`, where annotation `annot` of `page` is drawn, without it, for zoom `z`.
+/// Drawn off the UI thread, showing nothing until it lands: a heavy page takes tens of
+/// milliseconds, which held up the first frame of a drag. Asked for as soon as something is
+/// picked (`markup::overlay`), it's there by the time it's dragged.
 pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option<Rc<Under>> {
     let tab = s.tab()?;
     let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
     let index = annots::place(&ed.doc, page, annot)?;
     let (ds, px) = (s.scale, z * s.scale);
-    let key: UnderKey = (tab.view.page_theme, doc.id(), page, index, rect.map(f64::to_bits), px.to_bits(), ds.to_bits());
+    let key: UnderKey = (tab.view.page_theme, doc.id(), doc.layer_generation(), page, index, rect.map(f64::to_bits), px.to_bits(), ds.to_bits());
     let mut cache = s.edit.tb.under.borrow_mut();
     if let Some((was, u)) = cache.as_ref()
         && *was == key
     {
-        return u.clone();
+        return Some(u.clone());
     }
-    let t0 = rune::time::now();
     // The box's rectangle and a little over (as its text is drawn, `shown`), in the page's pixels.
     let (fw, fh) = RenderRequest::full_pixels(doc.page_size(page).ok()?, px);
     let x0 = ((rect[0] as f32 * z - 2.0) * ds).floor().max(0.0) as u32;
     let y0 = ((rect[1] as f32 * z - 2.0) * ds).floor().max(0.0) as u32;
     let x1 = (((rect[2] as f32 * z + 2.0) * ds).ceil().max(0.0) as u32).min(fw);
     let y1 = (((rect[3] as f32 * z + 2.0) * ds).ceil().max(0.0) as u32).min(fh);
-    let req = RenderRequest { theme: tab.view.page_theme, hidden_annot: Some(index), ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))) };
-    let u = doc.render(&req, &CancelToken::new()).ok().map(|b| {
-        let pixels = rune::Pixels::new();
-        let size = [b.width as f32 / ds, b.height as f32 / ds];
-        pixels.set(b.width, b.height, b.data);
-        Rc::new(Under { pixels, origin: [x0 as f32 / ds, y0 as f32 / ds], size })
-    });
-    if s.trace {
-        eprintln!("trace: text box: the page under it drawn in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
+    let (rw, rh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if rw == 0 || rh == 0 {
+        return None;
     }
+    let req = RenderRequest { theme: tab.view.page_theme, hidden_annot: Some(index), ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, rw, rh)) };
+    let (pixels, cancel) = (rune::Pixels::new(), CancelToken::new());
+    let u = Rc::new(Under { pixels: pixels.clone(), origin: [x0 as f32 / ds, y0 as f32 / ds], size: [rw as f32 / ds, rh as f32 / ds], cancel: cancel.clone() });
+    let (doc, trace) = (doc.clone(), s.trace);
+    let _ = crate::background::spawn("under-annot", move || {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let t0 = rune::time::now();
+        if let Ok(b) = doc.render(&req, &cancel) {
+            pixels.set(b.width, b.height, b.data);
+            if trace {
+                eprintln!("trace: text box: the page under it drawn in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
+            }
+        }
+    });
     *cache = Some((key, u.clone()));
-    u
+    Some(u)
 }
 
 /// The shown text over page `e`, over `under` (the page where the box was, without it).

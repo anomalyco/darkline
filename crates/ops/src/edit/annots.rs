@@ -140,6 +140,23 @@ impl Shape {
         })
     }
 
+    /// The rectangle round a drawing's points, its line's width apart; none for what has no points
+    /// to turn or stretch: text marks, notes, text boxes, carets.
+    pub fn extent(&self) -> Option<[f64; 4]> {
+        let pts: Vec<[f64; 2]> = match self {
+            Shape::Ink(st) => st.iter().flatten().copied().collect(),
+            Shape::PressureInk(st) => st.iter().flatten().map(|q| [q[0], q[1]]).collect(),
+            Shape::Square(r) | Shape::Circle(r) => vec![[r[0], r[1]], [r[2], r[3]]],
+            Shape::Arrow(a, b) | Shape::Line { from: a, to: b, .. } => vec![*a, *b],
+            Shape::Polygon(p) | Shape::PolyLine(p) => p.clone(),
+            _ => return None,
+        };
+        if pts.is_empty() || pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+            return None;
+        }
+        Some(pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]))
+    }
+
     /// The shape turned `deg` degrees clockwise as shown (page space, y down) about the middle of
     /// its points: a rectangle becomes the polygon of its corners and an ellipse a polygon along
     /// it, as a `/Square` or `/Circle` can't turn. None for what has no points to turn: text
@@ -148,20 +165,11 @@ impl Shape {
         if !deg.is_finite() {
             return None;
         }
-        let pts: Vec<[f64; 2]> = match self {
-            Shape::Ink(st) => st.iter().flatten().copied().collect(),
-            Shape::PressureInk(st) => st.iter().flatten().map(|q| [q[0], q[1]]).collect(),
-            Shape::Square(r) => vec![[r[0], r[1]], [r[2], r[3]]],
-            Shape::Circle(r) => ellipse_points(r),
-            Shape::Arrow(a, b) | Shape::Line { from: a, to: b, .. } => vec![*a, *b],
-            Shape::Polygon(p) | Shape::PolyLine(p) => p.clone(),
-            _ => return None,
-        };
+        let b = self.extent()?;
         if deg % 360.0 == 0.0 {
             return Some(self.clone());
         }
-        let (lo, hi) = pts.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
-        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
         let (sn, cs) = deg.to_radians().sin_cos();
         let t = |p: &[f64; 2]| {
             let (dx, dy) = (p[0] - c[0], p[1] - c[1]);

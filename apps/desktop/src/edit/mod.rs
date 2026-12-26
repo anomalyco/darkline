@@ -572,6 +572,8 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
             eprintln!("trace: editor opened for {} in {:.1} ms", tab.title, t0.elapsed().as_secs_f32() * 1000.0);
         }
         tab.edit.signed = doc.is_signed();
+        let warm = doc.clone();
+        let _ = crate::background::spawn("page-keys", move || warm.warm_keys());
         tab.edit.editor = Some(Editor::new(doc, base, keys, ckeys));
     }
     tab.edit.editor.as_mut()

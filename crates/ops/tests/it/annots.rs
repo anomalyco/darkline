@@ -474,3 +474,88 @@ fn page_styles_resolve_named_color_spaces_and_bound_form_dags() {
     let dag_spans = text::page_styles(&open(&pdf(&objs)), 0).unwrap();
     assert!(!dag_spans.is_empty() && dag_spans.len() <= 8_192, "unexpected span count: {}", dag_spans.len());
 }
+
+#[test]
+fn shape_extent_and_resize_on_rotated_pages_with_undo_redo() {
+    assert_eq!(Shape::Ink(vec![]).extent(), None);
+    assert_eq!(Shape::Ink(vec![vec![]]).extent(), None);
+    assert_eq!(Shape::Polygon(vec![]).extent(), None);
+    assert_eq!(Shape::Ink(vec![vec![[10.0, f64::NAN], [20.0, 30.0]]]).extent(), None);
+    assert_eq!(Shape::Square([0.0, 0.0, f64::INFINITY, 10.0]).extent(), None);
+    assert_eq!(Shape::Note([10.0, 20.0]).extent(), None);
+    assert_eq!(Shape::PressureInk(vec![vec![[5.0, 15.0, 0.5], [25.0, 10.0, 0.9]]]).extent(), Some([5.0, 10.0, 25.0, 15.0]));
+
+    let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05);
+    for rot in [0, 90, 180, 270] {
+        let source = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /Rotate {rot} >>"),
+        ]);
+        let mut d = open(&source);
+        let shapes = [
+            Shape::Square([40.0, 50.0, 120.0, 110.0]),
+            Shape::Circle([40.0, 50.0, 120.0, 110.0]),
+            Shape::Ink(vec![vec![[40.0, 50.0], [80.0, 110.0], [120.0, 70.0]]]),
+        ];
+        for shape in shapes {
+            let (id, date) = annots::stamp();
+            let markup = Markup { shape: shape.clone(), color: [0.1, 0.2, 0.8], width: 3.0, ..Markup::default() };
+            d.apply(Op::AddMarkup { page: 0, markup, id, date }).unwrap();
+            let added = annots::list(&d, 0).unwrap().pop().unwrap();
+            let m = added.markup.clone().unwrap();
+            let from = m.shape.extent().unwrap();
+            let to = [30.0, 50.0, 170.0, 150.0];
+            let resized = m.shape.fitted(from, to).unwrap();
+            let before_len = d.history().len();
+            d.apply(Op::EditMarkup { page: 0, annot: added.annot, markup: Markup { shape: resized, ..m.clone() }, date: annots::stamp().1 }).unwrap();
+            assert_eq!(d.history().len(), before_len + 1);
+
+            let saved = open(&d.to_bytes(&SaveOptions { new_file: true, ..Default::default() }).unwrap());
+            let back = annots::list(&saved, 0).unwrap().pop().unwrap().markup.unwrap();
+            assert!(near(back.shape.extent().unwrap(), to), "rot={rot}: got {:?}, want {to:?}", back.shape.extent());
+            assert!((back.width - 3.0).abs() < 1e-6, "rot={rot}: line width changed to {}", back.width);
+
+            d.undo().unwrap();
+            let undone = annots::list(&d, 0).unwrap().pop().unwrap().markup.unwrap();
+            assert!(near(undone.shape.extent().unwrap(), from), "rot={rot}: undo got {:?}", undone.shape.extent());
+
+            d.redo().unwrap();
+            let redone = annots::list(&d, 0).unwrap().pop().unwrap().markup.unwrap();
+            assert!(near(redone.shape.extent().unwrap(), to), "rot={rot}: redo got {:?}", redone.shape.extent());
+        }
+    }
+}
+
+#[test]
+fn warmed_page_keys_track_indirect_annots_without_touching_other_pages() {
+    let source = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots 6 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        "[7 0 R]".into(),
+        "<< /Type /Annot /Subtype /Square /Rect [20 200 100 280] /C [0 0 1] /BS << /W 2 >> /F 4 /P 3 0 R >>".into(),
+    ]);
+    let mut d = open(&source);
+    let (k0, c0) = (d.page_keys(), d.content_keys());
+    d.clone().warm_keys();
+    assert_eq!(d.page_keys(), k0);
+    assert_eq!(d.content_keys(), c0);
+
+    let a = annots::list(&d, 0).unwrap().pop().unwrap();
+    let m = a.markup.unwrap();
+    let from = m.shape.extent().unwrap();
+    let resized = m.shape.fitted(from, [21.0, 121.0, 141.0, 221.0]).unwrap();
+    d.apply(Op::EditMarkup { page: 0, annot: a.annot, markup: Markup { shape: resized, ..m }, date: annots::stamp().1 }).unwrap();
+
+    let (k1, c1) = (d.page_keys(), d.content_keys());
+    assert_ne!(k1[0], k0[0], "edited annotation inside indirect /Annots must change page 0 key");
+    assert_eq!(k1[1], k0[1], "unedited page 1 key must stay unchanged");
+    assert_eq!(c1, c0, "annotation-only edit must not change content keys");
+
+    d.undo().unwrap();
+    assert_eq!(d.page_keys(), k0);
+    assert_eq!(d.content_keys(), c0);
+}
