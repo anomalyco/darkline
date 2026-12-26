@@ -190,6 +190,9 @@ pub struct App {
     pub image_export: crate::image_export::State,
     pub snapshot: crate::snapshot::State,
     pub sidebar: bool,
+    /// The left sidebar's preferred width in points, dragged at its edge and kept in the session.
+    /// Layout clamps it to the current window via `chrome::sidebar_w_in`.
+    pub sidebar_w: f32,
     pub search_open: bool,
     pub search_edit: TextEdit,
     pub goto_open: bool,
@@ -475,6 +478,7 @@ fn restored(headless: bool) -> App {
         image_export: crate::image_export::State::default(),
         snapshot: crate::snapshot::State::default(),
         sidebar: false,
+        sidebar_w: crate::chrome::SIDEBAR_W,
         search_open: false,
         search_edit: TextEdit::new(""),
         goto_open: false,
@@ -568,13 +572,14 @@ fn restored(headless: bool) -> App {
     // the document on screen.
     if let Some(b) = boot {
         app.sidebar = b.sidebar;
+        app.sidebar_w = b.sidebar_w;
         crate::edit::restore_panel(&mut app, &b.sidebar_panel);
         app.recent = b.recent.clone();
         crate::recents::restore(&mut app, &b.recent_meta);
         app.folds = b.folds.clone();
         app.reading_docs = b.reading.clone();
         (app.window, app.last_view) = (b.window, b.view.clone());
-        app.viewport = crate::boot::viewport_guess(b.sidebar, b.tab_layout);
+        app.viewport = crate::boot::viewport_guess(b.sidebar, b.sidebar_w, b.tab_layout);
         app.canvas = app.viewport;
         app.scale = crate::boot::scale_guess();
         app.tab_layout = b.tab_layout;
@@ -617,6 +622,7 @@ fn restored(headless: bool) -> App {
     let restored = if app.use_session() { app.dirs.as_ref().and_then(|d| session::load_for_launch(d.state())).or_else(session::load_web) } else { None };
     if let Some(sess) = restored {
         app.sidebar = sess.sidebar;
+        app.sidebar_w = sess.sidebar_w.map_or(crate::chrome::SIDEBAR_W, crate::chrome::clamp_sidebar_w);
         crate::edit::restore_panel(&mut app, &sess.sidebar_panel);
         app.tab_layout = sess.tab_layout;
         app.tab_groups = sess.tab_groups.clone();
@@ -1402,7 +1408,9 @@ impl App {
             return self.viewport;
         }
         let (w, h) = crate::boot::window_size();
-        crate::chrome::viewport_in((w - crate::rail::reserved(self.tab_layout, w), h), self.sidebar, self.edit.cr.on, self.large_icons)
+        let bw = w - crate::rail::reserved(self.tab_layout, w);
+        let side = self.sidebar.then(|| crate::chrome::sidebar_w_in(self.sidebar_w, bw, 0.0));
+        crate::chrome::viewport_in_with((bw, h), side, self.edit.cr.on, self.large_icons, 1.0)
     }
 
     /// The viewer resized or the display scale changed: keep fit modes fitting and the
@@ -1670,7 +1678,7 @@ impl App {
             return;
         }
         if self.dirs.is_none() {
-            session::save_web_ui(self.sidebar, self.edit.preferred_panel.as_pref_str().into(), self.sync_two, self.settings.page_id(), self.tab_layout);
+            session::save_web_ui(self.sidebar, self.edit.preferred_panel.as_pref_str().into(), self.saved_sidebar_w(), self.sync_two, self.settings.page_id(), self.tab_layout);
             return;
         }
         if self.session_dirty.is_none() {
@@ -1706,6 +1714,11 @@ impl App {
         SavedTab { path: path.to_path_buf(), page, page_offset, zoom, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
     }
 
+    fn saved_sidebar_w(&self) -> Option<f32> {
+        let w = crate::chrome::clamp_sidebar_w(self.sidebar_w);
+        ((w - crate::chrome::SIDEBAR_W).abs() > f32::EPSILON).then_some(w)
+    }
+
     pub fn session(&self) -> Session {
         // Untitled documents live in the cache until saved: not brought back, nor Start tabs,
         // which have no file. No tab is, when they don't reopen (Settings ▸ General): none is left
@@ -1718,6 +1731,7 @@ impl App {
             active,
             sidebar: self.sidebar,
             sidebar_panel: self.edit.preferred_panel.as_pref_str().into(),
+            sidebar_w: self.saved_sidebar_w(),
             tab_layout: self.tab_layout,
             tab_groups: self.tab_groups.clone(),
             recent: self.recent.clone(),

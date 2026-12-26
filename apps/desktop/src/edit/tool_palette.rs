@@ -29,9 +29,10 @@ pub const ICON: rune::Icon = Icon {
 /// How long a saved, imported or exported hint stays in the foot pill.
 const HINT_SHOW: Duration = Duration::from_millis(2500);
 
-/// A tile's exact size and the gap between two, in points: 118 + 8 + 118 = 244, the sidebar's
-/// inner width (260 - 8 - 8).
-const TILE_W: f32 = 118.0;
+/// A tile's minimum width and the gap between two, in points: at the default 260 pt sidebar
+/// (inner width 244), 118 + 8 + 118 = 244 gives two exact columns; narrower drops to one, wider
+/// adds columns as they fit.
+const TILE_MIN_W: f32 = 118.0;
 const TILE_H: f32 = 52.0;
 const TILE_GAP: f32 = 8.0;
 
@@ -295,7 +296,7 @@ fn nearest_size(size: f64) -> f64 {
     markup::SIZES.iter().copied().min_by(|a, b| (a - size).abs().total_cmp(&(b - size).abs())).unwrap_or(size)
 }
 
-pub fn panel(s: &App, k: &Kit) -> El {
+pub fn panel(s: &App, k: &Kit, sidebar_w: f32) -> El {
     let fallback;
     let palette = match &s.edit.tp.palette {
         Some(palette) => palette,
@@ -365,13 +366,16 @@ pub fn panel(s: &App, k: &Kit) -> El {
         .pb(8.0)
         .gap(10.0)
         .scroll(ScrollSpec::default());
+    let inner = (sidebar_w - 16.0).max(0.0);
+    let cols = ((inner + TILE_GAP) / (TILE_MIN_W + TILE_GAP)).floor().max(1.0) as usize;
+    let tile_w = ((inner - TILE_GAP * (cols - 1) as f32) / cols as f32).floor().max(0.0);
     for (i, set) in palette.sets.iter().enumerate() {
-        list = list.child(set_section(s, k, i, set));
+        list = list.child(set_section(s, k, i, set, cols, tile_w));
     }
     root.child(list.scroll_bar(k))
 }
 
-fn set_section(s: &App, k: &Kit, set_idx: usize, set: &ToolSet) -> El {
+fn set_section(s: &App, k: &Kit, set_idx: usize, set: &ToolSet, cols: usize, tile_w: f32) -> El {
     let c = &k.c;
     let chevron = if set.collapsed { &ic::CHEVRON_RIGHT } else { &ic::CHEVRON_DOWN };
     let set_id_head = set.id.clone();
@@ -417,10 +421,10 @@ fn set_section(s: &App, k: &Kit, set_idx: usize, set: &ToolSet) -> El {
             let mut grid = col().key(format!("tool-palette-set-{set_idx}-tools")).w_full().gap(TILE_GAP);
             let mut i = 0;
             while i < set.tools.len() {
-                let end = (i + 2).min(set.tools.len());
+                let end = (i + cols).min(set.tools.len());
                 let mut line = row().w_full().gap(TILE_GAP);
                 for j in i..end {
-                    line = line.child(tile(s, k, set_idx, j, &set.id, &set.tools[j]));
+                    line = line.child(tile(s, k, set_idx, j, &set.id, &set.tools[j], tile_w));
                 }
                 grid = grid.child(line);
                 i = end;
@@ -432,7 +436,7 @@ fn set_section(s: &App, k: &Kit, set_idx: usize, set: &ToolSet) -> El {
     section
 }
 
-fn tile(s: &App, k: &Kit, set_idx: usize, tool_idx: usize, set_id: &str, tool: &PaletteTool) -> El {
+fn tile(s: &App, k: &Kit, set_idx: usize, tool_idx: usize, set_id: &str, tool: &PaletteTool, tile_w: f32) -> El {
     let c = &k.c;
     let active = s.edit.tp.active_tool.as_ref().is_some_and(|(sid, tid)| sid == set_id && tid == &tool.id);
     let fill = if active { c.pressed } else { c.layer_01 };
@@ -469,7 +473,7 @@ fn tile(s: &App, k: &Kit, set_idx: usize, tool_idx: usize, set_id: &str, tool: &
     let tool_menu = tool.clone();
     col()
         .key(format!("tool-palette-tile-{set_idx}-{tool_idx}"))
-        .w(TILE_W)
+        .w(tile_w)
         .h(TILE_H)
         .px(8.0)
         .py(6.0)

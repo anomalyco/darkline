@@ -655,7 +655,7 @@ fn side_has_bar(s: &App, side: Option<usize>, axis: usize) -> bool {
 /// Transparent edge strips covering the outer frame inset beside the right and bottom scroll bars
 /// so slamming the pointer to a maximized window's screen edge (Fitts's law, especially on Windows)
 /// still reveals, widens, drags and wheel-scrolls the pages instead of falling into a dead gutter.
-pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<El> {
+pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool, sidebar_w: Option<f32>) -> Vec<El> {
     let mut out = Vec::new();
     let Some(tab) = s.tab() else { return out };
     if tab.doc.is_none() || tab.error.is_some() || tab.reading.shows() {
@@ -666,7 +666,7 @@ pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<E
         return out;
     }
     let inset = crate::chrome::INSET;
-    let cx = if s.sidebar { crate::chrome::SIDEBAR_W } else { inset };
+    let cx = sidebar_w.unwrap_or(inset);
     let cy = (s.canvas_at[1] - body_y).max(0.0);
     let right_w = (window.0 - (cx + cw)).max(inset);
     let below = window.1 - (s.canvas_at[1] + ch);

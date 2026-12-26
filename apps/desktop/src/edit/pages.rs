@@ -621,7 +621,7 @@ mod tests {
                 |s: &App, cx: &mut rune::Cx<App>| {
                     let dark = cx.system_dark();
                     let k = crate::chrome::kit(dark);
-                    rune::col().w_full().h_full().child(crate::edit::sidebar(s, k, dark, None))
+                    rune::col().w_full().h_full().child(crate::edit::sidebar(s, k, dark, None, crate::chrome::SIDEBAR_W))
                 },
                 (400.0, 800.0),
                 rune::Env::new(dark, 1.0),

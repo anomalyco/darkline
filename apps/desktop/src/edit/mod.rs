@@ -338,7 +338,7 @@ pub fn shows_outline(s: &App) -> bool {
 pub fn toggle_sidebar(s: &mut App) {
     s.sidebar = !s.sidebar;
     // A narrow window has room for one sidebar.
-    if s.sidebar && notes::cramped(s) {
+    if s.sidebar && notes::cramped_for(s, crate::chrome::clamp_sidebar_w(s.sidebar_w)) {
         s.edit.nt.open = false;
     }
     s.mark_dirty();
@@ -372,7 +372,7 @@ pub fn show_panel_transient(s: &mut App, panel: Panel) {
 
 fn show_panel_only(s: &mut App, panel: Panel) {
     s.edit.panel = panel;
-    if !s.sidebar && notes::cramped(s) {
+    if !s.sidebar && notes::cramped_for(s, crate::chrome::clamp_sidebar_w(s.sidebar_w)) {
         s.edit.nt.open = false;
     }
     s.sidebar = true;
@@ -439,9 +439,9 @@ pub fn sync_panel(s: &mut App) -> bool {
 
 /// The sidebar's column: the switch between its panels (in a row level with the frame's
 /// toolbar) over the pages, or over `outline` (the outline, the layers or the changes).
-pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
+pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) -> El {
     // F6's region for the pages and the outline.
-    let mut side = col().key("sidebar").role("navigation").label(t::sidebar()).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0);
+    let mut side = col().key("sidebar").role("navigation").label(t::sidebar()).w(width).h_full().min_h(0.0);
     {
         // Pages and Outline; Layers for a document that has some; comparing, the changes;
         // Plugins while one is enabled with a panel. Each with its icon for where the words
@@ -473,7 +473,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
         let picked = panels.iter().position(|p| p.0 == shown).unwrap_or(0);
         let labels: Vec<&str> = panels.iter().map(|p| p.1).collect();
         let tabs = |labels: &[&str]| {
-            let mut pick = SegmentedControl::new(labels, Some(picked)).width(Some(crate::chrome::SIDEBAR_W - 16.0)).label(t::sidebar());
+            let mut pick = SegmentedControl::new(labels, Some(picked)).width(Some((width - 16.0).max(0.0))).label(t::sidebar());
             for (i, p) in panels.iter().enumerate().filter(|(_, p)| !p.3.is_empty()) {
                 pick = pick.shortcut(i, crate::keymap::label(p.3));
             }
