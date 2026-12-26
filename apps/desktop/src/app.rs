@@ -203,6 +203,10 @@ pub struct App {
     /// Reduce Motion as the last view saw it (`Cx::is_reduced_motion`): a mouse wheel's notches
     /// land at once rather than glide.
     pub reduced_motion: std::cell::Cell<bool>,
+    /// Closing the last tab asked to quit (`close_app_on_last_tab`); drained by `flush_quit`.
+    pub quit_requested: bool,
+    /// `smooth-scroll` changed outside a `Tx` (config reload/import); `poll` syncs Rune's scroll views.
+    pub sync_wheel_glide: bool,
     pub ocr: crate::ocr::Ocr,
     pub title: String,
     /// Headless frame benchmarks: don't wait for renders (`READER_BENCH`).
@@ -387,6 +391,50 @@ pub fn agents_prefs() -> [bool; 2] {
     [crate::agents::PREF_OPENCODE, crate::agents::PREF_LOCAL].map(crate::agents::pref)
 }
 
+pub const CLOSE_APP_ON_LAST_TAB: &str = "close-app-on-last-tab";
+pub const SMOOTH_SCROLL: &str = "smooth-scroll";
+
+/// Whether closing the last open tab quits the app instead of showing the start screen.
+/// Desktop only: a browser page cannot quit the browser (`Needs::Quit` in commands.rs).
+pub fn close_app_on_last_tab() -> bool {
+    !cfg!(target_arch = "wasm32") && crate::config::switch(CLOSE_APP_ON_LAST_TAB).unwrap_or(false)
+}
+
+/// Turn quitting on closing the last tab on or off (only `true` is written; the default is off).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_close_app_on_last_tab(on: bool) {
+    crate::config::set(CLOSE_APP_ON_LAST_TAB, on.then_some(true));
+}
+
+/// Whether notched mouse-wheel steps glide smoothly rather than landing at once (on by default;
+/// Reduce Motion also lands them at once).
+pub fn smooth_scroll() -> bool {
+    crate::config::switch(SMOOTH_SCROLL).unwrap_or(true)
+}
+
+/// Turn smooth scrolling on or off (only `false` is written; the default is on), stopping any
+/// in-flight wheel glide and syncing Rune's own scroll views immediately.
+pub fn set_smooth_scroll(s: &mut App, on: bool, tx: &mut Tx) {
+    crate::config::set(SMOOTH_SCROLL, (!on).then_some(false));
+    apply_smooth_scroll(s);
+    s.sync_wheel_glide = false;
+    tx.set_wheel_glide(on);
+}
+
+/// Apply the current `smooth-scroll` setting to open views and queue a sync for Rune's own
+/// scroll views on the next `poll`.
+pub fn apply_smooth_scroll(s: &mut App) {
+    if !smooth_scroll() {
+        for t in &mut s.tabs {
+            t.view.stop_notch();
+            if let Some(v) = &mut t.second {
+                v.stop_notch();
+            }
+        }
+    }
+    s.sync_wheel_glide = true;
+}
+
 /// The settings file read again (changed on disk, or imported): what it sets in use at once.
 /// `agents`: `agents_prefs` before, to start or stop only what changed.
 pub fn apply_config(s: &mut App, agents: [bool; 2]) {
@@ -398,6 +446,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::media::reread(s);
     crate::scene3d::reread(s);
     crate::recents::reread(s);
+    apply_smooth_scroll(s);
     crate::ocr::reread(s);
     crate::tools::load(s);
     crate::edit::tool_palette::load(s);
@@ -485,6 +534,8 @@ fn restored(headless: bool) -> App {
         trace: std::env::var_os(brand::env_var("TRACE")).is_some(),
         headless,
         reduced_motion: Default::default(),
+        quit_requested: false,
+        sync_wheel_glide: false,
         ocr: Default::default(),
         title: brand::NAME.to_string(),
         bench: std::env::var_os(brand::env_var("BENCH")).is_some(),
@@ -678,7 +729,12 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
     // A mouse wheel's notch gliding or Linux/BSD touchpad coasting: a frame at a time until it lands.
     if let Some(tab) = s.tabs.get_mut(s.active) {
-        let mut moved = tab.view.step_notch(tx.clock(), s.viewport, s.scale);
+        let mut moved = if tab.view.notching() && !smooth_scroll() {
+            tab.view.stop_notch();
+            false
+        } else {
+            tab.view.step_notch(tx.clock(), s.viewport, s.scale)
+        };
         moved |= tab.view.step_coast(tx.clock(), s.viewport, s.scale, !s.reduced_motion.get());
         if tab.view.notching() || tab.view.coasting() {
             tx.wake_after(Duration::ZERO);
@@ -747,6 +803,7 @@ pub fn setup(s: &mut App, waker: Waker) {
 
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    s.flush_quit(tx);
     if std::mem::take(&mut s.reveal_tab)
         && let Some(t) = s.tabs.get(s.active)
     {
@@ -772,6 +829,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if crate::store::take_config_changed() {
         reload_config(s);
         changed = true;
+    }
+    if std::mem::take(&mut s.sync_wheel_glide) {
+        tx.set_wheel_glide(smooth_scroll());
     }
     if crate::store::take_blobs_ready() {
         crate::edit::sign::sync_store(s);
@@ -1598,6 +1658,12 @@ impl App {
         tiles::sync(self);
         self.prune_tab_groups();
         self.mark_dirty();
+        if self.tabs.is_empty() && close_app_on_last_tab() {
+            self.quit_requested = true;
+            if let Some(w) = &self.waker {
+                w();
+            }
+        }
         if self.trace {
             let (lists, _) = reader_core::display_list_usage();
             eprintln!("trace: {:>7.1} ms tab closed, {} open ({} documents alive, display lists {} MB, tiles {} MB)", process_ms(), self.tabs.len(), reader_core::live_documents(), lists >> 20, self.renderer.stats().bytes >> 20);
@@ -1657,6 +1723,17 @@ impl App {
     pub fn close_tab_id(&mut self, id: u64) {
         if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
             self.close_tab(i);
+        }
+    }
+
+    /// If closing the last tab asked to quit (`close_app_on_last_tab`) and no tab has opened since,
+    /// quit cleanly (still running `on_quit_request` so an in-flight signing job defers it).
+    pub fn flush_quit(&mut self, tx: &mut Tx) {
+        if std::mem::take(&mut self.quit_requested)
+            && self.tabs.is_empty()
+            && matches!(crate::edit::on_quit_request(self, tx), rune::QuitResponse::Quit)
+        {
+            tx.quit();
         }
     }
 
@@ -1814,9 +1891,10 @@ impl App {
     }
 
     /// A notched mouse wheel's step by (dx, dy) content points at `now`, the frame clock
-    /// (`View::notch`; `settle` glides it on, Reduce Motion lands it at once); true as for `pan`.
+    /// (`View::notch`; `settle` glides it on, Reduce Motion or `smooth-scroll = false` lands it
+    /// at once); true as for `pan`.
     pub fn notch(&mut self, dx: f32, dy: f32, now: f64) -> bool {
-        let (viewport, scale, glide) = (self.viewport, self.scale, !self.reduced_motion.get());
+        let (viewport, scale, glide) = (self.viewport, self.scale, !self.reduced_motion.get() && smooth_scroll());
         let Some(tab) = self.tab_mut() else { return false };
         tab.view.notch([dx, dy], viewport, scale, now, glide);
         self.panned()

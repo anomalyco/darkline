@@ -1795,6 +1795,7 @@ pub fn go_on(s: &mut App, closing: Closing, tx: &mut Tx) {
             if !s.tabs.iter().any(|t| t.id == id) {
                 crate::groups::continue_close(s);
             }
+            s.flush_quit(tx);
         }
         // The window asks about each edited tab in turn.
         Closing::Window => match next_unsaved(s) {
@@ -2151,6 +2152,127 @@ mod tests {
         assert!(s.tabs[0].edit.dirty(), "cancelling quit on tab B keeps tab A dirty");
         assert!(save(&mut s, 0, None), "tab A can still be saved after cancelling quit");
         assert!(!s.tabs[0].edit.dirty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #740: `close-app-on-last-tab` off returns to the start screen; on, closing 1 of 2 tabs
+    /// stays open, closing the last clean tab quits, and closing the last dirty tab asks first
+    /// (Cancel stays open; Don't Save and Save close and request quit).
+    #[cfg(all(feature = "fs", not(target_arch = "wasm32")))]
+    #[test]
+    fn close_app_on_last_tab_respects_setting_and_unsaved_changes() {
+        let dir = test_dir("close-last-tab");
+        let a = dir.join("a.pdf");
+        let b = dir.join("b.pdf");
+        std::fs::write(&a, edit::blank_pdf(200.0, 300.0)).unwrap();
+        std::fs::write(&b, edit::blank_pdf(200.0, 300.0)).unwrap();
+
+        let make_rt = || {
+            let mut s = crate::app::init_headless();
+            s.tabs.clear();
+            rune::Runtime::new(s, |_: &App, _: &mut rune::Cx<App>| rune::el(), (800.0, 600.0), rune::Env::new(false, 1.0))
+        };
+
+        // Default (off): closing the last PDF leaves the start screen open without quitting.
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = make_rt();
+            rt.state.open_path(a.clone());
+            rt.update(|s, tx| {
+                s.close_tab(0);
+                s.flush_quit(tx);
+            });
+            assert!(rt.state.tabs.is_empty());
+            assert!(!rt.state.quit_requested);
+            assert_eq!(rt.take_shell_request(), None);
+        });
+
+        // On: closing 1 of 2 PDFs stays open; closing the last clean PDF requests quit.
+        crate::config::with_test("version = 1\nclose-app-on-last-tab = true\n", || {
+            let mut rt = make_rt();
+            rt.state.open_path(a.clone());
+            rt.state.open_path(b.clone());
+            assert_eq!(rt.state.tabs.len(), 2);
+
+            rt.update(|s, tx| {
+                s.close_tab(0);
+                s.flush_quit(tx);
+            });
+            assert_eq!(rt.state.tabs.len(), 1);
+            assert_eq!(rt.take_shell_request(), None);
+
+            rt.update(|s, tx| {
+                s.close_tab(0);
+                s.flush_quit(tx);
+            });
+            assert!(rt.state.tabs.is_empty());
+            assert_eq!(rt.take_shell_request(), Some(rune::Shell::Quit));
+            // Flushing recents on quit keeps the just-closed last tab's thumbnail name.
+            crate::recents::flush(&mut rt.state);
+            #[cfg(feature = "threads")]
+            assert!(rt.state.recent.first().and_then(|p| rt.state.recents.meta.get(p)).and_then(|m| m.thumb.as_ref()).is_some());
+
+            // Dirty last PDF: prompt first; Cancel keeps it open; Don't Save quits.
+            let mut rt = make_rt();
+            rt.state.open_path(a.clone());
+            super::apply(&mut rt.state, Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+            assert!(rt.state.tabs[0].edit.dirty());
+            let id = rt.state.tabs[0].id;
+
+            rt.update(|s, tx| {
+                s.close_tab(0);
+                s.flush_quit(tx);
+            });
+            assert_eq!(rt.state.tabs.len(), 1, "dirty tab must stay open while asking");
+            assert_eq!(rt.state.edit.closing, Some(Closing::Tab(id)));
+            assert_eq!(rt.take_shell_request(), None);
+
+            rt.update(|s, tx| settle(s, None, tx));
+            assert_eq!(rt.state.tabs.len(), 1);
+            assert!(rt.state.tabs[0].edit.dirty());
+            assert_eq!(rt.take_shell_request(), None);
+
+            rt.update(|s, tx| {
+                s.close_tab(0);
+                assert_eq!(s.edit.closing, Some(Closing::Tab(id)));
+                settle(s, Some(false), tx);
+            });
+            assert!(rt.state.tabs.is_empty());
+            assert_eq!(rt.take_shell_request(), Some(rune::Shell::Quit));
+
+            // Dirty last PDF: Save writes the file, closes the tab, and quits.
+            let mut rt = make_rt();
+            rt.state.open_path(b.clone());
+            super::apply(&mut rt.state, Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+            rt.update(|s, tx| {
+                s.close_tab(0);
+                settle(s, Some(true), tx);
+            });
+            assert!(rt.state.tabs.is_empty());
+            assert_eq!(rt.take_shell_request(), Some(rune::Shell::Quit));
+
+            // PDF + Start tab: closing the PDF keeps the Start tab; closing the lone Start tab quits.
+            let mut rt = make_rt();
+            rt.state.open_path(a.clone());
+            rt.state.new_start_tab(None);
+            assert_eq!(rt.state.tabs.len(), 2);
+            rt.update(|s, tx| {
+                s.close_tab(0);
+                s.flush_quit(tx);
+            });
+            assert_eq!(rt.state.tabs.len(), 1);
+            assert!(rt.state.tabs[0].start);
+            assert_eq!(rt.take_shell_request(), None);
+
+            // Also verify callers without a Tx (e.g. group close) quit on the next poll.
+            rt.state.close_tab(0);
+            assert!(rt.state.tabs.is_empty() && rt.state.quit_requested);
+            rt.update(|s, tx| {
+                crate::app::poll(s, 0.0, tx);
+            });
+            assert!(!rt.state.quit_requested);
+            assert_eq!(rt.take_shell_request(), Some(rune::Shell::Quit));
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }

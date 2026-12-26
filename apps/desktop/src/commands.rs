@@ -723,13 +723,15 @@ fn table() -> Vec<Command> {
         plain("File", msg::SCAN_NEW, crate::scan::new_document).needs(Needs::Scanner),
         plain("File", msg::MERGE_PDFS, crate::edit::split_merge::open_merge).pinned_always("merge-pdfs", &crate::toolbox::MERGE),
         plain("File", msg::CREATE_PDF_FROM_IMAGES, crate::edit::split_merge::create_from_images).pinned_always("create-pdf-from-images", &crate::toolbox::FROM_IMAGES),
-        item("File", msg::CLOSE_TAB, same("mod+w"), |s, _| {
+        item("File", msg::CLOSE_TAB, same("mod+w"), |s, tx| {
             // Split: the focused pane (only its view, for one document split against itself).
             if crate::split::close_focused(s) {
+                s.flush_quit(tx);
                 return;
             }
             let i = s.active;
             s.close_tab(i);
+            s.flush_quit(tx);
         })
         .when(|s| !s.tabs.is_empty()),
         separator("File"),

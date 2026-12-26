@@ -444,9 +444,10 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                 s.activate(i);
             }
         })
-        .on_close(|s: &mut App, id, _| {
+        .on_close(|s: &mut App, id, tx| {
             if let Ok(id) = id.parse() {
                 s.close_tab_id(id);
+                s.flush_quit(tx);
             }
         })
         .on_reorder(|s: &mut App, r, _| s.move_tab(r.from, r.to));
@@ -573,6 +574,7 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         for id in close {
             s.close_tab_id(id);
         }
+        s.flush_quit(tx);
     });
 }
 

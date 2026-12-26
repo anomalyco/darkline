@@ -3473,10 +3473,18 @@ settings-3d-open-about = Models a document marks to open with their page open by
 settings-reopen = Reopen documents on launch
 # Under that switch. Unsaved changes are offered back after a crash whatever it says.
 settings-reopen-about = Bring back the documents left open last time. Off, only the files you open appear; unsaved changes are still offered back.
+# Settings ▸ General, a switch (desktop): whether closing the last open tab quits the app.
+settings-close-on-last-tab = Quit when closing the last tab
+# Under that switch. Unsaved changes still prompt before closing.
+settings-close-on-last-tab-about = Close the app when you close the last open tab, instead of showing the start screen. Unsaved changes still ask first.
 # Settings ▸ General, a switch: whether the files closed last are kept and listed.
 settings-recent-files = Keep recent files
 # Under that switch; turning it off clears the list.
 settings-recent-files-about = Show the files you closed last when no document is open, and under Open recent. Off, none are kept and the list is cleared.
+# Settings ▸ General, a switch: whether notched mouse-wheel steps glide into place.
+settings-smooth-scroll = Smooth scrolling
+# Under that switch.
+settings-smooth-scroll-about = Glide mouse wheel steps smoothly into place. Off, each step moves at once.
 # Settings ▸ Keyboard shortcuts: between a command's two shortcuts (Ctrl+Shift+P or Ctrl+K).
 shortcuts-or = or
 # Windows: a shortcut refused because Ctrl+Alt is AltGr there.

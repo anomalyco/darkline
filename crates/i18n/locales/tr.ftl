@@ -2205,8 +2205,12 @@ settings-3d-open = 3D modelleri otomatik olarak aç
 settings-3d-open-about = Belgenin, sayfasıyla birlikte açılacak diye işaretlediği modeller, belge açıldıktan kısa bir süre sonra kendiliğinden açılır. Kapalıyken tıklanmayı beklerler.
 settings-reopen = Başlangıçta belgeleri yeniden aç
 settings-reopen-about = Son seferde açık kalan belgeler yeniden açılır. Kapalıyken yalnızca açtığınız dosyalar görünür; kaydedilmemiş değişiklikler yine de geri yüklenmek üzere sunulur.
+settings-close-on-last-tab = Son sekmeyi kapatınca çık
+settings-close-on-last-tab-about = Açık olan son sekmeyi kapattığınızda başlangıç ekranını göstermek yerine uygulamayı kapatır. Kaydedilmemiş değişiklikler yine önce sorulur.
 settings-recent-files = Son kullanılan dosyaları hatırla
 settings-recent-files-about = Açık belge yokken ve Son kullanılanı aç altında en son kapatılan dosyaları gösterir. Kapalıyken hiçbiri hatırlanmaz ve liste temizlenir.
+settings-smooth-scroll = Akıcı kaydırma
+settings-smooth-scroll-about = Fare tekerleği adımlarını yerine akıcı biçimde kaydırır. Kapalıyken her adım anında hareket eder.
 
 mobile-scripts-setting = Belge betiklerini çalıştır
 mobile-scripts-setting-about = Formlar yazılanları denetleyebilir, toplamları hesaplayabilir ve soru sorabilir. Betikler yalıtılmış çalışır: dosyalarınıza erişemez, yazdırmadan veya bağlantı açmadan önce her zaman size sorulur.

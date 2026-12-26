@@ -2279,8 +2279,12 @@ settings-3d-open = Abrir modelos 3D automáticamente
 settings-3d-open-about = Los modelos que un documento marca para abrirse con su página se abren solos poco después de abrirla. Si está desactivado, esperan a que se haga clic.
 settings-reopen = Volver a abrir los documentos al iniciar
 settings-reopen-about = Recupera los documentos que quedaron abiertos la última vez. Si está desactivado, solo aparecen los archivos que abras; los cambios sin guardar se siguen ofreciendo para restaurarlos.
+settings-close-on-last-tab = Salir al cerrar la última pestaña
+settings-close-on-last-tab-about = Cierra la aplicación cuando cierras la última pestaña abierta, en lugar de mostrar la pantalla de inicio. Si hay cambios sin guardar, se sigue preguntando antes.
 settings-recent-files = Recordar archivos recientes
 settings-recent-files-about = Muestra los últimos archivos cerrados cuando no hay ningún documento abierto y en Abrir recientes. Si está desactivado, no se guarda ninguno y la lista se borra.
+settings-smooth-scroll = Desplazamiento suave
+settings-smooth-scroll-about = Desliza suavemente cada paso de la rueda del ratón hasta su posición. Si está desactivado, cada paso se mueve al instante.
 
 mobile-scripts-setting = Ejecutar scripts de documentos
 mobile-scripts-setting-about = Los formularios pueden comprobar lo que escribes, calcular totales y hacer preguntas. Los scripts se ejecutan aislados: no pueden acceder a tus archivos, y antes de imprimir o abrir un enlace se te pregunta.

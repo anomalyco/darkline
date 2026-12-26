@@ -372,6 +372,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
     rune::App::new(spec)
         // Tab and Shift+Tab visit every control, as the window has them.
         .tab_visits_controls(true)
+        .wheel_glide(app::smooth_scroll())
         // Standalone modifier key presses and releases reach `keymap::after` for lone-Alt menu
         // activation, distinguishing real presses from focus-in sync and inferred releases (#734).
         .modifier_keys()
@@ -392,6 +393,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         })
         .on_quit(|s: &mut App, _tx: &mut Tx| {
             s.plugins.entries.clear();
+            recents::flush(s);
             s.save_session(true);
             recovery::flush(s);
             updater::on_quit(s.updates.restarting);
@@ -511,6 +513,7 @@ pub fn run() {
         // setting (off by default, Tab there reaches only text fields and lists): the window is
         // driven by the keyboard throughout, as VS Code's and Chrome's are.
         .tab_visits_controls(true)
+        .wheel_glide(app::smooth_scroll())
         // Standalone modifier key presses and releases reach `keymap::after` for lone-Alt menu
         // activation, distinguishing real presses from focus-in sync and inferred releases (#734).
         .modifier_keys()
@@ -553,6 +556,7 @@ pub fn run() {
         .on_quit(|s: &mut App, _tx: &mut rune::Tx| {
             synctex::stop();
             s.plugins.entries.clear();
+            recents::flush(s);
             s.save_session(true);
             recovery::flush(s);
             for t in s.tabs.iter().filter(|t| t.edit.untitled) {

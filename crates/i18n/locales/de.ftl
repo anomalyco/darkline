@@ -2230,8 +2230,12 @@ settings-3d-open = 3D-Modelle automatisch öffnen
 settings-3d-open-about = Modelle, die laut Dokument mit ihrer Seite geöffnet werden sollen, öffnen sich kurz darauf von selbst. Ist die Option aus, warten sie auf einen Klick.
 settings-reopen = Dokumente beim Start wieder öffnen
 settings-reopen-about = Die zuletzt geöffneten Dokumente werden wieder geöffnet. Ist die Option aus, erscheinen nur die Dateien, die geöffnet werden; nicht gespeicherte Änderungen werden trotzdem zum Wiederherstellen angeboten.
+settings-close-on-last-tab = Beim Schließen des letzten Tabs beenden
+settings-close-on-last-tab-about = Schließt die App, wenn der letzte geöffnete Tab geschlossen wird, statt den Startbildschirm zu zeigen. Bei nicht gespeicherten Änderungen wird weiterhin zuerst gefragt.
 settings-recent-files = Zuletzt verwendete Dateien merken
 settings-recent-files-about = Zeigt die zuletzt geschlossenen Dateien, wenn kein Dokument geöffnet ist, und unter „Zuletzt geöffnet“. Ist die Option aus, wird nichts gemerkt und die Liste geleert.
+settings-smooth-scroll = Sanftes Scrollen
+settings-smooth-scroll-about = Lässt Schritte des Mausrads sanft an ihre Position gleiten. Ist die Option aus, springt jeder Schritt sofort.
 
 mobile-scripts-setting = Dokumentskripte ausführen
 mobile-scripts-setting-about = Formulare können Eingaben prüfen, Summen berechnen und Fragen stellen. Skripte laufen abgeschottet: Sie erreichen deine Dateien nicht, und vor dem Drucken oder Öffnen eines Links wirst du gefragt.

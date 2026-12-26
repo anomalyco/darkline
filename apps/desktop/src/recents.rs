@@ -95,6 +95,9 @@ enum Job {
     Make { path: PathBuf, doc: Document, keep: Vec<String> },
     /// Remove every thumbnail.
     Clear,
+    /// Signal once every job queued before this one has finished (`flush`).
+    #[cfg(feature = "threads")]
+    Flush(std::sync::mpsc::SyncSender<()>),
 }
 
 struct Done {
@@ -172,6 +175,20 @@ pub fn closed(s: &mut App, tab: &Tab) {
     r.send(dir, Job::Make { path: tab.path.clone(), doc: doc.clone(), keep });
 }
 
+/// Wait briefly (up to 2 s, as `recovery::flush`) for queued thumbnail jobs to finish before
+/// quitting, then drain their results so `save_session` keeps the thumbnail of a just-closed last
+/// tab (#740). Without `threads` (the browser), recent files do not persist across visits and
+/// blocking the single thread cannot drain `Lane`.
+pub fn flush(s: &mut App) {
+    #[cfg(feature = "threads")]
+    if let Some(lane) = &s.recents.lane {
+        let (done, wait) = std::sync::mpsc::sync_channel(1);
+        lane.send(Job::Flush(done));
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(2));
+    }
+    let _ = poll(s);
+}
+
 /// Thumbnails done on the worker: shown from this frame, and their names kept in the session.
 pub fn poll(s: &mut App) -> bool {
     let mut changed = false;
@@ -220,6 +237,11 @@ fn work(dir: Option<&Path>, job: Job, tx: &Sender<Done>) {
             if let Some(dir) = dir {
                 let _ = std::fs::remove_dir_all(dir);
             }
+            return;
+        }
+        #[cfg(feature = "threads")]
+        Job::Flush(done) => {
+            let _ = done.send(());
             return;
         }
     }

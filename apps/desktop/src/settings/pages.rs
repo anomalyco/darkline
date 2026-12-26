@@ -94,7 +94,12 @@ fn general(s: &App, k: &Kit) -> El {
     // The browser reopens no tabs (session::load_web): the switch is where a launch does.
     #[cfg(feature = "fs")]
     rows.push(reopen(k));
+    // OS-only: a browser page cannot quit the browser, so closing the last tab stays on the start
+    // screen on wasm32 (see docs/plans.md and Needs::Quit in commands.rs).
+    #[cfg(not(target_arch = "wasm32"))]
+    rows.push(close_on_last_tab(k));
     rows.push(recent_files(k));
+    rows.push(smooth_scroll(k));
     #[cfg(feature = "printing")]
     {
         use crate::print::Orientation;
@@ -148,6 +153,31 @@ fn reopen(k: &Kit) -> El {
         .build(crate::chrome::switch_kit(k.dark))
         .key("reopen-documents-switch");
     setting(k, "reopen-documents", t::settings_reopen(), Some(t::settings_reopen_about()), Some(switch))
+}
+
+/// Whether closing the last open tab quits the app instead of showing the start screen (app.rs).
+#[cfg(not(target_arch = "wasm32"))]
+fn close_on_last_tab(k: &Kit) -> El {
+    let on = crate::app::close_app_on_last_tab();
+    let switch = Switch::new(on)
+        .label(t::settings_close_on_last_tab())
+        .hide_label()
+        .on_toggle(move |_: &mut App| crate::app::set_close_app_on_last_tab(!on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("close-app-on-last-tab-switch");
+    setting(k, "close-app-on-last-tab", t::settings_close_on_last_tab(), Some(t::settings_close_on_last_tab_about()), Some(switch))
+}
+
+/// Whether notched mouse-wheel steps glide smoothly into place (app.rs).
+fn smooth_scroll(k: &Kit) -> El {
+    let on = crate::app::smooth_scroll();
+    let switch = Switch::new(on)
+        .label(t::settings_smooth_scroll())
+        .hide_label()
+        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| crate::app::set_smooth_scroll(s, !on, tx))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("smooth-scroll-switch");
+    setting(k, "smooth-scroll", t::settings_smooth_scroll(), Some(t::settings_smooth_scroll_about()), Some(switch))
 }
 
 /// Whether the files closed last are kept and shown (recents.rs).
@@ -341,9 +371,54 @@ mod tests {
             assert!(rt.find("media-switch").is_some());
             assert!(rt.find("models-3d-switch").is_some());
             assert!(rt.find("open-3d-switch").is_none(), "auto-open hidden while 3D models are off");
-            // Beside them, the launch's and the recent files' switches (#529, #522).
+            // Beside them, the launch's and the recent files' switches (#529, #522), plus
+            // quit-on-last-tab (desktop only, #740) and smooth scrolling (#735).
             assert_eq!(rt.find("reopen-documents-switch").is_some(), cfg!(feature = "fs"));
+            assert_eq!(rt.find("close-app-on-last-tab-switch").is_some(), !cfg!(target_arch = "wasm32"));
             assert!(rt.find("recent-files-switch").is_some());
+            assert!(rt.find("smooth-scroll-switch").is_some());
+        });
+    }
+
+    /// #740 & #735: `close-app-on-last-tab` (default off) and `smooth-scroll` (default on)
+    /// default cleanly when absent, round-trip through `settings.toml`, drop back out when
+    /// returned to their defaults, and flag wrong-typed values in `config::problems()`.
+    #[test]
+    fn close_on_last_tab_and_smooth_scroll_config_round_trip() {
+        let mut app = crate::app::init_headless();
+        let mut tx = rune::Tx::default();
+        crate::config::with_test("version = 1\n", || {
+            assert!(!crate::app::close_app_on_last_tab());
+            assert!(crate::app::smooth_scroll());
+            assert!(crate::config::problems().is_empty());
+
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::app::set_close_app_on_last_tab(true);
+            crate::app::set_smooth_scroll(&mut app, false, &mut tx);
+            let saved = crate::config::export();
+            #[cfg(not(target_arch = "wasm32"))]
+            assert!(saved.contains("close-app-on-last-tab = true"), "{saved}");
+            assert!(saved.contains("smooth-scroll = false"), "{saved}");
+
+            crate::config::with_test(&saved, || {
+                assert_eq!(crate::app::close_app_on_last_tab(), !cfg!(target_arch = "wasm32"));
+                assert!(!crate::app::smooth_scroll());
+                assert!(crate::config::problems().is_empty());
+
+                // Returning to defaults removes the entries from settings.toml.
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::app::set_close_app_on_last_tab(false);
+                crate::app::set_smooth_scroll(&mut app, true, &mut tx);
+                let cleared = crate::config::export();
+                assert!(!cleared.contains("close-app-on-last-tab"), "{cleared}");
+                assert!(!cleared.contains("smooth-scroll"), "{cleared}");
+            });
+        });
+
+        crate::config::with_test("version = 1\nclose-app-on-last-tab = 1\nsmooth-scroll = \"no\"\n", || {
+            assert!(!crate::app::close_app_on_last_tab());
+            assert!(crate::app::smooth_scroll());
+            assert_eq!(crate::config::problems().len(), 2);
         });
     }
 

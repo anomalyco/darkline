@@ -955,8 +955,11 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     // `Tab::wheel` has them; a mouse wheel stops at the ends.
     let (dx, dy) = if e.mods.shift && e.dx == 0.0 { (e.dy, 0.0) } else { (e.dx, e.dy) };
     let moved = if View::glides(&e) {
-        tx.wake_after(std::time::Duration::ZERO);
-        s.notch(-dx, -dy, tx.clock())
+        let moved = s.notch(-dx, -dy, tx.clock());
+        if s.tab().is_some_and(|t| t.view.notching()) {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        moved
     } else if e.precise && !e.notch && !e.touch {
         let moved = s.wheel(&e, -dx, -dy, tx.clock());
         if s.tab().is_some_and(|t| t.view.coasting()) {
@@ -1646,6 +1649,58 @@ mod tests {
         wheel_at(&mut rt, WheelEvent::new(0.0, -40.0).precise(true));
         assert!(!view(&rt.state).notching());
         assert_eq!(view(&rt.state).scroll[1], 140.0);
+    }
+
+    /// #735: with `smooth-scroll` on (default) a wheel notch glides across frames; with it off,
+    /// vertical and horizontal wheel notches snap to their final offset on the first tick with no
+    /// remaining glide, and toggling it off mid-glide stops the active glide and syncs Rune.
+    #[test]
+    fn smooth_scroll_toggle_controls_wheel_glide() {
+        crate::config::with_test("version = 1\n", || {
+            assert!(crate::app::smooth_scroll());
+            let mut rt = pane_rt(app([800.0, 600.0]));
+            assert!(rt.wheel_glide());
+            notch(&mut rt, -100.0);
+            assert_eq!(view(&rt.state).scroll[1], 25.0);
+            assert!(view(&rt.state).notching());
+
+            // Toggling off mid-glide stops the active glide and disables Rune's wheel glide.
+            rt.update(|s, tx| crate::app::set_smooth_scroll(s, false, tx));
+            assert!(!view(&rt.state).notching());
+            assert!(!rt.wheel_glide());
+            let stopped = view(&rt.state).scroll;
+            for _ in 0..5 {
+                frame(&mut rt);
+            }
+            assert_eq!(view(&rt.state).scroll, stopped);
+
+            // Next vertical notch snaps immediately to the full offset with zero remaining glide.
+            notch(&mut rt, -100.0);
+            assert!(!view(&rt.state).notching());
+            assert_eq!(view(&rt.state).scroll[1], stopped[1] + 100.0);
+            let after_v = view(&rt.state).scroll;
+            for _ in 0..5 {
+                frame(&mut rt);
+            }
+            assert_eq!(view(&rt.state).scroll, after_v);
+
+            // Horizontal notch (when zoomed wider than the viewport) also snaps immediately.
+            rt.state.set_zoom(3.0, None);
+            rt.frame(0.0);
+            let before_x = view(&rt.state).scroll[0];
+            assert!(view(&rt.state).layout.width > 800.0 + 100.0);
+            wheel_at(&mut rt, WheelEvent::new(-80.0, 0.0).notch(true));
+            assert!(!view(&rt.state).notching());
+            assert_eq!(view(&rt.state).scroll[0], before_x + 80.0);
+
+            // Turning it back on restores gliding and Rune's wheel glide.
+            rt.update(|s, tx| crate::app::set_smooth_scroll(s, true, tx));
+            assert!(rt.wheel_glide());
+            let before_y = view(&rt.state).scroll[1];
+            notch(&mut rt, -100.0);
+            assert!(view(&rt.state).notching());
+            assert_eq!(view(&rt.state).scroll[1], before_y + 25.0);
+        });
     }
 
     /// A jump to a page or a zoom while a notch glides: the view stays where they put it.
