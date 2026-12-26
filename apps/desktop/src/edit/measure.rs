@@ -1512,18 +1512,15 @@ pub fn export_csv_dialog(s: &mut App, tx: &mut Tx) {
     let title = t::measure_export_csv().trim_end_matches('…').trim_end().to_string();
     let options = FileDialogOptions { title, file_name: Some(format!("{stem} - takeoff.csv")), ..Default::default() }
         .filter("CSV", &["csv"]);
-    crate::files::ask_save(tx, options, move |_s: &mut App, target, _tx| {
-        let name = crate::files::file_name(&target);
-        crate::files::write_target(&target, csv, move |s: &mut App, result| match result {
-            Ok(()) => {
-                s.edit.ms.error = None;
-                s.edit.ms.hint = Some((t::measure_export_saved(&name), Instant::now()));
-            }
-            Err(_) => {
-                s.edit.ms.error = Some(t::measure_export_failed().to_string());
-                s.edit.ms.hint = None;
-            }
-        });
+    crate::files::export_bytes(s, tx, options, csv, t::measure_export_failed().to_string(), |s, result| match result {
+        Ok(name) => {
+            s.edit.ms.error = None;
+            s.edit.ms.hint = Some((t::measure_export_saved(&name), Instant::now()));
+        }
+        Err(e) => {
+            s.edit.ms.error = Some(e);
+            s.edit.ms.hint = None;
+        }
     });
 }
 
