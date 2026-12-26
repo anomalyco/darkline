@@ -203,6 +203,9 @@ pub struct App {
     /// Reduce Motion as the last view saw it (`Cx::is_reduced_motion`): a mouse wheel's notches
     /// land at once rather than glide.
     pub reduced_motion: std::cell::Cell<bool>,
+    /// Whether the primary pointer cannot hover (`Cx::hover_none`), as the last view saw it:
+    /// hover-revealed controls stay visible on touchscreens instead of hiding a live hit target.
+    pub hover_none: std::cell::Cell<bool>,
     /// Closing the last tab asked to quit (`close_app_on_last_tab`); drained by `flush_quit`.
     pub quit_requested: bool,
     /// `smooth-scroll` changed outside a `Tx` (config reload/import); `poll` syncs Rune's scroll views.
@@ -538,6 +541,7 @@ fn restored(headless: bool) -> App {
         trace: std::env::var_os(brand::env_var("TRACE")).is_some(),
         headless,
         reduced_motion: Default::default(),
+        hover_none: Default::default(),
         quit_requested: false,
         sync_wheel_glide: false,
         ocr: Default::default(),

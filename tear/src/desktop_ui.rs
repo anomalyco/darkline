@@ -1385,7 +1385,9 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
         Action::NewTab { key: false } => press(rt, "new-tab")?,
         Action::StartRightClick => {
             let (r, _) = rt.presented("viewport").ok_or("no viewport")?;
-            let (x, y) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+            // Click the Start screen's empty margin, not a recent card (which opens its own
+            // "Remove from recents" menu).
+            let (x, y) = (r[0] + 12.0, r[1] + 12.0);
             rt.button_down(x, y, reader_desktop::rune::PointerButton::Secondary);
             rt.frame(FRAME);
             rt.button_up(x, y, reader_desktop::rune::PointerButton::Secondary);

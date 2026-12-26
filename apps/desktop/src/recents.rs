@@ -63,13 +63,25 @@ fn clear(s: &mut App) {
     }
 }
 
-/// Forget one file: off the list, and its thumbnail out of the cache (the file itself stays).
+/// Forget one file: off the list, and its thumbnail out of memory and the cache (the file itself
+/// stays).
 pub fn remove(s: &mut App, path: &Path) {
+    let before = s.recent.len();
     s.recent.retain(|p| p != path);
-    s.recents.meta.remove(path);
+    let meta = s.recents.meta.remove(path);
+    if s.recent.len() == before && meta.is_none() {
+        return;
+    }
+    if let Some(name) = meta.and_then(|m| m.thumb)
+        && !s.recents.meta.values().any(|m| m.thumb.as_deref() == Some(name.as_str()))
+    {
+        s.recents.shown.remove(&name);
+    }
     let dir = folder(s);
-    let keep = s.recent.iter().map(|p| path_key(p)).collect();
-    s.recents.send(dir, Job::Sweep(keep));
+    if dir.is_some() {
+        let keep = s.recent.iter().map(|p| path_key(p)).collect();
+        s.recents.send(dir, Job::Sweep(keep));
+    }
     s.mark_dirty();
 }
 
@@ -384,6 +396,200 @@ mod tests {
             close(&mut s, "/d.pdf");
             assert_eq!(s.recent, [PathBuf::from("/d.pdf")]);
         });
+    }
+
+    fn center(rt: &rune::Runtime<App>, key: &str) -> (f32, f32) {
+        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("missing presented element {key}"));
+        (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    }
+
+    fn start_runtime(size: (f32, f32), recent: Vec<PathBuf>) -> rune::Runtime<App> {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app(size).headless_runtime(size, rune::Env::new(false, 1.0));
+        rt.update(|s, _| {
+            s.dirs = None;
+            s.tabs.clear();
+            s.active = 0;
+            s.sidebar = false;
+            s.split = None;
+            (s.viewport, s.canvas, s.scale) = ([size.0, size.1], [size.0, size.1], 1.0);
+            s.recent = recent;
+            s.recents.meta = s.recent.iter().map(|p| (p.clone(), super::Meta { pages: Some(2), thumb: None })).collect();
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        rt
+    }
+
+    /// #676 & #827: removing a recent file via the right-click menu or the hover/focus dismiss
+    /// button never opens the PDF, leaves the file on disk, keeps the dismiss button hidden at
+    /// rest, and returns the start screen to its empty drop card when the last entry goes.
+    #[test]
+    fn remove_recent_via_menu_and_hover_button() {
+        let dir = std::env::temp_dir().join(format!("reader-recents-ui-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample = include_bytes!("../../sample/Sample.pdf");
+        let (a, b, c) = (dir.join("alpha.pdf"), dir.join("beta.pdf"), dir.join("gamma.pdf"));
+        for p in [&a, &b, &c] {
+            std::fs::write(p, sample).unwrap();
+        }
+
+        let mut rt = start_runtime((1180.0, 860.0), vec![a.clone(), b.clone(), c.clone()]);
+        assert!(rt.presented("recent").is_some());
+        assert!(rt.presented("drop").is_none());
+
+        // Calm at rest: every card's dismiss button has zero effective opacity.
+        for i in 0..3 {
+            let (_, opacity) = rt.presented(&format!("recent-{i}-remove")).expect("dismiss button mounted");
+            assert_eq!(opacity, 0.0, "recent-{i}-remove must be invisible at rest");
+        }
+
+        // Keyboard focus on a card reveals its dismiss button, and leaves sibling cards calm.
+        rt.update(|_, tx| tx.focus("recent-1", true));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.presented("recent-1-remove").unwrap().1, 1.0, "focus must reveal recent-1-remove");
+        assert_eq!(rt.presented("recent-0-remove").unwrap().1, 0.0, "unfocused sibling stays hidden");
+
+        // Right-clicking recent-0 opens its menu; picking "remove" drops alpha without opening it.
+        let (x, y) = center(&rt, "recent-0");
+        rt.button_down(x, y, rune::PointerButton::Secondary);
+        rt.frame(1.0 / 60.0);
+        rt.button_up(x, y, rune::PointerButton::Secondary);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.own_menu.as_ref().is_some_and(|m| m.has_item("remove")), "right-click must open remove menu");
+        rt.try_click("own-menu-remove").expect("click Remove from recents");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.own_menu.is_none());
+        assert_eq!(rt.state.recent, [b.clone(), c.clone()]);
+        assert!(!rt.state.recents.meta.contains_key(&a));
+        assert!(rt.state.tabs.is_empty(), "removing from menu must not open the file");
+        assert!(a.exists(), "removing from recents must leave the PDF on disk");
+
+        // Hovering recent-0 (now beta) reveals its dismiss button on the next frame; clicking it
+        // removes beta without opening it.
+        let (cx, cy) = center(&rt, "recent-0");
+        rt.pointer_move(cx, cy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.presented("recent-0-remove").unwrap().1, 1.0, "hover must reveal dismiss button immediately");
+        let (rx, ry) = center(&rt, "recent-0-remove");
+        rt.pointer_move(rx, ry);
+        rt.frame(1.0 / 60.0);
+        rt.button_down(rx, ry, rune::PointerButton::Primary);
+        rt.frame(1.0 / 60.0);
+        rt.button_up(rx, ry, rune::PointerButton::Primary);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.recent, std::slice::from_ref(&c));
+        assert!(rt.state.tabs.is_empty(), "clicking the dismiss button must not open the file");
+        assert!(b.exists(), "removing via dismiss button must leave the PDF on disk");
+
+        // Removing the last recent card returns the start screen to the empty drop card and sample.
+        let (cx, cy) = center(&rt, "recent-0");
+        rt.pointer_move(cx, cy);
+        rt.frame(1.0 / 60.0);
+        let (rx, ry) = center(&rt, "recent-0-remove");
+        rt.pointer_move(rx, ry);
+        rt.frame(1.0 / 60.0);
+        rt.button_down(rx, ry, rune::PointerButton::Primary);
+        rt.frame(1.0 / 60.0);
+        rt.button_up(rx, ry, rune::PointerButton::Primary);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.recent.is_empty() && rt.state.recents.meta.is_empty());
+        assert!(rt.state.tabs.is_empty());
+        assert!(rt.presented("recent").is_none(), "recent shelf must disappear when empty");
+        assert!(rt.presented("drop").is_some(), "empty drop card must return");
+        assert!(rt.presented("sample").is_some(), "sample action must return when no recents remain");
+        assert!(c.exists());
+
+        // Narrow pane (rows layout): hover dismiss button is hidden at rest and removes without
+        // opening the file.
+        let mut narrow = start_runtime((280.0, 600.0), vec![a.clone()]);
+        assert!(narrow.presented("drop-tile").is_none(), "narrow pane uses rows, not the card shelf");
+        assert_eq!(narrow.presented("recent-0-remove").unwrap().1, 0.0);
+        let (nx, ny) = center(&narrow, "recent-0");
+        narrow.pointer_move(nx, ny);
+        narrow.frame(1.0 / 60.0);
+        assert_eq!(narrow.presented("recent-0-remove").unwrap().1, 1.0);
+        let (rx, ry) = center(&narrow, "recent-0-remove");
+        narrow.pointer_move(rx, ry);
+        narrow.frame(1.0 / 60.0);
+        narrow.button_down(rx, ry, rune::PointerButton::Primary);
+        narrow.frame(1.0 / 60.0);
+        narrow.button_up(rx, ry, rune::PointerButton::Primary);
+        narrow.frame(1.0 / 60.0);
+        assert!(
+            narrow.state.recent.is_empty(),
+            "row={:?} remove={:?} tabs={} recent={:?}",
+            narrow.presented("recent-0"),
+            narrow.presented("recent-0-remove"),
+            narrow.state.tabs.len(),
+            narrow.state.recent,
+        );
+        assert!(narrow.state.tabs.is_empty(), "clicking row dismiss must not open the file");
+        assert!(narrow.presented("drop").is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing a recent file evicts its in-memory thumbnail, sweeps only its cached PNG, is a
+    /// no-op for unknown paths, and persists across a session save/load round-trip.
+    #[test]
+    fn remove_recent_persists_across_session_round_trip() {
+        let dir = std::env::temp_dir().join(format!("reader-recents-persist-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let state_dir = dir.join("state");
+        let cache_dir = dir.join("cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let (a, b) = (PathBuf::from("/docs/a.pdf"), PathBuf::from("/docs/b.pdf"));
+        let thumb_a = format!("{}-0000000000000001", super::path_key(&a));
+        let thumb_b = format!("{}-0000000000000002", super::path_key(&b));
+        std::fs::write(cache_dir.join(format!("{thumb_a}.png")), b"a").unwrap();
+        std::fs::write(cache_dir.join(format!("{thumb_b}.png")), b"b").unwrap();
+
+        crate::config::with_test("version = 1\n", || {
+            let mut s = crate::app::init_headless();
+            s.dirs = None;
+            s.tabs.clear();
+            s.recent = vec![a.clone(), b.clone()];
+            s.recents.meta.insert(a.clone(), super::Meta { pages: Some(3), thumb: Some(thumb_a.clone()) });
+            s.recents.meta.insert(b.clone(), super::Meta { pages: Some(7), thumb: Some(thumb_b.clone()) });
+            s.recents.shown.insert(thumb_a.clone(), rune::Pixels::new());
+            s.recents.shown.insert(thumb_b.clone(), rune::Pixels::new());
+
+            // Unknown path leaves everything intact.
+            super::remove(&mut s, std::path::Path::new("/docs/missing.pdf"));
+            assert_eq!(s.recent, [a.clone(), b.clone()]);
+            assert_eq!(s.recents.shown.len(), 2);
+
+            super::remove(&mut s, &a);
+            assert_eq!(s.recent, std::slice::from_ref(&b));
+            assert!(!s.recents.meta.contains_key(&a));
+            assert!(!s.recents.shown.contains_key(&thumb_a), "removed thumbnail pixels must be evicted");
+            assert!(s.recents.shown.contains_key(&thumb_b));
+
+            // Sweep removes only the forgotten file's cached PNG.
+            let keep: Vec<String> = s.recent.iter().map(|p| super::path_key(p)).collect();
+            super::sweep(&cache_dir, &keep, "");
+            assert!(!cache_dir.join(format!("{thumb_a}.png")).exists());
+            assert!(cache_dir.join(format!("{thumb_b}.png")).exists());
+
+            // Session round-trip keeps only b and its metadata.
+            crate::session::save(&state_dir, &s.session()).unwrap();
+            let loaded = crate::session::load_for_launch(&state_dir).expect("saved session");
+            assert_eq!(loaded.recent, std::slice::from_ref(&b));
+            assert_eq!(loaded.recent_meta.len(), 1);
+            assert_eq!(loaded.recent_meta[0].path, b);
+            assert_eq!(loaded.recent_meta[0].pages, Some(7));
+
+            let mut restored = crate::app::init_headless();
+            restored.dirs = None;
+            restored.recent = loaded.recent;
+            super::restore(&mut restored, &loaded.recent_meta);
+            assert_eq!(restored.recent, std::slice::from_ref(&b));
+            assert_eq!(restored.recents.meta.get(&b).and_then(|m| m.pages), Some(7));
+            assert!(!restored.recents.meta.contains_key(&a));
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

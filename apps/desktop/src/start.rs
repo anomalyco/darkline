@@ -13,7 +13,7 @@ use reader_i18n::t;
 use crate::chrome::TITLE;
 use rune::{Color, Cursor, El, Icon, PointerPress, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::shell::SidebarRow;
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons as ic;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -34,6 +34,9 @@ const DROP: [f32; 2] = [520.0, 212.0];
 const ONE: [f32; 2] = [140.0, 181.0];
 const SHELF: [f32; 2] = [116.0, 150.0];
 const SHELF_GAP: f32 = 24.0;
+/// A recent card's hover/focus dismiss button, and its inset from the paper's top-trailing corner.
+const REMOVE_SIZE: f32 = 20.0;
+const REMOVE_INSET: f32 = 6.0;
 /// A waiting tool's words over the recent files, and the room under them.
 const HEADLINE_H: f32 = 48.0;
 /// The maker's wordmark: its width, its distance from the foot, and the room it takes. It goes
@@ -249,11 +252,16 @@ fn shelf(s: &App, k: &Kit, w: f32, dark: bool) -> Option<El> {
 fn recent_menu(s: &mut App, path: PathBuf, p: PointerPress) {
     use crate::own_menu::{Item, Rows};
     let rows = Rows::new().item(Item::new("remove", t::mobile_remove_recent()).icon(&ic::TRASH).danger()).done();
-    crate::own_menu::open(s, t::recent(), rows, p, move |s, _, _| crate::recents::remove(s, &path));
+    crate::own_menu::open(s, t::recent(), rows, p, move |s, id, _| {
+        if id == "remove" {
+            crate::recents::remove(s, &path);
+        }
+    });
 }
 
 /// A recent file: its first page (plain paper until its thumbnail comes), its name cut in the
-/// middle, its folder and pages. A press or Return opens it, a right-click offers to remove it.
+/// middle, its folder and pages. A press or Return opens it; a right-click or the corner dismiss
+/// button (shown on hover or keyboard focus) removes it from the list.
 fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> El {
     let c = &k.c;
     // The name without its .pdf, as the page itself says what it is.
@@ -279,8 +287,8 @@ fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> 
         .clip_rounded(4.0)
         .children(s.recents.thumb(path).map(|px| el().size(size[0], size[1]).pixels_fit(px, SurfaceFit::Fill)))
         .children(edge);
-    let (open, menu) = (path.to_path_buf(), path.to_path_buf());
-    col()
+    let (open, menu, remove, remove_menu) = (path.to_path_buf(), path.to_path_buf(), path.to_path_buf(), path.to_path_buf());
+    let body = col()
         .key(format!("recent-{i}"))
         .w(size[0])
         .role("button")
@@ -296,7 +304,39 @@ fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> 
         .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| recent_menu(s, menu.clone(), p))
         .child(k.elevate(paper, &k.elevation.raised))
         .child(text(name).font(k.ty.small_medium).color(c.text_base).truncate_middle().max_w(size[0]).pt(10.0).a11y_hidden())
-        .child(text(detail).font(k.ty.small).color(c.text_faint).truncate_middle().max_w(size[0]).pt(2.0).a11y_hidden())
+        .child(text(detail).font(k.ty.small).color(c.text_faint).truncate_middle().max_w(size[0]).pt(2.0).a11y_hidden());
+    // A sibling of the card button (not nested inside it), hidden at rest so the start screen stays
+    // calm, revealed on hover or keyboard focus by the wrapper's hover group, and outside `paper`'s
+    // clip so its focus ring stays whole. Inset inside the card so arrow-key focus keeps stepping
+    // between cards while Tab reaches the button. Rune keeps `group_opacity` targets hit-testable
+    // inside their group, so show it at rest when the primary pointer cannot hover (touchscreens).
+    // Rune mirrors `absolute` offsets inside `empty`'s RTL direction, so this stays top-trailing.
+    let remove_label = t::mobile_remove_recent();
+    let rest_opacity = if s.hover_none.get() { 1.0 } else { 0.0 };
+    let dismiss = el()
+        .key(format!("recent-{i}-remove"))
+        .absolute(size[0] - REMOVE_SIZE - REMOVE_INSET, REMOVE_INSET)
+        .size(REMOVE_SIZE, REMOVE_SIZE)
+        .radius(REMOVE_SIZE / 2.0)
+        .center()
+        .fill(c.bg_base)
+        .hover(c.hover)
+        .press(c.pressed)
+        .border(1.0, c.border_base)
+        .hover_border(c.border_strong)
+        .role("button")
+        .label(remove_label)
+        .help(remove_label)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .tab_always(true)
+        .press_on_return()
+        .focus_ring(2.0, 2.0, c.border_focus)
+        .group_opacity(rest_opacity, 1.0)
+        .on_press(move |s: &mut App| crate::recents::remove(s, &remove))
+        .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| recent_menu(s, remove_menu.clone(), p))
+        .child(icon(&ic::CLOSE_SMALL, 14.0).color(c.icon_muted).a11y_hidden());
+    col().key(format!("recent-{i}-item")).w(size[0]).hover_group().child(body).child(dismiss)
 }
 
 /// Where more PDFs go: a dashed tile beside the cards; a press opens the file dialog.
@@ -327,14 +367,37 @@ fn tile(s: &App, k: &Kit, size: [f32; 2]) -> El {
 /// Where no card fits (a narrow pane): the recent files as rows, under Open…, as before the cards.
 fn rows(s: &App, k: &Kit, w: f32) -> El {
     let c = &k.c;
+    let list_w = (w - 2.0 * SIDE).clamp(0.0, 360.0);
     let rows = s.recent.iter().enumerate().map(|(i, path)| {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = path.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-        let (open, menu) = (path.clone(), path.clone());
-        SidebarRow::new(name).icon(&ic::FILE_DOCUMENT).detail(dir).on_select(move |s: &mut App, _tx: &mut Tx| s.open_path(open.clone())).build(k).key(format!("recent-{i}"))
+        let (open, menu, remove) = (path.clone(), path.clone(), path.clone());
+        let remove_label = t::mobile_remove_recent();
+        let dismiss = IconButton::new(&ic::CLOSE_SMALL)
+            .control_size(ControlSize::Small)
+            .variant(IconButtonVariant::GhostMuted)
+            .label(remove_label)
+            .help(remove_label)
+            .on_press(move |s: &mut App| crate::recents::remove(s, &remove))
+            .build(k)
+            .key(format!("recent-{i}-remove"))
+            .group_opacity(if s.hover_none.get() { 1.0 } else { 0.0 }, 1.0);
+        // SidebarRow's `detail` never shrinks or truncates, so a long folder name in a narrow pane
+        // would push the dismiss button off-screen; cap and middle-truncate it in `trailing` while
+        // keeping `description` for screen readers.
+        let folder = (!dir.is_empty()).then(|| text(dir.clone()).font(k.ty.small).color(c.text_faint).truncate_middle().max_w((list_w * 0.35).max(0.0)).a11y_hidden());
+        let trailing = row().gap(6.0).center_y().min_w(0.0).children(folder).child(dismiss);
+        SidebarRow::new(name)
+            .icon(&ic::FILE_DOCUMENT)
+            .trailing(trailing)
+            .on_select(move |s: &mut App, _tx: &mut Tx| s.open_path(open.clone()))
+            .build(k)
+            .description(dir)
+            .key(format!("recent-{i}"))
             .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| recent_menu(s, menu.clone(), p))
     });
     col()
+        .w_full()
         .items_center()
         .children(headline(s, k))
         .child(actions(s, k, w))
