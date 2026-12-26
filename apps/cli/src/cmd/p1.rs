@@ -3,7 +3,7 @@
 
 use crate::Global;
 use crate::cmd::edit::{EditFiles, edit_each, edit_each_with, open, page_size, stem, target};
-use crate::input::{Input, expand};
+use crate::input::Input;
 use crate::out::{Fail, line, print_json, schema};
 use crate::write::{WriteReport, Written, report, write_file};
 use clap::{Args, ValueEnum};
@@ -474,7 +474,7 @@ pub fn pdfa(a: &PdfaArgs, g: &Global) -> Result<(), Fail> {
     if a.files.write.incremental {
         return Err(Fail::usage("pdfa writes the whole file: --incremental doesn't apply"));
     }
-    let files = expand(&a.files.files)?;
+    let files = a.files.inputs()?;
     let many = files.len() > 1;
     let mut fails = crate::out::Failures::default();
     for name in &files {

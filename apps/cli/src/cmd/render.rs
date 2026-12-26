@@ -247,12 +247,17 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
         (None, Some(_)) => None,
         (None, None) => Some(if files.len() > 1 { "{stem}-page-{page}.png".to_string() } else { "page-{page}.png".to_string() }),
     };
+    if output.as_ref().is_some_and(|o| o.contains("{stem}")) {
+        crate::write::OutputPaths::check_stems(&files, stem)?;
+    }
     if files.len() > 1 && output.as_ref().is_some_and(|o| o != "-" && !o.contains("{stem}")) {
         return Err(Fail::usage("several files need `{stem}` in --output"));
     }
     let inputs = crate::write::InputPaths::new(&files);
+    let mut paths = crate::write::OutputPaths::default();
     if let Some(path) = &a.sheet {
         inputs.check_export(path)?;
+        paths.reserve(path)?;
     }
     let fmt_for = |path: &str| {
         a.format.unwrap_or_else(|| {
@@ -283,7 +288,11 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
             }
             // Check the whole selection before any worker can write a page.
             for &p in &pages {
-                inputs.check_export(&page_path(o, p))?;
+                let path = page_path(o, p);
+                inputs.check_export(&path)?;
+                if a.sheet.is_some() || files.len() > 1 || pages.len() > 1 {
+                    paths.reserve(&path)?;
+                }
             }
         }
         // Many pages: one page per worker. One page: the rasteriser's own threads.
