@@ -570,7 +570,14 @@ impl Ocr {
         let pages = self.pending_pages(&doc);
         let save = PendingSave { doc: doc.clone(), snapshot, source, target };
         if pages.is_empty() {
-            // Write immediately without cancelling any other batch or in-flight write.
+            // Every page of this document is already done: drop a redundant non-saving batch on
+            // the same document, while leaving any other document's batch, any save batch, and any
+            // in-flight write untouched.
+            if self.batch.as_ref().is_some_and(|b| !b.saving && b.doc.id() == doc.id()) {
+                self.stop_batch_jobs();
+                self.batch = None;
+                self.start_next_queued();
+            }
             self.start_save_write(save);
             return;
         }

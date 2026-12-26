@@ -22,7 +22,7 @@
 use super::{Desktop, FRAME, Pdf, settle, snap, stream};
 use crate::common;
 use reader_core::{CancelToken, Document, OcrLine, OcrPage, OcrWord, Point, Quad, SearchOptions};
-use reader_desktop::ocr::{self, WebOcrPrompt};
+use reader_desktop::ocr::{self, WebOcrErrorKind, WebOcrPrompt};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -215,19 +215,16 @@ impl Host for OcrParity {
                         let start = Instant::now();
                         loop {
                             let _ = ocr::finished(&mut rt.state);
-                            if !matches!(ocr::web_prompt(&rt.state), Some(WebOcrPrompt::Batch { .. } | WebOcrPrompt::Saving)) {
+                            if ocr::done_toast(&rt.state).is_some() {
                                 break;
                             }
+                            if let Some(WebOcrPrompt::Error { kind: WebOcrErrorKind::SaveFailed, detail, .. }) = ocr::web_prompt(&rt.state) {
+                                return Err(format!("save_searchable_to failed: {detail}"));
+                            }
                             if start.elapsed() > Duration::from_secs(10) {
-                                return Err("save_searchable_to timed out".into());
+                                return Err(format!("save_searchable_to timed out (prompt={:?})", ocr::web_prompt(&rt.state)));
                             }
                             std::thread::sleep(Duration::from_millis(5));
-                        }
-                        if let Some(WebOcrPrompt::Error { kind, detail, .. }) = ocr::web_prompt(&rt.state) {
-                            return Err(format!("save_searchable_to failed: {kind:?}: {detail}"));
-                        }
-                        if ocr::done_toast(&rt.state).is_none() {
-                            return Err("save_searchable_to finished without completion toast".into());
                         }
                         let reopened = Document::open(&dst).map_err(|e| format!("reopen {}: {e}", dst.display()))?;
                         let cancel = CancelToken::new();
