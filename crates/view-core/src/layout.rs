@@ -55,6 +55,7 @@ pub fn row_size(sizes: &[Size], a: Arrange, page: usize) -> Size {
 
 /// The zoom at which `n` columns of pages `max_w` wide fill `width` (the grid's).
 pub fn grid_zoom(max_w: f32, width: f32, n: usize) -> f32 {
+    let n = n.max(1);
     ((width - (n + 1) as f32 * GAP) / (n as f32 * max_w.max(1.0))).max(0.005)
 }
 
@@ -89,6 +90,7 @@ impl Layout {
     /// centred in equal cells that fill the width (its `zoom` is the grid's own), each with its
     /// number under it.
     pub fn arranged(sizes: Arc<Vec<Size>>, zoom: f32, viewport: [f32; 2], scale: f32, a: Arrange) -> Self {
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let snap = |v: f32| (v * scale).round() / scale;
         let n = a.per_row.max(1) as usize;
         let max_w = sizes.iter().map(|s| s.w).fold(0.0, f32::max);
@@ -150,8 +152,10 @@ impl Layout {
     }
 
     pub fn page_rect(&self, i: usize) -> Rect {
-        let s = self.sizes[i];
-        Rect::from_xywh(self.lefts[i], self.tops[i], s.w * self.zoom, s.h * self.zoom)
+        let (Some(s), Some(&left), Some(&top)) = (self.sizes.get(i), self.lefts.get(i), self.tops.get(i)) else {
+            return Rect::from_xywh(0.0, 0.0, 0.0, 0.0);
+        };
+        Rect::from_xywh(left, top, s.w * self.zoom, s.h * self.zoom)
     }
 
     /// Pages whose rows intersect the band `y0..y1`.
@@ -163,16 +167,16 @@ impl Layout {
 
     /// A page in the row at height `y` (its last), the nearer row in a gap.
     pub fn page_at(&self, y: f32) -> usize {
-        if self.tops.is_empty() {
+        if self.tops.is_empty() || self.row_tops.is_empty() || self.row_bottoms.is_empty() {
             return 0;
         }
         let i = self.row_tops.partition_point(|t| *t <= y).saturating_sub(1);
-        if i + 1 < self.len() && y > (self.row_bottoms[i] + self.row_tops[i + 1]) * 0.5 { i + 1 } else { i }
+        if i + 1 < self.row_tops.len() && i < self.row_bottoms.len() && y > (self.row_bottoms[i] + self.row_tops[i + 1]) * 0.5 { i + 1 } else { i }
     }
 
     /// The pages of `i`'s row.
     pub fn row_of(&self, i: usize) -> Range<usize> {
-        let t = self.row_tops[i];
+        let Some(&t) = self.row_tops.get(i) else { return 0..0 };
         self.row_tops.partition_point(|r| *r < t)..self.row_tops.partition_point(|r| *r <= t)
     }
 
@@ -183,7 +187,10 @@ impl Layout {
             return i;
         }
         let off = |j: &usize| {
-            let (x0, x1) = (self.lefts[*j], self.lefts[*j] + self.sizes[*j].w * self.zoom);
+            let (Some(&x0), Some(s)) = (self.lefts.get(*j), self.sizes.get(*j)) else {
+                return f32::INFINITY;
+            };
+            let x1 = x0 + s.w * self.zoom;
             (x0 - w.x).max(w.x - x1).max(0.0)
         };
         self.row_of(i).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(i)
@@ -191,11 +198,53 @@ impl Layout {
 
     /// A content point as a page and a page-space point.
     pub fn to_page(&self, w: Point) -> (usize, Point) {
+        if self.is_empty() {
+            return (0, Point::new(0.0, 0.0));
+        }
         let i = self.page_at_point(w);
-        (i, Point::new((w.x - self.lefts[i]) / self.zoom, (w.y - self.tops[i]) / self.zoom))
+        if !self.zoom.is_finite() || self.zoom <= 0.0 {
+            return (i, Point::new(0.0, 0.0));
+        }
+        let (Some(&left), Some(&top)) = (self.lefts.get(i), self.tops.get(i)) else {
+            return (i, Point::new(0.0, 0.0));
+        };
+        (i, Point::new((w.x - left) / self.zoom, (w.y - top) / self.zoom))
     }
 
     pub fn to_view(&self, page: usize, p: Point) -> Point {
-        Point::new(self.lefts[page] + p.x * self.zoom, self.tops[page] + p.y * self.zoom)
+        let (Some(&left), Some(&top)) = (self.lefts.get(page), self.tops.get(page)) else {
+            return Point::new(0.0, 0.0);
+        };
+        Point::new(left + p.x * self.zoom, top + p.y * self.zoom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #813: an empty layout (a Start tab, or one still loading) must answer every position query
+    /// without indexing its empty page vectors.
+    #[test]
+    fn empty_layout_queries_do_not_panic() {
+        let empty = Arc::new(Vec::new());
+        let viewport = [800.0, 600.0];
+        let layouts = [
+            Layout::default(),
+            Layout::new(empty.clone(), 1.0, viewport, 1.0),
+            Layout::arranged(empty.clone(), 1.0, viewport, 0.0, Arrange::default()),
+            Layout::arranged(empty, 0.0, viewport, 1.0, Arrange::default()),
+        ];
+        for layout in &layouts {
+            let (_, pt) = layout.to_page(Point::new(100.0, 200.0));
+            assert!(pt.x.is_finite() && pt.y.is_finite(), "to_page must stay finite: {pt:?}");
+            let _ = layout.to_view(0, Point::new(10.0, 20.0));
+            let r = layout.page_rect(0);
+            assert_eq!((r.width(), r.height()), (0.0, 0.0), "page_rect must be zero-sized: {r:?}");
+            assert_eq!(layout.row_of(0), 0..0);
+            assert_eq!(layout.page_at(100.0), 0);
+            assert_eq!(layout.page_at_point(Point::new(100.0, 200.0)), 0);
+            assert_eq!(layout.range(0.0, 600.0), 0..0);
+        }
     }
 }

@@ -1047,9 +1047,18 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             }
         })
         .on_secondary_press_local(move |s: &mut App, p: rune::PointerEvent, tx: &mut rune::Tx| {
+            let before = (s.active, s.split.as_ref().map(|sp| sp.focus));
             crate::split::pressed(s, side);
+            if !s.tab().is_some_and(|t| !t.start && t.error.is_none() && t.doc.is_some() && !t.view.layout.is_empty()) {
+                if (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
+                    tx.live_only();
+                }
+                return;
+            }
             if s.tab().is_some_and(|t| bars_on(s, t) && bar_at(&t.view, s.viewport, p.x, p.y, BAR_STRIP).is_some()) {
-                tx.live_only();
+                if (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
+                    tx.live_only();
+                }
                 return;
             }
             // On a stamp placed here: its own menu.
@@ -1924,5 +1933,128 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let restored = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sel-0")).unwrap().border_color.expect("restored");
         assert_eq!(restored, active, "window_focus(true) must restore active accent without stalling on live_only");
+    }
+
+    fn empty_start_app() -> App {
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.active = 0;
+        s.next_id = 1;
+        (s.viewport, s.canvas, s.scale) = ([800.0, 600.0], [800.0, 600.0], 1.0);
+        s.new_start_tab(None);
+        assert!(s.tab().is_some_and(|t| t.start && t.doc.is_none() && t.view.layout.is_empty()));
+        s
+    }
+
+    fn presented_center(rt: &rune::Runtime<App>, key: &str) -> (f32, f32) {
+        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("missing presented element {key}"));
+        (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    }
+
+    fn secondary_click(rt: &mut rune::Runtime<App>, x: f32, y: f32) {
+        rt.button_down(x, y, PointerButton::Secondary);
+        rt.frame(1.0 / 60.0);
+        rt.button_up(x, y, PointerButton::Secondary);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// #813: right-clicking an empty Start tab used to index the zero-page layout and panic.
+    #[test]
+    fn issue_813_right_click_empty_start_tab_does_not_panic() {
+        let mut rt = rune::Runtime::new(empty_start_app(), crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        secondary_click(&mut rt, x, y);
+        assert!(rt.state.own_menu.is_none());
+
+        // A tab still loading its document has no layout either.
+        let mut s = empty_start_app();
+        s.tabs.push(Tab::new(2, std::path::PathBuf::from("loading.pdf")));
+        s.active = 1;
+        assert!(s.tab().is_some_and(|t| !t.start && t.doc.is_none() && t.view.layout.is_empty()));
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        secondary_click(&mut rt, x, y);
+        assert!(rt.state.own_menu.is_none());
+
+        // An error tab with its document still held must not open the page menu either.
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.sidebar = false;
+        s.split = None;
+        (s.viewport, s.canvas, s.scale) = ([800.0, 600.0], [800.0, 600.0], 1.0);
+        let doc = reader_core::Document::from_bytes(pdf(20), None).expect("open the 20-page pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut tab = Tab::new(1, std::path::PathBuf::from("broken.pdf"));
+        tab.doc = Some(doc);
+        tab.error = Some("broken".to_string());
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, [800.0, 600.0], 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, [800.0, 600.0]);
+        tab.view.apply_scroll([800.0, 600.0], 1.0);
+        s.tabs = vec![tab];
+        s.active = 0;
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        secondary_click(&mut rt, x, y);
+        assert!(rt.state.own_menu.is_none());
+    }
+
+    /// #813: in a split, an empty Start pane ignores the page menu while the PDF pane still
+    /// opens its usual one.
+    #[test]
+    fn issue_813_right_click_empty_split_pane_and_pdf_pane() {
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.sidebar = false;
+        s.split = None;
+        (s.viewport, s.canvas, s.scale) = ([800.0, 600.0], [800.0, 600.0], 1.0);
+        let doc = reader_core::Document::from_bytes(pdf(20), None).expect("open the 20-page pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut tab = Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, [800.0, 600.0], 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, [800.0, 600.0]);
+        tab.view.apply_scroll([800.0, 600.0], 1.0);
+        s.tabs = vec![tab];
+        s.active = 0;
+        s.next_id = 2;
+        s.new_start_tab(None);
+        s.activate(0);
+        let pdf = s.tab().expect("pdf tab").id;
+        crate::split::toggle(&mut s);
+        let start_i = s.tabs.iter().position(|t| t.start).expect("start tab");
+        crate::split::adopt(&mut s, start_i, false);
+        let start = s.tabs[start_i].id;
+        let sp = s.split.as_ref().expect("split");
+        assert_eq!(sp.sides, [Some(pdf), Some(start)]);
+        assert_eq!(sp.focus, 0);
+        assert!(crate::split::two(&s));
+        assert!(crate::split::other_view(&s).is_some_and(|(t, v)| t.start && t.doc.is_none() && v.layout.is_empty()));
+
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (ex, ey) = presented_center(&rt, "pane-body-1");
+        secondary_click(&mut rt, ex, ey);
+        assert!(rt.state.own_menu.is_none());
+
+        let (px, py) = presented_center(&rt, "pane-body-0");
+        secondary_click(&mut rt, px, py);
+        let menu = rt.state.own_menu.as_ref().expect("pdf pane opens the page menu");
+        assert!(menu.has_item("take-snapshot") && menu.has_item("select-all"));
+    }
+
+    /// #813: moving the pointer over an empty Start tab with the Edit tool armed must not panic.
+    #[test]
+    fn issue_813_pointer_move_empty_tab_with_edit_text_armed_does_not_panic() {
+        let mut s = empty_start_app();
+        s.edit.mk.tool = crate::edit::markup::Tool::Text;
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.edit.mk.tool, crate::edit::markup::Tool::Text);
     }
 }

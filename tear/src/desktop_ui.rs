@@ -27,8 +27,9 @@
 //! (the browser's Save as first on Ctrl+Shift+S), `desktop-ui-large-icons-unsaved` (Large icons
 //! switched without the setting kept), `desktop-ui-history-drops-field-typing` (the toolbar's
 //! Undo or Redo drops what's typed in a field), `desktop-ui-toolbar-uncentered` (the tool
-//! group left off-center between the toolbar's ends) and `desktop-ui-wayland-alt-tab-menu`
-//! (Wayland/X11 focus-in modifier sync arms an Alt tap on Alt+Tab return).
+//! group left off-center between the toolbar's ends), `desktop-ui-wayland-alt-tab-menu`
+//! (Wayland/X11 focus-in modifier sync arms an Alt tap on Alt+Tab return) and
+//! `desktop-ui-start-right-click-menu` (right-clicking a Start tab opens a page menu).
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -54,6 +55,7 @@ const BUG_LARGE_UNSAVED: &str = "desktop-ui-large-icons-unsaved";
 const BUG_HISTORY_TYPING: &str = "desktop-ui-history-drops-field-typing";
 const BUG_TOOLBAR_UNCENTERED: &str = "desktop-ui-toolbar-uncentered";
 const BUG_WAYLAND_ALT_TAB: &str = "desktop-ui-wayland-alt-tab-menu";
+const BUG_START_RIGHT_CLICK: &str = "desktop-ui-start-right-click-menu";
 const HOST: &str = "desktop-ui";
 /// Steps after the first two opens. Small on purpose: 1000 runs stay inside a few minutes.
 const MAX_STEPS: usize = 20;
@@ -884,6 +886,8 @@ pub enum Action {
     /// On a Start tab: a fixture opened as Open… and a drop open it, or (`card`) the first recent
     /// file's card pressed.
     StartOpen { fixture: u8, card: bool },
+    /// A right-click on the Start screen: no page menu opens.
+    StartRightClick,
     /// The tab in view put in a group (a new one, if it has none), the group folded, then its
     /// chip's `+` pressed: a Start tab in it, the group unfolded.
     GroupNewTab,
@@ -1379,6 +1383,25 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             settle(rt);
         }
         Action::NewTab { key: false } => press(rt, "new-tab")?,
+        Action::StartRightClick => {
+            let (r, _) = rt.presented("viewport").ok_or("no viewport")?;
+            let (x, y) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+            rt.button_down(x, y, reader_desktop::rune::PointerButton::Secondary);
+            rt.frame(FRAME);
+            rt.button_up(x, y, reader_desktop::rune::PointerButton::Secondary);
+            settle(rt);
+            if bug == Some(BUG_START_RIGHT_CLICK) {
+                // The planted fault: a page menu opens over the Start screen.
+                reader_desktop::own_menu::open(
+                    &mut rt.state,
+                    "Page",
+                    vec![reader_desktop::own_menu::Row::Item(reader_desktop::own_menu::Item::new("start-right-click", "test"))],
+                    reader_desktop::own_menu::At::Point(x, y),
+                    |_, _, _| {},
+                );
+                settle(rt);
+            }
+        }
         Action::StartOpen { fixture, card } => {
             if bug == Some(BUG_START_KEPT) {
                 // The planted fault: the file opens with another tab in view, the Start tab left.
@@ -1997,7 +2020,7 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             None => m.lock_expect = Some(false),
         },
         Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
-        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu | Action::AltTab => {}
+        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu | Action::AltTab | Action::StartRightClick => {}
     }
     // A group none of the tabs is in goes (`App::prune_tab_groups`).
     let used: Vec<u64> = m.tabs.iter().filter_map(|t| t.group).collect();
@@ -2303,6 +2326,14 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
             return Err(fail("ui/layers", format!("the first layer row is missing: find [{}]", unfold(&ui.find))));
         }
     }
+    if let Action::StartRightClick = a {
+        if s.popup {
+            return Err(fail("start-right-click/menu", "right-clicking a Start tab opened a menu"));
+        }
+        if !s.tabs.get(s.active).is_some_and(|t| t.start) {
+            return Err(fail("start-right-click/tab", "the Start tab was not left in view"));
+        }
+    }
     // Alt+Tab away or back never opens the ≡ menu; a tap of Alt alone does, off macOS (#561).
     if let (Action::AltTab, Some([false, away, back, tap])) = (a, s.alt_tab) {
         if away || back {
@@ -2439,6 +2470,7 @@ impl Test for DesktopUi {
             if let Some(&f) = m.recent.first() {
                 c.push(Choice::exact(StartOpen { fixture: f, card: true }).weight(6));
             }
+            c.push(Choice::exact(StartRightClick).weight(5));
             c.push(Choice::exact(NewTab { key: true }).weight(1));
             c.push(Choice::exact(NewTab { key: false }).weight(1));
             if m.tabs.len() > 1 {

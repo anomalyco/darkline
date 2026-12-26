@@ -950,12 +950,12 @@ const SELECTION: [&[&str]; 4] = [&["copy", "copy-as-markdown"], &["highlight", "
 /// selection's commands (`SELECTION`, Highlight's colours beside it), else Edit text where it was
 /// pressed (`local`, the view point), Select all and the fits.
 pub fn page_menu_at(s: &mut App, local: (f32, f32), x: f32, y: f32, _tx: &mut Tx) {
-    let on_page = s.tab().and_then(|tab| {
+    let Some(tab) = s.tab().filter(|t| !t.start && t.error.is_none() && t.doc.is_some() && !t.view.layout.is_empty()) else { return };
+    let on_page = {
         let l = &tab.view.layout;
         let (page, pt) = l.to_page(reader_core::Point::new(tab.view.scroll[0] + local.0, tab.view.scroll[1] + local.1));
-        let sz = l.sizes.get(page)?;
-        (pt.x >= 0.0 && pt.y >= 0.0 && pt.x <= sz.w && pt.y <= sz.h).then_some((page, [pt.x as f64, pt.y as f64]))
-    });
+        l.sizes.get(page).filter(|sz| pt.x >= 0.0 && pt.y >= 0.0 && pt.x <= sz.w && pt.y <= sz.h).map(|_| (page, [pt.x as f64, pt.y as f64]))
+    };
     open_page_menu(s, crate::own_menu::At::Point(x, y), on_page);
 }
 
@@ -971,7 +971,7 @@ pub fn selection_menu(s: &mut App, _tx: &mut Tx) {
 /// embedded page images are hit-tested for Copy image / Save image….
 fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, [f64; 2])>) {
     use crate::own_menu::{Item, Rows};
-    if !s.tab().is_some_and(|tab| tab.doc.is_some()) {
+    if !s.tab().is_some_and(|tab| !tab.start && tab.error.is_none() && tab.doc.is_some() && !tab.view.layout.is_empty()) {
         return;
     }
     let selected = crate::export::has_selection(s);

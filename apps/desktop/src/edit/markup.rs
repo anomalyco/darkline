@@ -1091,7 +1091,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
 pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
     let h = (|| {
         let tab = s.tab()?;
-        if s.edit.mk.tool != Tool::Select || tab.doc.is_none() || super::text_box::typing(s) {
+        if s.edit.mk.tool != Tool::Select || tab.doc.is_none() || tab.view.layout.is_empty() || super::text_box::typing(s) {
             return None;
         }
         let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;

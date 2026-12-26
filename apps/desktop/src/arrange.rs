@@ -302,6 +302,9 @@ pub fn open(s: &mut App, page: usize) {
 
 fn open_now(s: &mut App, page: usize) {
     let Some(tab) = s.tab_mut() else { return };
+    if page >= tab.view.layout.len() {
+        return;
+    }
     let (b, zoom, fit, locked) = tab.view.back.take().unwrap_or((Arrange::default(), 0.0, Fit::Width, false));
     let r = tab.view.layout.page_rect(page);
     let anchor = [r.x0 - tab.view.scroll[0] + r.width() * 0.5, r.y0 - tab.view.scroll[1] + r.height() * 0.5];
@@ -319,6 +322,9 @@ pub fn step(s: &mut App, dx: isize, dy: isize) {
         return;
     }
     let (c, len) = (tab.view.current_page(viewport), tab.view.layout.len());
+    if len == 0 {
+        return;
+    }
     let by = if a.r2l { -dx } else { dx } + dy * a.per_row as isize;
     let to = (c as isize + by).clamp(0, len as isize - 1) as usize;
     s.go_to_page(to, None);

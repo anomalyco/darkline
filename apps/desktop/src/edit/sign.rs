@@ -837,6 +837,9 @@ pub fn place_middle(s: &mut App) {
     }
     let Some(tab) = s.tab() else { return };
     let v = &tab.view;
+    if tab.doc.is_none() || v.layout.is_empty() {
+        return;
+    }
     let (page, p) = v.layout.to_page(reader_core::Point::new(v.scroll[0] + s.viewport[0] / 2.0, v.scroll[1] + s.viewport[1] / 2.0));
     place(s, page, [p.x as f64, p.y as f64]);
 }

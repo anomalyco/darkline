@@ -443,6 +443,9 @@ fn group(members: Vec<Placed>, i: usize, doc: &Document, (px, py): (f32, f32), v
 /// here (`focused`: the pane that takes markup), and, while it's dragged, drawn where it would go.
 pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, focused: bool) -> Vec<El> {
     let mut out = Vec::new();
+    if i >= v.layout.len() {
+        return out;
+    }
     let z = v.layout.zoom;
     let markers = on_page(s, doc, i, z);
     if markers.is_empty() {

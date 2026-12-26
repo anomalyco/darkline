@@ -131,7 +131,7 @@ pub fn plan_themed(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32;
 /// A page's preview: about 640 pixels long whatever the zoom, or in the grid one at the grid's
 /// own scale (a thumbnail, so hundreds of pages on screen stay small).
 pub fn preview_key(l: &Layout, id: u64, i: usize, layers: u64) -> TileKey {
-    let sz = l.sizes[i];
+    let sz = l.sizes.get(i).copied().unwrap_or_default();
     let s = if l.arrange.grid() { l.zoom * l.scale } else { preview_scale(sz.w, sz.h) };
     TileKey::preview(id, i, s).with_layers(layers)
 }
