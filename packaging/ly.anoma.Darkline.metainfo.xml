@@ -53,6 +53,15 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.6.1" date="2026-12-26">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.1</url>
+      <description>
+        <ul>
+          <li>Fixed overlapping text across the Properties dialog tabs on documents with long page ranges, font lists, or metadata.</li>
+          <li>Virtualized the Standards and Accessibility Findings and Repair lists so thousands of results scroll smoothly.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.0" date="2026-12-26">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.0</url>
       <description>
