@@ -218,7 +218,7 @@ fn synctex_gzip_trailer_long_lines_and_fifos() {
     }
 }
 
-// Security review of this change (Cobalt): an input tag given again was searched once per
+// Security review of this change: an input tag given again was searched once per
 // definition (forward search's hits multiplied); repeated `[`, pages and boxes each cost a record
 // however often written; leaves under thousands of open `[` and `]` under thousands of open `(`
 // scanned the whole stack each; and many boxes of one line were compared pairwise.
