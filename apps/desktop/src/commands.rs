@@ -861,6 +861,7 @@ fn table() -> Vec<Command> {
         plain("Tools", msg::SAVE_FAST_WEB_VIEW_COPY, |s, tx| crate::edit::document::open_reduce(s, 0, true, tx)).pinned("save-fast-web-view-copy", &crate::toolbox::FAST_WEB).keywords_(msg::KW_FAST_WEB),
         plain("Tools", msg::SHOW_COLOUR_SPACES, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Colour, tx)).pinned("show-colour-spaces", &crate::toolbox::COLOUR_SPACES),
         plain("Tools", msg::SHOW_ANNOTATION_COUNTS, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Annotations, tx)).pinned("show-annotation-counts", &crate::toolbox::ANNOTATION_COUNTS),
+        plain("Tools", msg::SHOW_HIDDEN_TEXT, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::HiddenText, tx)).pinned("show-hidden-text", &ic::OUTLINE_EYE_SLASH),
         separator("Edit").after_standard(),
         item("Edit", msg::FIND_MENU, same("mod+f"), open_search).after_standard().doc(),
         // Off macOS Ctrl+H is Reading mode's (below); Ctrl+Shift+F, free, instead.

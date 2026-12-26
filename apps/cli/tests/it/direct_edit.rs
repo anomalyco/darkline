@@ -583,7 +583,7 @@ fn move_text_inside_a_tight_clip_is_refused() {
 fn commands_json_reports_the_command_count() {
     let doc = json(&["commands"]);
     let commands = doc["commands"].as_array().unwrap();
-    assert_eq!(commands.len(), 90, "commands --json reports {} commands", commands.len());
+    assert_eq!(commands.len(), 91, "commands --json reports {} commands", commands.len());
     for name in ["move-text", "edit-table"] {
         assert!(commands.iter().any(|c| c["name"] == name), "{name} missing from commands");
     }

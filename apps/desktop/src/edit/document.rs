@@ -63,6 +63,7 @@ pub enum PropsSection {
     Top,
     Colour,
     Annotations,
+    HiddenText,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +101,16 @@ impl Drop for Compressed {
 type StatsRx = Option<Receiver<(u64, Option<(usize, usize)>)>>;
 type SizeRx = Option<Receiver<(u64, Result<Option<reader_ops::inspect::SizeBreakdown>, String>)>>;
 type PropsRx = Option<Receiver<(u64, Option<reader_ops::inspect::ColorInventory>, Vec<reader_ops::inspect::AnnotTypeCount>)>>;
+type HiddenRx = Option<Receiver<(u64, Result<(Vec<HiddenRow>, usize), String>)>>;
+
+const MAX_HIDDEN_ROWS: usize = 200;
+
+#[derive(Clone, Debug)]
+struct HiddenRow {
+    page: usize,
+    reason: reader_core::HiddenBy,
+    text: String,
+}
 
 #[derive(Default)]
 pub struct State {
@@ -163,6 +174,14 @@ pub struct State {
     props_rx: PropsRx,
     color_inventory: Option<reader_ops::inspect::ColorInventory>,
     annotation_counts: Vec<reader_ops::inspect::AnnotTypeCount>,
+    /// Properties: hidden text (clipped, painted over, layer off, invisible), read on demand on a
+    /// worker so opening Properties does not re-interpret every page.
+    hidden_job: u64,
+    hidden_cancel: Option<reader_core::CancelToken>,
+    hidden_rx: HiddenRx,
+    hidden_state: Load,
+    hidden_rows: Vec<HiddenRow>,
+    hidden_total: usize,
     boxes_page: usize,
     boxes_edit: TextEdit,
     boxes_unit: usize,
@@ -425,6 +444,14 @@ fn close(s: &mut App) {
     st.props_rx = None;
     st.color_inventory = None;
     st.annotation_counts.clear();
+    st.hidden_job += 1;
+    if let Some(c) = st.hidden_cancel.take() {
+        c.cancel();
+    }
+    st.hidden_rx = None;
+    st.hidden_state = Load::Idle;
+    st.hidden_rows.clear();
+    st.hidden_total = 0;
     st.linearize = false;
     st.pw = TextEdit::new("");
     st.pw2 = TextEdit::new("");
@@ -709,6 +736,30 @@ pub fn poll(s: &mut App) -> bool {
         }
         if props_done {
             st.props_rx = None;
+        }
+        let mut hidden_done = false;
+        if let Some(rx) = &st.hidden_rx {
+            while let Ok((job, r)) = rx.try_recv() {
+                if job == st.hidden_job && st.open == Some(Which::Properties) {
+                    match r {
+                        Ok((rows, total)) => {
+                            st.hidden_rows = rows;
+                            st.hidden_total = total;
+                            st.hidden_state = Load::Ready;
+                        }
+                        Err(_) => {
+                            st.hidden_rows.clear();
+                            st.hidden_total = 0;
+                            st.hidden_state = Load::Failed;
+                        }
+                    }
+                    hidden_done = true;
+                    changed = true;
+                }
+            }
+        }
+        if hidden_done {
+            st.hidden_rx = None;
         }
         if let Some(hint) = &st.hint
             && Instant::now() >= hint.at + HINT_SHOWN
@@ -1472,6 +1523,10 @@ fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, section: Pr
             PropsSection::Top => {}
             PropsSection::Colour => tx.scroll_key_to("props-colour", 0.0),
             PropsSection::Annotations => tx.scroll_key_to("props-annots", 0.0),
+            PropsSection::HiddenText => {
+                start_hidden_text(s);
+                tx.scroll_key_to("props-hidden", 0.0);
+            }
         }
     }
 }
@@ -1592,6 +1647,54 @@ fn start_props_analysis(s: &mut App) {
         crate::boot::wake();
     })
     .expect("spawn properties analysis");
+}
+
+fn start_hidden_text(s: &mut App) {
+    let Some(doc) = s.tab().and_then(|t| t.doc.clone()) else { return };
+    let st = &mut s.edit.dc;
+    st.hidden_rows.clear();
+    st.hidden_total = 0;
+    st.hidden_state = Load::Loading;
+    st.hidden_job += 1;
+    let job = st.hidden_job;
+    let cancel = reader_core::CancelToken::new();
+    if let Some(old) = st.hidden_cancel.replace(cancel.clone()) {
+        old.cancel();
+    }
+    let (tx, rx) = channel();
+    st.hidden_rx = Some(rx);
+    crate::background::spawn("properties-hidden-text", move || {
+        reader_core::memtag::set(reader_core::memtag::Tag::Text);
+        let mut rows = Vec::new();
+        let mut total = 0usize;
+        let mut err = None;
+        for page in 0..doc.page_count() {
+            if cancel.is_cancelled() {
+                return;
+            }
+            match doc.hidden_text(page) {
+                Ok(groups) => {
+                    for (reason, tp) in groups {
+                        for l in &tp.lines {
+                            total += 1;
+                            if rows.len() < MAX_HIDDEN_ROWS {
+                                rows.push(HiddenRow { page, reason, text: tp.text_range(l.chars.clone()) });
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if !cancel.is_cancelled() {
+            let _ = tx.send((job, err.map_or(Ok((rows, total)), Err)));
+            crate::boot::wake();
+        }
+    })
+    .expect("spawn hidden text scan");
 }
 
 fn fields_dirty(st: &State) -> bool {
@@ -2416,6 +2519,92 @@ fn props_annots_section(st: &State, k: &Kit) -> El {
     section
 }
 
+const HIDDEN_PAGE_W: f32 = 44.0;
+const HIDDEN_REASON_W: f32 = 96.0;
+
+fn hidden_reason_label(reason: reader_core::HiddenBy) -> &'static str {
+    match reason {
+        reader_core::HiddenBy::Clip => t::props_hidden_clipped(),
+        reader_core::HiddenBy::Fill => t::props_hidden_painted_over(),
+        reader_core::HiddenBy::Layer => t::props_hidden_layer_off(),
+        reader_core::HiddenBy::RenderMode => t::props_hidden_invisible(),
+    }
+}
+
+fn props_hidden_section(st: &State, k: &Kit) -> El {
+    let c = &k.c;
+    let mut section = col().key("props-hidden").w_full().gap(6.0).pt(8.0);
+    let mut heading = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text(t::props_hidden_heading()).font(k.ty.small_medium).color(c.text_base).grow(1.0).min_w(0.0).truncate());
+    if matches!(st.hidden_state, Load::Idle | Load::Failed) {
+        heading = heading.child(
+            Button::new(t::props_hidden_check())
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(start_hidden_text)
+                .build(k)
+                .key("props-hidden-check"),
+        );
+    }
+    section = section.child(heading);
+    match st.hidden_state {
+        Load::Idle => {
+            section = section.child(text(t::props_hidden_about()).font(k.ty.small).color(c.text_muted).w_full().wrap_anywhere().key("props-hidden-about"));
+        }
+        Load::Loading => {
+            section = section.child(text(t::size_reading()).font(k.ty.small).color(c.text_muted).w_full().wrap_anywhere().key("props-hidden-loading"));
+        }
+        Load::Failed => {
+            section = section.child(text(t::props_hidden_failed()).font(k.ty.small).color(c.danger.fg).w_full().wrap_anywhere().key("props-hidden-failed"));
+        }
+        Load::Ready if st.hidden_rows.is_empty() => {
+            section = section.child(text(t::props_hidden_empty()).font(k.ty.small).color(c.text_muted).w_full().wrap_anywhere().key("props-hidden-empty"));
+        }
+        Load::Ready => {
+            if st.hidden_total > st.hidden_rows.len() {
+                section = section.child(
+                    text(t::props_hidden_more(st.hidden_rows.len() as u64, st.hidden_total as u64))
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .w_full()
+                        .wrap_anywhere()
+                        .key("props-hidden-more"),
+                );
+            }
+            let num = k.ty.small.features(crate::chrome::TNUM);
+            let mut table = col().w_full().gap(4.0).key("props-hidden-table");
+            table = table.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(text(t::props_hidden_col_page()).font(k.ty.small).color(c.text_muted).w(HIDDEN_PAGE_W).truncate())
+                    .child(text(t::props_hidden_col_reason()).font(k.ty.small).color(c.text_muted).w(HIDDEN_REASON_W).truncate())
+                    .child(text(t::props_hidden_col_text()).font(k.ty.small).color(c.text_muted).grow(1.0).min_w(0.0).truncate()),
+            );
+            for (i, r) in st.hidden_rows.iter().enumerate() {
+                let page = r.page;
+                let reason = hidden_reason_label(r.reason);
+                table = table.child(
+                    row()
+                        .key(format!("props-hidden-row-{i}"))
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .on_press(move |s: &mut App| s.go_to_page(page, None))
+                        .child(text((page + 1).to_string()).font(num).color(c.text_muted).w(HIDDEN_PAGE_W).truncate())
+                        .child(text(reason).font(k.ty.small).color(c.text_muted).w(HIDDEN_REASON_W).truncate().help_when_truncated(reason))
+                        .child(text(r.text.clone()).font(k.ty.small).color(c.text_base).grow(1.0).min_w(0.0).truncate().help_when_truncated(r.text.clone())),
+                );
+            }
+            section = section.child(table);
+        }
+    }
+    section
+}
+
 fn boxes_tab(s: &App, k: &Kit) -> El {
     let st = &s.edit.dc;
     let c = &k.c;
@@ -2538,7 +2727,7 @@ fn boxes_tab(s: &App, k: &Kit) -> El {
         );
     }
     body = body.child(sizes);
-    body.child(props_colour_section(st, k)).child(props_annots_section(st, k))
+    body.child(props_colour_section(st, k)).child(props_annots_section(st, k)).child(props_hidden_section(st, k))
 }
 
 fn properties_actions(s: &App, k: &Kit) -> El {
@@ -3219,6 +3408,14 @@ mod tests {
                 pages: (1..=60).step_by(2).collect(),
             },
         ];
+        st.hidden_state = Load::Ready;
+        st.hidden_rows = vec![
+            HiddenRow { page: 0, reason: reader_core::HiddenBy::Fill, text: "Confidential line painted over by an opaque rectangle".into() },
+            HiddenRow { page: 11, reason: reader_core::HiddenBy::Clip, text: "VeryLongUnbreakableClippedTokenOutsideThePageBox0123456789".into() },
+            HiddenRow { page: 42, reason: reader_core::HiddenBy::Layer, text: "Text inside a switched-off layer".into() },
+            HiddenRow { page: 99, reason: reader_core::HiddenBy::RenderMode, text: "Invisible OCR layer text".into() },
+        ];
+        st.hidden_total = 250;
         st.boxes_page = 0;
         st.boxes_edit = TextEdit::new("1");
         st.boxes_unit = 0;
@@ -3482,6 +3679,16 @@ mod tests {
                         violations.push(format!("{label}/annotations: props-annots-table not found after scroll"));
                     }
                     check_dialog(&rt, &label, "annotations", &mut violations);
+                    rt.update(|_, tx| tx.scroll_key_to("props-hidden", 8.0));
+                    settle(&mut rt);
+                    if let Some(pos) = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("props-hidden-table")) {
+                        if pos.visible[2] <= 0.5 || pos.visible[3] <= 0.5 {
+                            violations.push(format!("{label}/hidden: props-hidden-table not visible after scroll: rect={:?} visible={:?}", pos.rect, pos.visible));
+                        }
+                    } else {
+                        violations.push(format!("{label}/hidden: props-hidden-table not found after scroll"));
+                    }
+                    check_dialog(&rt, &label, "hidden", &mut violations);
                 }
                 _ => {}
             }
