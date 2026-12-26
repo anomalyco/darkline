@@ -116,7 +116,10 @@ fn choose(s: &mut App, tx: &mut Tx) {
         Kind::Excel => t::export_as_excel(),
     };
     let options = FileDialogOptions { title: title.into(), file_name: Some(format!("{stem}.{ext}")), directory, ..Default::default() }.filter(filter, &[ext]);
-    crate::files::ask_save(tx, options, |s: &mut App, target, _tx| start(s, target));
+    crate::files::ask_export(s, tx, options, |s, result| match result {
+        Ok(target) => start(s, target),
+        Err(e) => s.export.error = Some(e),
+    });
 }
 
 fn start(s: &mut App, path: crate::files::Target) {

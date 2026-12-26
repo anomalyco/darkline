@@ -402,18 +402,15 @@ pub fn export_csv_dialog(s: &mut App, tx: &mut Tx) {
         ..Default::default()
     }
     .filter("CSV", &["csv"]);
-    crate::files::ask_save(tx, options, move |_s: &mut App, target, _tx| {
-        let name = crate::files::file_name(&target);
-        crate::files::write_target(&target, csv, move |s: &mut App, result| match result {
-            Ok(()) => {
-                s.edit.ml.error = None;
-                s.edit.ml.hint = Some((t::measure_export_saved(&name), Instant::now()));
-            }
-            Err(_) => {
-                s.edit.ml.error = Some(t::measure_export_failed().to_string());
-                s.edit.ml.hint = None;
-            }
-        });
+    crate::files::export_bytes(s, tx, options, csv, t::measure_export_failed().to_string(), |s, result| match result {
+        Ok(name) => {
+            s.edit.ml.error = None;
+            s.edit.ml.hint = Some((t::measure_export_saved(&name), Instant::now()));
+        }
+        Err(e) => {
+            s.edit.ml.error = Some(e);
+            s.edit.ml.hint = None;
+        }
     });
 }
 
@@ -445,18 +442,15 @@ pub fn export_summary_dialog(s: &mut App, tx: &mut Tx) {
         ..Default::default()
     }
     .filter("PDF", &["pdf"]);
-    crate::files::ask_save(tx, options, move |_s: &mut App, target, _tx| {
-        let name = crate::files::file_name(&target);
-        crate::files::write_target(&target, bytes, move |s: &mut App, result| match result {
-            Ok(()) => {
-                s.edit.ml.error = None;
-                s.edit.ml.hint = Some((t::markups_summary_saved(&name), Instant::now()));
-            }
-            Err(_) => {
-                s.edit.ml.error = Some(t::markups_summary_failed().to_string());
-                s.edit.ml.hint = None;
-            }
-        });
+    crate::files::export_bytes(s, tx, options, bytes, t::markups_summary_failed().to_string(), |s, result| match result {
+        Ok(name) => {
+            s.edit.ml.error = None;
+            s.edit.ml.hint = Some((t::markups_summary_saved(&name), Instant::now()));
+        }
+        Err(e) => {
+            s.edit.ml.error = Some(e);
+            s.edit.ml.hint = None;
+        }
     });
 }
 

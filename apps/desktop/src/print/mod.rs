@@ -855,7 +855,7 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
     let ev = events(s, 0);
     tx.save_file(options, move |s: &mut App, result, _tx| {
         let Ok(Some(out)) = result else { return };
-        if same_file(&out, &path) {
+        if crate::files::same_file(&out, &path) {
             fail(s, Failure::new(t::print_cant_save(&title), "", &path).about(t::print_same_file()));
             return;
         }
@@ -885,13 +885,6 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
             }
         });
     });
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
 }
 
 #[cfg(test)]

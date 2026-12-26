@@ -7,7 +7,44 @@
 //! goes back through the browser's save picker, or as a download (`memory`). The rest of the app
 //! goes through these and doesn't know which.
 
+use crate::app::App;
+use rune::{FileDialogOptions, Tx};
 use std::path::Path;
+
+/// A save dialog can return the open document itself, including through a link or `..`.
+#[cfg(any(feature = "fs", feature = "printing"))]
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Export a document or an image from it without replacing the document itself.
+pub fn ask_export(s: &App, tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Result<Target, String>) + 'static) {
+    let Some(tab) = s.tab() else { return };
+    let id = tab.id;
+    ask_save(tx, options, move |s, target, _| {
+        let Some(tab) = s.tab() else { return };
+        if tab.id != id {
+            return;
+        }
+        #[cfg(feature = "fs")]
+        if same_file(&target, &tab.path) {
+            return then(s, Err(reader_i18n::t::print_same_file().into()));
+        }
+        then(s, Ok(target));
+    });
+}
+
+/// Save an already rendered export and report its file name or the error to display.
+pub fn export_bytes(s: &App, tx: &mut Tx, options: FileDialogOptions, bytes: Vec<u8>, failed: String, done: impl FnOnce(&mut App, Result<String, String>) + 'static) {
+    ask_export(s, tx, options, move |s, result| {
+        let target = match result {
+            Ok(target) => target,
+            Err(e) => return done(s, Err(e)),
+        };
+        let name = file_name(&target);
+        write_target(&target, bytes, move |s, result| done(s, result.map(|()| name).map_err(|_| failed)));
+    });
+}
 
 /// Number of leading bytes inspected for the `%PDF-` header (per ISO 32000-1, the header may
 /// appear anywhere within the first 1024 bytes of a PDF file).

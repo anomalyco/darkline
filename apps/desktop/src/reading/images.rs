@@ -435,7 +435,16 @@ pub fn save(s: &mut App, tx: &mut Tx) {
     let stem = s.tab().and_then(|t| t.path.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let options = save_dialog_options(&stem, n, ext);
     let back = channel_of(&mut s.viewer);
-    crate::files::ask_save(tx, options, move |_: &mut App, target, _tx| {
+    crate::files::ask_export(s, tx, options, move |s, result| {
+        let target = match result {
+            Ok(target) => target,
+            Err(e) => {
+                if let Some(o) = s.viewer.open.as_mut() {
+                    say(o, e);
+                }
+                return;
+            }
+        };
         tracing::debug!("image: save to {}", crate::files::name(&target));
         let _ = crate::background::spawn("save-image", move || {
             let bytes = save_image_bytes(&doc, fig.page, fig.rect, single);
@@ -548,7 +557,15 @@ pub fn save_page_image(s: &mut App, hit: &PageImageHit, tx: &mut Tx) {
     let rect = Rect::new(hit.visible_bbox[0], hit.visible_bbox[1], hit.visible_bbox[2], hit.visible_bbox[3]);
     #[cfg(not(target_arch = "wasm32"))]
     let back = channel_of(&mut s.viewer);
-    crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
+    crate::files::ask_export(s, tx, options, move |s, result| {
+        let target = match result {
+            Ok(target) => target,
+            Err(e) => {
+                s.viewer.page_said = None;
+                s.viewer.page_error = Some(e);
+                return;
+            }
+        };
         tracing::debug!("page image: save to {}", crate::files::name(&target));
         #[cfg(target_arch = "wasm32")]
         {
@@ -561,7 +578,6 @@ pub fn save_page_image(s: &mut App, hit: &PageImageHit, tx: &mut Tx) {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = s;
             let _ = crate::background::spawn("save-image", move || {
                 let bytes = save_image_bytes(&doc, page, rect, single);
                 let ok = bytes.is_some_and(|b| crate::files::write(&target, &b).map_err(|e| tracing::warn!("image: can't save {}: {e}", crate::files::name(&target))).is_ok());
