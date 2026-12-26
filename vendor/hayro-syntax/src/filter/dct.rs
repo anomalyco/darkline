@@ -75,8 +75,25 @@ pub(crate) fn decode(
             .checked_mul(height.div_ceil(denom))?
             .checked_mul(channels)
     };
+    // When the caller asks for a smaller target size (and samples aren't palette indices),
+    // pick the coarsest 1/2, 1/4 or 1/8 IDCT that stays at or above the target on both axes,
+    // avoiding wasted IDCT, colour conversion and resampling work without losing detail.
+    let min_denom = if !image_params.is_indexed
+        && let Some((tw, th)) = image_params.target_dimension
+        && tw > 0
+        && th > 0
+    {
+        let (tw, th) = (tw as usize, th as usize);
+        [8, 4, 2, 1]
+            .into_iter()
+            .find(|&d| width.div_ceil(d) >= tw && height.div_ceil(d) >= th)
+            .unwrap_or(1)
+    } else {
+        1
+    };
     let denom = [1, 2, 4, 8].into_iter().find(|&denom| {
-        len(denom).is_some_and(|len| len <= max)
+        denom >= min_denom
+            && len(denom).is_some_and(|len| len <= max)
             && decoder
                 .scaled_coefficients_len(denom)
                 .is_some_and(|kept| kept <= max.saturating_mul(2))
@@ -88,7 +105,7 @@ pub(crate) fn decode(
 
     if out_colorspace == ColorSpace::YCCK {
         // See <https://github.com/mozilla/pdf.js/blob/69595a29192b7704733404a42a2ebb537601117b/src/core/jpg.js#L1331>
-        for c in decoded.chunks_mut(4) {
+        for c in decoded.chunks_exact_mut(4) {
             let y = c[0] as f32;
             let cb = c[1] as f32;
             let cr = c[2] as f32;

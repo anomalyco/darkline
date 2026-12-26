@@ -96,7 +96,9 @@ impl Pixmap {
     ///
     /// All pixels are initialized to transparent black.
     pub fn new(width: u16, height: u16) -> Self {
-        let buf = vec![PremulRgba8::from_u32(0); width as usize * height as usize];
+        // `zeroed_vec` routes through `alloc_zeroed` (calloc) so large targets stay
+        // backed by OS zero pages until rasterizer workers write them in parallel.
+        let buf = bytemuck::zeroed_vec(width as usize * height as usize);
         Self {
             width,
             height,

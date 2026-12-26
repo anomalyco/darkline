@@ -14,8 +14,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use vello_cpu::color::AlphaColor;
-use vello_cpu::peniko::ImageAlphaType;
-use vello_cpu::{Pixmap, PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
+use vello_cpu::{PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit};
 
 type Cache<'a> = RenderCache<'a>;
 
@@ -165,6 +164,7 @@ pub fn trim_thread_caches() {
                 s.cached.with_dependent(|_, cache| {
                     cache.pages.borrow_mut().clear();
                     cache.interpreter_cache.clear_fonts();
+                    *cache.decoded_images.borrow_mut() = Default::default();
                 });
             }
         }
@@ -598,13 +598,21 @@ fn finish(mut ctx: RenderContext, w: u16, h: u16, background: [u8; 4], dest: Des
             return data;
         }
     }
-    let mut pixmap = {
+    // `vec![0u8; n]` uses `alloc_zeroed` (calloc), so large pages (such as
+    // high-resolution zooms) stay backed by OS zero pages until rasterizer
+    // workers write them in parallel instead of faulting the whole buffer on
+    // the calling thread first.
+    let len = usize::from(w)
+        .checked_mul(usize::from(h))
+        .and_then(|n| n.checked_mul(4))
+        .expect("pixmap byte size overflow");
+    let mut data = {
         let _tag = crate::memtag::scope(crate::memtag::Tag::Pixels);
-        Pixmap::new(w, h)
+        vec![0u8; len]
     };
-    ctx.render_with(&mut pixmap, &mut Resources::default(), settings);
-    // The pixmap's own buffer, not a copy of it.
-    let mut data = pixmap.take_rgba8(ImageAlphaType::AlphaPremultiplied);
+    if let Some(target) = PixmapMut::new(w, h, &mut data) {
+        ctx.render_with(target, &mut Resources::default(), settings);
+    }
     // Over an opaque background premultiplied equals straight alpha; otherwise unpremultiply.
     if a < 255 {
         for px in data.as_chunks_mut::<4>().0 {
@@ -778,11 +786,14 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     if normal {
         let mode = if req.threads > 0 { SequentialMode::Skip } else { SequentialMode::Auto };
         let mut tracked = Tracked::new(&mut ctx);
+        let color_workers = if cfg!(feature = "threads") { usize::from(req.threads.max(1)) } else { 1 };
         let finished = guarded(b, || {
-            with_cache(b, |pdf, cache| {
-                let Some(page) = page(pdf, cache, req.page) else { return };
-                let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale_f64());
-                render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), mode);
+            hayro_interpret::color::with_color_workers(color_workers, || {
+                with_cache(b, |pdf, cache| {
+                    let Some(page) = page(pdf, cache, req.page) else { return };
+                    let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale_f64());
+                    render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), mode);
+                })
             })
         });
         if !finished {

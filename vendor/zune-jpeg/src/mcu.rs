@@ -613,7 +613,21 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
                             let idct_pos = channel.get_mut(idct_position..).unwrap();
 
                             if !shift.is_full() {
-                                crate::scaled::idct_scaled(tmp, shift.size(), idct_pos, stride);
+                                if len <= 1 {
+                                    crate::scaled::idct_scaled_dc(
+                                        tmp[0],
+                                        shift.size(),
+                                        idct_pos,
+                                        stride
+                                    );
+                                } else {
+                                    crate::scaled::idct_scaled(
+                                        tmp,
+                                        shift.size(),
+                                        idct_pos,
+                                        stride
+                                    );
+                                }
                             } else if len <= 1 {
                                 (self.idct_1x1_func)(tmp, idct_pos, component.width_stride);
                             } else if len <= 10 {

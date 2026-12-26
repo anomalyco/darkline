@@ -60,6 +60,7 @@ pub(crate) struct GlobalState {
     forms: RefCell<form::Cache>,
     outline_cache: Rc<RefCell<OutlineCache>>,
     glyph_cache: Rc<RefCell<GlyphCache>>,
+    decoded_images: Rc<RefCell<image::DecodedImages>>,
     hinting_cache: HintingCache,
     scaler: Scaler,
     force_image_interpolation: bool,
@@ -199,6 +200,7 @@ impl GlobalState {
             forms: RefCell::default(),
             outline_cache: cache.outline_cache.clone(),
             glyph_cache: cache.glyph_cache.clone(),
+            decoded_images: cache.decoded_images.clone(),
             hinting_cache: cache.hinting_cache.clone(),
             scaler: Scaler::new(image::RESAMPLING_FUNCTION),
             force_image_interpolation: settings.force_image_interpolation,
@@ -233,8 +235,6 @@ pub(crate) struct Renderer<'a> {
     /// Knockout shapes being drawn (`Device::push_knockout_shape`): everything opaque, in the
     /// layer that clears the group under it.
     shape: usize,
-    /// Raster images drawn more than once, decoded for a target size (`image::DecodedImages`).
-    decoded_images: image::DecodedImages,
     /// The groups open when the glyph run being drawn began (`None` outside one).
     run_groups: Option<usize>,
     batch: Option<Box<RefCell<batch::Batch>>>,
@@ -274,7 +274,6 @@ impl<'r> Renderer<'r> {
             in_type3_glyph: false,
             groups: Vec::new(),
             shape: 0,
-            decoded_images: Default::default(),
             run_groups: None,
             batch: None,
             runs: false,
@@ -646,6 +645,8 @@ pub struct RenderCache<'a> {
     pub(crate) interpreter_cache: InterpreterCache<'a>,
     pub(crate) outline_cache: Rc<RefCell<OutlineCache>>,
     pub(crate) glyph_cache: Rc<RefCell<GlyphCache>>,
+    /// Raster images drawn more than once across renders of this document (`image::DecodedImages`).
+    pub(crate) decoded_images: Rc<RefCell<image::DecodedImages>>,
     pub(crate) hinting_cache: HintingCache,
     /// Glyphs' inked areas by their outline's key (`hayro::text`, styled): drawing the outline of
     /// each letter on each page to measure it was a quarter to a half of reading pages for an export.
@@ -661,6 +662,7 @@ impl<'a> RenderCache<'a> {
             interpreter_cache: InterpreterCache::new(),
             outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
             glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
+            decoded_images: Rc::new(RefCell::new(image::DecodedImages::default())),
             hinting_cache: HintingCache::new(),
             glyph_areas: RefCell::default(),
             pages: RefCell::default(),

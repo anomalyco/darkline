@@ -29,7 +29,7 @@ impl Renderer<'_> {
         AlphaColor::from_rgba8(r, g, b, a)
     }
 
-    fn shading_workers(&self) -> usize {
+    pub(super) fn shading_workers(&self) -> usize {
         #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
         {
             let workers = usize::from(self.ctx.render_settings().num_threads.max(1));

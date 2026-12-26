@@ -46,7 +46,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  };
  use hayro_cmap::{BfString, CMap, CharacterCollection, CidFamily, WritingMode};
  use hayro_syntax::object;
-@@ -14,9 +15,12 @@
+@@ -14,9 +15,60 @@
  use hayro_syntax::object::Stream;
  use hayro_syntax::object::dict::keys::*;
  use hayro_syntax::object::{Array, Object};
@@ -56,11 +56,59 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +use std::cell::OnceCell;
 +use std::collections::BTreeMap;
  use std::ops::Deref;
-+use std::sync::Arc;
++use std::sync::{Arc, Mutex};
++
++/// Predefined collection UCS2 CMap parsed lazily on first lookup and shared
++/// across fonts in the process. Embedded CID fonts never consult it during
++/// rendering (only during text extraction), so deferring avoids parsing a
++/// ~20,000-entry CMap on every CJK page render.
++struct LazyUcs2 {
++    name: hayro_cmap::CMapName<'static>,
++    resolver: CMapResolverFn,
++    parsed: OnceCell<Option<Arc<CMap>>>,
++}
++
++impl std::fmt::Debug for LazyUcs2 {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("LazyUcs2").field("name", &self.name).finish()
++    }
++}
++
++impl LazyUcs2 {
++    fn get(&self) -> Option<&CMap> {
++        static CACHE: Mutex<Vec<(usize, usize, Arc<CMap>)>> = Mutex::new(Vec::new());
++        self.parsed
++            .get_or_init(|| {
++                let data = (self.resolver)(self.name)?;
++                let key = (data.as_ptr() as usize, data.len());
++                if let Some((_, _, cached)) = CACHE
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner())
++                    .iter()
++                    .find(|(p, l, _)| (*p, *l) == key)
++                {
++                    return Some(cached.clone());
++                }
++                let resolver = self.resolver.clone();
++                let cmap = Arc::new(CMap::parse(data, move |n| (resolver)(n))?);
++                let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
++                if let Some((_, _, cached)) = cache.iter().find(|(p, l, _)| (*p, *l) == key) {
++                    return Some(cached.clone());
++                }
++                // Only four predefined UCS2 CMaps exist (Japan1, GB1, CNS1, Korea1);
++                // cap entries in case a caller supplies synthetic static slices.
++                if cache.len() < 16 {
++                    cache.push((key.0, key.1, cmap.clone()));
++                }
++                Some(cmap)
++            })
++            .as_deref()
++    }
++}
  
  #[derive(Debug)]
  pub(crate) struct Type0Font {
-@@ -24,10 +28,10 @@
+@@ -24,10 +76,11 @@
      horizontal: bool,
      dw: f32,
      dw2: (f32, f32),
@@ -69,11 +117,12 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      encoding: CMap,
      to_unicode: Option<CMap>,
 -    widths2: FxHashMap<u32, [f32; 3]>,
++    lazy_ucs2: Option<LazyUcs2>,
 +    widths2: CidValues<[f32; 3]>,
      cid_to_gid_map: CidToGIdMap,
      /// PostScript name from the PDF.
      postscript_name: Option<String>,
-@@ -38,6 +42,19 @@
+@@ -38,6 +91,19 @@
      /// Whether the `to_unicode` map is a UCS2 `CMap` (CID-indexed) rather than
      /// a `ToUnicode` `CMap` (code-indexed).
      to_unicode_is_cid_indexed: bool,
@@ -93,7 +142,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  }
  
  impl Type0Font {
-@@ -46,6 +63,9 @@
+@@ -46,6 +112,9 @@
          let cmap = read_encoding(&dict.get::<Object<'_>>(ENCODING)?, cmap_resolver)?;
  
          let horizontal = cmap.metadata().writing_mode != Some(WritingMode::Vertical);
@@ -103,7 +152,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  
          let descendant_font = dict
              .get::<Array<'_>>(DESCENDANT_FONTS)?
-@@ -61,25 +81,42 @@
+@@ -61,25 +130,42 @@
              .clone()
              .filter(|cc| cc.family != CidFamily::AdobeIdentity)
              .or_else(|| read_cid_system_info(&descendant_font));
@@ -111,7 +160,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +            .as_ref()
 +            .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
 +
-+        let mut to_unicode = read_to_unicode(dict, cmap_resolver);
++        let to_unicode = read_to_unicode(dict, cmap_resolver);
  
 -        let (program, fallback, _is_standard_fallback) =
 +        let (program, fallback, is_standard_fallback) =
@@ -158,7 +207,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          let default_width = descendant_font.get::<f32>(DW).unwrap_or(1000.0);
          let dw2 = descendant_font
              .get::<[f32; 2]>(DW2)
-@@ -94,14 +131,46 @@
+@@ -94,24 +180,59 @@
              .get::<Array<'_>>(W2)
              .and_then(|a| read_widths2(&a))
              .unwrap_or_default();
@@ -204,11 +253,39 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +        // Patched: for an embedded font too, whose text is otherwise lost (an Adobe-Japan1
 +        // TrueType subset without a `cmap` table, Identity-V: pdf.js's vertical.pdf); a
 +        // substitute's glyphs are still the only ones found through it (`map_code`).
-+        if to_unicode.is_none()
++        let lazy_ucs2 = if to_unicode.is_none()
              && let Some(cc) = character_collection.as_ref()
              && let Some(ucs2_name) = cc.family.ucs2_cmap()
-             && let Some(data) = (cmap_resolver)(ucs2_name)
-@@ -136,10 +205,23 @@
+-            && let Some(data) = (cmap_resolver)(ucs2_name)
++            && (cmap_resolver)(ucs2_name).is_some()
+         {
+-            let resolver = cmap_resolver.clone();
+-            if let Some(ucs2_cmap) = CMap::parse(data, move |n| (resolver)(n)) {
+-                to_unicode = Some(ucs2_cmap);
+-                to_unicode_is_cid_indexed = true;
+-            }
+-        }
++            to_unicode_is_cid_indexed = true;
++            Some(LazyUcs2 {
++                name: ucs2_name,
++                resolver: cmap_resolver.clone(),
++                parsed: OnceCell::new(),
++            })
++        } else {
++            None
++        };
+ 
+         let postscript_name = dict
+             .get::<Name<'_>>(BASE_FONT)
+@@ -126,6 +247,7 @@
+             horizontal,
+             encoding: cmap,
+             to_unicode,
++            lazy_ucs2,
+             program,
+             dw: default_width,
+             dw2,
+@@ -136,10 +258,23 @@
              font_flags,
              fallback,
              to_unicode_is_cid_indexed,
@@ -232,7 +309,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          let Some(cid) = self.code_to_cid(code) else {
              return GlyphId::NOTDEF;
          };
-@@ -159,6 +241,26 @@
+@@ -159,6 +294,26 @@
              return glyph;
          }
  
@@ -259,9 +336,20 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          // At this point, not much we can do anymore. Just hope that the
          // selected font has the right glyph order, and map via that.
  
-@@ -190,30 +292,126 @@
+@@ -187,33 +342,136 @@
+     /// Map a character code (or CID) to a glyph ID
+     /// by first getting its Unicode and then looking up the codepoint in the
+     /// font's cmap.
++    fn to_unicode_map(&self) -> Option<&CMap> {
++        if let Some(map) = self.to_unicode.as_ref() {
++            return Some(map);
++        }
++        self.lazy_ucs2.as_ref().and_then(LazyUcs2::get)
++    }
++
      fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {
-         let to_unicode = self.to_unicode.as_ref()?;
+-        let to_unicode = self.to_unicode.as_ref()?;
++        let to_unicode = self.to_unicode_map()?;
  
 -        let character = to_unicode
 -            .lookup_bf_string(key)
@@ -407,7 +495,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      fn code_to_cid(&self, code: u32) -> Option<u32> {
-@@ -230,18 +428,18 @@
+@@ -230,18 +488,18 @@
          self.program.clone()
      }
  
@@ -430,7 +518,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn font_data(&self) -> Option<crate::FontData> {
-@@ -294,15 +492,15 @@
+@@ -294,15 +552,15 @@
          let cid = self.code_to_cid(code).unwrap_or(0);
          if self.horizontal {
              Vec2::new(self.horizontal_width(cid) as f64, 0.0)
@@ -449,7 +537,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn is_horizontal(&self) -> bool {
-@@ -321,6 +519,13 @@
+@@ -321,6 +579,13 @@
              }
          }
  
@@ -463,7 +551,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          (0, 1)
      }
  
-@@ -329,15 +534,45 @@
+@@ -329,15 +594,45 @@
  
          if self.is_horizontal() {
              Vec2::default()
@@ -507,12 +595,12 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +            return Some(BfString::Char(c));
 +        }
 +        if self.to_unicode_is_cid_indexed
-+            && let Some(to_unicode) = &self.to_unicode
++            && let Some(to_unicode) = self.to_unicode_map()
 +        {
              let key = if self.to_unicode_is_cid_indexed {
                  self.code_to_cid(code).unwrap_or(0)
              } else {
-@@ -411,6 +646,246 @@
+@@ -411,6 +706,246 @@
      }
  }
  
@@ -759,7 +847,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  fn load_program(descriptor: &Dict<'_>, loader: &FontLoader<'_>) -> Option<FontProgram> {
      // PDF has a distinction between CIDFontType0 and CIDFontType 2, with
      // specific requirements what font type can appear where. However, some
-@@ -425,52 +900,170 @@
+@@ -425,52 +960,170 @@
      loader.programs.load(&stream)
  }
  
@@ -948,7 +1036,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  }
  
  fn read_cid_system_info(descendant_font: &Dict<'_>) -> Option<CharacterCollection> {
-@@ -506,3 +1099,84 @@
+@@ -506,3 +1159,84 @@
          _ => None,
      }
  }
