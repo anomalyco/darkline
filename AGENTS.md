@@ -43,6 +43,7 @@
 - Warm builds: keep one long-lived `CARGO_TARGET_DIR` per agent and machine (`~/.cache/darkline-target/<agent>`) rather than a fresh `target/` per worktree,
   and set `RUSTC_WRAPPER=sccache` (installed on every machine) so each crate compiles once per machine.
 - Rust builds and tests: `linux`, `mac-mini`, or `macbook-m4` through `scripts/m4-run.sh` (it yields to timing runs).
+- Release dispatches ship `dev`-channel builds; the public site and installers serve `stable`, which a person releases by hand (`.github/workflows/release.yml`'s header says how).
 
 ## Naming
 
