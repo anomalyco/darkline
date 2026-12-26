@@ -1,6 +1,9 @@
 //! Native desktop OCR parity (#692, #683, #760): randomized sequences of toggling `auto-ocr`,
 //! switching tabs and pages, starting and cancelling `recognize_all`, running `recognize_page`,
 //! and running `save_searchable_to` (the headless entry point behind `Save searchable PDF…`).
+//! On Linux, `Desktop::start` installs empty placeholder models so trials never hit the network;
+//! `SaveSearchable` therefore seeds synthetic OCR words on the pages and verifies the embedding
+//! and reopen-search path (live end-to-end recognition runs against Apple Vision on macOS).
 //!
 //! Invariants checked after every step:
 //! - While `auto-ocr` is off, `ocr.auto_enqueued()` never grows and `ocr.auto_busy()` is false.
@@ -75,6 +78,7 @@ pub(super) enum Action {
     SetAuto { on: bool },
     SwitchTab { tab: usize },
     GoToPage { page: usize },
+    RecognizePage,
     RecognizeAll,
     CancelBatch,
     SaveSearchable,
@@ -181,6 +185,11 @@ impl Host for OcrParity {
                         if let Some(doc) = rt.state.tab().and_then(|t| t.doc.clone()) {
                             ocr::visible(&mut rt.state, &doc, page.min(PAGES - 1)..(page.min(PAGES - 1) + 1));
                         }
+                    }
+                    Action::RecognizePage => {
+                        ocr::recognize_page(&mut rt.state);
+                        rt.invalidate();
+                        rt.frame(FRAME);
                     }
                     Action::RecognizeAll => {
                         ocr::recognize_all(&mut rt.state);
@@ -291,6 +300,7 @@ impl Test for OcrParity {
             Choice::exact(Action::GoToPage { page: 0 }),
             Choice::exact(Action::GoToPage { page: 1 }),
             Choice::exact(Action::GoToPage { page: 2 }),
+            Choice::exact(Action::RecognizePage),
             Choice::exact(Action::RecognizeAll),
             Choice::exact(Action::CancelBatch),
             Choice::exact(Action::SaveSearchable),

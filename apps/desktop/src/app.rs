@@ -930,6 +930,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if s.snapshot_blocks() && s.ocr.busy() {
         let t0 = Instant::now();
         while s.ocr.busy() && t0.elapsed() < Duration::from_secs(30) {
+            let recognised = crate::ocr::finished(s);
+            if !recognised.is_empty() {
+                changed = true;
+                s.on_recognised(&recognised);
+            }
+            if !s.ocr.busy() {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(5));

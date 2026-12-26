@@ -725,13 +725,12 @@ fn table() -> Vec<Command> {
         item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).doc(),
         plain("File", msg::SAVE_AS_PDFA, crate::edit::pdfa::open).id_("save-as-pdfa").keywords_(msg::KW_PDFA).when(has_document).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
-        // Text recognition across the whole document, and saving a copy with its invisible text
-        // layer embedded (both desktop and browser).
+        // Text recognition: the page in view whole when it draws an image (desktop), every
+        // scanned page in the document, and saving a copy with the invisible text layer embedded
+        // (both desktop and browser).
+        plain("File", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).when(crate::ocr::can_recognize_page).doc().needs(Needs::NativeOcr),
         plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).when(has_document).doc().needs(Needs::Ocr),
         plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).when(has_document).doc().needs(Needs::Ocr),
-        // A desktop's recognition reads scans; this reads the page in view whole when it draws an
-        // image, whatever text it has (a screenshot, a text layer that reads as nonsense).
-        plain("File", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).when(crate::ocr::can_recognize_page).doc().needs(Needs::NativeOcr),
         separator("File"),
         plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE),
         plain("File", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).tool("encrypt", &ic::LOCK),

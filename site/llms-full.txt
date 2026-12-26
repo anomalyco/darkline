@@ -122,6 +122,7 @@ brew install darkline-cli
 - **Linux**: local open-source Apache-2.0 PP-OCR models via `rten` (~31 MB, downloaded once from `anoma.ly/release/darkline/files/` the first time a scanned page is viewed, SHA-256 verified; models a package includes are used as they are).
 - **Android**: local PP-OCR models downloaded once on first camera scan, SHA-256 verified.
 - **Browser (WebAssembly)**: standalone on-demand `ocr-wasm` worker compiled with `opt-level = 3` for WASM SIMD128; never bundled into initial page load; loads only when a scanned page is viewed (a PDF with its own text fetches nothing), and its model download can be cancelled; verifies model SHA-256 hashes; runs in two cancellable stages (detection then recognition) inside the tab.
+- **Desktop and browser controls**: File > Recognise all pages and File > Save searchable PDF run batch recognition (with progress and cancel) and write a copy with an invisible text layer. Settings > Text recognition includes an Automatic text recognition switch (on by default, stored as `auto-ocr` in `settings.toml`) that stops background recognition while keeping manual recognition available.
 - Darkline never contacts Hugging Face or third-party model hosts.
 - Includes local scanner capture (`darkline scan` via Image Capture on macOS, SANE on Linux, or network scanners) with deskew, crop, auto-orientation, blank-page filtering, lossless JBIG2 for B&W / JPEG for colour, and OCR.
 

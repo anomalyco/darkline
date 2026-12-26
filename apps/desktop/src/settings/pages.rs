@@ -11,7 +11,7 @@ use rune_theme_opencode::icons as ic;
 
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
 pub(super) const APPEARANCE: Page = Page { id: "appearance", title: t::mobile_appearance, icon: &ic::APPEARANCE, shown: |_| true, view: appearance };
-pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(feature = "ocr-native"), view: text_recognition };
+pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(any(feature = "ocr-native", target_arch = "wasm32")), view: text_recognition };
 pub(super) const TROUBLESHOOTING: Page = Page { id: "troubleshooting", title: t::troubleshooting, icon: &ic::HELP, shown: |_| true, view: troubleshooting };
 pub(super) const ABOUT: Page = Page { id: "about", title: t::about_back, icon: &ic::INFO, shown: |_| true, view: about };
 
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn text_recognition_page_shows_auto_switch_and_platform_models() {
         let mut app = crate::app::init_headless();
-        assert_eq!((TEXT_RECOGNITION.shown)(&app), cfg!(feature = "ocr-native"));
+        assert_eq!((TEXT_RECOGNITION.shown)(&app), cfg!(any(feature = "ocr-native", target_arch = "wasm32")));
         crate::config::with_test("version = 1\n", || {
             assert!(crate::ocr::auto_enabled());
             crate::ocr::set_auto_enabled(&mut app, false);

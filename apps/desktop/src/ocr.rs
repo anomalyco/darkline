@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 
 type Key = (u64, usize);
@@ -34,8 +35,7 @@ static UNAVAILABLE_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Bumped when the recogniser's models change, so pages that found none try again.
 static ENGINE_GEN: AtomicU64 = AtomicU64::new(0);
 
-/// How long the searchable-PDF confirmation pill stays, unless the pointer rests on it.
-const DONE_LIFE: Duration = Duration::from_secs(4);
+use crate::ocr_types::DONE_LIFE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -166,11 +166,22 @@ pub struct Ocr {
     auto_enqueued: u64,
     batch: Option<Batch>,
     pending_save: Option<PendingSave>,
+    /// Additional searchable-PDF saves waiting behind an active save batch.
+    queued_saves: VecDeque<(PendingSave, usize)>,
+    /// Explicit `recognize_all` requests waiting behind an active save batch.
+    queued_recognize: VecDeque<(Document, usize)>,
+    /// Replaced documents (`carry`) whose `state` is kept until their pending save finishes.
+    retired_docs: HashSet<u64>,
     failed_save: Option<PendingSave>,
     failed_batch: Option<Document>,
-    saving: Option<Saving>,
-    error: Option<(WebOcrErrorKind, String, bool)>,
+    /// Accepted searchable-PDF writes in flight. Each owns its inputs and is never cancelled by an
+    /// edit, tab close, or a second save (only by explicit `cancel_batch` or `Drop`).
+    saving: Vec<Saving>,
+    /// `(doc_id, kind, detail, details_open)` so closing the tab clears its error pill.
+    error: Option<(u64, WebOcrErrorKind, String, bool)>,
     done: Option<DoneToast>,
+    /// Set when a batch stops so `finished` re-asks automatic OCR for the page in view.
+    resync_visible: bool,
 }
 
 impl Default for Ocr {
@@ -181,7 +192,7 @@ impl Default for Ocr {
 
 impl Drop for Ocr {
     fn drop(&mut self) {
-        if let Some(saving) = &self.saving {
+        for saving in &self.saving {
             saving.cancel.cancel();
         }
         let (lock, cv) = &*self.shared;
@@ -234,11 +245,15 @@ impl Ocr {
             auto_enqueued: 0,
             batch: None,
             pending_save: None,
+            queued_saves: VecDeque::new(),
+            queued_recognize: VecDeque::new(),
+            retired_docs: HashSet::new(),
             failed_save: None,
             failed_batch: None,
-            saving: None,
+            saving: Vec::new(),
             error: None,
             done: None,
+            resync_visible: false,
         }
     }
 
@@ -300,6 +315,17 @@ impl Ocr {
         }
     }
 
+    fn has_pending_save_for(&self, doc: u64) -> bool {
+        self.pending_save.as_ref().is_some_and(|s| s.doc.id() == doc) || self.queued_saves.iter().any(|(s, _)| s.doc.id() == doc)
+    }
+
+    fn prune_retired(&mut self, doc: u64) {
+        if self.retired_docs.contains(&doc) && !self.has_pending_save_for(doc) {
+            self.retired_docs.remove(&doc);
+            self.state.retain(|k, _| k.0 != doc);
+        }
+    }
+
     fn cancel_doc_work(&mut self, doc: u64) {
         {
             let mut sh = self.shared.0.lock().unwrap();
@@ -313,33 +339,62 @@ impl Ocr {
                 }
             }
         }
-        if self.batch.as_ref().is_some_and(|b| b.doc.id() == doc) {
+        let dropped_batch = self.batch.as_ref().is_some_and(|b| b.doc.id() == doc);
+        if dropped_batch {
             self.batch = None;
         }
         if self.pending_save.as_ref().is_some_and(|s| s.doc.id() == doc) {
             self.pending_save = None;
         }
+        self.queued_saves.retain(|(s, _)| s.doc.id() != doc);
+        self.queued_recognize.retain(|(d, _)| d.id() != doc);
+        self.retired_docs.remove(&doc);
         if self.failed_save.as_ref().is_some_and(|s| s.doc.id() == doc) {
             self.failed_save = None;
         }
         if self.failed_batch.as_ref().is_some_and(|d| d.id() == doc) {
             self.failed_batch = None;
         }
-        if self.saving.as_ref().is_some_and(|s| s.save.doc.id() == doc)
-            && let Some(saving) = self.saving.take()
-        {
-            saving.cancel.cancel();
+        if self.error.as_ref().is_some_and(|e| e.0 == doc) {
+            self.error = None;
+        }
+        // In-flight writes in `self.saving` own their inputs and are deliberately left to finish.
+        if dropped_batch {
+            self.start_next_queued();
         }
     }
 
     /// Document `old` gave way to `new` (an edit's preview): pages `(old, new)` keep what was
     /// recognised on them (`Document::set_ocr` moved the words); the rest are recognised again.
+    /// An accepted searchable-PDF save on `old` keeps running against its captured document and
+    /// snapshot, so `old`'s `state` entries are retained until that save completes.
     pub fn carry(&mut self, old: u64, new: u64, pages: &[(usize, usize)]) {
-        self.cancel_doc_work(old);
         let to: HashMap<usize, Vec<usize>> = pages.iter().fold(HashMap::new(), |mut m, &(a, b)| {
             m.entry(a).or_default().push(b);
             m
         });
+        let keep_old = self.has_pending_save_for(old);
+        if keep_old {
+            self.retired_docs.insert(old);
+            // Cancel only automatic work on `old`; its save batch keeps running.
+            let mut sh = self.shared.0.lock().unwrap();
+            sh.auto_wanted.retain(|k| k.0 != old);
+            sh.queue.retain(|q| q.doc.id() != old || q.manual);
+            for r in &sh.running {
+                if r.key.0 == old && !r.manual {
+                    r.cancel.cancel();
+                }
+            }
+            drop(sh);
+            let copied: Vec<(usize, State)> = self.state.iter().filter(|(k, st)| k.0 == old && matches!(st, State::Done(_) | State::Nothing)).map(|(k, &st)| (k.1, st)).collect();
+            for (p, st) in copied {
+                for &q in to.get(&p).into_iter().flatten() {
+                    self.state.insert((new, q), st);
+                }
+            }
+            return;
+        }
+        self.cancel_doc_work(old);
         let moved: Vec<(Key, State)> = self.state.extract_if(|k, _| k.0 == old).collect();
         for ((_, p), st) in moved {
             if matches!(st, State::Done(_) | State::Nothing) {
@@ -360,7 +415,7 @@ impl Ocr {
 
     /// Work queued, running, or writing a searchable PDF (headless snapshots wait for it).
     pub fn busy(&self) -> bool {
-        if self.saving.is_some() {
+        if !self.saving.is_empty() {
             return true;
         }
         let s = self.shared.0.lock().unwrap();
@@ -457,18 +512,52 @@ impl Ocr {
         self.batch = Some(Batch { doc, remaining, done: 0, total, saving, waiting_gen: None });
     }
 
-    fn begin_recognize(&mut self, doc: Document, centre: usize) {
-        // A save batch for this same document is already recognising every remaining page.
-        if self.batch.as_ref().is_some_and(|b| b.doc.id() == doc.id() && b.saving) {
+    fn start_next_queued(&mut self) {
+        if self.batch.is_some() {
             return;
         }
-        self.error = None;
-        self.failed_batch = None;
-        self.pending_save = None;
+        while let Some((save, centre)) = self.queued_saves.pop_front() {
+            let pages = self.pending_pages(&save.doc);
+            if pages.is_empty() {
+                let doc_id = save.doc.id();
+                self.start_save_write(save);
+                self.prune_retired(doc_id);
+                continue;
+            }
+            let doc = save.doc.clone();
+            self.pending_save = Some(save);
+            self.start_batch(doc, pages, true, centre);
+            wake();
+            return;
+        }
+        while let Some((doc, centre)) = self.queued_recognize.pop_front() {
+            let pages = self.pending_pages(&doc);
+            if pages.is_empty() {
+                continue;
+            }
+            self.start_batch(doc, pages, false, centre);
+            wake();
+            return;
+        }
+    }
+
+    fn begin_recognize(&mut self, doc: Document, centre: usize) {
         let pages = self.pending_pages(&doc);
         if pages.is_empty() {
             return;
         }
+        // Never drop an accepted searchable-PDF save batch: if it is for this document it already
+        // recognises every remaining page; if for another, queue this request behind it.
+        if let Some(batch) = &self.batch
+            && batch.saving
+        {
+            if batch.doc.id() != doc.id() && !self.queued_recognize.iter().any(|(d, _)| d.id() == doc.id()) {
+                self.queued_recognize.push_back((doc, centre));
+            }
+            return;
+        }
+        self.error = None;
+        self.failed_batch = None;
         self.start_batch(doc, pages, false, centre);
         wake();
     }
@@ -478,16 +567,16 @@ impl Ocr {
         self.failed_save = None;
         self.failed_batch = None;
         self.done = None;
-        if let Some(saving) = self.saving.take() {
-            saving.cancel.cancel();
-        }
         let pages = self.pending_pages(&doc);
         let save = PendingSave { doc: doc.clone(), snapshot, source, target };
         if pages.is_empty() {
-            self.stop_batch_jobs();
-            self.batch = None;
-            self.pending_save = None;
+            // Write immediately without cancelling any other batch or in-flight write.
             self.start_save_write(save);
+            return;
+        }
+        // Queue behind an active save batch so neither accepted save is silently dropped.
+        if self.batch.as_ref().is_some_and(|b| b.saving) {
+            self.queued_saves.push_back((save, centre));
             return;
         }
         self.pending_save = Some(save);
@@ -500,7 +589,6 @@ impl Ocr {
         let (tx, rx) = channel();
         let work = save.clone();
         let c = cancel.clone();
-        self.saving = Some(Saving { save, cancel, rx });
         let spawned = std::thread::Builder::new().name("ocr-save".into()).spawn(move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Ocr);
             let outcome = match crate::ocr_types::build_searchable(&work.doc, work.snapshot.as_ref(), &work.source, &c) {
@@ -511,11 +599,13 @@ impl Ocr {
             let _ = tx.send(outcome);
             wake();
         });
-        if let Err(e) = spawned
-            && let Some(saving) = self.saving.take()
-        {
-            self.failed_save = Some(saving.save);
-            self.error = Some((WebOcrErrorKind::SaveFailed, e.to_string(), false));
+        match spawned {
+            Ok(_) => self.saving.push(Saving { save, cancel, rx }),
+            Err(e) => {
+                let doc_id = save.doc.id();
+                self.failed_save = Some(save);
+                self.error = Some((doc_id, WebOcrErrorKind::SaveFailed, e.to_string(), false));
+            }
         }
         wake();
     }
@@ -543,6 +633,8 @@ impl Ocr {
             if finish_save && let Some(save) = self.pending_save.take() {
                 self.start_save_write(save);
             }
+            self.prune_retired(key.0);
+            self.start_next_queued();
         }
     }
 
@@ -559,11 +651,18 @@ impl Ocr {
             return;
         }
         #[cfg(any(windows, target_os = "linux"))]
-        if matches!(crate::ocr_models::status(), crate::ocr_models::Status::Downloading(_)) {
-            if let Some(batch) = &mut self.batch {
-                batch.waiting_gen.get_or_insert(generation);
+        match crate::ocr_models::status() {
+            crate::ocr_models::Status::Downloading(_) => {
+                if let Some(batch) = &mut self.batch {
+                    batch.waiting_gen.get_or_insert(generation);
+                }
+                return;
             }
-            return;
+            crate::ocr_models::Status::Failed(why) => {
+                self.batch_page_failed(key, WebOcrErrorKind::DownloadFailed, why);
+                return;
+            }
+            _ => {}
         }
         let _ = generation;
         self.batch_page_failed(key, WebOcrErrorKind::PageFailed, msg);
@@ -586,7 +685,10 @@ impl Ocr {
         } else {
             self.failed_batch = Some(batch.doc);
         }
-        self.error = Some((kind, msg, false));
+        self.error = Some((doc_id, kind, msg, false));
+        self.prune_retired(doc_id);
+        self.resync_visible = true;
+        self.start_next_queued();
     }
 
     fn poll_waiting_batch(&mut self) {
@@ -600,31 +702,37 @@ impl Ocr {
             };
             pages.sort_unstable();
             self.enqueue_batch_pages(&doc, &pages);
-            return;
-        }
-        #[cfg(any(windows, target_os = "linux"))]
-        if let crate::ocr_models::Status::Failed(why) = crate::ocr_models::status() {
-            self.fail_batch(WebOcrErrorKind::DownloadFailed, why);
+        } else {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let crate::ocr_models::Status::Failed(why) = crate::ocr_models::status() {
+                self.fail_batch(WebOcrErrorKind::DownloadFailed, why);
+            }
         }
     }
 
     fn stop_batch(&mut self) {
+        let retired: Vec<u64> = self.retired_docs.drain().collect();
         self.batch = None;
         self.pending_save = None;
+        self.queued_saves.clear();
+        self.queued_recognize.clear();
         self.failed_save = None;
         self.failed_batch = None;
-        if let Some(saving) = self.saving.take() {
+        for saving in self.saving.drain(..) {
             saving.cancel.cancel();
         }
         self.stop_batch_jobs();
+        for doc in retired {
+            self.state.retain(|k, _| k.0 != doc);
+        }
         wake();
     }
 
     fn prompt(&self) -> Option<WebOcrPrompt> {
-        if let Some((kind, detail, details_open)) = &self.error {
+        if let Some((_, kind, detail, details_open)) = &self.error {
             return Some(WebOcrPrompt::Error { kind: *kind, detail: detail.clone(), details_open: *details_open });
         }
-        if self.saving.is_some() {
+        if !self.saving.is_empty() {
             return Some(WebOcrPrompt::Saving);
         }
         if let Some(batch) = &self.batch {
@@ -1012,11 +1120,29 @@ pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
     if vis.is_empty() {
         return;
     }
-    // The models arrived: pages that found no recogniser are asked for again.
+    // The models arrived: pages that found no recogniser are asked for again. Re-queue any
+    // explicitly forced (`recognize_page`) pages as manual jobs before checking `auto-ocr`, so a
+    // manual request made while models were downloading still runs when `auto-ocr` is off.
     let generation = ENGINE_GEN.load(Ordering::Acquire);
     if s.ocr.seen_engine_gen != generation {
         s.ocr.seen_engine_gen = generation;
         s.ocr.state.retain(|_, st| !matches!(st, State::Unavailable | State::Failed));
+        let id = doc.id();
+        let (lock, cv) = &*s.ocr.shared;
+        let mut sh = lock.lock().unwrap();
+        let forced_pages: Vec<usize> = sh.forced.iter().filter(|k| k.0 == id).map(|k| k.1).collect();
+        let mut requeued = false;
+        for p in forced_pages {
+            if !sh.has_live_job((id, p)) {
+                sh.queue.push_front(Queued { doc: doc.clone(), page: p, manual: true });
+                s.ocr.state.insert((id, p), State::Queued);
+                requeued = true;
+            }
+        }
+        if requeued {
+            doc.hash_file_in_background();
+            cv.notify_all();
+        }
     }
     if !auto_enabled() {
         s.ocr.cancel_auto();
@@ -1152,14 +1278,17 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
             }
         }
     }
-    let save_outcome = s.ocr.saving.as_ref().and_then(|sv| match sv.rx.try_recv() {
-        Ok(outcome) => Some(outcome),
-        Err(TryRecvError::Disconnected) => Some(SaveOutcome::Done(Err("save worker stopped unexpectedly".into()))),
-        Err(TryRecvError::Empty) => None,
-    });
-    if let Some(outcome) = save_outcome
-        && let Some(saving) = s.ocr.saving.take()
-    {
+    let mut still_saving = Vec::with_capacity(s.ocr.saving.len());
+    let mut completed = Vec::new();
+    for sv in s.ocr.saving.drain(..) {
+        match sv.rx.try_recv() {
+            Ok(outcome) => completed.push((sv, outcome)),
+            Err(TryRecvError::Disconnected) => completed.push((sv, SaveOutcome::Done(Err("save worker stopped unexpectedly".into())))),
+            Err(TryRecvError::Empty) => still_saving.push(sv),
+        }
+    }
+    s.ocr.saving = still_saving;
+    for (saving, outcome) in completed {
         match outcome {
             SaveOutcome::Cancelled => {}
             SaveOutcome::Done(Ok(())) => {
@@ -1171,10 +1300,14 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
             }
             SaveOutcome::Done(Err(msg)) => {
                 tracing::warn!("OCR: couldn't save searchable PDF {}: {msg}", saving.save.target.display());
+                let doc_id = saving.save.doc.id();
                 s.ocr.failed_save = Some(saving.save);
-                s.ocr.error = Some((WebOcrErrorKind::SaveFailed, msg, false));
+                s.ocr.error = Some((doc_id, WebOcrErrorKind::SaveFailed, msg, false));
             }
         }
+    }
+    if std::mem::take(&mut s.ocr.resync_visible) && auto_enabled() && crate::launch::page_shown() {
+        let _ = crate::tiles::sync(s);
     }
     changed
 }
@@ -1250,6 +1383,10 @@ pub fn cancel_download(_s: &mut App) {}
 
 pub fn cancel_batch(s: &mut App) {
     s.ocr.stop_batch();
+    // Re-ask automatic recognition for the page in view if a batch had upgraded and dropped it.
+    if auto_enabled() && crate::launch::page_shown() {
+        let _ = crate::tiles::sync(s);
+    }
 }
 
 pub fn retry_error(s: &mut App) {
@@ -1274,7 +1411,7 @@ pub fn dismiss_error(s: &mut App) {
 }
 
 pub fn toggle_error_details(s: &mut App) {
-    if let Some((_, _, open)) = &mut s.ocr.error {
+    if let Some((_, _, _, open)) = &mut s.ocr.error {
         *open = !*open;
     }
 }
@@ -1498,11 +1635,11 @@ mod tests {
         app.ocr.begin_save(doc, None, src.clone(), dst.clone(), 0);
 
         let start = std::time::Instant::now();
-        while app.ocr.saving.is_some() && start.elapsed() < Duration::from_secs(10) {
+        while !app.ocr.saving.is_empty() && start.elapsed() < Duration::from_secs(10) {
             let _ = finished(&mut app);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(app.ocr.saving.is_none(), "save completed");
+        assert!(app.ocr.saving.is_empty(), "save completed");
         assert_eq!(web_prompt(&app), None, "no error pill");
         let (toast, timer) = done_toast(&app).expect("completion toast shown");
         assert!(toast.contains("scan-searchable.pdf"), "toast names file: {toast}");
@@ -1533,6 +1670,40 @@ mod tests {
             .expect("search p1");
         assert_eq!(pages0, [0], "found QUARTZITE on page 0");
         assert_eq!(pages1, [1], "found VERDIGRIS on page 1");
+
+        // Re-saving with an overlapping OCR word plus a new non-overlapping word must not double
+        // the already-embedded QUARTZITE, while still embedding OBSIDIAN.
+        let mut mixed = fake_ocr_page("QUARTZITE");
+        mixed.lines.push(OcrLine {
+            words: vec![OcrWord {
+                text: "OBSIDIAN".into(),
+                quad: Quad { points: [Point::new(20.0, 200.0), Point::new(140.0, 200.0), Point::new(140.0, 220.0), Point::new(20.0, 220.0)] },
+                confidence: 0.99,
+            }],
+            block: 1,
+            rtl: false,
+            hyphenated: false,
+        });
+        reopened.set_ocr(0, mixed).unwrap();
+        let resaved_bytes = crate::ocr_types::build_searchable(&reopened, None, &dst, &cancel).expect("resave");
+        let resaved = Document::from_bytes(resaved_bytes, None).expect("reopen resaved");
+        let p0_text = resaved.text_page(0).unwrap().text();
+        assert_eq!(p0_text.matches("QUARTZITE").count(), 1, "no duplicate QUARTZITE: {p0_text:?}");
+        assert_eq!(p0_text.matches("OBSIDIAN").count(), 1, "added OBSIDIAN: {p0_text:?}");
+
+        // An accepted pending save on doc A survives begin_recognize on a done doc B and survives
+        // carry() (an edit preview replacing doc A).
+        let doc_a = Document::from_bytes(scan_pdf(2), None).unwrap();
+        let doc_b = Document::from_bytes(scan_pdf(1), None).unwrap();
+        doc_b.set_ocr(0, fake_ocr_page("DONE")).unwrap();
+        let dst_a = dir.join("a-searchable.pdf");
+        app.ocr.begin_save(doc_a.clone(), None, src.clone(), dst_a, 0);
+        assert!(app.ocr.pending_save.is_some());
+        app.ocr.begin_recognize(doc_b, 0);
+        assert!(app.ocr.pending_save.is_some(), "done doc B must not clear doc A's pending save");
+        app.ocr.carry(doc_a.id(), doc_a.id() + 9999, &[(0, 0), (1, 1)]);
+        assert!(app.ocr.pending_save.is_some(), "carry must keep doc A's pending save");
+        assert_eq!(app.ocr.state(doc_a.id(), 0), Some(State::Queued), "carry keeps old state for pending save");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -264,6 +264,7 @@ struct Web {
     prepare_gen: u64,
     batch: Option<Batch>,
     error: Option<(WebOcrErrorKind, String, bool)>,
+    done: Option<(String, crate::chrome::Countdown)>,
     saving: bool,
     jobs: HashMap<u64, Job>,
     next_job: u64,
@@ -294,6 +295,7 @@ impl Default for Web {
             prepare_gen: 0,
             batch: None,
             error: None,
+            done: None,
             saving: false,
             jobs: HashMap::new(),
             next_job: 1,
@@ -612,6 +614,10 @@ impl Ocr {
             // The pages either side come due later, when this view has stayed put.
             reader_ocr_later(NEIGHBOUR_DWELL.as_millis() as u32);
         }
+        if !auto_enabled() {
+            self.cancel_auto();
+            return;
+        }
         let mut needs = false;
         let mut unknown = false;
         for page in vis {
@@ -751,8 +757,10 @@ impl Ocr {
             self.web.render = None;
             return;
         }
-        self.enqueue_visible();
-        self.enqueue_neighbours();
+        if auto_enabled() {
+            self.enqueue_visible();
+            self.enqueue_neighbours();
+        }
         let start = Instant::now();
         'jobs: loop {
             // A page in view never waits behind a batch page already being rendered.
@@ -1031,9 +1039,18 @@ impl Ocr {
                 let target = save.target.clone();
                 crate::files::write_then(&target, &out, move |s, result| {
                     s.ocr.web.saving = false;
-                    if let Err(message) = result {
-                        s.ocr.web.failed_save = Some(save);
-                        s.ocr.web.error = Some((WebOcrErrorKind::SaveFailed, message, false));
+                    match result {
+                        Ok(()) => {
+                            let name = crate::files::file_name(&save.target);
+                            s.ocr.web.done = Some((
+                                reader_i18n::t::ocr_saved_searchable(name),
+                                crate::chrome::Countdown::new(crate::ocr_types::DONE_LIFE, Instant::now()),
+                            ));
+                        }
+                        Err(message) => {
+                            s.ocr.web.failed_save = Some(save);
+                            s.ocr.web.error = Some((WebOcrErrorKind::SaveFailed, message, false));
+                        }
                     }
                     wake();
                 });
@@ -1048,6 +1065,7 @@ impl Ocr {
     fn begin_save(&mut self, doc: Document, snapshot: Option<reader_ops::edit::EditDoc>, source: PathBuf, target: crate::files::Target) {
         self.web.error = None;
         self.web.failed_save = None;
+        self.web.done = None;
         if self.web.prepare == Prepare::Failed {
             self.web.prepare = Prepare::Idle;
         }
@@ -1159,15 +1177,69 @@ pub fn set_auto_enabled(s: &mut App, on: bool) {
     reread(s);
 }
 
-pub fn reread(_s: &mut App) {}
-
-pub fn done_toast(_s: &App) -> Option<(&str, &crate::chrome::Countdown)> {
-    None
+impl Ocr {
+    /// Drop queued, rendering and running automatic (visible/neighbour) jobs, keeping explicit
+    /// batch and searchable-PDF save jobs running.
+    fn cancel_auto(&mut self) {
+        let mut stale = Vec::new();
+        if self.web.render.as_ref().is_some_and(|r| r.job.priority <= 1)
+            && let Some(render) = self.web.render.take()
+        {
+            stale.push((render.job.doc_id, render.job.page));
+        }
+        let mut kept = Vec::with_capacity(self.web.queue.len());
+        for job in std::mem::take(&mut self.web.queue) {
+            if job.priority <= 1 {
+                stale.push((job.doc_id, job.page));
+            } else {
+                kept.push(job);
+            }
+        }
+        self.web.queue = kept;
+        let ids: Vec<u64> = self.web.jobs.iter().filter(|(_, j)| j.priority <= 1).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(job) = self.web.jobs.remove(&id) {
+                reader_ocr_cancel(job.id as f64);
+                stale.push((job.doc_id, job.page));
+            }
+        }
+        for (doc, page) in stale {
+            self.clear_pending(doc, page);
+        }
+    }
 }
 
-pub fn hover_done(_s: &mut App, _over: bool, _tx: &mut rune::Tx) {}
+pub fn reread(s: &mut App) {
+    if !auto_enabled() {
+        s.ocr.cancel_auto();
+    } else {
+        s.ocr.web.p0_gen = 0;
+        s.ocr.web.p1_done = false;
+        if crate::launch::page_shown() {
+            let _ = crate::tiles::sync(s);
+        }
+    }
+    wake();
+}
 
-pub fn tick(_s: &mut App, _tx: &mut rune::Tx) -> bool {
+pub fn done_toast(s: &App) -> Option<(&str, &crate::chrome::Countdown)> {
+    s.ocr.web.done.as_ref().map(|(text, timer)| (text.as_str(), timer))
+}
+
+pub fn hover_done(s: &mut App, over: bool, tx: &mut rune::Tx) {
+    if let Some((_, timer)) = s.ocr.web.done.as_mut() {
+        timer.hover(over, tx);
+    }
+}
+
+pub fn tick(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let Some(until) = s.ocr.web.done.as_ref().and_then(|(_, t)| t.until) else { return false };
+    let now = Instant::now();
+    if now >= until {
+        s.ocr.web.done = None;
+        return true;
+    }
+    tx.wake_after(until - now);
     false
 }
 // -------------------------------------------------------------------------------------------------
@@ -1276,7 +1348,7 @@ pub fn toggle_error_details(s: &mut App) {
         *open = !*open;
     }
 }
-/// A desktop's File ▸ Recognise text on this page (src/ocr.rs): the browser's is Recognise all pages.
+/// Forced single-page OCR is desktop-only for now (deferred in docs/plans.md; gated by Needs::NativeOcr).
 pub fn recognize_page(_s: &mut App) {}
 pub fn models_changed(_s: &App) -> bool {
     false
