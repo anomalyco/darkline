@@ -19,9 +19,11 @@
 //! [`LOW_QUALITY_DPI`]. Writing streams one object at a time, stream data copied as stored, so a
 //! job costs about what copying its pages costs.
 
+pub mod batch;
 mod layout;
 mod raster;
 mod select;
+pub mod spool;
 
 pub use layout::{Placement, Scale, Sheet, place};
 pub use select::{PageSet, Subset, select};

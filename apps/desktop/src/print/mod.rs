@@ -29,11 +29,14 @@ mod windows_outcome;
 use reader_i18n::t;
 use crate::app::App;
 use reader_ops::edit::EditDoc;
+use reader_ops::print::batch::{BatchItem, BatchOptions, BatchOutcome, BatchSource};
 use reader_ops::print::{PrintOptions, PrintPermission};
-use rune::{El, FileDialogOptions, Tx};
-use rune_kit::Kit;
+use rune::{El, FileDialogOptions, Tx, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use rune::time::Instant;
 use std::time::Duration;
@@ -157,6 +160,14 @@ pub enum Event {
     /// No system print dialog here (Linux without a portal): offer Save as PDF.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     NoDialog(Failure),
+    /// A batch job's progress: done of total tabs prepared.
+    BatchProgress { generation: u64, done: usize, total: usize },
+    /// The batch job was cancelled before it reached the printer.
+    BatchCancelled { generation: u64 },
+    /// The batch job couldn't be prepared or had no printable tab.
+    BatchFailed { generation: u64, failure: Failure },
+    /// The combined batch job is ready for the system dialog; partial names the tabs left out.
+    BatchReady { generation: u64, job: Box<Job>, partial: Option<Failure> },
 }
 
 /// A print failure: the words the pill shows, and for the log every cause and the document's
@@ -259,10 +270,21 @@ fn on_window(w: &rune::WindowHandle) {
     WINDOW.with(|c| *c.borrow_mut() = Some(w.clone()));
 }
 
+/// A batch print job being prepared: its generation (to ignore stale events), how many tabs
+/// were prepared, how many there are, and its cancel flag.
+pub struct BatchProgress {
+    pub generation: u64,
+    pub done: usize,
+    pub total: usize,
+    pub cancel: Arc<AtomicBool>,
+}
+
 /// The app's printing state.
 pub struct Printing {
     /// The tab that asked to print and the choice for this invocation only.
     pub choice: Option<(u64, Orientation)>,
+    /// The orientation choice for File ▸ Print all tabs… while its dialog is open.
+    pub batch_choice: Option<Orientation>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     /// A job is being prepared or its dialog is open (a second ⌘P waits for it).
@@ -270,6 +292,13 @@ pub struct Printing {
     /// Shown since.
     pub preparing: Option<Instant>,
     pub error: Option<Error>,
+    /// The batch job being prepared, while it is.
+    pub batch: Option<BatchProgress>,
+    /// Incremented for every batch run: events of an earlier run are ignored.
+    next_gen: u64,
+    /// The print dialog open is the combined batch job: closing it doesn't run the active tab's
+    /// Did Print scripts, and no dialog doesn't offer Save as PDF for the active tab.
+    pub batch_is_active_job: bool,
 }
 
 /// A print that failed, in its error pill until it's closed or Save as PDF… is picked.
@@ -288,12 +317,16 @@ pub struct Error {
 impl Default for Printing {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Printing { tx, rx, choice: None, busy: false, preparing: None, error: None }
+        Printing { tx, rx, choice: None, batch_choice: None, busy: false, preparing: None, error: None, batch: None, next_gen: 0, batch_is_active_job: false }
     }
 }
 
 /// What the status pill says about printing a job, if anything.
 pub fn pill(s: &App) -> Option<String> {
+    // The batch's own progress pill replaces the status note while it prepares.
+    if s.print.batch.is_some() {
+        return None;
+    }
     // Only a job that takes a moment to write says so (a long document).
     s.print.preparing.filter(|t| t.elapsed() > Duration::from_millis(250)).map(|_| t::print_preparing().to_string())
 }
@@ -306,6 +339,38 @@ fn fail(s: &mut App, f: Failure) {
 /// The failure, in an error pill that stays (DESIGN.md: errors): "Couldn't print …", what to do,
 /// Save as PDF… as its fix, the engine's words under Details, and Close.
 pub fn notice(s: &App, k: &Kit) -> Option<El> {
+    if let Some(b) = &s.print.batch {
+        let c = &k.c;
+        let p = row()
+            .key("print-batch-progress")
+            .role("status")
+            .min_h(28.0)
+            .pl(12.0)
+            .pr(4.0)
+            .gap(6.0)
+            .radius(14.0)
+            .center_y()
+            .shrink()
+            .fill(c.bg_base)
+            .child(
+                text(t::print_all_tabs_preparing(b.done.max(1).min(b.total), b.total))
+                    .font(k.ty.small_medium)
+                    .color(c.text_muted)
+                    .wrap()
+                    .shrink()
+                    .min_w(0.0)
+                    .py(5.0),
+            )
+            .child(
+                Button::new(t::cancel())
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(cancel_batch)
+                    .build(k)
+                    .key("print-batch-cancel"),
+            );
+        return Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)));
+    }
     let e = s.print.error.as_ref()?;
     let fix = e.fix.then(|| {
         crate::chrome::fix("print-error-fix", t::save_as_pdf(), |s: &mut App, tx: &mut Tx| {
@@ -348,10 +413,12 @@ fn source(s: &App) -> Option<Source> {
     Some(Source { doc, path: tab.path.clone(), title: tab.title.clone(), current: tab.view.current_page(s.viewport), selected, displayed })
 }
 
-fn open_doc(doc: Option<EditDoc>, path: &Path) -> Result<EditDoc, String> {
+fn open_doc(doc: Option<EditDoc>, path: &Path, password: Option<&str>) -> Result<EditDoc, String> {
     match doc {
         Some(d) => Ok(d),
-        None => reader_ops::Bytes::open(path).and_then(|b| reader_ops::edit::open(std::sync::Arc::new(b), None, Some(path))).map_err(|e| reader_log::chain(&e)),
+        None => reader_ops::Bytes::open(path)
+            .and_then(|b| reader_ops::edit::open(Arc::new(b), password, Some(path)))
+            .map_err(|e| reader_log::chain(&e)),
     }
 }
 
@@ -366,6 +433,51 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
         && let Some(tab) = s.tab().filter(|tab| tab.doc.is_some())
     {
         s.print.choice = Some((tab.id, Orientation::configured()));
+    }
+}
+
+/// File ▸ Print all tabs…: ask the orientation for every open PDF tab.
+pub fn open_all(s: &mut App, _tx: &mut Tx) {
+    if !s.print.busy && !dialog_open(s) && has_printable_tabs(s) {
+        s.print.batch_choice = Some(Orientation::configured());
+    }
+}
+
+/// Whether any non-start tab has a loaded document to print.
+pub fn has_printable_tabs(s: &App) -> bool {
+    s.tabs.iter().any(|t| !t.start && t.doc.is_some())
+}
+
+/// How many non-start tabs the batch dialog counts.
+pub fn printable_tab_count(s: &App) -> usize {
+    s.tabs.iter().filter(|t| !t.start).count()
+}
+
+/// Every non-start tab, in tab order, with its edits or file (never mutating the app).
+pub fn collect_batch_items(s: &App) -> Vec<BatchItem> {
+    s.tabs
+        .iter()
+        .filter(|tab| !tab.start)
+        .map(|tab| {
+            let source = if tab.doc.is_none() {
+                BatchSource::Unavailable(tab.error.clone().unwrap_or_else(|| t::print_all_tabs_not_open().to_string()))
+            } else if let Some(ed) = &tab.edit.editor {
+                BatchSource::Doc(ed.doc.clone())
+            } else {
+                BatchSource::File { path: tab.path.clone(), password: crate::edit::document::password(&tab.path) }
+            };
+            BatchItem { id: tab.id, title: tab.title.clone(), source }
+        })
+        .collect()
+}
+
+/// Stop preparing the batch job: its worker notices and doesn't reach the printer.
+pub fn cancel_batch(s: &mut App) {
+    if let Some(b) = s.print.batch.take() {
+        b.cancel.store(true, Ordering::Relaxed);
+        s.print.busy = false;
+        s.print.preparing = None;
+        s.print.batch_is_active_job = false;
     }
 }
 
@@ -402,7 +514,8 @@ fn start(s: &mut App) {
         // An unedited document is read from a snapshot of its file (macOS), so the job is the
         // file as it was at ⌘P whatever happens to it later.
         let snapshot = if doc.is_none() { Snapshot::take(&path) } else { None };
-        let doc = match open_doc(doc, snapshot.as_ref().map_or(path.as_path(), |s| s.path())) {
+        let password = crate::edit::document::password(&path);
+        let doc = match open_doc(doc, snapshot.as_ref().map_or(path.as_path(), |s| s.path()), password.as_deref()) {
             Ok(d) => d,
             Err(e) => return ev.send(Event::Failed(Failure::new(t::cant_print(&title), e, &path))),
         };
@@ -426,6 +539,130 @@ fn start(s: &mut App) {
         let sizes = displayed.page_sizes();
         let layout = mode.layout(&sizes, &selected);
         ev.send(Event::Ready(Box::new(Job { layout, doc, path, title, current, selected, permission, sizes, snapshot, rewrite })));
+    });
+}
+
+/// File ▸ Print all tabs… ▸ Continue: prepare every non-start tab as one print-ready PDF.
+pub(super) fn start_all(s: &mut App) {
+    let Some(mode) = s.print.batch_choice.take() else { return };
+    crate::edit::commit_typing(s);
+    let items = collect_batch_items(s);
+    if items.is_empty() || !has_printable_tabs(s) {
+        return;
+    }
+    let total = items.len();
+    if let Some(why) = headless_refusal(rune::is_headless()) {
+        trace(&format!("print skipped: {why}"));
+        fail(s, Failure { no_fix: true, ..Failure::new(t::print_all_tabs_failed(), "", Path::new("")).about(why) });
+        return;
+    }
+    if system().is_none() {
+        fail(s, Failure { no_fix: true, ..Failure::new(t::print_all_tabs_failed(), "", Path::new("")).about(t::print_unavailable()) });
+        return;
+    }
+    s.print.next_gen += 1;
+    let generation = s.print.next_gen;
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.print.busy = true;
+    s.print.preparing = Some(Instant::now());
+    s.print.error = None;
+    s.print.batch = Some(BatchProgress { generation, done: 0, total, cancel: cancel.clone() });
+    s.print.batch_is_active_job = true;
+    let ev = events(s);
+    let _ = std::thread::Builder::new().name("print-batch".into()).spawn(move || {
+        reader_core::memtag::set(reader_core::memtag::Tag::Edit);
+        sweep();
+        let out = match job_path() {
+            Ok(p) => p,
+            Err(e) => {
+                return ev.send(Event::BatchFailed {
+                    generation,
+                    failure: Failure { no_fix: true, ..Failure::new(t::print_all_tabs_failed(), e, Path::new("")) },
+                });
+            }
+        };
+        let scratch_dir = job_dir();
+        let opts = BatchOptions { markups: true, as_image: None, scratch_dir };
+        let res = reader_ops::print::batch::prepare_batch(items, &opts, &out, &cancel, |done, total, _title| {
+            ev.send(Event::BatchProgress { generation, done, total });
+        });
+        let res = match res {
+            Ok(res) => res,
+            Err(e) => {
+                let _ = std::fs::remove_file(&out);
+                return ev.send(Event::BatchFailed {
+                    generation,
+                    failure: Failure { no_fix: true, ..Failure::new(t::print_all_tabs_failed(), reader_log::chain(&e), Path::new("")) },
+                });
+            }
+        };
+        if res.cancelled {
+            let _ = std::fs::remove_file(&out);
+            ev.send(Event::BatchCancelled { generation });
+            return;
+        }
+        let failed_details = res
+            .outcomes
+            .iter()
+            .filter_map(|o| match o {
+                BatchOutcome::Failed { title, reason, .. } => Some(format!("{title}: {reason}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let Some(combined) = res.output else {
+            ev.send(Event::BatchFailed {
+                generation,
+                failure: Failure { no_fix: true, ..Failure::new(t::print_all_tabs_failed(), failed_details, Path::new("")) },
+            });
+            return;
+        };
+        let opened = reader_ops::Bytes::open(&combined)
+            .and_then(|b| reader_ops::edit::open(Arc::new(b), None, Some(&combined)))
+            .map_err(|e| reader_log::chain(&e))
+            .and_then(|doc| reader_core::Document::open(&combined).map(|d| (doc, d.page_sizes())).map_err(|e| reader_log::chain(&e)));
+        let (doc, sizes) = match opened {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_file(&combined);
+                return ev.send(Event::BatchFailed {
+                    generation,
+                    failure: Failure { no_fix: true, ..Failure::new(t::print_all_tabs_failed(), e, Path::new("")) },
+                });
+            }
+        };
+        let check = doc.clone();
+        let rewrite = std::thread::Builder::new()
+            .name("print-check".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let r = reader_ops::print::needs_rewrite(&check);
+                trace(&format!("print check: {} in {:.1} ms", r.unwrap_or("prints as it is"), t.elapsed().as_secs_f64() * 1000.0));
+                r
+            })
+            .ok();
+        let job_title = t::print_all_tabs_job_title(res.included);
+        let layout = mode.layout(&sizes, &[]);
+        let partial = (res.failed > 0).then(|| Failure {
+            no_fix: true,
+            ..Failure::new(t::print_all_tabs_partial(res.included, total, res.failed), failed_details, Path::new("")).about(t::print_all_tabs_partial_about())
+        });
+        ev.send(Event::BatchReady {
+            generation,
+            job: Box::new(Job {
+                layout,
+                doc,
+                path: combined.clone(),
+                title: job_title,
+                current: 0,
+                selected: Vec::new(),
+                permission: PrintPermission::Allowed,
+                sizes,
+                snapshot: Some(Snapshot(combined)),
+                rewrite,
+            }),
+            partial,
+        });
     });
 }
 
@@ -496,6 +733,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 f.log();
                 s.print.busy = false;
                 s.print.preparing = None;
+                s.print.batch_is_active_job = false;
                 fail(s, f);
             }
             Event::Done => {
@@ -503,14 +741,60 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 macos::release();
                 s.print.busy = false;
                 s.print.preparing = None;
-                crate::js::printed(s);
+                if !s.print.batch_is_active_job {
+                    crate::js::printed(s);
+                }
+                s.print.batch_is_active_job = false;
             }
             Event::NoDialog(f) => {
+                let batch = std::mem::take(&mut s.print.batch_is_active_job);
                 s.print.busy = false;
                 s.print.preparing = None;
                 f.log();
                 fail(s, f.about(t::print_no_dialog()));
-                save_as_pdf(s, tx);
+                if !batch {
+                    save_as_pdf(s, tx);
+                }
+            }
+            Event::BatchProgress { generation, done, total } => {
+                if let Some(b) = s.print.batch.as_mut().filter(|b| b.generation == generation) {
+                    b.done = done;
+                    b.total = total;
+                }
+            }
+            Event::BatchCancelled { generation } => {
+                if s.print.batch.as_ref().is_some_and(|b| b.generation == generation) {
+                    s.print.batch = None;
+                    s.print.busy = false;
+                    s.print.preparing = None;
+                    s.print.batch_is_active_job = false;
+                }
+            }
+            Event::BatchFailed { generation, failure } => {
+                if s.print.batch.as_ref().is_some_and(|b| b.generation == generation) {
+                    s.print.batch = None;
+                    s.print.busy = false;
+                    s.print.preparing = None;
+                    s.print.batch_is_active_job = false;
+                    failure.log();
+                    fail(s, failure);
+                }
+            }
+            Event::BatchReady { generation, job, partial } => {
+                if s.print.batch.as_ref().is_none_or(|b| b.generation != generation) {
+                    drop(job);
+                    continue;
+                }
+                s.print.batch = None;
+                s.print.preparing = None;
+                if let Some(p) = partial {
+                    p.log();
+                    fail(s, p);
+                }
+                if let Some(sys) = system() {
+                    let window = WINDOW.with(|w| w.borrow().clone());
+                    sys.print(*job, window.as_ref(), events(s));
+                }
             }
         }
     }
@@ -538,7 +822,8 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
         let ev = ev.clone();
         let _ = std::thread::Builder::new().name("print-save".into()).spawn(move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Edit);
-            let r = open_doc(doc, &path).map_err(|e| Failure::new(t::print_cant_save(&title), e, &path)).and_then(|d| {
+            let password = crate::edit::document::password(&path);
+            let r = open_doc(doc, &path, password.as_deref()).map_err(|e| Failure::new(t::print_cant_save(&title), e, &path)).and_then(|d| {
                 if reader_ops::print::permission(&d) == PrintPermission::Denied {
                     return Err(Failure { no_fix: true, ..Failure::new(t::print_cant_save(&title), "", &path).about(t::print_refused()) });
                 }
@@ -588,6 +873,7 @@ mod tests {
     }
 
     mod orientation;
+    mod batch;
     mod windows_modern;
 
     /// H-6 (security audit): print jobs (a decrypted copy of an encrypted document,

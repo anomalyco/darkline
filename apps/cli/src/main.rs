@@ -113,8 +113,10 @@ pub enum Command {
     // Render
     /// Render pages or a region to PNG or JPEG: scale, DPI or size, background, thumbnails, contact sheets, and layers turned on or off for this render. `render FILE.pdf out.png` takes a trailing image path as -o.
     Render(cmd::render::RenderArgs),
-    /// The print-ready PDF a print job sends: chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images.
+    /// Print silently to a printer (--printer / --default-printer) or write a print-ready PDF (-o): chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images.
     Print(cmd::print::PrintArgs),
+    /// List installed printers, the default printer, and each printer's supported paper sizes and trays.
+    Printers(cmd::print::PrintersArgs),
     /// Compare two PDFs. With --json, the change list: text aligned across the whole documents, words, moved blocks, whole pages, pixels of pages with little text, form values (and annotations). Without it, or with --schema 1, the visual diff: changed regions per page as boxes, and diff images.
     Diff(cmd::diff::DiffArgs),
     /// Text diff of two PDFs, page by page.
@@ -258,6 +260,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Ocr(a) => cmd::ocr::run(a, g),
         Command::Render(a) => cmd::render::run(a, g),
         Command::Print(a) => cmd::print::run(a, g),
+        Command::Printers(a) => cmd::print::printers(a, g),
         Command::Diff(a) => cmd::diff::run(a, g),
         Command::Textdiff(a) => cmd::diff::textdiff(a, g),
         Command::Split(a) => cmd::edit::split(a, g),

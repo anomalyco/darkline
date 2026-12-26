@@ -341,6 +341,8 @@ properties = Properties…
 save-as-pdf = Save as PDF…
 # File menu item: opens the system print dialog.
 print = Print…
+# File menu item: prints every open PDF tab in one job.
+print-all-tabs = Print all tabs…
 # File menu: the submenu that saves the document's text in another format.
 export = Export
 # File ▸ Export item: saves the text as a plain text file.
@@ -1278,6 +1280,22 @@ print-markups = Comments and markups
 print-as-image = Print as image
 print-on = On
 print-off = Off
+# Dialog title and description for Print all tabs….
+print-all-tabs-title = Print all tabs
+print-all-tabs-about = Combine open PDF tabs ({ $count }) into one print job. Auto turns each page to fit the paper.
+# Status pill while preparing a batch print job.
+print-all-tabs-preparing = Preparing tab { $done } of { $total }…
+# Notice when some tabs were skipped during Print all tabs….
+print-all-tabs-partial = { $included } of { $total } tabs ready to print; { $failed } skipped
+print-all-tabs-partial-about = Open Details to see which tabs couldn’t be printed
+# Error when every open tab failed to prepare for printing.
+print-all-tabs-failed = Couldn’t print any open tab
+# Job name handed to the system print dialog for a combined batch print.
+print-all-tabs-job-title = All open tabs ({ $count })
+# Reason shown under Details when a tab has no loaded document.
+print-all-tabs-not-open = This tab isn’t open yet or couldn’t be read
+# Status shown when the user cancels preparing a batch print.
+print-all-tabs-cancelled = Batch print cancelled
 
 ## Settings' Language choice.
 
@@ -4420,6 +4438,7 @@ kw-pdfa = archive, archival, PDF/A-2b, long-term
 kw-watermarks = delete watermark, stamp, background text
 kw-header-footer = running head, footer, date, page number
 kw-size = analyze, why so large, space used
+kw-print-all-tabs = batch print, print every tab, print open documents
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Arrange on sheets

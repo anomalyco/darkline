@@ -13,6 +13,10 @@ pub fn dialog_open(_: &App) -> bool {
 }
 pub fn dialog(_: &App, _: &rune_kit::Kit, _: &mut Vec<rune::El>) {}
 pub fn open(_s: &mut App, _tx: &mut Tx) {}
+pub fn open_all(_s: &mut App, _tx: &mut Tx) {}
+pub fn has_printable_tabs(_s: &App) -> bool {
+    false
+}
 pub fn save_as_pdf(_s: &mut App, _tx: &mut Tx) {}
 pub fn poll(_s: &mut App, _tx: &mut Tx) -> bool {
     false

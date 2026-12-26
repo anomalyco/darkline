@@ -19,6 +19,7 @@ mod flow;
 mod js;
 mod media;
 mod policy;
+mod print;
 mod scan;
 mod security;
 mod signatures;

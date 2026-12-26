@@ -70,41 +70,100 @@ impl Layout {
 }
 
 pub fn dialog_open(s: &App) -> bool {
-    s.print.choice.is_some()
+    s.print.choice.is_some() || s.print.batch_choice.is_some()
 }
 
 fn cancel(s: &mut App) {
     s.print.choice = None;
+    s.print.batch_choice = None;
+}
+
+struct Spec {
+    id: &'static str,
+    title: &'static str,
+    about: String,
+    key: &'static str,
+    auto: &'static str,
+    portrait: &'static str,
+    landscape: &'static str,
+    cancel: &'static str,
+    cont: &'static str,
+    on_continue: fn(&mut App),
+    batch: bool,
 }
 
 pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
-    let Some((_, mode)) = s.print.choice else { return };
+    if let Some((_, mode)) = s.print.choice {
+        orientation_dialog(
+            k,
+            layer,
+            mode,
+            Spec {
+                id: "print-options",
+                title: t::print_orientation(),
+                about: t::print_orientation_about().to_string(),
+                key: "print-orientation",
+                auto: "print-auto",
+                portrait: "print-portrait",
+                landscape: "print-landscape",
+                cancel: "print-cancel",
+                cont: "print-continue",
+                on_continue: super::start,
+                batch: false,
+            },
+        );
+    } else if let Some(mode) = s.print.batch_choice {
+        orientation_dialog(
+            k,
+            layer,
+            mode,
+            Spec {
+                id: "print-all-options",
+                title: t::print_all_tabs_title(),
+                about: t::print_all_tabs_about(super::printable_tab_count(s)),
+                key: "print-all-orientation",
+                auto: "print-all-auto",
+                portrait: "print-all-portrait",
+                landscape: "print-all-landscape",
+                cancel: "print-all-cancel",
+                cont: "print-all-continue",
+                on_continue: super::start_all,
+                batch: true,
+            },
+        );
+    }
+}
+
+fn orientation_dialog(k: &Kit, layer: &mut Vec<El>, mode: Orientation, spec: Spec) {
     let modes = [Orientation::Auto, Orientation::Portrait, Orientation::Landscape];
     let labels = [t::mobile_auto(), t::boxes_portrait(), t::boxes_landscape()];
+    let batch = spec.batch;
     let control = SegmentedControl::new(&labels, modes.iter().position(|&m| m == mode))
         .label(t::boxes_orientation())
-        .segment_key(0, "print-auto")
-        .segment_key(1, "print-portrait")
-        .segment_key(2, "print-landscape")
+        .segment_key(0, spec.auto)
+        .segment_key(1, spec.portrait)
+        .segment_key(2, spec.landscape)
         .width(None)
         .on_pick(move |s: &mut App, i, _: &mut Tx| {
-            if let Some((_, choice)) = &mut s.print.choice {
+            if batch {
+                s.print.batch_choice = Some(modes[i]);
+            } else if let Some((_, choice)) = &mut s.print.choice {
                 *choice = modes[i];
             }
         })
         .build(k)
-        .key("print-orientation")
+        .key(spec.key)
         .grow(1.0);
     let actions = row()
         .w_full()
         .padding(16.0)
         .gap(8.0)
         .justify_end()
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("print-cancel"))
-        .child(Button::new(t::script_continue()).variant(ButtonVariant::Submit).shortcut("↩").on_press(super::start).build(k).key("print-continue").default_button().autofocus());
-    Dialog::new("print-options", t::print_orientation())
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key(spec.cancel))
+        .child(Button::new(t::script_continue()).variant(ButtonVariant::Submit).shortcut("↩").on_press(spec.on_continue).build(k).key(spec.cont).default_button().autofocus());
+    Dialog::new(spec.id, spec.title)
         .close_button(false)
-        .description(t::print_orientation_about())
+        .description(spec.about)
         .width(440.0)
         .fit()
         .open(true)

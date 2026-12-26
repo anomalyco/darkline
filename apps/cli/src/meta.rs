@@ -98,7 +98,8 @@ pub const META: &[CmdMeta] = &[
     m("edit-text", "transform", true, false, &["write"]),
     m("replace", "transform", true, false, &["write"]),
     m("accessibility-repair", "transform", true, false, &["write"]),
-    m("print", "render", true, false, &["write"]),
+    m("print", "render", true, false, &["write", "print-job"]),
+    m("printers", "render", false, false, &["printers"]),
     m("scan", "transform", true, true, &["scan-event", "scan-devices", "scan-status"]),
     CmdMeta { name: "redact", category: "transform", writes: true, streams: false, experimental: true, outputs: &["write"] },
     m("plugin", "agent", true, false, &["plugin"]),
@@ -114,7 +115,7 @@ pub fn meta(name: &str) -> Option<&'static CmdMeta> {
 }
 
 /// The flags through which a command writes files.
-const WRITING_ARGS: &[&str] = &["output", "in_place", "extract", "images_dir"];
+const WRITING_ARGS: &[&str] = &["output", "in_place", "extract", "images_dir", "printer", "default_printer"];
 
 /// Whether command `c` can write files: its table entry says so, or it takes a flag that does.
 /// What MCP's tool hints are made from, so a command missing from [`META`] is never offered as
@@ -190,6 +191,8 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
         "scan-event" => schema_for!(cmd::scan::ScanEvent),
         "scan-devices" => schema_for!(cmd::scan::DevicesDoc),
         "scan-status" => schema_for!(cmd::scan::StatusDoc),
+        "print-job" => schema_for!(cmd::print::PrintJobDoc),
+        "printers" => schema_for!(cmd::print::PrintersDoc),
         "update" => schema_for!(cmd::update::UpdateDoc),
         _ => return None,
     })
@@ -198,7 +201,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
     "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "words", "chars", "search", "find", "grep", "ocr", "render", "diff",
-    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "plugin", "batch", "commands", "update", "error",
+    "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "print-job", "printers", "plugin", "batch", "commands", "update", "error",
 ];
 
 /// `reader.error/1`, on stderr.
@@ -336,7 +339,7 @@ pub fn commands_doc() -> CommandsDoc {
             ExitDoc { exit: 3, codes: vec!["io"], meaning: "reading or writing a file failed" },
             ExitDoc { exit: 4, codes: vec!["invalid_pdf", "truncated"], meaning: "not a PDF the engine can read, or one cut short before any of its pages" },
             ExitDoc { exit: 5, codes: vec!["encrypted"], meaning: "PDF password missing or wrong, or signing an encrypted PDF" },
-            ExitDoc { exit: 6, codes: vec!["render_failed", "unsupported", "cancelled", "write_failed", "output_too_large", "busy", "internal", "network", "untrusted_release", "not_replaceable", "update_failed"], meaning: "the operation failed" },
+            ExitDoc { exit: 6, codes: vec!["render_failed", "unsupported", "cancelled", "write_failed", "output_too_large", "busy", "internal", "network", "untrusted_release", "not_replaceable", "update_failed", "printer_not_found", "no_default_printer", "print_unavailable", "print_failed"], meaning: "the operation failed" },
             ExitDoc { exit: 7, codes: vec!["scanner_not_found", "scanner_busy", "scanner_offline", "no_paper", "paper_jam", "double_feed", "cover_open", "scanner_error", "no_pages"], meaning: "the scanner isn't there, is in use, or needs the person at it" },
         ],
     }

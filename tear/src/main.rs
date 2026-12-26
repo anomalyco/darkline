@@ -39,6 +39,7 @@ mod pdf3d;
 mod pdfjs;
 mod plugins;
 mod presentation;
+mod print_batch;
 mod reading;
 mod render_invariants;
 mod redaction;
@@ -64,7 +65,7 @@ fn main() {
     if desktop_ui::synctex::record_editor_launch() {
         return;
     }
-    let tests = [desktop_ui::tests(), mobile_open_frames::tests(), mobile_view::tests(), editing::tests(), export_tables::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), render_invariants::tests(), scan::tests(), script_edits::tests(), scripted_tabs::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), signatures::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), cli_update::tests(), vertical_tabs::tests(), whats_new::tests()].into_iter().flatten().collect();
+    let tests = [desktop_ui::tests(), mobile_open_frames::tests(), mobile_view::tests(), editing::tests(), export_tables::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), print_batch::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), render_invariants::tests(), scan::tests(), script_edits::tests(), scripted_tabs::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), signatures::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), cli_update::tests(), vertical_tabs::tests(), whats_new::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);
