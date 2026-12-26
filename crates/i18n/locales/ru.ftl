@@ -3588,3 +3588,247 @@ task-watermark = Перетащите PDF, чтобы добавить водя�
 task-pdfa = Перетащите PDF, чтобы сохранить его как PDF/A
 task-split-one-page = В «{ $name }» только одна страница, разделять нечего.
 task-flatten-nothing = В «{ $name }» нет форм и разметки, которые можно встроить.
+# Инструменты измерения и масштаб чертежа.
+measure-tool = Измерить
+measure-length = Длина
+measure-perimeter = Периметр
+measure-area = Площадь
+measure-count = Количество
+measure-set-scale = Задать масштаб…
+measure-scale-title = Масштаб чертежа
+measure-scale-this-page = Эта страница
+measure-scale-all-pages = Все страницы
+measure-scale-presets-arch = Архитектурные
+measure-scale-presets-metric = Метрические
+measure-scale-clear = Очистить масштаб
+measure-calibrate = Калибровать на странице…
+measure-calibrate-first = Укажите первую точку
+measure-calibrate-second = Укажите вторую точку
+measure-calibrate-distance = Известное расстояние
+measure-calibrate-unit = Единица
+measure-calibrate-apply = Применить масштаб
+measure-calibrate-invalid = Введите число больше нуля.
+measure-depth = Глубина
+measure-depth-placeholder = Необязательно (для объёма)
+measure-depth-invalid = Введите ноль или положительное число.
+measure-subject = Тема
+measure-label = Метка
+measure-unit-pt = пт
+measure-unit-in = дюйм
+measure-unit-ft = фут
+measure-unit-ft-in = фут-дюйм
+measure-unit-mm = мм
+measure-unit-cm = см
+measure-unit-m = м
+measure-unit-yd = ярд
+measure-updated = { $count ->
+    [one] Обновлено { $count } измерение
+    [few] Обновлено { $count } измерения
+    [many] Обновлено { $count } измерений
+   *[other] Обновлено { $count } измерения
+}
+measure-scale-applied = Масштаб применён
+measure-scale-cleared = Масштаб сброшен
+measure-finish-shape = Завершить измерение
+measure-remove-point = Удалить последнюю точку
+measure-export-csv = Экспортировать CSV обмера…
+measure-export-csv-menu = CSV обмера…
+measure-export-saved = Обмер сохранён в { $name }
+measure-export-failed = Не удалось экспортировать обмер.
+measure-more-tools = Параметры измерений
+measure-keywords = масштаб линейка длина периметр площадь объём количество обмер размер
+
+# Нижняя панель списка разметки.
+markups-title = Разметка
+markups-keywords = аннотации комментарии список таблица проверка статус обмер сводка
+markups-count = { $count ->
+    [one] { $count } разметка
+    [few] { $count } разметки
+    [many] { $count } разметок
+   *[other] { $count } разметки
+}
+markups-count-filtered = { $shown } из { $total }
+markups-search-placeholder = Фильтровать разметку…
+markups-filter-page = Страница
+markups-filter-page-all = Все страницы
+markups-filter-page-current = Текущая страница
+markups-filter-type = Тип
+markups-filter-type-all = Все типы
+markups-filter-type-measurements = Измерения
+markups-filter-type-drawings = Рисунки
+markups-filter-type-text = Текст
+markups-filter-type-notes = Примечания
+markups-filter-status = Статус
+markups-filter-status-all = Все статусы
+markups-filter-clear = Сбросить фильтры
+markups-col-page = Стр.
+markups-col-type = Тип
+markups-col-subject = Тема
+markups-col-label = Метка
+markups-col-value = Значение
+markups-col-author = Автор
+markups-col-status = Статус
+markups-col-colour = Цвет
+markups-col-modified = Изменён
+markups-status-none = Нет
+markups-status-accepted = Принято
+markups-status-rejected = Отклонено
+markups-status-completed = Завершено
+markups-status-cancelled = Отменено
+markups-export-csv = Экспортировать CSV…
+markups-export-summary = Экспортировать сводку…
+markups-export-summary-menu = Сводка разметки (PDF)…
+markups-summary-saved = Сводка разметки сохранена в { $name }
+markups-summary-failed = Не удалось экспортировать сводку разметки.
+markups-empty = В этом документе нет разметки.
+markups-empty-action = Измерить
+markups-empty-filtered = Нет разметки, соответствующей текущему фильтру.
+markups-total-length = Длина { $value }
+markups-total-area = Площадь { $value }
+markups-total-volume = Объём { $value }
+markups-total-count = { $count ->
+    [one] { $count } шт.
+    [few] { $count } шт.
+    [many] { $count } шт.
+   *[other] { $count } шт.
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } не в масштабе
+    [few] { $count } не в масштабе
+    [many] { $count } не в масштабе
+   *[other] { $count } не в масштабе
+}
+markups-resize-help = Перетащите, чтобы изменить размер панели разметки
+markups-sort-asc = Сортировка по возрастанию
+markups-sort-desc = Сортировка по убыванию
+
+# Боковая панель набора инструментов.
+tool-palette-title = Сохранённые инструменты
+tool-palette-tab = Инструменты
+tool-palette-keywords = палитра сохранённая разметка пресеты штампы многоразовые символы
+tool-palette-new-set = Новый набор…
+tool-palette-new-set-title = Создать набор инструментов
+tool-palette-new-set-placeholder = Название набора
+tool-palette-new-set-create = Создать набор
+tool-palette-new-set-default = Пользовательские инструменты
+tool-palette-import = Импортировать набор инструментов…
+tool-palette-export = Экспортировать набор инструментов…
+tool-palette-save-selection = Сохранить выделение как инструмент
+tool-palette-saved-hint = Сохранено в { $set }
+tool-palette-empty-hint = Выделите разметку, чтобы сохранить её здесь.
+tool-palette-empty-set = В этом наборе нет инструментов.
+tool-palette-mode-properties = Рисовать новым с этим стилем
+tool-palette-mode-drawing = Вставлять точную копию
+tool-palette-switch-properties = Режим стиля
+tool-palette-switch-drawing = Режим точной копии
+tool-palette-rename = Переименовать…
+tool-palette-rename-title = Переименовать инструмент
+tool-palette-rename-save = Сохранить название
+tool-palette-duplicate = Дублировать
+tool-palette-move-up = Переместить вверх
+tool-palette-move-down = Переместить вниз
+tool-palette-remove = Удалить инструмент
+tool-palette-delete-set = Удалить набор
+tool-palette-rename-set = Переименовать набор…
+tool-palette-export-set = Экспортировать набор…
+tool-palette-import-failed = Не удалось импортировать набор инструментов.
+tool-palette-import-done = Импортировано: { $name }
+tool-palette-export-done = Экспортировано: { $name }
+tool-palette-export-failed = Не удалось экспортировать набор инструментов.
+tool-palette-starter-set = Проверка и обмер
+tool-palette-starter-wall = Длина стены
+tool-palette-starter-room = Площадь помещения
+tool-palette-starter-door = Количество дверей
+tool-palette-starter-issue = Примечание о проблеме
+tool-palette-starter-box = Рамка ревизии
+tool-palette-starter-callout = Стрелка-выноска
+tool-palette-more = Параметры сохранённых инструментов
+tool-palette-set-count = { $count ->
+    [one] { $count } инструмент
+    [few] { $count } инструмента
+    [many] { $count } инструментов
+   *[other] { $count } инструмента
+}
+tool-palette-place-hint = Нажмите на страницу, чтобы разместить { $name }
+
+# Наложение ревизий и замена страниц.
+overlay-command = Наложить…
+overlay-keywords = сравнить ревизии чертёж различия красный синий выравнивание
+overlay-old = Старый
+overlay-both = Оба
+overlay-new = Новый
+overlay-adjust = Настроить
+overlay-opacity-old = Непрозрачность старого
+overlay-opacity-new = Непрозрачность нового
+overlay-offset-x = Горизонтальное смещение (пт)
+overlay-offset-y = Вертикальное смещение (пт)
+overlay-align-two = Выровнять по двум точкам
+overlay-align-first = Укажите опорную точку на старом чертеже
+overlay-align-second = Укажите совпадающую точку на новом чертеже
+overlay-reset = Сбросить
+overlay-export = Экспортировать PDF…
+overlay-export-done = Наложение сохранено в { $name }
+overlay-export-failed = Не удалось экспортировать наложение.
+overlay-open-failed = Не удалось открыть файл сравнения.
+overlay-pick-title = Выберите файл для наложения
+overlay-legend = Красный: старый ({ $old }), синий: новый ({ $new }), нейтральный: без изменений
+overlay-toggle = Наложение
+overlay-side-by-side = Рядом
+
+replace-pages-command = Заменить страницы…
+replace-pages-keywords = замена листов ревизия обновление листа сохранить разметку
+replace-pages-title = Заменить страницы
+replace-pages-choose = Выбрать исправленный PDF…
+replace-pages-change = Сменить файл…
+replace-pages-match-label = По метке страницы
+replace-pages-match-index = По номеру страницы
+replace-pages-col-current = Текущая страница
+replace-pages-col-replace = Заменить на
+replace-pages-col-markups = Разметка
+replace-pages-keep-existing = Оставить существующие
+replace-pages-size-differs = Размер отличается
+replace-pages-markups-kept = { $count ->
+    [one] Сохранено: { $count }
+    [few] Сохранено: { $count }
+    [many] Сохранено: { $count }
+   *[other] Сохранено: { $count }
+}
+replace-pages-markups-none = Нет
+replace-pages-summary = { $markups ->
+    [one] Совпало страниц: { $matched } из { $total }, сохранена { $markups } разметка
+    [few] Совпало страниц: { $matched } из { $total }, сохранены { $markups } разметки
+    [many] Совпало страниц: { $matched } из { $total }, сохранено { $markups } разметок
+   *[other] Совпало страниц: { $matched } из { $total }, сохранено { $markups } разметки
+}
+replace-pages-append-unmatched = { $count ->
+    [one] Добавить { $count } несопоставленную страницу в конец
+    [few] Добавить { $count } несопоставленные страницы в конец
+    [many] Добавить { $count } несопоставленных страниц в конец
+   *[other] Добавить { $count } несопоставленной страницы в конец
+}
+replace-pages-apply = { $count ->
+    [one] Заменить { $count } страницу
+    [few] Заменить { $count } страницы
+    [many] Заменить { $count } страниц
+   *[other] Заменить { $count } страницы
+}
+replace-pages-no-match-hint = Выберите страницу для замены.
+replace-pages-done = { $count ->
+    [one] Заменена { $count } страница
+    [few] Заменены { $count } страницы
+    [many] Заменено { $count } страниц
+   *[other] Заменено { $count } страницы
+}
+replace-pages-failed = Не удалось заменить страницы.
+replace-pages-empty-prompt = Выберите исправленный PDF, чтобы сопоставить его с текущим документом, сохранив разметку.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } исправленная страница не сопоставлена
+    [few] { $count } исправленные страницы не сопоставлены
+    [many] { $count } исправленных страниц не сопоставлено
+   *[other] { $count } исправленной страницы не сопоставлено
+}
+replace-pages-page-n = Страница { $n }
+tool-palette-rename-set-title = Переименовать набор
+tool-palette-save-failed = Не удалось сохранить сохранённые инструменты.
+overlay-render-failed = Не удалось отобразить наложение.
+replace-pages-open-failed = Не удалось открыть обновлённый PDF.

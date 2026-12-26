@@ -3738,3 +3738,273 @@ task-watermark = أفلت ملف PDF لإضافة علامة مائية
 task-pdfa = أفلت ملف PDF لحفظه باسم PDF/A
 task-split-one-page = يحتوي «{ $name }» على صفحة واحدة فقط، فلا يوجد ما يمكن تقسيمه.
 task-flatten-nothing = لا يحتوي «{ $name }» على نماذج أو علامات لتسطيحها.
+# أدوات القياس على سطح المكتب ومقياس الرسم المُعاير.
+measure-tool = قياس
+measure-length = الطول
+measure-perimeter = المحيط
+measure-area = المساحة
+measure-count = العدّ
+measure-set-scale = تعيين المقياس…
+measure-scale-title = مقياس الرسم
+measure-scale-this-page = هذه الصفحة
+measure-scale-all-pages = كل الصفحات
+measure-scale-presets-arch = معماري
+measure-scale-presets-metric = متري
+measure-scale-clear = مسح المقياس
+measure-calibrate = المعايرة على الصفحة…
+measure-calibrate-first = انقر على النقطة الأولى
+measure-calibrate-second = انقر على النقطة الثانية
+measure-calibrate-distance = المسافة المعروفة
+measure-calibrate-unit = الوحدة
+measure-calibrate-apply = تطبيق المقياس
+measure-calibrate-invalid = أدخل عددًا أكبر من الصفر.
+measure-depth = العمق
+measure-depth-placeholder = اختياري (لحساب الحجم)
+measure-depth-invalid = أدخل صفرًا أو عددًا موجبًا.
+measure-subject = الموضوع
+measure-label = التسمية
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [zero] لم يُحدَّث أي قياس
+    [one] حُدِّث قياس واحد
+    [two] حُدِّث قياسان
+    [few] حُدِّثت { $count } قياسات
+    [many] حُدِّث { $count } قياسًا
+   *[other] حُدِّث { $count } قياس
+}
+measure-scale-applied = طُبِّق المقياس
+measure-scale-cleared = مُسح المقياس
+measure-finish-shape = إنهاء القياس
+measure-remove-point = إزالة النقطة الأخيرة
+measure-export-csv = تصدير CSV للحصر…
+measure-export-csv-menu = حصر CSV…
+measure-export-saved = حُفظ الحصر في { $name }
+measure-export-failed = تعذر تصدير الحصر.
+measure-more-tools = خيارات القياس
+measure-keywords = مقياس مسطرة طول محيط مساحة حجم عدّ حصر بُعد
+
+
+# لوحة قائمة العلامات السفلية على سطح المكتب.
+markups-title = العلامات
+markups-keywords = تعليقات توضيحية ملاحظات قائمة جدول مراجعة حالة حصر ملخص
+markups-count = { $count ->
+    [zero] لا علامات
+    [one] علامة واحدة
+    [two] علامتان
+    [few] { $count } علامات
+    [many] { $count } علامة
+   *[other] { $count } علامة
+}
+markups-count-filtered = { $shown } من { $total }
+markups-search-placeholder = تصفية العلامات…
+markups-filter-page = الصفحة
+markups-filter-page-all = كل الصفحات
+markups-filter-page-current = الصفحة الحالية
+markups-filter-type = النوع
+markups-filter-type-all = كل الأنواع
+markups-filter-type-measurements = القياسات
+markups-filter-type-drawings = الرسومات
+markups-filter-type-text = النص
+markups-filter-type-notes = الملاحظات
+markups-filter-status = الحالة
+markups-filter-status-all = كل الحالات
+markups-filter-clear = مسح عوامل التصفية
+markups-col-page = الصفحة
+markups-col-type = النوع
+markups-col-subject = الموضوع
+markups-col-label = التسمية
+markups-col-value = القيمة
+markups-col-author = المؤلف
+markups-col-status = الحالة
+markups-col-colour = اللون
+markups-col-modified = تاريخ التعديل
+markups-status-none = لا شيء
+markups-status-accepted = مقبولة
+markups-status-rejected = مرفوضة
+markups-status-completed = مكتملة
+markups-status-cancelled = ملغاة
+markups-export-csv = تصدير CSV…
+markups-export-summary = تصدير الملخص…
+markups-export-summary-menu = ملخص العلامات (PDF)…
+markups-summary-saved = حُفظ ملخص العلامات في { $name }
+markups-summary-failed = تعذر تصدير ملخص العلامات.
+markups-empty = لا علامات في هذا المستند.
+markups-empty-action = قياس
+markups-empty-filtered = لا توجد علامات تطابق عامل التصفية الحالي.
+markups-total-length = الطول { $value }
+markups-total-area = المساحة { $value }
+markups-total-volume = الحجم { $value }
+markups-total-count = { $count ->
+    [zero] لا عناصر
+    [one] عنصر واحد
+    [two] عنصران
+    [few] { $count } عناصر
+    [many] { $count } عنصرًا
+   *[other] { $count } عنصر
+}
+markups-total-unscaled = { $count ->
+    [zero] لا عناصر بلا مقياس
+    [one] عنصر واحد بلا مقياس
+    [two] عنصران بلا مقياس
+    [few] { $count } عناصر بلا مقياس
+    [many] { $count } عنصرًا بلا مقياس
+   *[other] { $count } عنصر بلا مقياس
+}
+markups-resize-help = اسحب لتغيير حجم لوحة العلامات
+markups-sort-asc = مرتبة تصاعديًا
+markups-sort-desc = مرتبة تنازليًا
+
+
+# لوحة الأدوات المحفوظة الجانبية على سطح المكتب.
+tool-palette-title = الأدوات المحفوظة
+tool-palette-tab = الأدوات
+tool-palette-keywords = لوحة محفوظة علامات إعدادات مسبقة أختام رموز قابلة لإعادة الاستخدام
+tool-palette-new-set = مجموعة جديدة…
+tool-palette-new-set-title = إنشاء مجموعة أدوات
+tool-palette-new-set-placeholder = اسم المجموعة
+tool-palette-new-set-create = إنشاء المجموعة
+tool-palette-new-set-default = أدوات مخصصة
+tool-palette-import = استيراد مجموعة أدوات…
+tool-palette-export = تصدير مجموعة أدوات…
+tool-palette-save-selection = حفظ التحديد كأداة
+tool-palette-saved-hint = حُفظ في { $set }
+tool-palette-empty-hint = حدد علامة لحفظها هنا.
+tool-palette-empty-set = لا أدوات في هذه المجموعة.
+tool-palette-mode-properties = ارسم جديدًا بهذا النمط
+tool-palette-mode-drawing = ضع نسخة مطابقة
+tool-palette-switch-properties = استخدام وضع النمط
+tool-palette-switch-drawing = استخدام وضع النسخة المطابقة
+tool-palette-rename = إعادة تسمية…
+tool-palette-rename-title = إعادة تسمية الأداة
+tool-palette-rename-save = حفظ الاسم
+tool-palette-duplicate = تكرار
+tool-palette-move-up = نقل للأعلى
+tool-palette-move-down = نقل للأسفل
+tool-palette-remove = إزالة الأداة
+tool-palette-delete-set = حذف المجموعة
+tool-palette-rename-set = إعادة تسمية المجموعة…
+tool-palette-export-set = تصدير المجموعة…
+tool-palette-import-failed = تعذر استيراد مجموعة الأدوات.
+tool-palette-import-done = استُورد { $name }
+tool-palette-export-done = صُدِّر { $name }
+tool-palette-export-failed = تعذر تصدير مجموعة الأدوات.
+tool-palette-starter-set = مراجعة وحصر
+tool-palette-starter-wall = طول الجدار
+tool-palette-starter-room = مساحة الغرفة
+tool-palette-starter-door = عدد الأبواب
+tool-palette-starter-issue = ملاحظة مشكلة
+tool-palette-starter-box = مستطيل المراجعة
+tool-palette-starter-callout = سهم الإشارة
+tool-palette-more = خيارات الأدوات المحفوظة
+tool-palette-set-count = { $count ->
+    [zero] لا أدوات
+    [one] أداة واحدة
+    [two] أداتان
+    [few] { $count } أدوات
+    [many] { $count } أداة
+   *[other] { $count } أداة
+}
+tool-palette-place-hint = انقر على صفحة لوضع { $name }
+
+
+# تراكب المراجعة البصرية على سطح المكتب واستبدال الصفحات بأوراق مدرجة.
+overlay-command = تراكب مع…
+overlay-keywords = مقارنة مراجعات مخطط فرق أحمر أزرق محاذاة
+overlay-old = القديم
+overlay-both = كليهما
+overlay-new = الجديد
+overlay-adjust = ضبط
+overlay-opacity-old = عتامة القديم
+overlay-opacity-new = عتامة الجديد
+overlay-offset-x = الإزاحة الأفقية (pt)
+overlay-offset-y = الإزاحة الرأسية (pt)
+overlay-align-two = محاذاة بنقطتين
+overlay-align-first = انقر على نقطة مرجعية في الرسم القديم
+overlay-align-second = انقر على النقطة المطابقة في الرسم الجديد
+overlay-reset = إعادة ضبط
+overlay-export = تصدير PDF…
+overlay-export-done = حُفظ التراكب في { $name }
+overlay-export-failed = تعذر تصدير التراكب.
+overlay-open-failed = تعذر فتح ملف المقارنة.
+overlay-pick-title = اختيار ملف للتراكب
+overlay-legend = أحمر: القديم ({ $old })، أزرق: الجديد ({ $new })، محايد: دون تغيير
+overlay-toggle = تراكب
+overlay-side-by-side = جنبًا إلى جنب
+
+replace-pages-command = استبدال الصفحات…
+replace-pages-keywords = استبدال ورقة منقّحة تحديث إبقاء العلامات
+replace-pages-title = استبدال الصفحات
+replace-pages-choose = اختيار ملف PDF منقّح…
+replace-pages-change = تغيير الملف…
+replace-pages-match-label = حسب تسمية الصفحة
+replace-pages-match-index = حسب رقم الصفحة
+replace-pages-col-current = الصفحة الحالية
+replace-pages-col-replace = استبدال بـ
+replace-pages-col-markups = العلامات
+replace-pages-keep-existing = الإبقاء على الحالية
+replace-pages-size-differs = الحجم يختلف
+replace-pages-markups-kept = { $count ->
+    [zero] لا شيء محفوظ
+    [one] حُفظت واحدة
+    [two] حُفظت اثنتان
+    [few] حُفظت { $count }
+    [many] حُفظ { $count }
+   *[other] حُفظ { $count }
+}
+replace-pages-markups-none = لا شيء
+replace-pages-summary = { $markups ->
+    [zero] تطابق { $matched } من { $total } صفحة، ولم تُحفظ أي علامة
+    [one] تطابق { $matched } من { $total } صفحة، وحُفظت علامة واحدة
+    [two] تطابق { $matched } من { $total } صفحة، وحُفظت علامتان
+    [few] تطابق { $matched } من { $total } صفحة، وحُفظت { $markups } علامات
+    [many] تطابق { $matched } من { $total } صفحة، وحُفظت { $markups } علامة
+   *[other] تطابق { $matched } من { $total } صفحة، وحُفظت { $markups } علامة
+}
+replace-pages-append-unmatched = { $count ->
+    [zero] أضف { $count } صفحة غير مطابقة في النهاية
+    [one] أضف صفحة واحدة غير مطابقة في النهاية
+    [two] أضف صفحتين غير مطابقتين في النهاية
+    [few] أضف { $count } صفحات غير مطابقة في النهاية
+    [many] أضف { $count } صفحة غير مطابقة في النهاية
+   *[other] أضف { $count } صفحة غير مطابقة في النهاية
+}
+replace-pages-apply = { $count ->
+    [zero] استبدال { $count } صفحة
+    [one] استبدال صفحة واحدة
+    [two] استبدال صفحتين
+    [few] استبدال { $count } صفحات
+    [many] استبدال { $count } صفحة
+   *[other] استبدال { $count } صفحة
+}
+replace-pages-no-match-hint = اختر صفحة لاستبدالها.
+replace-pages-done = { $count ->
+    [zero] لم تُستبدل أي صفحة
+    [one] استُبدلت صفحة واحدة
+    [two] استُبدلت صفحتان
+    [few] استُبدلت { $count } صفحات
+    [many] استُبدلت { $count } صفحة
+   *[other] استُبدلت { $count } صفحة
+}
+replace-pages-failed = تعذر استبدال الصفحات.
+replace-pages-empty-prompt = اختر ملف PDF منقّحًا لمطابقته بالمستند الحالي مع الإبقاء على علاماته.
+replace-pages-unmatched-count = { $count ->
+    [zero] لم تتم مطابقة أي صفحة منقّحة
+    [one] لم تتم مطابقة صفحة منقّحة واحدة
+    [two] لم تتم مطابقة صفحتين منقّحتين
+    [few] لم تتم مطابقة { $count } صفحات منقّحة
+    [many] لم تتم مطابقة { $count } صفحة منقّحة
+   *[other] لم تتم مطابقة { $count } صفحة منقّحة
+}
+replace-pages-page-n = صفحة { $n }
+
+tool-palette-rename-set-title = إعادة تسمية المجموعة
+tool-palette-save-failed = تعذّر حفظ الأدوات المحفوظة.
+overlay-render-failed = تعذّر عرض التراكب.
+replace-pages-open-failed = تعذّر فتح ملف PDF المنقّح.

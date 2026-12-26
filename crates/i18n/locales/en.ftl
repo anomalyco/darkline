@@ -5163,3 +5163,225 @@ task-pdfa = Drop a PDF to save as PDF/A
 task-split-one-page = “{ $name }” has only one page, so there’s nothing to split.
 # Opened to be flattened, a PDF with no form fields, comments or markup; $name is its file name.
 task-flatten-nothing = “{ $name }” has no forms or markup to flatten.
+# Desktop measurement tools and calibrated drawing scale.
+measure-tool = Measure
+measure-length = Length
+measure-perimeter = Perimeter
+measure-area = Area
+measure-count = Count
+measure-set-scale = Set scale…
+measure-scale-title = Drawing scale
+measure-scale-this-page = This page
+measure-scale-all-pages = All pages
+measure-scale-presets-arch = Architectural
+measure-scale-presets-metric = Metric
+measure-scale-clear = Clear scale
+measure-calibrate = Calibrate on page…
+measure-calibrate-first = Click the first point
+measure-calibrate-second = Click the second point
+measure-calibrate-distance = Known distance
+measure-calibrate-unit = Unit
+measure-calibrate-apply = Apply scale
+measure-calibrate-invalid = Enter a number greater than zero.
+measure-depth = Depth
+measure-depth-placeholder = Optional (for volume)
+measure-depth-invalid = Enter zero or a positive number.
+measure-subject = Subject
+measure-label = Label
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } measurement updated
+   *[other] { $count } measurements updated
+}
+measure-scale-applied = Scale applied
+measure-scale-cleared = Scale cleared
+measure-finish-shape = Finish measurement
+measure-remove-point = Remove last point
+measure-export-csv = Export takeoff CSV…
+measure-export-csv-menu = Takeoff CSV…
+measure-export-saved = Saved takeoff to { $name }
+measure-export-failed = Couldn’t export the takeoff.
+measure-more-tools = Measurement options
+measure-keywords = scale ruler length perimeter area volume count takeoff dimension
+
+# Desktop markups list bottom panel.
+markups-title = Markups
+markups-keywords = annotations comments list table review status takeoff summary
+markups-count = { $count ->
+    [one] { $count } markup
+   *[other] { $count } markups
+}
+markups-count-filtered = { $shown } of { $total }
+markups-search-placeholder = Filter markups…
+markups-filter-page = Page
+markups-filter-page-all = All pages
+markups-filter-page-current = Current page
+markups-filter-type = Type
+markups-filter-type-all = All types
+markups-filter-type-measurements = Measurements
+markups-filter-type-drawings = Drawings
+markups-filter-type-text = Text
+markups-filter-type-notes = Notes
+markups-filter-status = Status
+markups-filter-status-all = All statuses
+markups-filter-clear = Clear filters
+markups-col-page = Page
+markups-col-type = Type
+markups-col-subject = Subject
+markups-col-label = Label
+markups-col-value = Value
+markups-col-author = Author
+markups-col-status = Status
+markups-col-colour = Colour
+markups-col-modified = Modified
+markups-status-none = None
+markups-status-accepted = Accepted
+markups-status-rejected = Rejected
+markups-status-completed = Completed
+markups-status-cancelled = Cancelled
+markups-export-csv = Export CSV…
+markups-export-summary = Export summary…
+markups-export-summary-menu = Markup summary (PDF)…
+markups-summary-saved = Saved markup summary to { $name }
+markups-summary-failed = Couldn’t export the markup summary.
+markups-empty = No markups in this document.
+markups-empty-action = Measure
+markups-empty-filtered = No markups match the current filter.
+markups-total-length = Length { $value }
+markups-total-area = Area { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } count
+   *[other] { $count } counts
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } not to scale
+   *[other] { $count } not to scale
+}
+markups-resize-help = Drag to resize the markups panel
+markups-sort-asc = Sorted ascending
+markups-sort-desc = Sorted descending
+
+# Desktop saved tools sidebar panel.
+tool-palette-title = Saved tools
+tool-palette-tab = Tools
+tool-palette-keywords = palette saved markups presets stamps reusable symbols
+tool-palette-new-set = New set…
+tool-palette-new-set-title = Create tool set
+tool-palette-new-set-placeholder = Set name
+tool-palette-new-set-create = Create set
+tool-palette-new-set-default = Custom tools
+tool-palette-import = Import tool set…
+tool-palette-export = Export tool set…
+tool-palette-save-selection = Save selection as tool
+tool-palette-saved-hint = Saved to { $set }
+tool-palette-empty-hint = Select a markup to save it here.
+tool-palette-empty-set = No tools in this set.
+tool-palette-mode-properties = Draw new with this style
+tool-palette-mode-drawing = Place exact copy
+tool-palette-switch-properties = Use style mode
+tool-palette-switch-drawing = Use exact copy mode
+tool-palette-rename = Rename…
+tool-palette-rename-title = Rename tool
+tool-palette-rename-save = Save name
+tool-palette-duplicate = Duplicate
+tool-palette-move-up = Move up
+tool-palette-move-down = Move down
+tool-palette-remove = Remove tool
+tool-palette-delete-set = Delete set
+tool-palette-rename-set = Rename set…
+tool-palette-export-set = Export set…
+tool-palette-import-failed = Couldn’t import the tool set.
+tool-palette-import-done = Imported { $name }
+tool-palette-export-done = Exported { $name }
+tool-palette-export-failed = Couldn’t export the tool set.
+tool-palette-starter-set = Review & takeoff
+tool-palette-starter-wall = Wall length
+tool-palette-starter-room = Room area
+tool-palette-starter-door = Door count
+tool-palette-starter-issue = Issue note
+tool-palette-starter-box = Revision box
+tool-palette-starter-callout = Callout arrow
+tool-palette-more = Saved tools options
+tool-palette-set-count = { $count ->
+    [one] { $count } tool
+   *[other] { $count } tools
+}
+tool-palette-place-hint = Click a page to place { $name }
+
+# Desktop visual revision overlay and revision page replacement.
+overlay-command = Overlay with…
+overlay-keywords = compare revisions blueprint diff red blue alignment
+overlay-old = Old
+overlay-both = Both
+overlay-new = New
+overlay-adjust = Adjust
+overlay-opacity-old = Old opacity
+overlay-opacity-new = New opacity
+overlay-offset-x = Horizontal offset (pt)
+overlay-offset-y = Vertical offset (pt)
+overlay-align-two = Align with two points
+overlay-align-first = Click a reference point on the old drawing
+overlay-align-second = Click the matching point on the new drawing
+overlay-reset = Reset
+overlay-export = Export PDF…
+overlay-export-done = Saved overlay to { $name }
+overlay-export-failed = Couldn’t export the overlay.
+overlay-open-failed = Couldn’t open the comparison file.
+overlay-pick-title = Choose file to overlay
+overlay-legend = Red: old ({ $old }), blue: new ({ $new }), neutral: unchanged
+overlay-toggle = Overlay
+overlay-side-by-side = Side by side
+
+replace-pages-command = Replace pages…
+replace-pages-keywords = replace revision sheet update preserve markups
+replace-pages-title = Replace pages
+replace-pages-choose = Choose revised PDF…
+replace-pages-change = Change file…
+replace-pages-match-label = By page label
+replace-pages-match-index = By page number
+replace-pages-col-current = Current page
+replace-pages-col-replace = Replace with
+replace-pages-col-markups = Markups
+replace-pages-keep-existing = Keep existing
+replace-pages-size-differs = Size differs
+replace-pages-markups-kept = { $count ->
+    [one] { $count } kept
+   *[other] { $count } kept
+}
+replace-pages-markups-none = None
+replace-pages-summary = { $markups ->
+    [one] { $matched } of { $total } pages matched, { $markups } markup preserved
+   *[other] { $matched } of { $total } pages matched, { $markups } markups preserved
+}
+replace-pages-append-unmatched = { $count ->
+    [one] Add { $count } unmatched page at the end
+   *[other] Add { $count } unmatched pages at the end
+}
+replace-pages-apply = { $count ->
+    [one] Replace { $count } page
+   *[other] Replace { $count } pages
+}
+replace-pages-no-match-hint = Choose a page to replace.
+replace-pages-done = { $count ->
+    [one] Replaced { $count } page
+   *[other] Replaced { $count } pages
+}
+replace-pages-failed = Couldn’t replace the pages.
+replace-pages-empty-prompt = Choose a revised PDF to match against the current document while keeping its markups.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } revised page wasn’t matched
+   *[other] { $count } revised pages weren’t matched
+}
+replace-pages-page-n = Page { $n }
+tool-palette-rename-set-title = Rename set
+tool-palette-save-failed = Couldn’t save the saved tools.
+overlay-render-failed = Couldn’t render the overlay.
+replace-pages-open-failed = Couldn’t open the revised PDF.

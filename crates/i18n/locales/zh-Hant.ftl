@@ -3186,3 +3186,218 @@ task-watermark = 拖放要加入浮水印的 PDF
 task-pdfa = 拖放要儲存為 PDF/A 的 PDF
 task-split-one-page = 「{ $name }」只有一頁，沒有可分割的內容。
 task-flatten-nothing = 「{ $name }」中沒有可平面化的表單或標示。
+# 桌面測量工具與校準繪圖比例。
+
+measure-tool = 測量
+measure-length = 長度
+measure-perimeter = 周長
+measure-area = 面積
+measure-count = 計數
+measure-set-scale = 設定比例…
+measure-scale-title = 圖面比例
+measure-scale-this-page = 此頁面
+measure-scale-all-pages = 所有頁面
+measure-scale-presets-arch = 建築
+measure-scale-presets-metric = 公制
+measure-scale-clear = 清除比例
+measure-calibrate = 在頁面上校準…
+measure-calibrate-first = 按一下第一個點
+measure-calibrate-second = 按一下第二個點
+measure-calibrate-distance = 已知距離
+measure-calibrate-unit = 單位
+measure-calibrate-apply = 套用比例
+measure-calibrate-invalid = 輸入大於零的數字。
+measure-depth = 深度
+measure-depth-placeholder = 選填（用於體積）
+measure-depth-invalid = 輸入零或正數。
+measure-subject = 主旨
+measure-label = 標籤
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+   *[other] 已更新 { $count } 項測量
+}
+measure-scale-applied = 已套用比例
+measure-scale-cleared = 已清除比例
+measure-finish-shape = 完成測量
+measure-remove-point = 移除最後一個點
+measure-export-csv = 匯出數量計算 CSV…
+measure-export-csv-menu = 數量計算 CSV…
+measure-export-saved = 已將數量計算儲存至 { $name }
+measure-export-failed = 無法匯出數量計算。
+measure-more-tools = 測量選項
+measure-keywords = 比例 尺規 長度 周長 面積 體積 計數 數量計算 尺寸
+
+# 桌面標示清單底部面板。
+
+markups-title = 標示
+markups-keywords = 註解 留言 清單 表格 檢閱 狀態 數量計算 摘要
+markups-count = { $count ->
+   *[other] { $count } 個標示
+}
+markups-count-filtered = { $shown }／{ $total }
+markups-search-placeholder = 篩選標示…
+markups-filter-page = 頁面
+markups-filter-page-all = 所有頁面
+markups-filter-page-current = 目前頁面
+markups-filter-type = 類型
+markups-filter-type-all = 所有類型
+markups-filter-type-measurements = 測量
+markups-filter-type-drawings = 圖形
+markups-filter-type-text = 文字
+markups-filter-type-notes = 註記
+markups-filter-status = 狀態
+markups-filter-status-all = 所有狀態
+markups-filter-clear = 清除篩選
+markups-col-page = 頁面
+markups-col-type = 類型
+markups-col-subject = 主旨
+markups-col-label = 標籤
+markups-col-value = 數值
+markups-col-author = 作者
+markups-col-status = 狀態
+markups-col-colour = 顏色
+markups-col-modified = 修改日期
+markups-status-none = 無
+markups-status-accepted = 已接受
+markups-status-rejected = 已拒絕
+markups-status-completed = 已完成
+markups-status-cancelled = 已取消
+markups-export-csv = 匯出 CSV…
+markups-export-summary = 匯出摘要…
+markups-export-summary-menu = 標示摘要（PDF）…
+markups-summary-saved = 已將標示摘要儲存至 { $name }
+markups-summary-failed = 無法匯出標示摘要。
+markups-empty = 此文件沒有標示。
+markups-empty-action = 測量
+markups-empty-filtered = 沒有符合目前篩選條件的標示。
+markups-total-length = 長度 { $value }
+markups-total-area = 面積 { $value }
+markups-total-volume = 體積 { $value }
+markups-total-count = { $count ->
+   *[other] { $count } 個計數
+}
+markups-total-unscaled = { $count ->
+   *[other] { $count } 項未依比例
+}
+markups-resize-help = 拖曳以調整標示面板大小
+markups-sort-asc = 已依遞增排序
+markups-sort-desc = 已依遞減排序
+
+# 桌面已儲存的工具側邊欄面板。
+
+tool-palette-title = 已儲存的工具
+tool-palette-tab = 工具
+tool-palette-keywords = 調色盤 已儲存 標示 預設 印章 可重複使用 符號
+tool-palette-new-set = 新增工具組…
+tool-palette-new-set-title = 建立工具組
+tool-palette-new-set-placeholder = 工具組名稱
+tool-palette-new-set-create = 建立工具組
+tool-palette-new-set-default = 自訂工具
+tool-palette-import = 匯入工具組…
+tool-palette-export = 匯出工具組…
+tool-palette-save-selection = 將選取項目另存為工具
+tool-palette-saved-hint = 已儲存至 { $set }
+tool-palette-empty-hint = 選取標示即可儲存於此。
+tool-palette-empty-set = 此工具組中沒有工具。
+tool-palette-mode-properties = 以此樣式繪製新項目
+tool-palette-mode-drawing = 放置完全相同的副本
+tool-palette-switch-properties = 使用樣式模式
+tool-palette-switch-drawing = 使用完全複製模式
+tool-palette-rename = 重新命名…
+tool-palette-rename-title = 重新命名工具
+tool-palette-rename-save = 儲存名稱
+tool-palette-duplicate = 製作副本
+tool-palette-move-up = 上移
+tool-palette-move-down = 下移
+tool-palette-remove = 移除工具
+tool-palette-delete-set = 刪除工具組
+tool-palette-rename-set = 重新命名工具組…
+tool-palette-export-set = 匯出工具組…
+tool-palette-import-failed = 無法匯入工具組。
+tool-palette-import-done = 已匯入 { $name }
+tool-palette-export-done = 已匯出 { $name }
+tool-palette-export-failed = 無法匯出工具組。
+tool-palette-starter-set = 檢閱與數量計算
+tool-palette-starter-wall = 牆面長度
+tool-palette-starter-room = 房間面積
+tool-palette-starter-door = 門的數量
+tool-palette-starter-issue = 問題註記
+tool-palette-starter-box = 修訂框
+tool-palette-starter-callout = 標註箭頭
+tool-palette-more = 已儲存的工具選項
+tool-palette-set-count = { $count ->
+   *[other] { $count } 個工具
+}
+tool-palette-place-hint = 按一下頁面以放置 { $name }
+
+# 桌面視覺修訂疊加與換頁取代。
+
+overlay-command = 疊加比對…
+overlay-keywords = 比較 修訂 藍圖 差異 紅色 藍色 對齊
+overlay-old = 舊版
+overlay-both = 兩者
+overlay-new = 新版
+overlay-adjust = 調整
+overlay-opacity-old = 舊版不透明度
+overlay-opacity-new = 新版不透明度
+overlay-offset-x = 水平位移（pt）
+overlay-offset-y = 垂直位移（pt）
+overlay-align-two = 以兩個點對齊
+overlay-align-first = 在舊圖上按一下參考點
+overlay-align-second = 在新圖上按一下對應點
+overlay-reset = 重設
+overlay-export = 匯出 PDF…
+overlay-export-done = 已將疊加結果儲存至 { $name }
+overlay-export-failed = 無法匯出疊加結果。
+overlay-open-failed = 無法打開比較檔案。
+overlay-pick-title = 選擇要疊加的檔案
+overlay-legend = 紅色：舊版（{ $old }），藍色：新版（{ $new }），中性色：未變更
+overlay-toggle = 疊加
+overlay-side-by-side = 並排
+
+replace-pages-command = 取代頁面…
+replace-pages-keywords = 換頁 修訂 頁面 更新 保留 標示
+replace-pages-title = 取代頁面
+replace-pages-choose = 選擇修訂版 PDF…
+replace-pages-change = 變更檔案…
+replace-pages-match-label = 依頁面標籤
+replace-pages-match-index = 依頁碼
+replace-pages-col-current = 目前頁面
+replace-pages-col-replace = 取代為
+replace-pages-col-markups = 標示
+replace-pages-keep-existing = 保留現有項目
+replace-pages-size-differs = 大小不同
+replace-pages-markups-kept = { $count ->
+   *[other] 已保留 { $count } 項
+}
+replace-pages-markups-none = 無
+replace-pages-summary = { $markups ->
+   *[other] { $total } 頁中符合 { $matched } 頁，已保留 { $markups } 項標示
+}
+replace-pages-append-unmatched = { $count ->
+   *[other] 在結尾新增 { $count } 個未符合的頁面
+}
+replace-pages-apply = { $count ->
+   *[other] 取代 { $count } 頁
+}
+replace-pages-no-match-hint = 選擇要取代的頁面。
+replace-pages-done = { $count ->
+   *[other] 已取代 { $count } 頁
+}
+replace-pages-failed = 無法取代頁面。
+replace-pages-empty-prompt = 選擇修訂版 PDF，與目前文件比對並保留其標示。
+replace-pages-unmatched-count = { $count ->
+   *[other] 有 { $count } 個修訂頁面未符合
+}
+replace-pages-page-n = 第 { $n } 頁
+tool-palette-rename-set-title = 重新命名工具組
+tool-palette-save-failed = 無法儲存已儲存的工具。
+overlay-render-failed = 無法算繪疊加檢視。
+replace-pages-open-failed = 無法開啟修訂後的 PDF。

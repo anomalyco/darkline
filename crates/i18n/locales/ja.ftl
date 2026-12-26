@@ -3197,3 +3197,218 @@ task-watermark = ウォーターマークを追加するPDFをドロップ
 task-pdfa = PDF/Aとして保存するPDFをドロップ
 task-split-one-page = 「{ $name }」は1ページだけなので、分割できません。
 task-flatten-nothing = 「{ $name }」にはフラット化するフォームやマークアップがありません。
+# 日本語
+
+measure-tool = 測定
+measure-length = 長さ
+measure-perimeter = 周長
+measure-area = 面積
+measure-count = カウント
+measure-set-scale = 縮尺を設定…
+measure-scale-title = 図面縮尺
+measure-scale-this-page = このページ
+measure-scale-all-pages = すべてのページ
+measure-scale-presets-arch = 建築
+measure-scale-presets-metric = メートル法
+measure-scale-clear = 縮尺をクリア
+measure-calibrate = ページ上で校正…
+measure-calibrate-first = 1点目をクリック
+measure-calibrate-second = 2点目をクリック
+measure-calibrate-distance = 既知の距離
+measure-calibrate-unit = 単位
+measure-calibrate-apply = 縮尺を適用
+measure-calibrate-invalid = 0より大きい数値を入力してください。
+measure-depth = 奥行き
+measure-depth-placeholder = 任意（体積用）
+measure-depth-invalid = 0または正の数値を入力してください。
+measure-subject = 件名
+measure-label = ラベル
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    *[other] { $count } 件の測定を更新しました
+}
+measure-scale-applied = 縮尺を適用しました
+measure-scale-cleared = 縮尺をクリアしました
+measure-finish-shape = 測定を完了
+measure-remove-point = 最後の点を削除
+measure-export-csv = 数量拾いCSVを書き出す…
+measure-export-csv-menu = 数量拾いCSV…
+measure-export-saved = 数量拾いを { $name } に保存しました
+measure-export-failed = 数量拾いを書き出せませんでした。
+measure-more-tools = 測定オプション
+measure-keywords = scale ruler length perimeter area volume count takeoff dimension
+
+# 日本語
+
+markups-title = マークアップ
+markups-keywords = annotations comments list table review status takeoff summary
+markups-count = { $count ->
+    *[other] { $count } 件のマークアップ
+}
+markups-count-filtered = { $shown } / { $total }
+markups-search-placeholder = マークアップを絞り込む…
+markups-filter-page = ページ
+markups-filter-page-all = すべてのページ
+markups-filter-page-current = 現在のページ
+markups-filter-type = 種類
+markups-filter-type-all = すべての種類
+markups-filter-type-measurements = 測定
+markups-filter-type-drawings = 図形
+markups-filter-type-text = テキスト
+markups-filter-type-notes = ノート
+markups-filter-status = ステータス
+markups-filter-status-all = すべてのステータス
+markups-filter-clear = フィルターをクリア
+markups-col-page = ページ
+markups-col-type = 種類
+markups-col-subject = 件名
+markups-col-label = ラベル
+markups-col-value = 値
+markups-col-author = 作成者
+markups-col-status = ステータス
+markups-col-colour = 色
+markups-col-modified = 変更日
+markups-status-none = なし
+markups-status-accepted = 承認済み
+markups-status-rejected = 却下
+markups-status-completed = 完了
+markups-status-cancelled = キャンセル済み
+markups-export-csv = CSVを書き出す…
+markups-export-summary = 概要を書き出す…
+markups-export-summary-menu = マークアップ概要（PDF）…
+markups-summary-saved = マークアップ概要を { $name } に保存しました
+markups-summary-failed = マークアップ概要を書き出せませんでした。
+markups-empty = このドキュメントにマークアップはありません。
+markups-empty-action = 測定
+markups-empty-filtered = 現在のフィルターに一致するマークアップはありません。
+markups-total-length = 長さ { $value }
+markups-total-area = 面積 { $value }
+markups-total-volume = 体積 { $value }
+markups-total-count = { $count ->
+    *[other] { $count } 件
+}
+markups-total-unscaled = { $count ->
+    *[other] { $count } 件が縮尺未適用
+}
+markups-resize-help = ドラッグしてマークアップパネルのサイズを変更
+markups-sort-asc = 昇順で並べ替え済み
+markups-sort-desc = 降順で並べ替え済み
+
+# 日本語
+
+tool-palette-title = 保存済みツール
+tool-palette-tab = ツール
+tool-palette-keywords = palette saved markups presets stamps reusable symbols
+tool-palette-new-set = 新しいセット…
+tool-palette-new-set-title = ツールセットを作成
+tool-palette-new-set-placeholder = セット名
+tool-palette-new-set-create = セットを作成
+tool-palette-new-set-default = カスタムツール
+tool-palette-import = ツールセットを読み込む…
+tool-palette-export = ツールセットを書き出す…
+tool-palette-save-selection = 選択範囲をツールとして保存
+tool-palette-saved-hint = { $set } に保存しました
+tool-palette-empty-hint = マークアップを選択するとここに保存できます。
+tool-palette-empty-set = このセットにツールはありません。
+tool-palette-mode-properties = このスタイルで新規に描画
+tool-palette-mode-drawing = 完全なコピーを配置
+tool-palette-switch-properties = スタイルモードを使用
+tool-palette-switch-drawing = 完全コピーモードを使用
+tool-palette-rename = 名前を変更…
+tool-palette-rename-title = ツールの名前を変更
+tool-palette-rename-save = 名前を保存
+tool-palette-duplicate = 複製
+tool-palette-move-up = 上へ移動
+tool-palette-move-down = 下へ移動
+tool-palette-remove = ツールを削除
+tool-palette-delete-set = セットを削除
+tool-palette-rename-set = セット名を変更…
+tool-palette-export-set = セットを書き出す…
+tool-palette-import-failed = ツールセットを読み込めませんでした。
+tool-palette-import-done = { $name } を読み込みました
+tool-palette-export-done = { $name } を書き出しました
+tool-palette-export-failed = ツールセットを書き出せませんでした。
+tool-palette-starter-set = レビューと数量拾い
+tool-palette-starter-wall = 壁の長さ
+tool-palette-starter-room = 部屋の面積
+tool-palette-starter-door = ドアの数
+tool-palette-starter-issue = 指摘ノート
+tool-palette-starter-box = 改訂ボックス
+tool-palette-starter-callout = 吹き出し矢印
+tool-palette-more = 保存済みツールのオプション
+tool-palette-set-count = { $count ->
+    *[other] { $count } 個のツール
+}
+tool-palette-place-hint = ページをクリックして { $name } を配置
+
+# 日本語
+
+overlay-command = オーバーレイで比較…
+overlay-keywords = compare revisions blueprint diff red blue alignment
+overlay-old = 旧
+overlay-both = 両方
+overlay-new = 新
+overlay-adjust = 調整
+overlay-opacity-old = 旧の不透明度
+overlay-opacity-new = 新の不透明度
+overlay-offset-x = 水平オフセット（pt）
+overlay-offset-y = 垂直オフセット（pt）
+overlay-align-two = 2点で位置合わせ
+overlay-align-first = 旧図面の基準点をクリック
+overlay-align-second = 新図面の対応する点をクリック
+overlay-reset = リセット
+overlay-export = PDFを書き出す…
+overlay-export-done = オーバーレイを { $name } に保存しました
+overlay-export-failed = オーバーレイを書き出せませんでした。
+overlay-open-failed = 比較ファイルを開けませんでした。
+overlay-pick-title = オーバーレイするファイルを選択
+overlay-legend = 赤：旧（{ $old }）、青：新（{ $new }）、ニュートラル：変更なし
+overlay-toggle = オーバーレイ
+overlay-side-by-side = 並べて表示
+
+replace-pages-command = ページを置き換え…
+replace-pages-keywords = replace revision sheet update preserve markups 置き換え 改訂
+replace-pages-title = ページを置き換え
+replace-pages-choose = 改訂PDFを選択…
+replace-pages-change = ファイルを変更…
+replace-pages-match-label = ページラベルで
+replace-pages-match-index = ページ番号で
+replace-pages-col-current = 現在のページ
+replace-pages-col-replace = 置き換え先
+replace-pages-col-markups = マークアップ
+replace-pages-keep-existing = 既存を保持
+replace-pages-size-differs = サイズが異なる
+replace-pages-markups-kept = { $count ->
+    *[other] { $count } 件を保持
+}
+replace-pages-markups-none = なし
+replace-pages-summary = { $markups ->
+    *[other] { $total } ページ中 { $matched } ページが一致、{ $markups } 件のマークアップを保持
+}
+replace-pages-append-unmatched = { $count ->
+    *[other] 一致しない { $count } ページを末尾に追加
+}
+replace-pages-apply = { $count ->
+    *[other] { $count } ページを置き換え
+}
+replace-pages-no-match-hint = 置き換えるページを選択してください。
+replace-pages-done = { $count ->
+    *[other] { $count } ページを置き換えました
+}
+replace-pages-failed = ページを置き換えできませんでした。
+replace-pages-empty-prompt = 改訂PDFを選択し、マークアップを保持したまま現在のドキュメントと照合します。
+replace-pages-unmatched-count = { $count ->
+    *[other] { $count } 件の改訂ページが一致しませんでした
+}
+replace-pages-page-n = { $n } ページ
+tool-palette-rename-set-title = セット名を変更
+tool-palette-save-failed = 保存済みツールを保存できませんでした。
+overlay-render-failed = オーバーレイを描画できませんでした。
+replace-pages-open-failed = 改訂版の PDF を開けませんでした。

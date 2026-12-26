@@ -3188,3 +3188,214 @@ task-watermark = 워터마크를 추가할 PDF를 드래그하세요
 task-pdfa = PDF/A로 저장할 PDF를 드래그하세요
 task-split-one-page = “{ $name }”에는 페이지가 하나뿐이어서 분할할 수 없습니다.
 task-flatten-nothing = “{ $name }”에는 평탄화할 양식이나 마크업이 없습니다.
+# 데스크톱 측정 도구 및 보정된 도면 축척.
+measure-tool = 측정
+measure-length = 길이
+measure-perimeter = 둘레
+measure-area = 면적
+measure-count = 개수
+measure-set-scale = 축척 설정…
+measure-scale-title = 도면 축척
+measure-scale-this-page = 이 페이지
+measure-scale-all-pages = 모든 페이지
+measure-scale-presets-arch = 건축
+measure-scale-presets-metric = 미터법
+measure-scale-clear = 축척 지우기
+measure-calibrate = 페이지에서 보정…
+measure-calibrate-first = 첫 번째 점 클릭
+measure-calibrate-second = 두 번째 점 클릭
+measure-calibrate-distance = 알려진 거리
+measure-calibrate-unit = 단위
+measure-calibrate-apply = 축척 적용
+measure-calibrate-invalid = 0보다 큰 숫자를 입력하십시오.
+measure-depth = 깊이
+measure-depth-placeholder = 선택 사항(체적용)
+measure-depth-invalid = 0 또는 양수를 입력하십시오.
+measure-subject = 주제
+measure-label = 레이블
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    *[other] 측정값 { $count }개 업데이트됨
+}
+measure-scale-applied = 축척 적용됨
+measure-scale-cleared = 축척 지워짐
+measure-finish-shape = 측정 완료
+measure-remove-point = 마지막 점 제거
+measure-export-csv = 물량 산출 CSV 내보내기…
+measure-export-csv-menu = 물량 산출 CSV…
+measure-export-saved = 물량 산출을 { $name }에 저장함
+measure-export-failed = 물량 산출을 내보낼 수 없습니다.
+measure-more-tools = 측정 옵션
+measure-keywords = 축척 자 길이 둘레 면적 체적 개수 물량 산출 치수
+
+# 데스크톱 마크업 목록 하단 패널.
+markups-title = 마크업
+markups-keywords = 주석 코멘트 목록 표 검토 상태 물량 산출 요약
+markups-count = { $count ->
+    *[other] 마크업 { $count }개
+}
+markups-count-filtered = { $total }개 중 { $shown }개
+markups-search-placeholder = 마크업 필터…
+markups-filter-page = 페이지
+markups-filter-page-all = 모든 페이지
+markups-filter-page-current = 현재 페이지
+markups-filter-type = 유형
+markups-filter-type-all = 모든 유형
+markups-filter-type-measurements = 측정
+markups-filter-type-drawings = 도면
+markups-filter-type-text = 텍스트
+markups-filter-type-notes = 메모
+markups-filter-status = 상태
+markups-filter-status-all = 모든 상태
+markups-filter-clear = 필터 지우기
+markups-col-page = 페이지
+markups-col-type = 유형
+markups-col-subject = 주제
+markups-col-label = 레이블
+markups-col-value = 값
+markups-col-author = 저자
+markups-col-status = 상태
+markups-col-colour = 색상
+markups-col-modified = 수정 일자
+markups-status-none = 없음
+markups-status-accepted = 승인됨
+markups-status-rejected = 거부됨
+markups-status-completed = 완료됨
+markups-status-cancelled = 취소됨
+markups-export-csv = CSV 내보내기…
+markups-export-summary = 요약 내보내기…
+markups-export-summary-menu = 마크업 요약(PDF)…
+markups-summary-saved = 마크업 요약을 { $name }에 저장함
+markups-summary-failed = 마크업 요약을 내보낼 수 없습니다.
+markups-empty = 이 문서에 마크업이 없습니다.
+markups-empty-action = 측정
+markups-empty-filtered = 현재 필터와 일치하는 마크업이 없습니다.
+markups-total-length = 길이 { $value }
+markups-total-area = 면적 { $value }
+markups-total-volume = 체적 { $value }
+markups-total-count = { $count ->
+    *[other] 개수 { $count }개
+}
+markups-total-unscaled = { $count ->
+    *[other] { $count }개 축척 없음
+}
+markups-resize-help = 드래그하여 마크업 패널 크기 조절
+markups-sort-asc = 오름차순 정렬됨
+markups-sort-desc = 내림차순 정렬됨
+
+# 데스크톱 저장된 도구 사이드바 패널.
+tool-palette-title = 저장된 도구
+tool-palette-tab = 도구
+tool-palette-keywords = 팔레트 저장된 마크업 사전 설정 스탬프 재사용 기호
+tool-palette-new-set = 새 세트…
+tool-palette-new-set-title = 도구 세트 만들기
+tool-palette-new-set-placeholder = 세트 이름
+tool-palette-new-set-create = 세트 만들기
+tool-palette-new-set-default = 사용자 도구
+tool-palette-import = 도구 세트 가져오기…
+tool-palette-export = 도구 세트 내보내기…
+tool-palette-save-selection = 선택 항목을 도구로 저장
+tool-palette-saved-hint = { $set }에 저장됨
+tool-palette-empty-hint = 저장할 마크업을 선택하십시오.
+tool-palette-empty-set = 이 세트에 도구가 없습니다.
+tool-palette-mode-properties = 이 스타일로 새로 그리기
+tool-palette-mode-drawing = 정확한 사본 배치
+tool-palette-switch-properties = 스타일 모드 사용
+tool-palette-switch-drawing = 정확한 사본 모드 사용
+tool-palette-rename = 이름 변경…
+tool-palette-rename-title = 도구 이름 변경
+tool-palette-rename-save = 이름 저장
+tool-palette-duplicate = 복제
+tool-palette-move-up = 위로 이동
+tool-palette-move-down = 아래로 이동
+tool-palette-remove = 도구 제거
+tool-palette-delete-set = 세트 삭제
+tool-palette-rename-set = 세트 이름 변경…
+tool-palette-export-set = 세트 내보내기…
+tool-palette-import-failed = 도구 세트를 가져올 수 없습니다.
+tool-palette-import-done = { $name } 가져옴
+tool-palette-export-done = { $name } 내보냄
+tool-palette-export-failed = 도구 세트를 내보낼 수 없습니다.
+tool-palette-starter-set = 검토 및 물량 산출
+tool-palette-starter-wall = 벽 길이
+tool-palette-starter-room = 방 면적
+tool-palette-starter-door = 문 개수
+tool-palette-starter-issue = 이슈 메모
+tool-palette-starter-box = 수정 상자
+tool-palette-starter-callout = 콜아웃 화살표
+tool-palette-more = 저장된 도구 옵션
+tool-palette-set-count = { $count ->
+    *[other] 도구 { $count }개
+}
+tool-palette-place-hint = 페이지를 클릭하여 { $name } 배치
+
+# 데스크톱 시각적 수정 오버레이 및 교체 시트 페이지 바꾸기.
+overlay-command = 오버레이…
+overlay-keywords = 비교 수정 블루프린트 차이 빨강 파랑 정렬
+overlay-old = 이전
+overlay-both = 둘 다
+overlay-new = 새 항목
+overlay-adjust = 조정
+overlay-opacity-old = 이전 불투명도
+overlay-opacity-new = 새 불투명도
+overlay-offset-x = 가로 오프셋(pt)
+overlay-offset-y = 세로 오프셋(pt)
+overlay-align-two = 두 점으로 정렬
+overlay-align-first = 이전 도면에서 기준점 클릭
+overlay-align-second = 새 도면에서 일치하는 점 클릭
+overlay-reset = 초기화
+overlay-export = PDF 내보내기…
+overlay-export-done = 오버레이를 { $name }에 저장함
+overlay-export-failed = 오버레이를 내보낼 수 없습니다.
+overlay-open-failed = 비교 파일을 열 수 없습니다.
+overlay-pick-title = 오버레이할 파일 선택
+overlay-legend = 빨강: 이전({ $old }), 파랑: 새 항목({ $new }), 중립: 변경 없음
+overlay-toggle = 오버레이
+overlay-side-by-side = 나란히 보기
+
+replace-pages-command = 페이지 교체…
+replace-pages-keywords = 교체 시트 수정 도면 업데이트 마크업 보존
+replace-pages-title = 페이지 교체
+replace-pages-choose = 수정된 PDF 선택…
+replace-pages-change = 파일 변경…
+replace-pages-match-label = 페이지 레이블 기준
+replace-pages-match-index = 페이지 번호 기준
+replace-pages-col-current = 현재 페이지
+replace-pages-col-replace = 교체할 페이지
+replace-pages-col-markups = 마크업
+replace-pages-keep-existing = 기존 유지
+replace-pages-size-differs = 크기 다름
+replace-pages-markups-kept = { $count ->
+    *[other] { $count }개 유지됨
+}
+replace-pages-markups-none = 없음
+replace-pages-summary = { $markups ->
+    *[other] { $total }페이지 중 { $matched }페이지 일치, 마크업 { $markups }개 보존
+}
+replace-pages-append-unmatched = { $count ->
+    *[other] 일치하지 않는 페이지 { $count }개를 끝에 추가
+}
+replace-pages-apply = { $count ->
+    *[other] 페이지 { $count }개 교체
+}
+replace-pages-no-match-hint = 교체할 페이지를 선택하십시오.
+replace-pages-done = { $count ->
+    *[other] 페이지 { $count }개 교체됨
+}
+replace-pages-failed = 페이지를 교체할 수 없습니다.
+replace-pages-empty-prompt = 마크업을 유지하면서 현재 문서와 대조할 수정된 PDF를 선택하십시오.
+replace-pages-unmatched-count = { $count ->
+    *[other] 수정된 페이지 { $count }개가 일치하지 않음
+}
+replace-pages-page-n = { $n }페이지
+tool-palette-rename-set-title = 세트 이름 변경
+tool-palette-save-failed = 저장된 도구를 저장할 수 없습니다.
+overlay-render-failed = 오버레이를 렌더링할 수 없습니다.
+replace-pages-open-failed = 수정된 PDF를 열 수 없습니다.

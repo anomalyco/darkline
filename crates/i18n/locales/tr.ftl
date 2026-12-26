@@ -3379,3 +3379,229 @@ task-watermark = Filigran eklemek için bir PDF bırakın
 task-pdfa = PDF/A olarak kaydetmek için bir PDF bırakın
 task-split-one-page = “{ $name }” yalnızca bir sayfa içeriyor, bölünecek bir şey yok.
 task-flatten-nothing = “{ $name }” içinde düzleştirilecek form veya işaretleme yok.
+# Masaüstü ölçüm araçları ve kalibreli çizim ölçeği.
+
+measure-tool = Ölçüm
+measure-length = Uzunluk
+measure-perimeter = Çevre
+measure-area = Alan
+measure-count = Adet
+measure-set-scale = Ölçeği ayarla…
+measure-scale-title = Çizim ölçeği
+measure-scale-this-page = Bu sayfa
+measure-scale-all-pages = Tüm sayfalar
+measure-scale-presets-arch = Mimari
+measure-scale-presets-metric = Metrik
+measure-scale-clear = Ölçeği temizle
+measure-calibrate = Sayfada kalibre et…
+measure-calibrate-first = İlk noktaya tıklayın
+measure-calibrate-second = İkinci noktaya tıklayın
+measure-calibrate-distance = Bilinen mesafe
+measure-calibrate-unit = Birim
+measure-calibrate-apply = Ölçeği uygula
+measure-calibrate-invalid = Sıfırdan büyük bir sayı girin.
+measure-depth = Derinlik
+measure-depth-placeholder = İsteğe bağlı (hacim için)
+measure-depth-invalid = Sıfır veya pozitif bir sayı girin.
+measure-subject = Konu
+measure-label = Etiket
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } ölçüm güncellendi
+   *[other] { $count } ölçüm güncellendi
+}
+measure-scale-applied = Ölçek uygulandı
+measure-scale-cleared = Ölçek temizlendi
+measure-finish-shape = Ölçümü bitir
+measure-remove-point = Son noktayı kaldır
+measure-export-csv = Metraj CSV’sini dışa aktar…
+measure-export-csv-menu = Metraj CSV’si…
+measure-export-saved = Metraj { $name } konumuna kaydedildi
+measure-export-failed = Metraj dışa aktarılamadı.
+measure-more-tools = Ölçüm seçenekleri
+measure-keywords = ölçek cetvel uzunluk çevre alan hacim adet metraj boyut
+
+# Masaüstü işaretlemeler listesi alt paneli.
+
+markups-title = İşaretlemeler
+markups-keywords = açıklamalar notlar liste tablo inceleme durum metraj özet
+markups-count = { $count ->
+    [one] { $count } işaretleme
+   *[other] { $count } işaretleme
+}
+markups-count-filtered = { $shown } / { $total }
+markups-search-placeholder = İşaretlemeleri filtrele…
+markups-filter-page = Sayfa
+markups-filter-page-all = Tüm sayfalar
+markups-filter-page-current = Geçerli sayfa
+markups-filter-type = Tür
+markups-filter-type-all = Tüm türler
+markups-filter-type-measurements = Ölçümler
+markups-filter-type-drawings = Çizimler
+markups-filter-type-text = Metin
+markups-filter-type-notes = Notlar
+markups-filter-status = Durum
+markups-filter-status-all = Tüm durumlar
+markups-filter-clear = Filtreleri temizle
+markups-col-page = Sayfa
+markups-col-type = Tür
+markups-col-subject = Konu
+markups-col-label = Etiket
+markups-col-value = Değer
+markups-col-author = Yazar
+markups-col-status = Durum
+markups-col-colour = Renk
+markups-col-modified = Değiştirilme
+markups-status-none = Yok
+markups-status-accepted = Kabul edildi
+markups-status-rejected = Reddedildi
+markups-status-completed = Tamamlandı
+markups-status-cancelled = İptal edildi
+markups-export-csv = CSV dışa aktar…
+markups-export-summary = Özeti dışa aktar…
+markups-export-summary-menu = İşaretleme özeti (PDF)…
+markups-summary-saved = İşaretleme özeti { $name } konumuna kaydedildi
+markups-summary-failed = İşaretleme özeti dışa aktarılamadı.
+markups-empty = Bu belgede işaretleme yok.
+markups-empty-action = Ölç
+markups-empty-filtered = Geçerli filtreyle eşleşen işaretleme yok.
+markups-total-length = Uzunluk { $value }
+markups-total-area = Alan { $value }
+markups-total-volume = Hacim { $value }
+markups-total-count = { $count ->
+    [one] { $count } adet
+   *[other] { $count } adet
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } ölçeksiz
+   *[other] { $count } ölçeksiz
+}
+markups-resize-help = İşaretlemeler panelini yeniden boyutlandırmak için sürükleyin
+markups-sort-asc = Artan düzende sıralandı
+markups-sort-desc = Azalan düzende sıralandı
+
+# Masaüstü kayıtlı araçlar kenar çubuğu paneli.
+
+tool-palette-title = Kayıtlı araçlar
+tool-palette-tab = Araçlar
+tool-palette-keywords = palet kayıtlı işaretlemeler ön ayarlar kaşeler yeniden kullanılabilir simgeler
+tool-palette-new-set = Yeni küme…
+tool-palette-new-set-title = Araç kümesi oluştur
+tool-palette-new-set-placeholder = Küme adı
+tool-palette-new-set-create = Küme oluştur
+tool-palette-new-set-default = Özel araçlar
+tool-palette-import = Araç kümesi içe aktar…
+tool-palette-export = Araç kümesi dışa aktar…
+tool-palette-save-selection = Seçimi araç olarak kaydet
+tool-palette-saved-hint = { $set } kümesine kaydedildi
+tool-palette-empty-hint = Buraya kaydetmek için bir işaretleme seçin.
+tool-palette-empty-set = Bu kümede araç yok.
+tool-palette-mode-properties = Bu stille yeni çiz
+tool-palette-mode-drawing = Tam kopyayı yerleştir
+tool-palette-switch-properties = Stil modunu kullan
+tool-palette-switch-drawing = Tam kopya modunu kullan
+tool-palette-rename = Yeniden adlandır…
+tool-palette-rename-title = Aracı yeniden adlandır
+tool-palette-rename-save = Adı kaydet
+tool-palette-duplicate = Çoğalt
+tool-palette-move-up = Yukarı taşı
+tool-palette-move-down = Aşağı taşı
+tool-palette-remove = Aracı kaldır
+tool-palette-delete-set = Kümeyi sil
+tool-palette-rename-set = Kümeyi yeniden adlandır…
+tool-palette-export-set = Kümeyi dışa aktar…
+tool-palette-import-failed = Araç kümesi içe aktarılamadı.
+tool-palette-import-done = { $name } içe aktarıldı
+tool-palette-export-done = { $name } dışa aktarıldı
+tool-palette-export-failed = Araç kümesi dışa aktarılamadı.
+tool-palette-starter-set = İnceleme ve metraj
+tool-palette-starter-wall = Duvar uzunluğu
+tool-palette-starter-room = Oda alanı
+tool-palette-starter-door = Kapı adedi
+tool-palette-starter-issue = Sorun notu
+tool-palette-starter-box = Revizyon kutusu
+tool-palette-starter-callout = Açıklama oku
+tool-palette-more = Kayıtlı araç seçenekleri
+tool-palette-set-count = { $count ->
+    [one] { $count } araç
+   *[other] { $count } araç
+}
+tool-palette-place-hint = { $name } yerleştirmek için bir sayfaya tıklayın
+
+# Masaüstü görsel revizyon katmanı ve sayfa değiştirme.
+
+overlay-command = Üst üste bindir…
+overlay-keywords = karşılaştır revizyon plan fark kırmızı mavi hizalama
+overlay-old = Eski
+overlay-both = İkisi
+overlay-new = Yeni
+overlay-adjust = Ayarla
+overlay-opacity-old = Eski opaklık
+overlay-opacity-new = Yeni opaklık
+overlay-offset-x = Yatay kayma (pt)
+overlay-offset-y = Dikey kayma (pt)
+overlay-align-two = İki noktayla hizala
+overlay-align-first = Eski çizimde bir referans noktasına tıklayın
+overlay-align-second = Yeni çizimde eşleşen noktaya tıklayın
+overlay-reset = Sıfırla
+overlay-export = PDF dışa aktar…
+overlay-export-done = Üst üste bindirme { $name } konumuna kaydedildi
+overlay-export-failed = Üst üste bindirme dışa aktarılamadı.
+overlay-open-failed = Karşılaştırma dosyası açılamadı.
+overlay-pick-title = Üst üste bindirilecek dosyayı seçin
+overlay-legend = Kırmızı: eski ({ $old }), mavi: yeni ({ $new }), nötr: değişmemiş
+overlay-toggle = Üst üste bindirme
+overlay-side-by-side = Yan yana
+
+replace-pages-command = Sayfaları değiştir…
+replace-pages-keywords = değiştir revizyon sayfası güncelle koru işaretlemeler
+replace-pages-title = Sayfaları değiştir
+replace-pages-choose = Revize PDF’i seç…
+replace-pages-change = Dosyayı değiştir…
+replace-pages-match-label = Sayfa etiketine göre
+replace-pages-match-index = Sayfa numarasına göre
+replace-pages-col-current = Geçerli sayfa
+replace-pages-col-replace = Şununla değiştir
+replace-pages-col-markups = İşaretlemeler
+replace-pages-keep-existing = Mevcut olanı koru
+replace-pages-size-differs = Boyut farklı
+replace-pages-markups-kept = { $count ->
+    [one] { $count } korundu
+   *[other] { $count } korundu
+}
+replace-pages-markups-none = Yok
+replace-pages-summary = { $markups ->
+    [one] { $total } sayfanın { $matched } tanesi eşleşti, { $markups } işaretleme korundu
+   *[other] { $total } sayfanın { $matched } tanesi eşleşti, { $markups } işaretleme korundu
+}
+replace-pages-append-unmatched = { $count ->
+    [one] Sonda { $count } eşleşmeyen sayfa ekle
+   *[other] Sonda { $count } eşleşmeyen sayfa ekle
+}
+replace-pages-apply = { $count ->
+    [one] { $count } sayfayı değiştir
+   *[other] { $count } sayfayı değiştir
+}
+replace-pages-no-match-hint = Değiştirilecek bir sayfa seçin.
+replace-pages-done = { $count ->
+    [one] { $count } sayfa değiştirildi
+   *[other] { $count } sayfa değiştirildi
+}
+replace-pages-failed = Sayfalar değiştirilemedi.
+replace-pages-empty-prompt = İşaretlemelerini koruyarak geçerli belgeyle eşleştirmek için revize bir PDF seçin.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } revize sayfa eşleşmedi
+   *[other] { $count } revize sayfa eşleşmedi
+}
+replace-pages-page-n = Sayfa { $n }
+tool-palette-rename-set-title = Kümeyi yeniden adlandır
+tool-palette-save-failed = Kayıtlı araçlar kaydedilemedi.
+overlay-render-failed = Katman oluşturulamadı.
+replace-pages-open-failed = Gözden geçirilmiş PDF açılamadı.

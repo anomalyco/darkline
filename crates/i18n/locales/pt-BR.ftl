@@ -3456,3 +3456,225 @@ task-watermark = Solte um PDF para adicionar uma marca d'água
 task-pdfa = Solte um PDF para salvar como PDF/A
 task-split-one-page = “{ $name }” tem só uma página, então não há nada para dividir.
 task-flatten-nothing = “{ $name }” não tem formulários nem marcações para achatar.
+# Ferramentas de medição da área de trabalho e escala de desenho calibrada.
+measure-tool = Medir
+measure-length = Comprimento
+measure-perimeter = Perímetro
+measure-area = Área
+measure-count = Contagem
+measure-set-scale = Definir escala…
+measure-scale-title = Escala do desenho
+measure-scale-this-page = Esta página
+measure-scale-all-pages = Todas as páginas
+measure-scale-presets-arch = Arquitetônica
+measure-scale-presets-metric = Métrica
+measure-scale-clear = Limpar escala
+measure-calibrate = Calibrar na página…
+measure-calibrate-first = Clique no primeiro ponto
+measure-calibrate-second = Clique no segundo ponto
+measure-calibrate-distance = Distância conhecida
+measure-calibrate-unit = Unidade
+measure-calibrate-apply = Aplicar escala
+measure-calibrate-invalid = Digite um número maior que zero.
+measure-depth = Profundidade
+measure-depth-placeholder = Opcional (para volume)
+measure-depth-invalid = Digite zero ou um número positivo.
+measure-subject = Assunto
+measure-label = Rótulo
+measure-unit-pt = pt
+measure-unit-in = pol
+measure-unit-ft = pés
+measure-unit-ft-in = pés-pol
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = jd
+measure-updated = { $count ->
+    [one] { $count } medição atualizada
+   *[other] { $count } medições atualizadas
+}
+measure-scale-applied = Escala aplicada
+measure-scale-cleared = Escala limpa
+measure-finish-shape = Concluir medição
+measure-remove-point = Remover último ponto
+measure-export-csv = Exportar quantitativos CSV…
+measure-export-csv-menu = Quantitativos CSV…
+measure-export-saved = Quantitativos salvos em { $name }
+measure-export-failed = Não foi possível exportar os quantitativos.
+measure-more-tools = Opções de medição
+measure-keywords = escala régua comprimento perímetro área volume contagem quantitativos dimensão
+
+# Painel inferior de lista de marcações da área de trabalho.
+markups-title = Marcações
+markups-keywords = anotações comentários lista tabela revisão status quantitativos resumo
+markups-count = { $count ->
+    [one] { $count } marcação
+   *[other] { $count } marcações
+}
+markups-count-filtered = { $shown } de { $total }
+markups-search-placeholder = Filtrar marcações…
+markups-filter-page = Página
+markups-filter-page-all = Todas as páginas
+markups-filter-page-current = Página atual
+markups-filter-type = Tipo
+markups-filter-type-all = Todos os tipos
+markups-filter-type-measurements = Medições
+markups-filter-type-drawings = Desenhos
+markups-filter-type-text = Texto
+markups-filter-type-notes = Notas
+markups-filter-status = Status
+markups-filter-status-all = Todos os status
+markups-filter-clear = Limpar filtros
+markups-col-page = Página
+markups-col-type = Tipo
+markups-col-subject = Assunto
+markups-col-label = Rótulo
+markups-col-value = Valor
+markups-col-author = Autor
+markups-col-status = Status
+markups-col-colour = Cor
+markups-col-modified = Modificado
+markups-status-none = Nenhum
+markups-status-accepted = Aceito
+markups-status-rejected = Rejeitado
+markups-status-completed = Concluído
+markups-status-cancelled = Cancelado
+markups-export-csv = Exportar CSV…
+markups-export-summary = Exportar resumo…
+markups-export-summary-menu = Resumo de marcações (PDF)…
+markups-summary-saved = Resumo de marcações salvo em { $name }
+markups-summary-failed = Não foi possível exportar o resumo de marcações.
+markups-empty = Sem marcações neste documento.
+markups-empty-action = Medir
+markups-empty-filtered = Nenhuma marcação corresponde ao filtro atual.
+markups-total-length = Comprimento { $value }
+markups-total-area = Área { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } unidade
+   *[other] { $count } unidades
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } sem escala
+   *[other] { $count } sem escala
+}
+markups-resize-help = Arraste para redimensionar o painel de marcações
+markups-sort-asc = Ordenado em ordem crescente
+markups-sort-desc = Ordenado em ordem decrescente
+
+# Painel lateral de ferramentas salvas da área de trabalho.
+tool-palette-title = Ferramentas salvas
+tool-palette-tab = Ferramentas
+tool-palette-keywords = paleta marcações salvas predefinições carimbos símbolos reutilizáveis
+tool-palette-new-set = Novo conjunto…
+tool-palette-new-set-title = Criar conjunto de ferramentas
+tool-palette-new-set-placeholder = Nome do conjunto
+tool-palette-new-set-create = Criar conjunto
+tool-palette-new-set-default = Ferramentas personalizadas
+tool-palette-import = Importar conjunto de ferramentas…
+tool-palette-export = Exportar conjunto de ferramentas…
+tool-palette-save-selection = Salvar seleção como ferramenta
+tool-palette-saved-hint = Salvo em { $set }
+tool-palette-empty-hint = Selecione uma marcação para salvá-la aqui.
+tool-palette-empty-set = Sem ferramentas neste conjunto.
+tool-palette-mode-properties = Desenhar novo com este estilo
+tool-palette-mode-drawing = Colocar cópia exata
+tool-palette-switch-properties = Usar modo de estilo
+tool-palette-switch-drawing = Usar modo de cópia exata
+tool-palette-rename = Renomear…
+tool-palette-rename-title = Renomear ferramenta
+tool-palette-rename-save = Salvar nome
+tool-palette-duplicate = Duplicar
+tool-palette-move-up = Mover para cima
+tool-palette-move-down = Mover para baixo
+tool-palette-remove = Remover ferramenta
+tool-palette-delete-set = Apagar conjunto
+tool-palette-rename-set = Renomear conjunto…
+tool-palette-export-set = Exportar conjunto…
+tool-palette-import-failed = Não foi possível importar o conjunto de ferramentas.
+tool-palette-import-done = { $name } importado
+tool-palette-export-done = { $name } exportado
+tool-palette-export-failed = Não foi possível exportar o conjunto de ferramentas.
+tool-palette-starter-set = Revisão e quantitativos
+tool-palette-starter-wall = Comprimento da parede
+tool-palette-starter-room = Área do cômodo
+tool-palette-starter-door = Contagem de portas
+tool-palette-starter-issue = Nota de problema
+tool-palette-starter-box = Caixa de revisão
+tool-palette-starter-callout = Seta de chamada
+tool-palette-more = Opções de ferramentas salvas
+tool-palette-set-count = { $count ->
+    [one] { $count } ferramenta
+   *[other] { $count } ferramentas
+}
+tool-palette-place-hint = Clique em uma página para colocar { $name }
+
+# Sobreposição visual de revisões e substituição de páginas da área de trabalho.
+overlay-command = Sobrepor com…
+overlay-keywords = comparar revisões planta diferenças vermelho azul alinhamento
+overlay-old = Antigo
+overlay-both = Ambos
+overlay-new = Novo
+overlay-adjust = Ajustar
+overlay-opacity-old = Opacidade do antigo
+overlay-opacity-new = Opacidade do novo
+overlay-offset-x = Deslocamento horizontal (pt)
+overlay-offset-y = Deslocamento vertical (pt)
+overlay-align-two = Alinhar com dois pontos
+overlay-align-first = Clique em um ponto de referência no desenho antigo
+overlay-align-second = Clique no ponto correspondente no desenho novo
+overlay-reset = Redefinir
+overlay-export = Exportar PDF…
+overlay-export-done = Sobreposição salva em { $name }
+overlay-export-failed = Não foi possível exportar a sobreposição.
+overlay-open-failed = Não foi possível abrir o arquivo de comparação.
+overlay-pick-title = Escolher arquivo para sobrepor
+overlay-legend = Vermelho: antigo ({ $old }), azul: novo ({ $new }), neutro: inalterado
+overlay-toggle = Sobreposição
+overlay-side-by-side = Lado a lado
+
+replace-pages-command = Substituir páginas…
+replace-pages-keywords = substituição de folhas revisão atualização preservar marcações
+replace-pages-title = Substituir páginas
+replace-pages-choose = Escolher PDF revisado…
+replace-pages-change = Alterar arquivo…
+replace-pages-match-label = Pelo rótulo da página
+replace-pages-match-index = Pelo número da página
+replace-pages-col-current = Página atual
+replace-pages-col-replace = Substituir por
+replace-pages-col-markups = Marcações
+replace-pages-keep-existing = Manter existente
+replace-pages-size-differs = Tamanho diferente
+replace-pages-markups-kept = { $count ->
+    [one] { $count } preservada
+   *[other] { $count } preservadas
+}
+replace-pages-markups-none = Nenhuma
+replace-pages-summary = { $markups ->
+    [one] { $matched } de { $total } páginas correspondidas, { $markups } marcação preservada
+   *[other] { $matched } de { $total } páginas correspondidas, { $markups } marcações preservadas
+}
+replace-pages-append-unmatched = { $count ->
+    [one] Adicionar { $count } página sem correspondência ao final
+   *[other] Adicionar { $count } páginas sem correspondência ao final
+}
+replace-pages-apply = { $count ->
+    [one] Substituir { $count } página
+   *[other] Substituir { $count } páginas
+}
+replace-pages-no-match-hint = Escolha uma página para substituir.
+replace-pages-done = { $count ->
+    [one] { $count } página substituída
+   *[other] { $count } páginas substituídas
+}
+replace-pages-failed = Não foi possível substituir as páginas.
+replace-pages-empty-prompt = Escolha um PDF revisado para comparar com o documento atual mantendo suas marcações.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } página revisada não encontrou correspondência
+   *[other] { $count } páginas revisadas não encontraram correspondência
+}
+replace-pages-page-n = Página { $n }
+tool-palette-rename-set-title = Renomear conjunto
+tool-palette-save-failed = Não foi possível salvar as ferramentas salvas.
+overlay-render-failed = Não foi possível renderizar a sobreposição.
+replace-pages-open-failed = Não foi possível abrir o PDF revisado.

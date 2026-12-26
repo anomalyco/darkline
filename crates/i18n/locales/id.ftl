@@ -3187,3 +3187,214 @@ task-watermark = Letakkan PDF untuk menambahkan tanda air
 task-pdfa = Letakkan PDF untuk disimpan sebagai PDF/A
 task-split-one-page = “{ $name }” hanya memiliki satu halaman, jadi tidak ada yang bisa dipisahkan.
 task-flatten-nothing = “{ $name }” tidak memiliki formulir atau markup untuk diratakan.
+# Alat ukur desktop dan skala gambar terkalibrasi.
+measure-tool = Ukur
+measure-length = Panjang
+measure-perimeter = Keliling
+measure-area = Luas
+measure-count = Hitung
+measure-set-scale = Atur skala…
+measure-scale-title = Skala gambar
+measure-scale-this-page = Halaman ini
+measure-scale-all-pages = Semua halaman
+measure-scale-presets-arch = Arsitektur
+measure-scale-presets-metric = Metrik
+measure-scale-clear = Hapus skala
+measure-calibrate = Kalibrasi di halaman…
+measure-calibrate-first = Klik titik pertama
+measure-calibrate-second = Klik titik kedua
+measure-calibrate-distance = Jarak diketahui
+measure-calibrate-unit = Satuan
+measure-calibrate-apply = Terapkan skala
+measure-calibrate-invalid = Masukkan angka lebih dari nol.
+measure-depth = Kedalaman
+measure-depth-placeholder = Opsional (untuk volume)
+measure-depth-invalid = Masukkan nol atau angka positif.
+measure-subject = Subjek
+measure-label = Label
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+   *[other] { $count } pengukuran diperbarui
+}
+measure-scale-applied = Skala diterapkan
+measure-scale-cleared = Skala dihapus
+measure-finish-shape = Selesaikan pengukuran
+measure-remove-point = Hapus titik terakhir
+measure-export-csv = Ekspor takeoff CSV…
+measure-export-csv-menu = Takeoff CSV…
+measure-export-saved = Takeoff disimpan ke { $name }
+measure-export-failed = Tidak dapat mengekspor takeoff.
+measure-more-tools = Opsi pengukuran
+measure-keywords = skala penggaris panjang keliling luas volume hitung takeoff dimensi
+
+# Panel bawah daftar markup desktop.
+markups-title = Markup
+markups-keywords = anotasi komentar daftar tabel ulasan status ringkasan takeoff
+markups-count = { $count ->
+   *[other] { $count } markup
+}
+markups-count-filtered = { $shown } dari { $total }
+markups-search-placeholder = Filter markup…
+markups-filter-page = Halaman
+markups-filter-page-all = Semua halaman
+markups-filter-page-current = Halaman saat ini
+markups-filter-type = Jenis
+markups-filter-type-all = Semua jenis
+markups-filter-type-measurements = Pengukuran
+markups-filter-type-drawings = Gambar
+markups-filter-type-text = Teks
+markups-filter-type-notes = Catatan
+markups-filter-status = Status
+markups-filter-status-all = Semua status
+markups-filter-clear = Hapus filter
+markups-col-page = Halaman
+markups-col-type = Jenis
+markups-col-subject = Subjek
+markups-col-label = Label
+markups-col-value = Nilai
+markups-col-author = Penulis
+markups-col-status = Status
+markups-col-colour = Warna
+markups-col-modified = Diubah
+markups-status-none = Tidak ada
+markups-status-accepted = Diterima
+markups-status-rejected = Ditolak
+markups-status-completed = Selesai
+markups-status-cancelled = Dibatalkan
+markups-export-csv = Ekspor CSV…
+markups-export-summary = Ekspor ringkasan…
+markups-export-summary-menu = Ringkasan markup (PDF)…
+markups-summary-saved = Ringkasan markup disimpan ke { $name }
+markups-summary-failed = Tidak dapat mengekspor ringkasan markup.
+markups-empty = Tidak ada markup di dokumen ini.
+markups-empty-action = Ukur
+markups-empty-filtered = Tidak ada markup yang cocok dengan filter saat ini.
+markups-total-length = Panjang { $value }
+markups-total-area = Luas { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+   *[other] { $count } hitungan
+}
+markups-total-unscaled = { $count ->
+   *[other] { $count } tidak berskala
+}
+markups-resize-help = Seret untuk mengubah ukuran panel markup
+markups-sort-asc = Diurutkan menaik
+markups-sort-desc = Diurutkan menurun
+
+# Panel bilah samping alat tersimpan desktop.
+tool-palette-title = Alat tersimpan
+tool-palette-tab = Alat
+tool-palette-keywords = palet markup tersimpan preset stempel simbol yang dapat digunakan ulang
+tool-palette-new-set = Set baru…
+tool-palette-new-set-title = Buat set peralatan
+tool-palette-new-set-placeholder = Nama set
+tool-palette-new-set-create = Buat set
+tool-palette-new-set-default = Peralatan khusus
+tool-palette-import = Impor set peralatan…
+tool-palette-export = Ekspor set peralatan…
+tool-palette-save-selection = Simpan pilihan sebagai alat
+tool-palette-saved-hint = Disimpan ke { $set }
+tool-palette-empty-hint = Pilih markup untuk menyimpannya di sini.
+tool-palette-empty-set = Tidak ada peralatan di set ini.
+tool-palette-mode-properties = Gambar baru dengan gaya ini
+tool-palette-mode-drawing = Tempatkan salinan persis
+tool-palette-switch-properties = Gunakan mode gaya
+tool-palette-switch-drawing = Gunakan mode salinan persis
+tool-palette-rename = Ganti nama…
+tool-palette-rename-title = Ganti nama peralatan
+tool-palette-rename-save = Simpan nama
+tool-palette-duplicate = Duplikat
+tool-palette-move-up = Naikkan
+tool-palette-move-down = Turunkan
+tool-palette-remove = Hapus peralatan
+tool-palette-delete-set = Hapus set
+tool-palette-rename-set = Ganti nama set…
+tool-palette-export-set = Ekspor set…
+tool-palette-import-failed = Tidak dapat mengimpor set peralatan.
+tool-palette-import-done = Diimpor { $name }
+tool-palette-export-done = Diekspor { $name }
+tool-palette-export-failed = Tidak dapat mengekspor set peralatan.
+tool-palette-starter-set = Ulasan & takeoff
+tool-palette-starter-wall = Panjang dinding
+tool-palette-starter-room = Luas ruangan
+tool-palette-starter-door = Jumlah pintu
+tool-palette-starter-issue = Catatan masalah
+tool-palette-starter-box = Kotak revisi
+tool-palette-starter-callout = Panah callout
+tool-palette-more = Opsi alat tersimpan
+tool-palette-set-count = { $count ->
+   *[other] { $count } peralatan
+}
+tool-palette-place-hint = Klik halaman untuk menempatkan { $name }
+
+# Hamparan revisi visual desktop dan penggantian halaman lembar sisipan.
+overlay-command = Tumpang tindih dengan…
+overlay-keywords = bandingkan revisi cetak biru selisih merah biru perataan
+overlay-old = Lama
+overlay-both = Keduanya
+overlay-new = Baru
+overlay-adjust = Sesuaikan
+overlay-opacity-old = Opasitas lama
+overlay-opacity-new = Opasitas baru
+overlay-offset-x = Offset horizontal (pt)
+overlay-offset-y = Offset vertikal (pt)
+overlay-align-two = Sejajarkan dengan dua titik
+overlay-align-first = Klik titik acuan pada gambar lama
+overlay-align-second = Klik titik yang cocok pada gambar baru
+overlay-reset = Atur ulang
+overlay-export = Ekspor PDF…
+overlay-export-done = Tumpang tindih disimpan ke { $name }
+overlay-export-failed = Tidak dapat mengekspor tumpang tindih.
+overlay-open-failed = Tidak dapat membuka file perbandingan.
+overlay-pick-title = Pilih file untuk tumpang tindih
+overlay-legend = Merah: lama ({ $old }), biru: baru ({ $new }), netral: tidak berubah
+overlay-toggle = Tumpang tindih
+overlay-side-by-side = Berdampingan
+
+replace-pages-command = Ganti halaman…
+replace-pages-keywords = ganti halaman revisi perbarui pertahankan markup
+replace-pages-title = Ganti halaman
+replace-pages-choose = Pilih PDF revisi…
+replace-pages-change = Ubah file…
+replace-pages-match-label = Berdasarkan label halaman
+replace-pages-match-index = Berdasarkan nomor halaman
+replace-pages-col-current = Halaman saat ini
+replace-pages-col-replace = Ganti dengan
+replace-pages-col-markups = Markup
+replace-pages-keep-existing = Pertahankan yang ada
+replace-pages-size-differs = Ukuran berbeda
+replace-pages-markups-kept = { $count ->
+   *[other] { $count } dipertahankan
+}
+replace-pages-markups-none = Tidak ada
+replace-pages-summary = { $markups ->
+   *[other] { $matched } dari { $total } halaman cocok, { $markups } markup dipertahankan
+}
+replace-pages-append-unmatched = { $count ->
+   *[other] Tambahkan { $count } halaman tanpa pasangan di akhir
+}
+replace-pages-apply = { $count ->
+   *[other] Ganti { $count } halaman
+}
+replace-pages-no-match-hint = Pilih halaman untuk diganti.
+replace-pages-done = { $count ->
+   *[other] { $count } halaman diganti
+}
+replace-pages-failed = Tidak dapat mengganti halaman.
+replace-pages-empty-prompt = Pilih PDF revisi untuk dicocokkan dengan dokumen saat ini dengan tetap mempertahankan markupnya.
+replace-pages-unmatched-count = { $count ->
+   *[other] { $count } halaman revisi tidak memiliki pasangan
+}
+replace-pages-page-n = Halaman { $n }
+tool-palette-rename-set-title = Ganti nama set
+tool-palette-save-failed = Tidak dapat menyimpan alat tersimpan.
+overlay-render-failed = Tidak dapat menampilkan hamparan.
+replace-pages-open-failed = Tidak dapat membuka PDF revisi.

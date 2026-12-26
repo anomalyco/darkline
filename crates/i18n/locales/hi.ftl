@@ -3390,3 +3390,225 @@ task-watermark = वॉटरमार्क जोड़ने के लिए
 task-pdfa = PDF/A के रूप में सहेजने के लिए PDF छोड़ें
 task-split-one-page = “{ $name }” में केवल एक पृष्ठ है, इसलिए विभाजित करने के लिए कुछ नहीं है।
 task-flatten-nothing = “{ $name }” में फ़्लैटन करने के लिए कोई फ़ॉर्म या मार्कअप नहीं है।
+# डेस्कटॉप माप उपकरण और कैलिब्रेटेड ड्रॉइंग स्केल।
+measure-tool = मापें
+measure-length = लंबाई
+measure-perimeter = परिमाप
+measure-area = क्षेत्रफल
+measure-count = गिनती
+measure-set-scale = स्केल सेट करें…
+measure-scale-title = ड्रॉइंग स्केल
+measure-scale-this-page = यह पृष्ठ
+measure-scale-all-pages = सभी पृष्ठ
+measure-scale-presets-arch = आर्किटेक्चरल
+measure-scale-presets-metric = मीट्रिक
+measure-scale-clear = स्केल साफ़ करें
+measure-calibrate = पृष्ठ पर कैलिब्रेट करें…
+measure-calibrate-first = पहले बिंदु पर क्लिक करें
+measure-calibrate-second = दूसरे बिंदु पर क्लिक करें
+measure-calibrate-distance = ज्ञात दूरी
+measure-calibrate-unit = इकाई
+measure-calibrate-apply = स्केल लागू करें
+measure-calibrate-invalid = शून्य से बड़ी संख्या दर्ज करें।
+measure-depth = गहराई
+measure-depth-placeholder = वैकल्पिक (आयतन के लिए)
+measure-depth-invalid = शून्य या धनात्मक संख्या दर्ज करें।
+measure-subject = विषय
+measure-label = लेबल
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } माप अपडेट किया गया
+    *[other] { $count } माप अपडेट किए गए
+}
+measure-scale-applied = स्केल लागू किया गया
+measure-scale-cleared = स्केल साफ़ किया गया
+measure-finish-shape = माप पूरा करें
+measure-remove-point = अंतिम बिंदु हटाएँ
+measure-export-csv = टेकऑफ़ CSV निर्यात करें…
+measure-export-csv-menu = टेकऑफ़ CSV…
+measure-export-saved = टेकऑफ़ { $name } में सहेजा गया
+measure-export-failed = टेकऑफ़ निर्यात नहीं किया जा सका।
+measure-more-tools = माप विकल्प
+measure-keywords = स्केल रूलर लंबाई परिमाप क्षेत्रफल आयतन गिनती टेकऑफ़ आयाम
+
+# डेस्कटॉप मार्कअप सूची का निचला पैनल।
+markups-title = मार्कअप
+markups-keywords = एनोटेशन टिप्पणियाँ सूची तालिका समीक्षा स्थिति टेकऑफ़ सारांश
+markups-count = { $count ->
+    [one] { $count } मार्कअप
+    *[other] { $count } मार्कअप
+}
+markups-count-filtered = { $total } में से { $shown }
+markups-search-placeholder = मार्कअप फ़िल्टर करें…
+markups-filter-page = पृष्ठ
+markups-filter-page-all = सभी पृष्ठ
+markups-filter-page-current = वर्तमान पृष्ठ
+markups-filter-type = प्रकार
+markups-filter-type-all = सभी प्रकार
+markups-filter-type-measurements = माप
+markups-filter-type-drawings = ड्रॉइंग
+markups-filter-type-text = टेक्स्ट
+markups-filter-type-notes = नोट
+markups-filter-status = स्थिति
+markups-filter-status-all = सभी स्थितियाँ
+markups-filter-clear = फ़िल्टर साफ़ करें
+markups-col-page = पृष्ठ
+markups-col-type = प्रकार
+markups-col-subject = विषय
+markups-col-label = लेबल
+markups-col-value = मान
+markups-col-author = लेखक
+markups-col-status = स्थिति
+markups-col-colour = रंग
+markups-col-modified = संशोधित
+markups-status-none = कोई नहीं
+markups-status-accepted = स्वीकृत
+markups-status-rejected = अस्वीकृत
+markups-status-completed = पूर्ण
+markups-status-cancelled = रद्द
+markups-export-csv = CSV निर्यात करें…
+markups-export-summary = सारांश निर्यात करें…
+markups-export-summary-menu = मार्कअप सारांश (PDF)…
+markups-summary-saved = मार्कअप सारांश { $name } में सहेजा गया
+markups-summary-failed = मार्कअप सारांश निर्यात नहीं किया जा सका।
+markups-empty = इस दस्तावेज़ में कोई मार्कअप नहीं।
+markups-empty-action = मापें
+markups-empty-filtered = वर्तमान फ़िल्टर से कोई मार्कअप मेल नहीं खाता।
+markups-total-length = लंबाई { $value }
+markups-total-area = क्षेत्रफल { $value }
+markups-total-volume = आयतन { $value }
+markups-total-count = { $count ->
+    [one] { $count } गिनती
+    *[other] { $count } गिनतियाँ
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } स्केल पर नहीं
+    *[other] { $count } स्केल पर नहीं
+}
+markups-resize-help = मार्कअप पैन का आकार बदलने के लिए खींचें
+markups-sort-asc = आरोही क्रम में क्रमबद्ध
+markups-sort-desc = अवरोही क्रम में क्रमबद्ध
+
+# डेस्कटॉप सहेजे गए टूल साइडबार पैनल।
+tool-palette-title = सहेजे गए टूल
+tool-palette-tab = टूल्स
+tool-palette-keywords = पैलेट सहेजे मार्कअप प्रीसेट स्टांप पुनरुपयोगी प्रतीक
+tool-palette-new-set = नया सेट…
+tool-palette-new-set-title = टूल सेट बनाएँ
+tool-palette-new-set-placeholder = सेट का नाम
+tool-palette-new-set-create = सेट बनाएँ
+tool-palette-new-set-default = कस्टम टूल
+tool-palette-import = टूल सेट आयात करें…
+tool-palette-export = टूल सेट निर्यात करें…
+tool-palette-save-selection = चयन को टूल के रूप में सहेजें
+tool-palette-saved-hint = { $set } में सहेजा गया
+tool-palette-empty-hint = सहेजने के लिए कोई मार्कअप चुनें।
+tool-palette-empty-set = इस सेट में कोई टूल नहीं।
+tool-palette-mode-properties = इस शैली से नया ड्रॉ करें
+tool-palette-mode-drawing = सटीक प्रतिलिपि लगाएँ
+tool-palette-switch-properties = शैली मोड का उपयोग करें
+tool-palette-switch-drawing = सटीक प्रतिलिपि मोड का उपयोग करें
+tool-palette-rename = नाम बदलें…
+tool-palette-rename-title = टूल का नाम बदलें
+tool-palette-rename-save = नाम सहेजें
+tool-palette-duplicate = डुप्लिकेट करें
+tool-palette-move-up = ऊपर ले जाएँ
+tool-palette-move-down = नीचे ले जाएँ
+tool-palette-remove = टूल हटाएँ
+tool-palette-delete-set = सेट हटाएँ
+tool-palette-rename-set = सेट का नाम बदलें…
+tool-palette-export-set = सेट निर्यात करें…
+tool-palette-import-failed = टूल सेट आयात नहीं किया जा सका।
+tool-palette-import-done = { $name } आयात किया गया
+tool-palette-export-done = { $name } निर्यात किया गया
+tool-palette-export-failed = टूल सेट निर्यात नहीं किया जा सका।
+tool-palette-starter-set = समीक्षा और टेकऑफ़
+tool-palette-starter-wall = दीवार की लंबाई
+tool-palette-starter-room = कमरे का क्षेत्रफल
+tool-palette-starter-door = दरवाज़ों की गिनती
+tool-palette-starter-issue = मुद्दा नोट
+tool-palette-starter-box = संशोधन बॉक्स
+tool-palette-starter-callout = कॉलआउट तीर
+tool-palette-more = सहेजे गए टूल विकल्प
+tool-palette-set-count = { $count ->
+    [one] { $count } टूल
+    *[other] { $count } टूल
+}
+tool-palette-place-hint = { $name } लगाने के लिए पृष्ठ पर क्लिक करें
+
+# डेस्कटॉप दृश्य संशोधन ओवरले और पृष्ठ प्रतिस्थापन।
+overlay-command = ओवरले करें…
+overlay-keywords = तुलना संशोधन ब्लूप्रिंट अंतर लाल नीला संरेखण
+overlay-old = पुराना
+overlay-both = दोनों
+overlay-new = नया
+overlay-adjust = समायोजित करें
+overlay-opacity-old = पुराने की अपारदर्शिता
+overlay-opacity-new = नए की अपारदर्शिता
+overlay-offset-x = क्षैतिज ऑफ़सेट (pt)
+overlay-offset-y = लंबवत ऑफ़सेट (pt)
+overlay-align-two = दो बिंदुओं से संरेखित करें
+overlay-align-first = पुराने ड्रॉइंग पर एक संदर्भ बिंदु पर क्लिक करें
+overlay-align-second = नए ड्रॉइंग पर मेल खाते बिंदु पर क्लिक करें
+overlay-reset = रीसेट करें
+overlay-export = PDF निर्यात करें…
+overlay-export-done = ओवरले { $name } में सहेजा गया
+overlay-export-failed = ओवरले निर्यात नहीं किया जा सका।
+overlay-open-failed = तुलना फ़ाइल खोली नहीं जा सकी।
+overlay-pick-title = ओवरले के लिए फ़ाइल चुनें
+overlay-legend = लाल: पुराना ({ $old }), नीला: नया ({ $new }), तटस्थ: अपरिवर्तित
+overlay-toggle = ओवरले
+overlay-side-by-side = साथ-साथ
+
+replace-pages-command = पृष्ठ बदलें…
+replace-pages-keywords = पृष्ठ बदलें संशोधन शीट अपडेट मार्कअप सुरक्षित रखें
+replace-pages-title = पृष्ठ बदलें
+replace-pages-choose = संशोधित PDF चुनें…
+replace-pages-change = फ़ाइल बदलें…
+replace-pages-match-label = पृष्ठ लेबल से
+replace-pages-match-index = पृष्ठ संख्या से
+replace-pages-col-current = वर्तमान पृष्ठ
+replace-pages-col-replace = इससे बदलें
+replace-pages-col-markups = मार्कअप
+replace-pages-keep-existing = मौजूदा रखें
+replace-pages-size-differs = आकार अलग है
+replace-pages-markups-kept = { $count ->
+    [one] { $count } सुरक्षित
+    *[other] { $count } सुरक्षित
+}
+replace-pages-markups-none = कोई नहीं
+replace-pages-summary = { $markups ->
+    [one] { $total } में से { $matched } पृष्ठ मेल खाए, { $markups } मार्कअप सुरक्षित
+    *[other] { $total } में से { $matched } पृष्ठ मेल खाए, { $markups } मार्कअप सुरक्षित
+}
+replace-pages-append-unmatched = { $count ->
+    [one] अंत में { $count } बिना मिलान वाला पृष्ठ जोड़ें
+    *[other] अंत में { $count } बिना मिलान वाले पृष्ठ जोड़ें
+}
+replace-pages-apply = { $count ->
+    [one] { $count } पृष्ठ बदलें
+    *[other] { $count } पृष्ठ बदलें
+}
+replace-pages-no-match-hint = बदलने के लिए एक पृष्ठ चुनें।
+replace-pages-done = { $count ->
+    [one] { $count } पृष्ठ बदला गया
+    *[other] { $count } पृष्ठ बदले गए
+}
+replace-pages-failed = पृष्ठ बदले नहीं जा सके।
+replace-pages-empty-prompt = वर्तमान दस्तावेज़ से मिलान के लिए संशोधित PDF चुनें और उसके मार्कअप सुरक्षित रखें।
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } संशोधित पृष्ठ का मिलान नहीं हुआ
+    *[other] { $count } संशोधित पृष्ठों का मिलान नहीं हुआ
+}
+replace-pages-page-n = पृष्ठ { $n }
+tool-palette-rename-set-title = सेट का नाम बदलें
+tool-palette-save-failed = सहेजे गए टूल सहेजे नहीं जा सके।
+overlay-render-failed = ओवरले दिखाया नहीं जा सका।
+replace-pages-open-failed = संशोधित PDF खोला नहीं जा सका।

@@ -3170,3 +3170,214 @@ task-watermark = 拖放要添加水印的 PDF
 task-pdfa = 拖放要另存为 PDF/A 的 PDF
 task-split-one-page = “{ $name }”只有一页，没有可拆分的内容。
 task-flatten-nothing = “{ $name }”中没有可拼合的表单或标记。
+# 桌面端测量工具与校准绘图比例。
+measure-tool = 测量
+measure-length = 长度
+measure-perimeter = 周长
+measure-area = 面积
+measure-count = 计数
+measure-set-scale = 设置比例…
+measure-scale-title = 绘图比例
+measure-scale-this-page = 此页面
+measure-scale-all-pages = 所有页面
+measure-scale-presets-arch = 建筑
+measure-scale-presets-metric = 公制
+measure-scale-clear = 清除比例
+measure-calibrate = 在页面上校准…
+measure-calibrate-first = 点击第一个点
+measure-calibrate-second = 点击第二个点
+measure-calibrate-distance = 已知距离
+measure-calibrate-unit = 单位
+measure-calibrate-apply = 应用比例
+measure-calibrate-invalid = 请输入大于零的数字。
+measure-depth = 深度
+measure-depth-placeholder = 可选（用于体积）
+measure-depth-invalid = 请输入零或正数。
+measure-subject = 主题
+measure-label = 标签
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+   *[other] 已更新 { $count } 项测量
+}
+measure-scale-applied = 已应用比例
+measure-scale-cleared = 已清除比例
+measure-finish-shape = 完成测量
+measure-remove-point = 移除最后一个点
+measure-export-csv = 导出工程量 CSV…
+measure-export-csv-menu = 工程量 CSV…
+measure-export-saved = 已将工程量保存到 { $name }
+measure-export-failed = 无法导出工程量。
+measure-more-tools = 测量选项
+measure-keywords = 比例 标尺 长度 周长 面积 体积 计数 工程量 尺寸
+
+# 桌面端标记列表底部面板。
+markups-title = 标记
+markups-keywords = 注释 评论 列表 表格 审阅 状态 工程量 汇总
+markups-count = { $count ->
+   *[other] { $count } 个标记
+}
+markups-count-filtered = { $shown } / { $total }
+markups-search-placeholder = 筛选标记…
+markups-filter-page = 页面
+markups-filter-page-all = 所有页面
+markups-filter-page-current = 当前页面
+markups-filter-type = 类型
+markups-filter-type-all = 所有类型
+markups-filter-type-measurements = 测量
+markups-filter-type-drawings = 绘图
+markups-filter-type-text = 文本
+markups-filter-type-notes = 备注
+markups-filter-status = 状态
+markups-filter-status-all = 所有状态
+markups-filter-clear = 清除筛选
+markups-col-page = 页面
+markups-col-type = 类型
+markups-col-subject = 主题
+markups-col-label = 标签
+markups-col-value = 值
+markups-col-author = 作者
+markups-col-status = 状态
+markups-col-colour = 颜色
+markups-col-modified = 修改日期
+markups-status-none = 无
+markups-status-accepted = 已接受
+markups-status-rejected = 已拒绝
+markups-status-completed = 已完成
+markups-status-cancelled = 已取消
+markups-export-csv = 导出 CSV…
+markups-export-summary = 导出汇总…
+markups-export-summary-menu = 标记汇总（PDF）…
+markups-summary-saved = 已将标记汇总保存到 { $name }
+markups-summary-failed = 无法导出标记汇总。
+markups-empty = 此文稿中没有标记。
+markups-empty-action = 测量
+markups-empty-filtered = 没有符合当前筛选条件的标记。
+markups-total-length = 长度 { $value }
+markups-total-area = 面积 { $value }
+markups-total-volume = 体积 { $value }
+markups-total-count = { $count ->
+   *[other] { $count } 个
+}
+markups-total-unscaled = { $count ->
+   *[other] { $count } 处未按比例
+}
+markups-resize-help = 拖动以调整标记面板大小
+markups-sort-asc = 已按升序排序
+markups-sort-desc = 已按降序排序
+
+# 桌面端已保存的工具边栏面板。
+tool-palette-title = 已保存的工具
+tool-palette-tab = 工具
+tool-palette-keywords = 调色板 已保存的标记 预设 图章 可复用符号
+tool-palette-new-set = 新建工具集…
+tool-palette-new-set-title = 创建工具集
+tool-palette-new-set-placeholder = 工具集名称
+tool-palette-new-set-create = 创建工具集
+tool-palette-new-set-default = 自定义工具
+tool-palette-import = 导入工具集…
+tool-palette-export = 导出工具集…
+tool-palette-save-selection = 将所选内容另存为工具
+tool-palette-saved-hint = 已保存到 { $set }
+tool-palette-empty-hint = 选择一个标记以将其保存到此处。
+tool-palette-empty-set = 此工具集中没有工具。
+tool-palette-mode-properties = 使用此样式绘制新对象
+tool-palette-mode-drawing = 放置完全相同的副本
+tool-palette-switch-properties = 使用样式模式
+tool-palette-switch-drawing = 使用精确副本模式
+tool-palette-rename = 重命名…
+tool-palette-rename-title = 重命名工具
+tool-palette-rename-save = 保存名称
+tool-palette-duplicate = 制作副本
+tool-palette-move-up = 上移
+tool-palette-move-down = 下移
+tool-palette-remove = 移除工具
+tool-palette-delete-set = 删除工具集
+tool-palette-rename-set = 重命名工具集…
+tool-palette-export-set = 导出工具集…
+tool-palette-import-failed = 无法导入工具集。
+tool-palette-import-done = 已导入 { $name }
+tool-palette-export-done = 已导出 { $name }
+tool-palette-export-failed = 无法导出工具集。
+tool-palette-starter-set = 审阅与工程量
+tool-palette-starter-wall = 墙长
+tool-palette-starter-room = 房间面积
+tool-palette-starter-door = 门数量
+tool-palette-starter-issue = 问题备注
+tool-palette-starter-box = 修订框
+tool-palette-starter-callout = 标注箭头
+tool-palette-more = 已保存的工具选项
+tool-palette-set-count = { $count ->
+   *[other] { $count } 个工具
+}
+tool-palette-place-hint = 点击页面以放置 { $name }
+
+# 桌面端视觉修订叠加与替换页处理。
+overlay-command = 叠加比较…
+overlay-keywords = 比较 修订 蓝图 差异 红 蓝 对齐
+overlay-old = 旧版
+overlay-both = 两者
+overlay-new = 新版
+overlay-adjust = 调整
+overlay-opacity-old = 旧版不透明度
+overlay-opacity-new = 新版不透明度
+overlay-offset-x = 水平偏移（pt）
+overlay-offset-y = 垂直偏移（pt）
+overlay-align-two = 用两点对齐
+overlay-align-first = 点击旧图纸上的参考点
+overlay-align-second = 点击新图纸上的对应点
+overlay-reset = 重置
+overlay-export = 导出 PDF…
+overlay-export-done = 已将叠加结果保存到 { $name }
+overlay-export-failed = 无法导出叠加结果。
+overlay-open-failed = 无法打开比较文件。
+overlay-pick-title = 选择要叠加的文件
+overlay-legend = 红色：旧版（{ $old }），蓝色：新版（{ $new }），中性色：未更改
+overlay-toggle = 叠加
+overlay-side-by-side = 并排显示
+
+replace-pages-command = 替换页面…
+replace-pages-keywords = 替换页 修订 页面 更新 保留 标记
+replace-pages-title = 替换页面
+replace-pages-choose = 选择修订后的 PDF…
+replace-pages-change = 更改文件…
+replace-pages-match-label = 按页面标签
+replace-pages-match-index = 按页码
+replace-pages-col-current = 当前页面
+replace-pages-col-replace = 替换为
+replace-pages-col-markups = 标记
+replace-pages-keep-existing = 保留现有
+replace-pages-size-differs = 大小不同
+replace-pages-markups-kept = { $count ->
+   *[other] 保留 { $count } 个
+}
+replace-pages-markups-none = 无
+replace-pages-summary = { $markups ->
+   *[other] 已匹配 { $matched } / { $total } 页，保留 { $markups } 个标记
+}
+replace-pages-append-unmatched = { $count ->
+   *[other] 在末尾添加 { $count } 个未匹配的页面
+}
+replace-pages-apply = { $count ->
+   *[other] 替换 { $count } 页
+}
+replace-pages-no-match-hint = 选择要替换的页面。
+replace-pages-done = { $count ->
+   *[other] 已替换 { $count } 页
+}
+replace-pages-failed = 无法替换页面。
+replace-pages-empty-prompt = 选择一个修订后的 PDF，与当前文稿匹配并保留其标记。
+replace-pages-unmatched-count = { $count ->
+   *[other] 有 { $count } 个修订页面未匹配
+}
+replace-pages-page-n = 第 { $n } 页
+tool-palette-rename-set-title = 重命名工具集
+tool-palette-save-failed = 无法保存已保存的工具。
+overlay-render-failed = 无法渲染叠加视图。
+replace-pages-open-failed = 无法打开修订后的 PDF。
