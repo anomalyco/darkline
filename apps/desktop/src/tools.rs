@@ -449,7 +449,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         m = page_commands::add_to(m.group_label(t::insert_after_page(page_commands::insert_gap(s))), s, |c| c.scope == Scope::Gap, None, close).separator();
         m = page_commands::add_to(m.group_label(t::pages()), s, |c| c.scope == Scope::Document, None, close).separator();
     }
-    let groups: [(&str, &[&str]); 2] = [(t::more_add(), &["image"]), (t::more_document(), &["reduce", "encrypt", "flatten-forms-and-markup", "print"])];
+    let groups: [(&str, &[&str]); 2] = [(t::more_add(), &["image", "measure"]), (t::more_document(), &["reduce", "encrypt", "flatten-forms-and-markup", "replace-pages", "print"])];
     for (title, ids) in groups {
         m = m.group_label(title);
         for e in ids.iter().filter_map(|id| crate::commands::by_id(id)) {

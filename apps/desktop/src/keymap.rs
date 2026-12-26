@@ -220,7 +220,7 @@ impl Layer {
             Find => &["find-bar"],
             GoTo => &["goto"],
             OutlineFilter => &["outline-filter"],
-            TextEdit => &["text-edit", "text-box-edit"],
+            TextEdit => &["text-edit", "text-box-edit", "markups-edit"],
             Thumbnails => &["thumbs"],
             Outline => &["outline"],
             PagesSelected => &["thumbs", "document"],
@@ -262,6 +262,7 @@ impl Layer {
                     || crate::edit::stamps::format_open(s)
                     || crate::scan::popover_open(s)
                     || crate::scene3d::popover_open(s)
+                    || crate::overlay::popover_open(s)
             }
             Palette => s.palette.open,
             ImageViewer => s.viewer.open.is_some(),
@@ -290,7 +291,7 @@ impl Layer {
             Find => s.search_open,
             GoTo => s.goto_open,
             OutlineFilter => crate::outline::filtering(s),
-            TextEdit => s.edit.te.open.is_some() || crate::edit::text_box::typing(s),
+            TextEdit => s.edit.te.open.is_some() || crate::edit::text_box::typing(s) || crate::edit::markups_list::is_editing(s),
             FormField => s.edit.fm.focus.is_some(),
             OutlinePreview => crate::edit::bookmarks::preview(s).is_some(),
             Picked => crate::edit::markup::picked(s),
@@ -300,7 +301,7 @@ impl Layer {
             TextSelection => tab.is_some_and(|t| t.view.selection.is_some()),
             Snapshot => s.snapshot.on,
             Crop => s.edit.cr.on,
-            Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s),
+            Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s) || crate::edit::tool_palette::placing(s),
             Markup => crate::edit::markup::armed(s),
             SplitChooser => crate::split::choosing(s),
             Scan => crate::scan::shown(s),
@@ -334,6 +335,10 @@ impl Layer {
             // A text box keeps what was typed (and stays picked: Esc again lets go of it), or closes
             // as it was when what was typed can't be kept; a line of the page's goes back to what
             // it was.
+            TextEdit if crate::edit::markups_list::is_editing(s) => {
+                crate::edit::markups_list::cancel_edit(s);
+                tx.blur();
+            }
             TextEdit if crate::edit::text_box::typing(s) => {
                 if !crate::edit::text_box::commit(s) {
                     crate::edit::text_box::close(s);
@@ -361,9 +366,14 @@ impl Layer {
             Snapshot => crate::snapshot::close(s),
             Crop => crate::edit::crop::close(s),
             Sign => {
-                crate::edit::sign::reset(s);
-                crate::edit::stamping::reset(s);
+                if crate::edit::tool_palette::placing(s) {
+                    crate::edit::tool_palette::cancel_placing(s);
+                } else {
+                    crate::edit::sign::reset(s);
+                    crate::edit::stamping::reset(s);
+                }
             }
+            Markup if crate::edit::measure::active(s) => crate::edit::measure::escape(s),
             Markup => crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select),
             SplitChooser => crate::split::separate(s),
             Scan => crate::scan::escape(s),
@@ -382,6 +392,8 @@ impl Layer {
             Global if crate::agents::working(s) => crate::agents::stop(s),
             // The start screen waiting for a PDF to run a tool on (task.rs).
             Global if crate::task::waiting(s).is_some() => crate::task::cancel(s),
+            // The revision overlay closes back to the pages (its adjust popover closes first).
+            Document if crate::overlay::active(s) => crate::overlay::close(s),
             // Several outline rows picked: back to the one highlighted, as file managers do.
             Outline if crate::outline::unpick(s) => {}
             Recording | ShortcutList | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,

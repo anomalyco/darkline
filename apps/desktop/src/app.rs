@@ -271,6 +271,8 @@ pub struct App {
     pub split: Option<crate::split::Split>,
     /// A comparison of the split's two documents (compare.rs).
     pub compare: Option<crate::compare::Compare>,
+    /// Visual overlay of two revisions (overlay.rs).
+    pub overlay: crate::overlay::State,
     pub canvas: [f32; 2],
     pub canvas_at: [f32; 2],
     /// A tab dragged off the strip over the canvas's left (0) or right (1) third, and the tab
@@ -398,6 +400,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::recents::reread(s);
     crate::ocr::reread(s);
     crate::tools::load(s);
+    crate::edit::tool_palette::load(s);
     crate::keymap::reread();
     crate::synctex::reread(s);
     let [opencode, local] = agents_prefs();
@@ -546,6 +549,7 @@ fn restored(headless: bool) -> App {
         panning: None,
         split: None,
         compare: None,
+        overlay: Default::default(),
         canvas: [0.0, 0.0],
         canvas_at: [0.0, 0.0],
         split_drop: None,
@@ -559,6 +563,7 @@ fn restored(headless: bool) -> App {
     mark(&app, "init");
     crate::launch::mark("app.state");
     crate::tools::load(&mut app);
+    crate::edit::tool_palette::load(&mut app);
     // A normal launch: `boot` read the session and arguments in `main` and is already opening
     // the document on screen.
     if let Some(b) = boot {
@@ -922,6 +927,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // The other pane of a split, the same.
     changed |= crate::split::poll(s, tx);
     changed |= crate::compare::poll(s, tx);
+    changed |= crate::overlay::poll(s);
     crate::edit::bookmarks::reveal_active(s, tx);
     if s.landed.swap(false, Ordering::AcqRel) {
         changed |= tiles::sync(s);
@@ -1035,6 +1041,7 @@ impl App {
             && !self.ocr.busy()
             && self.gpu.as_ref().is_none_or(|g| g.idle())
             && self.tabs.iter().all(|t| t.scene3d.is_idle())
+            && !crate::overlay::busy(self)
             && !self.landed.load(Ordering::Acquire)
     }
 
@@ -1523,7 +1530,8 @@ impl App {
         }
         // In the split: it ends, and the tab of the other pane stays active.
         let in_split = self.split.is_some();
-        let keep = crate::split::closing(self, self.tabs[i].id);
+        let closed_id = self.tabs[i].id;
+        let keep = crate::split::closing(self, closed_id);
         let mut tab = self.tabs.remove(i);
         // The file couldn't be opened: the start screen waits for another. A Start tab's own goes.
         if tab.start {
@@ -1531,6 +1539,7 @@ impl App {
         } else if self.tabs.is_empty() {
             self.start.task = tab.task.take();
         }
+        crate::edit::replace_pages::on_tab_closed(self, closed_id);
         tab.search.stop();
         if tab.edit.untitled {
             crate::edit::image_pages::forget(&tab.path);
@@ -1851,6 +1860,10 @@ impl App {
     }
 
     pub fn set_zoom(&mut self, zoom: f32, anchor: Option<[f32; 2]>) {
+        if self.overlay.active {
+            crate::overlay::set_zoom(self, zoom);
+            return;
+        }
         let (viewport, scale) = (self.viewport, self.scale);
         // A set zoom is a column's (or a spread's): the grid's is its own.
         if crate::arrange::grid(self) {
@@ -1870,6 +1883,10 @@ impl App {
     }
 
     pub fn zoom_step(&mut self, up: bool) {
+        if self.overlay.active {
+            crate::overlay::zoom_step(self, up);
+            return;
+        }
         // Reading mode: ⌘+ and ⌘− set the text's size.
         if crate::reading::active(self) {
             if up { crate::reading::bigger(self) } else { crate::reading::smaller(self) }
@@ -1895,6 +1912,14 @@ impl App {
     }
 
     pub fn fit(&mut self, fit: Fit) {
+        if self.overlay.active {
+            match fit {
+                Fit::Width => crate::overlay::fit(self, true),
+                Fit::Page => crate::overlay::fit(self, false),
+                Fit::None => {}
+            }
+            return;
+        }
         let (viewport, scale) = (self.viewport, self.scale);
         if crate::arrange::grid(self) {
             crate::arrange::leave_grid(self);
@@ -1985,6 +2010,10 @@ impl App {
 
     pub fn go_to_page(&mut self, page: usize, top: Option<f32>) {
         self.goto_open = false;
+        if self.overlay.active {
+            crate::overlay::set_page(self, page);
+            return;
+        }
         let (viewport, scale) = (self.viewport, self.scale);
         if let Some(tab) = self.tab_mut() {
             tab.view.go_to(page, top, viewport, scale);

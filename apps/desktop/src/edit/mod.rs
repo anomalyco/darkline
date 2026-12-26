@@ -15,6 +15,8 @@ pub mod image_pages;
 pub mod impose;
 pub mod interleave;
 pub mod markup;
+pub mod markups_list;
+pub mod measure;
 pub mod notes;
 pub mod page_commands;
 pub mod pages;
@@ -24,6 +26,7 @@ pub mod redact;
 pub(crate) mod reload;
 pub mod replace;
 pub mod sign;
+pub mod replace_pages;
 pub mod split_merge;
 pub mod stamping;
 pub mod stamps;
@@ -31,6 +34,7 @@ pub mod text_box;
 pub mod text_edit;
 #[cfg(target_arch = "wasm32")]
 pub mod text_fonts;
+pub mod tool_palette;
 pub mod watermarks;
 
 use reader_i18n::t;
@@ -127,6 +131,8 @@ pub enum Panel {
     Layers,
     /// A plugin's panel (plugins), listed only when an enabled plugin contributes one.
     Plugins,
+    /// The tool palette (tool_palette.rs), listed only when enabled.
+    ToolPalette,
 }
 
 impl Panel {
@@ -135,6 +141,7 @@ impl Panel {
         match self {
             Panel::Outline => "outline",
             Panel::Layers => "layers",
+            Panel::ToolPalette => "tool-palette",
             Panel::Pages | Panel::Changes | Panel::Plugins => "",
         }
     }
@@ -143,6 +150,7 @@ impl Panel {
         match s {
             "outline" => Panel::Outline,
             "layers" => Panel::Layers,
+            "tool-palette" => Panel::ToolPalette,
             _ => Panel::Pages,
         }
     }
@@ -205,8 +213,14 @@ pub struct Edit {
     pub error: Option<String>,
     /// Marking up: the tool armed, the colours, the picked annotation.
     pub mk: markup::State,
+    /// The markups list drawer: open state, height, filters and inline editing.
+    pub ml: markups_list::State,
+    /// Measuring: the tool, drafts and scale.
+    pub ms: measure::State,
     /// The notes sidebar, its search, a note pointed at.
     pub nt: notes::State,
+    /// The tool palette sidebar, its sets, dialogs and placing mode.
+    pub tp: tool_palette::State,
     /// Areas marked for redaction.
     pub rd: redact::State,
     /// The form field being filled.
@@ -233,7 +247,8 @@ pub struct Edit {
     pub rp: replace::State,
     /// Flatten forms and markup.
     pub fl: flatten::State,
-    /// Split PDF, merge PDFs and related page operations.
+    /// Replacing pages: replace pages from a revised PDF while keeping their markups.
+    pub rpg: replace_pages::State,
     /// Watermarks.
     pub wm: watermarks::State,
     /// PDF/A conversion.
@@ -278,6 +293,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | pdfa::poll(s)
         | greyscale::poll(s)
         | accessibility::poll(s)
+        | markups_list::poll(s)
+        | measure::poll(s)
+        | tool_palette::poll(s)
+        | replace_pages::poll(s)
 }
 
 /// A document dialog owns the keyboard.
@@ -286,7 +305,7 @@ pub fn dialog_open(s: &App) -> bool {
         return true;
     }
     let e = &s.edit;
-    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || split_merge::is_open() || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
+    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || split_merge::is_open() || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open || tool_palette::dialog_open(s) || replace_pages::dialog_open(s)
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
@@ -300,6 +319,8 @@ pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
     pdfa::layers(s, k, layer);
     greyscale::layers(s, k, layer);
     accessibility::layers(s, k, layer);
+    tool_palette::dialog(s, k, layer);
+    replace_pages::dialog(s, k, layer);
 }
 
 // ---- The sidebar ----
@@ -380,6 +401,14 @@ pub fn sync_panel(s: &mut App) -> bool {
         }
         return true;
     }
+    // The tool palette is available only while enabled.
+    if s.edit.panel == Panel::ToolPalette && !tool_palette::enabled(s) {
+        s.edit.panel = Panel::Pages;
+        if s.edit.panel_override_tab == Some(id) {
+            s.edit.panel_override_tab = None;
+        }
+        return true;
+    }
     // Respect an explicit override on this tab (such as opening Outline on an outline-less PDF
     // to add or generate bookmarks, or a transient presentation exit) until switching away.
     if s.edit.panel_override_tab == Some(id) {
@@ -389,6 +418,7 @@ pub fn sync_panel(s: &mut App) -> bool {
         return false;
     }
     let desired = match s.edit.preferred_panel {
+        Panel::ToolPalette if tool_palette::enabled(s) => Panel::ToolPalette,
         Panel::Layers if layered => Panel::Layers,
         Panel::Plugins if crate::plugins::has_panels(s) => Panel::Plugins,
         Panel::Outline if outlined => Panel::Outline,
@@ -418,6 +448,9 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
         if layered {
             panels.push((Panel::Layers, t::layers(), &crate::layers::ICON, "layers"));
         }
+        if tool_palette::enabled(s) {
+            panels.push((Panel::ToolPalette, t::tool_palette_tab(), &tool_palette::ICON, "tool-palette"));
+        }
         if comparing {
             panels.push((Panel::Changes, t::changes(), &ic::REVIEW, ""));
         }
@@ -426,6 +459,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>) -> El {
         }
         let shown = match s.edit.panel {
             _ if outline.is_none() => Panel::Pages,
+            Panel::ToolPalette if tool_palette::enabled(s) => Panel::ToolPalette,
             Panel::Changes if comparing => Panel::Changes,
             Panel::Layers if layered => Panel::Layers,
             Panel::Plugins if plugin_panels => Panel::Plugins,
@@ -1127,7 +1161,10 @@ fn redactions(doc: &EditDoc) -> Vec<(usize, Vec<[f64; 4]>)> {
         if let Op::Redact { areas, .. } = op
             && !h[i + 1..].iter().any(|o| matches!(o, Op::SetPages { .. } | Op::Rotate { .. } | Op::Crop { .. } | Op::Uncrop { .. } | Op::Resize { .. }))
         {
-            out.extend(areas.iter().cloned());
+            // Keep checking unreplaced pages when a later ReplacePages swaps only some sheets.
+            out.extend(areas.iter().filter(|(page, _)| {
+                !h[i + 1..].iter().any(|o| matches!(o, Op::ReplacePages { mappings, .. } if mappings.iter().any(|(b, _)| b == page)))
+            }).cloned());
         }
     }
     out

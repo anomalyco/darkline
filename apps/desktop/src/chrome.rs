@@ -205,17 +205,18 @@ pub fn viewport_in_scaled(window: (f32, f32), sidebar: bool, row: bool, large_ic
 /// The viewport's layout report arrives a frame after a window resize. The ordinary
 /// reader has fixed chrome, so commit its new pane sizes before that frame paints
 /// (the same mount phase as the presentation stage). Wrapping rows need measurement.
-fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32) -> Option<El> {
+fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32, col_h: f32) -> Option<El> {
     let tab = s.tab()?;
     if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
     }
     let mut canvas = viewport_in_scaled(window, sidebar, false, s.large_icons, s.observed_text_scale.get());
     canvas[0] -= (right_width - INSET).max(0.0);
+    canvas[1] -= crate::edit::markups_list::effective_height(s, col_h);
     if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
         return None;
     }
-    if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::ocr::web_prompt(s).is_some() {
+    if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::overlay::active(s) || crate::ocr::web_prompt(s).is_some() {
         return None;
     }
     Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, tx: &mut Tx| {
@@ -615,7 +616,11 @@ fn field(key: &'static str, edit: &rune::TextEdit, placeholder: &str, w: f32, k:
 /// The go-to-page field, "[ 12 ] of 340": in the toolbar, or a split pane's header.
 /// Focus leaving closes the field without committing; only Return commits (`commands::goto_typed`).
 pub fn goto_field(s: &App, k: &Kit, return_to: impl Into<String>) -> El {
-    let n = s.tab().map_or(0, |t| t.view.layout.len());
+    let n = if crate::overlay::active(s) {
+        crate::overlay::page_count(s)
+    } else {
+        s.tab().map_or(0, |t| t.view.layout.len())
+    };
     row()
         .center_y()
         .child(
@@ -677,7 +682,11 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         } else if s.goto_open {
             lead = lead.child(goto_field(s, k, "page"));
         } else {
-            let label = format!("{} / {n}", crate::reading::current_page(s).unwrap_or(tab.view.vis.current) + 1);
+            let label = if crate::overlay::active(s) {
+                format!("{} / {}", s.overlay.page + 1, crate::overlay::page_count(s))
+            } else {
+                format!("{} / {n}", crate::reading::current_page(s).unwrap_or(tab.view.vis.current) + 1)
+            };
             lead = lead.child(
                 Button::new(label.clone())
                     .variant(ButtonVariant::GhostMuted)
@@ -702,8 +711,9 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .key("signatures").preserve_focus_on_press(true),
             );
         }
-        // Reading mode, beside where the pages are.
-        if !narrow {
+        // Reading mode, beside where the pages are (hidden while the revision overlay replaces the pages).
+        let overlaying = crate::overlay::active(s);
+        if !narrow && !overlaying {
             lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
         }
         // Undo and Redo, each only while there's a step to take (no greyed-out buttons): with
@@ -731,21 +741,42 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         // Reading mode: no tools, no page layout or zoom: Aa, Find and ⋯.
         if reading {
             rest = Some(Vec::new());
+        } else if crate::overlay::active(s) {
+            group = Some(el().grow(1.0).key("overlay-tool-spacer"));
+            rest = Some(Vec::new());
         } else {
             let (g, r) = crate::tools::group(s, tk);
             group = Some(g);
             rest = Some(r);
         }
-        let pct = t::zoom_percent(format_args!("{:.0}", tab.view.user_zoom() * 100.0));
+        let pct = if crate::overlay::active(s) {
+            t::zoom_percent(format_args!("{}", (s.overlay.zoom * 100.0).round() as u32))
+        } else {
+            t::zoom_percent(format_args!("{:.0}", tab.view.user_zoom() * 100.0))
+        };
         if reading {
             trail = trail.child(crate::reading::view::aa_button(s, tk));
         } else {
         // Line width lives at the trailing end of the right spacer so toggling Draw doesn't slide
         // the tool group out from under the pointer.
-        width_btn = crate::edit::markup::width_button(s, tk);
-        trail = trail.child(crate::arrange::button(s, tk));
+        if !overlaying {
+            width_btn = crate::edit::markup::width_button(s, tk);
+            trail = trail.child(crate::arrange::button(s, tk));
+        }
         if !narrow {
-            trail = trail.child(tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out")).on_press(|s: &mut App| s.zoom_step(false)).build(tk).key("zoom-out").preserve_focus_on_press(true));
+            trail = trail.child(
+                tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out"))
+                    .on_press(|s: &mut App| {
+                        if crate::overlay::active(s) {
+                            crate::overlay::zoom_step(s, false);
+                        } else {
+                            s.zoom_step(false);
+                        }
+                    })
+                    .build(tk)
+                    .key("zoom-out")
+                    .preserve_focus_on_press(true),
+            );
         }
         trail = trail
             .child(
@@ -760,22 +791,36 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .key("zoom").preserve_focus_on_press(true)
                     .min_w(56.0),
             )
-            .children((!narrow).then(|| tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in")).on_press(|s: &mut App| s.zoom_step(true)).build(tk).key("zoom-in").preserve_focus_on_press(true)));
-        }
-        trail = trail
-            .child(
-                tool(&ic::MAGNIFYING_GLASS, t::find(), crate::keymap::label("find"))
-                    .pressed(s.search_open)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        if s.search_open {
-                            crate::commands::close_search(s);
+            .children((!narrow).then(|| {
+                tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in"))
+                    .on_press(|s: &mut App| {
+                        if crate::overlay::active(s) {
+                            crate::overlay::zoom_step(s, true);
                         } else {
-                            crate::commands::open_search(s, tx);
+                            s.zoom_step(true);
                         }
                     })
                     .build(tk)
-                    .key("find").preserve_focus_on_press(true),
-            );
+                    .key("zoom-in")
+                    .preserve_focus_on_press(true)
+            }));
+        }
+        if !overlaying {
+            trail = trail
+                .child(
+                    tool(&ic::MAGNIFYING_GLASS, t::find(), crate::keymap::label("find"))
+                        .pressed(s.search_open)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            if s.search_open {
+                                crate::commands::close_search(s);
+                            } else {
+                                crate::commands::open_search(s, tx);
+                            }
+                        })
+                        .build(tk)
+                        .key("find").preserve_focus_on_press(true),
+                );
+        }
         // Notes, with how many there are; the list opens only when asked for.
         if !reading && !narrow {
             let n = crate::edit::notes::count(s);
@@ -861,20 +906,36 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
 fn zoom_menu(s: &mut App, _tx: &mut Tx) {
     use crate::own_menu::{At, Item, Rows};
     let Some(tab) = s.tab() else { return };
-    let z = (tab.view.user_zoom() * 100.0).round() as u32;
+    let overlaying = crate::overlay::active(s);
+    let z = if overlaying { (s.overlay.zoom * 100.0).round() as u32 } else { (tab.view.user_zoom() * 100.0).round() as u32 };
+    let fit = if overlaying { Fit::None } else { tab.view.fit };
     let mut rows = Rows::new()
-        .item(Item::new("width", t::fit_width()).checked(tab.view.fit == Fit::Width).shortcut_of("fit-width"))
-        .item(Item::new("page", t::fit_page()).checked(tab.view.fit == Fit::Page).shortcut_of("fit-page"))
+        .item(Item::new("width", t::fit_width()).checked(fit == Fit::Width).shortcut_of("fit-width"))
+        .item(Item::new("page", t::fit_page()).checked(fit == Fit::Page).shortcut_of("fit-page"))
         .group();
     for p in [50, 75, 100, 125, 150, 200, 400] {
-        rows = rows.item(Item::new(p.to_string(), t::zoom_percent(p)).checked(tab.view.fit == Fit::None && z == p));
+        rows = rows.item(Item::new(p.to_string(), t::zoom_percent(p)).checked(fit == Fit::None && z == p));
     }
-    crate::own_menu::open(s, t::zoom(), rows.done(), At::Under("zoom".into()), |s, picked, _| match picked {
-        "width" => s.fit(Fit::Width),
-        "page" => s.fit(Fit::Page),
-        p => {
-            if let Ok(p) = p.parse::<f32>() {
-                s.set_zoom(p / 100.0, None);
+    crate::own_menu::open(s, t::zoom(), rows.done(), At::Under("zoom".into()), |s, picked, _| {
+        if crate::overlay::active(s) {
+            match picked {
+                "width" => crate::overlay::fit(s, true),
+                "page" => crate::overlay::fit(s, false),
+                p => {
+                    if let Ok(p) = p.parse::<f32>() {
+                        crate::overlay::set_zoom(s, p / 100.0);
+                    }
+                }
+            }
+        } else {
+            match picked {
+                "width" => s.fit(Fit::Width),
+                "page" => s.fit(Fit::Page),
+                p => {
+                    if let Ok(p) = p.parse::<f32>() {
+                        s.set_zoom(p / 100.0, None);
+                    }
+                }
             }
         }
     });
@@ -1498,6 +1559,10 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
     if crate::layers::shows(s) {
         return Some(crate::edit::sidebar(s, k, dark, Some(crate::layers::panel(s, k, dark))));
     }
+    // The tool palette.
+    if crate::edit::tool_palette::shows(s) {
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::edit::tool_palette::panel(s, k))));
+    }
     if !crate::edit::shows_outline(s) {
         return Some(crate::edit::sidebar(s, k, dark, None));
     }
@@ -1780,7 +1845,7 @@ fn filtered_row(tab: &crate::tab::Tab, r: usize, picked: bool, k: &Kit, dark: bo
 
 /// The frame: the raised panel the toolbar and pages sit in, ringed in the accent while a PDF
 /// is dragged over the window.
-pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
+pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, col_h: f32, content: El) -> El {
     let c = &k.c;
     // Its contents clip to its rounded corners, as OpenCode's `overflow: hidden` does: a
     // rectangular clip let the pages' square canvas paint over the corners and the ring around
@@ -1796,6 +1861,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
         .children(s.tab().is_some_and(|t| t.error.is_none()).then(|| toolbar(s, k)))
         .children(crate::edit::crop::row_el(s, k))
         .children(crate::scan::row_el(s, k))
+        .children(crate::overlay::row_el(s, k))
         // The pages: F6's `main` region, which the keyboard can land on (a click doesn't focus
         // it), the page's keys working with it focused (keymap.rs). Its ring is the frame's, over
         // the pages (an element's own ring is under its children, which the pages cover), and
@@ -1816,7 +1882,8 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(content),
-        );
+        )
+        .children(crate::edit::markups_list::drawer(s, k, col_h));
     let f = col()
         .key("frame")
         .grow(1.0)
@@ -1856,9 +1923,10 @@ pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, conte
         (notes, width)
     };
     let right = width > 0.0;
-    let resize = resize(s, window, shown, width);
+    let col_h = (window.1 - body_y - INSET * 2.0 - toolbar_h(s.large_icons)).max(0.0);
+    let resize = resize(s, window, shown, width, col_h);
     let edges = crate::viewer::edge_bars(s, window, body_y, right);
-    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes).children(edges).children(resize);
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, col_h, content)).children(notes).children(edges).children(resize);
     // Under Settings: Tab doesn't walk into the toolbar and pages it covers.
     if s.settings.open { body.inert() } else { body }
 }

@@ -75,6 +75,7 @@ pub mod ocr_view;
 #[cfg(all(any(windows, target_os = "linux"), feature = "ocr-native"))]
 pub mod ocr_models;
 pub mod outline;
+pub mod overlay;
 pub mod own_menu;
 pub mod palette;
 // Presenting: full screen, one page at a time (src/present.rs), and how it's drawn.
@@ -258,6 +259,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     edit::pages::layers(s, k, &mut layer);
     edit::markup::layers(s, k, &mut layer);
     arrange::layers(s, k, &mut layer);
+    overlay::layers(s, k, &mut layer);
     reading::view::layers(s, k, &mut layer);
     scan::layers(s, k, &mut layer);
     // A presentation over the window, under the dialogs (a document link's question shows over it).

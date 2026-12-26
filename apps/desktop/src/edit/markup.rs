@@ -274,6 +274,10 @@ pub fn command(s: &mut App, tool: Tool) {
 
 /// Arms `t` (Select puts the tool down): what was picked, typed or open goes with the last one.
 pub fn set_tool(s: &mut App, t: Tool) {
+    super::tool_palette::cancel_placing(s);
+    if t != Tool::Select && super::measure::active(s) {
+        super::measure::close(s);
+    }
     close_note(s);
     super::text_edit::commit(s);
     super::text_box::commit(s);
@@ -1213,7 +1217,7 @@ pub fn nudgeable(s: &App) -> bool {
 /// The colours, the ink or the note editor is open (each a popover with its own Esc).
 pub fn popover_open(s: &App) -> bool {
     let mk = &s.edit.mk;
-    mk.color_open || mk.ink_open || mk.fill_open || mk.note_open || mk.size_open
+    mk.color_open || mk.ink_open || mk.fill_open || mk.note_open || mk.size_open || super::measure::popover_open(s)
 }
 
 /// An annotation or an image is picked on the page.
@@ -1238,7 +1242,7 @@ pub fn delete_selected(s: &mut App) {
 
 /// A tool other than Select is armed (Esc puts it down, leaving Drawing or a text mark).
 pub fn armed(s: &App) -> bool {
-    s.edit.mk.tool != Tool::Select && s.tab().is_some_and(|t| t.doc.is_some())
+    (s.edit.mk.tool != Tool::Select && s.tab().is_some_and(|t| t.doc.is_some())) || super::measure::active(s)
 }
 
 /// Redaction is the tool (⌫ takes back its last mark).
@@ -1632,6 +1636,7 @@ pub fn fill_swatch(f: Option<usize>, size: f32, k: &Kit) -> El {
 
 /// The colours, the note editor and the forms' and signatures' layers, in the window's layer.
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    super::measure::layers(s, k, layer);
     super::forms::layers(s, k, layer);
     super::sign::layers(s, k, layer);
     super::stamping::layers(s, k, layer);

@@ -24,7 +24,7 @@ pub const GROUPS: [Group; 4] = [
     Group {
         id: "tools-organize",
         title: t::tools_organize,
-        tools: &["merge-pdfs", "split", "insert", "extract", "reverse-pages", "crop", "trim-margins", "add-margins", "page-size", "arrange-on-sheets", "make-booklet", "number", "header-footer"],
+        tools: &["merge-pdfs", "split", "insert", "replace-pages", "extract", "reverse-pages", "crop", "trim-margins", "add-margins", "page-size", "arrange-on-sheets", "make-booklet", "number", "header-footer"],
     },
     Group {
         id: "tools-protect",
@@ -34,12 +34,12 @@ pub const GROUPS: [Group; 4] = [
     Group {
         id: "tools-convert",
         title: t::tools_convert,
-        tools: &["create-pdf-from-images", "export-word", "export-excel", "export-markdown", "export-text", "export-images", "export-embedded-images", "save-as-pdfa", "recognise-all-pages", "save-searchable-pdf", "print-all-tabs"],
+        tools: &["create-pdf-from-images", "export-word", "export-excel", "export-markdown", "export-text", "export-images", "export-embedded-images", "export-takeoff-csv", "export-markup-summary", "save-as-pdfa", "recognise-all-pages", "save-searchable-pdf", "print-all-tabs"],
     },
     Group {
         id: "tools-inspect",
         title: t::tools_inspect,
-        tools: &["properties", "show-security", "show-fonts", "show-attachments", "show-page-boxes", "show-colour-spaces", "show-annotation-counts", "check-accessibility", "repair-accessibility"],
+        tools: &["properties", "show-security", "show-fonts", "show-attachments", "show-page-boxes", "show-colour-spaces", "show-annotation-counts", "measure", "markups", "tool-palette", "overlay-with", "check-accessibility", "repair-accessibility"],
     },
 ];
 
@@ -88,6 +88,11 @@ icons! {
     RECOGNISE = "recognise-pages" r#"<path d="M2.5 5V2.5H5M11 2.5H13.5V5M13.5 11V13.5H11M5 13.5H2.5V11M5 5.5H11M5 8H11M5 10.5H9"/>"#;
     PRINT_TABS = "print-all-tabs" r#"<path d="M4.5 7V4.5H11.5V7M6 4.5V2.5H13V5.5M4.5 11.5H2.5V7H13.5V11.5H11.5M4.5 9.5H11.5V13.5H4.5V9.5Z"/>"#;
     SEARCHABLE = "searchable-copy" r#"<path d="M7 13.5H3.5V2.5H12.5V7M5.5 5.5H10.5M5.5 8H7.5"/><circle cx="10.5" cy="10.5" r="2.3"/><path d="M12.2 12.2L14 14"/>"#;
+    REPLACE_PAGES = "replace-pages" r#"<path d="M2.5 3H8.5V10.5H2.5V3ZM7.5 5.5H13.5V13H7.5V5.5Z"/><path d="M10.5 2.5L12.5 4L10.5 5.5M5.5 10.5L3.5 12L5.5 13.5"/>"#;
+    OVERLAY = "overlay-with" r#"<path d="M2.5 2.5H10.5V10.5H2.5V2.5Z"/><path d="M5.5 5.5H13.5V13.5H5.5V5.5Z" stroke-dasharray="2 1.5"/>"#;
+    MARKUPS = "markups" r#"<path d="M2.5 3.5H13.5V12.5H2.5V3.5ZM2.5 6.5H13.5M2.5 9.5H13.5M5.5 6.5V12.5"/>"#;
+    TAKEOFF_CSV = "export-takeoff-csv" r#"<path d="M2.5 3.5H13.5V12.5H2.5V3.5ZM2.5 6.5H13.5M6.5 6.5V12.5M10 6.5V12.5"/>"#;
+    MARKUP_SUMMARY = "export-markup-summary" r#"<path d="M3.5 2.5H12.5V13.5H3.5V2.5ZM5.5 5.5H10.5M5.5 8H10.5M5.5 10.5H8"/>"#;
 }
 
 /// The tools of `g` that can run now.

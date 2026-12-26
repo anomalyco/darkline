@@ -126,6 +126,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
                 e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
             }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
+            let e = crate::edit::measure::overlay(app, i, z, k, e);
             let e = crate::synctex::overlay(app, i, z, k, e);
             let e = crate::edit::crop::overlay(app, i, z, k, e);
             let e = crate::snapshot::overlay(app, i, z, k, e);
@@ -188,7 +189,16 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
-    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt, mods.shift) {
+    if crate::edit::tool_palette::placing(s) {
+        if d.phase == Phase::Up && d.clicks <= 1 {
+            let at = s.tab().filter(|t| !t.view.layout.is_empty()).map(|tab| hit(tab, d.x, d.y));
+            if let Some((p, pt)) = at {
+                crate::edit::tool_palette::on_click(s, p, [pt.x as f64, pt.y as f64]);
+            }
+        }
+        return;
+    }
+    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::measure::on_drag(s, d, mods.shift) || crate::edit::markup::on_drag(s, d, mods.alt, mods.shift) {
         return;
     }
     let Some(tab) = s.tab() else { return };
@@ -808,6 +818,9 @@ pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<E
 /// (split.rs).
 pub fn viewer(app: &App, k: &Kit, dark: bool) -> El {
     lens::sync(app);
+    if crate::overlay::active(app) {
+        return crate::overlay::view(app, k, dark);
+    }
     if crate::split::shown(app) {
         return crate::split::view(app, k, dark);
     }
@@ -832,9 +845,11 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // redaction their pill.
     over.extend(crate::edit::pages::strip(app, k));
     let drawing = crate::edit::markup::pill(app, k);
+    let measuring = if crate::edit::measure::active(app) { crate::edit::measure::pill(app, k) } else { None };
     // An agent's pill and the status pills stack over Drawing's or redaction's pill.
-    let foot = if drawing.is_some() { 76.0 } else { 12.0 };
+    let foot = if drawing.is_some() || measuring.is_some() { 76.0 } else { 12.0 };
     over.extend(drawing);
+    over.extend(measuring);
     over.extend(crate::chrome::find_bar(app, k));
     over.extend(crate::edit::replace::toast(app, k));
     // Text recognition downloading, running a batch, saving or failed: its pill alone says so.
@@ -865,6 +880,11 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     notes.extend(crate::print::pill(app));
     notes.extend(crate::edit::picture::pill(app));
     notes.extend(crate::edit::crop::pill(app));
+    notes.extend(crate::edit::measure::pill_note(app));
+    notes.extend(crate::edit::markups_list::pill_note(app));
+    notes.extend(crate::edit::tool_palette::pill_note(app));
+    notes.extend(crate::edit::replace_pages::pill_note(app));
+    notes.extend(crate::overlay::pill_note(app));
     notes.extend(crate::edit::sign::hint(app));
     notes.extend(crate::edit::stamping::hint(app));
     notes.extend(crate::edit::text_edit::hint(app));
@@ -888,7 +908,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let below: Vec<El> = [
         #[cfg(feature = "fs")]
         crate::edit::sign::certificate::error_pill(app, k),
-        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::ocr_view::done_pill(app, k), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
+        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::replace_pages::error_pill(app, k), crate::overlay::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::tool_palette::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::ocr_view::done_pill(app, k), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
     over.extend(capsule);
     over.extend(crate::snapshot::bar(app, k));
@@ -1043,13 +1063,23 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             crate::chrome::page_menu_at(s, (p.x, p.y), p.window_x, p.window_y, tx)
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
+            let shifted = tx.mods().shift;
+            let (px, py) = (p.x, p.y);
             crate::split::route(s, side, |s| {
-                let lens_moved = lens::pointer(side, p.x, p.y);
+                let lens_moved = lens::pointer(side, px, py);
                 if !bar_hover(s, 1, &p, tx) {
                     if focused {
                         crate::plugins::overlay::hover(s, &p, tx);
                     }
                     crate::nav::hover(s, p, tx);
+                }
+                if crate::edit::measure::active(s) {
+                    let at = s.tab().filter(|t| !t.view.layout.is_empty()).map(|t| hit(t, px, py));
+                    if let Some((page, pt)) = at
+                        && crate::edit::measure::hover(s, page, [pt.x as f64, pt.y as f64], shifted)
+                    {
+                        tx.live_only = false;
+                    }
                 }
                 if lens_moved {
                     tx.live_only = false;
@@ -1074,13 +1104,14 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     }
     let snap_cursor = crate::snapshot::cursor(app, 0.0, 0.0);
     let crop_cursor = crate::edit::crop::cursor(app);
+    let measure_cursor = crate::edit::measure::cursor(app);
     let cursor = match () {
         _ if v.bar_press.is_some() || v.bar_hover.is_some() => Cursor::Default,
         _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) { Cursor::Pointer } else { Cursor::Text },
         _ if app.panning.is_some() => Cursor::Grabbing,
-        _ if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) && snap_cursor.is_none() && crop_cursor.is_none() => Cursor::Pointer,
-        _ if crate::media::hovering(app) && app.space.is_none() && snap_cursor.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
-        _ => snap_cursor.or(crop_cursor).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
+        _ if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) && snap_cursor.is_none() && crop_cursor.is_none() && measure_cursor.is_none() => Cursor::Pointer,
+        _ if crate::media::hovering(app) && app.space.is_none() && snap_cursor.is_none() && measure_cursor.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
+        _ => snap_cursor.or(crop_cursor).or(measure_cursor).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
     };
     body = body.cursor(cursor);
     let l = &v.layout;
