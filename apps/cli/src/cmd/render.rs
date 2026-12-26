@@ -247,12 +247,21 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
         (None, Some(_)) => None,
         (None, None) => Some(if files.len() > 1 { "{stem}-page-{page}.png".to_string() } else { "page-{page}.png".to_string() }),
     };
-    if files.len() > 1 && output.as_ref().is_some_and(|o| o != "-" && !o.contains("{stem}")) {
+    if output.as_ref().is_some_and(|o| o.contains("{stem}")) {
+        crate::write::OutputPaths::check_stems(&files, stem)?;
+    }
+    if files.len() > 1 && output.as_deref() == Some("-") {
+        return Err(Fail::usage("`-o -` writes a single image; select one page with --pages"));
+    }
+    if files.len() > 1 && output.as_ref().is_some_and(|o| !o.contains("{stem}")) {
         return Err(Fail::usage("several files need `{stem}` in --output"));
     }
+    let many = files.len() > 1;
     let inputs = crate::write::InputPaths::new(&files);
+    let mut paths = crate::write::OutputPaths::default();
     if let Some(path) = &a.sheet {
         inputs.check_export(path)?;
+        paths.reserve(path)?;
     }
     let fmt_for = |path: &str| {
         a.format.unwrap_or_else(|| {
@@ -260,73 +269,121 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
             if l.ends_with(".webp") { ImgFormat::Webp } else if l.ends_with(".jpg") || l.ends_with(".jpeg") { ImgFormat::Jpeg } else { ImgFormat::Png }
         })
     };
+    struct Plan {
+        input: std::sync::Arc<Input>,
+        pages: Vec<usize>,
+        on_ids: Vec<LayerId>,
+        off_ids: Vec<LayerId>,
+        page_paths: Vec<String>,
+    }
+    let password = common.password.get()?;
+    let mut plans: Vec<Plan> = Vec::new();
+    let mut fails = crate::out::Failures::default();
+    for name in &files {
+        let plan = (|| -> Result<Plan, Fail> {
+            let input = Input::open(name, password)?;
+            let doc = input.doc()?;
+            let pages = common.pages(&input)?;
+            let (on_ids, off_ids) = resolve_layers(doc, &a.layer_on, &a.layer_off, &input.name)?;
+            let stem = stem(&input.name);
+            let page_path = |o: &str, p: usize| o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem);
+            let mut page_paths = Vec::new();
+            if let Some(o) = &output {
+                if o == "-" && (pages.len() != 1 || many) {
+                    return Err(Fail::usage("`-o -` writes a single image; select one page with --pages"));
+                }
+                if pages.len() > 1 && !o.contains("{page}") {
+                    // The name to send, not only what's missing: an agent's pages_vis.png.
+                    let eg = match o.rsplit_once('.') {
+                        Some((stem, ext)) if !stem.is_empty() && !ext.contains('/') => format!("{stem}-{{page}}.{ext}"),
+                        _ => format!("{o}-{{page}}"),
+                    };
+                    return Err(Fail::usage(format!("several pages need `{{page}}` in --output, as in `{eg}`")));
+                }
+                // Check the whole selection before any worker can write a page, and before
+                // reserving any output, so a failed input leaves no reservation behind.
+                for &p in &pages {
+                    let path = page_path(o, p);
+                    inputs.check_export(&path)?;
+                    page_paths.push(path);
+                }
+            }
+            Ok(Plan { input, pages, on_ids, off_ids, page_paths })
+        })();
+        match plan {
+            Ok(plan) => {
+                if a.sheet.is_some() || many || plan.pages.len() > 1 {
+                    for path in &plan.page_paths {
+                        paths.reserve(path).map_err(|e| e.file(name))?;
+                    }
+                }
+                plans.push(plan);
+            }
+            Err(e) => {
+                if !many || e.code == "broken_pipe" {
+                    return Err(e.file(name));
+                }
+                fails.add(e.file(name), g.json);
+            }
+        }
+    }
     let mut outputs = Vec::new();
     let mut thumbs: Vec<(String, usize, Bitmap)> = Vec::new();
     let thumb_px = a.thumbnail.unwrap_or(256);
-    crate::input::each_input(&files, common.password.get()?, g.json, |input: &Input| {
-        let doc = input.doc()?;
-        let pages = common.pages(input)?;
-        let (on_ids, off_ids) = resolve_layers(doc, &a.layer_on, &a.layer_off, &input.name)?;
-        let stem = stem(&input.name);
-        let page_path = |o: &str, p: usize| o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem);
-        if let Some(o) = &output {
-            if o == "-" && (pages.len() != 1 || files.len() != 1) {
-                return Err(Fail::usage("`-o -` writes a single image; select one page with --pages"));
-            }
-            if pages.len() > 1 && !o.contains("{page}") {
-                // The name to send, not only what's missing: an agent's pages_vis.png.
-                let eg = match o.rsplit_once('.') {
-                    Some((stem, ext)) if !stem.is_empty() && !ext.contains('/') => format!("{stem}-{{page}}.{ext}"),
-                    _ => format!("{o}-{{page}}"),
+    for plan in &plans {
+        let r = (|| -> Result<(), Fail> {
+            let doc = plan.input.doc()?;
+            let stem = stem(&plan.input.name);
+            let page_path = |o: &str, p: usize| o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem);
+            // Many pages: one page per worker. One page: the rasteriser's own threads.
+            let raster = if a.raster_threads > 0 { a.raster_threads } else if plan.pages.len() == 1 { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(4) } else { 0 };
+            let results = par_map(&plan.pages, if plan.pages.len() == 1 { 1 } else { g.threads }, |&p| -> Result<(Output, Option<Bitmap>), Fail> {
+                let size = doc.page_size(p)?;
+                let (rw, rh) = region.map_or((size.w, size.h), |r| (r[2], r[3]));
+                let scale = match (a.scale, a.dpi, a.width, a.height, a.thumbnail) {
+                    (Some(s), ..) => s,
+                    (_, Some(d), ..) => d / 72.0,
+                    (_, _, Some(w), _, _) => w as f32 / rw,
+                    (_, _, _, Some(h), _) => h as f32 / rh,
+                    (_, _, _, _, Some(t)) => t as f32 / rw.max(rh),
+                    _ if output.is_none() => thumb_px as f32 / rw.max(rh),
+                    _ => 2.0,
                 };
-                return Err(Fail::usage(format!("several pages need `{{page}}` in --output, as in `{eg}`")));
+                let mut req = RenderRequest::page(p, scale).threads(raster);
+                req.annotations = !a.no_annotations;
+                req.theme = theme;
+                req.background = bg;
+                if let Some([x, y, w, h]) = region {
+                    req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
+                }
+                let (bm, ms) = render_page(doc, &req, &plan.on_ids, &plan.off_ids, a.preserve_rb)?;
+                let mut path = String::new();
+                if let Some(o) = &output {
+                    path = page_path(o, p);
+                    let mut buf = Vec::new();
+                    encode(bm.width, bm.height, &bm.data, fmt_for(&path), a.quality, &mut buf)?;
+                    crate::write::write_file(&path, &buf)?;
+                }
+                let out = Output { file: plan.input.name.clone(), page: p + 1, path, width: bm.width, height: bm.height, scale: r2(scale), ms: r2(ms), truncated: bm.truncated };
+                Ok((out, a.sheet.is_some().then_some(bm)))
+            });
+            for r in results {
+                let (o, bm) = r?;
+                if let Some(bm) = bm {
+                    thumbs.push((o.file.clone(), o.page, bm));
+                }
+                outputs.push(o);
             }
-            // Check the whole selection before any worker can write a page.
-            for &p in &pages {
-                inputs.check_export(&page_path(o, p))?;
+            Ok(())
+        })();
+        if let Err(e) = r {
+            if !many || e.code == "broken_pipe" {
+                return Err(e.file(&plan.input.name));
             }
+            fails.add(e.file(&plan.input.name), g.json);
         }
-        // Many pages: one page per worker. One page: the rasteriser's own threads.
-        let raster = if a.raster_threads > 0 { a.raster_threads } else if pages.len() == 1 { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(4) } else { 0 };
-        let results = par_map(&pages, if pages.len() == 1 { 1 } else { g.threads }, |&p| -> Result<(Output, Option<Bitmap>), Fail> {
-            let size = doc.page_size(p)?;
-            let (rw, rh) = region.map_or((size.w, size.h), |r| (r[2], r[3]));
-            let scale = match (a.scale, a.dpi, a.width, a.height, a.thumbnail) {
-                (Some(s), ..) => s,
-                (_, Some(d), ..) => d / 72.0,
-                (_, _, Some(w), _, _) => w as f32 / rw,
-                (_, _, _, Some(h), _) => h as f32 / rh,
-                (_, _, _, _, Some(t)) => t as f32 / rw.max(rh),
-                _ if output.is_none() => thumb_px as f32 / rw.max(rh),
-                _ => 2.0,
-            };
-            let mut req = RenderRequest::page(p, scale).threads(raster);
-            req.annotations = !a.no_annotations;
-            req.theme = theme;
-            req.background = bg;
-            if let Some([x, y, w, h]) = region {
-                req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
-            }
-            let (bm, ms) = render_page(doc, &req, &on_ids, &off_ids, a.preserve_rb)?;
-            let mut path = String::new();
-            if let Some(o) = &output {
-                path = page_path(o, p);
-                let mut buf = Vec::new();
-                encode(bm.width, bm.height, &bm.data, fmt_for(&path), a.quality, &mut buf)?;
-                crate::write::write_file(&path, &buf)?;
-            }
-            let out = Output { file: input.name.clone(), page: p + 1, path, width: bm.width, height: bm.height, scale: r2(scale), ms: r2(ms), truncated: bm.truncated };
-            Ok((out, a.sheet.is_some().then_some(bm)))
-        });
-        for r in results {
-            let (o, bm) = r?;
-            if let Some(bm) = bm {
-                thumbs.push((o.file.clone(), o.page, bm));
-            }
-            outputs.push(o);
-        }
-        Ok(())
-    })?;
+    }
+    fails.finish()?;
     let sheet = match &a.sheet {
         Some(path) => {
             let back = if bg[3] == 0 { [255, 255, 255, 0] } else if a.dark_pages { theme.paper() } else { [235, 235, 235, 255] };

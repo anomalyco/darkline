@@ -92,6 +92,9 @@ fn file_id(id: &str) -> String {
 
 pub fn run(a: &ImagesArgs, g: &Global) -> Result<(), Fail> {
     let files = a.common.inputs()?;
+    if a.extract.is_some() {
+        crate::write::OutputPaths::check_stems(&files, stem)?;
+    }
     let inputs = a.extract.as_ref().map(|_| InputPaths::new(&files));
     crate::input::each_input(&files, a.common.password.get()?, g.json, |input| one(a, g, input, inputs.as_ref()))
 }

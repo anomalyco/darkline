@@ -53,6 +53,14 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.6.3" date="2026-12-26">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.3</url>
+      <description>
+        <ul>
+          <li>Prevented CLI batch exports, image extraction, in-place edits, splits, and rendered contact sheets from overwriting each other.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.6.2" date="2026-12-26">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.6.2</url>
       <description>

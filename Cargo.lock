@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "reader-cli"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "clap",
  "flate2",
@@ -3383,6 +3383,7 @@ dependencies = [
  "sha2",
  "similar",
  "tracing",
+ "unicode-normalization",
  "windows-sys 0.61.2",
  "zeroize",
  "zip",
@@ -3423,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",

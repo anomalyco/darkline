@@ -521,6 +521,61 @@ fn render_trailing_output_and_help_discovery() {
 }
 
 #[test]
+fn split_and_render_refuse_colliding_outputs_before_writing() {
+    let d = tmp("output-collisions");
+    let input = fixture(&d);
+    let parts = d.join("part-{start}.pdf");
+    let o = run(&["split", s(&input), "--ranges", "1;1-2", "-o", s(&parts)]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(!d.join("part-1.pdf").exists());
+
+    let pages = d.join("page-{page}.png");
+    let sheet = d.join("page-2.png");
+    let o = run(&["render", s(&input), "--thumbnail", "32", "-o", s(&pages), "--sheet", s(&sheet)]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(!d.join("page-1.png").exists());
+    assert!(!sheet.exists());
+
+    let many = d.join("many");
+    std::fs::create_dir(&many).unwrap();
+    let first = many.join("first.pdf");
+    let second = many.join("second.pdf");
+    std::fs::copy(&input, &first).unwrap();
+    std::fs::copy(&input, &second).unwrap();
+    let pattern = many.join("{stem}-page-{page}.png");
+    for sheet in [many.join("first-page-1.png"), many.join("second-page-1.png")] {
+        let o = run(&["render", s(&first), s(&second), "--thumbnail", "32", "-o", s(&pattern), "--sheet", s(&sheet)]);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(!many.join("first-page-1.png").exists());
+        assert!(!many.join("second-page-1.png").exists());
+        assert!(!sheet.exists());
+    }
+
+    let original = std::fs::read(&input).unwrap();
+    let dotted = d.join(".").join(input.file_name().unwrap());
+    let o = run(&["rotate", s(&input), s(&dotted), "--in-place", "--degrees", "90"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(std::fs::read(&input).unwrap() == original);
+
+    #[cfg(unix)] {
+        let other = d.join("alias.pdf");
+        std::fs::copy(&input, &other).unwrap();
+        let dir = input.with_extension("");
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&dir, d.join("alias")).unwrap();
+        let pattern = d.join("{stem}/copy.pdf");
+        let o = run(&["rotate", s(&input), s(&other), "-o", s(&pattern)]);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(!dir.join("copy.pdf").exists());
+
+        let png = d.join("{stem}/page-{page}.png");
+        let o = run(&["render", s(&input), s(&other), "--thumbnail", "32", "-o", s(&png)]);
+        assert_eq!(o.status.code(), Some(2));
+        assert!(!dir.join("page-1.png").exists());
+    }
+}
+
+#[test]
 fn render_preserves_its_input() {
     let d = tmp("render-input");
     let input = d.join("page-2.pdf");
@@ -534,6 +589,40 @@ fn render_preserves_its_input() {
         assert_eq!(err["error"]["code"], "would_overwrite_input");
         assert!(std::fs::read(&input).unwrap() == original);
         assert!(!d.join("page-1.pdf").exists());
+    }
+}
+
+#[test]
+fn batch_outputs_refuse_equal_stems_before_writing() {
+    let d = tmp("batch-stems");
+    let first = d.join("résumé.pdf");
+    let second = d.join(if cfg!(target_os = "macos") {
+        "other/RE\u{301}SUME\u{301}.pdf"
+    } else if cfg!(windows) {
+        "other/RÉSUMÉ.pdf"
+    } else {
+        "other/résumé.PDF"
+    });
+    let out = d.join("out");
+    std::fs::create_dir(d.join("other")).unwrap();
+    std::fs::create_dir(&out).unwrap();
+    std::fs::write(&first, pdf_with_figure(0)).unwrap();
+    std::fs::write(&second, pdf_with_figure(255)).unwrap();
+    let pdf = out.join("{stem}.pdf");
+    let png = out.join("{stem}-{page}.png");
+    for args in [
+        vec!["export", "--to", "txt", "-o", s(&out)],
+        vec!["render", "--thumbnail", "32", "-o", s(&png)],
+        vec!["images", "--extract", s(&out)],
+        vec!["rotate", "-o", s(&pdf)],
+        vec!["compress", "-o", s(&pdf)],
+        vec!["pdfa", "-o", s(&pdf)],
+    ] {
+        let o = run(&[args.as_slice(), &[s(&first), s(&second), "--json"]].concat());
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        let err: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+        assert_eq!(err["error"]["code"], "invalid_argument");
+        assert!(std::fs::read_dir(&out).unwrap().next().is_none());
     }
 }
 

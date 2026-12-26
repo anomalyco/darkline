@@ -1,6 +1,6 @@
 [package]
 name = "reader-cli"
-version = "1.6.2"
+version = "1.6.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -53,6 +53,10 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 [target.'cfg(unix)'.dependencies]
 # The password file must be this user own (secret.rs).
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Canonically equivalent names can refer to the same output on macOS.
+unicode-normalization = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 # Verify the SyncTeX named-pipe server runs as this user (cmd/synctex.rs).
