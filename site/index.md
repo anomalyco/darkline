@@ -1,6 +1,6 @@
 # Darkline
 
-A free, open source (MIT / Apache-2.0) PDF viewer, editor, CLI, and MCP server for macOS, Windows, Linux, and the web, by Anomaly. Edit text directly in the content stream, mark up, fill and author forms, sign, permanently redact, run 100% offline OCR, compare revisions, and export to Markdown, Word, and Excel. Everything Darkline does is also a `darkline` CLI command (83 commands) and available to agents through `darkline mcp`. No account, no uploads, no ads, and no built-in AI features.
+A free, open source (MIT / Apache-2.0) PDF viewer, editor, CLI, and MCP server for macOS, Windows, Linux, and the web, by Anomaly. Edit text directly in the content stream, mark up, fill and author forms, sign, permanently redact, run 100% offline OCR, measure calibrated drawings, compare and overlay revisions, replace pages while keeping markups, and export to Markdown, Word, and Excel. Everything Darkline does is also a `darkline` CLI command (88 commands) and available to agents through `darkline mcp`. No account, no uploads, no ads, and no built-in AI features.
 
 Source on GitHub: https://github.com/anomalyco/darkline
 
@@ -58,6 +58,7 @@ Installs the app and the `darkline` CLI, checked against the release's SHA-256 c
 - PDF to Word: %SITE_URL%/pdf-to-word/
 - PDF to Excel: %SITE_URL%/pdf-to-excel/
 - Check a redaction: %SITE_URL%/check-redaction/
+- Compare PDF revisions: %SITE_URL%/compare-pdf/
 - Privacy policy: %SITE_URL%/privacy/
 
 ## Machine-Readable & Source

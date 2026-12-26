@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PDF command line and MCP server | Darkline</title>
-<meta name="description" content="83 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself.">
+<meta name="description" content="88 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself.">
 <meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="%SITE_URL%/cli-mcp/" />
@@ -19,7 +19,7 @@
 <meta property="og:locale" content="en_US" />
 <meta property="og:url" content="%SITE_URL%/cli-mcp/" />
 <meta property="og:title" content="PDF command line and MCP server | Darkline" />
-<meta property="og:description" content="83 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself." />
+<meta property="og:description" content="88 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself." />
 <meta property="og:image" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:type" content="image/png" />
@@ -29,7 +29,7 @@
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:site" content="@anomalyco" />
 <meta name="twitter:title" content="PDF command line and MCP server | Darkline" />
-<meta name="twitter:description" content="83 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself." />
+<meta name="twitter:description" content="88 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself." />
 <meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
 <meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <script type="application/ld+json">
@@ -41,7 +41,7 @@
       "@id": "%SITE_URL%/cli-mcp/#webpage",
       "url": "%SITE_URL%/cli-mcp/",
       "name": "PDF command line and MCP server | Darkline",
-      "description": "83 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself.",
+      "description": "88 commands for reading, editing, redacting, signing and converting PDFs, with JSON output, a batch runner and an MCP server for agents you run yourself.",
       "isPartOf": {
         "@id": "%SITE_URL%/#website"
       },
@@ -194,14 +194,14 @@ irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex</c
     </section>
     <section>
       <h2>Commands</h2>
-      <p>83 commands share the app’s engine and take the same page ranges. Each one prints JSON with <code>--json</code>, in a versioned format you can look up with <code>darkline schema</code>.</p>
+      <p>88 commands share the app’s engine and take the same page ranges. Each one prints JSON with <code>--json</code>, in a versioned format you can look up with <code>darkline schema</code>.</p>
       <dl class="list commands">
-        <div><dt>Inspect</dt><dd><code>info</code> <code>outline</code> <code>links</code> <code>annotations</code> <code>forms</code> <code>scripts</code> <code>attachments</code> <code>media</code> <code>fonts</code> <code>runs</code> <code>blocks</code> <code>images</code> <code>models</code> <code>layers</code> <code>destinations</code> <code>labels</code> <code>standards</code></dd></div>
+        <div><dt>Inspect</dt><dd><code>info</code> <code>outline</code> <code>links</code> <code>annotations</code> <code>forms</code> <code>scripts</code> <code>attachments</code> <code>media</code> <code>fonts</code> <code>runs</code> <code>blocks</code> <code>images</code> <code>models</code> <code>layers</code> <code>destinations</code> <code>labels</code> <code>standards</code> <code>takeoff</code></dd></div>
         <div><dt>Text and search</dt><dd><code>text</code> <code>words</code> <code>chars</code> <code>export</code> <code>search</code> <code>find</code> <code>grep</code> <code>ocr</code> <code>textdiff</code></dd></div>
-        <div><dt>Render and compare</dt><dd><code>render</code> <code>print</code> <code>printers</code> <code>diff</code></dd></div>
-        <div><dt>Edit</dt><dd><code>edit-text</code> <code>replace</code> <code>edit-image</code> <code>add-text</code> <code>add-image</code> <code>draw</code> <code>annotate</code> <code>link</code> <code>stamp</code> <code>number</code> <code>form</code> <code>script</code> <code>redact</code></dd></div>
+        <div><dt>Render and compare</dt><dd><code>render</code> <code>print</code> <code>printers</code> <code>diff</code> <code>overlay</code></dd></div>
+        <div><dt>Edit</dt><dd><code>edit-text</code> <code>replace</code> <code>edit-image</code> <code>add-text</code> <code>add-image</code> <code>draw</code> <code>annotate</code> <code>scale</code> <code>measure</code> <code>link</code> <code>stamp</code> <code>number</code> <code>form</code> <code>script</code> <code>redact</code></dd></div>
         <div><dt>Create and scan</dt><dd><code>create</code> <code>images-to-pdf</code> <code>scan</code></dd></div>
-        <div><dt>Pages and layout</dt><dd><code>merge</code> <code>split</code> <code>pages</code> <code>rotate</code> <code>crop</code> <code>resize</code> <code>nup</code> <code>booklet</code> <code>margins</code> <code>header-footer</code></dd></div>
+        <div><dt>Pages and layout</dt><dd><code>merge</code> <code>split</code> <code>pages</code> <code>replace-pages</code> <code>rotate</code> <code>crop</code> <code>resize</code> <code>nup</code> <code>booklet</code> <code>margins</code> <code>header-footer</code></dd></div>
         <div><dt>The file</dt><dd><code>compress</code> <code>optimize</code> <code>repair</code> <code>encrypt</code> <code>decrypt</code> <code>metadata</code> <code>layer</code> <code>attach</code> <code>dest</code> <code>page-labels</code> <code>viewer</code> <code>transition</code> <code>greyscale</code> <code>pdfa</code> <code>accessibility-repair</code> <code>watermarks</code></dd></div>
         <div><dt>Signatures</dt><dd><code>sign</code> <code>verify</code> <code>signatures</code> <code>certs</code></dd></div>
         <div><dt>Automation</dt><dd><code>commands</code> <code>schema</code> <code>batch</code> <code>plugin</code> <code>mcp</code> <code>synctex</code> <code>update</code></dd></div>

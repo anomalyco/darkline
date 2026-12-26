@@ -467,6 +467,7 @@ fn panel_name(p: Panel) -> String {
         Panel::Outline => "outline",
         Panel::Changes => "changes",
         Panel::Layers => "layers",
+        Panel::ToolPalette => "tool-palette",
         Panel::Plugins => "plugins",
     }
     .to_string()
@@ -789,7 +790,7 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
     // Settings are the process's, read once: every trial starts from the defaults it checks
     // (another suite may have switched these in this process), before building the app and its
     // first frame.
-    for key in [reader_desktop::edit::autosave::SETTING, reader_desktop::ocr::AUTO_SETTING, "recent-files", "reopen-documents", "toolbar.large-icons"] {
+    for key in [reader_desktop::edit::autosave::SETTING, reader_desktop::ocr::AUTO_SETTING, "recent-files", "reopen-documents", "tool-palette", "toolbar.large-icons"] {
         reader_desktop::config::set(key, None::<bool>);
     }
     for key in ["synctex.editor", "synctex.editor-program", "synctex.editor-args"] {
@@ -3404,6 +3405,7 @@ mod image_paste;
 mod launch_prefs;
 mod linux_touchpad_scroll;
 mod markup_ux;
+mod markups_list;
 mod ocr_page;
 mod ocr_parity;
 mod outline_picks;
@@ -3418,9 +3420,10 @@ mod signatures;
 pub mod synctex;
 mod text_scale;
 mod tile_cache;
+mod tool_palette;
 mod tools_surface;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tools_surface::ToolsSurface)]
+    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface)]
 }
