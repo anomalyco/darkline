@@ -128,7 +128,21 @@ impl<'a> RasterImage<'a> {
     /// size (`cache_key` and the size key it), so a device can keep it for another draw: no
     /// transfer function from the graphics state, and not an inline image.
     pub fn reusable(&self) -> bool {
-        self.0.transfer_function.is_none() && self.0.stream.dict().obj_id().is_some()
+        use hayro_syntax::object::Name;
+        use hayro_syntax::object::dict::keys::{COLORSPACE, CS};
+        if self.0.transfer_function.is_some() || self.0.stream.dict().obj_id().is_none() {
+            return false;
+        }
+        // Some producers put a page-resource colour-space name on an image XObject;
+        // if so, two pages sharing the stream can resolve that name differently.
+        let dict = self.0.stream.dict();
+        if let Some(name) = dict.get::<Name<'_>>(CS).or_else(|| dict.get::<Name<'_>>(COLORSPACE)) {
+            return matches!(
+                name.as_ref(),
+                b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" | b"G" | b"RGB" | b"CMYK"
+            );
+        }
+        true
     }
 
     // These are hidden since clients are supposed to call get the

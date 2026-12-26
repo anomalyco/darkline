@@ -3,8 +3,32 @@ use moxcms::{
     ColorProfile, DataColorSpace, InPlaceTransformExecutor, Layout, Transform8BitExecutor,
     TransformOptions,
 };
+use std::cell::Cell;
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+thread_local! {
+    static COLOR_WORKERS: Cell<usize> = const { Cell::new(1) };
+}
+
+/// Run `f` allowing large ICC image conversions on the calling thread to split
+/// work across up to `workers` scoped threads. Defaults to 1 (single-threaded)
+/// outside this scope so callers managing their own worker pool do not
+/// oversubscribe.
+pub fn with_color_workers<R>(workers: usize, f: impl FnOnce() -> R) -> R {
+    struct Reset(usize);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            COLOR_WORKERS.set(self.0);
+        }
+    }
+    let _reset = Reset(COLOR_WORKERS.replace(workers.max(1)));
+    f()
+}
+
+/// Minimum pixel count before splitting an ICC transform across scoped threads.
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_ICC_MIN_PIXELS: usize = 262_144;
 
 struct ICCColorRepr {
     number_components: usize,
@@ -95,7 +119,10 @@ impl ICCProfile {
         } else {
             None
         };
-        let transform_in_place_u8 = if src_layout == Layout::Rgb {
+        // `convert_in_place` is a no-op for sRGB profiles, so avoid building the
+        // in-place transform when `is_srgb` is true; keep `src_profile` for the
+        // lazy `transform_u8` path in case `convert` is called.
+        let transform_in_place_u8 = if src_layout == Layout::Rgb && !is_srgb {
             src_profile
                 .create_in_place_transform_8bit(
                     src_layout,
@@ -106,7 +133,9 @@ impl ICCProfile {
         } else {
             None
         };
-        let (src_profile, transform_u8) = if transform_in_place_u8.is_some() {
+        let (src_profile, transform_u8) = if transform_in_place_u8.is_some()
+            || (src_layout == Layout::Rgb && is_srgb)
+        {
             (Some(src_profile), OnceLock::new())
         } else {
             let transform_u8 = src_profile
@@ -171,14 +200,87 @@ impl ICCProfile {
 
 impl ToRgb for ICCProfile {
     fn convert(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
-        self.transform_u8()?.transform(input, output).ok()?;
+        let transform = self.transform_u8()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let in_bpp = self.0.number_components;
+            let workers = COLOR_WORKERS.get().min(8);
+            if workers > 1
+                && in_bpp > 0
+                && input.len().is_multiple_of(in_bpp)
+                && output.len().is_multiple_of(3)
+            {
+                let pixels = input.len() / in_bpp;
+                if pixels == output.len() / 3 && pixels >= PARALLEL_ICC_MIN_PIXELS {
+                    let threads = workers.min(pixels / (PARALLEL_ICC_MIN_PIXELS / 4)).max(1);
+                    if threads > 1 {
+                        let chunk_px = pixels.div_ceil(threads);
+                        let ok = std::sync::atomic::AtomicBool::new(true);
+                        let mut in_chunks = input.chunks(chunk_px * in_bpp);
+                        let mut out_chunks = output.chunks_mut(chunk_px * 3);
+                        let first = in_chunks.next().zip(out_chunks.next());
+                        std::thread::scope(|s| {
+                            for (src, dst) in in_chunks.zip(out_chunks) {
+                                let ok = &ok;
+                                s.spawn(move || {
+                                    if transform.transform(src, dst).is_err() {
+                                        ok.store(false, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                });
+                            }
+                            if let Some((src, dst)) = first
+                                && transform.transform(src, dst).is_err()
+                            {
+                                ok.store(false, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        });
+                        return ok.load(std::sync::atomic::Ordering::Relaxed).then_some(());
+                    }
+                }
+            }
+        }
+        transform.transform(input, output).ok()?;
 
         Some(())
     }
 
     fn convert_in_place(&self, input: &mut [u8]) -> Option<()> {
         if !self.is_srgb() {
-            self.transform_in_place_u8()?.transform(input).ok()?;
+            let transform = self.transform_in_place_u8()?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let bpp = self.0.number_components;
+                let workers = COLOR_WORKERS.get().min(8);
+                if workers > 1 && bpp > 0 && input.len().is_multiple_of(bpp) {
+                    let pixels = input.len() / bpp;
+                    if pixels >= PARALLEL_ICC_MIN_PIXELS {
+                        let threads = workers.min(pixels / (PARALLEL_ICC_MIN_PIXELS / 4)).max(1);
+                        if threads > 1 {
+                            let chunk_px = pixels.div_ceil(threads);
+                            let ok = std::sync::atomic::AtomicBool::new(true);
+                            let mut chunks = input.chunks_mut(chunk_px * bpp);
+                            let first = chunks.next();
+                            std::thread::scope(|s| {
+                                for buf in chunks {
+                                    let ok = &ok;
+                                    s.spawn(move || {
+                                        if transform.transform(buf).is_err() {
+                                            ok.store(false, std::sync::atomic::Ordering::Relaxed);
+                                        }
+                                    });
+                                }
+                                if let Some(buf) = first
+                                    && transform.transform(buf).is_err()
+                                {
+                                    ok.store(false, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            });
+                            return ok.load(std::sync::atomic::Ordering::Relaxed).then_some(());
+                        }
+                    }
+                }
+            }
+            transform.transform(input).ok()?;
         }
 
         Some(())

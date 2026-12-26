@@ -20,7 +20,55 @@ use rustc_hash::FxHashMap;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// Predefined collection UCS2 CMap parsed lazily on first lookup and shared
+/// across fonts in the process. Embedded CID fonts never consult it during
+/// rendering (only during text extraction), so deferring avoids parsing a
+/// ~20,000-entry CMap on every CJK page render.
+struct LazyUcs2 {
+    name: hayro_cmap::CMapName<'static>,
+    resolver: CMapResolverFn,
+    parsed: OnceCell<Option<Arc<CMap>>>,
+}
+
+impl std::fmt::Debug for LazyUcs2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyUcs2").field("name", &self.name).finish()
+    }
+}
+
+impl LazyUcs2 {
+    fn get(&self) -> Option<&CMap> {
+        static CACHE: Mutex<Vec<(usize, usize, Arc<CMap>)>> = Mutex::new(Vec::new());
+        self.parsed
+            .get_or_init(|| {
+                let data = (self.resolver)(self.name)?;
+                let key = (data.as_ptr() as usize, data.len());
+                if let Some((_, _, cached)) = CACHE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .find(|(p, l, _)| (*p, *l) == key)
+                {
+                    return Some(cached.clone());
+                }
+                let resolver = self.resolver.clone();
+                let cmap = Arc::new(CMap::parse(data, move |n| (resolver)(n))?);
+                let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((_, _, cached)) = cache.iter().find(|(p, l, _)| (*p, *l) == key) {
+                    return Some(cached.clone());
+                }
+                // Only four predefined UCS2 CMaps exist (Japan1, GB1, CNS1, Korea1);
+                // cap entries in case a caller supplies synthetic static slices.
+                if cache.len() < 16 {
+                    cache.push((key.0, key.1, cmap.clone()));
+                }
+                Some(cmap)
+            })
+            .as_deref()
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Type0Font {
@@ -31,6 +79,7 @@ pub(crate) struct Type0Font {
     widths: CidValues<f32>,
     encoding: CMap,
     to_unicode: Option<CMap>,
+    lazy_ucs2: Option<LazyUcs2>,
     widths2: CidValues<[f32; 3]>,
     cid_to_gid_map: CidToGIdMap,
     /// PostScript name from the PDF.
@@ -85,7 +134,7 @@ impl Type0Font {
             .as_ref()
             .is_some_and(|cc| cc.family.ucs2_cmap().is_some());
 
-        let mut to_unicode = read_to_unicode(dict, cmap_resolver);
+        let to_unicode = read_to_unicode(dict, cmap_resolver);
 
         let (program, fallback, is_standard_fallback) =
             match load_program(&font_descriptor, loader) {
@@ -170,17 +219,20 @@ impl Type0Font {
         // Patched: for an embedded font too, whose text is otherwise lost (an Adobe-Japan1
         // TrueType subset without a `cmap` table, Identity-V: pdf.js's vertical.pdf); a
         // substitute's glyphs are still the only ones found through it (`map_code`).
-        if to_unicode.is_none()
+        let lazy_ucs2 = if to_unicode.is_none()
             && let Some(cc) = character_collection.as_ref()
             && let Some(ucs2_name) = cc.family.ucs2_cmap()
-            && let Some(data) = (cmap_resolver)(ucs2_name)
+            && (cmap_resolver)(ucs2_name).is_some()
         {
-            let resolver = cmap_resolver.clone();
-            if let Some(ucs2_cmap) = CMap::parse(data, move |n| (resolver)(n)) {
-                to_unicode = Some(ucs2_cmap);
-                to_unicode_is_cid_indexed = true;
-            }
-        }
+            to_unicode_is_cid_indexed = true;
+            Some(LazyUcs2 {
+                name: ucs2_name,
+                resolver: cmap_resolver.clone(),
+                parsed: OnceCell::new(),
+            })
+        } else {
+            None
+        };
 
         let postscript_name = dict
             .get::<Name<'_>>(BASE_FONT)
@@ -195,6 +247,7 @@ impl Type0Font {
             horizontal,
             encoding: cmap,
             to_unicode,
+            lazy_ucs2,
             program,
             dw: default_width,
             dw2,
@@ -289,8 +342,15 @@ impl Type0Font {
     /// Map a character code (or CID) to a glyph ID
     /// by first getting its Unicode and then looking up the codepoint in the
     /// font's cmap.
+    fn to_unicode_map(&self) -> Option<&CMap> {
+        if let Some(map) = self.to_unicode.as_ref() {
+            return Some(map);
+        }
+        self.lazy_ucs2.as_ref().and_then(LazyUcs2::get)
+    }
+
     fn map_via_unicode(&self, key: u32) -> Option<GlyphId> {
-        let to_unicode = self.to_unicode.as_ref()?;
+        let to_unicode = self.to_unicode_map()?;
 
         // Patched: read as the text is (`to_unicode_lookup`), so the two agree.
         let character = match to_unicode_lookup(to_unicode, key)? {
@@ -571,7 +631,7 @@ impl Type0Font {
             return Some(BfString::Char(c));
         }
         if self.to_unicode_is_cid_indexed
-            && let Some(to_unicode) = &self.to_unicode
+            && let Some(to_unicode) = self.to_unicode_map()
         {
             let key = if self.to_unicode_is_cid_indexed {
                 self.code_to_cid(code).unwrap_or(0)

@@ -87,6 +87,7 @@ fn run(mut job: Job, owner: isize) -> Result<(), String> {
     match modern::show(job, owner) {
         modern::Shown::Done(r) => return r,
         modern::Shown::Unavailable(j, why) => {
+            tracing::warn!("printing: modern Windows print dialog unavailable ({why}); falling back to classic dialog");
             super::trace(&format!("print: no Windows 11 dialog ({why}), the classic one"));
             job = *j;
         }

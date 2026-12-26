@@ -138,17 +138,95 @@ fn basis(k: usize, x: usize, u: usize) -> i64 {
     }
 }
 
+/// Fill a `w` x `h` block whose AC coefficients are all zero, matching [`idct_scaled`] exactly.
+#[inline]
+pub(crate) fn idct_scaled_dc(dc: i32, (w, h): (usize, usize), out: &mut [i16], stride: usize) {
+    if (w, h) == (1, 1) {
+        if let Some(o) = out.first_mut() {
+            *o = (dc.wrapping_add(4).wrapping_add(1024) >> 3).clamp(0, 255) as i16;
+        }
+        return;
+    }
+    let val = ((i64::from(dc) * 5793 * 5793 + (128 << 28) + (1 << 27)) >> 28).clamp(0, 255) as i16;
+    for y in 0..h {
+        let Some(line) = out.get_mut(y * stride..y * stride + w) else {
+            return;
+        };
+        line.fill(val);
+    }
+}
+
 /// The `w` x `h` pixels of a block of dequantized coefficients (natural order), written at
 /// `out` with `stride`; `coeffs` isn't changed.
 pub(crate) fn idct_scaled(
     coeffs: &[i32; 64], (w, h): (usize, usize), out: &mut [i16], stride: usize
 ) {
-    if (w, h) == (1, 1) {
-        // As idct_int_1x1.
-        if let Some(o) = out.first_mut() {
-            *o = (coeffs[0].wrapping_add(4).wrapping_add(1024) >> 3).clamp(0, 255) as i16;
+    const BIAS: i64 = (128 << 28) + (1 << 27);
+    match (w, h) {
+        (1, 1) => {
+            // As idct_int_1x1.
+            if let Some(o) = out.first_mut() {
+                *o = (coeffs[0].wrapping_add(4).wrapping_add(1024) >> 3).clamp(0, 255) as i16;
+            }
+            return;
         }
-        return;
+        (2, 2) => {
+            let c00 = i64::from(coeffs[0]);
+            let c01 = i64::from(coeffs[1]);
+            let c10 = i64::from(coeffs[8]);
+            let c11 = i64::from(coeffs[9]);
+            let r00 = 5793 * (c00 + c01);
+            let r01 = 5793 * (c00 - c01);
+            let r10 = 5793 * (c10 + c11);
+            let r11 = 5793 * (c10 - c11);
+            if let Some(l0) = out.get_mut(0..2) {
+                l0[0] = ((5793 * (r00 + r10) + BIAS) >> 28).clamp(0, 255) as i16;
+                l0[1] = ((5793 * (r01 + r11) + BIAS) >> 28).clamp(0, 255) as i16;
+            }
+            if let Some(l1) = out.get_mut(stride..stride + 2) {
+                l1[0] = ((5793 * (r00 - r10) + BIAS) >> 28).clamp(0, 255) as i16;
+                l1[1] = ((5793 * (r01 - r11) + BIAS) >> 28).clamp(0, 255) as i16;
+            }
+            return;
+        }
+        (4, 4) => {
+            // Exact 4-point butterfly of IDCT_4 (identical integer arithmetic, fewer multiplies).
+            let mut rows = [[0_i64; 4]; 4];
+            for (v, row) in rows.iter_mut().enumerate() {
+                let c0 = i64::from(coeffs[v * 8]);
+                let c1 = i64::from(coeffs[v * 8 + 1]);
+                let c2 = i64::from(coeffs[v * 8 + 2]);
+                let c3 = i64::from(coeffs[v * 8 + 3]);
+                let e0 = 5793 * (c0 + c2);
+                let e1 = 5793 * (c0 - c2);
+                let o0 = 7568 * c1 + 3135 * c3;
+                let o1 = 3135 * c1 - 7568 * c3;
+                *row = [e0 + o0, e1 + o1, e1 - o1, e0 - o0];
+            }
+            let mut cols = [[0_i16; 4]; 4];
+            for x in 0..4 {
+                let r0 = rows[0][x];
+                let r1 = rows[1][x];
+                let r2 = rows[2][x];
+                let r3 = rows[3][x];
+                let e0 = 5793 * (r0 + r2);
+                let e1 = 5793 * (r0 - r2);
+                let o0 = 7568 * r1 + 3135 * r3;
+                let o1 = 3135 * r1 - 7568 * r3;
+                cols[0][x] = ((e0 + o0 + BIAS) >> 28).clamp(0, 255) as i16;
+                cols[1][x] = ((e1 + o1 + BIAS) >> 28).clamp(0, 255) as i16;
+                cols[2][x] = ((e1 - o1 + BIAS) >> 28).clamp(0, 255) as i16;
+                cols[3][x] = ((e0 - o0 + BIAS) >> 28).clamp(0, 255) as i16;
+            }
+            for (y, row) in cols.iter().enumerate() {
+                let Some(line) = out.get_mut(y * stride..y * stride + 4) else {
+                    return;
+                };
+                line.copy_from_slice(row);
+            }
+            return;
+        }
+        _ => {}
     }
     let mut rows = [[0_i64; 8]; 8];
     for (v, row) in rows.iter_mut().enumerate().take(h) {
@@ -267,10 +345,27 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
         let (across, down) = (h_max * (8 >> self.scale_shift), v_max * (8 >> self.scale_shift));
         let shifts = self.component_shifts();
         let padded = out_w.next_multiple_of(16);
+        // Only allocate a scratch line when a component still needs horizontal
+        // upsampling or its row is shorter than the SIMD-padded width.
         let mut lines: [Vec<i16>; MAX_COMPONENTS] = core::array::from_fn(|_| vec![]);
-        for (line, comp) in lines.iter_mut().zip(&self.components) {
-            if comp.needed && !comp.raw_coeff.is_empty() {
-                *line = vec![128; padded];
+        let mut direct = [false; MAX_COMPONENTS];
+        let mut dims = [(0usize, 0usize, 0usize); MAX_COMPONENTS];
+        for (idx, (comp, s)) in self.components.iter().zip(shifts).enumerate() {
+            if !comp.needed || comp.raw_coeff.is_empty() {
+                continue;
+            }
+            let stride = comp.width_stride >> s.h;
+            let (w, h) = s.size();
+            let (c_across, c_down) = if self.is_interleaved {
+                (comp.horizontal_sample * w, comp.vertical_sample * h)
+            } else {
+                (w, h)
+            };
+            dims[idx] = (stride, c_across, c_down);
+            if c_across == across && stride >= padded {
+                direct[idx] = true;
+            } else {
+                lines[idx] = vec![128; padded];
             }
         }
         for r in 0..down {
@@ -278,32 +373,45 @@ impl<T: ZByteReaderTrait> JpegDecoder<T> {
             if y >= out_h {
                 break;
             }
-            for ((line, comp), s) in lines.iter_mut().zip(&self.components).zip(shifts) {
-                if line.is_empty() {
+            for (idx, (line, comp)) in lines.iter_mut().zip(&self.components).enumerate() {
+                let (stride, c_across, c_down) = dims[idx];
+                if stride == 0 || direct[idx] {
                     continue;
                 }
-                let stride = comp.width_stride >> s.h;
-                // The component's samples an MCU across and down.
-                let (w, h) = s.size();
-                let (c_across, c_down) = if self.is_interleaved {
-                    (comp.horizontal_sample * w, comp.vertical_sample * h)
-                } else {
-                    (w, h)
-                };
                 let row = r * c_down / down;
                 let src = comp
                     .raw_coeff
                     .get(row * stride..(row + 1) * stride)
                     .ok_or(DecodeErrors::FormatStatic("Invalid component dimensions"))?;
-                for (x, d) in line[..out_w].iter_mut().enumerate() {
-                    *d = src.get(x * c_across / across).copied().unwrap_or(128);
+                if c_across == across {
+                    let n = out_w.min(src.len());
+                    line[..n].copy_from_slice(&src[..n]);
+                    if n < out_w {
+                        line[n..out_w].fill(128);
+                    }
+                } else {
+                    for (x, d) in line[..out_w].iter_mut().enumerate() {
+                        *d = src.get(x * c_across / across).copied().unwrap_or(128);
+                    }
                 }
             }
             let start = y * out_w * nc;
             let Some(out) = pixels.get_mut(start..start + out_w * nc) else {
                 break;
             };
-            let samples: [&[i16]; MAX_COMPONENTS] = [&lines[0], &lines[1], &lines[2], &lines[3]];
+            let mut samples: [&[i16]; MAX_COMPONENTS] = [&[]; MAX_COMPONENTS];
+            for (idx, slot) in samples.iter_mut().enumerate() {
+                if direct[idx] {
+                    let (stride, _, c_down) = dims[idx];
+                    let row = r * c_down / down;
+                    *slot = self.components[idx]
+                        .raw_coeff
+                        .get(row * stride..row * stride + padded)
+                        .ok_or(DecodeErrors::FormatStatic("Invalid component dimensions"))?;
+                } else {
+                    *slot = &lines[idx];
+                }
+            }
             color_convert(
                 &samples,
                 self.color_convert_16,

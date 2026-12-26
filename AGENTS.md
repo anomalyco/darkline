@@ -5,6 +5,9 @@
 - **The app is thin.** `apps/desktop` turns core output into Rune views and input into core calls. PDF logic does not live in the app.
 - **No spec files or technical documentation in the repo; the code is the spec.** Plans go in `docs/plans.md`. Explain non-obvious code with comments at the code. Document only what the code can't say (the why, a non-obvious constraint, a measured trade-off), as a comment where it's implemented, with the key number where it matters; never a separate decisions file.
 - **Headless first.** Everything the app can do must be callable without a UI, through `reader-core`, and reachable from the CLI (`apps/cli`, no Rune dependency). CLI conventions (JSON schemas `reader.<name>/<n>`, page ranges, exit codes) live in `apps/cli`.
+- **No hidden or CLI-only tools.** Every user-facing capability in `reader-ops` or `apps/cli` must be reachable in visible app UI (menus, Tools surface, toolbar customizer) in the same change—never CLI-only and never command-palette-only.
+- **Platform parity (Desktop, Web, iOS, Android).** Never diverge capabilities across Desktop, Web (`wasm32`), iOS and Android, and never leave empty no-op stubs on one target when implementing a feature on another. True OS-API exclusions require an explicit comment at the code and a line in `docs/plans.md`.
+- **Keep `site/` aligned.** Update affected `site/*.html`, `site/index.md` and `site/llms-full.txt` in the same change: factual, concise, no marketing taglines, no prose dashes, no cards.
 - **No AI features** in the product: no summarising, no chat, no model calls.
 - **Formats may carry a version; bump it, and add handling for older versions, only for breaking changes after the first public release.**
 - **Speed is the product.** Measure open time, first-page time, render time and memory and put the numbers in the commit message. No regression without saying so.

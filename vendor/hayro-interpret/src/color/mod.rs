@@ -19,6 +19,7 @@ use self::device_gray::DeviceGray;
 use self::device_n::DeviceN;
 use self::device_rgb::DeviceRgb;
 use self::icc::ICCProfile;
+pub use self::icc::with_color_workers;
 use self::indexed::Indexed;
 use self::lab::Lab;
 use self::pattern::Pattern;
@@ -471,6 +472,16 @@ impl ColorSpace {
             ColorSpaceType::Pattern(pattern) => pattern.num_components(),
             ColorSpaceType::DeviceN(d) => d.num_components,
         }
+    }
+
+    /// Whether [`Self::to_rgba`] quantizes its output channels through 8-bit `u8`
+    /// (`1/255` step size) rather than returning continuous floats.
+    #[inline]
+    pub(crate) fn is_quantized_u8(&self) -> bool {
+        !matches!(
+            self.0.as_ref(),
+            ColorSpaceType::DeviceGray(_) | ColorSpaceType::DeviceRgb(_)
+        )
     }
 
     /// Turn the given component values and opacity into an RGBA color.
