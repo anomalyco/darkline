@@ -600,3 +600,30 @@ fn standard_font_draws_missing_letters_with_a_system_face() {
     let widths = "/FirstChar 65 /LastChar 66 /Widths [1500 600]";
     assert_eq!(extent("AB", widths), extent("B", widths) + 36, "explicit width must advance by 1.5 em");
 }
+
+#[cfg(feature = "system-fonts")]
+#[test]
+fn default_watermark_preserves_chinese_text() {
+    // Needs an embeddable Chinese font, e.g. Microsoft YaHei.
+    if std::env::var_os("READER_TEST_SYSTEM_FONTS").is_none() {
+        return;
+    }
+    let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    use reader_ops::edit::{self, Anchor, Op, SaveOptions, StampFont, StampSpec};
+    let bytes = edit::blank_pdf(595.0, 842.0);
+    let mut d = edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap();
+    let spec = StampSpec {
+        font: StampFont::HelveticaBold, size: 72.0, color: [0.5; 3], opacity: 0.25, rotate: 45.0,
+        anchor: Anchor::Center, margin: 28.0, offset: (0.0, 0.0), under: false, face: None,
+        origin: None, invisible: false, letter_spacing: 0.0, ocg: None, artifact_subtype: Some("Watermark".into()),
+    };
+    let items = edit::stamp_labels("金色文件 {page}", &[0], 1, "");
+    d.apply(Op::Stamp { items, spec }).unwrap();
+    let bytes = d.to_bytes(&SaveOptions::default()).unwrap();
+    let mut reopened = edit::open(Arc::new(Bytes::Owned(bytes.clone())), None, None).unwrap();
+    let saved = reader_core::Document::from_bytes(bytes, None).unwrap();
+    assert!(saved.text_page(0).unwrap().text().contains("金色文件 1"));
+    let marks = edit::watermarks::scan_watermarks(&reopened, &reader_core::CancelToken::new()).unwrap();
+    assert_eq!(marks[0].label, "金色文件 1");
+    assert_eq!(edit::watermarks::remove_watermarks(&mut reopened, &[marks[0].id.clone()]).unwrap(), 1);
+}
