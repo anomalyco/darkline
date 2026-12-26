@@ -928,6 +928,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::split::poll(s, tx);
     changed |= crate::compare::poll(s, tx);
     changed |= crate::overlay::poll(s);
+    // The pages are where this frame has them: what the Edit tool's pointer is over, told again.
+    changed |= crate::edit::elements::follow(s);
     crate::edit::bookmarks::reveal_active(s, tx);
     if s.landed.swap(false, Ordering::AcqRel) {
         changed |= tiles::sync(s);
@@ -1042,6 +1044,7 @@ impl App {
             && self.gpu.as_ref().is_none_or(|g| g.idle())
             && self.tabs.iter().all(|t| t.scene3d.is_idle())
             && !crate::overlay::busy(self)
+            && !crate::edit::elements::busy(self)
             && !self.landed.load(Ordering::Acquire)
     }
 

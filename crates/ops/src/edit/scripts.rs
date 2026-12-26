@@ -101,7 +101,7 @@ impl Faces {
         if let Some(i) = self.list.iter().position(|f| f.has(c)) {
             return Some(i);
         }
-        let (data, index) = reader_core::fonts::covering(c, script_of(c), self.lang)?;
+        let (data, index) = reader_core::fonts::covering(c, script_of(c), self.lang).or_else(|| super::chain::covering(c))?;
         if let Some(i) = self.list.iter().position(|f| f.same(&data, index)) {
             return Some(i);
         }
@@ -112,7 +112,7 @@ impl Faces {
 
 /// The family of the system's (embeddable) font for `c`'s script, if one has it.
 pub(crate) fn covering_family(c: char) -> Option<String> {
-    let (data, index) = reader_core::fonts::covering(c, script_of(c), None)?;
+    let (data, index) = reader_core::fonts::covering(c, script_of(c), None).or_else(|| super::chain::covering(c))?;
     Face::new(data.clone(), index, true)?;
     Some(super::chain::family_name(&data, index))
 }

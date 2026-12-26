@@ -162,7 +162,7 @@ function apply() {
 /** After the app's first page is up (DESIGN.md: slow work starts after the first frame): the
  *  service worker, which downloads the build once more into its cache the first time. */
 async function start() {
-  if (started || !("serviceWorker" in navigator)) return;
+  if (started || !navigator.serviceWorker) return;
   started = true;
   try {
     // The worker's script is never taken from the HTTP cache, so each check sees the newest.
@@ -172,6 +172,7 @@ async function start() {
     console.warn("no service worker:", error);
     return;
   }
+  if (!registration) return;
   registration.addEventListener("updatefound", () => look(false));
   // A tab that didn't pick Update now keeps running its build, unsaved work and all, and offers
   // Update now (a reload) from then on; only the tab that picked it reloads (`apply`).

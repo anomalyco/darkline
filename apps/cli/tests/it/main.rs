@@ -13,6 +13,7 @@ mod author_scripts;
 mod author_showcase;
 mod cli;
 mod compress;
+mod direct_edit;
 mod edit;
 mod encrypted;
 mod flow;

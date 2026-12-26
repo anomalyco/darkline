@@ -3401,6 +3401,7 @@ impl Test for SplitClip {
 }
 
 mod autosave;
+mod direct_editing;
 mod image_paste;
 mod launch_prefs;
 mod linux_touchpad_scroll;
@@ -3425,5 +3426,5 @@ mod tools_surface;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface)]
+    vec![Box::new(DesktopUi), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface)]
 }

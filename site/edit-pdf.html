@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Edit PDF text, images and pages | Darkline</title>
-<meta name="description" content="Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device.">
+<title>Edit PDF text, images, tables and pages | Darkline</title>
+<meta name="description" content="Edit, move, reflow and delete text, images and tables in a PDF on desktop and in the browser. Mark up pages, fill forms, sign, and merge or split files on your device.">
 <meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="%SITE_URL%/edit-pdf/" />
@@ -18,8 +18,8 @@
 <meta property="og:site_name" content="Darkline" />
 <meta property="og:locale" content="en_US" />
 <meta property="og:url" content="%SITE_URL%/edit-pdf/" />
-<meta property="og:title" content="Edit PDF text, images and pages | Darkline" />
-<meta property="og:description" content="Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device." />
+<meta property="og:title" content="Edit PDF text, images, tables and pages | Darkline" />
+<meta property="og:description" content="Edit, move, reflow and delete text, images and tables in a PDF on desktop and in the browser. Mark up pages, fill forms, sign, and merge or split files on your device." />
 <meta property="og:image" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:type" content="image/png" />
@@ -28,8 +28,8 @@
 <meta property="og:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:site" content="@anomalyco" />
-<meta name="twitter:title" content="Edit PDF text, images and pages | Darkline" />
-<meta name="twitter:description" content="Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device." />
+<meta name="twitter:title" content="Edit PDF text, images, tables and pages | Darkline" />
+<meta name="twitter:description" content="Edit, move, reflow and delete text, images and tables in a PDF on desktop and in the browser. Mark up pages, fill forms, sign, and merge or split files on your device." />
 <meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
 <meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <script type="application/ld+json">
@@ -40,8 +40,8 @@
       "@type": "WebPage",
       "@id": "%SITE_URL%/edit-pdf/#webpage",
       "url": "%SITE_URL%/edit-pdf/",
-      "name": "Edit PDF text, images and pages | Darkline",
-      "description": "Edit the text in a PDF itself and keep its fonts. Change images, mark up pages, fill and create forms, sign, and merge or split files on your device.",
+      "name": "Edit PDF text, images, tables and pages | Darkline",
+      "description": "Edit, move, reflow and delete text, images and tables in a PDF on desktop and in the browser. Mark up pages, fill forms, sign, and merge or split files on your device.",
       "isPartOf": {
         "@id": "%SITE_URL%/#website"
       },
@@ -174,7 +174,7 @@ pre .c{color:var(--soft);}
 <main>
   <div class="intro">
     <h1>Edit the text in a PDF.</h1>
-    <p class="lede">Darkline changes the words inside the PDF instead of covering them with a white box. Text you don’t touch keeps its exact font and spacing, and everything happens on your device.</p>
+    <p class="lede">Darkline changes the text, images and tables inside the PDF instead of covering them with a white box. Untouched text keeps its font and spacing, and edits that cannot preserve the page are refused, on desktop and in the browser.</p>
     <div class="actions">
       <a class="button primary" href="../">Download</a>
       <!--app-->
@@ -195,8 +195,10 @@ pre .c{color:var(--soft);}
     <section>
       <h2>What you can change</h2>
       <dl class="list">
-        <div><dt>Text</dt><dd>Edit a line in place, edit a paragraph and keep its alignment, or find and replace across the whole document.</dd></div>
-        <div><dt>Images</dt><dd>Move, resize, replace or remove an image, and see each image’s resolution.</dd></div>
+        <div><dt>Text</dt><dd>Select any paragraph or line to move it, drag its side handles to change its width and reflow the lines, double click to type in place, or press Delete to remove it. Find and replace works across the whole document.</dd></div>
+        <div><dt>Images</dt><dd>Select any existing or added image to move it, nudge it with the arrow keys, resize it with eight handles, replace it or delete it. Shared images on other pages stay untouched, and unused image data is dropped when you save.</dd></div>
+        <div><dt>Tables</dt><dd>Click a cell in a bordered or plain table to edit its text in place and step between cells with Tab. Add or delete rows and columns, or delete the table, updating borders and cell shading while keeping untouched rows and surrounding content as they are. When a table holds drawings, images, reusable forms or clipped content that cannot be moved safely, Darkline leaves it alone and says why.</dd></div>
+        <div><dt>Desktop and web</dt><dd>The same Edit tool runs on macOS, Windows, Linux and in the browser, with the same bundled fallback fonts, image drops and instant undo.</dd></div>
         <div><dt>New content</dt><dd>Add text in any TrueType or OpenType font, images, lines, rectangles, ellipses and freehand drawing.</dd></div>
         <div><dt>Markup</dt><dd>Highlights, underlines, strikeouts, notes, links, stamps, watermarks, headers and footers. Markup is standard PDF, so other readers show it too.</dd></div>
         <div><dt>Drawings</dt><dd>Draw freehand, lines, arrows, rectangles and ellipses, and pick a line width from 1 to 8 points. Hold Shift to snap, so an ellipse becomes a circle. A drawing you pick can be moved, turned with its rotate handle, or, for a line or an arrow, reshaped by dragging its ends.</dd></div>
@@ -221,6 +223,14 @@ darkline runs invoice.pdf --pages 1 --json
 
 <span class="c"># Change a line, keeping its font</span>
 darkline edit-text invoice.pdf --page 1 --match "Net 30" --text "Net 15" -o invoice-net15.pdf
+
+<span class="c"># Move a paragraph or reflow its width</span>
+darkline move-text invoice.pdf --page 1 --block 2 --dx 24 --dy -12 -o invoice-moved.pdf
+darkline edit-text invoice.pdf --page 1 --block 2 --width 72,420 -o invoice-reflowed.pdf
+
+<span class="c"># Edit a table cell or add a row</span>
+darkline edit-table invoice.pdf --page 1 --table 1 --cell 2,3 --text '$480' -o invoice-table.pdf
+darkline edit-table invoice.pdf --page 1 --table 1 --add-row 3 -o invoice-row.pdf
 
 <span class="c"># Merge pages from several files and add Bates numbers</span>
 darkline merge cover.pdf exhibit-a.pdf:1-4 exhibit-b.pdf -o packet.pdf

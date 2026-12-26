@@ -520,6 +520,11 @@ fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
             | Op::EditText { page, .. }
             | Op::EditBlock { page, .. }
             | Op::CloseUp { page, .. }
+            | Op::MoveText { page, .. }
+            | Op::DeleteText { page, .. }
+            | Op::ReflowText { page, .. }
+            | Op::EditCell { page, .. }
+            | Op::EditTable { page, .. }
             | Op::Draw { page, .. }
             | Op::AddText { page, .. },
         ) => vec![*page],
@@ -544,6 +549,11 @@ fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
                 | Op::EditText { .. }
                 | Op::EditBlock { .. }
                 | Op::CloseUp { .. }
+                | Op::MoveText { .. }
+                | Op::DeleteText { .. }
+                | Op::ReflowText { .. }
+                | Op::EditCell { .. }
+                | Op::EditTable { .. }
                 | Op::SetFields { .. },
             ),
         ) => t::recovery_reason_gone().into(),

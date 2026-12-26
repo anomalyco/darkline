@@ -115,8 +115,8 @@ pub fn hover(s: &mut App, p: PointerEvent, tx: &mut Tx) {
     // An annotation under it takes the move cursor (a picked text box's edges the width's); a
     // video or sound under it shows its play disc.
     let moved = !p.pressing && crate::edit::markup::hover(s, p.x, p.y);
-    // With Edit text on, the paragraph or line a click opens is marked.
-    let moved = (!p.pressing && crate::edit::text_edit::hover(s, p.x, p.y)) || moved;
+    // With the Edit tool on, what a click picks is outlined.
+    let moved = (!p.pressing && crate::edit::elements::hover(s, p.x, p.y)) || moved;
     let moved = (!p.pressing && crate::media::hover(s, p.x, p.y)) || moved;
     // A form widget's mouse-enter and mouse-exit scripts (/AA /E, /AA /X).
     let moved = (!p.pressing && crate::edit::forms::hover(s, p.x, p.y)) || moved;

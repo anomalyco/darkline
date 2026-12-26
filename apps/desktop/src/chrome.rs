@@ -1026,6 +1026,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                 .item(Item::new("copy-image", t::image_copy()).icon(&ic::COPY))
                 .item(Item::new("save-image", t::image_save()).icon(&ic::DOWNLOAD));
         }
+        let table = !selected && edit_at.is_some_and(|(page, pt)| crate::edit::elements::table_offered(s, page, pt));
         // Changing the page's own text, from where people look for it: on the text itself.
         let editable = edit_at.is_some() && crate::commands::by_id("edit-text").is_some_and(|c| c.is_enabled(s));
         // An image copied here goes where the page was pressed (edit/picture.rs).
@@ -1036,6 +1037,8 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
             .item_if(paste, Item::new("paste-image", t::paste()).icon(&ic::PHOTO))
             .item_if(has_synctex, Item::new("synctex-inverse", t::synctex_jump_to_source()).icon(&ic::CODE))
             .item_if(editable, Item::new("edit-text-here", t::markup_edit_text()).icon(&crate::edit::text_edit::ICON).shortcut_of("edit-text"))
+            .item_if(editable && image_hit.is_some(), Item::new("edit-image", t::edit_image()).icon(&ic::PHOTO))
+            .item_if(editable && table, Item::new("edit-table", t::edit_table()).icon(&crate::edit::table_edit::ICON))
             .item(Item::new("take-snapshot", t::take_snapshot()).icon(&crate::tools::SNAPSHOT).shortcut_of("take-snapshot"))
             .group()
             .item(Item::new("select-all", t::select_all()).shortcut_of("select-all"))
@@ -1076,6 +1079,16 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
             "edit-text-here" => {
                 if let Some((page, pt)) = edit_at {
                     crate::edit::markup::edit_text_at(s, page, pt);
+                }
+            }
+            "edit-image" => {
+                if let Some((page, pt)) = edit_at {
+                    crate::edit::elements::edit_image_at(s, page, pt);
+                }
+            }
+            "edit-table" => {
+                if let Some((page, pt)) = edit_at {
+                    crate::edit::elements::edit_table_at(s, page, pt);
                 }
             }
             c if c.starts_with("colour-") => {

@@ -648,6 +648,33 @@ text-fit = Adatta ({ $size } pt)
 text-fit-none = Nemmeno un decimo più piccolo entra
 text-overlap = Lascia sovrapporre
 text-close-up = Chiudi lo spazio
+# Modifica pagina: nome dello strumento e nome esteso, suggerimenti, azioni di tabella ed errori.
+# $alt è il nome di un tasto, $why il motivo dell’editor.
+edit-page = Modifica
+edit-page-long = Modifica testo, immagini e tabelle
+edit-hint = Fai clic per selezionare · Doppio clic per digitare · { $alt } per una riga
+edit-hint-mac = Fai clic per selezionare · Doppio clic per digitare · ⌥ per una riga
+edit-scan-hint = Questa pagina è una scansione: le sue parole fanno parte dell’immagine
+edit-image = Modifica immagine
+edit-table = Modifica tabella
+edit-select-image = Seleziona immagine
+table-add-row-above = Aggiungi riga sopra
+table-add-row-below = Aggiungi riga sotto
+table-delete-row = Elimina riga
+table-add-column-left = Aggiungi colonna a sinistra
+table-add-column-right = Aggiungi colonna a destra
+table-delete-column = Elimina colonna
+table-delete = Elimina tabella
+table-clear-cell = Cancella cella
+table-next-cell = Cella successiva
+table-previous-cell = Cella precedente
+edit-couldnt-move-text = Impossibile spostare il testo: { $why }
+edit-couldnt-move-image = Impossibile spostare l’immagine: { $why }
+edit-couldnt-resize-image = Impossibile ridimensionare l’immagine: { $why }
+edit-couldnt-delete = Impossibile eliminarlo: { $why }
+edit-couldnt-change-table = Impossibile modificare la tabella: { $why }
+edit-fonts-missing = Impossibile caricare i font per questi caratteri
+
 signed-notice = Firme digitali rilevate, non verificate. Modificare il contenuto delle pagine le invalida.
 signed-save-about = Salvando queste modifiche invaliderai le firme digitali. Salva una copia per conservare l’originale firmato.
 signed-copy-name = { $name } (copia).pdf

@@ -648,6 +648,33 @@ text-fit = Ajustar ({ $size } pt)
 text-fit-none = Nem um décimo menor cabe
 text-overlap = Deixar sobrepor
 text-close-up = Fechar o espaço
+# Edição de página: nome da ferramenta e nome longo, dicas, ações de tabela e falhas. $alt é o nome
+# de uma tecla, $why é o motivo do editor.
+edit-page = Editar
+edit-page-long = Editar texto, imagens e tabelas
+edit-hint = Clique para selecionar · Clique duas vezes para digitar · { $alt } para uma linha
+edit-hint-mac = Clique para selecionar · Clique duas vezes para digitar · ⌥ para uma linha
+edit-scan-hint = Esta página é uma digitalização: as palavras fazem parte da imagem
+edit-image = Editar imagem
+edit-table = Editar tabela
+edit-select-image = Selecionar imagem
+table-add-row-above = Adicionar linha acima
+table-add-row-below = Adicionar linha abaixo
+table-delete-row = Apagar linha
+table-add-column-left = Adicionar coluna à esquerda
+table-add-column-right = Adicionar coluna à direita
+table-delete-column = Apagar coluna
+table-delete = Apagar tabela
+table-clear-cell = Limpar célula
+table-next-cell = Próxima célula
+table-previous-cell = Célula anterior
+edit-couldnt-move-text = Não foi possível mover o texto: { $why }
+edit-couldnt-move-image = Não foi possível mover a imagem: { $why }
+edit-couldnt-resize-image = Não foi possível redimensionar a imagem: { $why }
+edit-couldnt-delete = Não foi possível apagar: { $why }
+edit-couldnt-change-table = Não foi possível alterar a tabela: { $why }
+edit-fonts-missing = Não foi possível carregar as fontes destes caracteres
+
 signed-notice = Assinaturas digitais detectadas, mas não verificadas. Editar o conteúdo das páginas as invalida.
 signed-save-about = Salvar estas alterações invalidará as assinaturas digitais. Salve uma cópia para manter o original assinado.
 signed-copy-name = { $name } (cópia).pdf

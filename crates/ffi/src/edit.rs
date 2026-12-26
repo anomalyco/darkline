@@ -519,6 +519,11 @@ impl Session {
             | Op::EditText { page, .. }
             | Op::EditBlock { page, .. }
             | Op::CloseUp { page, .. }
+            | Op::MoveText { page, .. }
+            | Op::DeleteText { page, .. }
+            | Op::ReflowText { page, .. }
+            | Op::EditCell { page, .. }
+            | Op::EditTable { page, .. }
             | Op::AddTextLayer { page, .. }
             | Op::Draw { page, .. }
             | Op::AddText { page, .. } => vec![whole(*page)],
@@ -836,7 +841,7 @@ fn report_out(r: &reader_ops::edit::SaveReport, texts: bool, report: *mut Reader
 
 /// Whether document `d`'s edits replaced page text.
 fn texts(d: &EditDoc) -> bool {
-    d.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. }))
+    d.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. } | Op::MoveText { .. } | Op::DeleteText { .. } | Op::ReflowText { .. } | Op::EditCell { .. } | Op::EditTable { .. }))
 }
 
 /// Run a call on a session, and give its state after.

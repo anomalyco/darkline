@@ -607,6 +607,33 @@ text-fit = समाएँ ({ $size } pt)
 text-fit-none = दसवाँ हिस्सा छोटा करके भी नहीं समाता
 text-overlap = ऊपर चढ़ने दें
 text-close-up = खाली जगह भरें
+# पृष्ठ संपादन: टूल का नाम और लंबा नाम, संकेत, तालिका क्रियाएँ और त्रुटियाँ। $alt किसी कुंजी का
+# नाम है और $why संपादक का कारण।
+edit-page = संपादित करें
+edit-page-long = टेक्स्ट, छवियाँ और तालिकाएँ संपादित करें
+edit-hint = चुनने के लिए क्लिक करें · टाइप करने के लिए डबल-क्लिक करें · एक पंक्ति के लिए { $alt }
+edit-hint-mac = चुनने के लिए क्लिक करें · टाइप करने के लिए डबल-क्लिक करें · एक पंक्ति के लिए ⌥
+edit-scan-hint = यह पृष्ठ स्कैन किया हुआ है: इसके शब्द छवि का हिस्सा हैं
+edit-image = छवि संपादित करें
+edit-table = तालिका संपादित करें
+edit-select-image = छवि चुनें
+table-add-row-above = ऊपर पंक्ति जोड़ें
+table-add-row-below = नीचे पंक्ति जोड़ें
+table-delete-row = पंक्ति हटाएँ
+table-add-column-left = बाईं ओर स्तंभ जोड़ें
+table-add-column-right = दाईं ओर स्तंभ जोड़ें
+table-delete-column = स्तंभ हटाएँ
+table-delete = तालिका हटाएँ
+table-clear-cell = सेल साफ़ करें
+table-next-cell = अगला सेल
+table-previous-cell = पिछला सेल
+edit-couldnt-move-text = टेक्स्ट खिसकाया नहीं जा सका: { $why }
+edit-couldnt-move-image = छवि खिसकाई नहीं जा सकी: { $why }
+edit-couldnt-resize-image = छवि का आकार बदला नहीं जा सका: { $why }
+edit-couldnt-delete = इसे हटाया नहीं जा सका: { $why }
+edit-couldnt-change-table = तालिका बदली नहीं जा सकी: { $why }
+edit-fonts-missing = इन वर्णों के लिए फ़ॉन्ट लोड नहीं किए जा सके
+
 signed-notice = डिजिटल हस्ताक्षर मिले हैं, उनकी पुष्टि नहीं हुई है। पेज की सामग्री बदलने से वे अमान्य हो जाएँगे।
 signed-save-about = ये बदलाव सहेजने से डिजिटल हस्ताक्षर अमान्य हो जाएँगे। हस्ताक्षरित मूल दस्तावेज़ को सुरक्षित रखने के लिए एक कॉपी सहेजें।
 signed-copy-name = { $name } (कॉपी).pdf

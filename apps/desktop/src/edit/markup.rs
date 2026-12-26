@@ -73,7 +73,7 @@ pub enum Tool {
     Arrow,
     Line,
     Redact,
-    /// Edit text: changes the page's own text (see `text_edit`).
+    /// Edit: changes what the page itself draws, its text, images and tables (see `elements`).
     Text,
 }
 
@@ -274,6 +274,10 @@ pub fn command(s: &mut App, tool: Tool) {
 
 /// Arms `t` (Select puts the tool down): what was picked, typed or open goes with the last one.
 pub fn set_tool(s: &mut App, t: Tool) {
+    // A cell's text that can't be kept stays open, saying why, and the tool with it.
+    if !super::elements::commit(s) {
+        return;
+    }
     super::tool_palette::cancel_placing(s);
     if t != Tool::Select && super::measure::active(s) {
         super::measure::close(s);
@@ -281,6 +285,8 @@ pub fn set_tool(s: &mut App, t: Tool) {
     close_note(s);
     super::text_edit::commit(s);
     super::text_box::commit(s);
+    super::elements::reset(s);
+    s.edit.pi.picked = None;
     s.edit.te.note = None;
     super::sign::reset(s);
     super::stamping::reset(s);
@@ -799,19 +805,22 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
         (Phase::Down, _, _) => under,
         (_, Some((p, _)), _) => *p,
         (_, None, Some((p, _))) => p,
-        _ => under,
+        // What the page draws stays on the page it was taken from.
+        _ => super::elements::grabbed_page(s).unwrap_or(under),
     };
     let Some(pt) = page_point(s, page, d) else { return false };
-    if super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d) {
+    // A note, a stamp or a drawing over what the page draws: the Edit tool gives way to it.
+    if d.phase == Phase::Down && super::elements::yields(s, page, pt) {
+        set_tool(s, Tool::Select);
+    }
+    if super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d, shift) {
         return true;
     }
     let tool = s.edit.mk.tool;
     match tool {
         Tool::Highlight | Tool::Underline | Tool::StrikeOut => false,
         Tool::Text => {
-            if d.phase == Phase::Down {
-                super::text_edit::press(s, page, pt, alt);
-            }
+            super::elements::on_drag(s, page, pt, d, alt, shift);
             true
         }
         Tool::Select => match d.phase {
@@ -1044,6 +1053,9 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     }
     let mk = &s.edit.mk;
     let t = mk.tool;
+    if t == Tool::Text {
+        return super::elements::cursor(s);
+    }
     if t == Tool::Select && !super::text_box::typing(s) {
         // What's picked, or could be, moves where it's dragged; a text box's edges set its width.
         if let Some((side, _)) = mk.sizing {
@@ -1070,7 +1082,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     if mk.moving.is_some_and(|(_, o)| o != [0.0, 0.0]) {
         return Some(Cursor::Move);
     }
-    (!(t == Tool::Select || t == Tool::Text || t.marks())).then_some(Cursor::Crosshair)
+    (!(t == Tool::Select || t.marks())).then_some(Cursor::Crosshair)
 }
 
 /// The pointer at view point (x, y) of the pages with nothing armed (the viewer's hover): over an
@@ -1169,13 +1181,16 @@ fn handled(a: &annots::PageAnnot, shape: &Shape, h: Handle, pt: [f64; 2], shift:
     }
 }
 
-/// A text box is picked (Return types in it).
+/// A text box is picked, or the page's text or a table's cell (Return types in it).
 pub fn picked_text_box(s: &App) -> bool {
-    !super::text_box::typing(s) && picked_annot(s).is_some_and(|(_, a)| matches!(a.markup.map(|m| m.shape), Some(Shape::FreeText { .. })))
+    super::elements::enters(s) || !super::text_box::typing(s) && picked_annot(s).is_some_and(|(_, a)| matches!(a.markup.map(|m| m.shape), Some(Shape::FreeText { .. })))
 }
 
-/// Return on a picked text box: typed in, the caret at its end.
+/// Return on what's picked to type in: the caret at its end.
 pub fn edit_picked(s: &mut App) {
+    if super::elements::enters(s) {
+        return super::elements::enter(s, None, false);
+    }
     if let Some((page, r)) = s.edit.mk.picked {
         super::text_box::edit(s, page, r, None);
     }
@@ -1198,7 +1213,9 @@ pub fn place_in_view(s: &mut App) {
 
 /// An arrow key on what's picked: moved `d` points (one edit).
 pub fn nudge(s: &mut App, d: [f64; 2]) {
-    if let Some((page, a)) = picked_annot(s)
+    if super::elements::nudgeable(s) {
+        super::elements::nudge(s, d);
+    } else if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
         && let Some(shape) = m.shape.shifted(d)
     {
@@ -1209,9 +1226,10 @@ pub fn nudge(s: &mut App, d: [f64; 2]) {
     }
 }
 
-/// Something that moves is picked (the arrow keys move it): a markup's shape, a stamp.
+/// Something that moves is picked (the arrow keys move it): a markup's shape, a stamp, an image,
+/// the page's text.
 pub fn nudgeable(s: &App) -> bool {
-    !super::text_box::typing(s) && (picked_annot(s).is_some_and(|(_, a)| a.markup.is_some_and(|m| m.shape.shifted([0.0, 0.0]).is_some())) || super::stamping::picked_movable(s))
+    super::elements::nudgeable(s) || !super::text_box::typing(s) && (picked_annot(s).is_some_and(|(_, a)| a.markup.is_some_and(|m| m.shape.shifted([0.0, 0.0]).is_some())) || super::stamping::picked_movable(s))
 }
 
 /// The colours, the ink or the note editor is open (each a popover with its own Esc).
@@ -1220,22 +1238,23 @@ pub fn popover_open(s: &App) -> bool {
     mk.color_open || mk.ink_open || mk.fill_open || mk.note_open || mk.size_open || super::measure::popover_open(s)
 }
 
-/// An annotation or an image is picked on the page.
+/// An annotation, an image, or the page's text or a table's cell is picked on the page.
 pub fn picked(s: &App) -> bool {
-    s.edit.mk.picked.is_some() || super::picture::current(s).is_some()
+    super::elements::picked(s) || s.edit.mk.picked.is_some() || super::picture::current(s).is_some()
 }
 
 /// Esc on what's picked: let go of it.
 pub fn let_go(s: &mut App) {
     s.edit.mk.handling = None;
+    super::elements::deselect(s);
     if !super::picture::reset(s) {
         s.edit.mk.picked = None;
     }
 }
 
-/// ⌫ on what's picked: the image, else the annotation.
+/// ⌫ on what's picked: the page's text or a cell's, the image, else the annotation.
 pub fn delete_selected(s: &mut App) {
-    if !super::picture::delete(s) {
+    if !super::elements::delete(s) && !super::picture::delete(s) {
         delete_picked(s);
     }
 }
@@ -1561,6 +1580,9 @@ pub fn typing_menu_from_keys(s: &mut App) {
 /// The picked annotation's menu from the keyboard (Shift+F10, the Menu key): under its marker
 /// when it has one (a note, a comment on words), else under it; a stamp's own.
 pub fn menu_from_keys(s: &mut App) {
+    if super::elements::menu_from_keys(s) {
+        return;
+    }
     let Some((page, a)) = picked_annot(s) else { return };
     let Some(tab) = s.tab() else { return };
     let (l, scroll, canvas) = (&tab.view.layout, tab.view.scroll, s.canvas_at);
@@ -1755,7 +1777,9 @@ fn bubble_anchor_span(s: &App) -> Option<[f32; 2]> {
 /// outline (where it would go while it's dragged), and the strips for the selection or it.
 pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     let paper = crate::chrome::kit(s.dark_pages());
+    let ink = super::elements::accent(s);
     e = super::forms::overlay(s, i, z, paper, e);
+    e = super::elements::under_frames(s, i, z, e);
     e = super::picture::page(s, i, z, k, e);
     e = super::text_edit::linger(s, i, z, e);
     let Some(tab) = s.tab() else { return e };
@@ -1790,11 +1814,12 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         && let Some((r, _)) = super::text_box::dragged(from, to, mk.size, z)
     {
         let [x0, y0, x1, y1] = r.map(|v| v as f32 * z);
-        e = e.child(el().key("text-box-drawing").absolute(x0 - 2.0, y0 - 2.0).size(x1 - x0 + 4.0, y1 - y0 + 4.0).radius(2.0).border(1.5, k.c.border_focus));
+        e = e.child(el().key("text-box-drawing").absolute(x0 - 2.0, y0 - 2.0).size(x1 - x0 + 4.0, y1 - y0 + 4.0).radius(2.0).border(1.5, ink));
     }
-    e = super::sign::overlay(s, i, z, k, e);
+    e = super::sign::overlay(s, i, z, e);
     e = super::stamping::overlay(s, i, z, k, e);
     e = super::text_edit::overlay(s, i, z, k, e);
+    e = super::elements::overlay(s, i, z, k, e);
     e = super::text_box::overlay(s, i, z, k, e);
     if let Some(l) = mk.linger.as_ref()
         && l.page == i
@@ -1863,7 +1888,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         {
             if let Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) = &m.shape {
                 for l in rs {
-                    e = e.child(el().absolute(l[0] as f32 * z - 2.0, l[1] as f32 * z - 1.0).size((l[2] - l[0]) as f32 * z + 4.0, (l[3] - l[1]) as f32 * z + 2.0).radius(2.0).border(1.5, k.c.border_focus));
+                    e = e.child(el().absolute(l[0] as f32 * z - 2.0, l[1] as f32 * z - 1.0).size((l[2] - l[0]) as f32 * z + 4.0, (l[3] - l[1]) as f32 * z + 2.0).radius(2.0).border(1.5, ink));
                 }
             }
             marker = true;
@@ -1871,7 +1896,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         // Keyed as rune-kit keys a popover's trigger: the note editor's anchor, and where the
         // menu keys open its menu.
         if !marker {
-            e = e.child(el().key("markup-note-trigger").absolute(x0, y0).size(rw, rh).radius(2.0).border(1.5, k.c.border_focus));
+            e = e.child(el().key("markup-note-trigger").absolute(x0, y0).size(rw, rh).radius(2.0).border(1.5, ink));
         }
         // A drawing's handles (`handles`): a line's ends; the turn handle on a stalk over the outline.
         // One vector drawing at the points themselves: boxes snapped the 1.5-point stalk to a
@@ -1884,18 +1909,18 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 let (x, y) = (q[0] as f32 * z, q[1] as f32 * z);
                 let d = if *hd == Handle::Turn {
                     let dir = if below { -1.0 } else { 1.0 };
-                    d.line([x, y + dir * HANDLE], [x, y + dir * TURN_GAP], 1.5, LineCap::Butt, k.c.border_focus)
+                    d.line([x, y + dir * HANDLE], [x, y + dir * TURN_GAP], 1.5, LineCap::Butt, ink)
                 } else {
                     d
                 };
-                d.fill(ring(x, y, HANDLE), k.c.bg_base).stroke(ring(x, y, HANDLE - 0.75), 1.5, k.c.border_focus)
+                d.fill(ring(x, y, HANDLE), paper.c.bg_base).stroke(ring(x, y, HANDLE - 0.75), 1.5, ink)
             });
             e = e.child(canvas(d).key("markup-handles").absolute(0.0, 0.0).size(w, h));
         }
         if let Some((.., fit, _)) = text_box {
             let foot = fit.then_some(("foot", x0 + rw / 2.0, y0 + rh));
             for (side, x, y) in [("left", x0, y0 + rh / 2.0), ("right", x0 + rw, y0 + rh / 2.0)].into_iter().chain(foot) {
-                e = e.child(el().key(format!("text-box-{side}")).absolute(x - 3.5, y - 3.5).size(7.0, 7.0).radius(3.5).fill(k.c.bg_base).border(1.5, k.c.border_focus));
+                e = e.child(el().key(format!("text-box-{side}")).absolute(x - 3.5, y - 3.5).size(7.0, 7.0).radius(3.5).fill(paper.c.bg_base).border(1.5, ink));
             }
         }
     }

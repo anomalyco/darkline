@@ -173,6 +173,36 @@ pub enum Op {
     /// Close up the space an edit left below a block of page `page` (its lines' boxes now, and
     /// their leading as they were): the text below it pulled up `by` (see [`super::text::close_up`]).
     CloseUp { page: usize, lines: Vec<[f64; 4]>, by: f64, leading: f64 },
+    /// Move a run or paragraph of page `page` by `delta` points (page space, positive right and
+    /// down), keeping its own show operators (see [`super::text::move_text`]).
+    MoveText { page: usize, target: super::text::TextTarget, delta: [f64; 2] },
+    /// Remove a run or paragraph of page `page` (see [`super::text::delete_text`]).
+    DeleteText { page: usize, target: super::text::TextTarget },
+    /// Re-set a block of page `page` (its lines' boxes) at width `x`, re-flowing its text (see
+    /// [`super::text::reflow_text`]).
+    ReflowText {
+        page: usize,
+        lines: Vec<[f64; 4]>,
+        x: [f64; 2],
+        #[serde(default)]
+        grow: super::text::Grow,
+    },
+    /// Replace or clear the text of cell `(row, col)` in `table` on page `page` (see
+    /// [`super::table::edit_cell`]).
+    EditCell {
+        page: usize,
+        table: super::table::TableGeomIn,
+        row: usize,
+        col: usize,
+        text: String,
+    },
+    /// Add or delete a row or column of `table` on page `page`, or delete the table (see
+    /// [`super::table::edit_table`]).
+    EditTable {
+        page: usize,
+        table: super::table::TableGeomIn,
+        change: super::table::TableChange,
+    },
     /// Fill form fields (see [`super::forms`]).
     SetFields { values: Vec<(Ref, super::forms::Value)> },
     /// Change form fields as one edit: values, formatted appearances, visibility, flags, colours,
@@ -295,6 +325,17 @@ pub enum OpResult {
     Annot(Ref),
     /// How edited text was set.
     Text(super::text::Setting),
+    /// Where moved or re-flowed text is now: its box, its lines' boxes and how it was set.
+    Placed {
+        rect: [f64; 4],
+        lines: Vec<[f64; 4]>,
+        setting: super::text::Setting,
+    },
+    /// The updated table after a cell or structural edit (`None` when the table was deleted).
+    Table {
+        table: Option<super::table::PageTable>,
+        setting: super::text::Setting,
+    },
     /// The objects added (form fields).
     Refs(Vec<Ref>),
     /// How many items an operation changed (fields removed, widgets flattened).
@@ -344,7 +385,16 @@ impl Op {
         {
             d.st.removes_data.push(why.to_string());
         }
-        if matches!(self, Op::EditText { .. } | Op::EditBlock { .. }) {
+        if matches!(
+            self,
+            Op::EditText { .. }
+                | Op::EditBlock { .. }
+                | Op::MoveText { .. }
+                | Op::DeleteText { .. }
+                | Op::ReflowText { .. }
+                | Op::EditCell { .. }
+                | Op::EditTable { .. }
+        ) {
             d.st.text_changed = true;
         }
         if matches!(self, Op::ReplacePageImage { .. } | Op::RemovePageImage { .. } | Op::RemoveImage { .. }) {
@@ -470,6 +520,15 @@ impl Op {
             },
             Op::EditBlock { page, lines, text, grow } => super::text::edit_block(d, *page, lines, text, *grow).map(OpResult::Text),
             Op::CloseUp { page, lines, by, leading } => super::text::close_up(d, *page, lines, *by, *leading).map(|_| OpResult::None),
+            Op::MoveText { page, target, delta } => super::text::move_text(d, *page, target, *delta)
+                .map(|(rect, lines)| OpResult::Placed { rect, lines, setting: Default::default() }),
+            Op::DeleteText { page, target } => super::text::delete_text(d, *page, target).map(OpResult::Text),
+            Op::ReflowText { page, lines, x, grow } => super::text::reflow_text(d, *page, lines, *x, *grow)
+                .map(|(rect, lines, setting)| OpResult::Placed { rect, lines, setting }),
+            Op::EditCell { page, table, row, col, text } => super::table::edit_cell(d, *page, table, *row, *col, text)
+                .map(|(table, setting)| OpResult::Table { table: Some(table), setting }),
+            Op::EditTable { page, table, change } => super::table::edit_table(d, *page, table, *change)
+                .map(|(table, setting)| OpResult::Table { table, setting }),
             Op::AddSignature { page, rect, sig, id, date } => super::sign::add(d, *page, *rect, sig, id, date).map(OpResult::Annot),
             Op::SetAnnotRect { page, annot, rect, date } => super::sign::set_rect(d, *page, *annot, *rect, date).map(|_| OpResult::None),
             Op::AddStamp { page, center, width, angle, look, author, id, date } => super::stamps::add(d, *page, *center, *width, *angle, look, author, id, date).map(OpResult::Annot),

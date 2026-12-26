@@ -415,6 +415,11 @@ pub fn drop_target(root: El) -> El {
     })
 }
 
+/// Files dropped on part of the page, read and then handed over (an image dropped on a page).
+pub fn read_dropped(files: &[FileHandle], then: impl FnOnce(&mut App, Vec<PathBuf>, &mut Tx) + 'static) {
+    read_all(files.to_vec(), Box::new(then));
+}
+
 /// The files read, then handed over at the next `poll`. In a browser the reads are
 /// asynchronous (the page's microtask queue); natively, at once.
 fn read_all(handles: Vec<FileHandle>, then: Then) {

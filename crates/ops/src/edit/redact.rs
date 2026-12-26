@@ -835,6 +835,16 @@ fn retire(d: &mut EditDoc, mut gone: Retired) {
     }
 }
 
+/// Retire resource entry `name` in category `XObject` whose resource value is `val`: taken out of
+/// every resources dictionary in the document that maps the name to the same object, unless a
+/// page still uses it (as a redaction's pruned resources are, [`retire`]).
+pub(crate) fn retire_xobject(d: &mut EditDoc, name: Vec<u8>, val: Obj) {
+    let mut gone = Retired::new();
+    let val = canonical_res_val(d, &val);
+    gone.insert((b"XObject", name), vec![val]);
+    retire(d, gone);
+}
+
 /// Scan surviving annotations' `/AP` streams on `page` that omit their own `/Resources` (and thus
 /// inherit the page's `/Resources`).
 fn scan_inheriting_appearances(d: &EditDoc, page: Ref, out: &mut std::collections::HashSet<Named>) {

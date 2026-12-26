@@ -698,6 +698,33 @@ text-fit = ملاءمة ({ $size } نقطة)
 text-fit-none = لا يتسع حتى لو صُغِّر عُشرًا
 text-overlap = السماح بالتداخل
 text-close-up = إغلاق الفراغ
+# تحرير الصفحة: اسم الأداة واسمها الطويل، وتلميحاتها، وإجراءات الجدول، والأخطاء. $alt اسم مفتاح،
+# و$why سبب المحرر.
+edit-page = تحرير
+edit-page-long = تحرير النصوص والصور والجداول
+edit-hint = انقر للتحديد · انقر مرتين للكتابة · انقر مع { $alt } لسطر واحد
+edit-hint-mac = انقر للتحديد · انقر مرتين للكتابة · انقر مع ⌥ لسطر واحد
+edit-scan-hint = هذه الصفحة ممسوحة ضوئيًا: كلماتها جزء من الصورة
+edit-image = تحرير الصورة
+edit-table = تحرير الجدول
+edit-select-image = تحديد الصورة
+table-add-row-above = إضافة صف أعلاه
+table-add-row-below = إضافة صف أسفله
+table-delete-row = حذف الصف
+table-add-column-left = إضافة عمود إلى اليسار
+table-add-column-right = إضافة عمود إلى اليمين
+table-delete-column = حذف العمود
+table-delete = حذف الجدول
+table-clear-cell = مسح الخلية
+table-next-cell = الخلية التالية
+table-previous-cell = الخلية السابقة
+edit-couldnt-move-text = تعذر نقل النص: { $why }
+edit-couldnt-move-image = تعذر نقل الصورة: { $why }
+edit-couldnt-resize-image = تعذر تغيير حجم الصورة: { $why }
+edit-couldnt-delete = تعذر حذفه: { $why }
+edit-couldnt-change-table = تعذر تغيير الجدول: { $why }
+edit-fonts-missing = تعذر تحميل الخطوط لهذه الأحرف
+
 signed-notice = عُثر على توقيعات رقمية لم يتم التحقق منها. يؤدي تعديل محتوى الصفحات إلى إبطالها.
 signed-save-about = سيؤدي حفظ هذه التغييرات إلى إبطال التوقيعات الرقمية. احفظ نسخة للاحتفاظ بالأصل الموقّع.
 signed-copy-name = { $name } (نسخة).pdf

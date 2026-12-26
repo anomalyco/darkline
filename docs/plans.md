@@ -73,7 +73,7 @@ something works is the code's to say.
 - **Scrolling: page gaps scale during a live pinch**: they snap at the commit. Deferred 2026-11-27. Back when: the jump is noticed.
 - **Moving images clipped or masked together with other drawing** (and images in a clip that isn't a rectangle): they can be removed, not moved, since the clip would have to be split from what else it clips. Deferred 2026-11-27. Back when: such images are common in files users edit.
 - **Picking images in patterns, Type 3 glyphs and annotation appearances**: only images the page's content and its forms draw are picked. Deferred 2026-11-27. Back when: someone needs to move one.
-- **Turning, cropping, replacing or nudging (arrow keys) a page's images, or several at once**: move, resize and remove only. Deferred 2026-11-27. Back when: users ask.
+- **Turning, cropping or selecting several of a page's images at once**: move, resize, nudge (arrow keys), replace and remove one at a time only. Deferred 2026-11-27. Back when: users ask.
 - **Dropping a removed image's bytes on an incremental save**: the object stays until a rewrite (Save As, `compress`). Deferred 2026-11-27. Back when: removing images must shrink the file at once.
 - **Corpus files with inline images and turned pages**: the tests build an inline image and turn a corpus page instead. Deferred 2026-11-27. Back when: a real file with them turns up.
 - **Links to files and other PDFs, launch actions, a document's base URI**: `file:` links (to other PDFs too), `GoToR` and Launch actions aren't followed, and a relative URI isn't resolved against the catalog's `/URI /Base`; web and mail links (`http`, `https`, `mailto`) open. Deferred 2026-11-27. Back when: users ask to follow links between PDFs.

@@ -666,7 +666,7 @@ pub(super) fn dragged(r: [f64; 4], corner: Option<usize>, from: [f64; 2], pt: [f
             let room_w = if left { anchor[0] - area[0] } else { area[2] - anchor[0] };
             let room_h = if top { anchor[1] - area[1] } else { area[3] - anchor[1] };
             let aspect = w / h.max(1e-3);
-            let nw = (pt[0] - anchor[0]).abs().max((pt[1] - anchor[1]).abs() * aspect).clamp(12.0, room_w.min(room_h * aspect).max(12.0));
+            let nw = (pt[0] - anchor[0]).abs().max((pt[1] - anchor[1]).abs() * aspect).clamp(LEAST.min(w), room_w.min(room_h * aspect).max(LEAST.min(w)));
             let nh = nw / aspect;
             let x0 = if left { anchor[0] - nw } else { anchor[0] };
             let y0 = if top { anchor[1] - nh } else { anchor[1] };
@@ -675,24 +675,72 @@ pub(super) fn dragged(r: [f64; 4], corner: Option<usize>, from: [f64; 2], pt: [f
     }
 }
 
-/// The corner of page-space `r` that `pt` is on (within a handle's reach at zoom `z`), if any.
-pub(super) fn corner_at(r: &[f64; 4], pt: [f64; 2], z: f32) -> Option<usize> {
-    let reach = ((HANDLE + 4.0) / z) as f64;
-    corners(r).iter().position(|c| (c[0] - pt[0]).abs() <= reach && (c[1] - pt[1]).abs() <= reach)
+/// An image's handles: `corners`' four, then the middles of its top, right, bottom and left.
+fn grip_points(r: &[f64; 4]) -> [[f64; 2]; 8] {
+    let [a, b, c, d] = corners(r);
+    let (x, y) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    [a, b, c, d, [x, r[1]], [r[2], y], [x, r[3]], [r[0], y]]
 }
 
-/// A picked object's frame and corner handles, for page-space `r` at zoom `z`.
-pub(super) fn frame(mut e: El, r: [f64; 4], z: f32, k: &Kit) -> El {
-    let [x0, y0, x1, y1] = r.map(|v| v as f32 * z);
-    e = e.child(el().key("sign-frame").absolute(x0 - 1.5, y0 - 1.5).size(x1 - x0 + 3.0, y1 - y0 + 3.0).radius(2.0).border(1.5, k.c.border_focus));
+/// Which of an image's handles show at zoom `z`: none where they'd cover it (it can still be
+/// moved), and a side's only where there's room beside the corners' and the image is `square` to
+/// the page (scaled along one axis, a slanted one would shear).
+pub(super) fn grips(r: &[f64; 4], z: f32, square: bool) -> Vec<usize> {
+    let (w, h) = ((r[2] - r[0]) as f32 * z, (r[3] - r[1]) as f32 * z);
+    if w.min(h) < 16.0 {
+        return Vec::new();
+    }
+    (0..8).filter(|n| *n < 4 || square && if n % 2 == 0 { w >= 32.0 } else { h >= 32.0 }).collect()
+}
+
+/// The handle of image `r` that `pt` is on, if any (`grips`).
+pub(super) fn grip_on(r: &[f64; 4], pt: [f64; 2], z: f32, square: bool) -> Option<usize> {
+    let reach = ((HANDLE + 4.0) / z) as f64;
+    let at = grip_points(r);
+    grips(r, z, square).into_iter().find(|n| (at[*n][0] - pt[0]).abs() <= reach && (at[*n][1] - pt[1]).abs() <= reach)
+}
+
+/// The shortest side something is resized to, unless it's shorter already.
+const LEAST: f64 = 12.0;
+
+/// Rectangle `r` with handle `grip` (`grip_points`) dragged by `by`, kept in `area`: a corner keeps
+/// its shape, or with `free` goes where the pointer does; a side goes alone.
+pub(super) fn resized(r: [f64; 4], grip: usize, by: [f64; 2], area: [f64; 4], free: bool) -> [f64; 4] {
+    let (w, h) = ((r[2] - r[0]).max(1e-3), (r[3] - r[1]).max(1e-3));
+    let (left, right) = (matches!(grip, 0 | 2 | 7), matches!(grip, 1 | 3 | 5));
+    let (top, bottom) = (matches!(grip, 0 | 1 | 4), matches!(grip, 2 | 3 | 6));
+    let grow = |near: bool, far: bool, by: f64| if near { -by } else if far { by } else { 0.0 };
+    let (dx, dy) = (grow(left, right, by[0]), grow(top, bottom, by[1]));
+    let room_w = if left { r[2] - area[0] } else { area[2] - r[0] };
+    let room_h = if top { r[3] - area[1] } else { area[3] - r[1] };
+    let (nw, nh) = if grip < 4 && !free {
+        // The pointer's place along the corner's own diagonal.
+        let least = (LEAST / w.max(h)).min(1.0);
+        let k = (1.0 + (dx * w + dy * h) / (w * w + h * h)).clamp(least, (room_w / w).min(room_h / h).max(least));
+        (w * k, h * k)
+    } else {
+        let side = |len: f64, by: f64, room: f64| if by == 0.0 { len } else { (len + by).clamp(LEAST.min(len), room.max(LEAST.min(len))) };
+        (side(w, dx, room_w), side(h, dy, room_h))
+    };
+    let x0 = if left { r[2] - nw } else { r[0] };
+    let y0 = if top { r[3] - nh } else { r[1] };
+    [x0, y0, x0 + nw, y0 + nh]
+}
+
+/// A picked object's frame and the handles `shown` (`grip_points`; a stamp's are its corners'),
+/// for page-space `r` at zoom `z`, in `ink`.
+pub(super) fn frame(mut e: El, r: [f64; 4], z: f32, ink: Color, shown: &[usize]) -> El {
+    let r = r.map(|v| v * z as f64);
+    let [x0, y0, x1, y1] = r.map(|v| v as f32);
+    e = e.child(el().key("sign-frame").absolute(x0 - 1.5, y0 - 1.5).size(x1 - x0 + 3.0, y1 - y0 + 3.0).radius(2.0).border(1.5, ink));
     let paper = crate::chrome::kit(false);
-    for (n, c) in corners(&[x0 as f64, y0 as f64, x1 as f64, y1 as f64]).iter().enumerate() {
+    let at = grip_points(&r);
+    for n in shown {
         let h = HANDLE;
-        e = e.child(el().key(format!("sign-handle-{n}")).absolute(c[0] as f32 - h / 2.0, c[1] as f32 - h / 2.0).size(h, h).radius(2.0).fill(paper.c.bg_base).border(1.5, k.c.border_focus));
+        e = e.child(el().key(format!("sign-handle-{n}")).absolute(at[*n][0] as f32 - h / 2.0, at[*n][1] as f32 - h / 2.0).size(h, h).radius(2.0).fill(paper.c.bg_base).border(1.5, ink));
     }
     e
 }
-
 /// The pointer on the pages: placing a signature, or a stamp grabbed to move or
 /// (by a corner of the picked one) resize. False leaves it to markup.
 pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &Drag) -> bool {
@@ -738,14 +786,14 @@ pub fn on_drag(s: &mut App, page: usize, pt: [f64; 2], d: &Drag) -> bool {
 }
 
 /// The picked stamp on page `i` (as dragged, while it is): its frame and corner handles.
-pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
+pub fn overlay(s: &App, i: usize, z: f32, e: El) -> El {
     let rect = match s.edit.sg.grab {
         Some(g) if g.page == i => Some(g.rect),
         Some(_) => None,
         None => s.edit.mk.picked.filter(|p| p.0 == i).and_then(|(_, r)| stamps(s, i).into_iter().find(|a| a.0 == r)).map(|a| a.1),
     };
     match rect {
-        Some(r) => frame(e, r, z, k),
+        Some(r) => frame(e, r, z, super::elements::accent(s), &[0, 1, 2, 3]),
         None => e,
     }
 }

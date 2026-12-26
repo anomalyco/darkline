@@ -1173,6 +1173,33 @@ text-fit = Fit ({ $size } pt)
 text-fit-none = A tenth smaller, it still doesn’t fit
 text-overlap = Let it overlap
 text-close-up = Close up the space
+# Edit page: the tool's name and long name, its hints, table actions and failures. $alt is a key's
+# name, $why the editor's reason.
+edit-page = Edit
+edit-page-long = Edit text, images and tables
+edit-hint = Click to select · Double-click to type · { $alt }-click for one line
+edit-hint-mac = Click to select · Double-click to type · ⌥-click for one line
+edit-scan-hint = This page is a scan: its words are part of the picture
+edit-image = Edit image
+edit-table = Edit table
+edit-select-image = Select image
+table-add-row-above = Add row above
+table-add-row-below = Add row below
+table-delete-row = Delete row
+table-add-column-left = Add column left
+table-add-column-right = Add column right
+table-delete-column = Delete column
+table-delete = Delete table
+table-clear-cell = Clear cell
+table-next-cell = Next cell
+table-previous-cell = Previous cell
+edit-couldnt-move-text = Couldn’t move the text: { $why }
+edit-couldnt-move-image = Couldn’t move the image: { $why }
+edit-couldnt-resize-image = Couldn’t resize the image: { $why }
+edit-couldnt-delete = Couldn’t delete it: { $why }
+edit-couldnt-change-table = Couldn’t change the table: { $why }
+edit-fonts-missing = Couldn’t load the fonts for these characters
+
 signed-notice = Digital signatures detected, not verified. Editing page content invalidates them.
 signed-save-about = Saving these changes will invalidate the digital signatures. Save a copy to keep the signed original.
 signed-copy-name = { $name } (copy).pdf

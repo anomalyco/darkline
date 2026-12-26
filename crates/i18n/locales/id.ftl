@@ -569,6 +569,33 @@ text-fit = Paskan ({ $size } pt)
 text-fit-none = Dikecilkan sepersepuluh pun tidak muat
 text-overlap = Biarkan bertumpuk
 text-close-up = Tutup ruang kosong
+# Mengedit halaman: nama alat dan nama panjangnya, petunjuk, tindakan tabel, dan kegagalan. $alt nama
+# tombol, $why alasan editor.
+edit-page = Edit
+edit-page-long = Edit teks, gambar, dan tabel
+edit-hint = Klik untuk memilih · Klik dua kali untuk mengetik · { $alt } untuk satu baris
+edit-hint-mac = Klik untuk memilih · Klik dua kali untuk mengetik · ⌥ untuk satu baris
+edit-scan-hint = Halaman ini adalah hasil pindaian: kata-katanya bagian dari gambar
+edit-image = Edit gambar
+edit-table = Edit tabel
+edit-select-image = Pilih gambar
+table-add-row-above = Tambahkan baris di atas
+table-add-row-below = Tambahkan baris di bawah
+table-delete-row = Hapus baris
+table-add-column-left = Tambahkan kolom di kiri
+table-add-column-right = Tambahkan kolom di kanan
+table-delete-column = Hapus kolom
+table-delete = Hapus tabel
+table-clear-cell = Bersihkan sel
+table-next-cell = Sel berikutnya
+table-previous-cell = Sel sebelumnya
+edit-couldnt-move-text = Tidak dapat memindahkan teks: { $why }
+edit-couldnt-move-image = Tidak dapat memindahkan gambar: { $why }
+edit-couldnt-resize-image = Tidak dapat mengubah ukuran gambar: { $why }
+edit-couldnt-delete = Tidak dapat menghapusnya: { $why }
+edit-couldnt-change-table = Tidak dapat mengubah tabel: { $why }
+edit-fonts-missing = Tidak dapat memuat font untuk karakter ini
+
 signed-notice = Tanda tangan digital terdeteksi, tetapi belum diverifikasi. Mengedit isi halaman akan membatalkannya.
 signed-save-about = Menyimpan perubahan ini akan membuat tanda tangan digital tidak valid. Simpan salinan untuk mempertahankan dokumen asli yang ditandatangani.
 signed-copy-name = { $name } (salinan).pdf

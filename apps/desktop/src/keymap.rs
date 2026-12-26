@@ -138,7 +138,9 @@ pub enum Layer {
     TextEdit,
     FormField,
     OutlinePreview,
-    /// An annotation or image picked on the page.
+    /// A table's cell picked on the page: Tab and the arrows go from cell to cell.
+    Cell,
+    /// An annotation, an image or the page's own text picked on the page.
     Picked,
     Thumbnails,
     Outline,
@@ -169,10 +171,10 @@ pub enum Layer {
 /// conflict in Settings. Pages selected and a text selection sit under the tools, so ⌫ with a
 /// redaction tool takes back its mark rather than deleting the pages selected in the sidebar
 /// (the thumbnails with the keyboard on them come first).
-const ORDER: [Layer; 33] = {
+const ORDER: [Layer; 34] = {
     use Layer::*;
     [
-        Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Presentation, Customize, Scene3D, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Picked, Thumbnails, Outline, Snapshot, Crop, Sign, Markup, SplitChooser, Scan,
+        Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Presentation, Customize, Scene3D, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Cell, Picked, Thumbnails, Outline, Snapshot, Crop, Sign, Markup, SplitChooser, Scan,
         PagesSelected, TextSelection, ReadingNote, Reading, Media, Grid, Document, Global,
     ]
 };
@@ -196,7 +198,7 @@ impl Layer {
             Dialog | ShortcutList | Settings | Customize => Scope::Modal,
             ImageViewer => Scope::ImageViewer,
             Scene3D => Scope::Scene3D,
-            OutlinePreview | Picked | Thumbnails | Outline | PagesSelected | TextSelection => Scope::Selection,
+            OutlinePreview | Cell | Picked | Thumbnails | Outline | PagesSelected | TextSelection => Scope::Selection,
             Snapshot | Crop | Sign | Markup | SplitChooser | Scan => Scope::Tool,
             ReadingNote | Reading => Scope::Reading,
             Media => Scope::Media,
@@ -220,13 +222,15 @@ impl Layer {
             Find => &["find-bar"],
             GoTo => &["goto"],
             OutlineFilter => &["outline-filter"],
-            TextEdit => &["text-edit", "text-box-edit", "markups-edit"],
+            TextEdit => &["text-edit", "text-box-edit", "markups-edit", "table-cell-edit"],
             Thumbnails => &["thumbs"],
             Outline => &["outline"],
             PagesSelected => &["thumbs", "document"],
             // Text selected on the pages: its menu keys only with the pages focused, or nothing
             // (a focused control keeps the menu key for its own menu).
             TextSelection => &["document"],
+            // Before the window's controls, which Tab would go to.
+            Cell => &["document"],
             Reading | ReadingNote => &["reading"],
             Media => &crate::media::REGIONS,
             _ => &[],
@@ -291,9 +295,10 @@ impl Layer {
             Find => s.search_open,
             GoTo => s.goto_open,
             OutlineFilter => crate::outline::filtering(s),
-            TextEdit => s.edit.te.open.is_some() || crate::edit::text_box::typing(s) || crate::edit::markups_list::is_editing(s),
+            TextEdit => crate::edit::elements::typing(s) || crate::edit::text_box::typing(s) || crate::edit::markups_list::is_editing(s),
             FormField => s.edit.fm.focus.is_some(),
             OutlinePreview => crate::edit::bookmarks::preview(s).is_some(),
+            Cell => crate::edit::elements::cell_picked(s),
             Picked => crate::edit::markup::picked(s),
             Thumbnails => tx.focus_within("thumbs"),
             Outline => tx.focus_within("outline"),
@@ -343,6 +348,10 @@ impl Layer {
                 if !crate::edit::text_box::commit(s) {
                     crate::edit::text_box::close(s);
                 }
+                tx.blur();
+            }
+            TextEdit if crate::edit::table_edit::typing(s) => {
+                crate::edit::table_edit::cancel(s);
                 tx.blur();
             }
             TextEdit => {
@@ -396,7 +405,7 @@ impl Layer {
             Document if crate::overlay::active(s) => crate::overlay::close(s),
             // Several outline rows picked: back to the one highlighted, as file managers do.
             Outline if crate::outline::unpick(s) => {}
-            Recording | ShortcutList | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,
+            Recording | ShortcutList | Cell | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,
         }
         Esc::Done
     }
@@ -884,6 +893,7 @@ fn composing(s: &App, tx: &Tx) -> bool {
         || s.goto_edit.is_composing()
         || s.edit.tb.text.is_composing()
         || s.edit.te.text.is_composing()
+        || s.edit.el.composing()
         || s.edit.fm.text.is_composing()
         || s.edit.mk.note.is_composing()
         || s.edit.nt.query.is_composing()
@@ -1037,11 +1047,11 @@ pub fn types_instead(chord: &Chord, p: KeyPlatform) -> Option<&'static str> {
 
 /// Keys that belong to moving around and never take a command: Esc (each layer's own), F6 (the
 /// next region) and Tab, except where moving to the next place is what Tab does there (the next
-/// form field; the outline, where Tab indents as in every outliner).
+/// form field; a table's next cell; the outline, where Tab indents as in every outliner).
 pub fn fixed(chord: &Chord, layer: Layer) -> bool {
     match chord.key() {
         ChordKey::Escape | ChordKey::Function(6) => true,
-        ChordKey::Tab => chord.mods_on(KeyPlatform::current()).iter().all(|m| *m == ChordMod::Shift) && !matches!(layer, Layer::FormField | Layer::Outline),
+        ChordKey::Tab => chord.mods_on(KeyPlatform::current()).iter().all(|m| *m == ChordMod::Shift) && !matches!(layer, Layer::FormField | Layer::Cell | Layer::TextEdit | Layer::Outline),
         _ => false,
     }
 }

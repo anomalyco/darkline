@@ -221,6 +221,12 @@ pub const fn save_as_keys(web: bool) -> Keys {
     if web { per("mod+shift+s", "shift+alt+s, ctrl+shift+s", "shift+alt+s, ctrl+shift+s") } else { per("mod+shift+s", "ctrl+shift+s, shift+alt+s", "ctrl+shift+s, shift+alt+s") }
 }
 
+/// The Edit tool's chords. In a browser off macOS Shift+Alt+E comes first, as Save as's does:
+/// Firefox opens its network tools with Ctrl+Shift+E there, before the page hears it.
+const fn edit_page_keys(web: bool) -> Keys {
+    if web { per("ctrl+cmd+e", "shift+alt+e, ctrl+shift+e", "shift+alt+e, ctrl+shift+e") } else { per("ctrl+cmd+e", "ctrl+shift+e", "ctrl+shift+e") }
+}
+
 fn drive_save_as(_s: &mut App, _: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     crate::drive::save_as(_s);
@@ -824,7 +830,7 @@ fn table() -> Vec<Command> {
         item("Edit", msg::DRAW, per("ctrl+cmd+d", "ctrl+shift+d", "ctrl+shift+d"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Ink)).after_standard().tool("draw", &ic::PENCIL_LINE).sub_(msg::MARK_UP, msg::DRAW),
         item("Edit", msg::TEXT_BOX, per("ctrl+cmd+t", "ctrl+shift+t", "ctrl+shift+t"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::TextBox)).after_standard().tool("text-box", &ic::OUTLINE_TEXT).sub_(msg::MARK_UP, msg::ADD_TEXT_BOX),
         item("Edit", msg::MARKUP_REDACT, per("shift+cmd+r", "ctrl+shift+r", "ctrl+shift+r"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Redact)).after_standard().tool("redact", &crate::edit::markup::REDACT).sub_(msg::MARK_UP, msg::MARKUP_REDACT),
-        item("Edit", msg::MARKUP_EDIT_TEXT, per("ctrl+cmd+e", "ctrl+shift+e", "ctrl+shift+e"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Text)).after_standard().tool("edit-text", &crate::edit::text_edit::ICON).sub_(msg::MARK_UP, msg::MARKUP_EDIT_TEXT),
+        item("Edit", msg::EDIT_PAGE, edit_page_keys(cfg!(target_arch = "wasm32")), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Text)).after_standard().tool("edit-text", &crate::edit::text_edit::ICON).sub_(msg::MARK_UP, msg::EDIT_PAGE_LONG),
         item("Edit", msg::MEASURE_TOOL, per("ctrl+cmd+m", "shift+alt+m", "shift+alt+m"), |s, _| crate::edit::measure::open(s)).after_standard().id_("measure").tool("measure", &crate::edit::measure::ICON).sub_(msg::MARK_UP, msg::MEASURE_TOOL).keywords_(msg::MEASURE_KEYWORDS).when(has_document).doc(),
         item("Edit", msg::SIGN, per("ctrl+cmd+k", "ctrl+shift+k", "ctrl+shift+k"), |s, _| crate::edit::sign::start(s)).after_standard().tool("sign", &crate::edit::sign::SIGN),
         #[cfg(feature = "fs")]
@@ -1159,11 +1165,20 @@ fn table() -> Vec<Command> {
         key(GoTo, msg::OPEN_THE_PAGE, same("enter"), |s, _| goto_typed(s)).id_("go-to-typed-page"),
         key(OutlineFilter, msg::FIRST_MATCH, same("enter"), |s, _| crate::outline::filter_jump(s)).id_("outline-filter-jump"),
         key(TextEdit, msg::FINISH_EDITING, same("mod+enter"), |s, tx| {
-            crate::edit::text_edit::commit(s);
+            crate::edit::elements::finish(s);
             tx.blur();
         })
         // Return inserts a new line; Cmd/Ctrl+Return (or clicking elsewhere) finishes editing.
-        .when(|s| s.edit.te.open.is_some()),
+        .when(crate::edit::elements::typing),
+        // From cell to cell of a table being typed in, and with a cell picked.
+        key(TextEdit, msg::TABLE_NEXT_CELL, same("tab"), |s, _| crate::edit::table_edit::step(s, true)).when(crate::edit::table_edit::typing).id_("table-type-next"),
+        key(TextEdit, msg::TABLE_PREVIOUS_CELL, same("shift+tab"), |s, _| crate::edit::table_edit::step(s, false)).when(crate::edit::table_edit::typing).id_("table-type-previous"),
+        key(Cell, msg::TABLE_NEXT_CELL, same("tab"), |s, _| crate::edit::table_edit::step(s, true)).id_("table-next-cell"),
+        key(Cell, msg::TABLE_PREVIOUS_CELL, same("shift+tab"), |s, _| crate::edit::table_edit::step(s, false)).id_("table-previous-cell"),
+        key(Cell, msg::MARKUP_MOVE_LEFT, same("left"), |s, _| crate::edit::table_edit::go(s, 0, -1)).instead(&["move-picked-left", "scroll-left", "grid-left", "previous-page", "next-page", "previous-screen", "next-screen"]).id_("table-cell-left"),
+        key(Cell, msg::MARKUP_MOVE_RIGHT, same("right"), |s, _| crate::edit::table_edit::go(s, 0, 1)).instead(&["move-picked-right", "scroll-right", "grid-right", "previous-page", "next-page", "previous-screen", "next-screen"]).id_("table-cell-right"),
+        key(Cell, msg::MARKUP_MOVE_UP, same("up"), |s, _| crate::edit::table_edit::go(s, -1, 0)).instead(&["move-picked-up", "scroll-up", "grid-up", "choose-previous", "previous-page", "next-page", "previous-screen", "next-screen"]).id_("table-cell-up"),
+        key(Cell, msg::MARKUP_MOVE_DOWN, same("down"), |s, _| crate::edit::table_edit::go(s, 1, 0)).instead(&["move-picked-down", "scroll-down", "grid-down", "choose-next", "previous-page", "next-page", "previous-screen", "next-screen"]).id_("table-cell-down"),
         // Tab and ⇧Tab while a field is being filled (elsewhere Tab moves through the window's
         // controls); from the palette, a document's fields to fill. Their ids from before "form"
         // was in their names, which the settings file's shortcuts go by.

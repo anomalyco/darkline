@@ -1060,6 +1060,10 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             if crate::edit::markup::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
                 return;
             }
+            // On what the page draws, with the Edit tool on: its own.
+            if crate::edit::elements::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
+                return;
+            }
             crate::chrome::page_menu_at(s, (p.x, p.y), p.window_x, p.window_y, tx)
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
@@ -1088,6 +1092,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
+            if !inside && crate::edit::elements::left(s) {
+                tx.live_only = false;
+            }
         });
     let Some((tab, v)) = shown.filter(|(tab, _)| !tab.start) else {
         return body.child(crate::start::view(app, k, None));
@@ -1123,7 +1130,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     // Pages coming into the view or leaving it pass under those that stay.
     let pages = v.with_flips(vis);
     let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
-    let mut media = Vec::new();
+    let (mut media, mut pill) = (Vec::new(), None);
     let theme = view_theme(k, dark, v.page_theme);
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
         world = world.child(page(app, tab, v, i, k, &theme, focused, side));
@@ -1135,13 +1142,17 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             && let Some(doc) = &tab.doc
         {
             world = world.children(crate::edit::notes::layer(app, v, doc, i, k, focused));
+            if focused {
+                pill = pill.or_else(|| crate::edit::table_edit::pill(app, v, i, k));
+            }
             crate::media::layer(app, v, doc, i, focused, &mut media);
         }
     }
     if !media.is_empty() {
         world = world.child(el().key("media").absolute(0.0, 0.0).size(l.width, (l.height - v.origin_y).max(1.0)).children(media));
     }
-    body = body.child(world);
+    // The picked table's pill over every page.
+    body = body.child(world.children(pill));
     body
 }
 

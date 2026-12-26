@@ -625,6 +625,33 @@ text-fit = Einpassen ({ $size } pt)
 text-fit-none = Auch ein Zehntel kleiner passt es nicht
 text-overlap = Überlappen lassen
 text-close-up = Lücke schließen
+# Seite bearbeiten: Name und Langname des Werkzeugs, seine Hinweise, Tabellenbefehle und Fehler.
+# $alt ist der Name einer Taste, $why der Grund des Editors.
+edit-page = Bearbeiten
+edit-page-long = Text, Bilder und Tabellen bearbeiten
+edit-hint = Anklicken zum Auswählen · Doppelklick zum Eingeben · { $alt } für eine Zeile
+edit-hint-mac = Anklicken zum Auswählen · Doppelklick zum Eingeben · ⌥ für eine Zeile
+edit-scan-hint = Diese Seite ist ein Scan: Die Wörter sind Teil des Bildes
+edit-image = Bild bearbeiten
+edit-table = Tabelle bearbeiten
+edit-select-image = Bild auswählen
+table-add-row-above = Zeile darüber einfügen
+table-add-row-below = Zeile darunter einfügen
+table-delete-row = Zeile löschen
+table-add-column-left = Spalte links einfügen
+table-add-column-right = Spalte rechts einfügen
+table-delete-column = Spalte löschen
+table-delete = Tabelle löschen
+table-clear-cell = Zelle leeren
+table-next-cell = Nächste Zelle
+table-previous-cell = Vorherige Zelle
+edit-couldnt-move-text = Text konnte nicht verschoben werden: { $why }
+edit-couldnt-move-image = Bild konnte nicht verschoben werden: { $why }
+edit-couldnt-resize-image = Bildgröße konnte nicht geändert werden: { $why }
+edit-couldnt-delete = Es konnte nicht gelöscht werden: { $why }
+edit-couldnt-change-table = Tabelle konnte nicht geändert werden: { $why }
+edit-fonts-missing = Die Schriften für diese Zeichen konnten nicht geladen werden
+
 signed-notice = Digitale Signaturen erkannt, aber nicht geprüft. Änderungen am Seiteninhalt machen sie ungültig.
 signed-save-about = Beim Speichern dieser Änderungen werden die digitalen Signaturen ungültig. Speichere eine Kopie, um das signierte Original zu behalten.
 signed-copy-name = { $name } (Kopie).pdf

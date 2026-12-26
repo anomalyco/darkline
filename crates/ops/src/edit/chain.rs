@@ -312,6 +312,21 @@ pub(crate) fn family_name(data: &Data, index: u32) -> String {
         .unwrap_or_else(|| "a system font".into())
 }
 
+/// A bundled face that has a glyph for `c`, regular style first, then bold and italic (the
+/// chain's faces without waiting for system fonts: the browser build has none).
+pub(crate) fn covering(c: char) -> Option<(Data, u32)> {
+    for family in 0..FAMILIES.len() {
+        for style in [0usize, 1, 2, 3] {
+            if let Some(data) = bundled_one(family, style)
+                && has(&data, 0, c)
+            {
+                return Some((data, 0));
+            }
+        }
+    }
+    None
+}
+
 /// Whether a face has a glyph for `c`.
 pub(crate) fn has(data: &Data, index: u32, c: char) -> bool {
     use skrifa::MetadataProvider;

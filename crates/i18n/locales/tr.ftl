@@ -610,6 +610,33 @@ text-fit = Sığdır ({ $size } pt)
 text-fit-none = Onda bir küçültülse de sığmıyor
 text-overlap = Üst üste binsin
 text-close-up = Boşluğu kapat
+# Sayfa düzenleme: aracın adı ve uzun adı, ipuçları, tablo işlemleri ve hatalar. $alt bir tuşun
+# adı, $why ise düzenleyicinin nedenidir.
+edit-page = Düzenle
+edit-page-long = Metni, görüntüleri ve tabloları düzenle
+edit-hint = Seçmek için tıklayın · Yazmak için çift tıklayın · Tek satır için { $alt }
+edit-hint-mac = Seçmek için tıklayın · Yazmak için çift tıklayın · Tek satır için ⌥
+edit-scan-hint = Bu sayfa bir tarama: sözcükleri görüntünün bir parçası
+edit-image = Görüntüyü düzenle
+edit-table = Tabloyu düzenle
+edit-select-image = Görüntü seç
+table-add-row-above = Üstüne satır ekle
+table-add-row-below = Altına satır ekle
+table-delete-row = Satırı sil
+table-add-column-left = Sola sütun ekle
+table-add-column-right = Sağa sütun ekle
+table-delete-column = Sütunu sil
+table-delete = Tabloyu sil
+table-clear-cell = Hücreyi temizle
+table-next-cell = Sonraki hücre
+table-previous-cell = Önceki hücre
+edit-couldnt-move-text = Metin taşınamadı: { $why }
+edit-couldnt-move-image = Görüntü taşınamadı: { $why }
+edit-couldnt-resize-image = Görüntü yeniden boyutlandırılamadı: { $why }
+edit-couldnt-delete = Silinemedi: { $why }
+edit-couldnt-change-table = Tablo değiştirilemedi: { $why }
+edit-fonts-missing = Bu karakterlerin yazı tipleri yüklenemedi
+
 signed-notice = Dijital imzalar algılandı ancak doğrulanmadı. Sayfa içeriğini düzenlemek imzaları geçersiz kılar.
 signed-save-about = Bu değişiklikleri kaydetmek dijital imzaları geçersiz kılacak. İmzalı asıl belgeyi korumak için bir kopya kaydedin.
 signed-copy-name = { $name } (kopya).pdf

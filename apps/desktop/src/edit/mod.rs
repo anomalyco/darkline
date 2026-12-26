@@ -8,6 +8,7 @@ pub mod autosave;
 pub mod bookmarks;
 pub mod crop;
 pub mod document;
+pub mod elements;
 pub mod flatten;
 pub mod forms;
 pub mod greyscale;
@@ -30,6 +31,7 @@ pub mod replace_pages;
 pub mod split_merge;
 pub mod stamping;
 pub mod stamps;
+pub mod table_edit;
 pub mod text_box;
 pub mod text_edit;
 #[cfg(target_arch = "wasm32")]
@@ -233,6 +235,8 @@ pub struct Edit {
     pub sg: sign::State,
     /// Stamps (the Stamp tool): the library, one being made, placed or turned.
     pub sp: stamping::State,
+    /// What the Edit tool has picked of the page's own: text, a table's cell.
+    pub el: elements::State,
     /// A line of text being edited.
     pub te: text_edit::State,
     /// A text box being typed in.
@@ -284,6 +288,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | stamps::poll(s)
         | bookmarks::poll(s)
         | text_edit::poll(s)
+        | elements::poll(s, tx)
         | replace::poll(s)
         | crop::poll(s)
         | flatten::poll(s)
@@ -688,6 +693,8 @@ pub(crate) fn apply_ops(s: &mut App, i: usize, rev: u64, first_source: usize, af
 
 /// Apply an operation to the active tab and show the result.
 pub fn apply(s: &mut App, op: Op) -> Option<reader_ops::edit::OpResult> {
+    // What the arrow keys moved comes first, as its own edit.
+    elements::settle(s);
     // A new edit ends the generated outline's Undo note (`bookmarks::accept` sets it after).
     s.edit.ol.applied = None;
     let ed = editor(s)?;
@@ -696,6 +703,7 @@ pub fn apply(s: &mut App, op: Op) -> Option<reader_ops::edit::OpResult> {
         Ok(r) => {
             ed.groups.retain(|g| g.end <= before);
             s.edit.error = None;
+            s.edit.el.error = None;
             show(s, s.active);
             Some(r)
         }
@@ -764,7 +772,7 @@ pub fn undo(s: &mut App) {
     // Toolbar presses keep focus. Finish typing first so Undo takes back those words and
     // Redo can restore them; keep an open editor showing an inline error or overflow decision.
     markup::close_note(s);
-    if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) {
+    if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) || !elements::commit(s) {
         return;
     }
     s.edit.ol.renaming = None;
@@ -787,7 +795,7 @@ pub fn redo(s: &mut App) {
     // What's being typed is kept, never dropped: changed, it's a new edit, which leaves nothing
     // to redo; untouched, it closes and the redo goes ahead.
     markup::close_note(s);
-    if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) || !can_redo(s) {
+    if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) || !elements::commit(s) || !can_redo(s) {
         return;
     }
     s.edit.ol.renaming = None;
@@ -1235,7 +1243,7 @@ enum Unsaved {
 /// Whether an inline edit or a signature in progress must hold off an automatic restart.
 #[cfg(any(test, feature = "updates"))]
 pub(crate) fn has_uncommitted(s: &App) -> bool {
-    sign::dialog_open(s) || forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || markup::has_uncommitted(s)
+    sign::dialog_open(s) || forms::has_uncommitted(s) || text_edit::has_uncommitted(s) || text_box::has_uncommitted(s) || elements::has_uncommitted(s) || markup::has_uncommitted(s)
 }
 
 /// Whether tab `tab_id` holds uncommitted inline typing (form field, text edit, text box, or note).
@@ -1244,14 +1252,15 @@ pub(crate) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
     forms::has_uncommitted_in(s, tab_id)
         || text_edit::has_uncommitted_in(s, tab_id)
         || text_box::has_uncommitted_in(s, tab_id)
+        || elements::has_uncommitted_in(s, tab_id)
         || markup::has_uncommitted_in(s, tab_id)
 }
 
-/// What's being typed into a form field, a text edit, a text box or a note, taken into the
+/// What's being typed into a form field, a text edit, a table's cell, a text box or a note, taken into the
 /// document before a save or close. Returns false if any active editor refused to commit (e.g. an
 /// overflowing paragraph, a form script refusal, or unrepresentable text-box characters).
 pub(crate) fn commit_typing(s: &mut App) -> bool {
-    let ok = forms::commit(s) & text_edit::commit(s) & text_box::commit(s);
+    let ok = forms::commit(s) & text_edit::commit(s) & text_box::commit(s) & elements::commit(s);
     markup::close_note(s);
     ok
 }
@@ -1640,6 +1649,11 @@ pub fn ask_before_closing(s: &mut App, i: usize) -> bool {
         return true;
     }
     let Some(tab) = s.tabs.get(i) else { return false };
+    // Typing in it that couldn't be kept: shown, rather than lost with it.
+    if elements::held_in(s, Some(tab.id)).is_some() {
+        s.activate(i);
+        return true;
+    }
     let closing = Closing::Tab(tab.id);
     let dirty = tab.edit.dirty();
     if defer_for_signing(s, closing) {
@@ -1654,12 +1668,19 @@ pub fn ask_before_closing(s: &mut App, i: usize) -> bool {
     dirty
 }
 
+/// A tab behind has typing that couldn't be kept: it's shown, with why. True when one has.
+fn show_held(s: &mut App) -> bool {
+    let Some(i) = elements::held_in(s, None) else { return false };
+    s.activate(i);
+    true
+}
+
 /// The window's close button: commit active typing, then ask when any tab has unsaved changes.
 pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
     if s.edit.closing.is_none() {
         s.edit.discarding.clear();
     }
-    if !commit_typing(s) || defer_for_signing(s, Closing::Window) {
+    if !commit_typing(s) || show_held(s) || defer_for_signing(s, Closing::Window) {
         return rune::CloseResponse::Defer;
     }
     match next_unsaved(s) {
@@ -1681,7 +1702,7 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
     if s.edit.closing.is_none() {
         s.edit.discarding.clear();
     }
-    if !commit_typing(s) {
+    if !commit_typing(s) || show_held(s) {
         crate::updater::view::quit_cancelled(s);
         return rune::QuitResponse::Defer;
     }

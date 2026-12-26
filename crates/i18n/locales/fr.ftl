@@ -648,6 +648,33 @@ text-fit = Ajuster ({ $size } pt)
 text-fit-none = Même un dixième plus petit, ça ne tient pas
 text-overlap = Laisser chevaucher
 text-close-up = Refermer l’espace
+# Modification de page : nom de l’outil et nom long, indications, actions de tableau et erreurs.
+# $alt est le nom d’une touche, $why la raison de l’éditeur.
+edit-page = Modifier
+edit-page-long = Modifier le texte, les images et les tableaux
+edit-hint = Cliquez pour sélectionner · Double-cliquez pour saisir · { $alt } pour une seule ligne
+edit-hint-mac = Cliquez pour sélectionner · Double-cliquez pour saisir · ⌥ pour une seule ligne
+edit-scan-hint = Cette page est un scan : ses mots font partie de l’image
+edit-image = Modifier l’image
+edit-table = Modifier le tableau
+edit-select-image = Sélectionner l’image
+table-add-row-above = Ajouter une ligne au-dessus
+table-add-row-below = Ajouter une ligne en dessous
+table-delete-row = Supprimer la ligne
+table-add-column-left = Ajouter une colonne à gauche
+table-add-column-right = Ajouter une colonne à droite
+table-delete-column = Supprimer la colonne
+table-delete = Supprimer le tableau
+table-clear-cell = Effacer la cellule
+table-next-cell = Cellule suivante
+table-previous-cell = Cellule précédente
+edit-couldnt-move-text = Impossible de déplacer le texte : { $why }
+edit-couldnt-move-image = Impossible de déplacer l’image : { $why }
+edit-couldnt-resize-image = Impossible de redimensionner l’image : { $why }
+edit-couldnt-delete = Impossible de supprimer : { $why }
+edit-couldnt-change-table = Impossible de modifier le tableau : { $why }
+edit-fonts-missing = Impossible de charger les polices de ces caractères
+
 signed-notice = Signatures numériques détectées, non vérifiées. Modifier le contenu des pages les invalide.
 signed-save-about = Enregistrer ces modifications invalidera les signatures numériques. Enregistrez une copie pour conserver l’original signé.
 signed-copy-name = { $name } (copie).pdf

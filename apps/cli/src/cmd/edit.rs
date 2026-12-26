@@ -1459,22 +1459,118 @@ fn replace_said(answer: &serde_json::Value) -> (String, Vec<String>) {
     (said, warnings)
 }
 
+fn block_lines(core: &reader_core::Document, page: usize, n: usize, allow_line_only: bool) -> Result<Vec<[f64; 4]>, Fail> {
+    let cancel = reader_core::CancelToken::new();
+    let pass = reader_export::Pass::sample(core, &cancel).map_err(Fail::from)?;
+    let found = reader_export::text_blocks(core, page, &pass, &cancel).map_err(Fail::from)?;
+    let b = n.checked_sub(1).and_then(|i| found.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} blocks; there's no block {n}", page + 1, found.len())))?;
+    if !allow_line_only
+        && let Some(why) = b.line_only()
+    {
+        return Err(Fail::usage(why));
+    }
+    Ok(b.lines.iter().map(|l| [l.rect.x0 as f64, l.rect.y0 as f64, l.rect.x1 as f64, l.rect.y1 as f64]).collect())
+}
+
+fn fallback_warnings(s: &reader_ops::edit::text::Setting) -> Vec<String> {
+    s.fallbacks
+        .iter()
+        .map(|f| format!("{} set in {} (the run's font lacks {})", f.chars.iter().collect::<String>(), f.font, if f.chars.len() == 1 { "it" } else { "them" }))
+        .collect()
+}
+
+fn round_rect(r: [f64; 4]) -> [f64; 4] {
+    r.map(|v| (v * 100.0).round() / 100.0)
+}
+
+fn parse_width(s: &str) -> Result<[f64; 2], Fail> {
+    let mut parts = s.split(',');
+    let x0 = parts.next().and_then(|v| v.trim().parse::<f64>().ok());
+    let x1 = parts.next().and_then(|v| v.trim().parse::<f64>().ok());
+    match (x0, x1, parts.next()) {
+        (Some(x0), Some(x1), None) if x0.is_finite() && x1.is_finite() && x1 > x0 => Ok([x0, x1]),
+        _ => Err(Fail::usage("--width takes X0,X1 in page points, with X1 greater than X0")),
+    }
+}
+
+fn parse_pair_1based(s: &str, what: &str) -> Result<(usize, usize), Fail> {
+    let mut parts = s.split(',');
+    let a = parts.next().and_then(|v| v.trim().parse::<usize>().ok());
+    let b = parts.next().and_then(|v| v.trim().parse::<usize>().ok());
+    match (a, b, parts.next()) {
+        (Some(a), Some(b), None) if a > 0 && b > 0 => Ok((a, b)),
+        _ => Err(Fail::usage(format!("{what} takes two 1-based numbers, comma-separated (for example 2,3)"))),
+    }
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("target").required(true).args(["run", "block"])))]
+pub struct MoveTextArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The run of text: its place among the page's runs, 1-based, as runs lists them.
+    #[arg(short, long)]
+    pub run: Option<usize>,
+    /// The block of text: its place among the page's blocks, 1-based, as blocks lists them.
+    #[arg(short, long)]
+    pub block: Option<usize>,
+    /// Horizontal offset in points, positive right.
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    pub dx: f64,
+    /// Vertical offset in points, positive down.
+    #[arg(long, allow_negative_numbers = true, default_value_t = 0.0)]
+    pub dy: f64,
+}
+
+pub fn move_text(a: &MoveTextArgs, g: &Global) -> Result<(), Fail> {
+    use reader_ops::edit::text::TextTarget;
+    let delta = [a.dx, a.dy];
+    if delta == [0.0; 2] || !delta.iter().all(|v| v.is_finite()) {
+        return Err(Fail::usage("provide a nonzero, finite offset with --dx or --dy"));
+    }
+    edit_each("move-text", &a.files, g, |input, doc| {
+        let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
+        let target = match (a.run, a.block) {
+            (Some(n), None) if n > 0 => TextTarget::Run(n - 1),
+            (None, Some(n)) => TextTarget::Block(block_lines(input.doc()?, page, n, true)?),
+            _ => return Err(Fail::usage("specify a 1-based run or block number")),
+        };
+        let res = doc.apply(Op::MoveText { page, target, delta }).map_err(Fail::from)?;
+        let reader_ops::edit::OpResult::Placed { rect, .. } = res else {
+            return Err(Fail::usage("not a text move"));
+        };
+        let details = serde_json::json!({
+            "page": a.page,
+            "run": a.run,
+            "block": a.block,
+            "dx": a.dx,
+            "dy": a.dy,
+            "rect": round_rect(rect),
+        });
+        Ok((SaveOptions::default(), details, Vec::new()))
+    })
+}
+
 #[derive(Args, Debug)]
 #[command(group(ArgGroup::new("target").required(true).args(["run", "block", "match_text"])))]
+#[command(group(ArgGroup::new("action").required(true).args(["text", "delete", "width"])))]
 pub struct EditTextArgs {
     #[command(flatten)]
     pub files: EditFiles,
     /// The page (1-based).
     #[arg(short, long)]
     pub page: usize,
-    /// The run of text: its place among the page's runs, 1-based, as `runs` lists them.
+    /// The run of text: its place among the page's runs, 1-based, as runs lists them.
     #[arg(short, long, conflicts_with_all = ["block", "match_text"])]
     pub run: Option<usize>,
     /// Or a block of text, set anew as a paragraph: its place among the page's blocks, 1-based, as
-    /// `blocks` lists them.
+    /// blocks lists them.
     #[arg(short, long, conflicts_with_all = ["run", "match_text"])]
     pub block: Option<usize>,
-    /// Or the run by its exact text on the page (all of it, as `runs` shows it). When several runs
+    /// Or the run by its exact text on the page (all of it, as runs shows it). When several runs
     /// say it, pick one with --occurrence or take them all with --all.
     #[arg(long = "match", value_name = "TEXT", allow_hyphen_values = true)]
     pub match_text: Option<String>,
@@ -1486,7 +1582,13 @@ pub struct EditTextArgs {
     pub all: bool,
     /// What it says after.
     #[arg(long, allow_hyphen_values = true)]
-    pub text: String,
+    pub text: Option<String>,
+    /// Remove the run or block instead of setting it.
+    #[arg(long)]
+    pub delete: bool,
+    /// Reflow the block to this width in page points: X0,X1 from the page's left edge.
+    #[arg(long, value_name = "X0,X1", requires = "block")]
+    pub width: Option<String>,
     /// Set the run in this standard font or system family instead of its own (a new face for a
     /// line whose font can't set the text).
     #[arg(long, conflicts_with = "block")]
@@ -1512,57 +1614,109 @@ pub struct EditTextArgs {
 }
 
 pub fn edit_text(a: &EditTextArgs, g: &Global) -> Result<(), Fail> {
+    use reader_ops::edit::text::TextTarget;
+    enum Action<'a> {
+        Set(&'a str),
+        Delete,
+        Width(&'a str),
+    }
     edit_each("edit-text", &a.files, g, |input, doc| {
         let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
-        let fallbacks = |s: &reader_ops::edit::text::Setting| -> Vec<String> { s.fallbacks.iter().map(|f| format!("{} set in {} (the run's font lacks {})", f.chars.iter().collect::<String>(), f.font, if f.chars.len() == 1 { "it" } else { "them" })).collect() };
+        let action = match (a.text.as_deref(), a.delete, a.width.as_deref()) {
+            (Some(t), false, None) => Action::Set(t),
+            (None, true, None) => Action::Delete,
+            (None, false, Some(w)) => Action::Width(w),
+            _ => return Err(Fail::usage("give one of --text, --delete or --width")),
+        };
         if let Some(n) = a.block {
-            let core = input.doc()?;
-            let cancel = reader_core::CancelToken::new();
-            let pass = reader_export::Pass::sample(core, &cancel).map_err(Fail::from)?;
-            let found = reader_export::text_blocks(core, page, &pass, &cancel).map_err(Fail::from)?;
-            let b = n.checked_sub(1).and_then(|i| found.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} blocks; there's no block {n}", a.page, found.len())))?;
-            if let Some(why) = b.line_only() {
-                return Err(Fail::usage(why));
-            }
-            let lines: Vec<[f64; 4]> = b.lines.iter().map(|l| [l.rect.x0 as f64, l.rect.y0 as f64, l.rect.x1 as f64, l.rect.y1 as f64]).collect();
-            let from = reader_ops::edit::text::block_text(doc, page, &lines).map_err(Fail::from)?;
-            use reader_ops::edit::text::{Editing, Grow, Search};
-            let grow = if a.overlap {
-                Grow::Overlap
-            } else if a.fit {
-                match Editing::block(doc, page, &lines, 1.0).and_then(|mut e| e.fit(&a.text, Search::Full)).map_err(Fail::from)? {
-                    Some((f, _)) if f < 1.0 => Grow::Fit(f),
-                    Some(_) => Grow::Push,
-                    None => return Err(Fail::usage("It doesn't fit, even a tenth smaller.")),
+            match action {
+                Action::Delete => {
+                    let lines = block_lines(input.doc()?, page, n, true)?;
+                    let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::DeleteText { page, target: TextTarget::Block(lines) }).map_err(Fail::from)? else {
+                        return Err(Fail::usage("not a text edit"));
+                    };
+                    let details = serde_json::json!({"page": a.page, "block": n, "deleted": true, "fallbacks": s.fallbacks});
+                    return Ok((SaveOptions::default(), details, fallback_warnings(&s)));
                 }
-            } else {
-                Grow::Push
-            };
-            let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::EditBlock { page, lines, text: a.text.clone(), grow }).map_err(Fail::from)? else {
-                return Err(Fail::usage("not a text edit"));
-            };
-            let closed = match (&s.close_up, a.close_up) {
-                (Some(c), true) => doc.apply(Op::CloseUp { page, lines: c.lines.clone(), by: c.by, leading: c.leading }).map(|_| c.by).map_err(Fail::from).map(Some)?,
-                _ => None,
-            };
-            let details = serde_json::json!({"page": a.page, "block": n, "from": from, "to": a.text, "fallbacks": s.fallbacks, "close_up": s.close_up.as_ref().map(|c| c.by), "closed_up": closed, "grow": grow});
-            return Ok((SaveOptions::default(), details, fallbacks(&s)));
+                Action::Width(w) => {
+                    let lines = block_lines(input.doc()?, page, n, false)?;
+                    let x = parse_width(w)?;
+                    let text = reader_ops::edit::text::block_text(doc, page, &lines).map_err(Fail::from)?;
+                    use reader_ops::edit::text::{Editing, Grow, Search};
+                    let grow = if a.overlap {
+                        Grow::Overlap
+                    } else if a.fit {
+                        let mut e = Editing::block(doc, page, &lines, 1.0).map_err(Fail::from)?;
+                        e.set_width(x).map_err(Fail::from)?;
+                        match e.fit(&text, Search::Full).map_err(Fail::from)? {
+                            Some((f, _)) if f < 1.0 => Grow::Fit(f),
+                            Some(_) => Grow::Push,
+                            None => return Err(Fail::usage("It doesn't fit, even a tenth smaller.")),
+                        }
+                    } else {
+                        Grow::Push
+                    };
+                    let res = doc.apply(Op::ReflowText { page, lines: lines.clone(), x, grow }).map_err(Fail::from)?;
+                    let reader_ops::edit::OpResult::Placed { rect, lines: now, setting: s } = res else {
+                        return Err(Fail::usage("not a text edit"));
+                    };
+                    let closed = match (&s.close_up, a.close_up) {
+                        (Some(c), true) => doc.apply(Op::CloseUp { page, lines: c.lines.clone(), by: c.by, leading: c.leading }).map(|_| c.by).map_err(Fail::from).map(Some)?,
+                        _ => None,
+                    };
+                    let details = serde_json::json!({
+                        "page": a.page,
+                        "block": n,
+                        "width": x,
+                        "rect": round_rect(rect),
+                        "lines": now.iter().map(|l| round_rect(*l)).collect::<Vec<_>>(),
+                        "fallbacks": s.fallbacks,
+                        "close_up": s.close_up.as_ref().map(|c| c.by),
+                        "closed_up": closed,
+                        "grow": grow,
+                    });
+                    return Ok((SaveOptions::default(), details, fallback_warnings(&s)));
+                }
+                Action::Set(t) => {
+                    let lines = block_lines(input.doc()?, page, n, false)?;
+                    let from = reader_ops::edit::text::block_text(doc, page, &lines).map_err(Fail::from)?;
+                    use reader_ops::edit::text::{Editing, Grow, Search};
+                    let grow = if a.overlap {
+                        Grow::Overlap
+                    } else if a.fit {
+                        match Editing::block(doc, page, &lines, 1.0).and_then(|mut e| e.fit(t, Search::Full)).map_err(Fail::from)? {
+                            Some((f, _)) if f < 1.0 => Grow::Fit(f),
+                            Some(_) => Grow::Push,
+                            None => return Err(Fail::usage("It doesn't fit, even a tenth smaller.")),
+                        }
+                    } else {
+                        Grow::Push
+                    };
+                    let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::EditBlock { page, lines, text: t.to_string(), grow }).map_err(Fail::from)? else {
+                        return Err(Fail::usage("not a text edit"));
+                    };
+                    let closed = match (&s.close_up, a.close_up) {
+                        (Some(c), true) => doc.apply(Op::CloseUp { page, lines: c.lines.clone(), by: c.by, leading: c.leading }).map(|_| c.by).map_err(Fail::from).map(Some)?,
+                        _ => None,
+                    };
+                    let details = serde_json::json!({"page": a.page, "block": n, "from": from, "to": t, "fallbacks": s.fallbacks, "close_up": s.close_up.as_ref().map(|c| c.by), "closed_up": closed, "grow": grow});
+                    return Ok((SaveOptions::default(), details, fallback_warnings(&s)));
+                }
+            }
+        }
+        if a.width.is_some() {
+            return Err(Fail::usage("--width needs --block"));
         }
         let runs = reader_ops::edit::text::runs(doc, page).map_err(Fail::from)?;
-        let font = match (&a.font, &a.font_file) {
-            (None, None) => None,
-            _ => Some(crate::cmd::draw::font_from(&a.font, &a.font_file, a.font_index)?),
-        };
         // The runs to set: --run's, or the ones --match names (its --occurrence'th, every one with
-        // --all, else the only one), by their place in the page's runs (0-based, as Op::EditText
-        // takes it).
+        // --all, else the only one), by their place in the page's runs (0-based, as the ops take it).
         let (targets, from) = if let Some(t) = a.match_text.as_deref() {
             if t.is_empty() {
-                return Err(Fail::usage("--match can't be empty: give a run's exact text, as `runs` shows it"));
+                return Err(Fail::usage("--match can't be empty: give a run's exact text, as runs shows it"));
             }
             let found: Vec<usize> = runs.iter().filter(|r| r.text == t).map(|r| r.index).collect();
             if found.is_empty() {
-                return Err(Fail::usage(format!("no text run on page {} matches {t:?}; `runs` lists the page's text", a.page)));
+                return Err(Fail::usage(format!("no text run on page {} matches {t:?}; runs lists the page's text", a.page)));
             }
             let picked = match (a.occurrence, a.all) {
                 (Some(0), _) => return Err(Fail::usage("--occurrence is 1-based: 1 is the first match")),
@@ -1580,29 +1734,203 @@ pub fn edit_text(a: &EditTextArgs, g: &Global) -> Result<(), Fail> {
             (picked, t.to_string())
         } else {
             let n = a.run.unwrap_or(0);
-            let run = n.checked_sub(1).and_then(|i| runs.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} runs; there's no run {n} (1-based, as `runs` lists them)", a.page, runs.len())))?;
+            let run = n.checked_sub(1).and_then(|i| runs.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} runs; there's no run {n} (1-based, as runs lists them)", a.page, runs.len())))?;
             (vec![run.index], run.text.clone())
         };
         // From the last run up: an edit adds operators for the text it sets, which would move every
-        // run after it; the runs before it keep their place, so the ones still to edit are its own.
+        // run after it; deleting down from the last likewise keeps the remaining indexes stable.
         let mut order = targets.clone();
         order.sort_unstable_by(|a, b| b.cmp(a));
+        let delete = a.delete;
+        let (text, font) = match action {
+            Action::Delete => (String::new(), None),
+            Action::Set(t) => {
+                let font = match (&a.font, &a.font_file) {
+                    (None, None) => None,
+                    _ => Some(crate::cmd::draw::font_from(&a.font, &a.font_file, a.font_index)?),
+                };
+                (t.to_string(), font)
+            }
+            Action::Width(_) => return Err(Fail::usage("--width needs --block")),
+        };
         let mut settings = Vec::new();
         for &index in &order {
-            let reader_ops::edit::OpResult::Text(s) = doc.apply(Op::EditText { page, index, text: a.text.clone(), font: font.clone() }).map_err(Fail::from)? else {
+            let res = if delete {
+                doc.apply(Op::DeleteText { page, target: TextTarget::Run(index) }).map_err(Fail::from)?
+            } else {
+                doc.apply(Op::EditText { page, index, text: text.clone(), font: font.clone() }).map_err(Fail::from)?
+            };
+            let reader_ops::edit::OpResult::Text(s) = res else {
                 return Err(Fail::usage("not a text edit"));
             };
             settings.push(s);
         }
-        // One run keeps the report it had; --all names every run it set.
+        // One run keeps the report it had; --all names every run it set or deleted.
         let details = if a.all {
             let runs: Vec<usize> = order.iter().rev().map(|i| i + 1).collect();
             let all_fallbacks: Vec<_> = settings.iter().flat_map(|s| s.fallbacks.iter().cloned()).collect();
-            serde_json::json!({"page": a.page, "runs": runs, "edited": runs.len(), "from": from, "to": a.text, "fallbacks": all_fallbacks})
+            if delete {
+                serde_json::json!({"page": a.page, "runs": runs, "deleted": runs.len(), "from": from, "fallbacks": all_fallbacks})
+            } else {
+                serde_json::json!({"page": a.page, "runs": runs, "edited": runs.len(), "from": from, "to": text, "fallbacks": all_fallbacks})
+            }
+        } else if delete {
+            serde_json::json!({"page": a.page, "run": order[0] + 1, "deleted": true, "from": from, "fallbacks": settings[0].fallbacks})
         } else {
-            serde_json::json!({"page": a.page, "run": order[0] + 1, "from": from, "to": a.text, "fallbacks": settings[0].fallbacks})
+            serde_json::json!({"page": a.page, "run": order[0] + 1, "from": from, "to": text, "fallbacks": settings[0].fallbacks})
         };
-        let warnings: Vec<String> = settings.iter().flat_map(fallbacks).collect();
+        let warnings: Vec<String> = settings.iter().flat_map(fallback_warnings).collect();
         Ok((SaveOptions::default(), details, warnings))
+    })
+}
+
+enum TableAction {
+    Cell { row: usize, col: usize, text: String },
+    AddRow(usize),
+    DeleteRow(usize),
+    AddCol(usize),
+    DeleteCol(usize),
+    Delete,
+}
+
+fn table_geom_in(g: &reader_export::TableGeom) -> reader_ops::edit::table::TableGeomIn {
+    use reader_ops::edit::table::{TableGeomIn, TableKind, TableSpan};
+    TableGeomIn {
+        rect: g.rect,
+        xs: g.xs.clone(),
+        ys: g.ys.clone(),
+        spans: g.spans.iter().map(|s| TableSpan { row: s.row, col: s.col, rows: s.rows, cols: s.cols }).collect(),
+        kind: match g.method {
+            reader_export::TableMethod::Lattice => TableKind::Lattice,
+            reader_export::TableMethod::Hybrid => TableKind::Hybrid,
+            reader_export::TableMethod::Stream => TableKind::Stream,
+        },
+    }
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("action").required(true).args(["cell", "add_row", "delete_row", "add_col", "delete_col", "delete"])))]
+pub struct EditTableArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The table on the page, 1-based among the tables found there.
+    #[arg(short, long, default_value_t = 1)]
+    pub table: usize,
+    /// Set a cell's text: 1-based ROW,COL (requires --text; an empty string clears it).
+    #[arg(long, value_name = "ROW,COL", requires = "text")]
+    pub cell: Option<String>,
+    /// The cell's new text with --cell.
+    #[arg(long, requires = "cell", allow_hyphen_values = true)]
+    pub text: Option<String>,
+    /// Add a row at this 1-based position (rows + 1 appends below the last row).
+    #[arg(long, value_name = "AT")]
+    pub add_row: Option<usize>,
+    /// Delete this 1-based row.
+    #[arg(long, value_name = "ROW")]
+    pub delete_row: Option<usize>,
+    /// Add a column at this 1-based position (cols + 1 appends after the last column).
+    #[arg(long, value_name = "AT")]
+    pub add_col: Option<usize>,
+    /// Delete this 1-based column.
+    #[arg(long, value_name = "COL")]
+    pub delete_col: Option<usize>,
+    /// Delete the whole table.
+    #[arg(long)]
+    pub delete: bool,
+}
+
+pub fn edit_table(a: &EditTableArgs, g: &Global) -> Result<(), Fail> {
+    use reader_ops::edit::table::TableChange;
+    let action = if let Some(c) = &a.cell {
+        let (row, col) = parse_pair_1based(c, "--cell")?;
+        let text = a.text.clone().ok_or_else(|| Fail::usage("--cell needs --text TEXT (use --text \"\" to clear the cell)"))?;
+        TableAction::Cell { row, col, text }
+    } else if let Some(at) = a.add_row {
+        TableAction::AddRow(at)
+    } else if let Some(row) = a.delete_row {
+        TableAction::DeleteRow(row)
+    } else if let Some(at) = a.add_col {
+        TableAction::AddCol(at)
+    } else if let Some(col) = a.delete_col {
+        TableAction::DeleteCol(col)
+    } else if a.delete {
+        TableAction::Delete
+    } else {
+        return Err(Fail::usage("give one of --cell, --add-row, --delete-row, --add-col, --delete-col or --delete"));
+    };
+    edit_each("edit-table", &a.files, g, |input, doc| {
+        let page = a.page.checked_sub(1).filter(|p| *p < doc.page_count()).ok_or_else(|| Fail::usage(format!("page {} is not in the document ({} pages)", a.page, doc.page_count())))?;
+        let core = input.doc()?;
+        let cancel = reader_core::CancelToken::new();
+        let found = reader_export::page_tables(core, page, &cancel).map_err(Fail::from)?;
+        let geom = a.table.checked_sub(1).and_then(|i| found.get(i)).ok_or_else(|| Fail::usage(format!("page {} has {} tables; tables are numbered 1-based, so there's no table {}", a.page, found.len(), a.table)))?;
+        let geom = table_geom_in(geom);
+        let rows = geom.ys.len().saturating_sub(1);
+        let cols = geom.xs.len().saturating_sub(1);
+        match &action {
+            TableAction::Cell { row, col, .. } => {
+                if *row == 0 || *col == 0 || *row > rows || *col > cols {
+                    return Err(Fail::usage(format!("page {} table {} has {} rows and {} columns; cells are given 1-based as ROW,COL", a.page, a.table, rows, cols)));
+                }
+            }
+            TableAction::AddRow(at) => {
+                if *at == 0 || *at > rows + 1 {
+                    return Err(Fail::usage(format!("--add-row takes 1 to {} on page {} table {}: 1 inserts above row 1, {} appends below the last row", rows + 1, a.page, a.table, rows + 1)));
+                }
+            }
+            TableAction::DeleteRow(row) => {
+                if *row == 0 || *row > rows {
+                    return Err(Fail::usage(format!("--delete-row takes 1 to {} on page {} table {}", rows, a.page, a.table)));
+                }
+            }
+            TableAction::AddCol(at) => {
+                if *at == 0 || *at > cols + 1 {
+                    return Err(Fail::usage(format!("--add-col takes 1 to {} on page {} table {}: 1 inserts before column 1, {} appends after the last column", cols + 1, a.page, a.table, cols + 1)));
+                }
+            }
+            TableAction::DeleteCol(col) => {
+                if *col == 0 || *col > cols {
+                    return Err(Fail::usage(format!("--delete-col takes 1 to {} on page {} table {}", cols, a.page, a.table)));
+                }
+            }
+            TableAction::Delete => {}
+        }
+        let op = match &action {
+            TableAction::Cell { row, col, text } => Op::EditCell { page, table: geom, row: row - 1, col: col - 1, text: text.clone() },
+            TableAction::AddRow(at) => Op::EditTable { page, table: geom, change: TableChange::AddRow { at: at - 1 } },
+            TableAction::DeleteRow(row) => Op::EditTable { page, table: geom, change: TableChange::DeleteRow { row: row - 1 } },
+            TableAction::AddCol(at) => Op::EditTable { page, table: geom, change: TableChange::AddColumn { at: at - 1 } },
+            TableAction::DeleteCol(col) => Op::EditTable { page, table: geom, change: TableChange::DeleteColumn { col: col - 1 } },
+            TableAction::Delete => Op::EditTable { page, table: geom, change: TableChange::DeleteTable },
+        };
+        let res = doc.apply(op).map_err(Fail::from)?;
+        let reader_ops::edit::OpResult::Table { table, setting } = res else {
+            return Err(Fail::usage("not a table edit"));
+        };
+        let (name, extra): (&str, Vec<(&str, serde_json::Value)>) = match &action {
+            TableAction::Cell { row, col, text } => ("edit-cell", vec![("row", (*row).into()), ("col", (*col).into()), ("text", text.clone().into())]),
+            TableAction::AddRow(at) => ("add-row", vec![("at", (*at).into())]),
+            TableAction::DeleteRow(row) => ("delete-row", vec![("row", (*row).into())]),
+            TableAction::AddCol(at) => ("add-column", vec![("at", (*at).into())]),
+            TableAction::DeleteCol(col) => ("delete-column", vec![("col", (*col).into())]),
+            TableAction::Delete => ("delete-table", vec![]),
+        };
+        let mut details = serde_json::Map::new();
+        details.insert("page".into(), a.page.into());
+        details.insert("table".into(), a.table.into());
+        details.insert("action".into(), name.into());
+        for (k, v) in extra {
+            details.insert(k.into(), v);
+        }
+        if let Some(t) = &table {
+            details.insert("rows".into(), t.rows.into());
+            details.insert("cols".into(), t.cols.into());
+        }
+        details.insert("fallbacks".into(), serde_json::to_value(&setting.fallbacks).unwrap_or(serde_json::Value::Null));
+        let details = serde_json::Value::Object(details);
+        Ok((SaveOptions::default(), details, fallback_warnings(&setting)))
     })
 }
