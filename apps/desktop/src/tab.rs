@@ -80,6 +80,8 @@ pub struct Tab {
     /// A remote link's destination for the document opening in this tab, applied once it has
     /// (App::on_opened): the page the other file's link names.
     pub pending_remote_dest: Option<reader_core::gotor::RemoteDest>,
+    /// The tool asked for before this PDF was opened, to run once it's on screen (task.rs).
+    pub task: Option<&'static crate::task::Task>,
     /// Files outside this document's folder that the reader let a /GoToR link open: this tab's
     /// session only, never kept.
     pub approved_gotor: HashSet<std::path::PathBuf>,
@@ -119,6 +121,7 @@ impl Tab {
             reading: Default::default(),
             scene3d: Default::default(),
             pending_remote_dest: None,
+            task: None,
             approved_gotor: HashSet::new(),
             synctex: Default::default(),
         }

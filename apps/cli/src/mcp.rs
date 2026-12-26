@@ -37,6 +37,10 @@ pub struct McpArgs {
     /// network on a prompt's say-so).
     #[arg(long)]
     pub allow_any_scanner: bool,
+    /// Let the print tool send jobs to a printer and expose `printers`. Off by default because
+    /// printing uses real paper; without it `print` only writes a print-ready PDF file.
+    #[arg(long)]
+    pub allow_printing: bool,
     /// List one identity from a PKCS#12 file outside the explicit --root directories.
     /// Signing requires --allow-signing as well.
     #[arg(long, value_name = "PATH", group = "sign_source", requires = "roots")]
@@ -64,6 +68,9 @@ const SKIP: &[&str] = &["batch", "mcp", "help", "optimize", "sign", "certs", "up
 /// A call can select a document and an intact revision, never trust anchors, credentials
 /// or a network service. Use the same allowlist when advertising and dispatching.
 const REVISION_ARGS: &[&str] = &["file", "signed_version", "output"];
+/// The arguments that send a job to a printer (rather than writing a print-ready PDF file): only
+/// exposed, and only accepted, with `--allow-printing`.
+const PRINTER_ARGS: &[&str] = &["printer", "default_printer", "copies", "duplex", "tray", "monochrome", "color"];
 /// Commands the document tools (`reader_mcp::pdf`) do as operations, with the app's: served
 /// as those tools here, not as commands of their own (one name for each, in the tools the app has).
 const AS_DOCUMENT_TOOLS: &[&str] = &[
@@ -154,7 +161,7 @@ pub(crate) fn input_schema(c: &clap::Command, skip: &[&str]) -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
-fn tool_list(signing: Option<&Signing>) -> Vec<Tool> {
+fn tool_list(signing: Option<&Signing>, allow_printing: bool) -> Vec<Tool> {
     let mut root = Cli::command();
     root.build();
     let mut tools: Vec<Tool> = root
@@ -162,8 +169,24 @@ fn tool_list(signing: Option<&Signing>) -> Vec<Tool> {
         // `scan` is its subcommands and session steps (below): a scan outlasts a tool call.
         // A document tool of the same name (annotations, forms) takes the command's place: a call
         // by that name runs it (`call`), so the command listed as well would be unreachable.
-        .filter(|c| !SKIP.contains(&c.get_name()) && c.get_name() != "scan" && c.get_name() != "synctex" && !AS_DOCUMENT_TOOLS.contains(&c.get_name()) && !pdf::TOOLS.contains(&c.get_name()))
+        .filter(|c| !SKIP.contains(&c.get_name()) && c.get_name() != "scan" && c.get_name() != "synctex" && !AS_DOCUMENT_TOOLS.contains(&c.get_name()) && !pdf::TOOLS.contains(&c.get_name()) && (allow_printing || c.get_name() != "printers"))
         .map(|c| {
+            if c.get_name() == "print" && !allow_printing {
+                let mut input = input_schema(c, PRINTER_ARGS);
+                if let Some(required) = input["required"].as_array_mut() {
+                    if !required.iter().any(|v| v == "output") {
+                        required.push(json!("output"));
+                    }
+                } else {
+                    input["required"] = json!(["output"]);
+                }
+                input["additionalProperties"] = json!(false);
+                let desc = format!(
+                    "Write a print-ready PDF file: chosen pages, annotations by their Print flag, form values drawn, laid out on paper or as images. Writes a new PDF to output (never in place, never stdout).\nReturns reader.write/1 JSON (`{} schema print` has its JSON Schema). Pages are 1-based.",
+                    crate::out::BIN
+                );
+                return Tool::new(c.get_name(), desc, input, true, false);
+            }
             if matches!(c.get_name(), "signatures" | "verify") {
                 let mut input = input_schema(c, &[]);
                 if let Some(props) = input["properties"].as_object_mut() {
@@ -215,8 +238,8 @@ fn tool_list(signing: Option<&Signing>) -> Vec<Tool> {
 /// own list names its commands' flags (`files`, export's `--images MODE`, export as Markdown or
 /// text only), and an agent called the export tool with those, then took Word and Excel for
 /// beyond it.
-fn tool_index(signing: Option<&Signing>) -> Value {
-    let tools: Vec<Value> = tool_list(signing)
+fn tool_index(signing: Option<&Signing>, allow_printing: bool) -> Value {
+    let tools: Vec<Value> = tool_list(signing, allow_printing)
         .into_iter()
         .map(|t| {
             let args: Map<String, Value> = t.input_schema["properties"].as_object().map(|p| p.iter().map(|(k, v)| (k.clone(), v.get("enum").cloned().unwrap_or_else(|| v["type"].clone()))).collect()).unwrap_or_default();
@@ -295,7 +318,13 @@ fn error_result(f: Fail) -> Reply {
     Reply::text(f.json().to_string()).failed()
 }
 
-fn call(name: &str, args: &serde_json::Map<String, Value>, signing: Option<&Signing>) -> Reply {
+fn call(name: &str, args: &serde_json::Map<String, Value>, signing: Option<&Signing>, allow_printing: bool) -> Reply {
+    if !allow_printing && name == "printers" {
+        return error_result(Fail::usage("printing is disabled; start mcp with --allow-printing"));
+    }
+    if !allow_printing && name == "print" && args.keys().any(|k| PRINTER_ARGS.contains(&k.as_str())) {
+        return error_result(Fail::usage("printing to a printer is disabled; start mcp with --allow-printing"));
+    }
     if let Some(r) = crate::cmd::scan::mcp_call(name, args) {
         return r;
     }
@@ -303,7 +332,7 @@ fn call(name: &str, args: &serde_json::Map<String, Value>, signing: Option<&Sign
         return r;
     }
     if name == "commands" {
-        return Reply::json(tool_index(signing));
+        return Reply::json(tool_index(signing, allow_printing));
     }
     if matches!(name, "certs" | "sign") {
         return match signing {
@@ -594,6 +623,7 @@ struct Commands {
     /// No --root and not --allow-any-path: a client's roots replace the directory it runs in.
     take_client_roots: bool,
     signing: Option<Signing>,
+    allow_printing: bool,
 }
 
 impl Backend for Commands {
@@ -606,7 +636,7 @@ impl Backend for Commands {
     }
 
     fn tools(&self) -> Vec<Tool> {
-        tool_list(self.signing.as_ref())
+        tool_list(self.signing.as_ref(), self.allow_printing)
     }
 
     // Calls run on reader-mcp's workers, several at once. One that changes a file in place reads
@@ -617,10 +647,10 @@ impl Backend for Commands {
         static FILES: RwLock<()> = RwLock::new(());
         if c.arguments.get("in_place").and_then(Value::as_bool) == Some(true) {
             let _alone = FILES.write().unwrap_or_else(|e| e.into_inner());
-            call(&c.name, &c.arguments, self.signing.as_ref())
+            call(&c.name, &c.arguments, self.signing.as_ref(), self.allow_printing)
         } else {
             let _shared = FILES.read().unwrap_or_else(|e| e.into_inner());
-            call(&c.name, &c.arguments, self.signing.as_ref())
+            call(&c.name, &c.arguments, self.signing.as_ref(), self.allow_printing)
         }
     }
 
@@ -663,7 +693,7 @@ pub fn run(a: &McpArgs, _g: &Global) -> Result<(), Fail> {
         (false, true) => crate::confine::set(Some(&here)),
         (false, false) => crate::confine::set(Some(&a.roots)),
     }
-    let commands = Commands { take_client_roots: a.roots.is_empty() && !a.allow_any_path, signing };
+    let commands = Commands { take_client_roots: a.roots.is_empty() && !a.allow_any_path, signing, allow_printing: a.allow_printing };
     // T11-001: enforce the shared 16 MiB result cap at the server boundary too. Argv commands are
     // capped during stdout capture, whereas document tools (pdf::TOOLS) return JSON Values directly
     // and would otherwise bypass MAX_RESULT.

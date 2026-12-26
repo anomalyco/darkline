@@ -170,6 +170,10 @@ fn windows_resources(name: &str, maker: &str) {
     let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let icon = dir.join("assets/icon/icon.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
+    // Resource 2: fallback PDF document icon for Explorer's ProgID DefaultIcon ("<exe>",-2),
+    // matching reader_win_shell::registry::PDF_DOC_ICON_RESOURCE_ID.
+    let doc_icon = dir.join("assets/icon/pdf-doc.ico");
+    println!("cargo:rerun-if-changed={}", doc_icon.display());
     // The segment heap and per-monitor DPI (app.manifest).
     let manifest = dir.join("app.manifest");
     println!("cargo:rerun-if-changed={}", manifest.display());
@@ -185,6 +189,7 @@ fn windows_resources(name: &str, maker: &str) {
     let script = format!(
         r#"#include <winver.h>
 1 ICON "{icon}"
+2 ICON "{doc_icon}"
 1 24 "{manifest}"
 1 VERSIONINFO
 FILEVERSION {numeric}
@@ -210,6 +215,7 @@ BEGIN
 END
 "#,
         icon = icon.display().to_string().replace('\\', "/"),
+        doc_icon = doc_icon.display().to_string().replace('\\', "/"),
         manifest = manifest.display().to_string().replace('\\', "/"),
     );
     let resource = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("app.rc");

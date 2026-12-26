@@ -3,7 +3,7 @@
 //! Markdown or XLSX, while wide prose between two separate tables does not merge them.
 
 use reader_core::{CancelToken, Document};
-use reader_export::{Block, Format, Options, Pass, Tables, export, flow, plain};
+use reader_export::{Block, CellSpan, Format, Options, Pass, TableMethod, Tables, export, flow, page_tables, plain};
 #[cfg(feature = "xlsx")]
 use reader_export::Sheets;
 
@@ -816,4 +816,82 @@ fn inline_percentage_edge_cases_preserve_order_headings_and_dividers() {
     c += "1 w 407.6 600 m 407.6 660 l S\n";
     let md = run_md("pct-divider-stroke", &c);
     assert!(!md.contains("Company B 4%"), "stroke touching weight.x0 failed to block pairing:\n{md}");
+}
+
+#[test]
+fn page_tables_reports_lattice_and_stream_grid_geometry() {
+    let cancel = CancelToken::new();
+
+    // 4-row, 2-column ruled table: the top row merges both columns (no inner vertical rule), and
+    // the last ruled row is empty; both are part of the editing grid.
+    let mut c = String::new();
+    c += "0.8 w\n";
+    for y in [560.0, 600.0, 640.0, 680.0, 720.0] {
+        c += &format!("50 {y} m 350 {y} l S\n");
+    }
+    c += "50 560 m 50 720 l S\n350 560 m 350 720 l S\n200 560 m 200 680 l S\n";
+    text_at_size(&mut c, 10.0, 60.0, 694.0, "Summary");
+    text_at_size(&mut c, 10.0, 60.0, 654.0, "Alpha");
+    text_at_size(&mut c, 10.0, 210.0, 654.0, "10");
+    text_at_size(&mut c, 10.0, 60.0, 614.0, "Beta");
+    text_at_size(&mut c, 10.0, 210.0, 614.0, "20");
+
+    let (doc, path) = open_temp("geom-lattice", &page_pdf(&c));
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "expected one lattice table: {geoms:?}");
+    let g = &geoms[0];
+    assert_eq!(g.method, TableMethod::Lattice);
+    assert_eq!(g.xs.len(), 3, "2 columns expected: {:?}", g.xs);
+    assert_eq!(g.ys.len(), 5, "4 rows expected (including the blank ruled row): {:?}", g.ys);
+    assert!(g.xs.windows(2).all(|w| w[0] < w[1]), "xs not strictly increasing: {:?}", g.xs);
+    assert!(g.ys.windows(2).all(|w| w[0] < w[1]), "ys not strictly increasing: {:?}", g.ys);
+    assert_eq!(g.rect, [g.xs[0], g.ys[0], g.xs[2], g.ys[4]]);
+    for (got, want) in g.xs.iter().zip([50.0, 200.0, 350.0]) {
+        assert!((got - want).abs() < 1.0, "xs {got} != {want}");
+    }
+    for (got, want) in g.ys.iter().zip([72.0, 112.0, 152.0, 192.0, 232.0]) {
+        assert!((got - want).abs() < 1.0, "ys {got} != {want}");
+    }
+    assert_eq!(g.spans, vec![CellSpan { row: 0, col: 0, rows: 1, cols: 2 }]);
+    let _ = std::fs::remove_file(&path);
+
+    // Borderless 4-row, 3-column table: columns split midway between text anchors and rows at the
+    // gaps between their bands.
+    let mut c = String::new();
+    for (y, item, units, cost) in [
+        (740.0, "Product", "Units", "Cost"),
+        (710.0, "Pencil", "42", "$97"),
+        (680.0, "Pen", "17", "$23"),
+        (650.0, "Eraser", "85", "$51"),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, item);
+        text_at_size(&mut c, 10.0, 240.0, y, units);
+        text_at_size(&mut c, 10.0, 430.0, y, cost);
+    }
+    let (doc, path) = open_temp("geom-stream", &page_pdf(&c));
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "expected one stream table: {geoms:?}");
+    let g = &geoms[0];
+    assert_eq!(g.method, TableMethod::Stream);
+    assert_eq!(g.xs.len(), 4, "3 columns expected: {:?}", g.xs);
+    assert_eq!(g.ys.len(), 5, "4 rows expected: {:?}", g.ys);
+    assert!(g.xs.windows(2).all(|w| w[0] < w[1]), "xs not strictly increasing: {:?}", g.xs);
+    assert!(g.ys.windows(2).all(|w| w[0] < w[1]), "ys not strictly increasing: {:?}", g.ys);
+    assert_eq!(g.rect, [g.xs[0], g.ys[0], g.xs[3], g.ys[4]]);
+    assert!(g.spans.is_empty(), "borderless table should have no spans: {:?}", g.spans);
+    assert!(g.xs[0] <= 40.5, "table starts at leftmost text: {:?}", g.xs);
+    assert!(g.xs[1] > 40.0 && g.xs[1] < 240.0, "col 0/1 split in gutter: {:?}", g.xs);
+    assert!(g.xs[2] > 240.0 && g.xs[2] < 430.0, "col 1/2 split in gutter: {:?}", g.xs);
+    assert!(g.xs[3] > 430.0, "table ends past last text: {:?}", g.xs);
+    // Each row's text band falls inside its reported row interval, and row boundaries split
+    // between adjacent row centers.
+    for (row, baseline) in [740.0, 710.0, 680.0, 650.0].into_iter().enumerate() {
+        let center = 792.0 - baseline - 3.5;
+        assert!(g.ys[row] < center && center < g.ys[row + 1], "row {row} band misses {center}: {:?}", g.ys);
+        if row > 0 {
+            let prev = 792.0 - (baseline + 30.0) - 3.5;
+            assert!(prev < g.ys[row] && g.ys[row] < center, "row {row} split not between rows: {:?}", g.ys);
+        }
+    }
+    let _ = std::fs::remove_file(&path);
 }

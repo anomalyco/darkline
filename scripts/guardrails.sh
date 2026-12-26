@@ -154,6 +154,8 @@ version=$(pkg_version apps/desktop/Cargo.toml)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $version = "$(pkg_version apps/cli/Cargo.toml)" ]] ||
   fail "apps/desktop and apps/cli must have the same X.Y.Z version"
 [ -s "docs/releases/$version.md" ] || fail "missing or empty release notes: docs/releases/$version.md"
+[ "$(sed -n 's/.*<release version="\([^"]*\)".*/\1/p' packaging/*.metainfo.xml | head -1)" = "$version" ] ||
+  fail "metainfo's first release is not $version"
 notes=$(perl -CSD -e '
   my $brand = shift;
   for my $file (glob "docs/releases/*.md") {

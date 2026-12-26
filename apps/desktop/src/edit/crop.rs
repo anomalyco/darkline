@@ -153,6 +153,8 @@ pub fn open(s: &mut App, _tx: &mut Tx) {
     if s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
     }
+    super::tool_palette::cancel_placing(s);
+    super::measure::close(s);
     super::markup::set_tool(s, super::markup::Tool::Select);
     // Cropping is an edit: the editor opens (it changes nothing by itself).
     if super::editor(s).is_none() {

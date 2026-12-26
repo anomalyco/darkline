@@ -101,8 +101,8 @@ fn ready(s: &App, i: usize, tx: &Tx) -> Ready {
         return Ready::Never;
     }
     let e = &s.edit;
-    let typing = super::forms::typing(s) || e.te.open.is_some() || super::text_box::typing(s) || e.mk.note_open;
-    let dragging = super::markup::dragging(s) || super::sign::grabbing(s) || e.drag.is_some();
+    let typing = super::forms::typing(s) || e.te.open.is_some() || super::text_box::typing(s) || super::table_edit::typing(s) || e.mk.note_open;
+    let dragging = super::markup::dragging(s) || super::sign::grabbing(s) || super::elements::grabbing(s) || e.drag.is_some();
     if typing || dragging || e.closing.is_some() || crate::keymap::document_blocked(s, tx) || crate::scan::saving_waits(s, tab.id) {
         return Ready::Later;
     }

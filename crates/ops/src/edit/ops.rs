@@ -56,11 +56,24 @@ pub enum Op {
     SetPages { picks: Vec<Pick>, options: AssembleOptions },
     /// Replace image objects (recompression).
     ReplaceImages(Vec<ReplaceImage>),
+    /// Replace pages with revised pages from another source, mapped onto this document's pages. `id` names the
+    /// copied annotations and `date` stamps them, kept here so undo and redo rebuild the same objects.
+    ReplacePages {
+        source: usize,
+        mappings: Vec<(usize, usize)>,
+        append_unmatched: bool,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        date: String,
+    },
     /// Add a markup annotation to a page; `id` is its unique name and `date` a PDF date
     /// (`annots::stamp`), kept here so undo and redo rebuild the same objects.
     AddMarkup { page: usize, markup: super::annots::Markup, id: String, date: String },
     /// Change a markup annotation.
     EditMarkup { page: usize, annot: Ref, markup: super::annots::Markup, date: String },
+    /// Change an annotation's review status, subject, contents and date.
+    SetAnnotMeta { page: usize, annot: Ref, status: Option<reader_core::measure::AnnotStatus>, subject: Option<String>, contents: Option<String>, date: String },
     /// Remove annotations from pages.
     DeleteAnnots { items: Vec<(usize, Ref)> },
     /// Add a link annotation to a page (see [`super::links`]).
@@ -160,6 +173,36 @@ pub enum Op {
     /// Close up the space an edit left below a block of page `page` (its lines' boxes now, and
     /// their leading as they were): the text below it pulled up `by` (see [`super::text::close_up`]).
     CloseUp { page: usize, lines: Vec<[f64; 4]>, by: f64, leading: f64 },
+    /// Move a run or paragraph of page `page` by `delta` points (page space, positive right and
+    /// down), keeping its own show operators (see [`super::text::move_text`]).
+    MoveText { page: usize, target: super::text::TextTarget, delta: [f64; 2] },
+    /// Remove a run or paragraph of page `page` (see [`super::text::delete_text`]).
+    DeleteText { page: usize, target: super::text::TextTarget },
+    /// Re-set a block of page `page` (its lines' boxes) at width `x`, re-flowing its text (see
+    /// [`super::text::reflow_text`]).
+    ReflowText {
+        page: usize,
+        lines: Vec<[f64; 4]>,
+        x: [f64; 2],
+        #[serde(default)]
+        grow: super::text::Grow,
+    },
+    /// Replace or clear the text of cell `(row, col)` in `table` on page `page` (see
+    /// [`super::table::edit_cell`]).
+    EditCell {
+        page: usize,
+        table: super::table::TableGeomIn,
+        row: usize,
+        col: usize,
+        text: String,
+    },
+    /// Add or delete a row or column of `table` on page `page`, or delete the table (see
+    /// [`super::table::edit_table`]).
+    EditTable {
+        page: usize,
+        table: super::table::TableGeomIn,
+        change: super::table::TableChange,
+    },
     /// Fill form fields (see [`super::forms`]).
     SetFields { values: Vec<(Ref, super::forms::Value)> },
     /// Change form fields as one edit: values, formatted appearances, visibility, flags, colours,
@@ -196,6 +239,14 @@ pub enum Op {
     /// Set (`Some`, seconds) or remove (`None`) how long these pages stay up before an automatic
     /// advance.
     SetPageDuration { pages: Vec<usize>, seconds: Option<f32> },
+    /// Set the drawing scale of pages (points to real units), or clear it; `date` stamps the
+    /// recalculated annotations.
+    SetPageScale {
+        pages: Vec<usize>,
+        scale: Option<reader_core::measure::Scale>,
+        #[serde(default)]
+        date: String,
+    },
     /// Remove form fields and their widgets.
     DeleteFields { names: Vec<String> },
     /// Bake form widgets into the pages' content (all pages when `pages` is None).
@@ -274,6 +325,17 @@ pub enum OpResult {
     Annot(Ref),
     /// How edited text was set.
     Text(super::text::Setting),
+    /// Where moved or re-flowed text is now: its box, its lines' boxes and how it was set.
+    Placed {
+        rect: [f64; 4],
+        lines: Vec<[f64; 4]>,
+        setting: super::text::Setting,
+    },
+    /// The updated table after a cell or structural edit (`None` when the table was deleted).
+    Table {
+        table: Option<super::table::PageTable>,
+        setting: super::text::Setting,
+    },
     /// The objects added (form fields).
     Refs(Vec<Ref>),
     /// How many items an operation changed (fields removed, widgets flattened).
@@ -288,6 +350,7 @@ impl Op {
             Op::Redact { .. } => Some("redaction"),
             Op::SetMetadata { changes, clear, strip_xmp } if *clear || *strip_xmp || changes.iter().any(|(_, v)| v.is_none()) => Some("removing metadata"),
             Op::SetPages { .. } => Some("removing pages"),
+            Op::ReplacePages { .. } => Some("replaced pages"),
             Op::DeleteAnnots { .. } | Op::DeleteLinks { .. } => Some("removing annotations"),
             Op::DeleteFields { .. } => Some("removing form fields"),
             Op::StripScripts => Some("removing document scripts"),
@@ -306,6 +369,8 @@ impl Op {
             Op::SetPageLabels { ranges } if ranges.is_empty() => Some("removing page labels"),
             Op::SetOpenAction { action: super::catalog::OpenAction::Clear } => Some("removing the open action"),
             Op::SetPageTransition { transition: None, .. } | Op::SetPageDuration { seconds: None, .. } => Some("removing page timing"),
+            Op::SetPageScale { .. } => None,
+            Op::SetAnnotMeta { .. } => None,
             Op::Group(ops) => ops.iter().find_map(Op::removes_data),
             _ => None,
         }
@@ -320,7 +385,16 @@ impl Op {
         {
             d.st.removes_data.push(why.to_string());
         }
-        if matches!(self, Op::EditText { .. } | Op::EditBlock { .. }) {
+        if matches!(
+            self,
+            Op::EditText { .. }
+                | Op::EditBlock { .. }
+                | Op::MoveText { .. }
+                | Op::DeleteText { .. }
+                | Op::ReflowText { .. }
+                | Op::EditCell { .. }
+                | Op::EditTable { .. }
+        ) {
             d.st.text_changed = true;
         }
         if matches!(self, Op::ReplacePageImage { .. } | Op::RemovePageImage { .. } | Op::RemoveImage { .. }) {
@@ -334,7 +408,11 @@ impl Op {
             Op::SetMetadata { changes, clear, strip_xmp } => super::pages::set_metadata(d, changes, *clear, *strip_xmp).map(|_| OpResult::None),
             Op::Stamp { items, spec } => super::stamp::stamp(d, items, spec).map(OpResult::Boxes),
             Op::StampImage { pages, image, spec } => super::stamp::stamp_image(d, pages, image, spec).map(OpResult::Boxes),
-            Op::InsertBlank { at, count, size } => super::blank::insert_blank(d, *at, *count, *size).map(|_| OpResult::None),
+            Op::InsertBlank { at, count, size } => {
+                super::blank::insert_blank(d, *at, *count, *size)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
             Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
             Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(|_| OpResult::None),
             Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
@@ -359,10 +437,12 @@ impl Op {
                 super::pages::widgets_to_first(d, &picks);
                 d.st.pages = Some(picks);
                 d.st.assemble = options.clone();
+                d.st.labels_set = false;
                 Ok(OpResult::None)
             }
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
+            Op::SetAnnotMeta { page, annot, status, subject, contents, date } => super::measure::set_annot_meta(d, *page, *annot, *status, subject.clone(), contents.clone(), date).map(|()| OpResult::None),
             Op::DeleteAnnots { items } => super::annots::delete(d, items).map(|_| OpResult::None),
             Op::AddLink { page, spec } => super::links::add(d, *page, spec).map(OpResult::Annot),
             Op::AddSound { spec } => super::media_author::add_sound(d, spec).map(OpResult::Annot),
@@ -385,6 +465,7 @@ impl Op {
             Op::SetTabOrder { pages, order } => super::form_author::set_tab_order(d, pages, *order).map(|_| OpResult::None),
             Op::SetPageTransition { pages, transition } => super::transition::set_transitions(d, pages, transition.as_ref()).map(|_| OpResult::None),
             Op::SetPageDuration { pages, seconds } => super::transition::set_durations(d, pages, *seconds).map(|_| OpResult::None),
+            Op::SetPageScale { pages, scale, date } => super::measure::set_page_scale_at(d, pages, scale.as_ref(), date).map(OpResult::Count),
             Op::DeleteFields { names } => super::form_author::delete_fields(d, names).map(OpResult::Count),
             Op::FlattenForm { pages } => super::form_author::flatten(d, pages.as_deref()).map(OpResult::Count),
             Op::Flatten { forms, annotations, pages } => super::form_author::flatten_doc(d, *forms, *annotations, pages.as_deref()).map(|(f, a)| OpResult::Count(f + a)),
@@ -407,7 +488,11 @@ impl Op {
             Op::RemoveAttachment { name } => super::attachments::remove_attachment(d, name).map(|_| OpResult::None),
             Op::SetDests { dests, replace } => super::catalog::set_dests(d, dests, *replace).map(|_| OpResult::None),
             Op::DeleteDests { names } => super::catalog::delete_dests(d, names).map(|_| OpResult::None),
-            Op::SetPageLabels { ranges } => super::catalog::set_page_labels(d, ranges).map(|_| OpResult::None),
+            Op::SetPageLabels { ranges } => {
+                super::catalog::set_page_labels(d, ranges)?;
+                d.st.labels_set = true;
+                Ok(OpResult::None)
+            }
             Op::SetOpenAction { action } => super::catalog::set_open_action(d, action).map(|_| OpResult::None),
             Op::SetViewerSettings { settings } => super::catalog::set_viewer_settings(d, settings).map(|_| OpResult::None),
             Op::AddImage { page, rect, image, id, opts } => super::picture::add_with(d, *page, *rect, image, id, opts).map(|_| OpResult::None),
@@ -418,8 +503,16 @@ impl Op {
             Op::RemovePageImage { page, index } => super::page_images::change(d, *page, *index, super::page_images::Change::Remove).map(|_| OpResult::None),
             Op::PlacePdfPage { page, bytes, src_page, rect, opts } => super::artwork::place_pdf_page(d, *page, bytes.clone(), *src_page, *rect, opts).map(|_| OpResult::None),
             Op::PlaceSvg { page, bytes, rect, opts } => super::artwork::place_svg(d, *page, bytes, *rect, opts).map(|_| OpResult::None),
-            Op::InsertImages { at, images } => super::images::insert(d, *at, images).map(|_| OpResult::None),
-            Op::InsertScans { at, pages } => super::scan::insert(d, *at, pages).map(|_| OpResult::None),
+            Op::InsertImages { at, images } => {
+                super::images::insert(d, *at, images)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
+            Op::InsertScans { at, pages } => {
+                super::scan::insert(d, *at, pages)?;
+                d.st.labels_set = false;
+                Ok(OpResult::None)
+            }
             Op::AddTextLayer { page, words } => super::scan::add_text_layer(d, *page, words).map(|_| OpResult::None),
             Op::EditText { page, index, text, font } => match font {
                 Some(face) => super::text::edit_in(d, *page, *index, text, face).map(OpResult::Text),
@@ -427,6 +520,15 @@ impl Op {
             },
             Op::EditBlock { page, lines, text, grow } => super::text::edit_block(d, *page, lines, text, *grow).map(OpResult::Text),
             Op::CloseUp { page, lines, by, leading } => super::text::close_up(d, *page, lines, *by, *leading).map(|_| OpResult::None),
+            Op::MoveText { page, target, delta } => super::text::move_text(d, *page, target, *delta)
+                .map(|(rect, lines)| OpResult::Placed { rect, lines, setting: Default::default() }),
+            Op::DeleteText { page, target } => super::text::delete_text(d, *page, target).map(OpResult::Text),
+            Op::ReflowText { page, lines, x, grow } => super::text::reflow_text(d, *page, lines, *x, *grow)
+                .map(|(rect, lines, setting)| OpResult::Placed { rect, lines, setting }),
+            Op::EditCell { page, table, row, col, text } => super::table::edit_cell(d, *page, table, *row, *col, text)
+                .map(|(table, setting)| OpResult::Table { table: Some(table), setting }),
+            Op::EditTable { page, table, change } => super::table::edit_table(d, *page, table, *change)
+                .map(|(table, setting)| OpResult::Table { table, setting }),
             Op::AddSignature { page, rect, sig, id, date } => super::sign::add(d, *page, *rect, sig, id, date).map(OpResult::Annot),
             Op::SetAnnotRect { page, annot, rect, date } => super::sign::set_rect(d, *page, *annot, *rect, date).map(|_| OpResult::None),
             Op::AddStamp { page, center, width, angle, look, author, id, date } => super::stamps::add(d, *page, *center, *width, *angle, look, author, id, date).map(OpResult::Annot),
@@ -445,6 +547,7 @@ impl Op {
                 }
                 Ok(OpResult::None)
             }
+            Op::ReplacePages { source, mappings, append_unmatched, id, date } => super::replace_pages::apply_replace_pages_at(d, *source, mappings, *append_unmatched, id, date).map(OpResult::Count),
             Op::ReplaceImages(list) => {
                 for r in list {
                     let old = d.get_dict(r.image).unwrap_or_default();

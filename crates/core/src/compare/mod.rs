@@ -19,6 +19,7 @@
 //! words are read again only for the pages a hunk touches.
 
 mod data;
+pub mod overlay;
 mod text;
 pub mod visual;
 

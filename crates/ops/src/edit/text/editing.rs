@@ -122,6 +122,15 @@ impl Editing {
         matches!(self.what, What::Run { .. })
     }
 
+    /// Sets the width a paragraph is laid in for its previews: `x` is page x from its left edge to
+    /// its right. A run isn't reflowed.
+    pub fn set_width(&mut self, x: [f64; 2]) -> Result<()> {
+        match &mut self.what {
+            What::Block(p) => p.set_width(x),
+            What::Run { .. } => Err(invalid("A line's width isn't set: reflow applies to paragraphs.")),
+        }
+    }
+
     /// The paragraph drawn as an edit setting `text` at `fit` of its size ([`Grow::Fit`], as
     /// [`fit`](Self::fit) gave) would draw it: what stays drawn while that edit's page is drawn
     /// anew. A run isn't set smaller.

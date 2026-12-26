@@ -1,9 +1,9 @@
 //! Pass 1, a page at a time (pages in parallel): the page read with styles, its lines as
 //! styled spans, its tables and figures, its lines grouped into blocks, and their reading order.
 
-use crate::model::{Link, Span, TableMethod};
+use crate::model::{CellSpan, Link, Span, TableMethod};
 use crate::tables::{self, Found};
-use crate::{ImageWriter, Tables};
+use crate::{ImageWriter, TableGeom, Tables};
 use reader_core::outline::HeadingLines;
 use reader_core::{CancelToken, Document, Error, LinkTarget, PageContent, Point, Quad, Rect, Size, TextPage, TextSource};
 use std::ops::Range;
@@ -185,6 +185,33 @@ fn style_flags(tp: &TextPage, hidden: &[u32]) -> Vec<Flags> {
             // was to hand (often Courier): never code.
             let ocr = hidden.contains(&s.font);
             Flags { bold, italic: s.italic, mono: (flagged || uniform) && !ocr }
+        })
+        .collect()
+}
+
+/// Fonts four fifths or more of whose glyphs are drawn invisibly over an image: an OCR layer
+/// over its scan.
+fn hidden_fonts(content: &PageContent) -> Vec<u32> {
+    let pictures: Vec<Rect> = content.images.iter().map(|q| q.bbox()).collect();
+    let mut drawn: std::collections::HashMap<u32, (usize, usize)> = std::collections::HashMap::new();
+    for g in &content.glyphs {
+        let e = drawn.entry(g.font).or_default();
+        let c = g.quad.bbox().center();
+        e.0 += (g.invisible && pictures.iter().any(|r| r.contains(c))) as usize;
+        e.1 += 1;
+    }
+    drawn.into_iter().filter(|(_, (i, n))| i * 5 >= n * 4).map(|(f, _)| f).collect()
+}
+
+/// Lines in a fixed-pitch font: code, never a borderless table (aligned options).
+fn mono_lines(tp: &TextPage, flags: &[Flags]) -> Vec<bool> {
+    tp.lines
+        .iter()
+        .map(|l| {
+            let cs = &tp.chars[l.chars.clone()];
+            let n = cs.iter().filter(|c| !c.synthetic).count();
+            let m = cs.iter().filter(|c| !c.synthetic && c.style > 0 && flags.get(c.style as usize - 1).is_some_and(|f| f.mono)).count();
+            n > 0 && m * 5 >= n * 4
         })
         .collect()
 }
@@ -824,6 +851,67 @@ impl Turn {
     }
 }
 
+fn increasing_f32(v: &[f32]) -> bool {
+    v.len() >= 2 && v.iter().all(|x| x.is_finite()) && v.windows(2).all(|w| w[0] < w[1])
+}
+
+fn increasing_f64(v: &[f64]) -> bool {
+    v.len() >= 2 && v.iter().all(|x| x.is_finite()) && v.windows(2).all(|w| w[0] < w[1])
+}
+
+/// Detect tables on `page` and return their grid geometry in displayed page space (PDF points,
+/// origin at the displayed top-left, y down). Upside-down text is turned back with its spans
+/// remapped; sideways pages return no axis-aligned tables.
+pub(crate) fn page_tables(doc: &Document, page: usize, cancel: &CancelToken) -> reader_core::Result<Vec<TableGeom>> {
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
+    let (mut tp, mut content) = doc.styled_page(page)?;
+    let turn = Turn::of(&tp);
+    turn.apply(&mut tp, &mut content);
+    if turn.on() && turn.quarters != 2 {
+        return Ok(Vec::new());
+    }
+    let hidden = hidden_fonts(&content);
+    let flags = style_flags(&tp, &hidden);
+    let code = mono_lines(&tp, &flags);
+    let mut scan_ops = 0usize;
+    let found = tables::find(&tp, &content.rules, Tables::Auto, &code, cancel, &mut scan_ops, true)?;
+    let mut out = Vec::new();
+    for f in found {
+        let xs_u = f.xs;
+        let ys_u = f.ys;
+        let method = f.method;
+        if !increasing_f32(&xs_u) || !increasing_f32(&ys_u) {
+            continue;
+        }
+        let (nc, nr) = (xs_u.len() - 1, ys_u.len() - 1);
+        let spans: Vec<CellSpan> = f
+            .spans
+            .into_iter()
+            .filter(|s| s.rows > 0 && s.cols > 0 && s.row.saturating_add(s.rows) <= nr && s.col.saturating_add(s.cols) <= nc)
+            .collect();
+        let (xs, ys, spans) = if turn.quarters == 2 {
+            let (w, h) = (turn.w as f64, turn.h as f64);
+            let xs: Vec<f64> = xs_u.iter().rev().map(|&x| w - x as f64).collect();
+            let ys: Vec<f64> = ys_u.iter().rev().map(|&y| h - y as f64).collect();
+            let spans = spans
+                .into_iter()
+                .map(|s| CellSpan { row: nr - (s.row + s.rows), col: nc - (s.col + s.cols), rows: s.rows, cols: s.cols })
+                .collect();
+            (xs, ys, spans)
+        } else {
+            (xs_u.iter().map(|&x| x as f64).collect(), ys_u.iter().map(|&y| y as f64).collect(), spans)
+        };
+        if !increasing_f64(&xs) || !increasing_f64(&ys) {
+            continue;
+        }
+        let rect = [xs[0], ys[0], xs[xs.len() - 1], ys[ys.len() - 1]];
+        out.push(TableGeom { rect, xs, ys, spans, method });
+    }
+    Ok(out)
+}
+
 /// Read page `page`: `range` limits it to those caret positions (a selection).
 pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how: &Read<'_>, cancel: &CancelToken) -> reader_core::Result<PageDraft> {
     if cancel.is_cancelled() {
@@ -852,17 +940,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
                 .collect()
         })
         .unwrap_or_default();
-    // Fonts four fifths or more of whose glyphs are drawn invisibly over an image: an OCR layer
-    // over its scan.
-    let pictures: Vec<Rect> = content.images.iter().map(|q| q.bbox()).collect();
-    let mut drawn: std::collections::HashMap<u32, (usize, usize)> = std::collections::HashMap::new();
-    for g in &content.glyphs {
-        let e = drawn.entry(g.font).or_default();
-        let c = g.quad.bbox().center();
-        e.0 += (g.invisible && pictures.iter().any(|r| r.contains(c))) as usize;
-        e.1 += 1;
-    }
-    let hidden: Vec<u32> = drawn.into_iter().filter(|(_, (i, n))| i * 5 >= n * 4).map(|(f, _)| f).collect();
+    let hidden = hidden_fonts(&content);
     let flags = style_flags(&tp, &hidden);
     let links: Vec<(Rect, Link)> = doc
         .links(page)
@@ -883,19 +961,9 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
         .collect();
 
     // Tables first: their lines leave the flow.
-    // Lines in a fixed-pitch font are code, never a borderless table (aligned options).
-    let mono_lines: Vec<bool> = tp
-        .lines
-        .iter()
-        .map(|l| {
-            let cs = &tp.chars[l.chars.clone()];
-            let n = cs.iter().filter(|c| !c.synthetic).count();
-            let m = cs.iter().filter(|c| !c.synthetic && c.style > 0 && flags.get(c.style as usize - 1).is_some_and(|f| f.mono)).count();
-            n > 0 && m * 5 >= n * 4
-        })
-        .collect();
+    let mono_lines = mono_lines(&tp, &flags);
     let mut scan_ops = 0usize;
-    let found: Vec<Found> = if how.tables == Tables::None || range.is_some() { Vec::new() } else { tables::find(&tp, &content.rules, how.tables, &mono_lines, cancel, &mut scan_ops)? };
+    let found: Vec<Found> = if how.tables == Tables::None || range.is_some() { Vec::new() } else { tables::find(&tp, &content.rules, how.tables, &mono_lines, cancel, &mut scan_ops, false)? };
     let in_table = |r: &Rect| found.iter().position(|t| t.bbox.contains(r.center()));
 
     // Figures: images an inch or more each way, not the whole page; short lines on them are

@@ -142,6 +142,28 @@ pub struct TableInfo {
     pub method: TableMethod,
 }
 
+/// A detected table's grid in displayed page space (PDF points, origin at the displayed
+/// top-left, y down).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableGeom {
+    /// Bounding box `[x0, y0, x1, y1]` in displayed page space.
+    pub rect: [f64; 4],
+    /// Column edge x-coordinates in displayed page space, strictly increasing (`len == cols + 1`).
+    pub xs: Vec<f64>,
+    /// Row edge y-coordinates in displayed page space, strictly increasing (`len == rows + 1`).
+    pub ys: Vec<f64>,
+    /// Merged cells (row, col, rows, cols — existing `CellSpan`).
+    pub spans: Vec<CellSpan>,
+    /// How the table was detected (`Lattice`, `Hybrid`, or `Stream`).
+    pub method: TableMethod,
+}
+
+/// Detect tables on `page` (0-based) and return their grid geometry in displayed page space.
+/// Does not require `Pass` so callers can run it cheaply one page at a time (including on the web).
+pub fn page_tables(doc: &Document, page: usize, cancel: &CancelToken) -> Result<Vec<TableGeom>> {
+    page::page_tables(doc, page, cancel)
+}
+
 /// Blocks written, by kind.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, schemars::JsonSchema))]

@@ -41,6 +41,109 @@ pub(crate) fn mapped_data(map: memmap2::Mmap, _file: std::fs::File) -> PdfData {
     data
 }
 
+/// A name or string value from a dictionary, decoded as text.
+fn measure_text(d: &hayro_interpret::hayro_syntax::object::Dict<'_>, key: &[u8]) -> Option<String> {
+    use hayro_interpret::hayro_syntax::object::Object;
+    match d.get::<Object<'_>>(key)? {
+        Object::String(s) => Some(strings::decode_text_string(s.as_bytes())),
+        Object::Name(n) => Some(n.as_str().to_string()),
+        _ => None,
+    }
+}
+
+/// The first format dictionary of a measure key: an array's first entry or a direct dictionary.
+fn measure_format<'a>(d: &hayro_interpret::hayro_syntax::object::Dict<'a>, key: &[u8]) -> Option<hayro_interpret::hayro_syntax::object::Dict<'a>> {
+    use hayro_interpret::hayro_syntax::object::{Object, dict_or_stream};
+    let obj = d.get::<Object<'a>>(key)?;
+    match obj {
+        Object::Array(a) => {
+            let first = a.iter::<Object<'a>>().next()?;
+            let (dict, _) = dict_or_stream(&first)?;
+            Some(dict.clone())
+        }
+        other => {
+            let (dict, _) = dict_or_stream(&other)?;
+            Some(dict.clone())
+        }
+    }
+}
+
+fn measure_unit(s: &str) -> Option<crate::measure::Unit> {
+    use crate::measure::Unit;
+    let t = s.trim();
+    if let Some(u) = Unit::parse(t) {
+        return Some(u);
+    }
+    for suffix in ["^2", "^3", "\u{00b2}", "\u{00b3}"] {
+        if let Some(base) = t.strip_suffix(suffix)
+            && let Some(u) = Unit::parse(base)
+        {
+            return Some(u);
+        }
+    }
+    None
+}
+
+/// Read a rectilinear measure dictionary the same way `reader-ops`'s editor does.
+fn parse_measure_dict(d: &hayro_interpret::hayro_syntax::object::Dict<'_>) -> Option<crate::measure::Scale> {
+    use crate::measure::{PRESETS, Scale};
+    use hayro_interpret::hayro_syntax::object::Object;
+    if let Some(sub) = d.get::<Object<'_>>(b"Subtype") {
+        match sub {
+            Object::Null(_) => {}
+            Object::Name(n) if n.as_str() == "RL" => {}
+            _ => return None,
+        }
+    }
+    let ratio = measure_text(d, b"R").filter(|s| !s.is_empty());
+    let parsed = (|| -> Option<Scale> {
+        // Only /X converts from default user space (pt); /D is relative to /X (ISO 32000-1 Table 262).
+        let nf = measure_format(d, b"X")?;
+        let reader_c = measure_text(d, b"ReaderScale")
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0);
+        let field_c = match nf.get::<Object<'_>>(b"C") {
+            Some(Object::Number(n)) => Some(n.as_f64()),
+            Some(Object::Null(_)) | None => None,
+            Some(_) => Some(f64::NAN),
+        };
+        let c = match (reader_c, field_c) {
+            (Some(r), Some(cf)) if cf.is_finite() && cf > 0.0 && (r - cf).abs() <= 1e-5 * cf.abs().max(1.0) => r,
+            (_, Some(cf)) if cf.is_finite() && cf > 0.0 => cf,
+            (Some(r), None) => r,
+            _ => return None,
+        };
+        if !c.is_finite() || c <= 0.0 {
+            return None;
+        }
+        let unit_text = measure_text(d, b"ReaderUnit").or_else(|| measure_text(&nf, b"U"))?;
+        let unit = measure_unit(&unit_text)?;
+        let ratio_label = ratio
+            .clone()
+            .or_else(|| PRESETS.iter().find(|p| p.unit == unit && (p.units_per_pt - c).abs() <= p.units_per_pt.abs() * 1e-6).map(|p| p.label.to_string()))
+            .unwrap_or_else(|| unit.as_str().to_string());
+        let scale = Scale { units_per_pt: c, unit, ratio_label };
+        scale.is_valid().then_some(scale)
+    })();
+    if parsed.is_some() {
+        return parsed;
+    }
+    let r = ratio?;
+    let scale = Scale::parse_ratio(&r)?;
+    scale.is_valid().then_some(scale)
+}
+
+fn viewport_scale(vp: &hayro_interpret::hayro_syntax::object::Dict<'_>) -> Option<crate::measure::Scale> {
+    use hayro_interpret::hayro_syntax::object::Object;
+    let m = match vp.get::<Object<'_>>(b"Measure")? {
+        Object::Null(_) => return None,
+        Object::Dict(d) => d,
+        Object::Stream(s) => s.dict().clone(),
+        _ => return None,
+    };
+    parse_measure_dict(&m)
+}
+
 pub struct HayroBackend {
     pub(crate) id: u64,
     pub(crate) pdf: Arc<Pdf>,
@@ -433,6 +536,21 @@ impl Backend for HayroBackend {
         // Absent means no auto-advance; a present 0 is a 0-second hold, not "absent".
         let duration = raw.get::<f32>(b"Dur").filter(|d| d.is_finite() && *d >= 0.0);
         crate::transition::PagePresentation { transition, duration }
+    }
+
+    fn page_scale(&self, page: usize) -> Option<crate::measure::Scale> {
+        use hayro_interpret::hayro_syntax::object::{Array, Dict};
+        self.check(page).ok()?;
+        let p = self.pdf.pages().get(page)?;
+        let vps = p.raw().get::<Array<'_>>(b"VP")?;
+        for vp in vps.iter::<Dict<'_>>() {
+            if measure_text(&vp, b"Name").is_some_and(|n| n == "Page Scale")
+                && let Some(scale) = viewport_scale(&vp)
+            {
+                return Some(scale);
+            }
+        }
+        vps.iter::<Dict<'_>>().find_map(|vp| viewport_scale(&vp))
     }
 
     fn resolve_named_dest(&self, name: &str) -> Option<(usize, Option<f32>)> {

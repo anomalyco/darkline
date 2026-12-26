@@ -115,17 +115,18 @@ pub fn start() {
                 Err(e) => tracing::warn!("couldn't fetch text recognition's models: {e}"),
             }
             let arrived = r.is_ok();
-            *STATUS.lock().unwrap() = Some(match r {
-                Ok(_) => Status::Ready,
-                Err(e) => Status::Failed(e),
-            });
-            // Here: the recogniser is built again with them, and the pages that found none try again.
+            // Reset the engine and bump the generation before publishing Ready so an in-flight
+            // Unavailable event never observes Ready with the old generation and fails a batch.
             if arrived {
                 if let Some(engine) = ENGINE.get() {
                     *engine.lock().unwrap() = None;
                 }
                 crate::ocr::notify_models_changed();
             }
+            *STATUS.lock().unwrap() = Some(match r {
+                Ok(_) => Status::Ready,
+                Err(e) => Status::Failed(e),
+            });
             tell();
         });
     if let Err(e) = worker {

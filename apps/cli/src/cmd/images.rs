@@ -1,6 +1,7 @@
 use crate::Global;
 use crate::input::{Common, Input};
 use crate::out::{Fail, line, par_map, print_json, schema};
+use crate::write::InputPaths;
 use clap::{Args, ValueEnum};
 use reader_ops::inspect::{ExtractMode, ImageInfo, ImagePlacement, PixelData};
 use schemars::JsonSchema;
@@ -90,10 +91,12 @@ fn file_id(id: &str) -> String {
 }
 
 pub fn run(a: &ImagesArgs, g: &Global) -> Result<(), Fail> {
-    a.common.each(g.json, |input| one(a, g, input))
+    let files = a.common.inputs()?;
+    let inputs = a.extract.as_ref().map(|_| InputPaths::new(&files));
+    crate::input::each_input(&files, a.common.password.get()?, g.json, |input| one(a, g, input, inputs.as_ref()))
 }
 
-fn one(a: &ImagesArgs, g: &Global, input: &Input) -> Result<(), Fail> {
+fn one(a: &ImagesArgs, g: &Global, input: &Input, inputs: Option<&InputPaths>) -> Result<(), Fail> {
     let insp = input.inspector()?;
     let pages = a.common.pages(input)?;
     let big = |i: &ImageInfo| a.min_size == 0 || i.width.max(i.height) >= a.min_size;
@@ -102,7 +105,11 @@ fn one(a: &ImagesArgs, g: &Global, input: &Input) -> Result<(), Fail> {
         return finish(a, g, input, images, None);
     }
     if let Some(dir) = &a.extract {
-        crate::confine::write(dir)?;
+        if let Some(inputs) = inputs {
+            inputs.check_export(dir)?;
+        } else {
+            crate::confine::write(dir)?;
+        }
         std::fs::create_dir_all(dir).map_err(|e| Fail::io(format!("{dir}: {e}")))?;
     }
     let mode = a.extract.as_ref().map(|_| if a.format == ImageFormat::Png { ExtractMode::Decoded } else { ExtractMode::Original });
@@ -125,6 +132,9 @@ fn one(a: &ImagesArgs, g: &Global, input: &Input) -> Result<(), Fail> {
                 }
             };
             let path = std::path::Path::new(dir).join(format!("{prefix}-{}.{ext}", file_id(&id))).to_string_lossy().into_owned();
+            if let Some(inputs) = inputs {
+                inputs.check_export(&path)?;
+            }
             crate::write::write_file(&path, &bytes)?;
             paths.push((id, path));
         }

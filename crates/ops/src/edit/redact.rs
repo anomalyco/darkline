@@ -835,6 +835,16 @@ fn retire(d: &mut EditDoc, mut gone: Retired) {
     }
 }
 
+/// Retire resource entry `name` in category `XObject` whose resource value is `val`: taken out of
+/// every resources dictionary in the document that maps the name to the same object, unless a
+/// page still uses it (as a redaction's pruned resources are, [`retire`]).
+pub(crate) fn retire_xobject(d: &mut EditDoc, name: Vec<u8>, val: Obj) {
+    let mut gone = Retired::new();
+    let val = canonical_res_val(d, &val);
+    gone.insert((b"XObject", name), vec![val]);
+    retire(d, gone);
+}
+
 /// Scan surviving annotations' `/AP` streams on `page` that omit their own `/Resources` (and thus
 /// inherit the page's `/Resources`).
 fn scan_inheriting_appearances(d: &EditDoc, page: Ref, out: &mut std::collections::HashSet<Named>) {
@@ -2972,10 +2982,27 @@ pub fn hidden(d: &EditDoc, terms: &[String]) -> Vec<Hidden> {
         {
             out.push(Hidden { place: "page-xmp".into(), name: format!("XMP on page {}", p + 1), removed: false });
         }
+        if let Some(Obj::Array(arr)) = pd.get(b"VP").map(|v| d.resolve(v)) {
+            for entry in arr {
+                let Some(vp) = d.resolve(&entry).as_dict().cloned() else { continue };
+                let name_hit = value_text(d, &vp, b"Name").is_some_and(|t| holds(&t, &terms));
+                let measure_hit = d
+                    .dget(&vp, b"Measure")
+                    .and_then(|o| o.as_dict().cloned())
+                    .and_then(|m| value_text(d, &m, b"R"))
+                    .is_some_and(|t| holds(&t, &terms));
+                if name_hit || measure_hit {
+                    out.push(Hidden { place: "viewport".into(), name: format!("Viewport on page {}", p + 1), removed: false });
+                    break;
+                }
+            }
+        }
     }
     let (shared_specs, shared_streams) = shared_media(d);
     for (p, _, a) in annot_items(d) {
-        if ANNOT_TEXT.iter().any(|k| annot_text(d, &a, k).is_some_and(|t| holds(&t, &terms))) {
+        let in_measure = d.dget(&a, b"ReaderMeasure").and_then(|o| o.as_dict().cloned()).and_then(|rm| annot_text(d, &rm, b"Label")).is_some_and(|t| holds(&t, &terms))
+            || d.dget(&a, b"Measure").and_then(|o| o.as_dict().cloned()).and_then(|m| value_text(d, &m, b"R")).is_some_and(|t| holds(&t, &terms));
+        if in_measure || ANNOT_TEXT.iter().any(|k| annot_text(d, &a, k).is_some_and(|t| holds(&t, &terms))) {
             let kind = String::from_utf8_lossy(a.name(b"Subtype").unwrap_or(b"Annot")).into_owned();
             out.push(Hidden { place: "annotation".into(), name: format!("{kind} on page {}", p + 1), removed: false });
         }
@@ -3153,6 +3180,14 @@ fn annot_text(d: &EditDoc, a: &Dict, key: &[u8]) -> Option<String> {
     }
 }
 
+fn value_text(d: &EditDoc, a: &Dict, key: &[u8]) -> Option<String> {
+    match a.get(key).map(|v| d.resolve(v)) {
+        Some(Obj::Str(s)) => Some(crate::util::decode_text(&s)),
+        Some(Obj::Name(n)) => Some(String::from_utf8_lossy(&n).into_owned()),
+        _ => None,
+    }
+}
+
 /// The pages' annotations (page, reference, dictionary), each once. Widgets aside: their text is
 /// the form's (`scrub_form`).
 fn annot_items(d: &EditDoc) -> Vec<(usize, Ref, Dict)> {
@@ -3324,12 +3359,85 @@ fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Re
                 changed = true;
             }
         }
-        // A text box's appearance draws its text: readers draw it again from what's left.
-        if changed && a.name(b"Subtype") == Some(b"FreeText") {
+        if let Some(mut rm) = d.dget(&a, b"ReaderMeasure").and_then(|o| o.as_dict().cloned())
+            && let Some(t) = annot_text(d, &rm, b"Label").filter(|t| holds(t, terms))
+        {
+            rm.set("Label", Obj::Str(crate::util::encode_text(&blot(&t, terms))));
+            a.set("ReaderMeasure", Obj::Dict(rm));
+            changed = true;
+        }
+        if let Some(mut m) = d.dget(&a, b"Measure").and_then(|o| o.as_dict().cloned())
+            && let Some(t) = value_text(d, &m, b"R").filter(|t| holds(t, terms))
+        {
+            m.set("R", Obj::Str(crate::util::encode_text(&blot(&t, terms))));
+            a.set("Measure", Obj::Dict(m));
+            changed = true;
+        }
+        // A text box or measurement appearance draws its text/caption: drop it so readers redraw
+        // from what's left instead of keeping the redacted words inside /AP.
+        let dimension = matches!(
+            a.get(b"IT").map(|o| d.resolve(o)),
+            Some(Obj::Name(n)) if matches!(n.as_slice(), b"LineDimension" | b"PolyLineDimension" | b"PolygonDimension" | b"CountDimension")
+        );
+        let capped = matches!(a.get(b"Cap").map(|o| d.resolve(o)), Some(Obj::Bool(true)));
+        if changed && (a.name(b"Subtype") == Some(b"FreeText") || d.dget(&a, b"ReaderMeasure").is_some() || capped || dimension) {
             a.remove(b"AP");
         }
         if changed {
             d.set(r, Obj::Dict(a));
+        }
+    }
+    for p in 0..d.page_count() {
+        let Ok(pr) = d.page(p) else { continue };
+        let Some(mut pd) = d.get_dict(pr) else { continue };
+        let (vp_ref, mut arr) = match pd.get(b"VP") {
+            Some(Obj::Ref(r)) => match d.get(*r) {
+                Some(Obj::Array(a)) => (Some(*r), a),
+                _ => continue,
+            },
+            Some(Obj::Array(a)) => (None, a.clone()),
+            _ => continue,
+        };
+        let mut array_changed = false;
+        for entry in &mut arr {
+            let (entry_ref, mut vp) = match entry {
+                Obj::Ref(r) => match d.get_dict(*r) {
+                    Some(vp) => (Some(*r), vp),
+                    None => continue,
+                },
+                Obj::Dict(vp) => (None, vp.clone()),
+                _ => continue,
+            };
+            let mut vp_changed = false;
+            if let Some(t) = value_text(d, &vp, b"Name").filter(|t| holds(t, terms)) {
+                vp.set("Name", Obj::Str(crate::util::encode_text(&blot(&t, terms))));
+                vp_changed = true;
+            }
+            if let Some(mut m) = d.dget(&vp, b"Measure").and_then(|o| o.as_dict().cloned())
+                && let Some(t) = value_text(d, &m, b"R").filter(|t| holds(t, terms))
+            {
+                m.set("R", Obj::Str(crate::util::encode_text(&blot(&t, terms))));
+                vp.set("Measure", Obj::Dict(m));
+                vp_changed = true;
+            }
+            if vp_changed {
+                match entry_ref {
+                    Some(r) => d.set(r, Obj::Dict(vp)),
+                    None => {
+                        *entry = Obj::Dict(vp);
+                        array_changed = true;
+                    }
+                }
+            }
+        }
+        if array_changed {
+            match vp_ref {
+                Some(r) => d.set(r, Obj::Array(arr)),
+                None => {
+                    pd.set("VP", Obj::Array(arr));
+                    d.set(pr, Obj::Dict(pd));
+                }
+            }
         }
     }
     if found.iter().any(|h| h.place == "pieceinfo") {

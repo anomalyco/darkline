@@ -135,6 +135,17 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     })
 }
 
+/// Split's or Merge's dialog is open.
+pub fn is_open() -> bool {
+    with_state(|st| st.split.open || st.merge.open)
+}
+
+/// The files in Merge's list, for the browser to keep (files/memory.rs).
+#[cfg(not(feature = "fs"))]
+pub fn listed() -> Vec<PathBuf> {
+    with_state(|st| st.merge.items.iter().filter_map(|i| i.path.clone()).collect())
+}
+
 fn next_job() -> u64 {
     NEXT_JOB.with(|c| {
         let v = c.get() + 1;
@@ -350,56 +361,55 @@ pub fn create_from_images(_s: &mut App, tx: &mut Tx) {
         ..Default::default()
     }
     .filter(t::images_filter(), &super::picture::KINDS);
-    crate::files::ask_open(
-        tx,
-        options,
-        |s: &mut App, mut paths: Vec<PathBuf>, _tx: &mut Tx| {
-            if paths.is_empty() {
-                return;
+    crate::files::ask_open(tx, options, |s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| from_images(s, paths));
+}
+
+/// A new PDF of the images chosen or dropped, a page each, by name.
+pub fn from_images(s: &mut App, mut paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    paths.sort_by(|a, b| {
+        natural_cmp(&file_name_of(a), &file_name_of(b)).then_with(|| a.cmp(b))
+    });
+    let mut images = Vec::with_capacity(paths.len());
+    let mut failure = None;
+    for path in &paths {
+        let name = file_name_of(path);
+        match crate::files::read(path) {
+            Ok(bytes) => images.push(ImageInput { name, bytes }),
+            Err(e) => {
+                failure = Some(t::cant_read(name, e));
+                break;
             }
-            paths.sort_by(|a, b| {
-                natural_cmp(&file_name_of(a), &file_name_of(b)).then_with(|| a.cmp(b))
-            });
-            let mut images = Vec::with_capacity(paths.len());
-            let mut failure = None;
-            for path in &paths {
-                let name = file_name_of(path);
-                match crate::files::read(path) {
-                    Ok(bytes) => images.push(ImageInput { name, bytes }),
-                    Err(e) => {
-                        failure = Some(t::cant_read(name, e));
-                        break;
-                    }
-                }
-            }
-            for path in &paths {
-                crate::files::release(path);
-            }
-            if let Some(e) = failure {
-                s.edit.error = Some(e);
-                s.mark_dirty();
-                return;
-            }
-            if images.is_empty() {
-                return;
-            }
-            let count = images.len();
-            let made = edit::images_to_pdf(&images, PageSize::Natural)
+        }
+    }
+    for path in &paths {
+        crate::files::release(path);
+    }
+    if let Some(e) = failure {
+        s.edit.error = Some(e);
+        s.mark_dirty();
+        return;
+    }
+    if images.is_empty() {
+        return;
+    }
+    let count = images.len();
+    let made = edit::images_to_pdf(&images, PageSize::Natural)
+        .map_err(|e| e.to_string())
+        .and_then(|doc| {
+            doc.to_bytes(&SaveOptions::default())
                 .map_err(|e| e.to_string())
-                .and_then(|doc| {
-                    doc.to_bytes(&SaveOptions::default())
-                        .map_err(|e| e.to_string())
-                })
-                .and_then(|bytes| open_untitled(s, "images", bytes));
-            match made {
-                Ok(()) => set_done(s, t::images_to_pdf_done(count as u64), None),
-                Err(e) => {
-                    s.edit.error = Some(t::cant_make_from_images(e));
-                    s.mark_dirty();
-                }
-            }
-        },
-    );
+        })
+        .and_then(|bytes| open_untitled(s, "images", bytes));
+    match made {
+        Ok(()) => set_done(s, t::images_to_pdf_done(count as u64), None),
+        Err(e) => {
+            s.edit.error = Some(t::cant_make_from_images(e));
+            s.mark_dirty();
+        }
+    }
 }
 
 // ---- Split PDF ----
@@ -737,32 +747,31 @@ pub fn open_merge(_s: &mut App, tx: &mut Tx) {
         ..Default::default()
     }
     .filter("PDF", &["pdf"]);
-    crate::files::ask_open(
-        tx,
-        options,
-        |s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| {
-            if paths.is_empty() {
-                return;
-            }
-            let mut items = Vec::new();
-            if let Some(current) = merge_current_item(s) {
-                items.push(current);
-            }
-            for path in &paths {
-                items.push(merge_item_for_path(path));
-            }
-            s.popup = None;
-            with_state(|st| {
-                st.merge.open = true;
-                st.merge.items = items;
-                st.merge.focused = 0;
-                st.merge.error = None;
-                st.merge.running = None;
-                st.failed = None;
-            });
-            s.mark_dirty();
-        },
-    );
+    crate::files::ask_open(tx, options, |s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| merge_files(s, paths));
+}
+
+/// Merge PDFs' dialog on the files chosen or dropped, after the document in view.
+pub fn merge_files(s: &mut App, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let mut items = Vec::new();
+    if let Some(current) = merge_current_item(s) {
+        items.push(current);
+    }
+    for path in &paths {
+        items.push(merge_item_for_path(path));
+    }
+    s.popup = None;
+    with_state(|st| {
+        st.merge.open = true;
+        st.merge.items = items;
+        st.merge.focused = 0;
+        st.merge.error = None;
+        st.merge.running = None;
+        st.failed = None;
+    });
+    s.mark_dirty();
 }
 
 fn append_merge_files(s: &mut App, paths: Vec<PathBuf>) {

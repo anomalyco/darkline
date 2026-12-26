@@ -13,6 +13,13 @@ pub fn dialog_open(_: &App) -> bool {
 }
 pub fn dialog(_: &App, _: &rune_kit::Kit, _: &mut Vec<rune::El>) {}
 pub fn open(_s: &mut App, _tx: &mut Tx) {}
+/// File ▸ Print all tabs… is desktop only: the browser build has no system print dialog or
+/// spooler API, so the whole `printing` feature is off on wasm32 (see docs/plans.md).
+pub fn open_all(_s: &mut App, _tx: &mut Tx) {}
+/// No printable tabs without the desktop printing path (see `open_all`).
+pub fn has_printable_tabs(_s: &App) -> bool {
+    false
+}
 pub fn save_as_pdf(_s: &mut App, _tx: &mut Tx) {}
 pub fn poll(_s: &mut App, _tx: &mut Tx) -> bool {
     false

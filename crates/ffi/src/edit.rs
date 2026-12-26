@@ -454,6 +454,7 @@ impl Session {
         match op {
             Op::AddMarkup { page, markup, .. } => vec![dirty(*page, annots::bounds(markup))],
             Op::EditMarkup { page, annot, markup, .. } => old(*page, *annot).into_iter().chain([dirty(*page, annots::bounds(markup))]).collect(),
+            Op::SetAnnotMeta { page, .. } => vec![whole(*page)],
             Op::DeleteAnnots { items } | Op::DeleteLinks { items } => items.iter().filter_map(|&(p, a)| old(p, a)).collect(),
             Op::AddLink { page, spec } => vec![dirty(*page, spec.rect)],
             Op::AddSound { spec } => if spec.hidden { Vec::new() } else { vec![dirty(spec.page, spec.rect)] },
@@ -518,6 +519,11 @@ impl Session {
             | Op::EditText { page, .. }
             | Op::EditBlock { page, .. }
             | Op::CloseUp { page, .. }
+            | Op::MoveText { page, .. }
+            | Op::DeleteText { page, .. }
+            | Op::ReflowText { page, .. }
+            | Op::EditCell { page, .. }
+            | Op::EditTable { page, .. }
             | Op::AddTextLayer { page, .. }
             | Op::Draw { page, .. }
             | Op::AddText { page, .. } => vec![whole(*page)],
@@ -527,12 +533,13 @@ impl Session {
             | Op::Uncrop { pages: p }
             | Op::Resize { pages: p, .. }
             | Op::SetPageTransition { pages: p, .. }
-            | Op::SetPageDuration { pages: p, .. } => pages(p.clone()),
+            | Op::SetPageDuration { pages: p, .. }
+            | Op::SetPageScale { pages: p, .. } => pages(p.clone()),
             Op::Crop { boxes } => pages(boxes.iter().map(|(p, _)| *p).collect()),
             // Areas alone are their pages'; an image redacted is redrawn wherever it shows, and terms
             // and hidden text are looked for on every page.
             Op::Redact { areas, images, terms, remove_hidden, .. } if images.is_empty() && terms.is_empty() && !remove_hidden => pages(areas.iter().map(|(p, _)| *p).collect()),
-            Op::Redact { .. } | Op::SetPages { .. } | Op::InsertImages { .. } | Op::InsertScans { .. } | Op::ReplaceImages(_) => every(),
+            Op::Redact { .. } | Op::SetPages { .. } | Op::ReplacePages { .. } | Op::InsertImages { .. } | Op::InsertScans { .. } | Op::ReplaceImages(_) => every(),
             // A layer's visibility changes every page that draws it, and an attachment's removal
             // whichever page held its icon.
             Op::AddLayer { .. } | Op::EditLayer { .. } | Op::DeleteLayer { .. } | Op::SetLayerOrder { .. } | Op::RemoveAttachment { .. } => every(),
@@ -834,7 +841,7 @@ fn report_out(r: &reader_ops::edit::SaveReport, texts: bool, report: *mut Reader
 
 /// Whether document `d`'s edits replaced page text.
 fn texts(d: &EditDoc) -> bool {
-    d.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. }))
+    d.history().iter().any(|o| matches!(o, Op::EditText { .. } | Op::EditBlock { .. } | Op::CloseUp { .. } | Op::MoveText { .. } | Op::DeleteText { .. } | Op::ReflowText { .. } | Op::EditCell { .. } | Op::EditTable { .. }))
 }
 
 /// Run a call on a session, and give its state after.

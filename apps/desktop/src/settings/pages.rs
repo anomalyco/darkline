@@ -1,5 +1,5 @@
 //! Settings' pages besides Keyboard shortcuts: General, Appearance (theme colour, tab position,
-//! dark pages), Text recognition (Windows: its models), Troubleshooting (debug logs, the log
+//! dark pages), Text recognition (automatic recognition, and models on Windows and Linux), Troubleshooting (debug logs, the log
 //! file) and About.
 
 use super::{Page, section, setting};
@@ -11,7 +11,7 @@ use rune_theme_opencode::icons as ic;
 
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
 pub(super) const APPEARANCE: Page = Page { id: "appearance", title: t::mobile_appearance, icon: &ic::APPEARANCE, shown: |_| true, view: appearance };
-pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(all(any(windows, target_os = "linux"), feature = "ocr-native")), view: text_recognition };
+pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(any(feature = "ocr-native", target_arch = "wasm32")), view: text_recognition };
 pub(super) const TROUBLESHOOTING: Page = Page { id: "troubleshooting", title: t::troubleshooting, icon: &ic::HELP, shown: |_| true, view: troubleshooting };
 pub(super) const ABOUT: Page = Page { id: "about", title: t::about_back, icon: &ic::INFO, shown: |_| true, view: about };
 
@@ -285,7 +285,16 @@ fn troubleshooting(_: &App, k: &Kit) -> El {
 }
 
 fn text_recognition(_: &App, k: &Kit) -> El {
-    section(k, "text-recognition", None, ocr_models(k).into_iter().collect())
+    let on = crate::ocr::auto_enabled();
+    let switch = Switch::new(on)
+        .label(t::ocr_auto())
+        .hide_label()
+        .on_toggle(move |s: &mut App| crate::ocr::set_auto_enabled(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("auto-ocr-switch");
+    let mut rows = vec![setting(k, "auto-ocr", t::ocr_auto(), Some(t::ocr_auto_about()), Some(switch))];
+    rows.extend(ocr_models(k));
+    section(k, "text-recognition", None, rows)
 }
 
 /// The About card's front, laid out for the page (`about::page`).
@@ -335,6 +344,34 @@ mod tests {
             // Beside them, the launch's and the recent files' switches (#529, #522).
             assert_eq!(rt.find("reopen-documents-switch").is_some(), cfg!(feature = "fs"));
             assert!(rt.find("recent-files-switch").is_some());
+        });
+    }
+
+    /// Settings ▸ Text recognition shows on every `ocr-native` platform (including macOS), mounts
+    /// the automatic text recognition switch, and hides model-download controls on macOS where
+    /// Vision is built in.
+    #[test]
+    fn text_recognition_page_shows_auto_switch_and_platform_models() {
+        let mut app = crate::app::init_headless();
+        assert_eq!((TEXT_RECOGNITION.shown)(&app), cfg!(any(feature = "ocr-native", target_arch = "wasm32")));
+        crate::config::with_test("version = 1\n", || {
+            assert!(crate::ocr::auto_enabled());
+            crate::ocr::set_auto_enabled(&mut app, false);
+            assert!(!crate::ocr::auto_enabled());
+            let saved = crate::config::export();
+            assert!(saved.contains("auto-ocr = false"), "{saved}");
+
+            crate::config::with_test(&saved, || {
+                assert!(!crate::ocr::auto_enabled(), "round-trips through settings.toml");
+                fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+                    text_recognition(s, crate::chrome::kit(false))
+                }
+                let mut rt = rune::Runtime::new(app, view, (900.0, 800.0), rune::Env::new(false, 1.0));
+                rt.frame(0.0);
+                assert!(rt.find("auto-ocr-switch").is_some());
+                let expect_models = cfg!(all(any(windows, target_os = "linux"), feature = "ocr-native"));
+                assert_eq!(rt.find("set-ocr-models").is_some(), expect_models);
+            });
         });
     }
 }

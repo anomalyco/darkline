@@ -122,6 +122,7 @@ impl Reload {
         s.edit.te.manual.remove(&tab_id);
         text_edit::discard_tab(s, tab_id);
         text_box::discard_tab(s, tab_id);
+        super::elements::discard_tab(s, tab_id);
         let tab = &mut s.tabs[i];
         tab.edit.revs = tab.edit.rev() + 1;
         tab.edit.editor = None;

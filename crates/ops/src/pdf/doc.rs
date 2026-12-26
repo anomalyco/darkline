@@ -44,6 +44,8 @@ pub struct State {
     pub removes_data: Vec<String>,
     /// The outline was replaced (`Op::SetOutline`): source 0's is the document's whole outline.
     pub outline_set: bool,
+    /// Page labels were fixed (`Op::ReplacePages`): keep the catalog's existing `/PageLabels` tree.
+    pub labels_set: bool,
     /// Rewrite by default so replaced page text is no longer recoverable.
     pub text_changed: bool,
     /// Likewise for replaced or removed images.
@@ -945,7 +947,7 @@ impl EditDoc {
                     *fills = true;
                     level >= 2 && !changes.is_empty() && changes.iter().all(|change| change.is_fill())
                 }
-                Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::AddStamp { .. } | Op::RepeatStamp { .. }
+                Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::SetAnnotMeta { .. } | Op::AddStamp { .. } | Op::RepeatStamp { .. }
                 | Op::TurnStamp { .. } | Op::StampOpacity { .. } | Op::SetAnnotRect { .. }
                 | Op::AddSignature { .. } => level == 3,
                 Op::Group(ops) => ops.iter().all(|op| permitted(op, level, fills)),

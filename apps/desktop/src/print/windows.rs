@@ -18,30 +18,21 @@
 mod modern;
 
 use super::{Event, Events, Failure, Job, PrintPath};
-use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
+use reader_core::{CancelToken, Document};
 use reader_i18n::t;
-use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Sheet};
+use reader_ops::print::spool::SpoolErrorKind;
+use reader_ops::print::spool::windows::{MAX_DPI, paper_from_dc, spool_document_to_dc};
+use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission};
 use rune::raw_window_handle::RawWindowHandle;
 use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{GetLastError, HGLOBAL, HWND, SetLastError};
-use windows_sys::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DM_COLOR, DM_ORIENTATION, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DMCOLOR_MONOCHROME, DEVMODEW, DeleteDC, GetDeviceCaps, HALFTONE, HDC,
-    HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, RGBQUAD, SRCCOPY, SetBrushOrgEx, SetStretchBltMode,
-    StretchDIBits, VERTRES,
-};
-use windows_sys::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+use windows_sys::Win32::Foundation::{HGLOBAL, HWND};
+use windows_sys::Win32::Graphics::Gdi::{DM_COLOR, DM_ORIENTATION, DMCOLOR_MONOCHROME, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DEVMODEW, DeleteDC, HDC};
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     PD_CURRENTPAGE, PD_NOSELECTION, PD_PAGENUMS, PD_RESULT_PRINT, PD_RETURNDC, PD_SELECTION, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, PRINTPAGERANGE,
     PD_RETURNDEFAULT, PRINTDLGW, PrintDlgW, PrintDlgExW, START_PAGE_GENERAL,
 };
-
-/// The most the printer gets: past it a bitmap only grows the spool (A4 at 600 dpi is 35 Mpx).
-const MAX_DPI: f32 = 600.0;
-/// Pixels rendered and sent at once.
-const BAND_BYTES: usize = 16 << 20;
-const ERROR_CANCELLED: u32 = 1223;
 
 /// The dialog's last printer and its settings (DEVMODE, DEVNAMES), offered again next time.
 static LAST: Mutex<(usize, usize)> = Mutex::new((0, 0));
@@ -77,10 +68,6 @@ struct Target {
     can_choose: bool,
     pages: Vec<usize>,
     grey: bool,
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 fn run(mut job: Job, owner: isize) -> Result<(), String> {
@@ -190,35 +177,18 @@ fn driver_settings(mode: HGLOBAL, seed: Option<bool>) -> (bool, bool) {
     }
 }
 
-/// A printer's paper as a sheet, its printable area within the margins, and its resolution.
-#[allow(unsafe_code)]
-fn paper(dc: HDC) -> (Sheet, f32) {
-    // SAFETY: a printer's device context.
-    let cap = |i: u32| unsafe { GetDeviceCaps(dc, i as _) };
-    let (dpi_x, dpi_y) = (cap(LOGPIXELSX).max(1), cap(LOGPIXELSY).max(1));
-    let (phys_w, phys_h) = (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT));
-    let (off_x, off_y, res_w, res_h) = (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY), cap(HORZRES), cap(VERTRES));
-    let pt = |px: i32, dpi: i32| px as f64 * 72.0 / dpi as f64;
-    let mut sheet = Sheet::new(pt(phys_w, dpi_x), pt(phys_h, dpi_y));
-    sheet.margins = [pt(off_x, dpi_x), pt(off_y, dpi_y), pt(phys_w - off_x - res_w, dpi_x), pt(phys_h - off_y - res_h, dpi_y)];
-    (sheet, dpi_x.max(dpi_y) as f32)
-}
-
 /// Lay the pages out on the printer's paper, write the print-ready PDF and draw its sheets.
 #[allow(unsafe_code)]
 fn draw(job: &Job, target: &Target) -> Result<(), String> {
     let dc = target.dc;
     // SAFETY: a printer's device context.
-    let cap = |i: u32| unsafe { GetDeviceCaps(dc, i as _) };
-    let (dpi_x, dpi_y) = (cap(LOGPIXELSX).max(1), cap(LOGPIXELSY).max(1));
-    let (phys_w, phys_h) = (cap(PHYSICALWIDTH), cap(PHYSICALHEIGHT));
-    let (off_x, off_y) = (cap(PHYSICALOFFSETX), cap(PHYSICALOFFSETY));
-    let sheet = job.layout.sheet(paper(dc).0, target.can_choose);
+    let (base_sheet, printer_dpi) = unsafe { paper_from_dc(dc) };
+    let sheet = job.layout.sheet(base_sheet, target.can_choose);
     let options = PrintOptions { pages: target.pages.clone(), markups: true, sheet: Some(sheet), as_image: None, drawn_by_us: true };
     let low = job.permission == PrintPermission::LowQuality;
-    let dpi = (dpi_x.max(dpi_y) as f32).min(if low { LOW_QUALITY_DPI } else { MAX_DPI });
+    let dpi = printer_dpi.min(if low { LOW_QUALITY_DPI } else { MAX_DPI });
     super::trace(&format!(
-        "print job: {} pages on {:.0}x{:.0} pt at {dpi} dpi (printer {dpi_x}x{dpi_y} dpi, margins {:?}){}",
+        "print job: {} pages on {:.0}x{:.0} pt at {dpi} dpi (printer {printer_dpi} dpi, margins {:?}){}",
         options.pages.len(),
         sheet.width,
         sheet.height,
@@ -226,166 +196,31 @@ fn draw(job: &Job, target: &Target) -> Result<(), String> {
         if target.grey { ", grey" } else { "" }
     ));
     let handoff = super::prepare(&job.doc, &options)?;
-    let sheets = Document::open(handoff.path()).map_err(|e| reader_log::chain(&e));
-    let r = sheets.and_then(|sheets| {
-        let title = wide(&job.title);
-        let doc_info = DOCINFOW {
-            cbSize: size_of::<DOCINFOW>() as i32,
-            lpszDocName: title.as_ptr(),
-            lpszOutput: std::ptr::null(),
-            lpszDatatype: std::ptr::null(),
-            fwType: 0,
-        };
-        // SAFETY: `doc_info`'s strings outlive the call. The last error is cleared first so the
-        // check below reads this call's failure, not a stale one that could pass for a cancel.
-        unsafe { SetLastError(0) };
-        if unsafe { StartDocW(dc, &doc_info) } <= 0 {
-            // Microsoft Print to PDF's "Save as" cancelled is a cancelled job, not a failure.
-            let e = unsafe { GetLastError() };
-            return if e == ERROR_CANCELLED { Ok(()) } else { Err(format!("the printer refused the job ({e})")) };
-        }
+    let r = Document::open(handoff.path()).map_err(|e| reader_log::chain(&e)).and_then(|sheets| {
         let t0 = rune::time::now();
-        let mut spent = [0.0f64; 3];
-        let device = Device { dc, dpi, paper: (phys_w, phys_h), offset: (off_x, off_y), grey: target.grey };
-        let r = (0..sheets.page_count()).try_for_each(|i| sheet_page(&sheets, i, &device, &mut spent));
-        // SAFETY: the document StartDoc began; EndDoc ends it, AbortDoc ends a failed one. EndDoc's
-        // result is the spool's answer: a full disk, an unwritable Print to PDF target or an
-        // offline printer fails there, after every page drew.
-        let ended: Result<(), String> = unsafe {
-            if r.is_ok() {
-                SetLastError(0);
-                if EndDoc(dc) > 0 {
-                    Ok(())
-                } else {
-                    let e = GetLastError();
-                    Err(if e == 0 { "the printer couldn't finish the job".into() } else { format!("the printer couldn't finish the job ({e})") })
-                }
-            } else {
-                AbortDoc(dc);
+        let cancel = CancelToken::new();
+        // SAFETY: a printer's device context, inside StartDoc and EndDoc.
+        let res = unsafe { spool_document_to_dc(dc, &sheets, &job.title, dpi, target.grey, 1, &cancel) };
+        let pages = sheets.page_count();
+        drop(sheets);
+        match res {
+            Ok(res) => {
+                super::trace(&format!(
+                    "print job spooled: {pages} sheets in {:.1} ms (rendering {:.0} ms, to the driver {:.0} ms, the driver's pages {:.0} ms)",
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    res.spent_ms[0],
+                    res.spent_ms[1],
+                    res.spent_ms[2]
+                ));
                 Ok(())
             }
-        };
-        let r = r.and(ended);
-        if r.is_ok() {
-            super::trace(&format!("print job spooled: {} sheets in {:.0} ms (rendering {:.0} ms, to the driver {:.0} ms, the driver's pages {:.0} ms)", sheets.page_count(), t0.elapsed().as_secs_f64() * 1000.0, spent[0], spent[1], spent[2]));
+            // Microsoft Print to PDF's "Save as" cancelled is a cancelled job, not a failure.
+            Err(e) if e.kind == SpoolErrorKind::Cancelled => Ok(()),
+            Err(e) if e.kind == SpoolErrorKind::IncompleteRender => Err(t::page_incomplete().into()),
+            Err(e) => Err(e.message),
         }
-        r
     });
     // The sheets' file is mapped while it's open: closed first, then removed.
     handoff.done();
     r
-}
-
-/// Where sheets are drawn: the printer's device context, our resolution, and the paper in device
-/// pixels (its size, and where the printable area that the context starts at lies on it).
-struct Device {
-    dc: HDC,
-    dpi: f32,
-    paper: (i32, i32),
-    offset: (i32, i32),
-    grey: bool,
-}
-
-/// One sheet: rendered in bands at the device's `dpi`, each stretched over its part of the paper.
-/// `spent`: rendering, handing bands to the driver, and the driver's end of page, in ms.
-#[allow(unsafe_code)]
-fn sheet_page(sheets: &Document, i: usize, device: &Device, spent: &mut [f64; 3]) -> Result<(), String> {
-    let Device { dc, dpi, paper: phys, offset: off, grey } = *device;
-    let scale = dpi / 72.0;
-    let size = sheets.page_size(i).map_err(|e| reader_log::chain(&e))?;
-    let (w, h) = ((size.w * scale).round().max(1.0) as u32, (size.h * scale).round().max(1.0) as u32);
-    let rows = ((BAND_BYTES / (w as usize * 4)).max(1) as u32).min(h);
-    // SAFETY: a printer's device context, inside StartDoc.
-    if unsafe { StartPage(dc) } <= 0 {
-        return Err("the printer refused a page".into());
-    }
-    // Scaled up from our resolution to the printer's: halftone, which smooths instead of
-    // dropping rows (it needs the brush origin set after).
-    unsafe {
-        SetStretchBltMode(dc, HALFTONE);
-        SetBrushOrgEx(dc, 0, 0, std::ptr::null_mut());
-    }
-    let cancel = CancelToken::new();
-    let mut y = 0;
-    while y < h {
-        let bh = rows.min(h - y);
-        let t = rune::time::now();
-        let mut req = RenderRequest::page(i, scale).region(PixelRect::new(0, y, w, bh));
-        req.threads = threads();
-        let bmp = sheets.render_complete(&req, &cancel).map_err(super::print_error)?;
-        let (bits, info) = dib(&bmp.data, bmp.width, bmp.height, grey);
-        spent[0] += t.elapsed().as_secs_f64() * 1000.0;
-        let t = rune::time::now();
-        // The sheet covers the whole paper; the device context starts at the printable area.
-        let dy0 = (y as i64 * phys.1 as i64 / h as i64) as i32;
-        let dy1 = ((y + bh) as i64 * phys.1 as i64 / h as i64) as i32;
-        // SAFETY: `bits` holds `bmp.height` rows as `info` describes.
-        let n = unsafe {
-            StretchDIBits(dc, -off.0, dy0 - off.1, phys.0, dy1 - dy0, 0, 0, bmp.width as i32, bmp.height as i32, bits.as_ptr().cast(), info.as_ptr().cast(), DIB_RGB_COLORS, SRCCOPY)
-        };
-        if n == 0 {
-            return Err("the printer took no pixels".into());
-        }
-        spent[1] += t.elapsed().as_secs_f64() * 1000.0;
-        y += bh;
-    }
-    // The driver does its work here (Microsoft Print to PDF: GDI to XPS to PDF, about 1.4 s a
-    // letter page at 600 dpi on an i5-10210U, against 0.3 s of ours).
-    let t = rune::time::now();
-    // SAFETY: the page StartPage began.
-    let ended = unsafe { EndPage(dc) };
-    spent[2] += t.elapsed().as_secs_f64() * 1000.0;
-    if ended <= 0 {
-        return Err("the printer refused a page".into());
-    }
-    Ok(())
-}
-
-/// Rasteriser threads for a band: one render at a time, so all but one core (the window's).
-fn threads() -> u16 {
-    std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)) as u16
-}
-
-/// RGBA pixels as a top-down device-independent bitmap: 32-bit BGRX, or 8-bit grey with a grey
-/// palette (a quarter of the spool). Returns the bits (rows padded to 4 bytes) and the header.
-fn dib(rgba: &[u8], w: u32, h: u32, grey: bool) -> (Vec<u8>, Vec<u8>) {
-    let header = BITMAPINFOHEADER {
-        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: w as i32,
-        biHeight: -(h as i32),
-        biPlanes: 1,
-        biBitCount: if grey { 8 } else { 32 },
-        biCompression: BI_RGB,
-        biSizeImage: 0,
-        biXPelsPerMeter: 0,
-        biYPelsPerMeter: 0,
-        biClrUsed: if grey { 256 } else { 0 },
-        biClrImportant: 0,
-    };
-    let mut info = Vec::with_capacity(size_of::<BITMAPINFO>() + 256 * 4);
-    // SAFETY: a plain-data header viewed as its bytes.
-    #[allow(unsafe_code)]
-    info.extend_from_slice(unsafe { std::slice::from_raw_parts((&header as *const BITMAPINFOHEADER).cast::<u8>(), size_of::<BITMAPINFOHEADER>()) });
-    if grey {
-        for v in 0..=255u8 {
-            info.extend_from_slice(&[v, v, v, 0]);
-        }
-    } else {
-        info.extend_from_slice(&[0u8; size_of::<RGBQUAD>()]);
-    }
-    let (px, _) = rgba.as_chunks::<4>();
-    let bits = if grey {
-        let stride = (w as usize).div_ceil(4) * 4;
-        let mut out = vec![255u8; stride * h as usize];
-        for (y, row) in px.chunks_exact(w as usize).enumerate() {
-            for (x, p) in row.iter().enumerate() {
-                // Rec. 709 luma, as the grey CPU render does.
-                out[y * stride + x] = ((p[0] as u32 * 54 + p[1] as u32 * 183 + p[2] as u32 * 19) >> 8) as u8;
-            }
-        }
-        out
-    } else {
-        px.iter().flat_map(|p| [p[2], p[1], p[0], 0]).collect()
-    };
-    (bits, info)
 }

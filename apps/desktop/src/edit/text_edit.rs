@@ -1,10 +1,10 @@
-//! Editing text: the Edit text tool (Edit ▸ Mark up, the selection's menu). The page's paragraphs
-//! are outlined, and its other lines; a click on a paragraph opens it for typing where it stands,
-//! set anew a line at a time as it's typed, and a click on a line (⌥-click on a paragraph's) opens
-//! the line. What can only change a line at a time says why. Under what's open, what its font can
-//! do: the font kept, or which characters it lacks and the font that will set them instead (the
-//! engine's font chain), before anything is changed. Return (or a click elsewhere) changes it as
-//! one edit; Esc leaves it as it was.
+//! Typing in a page's own text, for the Edit tool. The page's paragraphs are outlined, and its
+//! other lines; a click picks one and another click (or Return) opens it for typing where it stands
+//! (`elements`): a paragraph is set anew a line at a time as it's typed, and a line (⌥-click takes a
+//! paragraph's) changes alone. What can only change a line at a time says why. Under what's open,
+//! what its font can do: the font kept, or which characters it lacks and the font that will set them
+//! instead (the engine's font chain), before anything is changed. ⌘Return (or a click elsewhere)
+//! changes it as one edit; Esc leaves it as it was.
 //!
 //! What's being typed is drawn as the edit will draw it (`engine::Editing`: the page walked once
 //! when it opens, each keystroke setting only its text, its glyphs' outlines in its own fonts and
@@ -18,7 +18,6 @@
 //! paragraph can be split before a line, or joined with the next.
 
 use reader_i18n::t;
-use super::markup::Tool;
 use crate::app::App;
 use reader_ops::edit::Op;
 use reader_ops::edit::text::{self as engine, Coverage, Grow, Preview, Run};
@@ -124,8 +123,8 @@ pub struct State {
     pub text: TextEdit,
     /// Why what was clicked can't be edited, until the next click.
     pub note: Option<String>,
-    /// The paragraph or line under the pointer, what a click opens: its tab, page and rectangle.
-    hover: Option<(u64, usize, [f64; 4])>,
+    /// The pages with words drawn unseen, of the document shown.
+    unseen: RefCell<HashSet<(u64, usize)>>,
     /// What's open as typed so far, drawn: what it was drawn for (the text, the pixels per
     /// point), and the drawing.
     drawn: RefCell<Option<(DrawnFor, Rc<Drawn>)>>,
@@ -167,12 +166,25 @@ type DrawnFor = (String, u32, u32, u64, reader_core::PageTheme);
 /// The open text as typed: the preview, and its glyphs as pixels (by the renderer's own
 /// rasteriser, as the page's tiles are drawn) over paper at `origin` (view points on the page, at
 /// zoom `zoom`), `size` big.
-struct Drawn {
+pub(super) struct Drawn {
     preview: Preview,
     pixels: rune::Pixels,
     origin: [f32; 2],
     size: [f32; 2],
     zoom: f32,
+}
+
+impl Drawn {
+    /// It over its page at zoom `z` (stretched, if it was drawn for another).
+    pub(super) fn at(&self, key: &'static str, z: f32) -> El {
+        let k = z / self.zoom;
+        el().key(key).absolute(self.origin[0] * k, self.origin[1] * k).size(self.size[0] * k, self.size[1] * k).pixels(&self.pixels)
+    }
+
+    /// Where its last line ends (page space).
+    pub(super) fn foot(&self) -> f64 {
+        self.preview.rect[3]
+    }
 }
 
 /// The open text as typed, drawn as the edit would draw it: worked out again only when the text
@@ -184,6 +196,10 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
     let tab = s.tab()?;
     let ed = tab.edit.editor.as_ref()?;
     let key = (s.edit.te.text.text.clone(), px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32, ds.to_bits(), engine::fonts_generation(&ed.doc), tab.view.page_theme);
+    // A line's is kept by `lacking`, with what it looked up.
+    if o.para().is_some() {
+        o.generation.set(key.3);
+    }
     let mut cache = s.edit.te.drawn.borrow_mut();
     if let Some((was, d)) = cache.as_ref()
         && *was == key
@@ -204,7 +220,7 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
     let t1 = rune::time::now();
     let Some(Ok(p)) = editing.as_mut().map(|(_, e)| e.preview(&key.0, engine::Search::Indexed)) else { return cache.as_ref().filter(|c| c.0.4 == key.4).map(|c| c.1.clone()) };
     let t2 = rune::time::now();
-    let d = Rc::new(paint(o, p, z, ds, key.4));
+    let d = Rc::new(draw(p, o.rect(), o.para().is_some(), z, ds, key.4));
     if s.trace {
         let (p, [w, h]) = (&d.preview, d.size.map(|v| (v * ds) as u32));
         eprintln!("trace: text: preview of {} glyphs drawn in {:.1} ms (worked out {:.1} ms, set {:.1} ms, drawn {:.1} ms, {}x{} px)", p.glyphs.len(), t0.elapsed().as_secs_f32() * 1000.0, (t1 - t0).as_secs_f32() * 1000.0, (t2 - t1).as_secs_f32() * 1000.0, t2.elapsed().as_secs_f32() * 1000.0, w, h);
@@ -213,11 +229,16 @@ fn drawn(s: &App, o: &Open, z: f32) -> Option<Rc<Drawn>> {
     Some(d)
 }
 
-/// Preview `p` of what's open drawn at zoom `z` on a screen of `ds` pixels per point.
-fn paint(o: &Open, p: Preview, z: f32, ds: f32, theme: reader_core::PageTheme) -> Drawn {
+/// Preview `p` of a paragraph that was at `was` drawn at zoom `z` on a screen of `ds` pixels per point.
+pub(super) fn paint(p: Preview, was: [f64; 4], z: f32, ds: f32, theme: reader_core::PageTheme) -> Drawn {
+    draw(p, was, true, z, ds, theme)
+}
+
+/// The same of a `para`graph or a line.
+fn draw(p: Preview, was: [f64; 4], para: bool, z: f32, ds: f32, theme: reader_core::PageTheme) -> Drawn {
     // The area it takes now and took before (and the caret after it), on whole pixels (a
     // paragraph with nothing set anew: its own).
-    let (end, was) = (p.carets.last().copied().unwrap_or(p.rect[2]), o.rect());
+    let end = p.carets.last().copied().unwrap_or(p.rect[2]);
     let now = if p.rect[2] > p.rect[0] { p.rect } else { was };
     let r = [now[0].min(was[0]), now[1].min(was[1]), now[2].max(was[2]).max(end + 1.0), now[3].max(was[3])];
     let snap = |v: f32| (v * ds).floor() / ds;
@@ -231,7 +252,7 @@ fn paint(o: &Open, p: Preview, z: f32, ds: f32, theme: reader_core::PageTheme) -
     let pixels = rune::Pixels::new();
     // A paragraph's lines set anew over paper (its others are the page's own), each word in its
     // colour.
-    let data = if o.para().is_some() {
+    let data = if para {
         let paper = (p.rect[2] > p.rect[0]).then(|| to_px * kurbo::Shape::to_path(&kurbo::Rect::new(p.rect[0] - 1.0, p.rect[1] - 1.0, p.rect[2] + 1.0, p.rect[3] + 1.0), 0.1));
         let colors = p.glyphs.iter().enumerate().map(|(i, _)| p.colors.get(i).copied().unwrap_or(p.color));
         let each: Vec<(kurbo::BezPath, [u8; 4])> = paper.map(|r| (r, theme.paper())).into_iter().chain(p.glyphs.iter().zip(colors).map(|(g, c)| (to_px * g.clone(), rgba(c)))).collect();
@@ -267,7 +288,14 @@ fn runs(s: &App, page: usize) -> Rc<Vec<Run>> {
     }
     cache.retain(|k, _| k.0 == key.0);
     let t0 = rune::time::now();
-    let r: Rc<Vec<Run>> = Rc::new(engine::runs(&ed.doc, page).unwrap_or_default().into_iter().filter(|r| !r.text.trim().is_empty()).collect());
+    let words: Vec<Run> = engine::runs(&ed.doc, page).unwrap_or_default().into_iter().filter(|r| !r.text.trim().is_empty()).collect();
+    // A scan's recognised words, drawn unseen over its picture, aren't text to edit here.
+    let mut unseen = s.edit.te.unseen.borrow_mut();
+    unseen.retain(|k| k.0 == key.0);
+    if words.iter().any(|r| !r.visible) {
+        unseen.insert(key);
+    }
+    let r: Rc<Vec<Run>> = Rc::new(words.into_iter().filter(|r| r.visible).collect());
     if s.trace {
         eprintln!("trace: text: page {} read as {} lines in {:.1} ms", page + 1, r.len(), t0.elapsed().as_secs_f32() * 1000.0);
     }
@@ -287,21 +315,24 @@ fn paras(s: &App, page: usize) -> Option<Arc<Vec<Para>>> {
     }
     cache.retain(|k, _| k.0 == key.0);
     drop(cache);
-    let mut asked = s.edit.te.asked.borrow_mut();
-    asked.retain(|k| k.0 == key.0);
-    if asked.insert(key) {
+    let first = {
+        let mut asked = s.edit.te.asked.borrow_mut();
+        asked.retain(|k| k.0 == key.0);
+        asked.insert(key)
+    };
+    if first {
         let (doc, ed, out, passes, told, id, trace) = (doc.clone(), ed.doc.clone(), s.edit.te.paras.clone(), s.edit.te.passes.clone(), s.edit.te.told.clone(), tab.id, s.trace);
         let manual: Vec<Manual> = s.edit.te.manual.get(&tab.id).into_iter().flatten().filter(|m| m.page() == page).cloned().collect();
-        crate::background::spawn("text-blocks", move || {
-                reader_core::memtag::set(reader_core::memtag::Tag::Edit);
+        super::elements::off(s, "text-blocks", move || {
                 let t0 = rune::time::now();
                 let cancel = reader_core::CancelToken::new();
                 let had = passes.lock().ok().and_then(|p| p.get(&id).cloned());
-                let Some(pass) = had.or_else(|| reader_export::Pass::sample(&doc, &cancel).ok().map(Arc::new)) else { return };
-                if let Ok(mut p) = passes.lock() {
+                let pass = had.or_else(|| reader_export::Pass::sample(&doc, &cancel).ok().map(Arc::new));
+                if let (Some(pass), Ok(mut p)) = (&pass, passes.lock()) {
                     p.insert(id, pass.clone());
                 }
-                let found = blocks(&doc, &ed, page, &pass, &manual);
+                // A document it can't be told of has its lines.
+                let found = pass.map_or_else(Vec::new, |pass| blocks(&doc, &ed, page, &pass, &manual));
                 if trace {
                     eprintln!("trace: text: page {} told as {} blocks in {:.1} ms", page + 1, found.len(), t0.elapsed().as_secs_f32() * 1000.0);
                     for p in &found {
@@ -313,10 +344,28 @@ fn paras(s: &App, page: usize) -> Option<Arc<Vec<Para>>> {
                 }
                 told.fetch_add(1, std::sync::atomic::Ordering::Release);
                 crate::boot::wake();
-            })
-            .expect("spawn text-blocks");
+        });
+        return s.edit.te.paras.lock().ok()?.get(&key).cloned();
     }
     None
+}
+
+/// Page `page`'s blocks told here, if the document's measures are known (they are once a page has
+/// been): right after an edit, for what it leaves picked.
+fn paras_now(s: &App, page: usize) -> Option<Arc<Vec<Para>>> {
+    let tab = s.tab()?;
+    let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
+    let key = (doc.id(), page);
+    if let Some(p) = s.edit.te.paras.lock().ok()?.get(&key) {
+        return Some(p.clone());
+    }
+    let Some(pass) = s.edit.te.passes.lock().ok()?.get(&tab.id).cloned() else { return paras(s, page) };
+    let manual: Vec<Manual> = s.edit.te.manual.get(&tab.id).into_iter().flatten().filter(|m| m.page() == page).cloned().collect();
+    let found = Arc::new(blocks(doc, &ed.doc, page, &pass, &manual));
+    let mut c = s.edit.te.paras.lock().ok()?;
+    c.retain(|k, _| k.0 == key.0);
+    c.insert(key, found.clone());
+    Some(found)
 }
 
 /// Page `page`'s blocks: reading mode's (`doc`'s, its measures `pass`), as `manual`'s splits and
@@ -331,9 +380,7 @@ fn blocks(doc: &reader_core::Document, ed: &reader_ops::pdf::EditDoc, page: usiz
     engine::page_blocks(ed, page, found, &manual).unwrap_or_default()
 }
 
-fn active(s: &App) -> bool {
-    s.edit.mk.tool == Tool::Text
-}
+use super::elements::active;
 
 /// The characters typed that the line's face lacks (set in another font: the first such font's
 /// name), and those no font has (refused). Until the index of the document's fonts is ready, what
@@ -379,42 +426,104 @@ fn lacking(o: &Open, run: &Run, cov: &Coverage, doc: Option<&reader_ops::pdf::Ed
 
 // ---- Acting ----
 
-/// A press on page `page` at `pt` (page space) with the tool: the paragraph under it opens, or
-/// the line (`alt`: the line, in a paragraph too).
-/// Whether a press at `pt` of page `page` lands on text the tool opens (`press`): a paragraph's
-/// block or a line's run.
-pub fn on_text(s: &App, page: usize, pt: [f64; 2]) -> bool {
-    let on = |r: &[f64; 4]| pt[0] >= r[0] - 1.0 && pt[0] <= r[2] + 1.0 && pt[1] >= r[1] - 1.0 && pt[1] <= r[3] + 1.0;
-    paras(s, page).is_some_and(|ps| ps.iter().any(|p| on(&p.rect))) || runs(s, page).iter().any(|r| on(&r.rect))
+/// Text the Edit tool picks: a paragraph or a line, to move, set to another width or delete.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPick {
+    pub target: engine::TextTarget,
+    pub lines: Vec<[f64; 4]>,
+    pub rect: [f64; 4],
+    pub size: f64,
+    /// It's set anew as a paragraph, so its width can be.
+    pub flows: bool,
+    /// Why it can't be moved, where it can't.
+    pub stuck: Option<String>,
 }
 
-/// What a plain click at `pt` on `page` opens (`press`): the paragraph's rectangle, or the
-/// line's, and whether it can change.
-fn target(s: &App, page: usize, pt: [f64; 2]) -> Option<([f64; 4], bool)> {
-    let on = |r: &[f64; 4]| pt[0] >= r[0] - 1.0 && pt[0] <= r[2] + 1.0 && pt[1] >= r[1] - 1.0 && pt[1] <= r[3] + 1.0;
-    if let Some(p) = paras(s, page).and_then(|ps| ps.iter().filter(|p| on(&p.rect)).min_by_key(|p| p.why.is_some()).cloned()).filter(|p| p.why.is_none()) {
-        return Some((p.rect, true));
+impl TextPick {
+    fn para(p: &Para) -> TextPick {
+        TextPick { target: engine::TextTarget::Block(p.lines.clone()), lines: p.lines.clone(), rect: p.rect, size: p.size, flows: p.why.is_none(), stuck: p.move_why.clone() }
     }
-    runs(s, page).iter().rev().find(|r| on(&r.rect)).map(|r| (r.rect, r.blocked.is_none()))
+
+    fn line(r: &Run) -> TextPick {
+        TextPick { target: engine::TextTarget::Run(r.index), lines: vec![r.rect], rect: r.rect, size: r.size, flows: false, stuck: None }
+    }
 }
 
-/// The pointer at view point (x, y) of the pages while the tool is on: the paragraph or line a
-/// click would open is marked (`overlay`). True when that changed.
-pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
-    let h = (|| {
-        if !active(s) || s.edit.te.ask.is_some() {
-            return None;
-        }
-        let tab = s.tab()?;
-        let l = &tab.view.layout;
-        let page = l.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
-        let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
-        let (rect, can) = target(s, page, pt)?;
-        can.then_some((tab.id, page, rect))
-    })();
-    std::mem::replace(&mut s.edit.te.hover, h) != h
+fn within(r: &[f64; 4], pt: [f64; 2]) -> bool {
+    pt[0] >= r[0] - 1.0 && pt[0] <= r[2] + 1.0 && pt[1] >= r[1] - 1.0 && pt[1] <= r[3] + 1.0
 }
 
+/// The text a click at `pt` of `page` picks: the paragraph (where blocks overlap, one that's set
+/// anew as a paragraph), else the line; the line with `alt`. `now` tells the page's paragraphs if
+/// they aren't known (a press right after an edit); else none is picked till they are.
+pub(super) fn pick_at(s: &App, page: usize, pt: [f64; 2], alt: bool, now: bool) -> Option<TextPick> {
+    let told = if now { paras_now(s, page) } else { paras(s, page) };
+    if !now && told.is_none() {
+        return None;
+    }
+    if !alt
+        && let Some(ps) = told
+        && let Some(p) = ps.iter().filter(|p| within(&p.rect, pt)).min_by_key(|p| p.why.is_some())
+    {
+        return Some(TextPick::para(p));
+    }
+    runs(s, page).iter().rev().find(|r| within(&r.rect, pt)).map(TextPick::line)
+}
+
+/// The text of `page` that is where `rect` was: after an edit, which made its paragraphs and lines
+/// others.
+pub(super) fn pick_near(s: &App, page: usize, rect: [f64; 4]) -> Option<TextPick> {
+    let shared = |r: &[f64; 4]| {
+        let side = |i: usize| (r[i + 2].min(rect[i + 2]) - r[i].max(rect[i])).max(0.0);
+        let area = |r: &[f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(1e-6);
+        let both = side(0) * side(1);
+        both / (area(r) + area(&rect) - both)
+    };
+    let best = |v: Vec<TextPick>| v.into_iter().map(|p| (shared(&p.rect), p)).filter(|p| p.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0));
+    let para = paras_now(s, page).and_then(|ps| best(ps.iter().map(TextPick::para).collect()));
+    let line = best(runs(s, page).iter().map(TextPick::line).collect());
+    match (para, line) {
+        (Some(p), Some(l)) => Some(if l.0 > p.0 { l.1 } else { p.1 }),
+        (p, l) => p.or(l).map(|v| v.1),
+    }
+}
+
+/// Whether `page` has words drawn unseen (a scan's recognised text), which aren't its to edit.
+pub(super) fn unseen(s: &App, page: usize) -> bool {
+    runs(s, page);
+    let Some(id) = super::elements::doc_id(s) else { return false };
+    s.edit.te.unseen.borrow().contains(&(id, page))
+}
+
+/// The page and place of what's being typed in, as set now.
+pub(super) fn open_area(s: &App) -> Option<(usize, [f64; 4])> {
+    let o = s.edit.te.open.as_ref().filter(|o| s.tab().is_some_and(|t| t.id == o.tab))?;
+    let now = s.edit.te.drawn.borrow().as_ref().map(|d| d.1.preview.rect).filter(|r| r[2] > r[0]);
+    Some((o.page, now.unwrap_or_else(|| o.rect())))
+}
+
+/// A press anywhere on the pages: what the last edit left to say or to offer goes.
+pub(super) fn pressed(s: &mut App) {
+    s.edit.te.linger = None;
+    s.edit.te.note = None;
+    s.edit.te.offer = None;
+}
+
+/// Offer to close up the space an edit left at `at` of `page`.
+pub(super) fn offer(s: &mut App, page: usize, at: [f64; 2], close: engine::CloseUp) {
+    let Some((tab, doc)) = s.tab().map(|t| t.id).zip(super::elements::doc_id(s)) else { return };
+    s.edit.te.offer = Some(Offer { tab, page, doc, at, close });
+}
+
+/// Text just let to overlap what's below it, marked till it's saved.
+pub(super) fn overlaps(s: &mut App, page: usize, area: [f64; 4]) {
+    let Some(tab) = s.tab() else { return };
+    let made = tab.edit.editor.as_ref().map_or(0, |ed| ed.doc.history().len());
+    let id = tab.id;
+    s.edit.te.overlaps.push((id, page, area, made));
+}
+/// A press on page `page` at `pt` (page space) that types: the paragraph under it opens, or
+/// the line (`alt`: the line, in a paragraph too). What only picks is `elements`'.
 pub fn press(s: &mut App, page: usize, pt: [f64; 2], alt: bool) {
     if s.trace {
         eprintln!("trace: text: press on page {} at {:.1}, {:.1}", page + 1, pt[0], pt[1]);
@@ -423,9 +532,8 @@ pub fn press(s: &mut App, page: usize, pt: [f64; 2], alt: bool) {
     if !commit(s) {
         return;
     }
-    s.edit.te.linger = None;
-    s.edit.te.note = None;
-    s.edit.te.offer = None;
+    pressed(s);
+    s.edit.el.picked = None;
     // (Where blocks overlap, the one that's a paragraph's edit.)
     let on = |p: &&Para| pt[0] >= p.rect[0] - 1.0 && pt[0] <= p.rect[2] + 1.0 && pt[1] >= p.rect[1] - 1.0 && pt[1] <= p.rect[3] + 1.0;
     let hit = paras(s, page).and_then(|ps| ps.iter().filter(on).min_by_key(|p| p.why.is_some()).cloned());
@@ -469,6 +577,7 @@ pub fn press(s: &mut App, page: usize, pt: [f64; 2], alt: bool) {
     // (A line of a block that changes a line at a time says why.)
     let why = hit.and_then(|p| p.why);
     let from = run.text.clone();
+    s.edit.el.focus = Some("text-edit");
     s.edit.te.open = Some(Open { tab: tab_id, page, what: What::Line { run, cov, why }, from, seen: RefCell::default(), generation: Cell::default(), editing: RefCell::default() });
 }
 
@@ -480,7 +589,7 @@ pub(super) fn open_first_para_for_test(s: &mut App, page: usize) -> bool {
         return false;
     }
     let rect = lines.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap();
-    let p = Para { lines, rect, size: 12.0, font: String::new(), why: None };
+    let p = Para { lines, rect, size: 12.0, font: String::new(), why: None, move_why: None };
     open_para(s, page, p, [rect[0], rect[1]]);
     s.edit.te.open.is_some()
 }
@@ -514,6 +623,7 @@ fn open_para(s: &mut App, page: usize, p: Para, pt: [f64; 2]) {
     s.edit.te.text = t;
     s.edit.te.ask = None;
     *s.edit.te.drawn.borrow_mut() = None;
+    s.edit.el.focus = Some("text-edit");
     s.edit.te.open = Some(Open { tab: tab_id, page, what: What::Para(p), from, seen: RefCell::default(), generation: Cell::default(), editing: RefCell::default() });
 }
 
@@ -533,7 +643,7 @@ pub fn poll(s: &App) -> bool {
 /// browser, the fallback fonts asked for if they haven't all come).
 pub fn started(s: &App) {
     #[cfg(target_arch = "wasm32")]
-    super::text_fonts::fetch();
+    super::text_fonts::fetch_now();
     let viewport = s.viewport;
     let Some(tab) = s.tab() else { return };
     let page = tab.view.current_page(viewport);
@@ -680,7 +790,12 @@ pub fn commit(s: &mut App) -> bool {
 fn changed(s: &mut App, op: Op, tab: u64, page: usize, drawn: Option<(DrawnFor, Rc<Drawn>)>) -> bool {
     let para = s.edit.te.open.as_ref().and_then(Open::para).map(|p| (p.rect, p.size));
     let overlap = matches!(op, Op::EditBlock { grow: Grow::Overlap, .. });
-    let Some(r) = super::apply(s, op) else { return false };
+    let Some(r) = super::apply(s, op) else {
+        // Said under what's open (`note`), not in the sidebar too.
+        let at = s.edit.te.open.as_ref().map_or([0.0; 4], Open::rect);
+        super::elements::fail(s, page, at, |why| why);
+        return false;
+    };
     if s.trace {
         eprintln!("trace: text: changed ({:?})", match &r { reader_ops::edit::OpResult::Text(set) => set.close_up.as_ref().map(|c| (c.by, c.lines.len())), _ => None });
     }
@@ -722,7 +837,7 @@ fn grow(s: &mut App, grow: Grow) {
         let px = (z * ds) as f64;
         key.1 = px.to_bits() as u32 ^ (px.to_bits() >> 32) as u32;
         key.2 = ds.to_bits();
-        drawn = Some((key, Rc::new(paint(o, p, z, ds, theme))));
+        drawn = Some((key, Rc::new(paint(p, o.rect(), z, ds, theme))));
     }
     changed(s, Op::EditBlock { page, lines, text: t, grow }, tab, page, drawn);
 }
@@ -809,10 +924,14 @@ pub fn linger(s: &App, i: usize, z: f32, e: El) -> El {
     e.child(el().key("text-edit-linger").absolute(d.origin[0], d.origin[1]).size(d.size[0], d.size[1]).pixels(&d.pixels))
 }
 
+/// Esc in what's open: as it was, and picked.
 pub fn cancel(s: &mut App) {
-    s.edit.te.open = None;
+    let was = s.edit.te.open.take();
     s.edit.te.ask = None;
-    s.edit.error = None;
+    s.edit.el.error = None;
+    if let Some(o) = was.filter(|o| s.tab().is_some_and(|t| t.id == o.tab)) {
+        super::elements::back_to(s, o.page, o.rect());
+    }
 }
 
 /// Clear the overlap marks for the saved tab.
@@ -827,41 +946,39 @@ pub fn saved(s: &mut App, tab: u64) {
 pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     // Paragraphs let to overlap what's below them: marked till saved, whatever the tool.
     let tab = s.tab();
+    let paper = crate::chrome::kit(s.dark_pages());
+    let ink = super::elements::accent(s);
     let made = tab.and_then(|t| t.edit.editor.as_ref()).map_or(0, |ed| ed.doc.history().len());
     for (_, _, r, _) in s.edit.te.overlaps.iter().filter(|o| tab.is_some_and(|t| t.id == o.0) && o.1 == i && made >= o.3) {
         let [x0, y0, x1, y1] = r.map(|v| v as f32 * z);
-        e = e.child(el().absolute(x0 - 2.0, y0 - 2.0).size(x1 - x0 + 4.0, y1 - y0 + 4.0).radius(2.0).fill(Color { a: 0.08, ..k.c.danger.border }).border(1.5, k.c.danger.border));
+        e = e.child(el().absolute(x0 - 2.0, y0 - 2.0).size(x1 - x0 + 4.0, y1 - y0 + 4.0).radius(2.0).fill(Color { a: 0.08, ..paper.c.danger.border }).border(1.5, paper.c.danger.border));
     }
     if !active(s) {
         return e;
     }
     let open = s.edit.te.open.as_ref().filter(|o| o.page == i && s.tab().is_some_and(|t| t.id == o.tab));
-    let outline = Color { a: 0.45, ..k.c.border_focus };
-    let muted = Color { a: 0.35, ..k.c.border_base };
-    let ps = paras(s, i);
-    // What a click opens, under the pointer: outlined in full, on a wash of the accent.
-    let hovered = s.edit.te.hover.filter(|h| h.1 == i && tab.is_some_and(|t| t.id == h.0)).map(|h| h.2);
-    let box_at = |r: [f64; 4], c: Color| {
-        let [x0, y0, x1, y1] = r.map(|v| v as f32 * z);
-        let b = el().absolute(x0 - 1.0, y0 - 1.0).size(x1 - x0 + 2.0, y1 - y0 + 2.0).radius(2.0);
-        if hovered == Some(r) { b.fill(Color { a: 0.08, ..k.c.border_focus }).border(1.5, k.c.border_focus) } else { b.border(1.0, c) }
-    };
+    let outline = Color { a: 0.45, ..ink };
+    let muted = Color { a: 0.35, ..paper.c.border_base };
+    let box_at = |r: [f64; 4], c: Color| super::elements::boxed(r, z, 1.0).radius(2.0).border(1.0, c);
     // Each paragraph as one; each other line (a block's that changes a line at a time, and lines
-    // in no block) on its own.
-    let mut taken: Vec<[f64; 4]> = Vec::new();
-    for p in ps.iter().flat_map(|ps| ps.iter()).filter(|p| p.why.is_none()) {
-        taken.push(p.rect);
-        if open.is_some_and(|o| o.para() == Some(p)) {
-            continue;
+    // in no block) on its own; a table's cells have their own outlines. All at once, once the page
+    // is told: lines first and then paragraphs would flicker after each edit.
+    if let (Some(ps), Some(tables)) = (paras(s, i), super::table_edit::areas(s, i)) {
+        let middle = |r: &[f64; 4], q: &[f64; 4]| (r[1] + r[3]) / 2.0 > q[1] && (r[1] + r[3]) / 2.0 < q[3] && (r[0] + r[2]) / 2.0 > q[0] && (r[0] + r[2]) / 2.0 < q[2];
+        let mut taken = tables;
+        // Picked text has its own frame, and may be on its way elsewhere.
+        taken.extend(super::elements::picked_rect(s, i));
+        for p in ps.iter().filter(|p| p.why.is_none()) {
+            if !taken.iter().any(|q| middle(&p.rect, q)) && open.is_none_or(|o| o.para() != Some(p)) {
+                e = e.child(box_at(p.rect, outline));
+            }
         }
-        e = e.child(box_at(p.rect, outline));
-    }
-    let off = |r: &[f64; 4]| !taken.iter().any(|p| (r[1] + r[3]) / 2.0 > p[1] && (r[1] + r[3]) / 2.0 < p[3] && (r[0] + r[2]) / 2.0 > p[0] && (r[0] + r[2]) / 2.0 < p[2]);
-    for r in runs(s, i).iter().filter(|r| off(&r.rect)) {
-        if open.is_some_and(|o| matches!(&o.what, What::Line { run, .. } if run.index == r.index)) {
-            continue;
+        taken.extend(ps.iter().filter(|p| p.why.is_none()).map(|p| p.rect));
+        for r in runs(s, i).iter().filter(|r| !taken.iter().any(|q| middle(&r.rect, q))) {
+            if open.is_none_or(|o| !matches!(&o.what, What::Line { run, .. } if run.index == r.index)) {
+                e = e.child(box_at(r.rect, if r.blocked.is_some() { muted } else { outline }));
+            }
         }
-        e = e.child(box_at(r.rect, if r.blocked.is_some() { muted } else { outline }));
     }
     // What the paragraph just changed offers.
     if let Some(o) = s.edit.te.offer.as_ref().filter(|o| o.page == i && tab.is_some_and(|t| t.id == o.tab && t.doc.as_ref().is_some_and(|d| d.id() == o.doc)))
@@ -871,7 +988,6 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         e = e.child(bar(k, Tone::Quiet).key("text-edit-offer").absolute(o.at[0] as f32 * z - 3.0, o.at[1] as f32 * z + 6.0).child(b));
     }
     let Some(o) = open else { return e };
-    let paper = crate::chrome::kit(s.dark_pages());
     let size = match &o.what {
         What::Line { run, .. } => run.size,
         What::Para(p) => p.size,
@@ -918,7 +1034,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     // What can't be kept as it is (too long for the room below it, a character no font has) is
     // outlined in the danger colour, the error said under it (DESIGN.md: errors).
     let (msg, tone) = note(s, o, p);
-    let frame = if tone == Tone::Error { k.c.danger.border } else { k.c.border_focus };
+    let frame = if tone == Tone::Error { paper.c.danger.border } else { ink };
     e = e.child(
         el().key("text-edit-line")
             .absolute(bx0, by0)
@@ -995,6 +1111,9 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         }
         _ => {}
     }
+    if let Some(b) = missing_fonts(&o.from, &t.text, k) {
+        return e.child(b.absolute(bx0, by0 + bh + 6.0));
+    }
     if said || offers { e.child(chip) } else { e }
 }
 
@@ -1062,8 +1181,8 @@ pub fn bar(k: &Kit, tone: Tone) -> El {
 
 /// What the bar under what's open says (`p`: it as typed), and its tone.
 fn note(s: &App, o: &Open, p: &Preview) -> (String, Tone) {
-    if let Some(e) = &s.edit.error {
-        return (e.clone(), Tone::Error);
+    if let Some(e) = super::elements::current_error(s) {
+        return (e.to_string(), Tone::Error);
     }
     let quote = |cs: &[char]| cs.iter().map(|c| format!("“{c}”")).collect::<Vec<_>>().join(" ");
     match &o.what {
@@ -1121,12 +1240,43 @@ fn past_edge(runs: &[Run], run: &Run, p: &Preview) -> bool {
     column && end > edge + 1.0
 }
 
-/// The hint while the tool is on (the pill over the pages): what a click does, or why what was
-/// clicked can't change.
-pub fn hint(s: &App) -> Option<String> {
-    if !active(s) || s.edit.te.open.is_some() {
+/// The browser couldn't fetch the fonts that set what a page's own lack.
+fn fonts_failed() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return super::text_fonts::failed() && !engine::bundled_ready();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+fn fetch_fonts(_s: &mut App) {
+    #[cfg(target_arch = "wasm32")]
+    super::text_fonts::fetch_now();
+}
+
+/// A bar for text `now`, which was `from`, when it has characters only the fallback fonts could
+/// set and those couldn't be fetched: what happened, and trying again.
+pub(super) fn missing_fonts(from: &str, now: &str, k: &Kit) -> Option<El> {
+    if !fonts_failed() || !now.chars().any(|c| !c.is_ascii() && !from.contains(c)) {
         return None;
     }
-    let click = if cfg!(target_os = "macos") { t::text_click_block_mac().into() } else { t::text_click_block(crate::i18n::keycap("Alt")) };
-    Some(s.edit.te.note.clone().unwrap_or(click))
+    let again = Button::new(t::ocr_models_try_again()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(fetch_fonts).build(k).key("edit-fonts-retry").preserve_focus_on_press(true);
+    Some(bar(k, Tone::Warn).key("edit-fonts-missing").child(text(t::edit_fonts_missing()).font(k.ty.small).color(k.c.warning.fg)).child(again))
+}
+
+/// The hint while the tool is on (the pill over the pages): why what was clicked can't be typed in,
+/// or, with nothing picked, what a click does.
+pub fn hint(s: &App) -> Option<String> {
+    if !active(s) || super::elements::typing(s) {
+        return None;
+    }
+    if let Some(note) = &s.edit.te.note {
+        return Some(note.clone());
+    }
+    if super::elements::on_scan(s) {
+        return Some(t::edit_scan_hint().into());
+    }
+    if super::elements::picked_kind(s).is_some() {
+        return None;
+    }
+    Some(if cfg!(target_os = "macos") { t::edit_hint_mac().into() } else { t::edit_hint(crate::i18n::keycap("Alt")) })
 }

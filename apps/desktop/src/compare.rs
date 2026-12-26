@@ -11,7 +11,7 @@ use reader_core::{CancelToken, Rect, Size};
 use reader_i18n::t;
 use rune::{Color, Cursor, Drag, El, Icon, Live, Phase, Pixels, PointerEvent, Tx, col, el, row, text};
 use rune_kit::shell::SidebarRow;
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
@@ -1131,6 +1131,15 @@ pub fn toolbar(s: &App, k: &Kit) -> Vec<El> {
         out.push(tool(&DOWN, t::next_change(), crate::keymap::label("next-change")).on_press(next).build(k).key("change-next").preserve_focus_on_press(true));
     }
     out.push(text(words).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_muted).ml(4.0).single_line().key("change-count"));
+    out.push(
+        Button::new(t::overlay_toggle())
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(crate::overlay::toggle_from_compare)
+            .build(k)
+            .key("compare-overlay")
+            .preserve_focus_on_press(true),
+    );
     out
 }
 

@@ -53,6 +53,9 @@ The product's name is **Darkline**, and it appears only in these places:
    caches).
 2. `apps/cli/Cargo.toml`: `[[bin]] name = "darkline"`.
 3. `README.md`: the title, and the command in its examples.
+4. `packaging/ly.anoma.Darkline.metainfo.xml` and `packaging/ly.anoma.Darkline.desktop`: the
+   upstream Flatpak/AppStream metadata (Flathub requires the reverse-DNS app ID in the filenames
+   and entries).
 
 Everything else stays generic and technical: crates are `reader-*`, modules and types say what
 they are (`Document`, `PageRenderer`, `TextPage`), JSON schemas are `reader.<name>/<n>`,
@@ -60,8 +63,8 @@ error codes are plain words, and environment variables use the fixed prefix `REA
 (`brand::ENV_PREFIX`: `READER_TRACE`, `READER_GPU`). Scripts read the name from `brand.rs`
 instead of spelling it.
 
-**Rename checklist:** change `NAME` and `BUNDLE_ID` in `brand.rs`, the `[[bin]] name`, and the
-README; then `rg -i <old name>` should find nothing else.
+**Rename checklist:** change `NAME` and `BUNDLE_ID` in `brand.rs`, the `[[bin]] name`, the
+README, and the two `packaging/ly.anoma.*` files; then `rg -i <old name>` should find nothing else.
 
 **Don't name Adobe's PDF editor** in code, comments, tests, docs, scripts, commit messages or branch
 names: say what the behaviour is, or name another app (Preview, Evince, Word) where a precedent matters.
@@ -73,3 +76,5 @@ Keep the desktop and CLI versions equal. For each version write `docs/releases/<
 one `# title`, then up to four `##` sections of one to four `- ` bullets each. Use plain language
 for people using the app, no commit dumps or emoji. `scripts/guardrails.sh` caps headings at 60
 characters and bullets at 140. GitHub Releases and the in-app What’s new screen share this file.
+Update the first `<release>` entry in `packaging/ly.anoma.Darkline.metainfo.xml` to match the same
+version and date; `scripts/guardrails.sh` checks it.

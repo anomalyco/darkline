@@ -212,6 +212,7 @@ encrypt = Criptografar…
 properties = Propriedades…
 save-as-pdf = Salvar como PDF…
 print = Imprimir…
+print-all-tabs = Imprimir todas as abas…
 export = Exportar
 export-text = Texto…
 export-markdown = Markdown…
@@ -647,6 +648,33 @@ text-fit = Ajustar ({ $size } pt)
 text-fit-none = Nem um décimo menor cabe
 text-overlap = Deixar sobrepor
 text-close-up = Fechar o espaço
+# Edição de página: nome da ferramenta e nome longo, dicas, ações de tabela e falhas. $alt é o nome
+# de uma tecla, $why é o motivo do editor.
+edit-page = Editar
+edit-page-long = Editar texto, imagens e tabelas
+edit-hint = Clique para selecionar · Clique duas vezes para digitar · { $alt } para uma linha
+edit-hint-mac = Clique para selecionar · Clique duas vezes para digitar · ⌥ para uma linha
+edit-scan-hint = Esta página é uma digitalização: as palavras fazem parte da imagem
+edit-image = Editar imagem
+edit-table = Editar tabela
+edit-select-image = Selecionar imagem
+table-add-row-above = Adicionar linha acima
+table-add-row-below = Adicionar linha abaixo
+table-delete-row = Apagar linha
+table-add-column-left = Adicionar coluna à esquerda
+table-add-column-right = Adicionar coluna à direita
+table-delete-column = Apagar coluna
+table-delete = Apagar tabela
+table-clear-cell = Limpar célula
+table-next-cell = Próxima célula
+table-previous-cell = Célula anterior
+edit-couldnt-move-text = Não foi possível mover o texto: { $why }
+edit-couldnt-move-image = Não foi possível mover a imagem: { $why }
+edit-couldnt-resize-image = Não foi possível redimensionar a imagem: { $why }
+edit-couldnt-delete = Não foi possível apagar: { $why }
+edit-couldnt-change-table = Não foi possível alterar a tabela: { $why }
+edit-fonts-missing = Não foi possível carregar as fontes destes caracteres
+
 signed-notice = Assinaturas digitais detectadas, mas não verificadas. Editar o conteúdo das páginas as invalida.
 signed-save-about = Salvar estas alterações invalidará as assinaturas digitais. Salve uma cópia para manter o original assinado.
 signed-copy-name = { $name } (cópia).pdf
@@ -699,6 +727,7 @@ ocr-web-find = Reconhecer texto
 ocr-recognize-all = Reconhecer todas as páginas
 ocr-recognize-page = Reconhecer texto nesta página
 ocr-save-searchable = Salvar PDF pesquisável…
+ocr-saved-searchable = PDF pesquisável “{ $name }” salvo
 ocr-models-row-title = Modelos de reconhecimento
 ocr-models-download = Baixar
 ocr-models-try-again = Tentar de novo
@@ -735,6 +764,14 @@ print-markups = Comentários e marcações
 print-as-image = Imprimir como imagem
 print-on = Ativado
 print-off = Desativado
+print-all-tabs-title = Imprimir todas as abas
+print-all-tabs-about = Combine as abas de PDF abertas ({ $count }) em um único trabalho de impressão. O modo automático gira cada página para ajustá-la ao papel.
+print-all-tabs-preparing = Preparando a aba { $done } de { $total }…
+print-all-tabs-partial = { $included } de { $total } abas prontas para imprimir; { $failed } ignoradas
+print-all-tabs-partial-about = Abra Detalhes para ver quais abas não puderam ser impressas
+print-all-tabs-failed = Não foi possível imprimir nenhuma aba aberta
+print-all-tabs-job-title = Todas as abas abertas ({ $count })
+print-all-tabs-not-open = Esta aba ainda não está aberta ou não pôde ser lida
 general = Geral
 language = Idioma
 language-about = Os menus, botões e mensagens do app
@@ -1592,6 +1629,8 @@ default-app-failed = Não foi possível tornar o { $name } o leitor de PDF: { $r
 default-app-toast = Abrir PDFs com o { $name }
 default-app-toast-about = Os arquivos PDF agora abrem em outro app.
 ocr-models = Reconhecimento de texto
+ocr-auto = Reconhecimento automático de texto
+ocr-auto-about = Reconhece texto em páginas digitalizadas enquanto você lê. Se desativado, use o menu Arquivo para reconhecer páginas sob demanda.
 ocr-models-about = Lê digitalizações melhor. 31 MB, baixados quando necessário pela primeira vez.
 all-commands = Todos os comandos…
 mark-up = Marcação
@@ -2776,6 +2815,7 @@ kw-pdfa = arquivar, arquivamento, PDF/A-2b, longo prazo
 kw-watermarks = apagar marca d'água, carimbo, texto de fundo
 kw-header-footer = cabeçalho corrido, rodapé, data, número de página
 kw-size = analisar, por que tão grande, espaço usado
+kw-print-all-tabs = impressão em lote, imprimir todas as abas, imprimir documentos abertos
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Organizar em folhas
@@ -3416,3 +3456,252 @@ synctex-choose-editor = Escolher editor
 synctex-confirm-title = Abrir { $name } no seu editor de TeX?
 synctex-confirm-body = { $name } está fora da pasta deste documento.
 synctex-confirm-open = Abrir no editor
+
+start-from-images = De imagens…
+all-tools = Todas as ferramentas…
+menu-tools = Ferramentas
+tools-organize = Organizar páginas
+tools-protect = Otimizar e proteger
+tools-convert = Converter e exportar
+tools-inspect = Inspecionar
+task-merge = Solte PDFs para mesclar
+task-images-to-pdf = Solte imagens para criar um PDF
+task-split = Solte um PDF para dividir
+task-compress = Solte um PDF para comprimir
+task-sign = Solte um PDF para assinar
+task-redact = Solte um PDF para tarjar
+task-check-redaction = Solte um PDF para verificar as tarjas
+task-edit = Solte um PDF para editar o texto
+task-word = Solte um PDF para exportar como Word
+task-excel = Solte um PDF para exportar como Excel
+task-export-images = Solte um PDF para exportar as páginas como imagens
+task-flatten = Solte um PDF para achatar
+task-metadata = Solte um PDF para remover os metadados
+task-encrypt = Solte um PDF para criptografar
+task-booklet = Solte um PDF para criar um livreto
+task-watermark = Solte um PDF para adicionar uma marca d'água
+task-pdfa = Solte um PDF para salvar como PDF/A
+task-split-one-page = “{ $name }” tem só uma página, então não há nada para dividir.
+task-flatten-nothing = “{ $name }” não tem formulários nem marcações para achatar.
+# Ferramentas de medição da área de trabalho e escala de desenho calibrada.
+measure-tool = Medir
+measure-length = Comprimento
+measure-perimeter = Perímetro
+measure-area = Área
+measure-count = Contagem
+measure-set-scale = Definir escala…
+measure-scale-title = Escala do desenho
+measure-scale-this-page = Esta página
+measure-scale-all-pages = Todas as páginas
+measure-scale-presets-arch = Arquitetônica
+measure-scale-presets-metric = Métrica
+measure-scale-clear = Limpar escala
+measure-calibrate = Calibrar na página…
+measure-calibrate-first = Clique no primeiro ponto
+measure-calibrate-second = Clique no segundo ponto
+measure-calibrate-distance = Distância conhecida
+measure-calibrate-unit = Unidade
+measure-calibrate-apply = Aplicar escala
+measure-calibrate-invalid = Digite um número maior que zero.
+measure-depth = Profundidade
+measure-depth-placeholder = Opcional (para volume)
+measure-depth-invalid = Digite zero ou um número positivo.
+measure-subject = Assunto
+measure-label = Rótulo
+measure-unit-pt = pt
+measure-unit-in = pol
+measure-unit-ft = pés
+measure-unit-ft-in = pés-pol
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = jd
+measure-updated = { $count ->
+    [one] { $count } medição atualizada
+   *[other] { $count } medições atualizadas
+}
+measure-scale-applied = Escala aplicada
+measure-scale-cleared = Escala limpa
+measure-finish-shape = Concluir medição
+measure-remove-point = Remover último ponto
+measure-export-csv = Exportar quantitativos CSV…
+measure-export-csv-menu = Quantitativos CSV…
+measure-export-saved = Quantitativos salvos em { $name }
+measure-export-failed = Não foi possível exportar os quantitativos.
+measure-more-tools = Opções de medição
+measure-keywords = escala régua comprimento perímetro área volume contagem quantitativos dimensão
+
+# Painel inferior de lista de marcações da área de trabalho.
+markups-title = Marcações
+markups-keywords = anotações comentários lista tabela revisão status quantitativos resumo
+markups-count = { $count ->
+    [one] { $count } marcação
+   *[other] { $count } marcações
+}
+markups-count-filtered = { $shown } de { $total }
+markups-search-placeholder = Filtrar marcações…
+markups-filter-page = Página
+markups-filter-page-all = Todas as páginas
+markups-filter-page-current = Página atual
+markups-filter-type = Tipo
+markups-filter-type-all = Todos os tipos
+markups-filter-type-measurements = Medições
+markups-filter-type-drawings = Desenhos
+markups-filter-type-text = Texto
+markups-filter-type-notes = Notas
+markups-filter-status = Status
+markups-filter-status-all = Todos os status
+markups-filter-clear = Limpar filtros
+markups-col-page = Página
+markups-col-type = Tipo
+markups-col-subject = Assunto
+markups-col-label = Rótulo
+markups-col-value = Valor
+markups-col-author = Autor
+markups-col-status = Status
+markups-col-colour = Cor
+markups-col-modified = Modificado
+markups-status-none = Nenhum
+markups-status-accepted = Aceito
+markups-status-rejected = Rejeitado
+markups-status-completed = Concluído
+markups-status-cancelled = Cancelado
+markups-export-csv = Exportar CSV…
+markups-export-summary = Exportar resumo…
+markups-export-summary-menu = Resumo de marcações (PDF)…
+markups-summary-saved = Resumo de marcações salvo em { $name }
+markups-summary-failed = Não foi possível exportar o resumo de marcações.
+markups-empty = Sem marcações neste documento.
+markups-empty-action = Medir
+markups-empty-filtered = Nenhuma marcação corresponde ao filtro atual.
+markups-total-length = Comprimento { $value }
+markups-total-area = Área { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } unidade
+   *[other] { $count } unidades
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } sem escala
+   *[other] { $count } sem escala
+}
+markups-resize-help = Arraste para redimensionar o painel de marcações
+markups-sort-asc = Ordenado em ordem crescente
+markups-sort-desc = Ordenado em ordem decrescente
+
+# Painel lateral de ferramentas salvas da área de trabalho.
+tool-palette-title = Ferramentas salvas
+tool-palette-tab = Ferramentas
+tool-palette-keywords = paleta marcações salvas predefinições carimbos símbolos reutilizáveis
+tool-palette-new-set = Novo conjunto…
+tool-palette-new-set-title = Criar conjunto de ferramentas
+tool-palette-new-set-placeholder = Nome do conjunto
+tool-palette-new-set-create = Criar conjunto
+tool-palette-new-set-default = Ferramentas personalizadas
+tool-palette-import = Importar conjunto de ferramentas…
+tool-palette-export = Exportar conjunto de ferramentas…
+tool-palette-save-selection = Salvar seleção como ferramenta
+tool-palette-saved-hint = Salvo em { $set }
+tool-palette-empty-hint = Selecione uma marcação para salvá-la aqui.
+tool-palette-empty-set = Sem ferramentas neste conjunto.
+tool-palette-mode-properties = Desenhar novo com este estilo
+tool-palette-mode-drawing = Colocar cópia exata
+tool-palette-switch-properties = Usar modo de estilo
+tool-palette-switch-drawing = Usar modo de cópia exata
+tool-palette-rename = Renomear…
+tool-palette-rename-title = Renomear ferramenta
+tool-palette-rename-save = Salvar nome
+tool-palette-duplicate = Duplicar
+tool-palette-move-up = Mover para cima
+tool-palette-move-down = Mover para baixo
+tool-palette-remove = Remover ferramenta
+tool-palette-delete-set = Apagar conjunto
+tool-palette-rename-set = Renomear conjunto…
+tool-palette-export-set = Exportar conjunto…
+tool-palette-import-failed = Não foi possível importar o conjunto de ferramentas.
+tool-palette-import-done = { $name } importado
+tool-palette-export-done = { $name } exportado
+tool-palette-export-failed = Não foi possível exportar o conjunto de ferramentas.
+tool-palette-starter-set = Revisão e quantitativos
+tool-palette-starter-wall = Comprimento da parede
+tool-palette-starter-room = Área do cômodo
+tool-palette-starter-door = Contagem de portas
+tool-palette-starter-issue = Nota de problema
+tool-palette-starter-box = Caixa de revisão
+tool-palette-starter-callout = Seta de chamada
+tool-palette-more = Opções de ferramentas salvas
+tool-palette-set-count = { $count ->
+    [one] { $count } ferramenta
+   *[other] { $count } ferramentas
+}
+tool-palette-place-hint = Clique em uma página para colocar { $name }
+
+# Sobreposição visual de revisões e substituição de páginas da área de trabalho.
+overlay-command = Sobrepor com…
+overlay-keywords = comparar revisões planta diferenças vermelho azul alinhamento
+overlay-old = Antigo
+overlay-both = Ambos
+overlay-new = Novo
+overlay-adjust = Ajustar
+overlay-opacity-old = Opacidade do antigo
+overlay-opacity-new = Opacidade do novo
+overlay-offset-x = Deslocamento horizontal (pt)
+overlay-offset-y = Deslocamento vertical (pt)
+overlay-align-two = Alinhar com dois pontos
+overlay-align-first = Clique em um ponto de referência no desenho antigo
+overlay-align-second = Clique no ponto correspondente no desenho novo
+overlay-reset = Redefinir
+overlay-export = Exportar PDF…
+overlay-export-done = Sobreposição salva em { $name }
+overlay-export-failed = Não foi possível exportar a sobreposição.
+overlay-open-failed = Não foi possível abrir o arquivo de comparação.
+overlay-pick-title = Escolher arquivo para sobrepor
+overlay-legend = Vermelho: antigo ({ $old }), azul: novo ({ $new }), neutro: inalterado
+overlay-toggle = Sobreposição
+overlay-side-by-side = Lado a lado
+
+replace-pages-command = Substituir páginas…
+replace-pages-keywords = substituição de folhas revisão atualização preservar marcações
+replace-pages-title = Substituir páginas
+replace-pages-choose = Escolher PDF revisado…
+replace-pages-change = Alterar arquivo…
+replace-pages-match-label = Pelo rótulo da página
+replace-pages-match-index = Pelo número da página
+replace-pages-col-current = Página atual
+replace-pages-col-replace = Substituir por
+replace-pages-col-markups = Marcações
+replace-pages-keep-existing = Manter existente
+replace-pages-size-differs = Tamanho diferente
+replace-pages-markups-kept = { $count ->
+    [one] { $count } preservada
+   *[other] { $count } preservadas
+}
+replace-pages-markups-none = Nenhuma
+replace-pages-summary = { $markups ->
+    [one] { $matched } de { $total } páginas correspondidas, { $markups } marcação preservada
+   *[other] { $matched } de { $total } páginas correspondidas, { $markups } marcações preservadas
+}
+replace-pages-append-unmatched = { $count ->
+    [one] Adicionar { $count } página sem correspondência ao final
+   *[other] Adicionar { $count } páginas sem correspondência ao final
+}
+replace-pages-apply = { $count ->
+    [one] Substituir { $count } página
+   *[other] Substituir { $count } páginas
+}
+replace-pages-no-match-hint = Escolha uma página para substituir.
+replace-pages-done = { $count ->
+    [one] { $count } página substituída
+   *[other] { $count } páginas substituídas
+}
+replace-pages-failed = Não foi possível substituir as páginas.
+replace-pages-empty-prompt = Escolha um PDF revisado para comparar com o documento atual mantendo suas marcações.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } página revisada não encontrou correspondência
+   *[other] { $count } páginas revisadas não encontraram correspondência
+}
+replace-pages-page-n = Página { $n }
+tool-palette-rename-set-title = Renomear conjunto
+tool-palette-save-failed = Não foi possível salvar as ferramentas salvas.
+overlay-render-failed = Não foi possível renderizar a sobreposição.
+replace-pages-open-failed = Não foi possível abrir o PDF revisado.

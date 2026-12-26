@@ -478,8 +478,10 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
             let is_link = ad.name(b"Subtype") == Some(b"Link");
             let target = c.target(p.source, &ad);
             if is_link && let Some(t) = &target {
-                // A link into a page that isn't kept goes nowhere: leave it out.
-                if t.as_ref().is_none_or(|(tp, _)| !c.srcs[p.source].kept.contains(tp)) {
+                // A link into a page that isn't kept goes nowhere: leave it out. Check every
+                // source's kept set because ReplacePages remaps links across sources (and onto
+                // newly copied page refs whose `src` is the overlay namespace).
+                if t.as_ref().is_none_or(|(tp, _)| !c.srcs.iter().any(|s| s.kept.contains(tp))) {
                     if let Some(r) = a.as_ref() {
                         drop.insert(r);
                         // Its copy on a duplicated page is never referenced either.
@@ -898,12 +900,26 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
 
     let m = o.metadata_from.min(d.sources.len() - 1);
 
-    // Page labels: each kept page's own label, the runs of pages kept together kept so.
+    // Page labels: when replacing pages kept the base set's numbering, preserve source 0's tree;
+    // otherwise take each kept page's own label, keeping runs together.
+    if d.st.labels_set {
+        if let Some(tree) = cats.first().and_then(|cat| cat.get(b"PageLabels")) {
+            let copied: Vec<(i64, Obj)> = crate::pdf::trees::read_number_tree_obj(d, tree)
+                .into_iter()
+                .map(|(k, v)| (k, d.resolve(&v)))
+                .collect();
+            if !copied.is_empty() {
+                let root = crate::pdf::trees::build_number_tree(copied, &mut |o| c.add(o));
+                catalog.set("PageLabels", root);
+            }
+        }
+    } else {
     let per_source: Vec<Vec<LabelRange>> = cats.iter().map(|cat| label_ranges(d, cat)).collect();
     let mut label_entries: Vec<(i64, Obj)> = Vec::new();
     let mut current: Option<LabelGroup> = None;
     for (i, p) in picks.iter().enumerate() {
-        let label = per_source.get(p.source).and_then(|r| label_at(r, p.page));
+        let page = super::replace_pages::original_page_index(d, p.source, p.page);
+        let label = per_source.get(p.source).and_then(|r| label_at(r, page));
         match (label, &mut current) {
             (Some((style, prefix, num)), Some(cur)) if cur.1 == style && cur.2 == prefix && cur.4 == num => cur.4 += 1,
             (Some((style, prefix, num)), _) => {
@@ -925,6 +941,7 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
     if !label_entries.is_empty() {
         let root = crate::pdf::trees::build_number_tree(label_entries, &mut |o| c.add(o));
         catalog.set("PageLabels", root);
+    }
     }
 
     // The open action, its page remapped (or dropped when that page isn't kept).

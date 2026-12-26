@@ -126,6 +126,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
                 e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
             }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
+            let e = crate::edit::measure::overlay(app, i, z, k, e);
             let e = crate::synctex::overlay(app, i, z, k, e);
             let e = crate::edit::crop::overlay(app, i, z, k, e);
             let e = crate::snapshot::overlay(app, i, z, k, e);
@@ -188,7 +189,16 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     }
     let mods = tx.mods();
     s.edit.sp.free = mods.shift;
-    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::markup::on_drag(s, d, mods.alt, mods.shift) {
+    if crate::edit::tool_palette::placing(s) {
+        if d.phase == Phase::Up && d.clicks <= 1 {
+            let at = s.tab().filter(|t| !t.view.layout.is_empty()).map(|tab| hit(tab, d.x, d.y));
+            if let Some((p, pt)) = at {
+                crate::edit::tool_palette::on_click(s, p, [pt.x as f64, pt.y as f64]);
+            }
+        }
+        return;
+    }
+    if crate::snapshot::on_drag(s, d) || crate::edit::crop::on_drag(s, d) || crate::edit::measure::on_drag(s, d, mods.shift) || crate::edit::markup::on_drag(s, d, mods.alt, mods.shift) {
         return;
     }
     let Some(tab) = s.tab() else { return };
@@ -808,6 +818,9 @@ pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<E
 /// (split.rs).
 pub fn viewer(app: &App, k: &Kit, dark: bool) -> El {
     lens::sync(app);
+    if crate::overlay::active(app) {
+        return crate::overlay::view(app, k, dark);
+    }
     if crate::split::shown(app) {
         return crate::split::view(app, k, dark);
     }
@@ -832,12 +845,14 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     // redaction their pill.
     over.extend(crate::edit::pages::strip(app, k));
     let drawing = crate::edit::markup::pill(app, k);
+    let measuring = if crate::edit::measure::active(app) { crate::edit::measure::pill(app, k) } else { None };
     // An agent's pill and the status pills stack over Drawing's or redaction's pill.
-    let foot = if drawing.is_some() { 76.0 } else { 12.0 };
+    let foot = if drawing.is_some() || measuring.is_some() { 76.0 } else { 12.0 };
     over.extend(drawing);
+    over.extend(measuring);
     over.extend(crate::chrome::find_bar(app, k));
     over.extend(crate::edit::replace::toast(app, k));
-    // The browser's text recognition asking, working or failed: its pill alone says so.
+    // Text recognition downloading, running a batch, saving or failed: its pill alone says so.
     let web_ocr = crate::ocr::web_prompt(app);
     if web_ocr.is_none()
         && let Some(tab) = app.tab()
@@ -865,6 +880,11 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     notes.extend(crate::print::pill(app));
     notes.extend(crate::edit::picture::pill(app));
     notes.extend(crate::edit::crop::pill(app));
+    notes.extend(crate::edit::measure::pill_note(app));
+    notes.extend(crate::edit::markups_list::pill_note(app));
+    notes.extend(crate::edit::tool_palette::pill_note(app));
+    notes.extend(crate::edit::replace_pages::pill_note(app));
+    notes.extend(crate::overlay::pill_note(app));
     notes.extend(crate::edit::sign::hint(app));
     notes.extend(crate::edit::stamping::hint(app));
     notes.extend(crate::edit::text_edit::hint(app));
@@ -888,7 +908,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let below: Vec<El> = [
         #[cfg(feature = "fs")]
         crate::edit::sign::certificate::error_pill(app, k),
-        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
+        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::replace_pages::error_pill(app, k), crate::overlay::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::tool_palette::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::ocr_view::done_pill(app, k), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
     over.extend(crate::chrome::pills(&notes, below, foot, k));
     over.extend(capsule);
     over.extend(crate::snapshot::bar(app, k));
@@ -1027,9 +1047,18 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             }
         })
         .on_secondary_press_local(move |s: &mut App, p: rune::PointerEvent, tx: &mut rune::Tx| {
+            let before = (s.active, s.split.as_ref().map(|sp| sp.focus));
             crate::split::pressed(s, side);
+            if !s.tab().is_some_and(|t| !t.start && t.error.is_none() && t.doc.is_some() && !t.view.layout.is_empty()) {
+                if (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
+                    tx.live_only();
+                }
+                return;
+            }
             if s.tab().is_some_and(|t| bars_on(s, t) && bar_at(&t.view, s.viewport, p.x, p.y, BAR_STRIP).is_some()) {
-                tx.live_only();
+                if (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
+                    tx.live_only();
+                }
                 return;
             }
             // On a stamp placed here: its own menu.
@@ -1040,16 +1069,30 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             if crate::edit::markup::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
                 return;
             }
+            // On what the page draws, with the Edit tool on: its own.
+            if crate::edit::elements::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
+                return;
+            }
             crate::chrome::page_menu_at(s, (p.x, p.y), p.window_x, p.window_y, tx)
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
+            let shifted = tx.mods().shift;
+            let (px, py) = (p.x, p.y);
             crate::split::route(s, side, |s| {
-                let lens_moved = lens::pointer(side, p.x, p.y);
+                let lens_moved = lens::pointer(side, px, py);
                 if !bar_hover(s, 1, &p, tx) {
                     if focused {
                         crate::plugins::overlay::hover(s, &p, tx);
                     }
                     crate::nav::hover(s, p, tx);
+                }
+                if crate::edit::measure::active(s) {
+                    let at = s.tab().filter(|t| !t.view.layout.is_empty()).map(|t| hit(t, px, py));
+                    if let Some((page, pt)) = at
+                        && crate::edit::measure::hover(s, page, [pt.x as f64, pt.y as f64], shifted)
+                    {
+                        tx.live_only = false;
+                    }
                 }
                 if lens_moved {
                     tx.live_only = false;
@@ -1058,6 +1101,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
+            if !inside && crate::edit::elements::left(s) {
+                tx.live_only = false;
+            }
         });
     let Some((tab, v)) = shown.filter(|(tab, _)| !tab.start) else {
         return body.child(crate::start::view(app, k, None));
@@ -1074,13 +1120,14 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     }
     let snap_cursor = crate::snapshot::cursor(app, 0.0, 0.0);
     let crop_cursor = crate::edit::crop::cursor(app);
+    let measure_cursor = crate::edit::measure::cursor(app);
     let cursor = match () {
         _ if v.bar_press.is_some() || v.bar_hover.is_some() => Cursor::Default,
         _ if !focused => if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) { Cursor::Pointer } else { Cursor::Text },
         _ if app.panning.is_some() => Cursor::Grabbing,
-        _ if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) && snap_cursor.is_none() && crop_cursor.is_none() => Cursor::Pointer,
-        _ if crate::media::hovering(app) && app.space.is_none() && snap_cursor.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
-        _ => snap_cursor.or(crop_cursor).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
+        _ if v.nav.over_link.is_some() && app.space.is_none() && !crate::snapshot::active(app) && snap_cursor.is_none() && crop_cursor.is_none() && measure_cursor.is_none() => Cursor::Pointer,
+        _ if crate::media::hovering(app) && app.space.is_none() && snap_cursor.is_none() && measure_cursor.is_none() && crate::edit::markup::cursor(app).is_none() => Cursor::Pointer,
+        _ => snap_cursor.or(crop_cursor).or(measure_cursor).or_else(|| crate::edit::markup::cursor(app)).unwrap_or(if app.space.is_some() { Cursor::Grab } else { Cursor::Text }),
     };
     body = body.cursor(cursor);
     let l = &v.layout;
@@ -1092,7 +1139,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     // Pages coming into the view or leaving it pass under those that stay.
     let pages = v.with_flips(vis);
     let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
-    let mut media = Vec::new();
+    let (mut media, mut pill) = (Vec::new(), None);
     let theme = view_theme(k, dark, v.page_theme);
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
         world = world.child(page(app, tab, v, i, k, &theme, focused, side));
@@ -1104,13 +1151,17 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             && let Some(doc) = &tab.doc
         {
             world = world.children(crate::edit::notes::layer(app, v, doc, i, k, focused));
+            if focused {
+                pill = pill.or_else(|| crate::edit::table_edit::pill(app, v, i, k));
+            }
             crate::media::layer(app, v, doc, i, focused, &mut media);
         }
     }
     if !media.is_empty() {
         world = world.child(el().key("media").absolute(0.0, 0.0).size(l.width, (l.height - v.origin_y).max(1.0)).children(media));
     }
-    body = body.child(world);
+    // The picked table's pill over every page.
+    body = body.child(world.children(pill));
     body
 }
 
@@ -1882,5 +1933,128 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let restored = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sel-0")).unwrap().border_color.expect("restored");
         assert_eq!(restored, active, "window_focus(true) must restore active accent without stalling on live_only");
+    }
+
+    fn empty_start_app() -> App {
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.active = 0;
+        s.next_id = 1;
+        (s.viewport, s.canvas, s.scale) = ([800.0, 600.0], [800.0, 600.0], 1.0);
+        s.new_start_tab(None);
+        assert!(s.tab().is_some_and(|t| t.start && t.doc.is_none() && t.view.layout.is_empty()));
+        s
+    }
+
+    fn presented_center(rt: &rune::Runtime<App>, key: &str) -> (f32, f32) {
+        let (r, _) = rt.presented(key).unwrap_or_else(|| panic!("missing presented element {key}"));
+        (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    }
+
+    fn secondary_click(rt: &mut rune::Runtime<App>, x: f32, y: f32) {
+        rt.button_down(x, y, PointerButton::Secondary);
+        rt.frame(1.0 / 60.0);
+        rt.button_up(x, y, PointerButton::Secondary);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// #813: right-clicking an empty Start tab used to index the zero-page layout and panic.
+    #[test]
+    fn issue_813_right_click_empty_start_tab_does_not_panic() {
+        let mut rt = rune::Runtime::new(empty_start_app(), crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        secondary_click(&mut rt, x, y);
+        assert!(rt.state.own_menu.is_none());
+
+        // A tab still loading its document has no layout either.
+        let mut s = empty_start_app();
+        s.tabs.push(Tab::new(2, std::path::PathBuf::from("loading.pdf")));
+        s.active = 1;
+        assert!(s.tab().is_some_and(|t| !t.start && t.doc.is_none() && t.view.layout.is_empty()));
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        secondary_click(&mut rt, x, y);
+        assert!(rt.state.own_menu.is_none());
+
+        // An error tab with its document still held must not open the page menu either.
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.sidebar = false;
+        s.split = None;
+        (s.viewport, s.canvas, s.scale) = ([800.0, 600.0], [800.0, 600.0], 1.0);
+        let doc = reader_core::Document::from_bytes(pdf(20), None).expect("open the 20-page pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut tab = Tab::new(1, std::path::PathBuf::from("broken.pdf"));
+        tab.doc = Some(doc);
+        tab.error = Some("broken".to_string());
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, [800.0, 600.0], 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, [800.0, 600.0]);
+        tab.view.apply_scroll([800.0, 600.0], 1.0);
+        s.tabs = vec![tab];
+        s.active = 0;
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        secondary_click(&mut rt, x, y);
+        assert!(rt.state.own_menu.is_none());
+    }
+
+    /// #813: in a split, an empty Start pane ignores the page menu while the PDF pane still
+    /// opens its usual one.
+    #[test]
+    fn issue_813_right_click_empty_split_pane_and_pdf_pane() {
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.sidebar = false;
+        s.split = None;
+        (s.viewport, s.canvas, s.scale) = ([800.0, 600.0], [800.0, 600.0], 1.0);
+        let doc = reader_core::Document::from_bytes(pdf(20), None).expect("open the 20-page pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut tab = Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, [800.0, 600.0], 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, [800.0, 600.0]);
+        tab.view.apply_scroll([800.0, 600.0], 1.0);
+        s.tabs = vec![tab];
+        s.active = 0;
+        s.next_id = 2;
+        s.new_start_tab(None);
+        s.activate(0);
+        let pdf = s.tab().expect("pdf tab").id;
+        crate::split::toggle(&mut s);
+        let start_i = s.tabs.iter().position(|t| t.start).expect("start tab");
+        crate::split::adopt(&mut s, start_i, false);
+        let start = s.tabs[start_i].id;
+        let sp = s.split.as_ref().expect("split");
+        assert_eq!(sp.sides, [Some(pdf), Some(start)]);
+        assert_eq!(sp.focus, 0);
+        assert!(crate::split::two(&s));
+        assert!(crate::split::other_view(&s).is_some_and(|(t, v)| t.start && t.doc.is_none() && v.layout.is_empty()));
+
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (ex, ey) = presented_center(&rt, "pane-body-1");
+        secondary_click(&mut rt, ex, ey);
+        assert!(rt.state.own_menu.is_none());
+
+        let (px, py) = presented_center(&rt, "pane-body-0");
+        secondary_click(&mut rt, px, py);
+        let menu = rt.state.own_menu.as_ref().expect("pdf pane opens the page menu");
+        assert!(menu.has_item("take-snapshot") && menu.has_item("select-all"));
+    }
+
+    /// #813: moving the pointer over an empty Start tab with the Edit tool armed must not panic.
+    #[test]
+    fn issue_813_pointer_move_empty_tab_with_edit_text_armed_does_not_panic() {
+        let mut s = empty_start_app();
+        s.edit.mk.tool = crate::edit::markup::Tool::Text;
+        let mut rt = rune::Runtime::new(s, crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let (x, y) = presented_center(&rt, "canvas");
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.edit.mk.tool, crate::edit::markup::Tool::Text);
     }
 }

@@ -16,7 +16,7 @@
 
 ## 1. Core Principles
 
-1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, certificate signatures, the 82 command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
+1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, certificate signatures, the 90 command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
 2. **100% local-first**: Opening, rendering, searching, editing, annotating, filling forms, signing, redacting, scanning, OCR, and exporting execute strictly on the user's device in Rust or in-tab WebAssembly. Darkline has no cloud PDF-processing backend.
 3. **Zero built-in AI bloat**: Darkline has no built-in chat sidebar, no summarizer, and makes zero remote AI model calls.
 4. **First-class agent & developer automation**: Built headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`, `reader-mcp`). Everything the app can do is available via the `darkline` CLI with versioned JSON schemas (`reader.<name>/1`) and via an opt-in local MCP server (`darkline mcp` or desktop `--mcp`) for OpenCode, Claude Desktop, Cursor, Codex, or custom MCP clients.
@@ -65,6 +65,7 @@ brew install darkline-cli
 <!--app-->
 - **Web Browser (Desktop & Mobile Web)**:
   - Runs locally via WebAssembly at %SITE_URL%/app/ with offline Service Worker caching and optional direct Google Drive open/save.
+  - `%SITE_URL%/app/?tool=<name>` starts the desktop layout with one tool ready; it runs on the PDF opened next. Names: `merge`, `images-to-pdf`, `split`, `compress`, `sign`, `redact`, `edit`, `pdf-to-word`, `pdf-to-excel`, `export-images`, `flatten`, `metadata`, `encrypt`, `booklet`, `watermark`, `pdfa`, `check-redaction`. The touch layout for phones ignores it.
 <!--/app-->
 - **Mobile (iOS & Android)**:
   - Native apps built on shared `reader-core` and `reader-ffi` coming soon to App Store and Google Play.
@@ -81,7 +82,9 @@ brew install darkline-cli
 
 ### Reading, Tabs & Plugins (1.1 to 1.4)
 - Horizontal or vertical tabs (Settings, the command palette, or Ctrl/Cmd+Shift+V), with named, coloured, collapsible tab groups; Duplicate tab in the tab context menu opens the same file again in a separate tab; Split View side by side or stacked.
+- All tools, in the toolbar's menu, and the Tools menu list every PDF tool in four groups (organize, optimize and protect, convert and export, inspect); any of them can be added to the toolbar with Customize toolbar.
 - Dark pages: light text on dark paper for reading, photos keep their colours, saving and printing use the original.
+- Desktop File menu: `Print…` opens the system print dialog, `Print all tabs…` combines every open PDF tab into one print-ready job, and `Save as PDF…` writes the print-ready PDF to a file.
 - A touch reader for phone browsers with a selection loupe and inline form filling.
 - Open PDFs reload when another app rewrites or replaces them. With unsaved changes, Darkline asks first (Save a copy, Save anyway, Discard changes).
 - Drawing tools: freehand, line, arrow, rectangle and ellipse, line width 1 to 8 pt, Shift snapping (an ellipse becomes a circle), a rotate handle, and end handles for lines and arrows (`darkline annotate move --rotate DEG` or `--start X,Y --end X,Y`).
@@ -100,11 +103,21 @@ brew install darkline-cli
 - Native Windows updater running the signed setup executable directly (no hidden PowerShell watcher), macOS Hardened Runtime entitlement for third-party PKCS#11 drivers, GNOME/OS text scaling with calibrated physical page zoom, and smooth Linux/BSD Wayland touchpad scrolling.
 - Parallel streaming Flate inflate and work-stealing dense vector rendering (up to 3.7x faster with byte-identical output), reduced peak memory on dense overlapping vector fills, up to 7x faster Markdown/Word export on large manuals, and zero-friction local browser OCR.
 
+### Technical Drawings & Review (%SITE_URL%/compare-pdf/)
+- **Calibrated scale & measurements**: set per page or document wide drawing scales from architectural and metric presets or two point calibration, stored as standard ISO 32000 `/VP` viewport and `/Measure` dictionaries. Measure length, perimeter, area, optional depth for volume, and counts; recalculate annotations when a scale changes; export takeoffs as JSON or CSV (`darkline scale`, `darkline measure`, `darkline takeoff`).
+- **Markups list**: collapsible bottom panel listing top level annotations (replies with `/IRT` stay grouped and are not double counted), with filtering by page, type, review status and text, column sorting, inline metadata edits, calibrated and unscaled totals, CSV export, and summary PDF export.
+- **Saved tools**: optional sidebar panel (hidden by default to keep the reading view quiet) storing reusable markup and measurement presets in named sets, with style mode and exact copy placement, persisted locally on desktop and in the browser, plus open JSON tool set import and export (`reader.tool-set`).
+- **Visual revision overlay**: blend an old and a new PDF with shared ink neutral, old ink red and new ink blue on light or dark paper, with layer mode switching, opacity controls, point offsets, two point alignment, and PDF export (`darkline overlay`).
+- **Replace pages keeping markups**: match revised sheets to a base PDF by page label or page number, optionally append unmatched sheets, and carry annotations, measurements, links and page scales across differing page sizes and rotations in one undoable edit (`darkline replace-pages`).
+
 ### Real In-Place PDF Text Editing (%SITE_URL%/edit-pdf/)
 - Edits PDF text directly inside content streams rather than painting whiteout boxes over old text.
 - Preserves untouched glyphs, character codes, and kerning before and after the edit.
 - Resolves new characters against the run's embedded font program first, then searches other embedded subsets of the same typeface across the document, then unused glyphs in full embedded fonts, and finally steps down a transparent width-matched font chain while reporting any fallback used.
-- Supports single-run inline edits, paragraph block editing with aligned line breaking, document-wide Find & Replace (literal or pattern-based), image move/resize/replace/remove, vector drawing, adding text/images, standards-compliant annotations, interactive AcroForm filling/authoring/flattening, reusable signatures/stamps, and full page assembly (merge, split, reorder, rotate, crop, resize, page/Bates numbering, compression, damaged-file repair, AES-256 encryption).
+- Supports single-run inline edits, paragraph block editing with aligned line breaking, selecting, moving, resizing width to reflow and deleting existing text blocks and runs, document-wide Find & Replace (literal or pattern-based), and direct editing of existing and added images (move, arrow nudge, eight handle resize, replace, delete, with shared XObjects on other pages kept intact and unused ones retired on save).
+- Supports direct editing of existing bordered, hybrid and borderless tables: edit or clear cells in place with Tab navigation, add or delete rows and columns with updated borders and cell shading, and delete tables, all as atomic undo steps.
+- The desktop apps and the browser (WebAssembly) app share the same Edit tool, including bundled fallback fonts (Liberation, Carlito and Caladea) for missing glyphs when system fonts are absent, and image drop onto pages.
+- Also supports vector drawing, adding text/images, standards-compliant annotations, interactive AcroForm filling/authoring/flattening, reusable signatures/stamps, and full page assembly (merge, split, reorder, rotate, crop, resize, page/Bates numbering, compression, damaged-file repair, AES-256 encryption).
 
 ### Permanent, Verified PDF Redaction (%SITE_URL%/redact-pdf/)
 - Physically removes redacted data across five layers before drawing the redaction box:
@@ -122,6 +135,7 @@ brew install darkline-cli
 - **Linux**: local open-source Apache-2.0 PP-OCR models via `rten` (~31 MB, downloaded once from `anoma.ly/release/darkline/files/` the first time a scanned page is viewed, SHA-256 verified; models a package includes are used as they are).
 - **Android**: local PP-OCR models downloaded once on first camera scan, SHA-256 verified.
 - **Browser (WebAssembly)**: standalone on-demand `ocr-wasm` worker compiled with `opt-level = 3` for WASM SIMD128; never bundled into initial page load; loads only when a scanned page is viewed (a PDF with its own text fetches nothing), and its model download can be cancelled; verifies model SHA-256 hashes; runs in two cancellable stages (detection then recognition) inside the tab.
+- **Desktop and browser controls**: File > Recognise all pages and File > Save searchable PDF run batch recognition (with progress and cancel) and write a copy with an invisible text layer. Settings > Text recognition includes an Automatic text recognition switch (on by default, stored as `auto-ocr` in `settings.toml`) that stops background recognition while keeping manual recognition available.
 - Darkline never contacts Hugging Face or third-party model hosts.
 - Includes local scanner capture (`darkline scan` via Image Capture on macOS, SANE on Linux, or network scanners) with deskew, crop, auto-orientation, blank-page filtering, lossless JBIG2 for B&W / JPEG for colour, and OCR.
 
@@ -137,17 +151,17 @@ brew install darkline-cli
 
 ---
 
-## 4. Complete `darkline` CLI Reference (82 Commands)
+## 4. Complete `darkline` CLI Reference (90 Commands)
 
 Page: %SITE_URL%/cli-mcp/
 
 All commands support `--json` with versioned schemas (`reader.<name>/1`), uniform page ranges (`--pages 1,3-5`), and structured exit codes.
 
-- **Inspect (17)**: `info`, `outline`, `links`, `annotations`, `forms`, `scripts`, `attachments`, `media`, `fonts`, `runs`, `blocks`, `images`, `models` (alias `3d`), `layers`, `destinations`, `labels`, `standards`
+- **Inspect (18)**: `info`, `outline`, `links`, `annotations`, `forms`, `scripts`, `attachments`, `media`, `fonts`, `runs`, `blocks`, `images`, `models` (alias `3d`), `layers`, `destinations`, `labels`, `standards`, `takeoff`
 - **Extract, Search & OCR (9)**: `text`, `words`, `chars`, `export`, `search`, `find`, `grep`, `ocr`, `textdiff`
-- **Render & Compare (3)**: `render`, `print`, `diff`
-- **Edit, Forms, Redact & Scan (16)**: `edit-text`, `replace`, `edit-image`, `add-text`, `add-image`, `draw`, `annotate`, `link`, `stamp` (alias `watermark`), `number`, `form`, `script`, `redact`, `create`, `images-to-pdf`, `scan`
-- **Assemble, Optimize & Security (26)**: `merge`, `split`, `pages`, `rotate`, `crop`, `resize`, `nup`, `booklet`, `margins`, `header-footer`, `watermarks`, `greyscale`, `pdfa`, `accessibility-repair`, `compress`, `optimize`, `repair`, `encrypt`, `decrypt`, `metadata`, `layer`, `attach`, `dest`, `page-labels`, `viewer`, `transition`
+- **Render & Compare (5)**: `render`, `print` (writes a print-ready PDF with `-o`, or prints one or more PDFs silently with `--printer` or `--default-printer`), `printers` (lists installed printers, paper sizes, and trays), `diff`, `overlay`
+- **Edit, Forms, Redact & Scan (20)**: `edit-text`, `move-text`, `edit-table`, `replace`, `edit-image`, `add-text`, `add-image`, `draw`, `annotate`, `scale`, `measure`, `link`, `stamp` (alias `watermark`), `number`, `form`, `script`, `redact`, `create`, `images-to-pdf`, `scan`
+- **Assemble, Optimize & Security (27)**: `merge`, `split`, `pages`, `replace-pages`, `rotate`, `crop`, `resize`, `nup`, `booklet`, `margins`, `header-footer`, `watermarks`, `greyscale`, `pdfa`, `accessibility-repair`, `compress`, `optimize`, `repair`, `encrypt`, `decrypt`, `metadata`, `layer`, `attach`, `dest`, `page-labels`, `viewer`, `transition`
 - **Signatures (4)**: `sign`, `verify`, `signatures`, `certs`
 - **Automation & Agents (7)**: `commands`, `schema`, `plugin`, `batch`, `mcp`, `synctex` (TeX forward and inverse search), `update` (updates the CLI itself, checked against the release signature)
 
@@ -189,6 +203,7 @@ Serves Darkline's document and CLI tools over JSON-RPC on stdio. Tool definition
 - `--root DIR` (repeatable): restricts file reads and writes to specified directories (defaults to client roots or current working directory; pass `--allow-any-path` to remove confinement).
 - `--password-file PATH`: reads encrypted PDF password from the first line of a local file so secrets never pass through model prompts.
 - `--allow-any-scanner`: opt-in flag to permit network scanner addresses beyond `scan_devices` discovery (off by default).
+- `--allow-printing`: opt-in flag to expose `printers` and let `print` send jobs to a printer with `--printer` or `--default-printer` (off by default; without it `print` only writes a PDF file).
 - Values are passed strictly as `--flag=value` before `--` to prevent flag injection from untrusted document text.
 
 Example `mcpServers` JSON config (OpenCode, Claude Desktop, Cursor):

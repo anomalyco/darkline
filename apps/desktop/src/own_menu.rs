@@ -35,6 +35,10 @@ impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         Item { id: id.into(), label: label.into(), icon: None, shortcut: String::new(), checked: None, swatch: None, danger: false, description: None, sub: Vec::new() }
     }
+    pub fn titled(mut self, label: String) -> Self {
+        self.label = label;
+        self
+    }
     pub fn icon(mut self, i: &'static Icon) -> Self {
         self.icon = Some(i);
         self

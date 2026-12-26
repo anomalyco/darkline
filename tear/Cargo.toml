@@ -39,6 +39,7 @@ reader-rune-view = { debug = "line-tables-only" }
 reader-release = { debug = "line-tables-only" }
 reader-scan = { debug = "line-tables-only" }
 reader-sign = { debug = "line-tables-only" }
+reader-win-shell = { debug = "line-tables-only" }
 reader-view-core = { debug = "line-tables-only" }
 
 [dependencies]
@@ -67,6 +68,8 @@ reader-export = { path = "../crates/export", features = ["images", "xlsx"] }
 # Reading the Excel exports the export-tables suite checks.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 reader-scan = { path = "../crates/scan" }
+# The Windows shell extension's registry and thumbnail/preview engine.
+reader-win-shell = { path = "../crates/win-shell" }
 # The CLI's updates the cli-update suite drives: its releases signed with a key of the suite's own.
 reader-release = { path = "../crates/release" }
 ed25519-dalek = { version = "3", default-features = false }

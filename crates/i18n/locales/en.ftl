@@ -341,6 +341,8 @@ properties = Properties…
 save-as-pdf = Save as PDF…
 # File menu item: opens the system print dialog.
 print = Print…
+# File menu item: prints every open PDF tab in one job.
+print-all-tabs = Print all tabs…
 # File menu: the submenu that saves the document's text in another format.
 export = Export
 # File ▸ Export item: saves the text as a plain text file.
@@ -1171,6 +1173,33 @@ text-fit = Fit ({ $size } pt)
 text-fit-none = A tenth smaller, it still doesn’t fit
 text-overlap = Let it overlap
 text-close-up = Close up the space
+# Edit page: the tool's name and long name, its hints, table actions and failures. $alt is a key's
+# name, $why the editor's reason.
+edit-page = Edit
+edit-page-long = Edit text, images and tables
+edit-hint = Click to select · Double-click to type · { $alt }-click for one line
+edit-hint-mac = Click to select · Double-click to type · ⌥-click for one line
+edit-scan-hint = This page is a scan: its words are part of the picture
+edit-image = Edit image
+edit-table = Edit table
+edit-select-image = Select image
+table-add-row-above = Add row above
+table-add-row-below = Add row below
+table-delete-row = Delete row
+table-add-column-left = Add column left
+table-add-column-right = Add column right
+table-delete-column = Delete column
+table-delete = Delete table
+table-clear-cell = Clear cell
+table-next-cell = Next cell
+table-previous-cell = Previous cell
+edit-couldnt-move-text = Couldn’t move the text: { $why }
+edit-couldnt-move-image = Couldn’t move the image: { $why }
+edit-couldnt-resize-image = Couldn’t resize the image: { $why }
+edit-couldnt-delete = Couldn’t delete it: { $why }
+edit-couldnt-change-table = Couldn’t change the table: { $why }
+edit-fonts-missing = Couldn’t load the fonts for these characters
+
 signed-notice = Digital signatures detected, not verified. Editing page content invalidates them.
 signed-save-about = Saving these changes will invalidate the digital signatures. Save a copy to keep the signed original.
 signed-copy-name = { $name } (copy).pdf
@@ -1237,11 +1266,13 @@ ocr-web-page-failed = Couldn’t read this page
 ocr-web-save-failed = Couldn’t save searchable PDF
 # The find bar, beside No matches while scanned pages' text isn't recognised yet.
 ocr-web-find = Recognise text
-# File menu items (the browser): recognise every scanned page now; save a copy with the recognised text in it.
+# File menu items: recognise every scanned page now; save a copy with the recognised text in it.
 ocr-recognize-all = Recognise all pages
 # The desktop's File menu: recognise the page in view again, whatever text it has (a screenshot on it, a damaged text layer).
 ocr-recognize-page = Recognise text on this page
 ocr-save-searchable = Save searchable PDF…
+# Confirmation pill after saving a searchable PDF; $name is the saved file's name.
+ocr-saved-searchable = Saved searchable PDF “{ $name }”
 # A link's address in a pill, when it won't be opened.
 link-not-opened = { $address } (not opened)
 # The open dialog's title.
@@ -1278,6 +1309,20 @@ print-markups = Comments and markups
 print-as-image = Print as image
 print-on = On
 print-off = Off
+# Dialog title and description for Print all tabs….
+print-all-tabs-title = Print all tabs
+print-all-tabs-about = Combine open PDF tabs ({ $count }) into one print job. Auto turns each page to fit the paper.
+# Status pill while preparing a batch print job.
+print-all-tabs-preparing = Preparing tab { $done } of { $total }…
+# Notice when some tabs were skipped during Print all tabs….
+print-all-tabs-partial = { $included } of { $total } tabs ready to print; { $failed } skipped
+print-all-tabs-partial-about = Open Details to see which tabs couldn’t be printed
+# Error when every open tab failed to prepare for printing.
+print-all-tabs-failed = Couldn’t print any open tab
+# Job name handed to the system print dialog for a combined batch print.
+print-all-tabs-job-title = All open tabs ({ $count })
+# Reason shown under Details when a tab has no loaded document.
+print-all-tabs-not-open = This tab isn’t open yet or couldn’t be read
 
 ## Settings' Language choice.
 
@@ -2876,6 +2921,9 @@ default-app-toast-about = PDF files open in another app now.
 
 # Settings: text recognition's models (PP-OCR), fetched when a scan first needs them.
 ocr-models = Text recognition
+# Settings ▸ Text recognition: switch for recognising scanned pages automatically as they come into view.
+ocr-auto = Automatic text recognition
+ocr-auto-about = Recognise text in scanned pages as you read. When off, use the File menu to recognise pages on demand.
 ocr-models-about = Reads scans better. 31 MB, downloaded when first needed.
 # The row on the Text recognition page (not its title again).
 ocr-models-row-title = Recognition models
@@ -4420,6 +4468,7 @@ kw-pdfa = archive, archival, PDF/A-2b, long-term
 kw-watermarks = delete watermark, stamp, background text
 kw-header-footer = running head, footer, date, page number
 kw-size = analyze, why so large, space used
+kw-print-all-tabs = batch print, print every tab, print open documents
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Arrange on sheets
@@ -5097,3 +5146,269 @@ synctex-choose-editor = Choose editor
 synctex-confirm-title = Open { $name } in your TeX editor?
 synctex-confirm-body = { $name } is outside this document’s folder.
 synctex-confirm-open = Open in editor
+
+## All tools, and a tool asked for before a PDF is open.
+
+# The start screen’s button beside Merge PDFs: makes a new PDF of image files.
+start-from-images = From images…
+# The toolbar’s ⋯ menu and All commands: opens the panel of every PDF tool, by what each is for.
+all-tools = All tools…
+# A menu’s name, beside File, Edit and View.
+menu-tools = Tools
+# A heading in All tools and the Tools menu: merge, split, crop, number and the like.
+tools-organize = Organize
+# A heading in All tools and the Tools menu: file size, encryption, redaction, metadata, watermarks.
+tools-protect = Optimize and protect
+# A heading in All tools and the Tools menu: from images, to Word, Excel, text, images, PDF/A and searchable PDF, and printing every tab.
+tools-convert = Convert and export
+# A heading in All tools and the Tools menu: properties, fonts, attachments, accessibility.
+tools-inspect = Inspect
+# The start screen’s card when the browser app was opened to merge PDFs; the task- messages below it are the same for other tools.
+task-merge = Drop PDFs to merge
+task-images-to-pdf = Drop images to make a PDF
+task-split = Drop a PDF to split
+# Reduces the file size.
+task-compress = Drop a PDF to compress
+task-sign = Drop a PDF to sign
+# Redact: remove words and images for good.
+task-redact = Drop a PDF to redact
+# Opens Find, to search for words that should be gone.
+task-check-redaction = Drop a PDF to check its redactions
+# Edits the words on the pages.
+task-edit = Drop a PDF to edit its text
+task-word = Drop a PDF to export as Word
+task-excel = Drop a PDF to export as Excel
+task-export-images = Drop a PDF to export its pages as images
+# Forms and markup become part of the pages.
+task-flatten = Drop a PDF to flatten
+task-metadata = Drop a PDF to remove its metadata
+task-encrypt = Drop a PDF to encrypt
+task-booklet = Drop a PDF to make a booklet
+task-watermark = Drop a PDF to add a watermark
+task-pdfa = Drop a PDF to save as PDF/A
+# Opened to be split, a PDF of one page; $name is its file name.
+task-split-one-page = “{ $name }” has only one page, so there’s nothing to split.
+# Opened to be flattened, a PDF with no form fields, comments or markup; $name is its file name.
+task-flatten-nothing = “{ $name }” has no forms or markup to flatten.
+# Desktop measurement tools and calibrated drawing scale.
+measure-tool = Measure
+measure-length = Length
+measure-perimeter = Perimeter
+measure-area = Area
+measure-count = Count
+measure-set-scale = Set scale…
+measure-scale-title = Drawing scale
+measure-scale-this-page = This page
+measure-scale-all-pages = All pages
+measure-scale-presets-arch = Architectural
+measure-scale-presets-metric = Metric
+measure-scale-clear = Clear scale
+measure-calibrate = Calibrate on page…
+measure-calibrate-first = Click the first point
+measure-calibrate-second = Click the second point
+measure-calibrate-distance = Known distance
+measure-calibrate-unit = Unit
+measure-calibrate-apply = Apply scale
+measure-calibrate-invalid = Enter a number greater than zero.
+measure-depth = Depth
+measure-depth-placeholder = Optional (for volume)
+measure-depth-invalid = Enter zero or a positive number.
+measure-subject = Subject
+measure-label = Label
+measure-unit-pt = pt
+measure-unit-in = in
+measure-unit-ft = ft
+measure-unit-ft-in = ft-in
+measure-unit-mm = mm
+measure-unit-cm = cm
+measure-unit-m = m
+measure-unit-yd = yd
+measure-updated = { $count ->
+    [one] { $count } measurement updated
+   *[other] { $count } measurements updated
+}
+measure-scale-applied = Scale applied
+measure-scale-cleared = Scale cleared
+measure-finish-shape = Finish measurement
+measure-remove-point = Remove last point
+measure-export-csv = Export takeoff CSV…
+measure-export-csv-menu = Takeoff CSV…
+measure-export-saved = Saved takeoff to { $name }
+measure-export-failed = Couldn’t export the takeoff.
+measure-more-tools = Measurement options
+measure-keywords = scale ruler length perimeter area volume count takeoff dimension
+
+# Desktop markups list bottom panel.
+markups-title = Markups
+markups-keywords = annotations comments list table review status takeoff summary
+markups-count = { $count ->
+    [one] { $count } markup
+   *[other] { $count } markups
+}
+markups-count-filtered = { $shown } of { $total }
+markups-search-placeholder = Filter markups…
+markups-filter-page = Page
+markups-filter-page-all = All pages
+markups-filter-page-current = Current page
+markups-filter-type = Type
+markups-filter-type-all = All types
+markups-filter-type-measurements = Measurements
+markups-filter-type-drawings = Drawings
+markups-filter-type-text = Text
+markups-filter-type-notes = Notes
+markups-filter-status = Status
+markups-filter-status-all = All statuses
+markups-filter-clear = Clear filters
+markups-col-page = Page
+markups-col-type = Type
+markups-col-subject = Subject
+markups-col-label = Label
+markups-col-value = Value
+markups-col-author = Author
+markups-col-status = Status
+markups-col-colour = Colour
+markups-col-modified = Modified
+markups-status-none = None
+markups-status-accepted = Accepted
+markups-status-rejected = Rejected
+markups-status-completed = Completed
+markups-status-cancelled = Cancelled
+markups-export-csv = Export CSV…
+markups-export-summary = Export summary…
+markups-export-summary-menu = Markup summary (PDF)…
+markups-summary-saved = Saved markup summary to { $name }
+markups-summary-failed = Couldn’t export the markup summary.
+markups-empty = No markups in this document.
+markups-empty-action = Measure
+markups-empty-filtered = No markups match the current filter.
+markups-total-length = Length { $value }
+markups-total-area = Area { $value }
+markups-total-volume = Volume { $value }
+markups-total-count = { $count ->
+    [one] { $count } count
+   *[other] { $count } counts
+}
+markups-total-unscaled = { $count ->
+    [one] { $count } not to scale
+   *[other] { $count } not to scale
+}
+markups-resize-help = Drag to resize the markups panel
+markups-sort-asc = Sorted ascending
+markups-sort-desc = Sorted descending
+
+# Desktop saved tools sidebar panel.
+tool-palette-title = Saved tools
+tool-palette-tab = Tools
+tool-palette-keywords = palette saved markups presets stamps reusable symbols
+tool-palette-new-set = New set…
+tool-palette-new-set-title = Create tool set
+tool-palette-new-set-placeholder = Set name
+tool-palette-new-set-create = Create set
+tool-palette-new-set-default = Custom tools
+tool-palette-import = Import tool set…
+tool-palette-export = Export tool set…
+tool-palette-save-selection = Save selection as tool
+tool-palette-saved-hint = Saved to { $set }
+tool-palette-empty-hint = Select a markup to save it here.
+tool-palette-empty-set = No tools in this set.
+tool-palette-mode-properties = Draw new with this style
+tool-palette-mode-drawing = Place exact copy
+tool-palette-switch-properties = Use style mode
+tool-palette-switch-drawing = Use exact copy mode
+tool-palette-rename = Rename…
+tool-palette-rename-title = Rename tool
+tool-palette-rename-save = Save name
+tool-palette-duplicate = Duplicate
+tool-palette-move-up = Move up
+tool-palette-move-down = Move down
+tool-palette-remove = Remove tool
+tool-palette-delete-set = Delete set
+tool-palette-rename-set = Rename set…
+tool-palette-export-set = Export set…
+tool-palette-import-failed = Couldn’t import the tool set.
+tool-palette-import-done = Imported { $name }
+tool-palette-export-done = Exported { $name }
+tool-palette-export-failed = Couldn’t export the tool set.
+tool-palette-starter-set = Review & takeoff
+tool-palette-starter-wall = Wall length
+tool-palette-starter-room = Room area
+tool-palette-starter-door = Door count
+tool-palette-starter-issue = Issue note
+tool-palette-starter-box = Revision box
+tool-palette-starter-callout = Callout arrow
+tool-palette-more = Saved tools options
+tool-palette-set-count = { $count ->
+    [one] { $count } tool
+   *[other] { $count } tools
+}
+tool-palette-place-hint = Click a page to place { $name }
+
+# Desktop visual revision overlay and revision page replacement.
+overlay-command = Overlay with…
+overlay-keywords = compare revisions blueprint diff red blue alignment
+overlay-old = Old
+overlay-both = Both
+overlay-new = New
+overlay-adjust = Adjust
+overlay-opacity-old = Old opacity
+overlay-opacity-new = New opacity
+overlay-offset-x = Horizontal offset (pt)
+overlay-offset-y = Vertical offset (pt)
+overlay-align-two = Align with two points
+overlay-align-first = Click a reference point on the old drawing
+overlay-align-second = Click the matching point on the new drawing
+overlay-reset = Reset
+overlay-export = Export PDF…
+overlay-export-done = Saved overlay to { $name }
+overlay-export-failed = Couldn’t export the overlay.
+overlay-open-failed = Couldn’t open the comparison file.
+overlay-pick-title = Choose file to overlay
+overlay-legend = Red: old ({ $old }), blue: new ({ $new }), neutral: unchanged
+overlay-toggle = Overlay
+overlay-side-by-side = Side by side
+
+replace-pages-command = Replace pages…
+replace-pages-keywords = replace revision sheet update preserve markups
+replace-pages-title = Replace pages
+replace-pages-choose = Choose revised PDF…
+replace-pages-change = Change file…
+replace-pages-match-label = By page label
+replace-pages-match-index = By page number
+replace-pages-col-current = Current page
+replace-pages-col-replace = Replace with
+replace-pages-col-markups = Markups
+replace-pages-keep-existing = Keep existing
+replace-pages-size-differs = Size differs
+replace-pages-markups-kept = { $count ->
+    [one] { $count } kept
+   *[other] { $count } kept
+}
+replace-pages-markups-none = None
+replace-pages-summary = { $markups ->
+    [one] { $matched } of { $total } pages matched, { $markups } markup preserved
+   *[other] { $matched } of { $total } pages matched, { $markups } markups preserved
+}
+replace-pages-append-unmatched = { $count ->
+    [one] Add { $count } unmatched page at the end
+   *[other] Add { $count } unmatched pages at the end
+}
+replace-pages-apply = { $count ->
+    [one] Replace { $count } page
+   *[other] Replace { $count } pages
+}
+replace-pages-no-match-hint = Choose a page to replace.
+replace-pages-done = { $count ->
+    [one] Replaced { $count } page
+   *[other] Replaced { $count } pages
+}
+replace-pages-failed = Couldn’t replace the pages.
+replace-pages-empty-prompt = Choose a revised PDF to match against the current document while keeping its markups.
+replace-pages-unmatched-count = { $count ->
+    [one] { $count } revised page wasn’t matched
+   *[other] { $count } revised pages weren’t matched
+}
+replace-pages-page-n = Page { $n }
+tool-palette-rename-set-title = Rename set
+tool-palette-save-failed = Couldn’t save the saved tools.
+overlay-render-failed = Couldn’t render the overlay.
+replace-pages-open-failed = Couldn’t open the revised PDF.
