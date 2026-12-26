@@ -407,6 +407,10 @@ pub fn drop_target(root: El) -> El {
         {
             sp.compare_pick = true;
         }
+        // The start screen waiting for files to merge or images to make a PDF of (task.rs).
+        if let Some(then) = crate::task::drop_for(s) {
+            return read_all(files.to_vec(), Box::new(move |s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| then(s, paths)));
+        }
         read_pdfs(files.to_vec(), true, Box::new(|s: &mut App, paths: Vec<PathBuf>, _tx: &mut Tx| paths.into_iter().for_each(|p| s.open_path(p))));
     })
 }
@@ -529,7 +533,7 @@ fn mark_not_saved(s: &mut App, path: &Path) {
 }
 
 /// Release held PDF bytes, save handles, and Drive mappings that no open tab, deferred open,
-/// recent entry, temporary file, in-flight write, or pending Drive/OCR save references.
+/// recent entry, file listed to merge, temporary file, in-flight write, or pending Drive/OCR save references.
 fn reclaim(s: &App) {
     let empty = with(|h| h.files.is_empty() && h.targets.is_empty());
     #[cfg(target_arch = "wasm32")]
@@ -547,6 +551,8 @@ fn reclaim(s: &App) {
     for path in &s.recent {
         live.insert(path.clone());
     }
+    // Merge's files stay in its list, in no tab, until they're merged.
+    live.extend(crate::edit::split_merge::listed());
     #[cfg(target_arch = "wasm32")]
     for path in crate::drive::active_paths() {
         live.insert(path);

@@ -234,7 +234,6 @@ pub struct Edit {
     /// Flatten forms and markup.
     pub fl: flatten::State,
     /// Split PDF, merge PDFs and related page operations.
-    pub sm: split_merge::State,
     /// Watermarks.
     pub wm: watermarks::State,
     /// PDF/A conversion.
@@ -287,7 +286,7 @@ pub fn dialog_open(s: &App) -> bool {
         return true;
     }
     let e = &s.edit;
-    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || e.sm.split.open || e.sm.merge.open || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
+    e.signed_save.is_some() || e.st.open.is_some() || e.dc.open.is_some() || e.rd.confirm || sign::dialog_open(s) || stamping::dialog_open(s) || e.cr.size_open || e.fl.open || split_merge::is_open() || impose::is_open() || e.wm.open || e.pa.open || greyscale::is_open() || e.a11y.open
 }
 
 pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {

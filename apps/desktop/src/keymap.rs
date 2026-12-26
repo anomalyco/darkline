@@ -380,6 +380,8 @@ impl Layer {
             Media if crate::media::escape(s, tx) => {}
             // With nothing else to close, Esc stops the agent at work (as ⌘. does).
             Global if crate::agents::working(s) => crate::agents::stop(s),
+            // The start screen waiting for a PDF to run a tool on (task.rs).
+            Global if crate::task::waiting(s).is_some() => crate::task::cancel(s),
             // Several outline rows picked: back to the one highlighted, as file managers do.
             Outline if crate::outline::unpick(s) => {}
             Recording | ShortcutList | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,

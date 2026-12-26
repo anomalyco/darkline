@@ -249,6 +249,9 @@ their entries.
 - **Risks:** CAD files with hundreds of layers; the GPU scene cache keeping a hidden layer.
 - **Ready when:** a layered map or drawing hides a layer in one re-render of the visible pages and prints as shown; add, save and extract gives back the same bytes; an attachment's name can't write outside the chosen folder (the security test stays).
 
+#### `?tool=` in the browser's touch layout
+- **Deferred 2026-12-26.** The desktop layout starts with the tool an address names (`apps/desktop/src/task.rs`); on a phone the touch layout ignores it and starts as usual, since it has no Merge, Split or Reduce file size yet. Back when: the touch layout gets those tools.
+
 #### Covered elsewhere
 - **The share extension and the open-and-share round trip:** design agent 2's mockups (pending owner review) and "Mobile open and share" above.
 - **Book scanning (split spreads, flatten curves, remove fingers):** the scanner plan.

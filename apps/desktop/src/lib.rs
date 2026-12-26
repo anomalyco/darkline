@@ -123,8 +123,10 @@ pub mod updater;
 #[path = "off/updater.rs"]
 pub mod updater;
 pub mod tab;
+pub mod task;
 pub mod theme_color;
 pub mod tiles;
+pub mod toolbox;
 pub mod tools;
 pub mod viewer;
 pub mod whats_new;
@@ -200,6 +202,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                     && sp.choosing()
                 {
                     sp.compare_pick = true;
+                }
+                if task::dropped(s, files) {
+                    return;
                 }
                 // Images on an empty window or a Start tab: a new document of them (with a document open, images
                 // go on a page or in the sidebar, which take them first).

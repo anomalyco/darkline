@@ -5119,3 +5119,47 @@ synctex-choose-editor = Choose editor
 synctex-confirm-title = Open { $name } in your TeX editor?
 synctex-confirm-body = { $name } is outside this document’s folder.
 synctex-confirm-open = Open in editor
+
+## All tools, and a tool asked for before a PDF is open.
+
+# The start screen’s button beside Merge PDFs: makes a new PDF of image files.
+start-from-images = From images…
+# The toolbar’s ⋯ menu and All commands: opens the panel of every PDF tool, by what each is for.
+all-tools = All tools…
+# A menu’s name, beside File, Edit and View.
+menu-tools = Tools
+# A heading in All tools and the Tools menu: merge, split, crop, number and the like.
+tools-organize = Organize
+# A heading in All tools and the Tools menu: file size, encryption, redaction, metadata, watermarks.
+tools-protect = Optimize and protect
+# A heading in All tools and the Tools menu: from images, to Word, Excel, text, images, PDF/A and searchable PDF, and printing every tab.
+tools-convert = Convert and export
+# A heading in All tools and the Tools menu: properties, fonts, attachments, accessibility.
+tools-inspect = Inspect
+# The start screen’s card when the browser app was opened to merge PDFs; the task- messages below it are the same for other tools.
+task-merge = Drop PDFs to merge
+task-images-to-pdf = Drop images to make a PDF
+task-split = Drop a PDF to split
+# Reduces the file size.
+task-compress = Drop a PDF to compress
+task-sign = Drop a PDF to sign
+# Redact: remove words and images for good.
+task-redact = Drop a PDF to redact
+# Opens Find, to search for words that should be gone.
+task-check-redaction = Drop a PDF to check its redactions
+# Edits the words on the pages.
+task-edit = Drop a PDF to edit its text
+task-word = Drop a PDF to export as Word
+task-excel = Drop a PDF to export as Excel
+task-export-images = Drop a PDF to export its pages as images
+# Forms and markup become part of the pages.
+task-flatten = Drop a PDF to flatten
+task-metadata = Drop a PDF to remove its metadata
+task-encrypt = Drop a PDF to encrypt
+task-booklet = Drop a PDF to make a booklet
+task-watermark = Drop a PDF to add a watermark
+task-pdfa = Drop a PDF to save as PDF/A
+# Opened to be split, a PDF of one page; $name is its file name.
+task-split-one-page = “{ $name }” has only one page, so there’s nothing to split.
+# Opened to be flattened, a PDF with no form fields, comments or markup; $name is its file name.
+task-flatten-nothing = “{ $name }” has no forms or markup to flatten.

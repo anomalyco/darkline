@@ -43,6 +43,7 @@ Installs the app and the `darkline` CLI, checked against the release's SHA-256 c
 - Home: %SITE_URL%/
 <!--app-->
 - Browser app: %SITE_URL%/app/
+- Browser app with a tool ready for the next PDF opened: %SITE_URL%/app/?tool=merge (also split, compress, sign, redact, edit, pdf-to-word, pdf-to-excel, images-to-pdf, export-images, flatten, metadata, encrypt, booklet, watermark, pdfa, check-redaction)
 <!--/app-->
 - Complete feature hub: %SITE_URL%/features/
 - In-place PDF editing: %SITE_URL%/edit-pdf/

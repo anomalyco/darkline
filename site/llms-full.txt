@@ -65,6 +65,7 @@ brew install darkline-cli
 <!--app-->
 - **Web Browser (Desktop & Mobile Web)**:
   - Runs locally via WebAssembly at %SITE_URL%/app/ with offline Service Worker caching and optional direct Google Drive open/save.
+  - `%SITE_URL%/app/?tool=<name>` starts the desktop layout with one tool ready; it runs on the PDF opened next. Names: `merge`, `images-to-pdf`, `split`, `compress`, `sign`, `redact`, `edit`, `pdf-to-word`, `pdf-to-excel`, `export-images`, `flatten`, `metadata`, `encrypt`, `booklet`, `watermark`, `pdfa`, `check-redaction`. The touch layout for phones ignores it.
 <!--/app-->
 - **Mobile (iOS & Android)**:
   - Native apps built on shared `reader-core` and `reader-ffi` coming soon to App Store and Google Play.
@@ -81,6 +82,7 @@ brew install darkline-cli
 
 ### Reading, Tabs & Plugins (1.1 to 1.4)
 - Horizontal or vertical tabs (Settings, the command palette, or Ctrl/Cmd+Shift+V), with named, coloured, collapsible tab groups; Duplicate tab in the tab context menu opens the same file again in a separate tab; Split View side by side or stacked.
+- All tools, in the toolbar's menu, and the Tools menu list every PDF tool in four groups (organize, optimize and protect, convert and export, inspect); any of them can be added to the toolbar with Customize toolbar.
 - Dark pages: light text on dark paper for reading, photos keep their colours, saving and printing use the original.
 - Desktop File menu: `Print…` opens the system print dialog, `Print all tabs…` combines every open PDF tab into one print-ready job, and `Save as PDF…` writes the print-ready PDF to a file.
 - A touch reader for phone browsers with a selection loupe and inline form filling.

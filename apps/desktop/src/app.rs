@@ -422,6 +422,13 @@ pub fn init_headless() -> App {
 /// The app, told whether this process runs headless. The flag must be known before the session
 /// is restored and before a tab's open starts (start_open opens on this thread when headless).
 pub fn init_with(headless: bool) -> App {
+    let mut app = restored(headless);
+    crate::task::launch(&mut app);
+    app
+}
+
+/// The app with the session and files this launch has.
+fn restored(headless: bool) -> App {
     crate::launch::mark("app.init");
     let boot = crate::boot::get();
     let (opened_tx, opened_rx) = match boot.and_then(|b| b.rx.lock().unwrap().take().map(|rx| (b.tx.clone(), rx))) {
@@ -837,6 +844,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     crate::edit::document::focus_password(s, tx);
+    changed |= crate::task::poll(s, tx);
     if let Some(rx) = &s.copy_rx
         && let Ok(text) = rx.try_recv()
     {
@@ -1100,6 +1108,7 @@ impl App {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.tabs.push(Tab::start(id));
+                self.start.task = None;
                 id
             }
         };
@@ -1120,8 +1129,10 @@ impl App {
     /// comes forward and the Start tab goes.
     pub fn open_path(&mut self, path: PathBuf) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        let task = crate::task::take(self);
         let start = self.tab().filter(|t| t.start && !crate::split::choosing(self)).map(|t| t.id);
         if let Some(i) = self.tabs.iter().position(|t| !t.start && t.path == path) {
+            self.tabs[i].task = task;
             if !crate::split::into_chooser(self, i) {
                 self.activate(i);
             }
@@ -1146,6 +1157,7 @@ impl App {
         if let (Some(v), Some(t)) = (view, self.tabs.get_mut(i)) {
             (t.view.fit, t.view.restore) = (v.fit(), Some(v.restore()));
         }
+        self.tabs[i].task = task;
         // Opened from the split's chooser: into its pane.
         if start.is_none() && !crate::split::into_chooser(self, i) {
             if let Some(t) = self.tabs.get_mut(self.active) {
@@ -1513,6 +1525,12 @@ impl App {
         let in_split = self.split.is_some();
         let keep = crate::split::closing(self, self.tabs[i].id);
         let mut tab = self.tabs.remove(i);
+        // The file couldn't be opened: the start screen waits for another. A Start tab's own goes.
+        if tab.start {
+            self.start.task = None;
+        } else if self.tabs.is_empty() {
+            self.start.task = tab.task.take();
+        }
         tab.search.stop();
         if tab.edit.untitled {
             crate::edit::image_pages::forget(&tab.path);

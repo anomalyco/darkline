@@ -1,7 +1,7 @@
 //! The toolbar's tool group, between the page number and the layout: the tools as labelled
 //! buttons (Highlight ▾, Note, Draw ▾, Edit text, Add text ▾, Sign ▾, Stamp ▾ by default), the ▾
 //! menus beside five of them, the ⋯ menu after Find (Insert after page n, Pages, Add, Document, then Customize toolbar…,
-//! Settings… and All commands…), and customising the group: Customize toolbar… (⋯, View, a right-click on the
+//! Settings… and All commands…; first in it All tools…, toolbox.rs), and customising the group: Customize toolbar… (⋯, View, a right-click on the
 //! toolbar) shows a grid of every tool to drag into the group, out of it or along it, or click to
 //! add, with Reset to default. Only the group changes; the ends stay. Each tool is a command with a tool id in the
 //! one table (`menu.rs`), so the group runs what the menus and the palette do and adds no logic.
@@ -398,6 +398,13 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     if !open {
         return m;
     }
+    // Every tool by what it's for, first: the panel it opens is under this button (toolbox.rs).
+    if let Some(e) = crate::commands::by_id(crate::toolbox::ID).filter(|e| e.is_enabled(s)) {
+        m = m.item(MenuItem::new(e.title()).key("more-all-tools").icon(&crate::toolbox::TOOLBOX).on_select_tx(move |s: &mut App, tx: &mut Tx| {
+            s.custom.menu = None;
+            e.run(s, tx);
+        })).separator();
+    }
     // Reading mode, when a narrow toolbar has no room for its button.
     if crate::chrome::narrow_frame(s) {
         let keys = crate::keymap::label("reading-mode");
@@ -477,6 +484,11 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         Some("more") => {
             let rest = if crate::reading::active(s) { Vec::new() } else { group(s, tk).1 };
             let _ = more(s, k, &rest).build(k, layer);
+        }
+        Some(crate::toolbox::ID) => {
+            // Under its own button for a person who put it in the toolbar, else under ⋯.
+            let shown = !crate::reading::active(s) && items(s).iter().any(|e| e.id() == crate::toolbox::ID) && !group(s, tk).1.iter().any(|e| e.id() == crate::toolbox::ID);
+            crate::toolbox::layer(s, k, if shown { "tool-all-tools" } else { "more" }, layer);
         }
         Some(id @ ("highlight" | "draw")) => {
             let _ = options(s, k, id).build(k, layer);
@@ -592,7 +604,7 @@ pub fn close(s: &mut App) {
 }
 
 /// Every tool in the commands' table, in its order: what the grid offers.
-fn all_tools() -> impl Iterator<Item = &'static Command> {
+pub fn all_tools() -> impl Iterator<Item = &'static Command> {
     crate::commands::all().iter().filter(|e| e.tool.is_some())
 }
 
