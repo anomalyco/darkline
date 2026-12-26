@@ -659,7 +659,6 @@ print-all-tabs-partial-about = Buka Detail untuk melihat tab mana yang tidak bis
 print-all-tabs-failed = Tidak ada tab terbuka yang bisa dicetak
 print-all-tabs-job-title = Semua tab terbuka ({ $count })
 print-all-tabs-not-open = Tab ini belum terbuka atau tidak bisa dibaca
-print-all-tabs-cancelled = Cetak batch dibatalkan
 general = Umum
 language = Bahasa
 language-about = Menu, tombol, dan pesan aplikasi

@@ -753,7 +753,6 @@ print-all-tabs-partial-about = Откройте «Подробности», чт
 print-all-tabs-failed = Не удалось напечатать ни одной открытой вкладки
 print-all-tabs-job-title = Все открытые вкладки ({ $count })
 print-all-tabs-not-open = Эта вкладка ещё не открыта или её не удалось прочитать
-print-all-tabs-cancelled = Пакетная печать отменена
 general = Основные
 language = Язык
 language-about = Меню, кнопки и сообщения приложения

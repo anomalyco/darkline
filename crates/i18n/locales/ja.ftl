@@ -659,7 +659,6 @@ print-all-tabs-partial-about = 詳細を開いて、プリントできなかっ�
 print-all-tabs-failed = 開いているタブをプリントできませんでした
 print-all-tabs-job-title = すべての開いているタブ（{ $count } 件）
 print-all-tabs-not-open = このタブはまだ開かれていないか、読み取れませんでした
-print-all-tabs-cancelled = 一括プリントをキャンセルしました
 general = 一般
 language = 言語
 language-about = アプリのメニュー、ボタン、メッセージ

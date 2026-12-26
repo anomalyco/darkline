@@ -719,7 +719,6 @@ print-all-tabs-partial-about = Details öffnen, um zu sehen, welche Tabs nicht g
 print-all-tabs-failed = Kein offener Tab konnte gedruckt werden
 print-all-tabs-job-title = Alle offenen Tabs ({ $count })
 print-all-tabs-not-open = Dieser Tab ist noch nicht geöffnet oder konnte nicht gelesen werden
-print-all-tabs-cancelled = Sammeldruck abgebrochen
 general = Allgemein
 language = Sprache
 language-about = Menüs, Schaltflächen und Meldungen der App

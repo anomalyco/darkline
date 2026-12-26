@@ -744,7 +744,6 @@ print-all-tabs-partial-about = Apri Dettagli per vedere quali schede non è stat
 print-all-tabs-failed = Non è stato possibile stampare nessuna scheda aperta
 print-all-tabs-job-title = Tutte le schede aperte ({ $count })
 print-all-tabs-not-open = Questa scheda non è ancora aperta o non è stato possibile leggerla
-print-all-tabs-cancelled = Stampa in blocco annullata
 general = Generali
 language = Lingua
 language-about = I menu, i pulsanti e i messaggi dell'app

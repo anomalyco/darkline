@@ -659,7 +659,6 @@ print-all-tabs-partial-about = 세부 정보를 열어 프린트할 수 없었�
 print-all-tabs-failed = 열린 탭을 프린트할 수 없음
 print-all-tabs-job-title = 모든 열린 탭 ({ $count }개)
 print-all-tabs-not-open = 이 탭은 아직 열려 있지 않거나 읽을 수 없음
-print-all-tabs-cancelled = 일괄 프린트 취소됨
 general = 일반
 language = 언어
 language-about = 앱의 메뉴, 버튼 및 메시지

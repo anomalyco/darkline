@@ -702,7 +702,6 @@ print-all-tabs-partial-about = यह देखने के लिए विव
 print-all-tabs-failed = कोई भी खुला टैब प्रिंट नहीं हो सका
 print-all-tabs-job-title = सभी खुले टैब ({ $count })
 print-all-tabs-not-open = यह टैब अभी खुला नहीं है या पढ़ा नहीं जा सका
-print-all-tabs-cancelled = बैच प्रिंट रद्द किया गया
 general = सामान्य
 language = भाषा
 language-about = ऐप के मेन्यू, बटन और संदेश

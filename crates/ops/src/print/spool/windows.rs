@@ -8,7 +8,7 @@ use crate::edit::EditDoc;
 use crate::print::spool::devmode::{self, DevModePatch};
 use crate::print::spool::devmode::plan_devmode;
 use crate::print::spool::{
-    ColorMode, PaperInfo, PrinterInfo, PrinterTarget, ResolvedPaper, ResolvedTray, SpoolError, SpoolOptions, SpoolReceipt, TrayInfo, from_reader_error, paper_label,
+    ColorMode, PaperInfo, PrinterInfo, PrinterTarget, SpoolError, SpoolOptions, SpoolReceipt, TrayInfo, from_reader_error, paper_label,
     resolve_paper, resolve_tray,
 };
 use crate::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, PrintReport, Sheet};
@@ -481,6 +481,7 @@ fn query_capabilities(name_w: &[u16], port_w: &[u16]) -> Caps {
 struct BuiltDevMode {
     dm: AlignedBuf,
     accepted_copies: i16,
+    has_dm_copies: bool,
     is_grey: bool,
 }
 
@@ -564,7 +565,7 @@ fn build_devmode(handle: &PrinterGuard, name_w: &[u16], patch: &DevModePatch) ->
     }
     // SAFETY: `dm_out` holds the merged DEVMODE; the size checks match the input's.
     #[allow(unsafe_code)]
-    let (accepted_copies, is_grey) = unsafe {
+    let (accepted_copies, has_dm_copies, is_grey) = unsafe {
         let dm = dm_out.as_ptr().cast::<DEVMODEW>();
         let dm_size = (*dm).dmSize as usize;
         let extra = (*dm).dmDriverExtra as usize;
@@ -572,10 +573,11 @@ fn build_devmode(handle: &PrinterGuard, name_w: &[u16], patch: &DevModePatch) ->
             return Err(SpoolError::failed("the printer returned a truncated DEVMODE"));
         }
         let copies = (*dm).Anonymous1.Anonymous1.dmCopies;
+        let has_copies = (*dm).dmFields & devmode::DM_COPIES != 0;
         let grey = (*dm).dmFields & devmode::DM_COLOR != 0 && (*dm).dmColor == devmode::DMCOLOR_MONOCHROME;
-        (copies, grey)
+        (copies, has_copies, grey)
     };
-    Ok(BuiltDevMode { dm: dm_out, accepted_copies, is_grey })
+    Ok(BuiltDevMode { dm: dm_out, accepted_copies, has_dm_copies, is_grey })
 }
 
 /// What GDI spooling a job did.
@@ -848,11 +850,34 @@ pub fn submit_document(doc: &EditDoc, print_opts: &PrintOptions, spool_opts: &Sp
         None => None,
     };
     let patch = plan_devmode(spool_opts, resolved_paper.as_ref(), resolved_tray.as_ref())?;
-    let built = build_devmode(&handle, &name_w, &patch)?;
+    let mut built = build_devmode(&handle, &name_w, &patch)?;
+    // Let the driver print the copies only when its merged DEVMODE kept exactly the requested
+    // count and its capability list allows it. Otherwise force one copy in the DEVMODE and draw
+    // the sheets repeatedly ourselves, so a driver that clamped or ignored dmCopies can never
+    // over-print.
+    let driver_copies = spool_opts.copies == 1
+        || (built.has_dm_copies
+            && built.accepted_copies == spool_opts.copies as i16
+            && (caps.max_copies <= 0 || caps.max_copies >= spool_opts.copies as i32));
+    let repeat_copies = if driver_copies {
+        1
+    } else {
+        // SAFETY: `built.dm` holds a DEVMODE from build_devmode, large enough for dmCopies/dmFields.
+        #[allow(unsafe_code)]
+        unsafe {
+            let dm = built.dm.as_mut_ptr().cast::<DEVMODEW>();
+            (*dm).Anonymous1.Anonymous1.dmCopies = 1;
+            (*dm).dmFields |= DM_COPIES;
+        }
+        spool_opts.copies
+    };
     let driver = wide("WINSPOOL");
     // SAFETY: the strings and the built DEVMODE outlive the call; CreateDCW copies its settings.
     #[allow(unsafe_code)]
-    let dc = unsafe { CreateDCW(driver.as_ptr(), name_w.as_ptr(), std::ptr::null(), built.dm.as_ptr().cast::<DEVMODEW>()) };
+    let dc = unsafe {
+        SetLastError(0);
+        CreateDCW(driver.as_ptr(), name_w.as_ptr(), std::ptr::null(), built.dm.as_ptr().cast::<DEVMODEW>())
+    };
     if dc.is_null() {
         // SAFETY: reading this call's last error.
         #[allow(unsafe_code)]
@@ -878,7 +903,6 @@ pub fn submit_document(doc: &EditDoc, print_opts: &PrintOptions, spool_opts: &Sp
     let report = crate::print::print_document(doc, &options, &tmp_path).map_err(from_reader_error)?;
     let dpi = printer_dpi.min(if low { LOW_QUALITY_DPI } else { MAX_DPI });
     let grey = built.is_grey || spool_opts.color == Some(ColorMode::Monochrome);
-    let repeat_copies = if spool_opts.copies > 1 && caps.max_copies == 1 && built.accepted_copies <= 1 { spool_opts.copies } else { 1 };
     let result = {
         let sheets = Document::open(&tmp_path).map_err(|e| SpoolError::failed(e.message))?;
         let cancel = CancelToken::new();

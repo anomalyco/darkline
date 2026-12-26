@@ -744,7 +744,6 @@ print-all-tabs-partial-about = Abre Detalles para ver qué pestañas no se pudie
 print-all-tabs-failed = No se pudo imprimir ninguna pestaña abierta
 print-all-tabs-job-title = Todas las pestañas abiertas ({ $count })
 print-all-tabs-not-open = Esta pestaña aún no está abierta o no se pudo leer
-print-all-tabs-cancelled = Impresión por lotes cancelada
 general = General
 language = Idioma
 language-about = Los menús, botones y mensajes de la app

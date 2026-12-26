@@ -659,7 +659,6 @@ print-all-tabs-partial-about = 打开详细信息查看无法打印的标签页
 print-all-tabs-failed = 无法打印任何打开的标签页
 print-all-tabs-job-title = 所有打开的标签页（{ $count } 个）
 print-all-tabs-not-open = 此标签页尚未打开或无法读取
-print-all-tabs-cancelled = 批量打印已取消
 general = 通用
 language = 语言
 language-about = 应用的菜单、按钮和消息

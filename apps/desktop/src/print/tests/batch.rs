@@ -113,9 +113,9 @@ fn cancel_clears_the_batch_and_stale_events_are_ignored() {
         snapshot: None,
         rewrite: None,
     };
-    s.print.tx.send(Event::BatchProgress { generation: 1, done: 9, total: 9 }).unwrap();
-    s.print.tx.send(Event::BatchFailed { generation: 1, failure: Failure::new(t::print_all_tabs_failed(), t::print_all_tabs_not_open(), Path::new("")) }).unwrap();
-    s.print.tx.send(Event::BatchReady { generation: 1, job: Box::new(job), partial: None }).unwrap();
+    s.print.tx.send((1, Event::BatchProgress { generation: 1, done: 9, total: 9 })).unwrap();
+    s.print.tx.send((1, Event::BatchFailed { generation: 1, failure: Failure::new(t::print_all_tabs_failed(), t::print_all_tabs_not_open(), Path::new("")) })).unwrap();
+    s.print.tx.send((1, Event::BatchReady { generation: 1, job: Box::new(job), partial: None })).unwrap();
     let mut tx = rune::Tx::default();
     super::super::poll(&mut s, &mut tx);
     let b = s.print.batch.as_ref().expect("the newer batch is still active");
@@ -134,4 +134,76 @@ fn print_all_tabs_command_is_in_the_file_menu_and_enabled_with_a_tab() {
     assert!(!c.is_enabled(&s));
     push(&mut s, 1, "ready.pdf", false, true);
     assert!(c.is_enabled(&s));
+}
+
+#[test]
+fn save_failed_during_a_batch_leaves_the_batch_untouched() {
+    let mut s = app();
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.print.active_job = Some(2);
+    s.print.busy = true;
+    s.print.preparing = Some(rune::time::Instant::now());
+    s.print.batch = Some(BatchProgress { generation: 2, done: 1, total: 3, cancel });
+    s.print.batch_is_active_job = true;
+    let f = Failure::new(t::print_all_tabs_failed(), "", Path::new(""));
+    s.print.tx.send((0, Event::SaveFailed(f))).unwrap();
+    let mut tx = rune::Tx::default();
+    poll(&mut s, &mut tx);
+    assert!(s.print.error.is_some());
+    assert!(s.print.busy);
+    assert!(s.print.preparing.is_some());
+    assert_eq!(s.print.batch.as_ref().map(|b| b.generation), Some(2));
+    assert!(s.print.batch_is_active_job);
+    assert_eq!(s.print.active_job, Some(2));
+}
+
+#[test]
+fn stale_job_events_do_not_clear_a_newer_job_or_batch() {
+    let mut s = app();
+    let cancel = Arc::new(AtomicBool::new(false));
+    s.print.active_job = Some(2);
+    s.print.busy = true;
+    s.print.preparing = Some(rune::time::Instant::now());
+    s.print.batch = Some(BatchProgress { generation: 2, done: 1, total: 3, cancel });
+    s.print.batch_is_active_job = true;
+    s.print.tx.send((1, Event::Done)).unwrap();
+    s.print.tx.send((1, Event::Failed(Failure::new(t::cant_print(""), "", Path::new(""))))).unwrap();
+    let mut tx = rune::Tx::default();
+    poll(&mut s, &mut tx);
+    assert!(s.print.error.is_none());
+    assert!(s.print.busy);
+    assert!(s.print.preparing.is_some());
+    assert_eq!(s.print.batch.as_ref().map(|b| b.generation), Some(2));
+    assert!(s.print.batch_is_active_job);
+    assert_eq!(s.print.active_job, Some(2));
+}
+
+#[test]
+fn batch_failure_and_no_dialog_offer_no_save_as_pdf_fix() {
+    let mut s = app();
+    s.print.active_job = Some(3);
+    s.print.busy = true;
+    s.print.batch_is_active_job = true;
+    let f = Failure::new(t::print_all_tabs_failed(), "", Path::new(""));
+    s.print.tx.send((3, Event::Failed(f))).unwrap();
+    let mut tx = rune::Tx::default();
+    poll(&mut s, &mut tx);
+    let e = s.print.error.as_ref().expect("the batch failure is shown");
+    assert!(!e.fix, "a failed batch does not offer Save as PDF");
+    assert!(!s.print.busy);
+    assert!(!s.print.batch_is_active_job);
+
+    s.print.error = None;
+    s.print.active_job = Some(4);
+    s.print.busy = true;
+    s.print.batch_is_active_job = true;
+    let f = Failure::new(t::print_no_portal(), "", Path::new(""));
+    s.print.tx.send((4, Event::NoDialog(f))).unwrap();
+    poll(&mut s, &mut tx);
+    let e = s.print.error.as_ref().expect("the no-dialog failure is shown");
+    assert!(!e.fix, "a batch without a dialog does not offer Save as PDF");
+    assert!(!s.print.busy);
+    assert!(s.print.preparing.is_none());
+    assert!(!s.print.batch_is_active_job);
+    assert_eq!(s.print.active_job, None);
 }

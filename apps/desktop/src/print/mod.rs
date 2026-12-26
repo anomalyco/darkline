@@ -155,6 +155,8 @@ pub enum Event {
     Ready(Box<Job>),
     /// Something went wrong; the words to show.
     Failed(Failure),
+    /// Saving to a file failed; independent of any print job in progress.
+    SaveFailed(Failure),
     /// The dialog closed (printed or cancelled).
     Done,
     /// No system print dialog here (Linux without a portal): offer Save as PDF.
@@ -207,13 +209,14 @@ impl Failure {
 /// Sends events to the app and wakes it.
 #[derive(Clone)]
 pub struct Events {
-    tx: Sender<Event>,
+    tx: Sender<(u64, Event)>,
+    job_id: u64,
     wake: Option<rune::Waker>,
 }
 
 impl Events {
     pub fn send(&self, e: Event) {
-        let _ = self.tx.send(e);
+        let _ = self.tx.send((self.job_id, e));
         if let Some(w) = &self.wake {
             w();
         }
@@ -285,8 +288,8 @@ pub struct Printing {
     pub choice: Option<(u64, Orientation)>,
     /// The orientation choice for File ▸ Print all tabs… while its dialog is open.
     pub batch_choice: Option<Orientation>,
-    tx: Sender<Event>,
-    rx: Receiver<Event>,
+    tx: Sender<(u64, Event)>,
+    rx: Receiver<(u64, Event)>,
     /// A job is being prepared or its dialog is open (a second ⌘P waits for it).
     pub busy: bool,
     /// Shown since.
@@ -294,7 +297,10 @@ pub struct Printing {
     pub error: Option<Error>,
     /// The batch job being prepared, while it is.
     pub batch: Option<BatchProgress>,
-    /// Incremented for every batch run: events of an earlier run are ignored.
+    /// The print job whose dialog is being prepared or shown: events tagged with another job are
+    /// ignored.
+    active_job: Option<u64>,
+    /// Incremented for every job or batch run: events of an earlier run are ignored.
     next_gen: u64,
     /// The print dialog open is the combined batch job: closing it doesn't run the active tab's
     /// Did Print scripts, and no dialog doesn't offer Save as PDF for the active tab.
@@ -317,7 +323,7 @@ pub struct Error {
 impl Default for Printing {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Printing { tx, rx, choice: None, batch_choice: None, busy: false, preparing: None, error: None, batch: None, next_gen: 0, batch_is_active_job: false }
+        Printing { tx, rx, choice: None, batch_choice: None, busy: false, preparing: None, error: None, batch: None, active_job: None, next_gen: 0, batch_is_active_job: false }
     }
 }
 
@@ -390,8 +396,8 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
     Some(crate::chrome::error_pill(crate::chrome::Failed { key: "print-error", title: e.title.clone(), about: e.about.clone(), fix, details, close: |s: &mut App| s.print.error = None }, k))
 }
 
-fn events(s: &App) -> Events {
-    Events { tx: s.print.tx.clone(), wake: s.waker.clone() }
+fn events(s: &App, job_id: u64) -> Events {
+    Events { tx: s.print.tx.clone(), job_id, wake: s.waker.clone() }
 }
 
 /// The active tab as printing sees it.
@@ -478,6 +484,7 @@ pub fn cancel_batch(s: &mut App) {
         s.print.busy = false;
         s.print.preparing = None;
         s.print.batch_is_active_job = false;
+        s.print.active_job = None;
     }
 }
 
@@ -503,10 +510,13 @@ fn start(s: &mut App) {
         fail(s, Failure::new(t::cant_print(&title), "", &path).about(t::print_unavailable()));
         return;
     }
+    s.print.next_gen += 1;
+    let job_id = s.print.next_gen;
+    s.print.active_job = Some(job_id);
     s.print.busy = true;
     s.print.preparing = Some(Instant::now());
     s.print.error = None;
-    let ev = events(s);
+    let ev = events(s, job_id);
     let _ = std::thread::Builder::new().name("print-job".into()).spawn(move || {
         reader_core::memtag::set(reader_core::memtag::Tag::Edit);
         sweep();
@@ -568,7 +578,8 @@ pub(super) fn start_all(s: &mut App) {
     s.print.error = None;
     s.print.batch = Some(BatchProgress { generation, done: 0, total, cancel: cancel.clone() });
     s.print.batch_is_active_job = true;
-    let ev = events(s);
+    s.print.active_job = Some(generation);
+    let ev = events(s, generation);
     let _ = std::thread::Builder::new().name("print-batch".into()).spawn(move || {
         reader_core::memtag::set(reader_core::memtag::Tag::Edit);
         sweep();
@@ -718,27 +729,47 @@ fn trace(what: &str) {
 /// From the app's poll: show a dialog whose job is ready, take failures. True when something changed.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
-    while let Ok(e) = s.print.rx.try_recv() {
+    while let Ok((job_id, e)) = s.print.rx.try_recv() {
         changed = true;
         match e {
             Event::Ready(job) => {
+                if s.print.active_job != Some(job_id) {
+                    drop(job);
+                    continue;
+                }
                 s.print.preparing = None;
                 trace("print dialog opening");
                 if let Some(sys) = system() {
                     let window = WINDOW.with(|w| w.borrow().clone());
-                    sys.print(*job, window.as_ref(), events(s));
+                    sys.print(*job, window.as_ref(), events(s, job_id));
                 }
             }
-            Event::Failed(f) => {
+            Event::SaveFailed(f) => {
                 f.log();
-                s.print.busy = false;
-                s.print.preparing = None;
-                s.print.batch_is_active_job = false;
                 fail(s, f);
             }
+            Event::Failed(mut f) => {
+                f.log();
+                if s.print.active_job == Some(job_id) {
+                    if s.print.batch_is_active_job {
+                        f.no_fix = true;
+                    }
+                    s.print.active_job = None;
+                    s.print.busy = false;
+                    s.print.preparing = None;
+                    s.print.batch_is_active_job = false;
+                    fail(s, f);
+                } else if !s.print.busy {
+                    fail(s, f);
+                }
+            }
             Event::Done => {
+                if s.print.active_job != Some(job_id) {
+                    continue;
+                }
                 #[cfg(target_os = "macos")]
                 macos::release();
+                s.print.active_job = None;
                 s.print.busy = false;
                 s.print.preparing = None;
                 if !s.print.batch_is_active_job {
@@ -746,13 +777,20 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
                 s.print.batch_is_active_job = false;
             }
-            Event::NoDialog(f) => {
-                let batch = std::mem::take(&mut s.print.batch_is_active_job);
+            Event::NoDialog(mut f) => {
+                if s.print.active_job != Some(job_id) {
+                    continue;
+                }
+                let was_batch = std::mem::take(&mut s.print.batch_is_active_job);
+                s.print.active_job = None;
                 s.print.busy = false;
                 s.print.preparing = None;
                 f.log();
-                fail(s, f.about(t::print_no_dialog()));
-                if !batch {
+                if was_batch {
+                    f.no_fix = true;
+                    fail(s, f);
+                } else {
+                    fail(s, f.about(t::print_no_dialog()));
                     save_as_pdf(s, tx);
                 }
             }
@@ -768,6 +806,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     s.print.busy = false;
                     s.print.preparing = None;
                     s.print.batch_is_active_job = false;
+                    s.print.active_job = None;
                 }
             }
             Event::BatchFailed { generation, failure } => {
@@ -776,6 +815,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     s.print.busy = false;
                     s.print.preparing = None;
                     s.print.batch_is_active_job = false;
+                    s.print.active_job = None;
                     failure.log();
                     fail(s, failure);
                 }
@@ -793,7 +833,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
                 if let Some(sys) = system() {
                     let window = WINDOW.with(|w| w.borrow().clone());
-                    sys.print(*job, window.as_ref(), events(s));
+                    sys.print(*job, window.as_ref(), events(s, generation));
                 }
             }
         }
@@ -812,7 +852,7 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
     let Some(Source { doc, path, title, .. }) = source(s) else { return };
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t::print_document().into());
     let options = FileDialogOptions { title: t::print_save_title().into(), file_name: Some(t::print_file_name(stem)), directory: path.parent().map(Path::to_path_buf), ..Default::default() }.filter("PDF", &["pdf"]);
-    let ev = events(s);
+    let ev = events(s, 0);
     tx.save_file(options, move |s: &mut App, result, _tx| {
         let Ok(Some(out)) = result else { return };
         if same_file(&out, &path) {
@@ -841,7 +881,7 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
                 r.map_err(|e| Failure::new(t::print_cant_save(&title), e, &path))
             });
             if let Err(f) = r {
-                ev.send(Event::Failed(f));
+                ev.send(Event::SaveFailed(f));
             }
         });
     });

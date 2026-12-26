@@ -744,7 +744,6 @@ print-all-tabs-partial-about = Abra Detalhes para ver quais abas não puderam se
 print-all-tabs-failed = Não foi possível imprimir nenhuma aba aberta
 print-all-tabs-job-title = Todas as abas abertas ({ $count })
 print-all-tabs-not-open = Esta aba ainda não está aberta ou não pôde ser lida
-print-all-tabs-cancelled = Impressão em lote cancelada
 general = Geral
 language = Idioma
 language-about = Os menus, botões e mensagens do app

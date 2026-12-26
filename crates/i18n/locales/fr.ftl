@@ -744,7 +744,6 @@ print-all-tabs-partial-about = Ouvrez Détails pour voir quels onglets n’ont p
 print-all-tabs-failed = Aucun onglet ouvert n’a pu être imprimé
 print-all-tabs-job-title = Tous les onglets ouverts ({ $count })
 print-all-tabs-not-open = Cet onglet n’est pas encore ouvert ou n’a pas pu être lu
-print-all-tabs-cancelled = Impression groupée annulée
 general = Général
 language = Langue
 language-about = Menus, boutons et messages de l’application

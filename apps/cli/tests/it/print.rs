@@ -3,13 +3,16 @@
 
 use crate::common::*;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 fn s(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_with(args: &[&str], path: Option<&str>, envs: &[(&str, &str)]) -> Output {
     let mut c = Command::new(bin());
     c.args(args);
@@ -218,7 +221,7 @@ case "$1" in
           echo "printer $2 is idle.  enabled since Mon 01 Jan 2026 10:00:00 AM UTC"
           ;;
         *)
-          echo "lpstat: Unknown destination $2." >&2
+          echo "lpstat: Invalid destination name in list \"$2\"." >&2
           exit 1
           ;;
       esac

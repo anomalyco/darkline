@@ -158,7 +158,10 @@ where
             outcomes.push(BatchOutcome::Failed { id: item.id, title: item.title.clone(), reason: "no pages to print".into() });
             continue;
         }
-        let (tmp_path, tmp_file) = match reader_core::private::create_in(&opts.scratch_dir, "reader-batch-", ".pdf") {
+        // The leading pid lets the desktop's stale-file sweep tell an in-flight batch's files
+        // from leftovers of a dead process.
+        let batch_prefix = format!("{}-batch-", std::process::id());
+        let (tmp_path, tmp_file) = match reader_core::private::create_in(&opts.scratch_dir, &batch_prefix, ".pdf") {
             Ok(v) => v,
             Err(e) => {
                 outcomes.push(BatchOutcome::Failed { id: item.id, title: item.title.clone(), reason: format!("could not create a temporary file: {e}") });

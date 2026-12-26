@@ -704,7 +704,6 @@ print-all-tabs-partial-about = Yazdırılamayan sekmeleri görmek için Ayrınt�
 print-all-tabs-failed = Açık sekmelerin hiçbiri yazdırılamadı
 print-all-tabs-job-title = Tüm açık sekmeler ({ $count })
 print-all-tabs-not-open = Bu sekme henüz açık değil veya okunamadı
-print-all-tabs-cancelled = Toplu yazdırma iptal edildi
 general = Genel
 language = Dil
 language-about = Uygulamanın menüleri, düğmeleri ve iletileri

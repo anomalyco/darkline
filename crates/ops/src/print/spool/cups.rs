@@ -433,6 +433,17 @@ mod exec {
         }
     }
 
+    /// Ask the scheduler for its printer list: CUPS reports "scheduler is not running" (or a
+    /// refused connection) there when no destination can be queried.
+    fn scheduler_error(bins: &CupsBins) -> Option<SpoolError> {
+        let out = run(&bins.lpstat, &["-p"]).ok()?;
+        let text = output_text(&out);
+        let lower = text.to_ascii_lowercase();
+        is_unavailable_text(&lower).then(|| {
+            SpoolError::unavailable(if text.is_empty() { "the print system is not available".into() } else { text })
+        })
+    }
+
     fn caps_for(bins: &CupsBins, name: &str) -> CupsCaps {
         match command(&bins.lpoptions).arg("-p").arg(name).arg("-l").output() {
             Ok(o) if o.status.success() => parse_lpoptions(&String::from_utf8_lossy(&o.stdout)),
@@ -474,11 +485,21 @@ mod exec {
     pub fn default_printer_with(bins: &CupsBins) -> std::result::Result<Option<String>, SpoolError> {
         let out = run(&bins.lpstat, &["-d"])?;
         if out.status.success() {
-            return Ok(parse_lpstat_default(&String::from_utf8_lossy(&out.stdout)).filter(|s| !s.is_empty()));
+            if let Some(name) = parse_lpstat_default(&String::from_utf8_lossy(&out.stdout)).filter(|s| !s.is_empty()) {
+                return Ok(Some(name));
+            }
+            // Real CUPS exits 0 with "no system default destination" even when the scheduler is down.
+            if let Some(e) = scheduler_error(bins) {
+                return Err(e);
+            }
+            return Ok(None);
         }
         let text = output_text(&out);
         let lower = text.to_ascii_lowercase();
         if lower.contains("no destinations added") || lower.contains("no system default") || lower.contains("no default destination") {
+            if let Some(e) = scheduler_error(bins) {
+                return Err(e);
+            }
             return Ok(None);
         }
         Err(failed_or_unavailable(&text))
@@ -491,6 +512,14 @@ mod exec {
         }
         let text = output_text(&out);
         let lower = text.to_ascii_lowercase();
+        // Real CUPS 2.4 says "Invalid destination name in list" both for an unknown printer and
+        // when the scheduler is down, so tell those apart with a bare list.
+        if lower.contains("invalid destination name") {
+            if let Some(e) = scheduler_error(bins) {
+                return Err(e);
+            }
+            return Err(SpoolError::not_found(format!("printer `{name}` was not found")));
+        }
         if lower.contains("unknown destination") || lower.contains("does not exist") || lower.contains("not exist") {
             return Err(SpoolError::not_found(format!("printer `{name}` was not found")));
         }
@@ -547,6 +576,25 @@ mod exec {
                     }
                     (Some(sheet), true)
                 }
+                None if spool_opts.margins.is_some() || !spool_opts.auto_rotate => {
+                    // Margins and orientation control need a sheet to lay the pages out on; fall
+                    // back to the printer's default paper when it reports a usable size.
+                    let default_size = caps.papers.iter().find(|p| p.is_default).and_then(|p| {
+                        let (w, h) = (p.width_pt?, p.height_pt?);
+                        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+                    });
+                    let Some((w, h)) = default_size else {
+                        return Err(SpoolError::invalid("--margins and --no-auto-rotate require --paper with a known size for this printer"));
+                    };
+                    let (w, h) = if spool_opts.landscape { (w.max(h), w.min(h)) } else { (w, h) };
+                    let mut sheet = Sheet::new(w, h);
+                    sheet.scale = spool_opts.scale;
+                    sheet.auto_rotate = spool_opts.auto_rotate;
+                    if let Some(m) = spool_opts.margins {
+                        sheet.margins = m;
+                    }
+                    (Some(sheet), true)
+                }
                 None => (None, false),
             }
         };
@@ -567,7 +615,11 @@ mod exec {
         if !out.status.success() {
             let text = output_text(&out);
             let lower = text.to_ascii_lowercase();
-            if lower.contains("not exist") || lower.contains("unknown destination") || lower.contains("unknown printer") {
+            if lower.contains("invalid destination name")
+                || lower.contains("not exist")
+                || lower.contains("unknown destination")
+                || lower.contains("unknown printer")
+            {
                 return Err(SpoolError::not_found(format!("printer `{name}` was not found")));
             }
             return Err(SpoolError::failed(if text.is_empty() { format!("lp failed ({})", out.status) } else { text }));

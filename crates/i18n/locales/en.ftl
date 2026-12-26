@@ -1294,8 +1294,6 @@ print-all-tabs-failed = Couldn’t print any open tab
 print-all-tabs-job-title = All open tabs ({ $count })
 # Reason shown under Details when a tab has no loaded document.
 print-all-tabs-not-open = This tab isn’t open yet or couldn’t be read
-# Status shown when the user cancels preparing a batch print.
-print-all-tabs-cancelled = Batch print cancelled
 
 ## Settings' Language choice.
 

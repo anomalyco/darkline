@@ -800,7 +800,6 @@ print-all-tabs-partial-about = افتح التفاصيل لمعرفة علاما
 print-all-tabs-failed = تعذّرت طباعة أي علامة تبويب مفتوحة
 print-all-tabs-job-title = كل علامات التبويب المفتوحة ({ $count })
 print-all-tabs-not-open = علامة التبويب هذه غير مفتوحة بعد أو تعذّرت قراءتها
-print-all-tabs-cancelled = تم إلغاء الطباعة المجمّعة
 general = عام
 language = اللغة
 language-about = قوائم التطبيق وأزراره ورسائله

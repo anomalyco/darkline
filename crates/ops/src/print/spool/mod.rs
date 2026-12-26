@@ -280,6 +280,7 @@ pub(crate) fn from_reader_error(e: reader_core::Error) -> SpoolError {
         ErrorKind::IncompleteRender => SpoolErrorKind::IncompleteRender,
         ErrorKind::Cancelled => SpoolErrorKind::Cancelled,
         ErrorKind::Unsupported => SpoolErrorKind::Unsupported,
+        ErrorKind::InvalidArgument => SpoolErrorKind::InvalidOption,
         _ => SpoolErrorKind::Failed,
     };
     SpoolError::new(kind, e.message)
@@ -366,15 +367,21 @@ pub enum ResolvedPaper {
 #[derive(Clone, Copy)]
 struct StandardPaper {
     canonical: &'static str,
-    id: u32,
+    id: Option<u32>,
     size: (f64, f64),
     aliases: &'static [&'static str],
 }
 
+/// ISO B5, 176 x 250 mm (the size `Sheet::paper("b5")` lays pages out on).
+const ISO_B5_SIZE: (f64, f64) = (176.0 * 72.0 / 25.4, 250.0 * 72.0 / 25.4);
+/// JIS B5, 182 x 257 mm (CUPS's `B5`, Win32 `DMPAPER_B5`).
+const JIS_B5_SIZE: (f64, f64) = (182.0 * 72.0 / 25.4, 257.0 * 72.0 / 25.4);
+
 const A3_ALIASES: &[&str] = &["a3", "iso_a3", "iso_a3_297x420mm", "a3_297x420mm"];
 const A4_ALIASES: &[&str] = &["a4", "iso_a4", "iso_a4_210x297mm", "a4_210x297mm"];
 const A5_ALIASES: &[&str] = &["a5", "iso_a5", "iso_a5_148x210mm", "a5_148x210mm"];
-const B5_ALIASES: &[&str] = &["b5", "iso_b5", "iso_b5_176x250mm", "jis_b5", "jis_b5_182x257mm", "b5_176x250mm", "b5_182x257mm"];
+const ISO_B5_ALIASES: &[&str] = &["isob5", "iso-b5", "iso_b5", "iso_b5_176x250mm", "b5 (iso)"];
+const JIS_B5_ALIASES: &[&str] = &["jisb5", "jis-b5", "jis_b5", "jis_b5_182x257mm", "b5 (jis)"];
 const LETTER_ALIASES: &[&str] = &["letter", "na_letter", "na_letter_8.5x11in", "letter_8.5x11in", "8.5x11"];
 const LEGAL_ALIASES: &[&str] = &["legal", "na_legal", "na_legal_8.5x14in", "legal_8.5x14in", "8.5x14"];
 const TABLOID_ALIASES: &[&str] = &["tabloid", "na_tabloid", "na_tabloid_11x17in", "na_ledger_11x17in", "tabloid_11x17in", "11x17"];
@@ -384,28 +391,35 @@ fn standard_name_size(name: &str) -> (f64, f64) {
     Sheet::paper(name).unwrap_or((612.0, 792.0))
 }
 
+fn standard_papers() -> [StandardPaper; 9] {
+    [
+        StandardPaper { canonical: "A3", id: Some(8), size: standard_name_size("a3"), aliases: A3_ALIASES },
+        StandardPaper { canonical: "A4", id: Some(9), size: standard_name_size("a4"), aliases: A4_ALIASES },
+        StandardPaper { canonical: "A5", id: Some(11), size: standard_name_size("a5"), aliases: A5_ALIASES },
+        StandardPaper { canonical: "ISOB5", id: None, size: ISO_B5_SIZE, aliases: ISO_B5_ALIASES },
+        StandardPaper { canonical: "B5", id: Some(13), size: JIS_B5_SIZE, aliases: JIS_B5_ALIASES },
+        StandardPaper { canonical: "Letter", id: Some(1), size: standard_name_size("letter"), aliases: LETTER_ALIASES },
+        StandardPaper { canonical: "Legal", id: Some(5), size: standard_name_size("legal"), aliases: LEGAL_ALIASES },
+        StandardPaper { canonical: "Tabloid", id: Some(3), size: standard_name_size("tabloid"), aliases: TABLOID_ALIASES },
+        StandardPaper { canonical: "Ledger", id: Some(4), size: standard_name_size("ledger"), aliases: LEDGER_ALIASES },
+    ]
+}
+
 fn standard_paper(name: &str) -> Option<StandardPaper> {
     let n = name.trim().to_ascii_lowercase();
     match n.as_str() {
-        "a3" => Some(StandardPaper { canonical: "A3", id: 8, size: standard_name_size("a3"), aliases: A3_ALIASES }),
-        "a4" => Some(StandardPaper { canonical: "A4", id: 9, size: standard_name_size("a4"), aliases: A4_ALIASES }),
-        "a5" => Some(StandardPaper { canonical: "A5", id: 11, size: standard_name_size("a5"), aliases: A5_ALIASES }),
-        "b5" => Some(StandardPaper { canonical: "B5", id: 13, size: standard_name_size("b5"), aliases: B5_ALIASES }),
-        "letter" => Some(StandardPaper { canonical: "Letter", id: 1, size: standard_name_size("letter"), aliases: LETTER_ALIASES }),
-        "legal" => Some(StandardPaper { canonical: "Legal", id: 5, size: standard_name_size("legal"), aliases: LEGAL_ALIASES }),
-        "tabloid" => Some(StandardPaper { canonical: "Tabloid", id: 3, size: standard_name_size("tabloid"), aliases: TABLOID_ALIASES }),
-        "ledger" => Some(StandardPaper { canonical: "Ledger", id: 4, size: standard_name_size("ledger"), aliases: LEDGER_ALIASES }),
+        "a3" => Some(StandardPaper { canonical: "A3", id: Some(8), size: standard_name_size("a3"), aliases: A3_ALIASES }),
+        "a4" => Some(StandardPaper { canonical: "A4", id: Some(9), size: standard_name_size("a4"), aliases: A4_ALIASES }),
+        "a5" => Some(StandardPaper { canonical: "A5", id: Some(11), size: standard_name_size("a5"), aliases: A5_ALIASES }),
+        // A bare `b5` resolves to ISO B5 here (the layout's b5); JIS B5 keeps its own names and
+        // CUPS's `B5` name.
+        "b5" => Some(StandardPaper { canonical: "ISOB5", id: None, size: ISO_B5_SIZE, aliases: ISO_B5_ALIASES }),
+        "letter" => Some(StandardPaper { canonical: "Letter", id: Some(1), size: standard_name_size("letter"), aliases: LETTER_ALIASES }),
+        "legal" => Some(StandardPaper { canonical: "Legal", id: Some(5), size: standard_name_size("legal"), aliases: LEGAL_ALIASES }),
+        "tabloid" => Some(StandardPaper { canonical: "Tabloid", id: Some(3), size: standard_name_size("tabloid"), aliases: TABLOID_ALIASES }),
+        "ledger" => Some(StandardPaper { canonical: "Ledger", id: Some(4), size: standard_name_size("ledger"), aliases: LEDGER_ALIASES }),
         _ => {
-            for p in [
-                StandardPaper { canonical: "A3", id: 8, size: standard_name_size("a3"), aliases: A3_ALIASES },
-                StandardPaper { canonical: "A4", id: 9, size: standard_name_size("a4"), aliases: A4_ALIASES },
-                StandardPaper { canonical: "A5", id: 11, size: standard_name_size("a5"), aliases: A5_ALIASES },
-                StandardPaper { canonical: "B5", id: 13, size: standard_name_size("b5"), aliases: B5_ALIASES },
-                StandardPaper { canonical: "Letter", id: 1, size: standard_name_size("letter"), aliases: LETTER_ALIASES },
-                StandardPaper { canonical: "Legal", id: 5, size: standard_name_size("legal"), aliases: LEGAL_ALIASES },
-                StandardPaper { canonical: "Tabloid", id: 3, size: standard_name_size("tabloid"), aliases: TABLOID_ALIASES },
-                StandardPaper { canonical: "Ledger", id: 4, size: standard_name_size("ledger"), aliases: LEDGER_ALIASES },
-            ] {
+            for p in standard_papers() {
                 if p.aliases.iter().any(|a| *a == n) {
                     return Some(p);
                 }
@@ -417,7 +431,7 @@ fn standard_paper(name: &str) -> Option<StandardPaper> {
 
 /// The Win32 `DMPAPER_*` id for a standard paper name (or a common alias).
 pub fn standard_paper_id(name: &str) -> Option<u32> {
-    standard_paper(name).map(|p| p.id)
+    standard_paper(name).and_then(|p| p.id)
 }
 
 /// The size in points of a CUPS/IPP paper name such as `iso_a4_210x297mm` or
@@ -426,6 +440,10 @@ pub(crate) fn paper_size_from_name(name: &str) -> Option<(f64, f64)> {
     let lower = name.trim().to_ascii_lowercase();
     if let Some((w, h)) = parse_ipp_dimensions(&lower) {
         return Some((w, h));
+    }
+    // CUPS's media.defs: `B5` is JIS B5 (182 x 257 mm); ISO B5 is `ISOB5`.
+    if lower == "b5" {
+        return Some(JIS_B5_SIZE);
     }
     if let Some(p) = standard_paper(&lower) {
         return Some(p.size);
@@ -486,10 +504,10 @@ pub fn resolve_paper(requested: &str, papers: &[PaperInfo]) -> std::result::Resu
     }
     if let Some(std) = standard_paper(req) {
         if papers.is_empty() {
-            return Ok(ResolvedPaper::Named { name: std.canonical.to_string(), id: Some(std.id), size_pt: Some(std.size) });
+            return Ok(ResolvedPaper::Named { name: std.canonical.to_string(), id: std.id, size_pt: Some(std.size) });
         }
         // Prefer the printer's own id/name for the same paper; fall back to its size.
-        let matched = papers.iter().find(|p| p.id == Some(std.id))
+        let matched = std.id.and_then(|id| papers.iter().find(|p| p.id == Some(id)))
             .or_else(|| papers.iter().find(|p| std.aliases.iter().any(|a| p.name.eq_ignore_ascii_case(a))))
             .or_else(|| {
                 papers.iter().find(|p| {

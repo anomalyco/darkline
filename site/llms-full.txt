@@ -16,7 +16,7 @@
 
 ## 1. Core Principles
 
-1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, certificate signatures, the 82 command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
+1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, certificate signatures, the 83 command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
 2. **100% local-first**: Opening, rendering, searching, editing, annotating, filling forms, signing, redacting, scanning, OCR, and exporting execute strictly on the user's device in Rust or in-tab WebAssembly. Darkline has no cloud PDF-processing backend.
 3. **Zero built-in AI bloat**: Darkline has no built-in chat sidebar, no summarizer, and makes zero remote AI model calls.
 4. **First-class agent & developer automation**: Built headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`, `reader-mcp`). Everything the app can do is available via the `darkline` CLI with versioned JSON schemas (`reader.<name>/1`) and via an opt-in local MCP server (`darkline mcp` or desktop `--mcp`) for OpenCode, Claude Desktop, Cursor, Codex, or custom MCP clients.
@@ -82,6 +82,7 @@ brew install darkline-cli
 ### Reading, Tabs & Plugins (1.1 to 1.4)
 - Horizontal or vertical tabs (Settings, the command palette, or Ctrl/Cmd+Shift+V), with named, coloured, collapsible tab groups; Duplicate tab in the tab context menu opens the same file again in a separate tab; Split View side by side or stacked.
 - Dark pages: light text on dark paper for reading, photos keep their colours, saving and printing use the original.
+- Desktop File menu: `Print…` opens the system print dialog, `Print all tabs…` combines every open PDF tab into one print-ready job, and `Save as PDF…` writes the print-ready PDF to a file.
 - A touch reader for phone browsers with a selection loupe and inline form filling.
 - Open PDFs reload when another app rewrites or replaces them. With unsaved changes, Darkline asks first (Save a copy, Save anyway, Discard changes).
 - Drawing tools: freehand, line, arrow, rectangle and ellipse, line width 1 to 8 pt, Shift snapping (an ellipse becomes a circle), a rotate handle, and end handles for lines and arrows (`darkline annotate move --rotate DEG` or `--start X,Y --end X,Y`).
@@ -137,7 +138,7 @@ brew install darkline-cli
 
 ---
 
-## 4. Complete `darkline` CLI Reference (82 Commands)
+## 4. Complete `darkline` CLI Reference (83 Commands)
 
 Page: %SITE_URL%/cli-mcp/
 
@@ -145,7 +146,7 @@ All commands support `--json` with versioned schemas (`reader.<name>/1`), unifor
 
 - **Inspect (17)**: `info`, `outline`, `links`, `annotations`, `forms`, `scripts`, `attachments`, `media`, `fonts`, `runs`, `blocks`, `images`, `models` (alias `3d`), `layers`, `destinations`, `labels`, `standards`
 - **Extract, Search & OCR (9)**: `text`, `words`, `chars`, `export`, `search`, `find`, `grep`, `ocr`, `textdiff`
-- **Render & Compare (3)**: `render`, `print`, `diff`
+- **Render & Compare (4)**: `render`, `print` (writes a print-ready PDF with `-o`, or prints one or more PDFs silently with `--printer` or `--default-printer`), `printers` (lists installed printers, paper sizes, and trays), `diff`
 - **Edit, Forms, Redact & Scan (16)**: `edit-text`, `replace`, `edit-image`, `add-text`, `add-image`, `draw`, `annotate`, `link`, `stamp` (alias `watermark`), `number`, `form`, `script`, `redact`, `create`, `images-to-pdf`, `scan`
 - **Assemble, Optimize & Security (26)**: `merge`, `split`, `pages`, `rotate`, `crop`, `resize`, `nup`, `booklet`, `margins`, `header-footer`, `watermarks`, `greyscale`, `pdfa`, `accessibility-repair`, `compress`, `optimize`, `repair`, `encrypt`, `decrypt`, `metadata`, `layer`, `attach`, `dest`, `page-labels`, `viewer`, `transition`
 - **Signatures (4)**: `sign`, `verify`, `signatures`, `certs`
@@ -189,6 +190,7 @@ Serves Darkline's document and CLI tools over JSON-RPC on stdio. Tool definition
 - `--root DIR` (repeatable): restricts file reads and writes to specified directories (defaults to client roots or current working directory; pass `--allow-any-path` to remove confinement).
 - `--password-file PATH`: reads encrypted PDF password from the first line of a local file so secrets never pass through model prompts.
 - `--allow-any-scanner`: opt-in flag to permit network scanner addresses beyond `scan_devices` discovery (off by default).
+- `--allow-printing`: opt-in flag to expose `printers` and let `print` send jobs to a printer with `--printer` or `--default-printer` (off by default; without it `print` only writes a PDF file).
 - Values are passed strictly as `--flag=value` before `--` to prevent flag injection from untrusted document text.
 
 Example `mcpServers` JSON config (OpenCode, Claude Desktop, Cursor):

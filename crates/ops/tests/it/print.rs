@@ -225,8 +225,15 @@ fn print_spool_validation_and_resolution() {
     for bad in ["0x400", "NaNx400", "100x20000", "100x", "x100", "abc"] {
         assert!(parse_paper_points(bad).is_none(), "{bad}");
     }
-    for (name, id) in [("letter", 1), ("tabloid", 3), ("ledger", 4), ("legal", 5), ("a3", 8), ("a4", 9), ("a5", 11), ("b5", 13)] {
+    for (name, id) in [("letter", 1), ("tabloid", 3), ("ledger", 4), ("legal", 5), ("a3", 8), ("a4", 9), ("a5", 11)] {
         assert_eq!(standard_paper_id(name), Some(id));
+    }
+    // Win32 DMPAPER_B5 is JIS B5; ISO B5 has no standard id and falls back to a custom size.
+    for name in ["jis-b5", "jis_b5", "jisb5", "b5 (jis)"] {
+        assert_eq!(standard_paper_id(name), Some(13), "{name}");
+    }
+    for name in ["b5", "isob5", "iso_b5_176x250mm"] {
+        assert_eq!(standard_paper_id(name), None, "{name}");
     }
     assert_eq!(standard_paper_id("A4"), Some(9));
     assert_eq!(standard_paper_id("iso_a4_210x297mm"), Some(9));
@@ -270,6 +277,51 @@ fn print_spool_validation_and_resolution() {
     }
     assert!(matches!(resolve_paper("na_letter_8.5x11in", &[]).unwrap(), ResolvedPaper::Named { name, id: Some(1), size_pt: Some(_) } if name == "Letter"));
     assert!(matches!(resolve_paper("iso_a4_210x297mm", &[]).unwrap(), ResolvedPaper::Named { name, id: Some(9), .. } if name == "A4"));
+
+    // b5 alone is ISO B5 (176 x 250 mm, matching the layout); CUPS's B5 is JIS B5 (182 x 257 mm).
+    let iso = Sheet::paper("b5").unwrap();
+    match resolve_paper("b5", &[]).unwrap() {
+        ResolvedPaper::Named { name, id, size_pt } => {
+            assert_eq!(name, "ISOB5");
+            assert_eq!(id, None);
+            let (w, h) = size_pt.unwrap();
+            assert!((w - iso.0).abs() < 0.01 && (h - iso.1).abs() < 0.01, "{w} x {h}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let iso_mm = (iso.0 * 25.4 / 72.0, iso.1 * 25.4 / 72.0);
+    assert!((iso_mm.0 - 176.0).abs() < 0.01 && (iso_mm.1 - 250.0).abs() < 0.01, "{iso_mm:?}");
+    let jis = (182.0 * 72.0 / 25.4, 257.0 * 72.0 / 25.4);
+    let b5_caps = reader_ops::print::spool::cups::parse_lpoptions("PageSize/Page Size: *ISOB5 B5\n");
+    let iso_paper = b5_caps.papers.iter().find(|p| p.name == "ISOB5").unwrap();
+    assert!((iso_paper.width_pt.unwrap() - iso.0).abs() < 0.01 && (iso_paper.height_pt.unwrap() - iso.1).abs() < 0.01);
+    let jis_paper = b5_caps.papers.iter().find(|p| p.name == "B5").unwrap();
+    assert!((jis_paper.width_pt.unwrap() - jis.0).abs() < 0.01 && (jis_paper.height_pt.unwrap() - jis.1).abs() < 0.01);
+    match resolve_paper("b5", std::slice::from_ref(iso_paper)).unwrap() {
+        ResolvedPaper::Named { name, id, size_pt } => {
+            assert_eq!(name, "ISOB5");
+            assert_eq!(id, None);
+            assert!((size_pt.unwrap().0 - iso.0).abs() < 0.01);
+        }
+        other => panic!("{other:?}"),
+    }
+    match resolve_paper("b5", std::slice::from_ref(jis_paper)).unwrap() {
+        ResolvedPaper::Named { name, id, size_pt } => {
+            assert_eq!(name, "B5");
+            assert_eq!(id, None);
+            let (w, h) = size_pt.unwrap();
+            assert!((w - jis.0).abs() < 0.01 && (h - jis.1).abs() < 0.01);
+        }
+        other => panic!("{other:?}"),
+    }
+    let iso_named = reader_ops::print::spool::cups::parse_lpoptions("PageSize/Page Size: *iso_b5_176x250mm\n");
+    match resolve_paper("b5", &iso_named.papers).unwrap() {
+        ResolvedPaper::Named { name, size_pt, .. } => {
+            assert_eq!(name, "iso_b5_176x250mm");
+            assert!((size_pt.unwrap().0 - iso.0).abs() < 0.01);
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(resolve_paper("300x400", &[]).unwrap(), ResolvedPaper::Custom { width_pt: 300.0, height_pt: 400.0 });
     assert_eq!(resolve_paper("300x400", &papers).unwrap(), ResolvedPaper::Custom { width_pt: 300.0, height_pt: 400.0 });
     assert_eq!(
@@ -542,7 +594,7 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn print_spool_cups_fake_cli() {
-    use reader_ops::print::spool::cups::{CupsBins, list_printers_with, submit_document_with};
+    use reader_ops::print::spool::cups::{CupsBins, default_printer_with, list_printers_with, submit_document_with};
     use reader_ops::print::spool::{ColorMode, Duplex, PrinterTarget, SpoolErrorKind, SpoolOptions};
 
     let tmp = Tmp::new("print-spool-cups-fake");
@@ -564,7 +616,7 @@ fn print_spool_cups_fake_cli() {
     if [ -n "$2" ]; then
       case "$2" in
         Office_Printer|Lab_H-1|Off) exit 0;;
-        *) echo "lpstat: Unknown destination $2." >&2; exit 1;;
+        *) echo "lpstat: Invalid destination name in list \"$2\"." >&2; exit 1;;
       esac
     fi
     printf 'printer Office_Printer is idle. enabled since today
@@ -653,6 +705,54 @@ exit 1
     assert_eq!(e.kind, SpoolErrorKind::Failed);
     assert!(e.message.contains("scheduler is not running"));
 
+    // Real CUPS says "Invalid destination name in list" both for a missing printer and when the
+    // scheduler is down; a bare `lpstat -p` tells them apart.
+    let tmp_down = Tmp::new("print-spool-cups-down");
+    let down_bins = CupsBins {
+        lp: PathBuf::from("lp"),
+        lpstat: script(
+            &tmp_down,
+            "lpstat",
+            r#"case "$1" in
+  -d) echo 'no system default destination'; exit 0;;
+  -p)
+    if [ -n "$2" ]; then
+      echo "lpstat: Invalid destination name in list \"$2\"." >&2
+      exit 1
+    fi
+    echo 'lpstat: Scheduler is not running' >&2
+    exit 1;;
+esac
+exit 1
+"#,
+        ),
+        lpoptions: PathBuf::from("lpoptions"),
+    };
+    let named_down = SpoolOptions { printer: PrinterTarget::Named("NoSuch".into()), title: "T".into(), ..Default::default() };
+    let e = submit_document_with(&down_bins, &doc, &print_opts, &named_down).unwrap_err();
+    assert_eq!(e.kind, SpoolErrorKind::Unavailable);
+    let e = default_printer_with(&down_bins).unwrap_err();
+    assert_eq!(e.kind, SpoolErrorKind::Unavailable);
+
+    // Margins and orientation control fall back to a sized default paper, and refuse when the
+    // printer reports no usable default size.
+    let margins_opts = SpoolOptions {
+        printer: PrinterTarget::Named("Office_Printer".into()),
+        title: "T".into(),
+        margins: Some([10.0, 10.0, 10.0, 10.0]),
+        auto_rotate: false,
+        ..Default::default()
+    };
+    submit_document_with(&bins, &doc, &print_opts, &margins_opts).unwrap();
+    let tmp_unknown = Tmp::new("print-spool-cups-unknown-paper");
+    let unknown_bins = CupsBins {
+        lp: bins.lp.clone(),
+        lpstat: bins.lpstat.clone(),
+        lpoptions: script(&tmp_unknown, "lpoptions", "printf 'PageSize/Page Size: *Mystery\n'\n"),
+    };
+    let e = submit_document_with(&unknown_bins, &doc, &print_opts, &margins_opts).unwrap_err();
+    assert_eq!(e.kind, SpoolErrorKind::InvalidOption);
+
     let tmp_none = Tmp::new("print-spool-cups-none");
     let none_bins = CupsBins {
         lp: PathBuf::from("lp"),
@@ -660,6 +760,7 @@ exit 1
         lpoptions: PathBuf::from("lpoptions"),
     };
     assert!(list_printers_with(&none_bins).unwrap().is_empty());
+    assert_eq!(default_printer_with(&none_bins).unwrap(), None);
     let e = submit_document_with(&none_bins, &doc, &print_opts, &SpoolOptions::default()).unwrap_err();
     assert_eq!(e.kind, SpoolErrorKind::NoDefaultPrinter);
 
