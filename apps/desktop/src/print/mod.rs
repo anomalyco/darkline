@@ -22,6 +22,9 @@ mod portal;
 mod parent;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
+#[path = "windows/outcome.rs"]
+mod windows_outcome;
 
 use reader_i18n::t;
 use crate::app::App;
@@ -585,6 +588,7 @@ mod tests {
     }
 
     mod orientation;
+    mod windows_modern;
 
     /// H-6 (security audit): print jobs (a decrypted copy of an encrypted document,
     /// say) are spooled in a folder that is this user's only, never a shared one.
