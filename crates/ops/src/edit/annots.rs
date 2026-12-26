@@ -2158,7 +2158,7 @@ pub fn place(d: &EditDoc, page: usize, annot: Ref) -> Option<usize> {
 pub fn pick(d: &EditDoc, page: usize, pt: [f64; 2]) -> Option<Ref> {
     let inside = |r: &[f64; 4], pad: f64| pt[0] >= r[0] - pad && pt[0] <= r[2] + pad && pt[1] >= r[1] - pad && pt[1] <= r[3] + pad;
     list(d, page).ok()?.into_iter().rev().filter(|a| d.get_dict(a.annot).is_none_or(|x| x.get(b"IRT").is_none())).find(|a| match &a.markup {
-        Some(Markup { shape: Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs), .. }) => rs.iter().any(|r| inside(r, 1.0)),
+        Some(Markup { shape: Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) | Shape::Squiggly(rs), .. }) => rs.iter().any(|r| inside(r, 1.0)),
         _ => inside(&a.rect, 2.0),
     }).map(|a| a.annot)
 }
