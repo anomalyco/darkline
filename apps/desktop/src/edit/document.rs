@@ -2522,6 +2522,16 @@ fn props_annots_section(st: &State, k: &Kit) -> El {
 const HIDDEN_PAGE_W: f32 = 44.0;
 const HIDDEN_REASON_W: f32 = 96.0;
 
+fn jump_to_hidden_page(s: &mut App, page: usize) {
+    let total = s.tab().and_then(|t| t.doc.as_ref().map(|d| d.page_count())).unwrap_or(0);
+    if total == 0 {
+        return;
+    }
+    let page = page.min(total.saturating_sub(1));
+    close(s);
+    crate::nav::jump(s, |s| s.go_to_page(page, None));
+}
+
 fn hidden_reason_label(reason: reader_core::HiddenBy) -> &'static str {
     match reason {
         reader_core::HiddenBy::Clip => t::props_hidden_clipped(),
@@ -2592,8 +2602,14 @@ fn props_hidden_section(st: &State, k: &Kit) -> El {
                         .key(format!("props-hidden-row-{i}"))
                         .w_full()
                         .gap(8.0)
+                        .py(2.0)
+                        .radius(4.0)
                         .center_y()
-                        .on_press(move |s: &mut App| s.go_to_page(page, None))
+                        .focusable(true)
+                        .press_on_return()
+                        .focus_ring(2.0, 1.0, c.border_focus)
+                        .hover_fill(c.hover)
+                        .on_press(move |s: &mut App| jump_to_hidden_page(s, page))
                         .child(text((page + 1).to_string()).font(num).color(c.text_muted).w(HIDDEN_PAGE_W).truncate())
                         .child(text(reason).font(k.ty.small).color(c.text_muted).w(HIDDEN_REASON_W).truncate().help_when_truncated(reason))
                         .child(text(r.text.clone()).font(k.ty.small).color(c.text_base).grow(1.0).min_w(0.0).truncate().help_when_truncated(r.text.clone())),

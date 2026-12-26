@@ -79,6 +79,11 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    /// Whether any optional content group or membership rule hid content during interpretation.
+    pub fn hid_optional_content(&self) -> bool {
+        self.ocg_state.hid_any()
+    }
+
     /// Create a new context.
     pub fn new(
         initial_transform: Affine,

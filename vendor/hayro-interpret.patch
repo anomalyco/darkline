@@ -432,7 +432,19 @@ diff -ruN a/src/context.rs b/src/context.rs
  }
  
  /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
-@@ -91,7 +101,9 @@
+@@ -69,6 +79,11 @@
+ }
+ 
+ impl<'a> Context<'a> {
++    /// Whether any optional content group or membership rule hid content during interpretation.
++    pub fn hid_optional_content(&self) -> bool {
++        self.ocg_state.hid_any()
++    }
++
+     /// Create a new context.
+     pub fn new(
+         initial_transform: Affine,
+@@ -91,7 +106,9 @@
          state: State<'a>,
          nesting_depth: u32,
      ) -> Self {
@@ -443,7 +455,7 @@ diff -ruN a/src/context.rs b/src/context.rs
              let root_ref = xref.root_id();
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
-@@ -419,16 +431,18 @@
+@@ -419,16 +436,18 @@
              PathEl::LineTo(third),
              PathEl::LineTo(fourth),
              PathEl::LineTo(last),
@@ -1222,15 +1234,16 @@ diff -ruN a/src/encode.rs b/src/encode.rs
 diff -ruN a/src/font/mod.rs b/src/font/mod.rs
 --- a/src/font/mod.rs
 +++ b/src/font/mod.rs
-@@ -95,6 +95,7 @@
+@@ -95,6 +95,8 @@
  pub struct GlyphRun<'run, 'a> {
      pub(crate) glyphs: &'run [PositionedGlyph<'a>],
      pub(crate) writing_mode: WritingMode,
 +    pub(crate) font_dict: Option<&'run hayro_syntax::object::Dict<'a>>,
++    pub(crate) clip_only: bool,
  }
  
  impl<'run, 'a> GlyphRun<'run, 'a> {
-@@ -107,6 +108,12 @@
+@@ -107,6 +109,18 @@
      pub fn writing_mode(&self) -> WritingMode {
          self.writing_mode
      }
@@ -1239,6 +1252,12 @@ diff -ruN a/src/font/mod.rs b/src/font/mod.rs
 +    /// its `/BaseFont` and `/FontDescriptor`.
 +    pub fn font_dict(&self) -> Option<&'run hayro_syntax::object::Dict<'a>> {
 +        self.font_dict
++    }
++
++    /// Whether the run was drawn in clipping-only text rendering mode (mode 7), whose outlines
++    /// become a clip path for subsequent painting rather than truly invisible text (mode 3).
++    pub fn is_clip_only(&self) -> bool {
++        self.clip_only
 +    }
  }
  
@@ -6953,15 +6972,16 @@ diff -ruN a/src/interpret/text.rs b/src/interpret/text.rs
              let glyph = get_glyph(&font, glyph_id, code, ctx, resources);
  
              ctx.glyph_scratch.push(PositionedGlyph { glyph, transform });
-@@ -91,6 +91,7 @@
+@@ -91,6 +91,8 @@
          let run = GlyphRun {
              glyphs: &ctx.glyph_scratch,
              writing_mode,
 +            font_dict: ctx.text_state().font_dict.as_ref(),
++            clip_only: matches!(render_mode, TextRenderingMode::Clip),
          };
  
          let clip_path = if matches!(
-@@ -146,6 +147,8 @@
+@@ -146,6 +148,8 @@
      };
  
      if let Some(clip_path) = clip_path {
@@ -6989,7 +7009,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 diff -ruN a/src/ocg.rs b/src/ocg.rs
 --- a/src/ocg.rs
 +++ b/src/ocg.rs
-@@ -1,30 +1,174 @@
+@@ -1,17 +1,158 @@
 -use hayro_syntax::object::dict::keys::{BASE_STATE, D, OCGS, OCMD, OCPROPERTIES, OFF, ON, P, TYPE};
 -use hayro_syntax::object::{Array, Dict, Name, ObjectIdentifier};
 -use std::collections::HashSet;
@@ -6998,8 +7018,9 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +};
 +use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 +use rustc_hash::FxHashSet;
++use std::cell::Cell;
 +use std::sync::{Arc, OnceLock};
- 
++
 +/// The set of optional content groups that are switched off, as one resolved layer state.
 +///
 +/// A renderer that has already resolved the document's layers passes one of these in
@@ -7070,8 +7091,8 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +                }
 +            }
 +
-+            // Zero means "nothing is off", which is only true for an empty set.
-+            if hash == 0 { 1 } else { hash }
++            // Zero means "nothing is off", and u64::MAX is reserved for `everything()`.
++            if hash == 0 || hash == u64::MAX { 1 } else { hash }
 +        };
 +
 +        Self {
@@ -7120,13 +7141,15 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    Shared(Arc<OcgVisibility>),
 +    Owned(FxHashSet<ObjectIdentifier>),
 +}
-+
+ 
  pub(crate) struct OcgState {
 -    inactive_ocgs: HashSet<ObjectIdentifier>,
 +    inactive: InactiveSet,
      visibility_stack: Vec<bool>,
 +    /// Marked-content frames below this index belong to an enclosing scope.
 +    base_depth: usize,
++    /// Whether any optional content check evaluated to hidden during interpretation.
++    hid_any: Cell<bool>,
  }
  
  impl OcgState {
@@ -7134,22 +7157,23 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
          Self {
 -            inactive_ocgs: HashSet::default(),
 +            inactive: InactiveSet::Owned(FxHashSet::default()),
-             visibility_stack: vec![],
++            visibility_stack: vec![],
 +            base_depth: 0,
-         }
-     }
- 
++            hid_any: Cell::new(false),
++        }
++    }
++
 +    /// Use a visibility state that was resolved elsewhere: no catalog lookup and no set copy.
 +    pub(crate) fn from_visibility(visibility: Arc<OcgVisibility>) -> Self {
 +        Self {
 +            inactive: InactiveSet::Shared(visibility),
-+            visibility_stack: vec![],
+             visibility_stack: vec![],
 +            base_depth: 0,
-+        }
-+    }
-+
-     pub(crate) fn from_catalog(catalog: &Dict<'_>) -> Self {
-         let Some(oc_properties) = catalog.get::<Dict<'_>>(OCPROPERTIES) else {
++            hid_any: Cell::new(false),
+         }
+     }
+ 
+@@ -20,11 +161,19 @@
              return Self::dummy();
          };
  
@@ -7171,7 +7195,7 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
  
          let base_state = config
              .get::<Name<'_>>(BASE_STATE)
-@@ -41,74 +185,59 @@
+@@ -41,74 +190,74 @@
              }
          }
  
@@ -7201,34 +7225,38 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 -            }
 -        };
 +            };
- 
--        read_ocg_array(ON, true);
--        read_ocg_array(OFF, false);
++
 +            read_ocg_array(ON, true);
 +            read_ocg_array(OFF, false);
 +        }
  
+-        read_ocg_array(ON, true);
+-        read_ocg_array(OFF, false);
 +        apply_view_usage(&config, &mut inactive);
-+
+ 
          Self {
 -            inactive_ocgs: inactive,
 +            inactive: InactiveSet::Owned(inactive),
              visibility_stack: Vec::new(),
 +            base_depth: 0,
-         }
-     }
- 
++            hid_any: Cell::new(false),
++        }
++    }
++
 +    fn is_ocg_active(&self, id: ObjectIdentifier) -> bool {
 +        match &self.inactive {
 +            InactiveSet::Shared(visibility) => visibility.is_active(id),
 +            InactiveSet::Owned(inactive) => !inactive.contains(&id),
-+        }
-+    }
-+
+         }
+     }
+ 
      pub(crate) fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
 -        let is_active = !self.inactive_ocgs.contains(&ocg_id);
 +        let is_active = self.is_ocg_active(ocg_id);
          let visible = self.is_visible() && is_active;
++        if !visible && !self.shows_everything() {
++            self.hid_any.set(true);
++        }
          self.visibility_stack.push(visible);
      }
  
@@ -7248,7 +7276,10 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 -            }
 -        } else if let Some(ref_) = ocmd.get_ref(OCGS) {
 -            ocg_ids.push(ref_.into());
--        }
++        let visible = self.is_visible() && eval_ocmd(ocmd, &|id| self.is_ocg_active(id));
++        if !visible && !self.shows_everything() {
++            self.hid_any.set(true);
+         }
 -
 -        let is_active = if ocg_ids.is_empty() {
 -            true
@@ -7262,7 +7293,6 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 -        };
 -
 -        let visible = self.is_visible() && is_active;
-+        let visible = self.is_visible() && eval_ocmd(ocmd, &|id| self.is_ocg_active(id));
          self.visibility_stack.push(visible);
      }
  
@@ -7270,17 +7300,24 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 -        match props.get::<Name<'_>>(TYPE).as_deref() {
 -            Some(OCMD) => self.begin_ocmd(props),
 -            _ => self.begin_single_oc(ref_id),
--        }
 +    /// Whether an annotation's `/OC` is visible without entering it: the same test as marked
 +    /// content's `BDC`, for content that isn't drawn through a marked-content operator.
 +    pub(crate) fn oc_visible(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
-+        self.shows_everything()
++        let visible = self.shows_everything()
 +            || self.is_visible()
-+                && evaluate_oc_dict_with(&|id| self.is_ocg_active(id), props, ref_id)
++                && evaluate_oc_dict_with(&|id| self.is_ocg_active(id), props, ref_id);
++        if !visible {
++            self.hid_any.set(true);
+         }
++        visible
++    }
++
++    pub(crate) fn hid_any(&self) -> bool {
++        self.hid_any.get()
      }
  
      pub(crate) fn begin_marked_content(&mut self) {
-@@ -117,17 +246,263 @@
+@@ -117,11 +266,34 @@
      }
  
      pub(crate) fn end_marked_content(&mut self) {
@@ -7290,8 +7327,8 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +        if self.visibility_stack.len() > self.base_depth {
 +            self.visibility_stack.pop();
 +        }
-     }
- 
++    }
++
 +    /// Start a scope whose marked-content frames can't be popped from inside it.
 +    ///
 +    /// Returns the previous base depth, to be passed to [`Self::pop_scope`].
@@ -7305,24 +7342,22 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +    pub(crate) fn pop_scope(&mut self, previous_base: usize) {
 +        self.visibility_stack.truncate(self.base_depth);
 +        self.base_depth = previous_base;
-+    }
-+
+     }
+ 
      pub(crate) fn is_visible(&self) -> bool {
 -        self.visibility_stack.last().copied().unwrap_or(true)
 +        self.shows_everything() || self.visibility_stack.last().copied().unwrap_or(true)
-     }
++    }
 +
 +    fn shows_everything(&self) -> bool {
 +        matches!(&self.inactive, InactiveSet::Shared(visibility) if visibility.everything)
-+    }
+     }
  }
  
- impl Default for OcgState {
-     fn default() -> Self {
-         Self::dummy()
-+    }
-+}
-+
+@@ -131,6 +303,229 @@
+     }
+ }
+ 
 +/// The visibility test shared by [`OcgVisibility`] and [`OcgState`].
 +fn evaluate_oc_dict_with(
 +    is_ocg_active: &dyn Fn(ObjectIdentifier) -> bool,
@@ -7543,9 +7578,12 @@ diff -ruN a/src/ocg.rs b/src/ocg.rs
 +            _ => Some(is_ocg_active(ref_.into())),
 +        },
 +        _ => None,
-     }
- }
- 
++    }
++}
++
+ #[derive(Debug, PartialEq, Eq, Copy, Clone)]
+ enum BaseState {
+     On,
 diff -ruN a/src/pattern.rs b/src/pattern.rs
 --- a/src/pattern.rs
 +++ b/src/pattern.rs

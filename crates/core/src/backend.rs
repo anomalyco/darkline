@@ -363,7 +363,7 @@ pub trait Backend: Send + Sync {
         self.content(page)
     }
     /// The glyphs the page holds and doesn't show, by reason. Reads the page anew, twice when the
-    /// document has layers, so `content` stays as fast as it is.
+    /// document has layers or optional content hid anything on the page, so `content` stays as fast as it is.
     fn hidden_glyphs(&self, _page: usize) -> Result<Vec<(HiddenBy, Vec<RawGlyph>)>> {
         Ok(Vec::new())
     }

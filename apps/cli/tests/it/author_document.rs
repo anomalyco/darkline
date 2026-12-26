@@ -438,6 +438,7 @@ BT /F1 12 Tf 20 210 Td (under a box) Tj ET 0 g 15 205 100 20 re f
 /OC /On BDC BT /F1 12 Tf 20 120 Td (in a shown layer) Tj ET EMC
 BT /F1 12 Tf 3 Tr 20 90 Td (invisible) Tj ET
 BT /F1 12 Tf 0 Tr 20 60 Td (drawn again) Tj ET 1 g 15 55 100 20 re f 0 g BT /F1 12 Tf 20 60 Td (drawn again) Tj ET
+q BT /F1 36 Tf 7 Tr 20 15 Td (Ag) Tj ET 1 0 0 rg 0 0 200 50 re f Q
 ";
     let content = doc.add_object(Stream::new(Dictionary::new(), content.to_vec()));
     let page = doc.add_object(dictionary! {
@@ -479,4 +480,12 @@ BT /F1 12 Tf 0 Tr 20 60 Td (drawn again) Tj ET 1 g 15 55 100 20 re f 0 g BT /F1 
     );
     let text = json(&["text", s(&f)])["text"].as_str().unwrap().to_owned();
     assert!(["outside the clip", "in a layer", "by a rule"].iter().all(|t| !text.contains(t)), "{text}");
+
+    // A membership rule still hides text when the catalog omits /OCProperties.
+    doc.get_object_mut(catalog).unwrap().as_dict_mut().unwrap().remove(b"OCProperties");
+    let no_oc = d.join("hidden-no-ocprops.pdf");
+    doc.save(&no_oc).unwrap();
+    let found_no_oc = json(&["hidden", s(&no_oc)]);
+    let has_rule = found_no_oc["lines"].as_array().unwrap().iter().any(|l| l["text"] == "by a rule" && l["reason"] == "layer_off");
+    assert!(has_rule, "{found_no_oc}");
 }

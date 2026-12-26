@@ -96,6 +96,7 @@ pub struct GlyphRun<'run, 'a> {
     pub(crate) glyphs: &'run [PositionedGlyph<'a>],
     pub(crate) writing_mode: WritingMode,
     pub(crate) font_dict: Option<&'run hayro_syntax::object::Dict<'a>>,
+    pub(crate) clip_only: bool,
 }
 
 impl<'run, 'a> GlyphRun<'run, 'a> {
@@ -113,6 +114,12 @@ impl<'run, 'a> GlyphRun<'run, 'a> {
     /// its `/BaseFont` and `/FontDescriptor`.
     pub fn font_dict(&self) -> Option<&'run hayro_syntax::object::Dict<'a>> {
         self.font_dict
+    }
+
+    /// Whether the run was drawn in clipping-only text rendering mode (mode 7), whose outlines
+    /// become a clip path for subsequent painting rather than truly invisible text (mode 3).
+    pub fn is_clip_only(&self) -> bool {
+        self.clip_only
     }
 }
 

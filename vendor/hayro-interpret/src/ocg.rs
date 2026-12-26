@@ -3,6 +3,7 @@ use hayro_syntax::object::dict::keys::{
 };
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier};
 use rustc_hash::FxHashSet;
+use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 
 /// The set of optional content groups that are switched off, as one resolved layer state.
@@ -75,8 +76,8 @@ impl OcgVisibility {
                 }
             }
 
-            // Zero means "nothing is off", which is only true for an empty set.
-            if hash == 0 { 1 } else { hash }
+            // Zero means "nothing is off", and u64::MAX is reserved for `everything()`.
+            if hash == 0 || hash == u64::MAX { 1 } else { hash }
         };
 
         Self {
@@ -131,6 +132,8 @@ pub(crate) struct OcgState {
     visibility_stack: Vec<bool>,
     /// Marked-content frames below this index belong to an enclosing scope.
     base_depth: usize,
+    /// Whether any optional content check evaluated to hidden during interpretation.
+    hid_any: Cell<bool>,
 }
 
 impl OcgState {
@@ -139,6 +142,7 @@ impl OcgState {
             inactive: InactiveSet::Owned(FxHashSet::default()),
             visibility_stack: vec![],
             base_depth: 0,
+            hid_any: Cell::new(false),
         }
     }
 
@@ -148,6 +152,7 @@ impl OcgState {
             inactive: InactiveSet::Shared(visibility),
             visibility_stack: vec![],
             base_depth: 0,
+            hid_any: Cell::new(false),
         }
     }
 
@@ -211,6 +216,7 @@ impl OcgState {
             inactive: InactiveSet::Owned(inactive),
             visibility_stack: Vec::new(),
             base_depth: 0,
+            hid_any: Cell::new(false),
         }
     }
 
@@ -224,20 +230,34 @@ impl OcgState {
     pub(crate) fn begin_single_oc(&mut self, ocg_id: ObjectIdentifier) {
         let is_active = self.is_ocg_active(ocg_id);
         let visible = self.is_visible() && is_active;
+        if !visible && !self.shows_everything() {
+            self.hid_any.set(true);
+        }
         self.visibility_stack.push(visible);
     }
 
     pub(crate) fn begin_ocmd(&mut self, ocmd: &Dict<'_>) {
         let visible = self.is_visible() && eval_ocmd(ocmd, &|id| self.is_ocg_active(id));
+        if !visible && !self.shows_everything() {
+            self.hid_any.set(true);
+        }
         self.visibility_stack.push(visible);
     }
 
     /// Whether an annotation's `/OC` is visible without entering it: the same test as marked
     /// content's `BDC`, for content that isn't drawn through a marked-content operator.
     pub(crate) fn oc_visible(&self, props: &Dict<'_>, ref_id: Option<ObjectIdentifier>) -> bool {
-        self.shows_everything()
+        let visible = self.shows_everything()
             || self.is_visible()
-                && evaluate_oc_dict_with(&|id| self.is_ocg_active(id), props, ref_id)
+                && evaluate_oc_dict_with(&|id| self.is_ocg_active(id), props, ref_id);
+        if !visible {
+            self.hid_any.set(true);
+        }
+        visible
+    }
+
+    pub(crate) fn hid_any(&self) -> bool {
+        self.hid_any.get()
     }
 
     pub(crate) fn begin_marked_content(&mut self) {
