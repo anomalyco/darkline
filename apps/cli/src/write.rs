@@ -121,6 +121,53 @@ impl InputPaths {
     }
 }
 
+/// A command can replace an existing output, but not another result of the same command.
+#[derive(Default)]
+pub struct OutputPaths(HashSet<PathBuf>);
+
+impl OutputPaths {
+    fn insert(&mut self, path: PathBuf) -> bool {
+        // Be conservative on the default case-insensitive filesystems.
+        #[cfg(windows)]
+        let path = PathBuf::from(path.to_string_lossy().to_uppercase());
+        #[cfg(target_os = "macos")]
+        let path = {
+            use unicode_normalization::UnicodeNormalization;
+            PathBuf::from(path.to_string_lossy().to_lowercase().nfd().collect::<String>())
+        };
+        self.0.insert(path)
+    }
+
+    /// Page and image numbers start over in each document. Check the shared
+    /// prefix before opening the first input, even when the counts are unknown.
+    pub fn check_stems(files: &[String], stem: fn(&str) -> String) -> Result<(), Fail> {
+        if files.len() > 1 {
+            let mut seen = Self::default();
+            for file in files {
+                let name = stem(file);
+                if !seen.insert(PathBuf::from(&name)) {
+                    return Err(Fail::usage(format!("{file}: several inputs have the output stem `{name}`")).hint("give the inputs distinct names or write them to separate folders"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reserve(&mut self, out: &str) -> Result<(), Fail> {
+        // Atomic writes replace the directory entry, so resolve the parent only.
+        let path = Path::new(out);
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let key = match (parent.canonicalize(), path.file_name()) {
+            (Ok(dir), Some(name)) if out != "-" => dir.join(name),
+            _ => path.to_owned(),
+        };
+        if !self.insert(key) {
+            return Err(Fail::usage(format!("{out}: several outputs name the same file")).hint("choose distinct output paths"));
+        }
+        Ok(())
+    }
+}
+
 /// Write `bytes` to `path` atomically (or to stdout for `-`).
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
     if path == "-" {
