@@ -633,7 +633,7 @@ pub fn goto_field(s: &App, k: &Kit, return_to: impl Into<String>) -> El {
         .focus_return(return_to)
 }
 
-/// A frame too narrow for the toolbar's zoom − and +, Reading mode's button and Notes (in ⋯ then):
+/// A frame too narrow for the toolbar's zoom − and +, Reading mode's button, Notes and Edit history (in ⋯ then):
 /// with them, its leading end would clip Reading mode's button out of sight (`tools::wide_w`).
 pub fn narrow_frame(s: &App) -> bool {
     s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, toolbar_kit(false, s.large_icons))
@@ -646,7 +646,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let tk = toolbar_kit(k.dark, s.large_icons);
     // A narrow frame (a small window with the sidebar open) drops zoom − and + (the zoom's menu
-    // and ⌘− ⌘+ stay) and Notes (in ⋯), and the page number gives way before Find and ⋯ do.
+    // and ⌘− ⌘+ stay), Notes and Edit history (in ⋯), and the page number gives way before Find and ⋯ do.
     let narrow = narrow_frame(s);
     // `lead` and `trail` size to their own buttons; equal flexible spacers flank the tool group
     // so it stays centered in the open space between them rather than standing off after Read
@@ -776,13 +776,13 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .build(tk)
                     .key("find").preserve_focus_on_press(true),
             );
-        // Notes, with how many there are; the list opens only when asked for.
+        // Notes, with how many there are, and Edit history; each opens only when asked for.
         if !reading && !narrow {
             let n = crate::edit::notes::count(s);
             let keys = crate::keymap::label("notes");
             let notes = if n == 0 {
                 tool(&ic::COMMENT, t::notes(), keys)
-                    .pressed(s.edit.nt.open)
+                    .pressed(s.edit.right == Some(crate::edit::Right::Notes))
                     .on_press(crate::edit::notes::toggle)
                     .build(tk)
             } else {
@@ -790,13 +790,19 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Large)
                     .icon(&ic::COMMENT)
-                    .pressed(s.edit.nt.open)
+                    .pressed(s.edit.right == Some(crate::edit::Right::Notes))
                     .help(t::notes())
                     .shortcut(keys)
                     .on_press(crate::edit::notes::toggle)
                     .build(tk)
             };
-            trail = trail.child(notes.key("notes").preserve_focus_on_press(true));
+            trail = trail.child(notes.key("notes").preserve_focus_on_press(true)).child(
+                tool(&reader_view_core::icons::HISTORY, t::edit_history(), crate::keymap::label("edit-history"))
+                    .pressed(s.edit.right == Some(crate::edit::Right::History))
+                    .on_press(crate::edit::history::toggle)
+                    .build(tk)
+                    .key("edit-history-button").preserve_focus_on_press(true),
+            );
         }
     }
     if let Some(rest) = &rest {
@@ -1838,8 +1844,8 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
 pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, content: El) -> El {
     let side = sidebar(s, k, dark);
     let shown = side.is_some();
-    // Notes on the right (`edit::notes`), as the pages and outline are on the left.
-    let notes = crate::edit::notes::sidebar(s, k);
+    // Notes or Edit history on the right (`edit::Right`), as the pages and outline are on the left.
+    let notes = crate::edit::notes::sidebar(s, k).or_else(|| crate::edit::history::sidebar(s, k));
     let width = if notes.is_some() { SIDEBAR_W } else { 0.0 };
     #[cfg(feature = "fs")]
     let (notes, width) = if let Some(panel) = crate::signatures::panel(s, k) {

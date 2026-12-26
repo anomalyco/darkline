@@ -177,15 +177,15 @@ fn begin(s: &mut App, field: Option<String>) {
     } else {
         st.check(tab.path.clone(), None);
     }
-    if edit::notes::shown(s) {
-        edit::notes::toggle(s);
+    if let Some(right) = edit::right_shown(s) {
+        edit::toggle_right(s, right);
     }
     s.signatures.state = Some(st);
 }
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let Some(st) = s.signatures.state.as_ref() else { return false };
-    if !st.current(s) || edit::notes::shown(s) {
+    if !st.current(s) || edit::right_shown(s).is_some() {
         close(s);
         return true;
     }

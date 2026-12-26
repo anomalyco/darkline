@@ -593,6 +593,11 @@ impl EditDoc {
         &self.history
     }
 
+    /// What was undone and can be redone, the next to come back first.
+    pub fn redoable(&self) -> impl Iterator<Item = &Op> {
+        self.redo.iter().rev().map(|(op, _)| op)
+    }
+
     /// Names the history's state: 0 as the document was opened, else the mark of the operation
     /// last applied. A save records it as the clean point (`state_mark` again means the document
     /// is as saved), and going back to it must match exactly: undo, then a new edit, gets a mark

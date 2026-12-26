@@ -242,7 +242,7 @@ fn snap(rt: &Rt) -> Snap {
         track_y: v.bar_track(1, vp).map(TrackSnap::from_track),
         sidebar: s.sidebar,
         sidebar_has_bar: rt.presented("scroll-bar").is_some(),
-        notes: s.edit.nt.open,
+        notes: s.edit.right == Some(reader_desktop::edit::Right::Notes),
         always: rt.system_scroll_bars() == ScrollBars::Always,
         scale: s.scale,
     }
@@ -284,7 +284,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>) -> Result<Snap, String
             if let Some(t) = bar {
                 let mid_along = t.start + t.at + t.thumb * 0.5;
                 let (x0, y0) = if a == 1 {
-                    let x = if from_edge && !rt.state.edit.nt.open { ww - 0.5 } else { cx + vw - 5.0 };
+                    let x = if from_edge && rt.state.edit.right.is_none() { ww - 0.5 } else { cx + vw - 5.0 };
                     (x, cy + mid_along.clamp(1.0, vh - 1.0))
                 } else {
                     let y = if from_edge { wh - 0.5 } else { cy + vh - 5.0 };
@@ -317,7 +317,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>) -> Result<Snap, String
                 let f0 = (f32::from(down_frac_q) / 10.0).clamp(0.05, 0.95);
                 let f1 = f32::from(drag_frac_q) / 10.0;
                 let (x0, y0, x1, y1) = if a == 1 {
-                    let x = if from_edge && !rt.state.edit.nt.open { ww - 0.5 } else { cx + vw - 5.0 };
+                    let x = if from_edge && rt.state.edit.right.is_none() { ww - 0.5 } else { cx + vw - 5.0 };
                     (x, cy + vh * f0, x, cy + vh * f1)
                 } else {
                     let y = if from_edge { wh - 0.5 } else { cy + vh - 5.0 };
@@ -340,7 +340,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>) -> Result<Snap, String
             let (ww, wh) = rt.viewport();
             if rt.state.tab().and_then(|t| t.view.bar_track(a, [vw, vh])).is_some() {
                 let (x0, y0, x1, y1) = if a == 1 {
-                    let x = if from_edge && !rt.state.edit.nt.open { ww - 0.5 } else { cx + vw - 5.0 };
+                    let x = if from_edge && rt.state.edit.right.is_none() { ww - 0.5 } else { cx + vw - 5.0 };
                     (x, cy + vh * 0.25, x, cy + vh * 0.65)
                 } else {
                     let y = if from_edge { wh - 0.5 } else { cy + vh - 5.0 };
@@ -404,7 +404,7 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>) -> Result<Snap, String
             step(rt);
         }
         Action::ToggleNotes => {
-            rt.update(|s, _| s.edit.nt.open = !s.edit.nt.open);
+            rt.update(|s, _| s.edit.right = s.edit.right.is_none().then_some(reader_desktop::edit::Right::Notes));
             step(rt);
             step(rt);
         }

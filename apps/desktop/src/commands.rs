@@ -895,6 +895,7 @@ fn table() -> Vec<Command> {
         // characters on Windows (AltGr), so Ctrl+Shift there.
         item("View", msg::NOTES, per("mod+alt+4", "ctrl+shift+4", "ctrl+alt+4"), |s, _| crate::edit::notes::toggle(s)).doc().id_("notes"),
         item("View", msg::SHOW_NOTES, per("shift+mod+alt+4", "ctrl+shift+5", "ctrl+alt+shift+4"), |s, _| crate::edit::notes::toggle_markers(s)).doc().id_("show-notes"),
+        item("View", msg::EDIT_HISTORY, per("mod+alt+6", "ctrl+shift+7", "ctrl+alt+6"), crate::edit::history::toggle).doc().id_("edit-history"),
         // Next/Previous comment as in Pages and Keynote (⌥⌘K, ⇧⌥⌘K) and LibreOffice (Ctrl+Alt+Page Down/Up).
         item("View", msg::NEXT_NOTE, per("mod+alt+k", "ctrl+alt+pagedown", "ctrl+alt+pagedown"), |s, _| crate::edit::notes::step(s, true)).doc().id_("next-note"),
         item("View", msg::PREVIOUS_NOTE, per("shift+mod+alt+k", "ctrl+alt+pageup", "ctrl+alt+pageup"), |s, _| crate::edit::notes::step(s, false)).doc().id_("previous-note"),

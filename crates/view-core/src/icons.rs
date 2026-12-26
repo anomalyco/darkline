@@ -11,4 +11,10 @@ pub static REDO: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M10.5 3.5L13.5 6.5L10.5 9.5M13.5 6.5H6C4.07 6.5 2.5 8.07 2.5 10C2.5 11.93 4.07 13.5 6 13.5H8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+/// Edit history: a clock whose rim turns back.
+pub static HISTORY: Icon = Icon {
+    name: "edit-history",
+    view: 16.0,
+    body: r#"<path d="M2.5 3V6H5.5M2.8 6A5.5 5.5 0 1 1 2.5 8.5M8 5.5V8.5L10 9.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 pub static SIGN: Icon = Icon { name: "markup-sign", view: 16.0, body: r#"<path d="M2.5 10C3.5 6.5 5 4 6 5C7 6 4.8 10.5 6.2 10.5C7.5 10.5 8 7.5 9 8C10 8.5 9.6 10 10.6 10C11.5 10 12.3 8.8 13.5 8.8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 13H13.5" stroke="currentColor" stroke-linecap="round"/>"# };

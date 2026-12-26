@@ -6,7 +6,7 @@
 //! sidebar on the right (⌥⌘4) lists them all by page, searchable, selected with what's picked on
 //! the page and the other way round, edited and deleted in place.
 
-use super::markup;
+use super::{Right, markup};
 use crate::app::App;
 use reader_core::outline::PageAnnot;
 use reader_core::{Document, notes};
@@ -33,8 +33,6 @@ const QUICK_PAGES: usize = 400;
 
 #[derive(Default)]
 pub struct State {
-    /// The sidebar on the right is open.
-    pub open: bool,
     pub query: TextEdit,
     /// The marker under the pointer: its page and place in `/Annots`.
     pub hover: Option<(usize, usize)>,
@@ -562,19 +560,13 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
 
 // ---- The sidebar ----
 
-/// Notes is open, beside the frame: the toolbar's button, View ▸ Notes, ⌥⌘4. A narrow window has
-/// room for one sidebar: opening it closes the other.
+/// Notes is open, beside the frame: the toolbar's button, View ▸ Notes, ⌥⌘4.
 pub fn toggle(s: &mut App) {
-    s.edit.nt.open = !s.edit.nt.open;
-    if s.edit.nt.open && cramped(s) {
-        s.sidebar = false;
-    }
+    super::toggle_right(s, Right::Notes);
     // Opened, the keys go to the list: its picked row, else its first.
-    if s.edit.nt.open {
+    if s.edit.right == Some(Right::Notes) {
         s.edit.nt.focus = Some(Focus::List);
     }
-    s.mark_dirty();
-    crate::tiles::sync(s);
 }
 
 /// Whether a second sidebar would leave the pages too little room (with one open, the frame
@@ -584,7 +576,7 @@ pub fn cramped(s: &App) -> bool {
 }
 
 pub fn shown(s: &App) -> bool {
-    s.edit.nt.open && s.tab().is_some_and(|t| t.doc.is_some() && !t.reading.on)
+    super::right_shown(s) == Some(Right::Notes)
 }
 
 /// How many notes the document has, for the toolbar's button.
@@ -828,20 +820,7 @@ pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
     let matches = |n: &&Note| query.is_empty() || [n.annot.contents.as_deref(), n.quote.as_deref(), n.annot.author.as_deref()].into_iter().flatten().chain(n.replies.iter().filter_map(|r| r.contents.as_deref())).any(|w| w.to_lowercase().contains(&query));
     let shown: Vec<&Note> = notes.iter().filter(matches).collect();
     let picked = picked(s);
-    let close = IconButton::new(&ic::SIDEBAR).variant(IconButtonVariant::GhostMuted).help(t::close()).shortcut(crate::keymap::label("notes")).on_press(toggle).build(k).key("notes-close");
-    let head = row()
-        .key("notes-head")
-        .w_full()
-        .h(40.0)
-        .pl(10.0)
-        .pr(4.0)
-        .gap(6.0)
-        .center_y()
-        .child(text(t::notes()).font(TextStyle { weight: 600.0, ..k.ty.ui }).color(c.text_base))
-        .children((!notes.is_empty()).then(|| text(notes.len().to_string()).font(k.ty.ui.features(crate::chrome::TNUM)).color(c.text_faint)))
-        .child(el().grow(1.0))
-        .child(close);
-    let mut side = col().key("notes").role("complementary").label(t::notes()).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0).child(head);
+    let mut side = super::right_column("notes", t::notes(), notes.len(), |s, _| toggle(s), k);
     if !notes.is_empty() {
         side = side.child(
             // One inset (8) from the sidebar's sides for the field and the rows, as rune-kit's

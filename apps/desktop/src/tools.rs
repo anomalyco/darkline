@@ -164,14 +164,14 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
     // first edit doesn't change what fits (`chrome::toolbar`).
     let history = if s.tab().is_some_and(|t| t.reading.on) { 0.0 } else { 2.0 * step };
     let lead = 6.0 + step + button_w(k, &format!("{n} / {n}"), false) + 2.0 + signatures + read + history;
-    // Page layout, Find and ⋯, with zoom out and in and Notes when there's room; the zoom between.
+    // Page layout, Find and ⋯, with zoom out and in, Notes and Edit history when there's room; the zoom between.
     let notes = match crate::edit::notes::count(s) {
         _ if narrow => 0.0,
         0 => step,
         c => button_w(k, &c.to_string(), true) + 2.0,
     };
     // Width beside Page Layout while drawing (`markup::width_button`).
-    let buttons = if narrow { 3.0 } else { 5.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
+    let buttons = if narrow { 3.0 } else { 6.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
     let trail = buttons * step + button_w(k, &pct, false).max(56.0) + 2.0 + notes + 6.0;
     (lead, trail)
@@ -415,11 +415,14 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     if s.tab().is_some_and(|t| t.doc.is_some()) {
         if crate::chrome::narrow_frame(s) {
             let keys = crate::keymap::label("notes");
-            let i = MenuItem::new(t::notes()).key("more-notes").icon(&ic::COMMENT).checked(s.edit.nt.open).on_select(|s: &mut App| {
+            let i = MenuItem::new(t::notes()).key("more-notes").icon(&ic::COMMENT).checked(s.edit.right == Some(crate::edit::Right::Notes)).on_select(|s: &mut App| {
                 s.custom.menu = None;
                 crate::edit::notes::toggle(s);
             });
             m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) });
+            if let Some(e) = crate::commands::by_id("edit-history") {
+                m = m.item(item(e).icon(&reader_view_core::icons::HISTORY).checked(s.edit.right == Some(crate::edit::Right::History)));
+            }
         }
         let keys = crate::keymap::label("show-notes");
         let i = MenuItem::new(t::show_notes()).key("more-show-notes").icon(&ic::COMMENT).checked(crate::edit::notes::markers_on()).on_select(|s: &mut App| {

@@ -562,7 +562,7 @@ fn snap_with(rt: &Runtime<App>, planted_toolbar: bool) -> Snap {
         sidebar: s.sidebar,
         panel: panel_name(s.edit.panel),
         outline_target: edit::bookmarks::target(s),
-        notes: s.edit.nt.open,
+        notes: s.edit.right == Some(reader_desktop::edit::Right::Notes),
         closing: s.edit.closing.map(closing_name),
         script: js::waiting(s).map(str::to_string),
         form_focus: s.edit.fm.focus.filter(|f| s.tabs.get(s.active).is_some_and(|t| t.id == f.0)).map(|f| [f.0, f.1 as u64, f.2 as u64]),

@@ -3493,6 +3493,21 @@ keep-all-entries = Tick all entries
 outline-replaced = Outline replaced.
 # Note after using a generated outline where there was none (with Undo).
 outline-added = Outline added.
+# View menu, the toolbar's button and the sidebar on the right: the edits made to the document, to go back or forward to.
+edit-history = Edit history
+# The edit history's last row: the document as it was opened, before any edit.
+edit-history-original = Original document
+# The edit history's rows, each what an edit did (short); others reuse their command's words.
+history-insert-pages = Insert pages
+history-reorder-pages = Reorder pages
+# A highlight, note, shape, text box or stamp was changed.
+history-edit-markup = Edit markup
+history-delete-markup = Delete markup
+# A markup or an image was moved or resized.
+history-move = Move or resize
+history-delete-image = Delete image
+# An edit of any other kind.
+history-other = Edit document
 # View menu, the toolbar's button and the sidebar on the right: the document's notes (sticky notes, and highlights with a comment).
 notes = Notes
 # View menu: picks the document's next note.

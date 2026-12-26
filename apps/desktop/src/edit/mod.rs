@@ -11,6 +11,7 @@ pub mod document;
 pub mod flatten;
 pub mod forms;
 pub mod greyscale;
+pub mod history;
 pub mod image_pages;
 pub mod impose;
 pub mod interleave;
@@ -39,8 +40,8 @@ use crate::tiles::Shown;
 use reader_core::{Document, TileKey};
 use reader_ops::Bytes;
 use reader_ops::edit::{self, EditDoc, Op, Pick, SaveOptions, redact as engine};
-use rune::{El, FileDialogOptions, Tx, col, row};
-use rune_kit::{Kit, SegmentedControl};
+use rune::{El, FileDialogOptions, TextStyle, Tx, col, el, row, text};
+use rune_kit::{IconButton, IconButtonVariant, Kit, SegmentedControl};
 use rune_theme_opencode::icons as ic;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -148,6 +149,13 @@ impl Panel {
     }
 }
 
+/// The sidebar on the right: one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Right {
+    Notes,
+    History,
+}
+
 /// What to do once unsaved changes are settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closing {
@@ -205,7 +213,9 @@ pub struct Edit {
     pub error: Option<String>,
     /// Marking up: the tool armed, the colours, the picked annotation.
     pub mk: markup::State,
-    /// The notes sidebar, its search, a note pointed at.
+    /// The sidebar open on the right, if one is.
+    pub right: Option<Right>,
+    /// The notes sidebar's search, a note pointed at.
     pub nt: notes::State,
     /// Areas marked for redaction.
     pub rd: redact::State,
@@ -314,10 +324,46 @@ pub fn toggle_sidebar(s: &mut App) {
     s.sidebar = !s.sidebar;
     // A narrow window has room for one sidebar.
     if s.sidebar && notes::cramped(s) {
-        s.edit.nt.open = false;
+        s.edit.right = None;
     }
     s.mark_dirty();
     crate::tiles::sync(s);
+}
+
+/// Open or close a sidebar on the right, in place of the other. A narrow window has room for one
+/// sidebar: opening one there closes the left's.
+pub fn toggle_right(s: &mut App, which: Right) {
+    let was = s.edit.right;
+    s.edit.right = (was != Some(which)).then_some(which);
+    if was.is_none() && notes::cramped(s) {
+        s.sidebar = false;
+    }
+    s.mark_dirty();
+    crate::tiles::sync(s);
+}
+
+/// The sidebar showing on the right (Reading mode and a tab without a document have none).
+pub fn right_shown(s: &App) -> Option<Right> {
+    s.edit.right.filter(|_| s.tab().is_some_and(|t| t.doc.is_some() && !t.reading.on))
+}
+
+/// A right sidebar's column under its heading: its title, how many it lists, and Close.
+fn right_column(id: &'static str, title: &'static str, count: usize, toggle: fn(&mut App, &mut Tx), k: &Kit) -> El {
+    let c = &k.c;
+    let close = IconButton::new(&ic::SIDEBAR).variant(IconButtonVariant::GhostMuted).help(t::close()).shortcut(crate::keymap::label(id)).on_press(toggle).build(k).key(format!("{id}-close"));
+    let head = row()
+        .key(format!("{id}-head"))
+        .w_full()
+        .h(40.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(6.0)
+        .center_y()
+        .child(text(title).font(TextStyle { weight: 600.0, ..k.ty.ui }).color(c.text_base))
+        .children((count > 0).then(|| text(count.to_string()).font(k.ty.ui.features(crate::chrome::TNUM)).color(c.text_faint)))
+        .child(el().grow(1.0))
+        .child(close);
+    col().key(id).role("complementary").label(title).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0).child(head)
 }
 
 /// Restore the preferred sidebar panel from a saved session.
@@ -348,7 +394,7 @@ pub fn show_panel_transient(s: &mut App, panel: Panel) {
 fn show_panel_only(s: &mut App, panel: Panel) {
     s.edit.panel = panel;
     if !s.sidebar && notes::cramped(s) {
-        s.edit.nt.open = false;
+        s.edit.right = None;
     }
     s.sidebar = true;
     s.mark_dirty();
@@ -728,48 +774,38 @@ pub fn can_redo(s: &App) -> bool {
 }
 
 pub fn undo(s: &mut App) {
+    travel(s, |ed| ed.doc.history().len().saturating_sub(ed.step(true)));
+}
+
+pub fn redo(s: &mut App) {
+    travel(s, |ed| ed.doc.history().len() + ed.step(false));
+}
+
+/// Undo or redo to where `to` says: how many of the history's operations stay applied.
+fn travel(s: &mut App, to: impl FnOnce(&Editor) -> usize) {
     // Toolbar presses keep focus. Finish typing first so Undo takes back those words and
     // Redo can restore them; keep an open editor showing an inline error or overflow decision.
+    // Words changed are a new edit, which leaves nothing to redo; untouched, the redo goes ahead.
     markup::close_note(s);
     if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) {
+        return;
+    }
+    let Some(ed) = s.tab().and_then(|t| t.edit.editor.as_ref()) else { return };
+    let at = ed.doc.history().len();
+    let to = to(ed).min(at + ed.doc.redoable().count());
+    if to == at {
         return;
     }
     s.edit.ol.renaming = None;
     s.edit.ol.applied = None;
     let Some(ed) = s.tab_mut().and_then(|t| t.edit.editor.as_mut()) else { return };
-    if !ed.doc.can_undo() {
-        return;
-    }
-    let n = ed.step(true);
-    if let Err(e) = if n > 1 { ed.doc.undo_many(n) } else { ed.doc.undo() } {
+    let moved = if to < at { ed.doc.undo_many(at - to) } else { (at..to).try_for_each(|_| ed.doc.redo()) };
+    if let Err(e) = moved {
         s.edit.error = Some(e.to_string());
     }
     clamp_selection(s);
     show(s, s.active);
-    // Undo never runs a document's scripts again: the step holds what they made.
-    crate::js::undone(s);
-}
-
-pub fn redo(s: &mut App) {
-    // What's being typed is kept, never dropped: changed, it's a new edit, which leaves nothing
-    // to redo; untouched, it closes and the redo goes ahead.
-    markup::close_note(s);
-    if !forms::leave_focused(s) || !text_edit::commit(s) || !text_box::commit(s) || !can_redo(s) {
-        return;
-    }
-    s.edit.ol.renaming = None;
-    s.edit.ol.applied = None;
-    let Some(ed) = s.tab_mut().and_then(|t| t.edit.editor.as_mut()) else {
-        return;
-    };
-    for _ in 0..ed.step(false) {
-        if let Err(e) = ed.doc.redo() {
-            s.edit.error = Some(e.to_string());
-            break;
-        }
-    }
-    clamp_selection(s);
-    show(s, s.active);
+    // Neither runs a document's scripts again: the step holds what they made.
     crate::js::undone(s);
 }
 
