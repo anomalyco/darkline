@@ -18,14 +18,15 @@ use reader_ops::inspect::{
 };
 use rune::time::Instant;
 use rune::{
-    Align, Color, El, Icon, IntersectionSpec, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col,
-    el, icon, row, text,
+    Align, Color, El, GrowthSpec, Icon, Pixels, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el,
+    icon, row, text,
 };
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, SegmentedControl, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -45,10 +46,10 @@ const FIGURE_TILE: f32 = 72.0;
 const INSTANCE_PREVIEW: usize = 5;
 /// Rendered crop long side in pixels (2× the 72 pt tile, for sharp displays).
 const CROP_PX: f32 = 144.0;
-/// How far beyond the Repair pane's scroll view, above and below, a figure's crop is rendered
-/// ahead: one dialog body (at most 440 pt, about four rows), so scrolling a screenful lands on
+/// How many figure rows beyond the Repair pane's view, above and below, previews render ahead: one
+/// dialog body (four rows, 4 * (FIGURE_ROW_H + 8) = 448 pt), so scrolling a screenful lands on
 /// finished previews.
-const CROP_LOOKAHEAD: f32 = 440.0;
+const CROP_LOOKAHEAD_ROWS: usize = 4;
 /// Bytes of crops kept for figures that have left the view, so scrolling back shows them at
 /// once; the one that left longest ago goes first. Crops near the view are kept whatever this
 /// says, so every figure shows its preview however long the list. A crop is at most 144×144 RGBA
@@ -131,6 +132,7 @@ impl Crops {
         }
     }
 
+    #[cfg(test)]
     fn set_shown(&mut self, key: &str, on: bool) {
         if on {
             self.shown.insert(key.to_string());
@@ -143,6 +145,7 @@ impl Crops {
         }
     }
 
+    #[cfg(test)]
     fn set_near(&mut self, key: &str, on: bool) {
         if on {
             self.near.insert(key.to_string());
@@ -154,6 +157,41 @@ impl Crops {
         if !on {
             self.evict();
         }
+    }
+
+    /// The view's row window moved: `shown` are the rows on screen and `near` those within
+    /// `CROP_LOOKAHEAD_ROWS`. Keys that left the view are touched so they evict oldest first.
+    fn set_window(&mut self, shown: HashSet<String>, near: HashSet<String>) {
+        let mut leaving: Vec<String> = self
+            .shown
+            .iter()
+            .chain(self.near.iter())
+            .filter(|k| !shown.contains(*k) && !near.contains(*k))
+            .cloned()
+            .collect();
+        leaving.sort_unstable();
+        leaving.dedup();
+        for key in leaving {
+            self.touch(&key);
+        }
+        self.shown = shown;
+        self.near = near;
+        let mut entering: Vec<String> = self
+            .shown
+            .iter()
+            .chain(self.near.iter())
+            .cloned()
+            .collect();
+        entering.sort_unstable();
+        entering.dedup();
+        for key in entering {
+            self.touch(&key);
+        }
+        self.evict();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.held.is_empty() && self.failed.is_empty() && self.shown.is_empty() && self.near.is_empty()
     }
 
     /// Every tile left the view (the pane or the dialog closed).
@@ -219,12 +257,20 @@ impl Crops {
         }
     }
 
-    fn retain(&mut self, keys: &HashSet<String>) {
-        self.held.retain(|k, _| keys.contains(k));
-        self.failed.retain(|k| keys.contains(k));
+    fn retain_where(&mut self, keep: impl Fn(&str) -> bool) {
+        self.held.retain(|k, _| keep(k));
+        self.failed.retain(|k| keep(k));
         // A figure that left the report took its tile with it.
-        self.shown.retain(|k| keys.contains(k));
-        self.near.retain(|k| keys.contains(k));
+        self.shown.retain(|k| keep(k));
+        self.near.retain(|k| keep(k));
+    }
+
+    fn retain(&mut self, keys: &HashSet<String>) {
+        self.retain_where(|k| keys.contains(k));
+    }
+
+    fn retain_plans(&mut self, plans: &HashMap<String, CropPlan>) {
+        self.retain_where(|k| plans.contains_key(k));
     }
 
     fn clear(&mut self) {
@@ -246,11 +292,92 @@ struct PendingRepair {
     figure_fixes: usize,
 }
 
+/// One row of the flattened Findings list: sections, claims note, checks, expanded instances and
+/// their "Show all" button.
+#[derive(Clone, Copy, Debug)]
+enum FindingRow {
+    SectionHeader {
+        section: CheckSection,
+        total: usize,
+        fail: usize,
+        show_summary: bool,
+    },
+    ClaimsNote,
+    Check(usize),
+    Instance {
+        check_idx: usize,
+        inst_idx: usize,
+        is_last: bool,
+    },
+    ShowAll {
+        check_idx: usize,
+        total: usize,
+    },
+}
+
+#[derive(Clone)]
+struct FindingsMeta {
+    key: (u64, u64),
+    checks_len: usize,
+    report_ver: u64,
+    findings_ver: u64,
+    expanded_len: usize,
+    show_all_len: usize,
+}
+
+impl FindingsMeta {
+    fn matches(
+        &self,
+        key: Option<(u64, u64)>,
+        checks_len: usize,
+        report_ver: u64,
+        findings_ver: u64,
+        expanded_len: usize,
+        show_all_len: usize,
+    ) -> bool {
+        Some(self.key) == key
+            && self.checks_len == checks_len
+            && self.report_ver == report_ver
+            && self.findings_ver == findings_ver
+            && self.expanded_len == expanded_len
+            && self.show_all_len == show_all_len
+    }
+}
+
+/// A small stack buffer for formatting virtual row keys without a heap allocation.
+struct StackKey {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl StackKey {
+    fn new() -> Self {
+        Self { buf: [0; 64], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for StackKey {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let end = self.len + bytes.len();
+        if end > self.buf.len() {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
 pub struct State {
     pub open: bool,
     pub pane: Pane,
     /// The report and the `(tab id, EditDoc::state_mark)` it was made for.
-    pub cached: Option<(u64, u64, StandardsReport)>,
+    pub cached: Option<(u64, u64, Arc<StandardsReport>)>,
     rx: Option<Receiver<CheckMsg>>,
     job: u64,
     cancel: Option<CancelToken>,
@@ -258,6 +385,9 @@ pub struct State {
     /// Check ids whose instances are expanded.
     pub expanded: HashSet<String>,
     show_all: HashSet<String>,
+    findings_rows: Option<(FindingsMeta, Arc<Vec<FindingRow>>)>,
+    report_ver: u64,
+    findings_ver: u64,
     /// After a repair: the `(tab id, state_mark)` it produced, how many checks failed before it,
     /// which rows flipped, and whether Undo ran.
     pub repaired_key: Option<(u64, u64)>,
@@ -280,6 +410,10 @@ pub struct State {
     crop_job: Option<(u64, String, CancelToken)>,
     crop_rx: Option<Receiver<CropMsg>>,
     crop_seq: u64,
+    /// The Repair list's last visible index range, and the report key it was synced for.
+    visible_figures: Option<std::ops::Range<usize>>,
+    crops_synced_key: Option<(u64, u64)>,
+    figures_list_gen: u64,
     pub error: Option<String>,
     pub done_pill: Option<(String, Instant)>,
     pub jump_pill: Option<(String, Instant)>,
@@ -300,6 +434,9 @@ impl Default for State {
             job_key: None,
             expanded: HashSet::new(),
             show_all: HashSet::new(),
+            findings_rows: None,
+            report_ver: 0,
+            findings_ver: 0,
             repaired_key: None,
             before_fails: None,
             fixed_ids: HashSet::new(),
@@ -317,6 +454,9 @@ impl Default for State {
             crop_job: None,
             crop_rx: None,
             crop_seq: 0,
+            visible_figures: None,
+            crops_synced_key: None,
+            figures_list_gen: 0,
             error: None,
             done_pill: None,
             jump_pill: None,
@@ -340,7 +480,20 @@ fn cached_for(s: &App) -> Option<(u64, u64, &StandardsReport)> {
     let key = current_key(s)?;
     let st = &s.edit.a11y;
     let (id, mark, report) = st.cached.as_ref()?;
-    (*id == key.0 && *mark == key.1).then_some((*id, *mark, report))
+    (*id == key.0 && *mark == key.1).then_some((*id, *mark, report.as_ref()))
+}
+
+fn cached_arc(s: &App) -> Option<Arc<StandardsReport>> {
+    let key = current_key(s)?;
+    let st = &s.edit.a11y;
+    let (id, mark, report) = st.cached.as_ref()?;
+    (*id == key.0 && *mark == key.1).then(|| Arc::clone(report))
+}
+
+fn reset_crops_window(st: &mut State) {
+    st.visible_figures = None;
+    st.crops_synced_key = None;
+    st.figures_list_gen = st.figures_list_gen.wrapping_add(1);
 }
 
 pub fn open(s: &mut App, pane: Pane, tx: &mut Tx) {
@@ -353,17 +506,18 @@ pub fn open(s: &mut App, pane: Pane, tx: &mut Tx) {
         st.open = true;
         st.pane = pane;
         st.error = None;
+        if pane != Pane::Repair {
+            reset_crops_window(st);
+        }
     }
     ensure_cached(s);
-    if cached_for(s).is_some() {
-        sync_draft(s);
-    }
     tx.focus_when_shown("a11y-pane", false);
 }
 
 pub fn close(s: &mut App) {
     let st = &mut s.edit.a11y;
     st.open = false;
+    reset_crops_window(st);
     st.crops.leave_all();
     cancel_crop(st);
 }
@@ -539,16 +693,34 @@ fn cancel_crop(st: &mut State) {
     st.crop_rx = None;
 }
 
-/// A figure tile came on or left the screen (`shown`), or came within or left
-/// `CROP_LOOKAHEAD` of it (`near`): render what is now wanted, and stop a crop no longer near.
-fn figure_seen(s: &mut App, key: &str, shown: Option<bool>, near: Option<bool>) {
+/// The Repair list's visible rows moved: keep only the on-screen rows and those within
+/// `CROP_LOOKAHEAD_ROWS` of them, cancel a crop that left the window, and request the next one.
+fn update_visible_figures(s: &mut App, visible: std::ops::Range<usize>) {
+    let Some(key) = current_key(s) else { return };
+    if s.edit.a11y.visible_figures.as_ref() == Some(&visible)
+        && s.edit.a11y.crops_synced_key == Some(key)
+    {
+        return;
+    }
+    let Some(report) = cached_arc(s) else { return };
+    let figs = &report.figures_missing_alt;
+    let len = figs.len();
+    let shown_start = visible.start.min(len);
+    let shown_end = visible.end.min(len);
+    let shown: HashSet<String> = (shown_start..shown_end).map(|i| figure_key(&figs[i])).collect();
+    let (near_start, near_end) = if visible.is_empty() {
+        if len > 0 { (0, CROP_LOOKAHEAD_ROWS.min(len)) } else { (0, 0) }
+    } else {
+        (
+            visible.start.saturating_sub(CROP_LOOKAHEAD_ROWS).min(len),
+            (visible.end + CROP_LOOKAHEAD_ROWS).min(len),
+        )
+    };
+    let near: HashSet<String> = (near_start..near_end).map(|i| figure_key(&figs[i])).collect();
     let st = &mut s.edit.a11y;
-    if let Some(on) = near {
-        st.crops.set_near(key, on);
-    }
-    if let Some(on) = shown {
-        st.crops.set_shown(key, on);
-    }
+    st.visible_figures = Some(visible);
+    st.crops_synced_key = Some(key);
+    st.crops.set_window(shown, near);
     if st.crop_job.as_ref().is_some_and(|(_, k, _)| !st.crops.in_view(k)) {
         cancel_crop(st);
     }
@@ -665,11 +837,13 @@ fn sync_draft(s: &mut App) {
         st.error = None;
         st.expanded.clear();
         st.show_all.clear();
+        st.findings_ver = st.findings_ver.wrapping_add(1);
         st.repaired_key = None;
         st.before_fails = None;
         st.fixed_ids.clear();
         st.undone_banner = false;
         st.pending_repair = None;
+        reset_crops_window(st);
     } else {
         if st.title.text.is_empty()
             && let Some(title) = &report.doc_title
@@ -685,13 +859,21 @@ fn sync_draft(s: &mut App) {
             st.lang = TextEdit::new(lang);
         }
     }
-    let keys: HashSet<String> = report.figures_missing_alt.iter().map(figure_key).collect();
-    st.figure_alts.retain(|k, _| keys.contains(k));
-    for k in &keys {
-        st.figure_alts.entry(k.clone()).or_insert_with(|| TextEdit::new(""));
+    let plans_match = st.plans_key == Some(key);
+    if !st.figure_alts.is_empty() || !st.figure_decorative.is_empty() || !st.crops.is_empty() {
+        if plans_match {
+            let plans = &st.plans;
+            st.figure_alts.retain(|k, _| plans.contains_key(k));
+            st.figure_decorative.retain(|k| plans.contains_key(k));
+            st.crops.retain_plans(plans);
+        } else {
+            let keys: HashSet<String> = report.figures_missing_alt.iter().map(figure_key).collect();
+            st.figure_alts.retain(|k, _| keys.contains(k));
+            st.figure_decorative.retain(|k| keys.contains(k));
+            st.crops.retain(&keys);
+        }
     }
-    st.figure_decorative.retain(|k| keys.contains(k));
-    st.crops.retain(&keys);
+    rebuild_findings_rows(s);
 }
 
 /// Poll the background check, its result and expiring hint pills. True when the view changed.
@@ -718,8 +900,6 @@ pub fn poll(s: &mut App) -> bool {
         match msg.result {
             Ok(checked) => {
                 if current_key(s) == Some(msg.key) {
-                    let keys: HashSet<String> =
-                        checked.report.figures_missing_alt.iter().map(figure_key).collect();
                     let pending = s
                         .edit
                         .a11y
@@ -764,7 +944,8 @@ pub fn poll(s: &mut App) -> bool {
                     {
                         let st = &mut s.edit.a11y;
                         st.check_failed = false;
-                        st.cached = Some((msg.key.0, msg.key.1, checked.report));
+                        st.report_ver = st.report_ver.wrapping_add(1);
+                        st.cached = Some((msg.key.0, msg.key.1, Arc::new(checked.report)));
                         // The edit behind a new report may have moved, turned or replaced what a
                         // figure key shows (a page deleted before it), so its crops go with the
                         // last report's plans, and any crop under way.
@@ -773,11 +954,10 @@ pub fn poll(s: &mut App) -> bool {
                         }
                         st.plans = checked.plans;
                         st.plans_key = Some(msg.key);
+                        reset_crops_window(st);
                         cancel_crop(st);
                     }
                     sync_draft(s);
-                    let st = &mut s.edit.a11y;
-                    st.crops.retain(&keys);
                     pump_crops(s);
                 }
             }
@@ -794,10 +974,13 @@ pub fn poll(s: &mut App) -> bool {
     if !(s.edit.a11y.open && s.edit.a11y.pane == Pane::Repair)
         && (s.edit.a11y.crop_job.is_some()
             || !s.edit.a11y.crops.near.is_empty()
-            || !s.edit.a11y.crops.shown.is_empty())
+            || !s.edit.a11y.crops.shown.is_empty()
+            || s.edit.a11y.visible_figures.is_some()
+            || s.edit.a11y.crops_synced_key.is_some())
     {
         // The Repair pane's tiles are gone, so none is in view.
         let st = &mut s.edit.a11y;
+        reset_crops_window(st);
         st.crops.leave_all();
         cancel_crop(st);
     }
@@ -1027,6 +1210,111 @@ fn alt_for(s: &App, key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Flatten the Findings pane's sections, checks, expanded instances and "Show all" buttons into
+/// virtual rows, precomputing each section's total and failing counts.
+fn build_findings_rows(
+    report: &StandardsReport,
+    expanded: &HashSet<String>,
+    show_all: &HashSet<String>,
+) -> Vec<FindingRow> {
+    let mut by_section: [Vec<usize>; 5] = Default::default();
+    for (i, ch) in report.checks.iter().enumerate() {
+        let slot = match ch.section {
+            CheckSection::Claims => 0,
+            CheckSection::DocumentMetadata => 1,
+            CheckSection::FontsText => 2,
+            CheckSection::Structure => 3,
+            CheckSection::NeedsPerson => 4,
+        };
+        by_section[slot].push(i);
+    }
+    let mut rows = Vec::new();
+    for (section, indices) in [
+        CheckSection::Claims,
+        CheckSection::DocumentMetadata,
+        CheckSection::FontsText,
+        CheckSection::Structure,
+        CheckSection::NeedsPerson,
+    ]
+    .into_iter()
+    .zip(by_section)
+    {
+        if indices.is_empty() {
+            continue;
+        }
+        let total = indices.len();
+        let fail = indices
+            .iter()
+            .filter(|&&i| report.checks[i].status == CheckStatus::Fail)
+            .count();
+        let show_summary = !matches!(section, CheckSection::Claims | CheckSection::NeedsPerson);
+        rows.push(FindingRow::SectionHeader { section, total, fail, show_summary });
+        if section == CheckSection::Claims {
+            rows.push(FindingRow::ClaimsNote);
+        }
+        for idx in indices {
+            let ch = &report.checks[idx];
+            rows.push(FindingRow::Check(idx));
+            if expanded.contains(&ch.id) && !ch.instances.is_empty() {
+                let all = show_all.contains(&ch.id);
+                let limit = if all {
+                    ch.instances.len()
+                } else {
+                    ch.instances.len().min(INSTANCE_PREVIEW)
+                };
+                let has_show_all = !all && ch.instances.len() > INSTANCE_PREVIEW;
+                for inst_idx in 0..limit {
+                    rows.push(FindingRow::Instance {
+                        check_idx: idx,
+                        inst_idx,
+                        is_last: inst_idx + 1 == limit && !has_show_all,
+                    });
+                }
+                if has_show_all {
+                    rows.push(FindingRow::ShowAll { check_idx: idx, total: ch.instances.len() });
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// Rebuild the cached flattened Findings rows for the active tab's report and expansion state.
+fn rebuild_findings_rows(s: &mut App) {
+    let key = current_key(s);
+    let report = s.edit.a11y.cached.as_ref().and_then(|(id, mark, rep)| {
+        key.filter(|k| *k == (*id, *mark)).map(|k| (k, Arc::clone(rep)))
+    });
+    let Some((key, rep)) = report else {
+        s.edit.a11y.findings_rows = None;
+        return;
+    };
+    let st = &mut s.edit.a11y;
+    let matches_existing = st.findings_rows.as_ref().is_some_and(|(meta, _)| {
+        meta.matches(
+            Some(key),
+            rep.checks.len(),
+            st.report_ver,
+            st.findings_ver,
+            st.expanded.len(),
+            st.show_all.len(),
+        )
+    });
+    if matches_existing {
+        return;
+    }
+    let rows = build_findings_rows(&rep, &st.expanded, &st.show_all);
+    let meta = FindingsMeta {
+        key,
+        checks_len: rep.checks.len(),
+        report_ver: st.report_ver,
+        findings_ver: st.findings_ver,
+        expanded_len: st.expanded.len(),
+        show_all_len: st.show_all.len(),
+    };
+    st.findings_rows = Some((meta, Arc::new(rows)));
+}
+
 /// How many fixes the current draft would apply.
 fn fix_count(st: &State, report: &StandardsReport) -> usize {
     let mut n = auto_check_count(report, st.auto_fix);
@@ -1046,6 +1334,29 @@ fn fix_count(st: &State, report: &StandardsReport) -> usize {
         if !tag.is_empty() && validate_bcp47(tag) {
             n += 1;
         }
+    }
+    if st.figure_alts.is_empty() && st.figure_decorative.is_empty() {
+        return n;
+    }
+    let cached_key = st.cached.as_ref().map(|(id, mark, _)| (*id, *mark));
+    if st.plans_key.is_some()
+        && st.plans_key == cached_key
+        && st.plans.len() == report.figures_missing_alt.len()
+    {
+        for key in &st.figure_decorative {
+            if st.plans.contains_key(key) {
+                n += 1;
+            }
+        }
+        for (key, edit) in &st.figure_alts {
+            if !edit.text.trim().is_empty()
+                && !st.figure_decorative.contains(key)
+                && st.plans.contains_key(key)
+            {
+                n += 1;
+            }
+        }
+        return n;
     }
     for f in &report.figures_missing_alt {
         let key = figure_key(f);
@@ -1122,7 +1433,7 @@ fn undo_repair(s: &mut App) {
 }
 
 fn apply(s: &mut App) {
-    let Some(report) = cached_report(s).cloned() else { return };
+    let Some(report) = cached_arc(s) else { return };
     if !report.modify_permitted || lang_input_invalid(&s.edit.a11y, &report) {
         return;
     }
@@ -1225,12 +1536,6 @@ fn apply(s: &mut App) {
 
 // ---- UI ----
 
-fn win_size(s: &App) -> [f32; 2] {
-    let w = if s.viewport[0] > 0.0 { s.viewport[0] } else { crate::WINDOW.0 };
-    let h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    [w, h]
-}
-
 fn actions(_k: &Kit) -> El {
     row().w_full().padding(16.0).gap(8.0).justify_end()
 }
@@ -1254,20 +1559,11 @@ fn tag(words: String, ink: Color, k: &Kit) -> El {
 
 fn section_header(
     section: CheckSection,
-    report: &StandardsReport,
+    total: usize,
+    fail: usize,
     k: &Kit,
     show_summary: bool,
 ) -> El {
-    let checks: Vec<&StandardCheck> = report
-        .checks
-        .iter()
-        .filter(|c| c.section == section)
-        .collect();
-    let total = checks.len();
-    let fail = checks
-        .iter()
-        .filter(|c| c.status == CheckStatus::Fail)
-        .count();
     let mut header = row()
         .w_full()
         .pt(if section == CheckSection::Claims { 0.0 } else { 8.0 })
@@ -1310,13 +1606,7 @@ fn claim_value(check: &StandardCheck) -> Option<String> {
     }
 }
 
-fn check_row(
-    s: &App,
-    k: &Kit,
-    check: &StandardCheck,
-    expanded: bool,
-    show_all: bool,
-) -> El {
+fn check_row(s: &App, k: &Kit, check: &StandardCheck, expanded: bool) -> El {
     let c = &k.c;
     let repaired_here =
         s.edit.a11y.repaired_key.is_some() && s.edit.a11y.repaired_key == current_key(s);
@@ -1326,7 +1616,6 @@ fn check_row(
     let has_instances = !check.instances.is_empty();
     let id = check.id.clone();
     let mut line = row()
-        .key(format!("a11y-check-{}", check.id))
         .w_full()
         .min_h(CHECK_ROW_H)
         .gap(10.0)
@@ -1391,81 +1680,132 @@ fn check_row(
             .label(check.title.clone())
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut App, _tx: &mut Tx| {
-                let st = &mut s.edit.a11y;
-                if !st.expanded.remove(&id2) {
-                    st.expanded.insert(id2.clone());
-                } else {
-                    st.show_all.remove(&id2);
+                {
+                    let st = &mut s.edit.a11y;
+                    if !st.expanded.remove(&id2) {
+                        st.expanded.insert(id2.clone());
+                    } else {
+                        st.show_all.remove(&id2);
+                    }
+                    st.findings_ver = st.findings_ver.wrapping_add(1);
                 }
+                rebuild_findings_rows(s);
             });
     }
-    let mut out = col().w_full().gap(0.0).child(line);
-    if expanded && has_instances {
-        let limit = if show_all {
-            check.instances.len()
-        } else {
-            check.instances.len().min(INSTANCE_PREVIEW)
-        };
-        let mut list = col().w_full().pl(26.0).pb(6.0).gap(4.0);
-        for (idx, inst) in check.instances.iter().take(limit).enumerate() {
-            let page = inst.page;
-            let item = check.title.clone();
-            let mut row_el = row()
-                .key(format!("a11y-instance-{}-{idx}", check.id))
-                .w_full()
-                .min_h(28.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(inst.label.clone())
-                        .font(k.ty.small)
-                        .color(c.text_base)
-                        .truncate()
-                        .grow(1.0)
-                        .min_w(0.0),
-                );
-            if let Some(detail) = inst.detail.as_deref().filter(|d| !d.trim().is_empty()) {
-                row_el = row_el.child(
-                    text(detail.to_string())
-                        .font(k.ty.small.features(chrome::TNUM))
-                        .color(c.text_muted)
-                        .truncate()
-                        .shrink(),
-                );
-            }
-            if page > 0 {
-                let go_page = page;
-                row_el = row_el.child(
-                    Button::new(t::a11y_go_to_page(page as u64))
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .on_press(move |s: &mut App, _tx: &mut Tx| {
-                            jump_to(s, go_page.saturating_sub(1), item.clone())
-                        })
-                        .build(k)
-                        .key(format!("a11y-goto-{}-{idx}", check.id)),
-                );
-            }
-            list = list.child(row_el);
-        }
-        if !show_all && check.instances.len() > INSTANCE_PREVIEW {
-            let id3 = id.clone();
-            list = list.child(
-                Button::new(t::a11y_show_all(check.instances.len() as u64))
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |s: &mut App, _tx: &mut Tx| {
-                        s.edit.a11y.show_all.insert(id3.clone());
-                    })
-                    .build(k)
-                    .key(format!("a11y-show-all-{}", check.id)),
-            );
-        }
-        out = out.child(list);
-    }
-    out
+    line
 }
 
+fn instance_row(k: &Kit, check: &StandardCheck, idx: usize, is_last: bool) -> El {
+    let inst = &check.instances[idx];
+    let page = inst.page;
+    let item = check.title.clone();
+    let mut row_el = row()
+        .w_full()
+        .min_h(28.0)
+        .pl(26.0)
+        .pb(if is_last { 6.0 } else { 2.0 })
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(inst.label.clone())
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if let Some(detail) = inst.detail.as_deref().filter(|d| !d.trim().is_empty()) {
+        row_el = row_el.child(
+            text(detail.to_string())
+                .font(k.ty.small.features(chrome::TNUM))
+                .color(k.c.text_muted)
+                .truncate()
+                .shrink(),
+        );
+    }
+    if page > 0 {
+        let go_page = page;
+        row_el = row_el.child(
+            Button::new(t::a11y_go_to_page(page as u64))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut App, _tx: &mut Tx| {
+                    jump_to(s, go_page.saturating_sub(1), item.clone())
+                })
+                .build(k)
+                .key(format!("a11y-goto-{}-{idx}", check.id)),
+        );
+    }
+    row_el
+}
+
+fn show_all_row(k: &Kit, check: &StandardCheck, total: usize) -> El {
+    let id = check.id.clone();
+    Button::new(t::a11y_show_all(total as u64))
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |s: &mut App, _tx: &mut Tx| {
+            s.edit.a11y.show_all.insert(id.clone());
+            s.edit.a11y.findings_ver = s.edit.a11y.findings_ver.wrapping_add(1);
+            rebuild_findings_rows(s);
+        })
+        .build(k)
+        .ml(26.0)
+}
+
+fn section_row_key(section: CheckSection) -> &'static str {
+    match section {
+        CheckSection::Claims => "a11y-section-claims",
+        CheckSection::DocumentMetadata => "a11y-section-doc",
+        CheckSection::FontsText => "a11y-section-fonts",
+        CheckSection::Structure => "a11y-section-structure",
+        CheckSection::NeedsPerson => "a11y-section-person",
+    }
+}
+
+fn finding_row(s: &App, k: &Kit, report: &StandardsReport, row: FindingRow) -> El {
+    match row {
+        FindingRow::SectionHeader { section, total, fail, show_summary } => {
+            section_header(section, total, fail, k, show_summary)
+        }
+        FindingRow::ClaimsNote => text(t::a11y_claims_note())
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap()
+            .w_full()
+            .pb(4.0),
+        FindingRow::Check(check_idx) => {
+            let Some(check) = report.checks.get(check_idx) else { return el() };
+            let expanded = s.edit.a11y.expanded.contains(&check.id);
+            check_row(s, k, check, expanded)
+        }
+        FindingRow::Instance { check_idx, inst_idx, is_last } => {
+            let Some(check) = report.checks.get(check_idx) else { return el() };
+            if inst_idx >= check.instances.len() {
+                return el();
+            }
+            instance_row(k, check, inst_idx, is_last)
+        }
+        FindingRow::ShowAll { check_idx, total } => {
+            let Some(check) = report.checks.get(check_idx) else { return el() };
+            show_all_row(k, check, total)
+        }
+    }
+}
+
+fn finding_row_height(rows: &[FindingRow], i: usize) -> Option<f32> {
+    match rows.get(i)? {
+        FindingRow::SectionHeader { section, .. } => {
+            Some(if *section == CheckSection::Claims { 22.0 } else { 30.0 })
+        }
+        FindingRow::ClaimsNote => Some(22.0),
+        FindingRow::Check(_) => Some(CHECK_ROW_H),
+        FindingRow::Instance { is_last, .. } => {
+            Some(28.0 + if *is_last { 6.0 } else { 2.0 })
+        }
+        FindingRow::ShowAll { .. } => Some(32.0),
+    }
+}
 fn filled_checking(s: &App, k: &Kit) -> El {
     let pages = s
         .tab()
@@ -1672,69 +2012,100 @@ fn pane_head(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
     head
 }
 
-fn findings_body(s: &App, k: &Kit, report: Option<&StandardsReport>, body_h: f32) -> El {
-    let c = &k.c;
+fn findings_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
     let inner = match report {
         None if s.edit.a11y.check_failed => check_failed_state(k),
         None => filled_checking(s, k),
-        Some(rep) => {
+        Some(rep_arc) => {
+            let rep = rep_arc.as_ref();
             let st = &s.edit.a11y;
-            let mut list = col().w_full().gap(2.0);
-            for section in [
-                CheckSection::Claims,
-                CheckSection::DocumentMetadata,
-                CheckSection::FontsText,
-                CheckSection::Structure,
-                CheckSection::NeedsPerson,
-            ] {
-                let checks: Vec<&StandardCheck> = rep
-                    .checks
-                    .iter()
-                    .filter(|ch| ch.section == section)
-                    .collect();
-                if checks.is_empty() {
-                    continue;
-                }
-                let show_summary = !matches!(
-                    section,
-                    CheckSection::Claims | CheckSection::NeedsPerson
-                );
-                list = list.child(section_header(section, rep, k, show_summary));
-                if section == CheckSection::Claims {
-                    list = list.child(
-                        text(t::a11y_claims_note())
-                            .font(k.ty.small)
-                            .color(c.text_muted)
-                            .wrap()
-                            .w_full()
-                            .pb(4.0)
-                            .key("a11y-claims-note"),
-                    );
-                }
-                for ch in checks {
-                    let expanded = st.expanded.contains(&ch.id);
-                    let show_all = st.show_all.contains(&ch.id);
-                    list = list.child(check_row(s, k, ch, expanded, show_all));
-                }
-            }
-            list
+            let key = current_key(s);
+            let rows = st
+                .findings_rows
+                .as_ref()
+                .filter(|(meta, _)| {
+                    meta.matches(
+                        key,
+                        rep.checks.len(),
+                        st.report_ver,
+                        st.findings_ver,
+                        st.expanded.len(),
+                        st.show_all.len(),
+                    )
+                })
+                .map(|(_, rows)| Arc::clone(rows))
+                .unwrap_or_else(|| Arc::new(build_findings_rows(rep, &st.expanded, &st.show_all)));
+            let n = rows.len();
+            let dark = k.dark;
+            let rows_key = Arc::clone(&rows);
+            let rep_key = Arc::clone(rep_arc);
+            let rows_build = Arc::clone(&rows);
+            let rep_build = Arc::clone(rep_arc);
+            let rows_height = Arc::clone(&rows);
+            let version = (key, st.report_ver, st.findings_ver, n);
+            col()
+                .key("a11y-findings-list")
+                .w_full()
+                .gap(2.0)
+                .growth(GrowthSpec::default())
+                .virtual_rows_key_with(
+                    n,
+                    CHECK_ROW_H,
+                    move |_: &App, i: usize, emit: &mut dyn FnMut(&str)| {
+                        let Some(row) = rows_key.get(i).copied() else { return };
+                        match row {
+                            FindingRow::SectionHeader { section, .. } => {
+                                emit(section_row_key(section));
+                            }
+                            FindingRow::ClaimsNote => emit("a11y-claims-note"),
+                            FindingRow::Check(check_idx) => {
+                                if let Some(ch) = rep_key.checks.get(check_idx) {
+                                    let key = format!("a11y-check-{}", ch.id);
+                                    emit(&key);
+                                }
+                            }
+                            FindingRow::Instance { check_idx, inst_idx, .. } => {
+                                if let Some(ch) = rep_key.checks.get(check_idx) {
+                                    let key = format!("a11y-instance-{}-{inst_idx}", ch.id);
+                                    emit(&key);
+                                }
+                            }
+                            FindingRow::ShowAll { check_idx, .. } => {
+                                if let Some(ch) = rep_key.checks.get(check_idx) {
+                                    let key = format!("a11y-show-all-{}", ch.id);
+                                    emit(&key);
+                                }
+                            }
+                        }
+                    },
+                    move |s: &App, i: usize| {
+                        let kk = chrome::kit(dark);
+                        let Some(row) = rows_build.get(i).copied() else { return el() };
+                        finding_row(s, kk, rep_build.as_ref(), row)
+                    },
+                )
+                .virtual_row_heights(move |_: &App, i: usize| finding_row_height(&rows_height, i))
+                .virtual_row_heights_version(version)
+                .virtual_rows_version(version)
+                .virtual_overscan(1.0, 0.5)
         }
     };
     col()
         .key("a11y-findings-body")
         .w_full()
-        .h((body_h - HEAD_H).max(0.0))
+        .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(16.0)
         .child(inner)
 }
-
 fn repair_empty_state(k: &Kit) -> El {
     let c = &k.c;
     col()
         .w_full()
-        .h_full()
+        .min_h_frac(1.0)
+        .py(12.0)
         .gap(12.0)
         .items_center()
         .justify_center()
@@ -1771,17 +2142,22 @@ fn repair_empty_state(k: &Kit) -> El {
         ))
 }
 
-fn figure_row(s: &App, k: &Kit, f: &FigureMissingAlt, key: &str, alt_edit: &TextEdit) -> El {
+fn figure_row(
+    s: &App,
+    k: &Kit,
+    f: &FigureMissingAlt,
+    key: &str,
+    alt_edit: Option<&TextEdit>,
+    is_last: bool,
+) -> El {
     let c = &k.c;
     let st = &s.edit.a11y;
+    let empty = TextEdit::default();
+    let alt_edit = alt_edit.unwrap_or(&empty);
     let label = t::a11y_figure_label(f.page as u64, f.display_index.max(1) as u64);
     let decorative = st.figure_decorative.contains(key);
     let alt_text = alt_edit.text.trim().to_string();
-    // The tile asks for its crop as it nears the pane's view and lets it go as it leaves, so a
-    // list of any length renders only the previews around what's on screen.
-    let (shown_key, near_key) = (key.to_string(), key.to_string());
-    // Keyed by tab too: another tab's figure of the same key mounts a tile of its own, which
-    // reports where it is afresh.
+    // Keyed by tab too: another tab's figure of the same key mounts a tile of its own.
     let tab = st.draft_tab.unwrap_or_default();
     let mut tile = el()
         .key(format!("a11y-tile-{tab}-{key}"))
@@ -1790,20 +2166,7 @@ fn figure_row(s: &App, k: &Kit, f: &FigureMissingAlt, key: &str, alt_edit: &Text
         .fill(Color::WHITE)
         .border(1.0, c.border_base)
         .clip_soft(0.0)
-        .center()
-        .on_visible(move |s: &mut App, on: bool, tx: &mut Tx| {
-            figure_seen(s, &shown_key, Some(on), None);
-            tx.live_only();
-        })
-        .on_intersection(
-            IntersectionSpec::new()
-                .root("a11y-repair-body")
-                .root_margin([CROP_LOOKAHEAD, 0.0, CROP_LOOKAHEAD, 0.0]),
-            move |s: &mut App, e, tx: &mut Tx| {
-                figure_seen(s, &near_key, None, Some(e.is_intersecting));
-                tx.live_only();
-            },
-        );
+        .center();
     if let Some((px, w, h)) = st.crops.get(key) {
         let side = FIGURE_TILE;
         let scale = (side / w.max(1.0)).min(side / h.max(1.0));
@@ -1913,9 +2276,9 @@ fn figure_row(s: &App, k: &Kit, f: &FigureMissingAlt, key: &str, alt_edit: &Text
         }));
 
     row()
-        .key(format!("a11y-figure-{key}"))
         .w_full()
-        .min_h(FIGURE_ROW_H)
+        .min_h(FIGURE_ROW_H + if is_last { 0.0 } else { 8.0 })
+        .pb(if is_last { 0.0 } else { 8.0 })
         .gap(12.0)
         .items_center()
         .child(tile)
@@ -1930,7 +2293,7 @@ fn figure_row(s: &App, k: &Kit, f: &FigureMissingAlt, key: &str, alt_edit: &Text
         )
 }
 
-fn repair_body(s: &App, k: &Kit, report: Option<&StandardsReport>, body_h: f32) -> El {
+fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
     let c = &k.c;
     let st = &s.edit.a11y;
     let inner = match report {
@@ -1946,8 +2309,9 @@ fn repair_body(s: &App, k: &Kit, report: Option<&StandardsReport>, body_h: f32) 
                     .color(c.text_muted)
                     .align(Align::Center),
             ),
-        Some(rep) if !has_anything_to_repair(rep) => repair_empty_state(k),
-        Some(rep) => {
+        Some(rep_arc) if !has_anything_to_repair(rep_arc) => repair_empty_state(k),
+        Some(rep_arc) => {
+            let rep = rep_arc.as_ref();
             let changes = auto_changes(rep);
             let mut body = col().w_full().gap(14.0);
             if let Some(err) = &st.error {
@@ -2150,21 +2514,48 @@ fn repair_body(s: &App, k: &Kit, report: Option<&StandardsReport>, body_h: f32) 
             }
 
             if !rep.figures_missing_alt.is_empty() {
-                let mut figures = col().w_full().gap(8.0).child(
-                    text(t::a11y_figures_heading(
-                        rep.figures_missing_alt.len() as u64,
-                    ))
+                let fig_count = rep.figures_missing_alt.len();
+                let dark = k.dark;
+                let report_key = Arc::clone(rep_arc);
+                let report_build = Arc::clone(rep_arc);
+                let heading = text(t::a11y_figures_heading(fig_count as u64))
                     .font(k.ty.small_medium)
                     .color(c.text_base)
                     .pt(4.0)
-                    .key("a11y-figures-heading"),
-                );
-                let empty = TextEdit::default();
-                for f in &rep.figures_missing_alt {
-                    let key = figure_key(f);
-                    let edit = st.figure_alts.get(&key).unwrap_or(&empty);
-                    figures = figures.child(figure_row(s, k, f, &key, edit));
-                }
+                    .key("a11y-figures-heading");
+                let list = col()
+                    .key(format!("a11y-figures-list-{}", st.figures_list_gen))
+                    .w_full()
+                    .growth(GrowthSpec::default())
+                    .virtual_rows_key_with(
+                        fig_count,
+                        FIGURE_ROW_H + 8.0,
+                        move |_: &App, i: usize, emit: &mut dyn FnMut(&str)| {
+                            let Some(f) = report_key.figures_missing_alt.get(i) else {
+                                emit("a11y-figure-missing");
+                                return;
+                            };
+                            let mut key = StackKey::new();
+                            let _ = write!(key, "a11y-figure-{}:{}", f.page, f.index);
+                            emit(key.as_str());
+                        },
+                        move |s: &App, i: usize| {
+                            let kk = chrome::kit(dark);
+                            let Some(f) = report_build.figures_missing_alt.get(i) else {
+                                return el();
+                            };
+                            let key = figure_key(f);
+                            let alt_edit = s.edit.a11y.figure_alts.get(&key);
+                            figure_row(s, kk, f, &key, alt_edit, i + 1 == fig_count)
+                        },
+                    )
+                    .virtual_rows_version((current_key(s), st.report_ver, fig_count))
+                    .virtual_overscan(1.0, 0.5)
+                    .on_visible_rows(|s: &mut App, visible| {
+                        update_visible_figures(s, visible);
+                        false
+                    });
+                let figures = col().w_full().gap(8.0).child(heading).child(list);
                 body = body.child(figures);
             }
             body
@@ -2173,7 +2564,8 @@ fn repair_body(s: &App, k: &Kit, report: Option<&StandardsReport>, body_h: f32) 
     col()
         .key("a11y-repair-body")
         .w_full()
-        .h((body_h - HEAD_H).max(0.0))
+        .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .scroll_edge_fade(16.0)
@@ -2241,10 +2633,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !st.open {
         return;
     }
-    let report = cached_report(s).cloned();
-    let [win_w, win_h] = win_size(s);
-    let width = (win_w - 32.0).min(640.0);
-    let body_h = (win_h - 280.0).clamp(280.0, 440.0);
+    let report = cached_arc(s);
     let labels = [t::a11y_pane_findings(), t::a11y_pane_repair()];
     let picked = if st.pane == Pane::Repair { 1 } else { 0 };
     let pane_switch = SegmentedControl::new(&labels, Some(picked))
@@ -2253,21 +2642,24 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .on_pick(|s: &mut App, i, _tx: &mut Tx| {
             let pane = if i == 1 { Pane::Repair } else { Pane::Findings };
             if s.edit.a11y.pane != pane {
-                s.edit.a11y.pane = pane;
-                s.edit.a11y.error = None;
+                let st = &mut s.edit.a11y;
+                st.pane = pane;
+                st.error = None;
+                reset_crops_window(st);
             }
             ensure_cached(s);
         })
         .build(k)
         .key("a11y-pane");
-    let head = pane_head(s, k, report.as_ref());
+    let head = pane_head(s, k, report.as_deref());
     let scroll_body = match st.pane {
-        Pane::Findings => findings_body(s, k, report.as_ref(), body_h),
-        Pane::Repair => repair_body(s, k, report.as_ref(), body_h),
+        Pane::Findings => findings_body(s, k, report.as_ref()),
+        Pane::Repair => repair_body(s, k, report.as_ref()),
     };
     let pane = col()
         .w_full()
-        .h(body_h)
+        .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .gap(0.0)
         .child(head)
@@ -2276,16 +2668,19 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .w_full()
         .px(16.0)
         .gap(10.0)
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
         .child(row().w_full().child(pane_switch))
         .child(pane);
     let d = Dialog::new("accessibility", t::a11y_title())
         .close_button(false)
-        .width(width)
-        .fit()
+        .width(640.0)
+        .height(582.0)
         .open(true)
         .on_close(close);
     d.child(body)
-        .child(footer(s, k, report.as_ref()))
+        .child(footer(s, k, report.as_deref()))
         .build(k, layer);
 }
 
@@ -2703,5 +3098,781 @@ mod tests {
             assert!(crops.get(k).is_some());
         }
         assert!(crops.away_bytes() <= CROP_KEEP_BYTES);
+    }
+
+    // ---- Virtualization and dialog-layout regression guards (#825) ----
+
+    type Rt = rune::Runtime<App>;
+    const TEST_FRAME: f64 = 1.0 / 60.0;
+
+    fn settle_rt(rt: &mut Rt) {
+        rt.invalidate();
+        for _ in 0..4 {
+            rt.frame(TEST_FRAME);
+        }
+    }
+
+    fn synthetic_runtime(bytes: Vec<u8>, size: (f32, f32), text_scale: f32) -> Rt {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app(size)
+            .headless_runtime(size, rune::Env::new(false, 1.0));
+        if (text_scale - 1.0).abs() > 1e-4 {
+            rt.set_system_text_scale(text_scale);
+            settle_rt(&mut rt);
+        }
+        let doc = Document::from_bytes(bytes, None).expect("open test pdf");
+        let sizes = Arc::new(doc.page_sizes_quick(&[]).0);
+        rt.update(move |s, _| {
+            s.tabs.clear();
+            s.active = 0;
+            s.scale = 1.0;
+            s.viewport = [size.0, size.1];
+            s.canvas = [size.0, size.1];
+            let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("figures.pdf"));
+            tab.title = "figures.pdf".into();
+            tab.doc = Some(doc);
+            tab.view.layout = crate::layout::Layout::new(sizes, 1.0, [size.0, size.1], 1.0);
+            tab.view.viewport = [size.0, size.1];
+            tab.view.placed = true;
+            s.tabs = vec![tab];
+        });
+        rt.frame(TEST_FRAME);
+        rt
+    }
+
+    fn synthetic_figure(i: usize) -> FigureMissingAlt {
+        let page = i / 10 + 1;
+        let index = i % 10;
+        FigureMissingAlt {
+            page,
+            index,
+            display_index: index + 1,
+            bbox: None,
+            elem_ref: None,
+            label: "Figure".into(),
+        }
+    }
+
+    fn figures_report(n: usize) -> StandardsReport {
+        StandardsReport {
+            checks: vec![StandardCheck {
+                id: "figures-alt".into(),
+                section: CheckSection::Structure,
+                title: "Figures have alternative text".into(),
+                rule: "7.3".into(),
+                status: CheckStatus::Fail,
+                value: String::new(),
+                auto_fixable: false,
+                guided_fixable: true,
+                instances: Vec::new(),
+            }],
+            pass_count: 0,
+            fail_count: 1,
+            tagged_marked: true,
+            has_struct_tree: true,
+            display_doc_title: true,
+            modify_permitted: true,
+            figures_total: n,
+            figures_missing_alt: (0..n).map(synthetic_figure).collect(),
+            ..StandardsReport::default()
+        }
+    }
+
+    fn dialog_report() -> StandardsReport {
+        let mut report = figures_report(20);
+        report.checks = vec![
+            StandardCheck {
+                id: "pdfua-claim".into(),
+                section: CheckSection::Claims,
+                title: "PDF/UA claim".into(),
+                rule: String::new(),
+                status: CheckStatus::Info,
+                value: "1".into(),
+                auto_fixable: false,
+                guided_fixable: false,
+                instances: Vec::new(),
+            },
+            StandardCheck {
+                id: "document-title".into(),
+                section: CheckSection::DocumentMetadata,
+                title: "Document title".into(),
+                rule: "7.1".into(),
+                status: CheckStatus::Fail,
+                value: String::new(),
+                auto_fixable: false,
+                guided_fixable: true,
+                instances: Vec::new(),
+            },
+            StandardCheck {
+                id: "figures-alt".into(),
+                section: CheckSection::Structure,
+                title: "Figures have alternative text".into(),
+                rule: "7.3".into(),
+                status: CheckStatus::Fail,
+                value: String::new(),
+                auto_fixable: false,
+                guided_fixable: true,
+                instances: Vec::new(),
+            },
+        ];
+        report.fail_count = 2;
+        report
+    }
+
+    fn empty_repair_report() -> StandardsReport {
+        StandardsReport {
+            tagged_marked: true,
+            has_struct_tree: true,
+            display_doc_title: true,
+            modify_permitted: true,
+            ..StandardsReport::default()
+        }
+    }
+
+    fn install_repair_report(
+        rt: &mut Rt,
+        report: StandardsReport,
+        extra_fix: Option<&str>,
+    ) {
+        let failed: HashSet<String> =
+            report.figures_missing_alt.iter().map(figure_key).collect();
+        let plans: HashMap<String, CropPlan> = report
+            .figures_missing_alt
+            .iter()
+            .enumerate()
+            .map(|(order, f)| {
+                (
+                    figure_key(f),
+                    CropPlan { order, page: usize::MAX, rect: None },
+                )
+            })
+            .collect();
+        let extra_fix = extra_fix.map(str::to_string);
+        rt.update(move |s, _| {
+            let key = current_key(s).expect("active tab key");
+            {
+                let st = &mut s.edit.a11y;
+                st.open = true;
+                st.pane = Pane::Repair;
+                st.error = None;
+                st.auto_fix = false;
+                st.report_ver = st.report_ver.wrapping_add(1);
+                st.cached = Some((key.0, key.1, Arc::new(report)));
+                st.plans = plans;
+                st.plans_key = Some(key);
+                reset_crops_window(st);
+            }
+            sync_draft(s);
+            let st = &mut s.edit.a11y;
+            st.crops.failed = failed;
+            if let Some(k) = extra_fix {
+                st.figure_decorative.insert(k);
+            }
+        });
+        settle_rt(rt);
+    }
+
+    fn install_findings_report(rt: &mut Rt, report: StandardsReport) {
+        rt.update(move |s, _| {
+            let key = current_key(s).expect("active tab key");
+            {
+                let st = &mut s.edit.a11y;
+                st.open = true;
+                st.pane = Pane::Findings;
+                st.error = None;
+                st.report_ver = st.report_ver.wrapping_add(1);
+                st.cached = Some((key.0, key.1, Arc::new(report)));
+                st.plans = HashMap::new();
+                st.plans_key = Some(key);
+                reset_crops_window(st);
+            }
+            sync_draft(s);
+        });
+        settle_rt(rt);
+    }
+
+    fn assert_repair_virtual_bounds(rt: &Rt, label: &str) {
+        let count = rt.elements().len();
+        assert!(count < 800, "{label}: {count} elements mounted for 8657 figures");
+        let st = &rt.state.edit.a11y;
+        assert!(
+            st.crops.shown.len() < 64,
+            "{label}: {} shown figure crops",
+            st.crops.shown.len()
+        );
+        assert!(
+            st.crops.near.len() < 64,
+            "{label}: {} near figure crops",
+            st.crops.near.len()
+        );
+    }
+
+    fn assert_findings_virtual_bounds(rt: &Rt, label: &str) {
+        let count = rt.elements().len();
+        assert!(count < 600, "{label}: {count} elements mounted for findings list");
+    }
+
+    #[test]
+    fn repair_pane_virtualizes_8657_figures_across_scroll_positions() {
+        let n = 8657;
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        install_repair_report(&mut rt, figures_report(n), None);
+
+        let max_y = rt
+            .scroll_max_f64("a11y-repair-body")
+            .expect("repair body scroll")
+            .1;
+        assert!(max_y > 900_000.0, "repair scroll max {max_y} spans all rows");
+        assert!(rt.find("a11y-figure-1:0").is_some(), "top figure mounted");
+        assert!(rt.find("a11y-figure-866:6").is_none(), "bottom row unmounted at top");
+        assert_repair_virtual_bounds(&rt, "top");
+
+        let (x, y) = rt.find("a11y-repair-body").expect("repair body center");
+        let before = rt
+            .scroll_offset_f64("a11y-repair-body")
+            .expect("repair offset")
+            .1;
+        rt.wheel_event(rune::WheelEvent::new(0.0, -500.0).precise(true).at(x, y));
+        for _ in 0..4 {
+            rt.frame(TEST_FRAME);
+        }
+        let after = rt
+            .scroll_offset_f64("a11y-repair-body")
+            .expect("repair offset")
+            .1;
+        assert!(after > before, "wheel scrolled repair list from {before} to {after}");
+        assert_repair_virtual_bounds(&rt, "wheel");
+
+        let max_y = rt
+            .scroll_max_f64("a11y-repair-body")
+            .expect("repair body scroll")
+            .1;
+        rt.update(|_, tx| {
+            tx.scroll_to_instant("a11y-repair-body", 0.0, (max_y * 0.5) as f32);
+        });
+        settle_rt(&mut rt);
+        assert_repair_virtual_bounds(&rt, "middle");
+        let mounted_mid = rt.elements().iter().any(|e| {
+            e.key.as_deref().is_some_and(|k| {
+                k.strip_prefix("a11y-figure-")
+                    .and_then(|rest| rest.split(':').next())
+                    .and_then(|page| page.parse::<usize>().ok())
+                    .is_some_and(|page| (100..8500).contains(&page))
+            })
+        });
+        assert!(mounted_mid, "a middle-row figure is mounted at the middle offset");
+
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("a11y-repair-body"));
+        settle_rt(&mut rt);
+        assert_repair_virtual_bounds(&rt, "bottom");
+        assert!(
+            rt.find("a11y-figure-866:6").is_some(),
+            "last figure row mounts at the bottom"
+        );
+
+        // Closing and reopening mid-exit must remount the virtual list fresh and repopulate
+        // the visible/near figure windows instead of keeping a stale empty range.
+        rt.update(|s, _| close(s));
+        rt.frame(TEST_FRAME);
+        rt.update(|s, tx| open(s, Pane::Repair, tx));
+        settle_rt(&mut rt);
+        assert!(
+            !rt.state.edit.a11y.crops.shown.is_empty(),
+            "shown crops stay populated after close/reopen"
+        );
+        assert!(
+            !rt.state.edit.a11y.crops.near.is_empty(),
+            "near crops stay populated after close/reopen"
+        );
+    }
+
+    #[test]
+    fn repair_pane_preserves_and_applies_edits_across_virtual_scroll() {
+        let n = 8657;
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        install_repair_report(&mut rt, figures_report(n), None);
+
+        rt.try_click("a11y-alt-1:0").expect("click first figure alt input");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("top alt".into()), mods: rune::Mods::default() });
+        settle_rt(&mut rt);
+        assert_eq!(
+            rt.state.edit.a11y.figure_alts.get("1:0").map(|e| e.text.as_str()),
+            Some("top alt"),
+            "top figure edit is kept in state"
+        );
+        assert_eq!(
+            fix_count(
+                &rt.state.edit.a11y,
+                cached_report(&rt.state).expect("cached report")
+            ),
+            1
+        );
+
+        rt.update(|_, tx| tx.scroll_key_to("a11y-figure-401:0", 0.0));
+        settle_rt(&mut rt);
+        assert!(rt.find("a11y-alt-401:0").is_some(), "item 4000 is mounted");
+        assert!(rt.find("a11y-figure-1:0").is_none(), "item 0 is unmounted after scroll");
+
+        rt.try_click("a11y-decorative-401:0").expect("toggle decorative on 401:0");
+        settle_rt(&mut rt);
+        assert!(rt.state.edit.a11y.figure_decorative.contains("401:0"));
+        assert_eq!(
+            fix_count(
+                &rt.state.edit.a11y,
+                cached_report(&rt.state).expect("cached report")
+            ),
+            2
+        );
+
+        rt.try_click("a11y-alt-401:1").expect("click mid-list alt input");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("mid alt".into()), mods: rune::Mods::default() });
+        settle_rt(&mut rt);
+        assert_eq!(
+            rt.state.edit.a11y.figure_alts.get("401:1").map(|e| e.text.as_str()),
+            Some("mid alt")
+        );
+        assert_eq!(
+            fix_count(
+                &rt.state.edit.a11y,
+                cached_report(&rt.state).expect("cached report")
+            ),
+            3
+        );
+
+        rt.update(|_, tx| tx.scroll_to_instant("a11y-repair-body", 0.0, 0.0));
+        settle_rt(&mut rt);
+        assert!(rt.find("a11y-alt-1:0").is_some(), "item 0 remounts at top");
+        assert_eq!(
+            rt.state.edit.a11y.figure_alts.get("1:0").map(|e| e.text.as_str()),
+            Some("top alt"),
+            "top edit survives scrolling away and back"
+        );
+        assert!(rt.state.edit.a11y.figure_decorative.contains("401:0"));
+        assert_eq!(
+            rt.state.edit.a11y.figure_alts.get("401:1").map(|e| e.text.as_str()),
+            Some("mid alt"),
+            "mid-list edit survives scrolling away and back"
+        );
+        assert_eq!(
+            fix_count(
+                &rt.state.edit.a11y,
+                cached_report(&rt.state).expect("cached report")
+            ),
+            3
+        );
+
+        // Real multi-figure PDF: edits made at the top and far down the virtual list apply
+        // through the real EditDoc operation.
+        let tmp = write_temp_pdf("a11y-repair-apply", figures_pdf(30));
+        crate::init_headless_process();
+        let mut rt2 = crate::build_headless_app((1180.0, 860.0))
+            .headless_runtime((1180.0, 860.0), rune::Env::new(false, 1.0));
+        let path = tmp.1.clone();
+        rt2.update(move |s, _| {
+            s.tabs.clear();
+            s.open_path(path);
+        });
+        settle_rt(&mut rt2);
+        crate::edit::editor_at(&mut rt2.state, 0).expect("editor opens");
+        let key = current_key(&rt2.state).expect("current key");
+        let doc = rt2.state.tab().and_then(|t| t.doc.clone()).expect("open doc");
+        let checked =
+            run_check(&doc, &tmp.1, None, &CancelToken::new()).expect("standards check");
+        assert_eq!(checked.report.figures_missing_alt.len(), 30);
+        let failed: HashSet<String> =
+            checked.report.figures_missing_alt.iter().map(figure_key).collect();
+        let report = Arc::new(checked.report);
+        let plans = checked.plans;
+        rt2.update(move |s, _| {
+            {
+                let st = &mut s.edit.a11y;
+                st.open = true;
+                st.pane = Pane::Repair;
+                st.error = None;
+                st.auto_fix = false;
+                st.report_ver = st.report_ver.wrapping_add(1);
+                st.cached = Some((key.0, key.1, report));
+                st.plans = plans;
+                st.plans_key = Some(key);
+                reset_crops_window(st);
+            }
+            sync_draft(s);
+            let st = &mut s.edit.a11y;
+            st.auto_fix = false;
+            st.crops.failed = failed;
+        });
+        settle_rt(&mut rt2);
+
+        rt2.try_click("a11y-alt-1:0").expect("click top figure on real pdf");
+        rt2.key(rune::KeyEvent { key: rune::Key::Text("Top real alt".into()), mods: rune::Mods::default() });
+        settle_rt(&mut rt2);
+        rt2.update(|_, tx| tx.scroll_key_to("a11y-figure-3:0", 0.0));
+        settle_rt(&mut rt2);
+        assert!(rt2.find("a11y-alt-3:0").is_some(), "far figure mounted on real pdf");
+        rt2.try_click("a11y-alt-3:0").expect("click far figure alt");
+        rt2.key(rune::KeyEvent { key: rune::Key::Text("Far real alt".into()), mods: rune::Mods::default() });
+        settle_rt(&mut rt2);
+        rt2.try_click("a11y-decorative-3:1").expect("toggle far decorative");
+        settle_rt(&mut rt2);
+        assert!(
+            rt2.state.edit.a11y.figure_decorative.contains("3:1"),
+            "decorative 3:1 not toggled; decorative={:?} alts={:?}",
+            rt2.state.edit.a11y.figure_decorative,
+            rt2.state.edit.a11y.figure_alts.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            fix_count(
+                &rt2.state.edit.a11y,
+                cached_report(&rt2.state).expect("cached report")
+            ),
+            3
+        );
+        apply(&mut rt2.state);
+        assert!(rt2.state.edit.a11y.error.is_none(), "apply failed: {:?}", rt2.state.edit.a11y.error);
+        let new_doc = rt2.state.tab().and_then(|t| t.doc.clone()).expect("edited doc");
+        let after = run_check(&new_doc, &tmp.1, None, &CancelToken::new())
+            .expect("post-apply check");
+        assert!(after.report.modify_permitted);
+        assert_eq!(
+            after.report.figures_total, 29,
+            "the decorative figure left the structure tree"
+        );
+        assert_eq!(
+            after.report.figures_missing_alt.len(),
+            27,
+            "two alt figures and one decorative figure apply across the virtual list"
+        );
+        let per_page = |page: usize| {
+            after
+                .report
+                .figures_missing_alt
+                .iter()
+                .filter(|f| f.page == page)
+                .count()
+        };
+        assert_eq!((per_page(1), per_page(2), per_page(3)), (9, 10, 8));
+    }
+
+    #[test]
+    fn findings_pane_virtualizes_8657_instances_and_8000_checks() {
+        let instances_report = {
+            let instances = (0..8657)
+                .map(|i| reader_ops::inspect::CheckInstance {
+                    page: i / 10 + 1,
+                    label: "Instance".into(),
+                    detail: None,
+                    bbox: None,
+                    elem_ref: None,
+                })
+                .collect();
+            StandardsReport {
+                checks: vec![StandardCheck {
+                    id: "figures-alt".into(),
+                    section: CheckSection::Structure,
+                    title: "Figures have alternative text".into(),
+                    rule: "7.3".into(),
+                    status: CheckStatus::Fail,
+                    value: String::new(),
+                    auto_fixable: false,
+                    guided_fixable: true,
+                    instances,
+                }],
+                fail_count: 1,
+                tagged_marked: true,
+                has_struct_tree: true,
+                display_doc_title: true,
+                modify_permitted: true,
+                ..StandardsReport::default()
+            }
+        };
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        install_findings_report(&mut rt, instances_report);
+        assert_findings_virtual_bounds(&rt, "instances top");
+
+        rt.try_click("a11y-check-figures-alt").expect("expand check");
+        settle_rt(&mut rt);
+        assert!(rt.state.edit.a11y.expanded.contains("figures-alt"));
+        assert!(rt.find("a11y-instance-figures-alt-0").is_some());
+        assert!(rt.find("a11y-show-all-figures-alt").is_some());
+        assert_findings_virtual_bounds(&rt, "instances preview");
+
+        rt.try_click("a11y-show-all-figures-alt").expect("show all instances");
+        settle_rt(&mut rt);
+        assert!(rt.state.edit.a11y.show_all.contains("figures-alt"));
+        assert_findings_virtual_bounds(&rt, "instances all top");
+        assert!(rt.find("a11y-instance-figures-alt-0").is_some());
+        let max_y = rt
+            .scroll_max_f64("a11y-findings-body")
+            .expect("findings scroll")
+            .1;
+        assert!(max_y > 200_000.0, "findings scroll max {max_y} spans 8657 instances");
+
+        rt.update(|_, tx| {
+            tx.scroll_to_instant("a11y-findings-body", 0.0, (max_y * 0.5) as f32);
+        });
+        settle_rt(&mut rt);
+        assert_findings_virtual_bounds(&rt, "instances middle");
+        let rows_mounted = rt
+            .elements()
+            .iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("a11y-instance-figures-alt-"))
+            })
+            .count();
+        assert!(rows_mounted > 0 && rows_mounted < 64, "mounted {rows_mounted} instance rows mid-list");
+
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("a11y-findings-body"));
+        settle_rt(&mut rt);
+        assert_findings_virtual_bounds(&rt, "instances bottom");
+        assert!(
+            rt.find("a11y-instance-figures-alt-8656").is_some(),
+            "last instance row mounts at bottom"
+        );
+
+        rt.update(|_, tx| tx.scroll_to_instant("a11y-findings-body", 0.0, 0.0));
+        settle_rt(&mut rt);
+        rt.try_click("a11y-check-figures-alt").expect("collapse check");
+        settle_rt(&mut rt);
+        assert!(!rt.state.edit.a11y.expanded.contains("figures-alt"));
+        assert!(
+            !rt.state.edit.a11y.show_all.contains("figures-alt"),
+            "collapsing clears Show all"
+        );
+        assert!(rt.find("a11y-instance-figures-alt-0").is_none());
+
+        // 8,000 checks across two sections.
+        let checks_report = {
+            let checks = (0..8000)
+                .map(|i| StandardCheck {
+                    id: format!("check-{i}"),
+                    section: if i % 2 == 0 {
+                        CheckSection::DocumentMetadata
+                    } else {
+                        CheckSection::Structure
+                    },
+                    title: format!("Check {i}"),
+                    rule: format!("Rule {i}"),
+                    status: CheckStatus::Pass,
+                    value: String::new(),
+                    auto_fixable: false,
+                    guided_fixable: false,
+                    instances: Vec::new(),
+                })
+                .collect();
+            StandardsReport {
+                checks,
+                pass_count: 8000,
+                tagged_marked: true,
+                has_struct_tree: true,
+                display_doc_title: true,
+                modify_permitted: true,
+                ..StandardsReport::default()
+            }
+        };
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        install_findings_report(&mut rt, checks_report);
+        assert_findings_virtual_bounds(&rt, "checks top");
+        assert!(rt.find("a11y-check-check-0").is_some());
+        let max_y = rt
+            .scroll_max_f64("a11y-findings-body")
+            .expect("findings scroll")
+            .1;
+        assert!(max_y > 300_000.0, "findings scroll max {max_y} spans 8000 checks");
+        rt.update(|_, tx| {
+            tx.scroll_to_instant("a11y-findings-body", 0.0, (max_y * 0.5) as f32);
+        });
+        settle_rt(&mut rt);
+        assert_findings_virtual_bounds(&rt, "checks middle");
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("a11y-findings-body"));
+        settle_rt(&mut rt);
+        assert_findings_virtual_bounds(&rt, "checks bottom");
+        assert!(
+            rt.find("a11y-check-check-7999").is_some(),
+            "last check row mounts at bottom"
+        );
+    }
+
+    fn rect_inside(outer: [f32; 4], inner: [f32; 4], tol: f32) -> bool {
+        inner[0] >= outer[0] - tol
+            && inner[1] >= outer[1] - tol
+            && inner[0] + inner[2] <= outer[0] + outer[2] + tol
+            && inner[1] + inner[3] <= outer[1] + outer[3] + tol
+    }
+
+    #[test]
+    fn accessibility_dialog_fits_without_clipping_or_overflow_across_viewports() {
+        let cases = [
+            ((1180.0, 860.0), 1.0),
+            ((668.0, 436.0), 1.0),
+            ((680.0, 480.0), 1.0),
+            ((580.0, 480.0), 1.5),
+        ];
+        for ((w, h), scale) in cases {
+            for pane in [Pane::Findings, Pane::Repair] {
+                let mut rt = synthetic_runtime(figures_pdf(1), (w, h), scale);
+                match pane {
+                    Pane::Findings => install_findings_report(&mut rt, dialog_report()),
+                    Pane::Repair => install_repair_report(&mut rt, dialog_report(), Some("1:0")),
+                }
+                let elems = rt.elements();
+                let dlg = elems
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("accessibility-dialog"))
+                    .unwrap_or_else(|| panic!("{w}x{h}@{scale} {pane:?}: dialog not found"));
+                let (lw, lh) = rt.viewport();
+                let panel = dlg.rect;
+                let tag = format!("{w}x{h}@{scale} (logical {lw:.1}x{lh:.1}) {pane:?} panel={panel:?}");
+                assert!(
+                    panel[0] >= -0.5 && panel[1] >= -0.5,
+                    "{tag}: panel starts outside window"
+                );
+                assert!(
+                    panel[0] + panel[2] <= lw + 0.5 && panel[1] + panel[3] <= lh + 0.5,
+                    "{tag}: panel overflows logical window {lw}x{lh}"
+                );
+                let prefix = format!("{}/", dlg.path);
+                let child = |key: &str| {
+                    elems.iter().find(|e| {
+                        !e.exiting && e.path.starts_with(&prefix) && e.key.as_deref() == Some(key)
+                    })
+                };
+                let header = child("header").unwrap_or_else(|| panic!("{tag}: header missing"));
+                assert!(rect_inside(panel, header.rect, 1.0), "{tag}: header {:?} outside panel", header.rect);
+                let title_text = t::a11y_title();
+                let header_prefix = format!("{}/", header.path);
+                let title = elems
+                    .iter()
+                    .find(|e| {
+                        !e.exiting
+                            && e.path.starts_with(&header_prefix)
+                            && e.role == "text"
+                            && e.text.as_deref() == Some(title_text)
+                    })
+                    .unwrap_or_else(|| panic!("{tag}: dialog title text missing"));
+                assert!(
+                    rect_inside(panel, title.rect, 1.0),
+                    "{tag}: title {:?} outside panel",
+                    title.rect
+                );
+                assert!(
+                    rect_inside(header.rect, title.rect, 2.0),
+                    "{tag}: title {:?} unclipped in header {:?}",
+                    title.rect,
+                    header.rect
+                );
+                let body_key = match pane {
+                    Pane::Findings => "a11y-findings-body",
+                    Pane::Repair => "a11y-repair-body",
+                };
+                for key in ["a11y-pane", "a11y-head", body_key] {
+                    let e = child(key).unwrap_or_else(|| panic!("{tag}: {key} missing"));
+                    assert!(
+                        rect_inside(panel, e.rect, 1.0),
+                        "{tag}: {key} {:?} outside panel",
+                        e.rect
+                    );
+                }
+                let footer_key = match pane {
+                    Pane::Findings => "a11y-close",
+                    Pane::Repair => "a11y-apply",
+                };
+                let footer_btn = child(footer_key)
+                    .unwrap_or_else(|| panic!("{tag}: {footer_key} missing"));
+                assert!(
+                    rect_inside(panel, footer_btn.rect, 1.0),
+                    "{tag}: {footer_key} {:?} outside panel",
+                    footer_btn.rect
+                );
+                if pane == Pane::Repair {
+                    let cancel = child("a11y-cancel").unwrap_or_else(|| panic!("{tag}: a11y-cancel missing"));
+                    assert!(
+                        rect_inside(panel, cancel.rect, 1.0),
+                        "{tag}: a11y-cancel {:?} outside panel",
+                        cancel.rect
+                    );
+                } else {
+                    for key in ["a11y-claims-note", "a11y-check-pdfua-claim", "a11y-check-title-pdfua-claim"] {
+                        assert!(child(key).is_some(), "{tag}: {key} missing");
+                    }
+                }
+            }
+
+            // Empty Repair state: the call to action must stay reachable on short/zoomed
+            // viewports, either already in view or after scrolling the Repair body.
+            let mut rt = synthetic_runtime(figures_pdf(1), (w, h), scale);
+            install_repair_report(&mut rt, empty_repair_report(), None);
+            let (lw, lh) = rt.viewport();
+            let tag = format!("{w}x{h}@{scale} (logical {lw:.1}x{lh:.1}) Repair(empty)");
+            let measure = |rt: &Rt| {
+                let elems = rt.elements();
+                let dlg = elems
+                    .iter()
+                    .find(|e| !e.exiting && e.key.as_deref() == Some("accessibility-dialog"))
+                    .unwrap_or_else(|| panic!("{tag}: dialog not found"));
+                let panel = dlg.rect;
+                let prefix = format!("{}/", dlg.path);
+                let child = |key: &str| {
+                    elems.iter().find(|e| {
+                        !e.exiting && e.path.starts_with(&prefix) && e.key.as_deref() == Some(key)
+                    })
+                };
+                let body = child("a11y-repair-body")
+                    .unwrap_or_else(|| panic!("{tag}: body missing"));
+                let show = child("a11y-show-findings")
+                    .unwrap_or_else(|| panic!("{tag}: a11y-show-findings missing"));
+                (panel, body.rect, show.rect)
+            };
+            let (panel, body, show) = measure(&rt);
+            assert!(
+                panel[0] >= -0.5 && panel[1] >= -0.5,
+                "{tag}: panel starts outside window"
+            );
+            assert!(
+                panel[0] + panel[2] <= lw + 0.5 && panel[1] + panel[3] <= lh + 0.5,
+                "{tag}: panel overflows logical window {lw}x{lh}"
+            );
+            assert!(
+                rect_inside(panel, body, 1.0),
+                "{tag}: repair body {body:?} outside panel {panel:?}"
+            );
+            let fits = |panel: [f32; 4], body: [f32; 4], show: [f32; 4]| {
+                rect_inside(body, show, 1.0) && rect_inside(panel, show, 1.0)
+            };
+            if !fits(panel, body, show) {
+                let max_y = rt
+                    .scroll_max_f64("a11y-repair-body")
+                    .expect("empty repair body scroll")
+                    .1;
+                assert!(
+                    max_y > 0.0,
+                    "{tag}: show findings {show:?} clipped in body {body:?} with no scroll"
+                );
+                rt.update(|_, tx| tx.scroll_to_bottom_instant("a11y-repair-body"));
+                settle_rt(&mut rt);
+                let (panel, body, show) = measure(&rt);
+                assert!(
+                    fits(panel, body, show),
+                    "{tag}: show findings {show:?} not inside body {body:?} / panel {panel:?} after scrolling to bottom"
+                );
+            }
+        }
+    }
+
+    fn write_temp_pdf(name: &str, bytes: Vec<u8>) -> TempPdf {
+        let dir = std::env::temp_dir().join(format!("reader-a11y-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.pdf");
+        std::fs::write(&path, bytes).unwrap();
+        TempPdf(dir, path)
+    }
+
+    struct TempPdf(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for TempPdf {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }

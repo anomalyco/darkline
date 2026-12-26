@@ -1680,16 +1680,25 @@ fn yesno(on: bool) -> String {
     if on { t::meta_yes().to_string() } else { t::meta_no().to_string() }
 }
 
+const FACT_LABEL_W: f32 = 120.0;
+
 fn fact_row(k: &Kit, label: &str, value: &str, faint: bool) -> El {
     row()
         .w_full()
         .gap(8.0)
-        .child(text(label.to_string()).font(k.ty.small).color(k.c.text_muted).w(96.0))
+        .items_start()
+        .child(
+            text(label.to_string())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .w(FACT_LABEL_W)
+                .wrap_anywhere(),
+        )
         .child(
             text(value.to_string())
                 .font(k.ty.small.features(crate::chrome::TNUM))
                 .color(if faint { k.c.text_muted } else { k.c.text_base })
-                .wrap()
+                .wrap_anywhere()
                 .grow(1.0)
                 .min_w(0.0),
         )
@@ -1722,7 +1731,7 @@ fn info_tab(s: &App, k: &Kit) -> El {
                 .w_full()
                 .gap(8.0)
                 .items_center()
-                .child(text(label.text()).font(k.ty.small).color(c.text_muted).w(96.0))
+                .child(text(label.text()).font(k.ty.small).color(c.text_muted).w(FACT_LABEL_W).wrap_anywhere())
                 .child(input.grow(1.0).min_w(0.0)),
         );
     }
@@ -1821,12 +1830,12 @@ fn info_tab(s: &App, k: &Kit) -> El {
             .w_full()
             .gap(8.0)
             .items_center()
-            .child(text(t::props_standards()).font(k.ty.small).color(c.text_muted).w(96.0))
+            .child(text(t::props_standards()).font(k.ty.small).color(c.text_muted).w(FACT_LABEL_W).wrap_anywhere())
             .child(
                 text(standards_text)
                     .font(k.ty.small.features(crate::chrome::TNUM))
                     .color(if standards_faint { c.text_muted } else { c.text_base })
-                    .wrap()
+                    .wrap_anywhere()
                     .grow(1.0)
                     .min_w(0.0),
             )
@@ -1906,7 +1915,7 @@ fn security_tab(s: &App, k: &Kit) -> El {
                             rune::icon(if allowed { &ic::CHECK_SMALL } else { &ic::MINUS }, 14.0)
                                 .color(if allowed { c.text_base } else { c.text_faint }),
                         )
-                        .child(text(label).font(k.ty.small).color(if allowed { c.text_base } else { c.text_muted }).grow(1.0)),
+                        .child(text(label).font(k.ty.small).color(if allowed { c.text_base } else { c.text_muted }).wrap_anywhere().grow(1.0).min_w(0.0)),
                 );
             }
             col()
@@ -1967,7 +1976,7 @@ fn fonts_tab(s: &App, k: &Kit) -> El {
     let mut body = col()
         .w_full()
         .gap(8.0)
-        .child(text(summary).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).w_full());
+        .child(text(summary).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).w_full().wrap_anywhere());
     if st.fonts.is_empty() {
         // DESIGN.md read-only empty state exception: the Fonts tab is an inspector report, not a
         // document being edited, so its empty state is title plus one line rather than a drop zone.
@@ -2010,27 +2019,35 @@ fn fonts_tab(s: &App, k: &Kit) -> El {
             .key(format!("font-row-{i}"))
             .control_size(ControlSize::Small)
             .title_with(move |font, ink| {
-                let mut desc = row()
-                    .w_full()
-                    .gap(4.0)
-                    .center_y()
-                    .child(text(kind).font(small).color(muted).shrink())
-                    .child(text(" · ").font(small).color(muted).shrink())
-                    .child(text(status).font(small).color(status_color).shrink());
+                let status_start = kind.len() + " · ".len();
+                let status_end = status_start + status.len();
+                let mut desc_str = format!("{kind} · {status}");
                 if let Some(encoding) = encoding.filter(|e| !e.is_empty()) {
-                    desc = desc
-                        .child(text(" · ").font(small).color(muted).shrink())
-                        .child(text(encoding).font(small).color(muted).truncate().min_w(0.0));
+                    desc_str.push_str(" · ");
+                    desc_str.push_str(&encoding);
                 }
+                let desc = if status_color != muted {
+                    rune::rich(desc_str, vec![rune::Span::new(status_start, status_end).color(status_color)])
+                } else {
+                    text(desc_str)
+                };
                 col()
                     .w_full()
                     .gap(1.0)
                     .min_w(0.0)
                     .child(text(row_name).font(font).color(ink).truncate_middle().w_full())
-                    .child(desc)
+                    .child(desc.font(small).color(muted).truncate().w_full().min_w(0.0))
             });
         if !pages_label.is_empty() {
-            item = item.trailing_accessory(text(pages_label).font(small.features(crate::chrome::TNUM)).color(muted));
+            item = item.trailing_accessory(
+                text(pages_label.clone())
+                    .font(small.features(crate::chrome::TNUM))
+                    .color(muted)
+                    .max_w(150.0)
+                    .truncate()
+                    .align(rune::Align::End)
+                    .help_when_truncated(pages_label),
+            );
         }
         list = list.child(item.build(k));
     }
@@ -2279,6 +2296,9 @@ fn open_greyscale_from_props(s: &mut App, tx: &mut Tx) {
     crate::edit::greyscale::open(s, tx);
 }
 
+const COLOUR_SPACE_W: f32 = 128.0;
+const COLOUR_USED_W: f32 = 192.0;
+
 fn props_colour_section(st: &State, k: &Kit) -> El {
     let c = &k.c;
     let mut section = col().key("props-colour").w_full().gap(6.0).pt(8.0);
@@ -2286,7 +2306,7 @@ fn props_colour_section(st: &State, k: &Kit) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text(t::props_colour_heading()).font(k.ty.small_medium).color(c.text_base).grow(1.0));
+        .child(text(t::props_colour_heading()).font(k.ty.small_medium).color(c.text_base).grow(1.0).min_w(0.0).truncate());
     if st.color_inventory.as_ref().is_some_and(|i| i.has_non_gray) {
         heading = heading.child(
             Button::new(t::props_colour_convert())
@@ -2300,7 +2320,7 @@ fn props_colour_section(st: &State, k: &Kit) -> El {
     section = section.child(heading);
     match &st.color_inventory {
         None => {
-            section = section.child(text(t::props_colour_none()).font(k.ty.small).color(c.text_muted).key("props-colour-none"));
+            section = section.child(text(t::props_colour_none()).font(k.ty.small).color(c.text_muted).w_full().wrap_anywhere().key("props-colour-none"));
         }
         Some(inv) => {
             let num = k.ty.small.features(crate::chrome::TNUM);
@@ -2308,19 +2328,20 @@ fn props_colour_section(st: &State, k: &Kit) -> El {
             table = table.child(
                 row()
                     .w_full()
-                    .gap(8.0)
-                    .child(text(t::props_colour_col_space()).font(k.ty.small).color(c.text_muted).grow(1.0))
-                    .child(text(t::props_colour_col_pages()).font(k.ty.small).color(c.text_muted).w(64.0).align(rune::Align::End))
-                    .child(text(t::props_colour_col_used()).font(k.ty.small).color(c.text_muted).w(150.0).align(rune::Align::End)),
+                    .gap(12.0)
+                    .child(text(t::props_colour_col_space()).font(k.ty.small).color(c.text_muted).w(COLOUR_SPACE_W).truncate())
+                    .child(text(t::props_colour_col_pages()).font(k.ty.small).color(c.text_muted).grow(1.0).min_w(48.0).align(rune::Align::End).truncate())
+                    .child(text(t::props_colour_col_used()).font(k.ty.small).color(c.text_muted).w(COLOUR_USED_W).align(rune::Align::End).truncate()),
             );
             for (i, e) in inv.entries.iter().enumerate() {
                 let mut space = col()
-                    .gap(1.0)
+                    .w(COLOUR_SPACE_W)
                     .min_w(0.0)
-                    .grow(1.0)
-                    .child(text(e.family.clone()).font(k.ty.small).color(c.text_base));
+                    .shrink()
+                    .gap(1.0)
+                    .child(text(e.family.clone()).font(k.ty.small).color(c.text_base).w_full().truncate());
                 if let Some(detail) = e.detail.as_deref().filter(|d| !d.is_empty()) {
-                    space = space.child(text(detail.to_string()).font(k.ty.small).color(c.text_muted));
+                    space = space.child(text(detail.to_string()).font(k.ty.small).color(c.text_muted).w_full().wrap_anywhere());
                 }
                 let mut used: Vec<String> = Vec::new();
                 if e.image_count > 0 {
@@ -2330,15 +2351,16 @@ fn props_colour_section(st: &State, k: &Kit) -> El {
                     used.push(t::props_colour_text_drawings().to_string());
                 }
                 let used_text = if used.is_empty() { t::props_colour_none().to_string() } else { used.join(", ") };
+                let pages_str = page_ranges(&e.pages);
                 table = table.child(
                     row()
                         .key(format!("props-colour-row-{i}"))
                         .w_full()
-                        .gap(8.0)
-                        .center_y()
+                        .gap(12.0)
+                        .items_start()
                         .child(space)
-                        .child(text(page_ranges(&e.pages)).font(num).color(c.text_muted).w(64.0).align(rune::Align::End))
-                        .child(text(used_text).font(k.ty.small).color(c.text_muted).w(150.0).align(rune::Align::End)),
+                        .child(text(pages_str.clone()).font(num).color(c.text_muted).grow(1.0).min_w(48.0).align(rune::Align::End).truncate().help_when_truncated(pages_str))
+                        .child(text(used_text).font(k.ty.small).color(c.text_muted).w(COLOUR_USED_W).shrink().min_w(0.0).align(rune::Align::End).wrap_anywhere()),
                 );
             }
             section = section.child(table);
@@ -2352,6 +2374,9 @@ fn props_colour_section(st: &State, k: &Kit) -> El {
     section
 }
 
+const ANNOT_TYPE_W: f32 = 148.0;
+const ANNOT_COUNT_W: f32 = 64.0;
+
 fn props_annots_section(st: &State, k: &Kit) -> El {
     let c = &k.c;
     let mut section = col()
@@ -2359,30 +2384,31 @@ fn props_annots_section(st: &State, k: &Kit) -> El {
         .w_full()
         .gap(6.0)
         .pt(8.0)
-        .child(text(t::props_annots_heading()).font(k.ty.small_medium).color(c.text_base));
+        .child(text(t::props_annots_heading()).font(k.ty.small_medium).color(c.text_base).w_full().wrap_anywhere());
     if st.annotation_counts.is_empty() {
-        section = section.child(text(t::props_annots_empty()).font(k.ty.small).color(c.text_muted).key("props-annots-empty"));
+        section = section.child(text(t::props_annots_empty()).font(k.ty.small).color(c.text_muted).w_full().wrap_anywhere().key("props-annots-empty"));
     } else {
         let num = k.ty.small.features(crate::chrome::TNUM);
         let mut table = col().w_full().gap(4.0).key("props-annots-table");
         table = table.child(
             row()
                 .w_full()
-                .gap(8.0)
-                .child(text(t::props_annots_col_type()).font(k.ty.small).color(c.text_muted).grow(1.0))
-                .child(text(t::props_annots_col_count()).font(k.ty.small).color(c.text_muted).w(56.0).align(rune::Align::End))
-                .child(text(t::props_colour_col_pages()).font(k.ty.small).color(c.text_muted).w(120.0).align(rune::Align::End)),
+                .gap(12.0)
+                .child(text(t::props_annots_col_type()).font(k.ty.small).color(c.text_muted).w(ANNOT_TYPE_W).truncate())
+                .child(text(t::props_annots_col_count()).font(k.ty.small).color(c.text_muted).w(ANNOT_COUNT_W).align(rune::Align::End).truncate())
+                .child(text(t::props_colour_col_pages()).font(k.ty.small).color(c.text_muted).grow(1.0).min_w(48.0).align(rune::Align::End).truncate()),
         );
         for (i, a) in st.annotation_counts.iter().enumerate() {
+            let pages_str = page_ranges(&a.pages);
             table = table.child(
                 row()
                     .key(format!("props-annots-row-{i}"))
                     .w_full()
-                    .gap(8.0)
+                    .gap(12.0)
                     .center_y()
-                    .child(text(a.subtype.clone()).font(k.ty.small).color(c.text_base).grow(1.0).min_w(0.0))
-                    .child(text(count_text(a.count as u64)).font(num).color(c.text_base).w(56.0).align(rune::Align::End))
-                    .child(text(page_ranges(&a.pages)).font(num).color(c.text_muted).w(120.0).align(rune::Align::End)),
+                    .child(text(a.subtype.clone()).font(k.ty.small).color(c.text_base).w(ANNOT_TYPE_W).truncate().help_when_truncated(a.subtype.clone()))
+                    .child(text(count_text(a.count as u64)).font(num).color(c.text_base).w(ANNOT_COUNT_W).align(rune::Align::End).truncate())
+                    .child(text(pages_str.clone()).font(num).color(c.text_muted).grow(1.0).min_w(48.0).align(rune::Align::End).truncate().help_when_truncated(pages_str)),
             );
         }
         section = section.child(table);
@@ -2530,16 +2556,24 @@ fn properties_actions(s: &App, k: &Kit) -> El {
             }
         }
         PropsTab::Attachments => {
-            let mut left = row().gap(6.0).center_y();
+            let mut left = row().gap(6.0).center_y().grow(1.0).shrink().min_w(0.0);
             if let Some(name) = &st.attach_removed {
-                left = left.child(text(t::attach_removed_hint(name)).font(k.ty.small).color(k.c.text_muted)).child(
-                    Button::new(t::undo())
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .on_press(undo_attachment)
-                        .build(k)
-                        .key("attach-undo"),
-                );
+                left = left
+                    .child(
+                        text(t::attach_removed_hint(name))
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .truncate_middle()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        Button::new(t::undo())
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(undo_attachment)
+                            .build(k)
+                            .key("attach-undo"),
+                    );
             }
             if !st.attachments.is_empty() {
                 left = left.child(
@@ -2550,7 +2584,7 @@ fn properties_actions(s: &App, k: &Kit) -> El {
                         .key("attach-add-footer"),
                 );
             }
-            actions(k).child(left).child(el().grow(1.0)).child(close_btn())
+            actions(k).child(left).child(close_btn())
         }
         _ => actions(k).child(close_btn()),
     }
@@ -2808,4 +2842,667 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
     };
     d.build(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tab::Tab;
+    use reader_ops::inspect::{
+        AnnotTypeCount, Attachment, ColorInventory, ColorSpaceEntry, FontInfo, Inspector, PageFacts,
+        Permissions, Security, Summary,
+    };
+    use std::sync::Arc;
+
+    const WINDOW: (f32, f32) = (1180.0, 860.0);
+    const FRAME: f64 = 1.0 / 60.0;
+    const LONG_FILE: &str =
+        "very-long-quarterly-engineering-specification-2026-revision-final-archive-copy.pdf";
+
+    fn ranges_to_pages(ranges: &[(usize, usize)]) -> Vec<usize> {
+        ranges.iter().flat_map(|&(a, b)| a..=b).collect()
+    }
+
+    fn font_seed_pdf() -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F0 4 0 R /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 8 0 R >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>".to_string(),
+            "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", i + 1, o).as_bytes());
+        }
+        let x = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+        for o in offs {
+            out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// FontInfo has a private field, so obtain valid values from a tiny parsed PDF and then
+    /// fill every public field with the worst-case fixture data.
+    fn synthetic_fonts() -> Vec<FontInfo> {
+        let insp = Inspector::open(Arc::new(reader_ops::Bytes::Owned(font_seed_pdf())), None)
+            .expect("open font seed pdf");
+        let mut fonts = insp.fonts(&[0]);
+        assert_eq!(fonts.len(), 4, "font seed PDF must provide four font entries");
+        fonts.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let long_type0_pages = ranges_to_pages(&[
+            (7, 8),
+            (18, 18),
+            (23, 40),
+            (42, 50),
+            (52, 63),
+            (65, 71),
+            (73, 74),
+            (76, 115),
+            (117, 117),
+            (119, 125),
+            (127, 128),
+            (130, 142),
+            (144, 144),
+            (146, 155),
+            (157, 160),
+            (162, 170),
+            (172, 180),
+            (182, 190),
+            (192, 200),
+            (202, 210),
+            (212, 212),
+            (215, 218),
+        ]);
+        fonts[0].name = "AbcdefSomeVeryLongType0FontName-Regular".into();
+        fonts[0].kind = "Type0".into();
+        fonts[0].cid_type = Some("CIDFontType2".into());
+        fonts[0].format = Some("OpenType".into());
+        fonts[0].embedded = true;
+        fonts[0].subset = true;
+        fonts[0].standard = false;
+        fonts[0].encoding = None;
+        fonts[0].to_unicode = true;
+        fonts[0].pages = long_type0_pages;
+
+        let mut font1_pages = vec![353, 355];
+        font1_pages.extend(357..=360);
+        font1_pages.extend(362..=365);
+        font1_pages.extend(367..=379);
+        font1_pages.extend(381..=383);
+        fonts[1].name = "BcvrblElectraLTStd-Bold".into();
+        fonts[1].kind = "Type1".into();
+        fonts[1].cid_type = None;
+        fonts[1].format = Some("Type1".into());
+        fonts[1].embedded = true;
+        fonts[1].subset = true;
+        fonts[1].standard = false;
+        fonts[1].encoding = Some("WinAnsiEncoding with differences".into());
+        fonts[1].to_unicode = true;
+        fonts[1].pages = font1_pages;
+
+        let font2_pages = ranges_to_pages(&[
+            (20, 22),
+            (30, 31),
+            (45, 48),
+            (55, 58),
+            (70, 72),
+            (90, 94),
+            (101, 104),
+            (118, 120),
+            (133, 136),
+            (150, 154),
+            (201, 205),
+            (220, 222),
+            (240, 244),
+            (260, 262),
+            (280, 284),
+            (300, 302),
+            (320, 325),
+        ]);
+        fonts[2].name = "CvrmnSomeVeryLongUnembeddedTrueTypeFontFamilyName-Book".into();
+        fonts[2].kind = "TrueType".into();
+        fonts[2].cid_type = None;
+        fonts[2].format = None;
+        fonts[2].embedded = false;
+        fonts[2].subset = false;
+        fonts[2].standard = false;
+        fonts[2].encoding = Some("Identity-H with custom CMap differences".into());
+        fonts[2].to_unicode = false;
+        fonts[2].pages = font2_pages;
+
+        fonts[3].name = "BckqpdSymbolStd".into();
+        fonts[3].kind = "Type1".into();
+        fonts[3].cid_type = None;
+        fonts[3].format = Some("Type1".into());
+        fonts[3].embedded = true;
+        fonts[3].subset = true;
+        fonts[3].standard = false;
+        fonts[3].encoding = Some("WinAnsiEncoding with differences".into());
+        fonts[3].to_unicode = true;
+        fonts[3].pages = vec![757, 758];
+
+        fonts
+    }
+
+    fn fact_for(rotation: i32, annotations: usize, w: f32, h: f32) -> PageFacts {
+        PageFacts {
+            rotation,
+            annotations,
+            media_box: [0.0, 0.0, w, h],
+            crop_box: [0.0, 0.0, w, h],
+            trim_box: Some([12.0, 12.0, w - 12.0, h - 12.0]),
+            bleed_box: Some([6.0, 6.0, w - 6.0, h - 6.0]),
+            art_box: None,
+            tabs: None,
+            duration: None,
+            transition: None,
+        }
+    }
+
+    fn synthetic_page_facts() -> Vec<(reader_core::Size, PageFacts)> {
+        let mut out = Vec::with_capacity(869);
+        let sizes = [
+            reader_core::Size::new(595.28, 841.89),
+            reader_core::Size::new(612.0, 792.0),
+            reader_core::Size::new(420.0, 595.0),
+            reader_core::Size::new(841.89, 1190.55),
+            reader_core::Size::new(300.0, 400.0),
+        ];
+        for i in 0..869 {
+            let size = match i {
+                0 => sizes[0],
+                1 => sizes[1],
+                2..=866 => sizes[2],
+                867 => sizes[3],
+                _ => sizes[4],
+            };
+            let annotations = if i == 0 { 5 } else if i == 18 { 1 } else { 0 };
+            let rotation = if i == 0 { 0 } else if i == 1 { 90 } else { 0 };
+            out.push((size, fact_for(rotation, annotations, size.w, size.h)));
+        }
+        out
+    }
+
+    fn synthetic_color_inventory() -> ColorInventory {
+        let mut per_page_summary = vec![Vec::new(); 869];
+        per_page_summary[0] = vec![
+            "RGB".to_string(),
+            "Spot (PANTONE 186 C Custom Corporate Spot Profile)".to_string(),
+        ];
+        ColorInventory {
+            entries: vec![
+                ColorSpaceEntry {
+                    family: "Greyscale".into(),
+                    detail: None,
+                    pages: ranges_to_pages(&[
+                        (63, 64),
+                        (646, 646),
+                        (681, 681),
+                        (684, 684),
+                        (690, 691),
+                        (713, 713),
+                        (717, 719),
+                        (722, 723),
+                        (785, 802),
+                    ]),
+                    image_count: 105,
+                    used_for_text_or_vector: false,
+                },
+                ColorSpaceEntry {
+                    family: "Indexed".into(),
+                    detail: None,
+                    pages: vec![12, 34, 540, 577, 614, 621, 659, 666, 667, 670, 702, 703, 708, 709],
+                    image_count: 455,
+                    used_for_text_or_vector: false,
+                },
+                ColorSpaceEntry {
+                    family: "RGB".into(),
+                    detail: None,
+                    pages: (1..=869).collect(),
+                    image_count: 4323,
+                    used_for_text_or_vector: true,
+                },
+                ColorSpaceEntry {
+                    family: "Spot".into(),
+                    detail: Some("PANTONE 186 C Custom Corporate Spot Profile".into()),
+                    pages: vec![83, 150, 353, 400, 402, 404, 406, 408, 410],
+                    image_count: 3,
+                    used_for_text_or_vector: true,
+                },
+            ],
+            output_intent: Some("Fogra39L_ISO_Coated_v2_300_ECI_LongUnbreakableOutputIntent".into()),
+            has_non_gray: true,
+            per_page_summary,
+            total_images: 4323,
+            non_gray_images: 4323,
+        }
+    }
+
+    fn synthetic_security() -> Security {
+        Security {
+            filter: "Standard".into(),
+            method: "AES-256".into(),
+            version: 5,
+            revision: 6,
+            key_bits: 256,
+            permissions: Permissions {
+                print: true,
+                print_high_quality: true,
+                modify: false,
+                copy: false,
+                annotate: true,
+                fill_forms: true,
+                accessibility: true,
+                assemble: false,
+            },
+            encrypt_metadata: true,
+            user_password: true,
+        }
+    }
+
+    fn populate_properties(app: &mut App) {
+        let st = &mut app.edit.dc;
+        st.open = Some(Which::Properties);
+        st.props_tab = PropsTab::Info;
+        st.error = None;
+        st.hint = None;
+        st.strip_metadata = false;
+        st.fields = [
+            String::from("very-long-quarterly-engineering-specification-2026-revision-final-archive-copy-and-appendices"),
+            String::from("Dr. Alexandra Montgomery-Wellington, Principal Systems Architecture Group, Enterprise Platform Division, Global Engineering Organization"),
+            String::from("Comprehensive quarterly engineering specification covering architecture, performance, reliability, security, and compliance requirements for the 2026 platform revision"),
+            String::from("engineering, specification, quarterly, 2026, revision, final, archive, architecture, performance, reliability, security, compliance, appendix, tables, figures, references"),
+        ]
+        .map(TextEdit::new);
+        st.before = st.fields.each_ref().map(|f| f.text.clone());
+
+        let security = synthetic_security();
+        st.meta = Some(Metadata {
+            title: Some("very-long-quarterly-engineering-specification-2026-revision-final-archive-copy".into()),
+            author: Some("Dr. Alexandra Montgomery-Wellington".into()),
+            subject: Some("Quarterly engineering specification".into()),
+            keywords: Some("engineering, specification, 2026".into()),
+            creator: Some("Enterprise Document Authoring Suite 2026.1 Professional Edition Build 1234567890".into()),
+            producer: Some("SomeVeryLongUnbreakableProducerTokenWithoutAnySpacesOrHyphensAtAll0123456789ABCD".into()),
+            creation_date: Some("2026-01-15T09:30:00Z".into()),
+            modification_date: Some("2026-11-20T18:45:00Z".into()),
+            trapped: None,
+            custom: Default::default(),
+            xmp: None,
+            has_xmp: false,
+        });
+        st.summary = Some(Summary {
+            file_size: 248_392_960,
+            objects: 1_234_567,
+            linearized: true,
+            incremental_updates: 3,
+            tagged: true,
+            page_labels: true,
+            javascript: false,
+            xmp_bytes: Some(16_384),
+            pdfa: Some("2B".into()),
+            lang: Some("en-US".into()),
+            page_layout: Some("TwoPageRight".into()),
+            page_mode: Some("UseOutlines".into()),
+            direction: Some("L2R".into()),
+            non_full_screen_page_mode: Some("UseOutlines".into()),
+            open_action: None,
+            fonts: 4,
+            images: 4323,
+            annotations: 16_628,
+            annotation_types: Default::default(),
+            media: 0,
+            models_3d: 0,
+            links: 16_580,
+            form_fields: 48,
+            xfa: false,
+            signatures: 0,
+            attachments: 2,
+            layers: 0,
+            security: Some(security.clone()),
+        });
+        st.security = Some(security);
+        st.sec_open_password = true;
+        st.word_stats = Some((123_456, 654_321));
+        st.fonts = synthetic_fonts();
+        st.attachments = vec![
+            Attachment {
+                index: 1,
+                key: Some("ember-1".into()),
+                filename: "very-long-quarterly-financial-report-2026-final-revised-version-3-with-appendix-tables.xlsx".into(),
+                description: Some("Quarterly financial report with appendix tables".into()),
+                mime: Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into()),
+                size: Some(12_345_678),
+                created: Some("2026-01-15T09:30:00Z".into()),
+                modified: Some("2026-11-20T18:45:00Z".into()),
+                relationship: Some("Data".into()),
+                page: None,
+            },
+            Attachment {
+                index: 2,
+                key: Some("ember-2".into()),
+                filename: "very-long-engineering-specification-2026-revision-final-archive-copy-with-attachments.pdf".into(),
+                description: Some("Archived engineering specification".into()),
+                mime: Some("application/pdf".into()),
+                size: Some(98_765_432),
+                created: Some("2025-12-01T08:00:00Z".into()),
+                modified: Some("2026-02-28T23:59:59Z".into()),
+                relationship: Some("Alternative".into()),
+                page: None,
+            },
+        ];
+        st.attach_removed = Some("very-long-quarterly-financial-report-2026-final-v3-revised.pdf".into());
+        st.attach_error = None;
+        st.page_facts = synthetic_page_facts();
+        st.color_inventory = Some(synthetic_color_inventory());
+        st.annotation_counts = vec![
+            AnnotTypeCount { subtype: "Link".into(), count: 16_580, pages: (1..=869).collect() },
+            AnnotTypeCount { subtype: "Widget".into(), count: 48, pages: vec![12, 52, 142, 248, 304, 384] },
+            AnnotTypeCount {
+                subtype: "CustomLongAnnotationSubtype".into(),
+                count: 123_456,
+                pages: (1..=60).step_by(2).collect(),
+            },
+        ];
+        st.boxes_page = 0;
+        st.boxes_edit = TextEdit::new("1");
+        st.boxes_unit = 0;
+    }
+
+    fn settle(rt: &mut rune::Runtime<App>) {
+        rt.invalidate();
+        for _ in 0..3 {
+            rt.frame(FRAME);
+        }
+    }
+
+    fn clip_rect(r: [f32; 4], clip: [f32; 4]) -> [f32; 4] {
+        let x0 = r[0].max(clip[0]);
+        let y0 = r[1].max(clip[1]);
+        let x1 = (r[0] + r[2]).min(clip[0] + clip[2]);
+        let y1 = (r[1] + r[3]).min(clip[1] + clip[3]);
+        [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+    }
+
+    fn preview(text: &str) -> String {
+        let mut chars = text.chars();
+        let head: String = chars.by_ref().take(72).collect();
+        if chars.next().is_some() {
+            format!("{head}…")
+        } else {
+            head
+        }
+    }
+
+    fn check_dialog(rt: &rune::Runtime<App>, tab_name: &str, scroll: &str, out: &mut Vec<String>) {
+        let elems = rt.elements();
+        let dlg = elems
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("document-dialog") && e.role == "dialog")
+            .or_else(|| elems.iter().find(|e| !e.exiting && e.key.as_deref() == Some("document-dialog")));
+        let Some(dlg) = dlg else {
+            out.push(format!("{tab_name}/{scroll}: dialog key 'document-dialog' not found"));
+            return;
+        };
+        let dlg_rect = dlg.rect;
+        let child_prefix = format!("{}/", dlg.path);
+        let mut texts: Vec<(&rune::ElementInfo, String, [f32; 4])> = Vec::new();
+        for e in &elems {
+            if e.exiting || !(e.path == dlg.path || e.path.starts_with(&child_prefix)) {
+                continue;
+            }
+            let Some(text) = e.text.as_deref() else { continue };
+            if text.trim().is_empty() || e.role != "text" {
+                continue;
+            }
+            if e.opacity <= 0.01 || e.layer_opacity <= 0.01 {
+                continue;
+            }
+
+            let label = format!(
+                "{tab_name}/{scroll} key={:?} path={} text={:?}",
+                e.key,
+                e.path,
+                preview(text)
+            );
+            let (rx, ry, rw, rh) = (e.rect[0], e.rect[1], e.rect[2], e.rect[3]);
+
+            // Intersect the dialog rect with every clipping ancestor (the scroll viewport and any
+            // rounded clip), so content scrolled outside the viewport is skipped while a real
+            // zero-sized text box inside the viewport is still reported.
+            let mut clip = dlg_rect;
+            let mut prefix = String::new();
+            for seg in e.path.split('/') {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(seg);
+                if prefix == e.path {
+                    break;
+                }
+                if let Some(anc) = elems.iter().find(|a| !a.exiting && a.clips && a.path == prefix) {
+                    clip = clip_rect(clip, anc.rect);
+                }
+            }
+            let collapsed = rw <= 0.5 || rh <= 0.5;
+            let anchor_inside = rx >= clip[0] - 0.5
+                && rx <= clip[0] + clip[2] + 0.5
+                && ry >= clip[1] - 0.5
+                && ry <= clip[1] + clip[3] + 0.5;
+            let in_clip = clip_rect(e.rect, clip);
+            if in_clip[2] <= 0.5 || in_clip[3] <= 0.5 {
+                if collapsed && anchor_inside {
+                    out.push(format!("COLLAPSED {label} rect={:?} clip={:?}", e.rect, clip));
+                }
+                continue;
+            }
+
+            if collapsed {
+                out.push(format!("COLLAPSED {label} rect={:?} clip={:?}", e.rect, clip));
+                continue;
+            }
+            let visible_dialog = clip_rect(e.visible, dlg_rect);
+            if visible_dialog[2] <= 0.5 || visible_dialog[3] <= 0.5 {
+                continue;
+            }
+            if rx < dlg_rect[0] - 0.5 || rx + rw > dlg_rect[0] + dlg_rect[2] + 0.5 {
+                out.push(format!(
+                    "HORIZONTAL BOUNDS {label} rect={:?} dialog={:?}",
+                    e.rect, dlg_rect
+                ));
+            }
+
+            let inner_w = (rw - e.inset[0] - e.inset[2]).max(0.0);
+            let inner_h = (rh - e.inset[1] - e.inset[3]).max(0.0);
+            let mut paint = e.rect;
+            let mut overflow_x = 0.0f32;
+            let mut overflow_y = 0.0f32;
+            if let Some([tw, th]) = e.text_size {
+                if !e.truncate && tw > inner_w + 1.0 {
+                    overflow_x = tw - inner_w;
+                    out.push(format!(
+                        "TEXT OVERFLOW X {label} text_size=[{tw:.2}, {th:.2}] inner_w={inner_w:.2} overflow={overflow_x:.2} rect={:?} inset={:?} wrap={} truncate={} text_cut={}",
+                        e.rect, e.inset, e.wrap, e.truncate, e.text_cut
+                    ));
+                }
+                // Truncation clips horizontally only, so vertical overflow is always a violation.
+                if th > inner_h + 1.0 {
+                    overflow_y = th - inner_h;
+                    out.push(format!(
+                        "TEXT OVERFLOW Y {label} text_size=[{tw:.2}, {th:.2}] inner_h={inner_h:.2} overflow={overflow_y:.2} rect={:?} inset={:?} wrap={} truncate={} text_cut={}",
+                        e.rect, e.inset, e.wrap, e.truncate, e.text_cut
+                    ));
+                }
+                if overflow_x > 0.0 {
+                    paint[0] = rx - overflow_x;
+                    paint[2] = rw + 2.0 * overflow_x;
+                }
+                if overflow_y > 0.0 {
+                    let text_bottom = ry + e.inset[1] + th;
+                    paint[3] = (text_bottom - ry).max(paint[3]);
+                }
+            }
+
+            // Keep the painted rect inside the dialog horizontally and inside the ancestor's
+            // vertical clip (the scroll viewport), so scroll-clipped rows never collide with the
+            // dialog's tabs or footer.
+            let clipped = clip_rect(paint, [dlg_rect[0], e.visible[1], dlg_rect[2], e.visible[3]]);
+            if clipped[2] <= 0.5 || clipped[3] <= 0.5 {
+                continue;
+            }
+            texts.push((e, label, clipped));
+        }
+
+        for i in 0..texts.len() {
+            for j in i + 1..texts.len() {
+                let (a, la, ra) = &texts[i];
+                let (b, lb, rb) = &texts[j];
+                if a.path.starts_with(&format!("{}/", b.path)) || b.path.starts_with(&format!("{}/", a.path)) {
+                    continue;
+                }
+                let ox = (ra[0] + ra[2]).min(rb[0] + rb[2]) - ra[0].max(rb[0]);
+                let oy = (ra[1] + ra[3]).min(rb[1] + rb[3]) - ra[1].max(rb[1]);
+                if ox > 0.5 && oy > 0.5 {
+                    out.push(format!(
+                        "TEXT OVERLAP {tab_name}/{scroll}: {la} painted={ra:?}  <->  {lb} painted={rb:?} overlap={ox:.2}x{oy:.2}"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn run_properties_pass(window: (f32, f32), text_scale: f32, pass: &str) -> Vec<String> {
+        let app = crate::build_headless_app(window);
+        let mut rt = app.headless_runtime(window, rune::Env::new(true, 1.0));
+        rt.frame(FRAME);
+        if (text_scale - 1.0).abs() > 1e-4 {
+            rt.set_system_text_scale(text_scale);
+            settle(&mut rt);
+            let logical_w = rt.viewport().0;
+            assert!(
+                logical_w < 408.0,
+                "{pass}: logical viewport width {logical_w} must be below 408 pt to exercise narrow layout"
+            );
+        }
+        rt.update(|s, _| {
+            s.tabs.clear();
+            s.active = 0;
+            let mut tab = Tab::new(1, PathBuf::from(LONG_FILE));
+            tab.title = LONG_FILE.to_string();
+            s.tabs.push(tab);
+            populate_properties(s);
+        });
+        settle(&mut rt);
+
+        let saved_attachments = rt.state.edit.dc.attachments.clone();
+        let saved_removed = rt.state.edit.dc.attach_removed.clone();
+        let tabs = [
+            (PropsTab::Info, "Info"),
+            (PropsTab::Security, "Security"),
+            (PropsTab::Fonts, "Fonts"),
+            (PropsTab::Attachments, "Attachments"),
+            (PropsTab::Pages, "Pages"),
+        ];
+        let mut violations = Vec::new();
+        for (tab, name) in tabs {
+            let label = format!("{pass}/{name}");
+            rt.update(|s, _| {
+                s.edit.dc.open = Some(Which::Properties);
+                s.edit.dc.props_tab = tab;
+            });
+            settle(&mut rt);
+            check_dialog(&rt, &label, "top", &mut violations);
+            match tab {
+                PropsTab::Info => {
+                    rt.update(|s, _| {
+                        s.edit.dc.strip_metadata = true;
+                        s.edit.dc.fields = std::array::from_fn(|_| TextEdit::new(""));
+                    });
+                    settle(&mut rt);
+                    check_dialog(&rt, &label, "strip", &mut violations);
+                    rt.update(|s, _| {
+                        s.edit.dc.strip_metadata = false;
+                        s.edit.dc.fields = s.edit.dc.before.clone().map(TextEdit::new);
+                    });
+                    settle(&mut rt);
+                }
+                PropsTab::Attachments => {
+                    let combos = [
+                        ("no-removed", None, saved_attachments.clone()),
+                        ("removed-empty", saved_removed.clone(), Vec::new()),
+                        ("empty", None, Vec::new()),
+                    ];
+                    for (suffix, removed, attachments) in combos {
+                        rt.update(|s, _| {
+                            s.edit.dc.attach_removed = removed.clone();
+                            s.edit.dc.attachments = attachments;
+                        });
+                        settle(&mut rt);
+                        check_dialog(&rt, &label, suffix, &mut violations);
+                    }
+                    rt.update(|s, _| {
+                        s.edit.dc.attach_removed = saved_removed.clone();
+                        s.edit.dc.attachments = saved_attachments.clone();
+                    });
+                    settle(&mut rt);
+                }
+                PropsTab::Pages => {
+                    rt.update(|_, tx| tx.scroll_key_to("props-colour", 8.0));
+                    settle(&mut rt);
+                    if let Some(pos) = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("props-colour-table")) {
+                        if pos.visible[2] <= 0.5 || pos.visible[3] <= 0.5 {
+                            violations.push(format!("{label}/colour: props-colour-table not visible after scroll: rect={:?} visible={:?}", pos.rect, pos.visible));
+                        }
+                    } else {
+                        violations.push(format!("{label}/colour: props-colour-table not found after scroll"));
+                    }
+                    check_dialog(&rt, &label, "colour", &mut violations);
+                    rt.update(|_, tx| tx.scroll_key_to("props-annots", 8.0));
+                    settle(&mut rt);
+                    if let Some(pos) = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("props-annots-table")) {
+                        if pos.visible[2] <= 0.5 || pos.visible[3] <= 0.5 {
+                            violations.push(format!("{label}/annotations: props-annots-table not visible after scroll: rect={:?} visible={:?}", pos.rect, pos.visible));
+                        }
+                    } else {
+                        violations.push(format!("{label}/annotations: props-annots-table not found after scroll"));
+                    }
+                    check_dialog(&rt, &label, "annotations", &mut violations);
+                }
+                _ => {}
+            }
+        }
+        violations
+    }
+
+    #[test]
+    fn properties_dialog_no_text_overlap_across_all_tabs() {
+        crate::init_headless_process();
+        let mut violations = Vec::new();
+        violations.extend(run_properties_pass(WINDOW, 1.0, "standard"));
+        violations.extend(run_properties_pass((580.0, 480.0), 1.5, "narrow"));
+
+        assert!(
+            violations.is_empty(),
+            "properties dialog text geometry violations ({}):
+{}",
+            violations.len(),
+            violations.join("
+")
+        );
+    }
 }
