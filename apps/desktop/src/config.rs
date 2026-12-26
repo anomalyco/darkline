@@ -50,8 +50,14 @@ const KNOWN: &[(&str, Kind)] = &[
     ("open-3d-automatically", Kind::Switch),
     // Off: a launch opens only the files it's given, not the tabs left open (session.rs).
     ("reopen-documents", Kind::Switch),
+    // Off by default (desktop only): closing the last open tab quits the app instead of showing
+    // the start screen (app.rs). Kept known on every target so copied settings files stay clean.
+    ("close-app-on-last-tab", Kind::Switch),
     // Off: the files closed last are neither kept nor shown (recents.rs).
     ("recent-files", Kind::Switch),
+    // On by default: notched mouse-wheel steps glide into place; off, each step lands at once
+    // (app.rs, viewer.rs).
+    ("smooth-scroll", Kind::Switch),
     // Off by default: a file is written only when the person saves it, unless they switch this
     // on (src/edit/autosave.rs).
     ("auto-save", Kind::Switch),

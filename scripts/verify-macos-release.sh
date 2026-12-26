@@ -52,6 +52,8 @@ check_app() {
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$v" ] || die "$app is not version $v."
   [ -s "$app/Contents/Resources/Assets.car" ] || die "$app has no Assets.car."
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$plist")" = "AppIcon" ] || die "$app has the wrong CFBundleIconName."
+  [ -s "$app/Contents/Resources/pdf-doc.icns" ] || die "$app has no pdf-doc.icns."
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:CFBundleTypeIconFile' "$plist")" = "pdf-doc.icns" ] || die "$app has the wrong CFBundleTypeIconFile."
   [ "$(lipo -archs "$app/Contents/MacOS/$NAME" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')" = "arm64 x86_64 " ] ||
     die "$app is not universal (arm64 and x86_64)."
   codesign --verify --deep --strict --verbose=2 "$app"

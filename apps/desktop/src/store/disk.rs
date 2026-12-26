@@ -99,7 +99,12 @@ pub fn tool_palette_save(dirs: Option<&AppDirs>, json: &str) {
 pub struct State(rune::prefs::Prefs);
 
 pub fn state() -> State {
-    State(match crate::app::app_dirs() {
+    state_at(crate::app::app_dirs().as_ref())
+}
+
+/// Machine-local state rooted at `dirs`, matching the other `AppDirs`-scoped store calls.
+pub fn state_at(dirs: Option<&AppDirs>) -> State {
+    State(match dirs {
         Some(d) => rune::prefs::Prefs::at(d.state().join("state.json")),
         None => rune::prefs::Prefs::memory(),
     })
@@ -116,6 +121,10 @@ impl State {
         let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
         let value = rune_json::parse_owned(&json).map_err(|e| e.to_string())?;
         self.0.set(key, &value).map_err(|e| e.to_string())
+    }
+
+    pub fn remove(&mut self, key: &str) -> Result<(), String> {
+        self.0.remove(key).map_err(|e| e.to_string())
     }
 }
 

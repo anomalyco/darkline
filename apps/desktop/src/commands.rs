@@ -723,13 +723,15 @@ fn table() -> Vec<Command> {
         plain("File", msg::SCAN_NEW, crate::scan::new_document).needs(Needs::Scanner),
         plain("File", msg::MERGE_PDFS, crate::edit::split_merge::open_merge).pinned_always("merge-pdfs", &crate::toolbox::MERGE),
         plain("File", msg::CREATE_PDF_FROM_IMAGES, crate::edit::split_merge::create_from_images).pinned_always("create-pdf-from-images", &crate::toolbox::FROM_IMAGES),
-        item("File", msg::CLOSE_TAB, same("mod+w"), |s, _| {
+        item("File", msg::CLOSE_TAB, same("mod+w"), |s, tx| {
             // Split: the focused pane (only its view, for one document split against itself).
             if crate::split::close_focused(s) {
+                s.flush_quit(tx);
                 return;
             }
             let i = s.active;
             s.close_tab(i);
+            s.flush_quit(tx);
         })
         .when(|s| !s.tabs.is_empty()),
         separator("File"),
@@ -861,6 +863,7 @@ fn table() -> Vec<Command> {
         plain("Tools", msg::SAVE_FAST_WEB_VIEW_COPY, |s, tx| crate::edit::document::open_reduce(s, 0, true, tx)).pinned("save-fast-web-view-copy", &crate::toolbox::FAST_WEB).keywords_(msg::KW_FAST_WEB),
         plain("Tools", msg::SHOW_COLOUR_SPACES, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Colour, tx)).pinned("show-colour-spaces", &crate::toolbox::COLOUR_SPACES),
         plain("Tools", msg::SHOW_ANNOTATION_COUNTS, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Annotations, tx)).pinned("show-annotation-counts", &crate::toolbox::ANNOTATION_COUNTS),
+        plain("Tools", msg::SHOW_HIDDEN_TEXT, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::HiddenText, tx)).pinned("show-hidden-text", &ic::OUTLINE_EYE_SLASH),
         separator("Edit").after_standard(),
         item("Edit", msg::FIND_MENU, same("mod+f"), open_search).after_standard().doc(),
         // Off macOS Ctrl+H is Reading mode's (below); Ctrl+Shift+F, free, instead.
@@ -898,7 +901,9 @@ fn table() -> Vec<Command> {
         item("View", msg::AUTOMATIC_LAYOUT, per("ctrl+cmd+0", "ctrl+5", "ctrl+shift+0"), |s, _| crate::arrange::set_auto(s)).doc(),
         item("View", msg::SINGLE_PAGE, per("ctrl+cmd+1", "ctrl+6", "ctrl+shift+1"), |s, _| crate::arrange::set(s, 1)).tool("single-page", &crate::arrange::SINGLE),
         item("View", msg::TWO_PAGES, per("ctrl+cmd+2", "ctrl+7", "ctrl+shift+2"), |s, _| crate::arrange::set(s, 2)).tool("two-pages", &crate::arrange::TWO),
-        item("View", msg::PAGE_GRID, per("ctrl+cmd+3", "ctrl+8", "ctrl+shift+3"), |s, _| crate::arrange::set(s, crate::arrange::per_row(s).max(4))).tool("page-grid", &crate::arrange::GRID),
+        // pinned so toggle_grid sees Reading mode before leaving it and shows an underlying grid
+        // instead of toggling it closed.
+        item("View", msg::PAGE_GRID, per("ctrl+cmd+3", "ctrl+8", "ctrl+shift+3"), |s, _| crate::arrange::toggle_grid(s)).pinned("page-grid", &crate::arrange::GRID),
         plain("View", msg::COVER_PAGE_ALONE, |s, _| crate::arrange::toggle_cover(s)).tool("cover-page", &crate::arrange::COVER),
         plain("View", msg::RIGHT_TO_LEFT, |s, _| crate::arrange::toggle_r2l(s)).tool("right-to-left", &crate::arrange::R2L),
         separator("View"),
@@ -1200,6 +1205,7 @@ fn table() -> Vec<Command> {
         key(Customize, msg::REMOVE_TOOL, same("backspace, delete"), crate::tools::remove_focused),
         key(Customize, msg::MOVE_TOOL_LEFT, same("alt+left"), |s, tx| crate::tools::move_focused(s, tx, false)).instead(&["back", "picked-shrink"]),
         key(Customize, msg::MOVE_TOOL_RIGHT, same("alt+right"), |s, tx| crate::tools::move_focused(s, tx, true)).instead(&["forward", "picked-grow"]),
+        key(Dialog, msg::PASTE, same("mod+v"), crate::edit::sign::paste_image).when(crate::edit::sign::image_mode).id_("paste-signature-image"),
         key(Dialog, msg::CLOSE_ABOUT, same("mod+w"), |s, _| crate::about::close(s)).when(|s| s.about.open).id_("close-about"),
         key(Dialog, msg::CLOSE, same("mod+w"), |s, _| crate::whats_new::close(s)).when(|s| s.whats_new.open).id_("close-whats-new"),
         key(Dialog, msg::CLOSE, same("mod+w"), |s, _| crate::signatures::close(s)).when(crate::signatures::active).id_("close-signatures"),

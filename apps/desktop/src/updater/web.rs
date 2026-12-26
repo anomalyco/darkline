@@ -45,7 +45,9 @@ pub fn set_waker(w: rune::Waker) {
     });
 }
 
-pub fn on_quit(_relaunch: bool) {}
+pub fn on_quit(_relaunch: bool) -> bool {
+    false
+}
 
 /// The page's state, read again if it changed: true when it did.
 fn refresh() -> bool {
@@ -256,6 +258,15 @@ pub mod view {
 
     fn mark(k: &Kit, icon: &'static rune::Icon) -> El {
         rune::icon(icon, 16.0).color(crate::chrome::progress(k, k.c.icon_base))
+    }
+
+    /// Whether `toast` will render, taking the bottom-right slot ahead of `whats_new::toast`.
+    pub fn has_toast(s: &App) -> bool {
+        match &status() {
+            Status::Available(v) => s.updates.asked || s.updates.dismissed() != Some(v.as_deref().unwrap_or("")),
+            Status::Checking | Status::Downloading(_) | Status::Current | Status::Failed(_) => s.updates.asked,
+            _ => false,
+        }
     }
 
     /// The toast, bottom right where the desktop's shows: a new build ready (not dismissed), and

@@ -16,15 +16,20 @@ use crate::app::App;
 use crate::tab::Tab;
 use reader_core::Point;
 use reader_ops::edit::annots::{self, Markup, Shape};
+use reader_ops::edit::text::{self as page_text, StyledSpan, TextStyle};
 use reader_ops::edit::{FontSpec, Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, Icon, LineCap, Phase, TextEdit, Tx, canvas, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover};
 use rune_theme_opencode::icons as ic;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// What the pointer is over with nothing armed: an annotation a drag moves, a picked text box's
-/// edge (its width, or its height), a picked drawing's handle, or nothing.
+/// edge (its width, or its height), a picked drawing's handle or a picked text mark's start or
+/// end, or nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
     Nothing,
@@ -42,18 +47,46 @@ enum Edge {
     Foot,
 }
 
-/// A picked drawing's handles: a rectangle's, an ellipse's or ink's turn, above it; a line's or an arrow's
-/// start (0) and end (1).
+/// A picked drawing's handles: a rectangle's, an ellipse's or ink's turn, above it, and its
+/// outline's corners and sides (-1 left or top, 1 right or foot, 0 neither), which stretch it; a
+/// line's or an arrow's start (0) and end (1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Handle {
     Turn,
+    Size([i8; 2]),
     End(usize),
+}
+
+impl Handle {
+    fn cursor(self, held: bool) -> Cursor {
+        match self {
+            Handle::Turn if held => Cursor::Grabbing,
+            Handle::Turn => Cursor::Grab,
+            Handle::Size([0, _]) => Cursor::ResizeNs,
+            Handle::Size([_, 0]) => Cursor::ResizeEw,
+            Handle::Size([x, y]) if x == y => Cursor::ResizeNwse,
+            Handle::Size(_) => Cursor::ResizeNesw,
+            Handle::End(_) => Cursor::Crosshair,
+        }
+    }
+}
+
+/// A picked drawing's handle being dragged: which handle, where the press landed (page space),
+/// whether it has passed the drag threshold (`sign::DRAG`), and the shape as it goes.
+#[derive(Clone, Debug)]
+struct Handling {
+    handle: Handle,
+    from: [f64; 2],
+    going: bool,
+    shape: Shape,
 }
 
 /// A handle's radius, and how far above the picked drawing's outline the turn handle sits, in
 /// view points.
 const HANDLE: f32 = 4.5;
 const TURN_GAP: f32 = 22.0;
+/// The least a drawing is stretched down to, in points.
+const MIN_SIDE: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -75,6 +108,20 @@ pub enum Tool {
     Redact,
     /// Edit: changes what the page itself draws, its text, images and tables (see `elements`).
     Text,
+    /// Style eyedropper from the Add text / text box menu: samples text on the page for a text box.
+    SampleStyle,
+}
+
+/// What `Tool::SampleStyle` applies the sampled style to once clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SampleTarget {
+    /// Set new text box defaults and arm `Tool::TextBox`.
+    #[default]
+    NewTextBox,
+    /// Restyle the currently open text box being typed in on `tab_id` and keep typing.
+    OpenTextBox(u64),
+    /// Restyle a picked text box annotation on `(tab_id, page, annot)`.
+    Picked(u64, usize, Ref),
 }
 
 impl Tool {
@@ -108,6 +155,27 @@ const BOX_SIZE: f64 = 12.0;
 /// How near a picked text box's left or right edge a press takes the edge (its width), in view
 /// points.
 const EDGE_GRAB: f32 = 5.0;
+/// How near a picked text mark's start or end handle a press takes it, in view points: its knob
+/// is 10 across, past the line's top or bottom.
+const END_GRAB: f32 = 9.0;
+
+/// A picked text mark's start or end being dragged: which annotation it is, the caret its other
+/// end stays at, the caret the dragged end began at (returning there leaves the mark untouched),
+/// where the press landed, the offset from the press to the handle's line-edge point (so grabbing
+/// a knob outside the line doesn't jump to the neighbouring line), whether it has passed
+/// `sign::DRAG`, and its lines as they'd be (page space; empty until it moves to another caret).
+struct Stretch {
+    annot: (usize, Ref),
+    anchor: usize,
+    start: usize,
+    from: [f64; 2],
+    grab: [f64; 2],
+    going: bool,
+    lines: Vec<[f64; 4]>,
+}
+
+/// Cached page style spans per `(doc_id, page)` so pointer hover stays instantaneous.
+type StyleCache = RefCell<HashMap<(u64, usize), Rc<Vec<StyledSpan>>>>;
 
 pub struct State {
     pub tool: Tool,
@@ -135,14 +203,24 @@ pub struct State {
     /// A picked text box's edge being dragged: which, and the box's rectangle as it goes.
     sizing: Option<(Edge, [f64; 4])>,
     /// A picked drawing's handle being dragged, and the shape as it goes (page space).
-    handling: Option<(Handle, Shape)>,
+    handling: Option<Handling>,
     /// A drawing just turned, reshaped or moved (`apply_drawn`).
     linger: Option<Linger>,
+    /// A picked text mark's start or end being dragged.
+    stretch: Option<Stretch>,
     /// A text box being placed: its page, where the press was, and where the pointer is.
     boxing: Option<(usize, [f64; 2], [f64; 2])>,
     /// The size of a new text box (one of `SIZES`), and the size presets are showing.
     pub size: f64,
     pub font: Option<FontSpec>,
+    /// Custom RGB colour captured by the style eyedropper (`None` uses the preset `ink` swatch).
+    pub sampled_color: Option<[f64; 3]>,
+    /// Where `Tool::SampleStyle` applies the sampled style.
+    sample_target: SampleTarget,
+    /// Text span under the pointer while `Tool::SampleStyle` is active.
+    sample_hover: Option<(u64, usize, StyledSpan)>,
+    /// Cached page style spans per `(doc_id, page)` so pointer hover stays instantaneous.
+    style_cache: StyleCache,
     size_open: bool,
     /// What the pointer is over with nothing armed, for its cursor.
     hover: Hover,
@@ -176,9 +254,14 @@ impl Default for State {
             sizing: None,
             handling: None,
             linger: None,
+            stretch: None,
             boxing: None,
             size: BOX_SIZE,
             font: None,
+            sampled_color: None,
+            sample_target: SampleTarget::NewTextBox,
+            sample_hover: None,
+            style_cache: RefCell::new(HashMap::new()),
             size_open: false,
             hover: Hover::Nothing,
             placing: false,
@@ -250,6 +333,12 @@ static ELLIPSE: Icon = Icon { name: "markup-ellipse", view: 16.0, body: r#"<elli
 static RECT: Icon = Icon { name: "markup-rect", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="0.5" stroke="currentColor"/>"# };
 pub use reader_view_core::icons::REDACT;
 pub use reader_view_core::icons::UNDO;
+/// Eyedropper for sampling a font, size and colour directly from existing document text.
+pub static EYEDROPPER: Icon = Icon {
+    name: "eyedropper",
+    view: 16.0,
+    body: r#"<path d="M10.3 3.2C11.1 2.4 12.4 2.4 13.2 3.2C14 4 14 5.3 13.2 6.1L11.3 8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.3 4.8L11.5 8" fill="none" stroke="currentColor" stroke-linecap="round"/><path d="M9.1 5.6L3.9 10.8L2.5 13.5L5.2 12.1L10.4 6.9" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 
 // ---- Commands ----
@@ -290,9 +379,12 @@ pub fn set_tool(s: &mut App, t: Tool) {
     s.edit.te.note = None;
     super::sign::reset(s);
     super::stamping::reset(s);
+    s.edit.placement.reset_tool();
     s.edit.mk.tool = t;
     s.edit.mk.picked = None;
-    s.edit.mk.handling = None;
+    (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
+    s.edit.mk.sample_target = SampleTarget::NewTextBox;
+    s.edit.mk.sample_hover = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
     if t.draws() {
         s.edit.mk.pen = t;
@@ -306,10 +398,90 @@ pub fn set_tool(s: &mut App, t: Tool) {
     }
 }
 
+/// Whether the font/style eyedropper is currently waiting for a click on the page.
+pub fn sampling(s: &App) -> bool {
+    s.edit.mk.tool == Tool::SampleStyle
+}
+
+/// Cancel style sampling without discarding an open or picked text box that invoked it.
+pub fn cancel_sample(s: &mut App) {
+    let target = std::mem::take(&mut s.edit.mk.sample_target);
+    s.edit.mk.sample_hover = None;
+    s.edit.mk.tool = Tool::Select;
+    match target {
+        SampleTarget::OpenTextBox(tab_id) if super::text_box::typing(s) && s.tab().is_some_and(|t| t.id == tab_id) => s.edit.tb.focus = true,
+        SampleTarget::Picked(tab_id, page, annot) if s.tab().is_some_and(|t| t.id == tab_id) => s.edit.mk.picked = Some((page, annot)),
+        _ => {}
+    }
+}
+
+/// Leaving the active tab (tab switch, new tab, or focusing the other split pane): an open text
+/// box kept alive by the style eyedropper (`choosing`) skipped its blur commit, so end sampling
+/// and commit it while its own tab is still active.
+pub fn leave_tab(s: &mut App) {
+    s.edit.mk.sample_hover = None;
+    if s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)) {
+        s.edit.mk.sample_target = SampleTarget::NewTextBox;
+        s.edit.mk.tool = Tool::Select;
+        let _ = super::text_box::commit(s);
+    }
+    // `mk.picked` holds a `(page, Ref)` of the outgoing tab only: flush its note bubble against
+    // that tab and drop the pick so the incoming tab cannot reuse its object id.
+    close_note(s);
+    s.edit.mk.picked = None;
+}
+
+/// The pointer left the pages: drop any style-eyedropper hover highlight and readout.
+pub fn left(s: &mut App) -> bool {
+    s.edit.mk.sample_hover.take().is_some()
+}
+
+/// Pick a preset drawing/text-box ink swatch, clearing any custom colour captured by the style
+/// eyedropper so new text boxes follow the chosen swatch.
+pub fn set_ink(s: &mut App, i: usize) {
+    s.edit.mk.ink = i;
+    s.edit.mk.sampled_color = None;
+}
+
+fn start_sample_style(s: &mut App, target: SampleTarget) {
+    if !super::forms::leave_focused(s) || !super::elements::commit(s) {
+        return;
+    }
+    let _ = super::editor(s);
+    super::tool_palette::cancel_placing(s);
+    if super::measure::active(s) {
+        super::measure::close(s);
+    }
+    close_note(s);
+    super::text_edit::commit(s);
+    super::elements::reset(s);
+    clear_selection(s);
+    s.edit.pi.picked = None;
+    s.edit.te.note = None;
+    super::sign::reset(s);
+    super::stamping::reset(s);
+    s.edit.mk.handling = None;
+    s.edit.mk.sample_hover = None;
+    (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
+    match target {
+        SampleTarget::OpenTextBox(_) => {}
+        SampleTarget::Picked(_, page, annot) => {
+            super::text_box::commit(s);
+            s.edit.mk.picked = Some((page, annot));
+        }
+        SampleTarget::NewTextBox => {
+            super::text_box::commit(s);
+            s.edit.mk.picked = None;
+        }
+    }
+    s.edit.mk.sample_target = target;
+    s.edit.mk.tool = Tool::SampleStyle;
+}
+
 /// Whether a press on the pages goes to a tool (armed, or a signature or stamp waiting to be
 /// placed) rather than to links and form fields.
 pub fn busy(s: &App) -> bool {
-    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::sign::placing(s) || super::stamping::placing(s)
+    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::placement::active(s)
 }
 
 // ---- Acting ----
@@ -328,9 +500,35 @@ fn markup(s: &App, shape: Shape) -> Markup {
     m
 }
 
-/// A new text box's colour: the drawing colour (`markup`).
+/// A new text box's colour: the sampled colour when captured via the style eyedropper, else the
+/// drawing colour (`markup`).
 pub(super) fn text_box_color(s: &App) -> [f64; 3] {
-    rgb(color(s.edit.mk.ink, false))
+    s.edit.mk.sampled_color.unwrap_or_else(|| rgb(color(s.edit.mk.ink, false)))
+}
+
+fn srgb_color(c: [f64; 3]) -> Color {
+    Color {
+        r: rune::color::srgb_decode(c[0].clamp(0.0, 1.0) as f32),
+        g: rune::color::srgb_decode(c[1].clamp(0.0, 1.0) as f32),
+        b: rune::color::srgb_decode(c[2].clamp(0.0, 1.0) as f32),
+        a: 1.0,
+    }
+}
+
+fn nearest_color(now: [f64; 3], light: bool) -> usize {
+    let near = |i: usize| {
+        let c = rgb(color(i, light));
+        (0..3).map(|j| (c[j] - now[j]).abs()).sum::<f64>()
+    };
+    (0..COLORS.len()).min_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(BLACK)
+}
+
+fn format_size(size: f64) -> String {
+    if (size - size.round()).abs() < 0.05 { format!("{:.0}", size.round()) } else { format!("{size:.1}") }
+}
+
+fn style_summary(style: &TextStyle) -> String {
+    t::markup_style_summary(annots::text_box_font_label(style.font.as_ref()), format_size(style.size))
 }
 
 /// The colours' English names, as agents give them (`agents::live`), in [`COLORS`]' order.
@@ -366,13 +564,95 @@ fn selection_rects(s: &App) -> Vec<(usize, Vec<[f64; 4]>)> {
     for p in a.page..=b.page.min(doc.page_count().saturating_sub(1)) {
         let Ok(tp) = doc.text_page(p) else { continue };
         if let Some(r) = sel.page_range(p, tp.chars.len()) {
-            let rects: Vec<[f64; 4]> = tp.range_rects(r).iter().filter(|r| r.width() > 0.5).map(|r| [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64]).collect();
+            let rects = line_rects(&tp, r);
             if !rects.is_empty() {
                 out.push((p, rects));
             }
         }
     }
     out
+}
+
+/// Caret range `r`'s line rectangles (page space), as a text mark takes them.
+fn line_rects(tp: &reader_core::TextPage, r: std::ops::Range<usize>) -> Vec<[f64; 4]> {
+    tp.range_rects(r).iter().filter(|r| r.width() > 0.5).map(|r| [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64]).collect()
+}
+
+/// A text mark's lines.
+fn mark_lines(m: &Markup) -> Option<&Vec<[f64; 4]>> {
+    match &m.shape {
+        Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) | Shape::Squiggly(rs) if !rs.is_empty() => Some(rs),
+        _ => None,
+    }
+}
+
+/// Whether a picked text mark shows and accepts drags on its start and end handles.
+fn can_stretch(s: &App) -> bool {
+    s.edit.mk.tool == Tool::Select && !busy(s) && !super::measure::active(s) && !super::tool_palette::placing(s)
+}
+
+/// Two sets of line rectangles match within PDF coordinate rounding (`real` keeps 3 decimals).
+fn same_lines(a: &[[f64; 4]], b: &[[f64; 4]]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (0..4).all(|i| (x[i] - y[i]).abs() < 0.01))
+}
+
+/// Whether the text line covering `r` (page space) runs right-to-left.
+fn line_rtl(tp: &reader_core::TextPage, r: [f64; 4]) -> bool {
+    let mid_y = ((r[1] + r[3]) / 2.0) as f32;
+    let (x0, x1) = (r[0] as f32, r[2] as f32);
+    tp.lines
+        .iter()
+        .filter(|l| mid_y >= l.bbox.y0 && mid_y <= l.bbox.y1 && l.bbox.x1 >= x0 && l.bbox.x0 <= x1)
+        .min_by(|a, b| ((a.bbox.y0 + a.bbox.y1) * 0.5 - mid_y).abs().total_cmp(&((b.bbox.y0 + b.bbox.y1) * 0.5 - mid_y).abs()))
+        .is_some_and(|l| l.rtl)
+}
+
+/// Which horizontal edge of `first` and `last` holds a text mark's start and end handles
+/// (`true` for the right edge, `false` for the left): reversed on right-to-left lines.
+fn mark_sides(s: &App, page: usize, first: [f64; 4], last: [f64; 4]) -> (bool, bool) {
+    match s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| d.text_page(page).ok()) {
+        Some(tp) => (line_rtl(&tp, first), !line_rtl(&tp, last)),
+        None => (false, true),
+    }
+}
+
+/// The end of the picked text mark on `page` whose handle is under `pt`, with nothing armed: its
+/// annotation, lines and which end (false its start, true its end). When a short mark's two
+/// handles overlap, the nearer one wins.
+fn mark_end(s: &App, page: usize, pt: [f64; 2]) -> Option<(Ref, Vec<[f64; 4]>, bool)> {
+    if !can_stretch(s) {
+        return None;
+    }
+    let (_, a) = picked_annot(s).filter(|(p, _)| *p == page)?;
+    let rs = mark_lines(a.markup.as_ref()?)?.clone();
+    let z = s.tab()?.view.layout.zoom;
+    let (grab, pad) = ((END_GRAB / z) as f64, (EDGE_GRAB / z) as f64);
+    // Start's knob sits above its line's top; end's sits below its line's bottom.
+    let dist = |x: f64, r: [f64; 4], top: bool| {
+        let (y0, y1) = if top { (r[1] - grab, r[3] + pad) } else { (r[1] - pad, r[3] + grab) };
+        if (pt[0] - x).abs() > grab || pt[1] < y0 || pt[1] > y1 {
+            return None;
+        }
+        let cy = pt[1].clamp(if top { r[1] - grab } else { r[1] }, if top { r[3] } else { r[3] + grab });
+        Some((pt[0] - x).hypot(pt[1] - cy))
+    };
+    let (first, last) = (rs[0], rs[rs.len() - 1]);
+    let (start_right, end_right) = mark_sides(s, page, first, last);
+    let sx = if start_right { first[2] } else { first[0] };
+    let ex = if end_right { last[2] } else { last[0] };
+    let end = match (dist(sx, first, true), dist(ex, last, false)) {
+        (Some(ds), Some(de)) => de < ds,
+        (Some(_), None) => false,
+        (None, Some(_)) => true,
+        (None, None) => return None,
+    };
+    Some((a.annot, rs, end))
+}
+
+/// The point just inside a line rectangle's left or right edge, at its vertical middle (page space).
+fn edge_point(r: [f64; 4], right: bool) -> [f64; 2] {
+    let inset = ((r[2] - r[0]) * 0.25).clamp(0.0, 0.1);
+    [if right { r[2] - inset } else { r[0] + inset }, (r[1] + r[3]) / 2.0]
 }
 
 fn clear_selection(s: &mut App) {
@@ -382,9 +662,19 @@ fn clear_selection(s: &mut App) {
 }
 
 /// The selected text, highlighted, underlined or struck through: one annotation per page, one
-/// rectangle per line.
+/// rectangle per line. When the selection lies inside an existing mark of the same kind, that mark
+/// is recoloured in place instead of stacking a second annotation on top; a selection extending
+/// onto unmarked text adds a new mark.
 fn mark_selection(s: &mut App, tool: Tool) {
-    for (p, rects) in selection_rects(s) {
+    let pages = selection_rects(s);
+    if !pages.is_empty() {
+        let _ = super::editor(s);
+    }
+    for (p, rects) in pages {
+        if let Some((annot, m)) = matching_text_mark(s, p, tool, &rects) {
+            recolor_markup(s, p, annot, m, s.edit.mk.color);
+            continue;
+        }
         let shape = match tool {
             Tool::Underline => Shape::Underline(rects),
             Tool::StrikeOut => Shape::StrikeOut(rects),
@@ -455,26 +745,120 @@ pub(super) fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
     annots::list(&ed.doc, page).ok()?.into_iter().find(|a| a.annot == r).map(|a| (page, a))
 }
 
+fn is_text_mark(shape: &Shape) -> bool {
+    matches!(shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_))
+}
+
+/// Whether every rectangle in `inner` lies inside a line rectangle of `outer` within 1.5 pt, so
+/// selecting all or part of an existing mark (including one with slightly different quad padding
+/// from another reader) matches it, while a selection extending onto unmarked text does not.
+fn rects_within(inner: &[[f64; 4]], outer: &[[f64; 4]]) -> bool {
+    const TOL: f64 = 1.5;
+    !inner.is_empty()
+        && inner.iter().all(|r| {
+            outer.iter().any(|e| r[0] >= e[0] - TOL && r[1] >= e[1] - TOL && r[2] <= e[2] + TOL && r[3] <= e[3] + TOL)
+        })
+}
+
+/// Same RGB within `annots::edit`'s 0.002 tolerance, so re-picking a saved mark's own colour does
+/// not record a no-op edit or dirty the document.
+fn same_color(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() < 0.002)
+}
+
+fn picked_text_mark(s: &App) -> Option<(usize, Ref, Markup)> {
+    let (page, a) = picked_annot(s)?;
+    let m = a.markup?;
+    is_text_mark(&m.shape).then_some((page, a.annot, m))
+}
+
+fn matching_text_mark(s: &App, page: usize, tool: Tool, rects: &[[f64; 4]]) -> Option<(Ref, Markup)> {
+    let ed = s.tab()?.edit.editor.as_ref()?;
+    annots::list(&ed.doc, page).ok()?.into_iter().rev().find_map(|a| {
+        let m = a.markup?;
+        let existing = match (tool, &m.shape) {
+            (Tool::Underline, Shape::Underline(rs))
+            | (Tool::StrikeOut, Shape::StrikeOut(rs))
+            | (Tool::Highlight, Shape::Highlight(rs)) => rs,
+            _ => return None,
+        };
+        rects_within(rects, existing).then_some((a.annot, m))
+    })
+}
+
+fn recolor_markup(s: &mut App, page: usize, annot: Ref, mut m: Markup, i: usize) {
+    let next = rgb(color(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))));
+    if !same_color(m.color, next) {
+        m.color = next;
+        super::apply(s, Op::EditMarkup { page, annot, markup: m, date: annots::stamp().1 });
+    }
+}
+
 /// A colour from the strip's swatches: the picked annotation takes it, or the selected text is
 /// highlighted in it.
 fn pick_color(s: &mut App, i: usize) {
     s.edit.mk.color = i;
     s.edit.mk.color_open = false;
     if super::text_box::restyle(s, None, Some(rgb(color(i, false))), None) {
-        s.edit.mk.ink = i;
+        set_ink(s, i);
         return;
     }
     if let Some((page, a)) = picked_annot(s)
-        && let Some(mut m) = a.markup
+        && let Some(m) = a.markup
     {
         if matches!(m.shape, Shape::FreeText { .. }) {
-            s.edit.mk.ink = i;
+            set_ink(s, i);
         }
-        m.color = rgb(color(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))));
-        super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: m, date: annots::stamp().1 });
+        recolor_markup(s, page, a.annot, m, i);
     } else if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
         mark_selection(s, Tool::Highlight);
     }
+}
+
+/// A colour from the toolbar's Highlight ▾ menu: acts on a non-empty text selection first
+/// (recolouring an enclosing mark of the same kind in place), else recolours the picked text mark
+/// in place (keeping it picked and the active tool unchanged), else arms the active text mark in
+/// the new colour.
+pub fn pick_mark_color(s: &mut App, i: usize) {
+    let i = i % COLORS.len();
+    s.edit.mk.color = i;
+    let mark = s.edit.mk.mark;
+    if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
+        command(s, mark);
+        return;
+    }
+    if s.edit.mk.picked.is_some() {
+        let _ = super::editor(s);
+    }
+    if let Some((page, annot, m)) = picked_text_mark(s) {
+        recolor_markup(s, page, annot, m, i);
+        return;
+    }
+    if s.edit.mk.tool != mark {
+        command(s, mark);
+    }
+}
+
+/// The colour checked in the toolbar's Highlight ▾ menu: for a non-empty text selection, the
+/// enclosing mark's colour when it is on one page and the editor is already open; else the picked
+/// text mark's; else the last used.
+pub fn mark_color(s: &App) -> usize {
+    if let Some(sel) = s.tab().and_then(|t| t.view.selection).filter(|sel| !sel.is_empty()) {
+        // Single-page only so opening the menu with a whole-document selection stays fast.
+        let (a, b) = sel.range();
+        if a.page == b.page
+            && s.tab().and_then(|t| t.edit.editor.as_ref()).is_some()
+            && let [(p, rects)] = selection_rects(s).as_slice()
+            && let Some((_, m)) = matching_text_mark(s, *p, s.edit.mk.mark, rects)
+        {
+            return nearest_color(m.color, matches!(m.shape, Shape::Highlight(_)));
+        }
+        return s.edit.mk.color;
+    }
+    if let Some((_, _, m)) = picked_text_mark(s) {
+        return nearest_color(m.color, matches!(m.shape, Shape::Highlight(_)));
+    }
+    s.edit.mk.color
 }
 
 /// A fill from Draw's pill or a picked rectangle's menu (none: its outline alone): the picked
@@ -573,7 +957,10 @@ fn current_fill(s: &App) -> Option<usize> {
 
 fn delete_picked(s: &mut App) {
     s.edit.mk.note_open = false;
-    s.edit.mk.handling = None;
+    let (h, st) = (s.edit.mk.handling.take(), s.edit.mk.stretch.take());
+    if h.is_some() || st.is_some() {
+        s.edit.mk.placing = true;
+    }
     s.edit.nt.hover = None;
     if let Some((page, r)) = s.edit.mk.picked.take() {
         super::apply(s, Op::DeleteAnnots { items: vec![(page, r)] });
@@ -584,19 +971,21 @@ fn delete_picked(s: &mut App) {
 pub(super) fn discard_note(s: &mut App) {
     s.edit.mk.note_open = false;
     s.edit.mk.picked = None;
-    s.edit.mk.handling = None;
+    (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
     s.edit.mk.linger = None;
+    s.edit.mk.sample_hover = None;
+    s.edit.mk.style_cache.borrow_mut().clear();
 }
 
 pub(crate) fn dragging(s: &App) -> bool {
     let mk = &s.edit.mk;
-    mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.boxing.is_some()
+    mk.drawing.is_some() || mk.moving.is_some() || mk.sizing.is_some() || mk.handling.is_some() || mk.stretch.is_some() || mk.boxing.is_some()
 }
 
-/// A drag on the pages scrolls them at their edge (`viewer::edge_scroll`): not while a drawing or a
-/// stamp is turned by its handle, which follows the pointer's angle about its middle.
+/// A drag scrolls the pages at their edge except when placing a signature or stamp or turning a handle.
 pub fn edge_scrolls(s: &App) -> bool {
-    !matches!(s.edit.mk.handling, Some((Handle::Turn, _))) && !super::stamping::turning(s)
+    !super::placement::active(s) && !s.edit.placement.pressed
+        && !matches!(s.edit.mk.handling, Some(Handling { handle: Handle::Turn, .. })) && !super::stamping::turning(s)
 }
 
 /// Whether an open note bubble has typed text that differs from its saved contents.
@@ -748,12 +1137,23 @@ fn pick(s: &mut App, page: usize, pt: [f64; 2]) -> Option<Ref> {
 }
 
 /// A click on the pages that selected nothing (the viewer's): an annotation there is picked, so
-/// a text mark (which a press leaves to the text selection) is picked by a click. True when one was.
+/// a text mark (which a press leaves to the text selection) is picked by a click; with a text mark
+/// tool armed, only a text mark is picked so it can be recoloured or deleted without disarming.
+/// True when one was.
 pub fn click(s: &mut App, page: usize, pt: [f64; 2]) -> bool {
-    if s.edit.mk.tool != Tool::Select {
+    let tool = s.edit.mk.tool;
+    if tool != Tool::Select && !tool.marks() {
         return false;
     }
-    let found = pick(s, page, pt);
+    let found = pick(s, page, pt).filter(|&r| {
+        tool == Tool::Select
+            || s.tab()
+                .and_then(|t| t.edit.editor.as_ref())
+                .and_then(|ed| annots::list(&ed.doc, page).ok())
+                .and_then(|list| list.into_iter().find(|a| a.annot == r))
+                .and_then(|a| a.markup)
+                .is_some_and(|m| is_text_mark(&m.shape))
+    });
     s.edit.mk.picked = found.map(|r| (page, r));
     // Only picked: its comment opens from its marker (or Edit text), not over the lines below
     // when the words were clicked to place the caret or select there.
@@ -772,22 +1172,32 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
 /// The viewer's drag: drawing, placing notes and text boxes, picking and moving annotations.
 /// False leaves it to the text selection (the text marks, and a press off anything movable).
 pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
+    // A signature or stamp goes down on press. Its drag must not select text or follow a link.
+    if std::mem::take(&mut s.edit.placement.pressed) && d.phase != Phase::Down {
+        s.edit.placement.pressed = d.phase == Phase::Move;
+        return true;
+    }
     let Some(tab) = s.tab() else {
         if d.phase == Phase::Up {
-            s.edit.mk.handling = None;
+            (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
         }
         return false;
     };
     if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.pinch != 1.0 || tab.view.layout.arrange.grid() {
         if d.phase == Phase::Up {
-            s.edit.mk.handling = None;
+            (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
         }
         return false;
     }
     // The editor opens for a tool, or a press on an annotation (found in the shown document's
     // listing, `hit`): opening it reads the file again, 17–49 ms on a 756- to 1,310-page document,
     // which a press that only selects text shouldn't pay. A save closes it.
-    let under = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y)).0;
+    let world = Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y);
+    let under = tab.view.layout.page_at_point(world);
+    // A press in the gutter owns its whole drag, even if released on the paper.
+    if super::placement::active(s) && (d.phase != Phase::Down || !tab.view.layout.page_rect(under).contains(world)) {
+        return true;
+    }
     if d.phase == Phase::Down && tab.edit.editor.is_none() {
         if !busy(s) && page_point(s, under, d).and_then(|pt| hit(s, under, pt)).is_none() {
             return false;
@@ -808,24 +1218,49 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
         // What the page draws stays on the page it was taken from.
         _ => super::elements::grabbed_page(s).unwrap_or(under),
     };
-    let Some(pt) = page_point(s, page, d) else { return false };
+    let Some(pt) = page_point(s, page, d) else {
+        if d.phase == Phase::Up {
+            (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
+        }
+        return false;
+    };
     // A note, a stamp or a drawing over what the page draws: the Edit tool gives way to it.
-    if d.phase == Phase::Down && super::elements::yields(s, page, pt) {
+    if d.phase == Phase::Down && !super::placement::active(s) && super::elements::yields(s, page, pt) {
         set_tool(s, Tool::Select);
     }
-    if super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d, shift) {
+    let placing = super::placement::active(s);
+    // A picked drawing's or text mark's handles sit just outside its box, so a stamp, signature or
+    // added image beneath must not steal a press on one (placing a new stamp or signature still
+    // goes first).
+    let on_handle = d.phase == Phase::Down
+        && s.edit.mk.tool == Tool::Select
+        && !placing
+        && !super::sign::placing(s)
+        && !super::stamping::placing(s)
+        && (handle_at(s, page, pt).is_some() || mark_end(s, page, pt).is_some());
+    if !on_handle && (super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d, shift)) {
+        if placing {
+            s.edit.placement = Default::default();
+            s.edit.placement.pressed = true;
+        }
         return true;
     }
     let tool = s.edit.mk.tool;
     match tool {
-        Tool::Highlight | Tool::Underline | Tool::StrikeOut => false,
+        Tool::Highlight | Tool::Underline | Tool::StrikeOut => {
+            if d.phase == Phase::Down {
+                close_note(s);
+                s.edit.mk.picked = None;
+            }
+            false
+        }
         Tool::Text => {
             super::elements::on_drag(s, page, pt, d, alt, shift);
             true
         }
         Tool::Select => match d.phase {
             Phase::Down => {
-                s.edit.mk.handling = None;
+                (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
                 close_note(s);
                 super::text_box::commit(s);
                 (s.edit.mk.color_open, s.edit.mk.size_open) = (false, false);
@@ -839,11 +1274,27 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
                     s.edit.mk.sizing = None;
                     return true;
                 }
-                // A picked drawing's handle: it turns, or a line's end moves.
+                // A picked drawing's handle: it turns or stretches, or a line's end moves.
                 if let Some(h) = handle_at(s, page, pt)
                     && let Some(m) = picked_annot(s).and_then(|(_, a)| a.markup)
                 {
-                    s.edit.mk.handling = Some((h, m.shape));
+                    s.edit.mk.handling = Some(Handling { handle: h, from: pt, going: !matches!(h, Handle::Size(_)), shape: m.shape });
+                    return true;
+                }
+                // A picked text mark's start or end: the other end stays, at the caret just inside
+                // it (before its first character, after its last).
+                if let Some((annot, rs, end)) = mark_end(s, page, pt)
+                    && let Some(tp) = s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| d.text_page(page).ok())
+                    && !tp.lines.is_empty()
+                {
+                    let (first, last) = (rs[0], rs[rs.len() - 1]);
+                    let (start_right, end_right) = (line_rtl(&tp, first), !line_rtl(&tp, last));
+                    let (sp, ep) = (edge_point(first, start_right), edge_point(last, end_right));
+                    let (ap, dp) = if end { (sp, ep) } else { (ep, sp) };
+                    let anchor = tp.caret_at(Point::new(ap[0] as f32, ap[1] as f32));
+                    let start = tp.caret_at(Point::new(dp[0] as f32, dp[1] as f32));
+                    let grab = [dp[0] - pt[0], dp[1] - pt[1]];
+                    s.edit.mk.stretch = Some(Stretch { annot: (page, annot), anchor, start, from: pt, grab, going: false, lines: Vec::new() });
                     return true;
                 }
                 // A picked text box's left or right edge: its width.
@@ -865,22 +1316,80 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
             }
             Phase::Move if s.edit.mk.handling.is_some() => {
                 let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
-                if let (Some((h, _)), Some((_, a))) = (s.edit.mk.handling.as_ref(), picked_annot(s))
+                if let (Some(cur), Some((_, a))) = (s.edit.mk.handling.as_ref(), picked_annot(s))
                     && let Some(m) = a.markup.as_ref()
-                    && let Some(to) = handled(&a, &m.shape, *h, pt, shift, turn_below(a.rect, z))
                 {
-                    s.edit.mk.handling = Some((*h, to));
+                    let (h, from) = (cur.handle, cur.from);
+                    let going = cur.going || super::sign::beyond(from, pt, z);
+                    if going
+                        && let Some(to) = handled(&a, &m.shape, h, from, pt, shift, turn_below(a.rect, z))
+                    {
+                        s.edit.mk.handling = Some(Handling { handle: h, from, going, shape: to });
+                    }
                 }
                 true
             }
             Phase::Up if s.edit.mk.handling.is_some() => {
-                let shape = s.edit.mk.handling.take().map(|(_, shape)| shape);
+                let shape = s.edit.mk.handling.take().filter(|c| c.going).map(|c| c.shape);
                 if !d.cancelled()
                     && let (Some(shape), Some((page, a))) = (shape, picked_annot(s))
                     && let Some(m) = a.markup.clone()
                     && shape != m.shape
                 {
-                    apply_drawn(s, page, &a, Markup { shape, ..m });
+                    let mut next = Markup { shape, ..m.clone() };
+                    // Keep a measurement's generated /Contents in step with its reshaped label,
+                    // while leaving any comment the user edited in place.
+                    if let Some(md) = next.measure.clone() {
+                        // Match the 1/1000 pt precision written to PDF coordinates so /Contents,
+                        // the drawn label and the read-back shape stay equal across later resizes.
+                        let r3 = |p: [f64; 2]| p.map(|v| (v * 1000.0).round() / 1000.0);
+                        next.shape = match next.shape {
+                            Shape::Polygon(pts) => Shape::Polygon(pts.into_iter().map(r3).collect()),
+                            Shape::PolyLine(pts) => Shape::PolyLine(pts.into_iter().map(r3).collect()),
+                            Shape::Line { from, to, start_end, end_end } => Shape::Line { from: r3(from), to: r3(to), start_end, end_end },
+                            Shape::Arrow(a, b) => Shape::Arrow(r3(a), r3(b)),
+                            other => other,
+                        };
+                        let page_scale = s.tab().and_then(|t| t.edit.editor.as_ref()).and_then(|ed| reader_ops::edit::measure::page_scale(&ed.doc, page));
+                        let was = reader_ops::edit::measure::label_lines(&m.shape, &md, page_scale.as_ref(), true).join("\n");
+                        if m.contents.as_deref() == Some(was.as_str()) {
+                            let now = reader_ops::edit::measure::label_lines(&next.shape, &md, page_scale.as_ref(), true);
+                            next.contents = (!now.is_empty()).then(|| now.join("\n"));
+                        }
+                    }
+                    apply_drawn(s, page, &a, next);
+                }
+                true
+            }
+            Phase::Move if s.edit.mk.stretch.is_some() => {
+                let Some((annot, anchor, start, from, grab, going)) = s.edit.mk.stretch.as_ref().map(|st| (st.annot, st.anchor, st.start, st.from, st.grab, st.going)) else { return true };
+                if s.edit.mk.picked != Some(annot) {
+                    s.edit.mk.stretch = None;
+                    return true;
+                }
+                let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
+                if !going {
+                    if (pt[0] - from[0]).hypot(pt[1] - from[1]) * (z as f64) < super::sign::DRAG {
+                        return true;
+                    }
+                    if let Some(st) = s.edit.mk.stretch.as_mut() {
+                        st.going = true;
+                    }
+                }
+                if let Some(tp) = s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| d.text_page(page).ok()) {
+                    let c = tp.caret_at(Point::new((pt[0] + grab[0]) as f32, (pt[1] + grab[1]) as f32));
+                    if c == start {
+                        if let Some(st) = s.edit.mk.stretch.as_mut() {
+                            st.lines.clear();
+                        }
+                    } else {
+                        let rs = line_rects(&tp, anchor.min(c)..anchor.max(c));
+                        if !rs.is_empty()
+                            && let Some(st) = s.edit.mk.stretch.as_mut()
+                        {
+                            st.lines = rs;
+                        }
+                    }
                 }
                 true
             }
@@ -911,6 +1420,25 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
                 }
                 None => false,
             },
+            Phase::Up if s.edit.mk.stretch.is_some() => {
+                if let Some(st) = s.edit.mk.stretch.take()
+                    && !d.cancelled()
+                    && !st.lines.is_empty()
+                    && let Some((page, a)) = picked_annot(s)
+                    && (page, a.annot) == st.annot
+                    && let Some(m) = a.markup
+                    && mark_lines(&m).is_some_and(|old| !same_lines(old, &st.lines))
+                {
+                    let shape = match m.shape {
+                        Shape::Underline(_) => Shape::Underline(st.lines),
+                        Shape::StrikeOut(_) => Shape::StrikeOut(st.lines),
+                        Shape::Squiggly(_) => Shape::Squiggly(st.lines),
+                        _ => Shape::Highlight(st.lines),
+                    };
+                    super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { shape, ..m }, date: annots::stamp().1 });
+                }
+                true
+            }
             Phase::Up if s.edit.mk.sizing.is_some() => {
                 // The text wraps at the new width; the box is as tall as its lines then, or, one
                 // whose text fits it, as it was made, its text set to fit it again.
@@ -985,6 +1513,13 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
             }
             true
         }
+        Tool::SampleStyle => {
+            if d.phase == Phase::Down {
+                press_sample_style(s, page, pt);
+                s.edit.mk.placing = true;
+            }
+            true
+        }
         Tool::Ink | Tool::Rect | Tool::Ellipse | Tool::Arrow | Tool::Line | Tool::Redact => {
             match d.phase {
                 Phase::Down => {
@@ -1046,9 +1581,9 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
     }
 }
 
-/// The pointer over the pages: a crosshair while a tool puts something down.
+/// The pointer over the pages: the placement preview or a crosshair for drawing.
 pub fn cursor(s: &App) -> Option<Cursor> {
-    if let Some(c) = super::stamping::cursor(s).or_else(|| super::sign::cursor(s)) {
+    if let Some(c) = super::placement::cursor(s).or_else(|| super::stamping::cursor(s)) {
         return Some(c);
     }
     let mk = &s.edit.mk;
@@ -1056,15 +1591,19 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     if t == Tool::Text {
         return super::elements::cursor(s);
     }
+    if t == Tool::SampleStyle {
+        return Some(if mk.sample_hover.is_some() { Cursor::Pointer } else { Cursor::Crosshair });
+    }
     if t == Tool::Select && !super::text_box::typing(s) {
         // What's picked, or could be, moves where it's dragged; a text box's edges set its width.
+        if mk.stretch.is_some() {
+            return Some(Cursor::ResizeEw);
+        }
         if let Some((side, _)) = mk.sizing {
             return Some(if side == Edge::Foot { Cursor::ResizeNs } else { Cursor::ResizeEw });
         }
-        match mk.handling.as_ref().map(|h| h.0) {
-            Some(Handle::Turn) => return Some(Cursor::Grabbing),
-            Some(Handle::End(_)) => return Some(Cursor::Crosshair),
-            None => {}
+        if let Some(cur) = &mk.handling {
+            return Some(cur.handle.cursor(true));
         }
         if mk.moving.is_some() {
             return Some(Cursor::Move);
@@ -1073,8 +1612,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
             Hover::Edge(Edge::Foot) => Some(Cursor::ResizeNs),
             Hover::Edge(_) => Some(Cursor::ResizeEw),
             Hover::Movable => Some(Cursor::Move),
-            Hover::Handle(Handle::Turn) => Some(Cursor::Grab),
-            Hover::Handle(Handle::End(_)) => Some(Cursor::Crosshair),
+            Hover::Handle(h) => Some(h.cursor(false)),
             Hover::Nothing => None,
         };
     }
@@ -1085,13 +1623,118 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     (!(t == Tool::Select || t.marks())).then_some(Cursor::Crosshair)
 }
 
+/// Cached styled spans on `page` for the active document (cleared automatically when `doc.id()`
+/// changes after an edit).
+fn page_style_spans(s: &App, page: usize) -> Option<Rc<Vec<StyledSpan>>> {
+    let tab = s.tab()?;
+    let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
+    let key = (doc.id(), page);
+    let mut cache = s.edit.mk.style_cache.borrow_mut();
+    if let Some(spans) = cache.get(&key) {
+        return Some(spans.clone());
+    }
+    cache.retain(|k, _| k.0 == key.0);
+    if cache.len() >= 8 {
+        cache.clear();
+    }
+    let spans = Rc::new(page_text::page_styles(&ed.doc, page).ok()?);
+    cache.insert(key, spans.clone());
+    Some(spans)
+}
+
+fn sample_at(s: &mut App, page: usize, pt: [f64; 2]) -> Option<StyledSpan> {
+    let _ = super::editor(s)?;
+    let spans = page_style_spans(s, page)?;
+    page_text::hit_style(&spans, pt).cloned()
+}
+
+/// Apply a style captured by the font/style eyedropper to its target (open text box, picked text
+/// box, or new text box defaults with `Tool::TextBox` armed).
+fn apply_sampled_style(s: &mut App, style: TextStyle) {
+    let font = annots::normalize_text_box_font(style.font);
+    s.edit.mk.font = font.clone();
+    s.edit.mk.size = style.size;
+    if let Some(color) = style.color {
+        s.edit.mk.sampled_color = Some(color);
+        s.edit.mk.ink = nearest_color(color, false);
+    }
+    let target = std::mem::take(&mut s.edit.mk.sample_target);
+    s.edit.mk.sample_hover = None;
+    match target {
+        SampleTarget::OpenTextBox(tab_id) if super::text_box::typing(s) && s.tab().is_some_and(|t| t.id == tab_id) => {
+            s.edit.mk.tool = Tool::Select;
+            let _ = super::text_box::restyle(s, Some(style.size), style.color, Some(font));
+        }
+        SampleTarget::Picked(tab_id, page, annot) if s.tab().is_some_and(|t| t.id == tab_id) => {
+            s.edit.mk.tool = Tool::Select;
+            s.edit.mk.picked = Some((page, annot));
+            if let Some((p, a)) = picked_annot(s)
+                && let Some(m) = a.markup.clone()
+            {
+                apply_style_to_text_box(s, p, &a, m, &TextStyle { font, ..style });
+            }
+        }
+        _ => {
+            s.edit.mk.tool = Tool::TextBox;
+        }
+    }
+}
+
+fn apply_style_to_text_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup, style: &TextStyle) {
+    let font = annots::normalize_text_box_font(style.font.clone());
+    let Shape::FreeText { size, font: old_font, .. } = &mut m.shape else { return };
+    let same_color = style.color.is_none_or(|c| (0..3).all(|j| (m.color[j] - c[j]).abs() < 0.002));
+    let same = same_font(old_font, &font) && (*size - style.size).abs() < 0.05 && same_color;
+    if same {
+        return;
+    }
+    *size = style.size;
+    *old_font = font;
+    if let Some(c) = style.color {
+        m.color = c;
+    }
+    reflow_box(s, page, a, m);
+    s.edit.mk.style_cache.borrow_mut().clear();
+    s.edit.mk.sample_hover = None;
+}
+
+pub(super) fn press_sample_style(s: &mut App, page: usize, pt: [f64; 2]) {
+    if s.edit.mk.tool == Tool::SampleStyle
+        && let Some(span) = sample_at(s, page, pt)
+    {
+        apply_sampled_style(s, span.style);
+    }
+}
+
 /// The pointer at view point (x, y) of the pages with nothing armed (the viewer's hover): over an
 /// annotation a drag moves, or a picked text box's edge. From the shown document's listing
 /// (`Document::annot_at`): microseconds, no editor. True when that changed (the cursor with it).
 pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
+    if s.edit.mk.tool == Tool::SampleStyle {
+        let next = (|| {
+            let (tab_id, page, pt) = {
+                let tab = s.tab()?;
+                if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.layout.arrange.grid() {
+                    return None;
+                }
+                let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
+                let l = &tab.view.layout;
+                let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
+                (tab.id, page, pt)
+            };
+            // Open the editor on demand (e.g. after switching to an unedited tab or a file reload)
+            // so hover feedback matches what a click samples.
+            let _ = super::editor(s)?;
+            let spans = page_style_spans(s, page)?;
+            let span = page_text::hit_style(&spans, pt)?.clone();
+            Some((tab_id, page, span))
+        })();
+        return std::mem::replace(&mut s.edit.mk.sample_hover, next) != s.edit.mk.sample_hover;
+    }
+    let mut changed = s.edit.mk.sample_hover.take().is_some();
     let h = (|| {
         let tab = s.tab()?;
-        if s.edit.mk.tool != Tool::Select || tab.doc.is_none() || tab.view.layout.is_empty() || super::text_box::typing(s) {
+        if s.edit.mk.tool != Tool::Select || super::placement::active(s) || tab.doc.is_none() || tab.view.layout.is_empty() || super::text_box::typing(s) {
             return None;
         }
         let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
@@ -1103,10 +1746,14 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         if let Some((_, _, side)) = text_box_edge(s, page, pt) {
             return Some(Hover::Edge(side));
         }
+        if let Some((_, _, end)) = mark_end(s, page, pt) {
+            return Some(Hover::Edge(if end { Edge::Right } else { Edge::Left }));
+        }
         hit(s, page, pt).filter(|a| !a.text_mark()).map(|_| Hover::Movable)
     })()
     .unwrap_or(Hover::Nothing);
-    std::mem::replace(&mut s.edit.mk.hover, h) != h
+    changed |= std::mem::replace(&mut s.edit.mk.hover, h) != h;
+    changed
 }
 
 /// The picked text box's edge under page point `pt` of `page`: its left or right, or the foot
@@ -1137,20 +1784,48 @@ fn turn_below(rect: [f64; 4], zoom: f32) -> bool {
 }
 
 /// The picked drawing's handles on `page` and where they are (page space): a rectangle's, an
-/// ellipse's, a polygon's or ink's turn above its outline's middle (or below at the page's top);
-/// a line's or an arrow's two ends.
+/// ellipse's, a polygon's or ink's turn above its outline's middle (or below at the page's top),
+/// and its outline's corners and sides; a line's or an arrow's two ends.
 fn handles(s: &App, page: usize) -> Vec<(Handle, [f64; 2])> {
     let Some((_, a)) = picked_annot(s).filter(|(p, _)| *p == page) else { return vec![] };
     let (Some(m), Some(tab)) = (a.markup, s.tab()) else { return vec![] };
     if let Some([a, b]) = m.shape.ends() {
         return vec![(Handle::End(0), a), (Handle::End(1), b)];
     }
+    // A count measurement draws only a fixed-size badge at its centre, not its circle.
+    if m.measure.as_ref().is_some_and(|md| md.kind == reader_core::measure::MeasureKind::Count) {
+        return vec![];
+    }
     if !matches!(m.shape, Shape::Ink(_) | Shape::PressureInk(_) | Shape::Square(_) | Shape::Circle(_) | Shape::Polygon(_)) {
         return vec![];
     }
-    let up = ((2.0 + TURN_GAP) / tab.view.layout.zoom) as f64;
-    let y = if turn_below(a.rect, tab.view.layout.zoom) { a.rect[3] + up } else { a.rect[1] - up };
-    vec![(Handle::Turn, [(a.rect[0] + a.rect[2]) / 2.0, y])]
+    let z = tab.view.layout.zoom;
+    let up = ((2.0 + TURN_GAP) / z) as f64;
+    let y = if turn_below(a.rect, z) { a.rect[3] + up } else { a.rect[1] - up };
+    let mut hs = vec![(Handle::Turn, [(a.rect[0] + a.rect[2]) / 2.0, y])];
+    let Some(b) = m.shape.extent() else { return hs };
+    let pad = (2.0 / z) as f64;
+    let at = |i: usize, d: i8| match d {
+        -1 => a.rect[i] - pad,
+        0 => (a.rect[i] + a.rect[i + 2]) / 2.0,
+        _ => a.rect[i + 2] + pad,
+    };
+    // Skip resize handles where they would cover the whole drawing and leave nowhere to drag it
+    // (as `sign::grips` does, keyed on the longer side so thin or flat strokes keep theirs).
+    let span = [0, 1].map(|i| (a.rect[i + 2] - a.rect[i]) as f32 * z);
+    if span[0].max(span[1]) < 16.0 {
+        return hs;
+    }
+    // A side's handle has room between its corners' and leaves some to move the drawing by. A flat
+    // one (a level pen stroke) has nothing to stretch across.
+    let room = span.map(|s| s >= HANDLE * 8.0);
+    let flat = [0, 1].map(|i| b[i + 2] - b[i] < 1.0);
+    for d in [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]] {
+        if (0..2).all(|i| if d[i] == 0 { room[i] || flat[i] } else { !flat[i] }) {
+            hs.push((Handle::Size(d), [at(0, d[0]), at(1, d[1])]));
+        }
+    }
+    hs
 }
 
 /// The picked drawing's handle under page point `pt` of `page`.
@@ -1160,14 +1835,48 @@ fn handle_at(s: &App, page: usize, pt: [f64; 2]) -> Option<Handle> {
 }
 
 /// The picked drawing's shape with handle `h` dragged to page point `pt`: turned about its
-/// middle, the handle's way from its resting stalk (to 15° steps with Shift); or a line's end moved
+/// middle, the handle's way from its resting stalk (to 15° steps with Shift); stretched from the
+/// side or corner across (a corner keeping its proportions with Shift); or a line's end moved
 /// there (to 45° steps from its other end with Shift, as it's drawn).
-fn handled(a: &annots::PageAnnot, shape: &Shape, h: Handle, pt: [f64; 2], shift: bool, below: bool) -> Option<Shape> {
+fn handled(a: &annots::PageAnnot, shape: &Shape, h: Handle, press: [f64; 2], pt: [f64; 2], shift: bool, below: bool) -> Option<Shape> {
     match h {
         Handle::Turn => {
             let c = [(a.rect[0] + a.rect[2]) / 2.0, (a.rect[1] + a.rect[3]) / 2.0];
             let deg = (pt[1] - c[1]).atan2(pt[0] - c[0]).to_degrees() + if below { -90.0 } else { 90.0 };
             shape.rotated(if shift { (deg / 15.0).round() * 15.0 } else { deg })
+        }
+        Handle::Size(d) => {
+            if !press[0].is_finite() || !press[1].is_finite() || !pt[0].is_finite() || !pt[1].is_finite() {
+                return None;
+            }
+            // Move the held side(s) by pointer travel from the press so grabbing a handle off its
+            // centre does not jump, and the line's width stays unstretched. A side already shorter
+            // than MIN_SIDE stays at least its own length so shrinking (or Shift) cannot enlarge it.
+            let from = shape.extent()?;
+            let mut to = from;
+            for i in 0..2 {
+                let least = MIN_SIDE.min(from[i + 2] - from[i]).max(1e-3);
+                let by = pt[i] - press[i];
+                match d[i] {
+                    -1 => to[i] = (from[i] + by).min(from[i + 2] - least),
+                    1 => to[i + 2] = (from[i + 2] + by).max(from[i] + least),
+                    _ => {}
+                }
+            }
+            if shift && d[0] != 0 && d[1] != 0 {
+                let side = [0, 1].map(|i| from[i + 2] - from[i]);
+                if side[0] > 1e-6 && side[1] > 1e-6 {
+                    let k = [0, 1].map(|i| (to[i + 2] - to[i]) / side[i]);
+                    let k = k[0].max(k[1]);
+                    for i in 0..2 {
+                        if d[i] < 0 { to[i] = from[i + 2] - side[i] * k } else { to[i + 2] = from[i] + side[i] * k }
+                    }
+                }
+            }
+            if !to.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            shape.fitted(from, to)
         }
         Handle::End(i) => {
             let ends = shape.ends()?;
@@ -1245,7 +1954,12 @@ pub fn picked(s: &App) -> bool {
 
 /// Esc on what's picked: let go of it.
 pub fn let_go(s: &mut App) {
-    s.edit.mk.handling = None;
+    // If a drag is still held when `let_go` runs directly (Rune's Esc cancels a held drag first),
+    // swallow the rest of the press so its release does not act as a click in the viewer.
+    let (h, st) = (s.edit.mk.handling.take(), s.edit.mk.stretch.take());
+    if h.is_some() || st.is_some() {
+        s.edit.mk.placing = true;
+    }
     super::elements::deselect(s);
     if !super::picture::reset(s) {
         s.edit.mk.picked = None;
@@ -1334,20 +2048,42 @@ fn fills(s: &App, k: &Kit) -> Popover {
     Popover::new("pill-fills").label(t::markup_fill()).trigger(trigger).open(s.edit.mk.fill_open).placement(Placement::Top).on_close(|s: &mut App| s.edit.mk.fill_open = false)
 }
 
-/// The colours, the sizes or the menu of a text box being typed in are open (its field gives them
-/// the keys and stays).
+/// The colours, the sizes, the menu or the style eyedropper of a text box being typed in are open
+/// (its field gives them the keys and stays open).
 pub fn choosing(s: &App) -> bool {
-    s.edit.mk.color_open || s.edit.mk.size_open || (super::text_box::typing(s) && s.own_menu.is_some())
+    s.edit.mk.color_open
+        || s.edit.mk.size_open
+        || (super::text_box::typing(s)
+            && (s.own_menu.is_some()
+                || (s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)))))
 }
 
-/// Rewrap after a width, size or family change. A box drawn to fit keeps its height.
+/// Rewrap after a width, size or family change. A box drawn to fit keeps its height; a single-click
+/// non-wrapping box expands or contracts its width cleanly when its font or size changes.
 fn reflow_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup) {
     let Shape::FreeText { rect, size, fit, font, .. } = &mut m.shape else { return };
     let text = m.contents.as_deref().unwrap_or_default();
-    let set = super::text_box::set_size(text, *rect, *size, *fit, font.as_ref());
-    match annots::text_box_preview_with_font(text, *rect, set, font.as_ref()) {
+    let old_unwrapped = if let Some(Markup { shape: Shape::FreeText { rect: old_rect, size: old_size, fit: old_fit, font: old_font, .. }, .. }) = &a.markup {
+        let width_unchanged = ((old_rect[2] - old_rect[0]) - (rect[2] - rect[0])).abs() < 0.01;
+        !*fit
+            && !old_fit
+            && width_unchanged
+            && annots::text_box_preview_with_font(text, *old_rect, *old_size, old_font.as_ref())
+                .ok()
+                .is_some_and(|p| p.lines.len() == text.split('\n').count())
+    } else {
+        false
+    };
+    let page_w = s.tab().and_then(|t| t.view.layout.sizes.get(page)).map_or(612.0, |z| z.w as f64);
+    let measure_rect = if old_unwrapped { [rect[0], rect[1], (page_w - 8.0).max(rect[0] + *size * 2.0), rect[3]] } else { *rect };
+    let set = super::text_box::set_size(text, measure_rect, *size, *fit, font.as_ref());
+    match annots::text_box_preview_with_font(text, measure_rect, set, font.as_ref()) {
         Ok(p) => {
             if !*fit {
+                if old_unwrapped {
+                    let max_w = (page_w - 8.0 - rect[0]).max(*size);
+                    rect[2] = rect[0] + (p.width + 1.0).ceil().max(*size).min(max_w);
+                }
                 rect[3] = rect[1] + p.height;
             }
             let op = Op::EditMarkup { page, annot: a.annot, markup: m.clone(), date: annots::stamp().1 };
@@ -1404,9 +2140,9 @@ fn font_submenu(s: &App, page: Option<usize>, current: &Option<FontSpec>) -> (Ve
             fonts.push(font);
         }
     }
-    let mut rows = Rows::new();
+    let mut rows = Rows::new().item(Item::new("font-sample-style", t::markup_sample_style()).icon(&EYEDROPPER)).group();
     for (i, font) in fonts.iter().enumerate() {
-        if i == on_page {
+        if i == on_page && on_page > 0 {
             rows = rows.group();
         }
         rows = rows.item(Item::new(format!("font-{i}"), annots::text_box_font_label(font.as_ref())).checked(same_font(font, current)));
@@ -1414,28 +2150,49 @@ fn font_submenu(s: &App, page: Option<usize>, current: &Option<FontSpec>) -> (Ve
     (rows.done(), fonts)
 }
 
-fn colour_item(now: usize, light: bool) -> crate::own_menu::Item {
+fn colour_item(now: usize, custom: Option<[f64; 3]>, light: bool) -> crate::own_menu::Item {
     use crate::own_menu::{Item, Row};
-    let swatches = COLORS.iter().enumerate().map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(i == now))).collect();
-    Item::new("colours", t::colour()).swatch(color(now, light)).submenu(swatches)
+    let custom_differs = custom.filter(|c| (0..3).any(|j| (rgb(color(now, light))[j] - c[j]).abs() > 0.03));
+    let swatches = COLORS
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(custom_differs.is_none() && i == now)))
+        .collect();
+    let lead = custom_differs.map_or_else(|| color(now, light), srgb_color);
+    Item::new("colours", t::colour()).swatch(lead).submenu(swatches)
 }
 
-fn text_rows(s: &App, page: Option<usize>, size: f64, font: &Option<FontSpec>, ink: usize) -> (crate::own_menu::Rows, Vec<Option<FontSpec>>) {
+fn text_rows(s: &App, page: Option<usize>, size: f64, font: &Option<FontSpec>, ink: usize, custom_color: Option<[f64; 3]>) -> (crate::own_menu::Rows, Vec<Option<FontSpec>>) {
     use crate::own_menu::{Item, Row, Rows};
     let (families, fonts) = font_submenu(s, page, font);
-    let presets = SIZES.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format!("{v:.0}")).checked((*v - size).abs() < 0.01))).collect();
-    let rows = Rows::new().item(Item::new("fonts", t::markup_text_font()).submenu(families)).item(Item::new("sizes", t::markup_text_size()).submenu(presets)).item(colour_item(ink, false));
+    let mut sizes: Vec<f64> = SIZES.to_vec();
+    if !sizes.iter().any(|v| (*v - size).abs() < 0.05) {
+        sizes.push(size);
+        sizes.sort_by(f64::total_cmp);
+    }
+    let presets = sizes.iter().map(|v| Row::Item(Item::new(format!("size-{v}"), format_size(*v)).checked((*v - size).abs() < 0.05))).collect();
+    let rows = Rows::new()
+        .item(Item::new("fonts", t::markup_text_font()).submenu(families))
+        .item(Item::new("sizes", t::markup_text_size()).submenu(presets))
+        .item(colour_item(ink, custom_color, false))
+        .group()
+        .item(Item::new("sample-style", t::markup_sample_style()).icon(&EYEDROPPER));
     (rows, fonts)
 }
 
-fn pick_text_option(s: &mut App, picked: &str, fonts: &[Option<FontSpec>], new_box: bool) {
+fn pick_text_option(s: &mut App, picked: &str, fonts: &[Option<FontSpec>], target: SampleTarget) {
+    if matches!(picked, "sample-style" | "font-sample-style") {
+        start_sample_style(s, target);
+        return;
+    }
+    let new_box = target == SampleTarget::NewTextBox;
     if let Some(font) = picked.strip_prefix("font-").and_then(|i| i.parse::<usize>().ok()).and_then(|i| fonts.get(i)) {
         pick_font(s, font.clone());
     } else if let Some(v) = picked.strip_prefix("size-").and_then(|v| v.parse::<f64>().ok()) {
         pick_size(s, v);
     } else if let Some(i) = picked.strip_prefix("colour-").and_then(|i| i.parse::<usize>().ok()) {
         if new_box {
-            s.edit.mk.ink = i;
+            set_ink(s, i);
         } else {
             pick_color(s, i);
         }
@@ -1454,17 +2211,30 @@ pub fn text_box_arrow(s: &App, k: &Kit) -> El {
 pub(super) fn open_text_box_options(s: &mut App) {
     use crate::own_menu::At;
     let _ = super::editor(s);
-    let active = s.edit.tb.open.as_ref().map(|o| (o.page, o.size, o.font.clone())).or_else(|| {
-        let (page, a) = picked_annot(s)?;
-        let Shape::FreeText { size, font, .. } = a.markup?.shape else { return None };
-        Some((page, size, font))
-    });
-    let new_box = active.is_none();
-    let (rows, fonts) = match active {
-        Some((page, size, font)) => text_rows(s, Some(page), size, &font, current_color(s)),
-        None => text_rows(s, s.tab().map(|t| t.view.current_page(s.viewport)), s.edit.mk.size, &s.edit.mk.font, s.edit.mk.ink),
+    let tab_id = s.tab().map(|t| t.id).unwrap_or(0);
+    let active = s
+        .edit
+        .tb
+        .open
+        .as_ref()
+        .map(|o| (o.page, o.size, o.font.clone(), Some(o.color), SampleTarget::OpenTextBox(o.tab)))
+        .or_else(|| {
+            let (page, a) = picked_annot(s)?;
+            let m = a.markup?;
+            let Shape::FreeText { size, font, .. } = m.shape else { return None };
+            Some((page, size, font, Some(m.color), SampleTarget::Picked(tab_id, page, a.annot)))
+        });
+    let (rows, fonts, target) = match active {
+        Some((page, size, font, custom, target)) => {
+            let (rows, fonts) = text_rows(s, Some(page), size, &font, current_color(s), custom);
+            (rows, fonts, target)
+        }
+        None => {
+            let (rows, fonts) = text_rows(s, s.tab().map(|t| t.view.current_page(s.viewport)), s.edit.mk.size, &s.edit.mk.font, s.edit.mk.ink, s.edit.mk.sampled_color);
+            (rows, fonts, SampleTarget::NewTextBox)
+        }
     };
-    crate::own_menu::open(s, t::markup_text_box(), rows.done(), At::Under("text-box-arrow".into()), move |s, picked, _| pick_text_option(s, picked, &fonts, new_box));
+    crate::own_menu::open(s, t::markup_text_box(), rows.done(), At::Under("text-box-arrow".into()), move |s, picked, _| pick_text_option(s, picked, &fonts, target));
 }
 
 /// The colour a strip shows: the box being typed in's or the picked annotation's (as near as the
@@ -1475,11 +2245,7 @@ fn current_color(s: &App) -> usize {
         (None, Some(m)) => (m.color, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))),
         (None, None) => return s.edit.mk.color,
     };
-    let near = |i: usize| {
-        let c = rgb(color(i, light));
-        (0..3).map(|j| (c[j] - now[j]).abs()).sum::<f64>()
-    };
-    (0..COLORS.len()).min_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(0)
+    nearest_color(now, light)
 }
 
 /// A right-click on the pages at view point (`x`, `y`): the annotation there (not a stamp,
@@ -1493,7 +2259,7 @@ pub fn context_menu(s: &mut App, x: f32, y: f32, at: crate::own_menu::At) -> boo
     let Some(r) = pick(s, page, [p.x as f64, p.y as f64]) else { return false };
     close_note(s);
     s.edit.pi.picked = None;
-    s.edit.mk.handling = None;
+    (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
     s.edit.mk.picked = Some((page, r));
     open_menu(s, at);
     true
@@ -1513,13 +2279,15 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     let light = matches!(m.shape, Shape::Highlight(_) | Shape::Note(_));
     let words = matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Note(_));
     let now = current_color(s);
-    let (mut rows, fonts) = if let Shape::FreeText { size, ref font, .. } = m.shape { text_rows(s, Some(page), size, font, now) } else { (Rows::new(), Vec::new()) };
+    let tab_id = s.tab().map(|t| t.id).unwrap_or(0);
+    let target = SampleTarget::Picked(tab_id, page, a.annot);
+    let (mut rows, fonts) = if let Shape::FreeText { size, ref font, .. } = m.shape { text_rows(s, Some(page), size, font, now, Some(m.color)) } else { (Rows::new(), Vec::new()) };
     if words {
         let label = if m.contents.is_some() || matches!(m.shape, Shape::Note(_)) { t::markup_edit_text() } else { t::add_note() };
         rows = rows.item(Item::new("words", label).icon(&super::text_edit::ICON)).group();
     }
     if !matches!(m.shape, Shape::FreeText { .. }) {
-        rows = rows.item(colour_item(now, light));
+        rows = rows.item(colour_item(now, None, light));
     }
     if filled(&m.shape) {
         let now = current_fill(s);
@@ -1551,7 +2319,7 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
                 pick_width(s, w);
             }
         }
-        _ => pick_text_option(s, picked, &fonts, false),
+        _ => pick_text_option(s, picked, &fonts, target),
     });
 }
 
@@ -1559,13 +2327,14 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
 pub fn typing_menu(s: &mut App, at: crate::own_menu::At) {
     use crate::own_menu::Item;
     let Some(o) = &s.edit.tb.open else { return };
-    let (rows, fonts) = text_rows(s, Some(o.page), o.size, &o.font, current_color(s));
+    let tab_id = o.tab;
+    let (rows, fonts) = text_rows(s, Some(o.page), o.size, &o.font, current_color(s), Some(o.color));
     let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).danger()).done();
     crate::own_menu::open(s, t::markup_text_box(), rows, at, move |s, picked, _| {
         if picked == "delete" {
             super::text_box::discard(s);
         } else {
-            pick_text_option(s, picked, &fonts, false);
+            pick_text_option(s, picked, &fonts, SampleTarget::OpenTextBox(tab_id));
         }
     });
 }
@@ -1603,15 +2372,40 @@ pub fn menu_from_keys(s: &mut App) {
     }
 }
 
-/// Drawing's pill at the foot of the pages, or redaction's while its tool is on or anything is
-/// marked.
+/// Drawing's, style eyedropper's or redaction's pill at the foot of the pages.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let mk = &s.edit.mk;
     let tool_b = |t_: Tool, glyph: &'static Icon, label: &'static str| {
         strip_button(k, Some(glyph), label, false).pressed(mk.tool == t_).on_press(move |s: &mut App| set_tool(s, t_)).build(k).key(format!("pill-{label}")).preserve_focus_on_press(true)
     };
     let done = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(k).key("pill-done").preserve_focus_on_press(true);
-    let items = if mk.tool.draws() {
+    let items = if mk.tool == Tool::SampleStyle {
+        let info = match mk.sample_hover.as_ref().filter(|(tab_id, _, _)| s.tab().is_some_and(|t| t.id == *tab_id)) {
+            Some((_, _, span)) => {
+                let lead = match span.style.color {
+                    Some(c) => swatch(srgb_color(c), 14.0, k),
+                    None => rune::icon(&EYEDROPPER, 16.0).color(k.c.icon_base),
+                };
+                row()
+                    .key("pill-sample-info")
+                    .px(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(lead)
+                    .child(text(style_summary(&span.style)).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_base))
+            }
+            None => row()
+                .key("pill-sample-info")
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .child(rune::icon(&EYEDROPPER, 16.0).color(k.c.icon_base))
+                .child(text(t::markup_sample_prompt()).font(k.ty.ui).color(k.c.text_muted)),
+        };
+        let ck = crate::chrome::capsule_kit(k.dark);
+        let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(cancel_sample).build(ck).key("pill-done").preserve_focus_on_press(true);
+        vec![info, el().w(4.0), finish]
+    } else if mk.tool.draws() {
         let mut items = vec![
             tool_b(Tool::Ink, &INK, t::pen()),
             tool_b(Tool::Rect, &RECT, t::markup_rectangle()),
@@ -1675,7 +2469,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             let e = el().key(format!("color-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).focusable(true).press_on_return().focus_selected(i == at);
             if i == at { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(swatch(color(i, !ink), 18.0, k)).on_press(move |s: &mut App| {
                 if ink {
-                    (s.edit.mk.ink, s.edit.mk.ink_open) = (i, false);
+                    set_ink(s, i);
+                    s.edit.mk.ink_open = false;
                 } else {
                     pick_color(s, i);
                 }
@@ -1835,7 +2630,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         e = e.child(canvas(preview(&l.markup, &l.markup.shape, z, l.theme)).key("markup-linger").absolute(0.0, 0.0).size(w, h));
     }
     // A handle being dragged: the drawing as it would be, over the page drawn without it.
-    if let Some((_, shape)) = &mk.handling
+    if let Some(Handling { handle: held, shape, going: true, .. }) = &mk.handling
         && let Some((p, a)) = picked_annot(s)
         && p == i
         && let Some(m) = a.markup.as_ref()
@@ -1844,12 +2639,23 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             e = super::text_box::draw_under(e, "markup-handled-under", &u);
         }
         e = e.child(canvas(preview(m, shape, z, tab.view.page_theme)).key("markup-handled").absolute(0.0, 0.0).size(w, h));
+        // Its outline goes with it as it's stretched.
+        if let Handle::Size(_) = held {
+            let [x0, y0, x1, y1] = annots::bounds(&Markup { shape: shape.clone(), ..m.clone() }).map(|v| v as f32 * z);
+            e = e.child(el().key("markup-sizing").absolute(x0 - 2.0, y0 - 2.0).size(x1 - x0 + 4.0, y1 - y0 + 4.0).radius(2.0).border(1.5, ink));
+        }
     } else if let Some((p, a)) = picked_annot(s)
         && p == i
         && !super::sign::frames(&a.subtype)
         && !super::text_box::typing(s)
     {
         let off = mk.moving.map_or([0.0, 0.0], |(_, o)| o);
+        let hs = handles(s, i);
+        // What a drag or handle stretch will need, begun now.
+        if let Some(m) = a.markup.as_ref() {
+            let rect = if let Shape::FreeText { rect, .. } = m.shape { Some(rect) } else { (previewable(m) || !hs.is_empty()).then_some(a.rect) };
+            rect.and_then(|r| super::text_box::under(s, i, a.annot, r, z));
+        }
         // A drawing being dragged goes with its frame, over the page drawn without it.
         if off != [0.0, 0.0]
             && let Some(m) = a.markup.as_ref().filter(|m| previewable(m))
@@ -1877,19 +2683,24 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 e = super::text_box::draw(e, "text-box-moved", &d, under.as_deref());
             }
         }
+        // A text mark, with nothing armed: its start's and end's handles, and its lines as they'd
+        // be while one is dragged.
+        let stretching = mk.stretch.as_ref().filter(|st| st.annot == (p, a.annot) && !st.lines.is_empty()).map(|st| &st.lines);
+        let lines = a.markup.as_ref().and_then(mark_lines).filter(|_| can_stretch(s)).map(|rs| stretching.unwrap_or(rs));
+        if let Some(ls) = lines {
+            r = ls.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, l| [b[0].min(l[0]), b[1].min(l[1]), b[2].max(l[2]), b[3].max(l[3])]);
+        }
         let (x0, y0) = (r[0] as f32 * z - 2.0, r[1] as f32 * z - 2.0);
         let (rw, rh) = ((r[2] - r[0]) as f32 * z + 4.0, (r[3] - r[1]) as f32 * z + 4.0);
         // A note is its marker, of one size at any zoom, ringed there (`notes::layer`), its
         // bubble beside it; so is a comment on words, its words outlined here, each line.
         let mut marker = a.subtype == "Text";
         if !marker
-            && let Some(m) = a.markup.as_ref().filter(|m| m.contents.is_some() && matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_)))
+            && let Some(rs) = a.markup.as_ref().filter(|m| m.contents.is_some()).and_then(mark_lines)
             && super::notes::picked_marker(s, z).is_some()
         {
-            if let Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) = &m.shape {
-                for l in rs {
-                    e = e.child(el().absolute(l[0] as f32 * z - 2.0, l[1] as f32 * z - 1.0).size((l[2] - l[0]) as f32 * z + 4.0, (l[3] - l[1]) as f32 * z + 2.0).radius(2.0).border(1.5, ink));
-                }
+            for l in lines.unwrap_or(rs) {
+                e = e.child(el().absolute(l[0] as f32 * z - 2.0, l[1] as f32 * z - 1.0).size((l[2] - l[0]) as f32 * z + 4.0, (l[3] - l[1]) as f32 * z + 2.0).radius(2.0).border(1.5, ink));
             }
             marker = true;
         }
@@ -1898,10 +2709,10 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         if !marker {
             e = e.child(el().key("markup-note-trigger").absolute(x0, y0).size(rw, rh).radius(2.0).border(1.5, ink));
         }
-        // A drawing's handles (`handles`): a line's ends; the turn handle on a stalk over the outline.
+        // A drawing's handles (`handles`): a line's ends; the turn handle on a stalk over the outline,
+        // and the outline's corners and sides.
         // One vector drawing at the points themselves: boxes snapped the 1.5-point stalk to a
         // pixel, a point or two beside its dot's middle.
-        let hs = handles(s, i);
         if off == [0.0, 0.0] && !hs.is_empty() {
             let below = turn_below(a.rect, z);
             let ring = |x: f32, y: f32, r: f32| (0..=32).map(|n| (n as f32 * std::f32::consts::TAU / 32.0).sin_cos()).map(|(sn, cs)| [x + r * cs, y + r * sn]).collect::<Vec<_>>();
@@ -1917,6 +2728,15 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             });
             e = e.child(canvas(d).key("markup-handles").absolute(0.0, 0.0).size(w, h));
         }
+        if let Some(ls) = lines {
+            if stretching.is_some() {
+                for l in ls {
+                    e = e.child(el().absolute(l[0] as f32 * z, l[1] as f32 * z).size((l[2] - l[0]) as f32 * z, (l[3] - l[1]) as f32 * z).fill(Color { a: 0.25, ..ink }));
+                }
+            }
+            let (first, last) = (ls[0], ls[ls.len() - 1]);
+            e = mark_handles(e, first, last, mark_sides(s, i, first, last), z, paper, ink);
+        }
         if let Some((.., fit, _)) = text_box {
             let foot = fit.then_some(("foot", x0 + rw / 2.0, y0 + rh));
             for (side, x, y) in [("left", x0, y0 + rh / 2.0), ("right", x0 + rw, y0 + rh / 2.0)].into_iter().chain(foot) {
@@ -1924,10 +2744,26 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             }
         }
     }
+    // The text area under the pointer while the style eyedropper is active.
+    if mk.tool == Tool::SampleStyle
+        && let Some((tab_id, page, span)) = &mk.sample_hover
+        && *tab_id == tab.id
+        && *page == i
+    {
+        let [x0, y0, x1, y1] = span.rect.map(|v| v as f32 * z);
+        e = e.child(
+            el().key("sample-style-hover")
+                .absolute(x0 - 2.0, y0 - 1.0)
+                .size((x1 - x0).max(4.0) + 4.0, (y1 - y0).max(4.0) + 2.0)
+                .radius(2.0)
+                .fill(Color { a: 0.14, ..ink })
+                .border(1.5, ink),
+        );
+    }
     // What an agent is working on, over everything on the page but the strips.
     e = crate::agents::view::pointers(s, i, z, paper, e);
     e = crate::reading::view::page_mark(s, i, z, k, e);
-    e
+    e.children(super::placement::overlay(s, i))
 }
 
 /// An arrow from `a` to `b` (view space): its line and its open head, `head` long (as the file's,
@@ -2001,6 +2837,21 @@ fn linger(s: &mut App, page: usize, m: Markup, under: Option<std::rc::Rc<super::
     });
 }
 
+/// A text mark's handles: a bar down its first line's start edge with a knob on top, and down its
+/// last line's end edge with a knob below, each dragged to move that end.
+fn mark_handles(mut e: El, first: [f64; 4], last: [f64; 4], (start_right, end_right): (bool, bool), z: f32, paper: &Kit, ink: Color) -> El {
+    const KNOB: f32 = 10.0;
+    let sx = if start_right { first[2] } else { first[0] };
+    let ex = if end_right { last[2] } else { last[0] };
+    for (key, r, x, top) in [("mark-start", first, sx, true), ("mark-end", last, ex, false)] {
+        let (x, y0, y1) = (x as f32 * z, r[1] as f32 * z, r[3] as f32 * z);
+        let ky = if top { y0 - KNOB + 1.0 } else { y1 - 1.0 };
+        e = e.child(el().key(format!("{key}-bar")).absolute(x - 1.0, y0).size(2.0, (y1 - y0).max(0.0)).fill(ink));
+        e = e.child(el().key(key).absolute(x - KNOB / 2.0, ky).size(KNOB, KNOB).radius(KNOB / 2.0).fill(paper.c.bg_base).border(1.5, ink));
+    }
+    e
+}
+
 /// Scrolls the selection's last line into view, as a form field's is, and gives the window point
 /// under its start: where the selection's menu opens from the keyboard (`chrome::selection_menu`).
 pub fn reveal_selection(s: &mut App) -> Option<(f32, f32)> {
@@ -2035,12 +2886,1145 @@ pub fn pressed(s: &App, id: &str) -> bool {
         "underline" => t == Tool::Underline,
         "strike-through" => t == Tool::StrikeOut,
         "note" => t == Tool::Note,
-        "text-box" => t == Tool::TextBox,
+        "text-box" => t == Tool::TextBox || (t == Tool::SampleStyle && s.edit.mk.sample_target == SampleTarget::NewTextBox),
         "draw" => t.draws(),
         "redact" => t == Tool::Redact,
         "edit-text" => t == Tool::Text,
         "sign" => super::sign::placing(s),
         "stamps" => super::stamping::placing(s),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "fs")]
+mod tests {
+    use super::*;
+    use rune::{Key, KeyEvent, Mods, Runtime};
+
+    fn page_pdf(rotate: i32) -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Rotate {rotate} /Contents 4 0 R >>"),
+            "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        ];
+        let mut out = String::from("%PDF-1.7\n");
+        let mut at = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            at.push(out.len());
+            out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+        }
+        let x = out.len();
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
+        at.iter().for_each(|o| out += &format!("{o:010} 00000 n \n"));
+        out += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1);
+        out.into_bytes()
+    }
+
+    struct Bench {
+        rt: Runtime<App>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Bench {
+        fn new(name: &str, rotate: i32) -> Self {
+            crate::init_headless_process();
+            let dir = std::env::temp_dir().join(format!("reader-markup-resize-{name}-{rotate}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("page.pdf");
+            std::fs::write(&path, page_pdf(rotate)).unwrap();
+            let mut rt = crate::build_headless_app((1180.0, 1000.0)).headless_runtime((1180.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.update(|s, _| {
+                s.bench = true;
+                s.tabs.clear();
+                s.open_path(path);
+                set_tool(s, Tool::Select);
+            });
+            let mut b = Self { rt, dir };
+            b.settle();
+            b
+        }
+
+        fn settle(&mut self) {
+            self.rt.invalidate();
+            (0..3).for_each(|_| { self.rt.frame(1.0 / 60.0); });
+        }
+
+        fn window(&self, page: usize, pt: [f64; 2]) -> (f32, f32) {
+            let s = &self.rt.state;
+            let v = &s.tab().unwrap().view;
+            let p = v.layout.to_view(page, Point::new(pt[0] as f32, pt[1] as f32));
+            (s.canvas_at[0] + p.x - v.scroll[0], s.canvas_at[1] + p.y - v.scroll[1])
+        }
+
+        fn hold(&mut self, page: usize, from: [f64; 2], to: [f64; 2]) {
+            let ((x0, y0), (x1, y1)) = (self.window(page, from), self.window(page, to));
+            self.rt.pointer_down(x0, y0);
+            self.rt.frame(1.0 / 60.0);
+            self.rt.pointer_move((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            self.rt.pointer_move(x1, y1);
+            self.rt.frame(1.0 / 60.0);
+        }
+
+        fn drag(&mut self, page: usize, from: [f64; 2], to: [f64; 2]) {
+            self.hold(page, from, to);
+            let (x, y) = self.window(page, to);
+            self.rt.pointer_up(x, y);
+            self.settle();
+        }
+
+        fn add_and_pick(&mut self, markup: Markup) -> Ref {
+            let (id, date) = annots::stamp();
+            self.rt.update(|s, _| {
+                let _ = crate::edit::apply(s, Op::AddMarkup { page: 0, markup, id, date });
+                let r = {
+                    let ed = s.tab().unwrap().edit.editor.as_ref().unwrap();
+                    annots::list(&ed.doc, 0).unwrap().pop().unwrap().annot
+                };
+                s.edit.mk.picked = Some((0, r));
+            });
+            self.settle();
+            self.rt.state.edit.mk.picked.unwrap().1
+        }
+
+        fn extent(&self, r: Ref) -> [f64; 4] {
+            let ed = self.rt.state.tab().unwrap().edit.editor.as_ref().unwrap();
+            annots::list(&ed.doc, 0).unwrap().into_iter().find(|a| a.annot == r).unwrap().markup.unwrap().shape.extent().unwrap()
+        }
+
+        fn undos(&self) -> usize {
+            self.rt.state.tab().unwrap().edit.editor.as_ref().unwrap().doc.history().len()
+        }
+    }
+
+    fn near(a: [f64; 4], b: [f64; 4], tol: f64) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tol)
+    }
+
+    fn fake_annot(shape: Shape, width: f64) -> annots::PageAnnot {
+        let m = Markup { shape, width, ..Markup::default() };
+        annots::PageAnnot { annot: Ref { src: 0, num: 1, gn: 0 }, subtype: "Square".into(), rect: annots::bounds(&m), markup: Some(m) }
+    }
+
+    #[test]
+    fn close_duplicated_tab_clears_picked_and_eyedropper() {
+        let mut b = Bench::new("close-dup-picked", 0);
+        // Save a highlight into the file on disk so both tabs share the same annotation object
+        // and closing the duplicate does not pause on an unsaved-changes prompt.
+        let rect = [100.0, 200.0, 260.0, 224.0];
+        let _ = b.add_and_pick(Markup { shape: Shape::Highlight(vec![rect]), ..Markup::default() });
+        let saved = b.rt.state.tab().unwrap().edit.editor.as_ref().unwrap().doc.to_bytes(&reader_ops::edit::SaveOptions::default()).unwrap();
+        let path = b.dir.join("highlighted.pdf");
+        std::fs::write(&path, saved).unwrap();
+
+        b.rt.update(|s, _| {
+            s.tabs.clear();
+            s.active = 0;
+            s.edit.mk.picked = None;
+            s.open_path(path.clone());
+            set_tool(s, Tool::Select);
+        });
+        let wait_doc = |b: &mut Bench, idx: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while b.rt.state.tabs.get(idx).is_some_and(|t| t.doc.is_none()) {
+                assert!(std::time::Instant::now() < deadline, "timed out opening tab {idx}");
+                b.rt.frame(1.0 / 60.0);
+                std::thread::yield_now();
+            }
+            b.settle();
+        };
+        wait_doc(&mut b, 0);
+        let orig_id = b.rt.state.tabs[0].id;
+
+        // Duplicate the tab, click the highlight in the copy, then close the copy.
+        b.rt.update(|s, _| s.duplicate_tab(orig_id));
+        wait_doc(&mut b, 1);
+        assert_eq!(b.rt.state.active, 1);
+        let (cx, cy) = b.window(0, [180.0, 212.0]);
+        b.rt.pointer_down(cx, cy);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(cx, cy);
+        b.settle();
+        let picked = b.rt.state.edit.mk.picked.expect("highlight picked in duplicate tab");
+
+        b.rt.update(|s, _| s.close_tab(1));
+        b.settle();
+        assert_eq!(b.rt.state.tabs.len(), 1);
+        assert!(b.rt.state.edit.mk.picked.is_none(), "closing active tab must clear mk.picked");
+        assert!(!sampling(&b.rt.state), "eyedropper must not remain armed");
+
+        // Also disarm an open-text-box style eyedropper when closing the copy.
+        b.rt.update(|s, _| s.duplicate_tab(orig_id));
+        wait_doc(&mut b, 1);
+        let copy_id = b.rt.state.tabs[1].id;
+        b.rt.update(|s, _| {
+            s.edit.mk.picked = Some(picked);
+            start_sample_style(s, SampleTarget::OpenTextBox(copy_id));
+        });
+        assert!(sampling(&b.rt.state));
+        b.rt.update(|s, _| s.close_tab(1));
+        b.settle();
+        assert_eq!(b.rt.state.tabs.len(), 1);
+        assert!(b.rt.state.edit.mk.picked.is_none());
+        assert!(!sampling(&b.rt.state), "open-text-box eyedropper must disarm on tab close");
+    }
+
+    #[test]
+    fn dragging_includes_active_handle_resize() {
+        let mut b = Bench::new("dragging-handle", 0);
+        let _ = b.add_and_pick(Markup { shape: Shape::Square([100.0, 100.0, 200.0, 200.0]), width: 2.0, ..Markup::default() });
+        assert!(!dragging(&b.rt.state));
+        b.hold(0, [200.0, 200.0], [230.0, 230.0]);
+        assert!(b.rt.state.edit.mk.handling.is_some(), "corner drag should start handling");
+        assert!(dragging(&b.rt.state), "dragging() must report an active handle resize");
+        let (x, y) = b.window(0, [230.0, 230.0]);
+        b.rt.pointer_up(x, y);
+        b.settle();
+        assert!(!dragging(&b.rt.state));
+    }
+
+    #[test]
+    fn handle_resize_math_covers_all_eight_shift_min_side_and_nan() {
+        let base = [100.0, 100.0, 200.0, 150.0];
+        let a = fake_annot(Shape::Square(base), 4.0);
+        let shape = a.markup.as_ref().unwrap().shape.clone();
+        let press = [10.0, 20.0];
+        let moved = |dx: f64, dy: f64| [press[0] + dx, press[1] + dy];
+
+        // All 8 handles move only their own side(s) by pointer travel, keeping the opposite anchored.
+        let cases = [
+            ([-1, -1], moved(-20.0, -10.0), [80.0, 90.0, 200.0, 150.0]),
+            ([0, -1], moved(50.0, -15.0), [100.0, 85.0, 200.0, 150.0]),
+            ([1, -1], moved(30.0, -10.0), [100.0, 90.0, 230.0, 150.0]),
+            ([1, 0], moved(25.0, 999.0), [100.0, 100.0, 225.0, 150.0]),
+            ([1, 1], moved(40.0, 20.0), [100.0, 100.0, 240.0, 170.0]),
+            ([0, 1], moved(-50.0, 30.0), [100.0, 100.0, 200.0, 180.0]),
+            ([-1, 1], moved(-10.0, 15.0), [90.0, 100.0, 200.0, 165.0]),
+            ([-1, 0], moved(-20.0, -50.0), [80.0, 100.0, 200.0, 150.0]),
+        ];
+        for (d, pt, want) in cases {
+            let got = handled(&a, &shape, Handle::Size(d), press, pt, false, false).unwrap().extent().unwrap();
+            assert!(near(got, want, 1e-6), "d={d:?}: got {got:?}, want {want:?}");
+        }
+
+        // Dragging past the opposite side clamps to MIN_SIDE without inverting.
+        let clamped = handled(&a, &shape, Handle::Size([1, 1]), press, moved(-500.0, -500.0), false, false).unwrap().extent().unwrap();
+        assert!(near(clamped, [100.0, 100.0, 100.0 + MIN_SIDE, 100.0 + MIN_SIDE], 1e-6), "{clamped:?}");
+        let clamped_tl = handled(&a, &shape, Handle::Size([-1, -1]), press, moved(900.0, 900.0), false, false).unwrap().extent().unwrap();
+        assert!(near(clamped_tl, [200.0 - MIN_SIDE, 150.0 - MIN_SIDE, 200.0, 150.0], 1e-6), "{clamped_tl:?}");
+
+        // Shift on a corner keeps the 2:1 aspect ratio, both growing and clamped at MIN_SIDE.
+        let grown = handled(&a, &shape, Handle::Size([1, 1]), press, moved(100.0, 10.0), true, false).unwrap().extent().unwrap();
+        assert!(near(grown, [100.0, 100.0, 300.0, 200.0], 1e-6), "{grown:?}");
+        let shrunk = handled(&a, &shape, Handle::Size([1, 1]), press, moved(-200.0, -200.0), true, false).unwrap().extent().unwrap();
+        assert!(near(shrunk, [100.0, 100.0, 100.0 + MIN_SIDE * 2.0, 100.0 + MIN_SIDE], 1e-6), "{shrunk:?}");
+
+        // A side already shorter than MIN_SIDE does not jump larger (or double the other axis under Shift).
+        let thin = fake_annot(Shape::Square([100.0, 100.0, 102.0, 200.0]), 1.0);
+        let thin_shape = thin.markup.as_ref().unwrap().shape.clone();
+        let kept = handled(&thin, &thin_shape, Handle::Size([1, 1]), press, moved(-2.0, -50.0), true, false).unwrap().extent().unwrap();
+        assert!(near(kept, [100.0, 100.0, 102.0, 200.0], 1e-6), "{kept:?}");
+
+        // Non-finite pointer is ignored cleanly.
+        assert!(handled(&a, &shape, Handle::Size([1, 1]), press, [f64::NAN, 120.0], false, false).is_none());
+        assert!(handled(&a, &shape, Handle::Size([1, 0]), press, [f64::INFINITY, 120.0], false, false).is_none());
+        assert!(handled(&a, &shape, Handle::Size([1, 0]), [f64::NAN, 0.0], press, false, false).is_none());
+    }
+
+    #[test]
+    fn drawing_handles_visibility_and_drag_cancel_undo_redo_on_upright_and_rotated_pages() {
+        for rotate in [0, 90] {
+            let mut b = Bench::new("drag", rotate);
+            let rect = [120.0, 120.0, 240.0, 200.0];
+            let r = b.add_and_pick(Markup { shape: Shape::Square(rect), color: [0.0, 0.2, 0.8], width: 2.0, ..Markup::default() });
+            let hs = handles(&b.rt.state, 0);
+            assert_eq!(hs.iter().filter(|(h, _)| matches!(h, Handle::Size(_))).count(), 8, "rot={rotate}");
+            assert!(hs.iter().any(|(h, _)| *h == Handle::Turn), "rot={rotate}");
+            let base_undos = b.undos();
+
+            // A 1 px jitter on a handle (even grabbed off-centre) records no edit and does not jump.
+            let z = b.rt.state.tab().unwrap().view.layout.zoom as f64;
+            let br = hs.iter().find(|(h, _)| *h == Handle::Size([1, 1])).unwrap().1;
+            let off = [br[0] - 4.0 / z, br[1] - 4.0 / z];
+            b.drag(0, off, [off[0] - 1.0 / z, off[1] - 1.0 / z]);
+            assert_eq!(b.undos(), base_undos, "rot={rotate}: jitter must not commit");
+            assert!(near(b.extent(r), rect, 0.05), "rot={rotate}: {:?}", b.extent(r));
+
+            // Esc during a corner drag cancels it without mutating the drawing or adding an undo step.
+            b.hold(0, br, [br[0] + 40.0, br[1] + 40.0]);
+            assert!(b.rt.find("markup-sizing").is_some(), "rot={rotate}: live sizing outline");
+            b.rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            b.settle();
+            let (ux, uy) = b.window(0, [br[0] + 40.0, br[1] + 40.0]);
+            b.rt.pointer_up(ux, uy);
+            b.settle();
+            assert_eq!(b.undos(), base_undos, "rot={rotate}: Esc must not commit");
+            assert!(near(b.extent(r), rect, 0.05), "rot={rotate}: {:?}", b.extent(r));
+
+            // Re-pick and drag the bottom-right corner, then the left edge.
+            b.rt.update(|s, _| s.edit.mk.picked = Some((0, r)));
+            b.settle();
+            let br = handles(&b.rt.state, 0).into_iter().find(|(h, _)| *h == Handle::Size([1, 1])).unwrap().1;
+            b.drag(0, br, [br[0] + 40.0, br[1] + 30.0]);
+            assert_eq!(b.undos(), base_undos + 1, "rot={rotate}");
+            let after_corner = b.extent(r);
+            assert!(near(after_corner, [120.0, 120.0, 280.0, 230.0], 0.5), "rot={rotate}: {after_corner:?}");
+
+            let left = handles(&b.rt.state, 0).into_iter().find(|(h, _)| *h == Handle::Size([-1, 0])).unwrap().1;
+            b.drag(0, left, [left[0] - 20.0, left[1]]);
+            assert_eq!(b.undos(), base_undos + 2, "rot={rotate}");
+            let after_edge = b.extent(r);
+            assert!(near(after_edge, [100.0, 120.0, 280.0, 230.0], 0.5), "rot={rotate}: {after_edge:?}");
+
+            // Single-step undo/redo.
+            b.rt.update(|s, _| crate::edit::undo(s));
+            b.settle();
+            assert!(near(b.extent(r), after_corner, 0.05), "rot={rotate}");
+            b.rt.update(|s, _| crate::edit::undo(s));
+            b.settle();
+            assert!(near(b.extent(r), rect, 0.05), "rot={rotate}");
+            b.rt.update(|s, _| crate::edit::redo(s));
+            b.settle();
+            assert!(near(b.extent(r), after_corner, 0.05), "rot={rotate}");
+        }
+
+        // Flat horizontal ink stroke gets only left/right size handles; small box (16..36 px) gets
+        // only corners; tiny box (< 16 px) gets no size handles so it stays draggable; a count
+        // measurement badge gets no handles.
+        let mut b = Bench::new("kinds", 0);
+        let z = b.rt.state.tab().unwrap().view.layout.zoom as f64;
+        b.add_and_pick(Markup { shape: Shape::Ink(vec![vec![[100.0, 300.0], [220.0, 300.0]]]), width: 2.0, ..Markup::default() });
+        let flat: Vec<_> = handles(&b.rt.state, 0).into_iter().filter_map(|(h, _)| if let Handle::Size(d) = h { Some(d) } else { None }).collect();
+        assert_eq!(flat, vec![[1, 0], [-1, 0]]);
+
+        let side = 22.0 / z;
+        b.add_and_pick(Markup { shape: Shape::Circle([100.0, 340.0, 100.0 + side, 340.0 + side]), width: 1.0, ..Markup::default() });
+        let small: Vec<_> = handles(&b.rt.state, 0).into_iter().filter_map(|(h, _)| if let Handle::Size(d) = h { Some(d) } else { None }).collect();
+        assert_eq!(small.len(), 4);
+        assert!(small.iter().all(|d| d[0] != 0 && d[1] != 0));
+
+        let tiny_side = 6.0 / z;
+        b.add_and_pick(Markup { shape: Shape::Square([150.0, 340.0, 150.0 + tiny_side, 340.0 + tiny_side]), width: 1.0, ..Markup::default() });
+        let tiny = handles(&b.rt.state, 0);
+        assert!(tiny.iter().all(|(h, _)| !matches!(h, Handle::Size(_))), "tiny={tiny:?}");
+        assert!(tiny.iter().any(|(h, _)| *h == Handle::Turn));
+
+        let count_md = reader_core::measure::MeasureData { kind: reader_core::measure::MeasureKind::Count, scale: None, unit: reader_core::measure::Unit::Pt, depth: None, label: None, count_index: Some(1) };
+        b.add_and_pick(Markup { shape: Shape::Circle([200.0, 340.0, 220.0, 360.0]), width: 1.0, measure: Some(count_md), ..Markup::default() });
+        assert!(handles(&b.rt.state, 0).is_empty());
+
+        // Resizing an Area measurement refreshes auto-generated /Contents, while keeping a custom comment.
+        let area_md = reader_core::measure::MeasureData { kind: reader_core::measure::MeasureKind::Area, scale: None, unit: reader_core::measure::Unit::Pt, depth: None, label: None, count_index: None };
+        let poly = Shape::Polygon(vec![[380.0, 120.0], [440.0, 120.0], [440.0, 180.0], [380.0, 180.0]]);
+        let old_text = reader_ops::edit::measure::label_lines(&poly, &area_md, None, true).join("\n");
+        let area_ref = b.add_and_pick(Markup { shape: poly.clone(), width: 2.0, contents: Some(old_text.clone()), measure: Some(area_md.clone()), ..Markup::default() });
+        let br = handles(&b.rt.state, 0).into_iter().find(|(h, _)| *h == Handle::Size([1, 1])).unwrap().1;
+        b.drag(0, br, [br[0] + 60.0, br[1] + 60.0]);
+        let after_area = {
+            let ed = b.rt.state.tab().unwrap().edit.editor.as_ref().unwrap();
+            annots::list(&ed.doc, 0).unwrap().into_iter().find(|a| a.annot == area_ref).unwrap().markup.unwrap()
+        };
+        let want_text = reader_ops::edit::measure::label_lines(&after_area.shape, &area_md, None, true).join("\n");
+        assert_ne!(want_text, old_text);
+        assert_eq!(after_area.contents.as_deref(), Some(want_text.as_str()));
+
+        let custom_ref = b.add_and_pick(Markup { shape: Shape::Polygon(vec![[380.0, 280.0], [440.0, 280.0], [440.0, 340.0], [380.0, 340.0]]), width: 2.0, contents: Some("Keep this note".into()), measure: Some(area_md), ..Markup::default() });
+        let br = handles(&b.rt.state, 0).into_iter().find(|(h, _)| *h == Handle::Size([1, 1])).unwrap().1;
+        b.drag(0, br, [br[0] + 30.0, br[1] + 30.0]);
+        let after_custom = {
+            let ed = b.rt.state.tab().unwrap().edit.editor.as_ref().unwrap();
+            annots::list(&ed.doc, 0).unwrap().into_iter().find(|a| a.annot == custom_ref).unwrap().markup.unwrap()
+        };
+        assert_eq!(after_custom.contents.as_deref(), Some("Keep this note"));
+
+        // An added image beneath a picked drawing must not steal a press on its resize handle.
+        let png: Vec<u8> = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+            0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+            0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        b.rt.update(|s, _| {
+            let image = reader_ops::edit::picture::ImageData { name: "bg.png".into(), bytes: std::sync::Arc::new(png) };
+            assert!(crate::edit::apply(s, Op::AddImage { page: 0, rect: [50.0, 80.0, 340.0, 260.0], image, id: "bg-1".into(), opts: Default::default() }).is_some());
+        });
+        let over = b.add_and_pick(Markup { shape: Shape::Square([100.0, 120.0, 200.0, 200.0]), width: 2.0, ..Markup::default() });
+        let right = handles(&b.rt.state, 0).into_iter().find(|(h, _)| *h == Handle::Size([1, 0])).unwrap().1;
+        b.drag(0, right, [right[0] + 40.0, right[1]]);
+        assert!(near(b.extent(over), [100.0, 120.0, 240.0, 200.0], 0.5), "got {:?}, win={:?}, pi={:?}", b.extent(over), b.window(0, right), b.rt.state.edit.pi.picked);
+        assert!(b.rt.state.edit.pi.picked.is_none(), "image beneath must not be picked");
+    }
+}
+
+#[cfg(test)]
+mod recolor_tests {
+    use super::*;
+    use reader_core::{Granularity, Selection};
+
+    fn text_pdf() -> Vec<u8> {
+        let content = b"BT /F1 14 Tf 40 700 Td (Hello world) Tj ET\n";
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        push(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+        push(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n");
+        push(b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n");
+        let stream = format!("5 0 obj << /Length {} >>\nstream\n{}endstream\nendobj\n", content.len(), std::str::from_utf8(content).unwrap());
+        push(stream.as_bytes());
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        pdf
+    }
+
+    fn test_app() -> App {
+        let doc = reader_core::Document::from_bytes(text_pdf(), None).expect("open text pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init();
+        app.viewport = [1200.0, 760.0];
+        app.canvas = [1200.0, 800.0];
+        app.scale = 1.0;
+        let mut tab = Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+        tab.view.placed = true;
+        tab.view.viewport = app.viewport;
+        tab.view.vis = crate::tiles::vis_key(&tab.view, app.viewport, app.scale);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn toolbar_view(s: &App, _: &mut rune::Cx<App>) -> El {
+        let k = crate::chrome::kit(false);
+        let mut layer = Vec::new();
+        let base = rune::col().w_full().h_full().child(crate::chrome::toolbar(s, k).w(s.canvas[0]));
+        crate::tools::layers(s, k, &mut layer);
+        rune_kit::root(base, layer)
+    }
+
+    fn press(rt: &mut rune::Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing element {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Opens the toolbar's Highlight dropdown and clicks colour swatch `idx`.
+    /// Entries: 0 Style label, 1..=3 styles, 4 separator, 5 Colour label, 6..12 colours.
+    fn pick_toolbar_color(rt: &mut rune::Runtime<App>, idx: usize) {
+        press(rt, "highlight-arrow");
+        assert_eq!(rt.state.custom.menu, Some("highlight"));
+        press(rt, &format!("highlight-options-item{}", 6 + idx));
+        assert_eq!(rt.state.custom.menu, None);
+    }
+
+    fn page_annots(s: &App) -> Vec<annots::PageAnnot> {
+        let ed = s.tab().unwrap().edit.editor.as_ref().expect("editor open");
+        annots::list(&ed.doc, 0).expect("list annots")
+    }
+
+    fn annot_color(s: &App, r: Ref) -> [f64; 3] {
+        page_annots(s).into_iter().find(|a| a.annot == r).and_then(|a| a.markup).expect("markup annot").color
+    }
+
+    fn history_len(s: &App) -> usize {
+        s.tab().unwrap().edit.editor.as_ref().unwrap().doc.history().len()
+    }
+
+    fn select_chars(s: &mut App, start: usize, end: usize) {
+        let tp = s.tab().unwrap().doc.as_ref().unwrap().text_page(0).expect("text page");
+        let mut sel = Selection::start(&tp, start, Granularity::Char);
+        sel.extend(&tp, end);
+        s.tab_mut().unwrap().view.selection = Some(sel);
+    }
+
+    #[test]
+    fn toolbar_highlight_dropdown_recolors_picked_highlight_and_undoes() {
+        let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        let rect = [40.0, 80.0, 140.0, 100.0];
+        let mut hl = None;
+        rt.update(|s, _| {
+            hl = add(s, 0, mark(Shape::Highlight(vec![rect]), 0));
+            crate::edit::settle_clean(s, 0);
+            s.edit.mk.color = 2;
+        });
+        let hl = hl.expect("added highlight");
+        let yellow = rgb(color(0, true));
+        let green = rgb(color(1, true));
+        let before_len = history_len(&rt.state);
+        let before_doc = rt.state.tab().unwrap().doc.as_ref().unwrap().id();
+
+        // Clicking the highlight picks it and shows its own colour in the dropdown.
+        rt.update(|s, _| assert!(click(s, 0, [90.0, 90.0])));
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+        assert_eq!(mark_color(&rt.state), 0);
+
+        // Picking the highlight's existing colour is a no-op (no undo step, stays clean).
+        pick_toolbar_color(&mut rt, 0);
+        assert_eq!(history_len(&rt.state), before_len);
+        assert!(!rt.state.tab().unwrap().edit.dirty());
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+
+        // Picking a new colour updates the highlight in place, keeps it picked, and leaves Select active.
+        pick_toolbar_color(&mut rt, 1);
+        assert_eq!(page_annots(&rt.state).len(), 1);
+        assert!(same_color(annot_color(&rt.state, hl), green));
+        assert_eq!(history_len(&rt.state), before_len + 1);
+        assert!(rt.state.tab().unwrap().edit.dirty());
+        assert_ne!(rt.state.tab().unwrap().doc.as_ref().unwrap().id(), before_doc);
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+        assert_eq!(rt.state.edit.mk.tool, Tool::Select);
+        assert_eq!(rt.state.edit.mk.color, 1);
+
+        // Undo restores the original colour and clean state; redo reapplies the new colour.
+        rt.update(|s, _| crate::edit::undo(s));
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        assert!(!rt.state.tab().unwrap().edit.dirty());
+        rt.update(|s, _| crate::edit::redo(s));
+        assert!(same_color(annot_color(&rt.state, hl), green));
+        assert!(rt.state.tab().unwrap().edit.dirty());
+    }
+
+    #[test]
+    fn toolbar_highlight_dropdown_without_selection_only_sets_default() {
+        let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        let (mut hl, mut sq) = (None, None);
+        rt.update(|s, _| {
+            hl = add(s, 0, mark(Shape::Highlight(vec![[40.0, 80.0, 140.0, 100.0]]), 0));
+            sq = add(s, 0, mark(Shape::Square([200.0, 200.0, 260.0, 260.0]), BLACK));
+            crate::edit::settle_clean(s, 0);
+        });
+        let (hl, sq) = (hl.unwrap(), sq.unwrap());
+        let yellow = rgb(color(0, true));
+        let purple = rgb(color(3, true));
+        let sq_before = annot_color(&rt.state, sq);
+        let before_len = history_len(&rt.state);
+
+        // Nothing selected: picking Blue sets the default and arms Highlight without mutating existing marks.
+        pick_toolbar_color(&mut rt, 2);
+        assert_eq!(rt.state.edit.mk.color, 2);
+        assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
+        assert_eq!(history_len(&rt.state), before_len);
+        assert!(!rt.state.tab().unwrap().edit.dirty());
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+
+        // While Highlight is armed, clicking an existing highlight picks it for recolouring without disarming.
+        rt.update(|s, _| assert!(click(s, 0, [90.0, 90.0])));
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+        pick_toolbar_color(&mut rt, 3);
+        assert!(same_color(annot_color(&rt.state, hl), purple));
+        assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
+        assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
+
+        // A non-text-mark annotation is not picked while Highlight is armed and is not recoloured by Highlight's menu.
+        rt.update(|s, _| {
+            assert!(!click(s, 0, [200.0, 230.0]));
+            set_tool(s, Tool::Select);
+            s.edit.mk.picked = Some((0, sq));
+        });
+        pick_toolbar_color(&mut rt, 4);
+        assert!(same_color(annot_color(&rt.state, sq), sq_before));
+        assert_eq!(rt.state.edit.mk.color, 4);
+        assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
+    }
+
+    #[test]
+    fn toolbar_highlight_dropdown_recolors_matching_text_selection_in_place() {
+        let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        let yellow = rgb(color(0, true));
+        let green = rgb(color(1, true));
+        let blue = rgb(color(2, true));
+
+        // Highlight "Hello" in Yellow via the toolbar dropdown.
+        rt.update(|s, _| select_chars(s, 0, 5));
+        pick_toolbar_color(&mut rt, 0);
+        let first = page_annots(&rt.state);
+        assert_eq!(first.len(), 1);
+        let hl = first[0].annot;
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        assert!(rt.state.tab().unwrap().view.selection.is_none());
+
+        // Re-selecting the exact same text and picking Blue recolours the existing highlight in place.
+        rt.update(|s, _| {
+            s.edit.mk.color = 4;
+            select_chars(s, 0, 5);
+        });
+        assert_eq!(mark_color(&rt.state), 0);
+        pick_toolbar_color(&mut rt, 2);
+        assert_eq!(page_annots(&rt.state).len(), 1);
+        assert!(same_color(annot_color(&rt.state, hl), blue));
+        assert!(rt.state.tab().unwrap().view.selection.is_none());
+
+        rt.update(|s, _| crate::edit::undo(s));
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        rt.update(|s, _| crate::edit::redo(s));
+        assert!(same_color(annot_color(&rt.state, hl), blue));
+
+        // Selecting only part of an existing highlight ("Hell" inside "Hello") also recolours it in place.
+        let purple = rgb(color(3, true));
+        rt.update(|s, _| {
+            s.edit.mk.color = 0;
+            select_chars(s, 0, 4);
+        });
+        assert_eq!(mark_color(&rt.state), 2);
+        pick_toolbar_color(&mut rt, 3);
+        assert_eq!(page_annots(&rt.state).len(), 1);
+        assert!(same_color(annot_color(&rt.state, hl), purple));
+
+        // Selecting a range that extends past the highlight (via Select All while picked) marks the
+        // selection instead of only recolouring the picked highlight.
+        rt.update(|s, _| {
+            s.edit.mk.picked = Some((0, hl));
+            s.select_all();
+        });
+        assert_eq!(rt.state.edit.mk.picked, None);
+        pick_toolbar_color(&mut rt, 1);
+        let all = page_annots(&rt.state);
+        assert_eq!(all.len(), 2);
+        assert!(same_color(annot_color(&rt.state, hl), purple));
+        let second = all.iter().find(|a| a.annot != hl).unwrap().annot;
+        assert!(same_color(annot_color(&rt.state, second), green));
+
+        // Switching tabs drops the outgoing tab's pick so a matching Ref in another tab is untouched.
+        let mut other = test_app().tabs.pop().unwrap();
+        other.id = 2;
+        rt.update(|s, _| {
+            s.tabs.push(other);
+            s.activate(1);
+            let other_hl = add(s, 0, mark(Shape::Highlight(vec![[40.0, 80.0, 140.0, 100.0]]), 0)).unwrap();
+            assert_eq!(other_hl, hl);
+            crate::edit::settle_clean(s, 1);
+            s.activate(0);
+            s.edit.mk.picked = Some((0, hl));
+            s.activate(1);
+        });
+        assert_eq!(rt.state.edit.mk.picked, None);
+        pick_toolbar_color(&mut rt, 4);
+        assert!(same_color(annot_color(&rt.state, hl), yellow));
+        assert!(!rt.state.tab().unwrap().edit.dirty());
+    }
+}
+
+#[cfg(all(test, feature = "fs"))]
+mod text_mark_tests {
+    use super::*;
+    use reader_ops::edit::{EditDoc, SaveOptions};
+    use rune::{Key, KeyEvent, Mods, Runtime};
+
+    /// A one-page PDF with three lines of text drawn upright as displayed at `/Rotate rotate`.
+    fn text_pdf(rotate: u16) -> Vec<u8> {
+        let tm = match rotate {
+            90 => "0 1 -1 0 100 72",
+            180 => "-1 0 0 -1 540 100",
+            270 => "0 -1 1 0 512 720",
+            _ => "1 0 0 1 72 692",
+        };
+        let body = format!(
+            "BT /F1 12 Tf {tm} Tm (Alpha bravo charlie delta echo foxtrot) Tj 0 -18 Td (Golf hotel india juliet kilo lima) Tj 0 -18 Td (Mike november oscar papa) Tj ET\n"
+        );
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate {rotate} /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        ];
+        let mut out = String::from("%PDF-1.7\n");
+        let mut at = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            at.push(out.len());
+            out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+        }
+        let x = out.len();
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
+        at.iter().for_each(|o| out += &format!("{o:010} 00000 n \n"));
+        out += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1);
+        out.into_bytes()
+    }
+
+    struct Bench {
+        rt: Runtime<App>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn build_pdf(objs: &[String]) -> Vec<u8> {
+        let mut out = String::from("%PDF-1.7\n");
+        let mut at = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            at.push(out.len());
+            out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+        }
+        let x = out.len();
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
+        at.iter().for_each(|o| out += &format!("{o:010} 00000 n \n"));
+        out += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1);
+        out.into_bytes()
+    }
+
+    fn tight_pdf() -> Vec<u8> {
+        let body = "BT /F1 12 Tf 1 0 0 1 72 692 Tm (Alpha bravo charlie delta echo foxtrot) Tj 0 -14.4 Td (Golf hotel india juliet kilo lima) Tj 0 -14.4 Td (Mike november oscar papa quebec) Tj ET\n";
+        build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        ])
+    }
+
+    /// Two lines of Hebrew text via `/ToUnicode` so both `TextLine`s have `rtl == true`.
+    fn rtl_pdf() -> Vec<u8> {
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Hebrew-Test def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n6 beginbfchar\n<41> <05D0>\n<42> <05D1>\n<43> <05D2>\n<44> <05D3>\n<45> <05D4>\n<46> <05D5>\nendbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end";
+        let body = "BT /F1 12 Tf 1 0 0 1 72 692 Tm (ABCDEF ABCDEF ABCDEF) Tj 0 -18 Td (FEDCBA FEDCBA FEDCBA) Tj ET\n";
+        build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>".into(),
+            format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
+        ])
+    }
+
+    impl Bench {
+        fn new(name: &str, rotate: u16) -> Self {
+            Self::of(&format!("{name}-{rotate}"), text_pdf(rotate))
+        }
+
+        fn of(name: &str, pdf: Vec<u8>) -> Self {
+            crate::init_headless_process();
+            let dir = std::env::temp_dir().join(format!("reader-markup-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("page.pdf");
+            std::fs::write(&path, pdf).unwrap();
+            let mut rt = crate::build_headless_app((1180.0, 1000.0)).headless_runtime((1180.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.update(|s, _| {
+                s.bench = true;
+                s.tabs.clear();
+                s.open_path(path);
+                set_tool(s, Tool::Select);
+            });
+            let mut b = Self { rt, dir };
+            b.settle();
+            b
+        }
+
+        fn settle(&mut self) {
+            self.rt.invalidate();
+            (0..3).for_each(|_| {
+                self.rt.frame(1.0 / 60.0);
+            });
+        }
+
+        fn tp(&self) -> std::sync::Arc<reader_core::TextPage> {
+            self.rt.state.tab().unwrap().doc.as_ref().unwrap().text_page(0).unwrap()
+        }
+
+        /// Caret range of the first word matching `word`.
+        fn word_range(&self, word: &str) -> std::ops::Range<usize> {
+            let tp = self.tp();
+            tp.words
+                .iter()
+                .find(|w| tp.chars[w.chars.clone()].iter().map(|c| c.c).collect::<String>() == word)
+                .unwrap_or_else(|| panic!("missing word {word:?}"))
+                .chars
+                .clone()
+        }
+
+        fn word_rect(&self, word: &str) -> [f64; 4] {
+            let tp = self.tp();
+            line_rects(&tp, self.word_range(word))[0]
+        }
+
+        fn add_picked(&mut self, m: Markup) -> Ref {
+            let mut out = None;
+            self.rt.update(|s, _| {
+                let r = add(s, 0, m).unwrap();
+                s.edit.mk.picked = Some((0, r));
+                out = Some(r);
+            });
+            self.settle();
+            out.unwrap()
+        }
+
+        fn window(&self, pt: [f64; 2]) -> (f32, f32) {
+            let s = &self.rt.state;
+            let v = &s.tab().unwrap().view;
+            let p = v.layout.to_view(0, Point::new(pt[0] as f32, pt[1] as f32));
+            (s.canvas_at[0] + p.x - v.scroll[0], s.canvas_at[1] + p.y - v.scroll[1])
+        }
+
+        fn hold(&mut self, from: [f64; 2], to: [f64; 2]) {
+            let ((x0, y0), (x1, y1)) = (self.window(from), self.window(to));
+            self.rt.pointer_down(x0, y0);
+            self.rt.frame(1.0 / 60.0);
+            self.rt.pointer_move((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            self.rt.pointer_move(x1, y1);
+            self.rt.frame(1.0 / 60.0);
+        }
+
+        fn drag(&mut self, from: [f64; 2], to: [f64; 2]) {
+            self.hold(from, to);
+            let (x, y) = self.window(to);
+            self.rt.pointer_up(x, y);
+            self.settle();
+        }
+
+        fn doc(&self) -> &EditDoc {
+            &self.rt.state.tab().unwrap().edit.editor.as_ref().unwrap().doc
+        }
+
+        fn undos(&self) -> usize {
+            self.doc().history().len()
+        }
+
+        fn markup_of(&self, r: Ref) -> Markup {
+            annots::list(self.doc(), 0).unwrap().into_iter().find(|a| a.annot == r).unwrap().markup.unwrap()
+        }
+
+        fn raw_nums(&self, r: Ref, key: &[u8]) -> Vec<f64> {
+            let d = self.doc().get_dict(r).unwrap();
+            d.get(key).unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect()
+        }
+
+        fn ap_ref(&self, r: Ref) -> Ref {
+            let d = self.doc().get_dict(r).unwrap();
+            d.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_ref().unwrap()
+        }
+    }
+
+    fn mid_y(r: [f64; 4]) -> f64 {
+        (r[1] + r[3]) / 2.0
+    }
+
+    fn left(r: [f64; 4]) -> [f64; 2] {
+        [r[0], mid_y(r)]
+    }
+
+    fn right(r: [f64; 4]) -> [f64; 2] {
+        [r[2], mid_y(r)]
+    }
+
+    #[test]
+    fn text_mark_handles_drag_start_end_cross_and_undo_redo() {
+        let mut b = Bench::new("handles", 0);
+        let tp = b.tp();
+        let bravo = b.word_range("bravo");
+        let delta = b.word_range("delta");
+        let init = line_rects(&tp, bravo.start..delta.end);
+        let color = [0.2, 0.7, 0.4];
+        let r = b.add_picked(Markup {
+            shape: Shape::Highlight(init.clone()),
+            color,
+            opacity: 0.45,
+            contents: Some("keep me".into()),
+            ..Markup::default()
+        });
+        assert!(b.rt.find("mark-start").is_some() && b.rt.find("mark-end").is_some());
+        let orig_quads = b.raw_nums(r, b"QuadPoints");
+        let orig_rect = b.raw_nums(r, b"Rect");
+        let orig_ap = b.ap_ref(r);
+        let base_undos = b.undos();
+
+        // Drag end handle onto the second line ("india"): one undo step, 2 lines, metadata kept, AP rebuilt.
+        let india = b.word_range("india");
+        let india_r = b.word_rect("india");
+        let cur = mark_lines(&b.markup_of(r)).unwrap().clone();
+        b.drag(right(cur[0]), right(india_r));
+        assert_eq!(b.undos(), base_undos + 1);
+        let after_end = b.markup_of(r);
+        let want_end = line_rects(&tp, bravo.start..india.end);
+        assert_eq!(want_end.len(), 2);
+        assert!(same_lines(mark_lines(&after_end).unwrap(), &want_end), "got {:?}, want {want_end:?}", mark_lines(&after_end));
+        assert_eq!(after_end.contents.as_deref(), Some("keep me"));
+        assert!((after_end.opacity - 0.45).abs() < 0.002);
+        assert!(after_end.color.iter().zip(color).all(|(a, c)| (a - c).abs() < 0.002));
+        assert_eq!(b.raw_nums(r, b"QuadPoints").len(), 16);
+        assert_ne!(b.ap_ref(r), orig_ap);
+        let end_quads = b.raw_nums(r, b"QuadPoints");
+
+        // Undo restores exact original /QuadPoints and /Rect; redo restores the stretched ones.
+        b.rt.update(|s, _| crate::edit::undo(s));
+        b.settle();
+        assert_eq!(b.raw_nums(r, b"QuadPoints"), orig_quads);
+        assert_eq!(b.raw_nums(r, b"Rect"), orig_rect);
+        b.rt.update(|s, _| crate::edit::redo(s));
+        b.settle();
+        assert_eq!(b.raw_nums(r, b"QuadPoints"), end_quads);
+
+        // Drag start handle inward to "charlie".
+        let charlie = b.word_range("charlie");
+        let charlie_r = b.word_rect("charlie");
+        let cur = mark_lines(&b.markup_of(r)).unwrap().clone();
+        b.drag(left(cur[0]), left(charlie_r));
+        assert_eq!(b.undos(), base_undos + 2);
+        let want_start = line_rects(&tp, charlie.start..india.end);
+        assert!(same_lines(mark_lines(&b.markup_of(r)).unwrap(), &want_start));
+
+        // Cross start handle past the end handle onto line 3 ("oscar"): anchor stays at india.end.
+        let oscar = b.word_range("oscar");
+        let oscar_r = b.word_rect("oscar");
+        let cur = mark_lines(&b.markup_of(r)).unwrap().clone();
+        b.drag(left(cur[0]), right(oscar_r));
+        assert_eq!(b.undos(), base_undos + 3);
+        let want_cross = line_rects(&tp, india.end..oscar.end);
+        assert!(same_lines(mark_lines(&b.markup_of(r)).unwrap(), &want_cross), "got {:?}, want {want_cross:?}", mark_lines(&b.markup_of(r)));
+    }
+
+    #[test]
+    fn text_mark_handle_cancel_and_return_to_start_leave_annot_untouched() {
+        let mut b = Bench::new("cancel", 0);
+        let tp = b.tp();
+        let bravo = b.word_range("bravo");
+        let charlie = b.word_range("charlie");
+        let init = line_rects(&tp, bravo.start..charlie.end);
+        let r = b.add_picked(Markup { shape: Shape::Highlight(init), ..Markup::default() });
+        let orig_quads = b.raw_nums(r, b"QuadPoints");
+        let orig_ap = b.ap_ref(r);
+        let cur = mark_lines(&b.markup_of(r)).unwrap().clone();
+        let echo_r = b.word_rect("echo");
+
+        // A second mark on line 2 checks that releasing a cancelled drag over it does not click it.
+        let golf = b.word_range("Golf");
+        let golf_r = b.word_rect("Golf");
+        let r2 = b.add_picked(Markup { shape: Shape::Highlight(line_rects(&tp, golf)), ..Markup::default() });
+        b.rt.update(|s, _| s.edit.mk.picked = Some((0, r)));
+        b.settle();
+        let base_undos = b.undos();
+
+        // Esc mid-drag cancels via Rune's drag cancel: keeps `r` picked, leaves it untouched, and
+        // releasing over `r2` does not pick `r2`.
+        b.hold(right(cur[0]), right(echo_r));
+        assert!(dragging(&b.rt.state));
+        b.rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        b.settle();
+        assert!(!dragging(&b.rt.state));
+        assert_eq!(b.rt.state.edit.mk.picked, Some((0, r)));
+        let (x, y) = b.window([(golf_r[0] + golf_r[2]) / 2.0, mid_y(golf_r)]);
+        b.rt.pointer_up(x, y);
+        b.settle();
+        assert_eq!(b.rt.state.edit.mk.picked, Some((0, r)), "release after Esc must not click r2");
+        assert_eq!(b.undos(), base_undos);
+        assert_eq!(b.raw_nums(r, b"QuadPoints"), orig_quads);
+        assert_eq!(b.ap_ref(r), orig_ap);
+
+        // Delete mid-drag removes `r2`, clears dragging, and swallows the release over `r`.
+        b.rt.update(|s, _| s.edit.mk.picked = Some((0, r2)));
+        b.settle();
+        let r2_cur = mark_lines(&b.markup_of(r2)).unwrap().clone();
+        b.hold(right(r2_cur[0]), right(echo_r));
+        assert!(dragging(&b.rt.state));
+        b.rt.key(KeyEvent { key: Key::Delete, mods: Mods::default() });
+        b.settle();
+        assert!(!dragging(&b.rt.state));
+        let (x, y) = b.window([(cur[0][0] + cur[0][2]) / 2.0, mid_y(cur[0])]);
+        b.rt.pointer_up(x, y);
+        b.settle();
+        assert_eq!(b.rt.state.edit.mk.picked, None, "release after Delete mid-drag must not pick r");
+        let base_undos = b.undos();
+
+        // Dragging away and returning to the starting caret commits nothing (no rounding churn).
+        b.rt.update(|s, _| s.edit.mk.picked = Some((0, r)));
+        b.settle();
+        let (x0, y0) = b.window(right(cur[0]));
+        let (x1, y1) = b.window(right(echo_r));
+        b.rt.pointer_down(x0, y0);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(x1, y1);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(x0, y0);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(x0, y0);
+        b.settle();
+        assert_eq!(b.undos(), base_undos);
+        assert_eq!(b.raw_nums(r, b"QuadPoints"), orig_quads);
+    }
+
+    #[test]
+    fn text_mark_handles_keep_underline_strikeout_squiggly_and_pick_nearer_on_short_mark() {
+        let mut b = Bench::new("kinds", 0);
+        let tp = b.tp();
+        let bravo = b.word_range("bravo");
+        let hotel = b.word_range("hotel");
+        let hotel_r = b.word_rect("hotel");
+        let init = line_rects(&tp, bravo.clone());
+        let want = line_rects(&tp, bravo.start..hotel.end);
+
+        for make in [Shape::Underline, Shape::StrikeOut, Shape::Squiggly] {
+            let r = b.add_picked(Markup { shape: make(init.clone()), ..Markup::default() });
+            let cur = mark_lines(&b.markup_of(r)).unwrap().clone();
+            b.drag(right(cur[0]), right(hotel_r));
+            let got = b.markup_of(r);
+            assert_eq!(std::mem::discriminant(&got.shape), std::mem::discriminant(&make(Vec::new())));
+            assert!(same_lines(mark_lines(&got).unwrap(), &want));
+        }
+
+        // Single-character mark: clicking its start handle grabs start, not end.
+        let one = line_rects(&tp, bravo.start..bravo.start + 1);
+        let r = b.add_picked(Markup { shape: Shape::Highlight(one), ..Markup::default() });
+        let cur = mark_lines(&b.markup_of(r)).unwrap().clone();
+        let alpha = b.word_range("Alpha");
+        let alpha_r = b.word_rect("Alpha");
+        b.drag(left(cur[0]), left(alpha_r));
+        let want_left = line_rects(&tp, alpha.start..bravo.start + 1);
+        assert!(same_lines(mark_lines(&b.markup_of(r)).unwrap(), &want_left));
+    }
+
+    #[test]
+    fn text_mark_handles_work_on_rotated_pages() {
+        for rotate in [90, 180, 270] {
+            let mut b = Bench::new("rot", rotate);
+            let tp = b.tp();
+            let bravo = b.word_range("bravo");
+            let charlie = b.word_range("charlie");
+            let hotel = b.word_range("hotel");
+            let hotel_r = b.word_rect("hotel");
+            let init = line_rects(&tp, bravo.start..charlie.end);
+            let r = b.add_picked(Markup { shape: Shape::Highlight(init), ..Markup::default() });
+            let orig_quads = b.raw_nums(r, b"QuadPoints");
+            let orig_ap = b.ap_ref(r);
+
+            let cur = mark_lines(&b.markup_of(r)).unwrap().clone();
+            b.drag(right(cur[0]), right(hotel_r));
+            let want = line_rects(&tp, bravo.start..hotel.end);
+            assert!(same_lines(mark_lines(&b.markup_of(r)).unwrap(), &want), "rotate={rotate}: got {:?}, want {want:?}", mark_lines(&b.markup_of(r)));
+            assert_eq!(b.raw_nums(r, b"QuadPoints").len(), 16, "rotate={rotate}");
+            assert_ne!(b.ap_ref(r), orig_ap, "rotate={rotate}");
+
+            // Round-trip through save and reopen keeps the rotated page's user-space /QuadPoints.
+            let bytes = b.doc().to_bytes(&SaveOptions { new_file: true, ..Default::default() }).unwrap();
+            let reopened = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, None).unwrap();
+            let saved = annots::list(&reopened, 0).unwrap().pop().unwrap().markup.unwrap();
+            assert!(same_lines(mark_lines(&saved).unwrap(), &want), "rotate={rotate} after save");
+
+            // Undo restores exact original /QuadPoints.
+            b.rt.update(|s, _| crate::edit::undo(s));
+            b.settle();
+            assert_eq!(b.raw_nums(r, b"QuadPoints"), orig_quads, "rotate={rotate} undo");
+        }
+    }
+
+    #[test]
+    fn text_mark_knob_drag_stays_on_line_and_ignores_jitter() {
+        let mut b = Bench::of("knob", tight_pdf());
+        let tp = b.tp();
+        let golf = b.word_range("Golf");
+        let hotel = b.word_range("hotel");
+        let india = b.word_range("india");
+        let kilo = b.word_range("kilo");
+        let r = b.add_picked(Markup { shape: Shape::Highlight(line_rects(&tp, hotel.start..india.end)), ..Markup::default() });
+        let base_undos = b.undos();
+
+        // 1 px jitter on the end knob (which sits inside line 3 at 14.4 pt leading) does nothing.
+        let (kx, ky) = b.rt.find("mark-end").expect("mark-end knob");
+        b.rt.pointer_down(kx, ky);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(kx + 1.0, ky);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(kx + 1.0, ky);
+        b.settle();
+        assert_eq!(b.undos(), base_undos);
+
+        // Dragging the end knob horizontally to "kilo" stays on line 2 instead of jumping to line 3.
+        let (kx, ky) = b.rt.find("mark-end").expect("mark-end knob");
+        let (tx, _) = b.window(right(b.word_rect("kilo")));
+        b.rt.pointer_down(kx, ky);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(tx, ky);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(tx, ky);
+        b.settle();
+        assert_eq!(b.undos(), base_undos + 1);
+        let want_end = line_rects(&tp, hotel.start..kilo.end);
+        assert_eq!(want_end.len(), 1);
+        assert!(same_lines(mark_lines(&b.markup_of(r)).unwrap(), &want_end), "got {:?}", mark_lines(&b.markup_of(r)));
+
+        // Dragging the start knob horizontally to "Golf" stays on line 2 instead of jumping to line 1.
+        let (sx, sy) = b.rt.find("mark-start").expect("mark-start knob");
+        let (gx, _) = b.window(left(b.word_rect("Golf")));
+        b.rt.pointer_down(sx, sy);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(gx, sy);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(gx, sy);
+        b.settle();
+        assert_eq!(b.undos(), base_undos + 2);
+        let want_start = line_rects(&tp, golf.start..kilo.end);
+        assert_eq!(want_start.len(), 1);
+        assert!(same_lines(mark_lines(&b.markup_of(r)).unwrap(), &want_start), "got {:?}", mark_lines(&b.markup_of(r)));
+
+        // Dragging the end knob away and returning to the exact press point commits nothing.
+        let (kx, ky) = b.rt.find("mark-end").expect("mark-end knob");
+        b.rt.pointer_down(kx, ky);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(kx - 40.0, ky);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(kx, ky);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(kx, ky);
+        b.settle();
+        assert_eq!(b.undos(), base_undos + 2);
+    }
+
+    #[test]
+    fn text_mark_handles_preserve_multiline_rtl() {
+        let mut b = Bench::of("rtl", rtl_pdf());
+        let tp = b.tp();
+        assert_eq!(tp.lines.len(), 2);
+        assert!(tp.lines[0].rtl && tp.lines[1].rtl, "expected two RTL lines");
+        let (l0, l1) = (tp.lines[0].chars.clone(), tp.lines[1].chars.clone());
+        let start = l0.start + 3;
+        let end = l1.start + 6;
+        let init = line_rects(&tp, start..end);
+        assert_eq!(init.len(), 2);
+        let r = b.add_picked(Markup { shape: Shape::Highlight(init.clone()), ..Markup::default() });
+
+        // Start handle sits on the first line's right edge; end handle on the last line's left edge.
+        let (sx, _) = b.rt.find("mark-start").expect("mark-start");
+        let (ex, ey) = b.rt.find("mark-end").expect("mark-end");
+        assert!((sx - b.window(right(init[0])).0).abs() < 2.0, "RTL start handle should be on right");
+        assert!((ex - b.window(left(init[1])).0).abs() < 2.0, "RTL end handle should be on left");
+
+        // Dragging the end handle further left along line 2 extends the mark and keeps line 1.
+        let target = l1.start + 12;
+        let target_r = line_rects(&tp, target - 1..target)[0];
+        let (tx, _) = b.window(left(target_r));
+        b.rt.pointer_down(ex, ey);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_move(tx, ey);
+        b.rt.frame(1.0 / 60.0);
+        b.rt.pointer_up(tx, ey);
+        b.settle();
+        let want = line_rects(&tp, start..target);
+        assert_eq!(want.len(), 2);
+        assert!(same_lines(mark_lines(&b.markup_of(r)).unwrap(), &want), "got {:?}, want {want:?}", mark_lines(&b.markup_of(r)));
     }
 }

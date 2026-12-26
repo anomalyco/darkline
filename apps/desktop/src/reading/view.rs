@@ -846,7 +846,7 @@ pub static AA: rune::Icon = rune::Icon {
 
 /// The sidebar in reading mode: the outline, or the headings found when there is none; an
 /// entry goes to its place in the column.
-pub fn contents(s: &App, k: &Kit, dark: bool) -> Option<El> {
+pub fn contents(s: &App, k: &Kit, dark: bool, width: f32) -> Option<El> {
     let tab = s.tab()?;
     if !s.sidebar || !tab.reading.on || tab.doc.is_none() {
         return None;
@@ -876,7 +876,7 @@ pub fn contents(s: &App, k: &Kit, dark: bool) -> Option<El> {
         text(words).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(12.0).py(8.0)
     });
     let head = text(t::reading_contents()).font(k.ty.text_xsmall_medium).color(k.c.text_muted).w_full().px(12.0).pt(12.0).pb(4.0).role("heading");
-    Some(col().key("sidebar").w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0).child(head).children(note).child(col().w_full().grow(1.0).min_h(0.0).child(list.build(k))))
+    Some(col().key("sidebar").w(width).h_full().min_h(0.0).child(head).children(note).child(col().w_full().grow(1.0).min_h(0.0).child(list.build(k))))
 }
 
 // ---- The page view ----

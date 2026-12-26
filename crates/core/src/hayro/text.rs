@@ -1,18 +1,19 @@
 //! Glyph and image collection: a hayro `Device` that records instead of drawing.
 
 use super::HayroBackend;
-use crate::backend::{FontInfo, PageContent, RawGlyph};
+use crate::backend::{Backend, FontInfo, HiddenBy, PageContent, RawGlyph};
 use crate::geom::{Point, Quad, Rect};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::util::TransformExt;
 use hayro_interpret::{
-    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps, Paint, SoftMask,
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, FillRule, Image, ImageDrawProps, OcgVisibility, Paint, SoftMask,
     interpret_page,
 };
 use hayro_interpret::hayro_syntax::object::{Array, Dict, Name, Object, String as PdfString};
 use kurbo::{Affine, BezPath, PathEl, Rect as KRect};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
@@ -345,6 +346,8 @@ struct Collect {
     stamp: Vec<u32>,
     fills: u32,
     out: PageContent,
+    /// Glyphs outside the clip, when they're asked for ([`hidden_glyphs`]).
+    clipped: Option<Vec<RawGlyph>>,
     calls: u64,
     /// Measure fonts and ink (`Backend::content_styled`).
     styled: bool,
@@ -896,7 +899,10 @@ impl<'a> Device<'a> for Collect {
     }
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         self.charge();
-        let invisible = matches!(mode, DrawMode::Invisible);
+        // Render mode 7 (clip-only) arrives as `DrawMode::Invisible`, but its outlines clip the
+        // fill, shading or image drawn after `ET` so it is visible rather than hidden (mode 3).
+        let clip_only = run.is_clip_only() && self.clipped.is_some();
+        let invisible = matches!(mode, DrawMode::Invisible) && !clip_only;
         let vertical = run.writing_mode() == WritingMode::Vertical;
         let mcid = self.marked.iter().rev().find_map(|m| m.mcid);
         // The run's font: its dictionary's name and descriptor, and its program's weight.
@@ -943,10 +949,11 @@ impl<'a> Device<'a> for Collect {
             let q = if vertical { column_quad(t, column.map_or(kurbo::Vec2::new(500.0, 880.0), |c| c.0), advance) } else { quad(t, 0.0, DESCENT * em, advance, ASCENT * em) };
             // Form appearances can place text outside their /BBox. Such text is clipped
             // from the page, and must not escape a widget's text-export region.
-            if self.clips.last().is_some_and(|clip| {
+            let clipped = self.clips.last().is_some_and(|clip| {
                 let b = q.bbox();
                 clip.intersect(KRect::new(b.x0 as f64, b.y0 as f64, b.x1 as f64, b.y1 as f64)).area() <= 0.0
-            }) {
+            });
+            if clipped && self.clipped.is_none() {
                 continue;
             }
             let [a, b, c, d, ..] = t.as_coeffs();
@@ -956,6 +963,10 @@ impl<'a> Device<'a> for Collect {
                 Some(BfString::String(s)) => s,
                 None => String::new(),
             };
+            if clipped && let Some(out) = &mut self.clipped {
+                out.push(RawGlyph { text, quad: q, size, invisible, ..Default::default() });
+                continue;
+            }
             let ink = match &**g {
                 Glyph::Outline(o) if self.styled && text.chars().next().is_some_and(|c| c.is_alphanumeric()) => {
                     let area = *self.areas.entry(o.identifier().cache_key()).or_insert_with(|| kurbo::Shape::area(&o.outline()).abs());
@@ -964,7 +975,9 @@ impl<'a> Device<'a> for Collect {
                 _ => 0.0,
             };
             if self.styled {
-                self.add_cell(self.out.glyphs.len(), q);
+                if !clip_only {
+                    self.add_cell(self.out.glyphs.len(), q);
+                }
                 self.painted.push(0.0);
                 self.stamp.push(0);
             }
@@ -1007,17 +1020,44 @@ impl<'a> Device<'a> for Collect {
 }
 
 pub(crate) fn content(b: &HayroBackend, index: usize) -> PageContent {
-    collect(b, index, false)
+    collect(b, index, false, None, b.current_visibility()).0
 }
 
 pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> PageContent {
-    collect(b, index, true)
+    collect(b, index, true, None, b.current_visibility()).0
 }
 
-fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
-    let mut dev = Collect { areas: Default::default(), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), calls: 0, styled, marked: Vec::new(), zero_advance: Vec::new(), from_actual: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
+pub(crate) fn hidden_glyphs(b: &HayroBackend, index: usize) -> Vec<(HiddenBy, Vec<RawGlyph>)> {
+    let (content, clipped, hid_oc) = collect(b, index, true, Some(Vec::new()), b.current_visibility());
+    let (unseen, shown): (Vec<_>, Vec<_>) = content.glyphs.into_iter().partition(|g| g.covered || g.invisible);
+    let (covered, invisible) = unseen.into_iter().partition(|g| g.covered);
+    // Text also shown at the same place hides nothing (a shadow, a redrawn cell). Both reads place
+    // a glyph alike, so what only the one with every layer holds is a layer's.
+    let mut known: FxHashSet<(String, [u32; 4])> = shown.iter().map(place).collect();
+    let mut hidden = vec![(HiddenBy::Clip, clipped), (HiddenBy::Fill, covered), (HiddenBy::RenderMode, invisible)];
+    // An OCMD (`/P /AllOff`, `/VE [/Not ..]`) can hide content even without `/OCProperties` in the
+    // catalog, so check `hid_oc` from the first pass as well as `has_ocgs()`.
+    if b.has_ocgs() || hid_oc {
+        let (all, clipped, _) = collect(b, index, false, Some(Vec::new()), OcgVisibility::everything());
+        hidden.push((HiddenBy::Layer, all.glyphs.into_iter().chain(clipped).collect()));
+    }
+    for (_, glyphs) in &mut hidden {
+        glyphs.retain(|g| known.insert(place(g)));
+    }
+    hidden
+}
+
+/// A glyph's text and box, exactly.
+fn place(g: &RawGlyph) -> (String, [u32; 4]) {
+    let b = g.quad.bbox();
+    (g.text.clone(), [b.x0, b.y0, b.x1, b.y1].map(f32::to_bits))
+}
+
+fn collect(b: &HayroBackend, index: usize, styled: bool, clipped: Option<Vec<RawGlyph>>, visibility: Arc<OcgVisibility>) -> (PageContent, Vec<RawGlyph>, bool) {
+    let mut dev = Collect { areas: Default::default(), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), clipped, calls: 0, styled, marked: Vec::new(), zero_advance: Vec::new(), from_actual: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
     // The thread's render cache holds the document's parsed fonts: a fresh cache per page spent
     // 37% of extraction parsing them again. A stop at the call cap keeps what was collected.
+    let mut hid_oc = false;
     super::raster::guarded(b, || {
         super::raster::with_cache(b, |pdf, cache| {
             let Some(page) = pdf.pages().get(index) else { return };
@@ -1027,9 +1067,13 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
             // Fonts this page shares with the last stay; the rest go (`raster::page`).
             cache.interpreter_cache.age_fonts();
             let (w, h) = page.render_dimensions();
+            if dev.clipped.is_some() {
+                // The page's edge clips too, and the interpreter doesn't say so.
+                dev.clips.push(KRect::new(0.0, 0.0, w as f64, h as f64));
+            }
             // The document's layer state, so text hidden now isn't extracted.
             let mut settings = b.settings.clone();
-            settings.ocg_visibility = Some(b.current_visibility());
+            settings.ocg_visibility = Some(visibility);
             let mut ctx = Context::new(
                 page.initial_transform(true).to_kurbo(),
                 KRect::new(0.0, 0.0, w as f64, h as f64),
@@ -1039,9 +1083,10 @@ fn collect(b: &HayroBackend, index: usize, styled: bool) -> PageContent {
             );
             dev.areas = cache.glyph_areas.take();
             interpret_page(page, &mut ctx, &mut dev);
+            hid_oc = ctx.hid_optional_content();
             cache.glyph_areas.replace(std::mem::take(&mut dev.areas));
         })
     });
     dev.drop_duplicate_zero_advance_marks();
-    dev.out
+    (dev.out, dev.clipped.unwrap_or_default(), hid_oc)
 }

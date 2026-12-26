@@ -12,7 +12,11 @@ doctest = false
 
 [features]
 signing = ["dep:reader-sign"]
-default = ["threads", "system-fonts", "svg"]
+default = ["threads", "system-fonts", "svg", "http-submit", "jpeg-encode"]
+# Native form submission with the built-in transport. Hosts can supply their own.
+http-submit = ["dep:ureq"]
+# Lossy image recompression. Without it greyscale images use Flate.
+jpeg-encode = ["dep:jpeg-encoder"]
 # Saves, compression and inspection on all cores (reader-core's threads).
 threads = ["reader-core/threads", "dep:rayon"]
 # Text the standard fonts can't set, from the system's fonts (edit/scripts.rs; reader-core's).
@@ -51,7 +55,7 @@ self_cell = "1"
 usvg = { version = "0.50", default-features = false, optional = true }
 subsetter = { version = "0.2", default-features = false }
 flate2 = { version = "1", features = ["zlib-rs"] }
-jpeg-encoder = "0.6"
+jpeg-encoder = { version = "0.6", optional = true }
 # Bi-level images losslessly re-encoded on a compressing save (pdf/bilevel.rs): CCITT G4, and
 # JBIG2 as the crates.io release publishes it, without "symboldict" so the lossy symbol mode is
 # not compiled at all. Both are pure Rust (the versions reader-scan uses).
@@ -76,7 +80,7 @@ libc = "0.2"
 # form submit uses (action/submit.rs), using ureq's default rustls provider (aws-lc-rs +
 # webpki-roots; wasm uses browser fetch).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3", optional = true, default-features = false, features = ["rustls"] }
 hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 hayro-font = { version = "0.5", default-features = false, features = ["embed-fonts"] }
 
@@ -91,3 +95,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # The browser fetches the standard fonts and cmaps beside app_bg.wasm.
 hayro-interpret = { version = "0.9", default-features = false, features = ["external-fonts", "external-cmaps"] }
 hayro-font = { version = "0.5", default-features = false, features = ["external-fonts"] }
+
+[dev-dependencies]
+# JPEG fixtures in the image and form tests.
+jpeg-encoder = "0.6"

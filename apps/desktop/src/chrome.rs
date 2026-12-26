@@ -179,7 +179,42 @@ pub(crate) const TOOLBAR_ICON_LARGE: f32 = 32.0;
 pub(crate) fn toolbar_h(large_icons: bool) -> f32 {
     if large_icons { TOOLBAR_H_LARGE } else { TOOLBAR_H }
 }
+/// The notes' column on the right (`edit::notes`), and the left sidebar's default width.
 pub const SIDEBAR_W: f32 = 260.0;
+/// Narrowest the left sidebar may be dragged: at 200 the Pages/Outline switch and 160 pt
+/// thumbnails still fit cleanly.
+pub const SIDEBAR_MIN_W: f32 = 200.0;
+/// Widest the left sidebar may be dragged.
+pub const SIDEBAR_MAX_W: f32 = 640.0;
+/// Minimum width kept for the frame beside a resized sidebar when the window allows.
+const SIDEBAR_MIN_FRAME_W: f32 = 300.0;
+
+/// Clamp a stored or dragged sidebar width to its allowed range, ignoring non-finite values.
+pub fn clamp_sidebar_w(w: f32) -> f32 {
+    if w.is_finite() { w.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W) } else { SIDEBAR_W }
+}
+
+/// The widest the left sidebar may be in a body `window_w` points wide with a docked right column
+/// of `right_w` (0 when closed), so a wide saved width never crushes the frame on a narrow or
+/// zoomed window.
+pub fn sidebar_max_w(window_w: f32, right_w: f32) -> f32 {
+    let trail = if right_w > 0.0 { right_w } else { INSET };
+    let room = (window_w - trail).max(0.0);
+    let limit = (room - SIDEBAR_MIN_FRAME_W).min(SIDEBAR_MAX_W);
+    if limit >= SIDEBAR_MIN_W {
+        limit.floor()
+    } else {
+        // Narrower than SIDEBAR_MIN_W + SIDEBAR_MIN_FRAME_W (e.g. a 480 pt window, or a pinned
+        // vertical tab rail beside notes): hold SIDEBAR_MIN_W while it leaves at least half the
+        // remaining width for the frame, else split the remaining width so the frame stays open.
+        SIDEBAR_MIN_W.min((room * 0.5).floor().max(0.0))
+    }
+}
+
+/// The left sidebar's effective width for a preferred width inside `window_w` and `right_w`.
+pub fn sidebar_w_in(preferred: f32, window_w: f32, right_w: f32) -> f32 {
+    clamp_sidebar_w(preferred).min(sidebar_max_w(window_w, right_w))
+}
 /// The frame's corners (OpenCode's session frame).
 const FRAME_RADIUS: f32 = 10.0;
 /// Tabular figures, so a page number or a zoom that changes keeps its width.
@@ -197,7 +232,12 @@ pub fn viewport_in(window: (f32, f32), sidebar: bool, row: bool, large_icons: bo
 }
 
 pub fn viewport_in_scaled(window: (f32, f32), sidebar: bool, row: bool, large_icons: bool, text_scale: f32) -> [f32; 2] {
-    let side = if sidebar { SIDEBAR_W + INSET } else { 2.0 * INSET };
+    viewport_in_with(window, sidebar.then(|| sidebar_w_in(SIDEBAR_W, window.0, 0.0)), row, large_icons, text_scale)
+}
+
+/// Like `viewport_in_scaled`, for an already-clamped left sidebar width (`None` when closed).
+pub fn viewport_in_with(window: (f32, f32), sidebar_w: Option<f32>, row: bool, large_icons: bool, text_scale: f32) -> [f32; 2] {
+    let side = sidebar_w.map_or(2.0 * INSET, |w| w + INSET);
     let row = if row { ROW_H } else { 0.0 };
     [window.0 - side, window.1 - titlebar_h(text_scale) - INSET - toolbar_h(large_icons) - row - INSET]
 }
@@ -206,11 +246,21 @@ pub fn viewport_in_scaled(window: (f32, f32), sidebar: bool, row: bool, large_ic
 /// reader has fixed chrome, so commit its new pane sizes before that frame paints
 /// (the same mount phase as the presentation stage). Wrapping rows need measurement.
 fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32, col_h: f32) -> Option<El> {
+    let canvas = canvas_for(s, window, sidebar, right_width, col_h)?;
+    Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, tx: &mut Tx| {
+        s.canvas = canvas;
+        crate::split::arrange_with_scale(s, Some(tx.scale()));
+    }))
+}
+
+/// The pages' new size in a window `window` large, when the fixed chrome says it changed.
+fn canvas_for(s: &App, window: (f32, f32), sidebar: bool, right_width: f32, col_h: f32) -> Option<[f32; 2]> {
     let tab = s.tab()?;
     if s.canvas[0] <= 0.0 || tab.doc.is_none() || tab.reading.on {
         return None;
     }
-    let mut canvas = viewport_in_scaled(window, sidebar, false, s.large_icons, s.observed_text_scale.get());
+    let side = sidebar.then(|| sidebar_w_in(s.sidebar_w, window.0, right_width));
+    let mut canvas = viewport_in_with(window, side, false, s.large_icons, s.observed_text_scale.get());
     canvas[0] -= (right_width - INSET).max(0.0);
     canvas[1] -= crate::edit::markups_list::effective_height(s, col_h);
     if (canvas[0] - s.canvas[0]).abs() <= 0.5 && (canvas[1] - s.canvas[1]).abs() <= 0.5 {
@@ -219,10 +269,7 @@ fn resize(s: &App, window: (f32, f32), sidebar: bool, right_width: f32, col_h: f
     if canvas[0] <= 0.0 || canvas[1] <= 0.0 || s.edit.cr.on || crate::scan::shown(s) || crate::overlay::active(s) || crate::ocr::web_prompt(s).is_some() {
         return None;
     }
-    Some(el().key("canvas-resize").absolute(0.0, 0.0).size(0.0, 0.0).on_mount(move |s: &mut App, tx: &mut Tx| {
-        s.canvas = canvas;
-        crate::split::arrange_with_scale(s, Some(tx.scale()));
-    }))
+    Some(canvas)
 }
 
 /// The row a mode puts under the toolbar (Crop's, scanning's), its hairline included.
@@ -444,9 +491,10 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                 s.activate(i);
             }
         })
-        .on_close(|s: &mut App, id, _| {
+        .on_close(|s: &mut App, id, tx| {
             if let Ok(id) = id.parse() {
                 s.close_tab_id(id);
+                s.flush_quit(tx);
             }
         })
         .on_reorder(|s: &mut App, r, _| s.move_tab(r.from, r.to));
@@ -573,6 +621,7 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         for id in close {
             s.close_tab_id(id);
         }
+        s.flush_quit(tx);
     });
 }
 
@@ -1552,32 +1601,36 @@ pub fn sidebar_open(s: &App) -> bool {
 }
 
 pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
+    sidebar_at(s, k, dark, clamp_sidebar_w(s.sidebar_w))
+}
+
+fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
     if !sidebar_open(s) {
         return None;
     }
     let tab = s.tab()?;
     // Reading mode: Contents.
     if tab.reading.on {
-        return crate::reading::view::contents(s, k, dark);
+        return crate::reading::view::contents(s, k, dark, side_w);
     }
     // An enabled plugin's panel.
     if s.edit.panel == crate::edit::Panel::Plugins && crate::plugins::has_panels(s) {
-        return Some(crate::edit::sidebar(s, k, dark, Some(crate::plugins::panel(s, k))));
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::plugins::panel(s, k)), side_w));
     }
     // Comparing: the Changes list.
     if s.edit.panel == crate::edit::Panel::Changes && crate::compare::active(s) {
-        return Some(crate::edit::sidebar(s, k, dark, Some(crate::compare::panel(s, k, dark))));
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::compare::panel(s, k, dark)), side_w));
     }
     // The document's layers.
     if crate::layers::shows(s) {
-        return Some(crate::edit::sidebar(s, k, dark, Some(crate::layers::panel(s, k, dark))));
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::layers::panel(s, k, dark)), side_w));
     }
     // The tool palette.
     if crate::edit::tool_palette::shows(s) {
-        return Some(crate::edit::sidebar(s, k, dark, Some(crate::edit::tool_palette::panel(s, k))));
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::edit::tool_palette::panel(s, k, side_w)), side_w));
     }
     if !crate::edit::shows_outline(s) {
-        return Some(crate::edit::sidebar(s, k, dark, None));
+        return Some(crate::edit::sidebar(s, k, dark, None, side_w));
     }
     use crate::edit::bookmarks;
     // A generated outline under review stands in for the document's until it's used or dropped;
@@ -1675,9 +1728,10 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
         let mut below = None;
         if p.found.len() > 1 {
             let used = rune::text::measure(&format!("{} {count}", t::suggested_outline()), &[], k.ty.text_xsmall_medium, None).0;
-            match source_pick(p.pick, SIDEBAR_W - 16.0 - used - 12.0, k) {
+            let inner = (side_w - 16.0).max(0.0);
+            match source_pick(p.pick, inner - used - 12.0, k) {
                 Some(pick) => head = head.child(pick),
-                None => below = Some(source_segments(p.pick, k)),
+                None => below = Some(source_segments(p.pick, inner, k)),
             }
         }
         let mut block = col().key("outline-review-head").w_full().pt(4.0).gap(4.0).child(head).children(below);
@@ -1756,13 +1810,13 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool) -> Option<El> {
     // The last edit that failed (an outline that can't be made), atop the panel until the next
     // works or it's closed (DESIGN.md: errors).
     let panel = col().key("outline").w_full().grow(1.0).min_h(0.0).children(panel_error(s, k));
-    Some(crate::edit::sidebar(s, k, dark, Some(panel.child(list.build(k)))))
+    Some(crate::edit::sidebar(s, k, dark, Some(panel.child(list.build(k))), side_w))
 }
 
 /// The preview's source as segments each as wide as its own label, Headings and Contents.
-fn source_segments(pick: usize, k: &Kit) -> El {
+fn source_segments(pick: usize, max_w: f32, k: &Kit) -> El {
     let labels = [t::outline_source_headings(), t::outline_source_contents()];
-    SegmentedControl::new(&labels, Some(pick)).width(Some(segments_w(&labels, k))).label(t::outline_source()).on_pick(|s: &mut App, i, _tx: &mut Tx| crate::edit::bookmarks::pick_source(s, i)).build(k).key("outline-source")
+    SegmentedControl::new(&labels, Some(pick)).width(Some(segments_w(&labels, k).min(max_w))).label(t::outline_source()).on_pick(|s: &mut App, i, _tx: &mut Tx| crate::edit::bookmarks::pick_source(s, i)).build(k).key("outline-source")
 }
 
 /// How wide segments are that each just hold their label: the labels in the control's type,
@@ -1778,7 +1832,7 @@ fn source_pick(pick: usize, room: f32, k: &Kit) -> Option<El> {
     use crate::edit::bookmarks;
     let labels = [t::outline_source_headings(), t::outline_source_contents()];
     if segments_w(&labels, k) <= room {
-        return Some(source_segments(pick, k));
+        return Some(source_segments(pick, room, k));
     }
     let shown = labels[pick.min(1)].to_string();
     // The menu button's label, its chevron and the button's own padding.
@@ -1916,15 +1970,15 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, col_h: f32, content: 
 /// it changes at once (Deadbolt's rule): a sidebar that slid open would resize the pages, and
 /// lay them out again, on every frame of the slide.
 pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, content: El) -> El {
-    let side = sidebar(s, k, dark);
-    let shown = side.is_some();
+    let open = sidebar_open(s);
     // Notes on the right (`edit::notes`), as the pages and outline are on the left.
     let notes = crate::edit::notes::sidebar(s, k);
     let width = if notes.is_some() { SIDEBAR_W } else { 0.0 };
     #[cfg(feature = "fs")]
     let (notes, width) = if let Some(panel) = crate::signatures::panel(s, k) {
         // A narrow frame cannot give up another column and still fit its toolbar.
-        let available = viewport_in(window, shown, false, s.large_icons)[0];
+        let side = open.then(|| sidebar_w_in(s.sidebar_w, window.0, 0.0));
+        let available = viewport_in_with(window, side, false, s.large_icons, 1.0)[0];
         let w = 356.0_f32.min((window.0 - INSET * 2.0).max(0.0));
         if available - w < 460.0 {
             let sheet = col().pin(None, Some(INSET), Some(INSET), Some(INSET)).w(w).fill(k.c.layer_01).radius(FRAME_RADIUS).child(panel);
@@ -1935,13 +1989,78 @@ pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, conte
     } else {
         (notes, width)
     };
+    let side_w = if open { sidebar_w_in(s.sidebar_w, window.0, width) } else { 0.0 };
+    let side = sidebar_at(s, k, dark, side_w);
+    let shown = side.is_some();
     let right = width > 0.0;
     let col_h = (window.1 - body_y - INSET * 2.0 - toolbar_h(s.large_icons)).max(0.0);
     let resize = resize(s, window, shown, width, col_h);
-    let edges = crate::viewer::edge_bars(s, window, body_y, right);
-    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, col_h, content)).children(notes).children(edges).children(resize);
+    let edges = crate::viewer::edge_bars(s, window, body_y, right, shown.then_some(side_w));
+    let grip = shown.then(|| sidebar_grip(side_w, window, width, col_h));
+    // Place the grip above the sidebar and frame, yet below a floating signatures overlay sheet.
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, col_h, content)).children(grip).children(notes).children(edges).children(resize);
     // Under Settings: Tab doesn't walk into the toolbar and pages it covers.
     if s.settings.open { body.inert() } else { body }
+}
+
+/// The sidebar's edge, dragged to widen it so long outline titles read whole; a double click
+/// puts it back. The pages take their new size in the same frame as the sidebar: left to
+/// `resize`'s mount, they lagged it by a frame and the drag looked jagged.
+fn sidebar_grip(side_w: f32, window: (f32, f32), right_width: f32, col_h: f32) -> El {
+    const GRIP: f32 = 8.0;
+    let rtl = crate::i18n::direction() == Direction::Rtl;
+    // Rune mirrors start/end pins under RTL, so the grip stays on the sidebar's inner edge.
+    el().key("sidebar-grip")
+        .pin(Some(side_w - GRIP * 0.5), Some(0.0), None, Some(0.0))
+        .w(GRIP)
+        .cursor(rune::Cursor::ResizeColumn)
+        .role("separator")
+        .label(t::mobile_resize_sidebar())
+        .pointer_buttons([rune::PointerButton::Primary])
+        .touch_drags_at_once()
+        .touch_drag_axis(true)
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
+            let max_w = sidebar_max_w(window.0, right_width);
+            let next = match d.phase {
+                rune::Phase::Down if d.clicks == 2 => {
+                    d.set_data_xy([s.sidebar_w, 0.0]);
+                    d.data = SIDEBAR_W;
+                    Some(SIDEBAR_W)
+                }
+                rune::Phase::Down => {
+                    d.set_data_xy([s.sidebar_w, 0.0]);
+                    d.data = side_w;
+                    return;
+                }
+                rune::Phase::Up if d.cancelled() => Some(d.data_xy()[0]),
+                rune::Phase::Move | rune::Phase::Up => {
+                    if max_w <= SIDEBAR_MIN_W {
+                        None
+                    } else {
+                        let dx = if rtl { -d.dx } else { d.dx };
+                        // Whole points: a sub-point move would lay the outline's titles out again for nothing.
+                        let target = (d.data + dx).round().clamp(SIDEBAR_MIN_W, max_w);
+                        // Skip when the effective width wouldn't change, so a click (even with
+                        // slight vertical jitter) while clamped to a narrow window does not
+                        // overwrite a wider saved preference; dragging back to dx == 0 still
+                        // restores the start width because the effective width changed meanwhile.
+                        let current = sidebar_w_in(s.sidebar_w, window.0, right_width);
+                        ((target - current).abs() > f32::EPSILON).then_some(target)
+                    }
+                }
+            };
+            if let Some(next) = next && (s.sidebar_w - next).abs() > f32::EPSILON {
+                s.sidebar_w = next;
+                if let Some(canvas) = canvas_for(s, window, true, right_width, col_h) {
+                    s.canvas = canvas;
+                    crate::split::arrange_with_scale(s, Some(tx.scale()));
+                }
+                tx.instant();
+            }
+            if d.phase == rune::Phase::Up && !d.cancelled() && (s.sidebar_w - d.data_xy()[0]).abs() > f32::EPSILON {
+                s.mark_dirty();
+            }
+        })
 }
 
 /// Why a document couldn't be opened, as a person reads it: worked out once, when it failed
@@ -2105,6 +2224,103 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
+    /// #830: clicking the Page grid toolbar button enters grid view with the button pressed, and
+    /// clicking it again returns to the previous view state (Single, TwoUp, Cover, and per pane
+    /// in a same-document split) and clears the pressed state.
+    #[test]
+    fn toolbar_page_grid_button_toggles_and_shows_pressed_state() {
+        fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+            col().w_full().h_full().child(toolbar(s, kit(false)).w(s.canvas[0]))
+        }
+        fn press_grid(rt: &mut rune::Runtime<App>) {
+            let (x, y) = rt.find("tool-page-grid").expect("page-grid toolbar button");
+            click(rt, x, y);
+        }
+        fn snap(s: &App) -> (crate::layout::Arrange, f32, crate::tab::Fit, bool, [f32; 2]) {
+            let v = &s.tab().unwrap().view;
+            (v.layout.arrange, v.layout.zoom, v.fit, v.per_row_locked, v.scroll)
+        }
+
+        let mut app = test_app_with_outline();
+        app.tool_ids = Some(vec!["page-grid".into()]);
+        let mut rt = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        for (per_row, cover) in [(1u8, false), (2, false), (2, true)] {
+            rt.update(|s, _| {
+                crate::arrange::set(s, per_row);
+                if s.tab().unwrap().view.layout.arrange.cover != cover && per_row > 1 {
+                    crate::arrange::toggle_cover(s);
+                }
+                let vp = s.viewport;
+                s.tab_mut().unwrap().view.pan([0.0, 180.0], false, vp, 1.0);
+            });
+            rt.frame(1.0 / 60.0);
+            let before = snap(&rt.state);
+            assert_eq!((before.0.per_row, before.0.cover), (per_row, cover));
+            assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+
+            press_grid(&mut rt);
+            assert!(crate::arrange::grid(&rt.state));
+            assert!(crate::tools::pressed(&rt.state, "page-grid"));
+
+            press_grid(&mut rt);
+            assert!(!crate::arrange::grid(&rt.state));
+            assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+            assert_eq!(snap(&rt.state), before);
+        }
+
+        // Same-document split: pane 0 stays Cover, pane 1 switches to Single, each toggles alone.
+        rt.update(|s, _| {
+            crate::split::toggle(s);
+            crate::split::pick_this(s);
+            crate::arrange::set(s, 1);
+        });
+        rt.frame(1.0 / 60.0);
+        let pane1_before = snap(&rt.state);
+        assert_eq!(pane1_before.0.per_row, 1);
+        press_grid(&mut rt);
+        assert!(crate::tools::pressed(&rt.state, "page-grid"));
+
+        rt.update(|s, _| crate::split::focus(s, 0));
+        rt.frame(1.0 / 60.0);
+        let pane0_before = snap(&rt.state);
+        assert_eq!((pane0_before.0.per_row, pane0_before.0.cover), (2, true));
+        assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+        press_grid(&mut rt);
+        assert!(crate::tools::pressed(&rt.state, "page-grid"));
+        press_grid(&mut rt);
+        assert_eq!(snap(&rt.state), pane0_before);
+
+        rt.update(|s, _| crate::split::focus(s, 1));
+        rt.frame(1.0 / 60.0);
+        assert!(crate::tools::pressed(&rt.state, "page-grid"));
+        press_grid(&mut rt);
+        assert_eq!(snap(&rt.state), pane1_before);
+        assert!(!crate::tools::pressed(&rt.state, "page-grid"));
+
+        // Invoking Page grid from Reading mode over an underlying grid leaves Reading mode and
+        // shows the grid (keeping its page) instead of toggling it closed; while reading, Page
+        // grid does not report as pressed/shown.
+        crate::config::with_test("", || {
+            let cmd = crate::commands::by_id("page-grid").expect("page-grid command");
+            rt.update(|s, tx| {
+                crate::split::separate(s);
+                cmd.run(s, tx);
+                assert!(crate::arrange::grid_shown(s));
+                s.go_to_page(2, None);
+                s.tab_mut().unwrap().reading.on = true;
+                assert!(!crate::arrange::grid_shown(s));
+                assert!(!crate::tools::pressed(s, "page-grid"));
+                cmd.run(s, tx);
+            });
+            assert!(!crate::reading::active(&rt.state));
+            assert!(crate::arrange::grid_shown(&rt.state));
+            assert!(crate::tools::pressed(&rt.state, "page-grid"));
+            assert_eq!(rt.state.tab().unwrap().view.current, Some(2));
+        });
+    }
+
     #[test]
     fn toolbar_undo_and_redo_buttons_reverse_and_reapply_edits() {
         use crate::edit::{apply, can_redo, can_undo};
@@ -2174,7 +2390,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.find("undo").is_some() && rt.find("redo").is_none());
         press(&mut rt, "text-box-arrow");
-        assert_eq!(rt.state.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours"]);
+        assert_eq!(rt.state.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours", "sample-style"]);
         rt.update(|s, _| s.canvas = [380.0, 800.0]);
         rt.frame(1.0 / 60.0);
         assert!(narrow_frame(&rt.state));
@@ -3082,5 +3298,294 @@ mod tests {
         let tabs_phys_h = tabs[3] * rt.env().scale;
         assert!(tabs_phys_h >= crate::chrome::TITLEBAR_H - 0.5, "0.5x tabs physical height {tabs_phys_h} below {}", crate::chrome::TITLEBAR_H);
         assert!((tabs_phys_h - crate::chrome::TITLEBAR_H).abs() < 2.0, "0.5x tabs physical height {tabs_phys_h} expected {}", crate::chrome::TITLEBAR_H);
+    }
+
+    fn sidebar_nav_rect(rt: &rune::Runtime<App>) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar") && e.role == "navigation")
+            .expect("sidebar navigation column")
+            .rect
+    }
+
+    /// #678: dragging the sidebar's edge resizes it within bounds in the same frame, double-click
+    /// resets it, narrow viewports clamp it without crushing the frame or losing the saved width,
+    /// and the width persists cleanly in the session.
+    #[test]
+    fn sidebar_drag_resize_clamp_reset_and_persist() {
+        let win = (1200.0, 800.0);
+        let app = crate::build_headless_app(win);
+        let mut rt = app.headless_runtime(win, rune::Env::new(false, 1.0));
+        rt.frame(SCALE_FRAME);
+        open_text_pdf(&mut rt);
+        rt.update(|s, _| {
+            s.sidebar = true;
+            s.edit.panel = crate::edit::Panel::Outline;
+            if let Some(tab) = s.tab_mut() {
+                tab.outline = vec![
+                    crate::tab::OutlineRow {
+                        depth: 0,
+                        title: "A very long outline heading that used to be truncated at the fixed 260 point sidebar width".into(),
+                        page: Some(0),
+                        top: None,
+                        open: true,
+                        action: None,
+                    },
+                    crate::tab::OutlineRow { depth: 1, title: "Section 1.1".into(), page: Some(1), top: None, open: true, action: None },
+                ];
+                tab.ov.rebuild(&tab.outline, false);
+            }
+        });
+        scale_frames(&mut rt, 3);
+
+        // Default width and omitted from session JSON.
+        assert_eq!(sidebar_nav_rect(&rt)[2], SIDEBAR_W);
+        let default_json = serde_json::to_string(&rt.state.session()).expect("session json");
+        assert!(!default_json.contains("sidebar_w"), "default width omitted: {default_json}");
+        let old: crate::session::Session = serde_json::from_str(r#"{"version":1,"active":0,"sidebar":true,"tabs":[]}"#).expect("older session");
+        assert_eq!(old.sidebar_w, None);
+        assert_eq!(clamp_sidebar_w(f32::NAN), SIDEBAR_W);
+        assert_eq!(clamp_sidebar_w(f32::INFINITY), SIDEBAR_W);
+        assert_eq!(clamp_sidebar_w(50.0), SIDEBAR_MIN_W);
+        assert_eq!(clamp_sidebar_w(9999.0), SIDEBAR_MAX_W);
+
+        // Hovering the grip shows the column-resize cursor.
+        let grip = rt.presented("sidebar-grip").expect("sidebar-grip").0;
+        let (gx, gy) = (grip[0] + grip[2] * 0.5, grip[1] + grip[3] * 0.5);
+        assert!((gx - SIDEBAR_W).abs() <= 0.5, "grip centered on sidebar edge: {grip:?}");
+        rt.pointer_move(gx, gy);
+        rt.frame(SCALE_FRAME);
+        assert_eq!(rt.cursor(), rune::Cursor::ResizeColumn);
+
+        // Drag wider: 260 -> 420, committing canvas width in the same frame as the move.
+        rt.pointer_down(gx, gy);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_move(gx + 160.3, gy);
+        rt.frame(SCALE_FRAME);
+        assert_eq!(rt.state.sidebar_w, 420.0, "snaps to whole points");
+        assert_eq!(sidebar_nav_rect(&rt)[2], 420.0, "sidebar laid out at 420 in same frame");
+        assert!((rt.state.canvas[0] - (win.0 - 420.0 - INSET)).abs() <= 0.5, "canvas resized in same frame: {:?}", rt.state.canvas);
+        // Drag back to the exact starting x (dx == 0) restores 260 before releasing at 420.
+        rt.pointer_move(gx, gy);
+        rt.frame(SCALE_FRAME);
+        assert_eq!(rt.state.sidebar_w, SIDEBAR_W);
+        rt.pointer_move(gx + 160.0, gy);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_up(gx + 160.0, gy);
+        rt.frame(SCALE_FRAME);
+        assert_eq!(sidebar_nav_rect(&rt)[2], 420.0);
+
+        // Session round-trip and boot viewport guess reflect the dragged width.
+        let json = serde_json::to_string(&rt.state.session()).expect("session json");
+        let saved: crate::session::Session = serde_json::from_str(&json).expect("session read back");
+        assert_eq!(saved.sidebar_w, Some(420.0));
+        let default_guess = crate::boot::viewport_guess(true, SIDEBAR_W, Default::default());
+        let wide_guess = crate::boot::viewport_guess(true, 420.0, Default::default());
+        assert_eq!(default_guess[0] - wide_guess[0], 420.0 - SIDEBAR_W);
+
+        // Drag past max -> clamped to SIDEBAR_MAX_W (640).
+        let grip = rt.presented("sidebar-grip").expect("sidebar-grip").0;
+        let gx = grip[0] + grip[2] * 0.5;
+        rt.pointer_move(gx, gy);
+        rt.pointer_down(gx, gy);
+        rt.pointer_move(gx + 500.0, gy);
+        rt.pointer_up(gx + 500.0, gy);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.sidebar_w, SIDEBAR_MAX_W);
+        assert_eq!(sidebar_nav_rect(&rt)[2], SIDEBAR_MAX_W);
+        assert!(rt.presented("frame").expect("frame").0[2] >= SIDEBAR_MIN_FRAME_W);
+
+        // Viewport-resize clamping: never crushes the frame, preserves preferred width.
+        rt.set_viewport((700.0, 800.0), 1.0);
+        scale_frames(&mut rt, 3);
+        let side_700 = sidebar_nav_rect(&rt)[2];
+        let frame_700 = rt.presented("frame").expect("frame").0[2];
+        assert_eq!(side_700, 700.0 - INSET - SIDEBAR_MIN_FRAME_W);
+        assert_eq!(frame_700, SIDEBAR_MIN_FRAME_W);
+        // Click (even with slight vertical jitter) on the grip while clamped does not clobber
+        // the saved 640 pt preference.
+        let grip = rt.presented("sidebar-grip").expect("sidebar-grip").0;
+        let gx = grip[0] + grip[2] * 0.5;
+        rt.pointer_move(gx, gy);
+        rt.pointer_down(gx, gy);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_move(gx, gy + 1.0);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_up(gx, gy + 1.0);
+        rt.frame(SCALE_FRAME);
+        assert_eq!(rt.state.sidebar_w, SIDEBAR_MAX_W);
+
+        rt.set_viewport((480.0, 800.0), 1.0);
+        scale_frames(&mut rt, 3);
+        assert_eq!(sidebar_nav_rect(&rt)[2], SIDEBAR_MIN_W);
+        assert!(rt.presented("frame").expect("frame").0[2] >= 270.0);
+
+        // Even narrower (e.g. pinned rail or notes open at minimum window): frame stays > 0.
+        rt.set_viewport((300.0, 800.0), 1.0);
+        scale_frames(&mut rt, 3);
+        assert!(sidebar_nav_rect(&rt)[2] > 0.0);
+        assert!(rt.presented("frame").expect("frame").0[2] >= 140.0);
+
+        rt.set_viewport((480.0, 800.0), 1.0);
+        rt.update(|s, _| s.edit.nt.open = true);
+        scale_frames(&mut rt, 3);
+        assert!(rt.presented("frame").expect("frame").0[2] >= 100.0);
+        rt.update(|s, _| s.edit.nt.open = false);
+
+        // Growing back restores the preferred 640 pt width.
+        rt.set_viewport(win, 1.0);
+        scale_frames(&mut rt, 3);
+        assert_eq!(sidebar_nav_rect(&rt)[2], SIDEBAR_MAX_W);
+
+        // Drag narrower past min -> clamped to SIDEBAR_MIN_W (200).
+        let grip = rt.presented("sidebar-grip").expect("sidebar-grip").0;
+        let gx = grip[0] + grip[2] * 0.5;
+        rt.pointer_move(gx, gy);
+        rt.pointer_down(gx, gy);
+        rt.pointer_move(gx - 600.0, gy);
+        rt.pointer_up(gx - 600.0, gy);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.sidebar_w, SIDEBAR_MIN_W);
+        assert_eq!(sidebar_nav_rect(&rt)[2], SIDEBAR_MIN_W);
+
+        // Double-click resets to SIDEBAR_W (260).
+        rt.frame(1.0);
+        let grip = rt.presented("sidebar-grip").expect("sidebar-grip").0;
+        let gx = grip[0] + grip[2] * 0.5;
+        rt.pointer_move(gx, gy);
+        rt.pointer_down(gx, gy);
+        rt.pointer_up(gx, gy);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_down(gx, gy);
+        rt.pointer_up(gx, gy);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.sidebar_w, SIDEBAR_W);
+        assert_eq!(sidebar_nav_rect(&rt)[2], SIDEBAR_W);
+
+        // Escape mid-drag cancels and restores the width from before the drag.
+        rt.frame(1.0);
+        let grip = rt.presented("sidebar-grip").expect("sidebar-grip").0;
+        let gx = grip[0] + grip[2] * 0.5;
+        rt.pointer_move(gx, gy);
+        rt.pointer_down(gx, gy);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_move(gx + 200.0, gy);
+        rt.frame(SCALE_FRAME);
+        assert_eq!(rt.state.sidebar_w, 460.0);
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        rt.frame(SCALE_FRAME);
+        assert_eq!(rt.state.sidebar_w, SIDEBAR_W);
+        assert_eq!(sidebar_nav_rect(&rt)[2], SIDEBAR_W);
+
+        // Opening a wide saved sidebar while Notes is open closes Notes when < 480 pt would remain.
+        rt.update(|s, _| {
+            s.sidebar = false;
+            s.sidebar_w = SIDEBAR_MAX_W;
+            s.edit.nt.open = true;
+        });
+        scale_frames(&mut rt, 3);
+        rt.update(|s, _| crate::edit::toggle_sidebar(s));
+        scale_frames(&mut rt, 2);
+        assert!(rt.state.sidebar && !rt.state.edit.nt.open, "wide sidebar closes Notes on 1200 pt window");
+        assert!(rt.presented("frame").expect("frame").0[2] >= 480.0);
+
+        // Default 260 stays untouched at 1180x860 under 2x text scale (590 logical pt).
+        assert_eq!(sidebar_w_in(SIDEBAR_W, 590.0, 0.0), SIDEBAR_W);
+    }
+
+    /// #678: Pages thumbnails, Outline rows and Saved tools tiles stay inside the sidebar at both
+    /// minimum and maximum widths, and the grip mirrors to the inner edge under RTL.
+    #[test]
+    fn sidebar_panels_fit_at_min_and_max_widths_and_rtl_grip_mirrors() {
+        let win = (1200.0, 800.0);
+        let app = crate::build_headless_app(win);
+        let mut rt = app.headless_runtime(win, rune::Env::new(false, 1.0));
+        rt.frame(SCALE_FRAME);
+        open_text_pdf(&mut rt);
+        rt.update(|s, _| {
+            s.sidebar = true;
+            s.edit.tp.enabled = true;
+            if let Some(tab) = s.tab_mut() {
+                tab.outline = vec![
+                    crate::tab::OutlineRow {
+                        depth: 0,
+                        title: "A very long outline heading to verify bounds at minimum and maximum widths".into(),
+                        page: Some(0),
+                        top: None,
+                        open: true,
+                        action: None,
+                    },
+                    crate::tab::OutlineRow { depth: 0, title: "Second heading".into(), page: Some(1), top: None, open: true, action: None },
+                ];
+                tab.ov.rebuild(&tab.outline, false);
+            }
+        });
+
+        for w in [SIDEBAR_MIN_W, SIDEBAR_W, SIDEBAR_MAX_W] {
+            // Outline
+            rt.update(|s, _| {
+                s.sidebar_w = w;
+                if let Some(tab) = s.tab_mut() {
+                    tab.outline_loaded = true;
+                }
+                crate::edit::show_panel(s, crate::edit::Panel::Outline);
+            });
+            scale_frames(&mut rt, 3);
+            let sb = sidebar_nav_rect(&rt);
+            assert_eq!(sb[2], w);
+            let sw = rt.presented("sidebar-switch").expect("sidebar-switch").0;
+            assert!(sw[0] >= sb[0] - 0.5 && sw[0] + sw[2] <= sb[0] + sb[2] + 0.5, "switch {sw:?} outside sidebar {sb:?} at {w}");
+            let outline = rt.presented("outline").expect("outline").0;
+            assert!(outline[0] >= sb[0] - 0.5 && outline[0] + outline[2] <= sb[0] + sb[2] + 0.5, "outline {outline:?} outside sidebar {sb:?} at {w}");
+            let row0 = rt.presented("o0").expect("outline row o0").0;
+            assert!(row0[0] >= sb[0] - 0.5 && row0[0] + row0[2] <= sb[0] + sb[2] + 0.5, "o0 {row0:?} outside sidebar {sb:?} at {w}");
+
+            // Pages (thumbnails)
+            rt.update(|s, _| crate::edit::show_panel(s, crate::edit::Panel::Pages));
+            scale_frames(&mut rt, 3);
+            let thumbs = rt.presented("thumbs").expect("thumbs").0;
+            assert!(thumbs[0] >= sb[0] - 0.5 && thumbs[0] + thumbs[2] <= sb[0] + sb[2] + 0.5, "thumbs {thumbs:?} outside sidebar {sb:?} at {w}");
+            let p0 = rt.presented("p0").expect("thumb row p0").0;
+            assert!(p0[0] >= sb[0] - 0.5 && p0[0] + p0[2] <= sb[0] + sb[2] + 0.5, "p0 {p0:?} outside sidebar {sb:?} at {w}");
+            let thumb = rt.presented("thumb").expect("thumb").0;
+            assert!(thumb[0] >= sb[0] - 0.5 && thumb[0] + thumb[2] <= sb[0] + sb[2] + 0.5, "thumb {thumb:?} outside sidebar {sb:?} at {w}");
+
+            // Saved tools (tool palette)
+            rt.update(|s, _| crate::edit::show_panel(s, crate::edit::Panel::ToolPalette));
+            scale_frames(&mut rt, 3);
+            let tiles: Vec<[f32; 4]> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("tool-palette-tile-") && !k.ends_with("-mode")))
+                .map(|e| e.rect)
+                .collect();
+            assert!(!tiles.is_empty(), "expected starter tool palette tiles at {w}");
+            for r in &tiles {
+                assert!(r[0] >= sb[0] - 0.5 && r[0] + r[2] <= sb[0] + sb[2] + 0.5, "tile {r:?} outside sidebar {sb:?} at {w}");
+            }
+            if w == SIDEBAR_W {
+                assert_eq!(tiles[0][2], 118.0, "default 260 pt sidebar keeps exact 118 pt tiles");
+            }
+        }
+
+        // RTL: body mirrors the sidebar to the right and pins sidebar-grip to its inner (left) edge.
+        let mut rtl_app = test_app_with_outline();
+        rtl_app.sidebar_w = 320.0;
+        let mut rtl_rt = rune::Runtime::new(
+            rtl_app,
+            |s: &App, cx: &mut rune::Cx<App>| {
+                let k = kit(false);
+                let sz = cx.window_size();
+                col().dir(Direction::Rtl).w_full().h_full().child(body(s, k, false, sz, 0.0, el().w_full().h_full()))
+            },
+            (1000.0, 600.0),
+            rune::Env::new(false, 1.0),
+        );
+        rtl_rt.frame(SCALE_FRAME);
+        let sb = sidebar_nav_rect(&rtl_rt);
+        let grip = rtl_rt.presented("sidebar-grip").expect("rtl sidebar-grip").0;
+        let gx = grip[0] + grip[2] * 0.5;
+        assert!((sb[0] - (1000.0 - 320.0)).abs() <= 0.5, "RTL sidebar on right: {sb:?}");
+        assert!((gx - sb[0]).abs() <= 0.5, "RTL grip on sidebar's inner edge: grip={grip:?} sb={sb:?}");
     }
 }

@@ -583,7 +583,13 @@ pub fn toggle(s: &mut App) {
 /// Whether a second sidebar would leave the pages too little room (with one open, the frame
 /// that's left).
 pub fn cramped(s: &App) -> bool {
-    s.canvas[0] > 0.0 && s.canvas[0] - crate::chrome::SIDEBAR_W < 480.0
+    cramped_for(s, crate::chrome::SIDEBAR_W)
+}
+
+/// Like `cramped`, for a sidebar `added` points wide (the left sidebar may be wider than
+/// `SIDEBAR_W`).
+pub fn cramped_for(s: &App, added: f32) -> bool {
+    s.canvas[0] > 0.0 && s.canvas[0] - added < 480.0
 }
 
 pub fn shown(s: &App) -> bool {

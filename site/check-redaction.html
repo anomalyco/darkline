@@ -194,13 +194,17 @@ pre .c{color:var(--soft);}
         <div><dt>Search</dt><dd>Search for a word that should be gone. If Find lands under a black box, the text is still there.</dd></div>
         <div><dt>Select</dt><dd>Drag across the box and copy. If anything pastes, it wasn’t removed.</dd></div>
         <div><dt>Images</dt><dd>Right click a scanned page’s image and save it. If the saved image shows what the box covers, the image was never changed.</dd></div>
+        <div><dt>Hidden text</dt><dd>Open Tools, then Show hidden text (also in Properties under Pages). It lists text that is clipped, painted over by an opaque fill, in a layer that is off, or drawn invisibly.</dd></div>
         <div><dt>Hidden places</dt><dd>Look at the bookmarks, the document’s properties and its attachments. Names often stay in the title, the author or the metadata.</dd></div>
         <div><dt>Earlier versions</dt><dd>A file saved by adding changes to its end can still hold the version from before the box was drawn. It doesn’t show on the page.</dd></div>
       </dl>
     </section>
     <section>
       <h2>Check it from the command line</h2>
-<pre><code><span class="c"># All text on page 3, including text under boxes</span>
+<pre><code><span class="c"># Text that is clipped, painted over, in a layer that is off, or invisible</span>
+darkline hidden filing.pdf
+
+<span class="c"># All text on page 3, including text under boxes</span>
 darkline text filing.pdf --pages 3
 
 <span class="c"># Find a name anywhere, with its context</span>

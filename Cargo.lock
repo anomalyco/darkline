@@ -3357,7 +3357,7 @@ dependencies = [
 
 [[package]]
 name = "reader-cli"
-version = "1.6.3"
+version = "1.7.0"
 dependencies = [
  "clap",
  "flate2",
@@ -3424,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.6.3"
+version = "1.7.0"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
@@ -3436,6 +3436,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "pic-scale",
  "png",
  "reader-core",
  "reader-export",

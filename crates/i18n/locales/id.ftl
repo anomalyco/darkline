@@ -77,6 +77,7 @@ start-more-recent = { $count ->
    *[other] { $count } lainnya di Buka terbaru
 }
 start-recent-detail = { $folder } · { $pages } hlm.
+start-recent-pages-short = { $pages } hlm.
 start-recent-pages = { $count ->
    *[other] { $count } halaman
 }
@@ -294,6 +295,9 @@ markup-redact = Redaksi
 markup-edit-text = Edit teks
 markup-text-size = Ukuran
 markup-text-font = Font
+markup-sample-style = Ambil dari halaman
+markup-sample-prompt = Klik teks untuk mengambil gayanya
+markup-style-summary = { $font } · { $size } pt
 markup-text-box = Kotak teks
 markup-move-left = Pindahkan ke kiri
 markup-move-right = Pindahkan ke kanan
@@ -2125,8 +2129,12 @@ settings-3d-open = Buka model 3D secara otomatis
 settings-3d-open-about = Model yang ditandai dokumen untuk dibuka bersama halamannya akan terbuka sendiri, sesaat setelah dokumen dibuka. Jika nonaktif, model menunggu klik.
 settings-reopen = Buka kembali dokumen saat memulai
 settings-reopen-about = Membuka kembali dokumen yang terakhir kali masih terbuka. Jika nonaktif, hanya file yang Anda buka yang muncul; perubahan yang belum disimpan tetap ditawarkan untuk dipulihkan.
+settings-close-on-last-tab = Keluar saat menutup tab terakhir
+settings-close-on-last-tab-about = Menutup aplikasi saat Anda menutup tab terbuka terakhir, alih-alih menampilkan layar awal. Perubahan yang belum disimpan tetap ditanyakan terlebih dahulu.
 settings-recent-files = Ingat file terbaru
 settings-recent-files-about = Tampilkan file yang terakhir ditutup saat tidak ada dokumen yang terbuka, dan di Buka terbaru. Jika nonaktif, tidak ada yang diingat dan daftarnya dikosongkan.
+settings-smooth-scroll = Pengguliran halus
+settings-smooth-scroll-about = Menggeser setiap langkah roda mouse dengan halus ke posisinya. Jika nonaktif, setiap langkah langsung berpindah.
 
 mobile-scripts-setting = Jalankan skrip dokumen
 mobile-scripts-setting-about = Formulir dapat memeriksa isian, menghitung total, dan mengajukan pertanyaan. Skrip berjalan terisolasi: skrip tidak dapat menjangkau file Anda, dan Anda selalu ditanya dulu sebelum mencetak atau membuka tautan.
@@ -3425,3 +3433,17 @@ tool-palette-rename-set-title = Ganti nama set
 tool-palette-save-failed = Tidak dapat menyimpan alat tersimpan.
 overlay-render-failed = Tidak dapat menampilkan hamparan.
 replace-pages-open-failed = Tidak dapat membuka PDF revisi.
+show-hidden-text = Tampilkan teks tersembunyi
+props-hidden-heading = Teks tersembunyi di dokumen ini
+props-hidden-check = Periksa teks tersembunyi
+props-hidden-about = Menampilkan teks yang terpotong, tertutup isian, berada di lapisan yang mati, atau digambar tak terlihat.
+props-hidden-empty = Tidak ada teks tersembunyi
+props-hidden-failed = Tidak dapat memeriksa teks tersembunyi. Coba lagi.
+props-hidden-more = Menampilkan { $shown } dari { $total } baris
+props-hidden-col-page = Halaman
+props-hidden-col-reason = Alasan
+props-hidden-col-text = Teks
+props-hidden-clipped = Terpotong
+props-hidden-painted-over = Tertutup
+props-hidden-layer-off = Lapisan mati
+props-hidden-invisible = Tak terlihat

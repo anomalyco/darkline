@@ -413,3 +413,79 @@ fn mcp(dir: &Path, arguments: Value) -> Value {
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     reply["result"]["structuredContent"].clone()
 }
+
+/// `hidden` lists the text a page holds and doesn't show, each line with its reason: outside a
+/// clip, off the page, under a fill, in a layer that is off or that a membership rule leaves out,
+/// drawn invisibly. Shown text isn't listed, nor hidden text that is also shown at the same
+/// place; `text` still leaves clipped and switched-off text out.
+#[test]
+fn hidden_lists_what_a_page_holds_and_does_not_show() {
+    use lopdf::{Dictionary, Object, Stream, dictionary};
+    let d = tmp("hidden-text");
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+    let off = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("Off") });
+    let on = doc.add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("On") });
+    // Shown only while `On` is off: hidden, though every layer it names is on.
+    let rule = doc.add_object(dictionary! { "Type" => "OCMD", "OCGs" => vec![Object::Reference(on)], "P" => "AllOff" });
+    let content = b"BT /F1 12 Tf 20 270 Td (shown) Tj ET
+q 0 0 5 5 re W n BT /F1 12 Tf 20 240 Td (outside the clip) Tj ET Q
+BT /F1 12 Tf 20 400 Td (off the page) Tj ET
+BT /F1 12 Tf 20 210 Td (under a box) Tj ET 0 g 15 205 100 20 re f
+/OC /Off BDC BT /F1 12 Tf 20 180 Td (in a layer) Tj ET EMC
+/OC /Rule BDC BT /F1 12 Tf 20 150 Td (by a rule) Tj ET EMC
+/OC /On BDC BT /F1 12 Tf 20 120 Td (in a shown layer) Tj ET EMC
+BT /F1 12 Tf 3 Tr 20 90 Td (invisible) Tj ET
+BT /F1 12 Tf 0 Tr 20 60 Td (drawn again) Tj ET 1 g 15 55 100 20 re f 0 g BT /F1 12 Tf 20 60 Td (drawn again) Tj ET
+q BT /F1 36 Tf 7 Tr 20 15 Td (Ag) Tj ET 1 0 0 rg 0 0 200 50 re f Q
+";
+    let content = doc.add_object(Stream::new(Dictionary::new(), content.to_vec()));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 300.into()],
+        "Contents" => content,
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "Properties" => dictionary! { "Off" => Object::Reference(off), "On" => Object::Reference(on), "Rule" => Object::Reference(rule) },
+        },
+    });
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages_id,
+        "OCProperties" => dictionary! {
+            "OCGs" => vec![Object::Reference(off), Object::Reference(on)],
+            "D" => dictionary! { "OFF" => vec![Object::Reference(off)] },
+        },
+    });
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![page.into()] }));
+    doc.trailer.set("Root", catalog);
+    let f = d.join("hidden.pdf");
+    doc.save(&f).unwrap();
+
+    let found = json(&["hidden", s(&f)]);
+    assert_eq!(found["schema"], "reader.hidden/1");
+    let mut lines: Vec<(&str, &str)> = found["lines"].as_array().unwrap().iter().map(|l| (l["text"].as_str().unwrap(), l["reason"].as_str().unwrap())).collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            ("by a rule", "layer_off"),
+            ("in a layer", "layer_off"),
+            ("invisible", "invisible"),
+            ("off the page", "clipped"),
+            ("outside the clip", "clipped"),
+            ("under a box", "painted_over"),
+        ],
+        "{found}"
+    );
+    let text = json(&["text", s(&f)])["text"].as_str().unwrap().to_owned();
+    assert!(["outside the clip", "in a layer", "by a rule"].iter().all(|t| !text.contains(t)), "{text}");
+
+    // A membership rule still hides text when the catalog omits /OCProperties.
+    doc.get_object_mut(catalog).unwrap().as_dict_mut().unwrap().remove(b"OCProperties");
+    let no_oc = d.join("hidden-no-ocprops.pdf");
+    doc.save(&no_oc).unwrap();
+    let found_no_oc = json(&["hidden", s(&no_oc)]);
+    let has_rule = found_no_oc["lines"].as_array().unwrap().iter().any(|l| l["text"] == "by a rule" && l["reason"] == "layer_off");
+    assert!(has_rule, "{found_no_oc}");
+}

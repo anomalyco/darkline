@@ -80,6 +80,7 @@ start-more-recent = { $count ->
    *[other] Ещё { $count } — в «Открыть недавние»
 }
 start-recent-detail = { $folder } · { $pages } стр.
+start-recent-pages-short = { $pages } стр.
 start-recent-pages = { $count ->
     [one] { $count } страница
     [few] { $count } страницы
@@ -331,6 +332,9 @@ markup-redact = Скрыть
 markup-edit-text = Изменить текст
 markup-text-size = Размер
 markup-text-font = Шрифт
+markup-sample-style = Взять со страницы
+markup-sample-prompt = Нажмите на текст, чтобы взять стиль
+markup-style-summary = { $font } · { $size } pt
 markup-text-box = Текстовое поле
 markup-move-left = Сдвинуть влево
 markup-move-right = Сдвинуть вправо
@@ -2322,8 +2326,12 @@ settings-3d-open = Открывать 3D-модели автоматически
 settings-3d-open-about = Модели, которые документ помечает для открытия вместе со страницей, открываются сами вскоре после открытия документа. Если выключено, они открываются по щелчку.
 settings-reopen = Открывать документы снова при запуске
 settings-reopen-about = Снова открывает документы, оставшиеся открытыми в прошлый раз. Если выключено, появляются только файлы, которые вы открываете; несохранённые изменения всё равно предлагается восстановить.
+settings-close-on-last-tab = Завершать при закрытии последней вкладки
+settings-close-on-last-tab-about = Закрывает приложение при закрытии последней открытой вкладки вместо показа начального экрана. О несохранённых изменениях по-прежнему спрашивается заранее.
 settings-recent-files = Запоминать недавние файлы
 settings-recent-files-about = Показывать последние закрытые файлы, когда ни один документ не открыт, и в «Открыть недавние». Если выключено, файлы не запоминаются, а список очищается.
+settings-smooth-scroll = Плавная прокрутка
+settings-smooth-scroll-about = Плавно перемещает страницу при каждом шаге колеса мыши. Если выключено, каждый шаг срабатывает сразу.
 
 mobile-scripts-setting = Выполнять скрипты документов
 mobile-scripts-setting-about = Формы могут проверять ввод, считать итоги и задавать вопросы. Скрипты работают изолированно: у них нет доступа к вашим файлам, а перед печатью или открытием ссылки всегда спрашивается разрешение.
@@ -3859,3 +3867,17 @@ tool-palette-rename-set-title = Переименовать набор
 tool-palette-save-failed = Не удалось сохранить сохранённые инструменты.
 overlay-render-failed = Не удалось отобразить наложение.
 replace-pages-open-failed = Не удалось открыть обновлённый PDF.
+show-hidden-text = Показать скрытый текст
+props-hidden-heading = Скрытый текст в этом документе
+props-hidden-check = Проверить скрытый текст
+props-hidden-about = Показывает текст, который обрезан, закрашен, находится на отключённом слое или нарисован невидимым.
+props-hidden-empty = Скрытый текст не найден
+props-hidden-failed = Не удалось проверить скрытый текст. Попробуйте ещё раз.
+props-hidden-more = Показано строк: { $shown } из { $total }
+props-hidden-col-page = Стр.
+props-hidden-col-reason = Причина
+props-hidden-col-text = Текст
+props-hidden-clipped = Обрезан
+props-hidden-painted-over = Закрашен
+props-hidden-layer-off = Слой выкл.
+props-hidden-invisible = Невидимый

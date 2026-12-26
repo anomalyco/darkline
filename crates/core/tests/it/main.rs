@@ -12,6 +12,7 @@
 //! coming, and an enlarged image's columns a pixel off a tile's along a page-wide row.
 
 mod actions;
+mod arabic_rtl;
 mod cjk_and_jpx;
 mod dashed_strokes;
 mod dense_fill;

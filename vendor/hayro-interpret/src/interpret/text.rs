@@ -92,6 +92,7 @@ pub(crate) fn show_glyph_run<'a>(ctx: &mut Context<'a>, device: &mut impl Device
             glyphs: &ctx.glyph_scratch,
             writing_mode,
             font_dict: ctx.text_state().font_dict.as_ref(),
+            clip_only: matches!(render_mode, TextRenderingMode::Clip),
         };
 
         let clip_path = if matches!(

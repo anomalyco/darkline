@@ -306,7 +306,7 @@ impl Layer {
             TextSelection => tab.is_some_and(|t| t.view.selection.is_some()),
             Snapshot => s.snapshot.on,
             Crop => s.edit.cr.on,
-            Sign => crate::edit::sign::placing(s) || crate::edit::stamping::placing(s) || crate::edit::tool_palette::placing(s),
+            Sign => crate::edit::placement::active(s) || crate::edit::tool_palette::placing(s),
             Markup => crate::edit::markup::armed(s),
             SplitChooser => crate::split::choosing(s),
             Scan => crate::scan::shown(s),
@@ -339,7 +339,8 @@ impl Layer {
             OutlineFilter => crate::outline::filter_close(s, tx),
             // A text box keeps what was typed (and stays picked: Esc again lets go of it), or closes
             // as it was when what was typed can't be kept; a line of the page's goes back to what
-            // it was.
+            // it was. Esc during style sampling from an open text box cancels only sampling.
+            TextEdit if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
             TextEdit if crate::edit::markups_list::is_editing(s) => {
                 crate::edit::markups_list::cancel_edit(s);
                 tx.blur();
@@ -360,6 +361,7 @@ impl Layer {
             }
             FormField => crate::edit::forms::cancel(s),
             OutlinePreview => crate::edit::bookmarks::dismiss(s),
+            Picked if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
             Picked => crate::edit::markup::let_go(s),
             Thumbnails if s.tab().is_some_and(|t| !t.edit.selected.is_empty()) => {
                 if let Some(t) = s.tab_mut() {
@@ -383,6 +385,7 @@ impl Layer {
                 }
             }
             Markup if crate::edit::measure::active(s) => crate::edit::measure::escape(s),
+            Markup if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
             Markup => crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select),
             SplitChooser => crate::split::separate(s),
             Scan => crate::scan::escape(s),
@@ -445,6 +448,14 @@ pub fn stack(s: &App, tx: &Tx) -> Vec<Layer> {
 /// A dialog, menu, the palette or Settings is up: the document's own work waits for it.
 pub(crate) fn document_blocked(s: &App, tx: &Tx) -> bool {
     ORDER.into_iter().any(|layer| layer.blocks() && layer.open(s, tx))
+}
+
+/// These layers take pointer input away from the page, including keyboard-opened menus.
+pub(crate) fn covers_page(s: &App, tx: &Tx) -> bool {
+    use Layer::*;
+    document_blocked(s, tx)
+        || (crate::split::choosing(s) && !crate::split::two(s))
+        || [Customize, Scene3D, Presentation].into_iter().any(|layer| layer.open(s, tx))
 }
 
 // ---- Dispatch ----
@@ -523,6 +534,9 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     let found = stack.iter().enumerate().find_map(|(i, &layer)| {
         let page = !layer.has_part();
         let hears = match phase {
+            // Closing the library restores focus to its trigger. Give the placement shortcut
+            // first refusal there, or Return opens the library again.
+            Phase::First if layer == Layer::Sign && crate::edit::placement::active(s) && ["sign-arrow", "tool-sign", "stamps-arrow", "tool-stamps"].iter().any(|key| tx.focus_within(key)) => true,
             // A part of the window's: with focus in it. The page's: what has modifiers.
             Phase::First => if page { !bare } else { layer.reaches(s, tx) },
             // The control passed it on: the page's keys without modifiers.
@@ -535,6 +549,10 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     });
     let Some(c) = found else { return false };
     s.keyed = true;
+    // Holding Return to choose a signature or stamp must not also place it.
+    if c.layer() == Layer::Sign && tx.key_repeat() {
+        return true;
+    }
     if c.on_release() {
         // Run when it's let go, unless it was used meanwhile (Space held to pan: `s.space`).
         s.held = Some((c, ev.key.clone()));

@@ -33,6 +33,17 @@ diff -ruN a/Cargo.toml b/Cargo.toml
  default-features = false
  
  [dependencies.hayro-syntax]
+diff -ruN a/.cargo_vcs_info.json b/.cargo_vcs_info.json
+--- a/.cargo_vcs_info.json
++++ b/.cargo_vcs_info.json
+@@ -1,6 +0,0 @@
+-{
+-  "git": {
+-    "sha1": "3f3825c3e50bb41ed6ec6c3f4b6007978bd13def"
+-  },
+-  "path_in_vcs": "hayro-font"
+-}
+\ No newline at end of file
 diff -ruN a/src/cid.rs b/src/cid.rs
 --- a/src/cid.rs
 +++ b/src/cid.rs
@@ -128,9 +139,9 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      /// Whether the `to_unicode` map is a UCS2 `CMap` (CID-indexed) rather than
      /// a `ToUnicode` `CMap` (code-indexed).
      to_unicode_is_cid_indexed: bool,
-+    /// An embedded font's glyphs' characters, from its own Unicode `cmap`, read the first time
-+    /// one is asked for without a ToUnicode map.
-+    glyph_chars: OnceCell<FxHashMap<GlyphId, char>>,
++    /// An embedded font's glyphs' Unicode text, from its own Unicode `cmap` and explicit glyph
++    /// names (`post` v2.0 / CFF charset), read lazily when a code misses `/ToUnicode`.
++    glyph_unicodes: OnceCell<FxHashMap<GlyphId, BfString>>,
 +    /// A substitute's vertical forms (`FontProgram::vertical_substitutes`), read the first time
 +    /// a vertical CMap's code asks for one.
 +    vertical_substitutes: OnceCell<FxHashMap<GlyphId, GlyphId>>,
@@ -344,7 +355,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
              to_unicode_is_cid_indexed,
 +            unicode_encoding,
 +            mac_glyph_codes,
-+            glyph_chars: OnceCell::new(),
++            glyph_unicodes: OnceCell::new(),
 +            vertical_substitutes: OnceCell::new(),
          })
 +
@@ -390,7 +401,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          // At this point, not much we can do anymore. Just hope that the
          // selected font has the right glyph order, and map via that.
  
-@@ -187,33 +396,136 @@
+@@ -187,33 +396,117 @@
      /// Map a character code (or CID) to a glyph ID
      /// by first getting its Unicode and then looking up the codepoint in the
      /// font's cmap.
@@ -464,7 +475,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +    pub(crate) fn turn(&self, glyph: GlyphId, code: u32) -> Option<Affine> {
 +        if self.horizontal || !self.fallback || glyph == GlyphId::NOTDEF {
 +            return None;
-+        }
+         }
 +        let Some(BfString::Char(c)) = self.char_code_to_unicode(code) else {
 +            return None;
 +        };
@@ -501,35 +512,16 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +        mac_glyph_char(self.cid_to_gid_map.map(u16::try_from(cid).ok()?).to_u32())
 +    }
 +
-+    /// The character an embedded font's own Unicode `cmap` maps to `glyph`: of a glyph
-+    /// several map to, the first not in a compatibility block (Kangxi radicals, compatibility
-+    /// ideographs, which a CJK font maps to its unified ideographs' glyphs); never a
-+    /// private-use one, which says nothing.
-+    fn glyph_char(&self, glyph: GlyphId) -> Option<char> {
++    /// The Unicode text an embedded font's own genuine Unicode `cmap` or explicit glyph name
++    /// (`post` v2.0 / CFF charset) maps to `glyph`.
++    fn glyph_unicode(&self, glyph: GlyphId) -> Option<BfString> {
 +        if glyph == GlyphId::NOTDEF {
 +            return None;
-         }
-+        let chars = self.glyph_chars.get_or_init(|| {
-+            let compatibility = |c: char| {
-+                matches!(c as u32, 0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F)
-+            };
-+            let mut chars = FxHashMap::default();
-+            for (c, glyph) in self.program.unicode_mappings() {
-+                if matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..) {
-+                    continue;
-+                }
-+                chars
-+                    .entry(glyph)
-+                    .and_modify(|had: &mut char| {
-+                        if compatibility(*had) && !compatibility(c) {
-+                            *had = c;
-+                        }
-+                    })
-+                    .or_insert(c);
-+            }
-+            chars
-+        });
-+        chars.get(&glyph).copied()
++        }
++        let map = self
++            .glyph_unicodes
++            .get_or_init(|| self.program.build_glyph_unicode_map(false));
++        map.get(&glyph).cloned()
 +    }
 +
 +    /// The character a code stands for in a Unicode encoding: UCS-2, or UTF-16 with a
@@ -549,7 +541,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      fn code_to_cid(&self, code: u32) -> Option<u32> {
-@@ -230,18 +542,18 @@
+@@ -230,18 +523,18 @@
          self.program.clone()
      }
  
@@ -572,7 +564,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn font_data(&self) -> Option<crate::FontData> {
-@@ -294,15 +606,15 @@
+@@ -294,15 +587,15 @@
          let cid = self.code_to_cid(code).unwrap_or(0);
          if self.horizontal {
              Vec2::new(self.horizontal_width(cid) as f64, 0.0)
@@ -591,7 +583,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
      }
  
      pub(crate) fn is_horizontal(&self) -> bool {
-@@ -321,6 +633,13 @@
+@@ -321,6 +614,13 @@
              }
          }
  
@@ -605,7 +597,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
          (0, 1)
      }
  
-@@ -329,20 +648,50 @@
+@@ -329,20 +629,51 @@
  
          if self.is_horizontal() {
              Vec2::default()
@@ -641,14 +633,15 @@ diff -ruN a/src/cid.rs b/src/cid.rs
 +        if let Some(c) = self.code_char(code) {
 +            return Some(BfString::Char(c));
 +        }
-+        // Patched: an embedded font's glyph read back through its own `cmap`, which names the
-+        // glyph the code draws even where the font's CIDs aren't its collection's (Poppler and
-+        // pdf.js read it too); the collection's UCS2 CMap only for a glyph it doesn't map.
++        // Patched: an embedded font's glyph read back through its own genuine Unicode `cmap` or
++        // explicit glyph name (`post` v2.0 / CFF charset), which names the glyph the code draws
++        // even where the font's CIDs aren't its collection's (Poppler and pdf.js read it too);
++        // the collection's UCS2 CMap only for a glyph it doesn't map.
 +        if !self.fallback
-+            && self.program.kind() == ProgramKind::Sfnt
-+            && let Some(c) = self.glyph_char(self.map_code(code))
++            && matches!(self.program.kind(), ProgramKind::Sfnt | ProgramKind::Cff)
++            && let Some(u) = self.glyph_unicode(self.map_code(code))
 +        {
-+            return Some(BfString::Char(c));
++            return Some(u);
 +        }
 +        // Patched: a glyph ID's character, as it's drawn (`map_code`).
 +        if let Some(c) = self.code_to_cid(code).and_then(|cid| self.mac_glyph(cid)) {
@@ -664,7 +657,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
              return to_unicode.lookup_bf_string(key);
          }
  
-@@ -411,6 +760,246 @@
+@@ -411,6 +742,246 @@
      }
  }
  
@@ -911,7 +904,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  fn load_program(descriptor: &Dict<'_>, loader: &FontLoader<'_>) -> Option<FontProgram> {
      // PDF has a distinction between CIDFontType0 and CIDFontType 2, with
      // specific requirements what font type can appear where. However, some
-@@ -425,52 +1014,178 @@
+@@ -425,52 +996,178 @@
      loader.programs.load(&stream)
  }
  
@@ -1108,7 +1101,7 @@ diff -ruN a/src/cid.rs b/src/cid.rs
  }
  
  fn read_cid_system_info(descendant_font: &Dict<'_>) -> Option<CharacterCollection> {
-@@ -506,3 +1221,84 @@
+@@ -506,3 +1203,84 @@
          _ => None,
      }
  }
@@ -2256,19 +2249,23 @@ diff -ruN a/src/outline.rs b/src/outline.rs
 diff -ruN a/src/program/mod.rs b/src/program/mod.rs
 --- a/src/program/mod.rs
 +++ b/src/program/mod.rs
-@@ -2,7 +2,6 @@
+@@ -1,8 +1,8 @@
+ use crate::FontData;
  use crate::GlyphId;
- use crate::{HintingCache, UNITS_PER_EM};
+-use crate::{HintingCache, UNITS_PER_EM};
++use crate::{HintingCache, UNITS_PER_EM, glyph_name_to_unicode};
++use hayro_cmap::BfString;
  use kurbo::{Affine, BezPath};
 -use siphasher::sip128::{Hasher128, SipHasher13};
  use skrifa::font::Kind;
  use skrifa::raw::model::attribute::Style;
  use skrifa::raw::model::charmap::Encoding;
-@@ -20,12 +19,15 @@
+@@ -20,12 +20,16 @@
  mod pen;
  
  use pen::OutlinePath;
 +use rustc_hash::FxHashMap;
++use skrifa::raw::tables::cmap::{CmapIterLimits, CmapSubtable as RawCmapSubtable, PlatformId};
 +use skrifa::raw::tables::gsub::{SingleSubst, SubstitutionSubtables};
  
  #[derive(Clone)]
@@ -2280,7 +2277,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
          let mut font = Font::new(data.clone(), index)?;
  
          // OpenType fonts embedded in PDFs sometimes only contain the tables needed for their
-@@ -85,6 +87,10 @@
+@@ -85,6 +89,10 @@
          self.font().is_cid_keyed()
      }
  
@@ -2291,17 +2288,135 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
      pub(crate) fn glyph_by_name(&self, name: &str) -> Option<GlyphId> {
          self.font().glyph_by_name(name).map(GlyphId::from_skrifa)
      }
-@@ -123,6 +129,48 @@
+@@ -123,6 +131,166 @@
              .map(GlyphId::from_skrifa)
      }
  
-+    /// Patched: the characters the font's Unicode `cmap` maps, with their glyphs, for reading
-+    /// an embedded font's text back without a ToUnicode map.
-+    pub(crate) fn unicode_mappings(&self) -> impl Iterator<Item = (char, GlyphId)> + '_ {
-+        self.font()
-+            .charmap()
-+            .unicodes()
-+            .filter_map(|(c, glyph)| Some((char::from_u32(c)?, GlyphId::from_skrifa(glyph))))
++    /// Patched: reverse map from an embedded font's glyph IDs to Unicode text, for recovering
++    /// characters omitted from `/ToUnicode`. Consults only genuine Unicode SFNT `cmap` subtables
++    /// (platform 0 or Windows 3/1 and 3/10, never Windows Symbol 3/0 or Mac Roman 1/0 whose
++    /// subset codes are arbitrary bytes like `0x4B` -> `'K'`), then falls back to explicit glyph
++    /// names from SFNT `post` version 2.0 or non-CID CFF charsets.
++    pub(crate) fn build_glyph_unicode_map(&self, is_zapf_dingbats: bool) -> FxHashMap<GlyphId, BfString> {
++        let compatibility = |c: char| {
++            matches!(c as u32, 0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F)
++        };
++        let is_usable = |bf: &BfString| {
++            let ok = |c: char| !c.is_control() && !matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..);
++            match bf {
++                BfString::Char(c) => ok(*c),
++                BfString::String(s) => !s.is_empty() && s.chars().all(ok),
++            }
++        };
++
++        let mut chars: FxHashMap<GlyphId, BfString> = FxHashMap::default();
++
++        // 1. Genuine Unicode `cmap` subtable (SFNT only). Inspect the raw `cmap` table directly
++        // so we skip Windows Symbol (3, 0), Mac Roman (1, 0), and Format 13 / (0, 6) LastResort
++        // subtables, and bound iteration to `char::MAX` and `num_glyphs`.
++        if let Some(font) = self.sfnt()
++            && let Ok(cmap) = font.tables().cmap()
++        {
++            let best_unicode = cmap
++                .encoding_records()
++                .iter()
++                .filter_map(|rec| {
++                    let rank = match (rec.platform_id(), rec.encoding_id()) {
++                        (PlatformId::Windows, 10) => 5,
++                        (PlatformId::Unicode, 4) => 4,
++                        (PlatformId::Windows, 1) => 3,
++                        (PlatformId::Unicode, 3) => 2,
++                        (PlatformId::Unicode, 0..=2) => 1,
++                        _ => return None,
++                    };
++                    let subtable = rec.subtable(cmap.offset_data()).ok()?;
++                    matches!(
++                        subtable,
++                        RawCmapSubtable::Format0(_)
++                            | RawCmapSubtable::Format4(_)
++                            | RawCmapSubtable::Format6(_)
++                            | RawCmapSubtable::Format10(_)
++                            | RawCmapSubtable::Format12(_)
++                    )
++                    .then_some((rank, subtable))
++                })
++                .max_by_key(|(rank, _)| *rank)
++                .map(|(_, subtable)| subtable);
++
++            if let Some(subtable) = best_unicode {
++                let limits = CmapIterLimits {
++                    max_char: char::MAX as u32,
++                    glyph_count: font.num_glyphs(),
++                };
++                for (code, raw_gid) in subtable.iter_with_limits(limits) {
++                    let Some(c) = char::from_u32(code) else {
++                        continue;
++                    };
++                    if c.is_control() || matches!(code, 0xE000..=0xF8FF | 0xF0000..) {
++                        continue;
++                    }
++                    let glyph = GlyphId::from_skrifa(raw_gid);
++                    if glyph == GlyphId::NOTDEF {
++                        continue;
++                    }
++                    chars
++                        .entry(glyph)
++                        .and_modify(|had| {
++                            if let BfString::Char(prev) = *had
++                                && compatibility(prev)
++                                && !compatibility(c)
++                            {
++                                *had = BfString::Char(c);
++                            }
++                        })
++                        .or_insert(BfString::Char(c));
++                }
++            }
++        }
++
++        // 2. Explicit glyph names from SFNT `post` format 2.0 (never format 1.0, whose implicit
++        // Macintosh order does not apply to renumbered subset fonts) or non-CID CFF charsets.
++        if let Some(font) = self.sfnt()
++            && let Ok(post) = font.tables().post()
++            && post.version().to_major_minor() == (2, 0)
++        {
++            for (raw_gid, name) in post.glyph_names() {
++                let glyph = GlyphId::from_skrifa(raw_gid);
++                if glyph == GlyphId::NOTDEF || name == ".notdef" || chars.contains_key(&glyph) {
++                    continue;
++                }
++                if let Some(bf) = glyph_name_to_unicode(name, is_zapf_dingbats)
++                    && is_usable(&bf)
++                {
++                    chars.insert(glyph, bf);
++                }
++            }
++        }
++
++        let cff_ref = match self.font().kind() {
++            Kind::Cff(cff, _) => Some(cff),
++            Kind::Sfnt(..) => self.cff().cloned(),
++            Kind::Type1(_) => None,
++        };
++        if let Some(cff) = cff_ref
++            && !cff.is_cid()
++        {
++            for i in 1..cff.num_glyphs() {
++                let glyph = GlyphId::new(i);
++                if chars.contains_key(&glyph) {
++                    continue;
++                }
++                if let Some(name) = cff_glyph_name(&cff, skrifa::GlyphId::new(i))
++                    && name != ".notdef"
++                    && let Some(bf) = glyph_name_to_unicode(name, is_zapf_dingbats)
++                    && is_usable(&bf)
++                {
++                    chars.insert(glyph, bf);
++                }
++            }
++        }
++
++        chars
 +    }
 +
 +    /// Patched: the glyphs the font's GSUB `vert` and `vrt2` features put in place of others in
@@ -2340,7 +2455,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
      pub(crate) fn cmap_subtables(&self) -> Vec<CmapSubtable<'_>> {
          let charmap = self.font().charmap();
          charmap
-@@ -292,6 +340,279 @@
+@@ -292,6 +460,279 @@
      scaler: ScalerFont,
  }
  
@@ -2620,7 +2735,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
  fn cff_table_font(data: &FontData, index: u32) -> Option<Font> {
      let bytes = data.as_ref().as_ref();
      let record = *FontRef::from_index(bytes, index)
-@@ -322,6 +643,35 @@
+@@ -322,6 +763,35 @@
      }
  }
  
@@ -2656,7 +2771,7 @@ diff -ruN a/src/program/mod.rs b/src/program/mod.rs
  fn cff_glyph_name<'a>(cff: &CffFontRef<'a>, glyph: skrifa::GlyphId) -> Option<&'a str> {
      if cff.is_cid() {
          return None;
-@@ -331,8 +681,60 @@
+@@ -331,8 +801,60 @@
      std::str::from_utf8(cff.string(sid)?).ok()
  }
  
@@ -3126,14 +3241,20 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
 -    Encoding, FallbackFontQuery, FontFlags, glyph_name_to_unicode, read_to_unicode,
 -    strip_subset_prefix, unicode_from_name,
 +    Encoding, FallbackFontQuery, FontFlags, FontQuery, glyph_fit, glyph_name_to_unicode,
-+    LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix, unicode_from_name,
++    LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix, to_unicode_lookup, unicode_from_name,
  };
 -use hayro_cmap::{BfString, CMap};
 +use hayro_cmap::BfString;
  use hayro_syntax::object::Array;
  use hayro_syntax::object::Dict;
  use hayro_syntax::object::Name;
-@@ -20,12 +20,12 @@
+@@ -15,17 +15,18 @@
+ use hayro_syntax::object::Stream;
+ use hayro_syntax::object::dict::keys::*;
+ use rustc_hash::FxHashMap;
++use std::cell::OnceCell;
+ use std::ops::Deref;
+ 
  #[derive(Debug)]
  pub(crate) struct TrueTypeFont {
      kind: Kind,
@@ -3148,7 +3269,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
  
          if let Some(embedded) = EmbeddedKind::new(dict, loader) {
              return Some(Self {
-@@ -49,6 +49,24 @@
+@@ -49,6 +50,24 @@
              })
          };
  
@@ -3173,7 +3294,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
          if let Some(standard) = StandardKind::new(dict, &loader.programs) {
              Some(Self {
                  kind: Kind::Standard(standard),
-@@ -59,21 +77,25 @@
+@@ -59,21 +78,25 @@
          }
      }
  
@@ -3206,21 +3327,42 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
          }
      }
  
-@@ -153,7 +175,7 @@
+@@ -153,23 +176,16 @@
      }
  
      pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
 -        if let Some(to_unicode) = &self.to_unicode
+-            && let Some(c) = to_unicode.lookup_bf_string(code)
 +        if let Some(to_unicode) = self.to_unicode.as_ref().and_then(LazyToUnicode::get)
-             && let Some(c) = to_unicode.lookup_bf_string(code)
++            && let Some(c) = to_unicode_lookup(to_unicode, code)
          {
              return Some(c);
-@@ -191,20 +213,40 @@
+         }
+ 
+         match &self.kind {
+-            Kind::Embedded(e) => e
+-                .code_to_name(code as u8)
+-                .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats)),
++            Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
+             Kind::Standard(s) => s.char_code_to_unicode(code as u8),
+         }
+-
+-        // TODO: The test PDFs below fail (but mutool can render them correctly).
+-        // There is likely some other strategy that requires processing the font tables
+-        // tests/pdfs/custom/font_truetype_7.pdf
+-        // tests/pdfs/custom/font_truetype_6.pdf
+     }
+ }
+ 
+@@ -191,20 +207,43 @@
      /// PostScript name from the PDF.
      postscript_name: Option<String>,
      is_zapf_dingbats: bool,
 +    /// Patched: the program isn't the PDF's but the system's font of that name.
 +    substitute: bool,
++    /// Patched: reverse map from embedded font glyph IDs to Unicode (genuine Unicode `cmap` +
++    /// `post` v2.0 / CFF glyph names), populated lazily when a code misses `/ToUnicode`.
++    glyph_unicodes: OnceCell<FxHashMap<GlyphId, BfString>>,
  }
  
  impl EmbeddedKind {
@@ -3260,11 +3402,12 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
  
          let postscript_name = dict
              .get::<Name<'_>>(BASE_FONT)
-@@ -224,11 +266,16 @@
+@@ -224,11 +263,17 @@
              code_to_glyph: Box::new([GlyphId::NOTDEF; 256]),
              postscript_name,
              is_zapf_dingbats,
 +            substitute,
++            glyph_unicodes: OnceCell::new(),
          };
          let base_font = kind.base_font.clone();
          let subtables = base_font.cmap_subtables();
@@ -3278,7 +3421,64 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
          }));
  
          Some(kind)
-@@ -275,9 +322,8 @@
+@@ -255,6 +300,56 @@
+         self.code_to_glyph[code as usize]
+     }
+ 
++    fn glyph_unicode(&self, glyph: GlyphId) -> Option<BfString> {
++        if glyph == GlyphId::NOTDEF {
++            return None;
++        }
++        let map = self
++            .glyph_unicodes
++            .get_or_init(|| self.base_font.build_glyph_unicode_map(self.is_zapf_dingbats));
++        map.get(&glyph).cloned()
++    }
++
++    fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
++        if !self.substitute && !self.is_non_symbolic() && !self.base_font.has_cff_outlines() {
++            // Patched: symbolic embedded TrueType fonts select glyphs directly via the font's
++            // own `cmap` (ISO 32000-1 §9.6.6.4), never StandardEncoding. Recover Unicode from
++            // the embedded font's genuine Unicode `cmap` or `post` v2.0 glyph names (or an
++            // explicit PDF `/Differences` entry), and never leak raw ASCII/StandardEncoding
++            // bytes (e.g. `0x4B` -> `'K'`) when a subset glyph is omitted from `/ToUnicode`.
++            return self.glyph_unicode(self.map_code(code)).or_else(|| {
++                self.differences
++                    .get(&code)
++                    .map(String::as_str)
++                    .or_else(|| self.encoding.map_code(code))
++                    .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
++            });
++        }
++
++        if self.differences.contains_key(&code) || !matches!(self.encoding, Encoding::BuiltIn) {
++            return self
++                .code_to_name(code)
++                .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
++                .or_else(|| {
++                    (!self.substitute)
++                        .then(|| self.glyph_unicode(self.map_code(code)))
++                        .flatten()
++                });
++        }
++
++        if !self.substitute {
++            if let Some(u) = self.glyph_unicode(self.map_code(code)) {
++                return Some(u);
++            }
++            if self.map_code(code) == GlyphId::NOTDEF {
++                return None;
++            }
++        }
++
++        self.code_to_name(code)
++            .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
++    }
++
+     fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {
+         // Some PDFs mistakenly embed an OpenType font with CFF outlines.
+         if self.base_font.has_cff_outlines() {
+@@ -275,9 +370,8 @@
                  if subtable.platform() == CmapPlatform::Windows && subtable.encoding_id() == 1 {
                      glyph = glyph.or_else(|| {
                          glyph_names::get(lookup)
@@ -3289,7 +3489,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
                              .and_then(|c| subtable.map(u32::from(c)))
                              .filter(|g| *g != GlyphId::NOTDEF)
                      });
-@@ -298,7 +344,10 @@
+@@ -298,7 +392,10 @@
              if glyph.is_none() {
                  if let Some(gid) = self.base_font.glyph_by_name(lookup) {
                      glyph = Some(gid);
@@ -3301,7 +3501,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
                      glyph = Some(GlyphId::new(gid));
                  }
              }
-@@ -327,6 +376,47 @@
+@@ -327,6 +424,47 @@
          glyph.unwrap_or(GlyphId::NOTDEF)
      }
  
@@ -3349,7 +3549,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
      fn glyph_width(&self, code: u8) -> f32 {
          match self.widths.get(code as usize).copied() {
              Some(Width::Value(w)) => w,
-@@ -403,7 +493,8 @@
+@@ -403,7 +541,8 @@
                          if let Ok(code) = code.try_into() {
                              map.insert(code, name.as_str().to_string());
                          }
@@ -3359,7 +3559,7 @@ diff -ruN a/src/true_type.rs b/src/true_type.rs
                      }
                      _ => {}
                  }
-@@ -429,3 +520,22 @@
+@@ -429,3 +568,22 @@
  
      s[1..].parse::<u32>().ok()
  }

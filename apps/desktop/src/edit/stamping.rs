@@ -252,18 +252,19 @@ fn say(s: &mut App, what: String) {
 /// given back to the library's ▾ as its popover closed, it took Return, opening the library
 /// again, and the stamp never went down.
 fn start_placing(s: &mut App, which: Which, tx: &mut Tx) {
-    if !super::text_edit::commit(s) || !super::text_box::commit(s) {
+    if !super::elements::commit(s) || !super::text_edit::commit(s) || !super::text_box::commit(s) {
         s.edit.sp.menu_open = false;
         return;
     }
     // The toolbar arrow opens the library directly, bypassing start's tool switch.
+    super::measure::close(s);
     markup::set_tool(s, Tool::Select);
     s.edit.sp.placing = Some(which);
     tx.blur();
 }
 
 /// Stamp `which` as placed on page `page`: its look, filled in.
-fn look_for(s: &mut App, which: &Which, page: usize) -> Option<Look> {
+pub(super) fn look_for(s: &mut App, which: &Which, page: usize) -> Option<Look> {
     let pages = s.tab().and_then(|t| t.doc.as_ref()).map_or(1, |d| d.page_count());
     match which {
         Which::Standard(st) => Some(engine::resolve(&Design::Standard(*st), &fill(s, Some(*st), page, pages))),
@@ -275,27 +276,39 @@ fn look_for(s: &mut App, which: &Which, page: usize) -> Option<Look> {
     }
 }
 
+pub(super) fn dimensions(look: &Look, drawn: [f32; 2], size: reader_core::Size) -> [f64; 2] {
+    let aspect = (drawn[1] as f64).max(1e-3) / (drawn[0] as f64).max(1e-3);
+    let most = if matches!(look, Look::Image { .. }) { MAX_IMAGE_W } else { MAX_W };
+    let w = (drawn[0] as f64).min(most).min(size.w as f64 * 0.9).min(size.h as f64 * 0.9 / aspect);
+    [w, w * aspect]
+}
+
+pub(super) fn preview(look: &Look, theme: reader_core::PageTheme, height: impl FnOnce([f32; 2]) -> u32) -> Option<(Pixels, [f32; 2])> {
+    let (natural, b) = engine::preview(look, theme, height).ok()?;
+    Some((Pixels::from_rgba(b.width, b.height, b.data), natural))
+}
+
 /// Put the stamp being placed on page `page`, centred on `pt` (kept on the page), and pick it.
 fn place(s: &mut App, page: usize, pt: [f64; 2]) {
     let Some(which) = s.edit.sp.placing.take() else { return };
     let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else { return };
     let Some(look) = look_for(s, &which, page) else { return };
-    let drawn = match engine::draw(&look) {
-        Ok(d) => d.size,
-        Err(e) => {
-            s.edit.error = Some(e.to_string());
-            return;
+    let natural = if let Some(natural) = super::placement::stamp_size(s, &look) {
+        natural
+    } else {
+        match engine::draw(&look) {
+            Ok(d) => d.size,
+            Err(e) => {
+                s.edit.error = Some(e.to_string());
+                return;
+            }
         }
     };
-    let (pw, ph) = (size.w as f64, size.h as f64);
-    let aspect = drawn[1] as f64 / (drawn[0] as f64).max(1e-3);
-    let most = if matches!(look, Look::Image { .. }) { MAX_IMAGE_W } else { MAX_W };
-    let w = (drawn[0] as f64).min(most).min(pw * 0.9).min(ph * 0.9 / aspect);
-    let h = w * aspect;
-    let cx = pt[0].clamp(w / 2.0, (pw - w / 2.0).max(w / 2.0));
-    let cy = pt[1].clamp(h / 2.0, (ph - h / 2.0).max(h / 2.0));
+    let [w, h] = dimensions(&look, natural, size);
+    let [x, y, ..] = super::placement::bounds(size, pt, [w, h]);
+    let center = [x + w / 2.0, y + h / 2.0];
     let (id, date) = annots::stamp();
-    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddStamp { page, center: [cx, cy], width: w, angle: 0.0, look, author: name(s), id, date }) {
+    if let Some(OpResult::Annot(r)) = super::apply(s, Op::AddStamp { page, center, width: w, angle: 0.0, look, author: name(s), id, date }) {
         s.edit.mk.tool = Tool::Select;
         s.edit.mk.picked = Some((page, r));
     }
@@ -508,10 +521,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
 }
 
 pub fn cursor(s: &App) -> Option<Cursor> {
-    if s.edit.sp.turn.is_some() {
-        return Some(Cursor::Grabbing);
-    }
-    s.edit.sp.placing.as_ref().map(|_| Cursor::Crosshair)
+    s.edit.sp.turn.as_ref().map(|_| Cursor::Grabbing)
 }
 
 /// The library or the opacity slider is open (its Esc is the popover's).
@@ -537,8 +547,12 @@ pub(super) fn clear_turn(s: &mut App) {
 
 /// Another tool armed: nothing waits to be placed.
 pub fn reset(s: &mut App) {
+    let was_placing = s.edit.sp.placing.is_some();
     let sp = &mut s.edit.sp;
     (sp.placing, sp.menu_open, sp.turn, sp.opacity_open) = (None, false, None, false);
+    if was_placing {
+        s.edit.placement.invalidate();
+    }
 }
 
 /// What a click on the page does while a stamp waits, or what was just done (the pill over the

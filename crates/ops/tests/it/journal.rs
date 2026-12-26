@@ -91,12 +91,12 @@ fn session(path: &Path, other: &Path) -> EditDoc {
     d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
     let (id, date) = annots::stamp();
     d.apply(Op::AddMarkup { page: 1, markup: Markup { shape: Shape::Ink(vec![vec![[10.0, 10.0], [50.0, 60.0]]]), color: [0.0, 0.0, 1.0], opacity: 1.0, width: 2.0, contents: Some("ünïcode note".into()), ..Markup::default() }, id, date }).unwrap();
-    d.apply(Op::Stamp { items: vec![(0, "Draft".into())], spec: spec() }).unwrap();
+    d.stamp_pages(vec![(0, "Draft".into())], spec()).unwrap();
     d.apply(Op::SetMetadata { changes: vec![("title".into(), Some("Journaled".into()))], clear: false, strip_xmp: false }).unwrap();
     let mut picks = d.picks();
     picks.insert(1, Pick { source: k, page: 1, rotate: 0 });
     picks.push(Pick { source: b, page: 0, rotate: 0 });
-    d.apply(Op::SetPages { picks, options: Default::default() }).unwrap();
+    d.set_pages(picks, Default::default()).unwrap();
     d
 }
 
@@ -117,6 +117,11 @@ fn a_journal_brings_the_same_document_back() {
     // The same edits, the same bytes; and they're undoable.
     let o = SaveOptions::default();
     assert_eq!(without_id(r.to_bytes(&o).unwrap()), without_id(d.to_bytes(&o).unwrap()));
+    let inc = SaveOptions { mode: edit::SaveMode::Incremental, ..Default::default() };
+    let d_err = d.to_bytes(&inc).unwrap_err().to_string();
+    let r_err = r.to_bytes(&inc).unwrap_err().to_string();
+    assert_eq!(d_err, r_err);
+    assert!(d_err.contains("removing pages"), "{d_err}");
     assert!(r.can_undo());
     journal::remove(&w.join("recovery"), &path).unwrap();
     assert!(journal::list(&w.join("recovery")).is_empty());

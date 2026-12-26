@@ -28,6 +28,7 @@ use kurbo::{Affine, Point};
 use reader_core::{Error, ErrorKind, Result};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
@@ -235,6 +236,7 @@ pub(super) struct Face<'a> {
     /// its own with `/WMode 1`).
     vertical: bool,
     flags: i64,
+    bold_weight: bool,
     italic: bool,
     inverse: OnceCell<HashMap<char, Vec<u8>>>,
     /// A font an edit wrote (a new object), read back from what was written.
@@ -499,6 +501,7 @@ impl<'a> Face<'a> {
             .unwrap_or_default();
         let embedded = [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|k| fd.has(k));
         let flags = d.dget(&fd, b"Flags").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+        let bold_weight = d.dget(&fd, b"FontWeight").and_then(|x| x.as_f64()).is_some_and(|w| w >= 600.0);
         let italic = d.dget(&fd, b"ItalicAngle").and_then(|x| x.as_f64()).is_some_and(|a| a.abs() > 0.5) || flags & 64 != 0;
         let font = entry
             .as_ref()
@@ -522,7 +525,7 @@ impl<'a> Face<'a> {
         let full = df
             .filter(|df| whole && !new && info.two_byte && dict.name(b"Encoding") == Some(b"Identity-H") && df.name(b"Subtype") == Some(b"CIDFontType2") && d.dget(df, b"CIDToGIDMap").is_none_or(|m| m.as_name() == Some(b"Identity")))
             .and_then(|_| fd.get(b"FontFile2").cloned());
-        Face { info, key, own: entry.as_ref(), mapped, font, name, embedded, type3, vertical, flags, italic, inverse: OnceCell::new(), written, full, program: OnceCell::new() }
+        Face { info, key, own: entry.as_ref(), mapped, font, name, embedded, type3, vertical, flags, bold_weight, italic, inverse: OnceCell::new(), written, full, program: OnceCell::new() }
     }
 
     /// Glyph `c` of a fully embedded two-byte TrueType program that its text never used: its
@@ -638,7 +641,7 @@ impl<'a> Face<'a> {
         let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
         let mono = self.flags & 1 != 0 || has(&["courier", "mono", "cmtt", "sftt", "consol", "menlo", "code"]);
         let serif = self.flags & 2 != 0 || has(&["times", "roman", "serif", "cmr", "nimbusrom", "georgia", "garamond", "minion", "cambria", "palatino", "caslon", "baskerville", "sfrm", "lmroman", "libertine", "book"]);
-        let bold = self.flags & (1 << 18) != 0 || has(&["bold", "black", "heavy", "semibold", "demi", "medi", "cmbx", "sfbx"]);
+        let bold = self.bold_weight || self.flags & (1 << 18) != 0 || has(&["bold", "black", "heavy", "semibold", "demi", "medi", "cmbx", "sfbx"]);
         let italic = self.italic || has(&["italic", "oblique", "ital", "cmti", "cmsl", "sfti", "sfsl"]);
         let sans = has(&["sans", "helvetica", "arial", "grotesk", "gothic"]);
         Style { mono, serif: serif && !sans, bold, italic }
@@ -1177,6 +1180,518 @@ fn walk_runs<'a>(d: &'a EditDoc, page: usize, cache: &FontCache<'a>, faces: &mut
     let mut w = walk(d, page, cache, faces)?;
     coalesce_inline(&mut w, faces);
     Ok(w)
+}
+
+/// A text style sampled from a page text run or a text box annotation: font (including weight
+/// and slant), size in page-space points, and RGB fill colour (`0..=1`) when resolvable.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TextStyle {
+    /// Text-box / add-text font (`None` means standard Helvetica).
+    pub font: Option<super::fonts::FontSpec>,
+    /// Font size in page-space points.
+    pub size: f64,
+    /// RGB fill colour, `0.0..=1.0`, or `None` when the source colour space cannot be resolved
+    /// (such as a pattern or an unsupported tint function), so callers keep the target's colour.
+    pub color: Option<[f64; 3]>,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// One text area on a page with its page-space bounds and sampled style (a text box annotation
+/// or a page text run).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyledSpan {
+    /// Page-space rectangle `[x0, y0, x1, y1]`.
+    pub rect: [f64; 4],
+    pub style: TextStyle,
+}
+
+fn round_style_size(size: f64) -> f64 {
+    ((size * 10.0).round() / 10.0).clamp(super::annots::FIT_MIN, 144.0)
+}
+
+fn color_space_components(d: &EditDoc, cs: &Obj, depth: usize) -> Option<usize> {
+    if depth > 4 {
+        return None;
+    }
+    match d.resolve(cs) {
+        Obj::Name(n) => match n.as_slice() {
+            b"DeviceGray" | b"G" | b"CalGray" => Some(1),
+            b"DeviceRGB" | b"RGB" | b"CalRGB" => Some(3),
+            b"DeviceCMYK" | b"CMYK" => Some(4),
+            _ => None,
+        },
+        Obj::Array(a) => match a.first().and_then(Obj::as_name)? {
+            b"DeviceGray" | b"G" | b"CalGray" | b"Separation" | b"Indexed" | b"I" => Some(1),
+            b"DeviceRGB" | b"RGB" | b"CalRGB" => Some(3),
+            b"DeviceCMYK" | b"CMYK" => Some(4),
+            b"ICCBased" => {
+                let Obj::Stream(st) = d.resolve(a.get(1)?) else { return None };
+                let n = d.dget(&st.dict, b"N").and_then(|v| v.as_f64())? as usize;
+                matches!(n, 1 | 3 | 4).then_some(n)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Evaluate a PDF Type 2 (exponential interpolation) 1-input tint transform function.
+fn eval_tint_type2(d: &EditDoc, func: &Obj, tint: f64) -> Option<Vec<f64>> {
+    let resolved = d.resolve(func);
+    let dict = resolved.as_dict()?;
+    if d.dget(dict, b"FunctionType").and_then(|v| v.as_f64()) != Some(2.0) {
+        return None;
+    }
+    let n = d.dget(dict, b"N").and_then(|v| v.as_f64())?;
+    if !n.is_finite() {
+        return None;
+    }
+    let c0: Vec<f64> = d
+        .dget(dict, b"C0")
+        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Obj::as_f64).collect()))
+        .unwrap_or_else(|| vec![0.0]);
+    let c1: Vec<f64> = d
+        .dget(dict, b"C1")
+        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Obj::as_f64).collect()))
+        .unwrap_or_else(|| vec![1.0]);
+    if c0.is_empty() || c0.len() != c1.len() {
+        return None;
+    }
+    let t = tint.clamp(0.0, 1.0).powf(n);
+    if !t.is_finite() {
+        return None;
+    }
+    Some(c0.iter().zip(&c1).map(|(&a, &b)| a + t * (b - a)).collect())
+}
+
+fn eval_color_space(d: &EditDoc, cs: &Obj, nums: &[f64], depth: usize) -> Option<[f64; 3]> {
+    if depth > 4 || nums.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let to_f64 = |c: [f32; 3]| c.map(|v| (v as f64).clamp(0.0, 1.0));
+    match d.resolve(cs) {
+        Obj::Name(n) => match (n.as_slice(), nums.len()) {
+            (b"DeviceGray" | b"G", 1) | (b"DeviceRGB" | b"RGB", 3) | (b"DeviceCMYK" | b"CMYK", 4) => device_color(nums).map(to_f64),
+            _ => None,
+        },
+        Obj::Array(a) => match a.first().and_then(Obj::as_name)? {
+            b"DeviceGray" | b"G" | b"CalGray" if nums.len() == 1 => device_color(nums).map(to_f64),
+            b"DeviceRGB" | b"RGB" | b"CalRGB" if nums.len() == 3 => device_color(nums).map(to_f64),
+            b"DeviceCMYK" | b"CMYK" if nums.len() == 4 => device_color(nums).map(to_f64),
+            b"ICCBased" => {
+                let Obj::Stream(st) = d.resolve(a.get(1)?) else { return None };
+                if let Some(alt) = st.dict.get(b"Alternate") {
+                    return eval_color_space(d, alt, nums, depth + 1);
+                }
+                let n = d.dget(&st.dict, b"N").and_then(|v| v.as_f64())? as usize;
+                (matches!(n, 1 | 3 | 4) && nums.len() == n).then(|| device_color(nums).map(to_f64)).flatten()
+            }
+            b"Indexed" | b"I" if nums.len() == 1 => {
+                let base = a.get(1)?;
+                let hival = d.resolve(a.get(2)?).as_f64()?;
+                if !(0.0..=255.0).contains(&hival) {
+                    return None;
+                }
+                let m = color_space_components(d, base, depth + 1)?;
+                let idx = nums[0].round().clamp(0.0, hival) as usize;
+                let table = match d.resolve(a.get(3)?) {
+                    Obj::Str(bytes) => bytes,
+                    Obj::Stream(st) => d.stream_decoded(&st)?,
+                    _ => return None,
+                };
+                let slice = table.get(idx * m..(idx + 1) * m)?;
+                let vals: Vec<f64> = slice.iter().map(|&b| b as f64 / 255.0).collect();
+                eval_color_space(d, base, &vals, depth + 1)
+            }
+            b"Separation" if nums.len() == 1 => {
+                if d.resolve(a.get(1)?).as_name() == Some(b"None") {
+                    return None;
+                }
+                let alt = a.get(2)?;
+                let vals = eval_tint_type2(d, a.get(3)?, nums[0])?;
+                eval_color_space(d, alt, &vals, depth + 1)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Resolve a sampled fill colour to RGB, consulting `res`'s `/ColorSpace` for named spaces
+/// (such as ICCBased, CalRGB/CalGray, Indexed and Type 2 Separation). Returns `None` when the
+/// colour cannot be resolved rather than silently reporting black.
+fn resolve_sampled_color(d: &EditDoc, res: &Dict, fill: [f32; 3], fill_cs: &ColorSpace, fill_ops: &ColorOps) -> Option<[f64; 3]> {
+    match (fill_ops, fill_cs) {
+        (ColorOps::Device(_), _) => Some(fill.map(|v| (v as f64).clamp(0.0, 1.0))),
+        (ColorOps::Raw(ops), ColorSpace::Named(name)) => {
+            let nums: Vec<f64> = ops.last()?.operands.iter().filter_map(Obj::as_f64).collect();
+            let spaces = d.dget(res, b"ColorSpace")?;
+            let entry = spaces.as_dict()?.get(name)?;
+            eval_color_space(d, entry, &nums, 0)
+        }
+        _ => None,
+    }
+}
+
+fn span_from_show<'a>(d: &'a EditDoc, res: &Dict, fonts: &Dict, faces: &HashMap<Vec<u8>, Face<'a>>, s: &Show) -> Option<StyledSpan> {
+    if !s.visible || !(s.page_size.is_finite() && s.page_size > 0.0) || !(s.rect[2] > s.rect[0] && s.rect[3] > s.rect[1]) {
+        return None;
+    }
+    if s.pieces.iter().all(|p| p.ch.trim().is_empty()) {
+        return None;
+    }
+    let face = faces.get(&s.font)?;
+    let dict = fonts.get(&s.font).and_then(|entry| d.resolve(entry).as_dict().cloned());
+    let st = face.style();
+    let resolved = super::annots::resolve_styled_font(d, dict.as_ref(), &face.name, st);
+    let font = super::annots::normalize_text_box_font(Some(resolved));
+    let color = resolve_sampled_color(d, res, s.color, &s.fill_cs, &s.fill_ops);
+    Some(StyledSpan { rect: s.rect, style: TextStyle { font, size: round_style_size(s.page_size), color, bold: st.bold, italic: st.italic } })
+}
+
+/// Collect styled text spans drawn inside nested Form XObjects (`/Subtype /Form`) invoked by `Do`.
+/// Iterative: breaks indirect and resource-dictionary cycles while still sampling a form invoked
+/// multiple times at different placements on the page. Bounded by an operation budget, form-visit
+/// cap and span cap (with parsed streams cached by `Ref`) so a diamond DAG of reused forms cannot
+/// freeze the UI thread on hover.
+fn collect_form_styles<'a>(
+    d: &'a EditDoc,
+    g: &PageGeom,
+    page_ops: Vec<Operation>,
+    page_res: Dict,
+    page_res_ref: Option<Ref>,
+    cache: &FontCache<'a>,
+    out: &mut Vec<StyledSpan>,
+) {
+    const OP_BUDGET: usize = 500_000;
+    const MAX_FORM_VISITS: usize = 4_096;
+    const MAX_FORM_SPANS: usize = 8_192;
+
+    struct FormFrame<'a> {
+        ops: Rc<Vec<Operation>>,
+        idx: usize,
+        res: Dict,
+        res_ref: Option<Ref>,
+        fonts: Dict,
+        xobjs: Dict,
+        faces: HashMap<Vec<u8>, Face<'a>>,
+        gs: GState,
+        fill_rgb: Option<[f64; 3]>,
+        gs_stack: Vec<(GState, Option<[f64; 3]>)>,
+        tm: Affine,
+        tlm: Affine,
+        form_ref: Option<Ref>,
+        direct_key: Option<(Option<Ref>, Vec<u8>)>,
+        direct_res: Option<Ref>,
+        is_form: bool,
+    }
+
+    let make_frame = |ops: Rc<Vec<Operation>>,
+                      res: Dict,
+                      res_ref: Option<Ref>,
+                      ctm: Affine,
+                      tr: i64,
+                      fill: [f32; 3],
+                      fill_rgb: Option<[f64; 3]>,
+                      fill_cs: ColorSpace,
+                      fill_cs_op: Option<Operation>,
+                      fill_ops: ColorOps,
+                      form_ref: Option<Ref>,
+                      direct_key: Option<(Option<Ref>, Vec<u8>)>,
+                      direct_res: Option<Ref>,
+                      is_form: bool| {
+        let fonts = d.dget(&res, b"Font").and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+        let xobjs = d.dget(&res, b"XObject").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+        FormFrame {
+            ops,
+            idx: 0,
+            res,
+            res_ref,
+            fonts,
+            xobjs,
+            faces: HashMap::new(),
+            gs: GState { ctm, font: None, size: 0.0, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, rise: 0.0, tr, fill, fill_op: None, fill_cs, fill_cs_op, fill_ops, clips: Vec::new() },
+            fill_rgb,
+            gs_stack: Vec::new(),
+            tm: Affine::IDENTITY,
+            tlm: Affine::IDENTITY,
+            form_ref,
+            direct_key,
+            direct_res,
+            is_form,
+        }
+    };
+
+    let to_page = g.to_page();
+    let to_text = g.to_text();
+    let default_fill = ColorOps::Device(Operation::new("g", vec![Obj::Int(0)]));
+    let mut frames = vec![make_frame(Rc::new(page_ops), page_res, page_res_ref, Affine::IDENTITY, 0, [0.0; 3], Some([0.0; 3]), ColorSpace::DeviceGray, None, default_fill, None, None, None, false)];
+    let mut active_forms: HashSet<Ref> = HashSet::new();
+    let mut active_direct: HashSet<(Option<Ref>, Vec<u8>)> = HashSet::new();
+    let mut active_direct_res: HashSet<Ref> = HashSet::new();
+    let mut parsed: HashMap<Ref, Rc<Vec<Operation>>> = HashMap::new();
+    let mut budget = OP_BUDGET;
+    let mut form_visits = 0usize;
+    let mut form_spans = 0usize;
+
+    while !frames.is_empty() && budget > 0 && form_spans < MAX_FORM_SPANS {
+        let mut push_child = None;
+        let finished = {
+            let frame = frames.last_mut().unwrap();
+            if frame.idx >= frame.ops.len() {
+                true
+            } else {
+                budget -= 1;
+                let op = &frame.ops[frame.idx];
+                frame.idx += 1;
+                let o = op.operands.as_slice();
+                let n = |k: usize| o.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                match op.operator.as_str() {
+                    "q" => frame.gs_stack.push((frame.gs.clone(), frame.fill_rgb)),
+                    "Q" => {
+                        if let Some((s, rgb)) = frame.gs_stack.pop() {
+                            frame.gs = s;
+                            frame.fill_rgb = rgb;
+                        }
+                    }
+                    "cm" => {
+                        if let Some(m) = affine_of(o) {
+                            frame.gs.ctm *= m;
+                        }
+                    }
+                    "BT" => (frame.tm, frame.tlm) = (Affine::IDENTITY, Affine::IDENTITY),
+                    "Tf" => {
+                        frame.gs.font = o.first().and_then(|x| x.as_name()).map(|x| x.to_vec());
+                        frame.gs.size = n(1);
+                    }
+                    name if is_fill_color_op(name) => {
+                        apply_fill_color(op, &mut frame.gs.fill, &mut frame.gs.fill_ops, &mut frame.gs.fill_cs, &mut frame.gs.fill_cs_op);
+                        frame.fill_rgb = resolve_sampled_color(d, &frame.res, frame.gs.fill, &frame.gs.fill_cs, &frame.gs.fill_ops);
+                    }
+                    "Tc" => frame.gs.tc = n(0),
+                    "Tw" => frame.gs.tw = n(0),
+                    "Tz" => frame.gs.th = n(0) / 100.0,
+                    "TL" => frame.gs.tl = n(0),
+                    "Tr" => frame.gs.tr = n(0).round() as i64,
+                    "Ts" => frame.gs.rise = n(0),
+                    "Td" | "TD" => {
+                        if op.operator == "TD" {
+                            frame.gs.tl = -n(1);
+                        }
+                        frame.tlm *= Affine::translate((n(0), n(1)));
+                        frame.tm = frame.tlm;
+                    }
+                    "Tm" => {
+                        if let Some(m) = affine_of(o) {
+                            (frame.tm, frame.tlm) = (m, m);
+                        }
+                    }
+                    "T*" => {
+                        frame.tlm *= Affine::translate((0.0, -frame.gs.tl));
+                        frame.tm = frame.tlm;
+                    }
+                    "Do" if form_visits < MAX_FORM_VISITS => {
+                        if let Some(name) = o.first().and_then(|x| x.as_name())
+                            && let Some(entry) = frame.xobjs.get(name)
+                        {
+                            let r = entry.as_ref();
+                            let dk = r.is_none().then(|| (frame.res_ref, name.to_vec()));
+                            let blocked = r.is_some_and(|rf| active_forms.contains(&rf)) || dk.as_ref().is_some_and(|k| active_direct.contains(k));
+                            if !blocked
+                                && let Obj::Stream(st) = d.resolve(entry)
+                                && st.dict.name(b"Subtype") == Some(b"Form")
+                            {
+                                let explicit_res_ref = st.dict.get(b"Resources").and_then(Obj::as_ref);
+                                let form_res_ref = explicit_res_ref.or(frame.res_ref);
+                                let direct_res_blocked = r.is_none() && form_res_ref.is_some_and(|rr| active_direct_res.contains(&rr));
+                                let child_ops = if direct_res_blocked {
+                                    None
+                                } else if let Some(rf) = r {
+                                    if let Some(cached) = parsed.get(&rf) {
+                                        Some(cached.clone())
+                                    } else {
+                                        d.stream_decoded(&st).map(|bytes| {
+                                            let ops = Rc::new(parse(&bytes));
+                                            parsed.insert(rf, ops.clone());
+                                            ops
+                                        })
+                                    }
+                                } else {
+                                    d.stream_decoded(&st).map(|bytes| Rc::new(parse(&bytes)))
+                                };
+                                if let Some(child_ops) = child_ops {
+                                    form_visits += 1;
+                                    let form_m = d.dget(&st.dict, b"Matrix").and_then(|m| m.as_array().and_then(|a| affine_of(a))).unwrap_or(Affine::IDENTITY);
+                                    let form_res = d.dget(&st.dict, b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| frame.res.clone());
+                                    if let Some(rf) = r {
+                                        active_forms.insert(rf);
+                                    }
+                                    if let Some(ref k) = dk {
+                                        active_direct.insert(k.clone());
+                                    }
+                                    let direct_res = if r.is_none() { form_res_ref.filter(|rr| active_direct_res.insert(*rr)) } else { None };
+                                    push_child = Some(make_frame(
+                                        child_ops,
+                                        form_res,
+                                        form_res_ref,
+                                        frame.gs.ctm * form_m,
+                                        frame.gs.tr,
+                                        frame.gs.fill,
+                                        frame.fill_rgb,
+                                        frame.gs.fill_cs.clone(),
+                                        frame.gs.fill_cs_op.clone(),
+                                        frame.gs.fill_ops.clone(),
+                                        r,
+                                        dk,
+                                        direct_res,
+                                        true,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    "Tj" | "TJ" | "'" | "\"" if frame.is_form => {
+                        let items: Vec<Obj> = match op.operator.as_str() {
+                            "TJ" => o.first().and_then(|a| a.as_array().cloned()).unwrap_or_default(),
+                            "Tj" => o.first().cloned().into_iter().collect(),
+                            "'" => {
+                                frame.tlm *= Affine::translate((0.0, -frame.gs.tl));
+                                frame.tm = frame.tlm;
+                                o.first().cloned().into_iter().collect()
+                            }
+                            _ => {
+                                (frame.gs.tw, frame.gs.tc) = (n(0), n(1));
+                                frame.tlm *= Affine::translate((0.0, -frame.gs.tl));
+                                frame.tm = frame.tlm;
+                                o.get(2).cloned().into_iter().collect()
+                            }
+                        };
+                        let fname = frame.gs.font.clone().unwrap_or_default();
+                        if !frame.faces.contains_key(&fname) {
+                            let face = match frame.fonts.get(&fname) {
+                                Some(entry) => Face::load(d, cache, entry),
+                                None => Face::load(d, cache, &Obj::Null),
+                            };
+                            frame.faces.insert(fname.clone(), face);
+                        }
+                        let f = &frame.faces[&fname];
+                        let gs = &frame.gs;
+                        let trm = |tm: Affine| gs.ctm * tm * Affine::new([gs.size * gs.th, 0.0, 0.0, gs.size, 0.0, gs.rise]);
+                        let m = (to_text * trm(frame.tm)).as_coeffs();
+                        let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                        let mut has_ink = false;
+                        for it in &items {
+                            match it {
+                                Obj::Str(bytes) => {
+                                    let step = if f.info.two_byte { 2 } else { 1 };
+                                    for cb in bytes.chunks(step) {
+                                        let code = cb.iter().fold(0u32, |a, &b| a << 8 | b as u32);
+                                        let w0 = f.info.widths.get(&code).copied().unwrap_or(f.info.default) * f.info.scale;
+                                        let t = trm(frame.tm);
+                                        for (x, y) in [(0.0, f.info.descent), (w0, f.info.descent), (0.0, f.info.ascent), (w0, f.info.ascent)] {
+                                            let p = to_page * t * Point::new(x, y);
+                                            bb = [bb[0].min(p.x), bb[1].min(p.y), bb[2].max(p.x), bb[3].max(p.y)];
+                                        }
+                                        if f.decode(code).is_none_or(|s| !s.trim().is_empty()) {
+                                            has_ink = true;
+                                        }
+                                        let space = if step == 1 && code == 32 { gs.tw } else { 0.0 };
+                                        frame.tm *= Affine::translate(((w0 * gs.size + gs.tc + space) * gs.th, 0.0));
+                                    }
+                                }
+                                other => {
+                                    if let Some(v) = other.as_f64() {
+                                        frame.tm *= Affine::translate((-v / 1000.0 * gs.size * gs.th, 0.0));
+                                    }
+                                }
+                            }
+                        }
+                        let page_size = (m[2] * m[2] + m[3] * m[3]).sqrt();
+                        if !matches!(gs.tr, 3 | 7) && has_ink && page_size.is_finite() && page_size > 0.0 && bb[2] > bb[0] && bb[3] > bb[1] {
+                            let dict = frame.fonts.get(&fname).and_then(|entry| d.resolve(entry).as_dict().cloned());
+                            let st = f.style();
+                            let resolved = super::annots::resolve_styled_font(d, dict.as_ref(), &f.name, st);
+                            let font = super::annots::normalize_text_box_font(Some(resolved));
+                            out.push(StyledSpan { rect: bb, style: TextStyle { font, size: round_style_size(page_size), color: frame.fill_rgb, bold: st.bold, italic: st.italic } });
+                            form_spans += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                false
+            }
+        };
+        if finished {
+            let done = frames.pop().unwrap();
+            if let Some(rf) = done.form_ref {
+                active_forms.remove(&rf);
+            }
+            if let Some(dk) = done.direct_key {
+                active_direct.remove(&dk);
+            }
+            if let Some(rr) = done.direct_res {
+                active_direct_res.remove(&rr);
+            }
+        } else if let Some(child) = push_child {
+            frames.push(child);
+        }
+    }
+}
+
+/// Every visible text area on `page` with its sampled font, weight, slant, size and colour, in
+/// hit-test order (topmost text box annotations first, then topmost page text runs).
+pub fn page_styles(d: &EditDoc, page: usize) -> Result<Vec<StyledSpan>> {
+    let mut out = Vec::new();
+    for a in super::annots::list(d, page)?.into_iter().rev() {
+        let Some(m) = a.markup else { continue };
+        let super::annots::Shape::FreeText { rect, size, font, fit, .. } = m.shape else { continue };
+        let font = super::annots::normalize_text_box_font(font);
+        let text = m.contents.as_deref().unwrap_or("");
+        let eff = if fit { super::annots::text_box_fit_with_font(text, rect, size, font.as_ref()).unwrap_or(size) } else { size };
+        let (bold, italic) = super::fonts::font_style(font.as_ref());
+        out.push(StyledSpan {
+            rect,
+            style: TextStyle { font, size: round_style_size(eff), color: Some(m.color.map(|v| v.clamp(0.0, 1.0))), bold, italic },
+        });
+    }
+    let cache = FontCache::new();
+    let mut faces = HashMap::new();
+    let w = walk(d, page, &cache, &mut faces)?;
+    let res_obj = d.inherited(w.pid, b"Resources");
+    let res_ref = res_obj.as_ref().and_then(Obj::as_ref);
+    let res = res_obj.map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    let mut content_spans: Vec<StyledSpan> = w.shows.iter().filter_map(|s| span_from_show(d, &res, &w.fonts, &faces, s)).collect();
+    if w.ops.iter().any(|o| o.operator == "Do") {
+        let g = PageGeom::of(d, w.pid);
+        collect_form_styles(d, &g, w.ops, res, res_ref, &cache, &mut content_spans);
+    }
+    content_spans.reverse();
+    out.extend(content_spans);
+    Ok(out)
+}
+
+/// Pick the styled span under page point `pt` (exact hit first, then nearest within 2.5 pt).
+pub fn hit_style(spans: &[StyledSpan], pt: [f64; 2]) -> Option<&StyledSpan> {
+    if let Some(exact) = spans.iter().find(|s| pt[0] >= s.rect[0] && pt[0] <= s.rect[2] && pt[1] >= s.rect[1] && pt[1] <= s.rect[3]) {
+        return Some(exact);
+    }
+    const PAD: f64 = 2.5;
+    let dist2 = |r: &[f64; 4]| {
+        let dx = (r[0] - pt[0]).max(0.0).max(pt[0] - r[2]);
+        let dy = (r[1] - pt[1]).max(0.0).max(pt[1] - r[3]);
+        dx * dx + dy * dy
+    };
+    spans
+        .iter()
+        .filter(|s| pt[0] >= s.rect[0] - PAD && pt[0] <= s.rect[2] + PAD && pt[1] >= s.rect[1] - PAD && pt[1] <= s.rect[3] + PAD)
+        .min_by(|a, b| dist2(&a.rect).total_cmp(&dist2(&b.rect)))
+}
+
+/// Sample the text style at page point `pt` of `page` (checking text boxes over page text).
+pub fn sample_style_at(d: &EditDoc, page: usize, pt: [f64; 2]) -> Result<Option<StyledSpan>> {
+    let spans = page_styles(d, page)?;
+    Ok(hit_style(&spans, pt).cloned())
 }
 
 /// A run's source details for edits that rewrite the content stream around it (tables).

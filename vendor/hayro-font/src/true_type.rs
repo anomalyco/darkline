@@ -5,7 +5,7 @@ use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
     Encoding, FallbackFontQuery, FontFlags, FontQuery, glyph_fit, glyph_name_to_unicode,
-    LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix, unicode_from_name,
+    LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix, to_unicode_lookup, unicode_from_name,
 };
 use hayro_cmap::BfString;
 use hayro_syntax::object::Array;
@@ -15,6 +15,7 @@ use hayro_syntax::object::Object;
 use hayro_syntax::object::Stream;
 use hayro_syntax::object::dict::keys::*;
 use rustc_hash::FxHashMap;
+use std::cell::OnceCell;
 use std::ops::Deref;
 
 #[derive(Debug)]
@@ -176,22 +177,15 @@ impl TrueTypeFont {
 
     pub(crate) fn char_code_to_unicode(&self, code: u32) -> Option<BfString> {
         if let Some(to_unicode) = self.to_unicode.as_ref().and_then(LazyToUnicode::get)
-            && let Some(c) = to_unicode.lookup_bf_string(code)
+            && let Some(c) = to_unicode_lookup(to_unicode, code)
         {
             return Some(c);
         }
 
         match &self.kind {
-            Kind::Embedded(e) => e
-                .code_to_name(code as u8)
-                .and_then(|name| glyph_name_to_unicode(name, e.is_zapf_dingbats)),
+            Kind::Embedded(e) => e.char_code_to_unicode(code as u8),
             Kind::Standard(s) => s.char_code_to_unicode(code as u8),
         }
-
-        // TODO: The test PDFs below fail (but mutool can render them correctly).
-        // There is likely some other strategy that requires processing the font tables
-        // tests/pdfs/custom/font_truetype_7.pdf
-        // tests/pdfs/custom/font_truetype_6.pdf
     }
 }
 
@@ -215,6 +209,9 @@ struct EmbeddedKind {
     is_zapf_dingbats: bool,
     /// Patched: the program isn't the PDF's but the system's font of that name.
     substitute: bool,
+    /// Patched: reverse map from embedded font glyph IDs to Unicode (genuine Unicode `cmap` +
+    /// `post` v2.0 / CFF glyph names), populated lazily when a code misses `/ToUnicode`.
+    glyph_unicodes: OnceCell<FxHashMap<GlyphId, BfString>>,
 }
 
 impl EmbeddedKind {
@@ -267,6 +264,7 @@ impl EmbeddedKind {
             postscript_name,
             is_zapf_dingbats,
             substitute,
+            glyph_unicodes: OnceCell::new(),
         };
         let base_font = kind.base_font.clone();
         let subtables = base_font.cmap_subtables();
@@ -300,6 +298,56 @@ impl EmbeddedKind {
 
     fn map_code(&self, code: u8) -> GlyphId {
         self.code_to_glyph[code as usize]
+    }
+
+    fn glyph_unicode(&self, glyph: GlyphId) -> Option<BfString> {
+        if glyph == GlyphId::NOTDEF {
+            return None;
+        }
+        let map = self
+            .glyph_unicodes
+            .get_or_init(|| self.base_font.build_glyph_unicode_map(self.is_zapf_dingbats));
+        map.get(&glyph).cloned()
+    }
+
+    fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
+        if !self.substitute && !self.is_non_symbolic() && !self.base_font.has_cff_outlines() {
+            // Patched: symbolic embedded TrueType fonts select glyphs directly via the font's
+            // own `cmap` (ISO 32000-1 §9.6.6.4), never StandardEncoding. Recover Unicode from
+            // the embedded font's genuine Unicode `cmap` or `post` v2.0 glyph names (or an
+            // explicit PDF `/Differences` entry), and never leak raw ASCII/StandardEncoding
+            // bytes (e.g. `0x4B` -> `'K'`) when a subset glyph is omitted from `/ToUnicode`.
+            return self.glyph_unicode(self.map_code(code)).or_else(|| {
+                self.differences
+                    .get(&code)
+                    .map(String::as_str)
+                    .or_else(|| self.encoding.map_code(code))
+                    .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
+            });
+        }
+
+        if self.differences.contains_key(&code) || !matches!(self.encoding, Encoding::BuiltIn) {
+            return self
+                .code_to_name(code)
+                .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
+                .or_else(|| {
+                    (!self.substitute)
+                        .then(|| self.glyph_unicode(self.map_code(code)))
+                        .flatten()
+                });
+        }
+
+        if !self.substitute {
+            if let Some(u) = self.glyph_unicode(self.map_code(code)) {
+                return Some(u);
+            }
+            if self.map_code(code) == GlyphId::NOTDEF {
+                return None;
+            }
+        }
+
+        self.code_to_name(code)
+            .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
     }
 
     fn lookup_glyph(&self, code: u8, subtables: &[CmapSubtable<'_>]) -> GlyphId {

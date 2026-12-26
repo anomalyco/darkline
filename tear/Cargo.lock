@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.6.3"
+version = "1.7.0"
 dependencies = [
  "embed-resource",
  "js-sys",
@@ -3147,6 +3147,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "pic-scale",
  "png",
  "reader-core",
  "reader-export",

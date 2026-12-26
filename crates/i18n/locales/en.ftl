@@ -173,6 +173,8 @@ start-more-recent = { $count ->
 }
 # Under a recent file's page: the folder it's in, and how many pages it has (pp: pages, abbreviated).
 start-recent-detail = { $folder } · { $pages } pp
+# Under a recent file's page when it has no folder (such as a file picked in the browser): how many pages it has (pp: pages, abbreviated).
+start-recent-pages-short = { $pages } pp
 # A recent file's page count, as a screen reader says it.
 start-recent-pages = { $count ->
     [one] { $count } page
@@ -619,6 +621,12 @@ markup-edit-text = Edit text
 markup-text-size = Size
 # A text box's menu and options: its font family.
 markup-text-font = Font
+# Text box Font menu and options: samples font, size and colour from existing text on the page.
+markup-sample-style = Sample from page
+# Bottom pill while the style eyedropper is waiting for a click on text.
+markup-sample-prompt = Click text to sample its style
+# Sampled or hovered text style shown in the style eyedropper's pill.
+markup-style-summary = { $font } · { $size } pt
 # The field a text box is typed in where it sits, for screen readers.
 markup-text-box = Text box
 # Arrow keys on a picked annotation: moves it a point (ten with Shift).
@@ -3473,10 +3481,18 @@ settings-3d-open-about = Models a document marks to open with their page open by
 settings-reopen = Reopen documents on launch
 # Under that switch. Unsaved changes are offered back after a crash whatever it says.
 settings-reopen-about = Bring back the documents left open last time. Off, only the files you open appear; unsaved changes are still offered back.
+# Settings ▸ General, a switch (desktop): whether closing the last open tab quits the app.
+settings-close-on-last-tab = Quit when closing the last tab
+# Under that switch. Unsaved changes still prompt before closing.
+settings-close-on-last-tab-about = Close the app when you close the last open tab, instead of showing the start screen. Unsaved changes still ask first.
 # Settings ▸ General, a switch: whether the files closed last are kept and listed.
 settings-recent-files = Keep recent files
 # Under that switch; turning it off clears the list.
 settings-recent-files-about = Show the files you closed last when no document is open, and under Open recent. Off, none are kept and the list is cleared.
+# Settings ▸ General, a switch: whether notched mouse-wheel steps glide into place.
+settings-smooth-scroll = Smooth scrolling
+# Under that switch.
+settings-smooth-scroll-about = Glide mouse wheel steps smoothly into place. Off, each step moves at once.
 # Settings ▸ Keyboard shortcuts: between a command's two shortcuts (Ctrl+Shift+P or Ctrl+K).
 shortcuts-or = or
 # Windows: a shortcut refused because Ctrl+Alt is AltGr there.
@@ -5412,3 +5428,18 @@ tool-palette-rename-set-title = Rename set
 tool-palette-save-failed = Couldn’t save the saved tools.
 overlay-render-failed = Couldn’t render the overlay.
 replace-pages-open-failed = Couldn’t open the revised PDF.
+# Tools menu and Properties -> Pages tab: hidden text inspection.
+show-hidden-text = Show hidden text
+props-hidden-heading = Hidden text in this document
+props-hidden-check = Check for hidden text
+props-hidden-about = Lists text that is clipped, painted over, in a layer that is off, or drawn invisibly.
+props-hidden-empty = No hidden text found
+props-hidden-failed = Couldn’t check for hidden text. Try again.
+props-hidden-more = Showing { $shown } of { $total } lines
+props-hidden-col-page = Page
+props-hidden-col-reason = Reason
+props-hidden-col-text = Text
+props-hidden-clipped = Clipped
+props-hidden-painted-over = Painted over
+props-hidden-layer-off = Layer off
+props-hidden-invisible = Invisible

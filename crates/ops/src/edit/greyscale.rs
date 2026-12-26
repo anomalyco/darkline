@@ -648,21 +648,19 @@ fn convert_image_stream(d: &EditDoc, s: &StreamObj) -> Option<StreamObj> {
             nd.set(k, v.clone());
         }
     }
-    let bytes = if jpeg && dw <= 65535 && dh <= 65535 {
-        let mut out = Vec::new();
-        let enc = jpeg_encoder::Encoder::new(&mut out, 85);
-        let ok = enc
-            .encode(&luma, dw as u16, dh as u16, jpeg_encoder::ColorType::Luma)
-            .is_ok()
-            && !out.is_empty();
-        if ok {
-            nd.set("Filter", Obj::name(b"DCTDecode"));
-            out
-        } else {
-            nd.set("Filter", Obj::name(b"FlateDecode"));
-            deflate(&luma, 6)
-        }
+    let encoded = if jpeg && dw <= 65535 && dh <= 65535 {
+        super::compress::encode_jpeg(&luma, dw as u16, dh as u16, true, 85, false)
     } else {
+        None
+    };
+    let bytes = if let Some(out) = encoded.filter(|out| !out.is_empty()) {
+        nd.set("Filter", Obj::name(b"DCTDecode"));
+        out
+    } else {
+        // Flate carries no dimensions of its own; match the decoded sample buffer's size when a
+        // JPEG's header (or downscaled decode) differs from the original image dictionary.
+        nd.set("Width", Obj::Int(dw as i64));
+        nd.set("Height", Obj::Int(dh as i64));
         nd.set("Filter", Obj::name(b"FlateDecode"));
         deflate(&luma, 6)
     };

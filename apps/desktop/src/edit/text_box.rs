@@ -31,7 +31,7 @@ const PAD: f64 = 2.0;
 
 /// The box being typed in.
 pub struct Open {
-    tab: u64,
+    pub(super) tab: u64,
     pub page: usize,
     /// The annotation it is; none for a new one, made when it's kept.
     pub annot: Option<Ref>,
@@ -62,8 +62,8 @@ pub struct State {
     shown: RefCell<Option<(Key, Rc<Shown>)>>,
     /// A box just kept: drawn over the page until the page's new pixels are on screen.
     linger: Option<Linger>,
-    /// The page under where a box was drawn, without it (none: it couldn't be drawn).
-    under: RefCell<Option<(UnderKey, Option<Rc<Under>>)>>,
+    /// The page under where a box was drawn, without it.
+    under: RefCell<Option<(UnderKey, Rc<Under>)>>,
     /// Missing characters or a face that can't be embedded, for this text and font only.
     unset: RefCell<Option<Unset>>,
     /// The text box copied last (`copy`), for a paste.
@@ -78,9 +78,9 @@ pub struct Clip {
     pub page: usize,
 }
 
-/// What the page under a box is drawn for: the shown document, the page, the box's place in its
-/// list, its rectangle (as bits) and the pixels per point.
-type UnderKey = (PageTheme, u64, usize, usize, [u64; 4], u32, u32);
+/// What the page under a box is drawn for: the shown document and its layer generation, the
+/// page, the box's place in its list, its rectangle (as bits) and the pixels per point.
+type UnderKey = (PageTheme, u64, u64, usize, usize, [u64; 4], u32, u32);
 
 /// The page where a box was drawn, without the box: its annotation left out by the renderer, at
 /// the tiles' pixels, `origin` (view points on the page), `size` big. Over the page's old
@@ -90,6 +90,13 @@ pub struct Under {
     pixels: rune::Pixels,
     origin: [f32; 2],
     size: [f32; 2],
+    cancel: CancelToken,
+}
+
+impl Drop for Under {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
 /// What a box is drawn for: its text, rectangle, size, whether it fits its rectangle, font and colour
@@ -182,37 +189,49 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, fit: bool, font: Op
 }
 
 /// The page under `rect`, where annotation `annot` of `page` is drawn, without it, for zoom `z`.
+/// Drawn off the UI thread, showing nothing until it lands: a heavy page takes tens of
+/// milliseconds, which held up the first frame of a drag. Asked for as soon as something is
+/// picked (`markup::overlay`), it's there by the time it's dragged.
 pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option<Rc<Under>> {
     let tab = s.tab()?;
     let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
     let index = annots::place(&ed.doc, page, annot)?;
     let (ds, px) = (s.scale, z * s.scale);
-    let key: UnderKey = (tab.view.page_theme, doc.id(), page, index, rect.map(f64::to_bits), px.to_bits(), ds.to_bits());
+    let key: UnderKey = (tab.view.page_theme, doc.id(), doc.layer_generation(), page, index, rect.map(f64::to_bits), px.to_bits(), ds.to_bits());
     let mut cache = s.edit.tb.under.borrow_mut();
     if let Some((was, u)) = cache.as_ref()
         && *was == key
     {
-        return u.clone();
+        return Some(u.clone());
     }
-    let t0 = rune::time::now();
     // The box's rectangle and a little over (as its text is drawn, `shown`), in the page's pixels.
     let (fw, fh) = RenderRequest::full_pixels(doc.page_size(page).ok()?, px);
     let x0 = ((rect[0] as f32 * z - 2.0) * ds).floor().max(0.0) as u32;
     let y0 = ((rect[1] as f32 * z - 2.0) * ds).floor().max(0.0) as u32;
     let x1 = (((rect[2] as f32 * z + 2.0) * ds).ceil().max(0.0) as u32).min(fw);
     let y1 = (((rect[3] as f32 * z + 2.0) * ds).ceil().max(0.0) as u32).min(fh);
-    let req = RenderRequest { theme: tab.view.page_theme, hidden_annot: Some(index), ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))) };
-    let u = doc.render(&req, &CancelToken::new()).ok().map(|b| {
-        let pixels = rune::Pixels::new();
-        let size = [b.width as f32 / ds, b.height as f32 / ds];
-        pixels.set(b.width, b.height, b.data);
-        Rc::new(Under { pixels, origin: [x0 as f32 / ds, y0 as f32 / ds], size })
-    });
-    if s.trace {
-        eprintln!("trace: text box: the page under it drawn in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
+    let (rw, rh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if rw == 0 || rh == 0 {
+        return None;
     }
+    let req = RenderRequest { theme: tab.view.page_theme, hidden_annot: Some(index), ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, rw, rh)) };
+    let (pixels, cancel) = (rune::Pixels::new(), CancelToken::new());
+    let u = Rc::new(Under { pixels: pixels.clone(), origin: [x0 as f32 / ds, y0 as f32 / ds], size: [rw as f32 / ds, rh as f32 / ds], cancel: cancel.clone() });
+    let (doc, trace) = (doc.clone(), s.trace);
+    let _ = crate::background::spawn("under-annot", move || {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let t0 = rune::time::now();
+        if let Ok(b) = doc.render(&req, &cancel) {
+            pixels.set(b.width, b.height, b.data);
+            if trace {
+                eprintln!("trace: text box: the page under it drawn in {:.1} ms", t0.elapsed().as_secs_f32() * 1000.0);
+            }
+        }
+    });
     *cache = Some((key, u.clone()));
-    u
+    Some(u)
 }
 
 /// The shown text over page `e`, over `under` (the page where the box was, without it).
@@ -862,13 +881,179 @@ mod tests {
     fn font_choices_are_in_the_tool_and_both_text_box_menus() {
         let mut s = blank();
         markup::open_text_box_options(&mut s);
-        assert_eq!(s.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours"]);
+        assert_eq!(s.own_menu.take().unwrap().item_ids(), ["fonts", "sizes", "colours", "sample-style"]);
         place(&mut s, 0, [30.0, 40.0], None);
         s.edit.tb.text.insert("Text");
         markup::typing_menu(&mut s, At::Point(30.0, 40.0));
-        assert!(s.own_menu.take().unwrap().has_item("fonts"));
+        let menu = s.own_menu.take().unwrap();
+        assert!(menu.has_item("fonts") && menu.has_item("sample-style"));
         assert!(commit(&mut s));
         markup::open_menu(&mut s, At::Point(30.0, 40.0));
-        assert!(s.own_menu.take().unwrap().has_item("fonts"));
+        let menu = s.own_menu.take().unwrap();
+        assert!(menu.has_item("fonts") && menu.has_item("sample-style"));
+    }
+
+    #[test]
+    fn style_eyedropper_samples_and_applies_text_box_styles() {
+        use reader_ops::edit::{TextBox as PageTextBox, text};
+        let mut s = blank();
+        // Add styled source text directly to page content: bold blue heading and italic red subhead.
+        let heading = PageTextBox {
+            text: "Section Heading".into(),
+            rect: [30.0, 30.0, 0.0, 0.0],
+            font: FontSpec::Standard(StandardFont::TimesBold),
+            size: 18.0,
+            color: [0.1, 0.2, 0.7],
+            ..PageTextBox::default()
+        };
+        let subhead = PageTextBox {
+            text: "Italic caption".into(),
+            rect: [30.0, 80.0, 0.0, 0.0],
+            font: FontSpec::Standard(StandardFont::CourierOblique),
+            size: 14.0,
+            color: [0.7, 0.1, 0.1],
+            ..PageTextBox::default()
+        };
+        for item in [heading, subhead] {
+            crate::edit::apply(&mut s, Op::AddText { page: 0, item });
+        }
+
+        let center_of = |s: &App, needle: &str| -> [f64; 2] {
+            let doc = &s.tab().unwrap().edit.editor.as_ref().unwrap().doc;
+            let r = text::runs(doc, 0).unwrap().into_iter().find(|r| r.text.contains(needle)).unwrap().rect;
+            [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]
+        };
+        let click_page = |s: &mut App, pt: [f64; 2]| {
+            let (x, y) = {
+                let tab = s.tab().unwrap();
+                let l = &tab.view.layout;
+                (l.lefts[0] + pt[0] as f32 * l.zoom - tab.view.scroll[0], l.tops[0] + pt[1] as f32 * l.zoom - tab.view.scroll[1])
+            };
+            assert!(markup::hover(s, x, y));
+            assert_eq!(markup::cursor(s), Some(Cursor::Pointer));
+            assert!(markup::pill(s, crate::chrome::kit(false)).is_some());
+            markup::press_sample_style(s, 0, pt);
+        };
+
+        let heading_pt = center_of(&s, "Section Heading");
+        let subhead_pt = center_of(&s, "Italic caption");
+
+        // 1. Font dropdown eyedropper before placing text: samples TimesBold 18 pt blue and arms TextBox.
+        markup::open_text_box_options(&mut s);
+        let mut tx = Tx::default();
+        assert!(crate::own_menu::Open::select(&mut s, "sample-style", &mut tx));
+        assert_eq!(s.edit.mk.tool, markup::Tool::SampleStyle);
+        click_page(&mut s, heading_pt);
+        assert_eq!(s.edit.mk.tool, markup::Tool::TextBox);
+        assert_eq!(s.edit.mk.font, Some(FontSpec::Standard(StandardFont::TimesBold)));
+        assert!((s.edit.mk.size - 18.0).abs() < 0.1);
+        assert!(s.edit.mk.sampled_color.is_some_and(|c| (c[2] - 0.7).abs() < 0.01));
+
+        // Placing a text box now inherits the sampled font, size and colour.
+        place(&mut s, 0, [30.0, 200.0], None);
+        s.edit.tb.text.insert("Matched");
+        assert!(commit(&mut s));
+        let (txt, sz, font) = saved(&s);
+        assert_eq!((txt.as_str(), font), ("Matched", Some(FontSpec::Standard(StandardFont::TimesBold))));
+        assert!((sz - 18.0).abs() < 0.1);
+
+        // 2. Eyedropper while typing in an open text box restyles it live without closing it.
+        place(&mut s, 0, [30.0, 250.0], None);
+        s.edit.tb.text.insert("Live");
+        markup::typing_menu(&mut s, At::Point(30.0, 250.0));
+        assert!(crate::own_menu::Open::select(&mut s, "sample-style", &mut tx));
+        assert!(typing(&s) && markup::choosing(&s));
+        click_page(&mut s, subhead_pt);
+        assert!(typing(&s));
+        assert_eq!(style(&s).unwrap().2, Some(FontSpec::Standard(StandardFont::CourierOblique)));
+        assert!((style(&s).unwrap().0 - 14.0).abs() < 0.1);
+        // Esc during sampling from an open text box cancels only sampling and keeps typing open.
+        markup::typing_menu(&mut s, At::Point(30.0, 250.0));
+        assert!(crate::own_menu::Open::select(&mut s, "sample-style", &mut tx));
+        assert!(markup::sampling(&s));
+        let esc = rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+        assert!(crate::keymap::dispatch(&mut s, &esc, &mut tx));
+        assert_eq!(s.edit.mk.tool, markup::Tool::Select);
+        assert!(typing(&s));
+        assert!(commit(&mut s));
+
+        // 3. Eyedropper from a picked box restyles it, expands single-line width, and undoes/redoes cleanly.
+        s.edit.mk.font = None;
+        s.edit.mk.size = 12.0;
+        s.edit.mk.sampled_color = None;
+        place(&mut s, 0, [30.0, 300.0], None);
+        s.edit.tb.text.insert("Draft");
+        assert!(commit(&mut s));
+        let (picked_ref, draft_rect_before) = {
+            let doc = &s.tab().unwrap().edit.editor.as_ref().unwrap().doc;
+            let a = annots::list(doc, 0).unwrap().pop().unwrap();
+            (a.annot, a.rect)
+        };
+        s.edit.mk.picked = Some((0, picked_ref));
+        markup::open_menu(&mut s, At::Point(30.0, 300.0));
+        assert!(crate::own_menu::Open::select(&mut s, "sample-style", &mut tx));
+        assert!(markup::sampling(&s));
+        click_page(&mut s, heading_pt);
+        let (draft_text, draft_size, draft_font) = saved(&s);
+        assert_eq!((draft_text.as_str(), draft_font), ("Draft", Some(FontSpec::Standard(StandardFont::TimesBold))));
+        assert!((draft_size - 18.0).abs() < 0.1);
+        let draft_rect_after = {
+            let doc = &s.tab().unwrap().edit.editor.as_ref().unwrap().doc;
+            annots::list(doc, 0).unwrap().last().unwrap().rect
+        };
+        assert!(draft_rect_after[2] > draft_rect_before[2], "single-line box should expand width instead of wrapping");
+        crate::edit::undo(&mut s);
+        assert_eq!(saved(&s), ("Draft".into(), 12.0, None));
+        crate::edit::redo(&mut s);
+        assert_eq!(saved(&s), ("Draft".into(), 18.0, Some(FontSpec::Standard(StandardFont::TimesBold))));
+
+        // 4. Esc during SampleStyle from a picked box cancels only sampling and keeps the box picked.
+        s.edit.mk.picked = Some((0, picked_ref));
+        markup::open_menu(&mut s, At::Point(30.0, 300.0));
+        assert!(crate::own_menu::Open::select(&mut s, "sample-style", &mut tx));
+        assert!(markup::sampling(&s));
+        assert!(crate::keymap::dispatch(&mut s, &esc, &mut tx));
+        assert_eq!(s.edit.mk.tool, markup::Tool::Select);
+        assert_eq!(s.edit.mk.picked, Some((0, picked_ref)));
+
+        // 5. Picking a preset drawing ink clears any sampled custom colour.
+        s.edit.mk.sampled_color = Some([0.1, 0.2, 0.7]);
+        markup::set_ink(&mut s, 0);
+        assert_eq!(s.edit.mk.sampled_color, None);
+        assert_eq!(s.edit.mk.ink, 0);
+
+        // 6. Leaving the page clears hover; hovering a tab with no editor open opens it on demand.
+        markup::open_text_box_options(&mut s);
+        assert!(crate::own_menu::Open::select(&mut s, "sample-style", &mut tx));
+        let (hx, hy) = {
+            let tab = s.tab().unwrap();
+            let l = &tab.view.layout;
+            (l.lefts[0] + heading_pt[0] as f32 * l.zoom - tab.view.scroll[0], l.tops[0] + heading_pt[1] as f32 * l.zoom - tab.view.scroll[1])
+        };
+        let saved_bytes = s.tab().unwrap().edit.editor.as_ref().unwrap().doc.to_bytes(&reader_ops::edit::SaveOptions::default()).unwrap();
+        let mut tab_b = crate::tab::Tab::new(2, "second.pdf".into());
+        tab_b.doc = Some(reader_core::Document::from_bytes(saved_bytes, None).unwrap());
+        tab_b.view.layout = s.tab().unwrap().view.layout.clone();
+        s.tabs.push(tab_b);
+        s.activate(1);
+        assert!(s.tab().unwrap().edit.editor.is_none());
+        assert!(markup::hover(&mut s, hx, hy));
+        assert_eq!(markup::cursor(&s), Some(Cursor::Pointer));
+        assert!(markup::left(&mut s));
+        assert_eq!(markup::cursor(&s), Some(Cursor::Crosshair));
+        assert!(!markup::left(&mut s));
+        markup::cancel_sample(&mut s);
+
+        // 7. Switching tabs while sampling from an open text box commits its typed text to its tab.
+        s.activate(0);
+        place(&mut s, 0, [30.0, 340.0], None);
+        s.edit.tb.text.insert("Keep me");
+        markup::typing_menu(&mut s, At::Point(30.0, 340.0));
+        assert!(crate::own_menu::Open::select(&mut s, "sample-style", &mut tx));
+        assert!(typing(&s) && markup::sampling(&s));
+        s.activate(1);
+        assert!(!typing(&s) && !markup::sampling(&s));
+        s.activate(0);
+        assert_eq!(saved(&s).0, "Keep me");
     }
 }

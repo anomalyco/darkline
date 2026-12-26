@@ -81,6 +81,7 @@ start-more-recent = { $count ->
    *[other] { $count } tane daha: Son kullanılanı aç
 }
 start-recent-detail = { $folder } · { $pages } sf.
+start-recent-pages-short = { $pages } sf.
 start-recent-pages = { $count ->
     [one] { $count } sayfa
    *[other] { $count } sayfa
@@ -308,6 +309,9 @@ markup-redact = Karart
 markup-edit-text = Metni Düzenle
 markup-text-size = Boyut
 markup-text-font = Yazı tipi
+markup-sample-style = Sayfadan örnek al
+markup-sample-prompt = Stilini almak için metne tıklayın
+markup-style-summary = { $font } · { $size } pt
 markup-text-box = Metin kutusu
 markup-move-left = Sola taşı
 markup-move-right = Sağa taşı
@@ -2205,8 +2209,12 @@ settings-3d-open = 3D modelleri otomatik olarak aç
 settings-3d-open-about = Belgenin, sayfasıyla birlikte açılacak diye işaretlediği modeller, belge açıldıktan kısa bir süre sonra kendiliğinden açılır. Kapalıyken tıklanmayı beklerler.
 settings-reopen = Başlangıçta belgeleri yeniden aç
 settings-reopen-about = Son seferde açık kalan belgeler yeniden açılır. Kapalıyken yalnızca açtığınız dosyalar görünür; kaydedilmemiş değişiklikler yine de geri yüklenmek üzere sunulur.
+settings-close-on-last-tab = Son sekmeyi kapatınca çık
+settings-close-on-last-tab-about = Açık olan son sekmeyi kapattığınızda başlangıç ekranını göstermek yerine uygulamayı kapatır. Kaydedilmemiş değişiklikler yine önce sorulur.
 settings-recent-files = Son kullanılan dosyaları hatırla
 settings-recent-files-about = Açık belge yokken ve Son kullanılanı aç altında en son kapatılan dosyaları gösterir. Kapalıyken hiçbiri hatırlanmaz ve liste temizlenir.
+settings-smooth-scroll = Akıcı kaydırma
+settings-smooth-scroll-about = Fare tekerleği adımlarını yerine akıcı biçimde kaydırır. Kapalıyken her adım anında hareket eder.
 
 mobile-scripts-setting = Belge betiklerini çalıştır
 mobile-scripts-setting-about = Formlar yazılanları denetleyebilir, toplamları hesaplayabilir ve soru sorabilir. Betikler yalıtılmış çalışır: dosyalarınıza erişemez, yazdırmadan veya bağlantı açmadan önce her zaman size sorulur.
@@ -3632,3 +3640,17 @@ tool-palette-rename-set-title = Kümeyi yeniden adlandır
 tool-palette-save-failed = Kayıtlı araçlar kaydedilemedi.
 overlay-render-failed = Katman oluşturulamadı.
 replace-pages-open-failed = Gözden geçirilmiş PDF açılamadı.
+show-hidden-text = Gizli metni göster
+props-hidden-heading = Bu belgedeki gizli metin
+props-hidden-check = Gizli metni denetle
+props-hidden-about = Kırpılmış, üzeri boyanmış, kapalı bir katmanda bulunan veya görünmez çizilmiş metni listeler.
+props-hidden-empty = Gizli metin bulunamadı
+props-hidden-failed = Gizli metin denetlenemedi. Yeniden deneyin.
+props-hidden-more = { $total } satırdan { $shown } tanesi gösteriliyor
+props-hidden-col-page = Sayfa
+props-hidden-col-reason = Neden
+props-hidden-col-text = Metin
+props-hidden-clipped = Kırpılmış
+props-hidden-painted-over = Üzeri boyalı
+props-hidden-layer-off = Katman kapalı
+props-hidden-invisible = Görünmez

@@ -75,6 +75,7 @@ fn shown(s: &App) -> u64 {
         c.is_enabled(s).hash(&mut h);
     }
     s.dark_pages().hash(&mut h);
+    crate::arrange::grid_shown(s).hash(&mut h);
     s.recent.hash(&mut h);
     // The tab commands' titles and whether they show follow these.
     s.tab_layout.vertical.hash(&mut h);
@@ -154,7 +155,11 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
             (None, false) => MenuItem::separator().menu(c.menu()),
         };
         let m = equivalent(m, c).enabled(on(c));
-        let m = if c.id() == "dark-pages" { m.checked(s.is_some_and(App::dark_pages)) } else { m };
+        let m = match c.id() {
+            "dark-pages" => m.checked(s.is_some_and(App::dark_pages)),
+            "page-grid" => m.checked(s.is_some_and(crate::arrange::grid_shown)),
+            _ => m,
+        };
         match c.after() {
             Some(a) => m.after(a),
             None => m,
@@ -213,12 +218,14 @@ pub fn popup(s: &App) -> Vec<Row> {
         // AppKit's own item, which the table can't retitle: there the strip's Undo its changes does.
         let title = (c.id() == "undo").then(crate::agents::undo_title_now).flatten().unwrap_or_else(|| c.title_for(s).to_string());
         let item = Item::new(i.to_string(), title).shortcut_of(c.id());
-        if c.id() == "dark-pages" {
-            return item.checked(s.dark_pages());
-        }
-        match c.tool {
+        let item = match c.tool {
             Some((_, icon)) => item.icon(icon),
             None => item,
+        };
+        match c.id() {
+            "dark-pages" => item.checked(s.dark_pages()),
+            "page-grid" => item.checked(crate::arrange::grid_shown(s)),
+            _ => item,
         }
     };
     // An update first, with its action (updater/view.rs); Check for updates then stands down.

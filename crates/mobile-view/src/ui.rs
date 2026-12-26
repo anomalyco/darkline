@@ -14,6 +14,7 @@ mod sheets;
 mod signature;
 mod tabs;
 mod whats_new;
+pub(super) use whats_new::ToastTimer;
 
 struct Ui<'a, H> {
     s: &'a MobileView,
@@ -89,7 +90,7 @@ impl<H: Host> Ui<'_, H> {
         }
         let message = s.error.as_ref().or(s.progress.as_ref());
         let recognition = s.ocr_prompt().filter(|_| !opening);
-        let toast = s.whats_new.notice && s.sheet.is_none();
+        let toast = s.whats_new.notice && !s.whats_new.open && s.sheet.is_none();
         if message.is_some() || recognition.is_some() {
             let [_, right, bottom, left] = s.view_insets();
             let width = (w - left - right - 32.).clamp(1., 560.);

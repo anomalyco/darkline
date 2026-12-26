@@ -376,15 +376,19 @@ impl Op {
         }
     }
 
-    pub(crate) fn apply(&self, d: &mut EditDoc) -> Result<OpResult> {
-        if let Op::Group(ops) = self {
-            validate_group(ops).map_err(crate::util::invalid)?;
-        }
+    fn mark_removes_data(&self, d: &mut EditDoc) {
         if let Some(why) = self.removes_data()
             && !d.st.removes_data.iter().any(|r| r == why)
         {
             d.st.removes_data.push(why.to_string());
         }
+    }
+
+    pub(crate) fn apply(&self, d: &mut EditDoc) -> Result<OpResult> {
+        if let Op::Group(ops) = self {
+            validate_group(ops).map_err(crate::util::invalid)?;
+        }
+        self.mark_removes_data(d);
         if matches!(
             self,
             Op::EditText { .. }
@@ -416,30 +420,7 @@ impl Op {
             Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
             Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(|_| OpResult::None),
             Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
-            Op::SetPages { picks, options } => {
-                if picks.is_empty() {
-                    return Err(reader_core::Error::new(reader_core::ErrorKind::InvalidArgument, "no pages selected"));
-                }
-                for p in picks {
-                    let n = if p.source < d.sources.len() { d.source_pages(p.source).len() } else { 0 };
-                    if p.page >= n {
-                        return Err(reader_core::Error::page(p.page, n));
-                    }
-                }
-                let mut picks = picks.clone();
-                let mut seen = std::collections::HashSet::new();
-                for p in &mut picks {
-                    if !seen.insert((p.source, p.page)) {
-                        p.page = super::pages::copy(d, p.source, p.page);
-                    }
-                }
-                super::pages::fold_turns(d, &mut picks);
-                super::pages::widgets_to_first(d, &picks);
-                d.st.pages = Some(picks);
-                d.st.assemble = options.clone();
-                d.st.labels_set = false;
-                Ok(OpResult::None)
-            }
+            Op::SetPages { picks, options } => set_pages(d, picks, options).map(|()| OpResult::None),
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
             Op::SetAnnotMeta { page, annot, status, subject, contents, date } => super::measure::set_annot_meta(d, *page, *annot, *status, subject.clone(), contents.clone(), date).map(|()| OpResult::None),
@@ -573,4 +554,49 @@ impl Op {
             }
         }
     }
+}
+
+impl EditDoc {
+    /// Apply `Op::SetPages` without linking the dispatcher for every operation.
+    pub fn set_pages(&mut self, picks: Vec<Pick>, options: AssembleOptions) -> Result<()> {
+        self.apply_with(|d| {
+            set_pages(d, &picks, &options)?;
+            let op = Op::SetPages { picks, options };
+            op.mark_removes_data(d);
+            Ok((op, ()))
+        })
+    }
+
+    /// Apply `Op::Stamp` directly, returning each stamp's page-space box.
+    pub fn stamp_pages(&mut self, items: Vec<(usize, String)>, spec: StampSpec) -> Result<Vec<[f64; 4]>> {
+        self.apply_with(|d| {
+            let boxes = super::stamp::stamp(d, &items, &spec)?;
+            Ok((Op::Stamp { items, spec }, boxes))
+        })
+    }
+}
+
+fn set_pages(d: &mut EditDoc, picks: &[Pick], options: &AssembleOptions) -> Result<()> {
+    if picks.is_empty() {
+        return Err(reader_core::Error::new(reader_core::ErrorKind::InvalidArgument, "no pages selected"));
+    }
+    for p in picks {
+        let n = if p.source < d.sources.len() { d.source_pages(p.source).len() } else { 0 };
+        if p.page >= n {
+            return Err(reader_core::Error::page(p.page, n));
+        }
+    }
+    let mut picks = picks.to_vec();
+    let mut seen = std::collections::HashSet::new();
+    for p in &mut picks {
+        if !seen.insert((p.source, p.page)) {
+            p.page = super::pages::copy(d, p.source, p.page);
+        }
+    }
+    super::pages::fold_turns(d, &mut picks);
+    super::pages::widgets_to_first(d, &picks);
+    d.st.pages = Some(picks);
+    d.st.assemble = options.clone();
+    d.st.labels_set = false;
+    Ok(())
 }

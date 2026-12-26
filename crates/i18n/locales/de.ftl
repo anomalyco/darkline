@@ -96,6 +96,7 @@ start-more-recent = { $count ->
    *[other] { $count } weitere unter „Zuletzt geöffnet“
 }
 start-recent-detail = { $folder } · { $pages } S.
+start-recent-pages-short = { $pages } S.
 start-recent-pages = { $count ->
     [one] { $count } Seite
    *[other] { $count } Seiten
@@ -323,6 +324,9 @@ markup-redact = Schwärzen
 markup-edit-text = Text bearbeiten
 markup-text-size = Größe
 markup-text-font = Schrift
+markup-sample-style = Von Seite aufnehmen
+markup-sample-prompt = Text anklicken, um Stil aufzunehmen
+markup-style-summary = { $font } · { $size } pt
 markup-text-box = Textfeld
 markup-move-left = Nach links verschieben
 markup-move-right = Nach rechts verschieben
@@ -2230,8 +2234,12 @@ settings-3d-open = 3D-Modelle automatisch öffnen
 settings-3d-open-about = Modelle, die laut Dokument mit ihrer Seite geöffnet werden sollen, öffnen sich kurz darauf von selbst. Ist die Option aus, warten sie auf einen Klick.
 settings-reopen = Dokumente beim Start wieder öffnen
 settings-reopen-about = Die zuletzt geöffneten Dokumente werden wieder geöffnet. Ist die Option aus, erscheinen nur die Dateien, die geöffnet werden; nicht gespeicherte Änderungen werden trotzdem zum Wiederherstellen angeboten.
+settings-close-on-last-tab = Beim Schließen des letzten Tabs beenden
+settings-close-on-last-tab-about = Schließt die App, wenn der letzte geöffnete Tab geschlossen wird, statt den Startbildschirm zu zeigen. Bei nicht gespeicherten Änderungen wird weiterhin zuerst gefragt.
 settings-recent-files = Zuletzt verwendete Dateien merken
 settings-recent-files-about = Zeigt die zuletzt geschlossenen Dateien, wenn kein Dokument geöffnet ist, und unter „Zuletzt geöffnet“. Ist die Option aus, wird nichts gemerkt und die Liste geleert.
+settings-smooth-scroll = Sanftes Scrollen
+settings-smooth-scroll-about = Lässt Schritte des Mausrads sanft an ihre Position gleiten. Ist die Option aus, springt jeder Schritt sofort.
 
 mobile-scripts-setting = Dokumentskripte ausführen
 mobile-scripts-setting-about = Formulare können Eingaben prüfen, Summen berechnen und Fragen stellen. Skripte laufen abgeschottet: Sie erreichen deine Dateien nicht, und vor dem Drucken oder Öffnen eines Links wirst du gefragt.
@@ -3653,3 +3661,17 @@ tool-palette-rename-set-title = Set umbenennen
 tool-palette-save-failed = Die gespeicherten Werkzeuge konnten nicht gespeichert werden.
 overlay-render-failed = Die Überlagerung konnte nicht dargestellt werden.
 replace-pages-open-failed = Die überarbeitete PDF-Datei konnte nicht geöffnet werden.
+show-hidden-text = Ausgeblendeten Text anzeigen
+props-hidden-heading = Ausgeblendeter Text in diesem Dokument
+props-hidden-check = Auf ausgeblendeten Text prüfen
+props-hidden-about = Listet Text auf, der abgeschnitten, übermalt, in einer deaktivierten Ebene oder unsichtbar gezeichnet ist.
+props-hidden-empty = Kein ausgeblendeter Text gefunden
+props-hidden-failed = Ausgeblendeter Text konnte nicht geprüft werden. Bitte erneut versuchen.
+props-hidden-more = { $shown } von { $total } Zeilen angezeigt
+props-hidden-col-page = Seite
+props-hidden-col-reason = Grund
+props-hidden-col-text = Text
+props-hidden-clipped = Abgeschnitten
+props-hidden-painted-over = Übermalt
+props-hidden-layer-off = Ebene aus
+props-hidden-invisible = Unsichtbar

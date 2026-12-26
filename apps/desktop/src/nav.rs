@@ -30,6 +30,42 @@ impl Tab {
         self.view.link_at(doc, x, y)
     }
 
+    /// Update `over_link` for view point `(x, y)` without cloning `LinkTarget` unless it changed,
+    /// returning `(internal_link, link_changed)`.
+    fn hover_link_at(&mut self, x: f32, y: f32, enabled: bool) -> (Option<crate::link_preview::InternalLink>, bool) {
+        if !enabled || self.start || self.error.is_some() || self.view.layout.is_empty() || self.view.pinch != 1.0 {
+            let changed = self.view.nav.over_link.take().is_some();
+            return (None, changed);
+        }
+        let Some(doc) = self.doc.as_ref() else {
+            let changed = self.view.nav.over_link.take().is_some();
+            return (None, changed);
+        };
+        let (page, pt) = self.view.layout.to_page(reader_core::Point::new(self.view.scroll[0] + x, self.view.scroll[1] + y));
+        let links = self.view.nav.links_for(doc, page);
+        let found = links.iter().find(|l| {
+            pt.x as f64 >= l.rect[0] as f64
+                && pt.x as f64 <= l.rect[2] as f64
+                && pt.y as f64 >= l.rect[1] as f64
+                && pt.y as f64 <= l.rect[3] as f64
+        });
+        let internal = found.and_then(|l| match l.target {
+            LinkTarget::Page { page: dest_page, top: dest_top } => Some(crate::link_preview::InternalLink {
+                src_page: page,
+                link_rect: l.rect,
+                dest_page,
+                dest_top,
+            }),
+            _ => None,
+        });
+        let target_ref = found.map(|l| &l.target);
+        if target_ref == self.view.nav.over_link.as_ref() {
+            return (internal, false);
+        }
+        self.view.nav.over_link = target_ref.cloned();
+        (internal, true)
+    }
+
     /// The link at page point `pt` on `page`, if any: a link annotation is over the page's
     /// drawing (an added image included), so a press on one is the link's.
     pub(crate) fn link_at_point(&mut self, page: usize, pt: [f64; 2]) -> Option<PageLink> {
@@ -68,6 +104,7 @@ pub fn searched(tab: &mut Tab, here: Option<Spot>, on: bool) {
 }
 
 fn go(s: &mut App, forward: bool) {
+    crate::link_preview::dismiss(s);
     s.goto_open = false;
     let (viewport, scale, on) = (s.viewport, s.scale, s.trace);
     let Some(tab) = s.tab_mut() else { return };
@@ -110,8 +147,8 @@ pub fn on_button(s: &mut App, b: PointerButton, _tx: &mut Tx) -> bool {
 }
 
 /// The pointer over the pages: the hand over a link (the view is built again only when that
-/// changes).
-pub fn hover(s: &mut App, p: PointerEvent, tx: &mut Tx) {
+/// changes), and a preview card over internal page links.
+pub fn hover(s: &mut App, p: PointerEvent, tx: &mut Tx, side: Option<usize>) {
     // An annotation under it takes the move cursor (a picked text box's edges the width's); a
     // video or sound under it shows its play disc.
     let moved = !p.pressing && crate::edit::markup::hover(s, p.x, p.y);
@@ -122,24 +159,25 @@ pub fn hover(s: &mut App, p: PointerEvent, tx: &mut Tx) {
     let moved = (!p.pressing && crate::edit::forms::hover(s, p.x, p.y)) || moved;
     // An armed markup tool and Crop take the pointer for themselves: no link under it.
     let markup = crate::edit::markup::busy(s) || s.edit.cr.on;
-    let Some(tab) = s.tab_mut() else { return };
-    // Not while the view scrolls under the pointer: a page's links are read the first time it's
-    // under it, and an index page's hundreds of named destinations took a frame or more
-    // (flinging a grid into the end of the PDF reference). The next move after it stops reads them.
-    if tab.view.wheel_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
-        if !moved {
+    let wheel_guarded = s.tab().is_some_and(|t| t.view.wheel_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250)));
+    if wheel_guarded {
+        let preview_changed = crate::link_preview::dismiss(s);
+        if !moved && !preview_changed {
             tx.live_only();
         }
         return;
     }
-    let over = (!markup && !p.pressing).then(|| tab.link_at(p.x, p.y).map(|l| l.target)).flatten();
-    if over == tab.view.nav.over_link {
-        if !moved {
+    let Some((hovered, link_changed)) = s.tab_mut().map(|tab| tab.hover_link_at(p.x, p.y, !markup && !p.pressing)) else {
+        let preview_changed = crate::link_preview::dismiss(s);
+        if !moved && !preview_changed {
             tx.live_only();
         }
         return;
+    };
+    let preview_changed = crate::link_preview::hover(s, side, hovered, p.pressing, tx);
+    if !moved && !link_changed && !preview_changed {
+        tx.live_only();
     }
-    tab.view.nav.over_link = over;
 }
 
 /// The address of the web or mail link under the pointer, or the name of a remote file, for the
@@ -210,6 +248,7 @@ pub enum PendingGoToR {
 /// A click at view point (x, y): a link followed, as a jump, or opened (a web or mail link).
 /// Whether there was one.
 pub fn follow(s: &mut App, tx: &mut Tx, x: f32, y: f32) -> bool {
+    crate::link_preview::dismiss(s);
     if crate::edit::markup::busy(s) || s.edit.cr.on {
         return false;
     }
@@ -475,6 +514,7 @@ fn open_remote(s: &mut App, tx: &mut Tx, path: std::path::PathBuf, dest: Option<
 /// Open a remote file in the tab on screen (a link that asked for no new window), as if it were
 /// that tab's document from the start.
 fn replace_tab(s: &mut App, path: std::path::PathBuf, dest: Option<reader_core::gotor::RemoteDest>) {
+    crate::link_preview::dismiss(s);
     let Some(tab) = s.tab_mut() else { return };
     tab.title = path_name(&path);
     tab.path = path.clone();

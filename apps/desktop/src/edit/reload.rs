@@ -174,6 +174,7 @@ impl Reload {
             s.tiles.retain(|k, _| k.doc != o);
             s.edit.thumbs.retain(|k, _| k.doc != o);
             s.ocr.forget(o);
+            crate::link_preview::forget_doc(s, o);
             s.prefetch.forget(o);
             s.prefetched.retain(|(d, _)| *d != o);
         }

@@ -21,7 +21,7 @@ pub const HEADER: f32 = 28.0;
 const LINE: f32 = 1.0;
 const GRIP: f32 = 8.0;
 /// The sync button's hit area, and the small icon button drawn at its middle.
-const BUTTON: f32 = 28.0;
+pub(crate) const BUTTON: f32 = 28.0;
 const BUTTON_FACE: f32 = 20.0;
 /// The narrowest pane side by side and the shortest stacked; a window without room for two
 /// shows the focused pane alone.
@@ -218,6 +218,7 @@ pub fn arrange(s: &mut App) {
 }
 
 pub fn arrange_with_scale(s: &mut App, tx_scale: Option<f32>) {
+    crate::link_preview::dismiss(s);
     let canvas = s.canvas;
     if canvas[0] <= 0.0 {
         return;
@@ -306,9 +307,15 @@ pub fn focus(s: &mut App, side: usize) {
         return;
     }
     let same = sp.same();
+    if !same && other(s).is_some() {
+        crate::edit::markup::leave_tab(s);
+    }
+    crate::link_preview::dismiss(s);
     if !swap(s) {
         return;
     }
+    // Pointer coordinates belong to the old pane even when both show the same tab.
+    s.edit.placement = Default::default();
     s.reveal_tab = true;
     s.goto_open = false;
     crate::edit::bookmarks::clear_selection(s);
@@ -332,6 +339,7 @@ pub fn activated(s: &mut App, i: usize) -> bool {
     if let Some(side) = sp.sides.iter().position(|t| *t == Some(id))
         && !shown(s)
     {
+        crate::edit::markup::leave_tab(s);
         s.active = i;
         if let Some(sp) = &mut s.split
             && !sp.same()
@@ -493,6 +501,9 @@ pub fn pick_this(s: &mut App) {
     let w = &tab.view;
     let mut v = crate::tab::new_view(w.page_theme);
     (v.layout, v.fit, v.scroll, v.cover, v.r2l, v.current, v.placed, v.viewport) = (w.layout.clone(), w.fit, w.scroll, w.cover, w.r2l, w.current, w.placed, w.viewport);
+    // Keep the pre-grid layout when splitting from the grid; back_scroll stays unset because
+    // arrange() below resizes both panes.
+    v.back = w.back;
     v.ui_scale = w.ui_scale;
     v.apply_scroll(v.viewport, scale);
     tab.second = Some(v);
@@ -601,6 +612,7 @@ pub fn separate(s: &mut App) {
     if s.split.is_none() {
         return;
     }
+    crate::link_preview::dismiss(s);
     drop_second(s);
     s.split = None;
     arrange(s);
@@ -645,6 +657,7 @@ pub fn closing(s: &mut App, id: u64) -> Option<u64> {
 }
 
 pub fn swap_sides(s: &mut App) {
+    crate::link_preview::dismiss(s);
     let Some(sp) = &mut s.split else { return };
     if sp.choosing() {
         return;

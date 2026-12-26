@@ -92,9 +92,9 @@ pub(crate) struct Type0Font {
     /// Whether the `to_unicode` map is a UCS2 `CMap` (CID-indexed) rather than
     /// a `ToUnicode` `CMap` (code-indexed).
     to_unicode_is_cid_indexed: bool,
-    /// An embedded font's glyphs' characters, from its own Unicode `cmap`, read the first time
-    /// one is asked for without a ToUnicode map.
-    glyph_chars: OnceCell<FxHashMap<GlyphId, char>>,
+    /// An embedded font's glyphs' Unicode text, from its own Unicode `cmap` and explicit glyph
+    /// names (`post` v2.0 / CFF charset), read lazily when a code misses `/ToUnicode`.
+    glyph_unicodes: OnceCell<FxHashMap<GlyphId, BfString>>,
     /// A substitute's vertical forms (`FontProgram::vertical_substitutes`), read the first time
     /// a vertical CMap's code asks for one.
     vertical_substitutes: OnceCell<FxHashMap<GlyphId, GlyphId>>,
@@ -313,7 +313,7 @@ impl Type0Font {
             to_unicode_is_cid_indexed,
             unicode_encoding,
             mac_glyph_codes,
-            glyph_chars: OnceCell::new(),
+            glyph_unicodes: OnceCell::new(),
             vertical_substitutes: OnceCell::new(),
         })
 
@@ -481,35 +481,16 @@ impl Type0Font {
         mac_glyph_char(self.cid_to_gid_map.map(u16::try_from(cid).ok()?).to_u32())
     }
 
-    /// The character an embedded font's own Unicode `cmap` maps to `glyph`: of a glyph
-    /// several map to, the first not in a compatibility block (Kangxi radicals, compatibility
-    /// ideographs, which a CJK font maps to its unified ideographs' glyphs); never a
-    /// private-use one, which says nothing.
-    fn glyph_char(&self, glyph: GlyphId) -> Option<char> {
+    /// The Unicode text an embedded font's own genuine Unicode `cmap` or explicit glyph name
+    /// (`post` v2.0 / CFF charset) maps to `glyph`.
+    fn glyph_unicode(&self, glyph: GlyphId) -> Option<BfString> {
         if glyph == GlyphId::NOTDEF {
             return None;
         }
-        let chars = self.glyph_chars.get_or_init(|| {
-            let compatibility = |c: char| {
-                matches!(c as u32, 0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F)
-            };
-            let mut chars = FxHashMap::default();
-            for (c, glyph) in self.program.unicode_mappings() {
-                if matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..) {
-                    continue;
-                }
-                chars
-                    .entry(glyph)
-                    .and_modify(|had: &mut char| {
-                        if compatibility(*had) && !compatibility(c) {
-                            *had = c;
-                        }
-                    })
-                    .or_insert(c);
-            }
-            chars
-        });
-        chars.get(&glyph).copied()
+        let map = self
+            .glyph_unicodes
+            .get_or_init(|| self.program.build_glyph_unicode_map(false));
+        map.get(&glyph).cloned()
     }
 
     /// The character a code stands for in a Unicode encoding: UCS-2, or UTF-16 with a
@@ -672,14 +653,15 @@ impl Type0Font {
         if let Some(c) = self.code_char(code) {
             return Some(BfString::Char(c));
         }
-        // Patched: an embedded font's glyph read back through its own `cmap`, which names the
-        // glyph the code draws even where the font's CIDs aren't its collection's (Poppler and
-        // pdf.js read it too); the collection's UCS2 CMap only for a glyph it doesn't map.
+        // Patched: an embedded font's glyph read back through its own genuine Unicode `cmap` or
+        // explicit glyph name (`post` v2.0 / CFF charset), which names the glyph the code draws
+        // even where the font's CIDs aren't its collection's (Poppler and pdf.js read it too);
+        // the collection's UCS2 CMap only for a glyph it doesn't map.
         if !self.fallback
-            && self.program.kind() == ProgramKind::Sfnt
-            && let Some(c) = self.glyph_char(self.map_code(code))
+            && matches!(self.program.kind(), ProgramKind::Sfnt | ProgramKind::Cff)
+            && let Some(u) = self.glyph_unicode(self.map_code(code))
         {
-            return Some(BfString::Char(c));
+            return Some(u);
         }
         // Patched: a glyph ID's character, as it's drawn (`map_code`).
         if let Some(c) = self.code_to_cid(code).and_then(|cid| self.mac_glyph(cid)) {

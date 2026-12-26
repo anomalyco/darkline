@@ -171,10 +171,10 @@ pub fn remove_superseded(_: &Staged) {}
 pub fn discard(_: &Staged) {}
 
 /// At quit: installs the update, and with `relaunch` starts it once this process has gone.
-pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
+pub fn install(staged: &Staged, relaunch: bool) -> Result<bool, String> {
     activate(staged)?;
     if !relaunch {
-        return Ok(());
+        return Ok(relaunch);
     }
     use std::os::unix::process::CommandExt;
     Command::new("/bin/sh")
@@ -186,7 +186,7 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(drop)
+        .map(|_| relaunch)
         .map_err(|e| format!("can't start the updated app: {e}"))
 }
 

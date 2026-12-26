@@ -158,6 +158,8 @@ pub struct HayroBackend {
     edited: bool,
     /// Each page's object, for destinations (outline, links).
     page_refs: outline::PageRefs,
+    /// The catalog's `/PageLabels` ranges, read on first label lookup.
+    page_labels: OnceLock<Vec<outline::PageLabelRange>>,
     /// What the catalog says about scripts, read when it opens: the fast path that keeps a
     /// scriptless document from ever reaching a script engine (`Backend::js_probe`).
     js_probe: JsProbe,
@@ -241,7 +243,7 @@ impl HayroBackend {
         }
         let layers = catalog.map(|catalog| Arc::new(crate::layers::LayerRuntime::new(catalog)));
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: Default::default(), js_probe, posterless: Default::default(), layers })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: Default::default(), page_labels: OnceLock::new(), js_probe, posterless: Default::default(), layers })
     }
 
     fn check(&self, page: usize) -> Result<()> {
@@ -622,12 +624,25 @@ impl Backend for HayroBackend {
         crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || Ok(text::content_styled(self, page)))
     }
 
+    fn hidden_glyphs(&self, page: usize) -> Result<Vec<(crate::backend::HiddenBy, Vec<crate::backend::RawGlyph>)>> {
+        self.check(page)?;
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page", || Ok(text::hidden_glyphs(self, page)))
+    }
+
     fn structure_headings(&self) -> Vec<crate::backend::StructHeading> {
         structure::headings(&self.pdf)
     }
 
     fn page_headings(&self, page: usize) -> Vec<crate::backend::StructHeading> {
         structure::page_headings(&self.pdf, page)
+    }
+
+    fn page_label(&self, page: usize) -> Option<String> {
+        if page >= self.count {
+            return None;
+        }
+        let ranges = self.page_labels.get_or_init(|| outline::read_page_labels(&self.pdf));
+        outline::format_page_label(ranges, page)
     }
 
     fn rasterizer(&self) -> &dyn Rasterizer {

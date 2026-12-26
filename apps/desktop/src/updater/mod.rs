@@ -276,8 +276,9 @@ pub fn take_restart() -> Option<Result<(), String>> {
 }
 
 /// The app is quitting: stop the worker, and install what's staged (unless Install updates is
-/// Ask me), opening it once this process has gone when `relaunch` (Restart to update).
-pub fn on_quit(relaunch: bool) {
+/// Ask me), opening it once this process has gone when `relaunch` (Restart to update). True
+/// when a relaunch was actually spawned; false otherwise (so quit can scrub `reopen_once`).
+pub fn on_quit(relaunch: bool) -> bool {
     let install = relaunch || Install::setting() != Install::Ask;
     let s = shared();
     s.canceled.store(true, Ordering::Release);
@@ -299,15 +300,22 @@ pub fn on_quit(relaunch: bool) {
     }
     match core.quit(install) {
         Some(update) => match platform::install(&update.staged, relaunch) {
-            Ok(()) => tracing::info!(version = update.version, relaunch, "installed the update at quit"),
-            Err(e) => tracing::warn!("can't install the update at quit: {e}"),
+            Ok(relaunched) => {
+                tracing::info!(version = update.version, relaunch, relaunched, "installed the update at quit");
+                relaunched
+            }
+            Err(e) => {
+                tracing::warn!("can't install the update at quit: {e}");
+                false
+            }
         },
         None if !install => {
             if let Some(update) = &core.staged {
                 tracing::info!(version = update.version, "the staged update waits: Install updates is Ask me");
             }
+            false
         }
-        None => {}
+        None => false,
     }
 }
 

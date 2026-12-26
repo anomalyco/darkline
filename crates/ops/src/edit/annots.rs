@@ -140,6 +140,23 @@ impl Shape {
         })
     }
 
+    /// The rectangle round a drawing's points, its line's width apart; none for what has no points
+    /// to turn or stretch: text marks, notes, text boxes, carets.
+    pub fn extent(&self) -> Option<[f64; 4]> {
+        let pts: Vec<[f64; 2]> = match self {
+            Shape::Ink(st) => st.iter().flatten().copied().collect(),
+            Shape::PressureInk(st) => st.iter().flatten().map(|q| [q[0], q[1]]).collect(),
+            Shape::Square(r) | Shape::Circle(r) => vec![[r[0], r[1]], [r[2], r[3]]],
+            Shape::Arrow(a, b) | Shape::Line { from: a, to: b, .. } => vec![*a, *b],
+            Shape::Polygon(p) | Shape::PolyLine(p) => p.clone(),
+            _ => return None,
+        };
+        if pts.is_empty() || pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+            return None;
+        }
+        Some(pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]))
+    }
+
     /// The shape turned `deg` degrees clockwise as shown (page space, y down) about the middle of
     /// its points: a rectangle becomes the polygon of its corners and an ellipse a polygon along
     /// it, as a `/Square` or `/Circle` can't turn. None for what has no points to turn: text
@@ -148,20 +165,11 @@ impl Shape {
         if !deg.is_finite() {
             return None;
         }
-        let pts: Vec<[f64; 2]> = match self {
-            Shape::Ink(st) => st.iter().flatten().copied().collect(),
-            Shape::PressureInk(st) => st.iter().flatten().map(|q| [q[0], q[1]]).collect(),
-            Shape::Square(r) => vec![[r[0], r[1]], [r[2], r[3]]],
-            Shape::Circle(r) => ellipse_points(r),
-            Shape::Arrow(a, b) | Shape::Line { from: a, to: b, .. } => vec![*a, *b],
-            Shape::Polygon(p) | Shape::PolyLine(p) => p.clone(),
-            _ => return None,
-        };
+        let b = self.extent()?;
         if deg % 360.0 == 0.0 {
             return Some(self.clone());
         }
-        let (lo, hi) = pts.iter().fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
-        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
         let (sn, cs) = deg.to_radians().sin_cos();
         let t = |p: &[f64; 2]| {
             let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
@@ -474,7 +482,7 @@ fn seed_text_font(set: &mut Setter, font: &FontSpec) -> Result<()> {
             }
         }
         FontSpec::System(name) => {
-            let (data, index) = reader_core::fonts::family(name, false, false)
+            let (data, index) = super::fonts::system_face(name)
                 .ok_or_else(|| unsupported(&format!("no font family {name:?} is installed here, or this build has no system fonts: give a font file instead")))?;
             if set.seed(data, index) {
                 Ok(())
@@ -495,15 +503,26 @@ pub fn text_box_font_available(font: &FontSpec) -> bool {
     use super::scripts::Face;
     match font {
         FontSpec::Standard(_) => true,
-        FontSpec::System(name) => reader_core::fonts::family(name, false, false).is_some_and(|(data, index)| Face::new(data, index, true).is_some()),
+        FontSpec::System(name) => super::fonts::system_face(name).is_some_and(|(data, index)| Face::new(data, index, true).is_some()),
         FontSpec::Embedded { bytes, index, .. } => Face::new(bytes.clone(), *index, true).is_some(),
     }
 }
 
 pub fn text_box_font_label(font: Option<&FontSpec>) -> String {
+    use StandardFont as F;
     match font {
-        None => "Helvetica".into(),
-        Some(FontSpec::Standard(StandardFont::TimesRoman)) => "Times".into(),
+        None | Some(FontSpec::Standard(F::Helvetica)) => "Helvetica".into(),
+        Some(FontSpec::Standard(F::HelveticaBold)) => "Helvetica Bold".into(),
+        Some(FontSpec::Standard(F::HelveticaOblique)) => "Helvetica Italic".into(),
+        Some(FontSpec::Standard(F::HelveticaBoldOblique)) => "Helvetica Bold Italic".into(),
+        Some(FontSpec::Standard(F::TimesRoman)) => "Times".into(),
+        Some(FontSpec::Standard(F::TimesBold)) => "Times Bold".into(),
+        Some(FontSpec::Standard(F::TimesItalic)) => "Times Italic".into(),
+        Some(FontSpec::Standard(F::TimesBoldItalic)) => "Times Bold Italic".into(),
+        Some(FontSpec::Standard(F::Courier)) => "Courier".into(),
+        Some(FontSpec::Standard(F::CourierBold)) => "Courier Bold".into(),
+        Some(FontSpec::Standard(F::CourierOblique)) => "Courier Italic".into(),
+        Some(FontSpec::Standard(F::CourierBoldOblique)) => "Courier Bold Italic".into(),
         Some(f) => f.describe(),
     }
 }
@@ -541,6 +560,107 @@ fn descriptor_family(d: &EditDoc, font: &Dict) -> Option<String> {
         Obj::Name(n) => Some(String::from_utf8_lossy(&n).into_owned()),
         _ => None,
     }
+}
+
+fn standard_variant(base: StandardFont, bold: bool, italic: bool) -> StandardFont {
+    use StandardFont as F;
+    match base {
+        F::Helvetica | F::HelveticaBold | F::HelveticaOblique | F::HelveticaBoldOblique => match (bold, italic) {
+            (false, false) => F::Helvetica,
+            (true, false) => F::HelveticaBold,
+            (false, true) => F::HelveticaOblique,
+            (true, true) => F::HelveticaBoldOblique,
+        },
+        F::TimesRoman | F::TimesBold | F::TimesItalic | F::TimesBoldItalic => match (bold, italic) {
+            (false, false) => F::TimesRoman,
+            (true, false) => F::TimesBold,
+            (false, true) => F::TimesItalic,
+            (true, true) => F::TimesBoldItalic,
+        },
+        F::Courier | F::CourierBold | F::CourierOblique | F::CourierBoldOblique => match (bold, italic) {
+            (false, false) => F::Courier,
+            (true, false) => F::CourierBold,
+            (false, true) => F::CourierOblique,
+            (true, true) => F::CourierBoldOblique,
+        },
+        other => other,
+    }
+}
+
+fn installed_styled_family(name: &str, bold: bool, italic: bool) -> Option<FontSpec> {
+    let trimmed = name.trim();
+    let canonical = reader_core::fonts::canonical_family(trimmed).or_else(|| {
+        for suffix in [" Bold Italic", " Bold Oblique", " Italic Bold", " Oblique Bold", " Bold", " Italic", " Oblique", " Regular"] {
+            if let Some(prefix) = super::fonts::strip_suffix_ascii_ci(trimmed, suffix) {
+                let base = prefix.trim_end_matches([' ', '-', ',']);
+                if let Some(c) = reader_core::fonts::canonical_family(base) {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    })?;
+    let font = FontSpec::System(super::fonts::styled_system_family(&canonical, bold, italic));
+    text_box_font_available(&font).then_some(font)
+}
+
+/// Resolve a sampled page font (keeping its bold and italic weight/slant) to a usable `FontSpec`:
+/// standard PDF families keep their exact standard variant, installed system fonts resolve with
+/// weight/slant when embeddable, and unknown/missing fonts fall back to the matching prose
+/// standard family (mono / serif / sans) in the same weight and slant.
+pub(crate) fn resolve_styled_font(d: &EditDoc, font: Option<&Dict>, name: &str, style: super::chain::Style) -> FontSpec {
+    let clean = match name.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.chars().all(|c| c.is_ascii_uppercase()) => rest,
+        _ => name,
+    };
+    let family = super::chain::family_of(clean);
+    let descriptor = font.and_then(|f| {
+        descriptor_family(d, f).or_else(|| {
+            let descendants = d.dget(f, b"DescendantFonts")?;
+            let first = d.resolve(descendants.as_array()?.first()?);
+            descriptor_family(d, first.as_dict()?)
+        })
+    });
+    let candidates = descriptor.as_deref().into_iter().chain([family.as_str()]);
+    let fallback_std = || {
+        let base = if style.mono {
+            StandardFont::Courier
+        } else if style.serif {
+            StandardFont::TimesRoman
+        } else {
+            StandardFont::Helvetica
+        };
+        FontSpec::Standard(standard_variant(base, style.bold, style.italic))
+    };
+    for candidate in std::iter::once(clean).chain(candidates.clone()) {
+        let key: String = candidate.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+        match key.as_str() {
+            "symbol" | "zapfdingbats" | "zapfdingbat" => return fallback_std(),
+            "helvetica"
+            | "helveticaregular"
+            | "helveticabold"
+            | "helveticaoblique"
+            | "helveticaitalic"
+            | "helveticaboldoblique"
+            | "helveticabolditalic" => return FontSpec::Standard(standard_variant(StandardFont::Helvetica, style.bold, style.italic)),
+            "times" | "timesroman" | "timesbold" | "timesitalic" | "timesbolditalic" => {
+                return FontSpec::Standard(standard_variant(StandardFont::TimesRoman, style.bold, style.italic));
+            }
+            "courier" | "courierbold" | "courieroblique" | "courierboldoblique" => {
+                return FontSpec::Standard(standard_variant(StandardFont::Courier, style.bold, style.italic));
+            }
+            _ => {}
+        }
+    }
+    if let Some(found) = candidates.clone().chain([clean]).find_map(|cand| installed_styled_family(cand, style.bold, style.italic)) {
+        return found;
+    }
+    if let Some(std_font) = candidates.chain([clean]).find_map(StandardFont::from_name)
+        && !std_font.own_encoding()
+    {
+        return FontSpec::Standard(standard_variant(std_font, style.bold, style.italic));
+    }
+    fallback_std()
 }
 
 fn document_family(d: &EditDoc, font: &Dict) -> Option<FontSpec> {
@@ -2038,7 +2158,7 @@ pub fn place(d: &EditDoc, page: usize, annot: Ref) -> Option<usize> {
 pub fn pick(d: &EditDoc, page: usize, pt: [f64; 2]) -> Option<Ref> {
     let inside = |r: &[f64; 4], pad: f64| pt[0] >= r[0] - pad && pt[0] <= r[2] + pad && pt[1] >= r[1] - pad && pt[1] <= r[3] + pad;
     list(d, page).ok()?.into_iter().rev().filter(|a| d.get_dict(a.annot).is_none_or(|x| x.get(b"IRT").is_none())).find(|a| match &a.markup {
-        Some(Markup { shape: Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs), .. }) => rs.iter().any(|r| inside(r, 1.0)),
+        Some(Markup { shape: Shape::Highlight(rs) | Shape::Underline(rs) | Shape::StrikeOut(rs) | Shape::Squiggly(rs), .. }) => rs.iter().any(|r| inside(r, 1.0)),
         _ => inside(&a.rect, 2.0),
     }).map(|a| a.annot)
 }

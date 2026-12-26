@@ -39,7 +39,7 @@ pub const GROUPS: [Group; 4] = [
     Group {
         id: "tools-inspect",
         title: t::tools_inspect,
-        tools: &["properties", "show-security", "show-fonts", "show-attachments", "show-page-boxes", "show-colour-spaces", "show-annotation-counts", "measure", "markups", "tool-palette", "overlay-with", "check-accessibility", "repair-accessibility"],
+        tools: &["properties", "show-security", "show-fonts", "show-attachments", "show-page-boxes", "show-colour-spaces", "show-annotation-counts", "show-hidden-text", "measure", "markups", "tool-palette", "overlay-with", "check-accessibility", "repair-accessibility"],
     },
 ];
 

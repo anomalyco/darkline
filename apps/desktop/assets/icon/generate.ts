@@ -33,16 +33,23 @@ for (const size of SIZES) {
 }
 
 // macOS: 16 to 512 px at 1x and 2x, as iconutil names them (Deadbolt's and Knife's .icns).
-const scratch = mkdtempSync(join(tmpdir(), "icon-"))
-const set = join(scratch, "icon.iconset")
-mkdirSync(set)
-for (const size of [16, 32, 128, 256, 512]) {
-  await Bun.write(join(set, `icon_${size}x${size}.png`), png.get(size)!)
-  await Bun.write(join(set, `icon_${size}x${size}@2x.png`), png.get(size * 2)!)
+const writeIcns = async (images: Map<number, Uint8Array>, outFile: string) => {
+  const scratch = mkdtempSync(join(tmpdir(), "icon-"))
+  const set = join(scratch, "icon.iconset")
+  mkdirSync(set)
+  for (const size of [16, 32, 128, 256, 512]) {
+    await Bun.write(join(set, `icon_${size}x${size}.png`), images.get(size)!)
+    await Bun.write(join(set, `icon_${size}x${size}@2x.png`), images.get(size * 2)!)
+  }
+  const iconutil = Bun.spawnSync(["/usr/bin/iconutil", "-c", "icns", set, "-o", join(dir, outFile)], { stderr: "pipe" })
+  rmSync(scratch, { recursive: true })
+  if (iconutil.exitCode !== 0) throw new Error(`iconutil (macOS) could not make ${outFile}: ${iconutil.stderr}`)
 }
-const iconutil = Bun.spawnSync(["/usr/bin/iconutil", "-c", "icns", set, "-o", join(dir, "icon.icns")], { stderr: "pipe" })
-rmSync(scratch, { recursive: true })
-if (iconutil.exitCode !== 0) throw new Error(`iconutil (macOS) could not make icon.icns: ${iconutil.stderr}`)
+await writeIcns(png, "icon.icns")
+// macOS PDF document icon (CFBundleTypeIconFile in scripts/bundle-macos.sh).
+const pdfDoc = new Map<number, Uint8Array>()
+for (const size of [16, 32, 64, 128, 256, 512, 1024]) pdfDoc.set(size, await render("pdf-doc.svg", size))
+await writeIcns(pdfDoc, "pdf-doc.icns")
 
 // Windows: 16 to 256 px, each a PNG, which Windows Vista and later read in an .ico. 20, 24 and 36
 // are small icons and the taskbar at 125, 100 and 150 %, 48 the taskbar at 200 %: drawn for
@@ -128,4 +135,4 @@ await Bun.write(join(dir, "png", "apple-touch-icon.png"), await opaque(await svg
 const maskable = (await svg("icon-bleed.svg")).replace("translate(61.44 184.32) scale(3.1744)", "translate(151.552 249.856) scale(2.53952)")
 if (!maskable.includes("scale(2.53952)")) throw new Error("icon-bleed.svg's stroke moved: work out the maskable icon's transform again")
 for (const size of [192, 512]) await Bun.write(join(dir, "png", `icon-maskable-${size}.png`), await opaque(maskable, size, "#f2ead9"))
-console.log("Regenerated png/, icon.icns, icon.ico and iOS's app icon.")
+console.log("Regenerated png/, icon.icns, pdf-doc.icns, icon.ico, pdf-doc.ico and iOS's app icon.")

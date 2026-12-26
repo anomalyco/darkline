@@ -891,8 +891,9 @@ pub fn tab_closed(s: &mut App, id: u64) {
     s.scan.blanks.retain(|b| b.tab != id);
     s.scan.scanned.remove(&id);
     s.scan.acks.retain(|(t, ..)| *t != id);
-    if s.scan.save_after.as_ref().is_some_and(|(t, ..)| *t == id) {
-        s.scan.save_after = None;
+    if let Some((_, _, Some(crate::edit::Closing::Quit))) = s.scan.save_after.take_if(|(t, ..)| *t == id) {
+        s.edit.discarding.clear();
+        crate::updater::view::quit_cancelled(s);
     }
     if s.scan.tab == Some(id) {
         s.scan.waiting.clear();

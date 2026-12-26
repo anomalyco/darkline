@@ -19,6 +19,7 @@ mod page_images_hit;
 mod print;
 mod redact;
 mod redact_leaks;
+#[cfg(feature = "jpeg-encode")]
 mod reduce;
 mod repair;
 mod scripts;

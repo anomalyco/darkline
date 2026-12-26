@@ -85,6 +85,7 @@ start-more-recent = { $count ->
    *[other] { $count } ملف آخر في «فتح ملف حديث»
 }
 start-recent-detail = { $folder } · { $pages } ص
+start-recent-pages-short = { $pages } ص
 start-recent-pages = { $count ->
     [zero] لا صفحات
     [one] صفحة واحدة
@@ -352,6 +353,9 @@ markup-redact = حجب
 markup-edit-text = تحرير النص
 markup-text-size = الحجم
 markup-text-font = الخط
+markup-sample-style = التقاط من الصفحة
+markup-sample-prompt = انقر على نص لالتقاط نمطه
+markup-style-summary = { $font } · { $size } pt
 markup-text-box = مربع نص
 markup-move-left = انقل لليسار
 markup-move-right = انقل لليمين
@@ -2419,8 +2423,12 @@ settings-3d-open = فتح نماذج 3D تلقائيًا
 settings-3d-open-about = تُفتح تلقائيًا النماذج التي يحدّدها المستند للفتح مع صفحتها، بعد لحظة من فتحه. عند إيقاف هذا الخيار، لا تُفتح إلا بالنقر.
 settings-reopen = إعادة فتح المستندات عند التشغيل
 settings-reopen-about = تُعاد فتح المستندات التي بقيت مفتوحة في المرة السابقة. عند إيقاف هذا الخيار، لا تظهر إلا الملفات التي تفتحها، ويبقى استرجاع التغييرات غير المحفوظة متاحًا.
+settings-close-on-last-tab = إنهاء التطبيق عند إغلاق آخر علامة تبويب
+settings-close-on-last-tab-about = يُغلق التطبيق عند إغلاق آخر علامة تبويب مفتوحة بدلًا من عرض شاشة البداية. يُسأل عن التغييرات غير المحفوظة أولًا.
 settings-recent-files = تذكّر الملفات الحديثة
 settings-recent-files-about = عرض آخر الملفات المغلقة عندما لا يكون أي مستند مفتوحًا وفي «فتح ملف حديث». عند إيقاف هذا الخيار، لا يُحتفظ بأي ملف وتُمسح القائمة.
+settings-smooth-scroll = التمرير السلس
+settings-smooth-scroll-about = تحريك خطوات عجلة الفأرة بسلاسة إلى موضعها. عند إيقاف هذا الخيار، تنتقل كل خطوة فورًا.
 
 mobile-scripts-setting = تشغيل النصوص البرمجية في المستندات
 mobile-scripts-setting-about = يمكن للنماذج التحقق مما يُكتب وحساب المجاميع وطرح الأسئلة. تعمل النصوص البرمجية معزولة: لا يمكنها الوصول إلى ملفاتك، ويُطلب إذنك قبل أي طباعة أو فتح رابط.
@@ -4035,3 +4043,17 @@ tool-palette-rename-set-title = إعادة تسمية المجموعة
 tool-palette-save-failed = تعذّر حفظ الأدوات المحفوظة.
 overlay-render-failed = تعذّر عرض التراكب.
 replace-pages-open-failed = تعذّر فتح ملف PDF المنقّح.
+show-hidden-text = إظهار النص المخفي
+props-hidden-heading = النص المخفي في هذا المستند
+props-hidden-check = التحقق من النص المخفي
+props-hidden-about = يعرض النص المقصوص أو المغطى بتعبئة أو الموجود في طبقة متوقفة أو المرسوم بشكل غير مرئي.
+props-hidden-empty = لم يُعثر على نص مخفي
+props-hidden-failed = تعذّر التحقق من النص المخفي. حاول مرة أخرى.
+props-hidden-more = عرض { $shown } من أصل { $total } سطرًا
+props-hidden-col-page = الصفحة
+props-hidden-col-reason = السبب
+props-hidden-col-text = النص
+props-hidden-clipped = مقصوص
+props-hidden-painted-over = مغطى
+props-hidden-layer-off = طبقة متوقفة
+props-hidden-invisible = غير مرئي

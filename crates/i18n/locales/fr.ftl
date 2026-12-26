@@ -96,6 +96,7 @@ start-more-recent = { $count ->
    *[other] { $count } autres dans Ouvrir un fichier récent
 }
 start-recent-detail = { $folder } · { $pages } p.
+start-recent-pages-short = { $pages } p.
 start-recent-pages = { $count ->
     [one] { $count } page
    *[other] { $count } pages
@@ -335,6 +336,9 @@ markup-redact = Masquer
 markup-edit-text = Modifier le texte
 markup-text-size = Taille
 markup-text-font = Police
+markup-sample-style = Prélever sur la page
+markup-sample-prompt = Cliquez sur un texte pour prélever son style
+markup-style-summary = { $font } · { $size } pt
 markup-text-box = Zone de texte
 markup-move-left = Déplacer à gauche
 markup-move-right = Déplacer à droite
@@ -2280,8 +2284,12 @@ settings-3d-open = Ouvrir automatiquement les modèles 3D
 settings-3d-open-about = Les modèles qu’un document indique d’ouvrir avec leur page s’ouvrent d’eux-mêmes, peu après l’ouverture du document. Si l’option est désactivée, ils s’ouvrent au clic.
 settings-reopen = Rouvrir les documents au lancement
 settings-reopen-about = Rouvre les documents restés ouverts la dernière fois. Si l’option est désactivée, seuls les fichiers que vous ouvrez apparaissent ; les modifications non enregistrées sont toujours proposées à la restauration.
+settings-close-on-last-tab = Quitter à la fermeture du dernier onglet
+settings-close-on-last-tab-about = Ferme l’application lorsque vous fermez le dernier onglet ouvert, au lieu d’afficher l’écran d’accueil. En cas de modifications non enregistrées, une confirmation vous est toujours demandée.
 settings-recent-files = Mémoriser les fichiers récents
 settings-recent-files-about = Affiche les derniers fichiers fermés quand aucun document n’est ouvert, ainsi que dans Ouvrir un fichier récent. Si l’option est désactivée, aucun n’est conservé et la liste est effacée.
+settings-smooth-scroll = Défilement fluide
+settings-smooth-scroll-about = Fait glisser en douceur les crans de la molette de la souris jusqu’à leur position. Si l’option est désactivée, chaque cran se déplace immédiatement.
 
 mobile-scripts-setting = Exécuter les scripts des documents
 mobile-scripts-setting-about = Les formulaires peuvent vérifier la saisie, calculer des totaux et poser des questions. Les scripts s’exécutent isolés : ils n’accèdent pas à vos fichiers, et une impression ou un lien vous est toujours demandé d’abord.
@@ -3751,3 +3759,17 @@ tool-palette-rename-set-title = Renommer l’ensemble
 tool-palette-save-failed = Impossible d’enregistrer les outils enregistrés.
 overlay-render-failed = Impossible d’afficher la superposition.
 replace-pages-open-failed = Impossible d’ouvrir le PDF révisé.
+show-hidden-text = Afficher le texte masqué
+props-hidden-heading = Texte masqué dans ce document
+props-hidden-check = Rechercher du texte masqué
+props-hidden-about = Répertorie le texte rogné, recouvert, placé dans un calque désactivé ou tracé de façon invisible.
+props-hidden-empty = Aucun texte masqué trouvé
+props-hidden-failed = Impossible de vérifier le texte masqué. Réessayez.
+props-hidden-more = { $shown } lignes sur { $total } affichées
+props-hidden-col-page = Page
+props-hidden-col-reason = Raison
+props-hidden-col-text = Texte
+props-hidden-clipped = Rogné
+props-hidden-painted-over = Recouvert
+props-hidden-layer-off = Calque masqué
+props-hidden-invisible = Invisible

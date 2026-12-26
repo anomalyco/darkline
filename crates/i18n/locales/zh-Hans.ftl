@@ -77,6 +77,7 @@ start-more-recent = { $count ->
    *[other] 另有 { $count } 个在“打开最近使用”中
 }
 start-recent-detail = { $folder } · { $pages } 页
+start-recent-pages-short = { $pages } 页
 start-recent-pages = { $count ->
    *[other] { $count } 页
 }
@@ -294,6 +295,9 @@ markup-redact = 涂黑
 markup-edit-text = 编辑文本
 markup-text-size = 大小
 markup-text-font = 字体
+markup-sample-style = 从页面取样
+markup-sample-prompt = 点击文本以取样样式
+markup-style-summary = { $font } · { $size } pt
 markup-text-box = 文本框
 markup-move-left = 左移
 markup-move-right = 右移
@@ -2133,8 +2137,12 @@ settings-3d-open = 自动打开 3D 模型
 settings-3d-open-about = 文档中标记为随页面打开的模型，会在页面打开片刻后自动打开。关闭后，需点击才会打开。
 settings-reopen = 启动时重新打开文档
 settings-reopen-about = 重新打开上次未关闭的文档。关闭后，只显示您打开的文件；未保存的更改仍会提供恢复。
+settings-close-on-last-tab = 关闭最后一个标签页时退出
+settings-close-on-last-tab-about = 关闭最后一个打开的标签页时直接退出应用，而不是显示开始页面。若有未保存的更改，仍会先询问。
 settings-recent-files = 记住最近使用的文件
 settings-recent-files-about = 在未打开文档时以及“打开最近使用”中显示最近关闭的文件。关闭后，不再记住任何文件，并清空列表。
+settings-smooth-scroll = 平滑滚动
+settings-smooth-scroll-about = 让鼠标滚轮的每一步平滑滑动到位。关闭后，每一步会立即移动。
 
 mobile-scripts-setting = 运行文稿脚本
 mobile-scripts-setting-about = 表单可以检查输入内容、计算合计并提出问题。脚本在隔离环境中运行：无法访问您的文件，打印或打开链接前都会先询问您。
@@ -3407,3 +3415,17 @@ tool-palette-rename-set-title = 重命名工具集
 tool-palette-save-failed = 无法保存已保存的工具。
 overlay-render-failed = 无法渲染叠加视图。
 replace-pages-open-failed = 无法打开修订后的 PDF。
+show-hidden-text = 显示隐藏文本
+props-hidden-heading = 此文档中的隐藏文本
+props-hidden-check = 检查隐藏文本
+props-hidden-about = 列出被裁剪、被覆盖、位于已关闭图层中或以不可见方式绘制的文本。
+props-hidden-empty = 未发现隐藏文本
+props-hidden-failed = 无法检查隐藏文本。请重试。
+props-hidden-more = 显示 { $shown } / { $total } 行
+props-hidden-col-page = 页码
+props-hidden-col-reason = 原因
+props-hidden-col-text = 文本
+props-hidden-clipped = 已裁剪
+props-hidden-painted-over = 已覆盖
+props-hidden-layer-off = 图层已关闭
+props-hidden-invisible = 不可见
