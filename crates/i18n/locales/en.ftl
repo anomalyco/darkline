@@ -1237,11 +1237,13 @@ ocr-web-page-failed = Couldn’t read this page
 ocr-web-save-failed = Couldn’t save searchable PDF
 # The find bar, beside No matches while scanned pages' text isn't recognised yet.
 ocr-web-find = Recognise text
-# File menu items (the browser): recognise every scanned page now; save a copy with the recognised text in it.
+# File menu items: recognise every scanned page now; save a copy with the recognised text in it.
 ocr-recognize-all = Recognise all pages
 # The desktop's File menu: recognise the page in view again, whatever text it has (a screenshot on it, a damaged text layer).
 ocr-recognize-page = Recognise text on this page
 ocr-save-searchable = Save searchable PDF…
+# Confirmation pill after saving a searchable PDF; $name is the saved file's name.
+ocr-saved-searchable = Saved searchable PDF “{ $name }”
 # A link's address in a pill, when it won't be opened.
 link-not-opened = { $address } (not opened)
 # The open dialog's title.
@@ -2876,6 +2878,9 @@ default-app-toast-about = PDF files open in another app now.
 
 # Settings: text recognition's models (PP-OCR), fetched when a scan first needs them.
 ocr-models = Text recognition
+# Settings ▸ Text recognition: switch for recognising scanned pages automatically as they come into view.
+ocr-auto = Automatic text recognition
+ocr-auto-about = Recognise text in scanned pages as you read. When off, use the File menu to recognise pages on demand.
 ocr-models-about = Reads scans better. 31 MB, downloaded when first needed.
 # The row on the Text recognition page (not its title again).
 ocr-models-row-title = Recognition models

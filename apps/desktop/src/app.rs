@@ -396,6 +396,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::media::reread(s);
     crate::scene3d::reread(s);
     crate::recents::reread(s);
+    crate::ocr::reread(s);
     crate::tools::load(s);
     crate::keymap::reread();
     crate::synctex::reread(s);
@@ -858,12 +859,15 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // does (`mobile_web::poll`); a frame that only woke for the bridge rebuilt nothing, and the
     // download showed no pill until something else changed.
     let prompt = crate::ocr::web_prompt(s);
+    let had_done = crate::ocr::done_toast(s).is_some();
     let recognised = crate::ocr::finished(s);
     if !recognised.is_empty() {
         changed = true;
         s.on_recognised(&recognised);
     }
     changed |= crate::ocr::web_prompt(s) != prompt;
+    changed |= crate::ocr::done_toast(s).is_some() != had_done;
+    changed |= crate::ocr::tick(s, tx);
     // After the first frame: prepare Vision in the background (once; see ocr::warm_up).
     if crate::launch::page_shown() {
         s.ocr.warm_up(s.headless);

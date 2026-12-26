@@ -41,9 +41,9 @@ enum Needs {
     /// An app of its own to quit: not a page in the browser, which closes it (Quit would stop
     /// the page's app and leave it frozen).
     Quit,
-    /// The browser's text recognition, asked for (src/ocr_web.rs); a desktop's is automatic.
-    WebOcr,
-    /// A desktop's own text recognition (src/ocr.rs), for a page the person asks to recognise.
+    /// Text recognition in either the desktop app (src/ocr.rs) or the browser (src/ocr_web.rs).
+    Ocr,
+    /// A desktop's own text recognition (src/ocr.rs), for a page the person asks to recognise whole.
     NativeOcr,
     /// The browser's Google Drive files (src/drive).
     Drive,
@@ -57,7 +57,7 @@ impl Needs {
             Needs::Printing => cfg!(feature = "printing"),
             Needs::Agents => cfg!(feature = "agents"),
             Needs::Quit => !cfg!(target_arch = "wasm32"),
-            Needs::WebOcr => cfg!(all(not(feature = "ocr-native"), target_arch = "wasm32")),
+            Needs::Ocr => cfg!(any(feature = "ocr-native", target_arch = "wasm32")),
             Needs::NativeOcr => cfg!(feature = "ocr-native"),
             Needs::Drive => cfg!(target_arch = "wasm32"),
         }
@@ -725,11 +725,12 @@ fn table() -> Vec<Command> {
         item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).doc(),
         plain("File", msg::SAVE_AS_PDFA, crate::edit::pdfa::open).id_("save-as-pdfa").keywords_(msg::KW_PDFA).when(has_document).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(crate::repair::is_repaired).doc(),
-        // The browser's text recognition, which waits to be asked (src/ocr_web.rs).
-        plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).doc().needs(Needs::WebOcr),
-        plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).doc().needs(Needs::WebOcr),
-        // A desktop's recognition is automatic, for scans; this reads the page in view whole when
-        // it draws an image, whatever text it has (a screenshot, a text layer that reads as nonsense).
+        // Text recognition across the whole document, and saving a copy with its invisible text
+        // layer embedded (both desktop and browser).
+        plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).when(has_document).doc().needs(Needs::Ocr),
+        plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).when(has_document).doc().needs(Needs::Ocr),
+        // A desktop's recognition reads scans; this reads the page in view whole when it draws an
+        // image, whatever text it has (a screenshot, a text layer that reads as nonsense).
         plain("File", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).when(crate::ocr::can_recognize_page).doc().needs(Needs::NativeOcr),
         separator("File"),
         plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE),
@@ -1243,5 +1244,24 @@ mod tests {
         }
         let mac = keys(rune::KeyPlatform::Mac);
         assert_eq!(mac, ["mod+shift+z"]);
+    }
+
+    /// Both native desktop (`ocr-native`) and browser (`wasm32`) expose Recognise all pages and
+    /// Save searchable PDF in the File menu and command palette, gated on an open document.
+    #[test]
+    fn ocr_batch_commands_are_shared_by_desktop_and_web() {
+        let expected = cfg!(any(feature = "ocr-native", target_arch = "wasm32"));
+        assert_eq!(Needs::Ocr.built(), expected);
+        let app = crate::app::init_headless();
+        for msg in [msg::OCR_RECOGNIZE_ALL, msg::OCR_SAVE_SEARCHABLE] {
+            let found = all().iter().find(|c| matches!(c.title, Title::Msg(m) if m == msg));
+            assert_eq!(found.is_some(), expected, "{}", msg.english());
+            if let Some(c) = found {
+                assert_eq!(c.menu, "File");
+                assert_eq!(c.needs, Some(Needs::Ocr));
+                assert!(c.in_palette());
+                assert!(!c.is_enabled(&app), "disabled without an open document");
+            }
+        }
     }
 }

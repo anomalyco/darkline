@@ -55,6 +55,9 @@ const KNOWN: &[(&str, Kind)] = &[
     // Off by default: a file is written only when the person saves it, unless they switch this
     // on (src/edit/autosave.rs).
     ("auto-save", Kind::Switch),
+    // On by default: scanned pages in view are recognised in the background. Off, recognition runs
+    // only when asked for (src/ocr.rs).
+    ("auto-ocr", Kind::Switch),
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),

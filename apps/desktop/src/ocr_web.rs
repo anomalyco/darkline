@@ -17,7 +17,7 @@ use rune::time::Instant;
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 use wasm_bindgen::JsValue;
@@ -1026,7 +1026,7 @@ impl Ocr {
     }
     fn write_save(&mut self, save: PendingSave) {
         self.web.saving = true;
-        match build_searchable(&save.doc, save.snapshot.as_ref(), &save.source) {
+        match crate::ocr_types::build_searchable(&save.doc, save.snapshot.as_ref(), &save.source, &CancelToken::new()) {
             Ok(out) => {
                 let target = save.target.clone();
                 crate::files::write_then(&target, &out, move |s, result| {
@@ -1152,31 +1152,23 @@ fn size_scale(render: &Render) -> f32 {
     // the request was made at.
     render.transform[0].recip()
 }
-fn build_searchable(doc: &Document, snapshot: Option<&reader_ops::edit::EditDoc>, source: &Path) -> Result<Vec<u8>, String> {
-    // Export from the tab's current editor snapshot when present so unsaved edits (annotations,
-    // rotations, page edits, forms) are preserved alongside the recognised text layer.
-    let mut edit = match snapshot {
-        Some(ed) => ed.clone(),
-        None => {
-            let bytes = crate::files::bytes(source).map_err(|error| error.to_string())?;
-            // The password the tab was opened with, so a protected scan is read (and its text layer
-            // written) rather than failing as damaged.
-            let password = crate::edit::document::password(source);
-            reader_ops::edit::open(std::sync::Arc::new(bytes), password.as_deref(), Some(source)).map_err(|error| error.to_string())?
-        }
-    };
-    for page in 0..doc.page_count() {
-        let Some(ocr) = doc.ocr_page(page) else { continue };
-        let words = reader_ops::edit::LayerWord::from_ocr(&ocr);
-        edit.apply(reader_ops::edit::Op::AddTextLayer { page, words }).map_err(|error| error.to_string())?;
-    }
-    // A protected document's copy keeps its encryption and permissions (crypt::kept); saving
-    // without it writes the document decrypted.
-    let mut options = reader_ops::edit::SaveOptions { new_file: true, ..Default::default() };
-    options.encrypt = reader_ops::pdf::crypt::kept(edit.source(0)).map_err(|error| error.to_string())?;
-    let mut out = Vec::new();
-    edit.save_to(&mut out, &options).map_err(|error| error.to_string())?;
-    Ok(out)
+pub use crate::ocr_types::{AUTO_SETTING, auto_enabled};
+
+pub fn set_auto_enabled(s: &mut App, on: bool) {
+    crate::config::set(AUTO_SETTING, (!on).then_some(false));
+    reread(s);
+}
+
+pub fn reread(_s: &mut App) {}
+
+pub fn done_toast(_s: &App) -> Option<(&str, &crate::chrome::Countdown)> {
+    None
+}
+
+pub fn hover_done(_s: &mut App, _over: bool, _tx: &mut rune::Tx) {}
+
+pub fn tick(_s: &mut App, _tx: &mut rune::Tx) -> bool {
+    false
 }
 // -------------------------------------------------------------------------------------------------
 // The prompt's states and the actions behind it.
@@ -1323,15 +1315,7 @@ pub fn has_unread_scans(s: &App) -> bool {
 pub fn save_searchable_pdf(s: &mut App, tx: &mut rune::Tx) {
     let Some(tab) = s.tab().filter(|tab| tab.doc.is_some()) else { return };
     let id = tab.id;
-    let stem = tab.path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| tab.title.clone());
-    let directory = tab.path.parent().map(Path::to_path_buf);
-    let options = rune::FileDialogOptions {
-        title: reader_i18n::t::save_as_title().into(),
-        file_name: Some(format!("{stem}-searchable.pdf")),
-        directory,
-        ..Default::default()
-    }
-    .filter("PDF", &["pdf"]);
+    let options = crate::ocr_types::save_dialog_options(&tab.path, &tab.title);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
         let Some(i) = s.tabs.iter().position(|tab| tab.id == id) else { return };
         if i == s.active {
