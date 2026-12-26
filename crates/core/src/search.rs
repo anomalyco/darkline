@@ -124,6 +124,37 @@ pub fn fold_text(s: &str, out: &mut String, from: &mut Vec<u32>) {
     }
 }
 
+/// Arabic combining diacritics (harakat / tashkeel, superscript alef, Quranic marks),
+/// excluding U+0653..=U+0655 (maddah/hamza above/below) so NFKD of distinct letters
+/// (`أ`, `إ`, `آ`, `ؤ`, `ئ`) stays distinct unless `ignore_diacritics` is enabled.
+/// Every code point in these ranges is a Unicode nonspacing combining mark (`Mn`).
+#[inline]
+fn is_arabic_diacritic(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0610..=0x061A
+            | 0x064B..=0x0652
+            | 0x0656..=0x065F
+            | 0x0670
+            | 0x06D6..=0x06DC
+            | 0x06DF..=0x06E4
+            | 0x06E7..=0x06E8
+            | 0x06EA..=0x06ED
+    )
+}
+
+/// Whether a combining mark is ignored during matching: all combining marks when
+/// `ignore_diacritics` is set, and Arabic harakat when `strip_arabic` is set (always true
+/// for literal queries, and true for regexes that do not explicitly reference Arabic marks).
+#[inline]
+fn is_ignored_mark(c: char, ignore_diacritics: bool, strip_arabic: bool) -> bool {
+    if ignore_diacritics {
+        is_combining_mark(c)
+    } else {
+        strip_arabic && is_arabic_diacritic(c)
+    }
+}
+
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || is_combining_mark(c)
 }
@@ -351,6 +382,8 @@ pub(crate) struct PageText {
     pub hyphens: Box<[u8]>,
     /// The text has combining marks (diacritic-insensitive search needs a filtered view).
     pub marks: bool,
+    /// The text has Arabic combining diacritics (harakat; filtered even when `ignore_diacritics` is false).
+    pub arabic_marks: bool,
     /// The text has a space adjacent to CJK, Hangul, or Southeast Asian / Tibetan text.
     pub cjk_spaces: bool,
 }
@@ -385,6 +418,7 @@ impl PageText {
         let mut prev = 0u32;
         let mut prev_hyphen = 0u32;
         let mut marks = false;
+        let mut arabic_marks = false;
         let mut cjk_spaces = false;
         let mut prev_char: Option<char> = None;
         let mut prev_non_mark: Option<char> = None;
@@ -408,6 +442,7 @@ impl PageText {
             }
             let is_mark = !f.is_ascii() && is_combining_mark(f);
             marks |= is_mark;
+            arabic_marks |= is_mark && is_arabic_diacritic(f);
             if f == ' ' {
                 if prev_char.is_some_and(is_cjk_like) || prev_non_mark.is_some_and(is_cjk_like) {
                     cjk_spaces = true;
@@ -426,6 +461,7 @@ impl PageText {
             case: case.into_boxed_slice(),
             hyphens: hyphens.into_boxed_slice(),
             marks,
+            arabic_marks,
             cjk_spaces,
         }
     }
@@ -494,6 +530,10 @@ enum Kind {
 struct QueryInner {
     text: String,
     opts: SearchOptions,
+    /// Strip Arabic combining diacritics from page text during matching (always true for
+    /// literal queries; for regexes when `!opts.ignore_diacritics`, disabled if the pattern
+    /// itself explicitly contains an Arabic diacritic).
+    strip_arabic: bool,
     /// The lower-cased needle (literal queries), for refinement checks.
     needle: String,
     original: String,
@@ -514,7 +554,16 @@ impl Query {
     /// Compile `text`. Fails with `invalid_argument` for an empty query or a bad regular
     /// expression.
     pub fn new(text: &str, opts: SearchOptions) -> Result<Query> {
-        let keep = |c: &char| !(opts.ignore_diacritics && is_combining_mark(*c));
+        let strip_arabic = if opts.regex && !opts.ignore_diacritics {
+            let mut has_arabic_mark = false;
+            for c in text.chars() {
+                expand(c, |e| has_arabic_mark |= is_arabic_diacritic(e));
+            }
+            !has_arabic_mark
+        } else {
+            true
+        };
+        let keep = |c: &char| !is_ignored_mark(*c, opts.ignore_diacritics, strip_arabic);
         let (needle, original, kind) = if opts.regex {
             // Decompose the pattern's own characters the way the text is.
             let mut pat = String::with_capacity(text.len());
@@ -546,7 +595,7 @@ impl Query {
         if (opts.regex && text.is_empty()) || (!opts.regex && needle.is_empty()) {
             return Err(Error::new(ErrorKind::InvalidArgument, "the query is empty"));
         }
-        Ok(Query(Arc::new(QueryInner { text: text.to_string(), opts, needle, original, kind })))
+        Ok(Query(Arc::new(QueryInner { text: text.to_string(), opts, strip_arabic, needle, original, kind })))
     }
 
     /// A query for a kind of text (email addresses, card numbers...), each match checked.
@@ -554,7 +603,7 @@ impl Query {
         // The patterns are constants, and compile.
         let re = regex::RegexBuilder::new(&p.regex()).case_insensitive(true).build().expect("a pattern's regular expression");
         let opts = SearchOptions::default();
-        Query(Arc::new(QueryInner { text: format!("pattern:{}", p.name()), opts, needle: String::new(), original: String::new(), kind: Kind::Pattern(p, re) }))
+        Query(Arc::new(QueryInner { text: format!("pattern:{}", p.name()), opts, strip_arabic: true, needle: String::new(), original: String::new(), kind: Kind::Pattern(p, re) }))
     }
 
     pub fn text(&self) -> &str {
@@ -605,7 +654,7 @@ impl Query {
         // The text searched: the page's, a view without marks or CJK-adjacent spaces, or for
         // case-sensitive regular expressions the original case; `map` and `end_map` take view
         // start/end byte offsets back to the page text.
-        let filter = opts.ignore_diacritics && page.marks;
+        let filter = (opts.ignore_diacritics && page.marks) || (q.strip_arabic && page.arabic_marks);
         let strip_spaces = !opts.whole_word && !opts.regex && matches!(q.kind, Kind::Literal { .. }) && page.cjk_spaces;
         let need_exc = opts.case_sensitive && !page.case.is_empty();
         // A page with no case exceptions has no capitals: a needle with one can't match it.
@@ -643,7 +692,7 @@ impl Query {
                 }
             };
             for (b, c) in full.char_indices() {
-                if filter && is_combining_mark(c) {
+                if filter && is_ignored_mark(c, opts.ignore_diacritics, q.strip_arabic) {
                     continue;
                 }
                 // End in `full`: past any combining marks filtered off `c`, but not past a
@@ -651,7 +700,7 @@ impl Query {
                 let mut end_b = b + c.len_utf8();
                 if filter {
                     while let Some(m) = full[end_b..].chars().next() {
-                        if is_combining_mark(m) {
+                        if is_ignored_mark(m, opts.ignore_diacritics, q.strip_arabic) {
                             end_b += m.len_utf8();
                         } else {
                             break;
@@ -700,7 +749,12 @@ impl Query {
             !opts.whole_word || !hay[..s].chars().next_back().is_some_and(is_word)
         };
         let ok_end = |e: usize| -> bool {
-            if !opts.ignore_diacritics && full[back_end(e) as usize..].chars().next().is_some_and(is_combining_mark) {
+            if !opts.ignore_diacritics
+                && full[back_end(e) as usize..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| is_combining_mark(c) && !(q.strip_arabic && is_arabic_diacritic(c)))
+            {
                 return false;
             }
             if opts.whole_word && hay[e..].chars().next().is_some_and(is_word) {

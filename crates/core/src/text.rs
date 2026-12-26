@@ -571,7 +571,9 @@ fn join_pieces(runs: Vec<Vec<G>>) -> Vec<Vec<G>> {
                 let (l, r) = if b.lo >= a.hi - 0.15 * s { (i, j) } else { (j, i) };
                 // Or, in a right-to-left line drawn in visual pieces, two that touch with no space between
                 // (issue11656's "סעיף 15(ב)(4)": its number and brackets drawn after the words to their
-                // right, each piece ending where the one before began).
+                // right, each piece ending where the one before began), or two pieces drawn right-to-left
+                // (the right piece earlier in the stream than the left, e.g. LibreOffice splitting an
+                // embedded LTR/digit run such as "Python 3.12" in an Arabic line across `3.12` -> `Python`).
                 let rtl = |k: usize| runs[k].iter().any(|g| is_rtl(g.c));
                 let word = match (edge(&runs[l], true), edge(&runs[r], false)) {
                     (Some((p, sp)), Some((q, sq))) => {
@@ -580,7 +582,8 @@ fn join_pieces(runs: Vec<Vec<G>>) -> Vec<Vec<G>> {
                     _ => false,
                 // Or a list's marker at a right-to-left line's start, a word space to the right of its
                 // words, drawn before them (the Arabic Wikipedia page's references: ".2" a line of its own).
-                } || rtl(l) && marker(&runs[r]);
+                } || rtl(l) && marker(&runs[r])
+                    || (r < l && (rtl(l) || rtl(r)));
                 joins.push((i, j, word));
             }
         }

@@ -762,3 +762,61 @@ fn incomplete_render_fails_before_writing() {
     assert_eq!(o.status.code(), Some(6));
     assert!(o.stdout.is_empty());
 }
+#[test]
+fn arabic_rtl_text_and_diacritic_insensitive_search() {
+    use std::fmt::Write as _;
+    let d = tmp("arabic-rtl");
+    let input = d.join("arabic.pdf");
+    let hex_utf16 = |s: &str| {
+        let mut out = String::new();
+        for u in s.encode_utf16() {
+            let _ = write!(out, "{u:04X}");
+        }
+        out
+    };
+    let vis = |s: &str| -> String { s.chars().rev().collect() };
+    let content = format!(
+        "BT /F1 12 Tf 1 0 0 1 450 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 417 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 370 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 351 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 311 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 220 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 201 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 161 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 121 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 120 180 Tm <{}> Tj ET\n",
+        hex_utf16(&vis("استخدمنا")),
+        hex_utf16("3.12"),
+        hex_utf16("Python"),
+        hex_utf16(&vis("مع")),
+        hex_utf16(&vis("مكتبة")),
+        hex_utf16("transformers"),
+        hex_utf16(&vis("في")),
+        hex_utf16(&vis("مشروع")),
+        hex_utf16(&vis("تثبّت")),
+        hex_utf16(&vis("الكتابَ على الطاولةِ")),
+    );
+    let pdf = pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /TestArabic /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode /Identity-H >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestArabic /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R /DW 600 >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /TestArabic /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>".to_vec(),
+        stream_obj("", content.as_bytes()),
+    ]);
+    std::fs::write(&input, pdf).unwrap();
+
+    let o = run(&["text", s(&input)]);
+    assert_eq!(o.status.code(), Some(0));
+    let out = String::from_utf8(o.stdout).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "استخدمنا Python 3.12 مع مكتبة transformers في مشروع تثبّت");
+
+    let o = run(&["search", s(&input), "الكتاب", "--json"]);
+    assert_eq!(o.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["hits"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(v["hits"][0]["text"], "الكتابَ");
+}
