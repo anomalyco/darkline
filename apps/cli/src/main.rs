@@ -102,6 +102,8 @@ pub enum Command {
     Export(cmd::export::ExportArgs),
     /// Characters with quads and font sizes, per page.
     Chars(cmd::text::CharsArgs),
+    /// Text a page holds and doesn't show, with its place and why: clipped, painted over, in a layer that is off, or drawn invisibly (a scan's text layer).
+    Hidden(cmd::text::HiddenArgs),
     /// Find text in one PDF (literal or --regex); hits with page, context and highlight rectangles.
     Search(cmd::search::SearchArgs),
     /// Count and name the matches of text, or of a kind of text (email, phone, iban, card, date, url, each checked): per page, with ids to act on and, if asked, their text.
@@ -268,6 +270,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Words(a) => cmd::text::words(a, g),
         Command::Export(a) => cmd::export::run(a, g),
         Command::Chars(a) => cmd::text::chars(a, g),
+        Command::Hidden(a) => cmd::text::hidden(a, g),
         Command::Search(a) => cmd::search::run(a, g),
         Command::Find(a) => cmd::find::run(a, g),
         Command::Grep(a) => cmd::search::grep(a, g),

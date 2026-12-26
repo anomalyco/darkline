@@ -47,7 +47,7 @@ pub mod transition;
 pub mod url;
 
 pub use action::{ActionChain, ActionOwner, ActionTrigger, DocumentAction, HideTarget, JsProbe, NamedAction, OcgStateChange};
-pub use backend::{Backend, DocInfo, FontInfo, Overlay, PageContent, Rasterizer, RawGlyph, Repair, StructHeading};
+pub use backend::{Backend, DocInfo, FontInfo, HiddenBy, Overlay, PageContent, Rasterizer, RawGlyph, Repair, StructHeading};
 // The 3D scene types, for callers that drive a viewer themselves (`pdf3d::Viewer3D`).
 pub use reader_3d;
 pub use document::{Document, OcrParams, PageAnalysis, PageKind};
