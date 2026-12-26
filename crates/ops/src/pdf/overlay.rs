@@ -180,15 +180,28 @@ impl EditDoc {
         self.keys(false)
     }
 
+    /// Reads what the keys need of the unedited file, which the first edit would wait for.
+    pub fn warm_keys(&self) {
+        for s in &self.sources {
+            s.page_links();
+        }
+    }
+
     fn keys(&self, with_annots: bool) -> Vec<u64> {
         let picks = self.picks();
         let mut out = Vec::with_capacity(picks.len());
         for (i, p) in picks.iter().enumerate() {
-            self.relax(i);
             let page = self.source_pages(p.source)[p.page];
             let mut h = rustc_hash::FxHasher::default();
             // The page object, not its index: pages inserted before it leave its key alone.
             (p.source, page, p.rotate).hash(&mut h);
+            // Nothing it draws was edited: no need to read it.
+            let objs = &self.st.objs;
+            if objs.is_empty() || !objs.contains_key(&page) && self.sources[p.source].page_links().get(&page).is_some_and(|l| l.iter().all(|r| !objs.contains_key(r))) {
+                out.push(h.finish());
+                continue;
+            }
+            self.relax(i);
             let edited_dict = |d: &Dict, h: &mut rustc_hash::FxHasher| {
                 let mut b = Vec::new();
                 super::obj::write_dict(&mut b, d, &mut super::obj::Identity, &[]);
@@ -217,10 +230,6 @@ impl EditDoc {
                 if pd != was {
                     edited_dict(&pd, &mut h);
                 }
-            }
-            if self.st.objs.is_empty() {
-                out.push(h.finish());
-                continue;
             }
             if let Some(pd) = self.get_dict(page) {
                 for key in [b"Contents".as_slice(), b"Annots"].into_iter().filter(|k| with_annots || *k != b"Annots") {

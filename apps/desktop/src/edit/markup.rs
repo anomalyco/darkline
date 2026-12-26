@@ -42,18 +42,36 @@ enum Edge {
     Foot,
 }
 
-/// A picked drawing's handles: a rectangle's, an ellipse's or ink's turn, above it; a line's or an arrow's
-/// start (0) and end (1).
+/// A picked drawing's handles: a rectangle's, an ellipse's or ink's turn, above it, and its
+/// outline's corners and sides (-1 left or top, 1 right or foot, 0 neither), which stretch it; a
+/// line's or an arrow's start (0) and end (1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Handle {
     Turn,
+    Size([i8; 2]),
     End(usize),
+}
+
+impl Handle {
+    fn cursor(self, held: bool) -> Cursor {
+        match self {
+            Handle::Turn if held => Cursor::Grabbing,
+            Handle::Turn => Cursor::Grab,
+            Handle::Size([0, _]) => Cursor::ResizeNs,
+            Handle::Size([_, 0]) => Cursor::ResizeEw,
+            Handle::Size([x, y]) if x == y => Cursor::ResizeNwse,
+            Handle::Size(_) => Cursor::ResizeNesw,
+            Handle::End(_) => Cursor::Crosshair,
+        }
+    }
 }
 
 /// A handle's radius, and how far above the picked drawing's outline the turn handle sits, in
 /// view points.
 const HANDLE: f32 = 4.5;
 const TURN_GAP: f32 = 22.0;
+/// The least a drawing is stretched down to, in points.
+const MIN_SIDE: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -826,7 +844,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
                     s.edit.mk.sizing = None;
                     return true;
                 }
-                // A picked drawing's handle: it turns, or a line's end moves.
+                // A picked drawing's handle: it turns or stretches, or a line's end moves.
                 if let Some(h) = handle_at(s, page, pt)
                     && let Some(m) = picked_annot(s).and_then(|(_, a)| a.markup)
                 {
@@ -1045,10 +1063,8 @@ pub fn cursor(s: &App) -> Option<Cursor> {
         if let Some((side, _)) = mk.sizing {
             return Some(if side == Edge::Foot { Cursor::ResizeNs } else { Cursor::ResizeEw });
         }
-        match mk.handling.as_ref().map(|h| h.0) {
-            Some(Handle::Turn) => return Some(Cursor::Grabbing),
-            Some(Handle::End(_)) => return Some(Cursor::Crosshair),
-            None => {}
+        if let Some((h, _)) = &mk.handling {
+            return Some(h.cursor(true));
         }
         if mk.moving.is_some() {
             return Some(Cursor::Move);
@@ -1057,8 +1073,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
             Hover::Edge(Edge::Foot) => Some(Cursor::ResizeNs),
             Hover::Edge(_) => Some(Cursor::ResizeEw),
             Hover::Movable => Some(Cursor::Move),
-            Hover::Handle(Handle::Turn) => Some(Cursor::Grab),
-            Hover::Handle(Handle::End(_)) => Some(Cursor::Crosshair),
+            Hover::Handle(h) => Some(h.cursor(false)),
             Hover::Nothing => None,
         };
     }
@@ -1121,8 +1136,8 @@ fn turn_below(rect: [f64; 4], zoom: f32) -> bool {
 }
 
 /// The picked drawing's handles on `page` and where they are (page space): a rectangle's, an
-/// ellipse's, a polygon's or ink's turn above its outline's middle (or below at the page's top);
-/// a line's or an arrow's two ends.
+/// ellipse's, a polygon's or ink's turn above its outline's middle (or below at the page's top),
+/// and its outline's corners and sides; a line's or an arrow's two ends.
 fn handles(s: &App, page: usize) -> Vec<(Handle, [f64; 2])> {
     let Some((_, a)) = picked_annot(s).filter(|(p, _)| *p == page) else { return vec![] };
     let (Some(m), Some(tab)) = (a.markup, s.tab()) else { return vec![] };
@@ -1132,9 +1147,27 @@ fn handles(s: &App, page: usize) -> Vec<(Handle, [f64; 2])> {
     if !matches!(m.shape, Shape::Ink(_) | Shape::PressureInk(_) | Shape::Square(_) | Shape::Circle(_) | Shape::Polygon(_)) {
         return vec![];
     }
-    let up = ((2.0 + TURN_GAP) / tab.view.layout.zoom) as f64;
-    let y = if turn_below(a.rect, tab.view.layout.zoom) { a.rect[3] + up } else { a.rect[1] - up };
-    vec![(Handle::Turn, [(a.rect[0] + a.rect[2]) / 2.0, y])]
+    let z = tab.view.layout.zoom;
+    let up = ((2.0 + TURN_GAP) / z) as f64;
+    let y = if turn_below(a.rect, z) { a.rect[3] + up } else { a.rect[1] - up };
+    let mut hs = vec![(Handle::Turn, [(a.rect[0] + a.rect[2]) / 2.0, y])];
+    let Some(b) = m.shape.extent() else { return hs };
+    let pad = (2.0 / z) as f64;
+    let at = |i: usize, d: i8| match d {
+        -1 => a.rect[i] - pad,
+        0 => (a.rect[i] + a.rect[i + 2]) / 2.0,
+        _ => a.rect[i + 2] + pad,
+    };
+    // A side's handle has room between its corners' and leaves some to move the drawing by. A flat
+    // one (a level pen stroke) has nothing to stretch across.
+    let room = [0, 1].map(|i| (a.rect[i + 2] - a.rect[i]) as f32 * z >= HANDLE * 8.0);
+    let flat = [0, 1].map(|i| b[i + 2] - b[i] < 1.0);
+    for d in [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]] {
+        if (0..2).all(|i| if d[i] == 0 { room[i] || flat[i] } else { !flat[i] }) {
+            hs.push((Handle::Size(d), [at(0, d[0]), at(1, d[1])]));
+        }
+    }
+    hs
 }
 
 /// The picked drawing's handle under page point `pt` of `page`.
@@ -1144,7 +1177,8 @@ fn handle_at(s: &App, page: usize, pt: [f64; 2]) -> Option<Handle> {
 }
 
 /// The picked drawing's shape with handle `h` dragged to page point `pt`: turned about its
-/// middle, the handle's way from its resting stalk (to 15° steps with Shift); or a line's end moved
+/// middle, the handle's way from its resting stalk (to 15° steps with Shift); stretched from the
+/// side or corner across (a corner keeping its proportions with Shift); or a line's end moved
 /// there (to 45° steps from its other end with Shift, as it's drawn).
 fn handled(a: &annots::PageAnnot, shape: &Shape, h: Handle, pt: [f64; 2], shift: bool, below: bool) -> Option<Shape> {
     match h {
@@ -1152,6 +1186,27 @@ fn handled(a: &annots::PageAnnot, shape: &Shape, h: Handle, pt: [f64; 2], shift:
             let c = [(a.rect[0] + a.rect[2]) / 2.0, (a.rect[1] + a.rect[3]) / 2.0];
             let deg = (pt[1] - c[1]).atan2(pt[0] - c[0]).to_degrees() + if below { -90.0 } else { 90.0 };
             shape.rotated(if shift { (deg / 15.0).round() * 15.0 } else { deg })
+        }
+        Handle::Size(d) => {
+            // The points go to the pointer less the line's reach past them, which doesn't stretch.
+            let from = shape.extent()?;
+            let mut to = from;
+            for i in 0..2 {
+                match d[i] {
+                    -1 => to[i] = (pt[i] + from[i] - a.rect[i]).min(from[i + 2] - MIN_SIDE),
+                    1 => to[i + 2] = (pt[i] + from[i + 2] - a.rect[i + 2]).max(from[i] + MIN_SIDE),
+                    _ => {}
+                }
+            }
+            if shift && d[0] != 0 && d[1] != 0 {
+                let side = [0, 1].map(|i| from[i + 2] - from[i]);
+                let k = [0, 1].map(|i| (to[i + 2] - to[i]) / side[i]);
+                let k = k[0].max(k[1]);
+                for i in 0..2 {
+                    if d[i] < 0 { to[i] = from[i + 2] - side[i] * k } else { to[i + 2] = from[i] + side[i] * k }
+                }
+            }
+            shape.fitted(from, to)
         }
         Handle::End(i) => {
             let ends = shape.ends()?;
@@ -1805,7 +1860,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         e = e.child(canvas(preview(&l.markup, &l.markup.shape, z, l.theme)).key("markup-linger").absolute(0.0, 0.0).size(w, h));
     }
     // A handle being dragged: the drawing as it would be, over the page drawn without it.
-    if let Some((_, shape)) = &mk.handling
+    if let Some((held, shape)) = &mk.handling
         && let Some((p, a)) = picked_annot(s)
         && p == i
         && let Some(m) = a.markup.as_ref()
@@ -1814,12 +1869,22 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             e = super::text_box::draw_under(e, "markup-handled-under", &u);
         }
         e = e.child(canvas(preview(m, shape, z, tab.view.page_theme)).key("markup-handled").absolute(0.0, 0.0).size(w, h));
+        // Its outline goes with it as it's stretched.
+        if let Handle::Size(_) = held {
+            let [x0, y0, x1, y1] = annots::bounds(&Markup { shape: shape.clone(), ..m.clone() }).map(|v| v as f32 * z);
+            e = e.child(el().key("markup-sizing").absolute(x0 - 2.0, y0 - 2.0).size(x1 - x0 + 4.0, y1 - y0 + 4.0).radius(2.0).border(1.5, k.c.border_focus));
+        }
     } else if let Some((p, a)) = picked_annot(s)
         && p == i
         && !super::sign::frames(&a.subtype)
         && !super::text_box::typing(s)
     {
         let off = mk.moving.map_or([0.0, 0.0], |(_, o)| o);
+        // What a drag will need, begun now.
+        if let Some(m) = a.markup.as_ref() {
+            let rect = if let Shape::FreeText { rect, .. } = m.shape { Some(rect) } else { previewable(m).then_some(a.rect) };
+            rect.and_then(|r| super::text_box::under(s, i, a.annot, r, z));
+        }
         // A drawing being dragged goes with its frame, over the page drawn without it.
         if off != [0.0, 0.0]
             && let Some(m) = a.markup.as_ref().filter(|m| previewable(m))
@@ -1868,7 +1933,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         if !marker {
             e = e.child(el().key("markup-note-trigger").absolute(x0, y0).size(rw, rh).radius(2.0).border(1.5, k.c.border_focus));
         }
-        // A drawing's handles (`handles`): a line's ends; the turn handle on a stalk over the outline.
+        // A drawing's handles (`handles`): a line's ends; the turn handle on a stalk over the outline,
+        // and the outline's corners and sides.
         // One vector drawing at the points themselves: boxes snapped the 1.5-point stalk to a
         // pixel, a point or two beside its dot's middle.
         let hs = handles(s, i);
