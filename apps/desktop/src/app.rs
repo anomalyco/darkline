@@ -205,6 +205,9 @@ pub struct App {
     pub reduced_motion: std::cell::Cell<bool>,
     pub ocr: crate::ocr::Ocr,
     pub title: String,
+    /// Last value sent to `Tx::set_document_edited` (macOS close-button dot), so `poll` only
+    /// touches `Tx`'s cold state when the window's dirty state changes.
+    pub document_edited: bool,
     /// Headless frame benchmarks: don't wait for renders (`READER_BENCH`).
     pub bench: bool,
     /// A headless `--settle` run: Rune waits for the renders (`settled`), so nothing blocks for them.
@@ -487,6 +490,7 @@ fn restored(headless: bool) -> App {
         reduced_motion: Default::default(),
         ocr: Default::default(),
         title: brand::NAME.to_string(),
+        document_edited: false,
         bench: std::env::var_os(brand::env_var("BENCH")).is_some(),
         settle: headless && std::env::args_os().any(|a| a == "--settle"),
         polled: false,
@@ -965,6 +969,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     // Settings ▸ General's Auto-save: edits that have rested, saved.
     changed |= crate::edit::autosave::poll(s, now, tx);
+    // After auto-save so a save landing on this poll clears the macOS close-button dot at once.
+    sync_document_edited(s, tx);
     if let Some(t) = s.session_dirty
         && t.elapsed() > Duration::from_millis(800)
     {
@@ -976,6 +982,26 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(900).saturating_sub(t.elapsed()));
     }
     changed
+}
+
+/// Whether the window should show the native unsaved-changes indicator in its close button
+/// (macOS `NSWindow.documentEdited`). Closing the window closes every tab in it and prompts when
+/// any tab has unsaved changes (`edit::on_close_request`), so this reflects all open tabs rather
+/// than only the active one.
+pub(crate) fn window_document_edited(s: &App) -> bool {
+    s.tabs.iter().any(|t| !t.start && t.edit.dirty())
+}
+
+/// Push `window_document_edited` to Rune when it changes. `Tx::set_document_edited` updates
+/// `NSWindow.documentEdited` on macOS (retained across native window recreation) and is a no-op on
+/// platforms without a close-button edited dot; those keep the title, tab dot and (on web)
+/// `beforeunload`.
+pub(crate) fn sync_document_edited(s: &mut App, tx: &mut Tx) {
+    let edited = window_document_edited(s);
+    if edited != s.document_edited {
+        tx.set_document_edited(edited);
+        s.document_edited = edited;
+    }
 }
 
 pub fn sanitize_text_scale(scale: f32) -> f32 {

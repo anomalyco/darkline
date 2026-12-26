@@ -2317,4 +2317,108 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn window_document_edited_tracks_all_open_tabs() {
+        use crate::app::{sync_document_edited, window_document_edited};
+
+        let dir = test_dir("window-doc-edited");
+        let a_path = dir.join("a.pdf");
+        let b_path = dir.join("b.pdf");
+        std::fs::write(&a_path, edit::blank_pdf(200.0, 300.0)).unwrap();
+        std::fs::write(&b_path, edit::blank_pdf(200.0, 300.0)).unwrap();
+
+        let mut s = crate::app::init_headless();
+        let mut tx = rune::Tx::default();
+        s.tabs.clear();
+        assert!(!window_document_edited(&s), "no tabs");
+        assert!(!s.document_edited);
+
+        // Start tab alone is never edited.
+        s.tabs.push(crate::tab::Tab::start(999));
+        s.active = 0;
+        assert!(!window_document_edited(&s), "start tab");
+        sync_document_edited(&mut s, &mut tx);
+        assert!(!s.document_edited);
+
+        // Clean document tab.
+        s.tabs.clear();
+        s.open_path(a_path);
+        assert!(!window_document_edited(&s), "clean tab");
+
+        // Edit -> true; undo -> false.
+        super::apply(&mut s, Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        assert!(window_document_edited(&s), "edited tab");
+        sync_document_edited(&mut s, &mut tx);
+        assert!(s.document_edited);
+
+        super::undo(&mut s);
+        assert!(!window_document_edited(&s), "after undo");
+        sync_document_edited(&mut s, &mut tx);
+        assert!(!s.document_edited);
+
+        // Edit -> true; switching to a clean tab or a Start tab keeps the window edited because
+        // closing the window closes all tabs and prompts for any dirty tab.
+        super::apply(&mut s, Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+        s.open_path(b_path);
+        s.activate(1);
+        assert!(!s.tabs[1].edit.dirty());
+        assert!(window_document_edited(&s), "background tab dirty while clean tab active");
+
+        s.tabs.push(crate::tab::Tab::start(1000));
+        s.activate(2);
+        assert!(window_document_edited(&s), "background tab dirty while start tab active");
+
+        // Saving the dirty background tab clears the window edited state.
+        assert!(save(&mut s, 0, None));
+        assert!(!window_document_edited(&s), "after saving last dirty tab");
+        sync_document_edited(&mut s, &mut tx);
+        assert!(!s.document_edited);
+
+        // Untitled tab counts as edited until discarded (matching on_close_request).
+        s.tabs[1].edit.untitled = true;
+        assert!(window_document_edited(&s), "untitled tab");
+        s.tabs[1].edit.discarded = true;
+        assert!(!window_document_edited(&s), "discarded untitled tab");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_pdf_doc_icns_and_bundle_wiring() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let icns = std::fs::read(manifest.join("assets/icon/pdf-doc.icns")).expect("read pdf-doc.icns");
+        assert!(icns.len() >= 8, "icns header");
+        assert_eq!(&icns[..4], b"icns", "icns magic");
+        let total = u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize;
+        assert_eq!(total, icns.len(), "icns declared length matches file size");
+
+        let mut types = Vec::new();
+        let mut off = 8;
+        while off < icns.len() {
+            assert!(off + 8 <= icns.len(), "truncated icns chunk header at {off}");
+            let kind: [u8; 4] = icns[off..off + 4].try_into().unwrap();
+            let len = u32::from_be_bytes(icns[off + 4..off + 8].try_into().unwrap()) as usize;
+            assert!(len > 8 && off + len <= icns.len(), "invalid icns chunk {kind:?} len {len} at {off}");
+            types.push(kind);
+            off += len;
+        }
+        assert_eq!(off, icns.len());
+        // 16, 32, 128, 256, 512 at 1x and 2x (up to 1024 px).
+        for expected in [b"ic04", b"ic05", b"ic07", b"ic08", b"ic09", b"ic10", b"ic11", b"ic12", b"ic13", b"ic14"] {
+            assert!(types.contains(expected), "pdf-doc.icns missing {}", std::str::from_utf8(expected).unwrap());
+        }
+
+        let bundle = std::fs::read_to_string(manifest.join("../../scripts/bundle-macos.sh")).expect("read bundle-macos.sh");
+        assert!(bundle.contains(r#"cp apps/desktop/assets/icon/pdf-doc.icns "$APP/Contents/Resources/pdf-doc.icns""#));
+        let doc_types = bundle.split("<key>CFBundleDocumentTypes</key>").nth(1).expect("CFBundleDocumentTypes");
+        let pdf_dict = doc_types.split("</dict>").next().expect("PDF document type dict");
+        assert!(pdf_dict.contains("<string>com.adobe.pdf</string>"));
+        assert!(pdf_dict.contains("<key>CFBundleTypeIconFile</key><string>pdf-doc.icns</string>"));
+
+        let verify = std::fs::read_to_string(manifest.join("../../scripts/verify-macos-release.sh")).expect("read verify-macos-release.sh");
+        assert!(verify.contains("Contents/Resources/pdf-doc.icns"));
+        assert!(verify.contains("CFBundleTypeIconFile"));
+    }
 }
