@@ -217,28 +217,23 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
         }
         // Images: beside the output file, or where --images-dir says.
         let want_images = a.to == To::Md && a.images.unwrap_or(if out_path.is_some() { ImagesMode::Dir } else { ImagesMode::None }) == ImagesMode::Dir;
-        let (dir, href) = match (&a.images_dir, &out_path) {
-            (Some(d), Some(o)) => {
-                let base = Path::new(o).parent().unwrap_or(Path::new(""));
-                let href = Path::new(d).strip_prefix(base).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| d.clone());
-                (d.clone(), href)
-            }
-            (Some(d), None) => (d.clone(), d.clone()),
-            (None, Some(o)) => {
-                let p = Path::new(o);
-                let name = format!("{}_images", p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into()));
-                (p.with_file_name(&name).to_string_lossy().into_owned(), name)
-            }
-            (None, None) => {
-                let name = format!("{}_images", stem(&input.name));
-                (name.clone(), name)
-            }
+        let dir = match (&a.images_dir, &out_path) {
+            (Some(d), _) => d.clone(),
+            (None, Some(o)) => Path::new(o).with_file_name(format!("{}_images", stem(o))).to_string_lossy().into_owned(),
+            (None, None) => format!("{}_images", stem(&input.name)),
         };
         if want_images {
             inputs.check_export(&dir)?;
         }
         let insp = if want_images { Some(input.inspector()?) } else { None };
-        let files = insp.map(|i| reader_export::files::ImageFiles::new(i, &dir, &href).with_blocked(inputs.paths().clone()));
+        let files = insp.map(|i| {
+            use reader_export::files::ImageFiles;
+            let files = match &out_path {
+                Some(o) => ImageFiles::for_output(i, Path::new(&dir), Path::new(o)),
+                None => ImageFiles::new(i, &dir, &dir),
+            };
+            files.with_blocked(inputs.paths().clone())
+        });
         let mut bytes: Vec<u8> = Vec::new();
         let report = reader_export::export(&doc, &pages, &opts, files.as_ref().map(|f| f as &dyn reader_export::ImageWriter), &CancelToken::new(), &mut bytes).map_err(Fail::from)?;
         if let Some(path) = files.as_ref().and_then(reader_export::files::ImageFiles::refused) {
