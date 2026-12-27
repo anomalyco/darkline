@@ -183,6 +183,70 @@ fn grouped_borderless_table_keeps_header_groups_and_all_rows() {
 }
 
 #[test]
+fn short_currency_amounts_stay_in_their_columns() {
+    // Close signs already form good cells. Wider gaps need repair, including
+    // when a later row also has short amounts aligned on the same right edge.
+    for (offset, short_row) in [(15.0, None), (29.0, Some(2)), (29.0, Some(4))] {
+        let mut c = String::new();
+        for (i, y) in [720.0, 705.0, 690.0, 675.0, 660.0].into_iter().enumerate() {
+            text_at_size(&mut c, 10.0, 65.0, y, "Item");
+            for k in 0..4 {
+                let x = 220.0 + 48.0 * k as f32;
+                if i == 0 {
+                    text_at_size(&mut c, 10.0, x + 27.8 - offset, y, "$");
+                }
+                if i == 0 || short_row == Some(i) {
+                    text_at_size(&mut c, 10.0, x + 27.8, y, &(i + k + 1).to_string());
+                } else {
+                    text_at_size(&mut c, 10.0, x, y, &format!("{i}{k}0000"));
+                }
+            }
+        }
+        let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert!(md.contains("| Item | $ 1 | $ 2 | $ 3 | $ 4 |"), "{md}");
+        if let Some(i) = short_row {
+            assert!(md.contains(&format!("| Item | {} | {} | {} | {} |", i + 1, i + 2, i + 3, i + 4)), "{md}");
+        }
+    }
+}
+
+#[test]
+fn detached_currency_and_nested_groups_keep_their_rows() {
+    let mut c = String::new();
+    for (i, name) in ["First item", "Second item", "Third item", "Fourth item", "Last item"].iter().enumerate() {
+        let y = [740.0, 725.0, 710.0, 665.0, 650.0][i];
+        text_at(&mut c, if i < 3 { 60.0 } else { 72.0 }, y, name);
+        for k in 0..5 {
+            let x = 240.0 + 69.0 * k as f32;
+            if i == 0 {
+                text_at(&mut c, x - 20.0, y, "$");
+            }
+            text_at(&mut c, x, y, &format!("{}0,{}00", i + 1, k));
+        }
+    }
+    text_at(&mut c, 42.0, 695.0, "Group:");
+    text_at(&mut c, 48.0, 680.0, "Subgroup:");
+    let markdown = |content: &str| {
+        let doc = Document::from_bytes(page_pdf(content), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    };
+    let md = markdown(&c);
+    assert!(md.contains("| First item | $ 10,000 | $ 10,100 | $ 10,200 | $ 10,300 | $ 10,400 |"), "{md}");
+    assert!(md.contains("| Group: |  |  |  |  |  |\n| Subgroup: |  |  |  |  |  |\n| Fourth item | 40,000 |"), "{md}");
+    assert!(md.contains("| Last item | 50,000 | 50,100 | 50,200 | 50,300 | 50,400 |"), "{md}");
+
+    // A full-width divider below the labels starts a separate block.
+    c += "40 676 m 560 676 l S\n";
+    let divided = markdown(&c);
+    assert!(!divided.contains("| Subgroup: |"), "{divided}");
+}
+
+#[test]
 fn prose_between_borderless_tables_does_not_merge_them() {
     let mut c = String::new();
     // First table (4 rows, 3 columns at x=40, 240, 430).

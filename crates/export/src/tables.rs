@@ -1220,13 +1220,14 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
     }
     let size = median(free.iter().map(|w| w.bbox.height()).collect()).max(4.0);
     let gap = size * 1.2;
-    let rows = rows_of(free);
+    let mut rows = rows_of(free);
+    for row in &mut rows {
+        row.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    }
     // Cells of a row: words closer than `gap` together, each cell's in reading order.
-    let cells_of = |row: &Vec<&Word>| -> Vec<(f32, f32, String)> {
-        let mut ws = row.clone();
-        ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    let cells_of = |ws: &[&Word]| -> Vec<(f32, f32, String)> {
         let mut groups: Vec<(f32, f32, Vec<&Word>)> = Vec::new();
-        for w in ws {
+        for &w in ws {
             match groups.last_mut() {
                 Some(g) if w.bbox.x0 - g.1 < gap => {
                     g.1 = w.bbox.x1;
@@ -1237,13 +1238,49 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
         }
         groups.into_iter().map(|(x0, x1, g)| (x0, x1, reading_order(g).iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))).collect()
     };
-    let cells: Vec<Vec<(f32, f32, String)>> = rows.iter().map(cells_of).collect();
+    let mut cells: Vec<_> = rows.iter().map(|r| cells_of(r)).collect();
     let row_y: Vec<(f32, f32)> = rows
         .iter()
         .map(|r| (r.iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min), r.iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max)))
         .collect();
     let tabular = |c: &Vec<(f32, f32, String)>| c.len() >= 2 && c.iter().map(|x| x.2.chars().count()).sum::<usize>() / c.len() <= 28 && !c.iter().any(|x| x.2.contains("..") || x.2.contains(". ."));
     let figure = |s: &str| s.chars().filter(|c| c.is_ascii_digit()).count() * 2 > s.chars().filter(|c| !c.is_whitespace()).count().max(1);
+    // Detached currency signs can bridge the gaps between amounts. Use the
+    // right edges of two following rows to confirm the columns before pairing
+    // signs with amounts. Leave already separated pairs alone.
+    let mut repaired = vec![false; rows.len()];
+    for i in 0..rows.len().saturating_sub(2) {
+        let row = &cells[i];
+        let below = &cells[i + 1];
+        let after = &cells[i + 2];
+        if below.len() < 3 || below.len() != after.len()
+            || row_y[i + 1].0 - row_y[i].1 > size || row_y[i + 2].0 - row_y[i + 1].1 > size
+        {
+            continue;
+        }
+        let Some(start) = rows[i].len().checked_sub(2 * (below.len() - 1)) else { continue };
+        let (label, values) = rows[i].split_at(start);
+        if label.is_empty() || values[0].bbox.x0 - label[start - 1].bbox.x1 < gap {
+            continue;
+        }
+        let (pairs, _) = values.as_chunks::<2>();
+        if row.len() == below.len() && row[1..].iter().zip(pairs).all(|(cell, [sign, amount])| {
+            cell.0 == sign.bbox.x0 && cell.1 == amount.bbox.x1
+        }) {
+            continue;
+        }
+        if pairs.iter().enumerate().all(|(k, [sign, amount])| {
+            matches!(sign.text.as_str(), "$" | "£" | "€" | "¥") && figure(&amount.text)
+                && [&below[k + 1], &after[k + 1]].iter().all(|c| figure(&c.2) && (amount.bbox.x1 - c.1).abs() < 0.5 * gap)
+        }) {
+            let mut fixed = cells_of(label);
+            if fixed.len() == 1 {
+                fixed.extend(pairs.iter().map(|[sign, amount]| (amount.bbox.x0, amount.bbox.x1, format!("{} {}", sign.text, amount.text))));
+                cells[i] = fixed;
+                repaired[i] = true;
+            }
+        }
+    }
     let mut previous: Option<(usize, usize)> = None;
     let mut i = 0;
     while i < rows.len() {
@@ -1290,11 +1327,12 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
             let table_x0 = col_spans.first().map_or(f32::MAX, |s| s.0);
             let table_x1 = col_spans.last().map_or(f32::MIN, |s| s.1);
             let span_w = (table_x1 - table_x0).max(1.0);
-            let lo = hs.partition_point(|h| h.at <= row_y[j - 1].1);
-            let has_rule = hs[lo..]
-                .iter()
-                .take_while(|h| h.at < row_y[j].0)
-                .any(|h| h.b.min(table_x1) - h.a.max(table_x0) >= 0.7 * span_w);
+            let rule_before = |r: usize| {
+                let lo = hs.partition_point(|h| h.at <= row_y[r - 1].1);
+                hs[lo..].iter().take_while(|h| h.at < row_y[r].0)
+                    .any(|h| h.b.min(table_x1) - h.a.max(table_x0) >= 0.7 * span_w)
+            };
+            let has_rule = rule_before(j);
             let row_fills_cols = |r: usize| {
                 tabular(&cells[r])
                     && cells[r].len() == col_spans.len()
@@ -1374,12 +1412,25 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
                     && !t.contains(". .")
                     && !crate::doc::caption(t);
                 let rtl = t.chars().any(crate::page::is_rtl);
+                // An outdented group can have an indented subgroup. Require the
+                // same numeric columns on both sides before relaxing the margin.
+                let nested = j + 2 < rows.len() && cells[j + 1].len() == 1
+                    && gx0 < left(j + 1) && left(j + 1) <= left(j + 2);
+                let next = j + 1 + usize::from(nested);
+                let aligned = !rtl && next < rows.len() && col_spans.len() >= 3
+                    && (j..=next).all(close) && !(j + 1..=next).any(rule_before)
+                    && row_fills_cols(next) && row_fills_cols(j - 1)
+                    && [j - 1, next].iter().all(|&r| cells[r][1..].iter().all(|c| figure(&c.2)));
+                // A preceding group could only have accepted this single-cell
+                // row after checking the numeric rows around both labels.
+                let subgroup = groups.last() == Some(&(j - 1));
+                let margin = if aligned || subgroup { 1.5 * gap } else { 0.5 * gap };
                 let in_lead_col = if rtl {
                     let last = col_spans[col_spans.len() - 1];
                     let prev = col_spans[col_spans.len() - 2];
                     gx1 <= last.1 + 0.5 * gap && gx1 >= last.1 - 1.5 * gap && gx0 > prev.1 + 0.25 * size
                 } else {
-                    gx0 >= col_spans[0].0 - 0.5 * gap && gx0 <= col_spans[0].0 + 1.5 * gap && gx1 < col_spans[1].0 - 0.25 * size
+                    gx0 >= col_spans[0].0 - margin && gx0 <= col_spans[0].0 + 1.5 * gap && gx1 < col_spans[1].0 - 0.25 * size
                 };
                 let gh = median(rows[j].iter().map(|w| w.bbox.height()).collect());
                 let same_scale = gh <= 1.4 * size && gh >= 0.7 * size;
@@ -1400,7 +1451,7 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
                     j += 1;
                     continue;
                 }
-                if j + 1 == rows.len() || !tabular(&cells[j + 1]) {
+                if next >= rows.len() || !tabular(&cells[next]) || (nested && !aligned) {
                     break;
                 }
                 let gap_below = row_y[j + 1].0 - row_y[j].0;
@@ -1420,7 +1471,7 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
                     && gap_below <= ref_pitch * 2.0;
                 let mut hit = 0u32;
                 let mut all_aligned = true;
-                for &(cx0, cx1, _) in &cells[j + 1] {
+                for &(cx0, cx1, _) in &cells[next] {
                     if let Some(ci) = col_spans.iter().position(|s| col_matches(s, cx0, cx1)) {
                         hit |= 1u32 << ci;
                     } else {
@@ -1482,6 +1533,26 @@ fn stream(hs: &[Seg], vs: &[Seg], free: Vec<&Word>, used: &mut [bool], out: &mut
             })
         };
         if keyed.len() >= 3 || head_and_row {
+            // A short amount can start nearer the next column. Align amounts
+            // with a common right edge on the leftmost start in each column.
+            if let Some(&first) = keyed.iter().find(|&&r| repaired[r]) {
+                let reference = &cells[first];
+                let aligned: Vec<_> = keyed.iter().copied().filter(|&r| {
+                    cells[r].len() == reference.len() && cells[r][1..].iter().zip(&reference[1..])
+                        .all(|(c, col)| (c.1 - col.1).abs() < 0.5 * gap && (repaired[r] || figure(&c.2)))
+                }).collect();
+                let mut starts: Vec<_> = reference[1..].iter().map(|c| c.0).collect();
+                for &r in &aligned {
+                    for (start, cell) in starts.iter_mut().zip(&cells[r][1..]) {
+                        *start = start.min(cell.0);
+                    }
+                }
+                for r in aligned {
+                    for (cell, &start) in cells[r][1..].iter_mut().zip(&starts) {
+                        cell.0 = start;
+                    }
+                }
+            }
             let mut xs: Vec<f32> = keyed.iter().flat_map(|&r| cells[r].iter().map(|c| c.0)).collect();
             xs.sort_by(f32::total_cmp);
             let mut anchors: Vec<(f32, usize)> = Vec::new();
