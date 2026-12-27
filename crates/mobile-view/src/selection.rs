@@ -46,30 +46,58 @@ impl MobileView {
         }
     }
 
-    pub(super) fn selected_rects(&self) -> Vec<(usize, Rect)> {
-        let Some(doc) = self.doc.as_ref() else {
-            return Vec::new();
-        };
-        let Some(sel) = self.selection.as_ref() else {
+    /// The rects the selection covers on `page`: one text extraction, never the pages
+    /// around it. Rendering and the loupe ask per visible page; only a markup or replace
+    /// action needs every page (`selected_rects`).
+    pub(super) fn selected_rects_on_page(&self, page: usize) -> Vec<Rect> {
+        let (Some(doc), Some(sel)) = (self.doc.as_ref(), self.selection.as_ref()) else {
             return Vec::new();
         };
         if sel.is_empty() {
             return Vec::new();
         }
+        let Ok(tp) = doc.text_page(page) else {
+            return Vec::new();
+        };
+        sel.page_range(page, tp.chars.len()).map_or_else(Vec::new, |range| tp.range_rects(range))
+    }
+
+    /// Every rect of the selection, page by page. Only actions that consume the whole
+    /// selection (markup, replace) may pay for every page; per-frame drawing must not.
+    pub(super) fn selected_rects(&self) -> Vec<(usize, Rect)> {
+        let Some(sel) = self.selection.as_ref() else {
+            return Vec::new();
+        };
         let (a, b) = sel.range();
         let mut out = Vec::new();
         for page in a.page..=b.page {
-            let Ok(tp) = doc.text_page(page) else {
-                continue;
-            };
-            let Some(range) = sel.page_range(page, tp.chars.len()) else {
-                continue;
-            };
-            for r in tp.range_rects(range) {
+            for r in self.selected_rects_on_page(page) {
                 out.push((page, r));
             }
         }
         out
+    }
+
+    /// The selection's first rect, from its start page outwards. A selection can end
+    /// exactly at a page boundary and leave that page no rects, so the scan steps inward
+    /// until a rect appears; the usual case stops on the first page.
+    pub(super) fn first_rect(&self) -> Option<(usize, Rect)> {
+        let sel = self.selection.as_ref()?;
+        let (a, b) = sel.range();
+        (a.page..=b.page).find_map(|page| self.selected_rects_on_page(page).into_iter().next().map(|r| (page, r)))
+    }
+
+    /// The selection's last rect, from its end page outwards (see `first_rect`).
+    pub(super) fn last_rect(&self) -> Option<(usize, Rect)> {
+        let sel = self.selection.as_ref()?;
+        let (a, b) = sel.range();
+        (a.page..=b.page).rev().find_map(|page| self.selected_rects_on_page(page).into_iter().last().map(|r| (page, r)))
+    }
+
+    /// Both handle rects, each from its own end page only: the pages between the handles
+    /// are never read to place them.
+    pub(super) fn handle_edges(&self) -> Option<[(usize, Rect); 2]> {
+        Some([self.first_rect()?, self.last_rect()?])
     }
 
     /// Drags one end of the selection to the caret under `at`, on any page, the other end
@@ -136,9 +164,13 @@ impl MobileView {
     /// Preserve the grab offset: the knob sits outside the text line, but the
     /// caret and its magnified image track the middle of the line.
     pub(super) fn handle_at(&self, at: Point) -> Option<(TextPos, Point)> {
-        let mut pts = self.handle_points()?;
-        pts[0].y -= 5.;
-        pts[1].y += 5.;
+        let [first, last] = self.handle_edges()?;
+        let start_pt = self.layout.to_view(first.0, Point::new(first.1.x0, first.1.y0));
+        let end_pt = self.layout.to_view(last.0, Point::new(last.1.x1, last.1.y1));
+        let pts = [
+            Point::new(start_pt.x - self.scroll[0], start_pt.y - self.scroll[1] - 5.),
+            Point::new(end_pt.x - self.scroll[0], end_pt.y - self.scroll[1] + 5.),
+        ];
         let radius = 24.0_f32;
         let r2 = radius * radius;
         let d0 = (at.x - pts[0].x).powi(2) + (at.y - pts[0].y).powi(2);
@@ -150,16 +182,13 @@ impl MobileView {
             (false, false) => None,
         }?;
         let (a, b) = self.selection?.range();
-        let rects = self.selected_rects();
-        let (page, r) = if start { rects.first()? } else { rects.last()? };
-        let mid = self.layout.to_view(*page, Point::new(if start { r.x0 } else { r.x1 }, r.center().y));
+        let (page, r) = if start { first } else { last };
+        let mid = self.layout.to_view(page, Point::new(if start { r.x0 } else { r.x1 }, r.center().y));
         Some((if start { b } else { a }, Point::new(mid.x - self.scroll[0] - at.x, mid.y - self.scroll[1] - at.y)))
     }
 
     pub(super) fn handle_points(&self) -> Option<[Point; 2]> {
-        let rects = self.selected_rects();
-        let first = rects.first()?;
-        let last = rects.last()?;
+        let [first, last] = self.handle_edges()?;
         let start = self.layout.to_view(first.0, Point::new(first.1.x0, first.1.y0));
         let end = self.layout.to_view(last.0, Point::new(last.1.x1, last.1.y1));
         Some([Point::new(start.x - self.scroll[0], start.y - self.scroll[1]), Point::new(end.x - self.scroll[0], end.y - self.scroll[1])])

@@ -1320,8 +1320,8 @@ impl MobileView {
                 return;
             }
             if matches!(t, Tool::EditText | Tool::Note) {
-                if let Some((page, r)) = self.selected_rects().first() {
-                    self.target = (*page, Point::new(r.x0, r.y0));
+                if let Some((page, r)) = self.first_rect() {
+                    self.target = (page, Point::new(r.x0, r.y0));
                 }
                 if t == Tool::Note {
                     self.selection = None;

@@ -4,8 +4,6 @@ use super::*;
 pub(super) struct Search {
     hits: Vec<Hit>,
     current: usize,
-    // An input edit replaces this cursor, including any unfinished work. No
-    // callback from an old query or a closed document can publish a result.
     pending: Option<(reader_core::Query, usize)>,
 }
 
@@ -15,19 +13,13 @@ struct Hit {
 }
 
 impl Search {
-    fn find(&mut self, doc: Option<&Document>, query: &str) {
-        self.pending = None;
+    /// Start a search: previous hits go, and `search_tick` walks the document in slices
+    /// from here. An input edit replaces this cursor, including any unfinished work. No
+    /// callback from an old query or a closed document can publish a result.
+    fn begin(&mut self, query: Option<reader_core::Query>) {
+        self.pending = query.map(|q| (q, 0));
         self.hits.clear();
         self.current = 0;
-        let Some(doc) = doc else { return };
-        let query = query.trim();
-        if query.is_empty() {
-            return;
-        }
-        let _ = doc.search(query, Default::default(), 0..doc.page_count(), &reader_core::CancelToken::new(), |page, hits| {
-            self.hits.extend(hits.into_iter().map(|h| Hit { page, rects: h.rects }));
-            self.hits.len() < 10000
-        });
     }
 
     fn step(&mut self, forward: bool) -> bool {
@@ -58,16 +50,16 @@ impl Search {
 
 impl MobileView {
     pub(super) fn find_input(&mut self) {
-        if !cfg!(target_arch = "wasm32") {
-            self.find(&self.input.text.clone());
-            return;
-        }
+        // Every platform walks the document in slices from `search_tick`, driven by the
+        // host's poll loop, so a keystroke never searches the whole document on the UI
+        // thread. The first slice centres the first hit, as the browser path always has.
         let query = reader_core::Query::new(self.input.text.trim(), Default::default()).ok();
-        self.search = Search { pending: query.map(|q| (q, 0)), ..Default::default() };
+        self.search.begin(query);
     }
 
-    // The browser has no search thread. Walk the index a page at a time,
-    // returning to Rune as soon as the slice ends or the first hit is ready.
+    // Walk the index a page at a time, returning to the host as soon as the slice ends
+    // or the first hit is ready. While a search is pending, `poll` wakes at once, so
+    // the walk keeps advancing on every platform without a search thread.
     pub(super) fn search_tick(&mut self) -> bool {
         let Some((query, mut page)) = self.search.pending.take() else { return false };
         let Some(doc) = &self.doc else { return false };
@@ -96,7 +88,11 @@ impl MobileView {
     }
 
     pub fn find(&mut self, query: &str) {
-        self.search.find(self.doc.as_ref(), query);
+        // Programmatic callers (hosts, tests) expect complete results, so drain the same
+        // sliced walk here; the per-keystroke path (`find_input`) never blocks like this.
+        let query = reader_core::Query::new(query.trim(), Default::default()).ok();
+        self.search.begin(query);
+        while self.search.pending.is_some() && self.search_tick() {}
         self.center_hit();
     }
 
@@ -111,7 +107,7 @@ impl MobileView {
         if hits.is_empty() {
             return Vec::new();
         }
-        // Document::search reports pages in order, so hits are sorted by page: skip straight to
+        // The search walks pages in order, so hits are sorted by page: skip straight to
         // this page instead of scanning all hits for every visible page on every rebuild.
         let start = hits.partition_point(|h| h.page < page);
         let mut out = Vec::new();
