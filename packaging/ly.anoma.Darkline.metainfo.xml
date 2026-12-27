@@ -53,6 +53,14 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.2" date="2026-12-27">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.2</url>
+      <description>
+        <ul>
+          <li>Preserved grouped rows and detached currency columns in borderless stream tables across Markdown, Word, Excel, and JSON exports.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.1" date="2026-12-27">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.1</url>
       <description>
