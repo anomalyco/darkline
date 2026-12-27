@@ -15,7 +15,7 @@ use vello_common::geometry::RectU16;
 use vello_common::strip_generator::{StripGenerator, StripStorage};
 use vello_common::util::strip_bbox;
 use vello_cpu::peniko::{Fill, ImageQuality, ImageSampler};
-use vello_cpu::{Image, ImageSource, Pixmap, RenderSettings};
+use vello_cpu::{Image, ImageSource, Pixmap, PixmapMut, RasterizerSettings, RenderSettings, TargetInit};
 
 type Color = [u8; 4];
 
@@ -79,6 +79,14 @@ impl Renderer<'_> {
         b.delegations < MAX_BATCH_DELEGATIONS && b.clips.len() <= MAX_BATCH_DELEGATE_CLIPS
     }
 
+    /// Whether a delegated draw composites normally over the batch's existing pixels,
+    /// so it can render straight into them (`run_in_batch_direct`) instead of over a
+    /// copy of the whole target. Non-normal blends and soft masks need the copy as
+    /// their backdrop; everything else does not.
+    pub(super) fn can_delegate_direct(&self, blend_mode: BlendMode, masked: bool) -> bool {
+        blend_mode == BlendMode::Normal && !masked && self.shape == 0
+    }
+
     /// Execute `draw` against the active batch's pixels (with its current clip stack
     /// replayed), writing the result back into the batch. Caller must check
     /// `can_delegate_batch` first.
@@ -125,6 +133,56 @@ impl Renderer<'_> {
         }
         ctx.flush();
         ctx.render(&mut batch.pixels, &mut vello_cpu::Resources::default());
+        batch.pixels.set_may_have_transparency(false);
+        guard.account((u64::from(w) * u64::from(h)) / 256, 0);
+    }
+
+    /// `run_in_batch` for an operation made only of normal-blend, unmasked draws. It
+    /// renders straight over the batch's existing pixels with `SrcOver` instead of
+    /// copying the whole target into the context as a backdrop and rasterising it
+    /// again: that cost two full-page passes per delegated image or glyph run (a
+    /// 3456x4176 map at 32 delegations: 32 copies of 57 MB and 517k page faults).
+    /// `SrcOver` unpacks only the tiles the operation touches and keeps the rest.
+    pub(super) fn run_in_batch_direct(&self, draw: impl FnOnce(&mut Renderer<'_>)) {
+        let Some(batch_cell) = &self.batch else { return };
+        let mut batch = batch_cell.borrow_mut();
+        batch.settle();
+        let guard = &self.global.guard;
+        batch.restore(guard);
+        if batch.bounds.is_zero_area() {
+            return;
+        }
+        batch.delegations += 1;
+        let (w, h) = (batch.pixels.width(), batch.pixels.height());
+        let mut ctx = vello_cpu::RenderContext::new_with(w, h, super::derive_settings(&batch.settings));
+        ctx.set_aliasing_threshold(self.global.aliasing_threshold);
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_paint_transform(Affine::IDENTITY);
+        {
+            let mut sub = Renderer::new(&mut ctx, self.global);
+            sub.theme = self.theme;
+            sub.page_area = self.page_area;
+            sub.page_extent = self.page_extent;
+            for clip in &batch.clips {
+                match clip {
+                    Clip::Path(p) => sub.push_clip_path(p),
+                    Clip::Rect(r) => sub.push_clip_rect(r),
+                }
+            }
+            draw(&mut sub);
+            sub.finish_strokes();
+            for _ in &batch.clips {
+                sub.pop_clip();
+            }
+        }
+        ctx.flush();
+        if let Some(target) = PixmapMut::new(w, h, batch.pixels.data_as_u8_slice_mut()) {
+            ctx.render_with(
+                target,
+                &mut vello_cpu::Resources::default(),
+                RasterizerSettings { target_init: TargetInit::SrcOver, ..Default::default() },
+            );
+        }
         batch.pixels.set_may_have_transparency(false);
         guard.account((u64::from(w) * u64::from(h)) / 256, 0);
     }
