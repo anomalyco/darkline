@@ -718,3 +718,145 @@ fn styled_edit_text_and_rect_sampling_round_trip() {
     let (bdc, tagged, emc) = (stream.find("/MCID 0").unwrap(), stream.find("(Tagged)").unwrap(), stream.find("EMC").unwrap());
     assert!(bdc < tagged && tagged < emc, "styled run escaped marked content: {stream}");
 }
+
+/// Regression for producers such as Microsoft Print To PDF: Type0 CID fonts named `/CIDFont+F*`
+/// with `/Flags 6` (misleading Serif bit) and no `/FontFamily` or `/FontWeight` must read their
+/// real family, sans/serif/mono class, weight and slant from the embedded `FontFile2` stream.
+#[test]
+fn opaque_embedded_cid_font_samples_real_family_and_style() {
+    use flate2::read::ZlibDecoder;
+    use reader_ops::edit::{FontSpec, StandardFont, text as page_text};
+    use std::io::Read;
+
+    let inflate = |packed: &[u8]| -> Vec<u8> {
+        let mut out = Vec::new();
+        ZlibDecoder::new(packed).read_to_end(&mut out).unwrap();
+        out
+    };
+    let make_pdf = |ttf: &[u8], base_font: &str, size_tf: f64| -> Vec<u8> {
+        let content = format!(
+            "0.75 0 0 -0.75 0 792 cm\nBT /F1 {size_tf:.4} Tf 1 0 0 -1 100 100 Tm <00240025> Tj ET\n"
+        );
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.7\n");
+        let mut offs = vec![0usize];
+        let mut add = |body: &[u8]| {
+            offs.push(out.len());
+            let n = offs.len() - 1;
+            out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        };
+        add(b"<< /Type /Catalog /Pages 2 0 R >>");
+        add(b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+        add(b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >>");
+        add(format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base_font} /Encoding /Identity-H /DescendantFonts [5 0 R] >>").as_bytes());
+        add(format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base_font} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /DW 600 /FontDescriptor 6 0 R >>").as_bytes());
+        // Flags 6 sets the PDF Serif + Symbolic bits (as Microsoft Print To PDF emits) with no
+        // /FontFamily and no /FontWeight.
+        add(format!("<< /Type /FontDescriptor /FontName /{base_font} /Flags 6 /Ascent 905 /Descent -211 /CapHeight 716 /ItalicAngle 0 /StemV 80 /FontBBox [-100 -211 1000 905] /FontFile2 7 0 R >>").as_bytes());
+        let mut font_obj = format!("<< /Length {} >>\nstream\n", ttf.len()).into_bytes();
+        font_obj.extend_from_slice(ttf);
+        font_obj.extend_from_slice(b"\nendstream");
+        add(&font_obj);
+        add(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).as_bytes());
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offs.len()).as_bytes());
+        for o in &offs[1..] {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offs.len()).as_bytes());
+        out
+    };
+
+    // 1. Embedded Sans Bold under /CIDFont+F2 + /Flags 6 -> bold sans at 12.5 pt, never Times.
+    let sans_bold = inflate(include_bytes!("../../fonts/LiberationSans-Bold.ttf.z"));
+    let doc = open(&make_pdf(&sans_bold, "CIDFont+F2", 16.6085));
+    let spans = page_text::page_styles(&doc, 0).unwrap();
+    assert_eq!(spans.len(), 1);
+    let st = &spans[0].style;
+    assert!(st.bold && !st.italic, "expected bold non-italic, got {st:?}");
+    assert!((st.size - 12.5).abs() < 0.05, "expected 12.5 pt, got {}", st.size);
+    assert!(
+        matches!(st.font, Some(FontSpec::Standard(StandardFont::HelveticaBold)) | Some(FontSpec::System(_))),
+        "expected sans bold, got {:?}",
+        st.font
+    );
+    assert!(!matches!(st.font, Some(FontSpec::Standard(StandardFont::TimesRoman | StandardFont::TimesBold))));
+
+    // 2. Embedded Sans Bold Italic under /CIDFont+F1 + /Flags 6 -> bold italic sans.
+    let sans_bi = inflate(include_bytes!("../../fonts/LiberationSans-BoldItalic.ttf.z"));
+    let doc = open(&make_pdf(&sans_bi, "CIDFont+F1", 12.0));
+    let spans = page_text::page_styles(&doc, 0).unwrap();
+    assert_eq!(spans.len(), 1);
+    assert!(spans[0].style.bold && spans[0].style.italic, "got {:?}", spans[0].style);
+    assert!(
+        matches!(spans[0].style.font, Some(FontSpec::Standard(StandardFont::HelveticaBoldOblique)) | Some(FontSpec::System(_))),
+        "got {:?}",
+        spans[0].style.font
+    );
+
+    // 3. Embedded Monospace Regular under /CIDFont+F3 + /Flags 6 -> monospace, never Times.
+    let mono = inflate(include_bytes!("../../fonts/LiberationMono-Regular.ttf.z"));
+    let doc = open(&make_pdf(&mono, "CIDFont+F3", 12.0));
+    let spans = page_text::page_styles(&doc, 0).unwrap();
+    assert_eq!(spans.len(), 1);
+    assert!(!spans[0].style.bold && !spans[0].style.italic);
+    assert!(
+        matches!(spans[0].style.font, Some(FontSpec::Standard(StandardFont::Courier)) | Some(FontSpec::System(_))),
+        "got {:?}",
+        spans[0].style.font
+    );
+
+    // 4. Reused Form XObject carrying an opaque /CIDFont+F2 + /Flags 6 also resolves via the
+    // shared embedded-font cache without re-decoding on every invocation.
+    let form_content = "0.75 0 0 -0.75 0 792 cm\nBT /F1 16.6085 Tf 1 0 0 -1 100 100 Tm <00240025> Tj ET\n";
+    let page_content = "q /Fm Do Q\nq 1 0 0 1 0 -40 cm /Fm Do Q\n";
+    let mut form_pdf = Vec::new();
+    form_pdf.extend_from_slice(b"%PDF-1.7\n");
+    let mut foffs = vec![0usize];
+    let mut fadd = |body: &[u8]| {
+        foffs.push(form_pdf.len());
+        let n = foffs.len() - 1;
+        form_pdf.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        form_pdf.extend_from_slice(body);
+        form_pdf.extend_from_slice(b"\nendobj\n");
+    };
+    fadd(b"<< /Type /Catalog /Pages 2 0 R >>");
+    fadd(b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+    fadd(b"<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 8 0 R >> >> /Contents 9 0 R >>");
+    fadd(b"<< /Type /Font /Subtype /Type0 /BaseFont /CIDFont+F2 /Encoding /Identity-H /DescendantFonts [5 0 R] >>");
+    fadd(b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /CIDFont+F2 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /DW 600 /FontDescriptor 6 0 R >>");
+    fadd(b"<< /Type /FontDescriptor /FontName /CIDFont+F2 /Flags 6 /Ascent 905 /Descent -211 /CapHeight 716 /ItalicAngle 0 /StemV 80 /FontBBox [-100 -211 1000 905] /FontFile2 7 0 R >>");
+    let mut font_obj = format!("<< /Length {} >>\nstream\n", sans_bold.len()).into_bytes();
+    font_obj.extend_from_slice(&sans_bold);
+    font_obj.extend_from_slice(b"\nendstream");
+    fadd(&font_obj);
+    fadd(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Length {} >>\nstream\n{form_content}\nendstream", form_content.len()).as_bytes());
+    fadd(format!("<< /Length {} >>\nstream\n{page_content}\nendstream", page_content.len()).as_bytes());
+    let fxref = form_pdf.len();
+    form_pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", foffs.len()).as_bytes());
+    for o in &foffs[1..] {
+        form_pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    form_pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{fxref}\n%%EOF\n", foffs.len()).as_bytes());
+    let fdoc = open(&form_pdf);
+    let fspans = page_text::page_styles(&fdoc, 0).unwrap();
+    assert_eq!(fspans.len(), 2);
+    for sp in &fspans {
+        assert!(sp.style.bold && !sp.style.italic, "got {:?}", sp.style);
+        assert!(matches!(sp.style.font, Some(FontSpec::Standard(StandardFont::HelveticaBold)) | Some(FontSpec::System(_))));
+    }
+
+    // 5. When system Arial Bold is installed, an opaque /CIDFont+F2 carrying Arial Bold resolves
+    // both style sampling ("Arial Bold") and page_font_families ("Arial").
+    if let Some((data, 0)) = reader_core::fonts::family("Arial", true, false)
+        && annots::text_box_font_available(&FontSpec::System("Arial Bold".into()))
+    {
+        let doc = open(&make_pdf((*data).as_ref(), "CIDFont+F2", 16.6085));
+        let spans = page_text::page_styles(&doc, 0).unwrap();
+        assert_eq!(spans[0].style.font, Some(FontSpec::System("Arial Bold".into())));
+        assert!(spans[0].style.bold && !spans[0].style.italic);
+        assert_eq!(annots::page_font_families(&doc, 0), [Some(FontSpec::System("Arial".into()))]);
+    }
+}

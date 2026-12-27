@@ -2268,6 +2268,15 @@ pub fn choosing(s: &App) -> bool {
                 || (s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)))))
 }
 
+/// Whether the style eyedropper is sampling into an open text box on `tab_id`: pressing on that
+/// tab's pages must preserve the text field's focus so the queued blur does not commit the box
+/// right after `apply_sampled_style` exits `Tool::SampleStyle`.
+pub fn sampling_open_text_box(s: &App, tab_id: u64) -> bool {
+    super::text_box::typing(s)
+        && s.edit.mk.tool == Tool::SampleStyle
+        && s.edit.mk.sample_target == SampleTarget::OpenTextBox(tab_id)
+}
+
 /// Rewrap after a width, size or family change. A box drawn to fit keeps its height; a single-click
 /// non-wrapping box expands or contracts its width cleanly when its font or size changes.
 fn reflow_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup) {

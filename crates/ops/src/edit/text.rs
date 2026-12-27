@@ -245,6 +245,8 @@ pub(super) struct Face<'a> {
     /// text never used: read when first asked for.
     full: Option<Obj>,
     program: OnceCell<Option<Vec<u8>>>,
+    /// Embedded `FontFile2` / `FontFile3` stream object for lazy style/name inspection.
+    font_file: Option<Obj>,
 }
 
 /// A font an edit wrote: its codes' text (its ToUnicode map), and its glyphs (a whole TrueType or
@@ -522,10 +524,11 @@ impl<'a> Face<'a> {
         // subset's tag: a tagged program is one by its own say, ISO 32000 9.6.4): its other glyphs.
         let whole = dict.name(b"BaseFont").is_some_and(|b| b == name.as_bytes());
         let df = d.dget(&dict, b"DescendantFonts").and_then(|a| a.as_array().and_then(|a| a.first().cloned())).map(|x| d.resolve(&x)).and_then(|x| x.as_dict().cloned());
+        let font_file = fd.get(b"FontFile2").or_else(|| fd.get(b"FontFile3")).cloned();
         let full = df
             .filter(|df| whole && !new && info.two_byte && dict.name(b"Encoding") == Some(b"Identity-H") && df.name(b"Subtype") == Some(b"CIDFontType2") && d.dget(df, b"CIDToGIDMap").is_none_or(|m| m.as_name() == Some(b"Identity")))
             .and_then(|_| fd.get(b"FontFile2").cloned());
-        Face { info, key, own: entry.as_ref(), mapped, font, name, embedded, type3, vertical, flags, bold_weight, italic, inverse: OnceCell::new(), written, full, program: OnceCell::new() }
+        Face { info, key, own: entry.as_ref(), mapped, font, name, embedded, type3, vertical, flags, bold_weight, italic, inverse: OnceCell::new(), written, full, program: OnceCell::new(), font_file }
     }
 
     /// Glyph `c` of a fully embedded two-byte TrueType program that its text never used: its
@@ -645,6 +648,19 @@ impl<'a> Face<'a> {
         let italic = self.italic || has(&["italic", "oblique", "ital", "cmti", "cmsl", "sfti", "sfsl"]);
         let sans = has(&["sans", "helvetica", "arial", "grotesk", "gothic"]);
         Style { mono, serif: serif && !sans, bold, italic }
+    }
+
+    /// Style refined with the embedded SFNT font's `name`, `OS/2`, `head` and `post` tables when
+    /// available (so opaque names like `CIDFont+F2` with bogus `/Flags 6` still report their real
+    /// sans/serif class, weight and slant).
+    fn sampled_style(&self, meta: Option<&super::annots::EmbeddedFontMeta>) -> Style {
+        let base = self.style();
+        let Some(meta) = meta else { return base };
+        let mono = base.mono || meta.mono.unwrap_or(false);
+        let serif = meta.serif.unwrap_or(base.serif);
+        let bold = base.bold || meta.bold.unwrap_or(false);
+        let italic = base.italic || meta.italic.unwrap_or(false);
+        Style { mono, serif: serif && !mono, bold, italic }
     }
 }
 
@@ -1334,7 +1350,14 @@ fn resolve_sampled_color(d: &EditDoc, res: &Dict, fill: [f32; 3], fill_cs: &Colo
     }
 }
 
-fn span_from_show<'a>(d: &'a EditDoc, res: &Dict, fonts: &Dict, faces: &HashMap<Vec<u8>, Face<'a>>, s: &Show) -> Option<StyledSpan> {
+fn span_from_show<'a>(
+    d: &'a EditDoc,
+    res: &Dict,
+    fonts: &Dict,
+    faces: &HashMap<Vec<u8>, Face<'a>>,
+    embedded_cache: &mut super::annots::EmbeddedFontCache,
+    s: &Show,
+) -> Option<StyledSpan> {
     if !s.visible || !(s.page_size.is_finite() && s.page_size > 0.0) || !(s.rect[2] > s.rect[0] && s.rect[3] > s.rect[1]) {
         return None;
     }
@@ -1343,8 +1366,9 @@ fn span_from_show<'a>(d: &'a EditDoc, res: &Dict, fonts: &Dict, faces: &HashMap<
     }
     let face = faces.get(&s.font)?;
     let dict = fonts.get(&s.font).and_then(|entry| d.resolve(entry).as_dict().cloned());
-    let st = face.style();
-    let resolved = super::annots::resolve_styled_font(d, dict.as_ref(), &face.name, st);
+    let meta = face.font_file.as_ref().and_then(|f| embedded_cache.meta_for_obj(d, f));
+    let st = face.sampled_style(meta.as_ref());
+    let resolved = super::annots::resolve_styled_font(d, dict.as_ref(), &face.name, st, meta.as_ref());
     let font = super::annots::normalize_text_box_font(Some(resolved));
     let color = resolve_sampled_color(d, res, s.color, &s.fill_cs, &s.fill_ops);
     Some(StyledSpan { rect: s.rect, style: TextStyle { font, size: round_style_size(s.page_size), color, bold: st.bold, italic: st.italic } })
@@ -1359,9 +1383,9 @@ fn collect_form_styles<'a>(
     d: &'a EditDoc,
     g: &PageGeom,
     page_ops: Vec<Operation>,
-    page_res: Dict,
-    page_res_ref: Option<Ref>,
+    page_res: (Dict, Option<Ref>),
     cache: &FontCache<'a>,
+    embedded_cache: &mut super::annots::EmbeddedFontCache,
     out: &mut Vec<StyledSpan>,
 ) {
     const OP_BUDGET: usize = 500_000;
@@ -1426,6 +1450,7 @@ fn collect_form_styles<'a>(
     let to_page = g.to_page();
     let to_text = g.to_text();
     let default_fill = ColorOps::Device(Operation::new("g", vec![Obj::Int(0)]));
+    let (page_res, page_res_ref) = page_res;
     let mut frames = vec![make_frame(Rc::new(page_ops), page_res, page_res_ref, Affine::IDENTITY, 0, [0.0; 3], Some([0.0; 3]), ColorSpace::DeviceGray, None, default_fill, None, None, None, false)];
     let mut active_forms: HashSet<Ref> = HashSet::new();
     let mut active_direct: HashSet<(Option<Ref>, Vec<u8>)> = HashSet::new();
@@ -1610,8 +1635,9 @@ fn collect_form_styles<'a>(
                         let page_size = (m[2] * m[2] + m[3] * m[3]).sqrt();
                         if !matches!(gs.tr, 3 | 7) && has_ink && page_size.is_finite() && page_size > 0.0 && bb[2] > bb[0] && bb[3] > bb[1] {
                             let dict = frame.fonts.get(&fname).and_then(|entry| d.resolve(entry).as_dict().cloned());
-                            let st = f.style();
-                            let resolved = super::annots::resolve_styled_font(d, dict.as_ref(), &f.name, st);
+                            let meta = f.font_file.as_ref().and_then(|file| embedded_cache.meta_for_obj(d, file));
+                            let st = f.sampled_style(meta.as_ref());
+                            let resolved = super::annots::resolve_styled_font(d, dict.as_ref(), &f.name, st, meta.as_ref());
                             let font = super::annots::normalize_text_box_font(Some(resolved));
                             out.push(StyledSpan { rect: bb, style: TextStyle { font, size: round_style_size(page_size), color: frame.fill_rgb, bold: st.bold, italic: st.italic } });
                             form_spans += 1;
@@ -1661,10 +1687,11 @@ pub fn page_styles(d: &EditDoc, page: usize) -> Result<Vec<StyledSpan>> {
     let res_obj = d.inherited(w.pid, b"Resources");
     let res_ref = res_obj.as_ref().and_then(Obj::as_ref);
     let res = res_obj.map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    let mut content_spans: Vec<StyledSpan> = w.shows.iter().filter_map(|s| span_from_show(d, &res, &w.fonts, &faces, s)).collect();
+    let mut embedded_cache = super::annots::EmbeddedFontCache::default();
+    let mut content_spans: Vec<StyledSpan> = w.shows.iter().filter_map(|s| span_from_show(d, &res, &w.fonts, &faces, &mut embedded_cache, s)).collect();
     if w.ops.iter().any(|o| o.operator == "Do") {
         let g = PageGeom::of(d, w.pid);
-        collect_form_styles(d, &g, w.ops, res, res_ref, &cache, &mut content_spans);
+        collect_form_styles(d, &g, w.ops, (res, res_ref), &cache, &mut embedded_cache, &mut content_spans);
     }
     content_spans.reverse();
     out.extend(content_spans);
@@ -1714,7 +1741,8 @@ pub fn run_style(d: &EditDoc, page: usize, index: usize) -> Result<Option<TextSt
     let w = walk_runs(d, page, &cache, &mut faces)?;
     let Some(s) = w.shows.get(index).filter(|s| s.extra_fonts.is_empty()) else { return Ok(None) };
     let res = d.inherited(w.pid, b"Resources").map(|o| d.resolve(&o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    Ok(span_from_show(d, &res, &w.fonts, &faces, s).map(|sp| sp.style))
+    let mut embedded_cache = super::annots::EmbeddedFontCache::default();
+    Ok(span_from_show(d, &res, &w.fonts, &faces, &mut embedded_cache, s).map(|sp| sp.style))
 }
 
 /// A run's source details for edits that rewrite the content stream around it (tables).

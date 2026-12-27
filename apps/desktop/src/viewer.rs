@@ -1050,6 +1050,12 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
             }
         });
     }
+    // Sampling a style from the page into an open text box must not blur the field on press,
+    // otherwise Rune's queued blur commits and closes the box right after `apply_sampled_style`
+    // clears `Tool::SampleStyle`.
+    if focused && shown.is_some_and(|(t, _)| crate::edit::markup::sampling_open_text_box(app, t.id)) {
+        body = body.preserve_focus_on_press(true);
+    }
     body = body
         .on_wheel(move |s: &mut App, e: WheelEvent, tx: &mut rune::Tx| {
             crate::split::alt(s, e.mods.alt);

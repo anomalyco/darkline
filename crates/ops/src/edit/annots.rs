@@ -10,7 +10,7 @@ use crate::pdf::{Data, Dict, Obj, Ref, StreamObj};
 use crate::util::{decode_text, encode_text, invalid};
 use kurbo::{Affine, Point};
 use reader_core::Result;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -553,13 +553,224 @@ pub fn common_text_box_fonts() -> Vec<Option<FontSpec>> {
     out
 }
 
+fn strip_subset_tag(name: &str) -> &str {
+    match name.split_once('+') {
+        Some((tag, rest)) if tag.len() == 6 && tag.chars().all(|c| c.is_ascii_uppercase()) => rest,
+        _ => name,
+    }
+}
+
+fn font_descriptor(d: &EditDoc, font: &Dict) -> Option<Dict> {
+    d.dget(font, b"FontDescriptor")
+        .or_else(|| {
+            let descendants = d.dget(font, b"DescendantFonts")?;
+            let first = d.resolve(descendants.as_array()?.first()?);
+            d.dget(first.as_dict()?, b"FontDescriptor")
+        })
+        .and_then(|o| o.as_dict().cloned())
+}
+
 fn descriptor_family(d: &EditDoc, font: &Dict) -> Option<String> {
-    let descriptor = d.dget(font, b"FontDescriptor")?;
-    match d.dget(descriptor.as_dict()?, b"FontFamily")? {
+    let descriptor = font_descriptor(d, font)?;
+    match d.dget(&descriptor, b"FontFamily")? {
         Obj::Str(s) => Some(decode_text(&s)).filter(|n| !n.trim().is_empty()),
         Obj::Name(n) => Some(String::from_utf8_lossy(&n).into_owned()),
         _ => None,
     }
+}
+
+/// Identity and style read from an embedded TrueType/OpenType `FontFile2` or `FontFile3` stream.
+/// Producers such as Microsoft Print To PDF give CID fonts synthetic names (`/CIDFont+F1`), omit
+/// `/FontFamily` and `/FontWeight`, and set misleading `/Flags`; the embedded font's own `name`,
+/// `OS/2`, `head` and `post` tables carry the real family, weight, slant and class.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EmbeddedFontMeta {
+    pub names: Vec<String>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub mono: Option<bool>,
+    pub serif: Option<bool>,
+}
+
+/// Bounded per-page cache of decoded SFNT `FontFile2`/`FontFile3` metadata so reused Form XObjects
+/// decode each indirect font stream once and an adversarial page with hundreds of distinct embedded
+/// fonts cannot stall hover or font-menu population.
+#[derive(Default)]
+pub(crate) struct EmbeddedFontCache {
+    by_ref: HashMap<Ref, Option<EmbeddedFontMeta>>,
+    decodes: usize,
+}
+
+impl EmbeddedFontCache {
+    const MAX_DECODES: usize = 64;
+
+    pub(crate) fn meta_for_obj(&mut self, d: &EditDoc, file: &Obj) -> Option<EmbeddedFontMeta> {
+        if let Some(r) = file.as_ref() {
+            if let Some(cached) = self.by_ref.get(&r) {
+                return cached.clone();
+            }
+            if self.decodes >= Self::MAX_DECODES {
+                return None;
+            }
+            self.decodes += 1;
+            let meta = embedded_font_meta_from_obj(d, file);
+            self.by_ref.insert(r, meta.clone());
+            return meta;
+        }
+        if self.decodes >= Self::MAX_DECODES {
+            return None;
+        }
+        self.decodes += 1;
+        embedded_font_meta_from_obj(d, file)
+    }
+
+    pub(crate) fn meta_for_font(&mut self, d: &EditDoc, font: &Dict) -> Option<EmbeddedFontMeta> {
+        let descriptor = font_descriptor(d, font)?;
+        let file = descriptor.get(b"FontFile2").or_else(|| descriptor.get(b"FontFile3"))?;
+        self.meta_for_obj(d, file)
+    }
+}
+
+/// Match whole ASCII words (delimited by non-alphanumeric separators) to avoid substring false
+/// positives such as `"code"` inside `"Unicode"` or `"demi"` inside `"Academic"`.
+fn has_word(text: &str, words: &[&str]) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| words.iter().any(|w| tok.eq_ignore_ascii_case(w)))
+}
+
+/// Read `name`, `OS/2`, `head` and `post` metadata from an embedded SFNT font object (`FontFile2`
+/// or `FontFile3`), bounded to 16 MiB so an adversarial stream cannot inflate without limit.
+fn embedded_font_meta_from_obj(d: &EditDoc, file: &Obj) -> Option<EmbeddedFontMeta> {
+    use skrifa::MetadataProvider;
+    use skrifa::raw::TableProvider;
+    use skrifa::raw::tables::{head::MacStyle, os2::SelectionFlags};
+    use skrifa::string::StringId;
+
+    const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
+    let Obj::Stream(stream) = d.resolve(file) else { return None };
+    let bytes = d.stream_decoded_bounded(&stream, MAX_FONT_BYTES)?;
+    let sfnt = skrifa::FontRef::new(&bytes).ok()?;
+
+    let mut names = Vec::new();
+    let mut push_name = |raw: &str| {
+        let clean = strip_subset_tag(raw.trim()).trim();
+        if clean.is_empty() {
+            return;
+        }
+        if !names.iter().any(|n: &String| n.eq_ignore_ascii_case(clean)) {
+            names.push(clean.to_string());
+        }
+        let fam = super::chain::family_of(clean);
+        let fam = fam.trim();
+        if !fam.is_empty() && !names.iter().any(|n: &String| n.eq_ignore_ascii_case(fam)) {
+            names.push(fam.to_string());
+        }
+    };
+    let mut style_strings = Vec::new();
+    for id in [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME, StringId::WWS_FAMILY_NAME, StringId::FULL_NAME, StringId::POSTSCRIPT_NAME] {
+        if let Some(s) = sfnt.localized_strings(id).english_or_first() {
+            let text = s.to_string();
+            push_name(&text);
+            // For PostScript names (`Arial-BoldMT`), only the suffix after `-` describes style;
+            // checking the family prefix would match words like `Blackadder` or `Academic`.
+            if id == StringId::POSTSCRIPT_NAME
+                && let Some((_, suffix)) = strip_subset_tag(text.trim()).split_once('-')
+                && !suffix.trim().is_empty()
+            {
+                style_strings.push(suffix.to_string());
+            }
+        }
+    }
+    for id in [StringId::TYPOGRAPHIC_SUBFAMILY_NAME, StringId::SUBFAMILY_NAME] {
+        if let Some(s) = sfnt.localized_strings(id).english_or_first() {
+            let text = s.to_string();
+            if !text.trim().is_empty() {
+                style_strings.push(text);
+            }
+        }
+    }
+
+    let os2 = sfnt.os2().ok();
+    let head = sfnt.head().ok();
+    let post = sfnt.post().ok();
+
+    let table_bold = match (&os2, &head) {
+        (Some(o), h) => Some(o.us_weight_class() >= 600 || o.fs_selection().contains(SelectionFlags::BOLD) || h.as_ref().is_some_and(|h| h.mac_style().contains(MacStyle::BOLD))),
+        (None, Some(h)) => Some(h.mac_style().contains(MacStyle::BOLD)),
+        (None, None) => None,
+    };
+    let subfamily_bold = style_strings.iter().any(|s| {
+        let lower = s.to_ascii_lowercase();
+        has_word(s, &["bold", "black", "heavy", "semibold", "demibold", "demi", "extrabold", "ultrabold"])
+            || ["bold", "semibold", "demibold", "extrabold", "ultrabold"].iter().any(|w| lower.contains(w))
+    });
+    let bold = if subfamily_bold { Some(true) } else { table_bold };
+
+    let post_italic = post.as_ref().is_some_and(|p| p.italic_angle().to_f64().abs() > 0.5);
+    let table_italic = match (&os2, &head) {
+        (Some(o), h) => Some(o.fs_selection().contains(SelectionFlags::ITALIC) || o.fs_selection().contains(SelectionFlags::OBLIQUE) || h.as_ref().is_some_and(|h| h.mac_style().contains(MacStyle::ITALIC)) || post_italic),
+        (None, Some(h)) => Some(h.mac_style().contains(MacStyle::ITALIC) || post_italic),
+        (None, None) => post.as_ref().map(|_| post_italic),
+    };
+    let subfamily_italic = style_strings.iter().any(|s| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("italic") || lower.contains("oblique")
+    });
+    let italic = if subfamily_italic { Some(true) } else { table_italic };
+
+    let has_any = |items: &[String], words: &[&str]| {
+        items.iter().any(|s| {
+            let lower = s.to_ascii_lowercase();
+            words.iter().any(|w| lower.contains(w))
+        })
+    };
+
+    let panose = os2.as_ref().map(|o| o.panose_10()).filter(|p| p.len() == 10);
+    let mono = if post.as_ref().is_some_and(|p| p.is_fixed_pitch() != 0)
+        || panose.is_some_and(|p| p[0] == 2 && p[3] == 9)
+        || has_any(&names, &["courier", "mono", "consolas", "menlo", "inconsolata", "fira code", "source code", "jetbrains"])
+    {
+        Some(true)
+    } else if post.is_some() {
+        Some(false)
+    } else {
+        None
+    };
+
+    // Trust OS/2 class and PANOSE first; fall back to unambiguous family keywords when OS/2 is
+    // absent or unclassified (0).
+    let os2_serif = os2.as_ref().and_then(|o| match (o.s_family_class() >> 8) as u8 {
+        1..=5 | 7 => Some(true),
+        8 => Some(false),
+        _ => panose.and_then(|p| {
+            if p[0] != 2 {
+                return None;
+            }
+            match p[1] {
+                2..=10 => Some(true),
+                11..=15 => Some(false),
+                _ => None,
+            }
+        }),
+    });
+    let serif = os2_serif.or_else(|| {
+        let sans_name = has_any(&names, &["sans", "helvetica", "arial", "calibri", "verdana", "tahoma", "segoe", "trebuchet", "roboto", "grotesk", "gothic"])
+            || names.iter().any(|n| n.eq_ignore_ascii_case("inter"));
+        let serif_name = has_any(&names, &["times", "roman", "serif", "georgia", "garamond", "minion", "cambria", "palatino", "caslon", "baskerville", "libertine", "caladea"]);
+        if sans_name {
+            Some(false)
+        } else if serif_name {
+            Some(true)
+        } else {
+            None
+        }
+    });
+
+    if names.is_empty() && bold.is_none() && italic.is_none() && mono.is_none() && serif.is_none() {
+        return None;
+    }
+    Some(EmbeddedFontMeta { names, bold, italic, mono, serif })
 }
 
 fn standard_variant(base: StandardFont, bold: bool, italic: bool) -> StandardFont {
@@ -604,24 +815,53 @@ fn installed_styled_family(name: &str, bold: bool, italic: bool) -> Option<FontS
     text_box_font_available(&font).then_some(font)
 }
 
+fn match_styled_candidates(candidates: &[&str], style: super::chain::Style, fallback: &impl Fn() -> FontSpec) -> Option<FontSpec> {
+    for &candidate in candidates {
+        let key: String = candidate.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+        match key.as_str() {
+            "symbol" | "zapfdingbats" | "zapfdingbat" => return Some(fallback()),
+            "helvetica"
+            | "helveticaregular"
+            | "helveticabold"
+            | "helveticaoblique"
+            | "helveticaitalic"
+            | "helveticaboldoblique"
+            | "helveticabolditalic" => return Some(FontSpec::Standard(standard_variant(StandardFont::Helvetica, style.bold, style.italic))),
+            "times" | "timesroman" | "timesbold" | "timesitalic" | "timesbolditalic" => {
+                return Some(FontSpec::Standard(standard_variant(StandardFont::TimesRoman, style.bold, style.italic)));
+            }
+            "courier" | "courierbold" | "courieroblique" | "courierboldoblique" => {
+                return Some(FontSpec::Standard(standard_variant(StandardFont::Courier, style.bold, style.italic)));
+            }
+            _ => {}
+        }
+    }
+    if let Some(found) = candidates.iter().find_map(|&cand| installed_styled_family(cand, style.bold, style.italic)) {
+        return Some(found);
+    }
+    if let Some(std_font) = candidates.iter().find_map(|&cand| StandardFont::from_name(cand))
+        && !std_font.own_encoding()
+    {
+        return Some(FontSpec::Standard(standard_variant(std_font, style.bold, style.italic)));
+    }
+    None
+}
+
 /// Resolve a sampled page font (keeping its bold and italic weight/slant) to a usable `FontSpec`:
 /// standard PDF families keep their exact standard variant, installed system fonts resolve with
-/// weight/slant when embeddable, and unknown/missing fonts fall back to the matching prose
-/// standard family (mono / serif / sans) in the same weight and slant.
-pub(crate) fn resolve_styled_font(d: &EditDoc, font: Option<&Dict>, name: &str, style: super::chain::Style) -> FontSpec {
-    let clean = match name.split_once('+') {
-        Some((tag, rest)) if tag.len() == 6 && tag.chars().all(|c| c.is_ascii_uppercase()) => rest,
-        _ => name,
-    };
+/// weight/slant when embeddable, opaque PDF names (such as `CIDFont+F2`) fall back to the embedded
+/// SFNT `name` table, and unknown/missing fonts fall back to the matching prose standard family
+/// (mono / serif / sans) in the same weight and slant.
+pub(crate) fn resolve_styled_font(d: &EditDoc, font: Option<&Dict>, name: &str, style: super::chain::Style, embedded: Option<&EmbeddedFontMeta>) -> FontSpec {
+    let clean = strip_subset_tag(name);
     let family = super::chain::family_of(clean);
-    let descriptor = font.and_then(|f| {
-        descriptor_family(d, f).or_else(|| {
-            let descendants = d.dget(f, b"DescendantFonts")?;
-            let first = d.resolve(descendants.as_array()?.first()?);
-            descriptor_family(d, first.as_dict()?)
-        })
-    });
-    let candidates = descriptor.as_deref().into_iter().chain([family.as_str()]);
+    let descriptor = font.and_then(|f| descriptor_family(d, f));
+    let mut pdf_candidates: Vec<&str> = Vec::new();
+    for cand in descriptor.as_deref().into_iter().chain([family.as_str(), clean]) {
+        if !cand.is_empty() && !pdf_candidates.iter().any(|c| c.eq_ignore_ascii_case(cand)) {
+            pdf_candidates.push(cand);
+        }
+    }
     let fallback_std = || {
         let base = if style.mono {
             StandardFont::Courier
@@ -632,78 +872,69 @@ pub(crate) fn resolve_styled_font(d: &EditDoc, font: Option<&Dict>, name: &str, 
         };
         FontSpec::Standard(standard_variant(base, style.bold, style.italic))
     };
-    for candidate in std::iter::once(clean).chain(candidates.clone()) {
-        let key: String = candidate.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-        match key.as_str() {
-            "symbol" | "zapfdingbats" | "zapfdingbat" => return fallback_std(),
-            "helvetica"
-            | "helveticaregular"
-            | "helveticabold"
-            | "helveticaoblique"
-            | "helveticaitalic"
-            | "helveticaboldoblique"
-            | "helveticabolditalic" => return FontSpec::Standard(standard_variant(StandardFont::Helvetica, style.bold, style.italic)),
-            "times" | "timesroman" | "timesbold" | "timesitalic" | "timesbolditalic" => {
-                return FontSpec::Standard(standard_variant(StandardFont::TimesRoman, style.bold, style.italic));
-            }
-            "courier" | "courierbold" | "courieroblique" | "courierboldoblique" => {
-                return FontSpec::Standard(standard_variant(StandardFont::Courier, style.bold, style.italic));
-            }
-            _ => {}
-        }
-    }
-    if let Some(found) = candidates.clone().chain([clean]).find_map(|cand| installed_styled_family(cand, style.bold, style.italic)) {
+    if let Some(found) = match_styled_candidates(&pdf_candidates, style, &fallback_std) {
         return found;
     }
-    if let Some(std_font) = candidates.chain([clean]).find_map(StandardFont::from_name)
-        && !std_font.own_encoding()
-    {
-        return FontSpec::Standard(standard_variant(std_font, style.bold, style.italic));
+    if let Some(meta) = embedded {
+        let embedded_candidates: Vec<&str> = meta.names.iter().map(String::as_str).collect();
+        if let Some(found) = match_styled_candidates(&embedded_candidates, style, &fallback_std) {
+            return found;
+        }
     }
     fallback_std()
 }
 
-fn document_family(d: &EditDoc, font: &Dict) -> Option<FontSpec> {
-    let base = d.dget(font, b"BaseFont");
-    let name = base.as_ref().and_then(Obj::as_name).unwrap_or_default();
-    let name = if name.get(6) == Some(&b'+') && name[..6].iter().all(u8::is_ascii_uppercase) { &name[7..] } else { name };
-    let clean = String::from_utf8_lossy(name);
-    let family = super::chain::family_of(&clean);
-    let descriptor = descriptor_family(d, font).or_else(|| {
-        let descendants = d.dget(font, b"DescendantFonts")?;
-        let first = d.resolve(descendants.as_array()?.first()?);
-        descriptor_family(d, first.as_dict()?)
-    });
-    let candidates = descriptor.as_deref().into_iter().chain([family.as_str()]);
+fn match_document_family(candidates: &[&str]) -> Option<Option<FontSpec>> {
     // A standard font keeps its PDF metrics even on a system with a family of that name.
     // For aliases such as Arial the actual installed family takes precedence.
-    for candidate in std::iter::once(clean.as_ref()).chain(candidates.clone()) {
+    for &candidate in candidates {
         let key: String = candidate.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
         match key.as_str() {
-            "symbol" | "zapfdingbats" | "zapfdingbat" => return None,
+            "symbol" | "zapfdingbats" | "zapfdingbat" => return Some(None),
             "helvetica"
             | "helveticaregular"
             | "helveticabold"
             | "helveticaoblique"
             | "helveticaitalic"
             | "helveticaboldoblique"
-            | "helveticabolditalic" => return Some(FontSpec::Standard(StandardFont::Helvetica)),
-            "times" | "timesroman" | "timesbold" | "timesitalic" | "timesbolditalic" => return Some(FontSpec::Standard(StandardFont::TimesRoman)),
-            "courier" | "courierbold" | "courieroblique" | "courierboldoblique" => return Some(FontSpec::Standard(StandardFont::Courier)),
+            | "helveticabolditalic" => return Some(Some(FontSpec::Standard(StandardFont::Helvetica))),
+            "times" | "timesroman" | "timesbold" | "timesitalic" | "timesbolditalic" => return Some(Some(FontSpec::Standard(StandardFont::TimesRoman))),
+            "courier" | "courierbold" | "courieroblique" | "courierboldoblique" => return Some(Some(FontSpec::Standard(StandardFont::Courier))),
             _ => {}
         }
     }
-    if let Some(font) = candidates.clone().find_map(installed_family) {
-        return Some(font);
+    if let Some(font) = candidates.iter().find_map(|&c| installed_family(c)) {
+        return Some(Some(font));
     }
     use StandardFont as F;
-    let standard = candidates.chain([clean.as_ref()]).find_map(F::from_name)?;
-    Some(FontSpec::Standard(match standard {
+    let standard = candidates.iter().find_map(|&c| F::from_name(c))?;
+    Some(Some(FontSpec::Standard(match standard {
         F::Helvetica | F::HelveticaBold | F::HelveticaOblique | F::HelveticaBoldOblique => F::Helvetica,
         F::TimesRoman | F::TimesBold | F::TimesItalic | F::TimesBoldItalic => F::TimesRoman,
         F::Courier | F::CourierBold | F::CourierOblique | F::CourierBoldOblique => F::Courier,
-        F::Symbol | F::ZapfDingbats => return None,
-    }))
+        F::Symbol | F::ZapfDingbats => return Some(None),
+    })))
+}
+
+fn document_family(d: &EditDoc, font: &Dict, embedded_cache: &mut EmbeddedFontCache) -> Option<FontSpec> {
+    let base = d.dget(font, b"BaseFont");
+    let raw = base.as_ref().and_then(Obj::as_name).unwrap_or_default();
+    let base_str = String::from_utf8_lossy(raw);
+    let clean = strip_subset_tag(&base_str);
+    let family = super::chain::family_of(clean);
+    let descriptor = descriptor_family(d, font);
+    let mut pdf_candidates: Vec<&str> = Vec::new();
+    for cand in descriptor.as_deref().into_iter().chain([family.as_str(), clean]) {
+        if !cand.is_empty() && !pdf_candidates.iter().any(|c| c.eq_ignore_ascii_case(cand)) {
+            pdf_candidates.push(cand);
+        }
+    }
+    if let Some(resolved) = match_document_family(&pdf_candidates) {
+        return resolved;
+    }
+    let meta = embedded_cache.meta_for_font(d, font)?;
+    let embedded_candidates: Vec<&str> = meta.names.iter().map(String::as_str).collect();
+    match_document_family(&embedded_candidates).flatten()
 }
 
 /// Families usable for a text box, in resource order on the page and in its nested forms.
@@ -714,12 +945,17 @@ pub fn page_font_families(d: &EditDoc, page: usize) -> Vec<Option<FontSpec>> {
     let Ok(page) = d.page(page) else { return out };
     let Some(res) = d.inherited(page, b"Resources") else { return out };
     let mut seen: HashSet<Ref> = res.as_ref().into_iter().collect();
+    let mut seen_fonts: HashSet<Ref> = HashSet::new();
+    let mut embedded_cache = EmbeddedFontCache::default();
     let Obj::Dict(resources) = d.resolve(&res) else { return out };
     let mut todo = vec![resources];
     while let Some(resources) = todo.pop() {
         if let Some(Obj::Dict(fonts)) = d.dget(&resources, b"Font") {
             for (_, value) in fonts.iter() {
-                if let Some(font) = d.resolve(value).as_dict().and_then(|f| document_family(d, f)) {
+                if value.as_ref().is_some_and(|r| !seen_fonts.insert(r)) {
+                    continue;
+                }
+                if let Some(font) = d.resolve(value).as_dict().and_then(|f| document_family(d, f, &mut embedded_cache)) {
                     add_family(&mut out, font);
                 }
             }
