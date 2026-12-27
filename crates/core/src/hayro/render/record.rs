@@ -10,8 +10,9 @@
 use super::canvas::Canvas;
 use std::collections::HashSet;
 use std::sync::Arc;
+use vello_cpu::color::palette::css::BLACK;
 use vello_cpu::filter_effects::Filter;
-use vello_cpu::kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke};
+use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape, Stroke};
 use vello_cpu::peniko::color::{AlphaColor, Srgb};
 use vello_cpu::peniko::{BlendMode, Fill};
 use vello_cpu::{ImageSource, Mask, PaintType, Pixmap, RenderSettings, Resources, Tint};
@@ -51,25 +52,480 @@ enum Op {
     PopLayer,
 }
 
-impl Op {
-    fn is_state(&self) -> bool {
-        matches!(
-            self,
-            Op::Transform(_)
-                | Op::FillRule(_)
-                | Op::Solid(_)
-                | Op::Paint(_)
-                | Op::PaintTransform(_)
-                | Op::GradientTransform(_)
-                | Op::Stroke(_)
-                | Op::StrokeSpec(_)
-                | Op::Blend(_)
-                | Op::Tint(_)
-                | Op::Aliasing(_)
-                | Op::ResetMask
-                | Op::ResetFilter
-                | Op::TakeState
-        )
+/// Items per chunk of the spatial index built over a finished list (see `Chunk`).
+const CHUNK: usize = 512;
+
+/// A transform in the recorded stream: the renderer's default, an `Op::Transform` item, or a
+/// value a glyph visit left behind (only `DisplayList::visit` produces those).
+#[derive(Clone, Copy, Default, PartialEq)]
+enum TransformRef {
+    #[default]
+    Default,
+    Item(u32),
+    Value(Affine),
+}
+
+/// The stroke in effect: a recorded `Stroke`, or a `StrokeSpec` with the transform it is
+/// worked out for (the one in effect where its item sits, not where it is flushed).
+#[derive(Clone, Copy, PartialEq)]
+enum PendingStroke {
+    Fixed(u32),
+    Spec(u32, TransformRef),
+}
+
+/// The state a recording is in, as pending item indices (`None`: that field's default, never
+/// set since the last `TakeState`). Replay latches state ops into this as it scans and only
+/// applies what changed (`Applied`) right before an op that draws or pushes, so off-tile
+/// state changes never clone a paint or stroke onto the context.
+#[derive(Clone, Copy, Default)]
+struct Pending {
+    transform: TransformRef,
+    fill: Option<u32>,
+    paint: Option<u32>,
+    paint_transform: Option<u32>,
+    stroke: Option<PendingStroke>,
+    blend: Option<u32>,
+    tint: Option<u32>,
+    aliasing: Option<u32>,
+    mask_reset: bool,
+    filter_reset: bool,
+    /// A `TakeState` was latched: the context must be reset before anything is applied.
+    take: bool,
+}
+
+impl Pending {
+    /// Latch a `TakeState`. The CPU context's take only resets its render state, so the
+    /// aliasing threshold, mask and filter survive it; a sink's `reset_state` resets all.
+    fn latch_take(&mut self, visit: bool) {
+        let aliasing = if visit { None } else { self.aliasing };
+        let (mask_reset, filter_reset) = (self.mask_reset, self.filter_reset);
+        *self = Pending { aliasing, mask_reset, filter_reset, take: true, ..Pending::default() };
+    }
+}
+
+/// What a replay has actually applied to its context, mirroring `Pending`'s fields plus the
+/// fields a glyph's replay overwrote (`dirty` bits: the context holds something else).
+#[derive(Default)]
+struct Applied {
+    transform: TransformRef,
+    fill: Option<u32>,
+    paint: Option<u32>,
+    paint_transform: Option<u32>,
+    stroke: Option<PendingStroke>,
+    blend: Option<u32>,
+    tint: Option<u32>,
+    aliasing: Option<u32>,
+    dirty: u16,
+}
+
+const D_TRANSFORM: u16 = 1 << 0;
+const D_FILL: u16 = 1 << 1;
+const D_PAINT: u16 = 1 << 2;
+const D_PAINT_TRANSFORM: u16 = 1 << 3;
+const D_TINT: u16 = 1 << 4;
+
+/// Where a chunk's `StrokeSpec` takes its transform from: the pending transform at the chunk's
+/// entry, the default (a `TakeState` cleared it), or a `Transform` item in the chunk.
+#[derive(Clone, Copy)]
+enum ChunkTransform {
+    Entry,
+    Default,
+    Item(u32),
+}
+
+#[derive(Clone, Copy)]
+enum ChunkStroke {
+    Fixed(u32),
+    Spec(u32, ChunkTransform),
+}
+
+/// A run of `CHUNK` items with the union of its draws' and pushes' bounds, its group-depth
+/// shape, and the latches its state ops leave behind. A tile that misses the union (and that
+/// pops no executed group) skips the run whole: the latches fast-forward the pending state,
+/// so no item is even looked at.
+struct Chunk {
+    union: Rect,
+    /// Net group depth change over the chunk (pushes minus pops).
+    net: i32,
+    /// Lowest prefix depth change within the chunk: below `-skip_depth` it pops a group that
+    /// was executed, so the chunk cannot be skipped whole.
+    min_rel: i32,
+    reset: bool,
+    mask_reset: bool,
+    filter_reset: bool,
+    transform: Option<u32>,
+    fill: Option<u32>,
+    paint: Option<u32>,
+    paint_transform: Option<u32>,
+    stroke: Option<ChunkStroke>,
+    blend: Option<u32>,
+    tint: Option<u32>,
+    /// Last `Aliasing` after the chunk's last `TakeState`; `aliasing_pre_take` the last before
+    /// it (a CPU context's take keeps the aliasing threshold, a sink's reset clears it).
+    aliasing: Option<u32>,
+    aliasing_pre_take: Option<u32>,
+}
+
+fn build_chunks(items: &[Item]) -> Vec<Chunk> {
+    let mut chunks = Vec::with_capacity(items.len().div_ceil(CHUNK));
+    for slice in items.chunks(CHUNK) {
+        let base = (chunks.len() * CHUNK) as u32;
+        let mut c = Chunk {
+            union: NOTHING,
+            net: 0,
+            min_rel: 0,
+            reset: false,
+            mask_reset: false,
+            filter_reset: false,
+            transform: None,
+            fill: None,
+            paint: None,
+            paint_transform: None,
+            stroke: None,
+            blend: None,
+            tint: None,
+            aliasing: None,
+            aliasing_pre_take: None,
+        };
+        let mut prefix: i32 = 0;
+        let mut local = ChunkTransform::Entry;
+        let mut aliasing_last: Option<u32> = None;
+        for (j, it) in slice.iter().enumerate() {
+            let i = base + j as u32;
+            match &it.op {
+                Op::Transform(_) => {
+                    c.transform = Some(i);
+                    local = ChunkTransform::Item(i);
+                }
+                Op::FillRule(_) => c.fill = Some(i),
+                Op::Solid(_) | Op::Paint(_) => c.paint = Some(i),
+                Op::PaintTransform(_) | Op::GradientTransform(_) => c.paint_transform = Some(i),
+                Op::Stroke(_) => c.stroke = Some(ChunkStroke::Fixed(i)),
+                Op::StrokeSpec(_) => c.stroke = Some(ChunkStroke::Spec(i, local)),
+                Op::Blend(_) => c.blend = Some(i),
+                Op::Tint(_) => c.tint = Some(i),
+                Op::Aliasing(_) => {
+                    c.aliasing = Some(i);
+                    aliasing_last = Some(i);
+                }
+                Op::ResetMask => c.mask_reset = true,
+                Op::ResetFilter => c.filter_reset = true,
+                Op::TakeState => {
+                    c.reset = true;
+                    c.aliasing_pre_take = aliasing_last;
+                    c.aliasing = None;
+                    c.transform = None;
+                    c.fill = None;
+                    c.paint = None;
+                    c.paint_transform = None;
+                    c.stroke = None;
+                    c.blend = None;
+                    c.tint = None;
+                    local = ChunkTransform::Default;
+                }
+                Op::Fill(_) | Op::FillSegment(..) | Op::StrokePath(_) | Op::FillRect(_) | Op::Glyph(_) => {
+                    c.union = c.union.union(it.bbox);
+                }
+                Op::PushClipPath(_) | Op::PushClipRect(_) | Op::PushLayer { .. } => {
+                    c.union = c.union.union(it.bbox);
+                    prefix += 1;
+                    c.net += 1;
+                }
+                Op::PopClip | Op::PopLayer => {
+                    prefix -= 1;
+                    c.net -= 1;
+                    c.min_rel = c.min_rel.min(prefix);
+                }
+            }
+        }
+        chunks.push(c);
+    }
+    chunks
+}
+
+/// Fast-forward `pending` over a skipped chunk from its latches.
+fn apply_chunk(p: &mut Pending, c: &Chunk, visit: bool) {
+    let entry = p.transform;
+    if c.reset {
+        p.latch_take(visit);
+    }
+    if let Some(i) = c.transform {
+        p.transform = TransformRef::Item(i);
+    }
+    if let Some(i) = c.fill {
+        p.fill = Some(i);
+    }
+    if let Some(i) = c.paint {
+        p.paint = Some(i);
+    }
+    if let Some(i) = c.paint_transform {
+        p.paint_transform = Some(i);
+    }
+    if let Some(i) = c.blend {
+        p.blend = Some(i);
+    }
+    if let Some(i) = c.tint {
+        p.tint = Some(i);
+    }
+    if let Some(s) = c.stroke {
+        p.stroke = Some(match s {
+            ChunkStroke::Fixed(i) => PendingStroke::Fixed(i),
+            ChunkStroke::Spec(i, ChunkTransform::Entry) => PendingStroke::Spec(i, entry),
+            ChunkStroke::Spec(i, ChunkTransform::Default) => PendingStroke::Spec(i, TransformRef::Default),
+            ChunkStroke::Spec(i, ChunkTransform::Item(t)) => PendingStroke::Spec(i, TransformRef::Item(t)),
+        });
+    }
+    if c.mask_reset {
+        p.mask_reset = true;
+    }
+    if c.filter_reset {
+        p.filter_reset = true;
+    }
+    if visit {
+        if let Some(i) = c.aliasing {
+            p.aliasing = Some(i);
+        }
+    } else if let Some(i) = c.aliasing.or(c.aliasing_pre_take) {
+        p.aliasing = Some(i);
+    }
+}
+
+/// Latch one state item into `pending` (no context call).
+fn latch(p: &mut Pending, i: u32, op: &Op, visit: bool) {
+    match op {
+        Op::Transform(_) => p.transform = TransformRef::Item(i),
+        Op::FillRule(_) => p.fill = Some(i),
+        Op::Solid(_) | Op::Paint(_) => p.paint = Some(i),
+        Op::PaintTransform(_) | Op::GradientTransform(_) => p.paint_transform = Some(i),
+        Op::Stroke(_) => p.stroke = Some(PendingStroke::Fixed(i)),
+        Op::StrokeSpec(_) => p.stroke = Some(PendingStroke::Spec(i, p.transform)),
+        Op::Blend(_) => p.blend = Some(i),
+        Op::Tint(_) => p.tint = Some(i),
+        Op::Aliasing(_) => p.aliasing = Some(i),
+        Op::ResetMask => p.mask_reset = true,
+        Op::ResetFilter => p.filter_reset = true,
+        Op::TakeState => p.latch_take(visit),
+        _ => {}
+    }
+}
+
+fn resolve_transform(items: &[Item], t: TransformRef) -> Affine {
+    match t {
+        TransformRef::Default => Affine::IDENTITY,
+        TransformRef::Value(v) => v,
+        TransformRef::Item(i) => match &items[i as usize].op {
+            Op::Transform(t) => *t,
+            _ => Affine::IDENTITY,
+        },
+    }
+}
+
+/// The CPU render state's default stroke (`vello_common`'s `RenderState::default`).
+fn default_stroke() -> Stroke {
+    Stroke { width: 1.0, join: Join::Bevel, start_cap: Cap::Butt, end_cap: Cap::Butt, ..Stroke::default() }
+}
+
+/// Apply to `ctx` whatever `pending` changed since `applied`, in `replay_scaled`'s space
+/// (`off` maps recorded pixels to the target's).
+fn flush_replay(items: &[Item], off: Affine, ctx: &mut dyn Canvas, pending: &mut Pending, applied: &mut Applied) {
+    if pending.take {
+        ctx.take_current_state();
+        // A take resets the render state only: the aliasing threshold survives it.
+        let aliasing = applied.aliasing;
+        *applied = Applied { aliasing, ..Applied::default() };
+        pending.take = false;
+    }
+    if applied.dirty & D_TRANSFORM != 0 || applied.transform != pending.transform {
+        ctx.set_transform(off * resolve_transform(items, pending.transform));
+        applied.transform = pending.transform;
+        applied.dirty &= !D_TRANSFORM;
+    }
+    if applied.dirty & D_FILL != 0 || applied.fill != pending.fill {
+        ctx.set_fill_rule(match pending.fill {
+            Some(i) => match items[i as usize].op {
+                Op::FillRule(f) => f,
+                _ => Fill::NonZero,
+            },
+            None => Fill::NonZero,
+        });
+        applied.fill = pending.fill;
+        applied.dirty &= !D_FILL;
+    }
+    if applied.dirty & D_PAINT != 0 || applied.paint != pending.paint {
+        ctx.set_paint_dyn(match pending.paint {
+            Some(i) => match &items[i as usize].op {
+                Op::Solid(c) => PaintType::Solid(*c),
+                Op::Paint(p) => (**p).clone(),
+                _ => PaintType::Solid(BLACK),
+            },
+            None => PaintType::Solid(BLACK),
+        });
+        applied.paint = pending.paint;
+        applied.dirty &= !D_PAINT;
+    }
+    if applied.dirty & D_PAINT_TRANSFORM != 0 || applied.paint_transform != pending.paint_transform {
+        match pending.paint_transform {
+            Some(i) => match &items[i as usize].op {
+                Op::PaintTransform(t) => ctx.set_paint_transform(*t),
+                Op::GradientTransform(g) => ctx.set_gradient_transform(g.0, g.1),
+                _ => {}
+            },
+            None => ctx.set_paint_transform(Affine::IDENTITY),
+        }
+        applied.paint_transform = pending.paint_transform;
+        applied.dirty &= !D_PAINT_TRANSFORM;
+    }
+    if applied.stroke != pending.stroke {
+        ctx.set_stroke(match pending.stroke {
+            Some(PendingStroke::Fixed(i)) => match &items[i as usize].op {
+                Op::Stroke(s) => (**s).clone(),
+                _ => default_stroke(),
+            },
+            Some(PendingStroke::Spec(i, at)) => match &items[i as usize].op {
+                Op::StrokeSpec(s) => s.stroke(&(off * resolve_transform(items, at))),
+                _ => default_stroke(),
+            },
+            None => default_stroke(),
+        });
+        applied.stroke = pending.stroke;
+    }
+    if applied.blend != pending.blend {
+        ctx.set_blend_mode(match pending.blend {
+            Some(i) => match items[i as usize].op {
+                Op::Blend(b) => b,
+                _ => BlendMode::default(),
+            },
+            None => BlendMode::default(),
+        });
+        applied.blend = pending.blend;
+    }
+    if applied.dirty & D_TINT != 0 || applied.tint != pending.tint {
+        ctx.set_tint(match pending.tint {
+            Some(i) => match items[i as usize].op {
+                Op::Tint(t) => t,
+                _ => None,
+            },
+            None => None,
+        });
+        applied.tint = pending.tint;
+        applied.dirty &= !D_TINT;
+    }
+    if applied.aliasing != pending.aliasing {
+        ctx.set_aliasing_threshold(match pending.aliasing {
+            Some(i) => match items[i as usize].op {
+                Op::Aliasing(a) => a,
+                _ => None,
+            },
+            None => None,
+        });
+        applied.aliasing = pending.aliasing;
+    }
+    if pending.mask_reset {
+        ctx.reset_mask();
+        pending.mask_reset = false;
+    }
+    if pending.filter_reset {
+        ctx.reset_filter_effect();
+        pending.filter_reset = false;
+    }
+}
+
+/// `flush_replay` for a `visit` sink, in the list's own pixels.
+fn flush_visit(items: &[Item], sink: &mut dyn crate::display::Sink, pending: &mut Pending, applied: &mut Applied) {
+    if pending.take {
+        sink.reset_state();
+        *applied = Applied::default();
+        pending.take = false;
+    }
+    if applied.dirty & D_TRANSFORM != 0 || applied.transform != pending.transform {
+        sink.set_transform(resolve_transform(items, pending.transform));
+        applied.transform = pending.transform;
+        applied.dirty &= !D_TRANSFORM;
+    }
+    if applied.dirty & D_FILL != 0 || applied.fill != pending.fill {
+        sink.set_fill_rule(match pending.fill {
+            Some(i) => match items[i as usize].op {
+                Op::FillRule(f) => f,
+                _ => Fill::NonZero,
+            },
+            None => Fill::NonZero,
+        });
+        applied.fill = pending.fill;
+        applied.dirty &= !D_FILL;
+    }
+    if applied.dirty & D_PAINT != 0 || applied.paint != pending.paint {
+        match pending.paint {
+            Some(i) => match &items[i as usize].op {
+                Op::Solid(c) => sink.set_paint(&PaintType::Solid(*c)),
+                Op::Paint(p) => sink.set_paint(p),
+                _ => sink.set_paint(&PaintType::Solid(BLACK)),
+            },
+            None => sink.set_paint(&PaintType::Solid(BLACK)),
+        }
+        applied.paint = pending.paint;
+        applied.dirty &= !D_PAINT;
+    }
+    if applied.dirty & D_PAINT_TRANSFORM != 0 || applied.paint_transform != pending.paint_transform {
+        match pending.paint_transform {
+            Some(i) => match &items[i as usize].op {
+                Op::PaintTransform(t) => sink.set_paint_transform(*t),
+                // Unlike vello_cpu (which adds PIXEL_CENTER_OFFSET = 0.5), vello's GPU
+                // fine.wgsl evaluates gradients at integer pixel corners, so keep (-0.5, -0.5).
+                Op::GradientTransform(g) => sink.set_paint_transform(g.0 * Affine::translate((-0.5, -0.5)) * g.1),
+                _ => {}
+            },
+            None => sink.set_paint_transform(Affine::IDENTITY),
+        }
+        applied.paint_transform = pending.paint_transform;
+        applied.dirty &= !D_PAINT_TRANSFORM;
+    }
+    if applied.stroke != pending.stroke {
+        match pending.stroke {
+            Some(PendingStroke::Fixed(i)) => {
+                if let Op::Stroke(s) = &items[i as usize].op {
+                    sink.set_stroke(s);
+                }
+            }
+            Some(PendingStroke::Spec(i, at)) => {
+                if let Op::StrokeSpec(s) = &items[i as usize].op {
+                    let stroke = s.stroke(&resolve_transform(items, at));
+                    sink.set_stroke(&stroke);
+                }
+            }
+            None => sink.set_stroke(&Stroke::default()),
+        }
+        applied.stroke = pending.stroke;
+    }
+    if applied.blend != pending.blend {
+        sink.set_blend_mode(match pending.blend {
+            Some(i) => match items[i as usize].op {
+                Op::Blend(b) => b,
+                _ => BlendMode::default(),
+            },
+            None => BlendMode::default(),
+        });
+        applied.blend = pending.blend;
+    }
+    if applied.dirty & D_TINT != 0 || applied.tint != pending.tint {
+        sink.set_tint(match pending.tint {
+            Some(i) => match items[i as usize].op {
+                Op::Tint(t) => t,
+                _ => None,
+            },
+            None => None,
+        });
+        applied.tint = pending.tint;
+        applied.dirty &= !D_TINT;
+    }
+    if applied.aliasing != pending.aliasing {
+        sink.set_aliasing_threshold(match pending.aliasing {
+            Some(i) => match items[i as usize].op {
+                Op::Aliasing(a) => a,
+                _ => None,
+            },
+            None => None,
+        });
+        applied.aliasing = pending.aliasing;
     }
 }
 
@@ -125,8 +581,6 @@ struct Item {
     op: Op,
     /// Device-space bounds of what the operation can touch (for a push: of its whole group).
     bbox: Rect,
-    /// For a push, the index of its matching pop.
-    end: u32,
 }
 
 const EVERYTHING: Rect = Rect::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY);
@@ -135,6 +589,8 @@ const NOTHING: Rect = Rect::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY,
 /// A recorded page. `Send + Sync`: workers replay one list concurrently.
 pub(crate) struct DisplayList {
     items: Vec<Item>,
+    /// Coarse spatial index over `items`, built once in `Recorder::finish`.
+    chunks: Vec<Chunk>,
     paths: Vec<BezPath>,
     pub(crate) width: u16,
     pub(crate) height: u16,
@@ -170,51 +626,129 @@ impl DisplayList {
     pub(crate) fn replay_scaled(&self, ctx: &mut dyn Canvas, doc: u64, target: Rect, ratio: f64) {
         let off = Affine::translate((-target.x0, -target.y0)) * Affine::scale(ratio);
         let tile = Rect::new(target.x0 / ratio, target.y0 / ratio, target.x1 / ratio, target.y1 / ratio);
-        let mut skip_until = 0usize;
-        for (i, it) in self.items.iter().enumerate() {
-            if i < skip_until && !it.op.is_state() {
+        // Depth of the skipped suffix of the open groups: groups above the executed ones
+        // (a skipped push skips everything inside it). State ops latch into `pending`
+        // everywhere, skipped or not; `flush_replay` applies them only before a draw or push
+        // that hits the tile.
+        let mut pending = Pending::default();
+        let mut applied = Applied::default();
+        let mut skip_depth: i32 = 0;
+        let mut i = 0usize;
+        while i < self.items.len() {
+            let cidx = i / CHUNK;
+            let chunk = &self.chunks[cidx];
+            let end = ((cidx + 1) * CHUNK).min(self.items.len());
+            if !chunk.union.overlaps(tile) && chunk.min_rel >= -skip_depth {
+                apply_chunk(&mut pending, chunk, false);
+                skip_depth += chunk.net;
+                i = end;
                 continue;
             }
-            let hit = it.bbox.overlaps(tile);
-            match &it.op {
-                Op::Transform(t) => ctx.set_transform(off * *t),
-                Op::FillRule(f) => ctx.set_fill_rule(*f),
-                Op::Solid(c) => ctx.set_paint_dyn(PaintType::Solid(*c)),
-                Op::Paint(p) => ctx.set_paint_dyn((**p).clone()),
-                Op::PaintTransform(t) => ctx.set_paint_transform(*t),
-                Op::GradientTransform(g) => ctx.set_gradient_transform(g.0, g.1),
-                Op::Stroke(s) => ctx.set_stroke((**s).clone()),
-                Op::StrokeSpec(s) => {
-                    let t = *ctx.transform();
-                    ctx.set_stroke(s.stroke(&t));
+            while i < end {
+                let it = &self.items[i];
+                match &it.op {
+                    Op::Transform(_)
+                    | Op::FillRule(_)
+                    | Op::Solid(_)
+                    | Op::Paint(_)
+                    | Op::PaintTransform(_)
+                    | Op::GradientTransform(_)
+                    | Op::Stroke(_)
+                    | Op::StrokeSpec(_)
+                    | Op::Blend(_)
+                    | Op::Tint(_)
+                    | Op::Aliasing(_)
+                    | Op::ResetMask
+                    | Op::ResetFilter
+                    | Op::TakeState => latch(&mut pending, i as u32, &it.op, false),
+                    Op::Fill(p) => {
+                        if skip_depth == 0 && it.bbox.overlaps(tile) {
+                            flush_replay(&self.items, off, ctx, &mut pending, &mut applied);
+                            ctx.fill_path(&self.paths[*p as usize]);
+                        }
+                    }
+                    Op::FillSegment(p, _) if ratio == 1.0 => {
+                        if skip_depth == 0 && it.bbox.overlaps(tile) {
+                            flush_replay(&self.items, off, ctx, &mut pending, &mut applied);
+                            ctx.fill_path(&self.paths[*p as usize]);
+                        }
+                    }
+                    // The outline again for the stroke at this scale (or the stroke, if it can't be one).
+                    Op::FillSegment(_, ends) => {
+                        if skip_depth == 0 && it.bbox.overlaps(tile) {
+                            flush_replay(&self.items, off, ctx, &mut pending, &mut applied);
+                            match super::path::segment_outline(*ends, ctx.stroke()) {
+                                Some(outline) => ctx.fill_path(&outline),
+                                None => ctx.stroke_path(&BezPath::from_vec(vec![PathEl::MoveTo(ends[0]), PathEl::LineTo(ends[1])])),
+                            }
+                        }
+                    }
+                    Op::StrokePath(p) => {
+                        if skip_depth == 0 && it.bbox.overlaps(tile) {
+                            flush_replay(&self.items, off, ctx, &mut pending, &mut applied);
+                            ctx.stroke_path(&self.paths[*p as usize]);
+                        }
+                    }
+                    Op::FillRect(r) => {
+                        if skip_depth == 0 && it.bbox.overlaps(tile) {
+                            flush_replay(&self.items, off, ctx, &mut pending, &mut applied);
+                            ctx.fill_rect(r);
+                        }
+                    }
+                    Op::Glyph(g) => {
+                        if skip_depth == 0 && it.bbox.overlaps(tile) {
+                            flush_replay(&self.items, off, ctx, &mut pending, &mut applied);
+                            g.replay(ctx, doc, off, target, ratio);
+                            // Replaying overwrites the context's transform, paint, fill rule
+                            // and (for a placed bitmap) paint transform and tint; mirror the
+                            // placed bitmap's end state in the pending stream state, and mark
+                            // the rest unknown so the next flush reapplies the stream's.
+                            applied.dirty |= D_TRANSFORM | D_FILL | D_PAINT;
+                            if ratio != 1.0 || matches!(g.at, GlyphAt::Bitmap(..)) {
+                                pending.paint_transform = None;
+                                applied.paint_transform = None;
+                                applied.dirty &= !D_PAINT_TRANSFORM;
+                                if g.color != BLACK {
+                                    pending.tint = None;
+                                    applied.tint = None;
+                                    applied.dirty &= !D_TINT;
+                                }
+                            }
+                        }
+                    }
+                    Op::PushClipPath(_) | Op::PushClipRect(_) | Op::PushLayer { .. } => {
+                        if skip_depth > 0 {
+                            skip_depth += 1;
+                        } else if it.bbox.overlaps(tile) {
+                            flush_replay(&self.items, off, ctx, &mut pending, &mut applied);
+                            match &it.op {
+                                Op::PushClipPath(p) => ctx.push_clip_path(&self.paths[*p as usize]),
+                                Op::PushClipRect(r) => ctx.push_clip_rect(r),
+                                Op::PushLayer { clip, blend, opacity, filter } => {
+                                    ctx.push_layer(clip.map(|c| &self.paths[c as usize]), *blend, *opacity, None, filter.clone())
+                                }
+                                _ => unreachable!(),
+                            }
+                        } else {
+                            skip_depth = 1;
+                        }
+                    }
+                    Op::PopClip => {
+                        if skip_depth > 0 {
+                            skip_depth -= 1;
+                        } else {
+                            ctx.pop_clip();
+                        }
+                    }
+                    Op::PopLayer => {
+                        if skip_depth > 0 {
+                            skip_depth -= 1;
+                        } else {
+                            ctx.pop_layer();
+                        }
+                    }
                 }
-                Op::Blend(b) => ctx.set_blend_mode(*b),
-                Op::Tint(t) => ctx.set_tint(*t),
-                Op::Aliasing(a) => ctx.set_aliasing_threshold(*a),
-                Op::ResetMask => ctx.reset_mask(),
-                Op::ResetFilter => ctx.reset_filter_effect(),
-                Op::TakeState => ctx.take_current_state(),
-                Op::Fill(p) if hit => ctx.fill_path(&self.paths[*p as usize]),
-                Op::FillSegment(p, _) if hit && ratio == 1.0 => ctx.fill_path(&self.paths[*p as usize]),
-                // The outline again for the stroke at this scale (or the stroke, if it can't be one).
-                Op::FillSegment(_, ends) if hit => match super::path::segment_outline(*ends, ctx.stroke()) {
-                    Some(outline) => ctx.fill_path(&outline),
-                    None => ctx.stroke_path(&BezPath::from_vec(vec![PathEl::MoveTo(ends[0]), PathEl::LineTo(ends[1])])),
-                },
-                Op::StrokePath(p) if hit => ctx.stroke_path(&self.paths[*p as usize]),
-                Op::FillRect(r) if hit => ctx.fill_rect(r),
-                Op::Glyph(g) if hit => g.replay(ctx, doc, off, target, ratio),
-                Op::Fill(_) | Op::FillSegment(..) | Op::StrokePath(_) | Op::FillRect(_) | Op::Glyph(_) => {}
-                Op::PushClipPath(_) | Op::PushClipRect(_) | Op::PushLayer { .. } if !hit => {
-                    skip_until = it.end as usize + 1;
-                }
-                Op::PushClipPath(p) => ctx.push_clip_path(&self.paths[*p as usize]),
-                Op::PushClipRect(r) => ctx.push_clip_rect(r),
-                Op::PushLayer { clip, blend, opacity, filter } => {
-                    ctx.push_layer(clip.map(|c| &self.paths[c as usize]), *blend, *opacity, None, filter.clone())
-                }
-                Op::PopClip => ctx.pop_clip(),
-                Op::PopLayer => ctx.pop_layer(),
+                i += 1;
             }
         }
     }
@@ -225,69 +759,131 @@ impl DisplayList {
     /// Mirrors `replay` without the tile offset.
     pub(crate) fn visit(&self, sink: &mut dyn crate::display::Sink, region: Option<Rect>) {
         let region = region.unwrap_or(EVERYTHING);
-        let mut skip_until = 0usize;
-        // For strokes given by their spec.
-        let mut transform = Affine::IDENTITY;
-        for (i, it) in self.items.iter().enumerate() {
-            if i < skip_until && !it.op.is_state() {
+        let mut pending = Pending::default();
+        let mut applied = Applied::default();
+        let mut skip_depth: i32 = 0;
+        let mut i = 0usize;
+        while i < self.items.len() {
+            let cidx = i / CHUNK;
+            let chunk = &self.chunks[cidx];
+            let end = ((cidx + 1) * CHUNK).min(self.items.len());
+            if !chunk.union.overlaps(region) && chunk.min_rel >= -skip_depth {
+                apply_chunk(&mut pending, chunk, true);
+                skip_depth += chunk.net;
+                i = end;
                 continue;
             }
-            let hit = it.bbox.overlaps(region);
-            match &it.op {
-                Op::Transform(t) => {
-                    transform = *t;
-                    sink.set_transform(*t);
-                }
-                Op::FillRule(f) => sink.set_fill_rule(*f),
-                Op::Solid(c) => sink.set_paint(&PaintType::Solid(*c)),
-                Op::Paint(p) => sink.set_paint(p),
-                Op::PaintTransform(t) => sink.set_paint_transform(*t),
-                // Unlike vello_cpu (which adds PIXEL_CENTER_OFFSET = 0.5), vello's GPU
-                // fine.wgsl evaluates gradients at integer pixel corners, so keep (-0.5, -0.5).
-                Op::GradientTransform(g) => sink.set_paint_transform(g.0 * Affine::translate((-0.5, -0.5)) * g.1),
-                Op::Stroke(s) => sink.set_stroke(s),
-                Op::StrokeSpec(s) => sink.set_stroke(&s.stroke(&transform)),
-                Op::Blend(b) => sink.set_blend_mode(*b),
-                Op::Tint(t) => sink.set_tint(*t),
-                Op::Aliasing(a) => sink.set_aliasing_threshold(*a),
-                Op::ResetMask | Op::ResetFilter => {}
-                Op::TakeState => sink.reset_state(),
-                Op::Fill(p) | Op::FillSegment(p, _) if hit => sink.fill_path(&self.paths[*p as usize]),
-                Op::StrokePath(p) if hit => sink.stroke_path(&self.paths[*p as usize]),
-                Op::FillRect(r) if hit => sink.fill_rect(r),
-                // As recorded: a sink draws at the list's scale.
-                Op::Glyph(g) if hit => match &g.at {
-                    GlyphAt::Bitmap(c, x, y) => {
-                        let r = c.rect(*x, *y);
-                        transform = Affine::translate((r.x0, r.y0));
-                        sink.set_transform(transform);
-                        sink.set_paint_transform(Affine::IDENTITY);
-                        sink.set_paint(&PaintType::from(c.image()));
-                        let tint = g.color != vello_cpu::color::palette::css::BLACK;
-                        if tint {
-                            sink.set_tint(Some(Tint { color: g.color, mode: vello_cpu::TintMode::AlphaMask }));
-                        }
-                        sink.fill_rect(&Rect::new(0.0, 0.0, r.width(), r.height()));
-                        if tint {
-                            sink.set_tint(None);
+            while i < end {
+                let it = &self.items[i];
+                match &it.op {
+                    Op::Transform(_)
+                    | Op::FillRule(_)
+                    | Op::Solid(_)
+                    | Op::Paint(_)
+                    | Op::PaintTransform(_)
+                    | Op::GradientTransform(_)
+                    | Op::Stroke(_)
+                    | Op::StrokeSpec(_)
+                    | Op::Blend(_)
+                    | Op::Tint(_)
+                    | Op::Aliasing(_)
+                    | Op::ResetMask
+                    | Op::ResetFilter
+                    | Op::TakeState => latch(&mut pending, i as u32, &it.op, true),
+                    Op::Fill(p) | Op::FillSegment(p, _) => {
+                        if skip_depth == 0 && it.bbox.overlaps(region) {
+                            flush_visit(&self.items, sink, &mut pending, &mut applied);
+                            sink.fill_path(&self.paths[*p as usize]);
                         }
                     }
-                    GlyphAt::Path(p, t) => {
-                        transform = *t;
-                        sink.set_paint(&PaintType::Solid(g.color));
-                        sink.set_transform(*t);
-                        sink.fill_path(p);
+                    Op::StrokePath(p) => {
+                        if skip_depth == 0 && it.bbox.overlaps(region) {
+                            flush_visit(&self.items, sink, &mut pending, &mut applied);
+                            sink.stroke_path(&self.paths[*p as usize]);
+                        }
                     }
-                },
-                Op::Fill(_) | Op::FillSegment(..) | Op::StrokePath(_) | Op::FillRect(_) | Op::Glyph(_) => {}
-                Op::PushClipPath(_) | Op::PushClipRect(_) | Op::PushLayer { .. } if !hit => {
-                    skip_until = it.end as usize + 1;
+                    Op::FillRect(r) => {
+                        if skip_depth == 0 && it.bbox.overlaps(region) {
+                            flush_visit(&self.items, sink, &mut pending, &mut applied);
+                            sink.fill_rect(r);
+                        }
+                    }
+                    // As recorded: a sink draws at the list's scale. The glyph leaves its own
+                    // transform (and, for a bitmap, an identity paint transform and no tint)
+                    // in the sink and in the pending stream state, as it did in the transform
+                    // this visit used to keep for stroke specs.
+                    Op::Glyph(g) => {
+                        if skip_depth == 0 && it.bbox.overlaps(region) {
+                            flush_visit(&self.items, sink, &mut pending, &mut applied);
+                            match &g.at {
+                                GlyphAt::Bitmap(c, x, y) => {
+                                    let r = c.rect(*x, *y);
+                                    let t = Affine::translate((r.x0, r.y0));
+                                    sink.set_transform(t);
+                                    sink.set_paint_transform(Affine::IDENTITY);
+                                    sink.set_paint(&PaintType::from(c.image()));
+                                    let tint = g.color != BLACK;
+                                    if tint {
+                                        sink.set_tint(Some(Tint { color: g.color, mode: vello_cpu::TintMode::AlphaMask }));
+                                    }
+                                    sink.fill_rect(&Rect::new(0.0, 0.0, r.width(), r.height()));
+                                    if tint {
+                                        sink.set_tint(None);
+                                        pending.tint = None;
+                                        applied.tint = None;
+                                        applied.dirty &= !D_TINT;
+                                    }
+                                    pending.transform = TransformRef::Value(t);
+                                    applied.transform = TransformRef::Value(t);
+                                    applied.dirty &= !D_TRANSFORM;
+                                    pending.paint_transform = None;
+                                    applied.paint_transform = None;
+                                    applied.dirty &= !D_PAINT_TRANSFORM;
+                                    applied.dirty |= D_PAINT;
+                                }
+                                GlyphAt::Path(p, t) => {
+                                    sink.set_paint(&PaintType::Solid(g.color));
+                                    sink.set_transform(*t);
+                                    sink.fill_path(p);
+                                    pending.transform = TransformRef::Value(*t);
+                                    applied.transform = TransformRef::Value(*t);
+                                    applied.dirty &= !D_TRANSFORM;
+                                    applied.dirty |= D_PAINT;
+                                }
+                            }
+                        }
+                    }
+                    Op::PushClipPath(_) | Op::PushClipRect(_) | Op::PushLayer { .. } => {
+                        if skip_depth > 0 {
+                            skip_depth += 1;
+                        } else if it.bbox.overlaps(region) {
+                            flush_visit(&self.items, sink, &mut pending, &mut applied);
+                            match &it.op {
+                                Op::PushClipPath(p) => sink.push_clip_path(&self.paths[*p as usize]),
+                                Op::PushClipRect(r) => sink.push_clip_rect(r),
+                                Op::PushLayer { clip, blend, opacity, .. } => sink.push_layer(clip.map(|c| &self.paths[c as usize]), *blend, *opacity),
+                                _ => unreachable!(),
+                            }
+                        } else {
+                            skip_depth = 1;
+                        }
+                    }
+                    Op::PopClip => {
+                        if skip_depth > 0 {
+                            skip_depth -= 1;
+                        } else {
+                            sink.pop_clip();
+                        }
+                    }
+                    Op::PopLayer => {
+                        if skip_depth > 0 {
+                            skip_depth -= 1;
+                        } else {
+                            sink.pop_layer();
+                        }
+                    }
                 }
-                Op::PushClipPath(p) => sink.push_clip_path(&self.paths[*p as usize]),
-                Op::PushClipRect(r) => sink.push_clip_rect(r),
-                Op::PushLayer { clip, blend, opacity, .. } => sink.push_layer(clip.map(|c| &self.paths[c as usize]), *blend, *opacity),
-                Op::PopClip => sink.pop_clip(),
-                Op::PopLayer => sink.pop_layer(),
+                i += 1;
             }
         }
     }
@@ -298,8 +894,10 @@ impl DisplayList {
 pub(crate) struct AbortRecord;
 
 /// Last state ops emitted into `Recorder::items`, so consecutive identical state changes do not
-/// each spend a 96-byte `Item`. Both `replay_scaled` and `visit` execute all state ops even
-/// inside skipped groups; only `take_current_state` and `record_glyph` invalidate them.
+/// each spend a 96-byte `Item`. Both replays latch state ops (inside skipped groups too) into
+/// their pending state and apply only what a drawn op needs, so the dedup above stays valid
+/// exactly as it was when they applied every op; only `take_current_state` and `record_glyph`
+/// invalidate them.
 #[derive(Default)]
 struct EmittedState {
     transform: Option<[u64; 6]>,
@@ -376,8 +974,12 @@ impl Recorder {
         }
         self.items.shrink_to_fit();
         self.paths.shrink_to_fit();
+        // One chunk per 512 items: a few dozen bytes against the items' 96 each, built in the
+        // same single pass as the shrink above.
+        let chunks = build_chunks(&self.items);
         Some(DisplayList {
             items: self.items,
+            chunks,
             paths: self.paths,
             width: self.width,
             height: self.height,
@@ -421,8 +1023,7 @@ impl Recorder {
         if !self.live() {
             return;
         }
-        let i = self.items.len() as u32;
-        self.items.push(Item { op, bbox, end: i });
+        self.items.push(Item { op, bbox });
     }
 
     fn add_path(&mut self, p: &BezPath) -> u32 {
@@ -479,14 +1080,12 @@ impl Recorder {
             self.unsupported("unbalanced group");
             return;
         };
-        let end = self.items.len() as u32;
         self.push_item(op, EVERYTHING);
         if !self.live() {
             return;
         }
         // A group shows at most what it drew, inside its clip.
         let item = &mut self.items[i];
-        item.end = end;
         let shown = item.bbox.intersect(drawn);
         item.bbox = shown;
         if shown.x0 <= shown.x1
