@@ -224,6 +224,8 @@ pub struct State {
     painter_error: Option<String>,
     /// Where `Tool::SampleStyle` applies the sampled style.
     sample_target: SampleTarget,
+    /// A style sample into an open text box is still in its pointer press.
+    sample_pressed: bool,
     /// Text span under the pointer while Format painter or `Tool::SampleStyle` is active.
     sample_hover: Option<(u64, usize, StyledSpan)>,
     /// Cached page style spans per `(doc_id, page)` so pointer hover stays instantaneous.
@@ -269,6 +271,7 @@ impl Default for State {
             painter: None,
             painter_error: None,
             sample_target: SampleTarget::NewTextBox,
+            sample_pressed: false,
             sample_hover: None,
             style_cache: RefCell::new(HashMap::new()),
             size_open: false,
@@ -443,6 +446,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
     s.edit.mk.painter = None;
     s.edit.mk.painter_error = None;
     s.edit.mk.sample_target = SampleTarget::NewTextBox;
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
     if t.draws() {
@@ -465,6 +469,7 @@ pub fn sampling(s: &App) -> bool {
 /// Cancel style sampling without discarding an open or picked text box that invoked it.
 pub fn cancel_sample(s: &mut App) {
     let target = std::mem::take(&mut s.edit.mk.sample_target);
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
     s.edit.mk.tool = Tool::Select;
     match target {
@@ -478,6 +483,7 @@ pub fn cancel_sample(s: &mut App) {
 /// box kept alive by the style eyedropper (`choosing`) skipped its blur commit, so end sampling
 /// and commit it while its own tab is still active.
 pub fn leave_tab(s: &mut App) {
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
     s.edit.mk.painter_error = None;
     if s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)) {
@@ -524,6 +530,7 @@ fn start_sample_style(s: &mut App, target: SampleTarget) {
     (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
     s.edit.mk.painter = None;
     s.edit.mk.painter_error = None;
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
     match target {
@@ -1261,6 +1268,9 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
 /// The viewer's drag: drawing, placing notes and text boxes, picking and moving annotations.
 /// False leaves it to the text selection (the text marks, and a press off anything movable).
 pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
+    if d.phase == Phase::Down {
+        s.edit.mk.sample_pressed = false;
+    }
     // A signature or stamp goes down on press. Its drag must not select text or follow a link.
     if std::mem::take(&mut s.edit.placement.pressed) && d.phase != Phase::Down {
         s.edit.placement.pressed = d.phase == Phase::Move;
@@ -1297,7 +1307,11 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
     }
     // The rest of the press that placed a note or text box (`State::placing`).
     if std::mem::take(&mut s.edit.mk.placing) && d.phase != Phase::Down {
-        s.edit.mk.placing = d.phase == Phase::Move;
+        let moving = d.phase == Phase::Move;
+        s.edit.mk.placing = moving;
+        if !moving {
+            s.edit.mk.sample_pressed = false;
+        }
         return true;
     }
     let page = match (d.phase, &s.edit.mk.drawing, s.edit.mk.picked) {
@@ -1810,6 +1824,7 @@ fn apply_sampled_style(s: &mut App, style: TextStyle) {
     s.edit.mk.sample_hover = None;
     match target {
         SampleTarget::OpenTextBox(tab_id) if super::text_box::typing(s) && s.tab().is_some_and(|t| t.id == tab_id) => {
+            s.edit.mk.sample_pressed = true;
             s.edit.mk.tool = Tool::Select;
             let _ = super::text_box::restyle(s, Some(style.size), style.color, Some(font));
         }
@@ -2266,6 +2281,15 @@ pub fn choosing(s: &App) -> bool {
         || (super::text_box::typing(s)
             && (s.own_menu.is_some()
                 || (s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)))))
+}
+
+/// Whether the style eyedropper is sampling into an open text box on `tab_id`: pressing on that
+/// tab's pages must preserve the text field's focus so the queued blur does not commit the box
+/// right after `apply_sampled_style` exits `Tool::SampleStyle`.
+pub fn sampling_open_text_box(s: &App, tab_id: u64) -> bool {
+    super::text_box::typing(s)
+        && ((s.edit.mk.tool == Tool::SampleStyle && s.edit.mk.sample_target == SampleTarget::OpenTextBox(tab_id))
+            || (s.edit.mk.sample_pressed && super::text_box::open_tab(s) == Some(tab_id)))
 }
 
 /// Rewrap after a width, size or family change. A box drawn to fit keeps its height; a single-click

@@ -662,6 +662,11 @@ pub fn typing(s: &App) -> bool {
     s.edit.tb.open.is_some()
 }
 
+/// The tab of the open text box, if any.
+pub(super) fn open_tab(s: &App) -> Option<u64> {
+    s.edit.tb.open.as_ref().map(|o| o.tab)
+}
+
 // ---- Drawing ----
 
 /// The box being typed in on page `i` at zoom `z` (its caret and selection drawn from where the
@@ -753,9 +758,10 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
         .on_input_key(|s: &mut App, ev: &rune::KeyEvent, _tx: &mut Tx| up_down(s, ev))
         .on_submit(|s: &mut App, _tx: &mut Tx| s.edit.tb.text.insert("\n"))
         // Esc keeps it, focus going with it (`keymap.rs`'s TextEdit layer); so does a click
-        // elsewhere. Not the strip's colours or sizes: the keys come back after (`restyle`).
+        // elsewhere. Not the strip's colours or sizes, nor a style sample returning focus: the
+        // keys come back after (`restyle`).
         .on_focus_change(|s: &mut App, on, _tx: &mut Tx| {
-            if !on && !super::markup::choosing(s) {
+            if !on && !s.edit.tb.focus && !super::markup::choosing(s) {
                 commit(s);
             }
         });
@@ -1283,5 +1289,114 @@ mod tests {
         // 10. Registered in commands/Customize toolbar (not in default toolbar).
         assert!(crate::commands::tool("format-painter").is_some());
         assert!(!crate::tools::DEFAULT.contains(&"format-painter"));
+    }
+
+    /// Clicking the page canvas through Rune's real pointer/touch pipelines while sampling into
+    /// an open text box must restyle the box in place without blurring and committing it.
+    #[test]
+    fn sampling_from_page_keeps_open_text_box_focused_through_pointer_press() {
+        use reader_ops::edit::{FontSpec, Op, StandardFont, TextBox as PageTextBox, text};
+
+        fn step(rt: &mut rune::Runtime<App>) {
+            rt.frame(0.0);
+            rt.update(|s, tx| { let _ = crate::app::poll(s, 0.0, tx); });
+            rt.frame(0.0);
+        }
+
+        let mut s = blank();
+        let heading = PageTextBox {
+            text: "Section Heading".into(),
+            rect: [40.0, 40.0, 0.0, 0.0],
+            font: FontSpec::Standard(StandardFont::TimesBold),
+            size: 18.0,
+            color: [0.1, 0.2, 0.7],
+            ..PageTextBox::default()
+        };
+        crate::edit::apply(&mut s, Op::AddText { page: 0, item: heading });
+
+        let mut rt = rune::Runtime::new(s, crate::view, (900.0, 700.0), rune::Env::new(false, 1.0));
+        step(&mut rt);
+
+        // Dragged text box (`fit: true`), typed in, selected, and focused through Rune.
+        rt.update(|s, _| {
+            place(s, 0, [40.0, 180.0], Some(([40.0, 180.0, 240.0, 210.0], true)));
+            s.edit.tb.text.insert("Live");
+            s.edit.tb.text.set_selection(0, 4);
+        });
+        step(&mut rt);
+        assert!(typing(&rt.state) && rt.state.edit.tb.text.focused);
+        assert!(!rt.state.edit.tb.focus, "queued focus request must be consumed by app::poll");
+
+        // Open Add text options and arm Sample from page targeting the open box.
+        rt.update(|s, tx| {
+            markup::open_text_box_options(s);
+            assert!(crate::own_menu::Open::select(s, "sample-style", tx));
+        });
+        step(&mut rt);
+        assert!(typing(&rt.state) && markup::sampling(&rt.state));
+        assert!(!rt.state.edit.tb.focus);
+
+        // Clicking blank page space while sampling keeps both sampling and the focused box alive.
+        let (hx, hy) = {
+            let tab = rt.state.tab().unwrap();
+            let doc = &tab.edit.editor.as_ref().unwrap().doc;
+            let r = text::runs(doc, 0).unwrap().into_iter().find(|r| r.text.contains("Section Heading")).unwrap().rect;
+            let pt = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+            let l = &tab.view.layout;
+            (
+                rt.state.canvas_at[0] + l.lefts[0] + pt[0] as f32 * l.zoom - tab.view.scroll[0],
+                rt.state.canvas_at[1] + l.tops[0] + pt[1] as f32 * l.zoom - tab.view.scroll[1],
+            )
+        };
+        rt.pointer_down(hx, hy + 260.0);
+        step(&mut rt);
+        rt.pointer_up(hx, hy + 260.0);
+        step(&mut rt);
+        assert!(typing(&rt.state) && rt.state.edit.tb.text.focused && markup::sampling(&rt.state));
+        assert!(!rt.state.edit.tb.focus);
+
+        // Click the heading through Rune's pointer_down/pointer_up pipeline across frames.
+        rt.pointer_down(hx, hy);
+        step(&mut rt);
+        rt.pointer_up(hx, hy);
+        step(&mut rt);
+
+        assert!(typing(&rt.state), "sampling into an open text box must not commit/close it");
+        assert!(rt.state.edit.tb.text.focused, "open text box must stay focused after sampling");
+        assert!(!rt.state.edit.tb.focus, "sampling must not leave a queued focus request masking blurs");
+        assert_eq!((rt.state.edit.tb.text.anchor, rt.state.edit.tb.text.focus), (0, 4));
+        assert_eq!(rt.state.edit.mk.tool, markup::Tool::Select);
+        let (size, color, font) = style(&rt.state).unwrap();
+        assert_eq!(font, Some(FontSpec::Standard(StandardFont::TimesBold)));
+        assert!((size - 18.0).abs() < 0.1);
+        assert!((color[2] - 0.7).abs() < 0.02);
+
+        // Re-arm sampling into the same open box and tap the heading with a cross-frame touch.
+        rt.update(|s, tx| {
+            markup::open_text_box_options(s);
+            assert!(crate::own_menu::Open::select(s, "sample-style", tx));
+        });
+        step(&mut rt);
+        assert!(typing(&rt.state) && markup::sampling(&rt.state));
+
+        rt.touch(1, rune::TouchPhase::Started, hx, hy, 0.0);
+        step(&mut rt);
+        rt.touch(1, rune::TouchPhase::Ended, hx, hy, 0.05);
+        step(&mut rt);
+
+        assert!(typing(&rt.state), "touch tap sampling must keep the open text box open");
+        assert!(rt.state.edit.tb.text.focused, "open text box must stay focused through finger lift");
+        assert!(!rt.state.edit.tb.focus, "touch tap must not leave a queued focus request");
+        assert_eq!(rt.state.edit.mk.tool, markup::Tool::Select);
+        let (size, color, font) = style(&rt.state).unwrap();
+        assert_eq!(font, Some(FontSpec::Standard(StandardFont::TimesBold)));
+        assert!((size - 18.0).abs() < 0.1);
+        assert!((color[2] - 0.7).abs() < 0.02);
+
+        // A normal blur after sampling ends still commits the box via on_focus_change.
+        rt.update(|_, tx| tx.blur());
+        step(&mut rt);
+        assert!(!typing(&rt.state));
+        assert_eq!(saved(&rt.state), ("Live".into(), 18.0, Some(FontSpec::Standard(StandardFont::TimesBold))));
     }
 }
