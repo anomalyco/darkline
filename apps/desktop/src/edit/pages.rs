@@ -12,13 +12,17 @@ use crate::edit::page_commands::{self, Scope};
 use crate::tiles::Shown;
 use reader_core::{Document, PageTheme, Size, TileJob, TileKey};
 use rune::{Color, Drag, El, GrowthSpec, Phase, Pixels, PointerPress, ScrollSpec, Tx, col, el, text};
-use rune_kit::{Kit, Menu, Placement, ScrollBar};
+use rune_kit::{Kit, Menu, Placement, ScrollBar, ScrollBarStyle};
 
 /// A thumbnail row's height, and the box a thumbnail fits in: room for a gap's edge (`EDGE`)
 /// above and below the tallest page and its number.
 pub const ROW_H: f32 = 212.0;
 /// How far into a row from its top or bottom the gap before or after its page reaches.
 const EDGE: f32 = 10.0;
+/// Clearance kept between a gap's hover strip (and `+` button) and the sidebar scroll bar's
+/// end-edge track strip (`ScrollBarStyle::strip`, 14 pt: 10 pt hovered thumb plus 2 pt per side),
+/// leaving 2 pt to the press strip, 4 pt to the widened thumb, and 8 pt to the resting thumb.
+const GAP_END_PAD: f32 = 2.0;
 
 /// Where files dragged over page `i`'s row at height `y` (row points) go: images between pages
 /// (before page `i` above its middle, after it below), PDFs after the page, as they always have.
@@ -424,10 +428,14 @@ fn gap_edge(s: &App, k: &Kit, row: usize, top: bool) -> El {
     let busy = s.edit.drag.is_some() || s.edit.drop_at.is_some();
     let menu_here = s.edit.gap_menu.is_some_and(|m| m.gap == gap && m.at.is_none());
     let plus = !busy && top == (gap == 0) && (menu_here || s.edit.gap.is_some_and(|(g, _)| g == gap));
+    // Inset past the kit scroll bar's track strip (matching `.scroll_bar(k)` in `panel`) so the
+    // hover strip and its `+` button never overlap the track or thumb; Rune mirrors `pin`'s
+    // start/end insets under RTL to match the scroll bar's end edge.
+    let end_inset = ScrollBarStyle::from_kit(k).strip() + GAP_END_PAD;
     let mut e = rune::row()
         .key(if top { "gap-before" } else { "gap-after" })
         .h(EDGE)
-        .pin(Some(0.0), top.then_some(0.0), Some(4.0), (!top).then_some(0.0))
+        .pin(Some(0.0), top.then_some(0.0), Some(end_inset), (!top).then_some(0.0))
         .on_hover_change(move |s: &mut App, inside: bool, _tx: &mut Tx| hover_gap(s, row, gap, inside))
         .on_secondary_press(move |s: &mut App, p: PointerPress, _tx: &mut Tx| {
             s.edit.page_menu = None;
@@ -683,5 +691,150 @@ mod tests {
             assert!(plus1_rect[1] >= thumbs_top - 0.5 && plus1_rect[1] + plus1_rect[3] <= thumbs_bottom + 0.5);
             assert!(plus1_rect[3] >= 19.5);
         }
+    }
+
+    /// #818: the sidebar hover Insert Page (`+`) button and its hover strip stay strictly disjoint
+    /// from the sidebar scroll bar's track, resting/hovered thumb, and resize grip across default
+    /// and resized widths, LTR and RTL, light and dark, and both always-shown and overlay scroll
+    /// bar modes, and remain clickable all the way to their scroll-bar-facing edge.
+    #[test]
+    fn sidebar_insert_button_clears_scroll_bar() {
+        fn view_dir(s: &App, cx: &mut rune::Cx<App>, dir: rune::Direction) -> El {
+            let dark = cx.system_dark();
+            let k = crate::chrome::kit(dark);
+            let sz = cx.window_size();
+            rune::col()
+                .dir(dir)
+                .w_full()
+                .h_full()
+                .child(crate::chrome::body(s, k, dark, sz, 0.0, el().w_full().h_full()))
+        }
+        fn view_ltr(s: &App, cx: &mut rune::Cx<App>) -> El { view_dir(s, cx, rune::Direction::Ltr) }
+        fn view_rtl(s: &App, cx: &mut rune::Cx<App>) -> El { view_dir(s, cx, rune::Direction::Rtl) }
+
+        use crate::chrome::{SIDEBAR_MAX_W, SIDEBAR_MIN_W, SIDEBAR_W};
+        use rune::{Direction, ScrollBars};
+
+        // Compact orthogonal coverage across direction, appearance, sidebar widths (200..640 pt),
+        // and scroll bar modes without multiplying redundant combinations.
+        let ltr_cases = [(SIDEBAR_MIN_W, ScrollBars::WhenScrolling), (SIDEBAR_W, ScrollBars::Always), (400.0, ScrollBars::WhenScrolling)];
+        let rtl_cases = [(SIDEBAR_W, ScrollBars::Always), (SIDEBAR_MAX_W, ScrollBars::WhenScrolling)];
+        let win = (1100.0, 640.0);
+        let mut failures = Vec::new();
+        for (dir, dark, cases) in [(Direction::Ltr, false, ltr_cases.as_slice()), (Direction::Rtl, true, rtl_cases.as_slice())] {
+            let rtl = dir == Direction::Rtl;
+            let view: fn(&App, &mut rune::Cx<App>) -> El = if rtl { view_rtl } else { view_ltr };
+            let away_x = if rtl { 100.0 } else { 1000.0 };
+            // 12 pages * 212 pt = 2544 pt inside a ~584 pt viewport so the scroll bar is active.
+            let mut rt = rune::Runtime::new(sidebar_app(12), view, win, rune::Env::new(dark, 1.0));
+            rt.frame(0.0);
+            for &(width, mode) in cases {
+                rt.pointer_move(away_x, 320.0);
+                rt.set_system_scroll_bars(mode);
+                rt.update(|s, _| {
+                    s.sidebar_w = width;
+                    s.edit.gap = None;
+                    s.edit.gap_menu = None;
+                });
+                rt.frame(1.0 / 60.0);
+                rt.frame(0.5);
+
+                let (thumbs, _) = rt.presented("thumbs").expect("thumbs viewport");
+                assert!((thumbs[2] - width).abs() <= 0.5, "expected thumbs width {width}, got {thumbs:?}");
+                let (bar, bar_op) = rt.presented("scroll-bar").expect("scroll-bar track");
+                let (slot, _) = rt.presented("scroll-bar/thumb-slot").expect("scroll-bar thumb-slot");
+                let (sb_thumb, _) = rt.presented("scroll-bar/thumb-slot/thumb").expect("scroll-bar thumb");
+                let (grip, _) = rt.presented("sidebar-grip").expect("sidebar-grip");
+                assert!(bar[2] > 0.0 && bar[3] > 0.0, "scroll-bar must be active: {bar:?}");
+                assert!(sb_thumb[2] > 0.0 && sb_thumb[3] > 0.0, "scroll-bar thumb must be active: {sb_thumb:?}");
+                if mode == ScrollBars::Always {
+                    assert!(bar_op > 0.9, "Always scroll-bar must be visible: {bar_op}");
+                }
+                // Confirm the scroll bar sits on the viewport's inline-end edge.
+                if rtl {
+                    assert!((bar[0] - thumbs[0]).abs() <= 0.5, "RTL bar {bar:?} not at left of thumbs {thumbs:?}");
+                } else {
+                    assert!((bar[0] + bar[2] - (thumbs[0] + thumbs[2])).abs() <= 0.5, "LTR bar {bar:?} not at right of thumbs {thumbs:?}");
+                }
+
+                // Hovering the scroll bar track itself reveals and fully widens the thumb, and
+                // must not activate a gap hover strip sitting at the same y coordinate.
+                let (gap0_strip, _) = rt.presented("p0/gap-before").expect("p0/gap-before");
+                rt.pointer_move(bar[0] + bar[2] * 0.5, gap0_strip[1] + gap0_strip[3] * 0.5);
+                rt.frame(1.0 / 60.0);
+                rt.frame(0.5);
+                assert_eq!(rt.state.edit.gap, None, "hovering scroll bar track must not activate gap 0");
+                let (_, bar_hover_op) = rt.presented("scroll-bar").expect("hovered scroll-bar track");
+                assert!(bar_hover_op > 0.9, "hovered scroll-bar must be visible: {bar_hover_op}");
+                let (wide_thumb, _) = rt.presented("scroll-bar/thumb-slot/thumb").expect("hovered scroll-bar thumb");
+                assert!(
+                    wide_thumb[2] > sb_thumb[2] && (wide_thumb[2] - slot[2]).abs() <= 0.1,
+                    "hovered thumb {wide_thumb:?} should widen from {sb_thumb:?} to fill slot {slot:?}"
+                );
+
+                // Check both row 0's top `+` (gap 0) and between-pages `+` (gap 1).
+                for (strip_key, expected_gap) in [("p0/gap-before", 0usize), ("p0/gap-after", 1usize)] {
+                    let ctx = format!("dir={dir:?} dark={dark} w={width} mode={mode:?} {strip_key}");
+                    let (strip, _) = rt.presented(strip_key).expect(strip_key);
+                    let p0_y = rt.presented("p0").expect("p0").0[1];
+                    rt.pointer_move(strip[0] + strip[2] * 0.5, strip[1] + strip[3] * 0.5);
+                    rt.frame(1.0 / 60.0);
+                    assert_eq!(rt.state.edit.gap, Some((expected_gap, 0)), "{ctx}: hover activates gap");
+
+                    let (plus, plus_op) = rt.presented("gap-plus").expect("gap-plus presented");
+                    assert!(plus_op > 0.9, "{ctx}: gap-plus opaque");
+                    assert!(
+                        plus[0] >= thumbs[0] && plus[0] + plus[2] <= thumbs[0] + thumbs[2],
+                        "{ctx}: gap-plus {plus:?} outside thumbs {thumbs:?}"
+                    );
+
+                    // Strictly disjoint horizontal clearance from the scroll bar track, thumb slot,
+                    // resting/widened thumb, and sidebar resize grip.
+                    let clearance = |a: [f32; 4], b: [f32; 4]| -> f32 {
+                        if rtl { a[0] - (b[0] + b[2]) } else { b[0] - (a[0] + a[2]) }
+                    };
+                    let c_strip_bar = clearance(strip, bar);
+                    let c_plus_bar = clearance(plus, bar);
+                    let c_plus_slot = clearance(plus, slot);
+                    let c_plus_thumb = clearance(plus, sb_thumb);
+                    let c_plus_wide = clearance(plus, wide_thumb);
+                    let c_plus_grip = clearance(plus, grip);
+                    if c_strip_bar <= 0.0 || c_plus_bar <= 0.0 || c_plus_slot <= 0.0 || c_plus_thumb <= 0.0 || c_plus_wide <= 0.0 || c_plus_grip <= 0.0 {
+                        failures.push(format!(
+                            "{ctx}: plus={plus:?} strip={strip:?} bar={bar:?} thumb={sb_thumb:?} wide={wide_thumb:?} grip={grip:?} (clear: strip-bar={c_strip_bar:.1}, plus-bar={c_plus_bar:.1}, plus-thumb={c_plus_thumb:.1}, plus-wide={c_plus_wide:.1}, plus-grip={c_plus_grip:.1})"
+                        ));
+                    }
+
+                    // Hover and click near the scroll-bar-facing edge of `+` after the overlay
+                    // hover-reveal dwell delay (0.14 s) to confirm `+` stays clickable and does
+                    // not scroll the list while the scroll bar is revealed.
+                    let edge_x = if rtl { plus[0] + plus[2] * 0.1 } else { plus[0] + plus[2] * 0.9 };
+                    let mid_y = plus[1] + plus[3] * 0.5;
+                    rt.pointer_move(edge_x, mid_y);
+                    rt.frame(1.0 / 60.0);
+                    rt.frame(0.25);
+                    let (_, bar_edge_op) = rt.presented("scroll-bar").expect("scroll-bar while hovering + edge");
+                    assert!(bar_edge_op > 0.9, "{ctx}: scroll-bar should stay revealed near edge: {bar_edge_op}");
+                    if rt.state.edit.gap != Some((expected_gap, 0)) {
+                        failures.push(format!("{ctx}: hovering edge ({edge_x}, {mid_y}) lost gap: {:?}", rt.state.edit.gap));
+                        continue;
+                    }
+                    rt.pointer_down(edge_x, mid_y);
+                    rt.pointer_up(edge_x, mid_y);
+                    rt.frame(1.0 / 60.0);
+                    if rt.state.edit.gap_menu.map(|m| m.gap) != Some(expected_gap) {
+                        failures.push(format!("{ctx}: clicking edge ({edge_x}, {mid_y}) gave menu {:?}", rt.state.edit.gap_menu));
+                    }
+                    let p0_y_after = rt.presented("p0").expect("p0 after click").0[1];
+                    if (p0_y_after - p0_y).abs() > 0.5 {
+                        failures.push(format!("{ctx}: clicking edge scrolled p0 from {p0_y} to {p0_y_after}"));
+                    }
+                    rt.state.edit.gap_menu = None;
+                    rt.invalidate();
+                    rt.frame(1.0 / 60.0);
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{} overlap/hit-test failures:\n{}", failures.len(), failures.join("\n"));
     }
 }
