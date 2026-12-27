@@ -60,6 +60,7 @@ mod standards_a11y;
 mod submit;
 mod tablet_tabs;
 mod text;
+mod ui_geometry;
 mod updates;
 mod vertical_tabs;
 mod whats_new;

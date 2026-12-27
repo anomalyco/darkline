@@ -5,7 +5,8 @@
 //! survive an edit; the recognition pill stays whole above the dock on a 360, 390 or 411 pt phone,
 //! and a size in it never wraps between its number and unit).
 //! Named bugs: `mobile-recents-kept-when-off` loses the switch, `mobile-ocr-dropped-on-edit`
-//! drops recognised words when an edit replaces the document.
+//! drops recognised words when an edit replaces the document, `mobile-geometry-overflow` mounts
+//! unwrapped overflowing text inside a dialog while a sheet is open.
 use reader_core::Point;
 use reader_desktop::rune::{
     Env, Key, KeyEvent, Mods, PaintCommand, Runtime,
@@ -21,6 +22,7 @@ const BUG: &str = "mobile-no-inertia";
 const MARK_BUG: &str = "mobile-highlight-missing";
 const RECENTS_BUG: &str = "mobile-recents-kept-when-off";
 const OCR_BUG: &str = "mobile-ocr-dropped-on-edit";
+const GEOM_BUG: &str = "mobile-geometry-overflow";
 const PHONE: (f32, f32) = (390., 844.);
 /// A Pixel 8a in Chrome, where the download's pill once ended "784 KB / 3.1" with "MB" alone below.
 const PIXEL_8A: (f32, f32) = (411., 914.);
@@ -80,6 +82,9 @@ enum Action {
     /// 0: a text PDF never asks for recognition; 1: a scan's words; 2, 3, 4: the pill at 360, 390 and
     /// 411 pt.
     Scan(u8),
+    /// Universal layout-geometry probe across narrow viewports, 1.5x text scale, sheets, and
+    /// hostile strings (80+ char URL, 40-range list, RTL Arabic, CJK).
+    HostileLayout(u8),
 }
 
 struct Suite;
@@ -142,6 +147,7 @@ impl Test for Suite {
             KeepRecents(true),
         ];
         v.extend((0..5).map(Scan));
+        v.extend((0..16).map(HostileLayout));
         v.extend((0..14).map(Pane));
         for t in [
             ToolAct::Highlight,
@@ -179,7 +185,8 @@ impl Host for Suite {
     type Action = Action;
     type Reply = ();
     type Snap = ();
-    fn open(&self, _: &HostCtx) -> Result<Runner, Failure> {
+    fn open(&self, ctx: &HostCtx) -> Result<Runner, Failure> {
+        let geom_bug = ctx.bug.as_deref() == Some(GEOM_BUG);
         let (tx, requests) = channel();
         let (replies, rx) = channel();
         std::thread::Builder::new()
@@ -189,7 +196,27 @@ impl Host for Suite {
                 // As the browser host: it recognises text in scans.
                 let mut view = MobileView::new();
                 view.recognizes = true;
-                let mut rt = Runtime::new(view, |s, _| s.view(reader_mobile_view::kit(s.dark)), PHONE, Env::new(false, 1.));
+                let view_fn: fn(&MobileView, &mut reader_desktop::rune::Cx<MobileView>) -> reader_desktop::rune::El =
+                    if geom_bug {
+                        |s, _| {
+                            let root = s.view(reader_mobile_view::kit(s.dark));
+                            if s.sheet().is_some() {
+                                root.child(
+                                    reader_desktop::rune::col()
+                                        .key("planted-dialog")
+                                        .role("dialog")
+                                        .absolute(20., 100.)
+                                        .size(160., 60.)
+                                        .child(reader_desktop::rune::text(crate::ui_geometry::HOSTILE_URL)),
+                                )
+                            } else {
+                                root
+                            }
+                        }
+                    } else {
+                        |s, _| s.view(reader_mobile_view::kit(s.dark))
+                    };
+                let mut rt = Runtime::new(view, view_fn, PHONE, Env::new(false, 1.));
                 let mut time = 1.;
                 while let Ok((action, bug)) = requests.recv() {
                     let result = step(&mut rt, action, time, bug);
@@ -1429,8 +1456,50 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                 return Err("Privacy control shown on document bars".into());
             }
         }
+        HostileLayout(kind) => {
+            let str_idx = (kind as usize) % crate::ui_geometry::HOSTILE_STRINGS.len();
+            let cfg_idx = ((kind as usize) / crate::ui_geometry::HOSTILE_STRINGS.len()) % 4;
+            let hostile = crate::ui_geometry::HOSTILE_STRINGS[str_idx];
+            let (size, scale) = [
+                ((360., 640.), 1.0),
+                ((580., 480.), 1.0),
+                ((580., 480.), 1.5),
+                (PHONE, 1.5),
+            ][cfg_idx];
+            cleanup(rt);
+            if rt.state.dirty() {
+                rt.state.saved(rt.state.revision());
+            }
+            rt.set_viewport(size, 1.);
+            rt.set_system_text_scale(scale);
+            let res = (|| -> Result<(), String> {
+                let fname = format!("{hostile}.pdf");
+                rt.state.open_bytes(fname, text_pdf(2))?;
+                paint(rt);
+                crate::ui_geometry::require_clean(rt, &format!("mobile-hostile/s{str_idx}c{cfg_idx}/doc"))?;
+                for sheet in [Sheet::More, Sheet::Settings, Sheet::Privacy, Sheet::Tools, Sheet::Find] {
+                    rt.state.show(Some(sheet));
+                    paint(rt);
+                    if sheet == Sheet::Find {
+                        rt.try_click("mobile-input").map_err(|e| format!("Find mobile-input: {e}"))?;
+                        rt.frame(FRAME);
+                        rt.paste(hostile);
+                        paint(rt);
+                    }
+                    crate::ui_geometry::require_clean(rt, &format!("mobile-hostile/s{str_idx}c{cfg_idx}/{sheet:?}"))?;
+                }
+                Ok(())
+            })();
+            rt.state.show(None);
+            rt.set_system_text_scale(1.0);
+            rt.set_viewport(PHONE, 1.);
+            paint(rt);
+            res?;
+            prepare(rt, 0)?;
+        }
     }
     paint(rt);
+    crate::ui_geometry::require_clean(rt, &format!("mobile-view/{action:?}"))?;
     let s = &rt.state;
     if s.document().is_none_or(|d| s.page() >= d.page_count())
         || !(0.001..=16.01).contains(&s.zoom())

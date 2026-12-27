@@ -29,7 +29,12 @@
 //! Undo or Redo drops what's typed in a field), `desktop-ui-toolbar-uncentered` (the tool
 //! group left off-center between the toolbar's ends), `desktop-ui-wayland-alt-tab-menu`
 //! (Wayland/X11 focus-in modifier sync arms an Alt tap on Alt+Tab return) and
-//! `desktop-ui-start-right-click-menu` (right-clicking a Start tab opens a page menu).
+//! `desktop-ui-start-right-click-menu` (right-clicking a Start tab opens a page menu),
+//! `desktop-ui-geometry-overflow` (unwrapped text overflowing a dialog), `desktop-ui-geometry-overlap`
+//! (overlapping sibling text inside a dialog), `desktop-ui-sidebar-plus-overlap` (sidebar insert-page
+//! `+` overlapping the scroll bar track), `desktop-ui-top-edge-tab-miss` (4 pt dead strip above
+//! horizontal tabs and `+`), `desktop-ui-fit-page-drift` (fixed 40 pt overlap step in Fit Page) and
+//! `desktop-ui-empty-tab-menu` (right-clicking a Start, loading or error tab opens a page menu).
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -309,6 +314,12 @@ pub struct Snap {
     pub auto: Option<autosave::AutoSnap>,
     #[serde(default)]
     pub icons: IconsSnap,
+    /// Universal Rune layout-geometry violations observed after the step.
+    #[serde(default)]
+    pub geometry: Vec<String>,
+    /// Whether `Action::Jump` or `Action::Outline` moved the camera past `Spot::near`.
+    #[serde(default)]
+    pub spot_moved: bool,
 }
 
 /// The toolbar's icons: Large icons on, its setting, the bar's height (none: no toolbar shown),
@@ -584,6 +595,8 @@ fn snap_with(rt: &Runtime<App>, planted_toolbar: bool) -> Snap {
         shortcuts: None,
         auto: None,
         icons: icons_snap(rt, planted_toolbar),
+        geometry: crate::ui_geometry::check_runtime(rt),
+        spot_moved: false,
     }
 }
 
@@ -716,12 +729,16 @@ pub struct Desktop {
 
 impl Desktop {
     fn start(dir: PathBuf) -> Result<Desktop, Failure> {
+        Self::start_with_bug(dir, None)
+    }
+
+    fn start_with_bug(dir: PathBuf, bug: Option<String>) -> Result<Desktop, Failure> {
         let (tx, rx) = channel();
         let (ready, built) = channel();
         let owner_dir = dir.clone();
         let join = std::thread::Builder::new()
             .name("desktop-ui".into())
-            .spawn(move || owner(owner_dir, rx, ready))
+            .spawn(move || owner(owner_dir, bug, rx, ready))
             .map_err(|e| Failure::assert("desktop-ui/thread", e.to_string()))?;
         built.recv().map_err(|_| Failure::assert("desktop-ui/open", "the app's thread stopped while starting"))??;
         Ok(Desktop { tx, join: Some(join), dir })
@@ -778,7 +795,7 @@ fn placeholder_models(dir: &Path) -> PathBuf {
     models
 }
 
-fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
+fn owner(dir: PathBuf, bug: Option<String>, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
     TRIAL.with(|d| *d.borrow_mut() = dir.clone());
     // Rune's folders (config, data, cache, state, logs) under this trial's own root, and pages on
     // the CPU. Both are read by the app while it starts, on this thread.
@@ -800,7 +817,7 @@ fn owner(dir: PathBuf, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
     }
     reader_desktop::keymap::reset_all();
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app = reader_desktop::build_headless_app(WINDOW);
+        let app = invariants::build_app(bug.as_deref());
         let mut rt = app.headless_runtime(WINDOW, Env::new(false, 1.0));
         rt.frame(FRAME);
         rt
@@ -901,6 +918,21 @@ pub enum Action {
     LargeIcons,
     /// The toolbar's Undo (or Redo) button.
     HistoryButton { redo: bool },
+    /// Click a horizontal tab at the very top edge `y = 0.5` (#894).
+    TopEdgeTab { index: u8 },
+    /// Click the horizontal tab strip's `+` button at the very top edge `y = 0.5` (#894).
+    TopEdgeNewTab,
+    /// Hover, drag, and right-click on a Start (0), loading (1), or error (2) tab (#813).
+    EmptyTabPointer { kind: u8 },
+    /// Open Properties (tabs 0..5, or 5 = Pages/HiddenText) across narrow/1.5x/hostile strings
+    /// and verify layout geometry and `props-hidden` visibility (#822, #870).
+    PropertiesProbe { tab: u8, narrow: bool, scaled: bool, hostile: u8 },
+    /// Open a sticky-note popover (with selection) and Notes sidebar with hostile/tall text (#912).
+    NotePopoverProbe { hostile: u8, narrow: bool, scaled: bool },
+    /// Hover the thumbnail sidebar's insert-page `+` and verify clearance from scroll bar (#818).
+    SidebarGapProbe { narrow: bool, always_bar: bool },
+    /// Repeated `Space` / `Shift+Space` in `Fit::Page` (Single Page / TwoUp, uniform / mixed) (#914).
+    FitPageStep { two_up: bool, cover: bool, mixed: bool, scale_frac: bool },
 }
 
 fn settle(rt: &mut Rt) {
@@ -1066,8 +1098,13 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
         }
         Action::Jump { page } => {
             let page = *page as usize;
+            let before = rt.state.tab().and_then(|t| t.spot());
             nav::jump(&mut rt.state, |s| s.go_to_page(page, None));
+            let after = rt.state.tab().and_then(|t| t.spot());
             settle(rt);
+            let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
+            out.spot_moved = matches!((before, after), (Some(b), Some(a)) if !b.near(&a));
+            return Ok(out);
         }
         Action::ClickLink { kind } => {
             rt.state.fit(Fit::Width);
@@ -1109,8 +1146,13 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             settle(rt);
         }
         Action::Outline { row } => {
+            let before = rt.state.tab().and_then(|t| t.spot());
             reader_desktop::outline::activate(&mut rt.state, *row as usize);
+            let after = rt.state.tab().and_then(|t| t.spot());
             settle(rt);
+            let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
+            out.spot_moved = matches!((before, after), (Some(b), Some(a)) if !b.near(&a));
+            return Ok(out);
         }
         Action::Notes => {
             edit::notes::toggle(&mut rt.state);
@@ -1481,6 +1523,51 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             }
             settle(rt);
         }
+        Action::TopEdgeTab { index } => {
+            // Settle tab-strip slide animations (e.g. right after GroupNewTab unfolds) before
+            // reading the presented rect and clicking at the top edge.
+            rt.settle_all();
+            rt.frame(FRAME);
+            let id = rt.state.tabs.get(*index as usize).ok_or("no such tab")?.id;
+            let key = format!("t-{id}");
+            let (r, _) = rt.presented(&key).ok_or_else(|| format!("missing tab {key}"))?;
+            let cx = r[0] + r[2] * 0.5;
+            rt.pointer_move(cx, 0.5);
+            rt.pointer_down(cx, 0.5);
+            rt.pointer_up(cx, 0.5);
+            settle(rt);
+            if r[1] > 0.5 {
+                return Err(format!("horizontal tab {key} hit box starts at y={:.2} (expected <= 0.5)", r[1]));
+            }
+        }
+        Action::TopEdgeNewTab => {
+            rt.settle_all();
+            rt.frame(FRAME);
+            let (r, _) = rt.presented("new-tab").ok_or("missing new-tab button")?;
+            let cx = r[0] + r[2] * 0.5;
+            rt.pointer_move(cx, 0.5);
+            rt.pointer_down(cx, 0.5);
+            rt.pointer_up(cx, 0.5);
+            settle(rt);
+            if r[1] > 0.5 {
+                return Err(format!("horizontal new-tab hit box starts at y={:.2} (expected <= 0.5)", r[1]));
+            }
+        }
+        Action::EmptyTabPointer { kind } => {
+            invariants::empty_tab_pointer(rt, dir, *kind, bug == Some(invariants::BUG_EMPTY_TAB_MENU))?;
+        }
+        Action::PropertiesProbe { tab, narrow, scaled, hostile } => {
+            invariants::properties_probe(rt, dir, *tab, *narrow, *scaled, *hostile)?;
+        }
+        Action::NotePopoverProbe { hostile, narrow, scaled } => {
+            invariants::note_popover_probe(rt, dir, *hostile, *narrow, *scaled)?;
+        }
+        Action::SidebarGapProbe { narrow, always_bar } => {
+            invariants::sidebar_gap_probe(rt, dir, *narrow, *always_bar)?;
+        }
+        Action::FitPageStep { two_up, cover, mixed, scale_frac } => {
+            invariants::fit_page_step(rt, dir, *two_up, *cover, *mixed, *scale_frac, bug == Some(invariants::BUG_FIT_PAGE_DRIFT))?;
+        }
     }
     let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
     if matches!(action, Action::Ui) {
@@ -1733,7 +1820,7 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
                 }
             }
         }
-        Action::NewTab { .. } => new_start_tab(m, None),
+        Action::NewTab { .. } | Action::TopEdgeNewTab => new_start_tab(m, None),
         Action::GroupNewTab => {
             let a = m.active;
             let gid = match m.tabs.get(a).ok_or_else(|| Failure::assert("group", "no tab"))?.group {
@@ -1751,7 +1838,7 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
         Action::LargeIcons => m.large_icons = !m.large_icons,
         // Auto-save is off by default: idle time writes nothing.
         Action::Idle | Action::Shortcuts => {}
-        Action::Activate { index } | Action::ClickTab { index } => m.active = *index as usize,
+        Action::Activate { index } | Action::ClickTab { index } | Action::TopEdgeTab { index } => m.active = *index as usize,
         Action::Close { index } => {
             let i = *index as usize;
             if i >= m.tabs.len() {
@@ -2022,7 +2109,17 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             None => m.lock_expect = Some(false),
         },
         Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
-        Action::Wheel { .. } | Action::Scroll { .. } | Action::Ui | Action::BurgerMenu | Action::AltTab | Action::StartRightClick => {}
+        Action::Wheel { .. }
+        | Action::Scroll { .. }
+        | Action::Ui
+        | Action::BurgerMenu
+        | Action::AltTab
+        | Action::StartRightClick
+        | Action::EmptyTabPointer { .. }
+        | Action::PropertiesProbe { .. }
+        | Action::NotePopoverProbe { .. }
+        | Action::SidebarGapProbe { .. }
+        | Action::FitPageStep { .. } => {}
     }
     // A group none of the tabs is in goes (`App::prune_tab_groups`).
     let used: Vec<u64> = m.tabs.iter().filter_map(|t| t.group).collect();
@@ -2137,6 +2234,9 @@ fn fail(name: &str, msg: impl std::fmt::Display) -> Failure {
 }
 
 fn verify_state(m: &Model, s: &Snap) -> Result<(), Failure> {
+    if !s.geometry.is_empty() {
+        return Err(fail("ui/geometry", format!("{} layout violation(s): {}", s.geometry.len(), s.geometry.join(" | "))));
+    }
     let i = &s.icons;
     if i.large != m.large_icons || i.setting != m.large_icons.then_some(true) {
         return Err(fail("icons/setting", format!("Large icons {} with the setting {:?}, the model has {}", i.large, i.setting, m.large_icons)));
@@ -2473,12 +2573,22 @@ impl Test for DesktopUi {
                 c.push(Choice::exact(StartOpen { fixture: f, card: true }).weight(6));
             }
             c.push(Choice::exact(StartRightClick).weight(5));
+            c.push(Choice::exact(EmptyTabPointer { kind: 0 }).weight(2));
+            c.push(Choice::exact(EmptyTabPointer { kind: 1 }).weight(2));
+            c.push(Choice::exact(EmptyTabPointer { kind: 2 }).weight(2));
+            c.push(Choice::exact(EmptyTabPointer { kind: 3 }).weight(2));
             c.push(Choice::exact(NewTab { key: true }).weight(1));
             c.push(Choice::exact(NewTab { key: false }).weight(1));
+            if !m.vertical && !m.last.popup {
+                c.push(Choice::exact(TopEdgeNewTab).weight(2));
+            }
             if m.tabs.len() > 1 {
                 let other = (m.active + 1) % m.tabs.len();
                 c.push(Choice::exact(Activate { index: other as u8 }).weight(3));
                 c.push(Choice::exact(ClickTab { index: other as u8 }).weight(2));
+                if !m.vertical && !m.last.popup {
+                    c.push(Choice::exact(TopEdgeTab { index: other as u8 }).weight(3));
+                }
             }
             c.push(Choice::exact(Close { index: m.active as u8 }).weight(3));
             c.push(Choice::exact(Vertical).weight(1));
@@ -2557,6 +2667,35 @@ impl Test for DesktopUi {
         c.push(Choice::exact(Vertical).weight(2));
         c.push(Choice::exact(Idle).weight(if m.forms_dirty() { 4 } else { 1 }));
         c.push(Choice::exact(Shortcuts).weight(1));
+        // Hardened UI invariants: top-edge tab clicks, empty-tab pointer, Properties & note
+        // popover geometry (including 580x480, 1.5x text scale, hostile strings), sidebar `+`
+        // scrollbar clearance, and Fit::Page zero-drift Space/Shift+Space.
+        if !m.vertical && !m.last.popup {
+            c.push(Choice::exact(TopEdgeNewTab).weight(3));
+            if m.tabs.len() > 1 {
+                let other = (m.active + 1) % m.tabs.len();
+                c.push(Choice::exact(TopEdgeTab { index: other as u8 }).weight(4));
+            }
+        }
+        for kind in 0..4u8 {
+            c.push(Choice::exact(EmptyTabPointer { kind }).weight(2));
+        }
+        let mix = w.seed.wrapping_add((m.steps as u64).wrapping_mul(31));
+        let ptab = (mix % 6) as u8;
+        c.push(Choice::exact(PropertiesProbe { tab: ptab, narrow: false, scaled: false, hostile: 0 }).weight(2));
+        c.push(Choice::exact(PropertiesProbe { tab: ptab, narrow: true, scaled: false, hostile: ((mix % 4) + 1) as u8 }).weight(2));
+        c.push(Choice::exact(PropertiesProbe { tab: ptab, narrow: false, scaled: true, hostile: (((mix / 3) % 4) + 1) as u8 }).weight(2));
+        c.push(Choice::exact(PropertiesProbe { tab: ptab, narrow: true, scaled: true, hostile: (((mix / 5) % 4) + 1) as u8 }).weight(2));
+        c.push(Choice::exact(PropertiesProbe { tab: 5, narrow: false, scaled: false, hostile: 1 }).weight(2));
+        let h = (mix % 5) as u8;
+        c.push(Choice::exact(NotePopoverProbe { hostile: h, narrow: false, scaled: false }).weight(2));
+        c.push(Choice::exact(NotePopoverProbe { hostile: h, narrow: true, scaled: false }).weight(2));
+        c.push(Choice::exact(NotePopoverProbe { hostile: h, narrow: false, scaled: true }).weight(2));
+        c.push(Choice::exact(NotePopoverProbe { hostile: h, narrow: true, scaled: true }).weight(2));
+        c.push(Choice::exact(SidebarGapProbe { narrow: (mix & 1) == 0, always_bar: (mix & 2) == 0 }).weight(4));
+        c.push(Choice::exact(FitPageStep { two_up: false, cover: false, mixed: false, scale_frac: (mix & 1) != 0 }).weight(3));
+        c.push(Choice::exact(FitPageStep { two_up: true, cover: (mix & 2) != 0, mixed: false, scale_frac: (mix & 4) != 0 }).weight(3));
+        c.push(Choice::exact(FitPageStep { two_up: (mix & 1) != 0, cover: false, mixed: true, scale_frac: (mix & 4) != 0 }).weight(2));
         if active == Some(LAYERS) {
             c.push(Choice::exact(Panel { panel: 2 }).weight(5));
             if m.last.tabs.get(m.active).is_some_and(|t| t.per_row == 1) {
@@ -2654,6 +2793,22 @@ impl Test for DesktopUi {
     fn reply(&self, w: &mut World<'_, Model>, sent: &Sent, reply: Value) -> Result<(), Failure> {
         let a: Action = sent.decode()?;
         let s: Snap = serde_json::from_value(reply).map_err(|e| fail("reply", e))?;
+        // `nav::jump` records a same-page jump when the camera moved past `Spot::near` (for
+        // example jumping back to a page's top after zooming in or scrolling).
+        let same_page_target = match &a {
+            Action::Jump { page } => Some(*page as usize),
+            Action::Outline { row } => OUTLINE_PAGES.get(*row as usize).copied(),
+            _ => None,
+        };
+        let prev_page = w.state.current_page();
+        if let Some(p) = same_page_target
+            && s.spot_moved
+            && p == prev_page
+            && let Some(t) = w.state.tabs.get_mut(w.state.active)
+        {
+            t.back.push(prev_page);
+            t.forward.clear();
+        }
         // A click's pin holds on the page it landed on.
         if let (Action::Outline { .. }, Some((_, _, at))) = (&a, w.state.pin.as_mut()) {
             *at = s.tabs.get(s.active).map(|t| t.current);
@@ -2699,7 +2854,7 @@ impl Host for DesktopHost {
     fn open(&self, ctx: &HostCtx) -> Result<Desktop, Failure> {
         let dir = common::trial_dir(ctx, "desktop-ui")?;
         write_fixtures(&dir)?;
-        Desktop::start(dir)
+        Desktop::start_with_bug(dir, ctx.bug.clone())
     }
 
     fn act(&self, app: &mut Desktop, action: Action, ctx: &HostCtx) -> Result<Snap, Failure> {
@@ -3437,6 +3592,7 @@ impl Test for SplitClip {
 mod autosave;
 mod direct_editing;
 mod image_paste;
+mod invariants;
 mod launch_prefs;
 mod linux_touchpad_scroll;
 mod markup_ux;
