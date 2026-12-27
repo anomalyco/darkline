@@ -71,7 +71,8 @@ fn load_clip_path(ix: u32) -> i32 {
     if ix < config.n_clip {
         return clip_inp[ix].path_ix;
     } else {
-        return -2147483648;
+        // Not -2147483648: FXC compiles that literal to 0x7fffffff, treating padding lanes as pushes.
+        return -2147483647 - 1;
         // literal too large?
         // return 0x80000000;
     }

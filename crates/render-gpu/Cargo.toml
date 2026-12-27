@@ -25,3 +25,5 @@ vello = "0.11"
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false }
 rune-render-core = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["metal-wgsl-compiler"] }
+rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["hlsl"] }
+vello_shaders = { version = "0.11", default-features = false, features = ["wgsl"] }

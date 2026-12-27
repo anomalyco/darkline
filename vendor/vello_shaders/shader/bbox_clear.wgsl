@@ -18,7 +18,8 @@ fn main(
     if ix < config.n_path {
         path_bboxes[ix].x0 = 0x7fffffff;
         path_bboxes[ix].y0 = 0x7fffffff;
-        path_bboxes[ix].x1 = -0x80000000;
-        path_bboxes[ix].y1 = -0x80000000;
+        // Not -0x80000000: FXC compiles a bare -2147483648 literal to 0x7fffffff.
+        path_bboxes[ix].x1 = -0x7fffffff - 1;
+        path_bboxes[ix].y1 = -0x7fffffff - 1;
     }
 }

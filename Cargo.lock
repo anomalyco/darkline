@@ -3509,7 +3509,9 @@ dependencies = [
  "rune-core",
  "rune-gpu",
  "rune-render-core",
+ "rune-wgsl",
  "vello",
+ "vello_shaders",
 ]
 
 [[package]]

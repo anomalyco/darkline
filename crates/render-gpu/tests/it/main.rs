@@ -772,3 +772,110 @@ fn gpu_self_test_passes_across_standard_surface_formats() {
     }
     assert_eq!(mismatches, 0, "draw_isolated must match window target pixels at non-zero layer origin");
 }
+
+/// Every Vello compute shader lowers to DX12 HLSL without a bare `-2147483648` literal, which
+/// Windows FXC silently compiles to `0x7fffffff` (#920).
+#[test]
+fn vello_shaders_emit_fxc_safe_i32_min_in_hlsl() {
+    let vello_shaders::Shaders {
+        backdrop,
+        backdrop_dyn,
+        bbox_clear,
+        binning,
+        clip_leaf,
+        clip_reduce,
+        coarse,
+        draw_leaf,
+        draw_reduce,
+        fine_area,
+        fine_msaa8,
+        fine_msaa16,
+        flatten,
+        path_count,
+        path_count_setup,
+        path_tiling,
+        path_tiling_setup,
+        pathtag_reduce,
+        pathtag_reduce2,
+        pathtag_scan1,
+        pathtag_scan_large,
+        pathtag_scan_small,
+        tile_alloc,
+    } = vello_shaders::SHADERS;
+
+    let all = [
+        backdrop,
+        backdrop_dyn,
+        bbox_clear,
+        binning,
+        clip_leaf,
+        clip_reduce,
+        coarse,
+        draw_leaf,
+        draw_reduce,
+        fine_area,
+        fine_msaa8,
+        fine_msaa16,
+        flatten,
+        path_count,
+        path_count_setup,
+        path_tiling,
+        path_tiling_setup,
+        pathtag_reduce,
+        pathtag_reduce2,
+        pathtag_scan1,
+        pathtag_scan_large,
+        pathtag_scan_small,
+        tile_alloc,
+    ];
+
+    let opts = rune_wgsl::HlslOptions::default();
+    let mut bad = Vec::new();
+    let mut bbox_hlsl = String::new();
+    let mut clip_leaf_hlsl = String::new();
+    for shader in &all {
+        let out = rune_wgsl::compile_to_hlsl(&shader.wgsl.code, &opts)
+            .unwrap_or_else(|e| panic!("{} failed to compile to HLSL: {e}", shader.name));
+        for (line_no, line) in out.source.lines().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            for needle in ["2147483648", "0x80000000"] {
+                let mut rest = lower.as_str();
+                while let Some(idx) = rest.find(needle) {
+                    let after = &rest[idx + needle.len()..];
+                    if !after.starts_with('u') {
+                        bad.push(format!("{}:{}: {}", shader.name, line_no + 1, line.trim()));
+                    }
+                    rest = after;
+                }
+            }
+        }
+        if shader.name == "bbox_clear" {
+            bbox_hlsl = out.source;
+        } else if shader.name == "clip_leaf" {
+            clip_leaf_hlsl = out.source;
+        }
+    }
+
+    assert!(bad.is_empty(), "bare i32::MIN literal in emitted HLSL (FXC reads -2147483648 as 0x7fffffff):\n{}", bad.join("\n"));
+
+    let has_safe_i32_min = |line: &str| {
+        line.contains("(-2147483647 - 1)") || line.contains("((-2147483647) - 1)")
+    };
+    for offset in ["+ 8u", "+ 12u"] {
+        let store = bbox_hlsl
+            .lines()
+            .find(|l| l.contains("path_bboxes.Store(") && l.contains(offset))
+            .unwrap_or_else(|| panic!("missing bbox_clear store at {offset}:\n{bbox_hlsl}"));
+        assert!(has_safe_i32_min(store), "bbox_clear store at {offset} must write i32::MIN safely, got: {store}");
+    }
+    let load_clip_path = clip_leaf_hlsl
+        .split_once("int load_clip_path(")
+        .map(|(_, rest)| rest.split("\n}").next().unwrap_or(rest))
+        .unwrap_or_else(|| panic!("missing load_clip_path in clip_leaf HLSL:\n{clip_leaf_hlsl}"));
+    assert!(
+        load_clip_path.lines().any(|l| {
+            matches!(l.trim(), "return (-2147483647 - 1);" | "return ((-2147483647) - 1);")
+        }),
+        "clip_leaf load_clip_path must return i32::MIN safely:\n{load_clip_path}"
+    );
+}

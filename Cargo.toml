@@ -181,4 +181,6 @@ vello = { path = "vendor/vello" }
 # milliseconds instead of keeping the GPU busy. Spell out workgroupUniformLoad (a barrier on
 # either side of the shared read), which Rune's shader compiler doesn't implement.
 # Match the packed clip stack rounding at the RGBA8 store across adjacent split pages.
+# Write i32::MIN as -0x7fffffff - 1 / -2147483647 - 1 in bbox_clear and clip_leaf so FXC does not
+# compile a bare -2147483648 literal to 0x7fffffff (#920).
 vello_shaders = { path = "vendor/vello_shaders" }
