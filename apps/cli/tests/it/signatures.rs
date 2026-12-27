@@ -290,3 +290,207 @@ fn later_revisions_that_redraw_pages_are_forbidden() {
         assert!(!out.status.success(), "{name}: {report}");
     }
 }
+
+#[derive(Clone)]
+enum Asn1 {
+    Primitive(u8, Vec<u8>),
+    Constructed { tag: u8, indefinite: bool, children: Vec<Asn1> },
+}
+
+impl Asn1 {
+    fn parse_partial(bytes: &[u8]) -> (Asn1, &[u8]) {
+        let tag = bytes[0];
+        let (len, used) = parse_len(&bytes[1..]);
+        let value = &bytes[1 + used..1 + used + len];
+        let rest = &bytes[1 + used + len..];
+        if tag & 0x20 != 0 {
+            let mut children = vec![];
+            let mut cur = value;
+            while !cur.is_empty() {
+                let (child, rem) = Self::parse_partial(cur);
+                children.push(child);
+                cur = rem;
+            }
+            (Asn1::Constructed { tag, indefinite: false, children }, rest)
+        } else {
+            (Asn1::Primitive(tag, value.to_vec()), rest)
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = vec![];
+        self.encode_into(&mut out);
+        out
+    }
+
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        match self {
+            Asn1::Primitive(tag, value) => {
+                out.push(*tag);
+                encode_len(value.len(), out);
+                out.extend_from_slice(value);
+            }
+            Asn1::Constructed { tag, indefinite, children } => {
+                let mut body = vec![];
+                for child in children {
+                    child.encode_into(&mut body);
+                }
+                out.push(*tag);
+                if *indefinite {
+                    out.push(0x80);
+                    out.extend_from_slice(&body);
+                    out.extend_from_slice(&[0, 0]);
+                } else {
+                    encode_len(body.len(), out);
+                    out.extend_from_slice(&body);
+                }
+            }
+        }
+    }
+
+    fn node_mut(&mut self, path: &[usize]) -> &mut Asn1 {
+        let mut node = self;
+        for &index in path {
+            let Asn1::Constructed { children, .. } = node else { panic!("expected constructed node") };
+            node = &mut children[index];
+        }
+        node
+    }
+
+    fn make_indefinite(&mut self, path: &[usize]) {
+        match self.node_mut(path) {
+            Asn1::Constructed { indefinite, .. } => *indefinite = true,
+            _ => panic!("expected constructed node at {path:?}"),
+        }
+    }
+}
+
+fn parse_len(bytes: &[u8]) -> (usize, usize) {
+    let first = bytes[0];
+    if first < 0x80 {
+        (usize::from(first), 1)
+    } else {
+        let count = usize::from(first & 0x7f);
+        let mut len = 0usize;
+        for &byte in &bytes[1..1 + count] {
+            len = (len << 8) | usize::from(byte);
+        }
+        (len, 1 + count)
+    }
+}
+
+fn encode_len(len: usize, out: &mut Vec<u8>) {
+    if len < 0x80 {
+        out.push(len as u8);
+    } else {
+        let bytes = len.to_be_bytes();
+        let start = bytes.iter().position(|&byte| byte != 0).unwrap();
+        out.push(0x80 | (bytes.len() - start) as u8);
+        out.extend_from_slice(&bytes[start..]);
+    }
+}
+
+fn hex_decode(text: &[u8]) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2), "hex string has an odd length");
+    text.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let digit = |byte: u8| match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => panic!("invalid hex digit"),
+            };
+            (digit(pair[0]) << 4) | digit(pair[1])
+        })
+        .collect()
+}
+
+fn hex_encode(bytes: &[u8]) -> Vec<u8> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[usize::from(byte >> 4)]);
+        out.push(DIGITS[usize::from(byte & 0xf)]);
+    }
+    out
+}
+
+fn contents_hex_range(pdf: &[u8]) -> (usize, usize) {
+    let key = b"/Contents";
+    let mut search = 0;
+    while let Some(offset) = pdf[search..].windows(key.len()).position(|window| window == key) {
+        let mut pos = search + offset + key.len();
+        while pos < pdf.len() && pdf[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos < pdf.len() && pdf[pos] == b'<' {
+            let start = pos + 1;
+            let end = start + pdf[start..].iter().position(|&byte| byte == b'>').expect("closing >");
+            if end - start > 1024 && pdf[start..end].iter().all(u8::is_ascii_hexdigit) {
+                return (start, end);
+            }
+            search = end;
+        } else {
+            search = pos;
+        }
+    }
+    panic!("signature /Contents hex string not found");
+}
+
+#[test]
+fn ber_indefinite_cades_envelope_verifies() {
+    let d = tmp("signatures-ber");
+    let input = fixture(&d);
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing");
+    let pem = keys.join("test.pem");
+    let signed = d.join("signed.pdf");
+    ok(&["sign", "--pem", s(&pem), s(&input), "-o", s(&signed)]);
+
+    let bytes = fs::read(&signed).unwrap();
+    let (start, end) = contents_hex_range(&bytes);
+    let slot = (end - start) / 2;
+    let padded = hex_decode(&bytes[start..end]);
+    let (mut tree, padding) = Asn1::parse_partial(&padded);
+    assert!(padding.iter().all(|&byte| byte == 0), "unexpected nonzero data after the CMS signature");
+    for path in [&[][..], &[1], &[1, 0], &[1, 0, 2], &[1, 0, 3], &[1, 0, 4], &[1, 0, 4, 0]] {
+        tree.make_indefinite(path);
+    }
+    let ber = tree.encode();
+    assert!(ber.starts_with(&[0x30, 0x80]), "outer ContentInfo was not encoded with an indefinite length");
+    assert!(ber.len() <= slot, "BER envelope exceeds the reserved /Contents capacity");
+    let mut padded_ber = ber;
+    padded_ber.resize(slot, 0);
+    let hex = hex_encode(&padded_ber);
+    assert_eq!(hex.len(), end - start);
+
+    let mut repacked = bytes.clone();
+    repacked[start..end].copy_from_slice(&hex);
+    let ber_pdf = d.join("ber.pdf");
+    fs::write(&ber_pdf, &repacked).unwrap();
+
+    let inspected = json(&["signatures", s(&ber_pdf), "--trust-root", s(&pem)]);
+    let signature = &inspected["signatures"][0];
+    assert_eq!(signature["integrity"], "valid", "{inspected}");
+    assert_eq!(signature["trust"], "trusted", "{inspected}");
+    assert!(signature["error"].is_null(), "{inspected}");
+
+    let verified = json(&["verify", s(&ber_pdf), "--trust-root", s(&pem)]);
+    let signature = &verified["signatures"][0];
+    assert_eq!(signature["integrity"], "valid", "{verified}");
+    assert_eq!(signature["trust"], "trusted", "{verified}");
+    assert!(signature["error"].is_null(), "{verified}");
+
+    let mut changed = repacked;
+    let text = b"Hello World";
+    let at = changed.windows(text.len()).position(|window| window == text).expect("page text");
+    changed[at] = b'J';
+    let damaged = d.join("damaged.pdf");
+    fs::write(&damaged, changed).unwrap();
+    let output = run(&["signatures", s(&damaged), "--trust-root", s(&pem), "--json"]);
+    assert!(!output.status.success());
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(report["signatures"][0]["integrity"], "invalid", "{report}");
+}

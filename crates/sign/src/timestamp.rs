@@ -1,6 +1,6 @@
 //! RFC 3161 / RFC 5816. A successful HTTP request alone says nothing about what
 //! was stamped or by whom. Authenticate the entire response before embedding it.
-use super::{Oid, Result, Timestamp, detached::*, validation::Evidence};
+use super::{Oid, Result, Timestamp, cms_ber::decode_cms, detached::*, validation::Evidence};
 use cms::{
     cert::CertificateChoices,
     content_info::ContentInfo,
@@ -135,11 +135,13 @@ impl Timestamp for TimestampServer {
             return Err("the server rejected the timestamp request".into());
         }
         let token = response.token.ok_or("missing timestamp token")?;
-        verify(&token, Expected::Request(&query), self.root.as_ref(), Evidence::default())?;
+        let data = signed_data(&token)?;
+        verify(&data, Expected::Request(&query), self.root.as_ref(), Evidence::default())?;
         Ok(token)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn signed_data(token: &ContentInfo) -> Result<SignedData> {
     if token.content_type != SIGNED_DATA {
         return Err("expected CMS signed data".into());
@@ -296,21 +298,20 @@ impl TstInfo {
 
 /// An embedded signature timestamp covers the raw signature octets, not the PDF byte ranges.
 pub(crate) fn verify_signature_timestamp(
-    token: &ContentInfo,
+    data: &SignedData,
     signature: &[u8],
     root: Option<&CertificateDer<'_>>,
     evidence: Evidence<'_>,
 ) -> Result<(UnixTime, String, bool)> {
-    verify(token, Expected::Signature(signature), root, evidence)
+    verify(data, Expected::Signature(signature), root, evidence)
 }
 
 fn verify(
-    token: &ContentInfo,
+    data: &SignedData,
     expected: Expected<'_>,
     root: Option<&CertificateDer<'_>>,
     evidence: Evidence<'_>,
 ) -> Result<(UnixTime, String, bool)> {
-    let data = signed_data(token)?;
     let content = &data.encap_content_info;
     if content.econtent_type != TST_INFO || data.signer_infos.0.len() != 1 {
         return Err("expected a single timestamp signer".into());
@@ -480,11 +481,8 @@ pub fn document_timestamp(server: &TimestampServer, parts: &[&[u8]]) -> Result<V
 
 pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Trust) -> crate::Verification {
     let checked = (|| -> Result<_> {
-        let (token, padding) = ContentInfo::from_der_partial(cms)?;
-        if padding.iter().any(|&byte| byte != 0) {
-            return Err("unexpected data after timestamp".into());
-        }
-        let (time, provider, _) = verify(&token, Expected::Document(parts), trust.timestamp.as_ref(), trust.evidence())?;
+        let data = decode_cms(cms, true)?;
+        let (time, provider, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), trust.evidence())?;
         let date = der::DateTime::from_unix_duration(Duration::from_secs(time.as_secs()))?;
         Ok((date.to_string(), provider))
     })();
