@@ -933,8 +933,9 @@ impl Document {
 
     /// Search `pages` in order, calling `on_hit` (on this thread, in page order) for each page
     /// with hits, rectangles included; stops early when `cancel` is set or `on_hit` returns
-    /// false. Runs on `find` (parallel, indexed); `find` with `resolve_matches` for the pages
-    /// on screen avoids computing rectangles for every hit.
+    /// false. Runs on `find` (parallel, indexed), computing each hit page's rectangles from the
+    /// same extraction that searched it; `find` with `resolve_matches` for the pages on screen
+    /// avoids computing rectangles for every hit.
     pub fn search(
         &self,
         query: &str,
@@ -945,18 +946,7 @@ impl Document {
     ) -> Result<()> {
         let Ok(query) = Query::new(query, opts) else { return Ok(()) };
         let req = FindRequest { pages: Some(pages.into_iter().collect()), max_matches: usize::MAX, ..FindRequest::new(query) };
-        let mut failed = None;
-        self.find(&req, cancel, |e| match e {
-            FindEvent::Page(pm) => match self.text_page_transient(pm.page) {
-                Ok(tp) => on_hit(pm.page, tp.hits_for(&pm.matches)),
-                Err(e) => {
-                    failed = Some(e);
-                    false
-                }
-            },
-            FindEvent::Progress(_) => true,
-        })?;
-        failed.map_or(Ok(()), Err)
+        self.inner.index.search_hits(self, &req, cancel, &mut on_hit)
     }
 
     /// The text a selection covers, pages joined by a newline.
