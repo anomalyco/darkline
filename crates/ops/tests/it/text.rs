@@ -245,7 +245,7 @@ fn a_line_in_times_without_its_widths_is_measured_by_its_metrics_and_edits() {
     assert_eq!(r.blocked, None);
     // Times-Roman's AFM: "Lorem ipsum" is 5361 thousandths of an em.
     assert!((r.rect[2] - r.rect[0] - 5.361 * 13.0).abs() < 0.01, "{:?}", r.rect);
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "Caf\u{e9} cr\u{e8}me".into(), font: None }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "Caf\u{e9} cr\u{e8}me".into(), font: None, size: None, color: None }).unwrap();
     assert_eq!(text::runs(&d, 0).unwrap()[0].text, "Caf\u{e9} cr\u{e8}me");
 }
 
@@ -253,7 +253,7 @@ fn a_line_in_times_without_its_widths_is_measured_by_its_metrics_and_edits() {
 fn saving_after_page_text_edits_rewrites_the_file_so_the_old_text_is_gone() {
     let _turn = FONTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(simple_doc())), None, 0).unwrap()));
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into(), font: None }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into(), font: None, size: None, color: None }).unwrap();
     let mut out = Vec::new();
     let report = d.save_to(&mut out, &reader_ops::pdf::SaveOptions::default()).unwrap();
     assert_eq!(report.mode, "rewrite", "{}", report.reason);
@@ -261,7 +261,7 @@ fn saving_after_page_text_edits_rewrites_the_file_so_the_old_text_is_gone() {
     // A signature does not make a content change safe to append.
     let signed = simple_doc_with("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [<< /FT /Sig /T (s) /V << /Type /Sig /ByteRange [0 10 20 10] /Contents <0102> >> >>] >> >>");
     let mut d = EditDoc::open(Arc::new(Source::open(Arc::new(Bytes::Owned(signed)), None, 0).unwrap()));
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into(), font: None }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: "ba".into(), font: None, size: None, color: None }).unwrap();
     assert!(d.requires_signed_copy());
     let mut copy = Vec::new();
     let report = d.save_to(&mut copy, &Default::default()).unwrap();
@@ -354,7 +354,7 @@ fn editing_latin_text_to_cyrillic_keeps_the_line_as_one_unbroken_run() {
 
     // Swap a multi-word middle span to Russian Cyrillic (as a keyboard layout switcher does).
     let mixed = "Search f\u{0448}\u{0442}\u{0432}\u{044b} \u{0444}\u{0442}\u{043d} \u{0446}\u{0449}\u{043a}\u{0432} \u{0448}\u{0442} \u{0435}\u{0440}\u{0443} document.";
-    let res = d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: mixed.into(), font: None }).unwrap();
+    let res = d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: mixed.into(), font: None, size: None, color: None }).unwrap();
     let reader_ops::edit::OpResult::Text(setting) = res else { panic!("expected OpResult::Text") };
     assert!(setting.fallbacks.iter().all(|f| !f.chars.contains(&' ')), "spaces must not be reported as missing glyphs: {:?}", setting.fallbacks);
 
@@ -369,7 +369,7 @@ fn editing_latin_text_to_cyrillic_keeps_the_line_as_one_unbroken_run() {
     let updated = "Search f\u{043f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} \u{043c}\u{0438}\u{0440} document.";
     let pv = text::Editing::run(&d, 0, 0, 1.0).unwrap().preview(updated, text::Search::Full).unwrap();
     assert_eq!(pv.carets.len(), updated.chars().count() + 1);
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: updated.into(), font: None }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: updated.into(), font: None, size: None, color: None }).unwrap();
     let runs = text::runs(&d, 0).unwrap();
     assert_eq!(runs.len(), 2, "re-editing mixed line must keep 1 run: {runs:?}");
     assert_eq!(runs[0].text, updated);
@@ -385,7 +385,7 @@ fn editing_latin_text_to_cyrillic_keeps_the_line_as_one_unbroken_run() {
 
     // Swapping back to pure Latin heals cleanly and undo/redo restores each step.
     let original = "Search finds any word in the document.";
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: original.into(), font: None }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: original.into(), font: None, size: None, color: None }).unwrap();
     assert_eq!(text::runs(&d, 0).unwrap()[0].text, original);
     d.undo().unwrap();
     assert_eq!(text::runs(&d, 0).unwrap()[0].text, updated);
@@ -418,7 +418,7 @@ fn pressing_return_during_text_edit_creates_a_new_line_in_runs_and_paragraphs() 
 
     // Committing a multiline edit creates two lines (including Cyrillic) without moving text below.
     let split = "Search finds any word\n\u{0432} \u{0434}\u{043e}\u{043a}\u{0443}\u{043c}\u{0435}\u{043d}\u{0442}\u{0435}.";
-    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: split.into(), font: None }).unwrap();
+    d.apply(reader_ops::edit::Op::EditText { page: 0, index: 0, text: split.into(), font: None, size: None, color: None }).unwrap();
     let runs = text::runs(&d, 0).unwrap();
     assert_eq!(runs.len(), 3, "expected 2 split lines + 1 untouched line below: {runs:?}");
     assert_eq!(runs[0].text, "Search finds any word");

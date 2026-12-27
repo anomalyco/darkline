@@ -336,8 +336,12 @@ markup-redact = Masquer
 markup-edit-text = Modifier le texte
 markup-text-size = Taille
 markup-text-font = Police
+markup-format-painter = Reproduire la mise en forme
 markup-sample-style = Prélever sur la page
 markup-sample-prompt = Cliquez sur un texte pour prélever son style
+markup-painter-pick-prompt = Cliquez sur un texte pour copier son style
+markup-painter-apply-prompt = Cliquez sur un texte pour appliquer
+markup-painter-pick-another = Choisir un style
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = Zone de texte
 markup-move-left = Déplacer à gauche
@@ -2841,6 +2845,7 @@ kw-pdfa = archive, archivage, PDF/A-2b, long terme
 kw-watermarks = supprimer un filigrane, tampon, texte en arrière-plan
 kw-header-footer = en-tête courant, pied de page, date, numéro de page
 kw-size = analyser, pourquoi si volumineux, espace utilisé
+kw-format-painter = copier le style, police, taille, couleur, pinceau, pipette
 kw-print-all-tabs = impression groupée, imprimer tous les onglets, imprimer les documents ouverts
 
 # Arrange on sheets (N-up and booklet) dialog.

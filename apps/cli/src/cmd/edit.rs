@@ -1624,6 +1624,12 @@ pub struct EditTextArgs {
     /// The face's index in a collection (0 is the first).
     #[arg(long, default_value_t = 0)]
     pub font_index: u32,
+    /// Override the run's font size, in points.
+    #[arg(long, conflicts_with_all = ["block", "delete"])]
+    pub size: Option<f64>,
+    /// Override the run's text colour: a name (black, red...) or #rrggbb.
+    #[arg(long, conflicts_with_all = ["block", "delete"])]
+    pub color: Option<String>,
     /// A block left a line or more shorter: close up the space below it too, where the editor
     /// would offer to.
     #[arg(long, requires = "block")]
@@ -1767,14 +1773,24 @@ pub fn edit_text(a: &EditTextArgs, g: &Global) -> Result<(), Fail> {
         let mut order = targets.clone();
         order.sort_unstable_by(|a, b| b.cmp(a));
         let delete = a.delete;
-        let (text, font) = match action {
-            Action::Delete => (String::new(), None),
+        let (text, font, color) = match action {
+            Action::Delete => (String::new(), None, None),
             Action::Set(t) => {
                 let font = match (&a.font, &a.font_file) {
                     (None, None) => None,
                     _ => Some(crate::cmd::draw::font_from(&a.font, &a.font_file, a.font_index)?),
                 };
-                (t.to_string(), font)
+                let color = match &a.color {
+                    Some(c) => {
+                        let rgba = crate::cmd::render::parse_color(c)?;
+                        if rgba[3] == 0 {
+                            return Err(Fail::usage("text colour can't be transparent: leave --color out to keep the run's colour"));
+                        }
+                        Some([rgba[0] as f64 / 255.0, rgba[1] as f64 / 255.0, rgba[2] as f64 / 255.0])
+                    }
+                    None => None,
+                };
+                (t.to_string(), font, color)
             }
             Action::Width(_) => return Err(Fail::usage("--width needs --block")),
         };
@@ -1783,7 +1799,7 @@ pub fn edit_text(a: &EditTextArgs, g: &Global) -> Result<(), Fail> {
             let res = if delete {
                 doc.apply(Op::DeleteText { page, target: TextTarget::Run(index) }).map_err(Fail::from)?
             } else {
-                doc.apply(Op::EditText { page, index, text: text.clone(), font: font.clone() }).map_err(Fail::from)?
+                doc.apply(Op::EditText { page, index, text: text.clone(), font: font.clone(), size: a.size, color }).map_err(Fail::from)?
             };
             let reader_ops::edit::OpResult::Text(s) = res else {
                 return Err(Fail::usage("not a text edit"));

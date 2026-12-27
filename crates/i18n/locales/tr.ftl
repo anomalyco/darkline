@@ -309,8 +309,12 @@ markup-redact = Karart
 markup-edit-text = Metni Düzenle
 markup-text-size = Boyut
 markup-text-font = Yazı tipi
+markup-format-painter = Biçim boyacısı
 markup-sample-style = Sayfadan örnek al
 markup-sample-prompt = Stilini almak için metne tıklayın
+markup-painter-pick-prompt = Stilini kopyalamak için metne tıklayın
+markup-painter-apply-prompt = Uygulamak için metne tıklayın
+markup-painter-pick-another = Stil seç
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = Metin kutusu
 markup-move-left = Sola taşı
@@ -2747,6 +2751,7 @@ kw-pdfa = arşiv, arşivleme, PDF/A-2b, uzun vadeli
 kw-watermarks = filigran sil, kaşe, arka plan metni
 kw-header-footer = üst bilgi, alt bilgi, tarih, sayfa numarası
 kw-size = analiz et, neden bu kadar büyük, kullanılan alan
+kw-format-painter = stil kopyala, yazı tipi eşleştir, boyut, renk, fırça, damlalık
 kw-print-all-tabs = toplu yazdırma, tüm sekmeleri yazdır, açık belgeleri yazdır
 
 # Arrange on sheets (N-up and booklet) dialog.

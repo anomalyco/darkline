@@ -137,6 +137,19 @@ fn edit_text_names_a_run_by_its_text() {
     let rep = json(&["edit-text", s(&pdf), "-p", "1", "-r", "1", "--text", "Qux", "-o", s(&first)]);
     assert_eq!(rep["details"]["run"], 1, "{rep}");
     assert_eq!(page_text(&first), "Qux\nFoo\nFoo");
+
+    // --size and --color round-trip; transparent, non-ASCII hex and tiny sizes fail cleanly (no panic).
+    let styled = d.join("styled.pdf");
+    ok(&["edit-text", s(&solo), "-p", "1", "-r", "1", "--text", "Solo", "--size", "18", "--color", "#1a33b3", "-o", s(&styled)]);
+    let runs = json(&["runs", s(&styled), "--pages", "1"]);
+    assert_eq!(runs["pages"][0]["runs"][0]["size"], 18.0, "{runs}");
+    for bad in [&["--color", "transparent"][..], &["--color", "#é1"][..], &["--size", "0.00001"][..]] {
+        let out = d.join("bad.pdf");
+        let mut args = vec!["edit-text", s(&solo), "-p", "1", "-r", "1", "--text", "Solo", "-o", s(&out)];
+        args.extend_from_slice(bad);
+        let o = run(&args);
+        assert!(!o.status.success() && o.status.code() != Some(101), "{bad:?}: {:?}", o.status);
+    }
 }
 
 /// One MCP call, its reply.
@@ -211,4 +224,11 @@ fn mcp_edit_text_names_a_run_by_its_text() {
     assert_eq!(rep["result"]["structuredContent"]["edited"], 3, "{rep}");
     assert_eq!(rep["result"]["structuredContent"]["indices"], json!([0, 1, 2]), "{rep}");
     assert_eq!(page_text(&all), "Baz\nBaz\nBaz");
+
+    // Null font_size falls through to the size alias instead of dropping it.
+    let sized = d.join("sized.pdf");
+    let rep = edit_text(&d, json!({"file": s(&solo), "page": 1, "index": 0, "text": "Solo", "font_size": null, "size": 16, "color": "#1a33b3", "output": s(&sized)}));
+    assert_eq!(rep["result"]["isError"], false, "{rep}");
+    let runs = json(&["runs", s(&sized), "--pages", "1"]);
+    assert_eq!(runs["pages"][0]["runs"][0]["size"], 16.0, "{runs}");
 }

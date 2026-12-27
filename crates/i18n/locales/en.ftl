@@ -621,11 +621,19 @@ markup-edit-text = Edit text
 markup-text-size = Size
 # A text box's menu and options: its font family.
 markup-text-font = Font
+# Markup tool: copies a text area's font, weight, slant, size and colour onto another.
+markup-format-painter = Format painter
 # Text box Font menu and options: samples font, size and colour from existing text on the page.
 markup-sample-style = Sample from page
 # Bottom pill while the style eyedropper is waiting for a click on text.
 markup-sample-prompt = Click text to sample its style
-# Sampled or hovered text style shown in the style eyedropper's pill.
+# Bottom pill while Format painter is waiting for a click on source text.
+markup-painter-pick-prompt = Click text to copy its style
+# Bottom pill while Format painter has a style ready to apply to target text.
+markup-painter-apply-prompt = Click text to apply
+# Bottom pill button in Format painter: lets the user pick a different source text style.
+markup-painter-pick-another = Pick style
+# Sampled or hovered text style shown in Format painter's and the eyedropper's pill.
 markup-style-summary = { $font } · { $size } pt
 # The field a text box is typed in where it sits, for screen readers.
 markup-text-box = Text box
@@ -4484,6 +4492,7 @@ kw-pdfa = archive, archival, PDF/A-2b, long-term
 kw-watermarks = delete watermark, stamp, background text
 kw-header-footer = running head, footer, date, page number
 kw-size = analyze, why so large, space used
+kw-format-painter = copy style, match font, size, colour, color, brush, dropper, eyedropper
 kw-print-all-tabs = batch print, print every tab, print open documents
 
 # Arrange on sheets (N-up and booklet) dialog.

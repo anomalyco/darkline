@@ -353,8 +353,12 @@ markup-redact = حجب
 markup-edit-text = تحرير النص
 markup-text-size = الحجم
 markup-text-font = الخط
+markup-format-painter = نسخ التنسيق
 markup-sample-style = التقاط من الصفحة
 markup-sample-prompt = انقر على نص لالتقاط نمطه
+markup-painter-pick-prompt = انقر على نص لنسخ نمطه
+markup-painter-apply-prompt = انقر على نص للتطبيق
+markup-painter-pick-another = اختيار نمط
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = مربع نص
 markup-move-left = انقل لليسار
@@ -2990,6 +2994,7 @@ kw-pdfa = أرشيف, أرشيفي, PDF/A-2b, طويل الأمد
 kw-watermarks = حذف علامة مائية, ختم, نص خلفي
 kw-header-footer = رأس جارٍ, تذييل, تاريخ, رقم الصفحة
 kw-size = تحليل, لماذا كبير جدًا, المساحة المستخدمة
+kw-format-painter = نسخ النمط, مطابقة الخط, الحجم, اللون, فرشاة, قطارة
 kw-print-all-tabs = طباعة دفعية, طباعة كل علامة تبويب, طباعة المستندات المفتوحة
 
 # نافذة «ترتيب على أوراق» (N-up والكتيّب).

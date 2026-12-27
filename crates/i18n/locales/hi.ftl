@@ -306,8 +306,12 @@ markup-redact = रिडैक्ट करें
 markup-edit-text = टेक्स्ट संपादित करें
 markup-text-size = आकार
 markup-text-font = फ़ॉन्ट
+markup-format-painter = फ़ॉर्मैट पेंटर
 markup-sample-style = पेज से नमूना लें
 markup-sample-prompt = शैली लेने के लिए टेक्स्ट पर क्लिक करें
+markup-painter-pick-prompt = शैली कॉपी करने के लिए टेक्स्ट पर क्लिक करें
+markup-painter-apply-prompt = लागू करने के लिए टेक्स्ट पर क्लिक करें
+markup-painter-pick-another = शैली चुनें
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = टेक्स्ट बॉक्स
 markup-move-left = बाएँ ले जाएँ
@@ -2758,6 +2762,7 @@ kw-pdfa = अभिलेख, अभिलेखीय, PDF/A-2b, दीर्�
 kw-watermarks = वॉटरमार्क हटाएँ, स्टांप, पृष्ठभूमि टेक्स्ट
 kw-header-footer = चालू हेडर, फ़ुटर, तिथि, पृष्ठ संख्या
 kw-size = विश्लेषण करें, इतना बड़ा क्यों, इस्तेमाल हुई जगह
+kw-format-painter = शैली कॉपी करें, फ़ॉन्ट मिलाएँ, आकार, रंग, ब्रश, ड्रॉपर
 kw-print-all-tabs = बैच प्रिंट, हर टैब प्रिंट करें, खुले दस्तावेज़ प्रिंट करें
 
 # शीट पर व्यवस्थित करें (N-up और पुस्तिका) डायलॉग।

@@ -295,8 +295,12 @@ markup-redact = 涂黑
 markup-edit-text = 编辑文本
 markup-text-size = 大小
 markup-text-font = 字体
+markup-format-painter = 格式刷
 markup-sample-style = 从页面取样
 markup-sample-prompt = 点击文本以取样样式
+markup-painter-pick-prompt = 点击文本以复制样式
+markup-painter-apply-prompt = 点击文本以应用
+markup-painter-pick-another = 选择样式
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = 文本框
 markup-move-left = 左移
@@ -2621,6 +2625,7 @@ kw-pdfa = 归档, 存档, PDF/A-2b, 长期保存
 kw-watermarks = 删除水印, 图章, 背景文字
 kw-header-footer = 页眉, 页脚, 日期, 页码
 kw-size = 分析, 为什么这么大, 占用空间
+kw-format-painter = 复制样式, 匹配字体, 字号, 颜色, 刷子, 吸管
 kw-print-all-tabs = 批量打印, 打印所有标签页, 打印打开的文档
 
 # “多页拼版”（N-up 和小册子）对话框。

@@ -295,8 +295,12 @@ markup-redact = 가리기
 markup-edit-text = 텍스트 편집
 markup-text-size = 크기
 markup-text-font = 글꼴
+markup-format-painter = 서식 복사
 markup-sample-style = 페이지에서 추출
 markup-sample-prompt = 스타일을 추출할 텍스트 클릭
+markup-painter-pick-prompt = 스타일을 복사할 텍스트 클릭
+markup-painter-apply-prompt = 적용할 텍스트 클릭
+markup-painter-pick-another = 스타일 선택
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = 텍스트 상자
 markup-move-left = 왼쪽으로 이동
@@ -2621,6 +2625,7 @@ kw-pdfa = 보관, 보관용, PDF/A-2b, 장기 보존
 kw-watermarks = 워터마크 삭제, 스탬프, 배경 텍스트
 kw-header-footer = 머리글, 바닥글, 날짜, 페이지 번호
 kw-size = 분석, 큰 이유, 사용 공간
+kw-format-painter = 스타일 복사, 글꼴 맞추기, 크기, 색상, 브러시, 스포이드
 kw-print-all-tabs = 일괄 프린트, 모든 탭 프린트, 열린 문서 프린트
 
 # 용지에 배열(N-up 및 소책자) 대화 상자.

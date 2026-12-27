@@ -332,8 +332,12 @@ markup-redact = Скрыть
 markup-edit-text = Изменить текст
 markup-text-size = Размер
 markup-text-font = Шрифт
+markup-format-painter = Формат по образцу
 markup-sample-style = Взять со страницы
 markup-sample-prompt = Нажмите на текст, чтобы взять стиль
+markup-painter-pick-prompt = Нажмите на текст, чтобы скопировать стиль
+markup-painter-apply-prompt = Нажмите на текст, чтобы применить
+markup-painter-pick-another = Выбрать стиль
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = Текстовое поле
 markup-move-left = Сдвинуть влево
@@ -2900,6 +2904,7 @@ kw-pdfa = архив, архивный, PDF/A-2b, долгосрочное хр�
 kw-watermarks = удалить водяной знак, штамп, фоновый текст
 kw-header-footer = верхний колонтитул, нижний колонтитул, дата, номер страницы
 kw-size = анализировать, почему такой большой, занятое место
+kw-format-painter = копировать стиль, подобрать шрифт, размер, цвет, кисть, пипетка
 kw-print-all-tabs = пакетная печать, напечатать все вкладки, напечатать открытые документы
 
 # Диалог «Разместить на листах» (N-up и буклет).

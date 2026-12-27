@@ -295,8 +295,12 @@ markup-redact = Redaksi
 markup-edit-text = Edit teks
 markup-text-size = Ukuran
 markup-text-font = Font
+markup-format-painter = Penyalin format
 markup-sample-style = Ambil dari halaman
 markup-sample-prompt = Klik teks untuk mengambil gayanya
+markup-painter-pick-prompt = Klik teks untuk menyalin gayanya
+markup-painter-apply-prompt = Klik teks untuk menerapkan
+markup-painter-pick-another = Pilih gaya
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = Kotak teks
 markup-move-left = Pindahkan ke kiri
@@ -2613,6 +2617,7 @@ kw-pdfa = arsip, pengarsipan, PDF/A-2b, jangka panjang
 kw-watermarks = hapus tanda air, stempel, teks latar belakang
 kw-header-footer = tajuk berjalan, kaki halaman, tanggal, nomor halaman
 kw-size = analisis, kenapa begitu besar, ruang terpakai
+kw-format-painter = salin gaya, cocokkan font, ukuran, warna, kuas, pipet
 kw-print-all-tabs = cetak batch, cetak semua tab, cetak dokumen terbuka
 
 # Arrange on sheets (N-up and booklet) dialog.

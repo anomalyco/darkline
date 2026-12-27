@@ -151,14 +151,18 @@ pub enum Op {
     InsertScans { at: usize, pages: Vec<super::scan::ScanPage> },
     /// Invisible text over page `page` (recognised words), so it can be searched and selected.
     AddTextLayer { page: usize, words: Vec<super::scan::LayerWord> },
-    /// Change the text of run `index` of page `page` (see [`super::text`]). With `font`, the run
-    /// is set in that face at the size and place it had (it can't be edited as its own font).
+    /// Change the text of run `index` of page `page` (see [`super::text`]). With `font`, `size` or
+    /// `color`, the run is set in that style at the baseline and place it had.
     EditText {
         page: usize,
         index: usize,
         text: String,
         #[serde(default)]
         font: Option<super::fonts::FontSpec>,
+        #[serde(default)]
+        size: Option<f64>,
+        #[serde(default)]
+        color: Option<[f64; 3]>,
     },
     /// Set a block of page `page`'s text (its lines' boxes, page space from the top) anew as a
     /// paragraph saying `text` (see [`super::text::edit_block`]).
@@ -495,10 +499,13 @@ impl Op {
                 Ok(OpResult::None)
             }
             Op::AddTextLayer { page, words } => super::scan::add_text_layer(d, *page, words).map(|_| OpResult::None),
-            Op::EditText { page, index, text, font } => match font {
-                Some(face) => super::text::edit_in(d, *page, *index, text, face).map(OpResult::Text),
-                None => super::text::edit(d, *page, *index, text).map(OpResult::Text),
-            },
+            Op::EditText { page, index, text, font, size, color } => {
+                if font.is_some() || size.is_some() || color.is_some() {
+                    super::text::edit_in_styled(d, *page, *index, text, font.as_ref(), *size, *color).map(OpResult::Text)
+                } else {
+                    super::text::edit(d, *page, *index, text).map(OpResult::Text)
+                }
+            }
             Op::EditBlock { page, lines, text, grow } => super::text::edit_block(d, *page, lines, text, *grow).map(OpResult::Text),
             Op::CloseUp { page, lines, by, leading } => super::text::close_up(d, *page, lines, *by, *leading).map(|_| OpResult::None),
             Op::MoveText { page, target, delta } => super::text::move_text(d, *page, target, *delta)

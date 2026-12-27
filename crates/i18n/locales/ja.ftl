@@ -295,8 +295,12 @@ markup-redact = 墨消し
 markup-edit-text = テキストを編集
 markup-text-size = サイズ
 markup-text-font = フォント
+markup-format-painter = 書式のコピー
 markup-sample-style = ページから取得
 markup-sample-prompt = テキストをクリックしてスタイルを取得
+markup-painter-pick-prompt = テキストをクリックしてスタイルをコピー
+markup-painter-apply-prompt = テキストをクリックして適用
+markup-painter-pick-another = スタイルを選択
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = テキストボックス
 markup-move-left = 左へ移動
@@ -2620,6 +2624,7 @@ kw-pdfa = アーカイブ、長期保存、PDF/A-2b
 kw-watermarks = ウォーターマークを削除、スタンプ、背景の文字
 kw-header-footer = 柱、フッター、日付、ページ番号
 kw-size = 分析、大きい理由、使用容量
+kw-format-painter = スタイルをコピー、フォントを合わせる、サイズ、色、ブラシ、スポイト
 kw-print-all-tabs = 一括プリント, すべてのタブをプリント, 開いているドキュメントをプリント
 
 # Arrange on sheets (N-up and booklet) dialog.

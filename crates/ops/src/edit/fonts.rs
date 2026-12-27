@@ -294,7 +294,7 @@ impl Default for TextBox {
 
 /// What an embedded or system face's line is measured with when a standard font isn't the one
 /// setting it (the name the operators switch back to, never used for a glyph).
-fn standard_base(font: &FontSpec) -> StandardFont {
+pub(crate) fn standard_base(font: &FontSpec) -> StandardFont {
     match font {
         FontSpec::Standard(f) => *f,
         _ => StandardFont::Helvetica,
@@ -372,7 +372,7 @@ fn style_flags_from_name(name: &str) -> (bool, bool) {
     (bold, italic)
 }
 
-fn seed(setter: &mut Setter, font: &FontSpec) -> Result<()> {
+pub(crate) fn seed(setter: &mut Setter, font: &FontSpec) -> Result<()> {
     match font {
         FontSpec::Standard(_) => Ok(()),
         FontSpec::Embedded { bytes, index, .. } => {
@@ -397,18 +397,18 @@ fn seed(setter: &mut Setter, font: &FontSpec) -> Result<()> {
 
 /// The standard-font code a character is set in: none when the text is set entirely in an
 /// embedded face or a system family (every character goes through it).
-fn encoder(font: &FontSpec, base: StandardFont) -> impl Fn(char) -> Option<u8> {
+pub(crate) fn encoder(font: &FontSpec, base: StandardFont) -> impl Fn(char) -> Option<u8> {
     let standard = matches!(font, FontSpec::Standard(_));
     move |c: char| if standard { base.code(c) } else { None }
 }
 
-fn unreadable(font: &FontSpec, c: char) -> Error {
+pub(crate) fn unreadable(font: &FontSpec, c: char) -> Error {
     invalid(format!("`{c}` isn't in {} or in any fallback font this build has", font.describe()))
 }
 
 /// How many characters a text box sets at most (a page of prose many times over; a guard against
 /// a call that would take minutes).
-const MAX_CHARS: usize = 200_000;
+pub(crate) const MAX_CHARS: usize = 200_000;
 
 /// Break `para` into lines no wider than `max` points (0: one line), measured in `setter` at
 /// `size`; spaces at a break are dropped. A word longer than the box is left whole (it can't be

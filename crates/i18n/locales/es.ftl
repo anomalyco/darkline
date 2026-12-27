@@ -336,8 +336,12 @@ markup-redact = Redactar
 markup-edit-text = Editar texto
 markup-text-size = Tamaño
 markup-text-font = Fuente
+markup-format-painter = Copiar formato
 markup-sample-style = Tomar muestra de la página
 markup-sample-prompt = Haz clic en un texto para tomar su estilo
+markup-painter-pick-prompt = Haz clic en un texto para copiar su estilo
+markup-painter-apply-prompt = Haz clic en un texto para aplicar
+markup-painter-pick-another = Elegir estilo
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = Cuadro de texto
 markup-move-left = Mover a la izquierda
@@ -2792,6 +2796,7 @@ kw-pdfa = archivo, archivístico, PDF/A-2b, a largo plazo
 kw-watermarks = eliminar marca de agua, sello, texto de fondo
 kw-header-footer = encabezado, pie de página, fecha, número de página
 kw-size = analizar, por qué ocupa tanto, espacio usado
+kw-format-painter = copiar estilo, igualar fuente, tamaño, color, pincel, cuentagotas
 kw-print-all-tabs = impresión por lotes, imprimir todas las pestañas, imprimir documentos abiertos
 
 # Cuadro de diálogo Organizar en hojas (N-up y folleto).

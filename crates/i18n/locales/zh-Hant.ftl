@@ -295,8 +295,12 @@ markup-redact = 塗黑
 markup-edit-text = 編輯文字
 markup-text-size = 大小
 markup-text-font = 字型
+markup-format-painter = 複製格式
 markup-sample-style = 從頁面取樣
 markup-sample-prompt = 按一下文字以取樣樣式
+markup-painter-pick-prompt = 按一下文字以複製樣式
+markup-painter-apply-prompt = 按一下文字以套用
+markup-painter-pick-another = 選擇樣式
 markup-style-summary = { $font } · { $size } pt
 markup-text-box = 文字方塊
 markup-move-left = 左移
@@ -2620,6 +2624,7 @@ kw-pdfa = 封存, 典藏, PDF/A-2b, 長期保存
 kw-watermarks = 刪除浮水印, 印章, 背景文字
 kw-header-footer = 頁眉, 頁尾, 日期, 頁碼
 kw-size = 分析, 為什麼這麼大, 佔用空間
+kw-format-painter = 複製樣式, 符合字型, 字級, 顏色, 刷子, 滴管
 kw-print-all-tabs = 批次列印, 列印所有標籤頁, 列印打開的文件
 
 # Arrange on sheets (N-up and booklet) dialog.

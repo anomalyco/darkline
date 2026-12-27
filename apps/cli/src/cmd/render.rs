@@ -142,6 +142,9 @@ pub fn parse_color(s: &str) -> Result<[u8; 4], Fail> {
         return Ok(c);
     }
     let h = s.strip_prefix('#').ok_or_else(bad)?;
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
     let hex = |i: usize, n: usize| u8::from_str_radix(&h[i..i + n], 16).map(|v| if n == 1 { v * 17 } else { v }).map_err(|_| bad());
     match h.len() {
         3 => Ok([hex(0, 1)?, hex(1, 1)?, hex(2, 1)?, 255]),
