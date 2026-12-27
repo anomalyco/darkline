@@ -311,6 +311,82 @@ fn count(blocks: &[Block], c: &mut BlockCounts) {
     }
 }
 
+/// Every page of `pages` as plain text by lines or layout, read in parallel, in order: each
+/// page's text with the separators between them and a final newline.
+fn plain_pages(doc: &Document, pages: &[usize], opts: &Options, vocab: &Vocabulary, cancel: &CancelToken) -> Result<String> {
+    let threads = if opts.threads == 0 { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) } else { opts.threads }.min(pages.len().max(1));
+    let layout_mode = opts.text_mode == TextMode::Layout;
+    let sep = if opts.page_breaks { "\n\x0c" } else { "\n\n" };
+    // One worker (or one page): no threads, no pieces.
+    if threads <= 1 {
+        let mut out = String::new();
+        for (k, &p) in pages.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
+            let tp = doc.text_page(p)?;
+            if k > 0 {
+                out.push_str(sep);
+            }
+            out.push_str(&if layout_mode { layout(&tp) } else { lines_text(&tp, vocab) });
+        }
+        out.push('\n');
+        return Ok(out);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<(usize, Result<String>)> = reader_core::par::scope(|sc| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                sc.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= pages.len() || cancel.is_cancelled() {
+                            break;
+                        }
+                        let p = pages[i];
+                        // A page that breaks the pipeline is reported, not lost with the others
+                        // this thread read.
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String> {
+                            let tp = doc.text_page(p)?;
+                            Ok(if layout_mode { layout(&tp) } else { lines_text(&tp, vocab) })
+                        }))
+                        .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} couldn't be converted", p + 1))));
+                        mine.push((i, r));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    });
+    let mut results = results;
+    results.sort_by_key(|(i, _)| *i);
+    let mut pieces: Vec<String> = Vec::with_capacity(pages.len());
+    let mut total = 1; // the final newline
+    for (_, r) in results {
+        // Errors in page order, as the serial loop reports them: the first page's.
+        let s = r?;
+        if !pieces.is_empty() {
+            total += sep.len();
+        }
+        total += s.len();
+        pieces.push(s);
+    }
+    if cancel.is_cancelled() || pieces.len() < pages.len() {
+        return Err(Error::cancelled());
+    }
+    let mut out = String::with_capacity(total);
+    for (k, s) in pieces.iter().enumerate() {
+        if k > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(s);
+    }
+    out.push('\n');
+    Ok(out)
+}
+
 /// A flow's report: its pages, blocks and tables (the binary formats write the flow).
 #[cfg(any(feature = "docx", feature = "xlsx"))]
 fn flow_report(f: &Flow) -> Report {
@@ -331,19 +407,8 @@ pub fn export(doc: &Document, pages: &[usize], opts: &Options, images: Option<&d
     let go = || if cancel.is_cancelled() { Err(Error::cancelled()) } else { Ok(()) };
     let (s, mut report) = match (opts.format, opts.text_mode) {
         (Format::Text, TextMode::Lines | TextMode::Layout) => {
-            let mut s = String::new();
             let vocab = if opts.text_mode == TextMode::Lines { Vocabulary::sample(doc) } else { Vocabulary::default() };
-            for (k, &p) in pages.iter().enumerate() {
-                if cancel.is_cancelled() {
-                    return Err(Error::cancelled());
-                }
-                let tp = doc.text_page(p)?;
-                if k > 0 {
-                    s.push_str(if opts.page_breaks { "\n\x0c" } else { "\n\n" });
-                }
-                s.push_str(&if opts.text_mode == TextMode::Layout { layout(&tp) } else { lines_text(&tp, &vocab) });
-            }
-            s.push('\n');
+            let s = plain_pages(doc, pages, opts, &vocab, cancel)?;
             (s, Report { pages: pages.iter().map(|p| p + 1).collect(), ..Default::default() })
         }
         #[cfg(feature = "docx")]
