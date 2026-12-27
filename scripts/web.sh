@@ -36,9 +36,19 @@ while (($#)); do
 done
 $given || args+=(--out "$out")
 build=(bash "$rune/scripts/web-build.sh" reader-desktop --no-default-features)
+# SIMD128 for the main module, as the OCR module below already has: fearless_simd's wasm kernels
+# (vello_cpu, crates/core/src/hayro/render/image.rs) and zlib-rs's inflate/deflate paths compile
+# only with target_feature = "simd128", so without it app_bg.wasm's hot paths silently run scalar.
+# Every browser that runs this build supports standard simd128; never relaxed-simd, which a browser
+# may not implement. Scoped to this build (the OCR, plugin and sign modules keep their own flags);
+# a caller's RUSTFLAGS is kept. Measured on a scratch module carrying flate2/zlib-rs and core's
+# premultiply loop, run under node: premultiply about 4.5x faster, inflate about 1.15x, for
+# +1.5% brotli after wasm-opt -Oz; -Oz stays the smallest of -Oz/-Os/-O2 with no measurable
+# slowdown on the loop, so the --size preset and -Oz --converge below stand.
+simd_rustflags="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+simd128"
 # --watch rebuilds until stopped, so its page stays Rune's own: no icon, titled Rune, and no fonts
 # for editing page text to fall back to.
-$watch && exec "${build[@]}" "${args[@]}"
+$watch && exec env RUSTFLAGS="$simd_rustflags" "${build[@]}" "${args[@]}"
 # The page is this script's (apps/desktop/assets/web): the loading screen, the title and the icons.
 build+=(--no-html)
 # Keep the main download small. Use Rune's size preset for the optimized build, but let
@@ -53,7 +63,7 @@ $dev || export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-fat}
 # every document script would say so. No assertions for this profile (release's setting); the dev
 # build stays unoptimized, which is what makes it fast.
 $dev && export CARGO_PROFILE_WEB_DEV_DEBUG_ASSERTIONS=false
-"${build[@]}" "${args[@]}"
+RUSTFLAGS="$simd_rustflags" "${build[@]}" "${args[@]}"
 if $opt; then
   # The pinned binaryen (scripts/install-binaryen.sh), not whatever wasm-opt is on PATH: an older
   # one doesn't know the features this module uses and refuses it. Set WASM_OPT to choose one.
@@ -62,7 +72,7 @@ if $opt; then
   $names && keep=(-g)
   # --converge repeats -Oz until a pass changes nothing: on this module that is ~29 KB less, at
   # about half a minute.
-  flags=(--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types
+  flags=(--enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types
     --enable-exception-handling --enable-multivalue --enable-mutable-globals)
   "$wasm_opt" -Oz --converge ${keep[@]+"${keep[@]}"} "${flags[@]}" "$out/app_bg.wasm" -o "$out/app_bg.wasm.opt"
   # Stream the code and the initial memory image in parallel. Rust's wasm32 stack occupies
