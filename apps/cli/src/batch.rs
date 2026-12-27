@@ -7,7 +7,8 @@ use crate::{Global, run_captured};
 use clap::Args;
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::io::BufRead;
+use serde_json::value::RawValue;
+use std::io::{BufRead, Write};
 
 #[derive(Args, Debug)]
 pub struct BatchArgs {
@@ -33,7 +34,8 @@ pub struct BatchResult {
     ok: bool,
     /// The command's stdout, one parsed JSON value per line (when every line is JSON).
     #[serde(skip_serializing_if = "Option::is_none")]
-    records: Option<Vec<serde_json::Value>>,
+    #[schemars(with = "Option<Vec<serde_json::Value>>")]
+    records: Option<Vec<Box<RawValue>>>,
     /// The command's stdout as text (when it isn't JSON Lines).
     #[serde(skip_serializing_if = "Option::is_none")]
     stdout: Option<String>,
@@ -79,12 +81,28 @@ pub fn result_of(id: serde_json::Value, code: u8, cap: crate::out::Captured, ms:
     let mut r = BatchResult { schema: schema("batch"), id, exit: code, ok: code == 0, records: None, stdout: None, stdout_base64: None, error: None, stderr: None, ms: (ms * 100.0).round() / 100.0 };
     match String::from_utf8(cap.stdout) {
         Ok(s) => {
-            let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
-            let parsed: Option<Vec<serde_json::Value>> = lines.iter().map(|l| serde_json::from_str(l).ok()).collect();
-            match parsed {
-                Some(v) if !lines.is_empty() => r.records = Some(v),
-                _ if s.is_empty() => {}
-                _ => r.stdout = Some(s),
+            // Keep each JSON line as a validated RawValue instead of a Value tree: output can be
+            // tens of megabytes and is written back byte-for-byte.
+            let mut records = Vec::new();
+            let mut all_json = true;
+            for l in s.lines() {
+                if l.trim().is_empty() {
+                    continue;
+                }
+                // Only JSON whitespace: other whitespace around a value was never JSON to serde_json.
+                let t = l.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'));
+                match RawValue::from_string(t.to_owned()) {
+                    Ok(raw) => records.push(raw),
+                    Err(_) => {
+                        all_json = false;
+                        break;
+                    }
+                }
+            }
+            if all_json && !records.is_empty() {
+                r.records = Some(records);
+            } else if !s.is_empty() {
+                r.stdout = Some(s);
             }
         }
         Err(e) => r.stdout_base64 = Some(base64(e.as_bytes())),
@@ -101,6 +119,47 @@ pub fn result_of(id: serde_json::Value, code: u8, cap: crate::out::Captured, ms:
         r.stderr = Some(rest.join("\n"));
     }
     r
+}
+
+/// Buffers serde_json's small writes and hands large raw fragments straight to `emit`, so a
+/// multi-megabyte result streams out instead of being copied into one output buffer.
+struct EmitWriter {
+    buf: Vec<u8>,
+}
+
+impl EmitWriter {
+    const CHUNK: usize = 256 * 1024;
+
+    fn send(bytes: &[u8]) -> std::io::Result<()> {
+        emit(bytes).map_err(|e| std::io::Error::other(e.message))
+    }
+
+    fn drain(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            Self::send(&self.buf)?;
+            self.buf.clear();
+        }
+        Ok(())
+    }
+}
+
+impl Write for EmitWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() >= Self::CHUNK {
+            self.drain()?;
+            Self::send(bytes)?;
+        } else {
+            if self.buf.len() + bytes.len() > Self::CHUNK {
+                self.drain()?;
+            }
+            self.buf.extend_from_slice(bytes);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.drain()
+    }
 }
 
 pub fn run(a: &BatchArgs, g: &Global) -> Result<(), Fail> {
@@ -131,9 +190,11 @@ pub fn run(a: &BatchArgs, g: &Global) -> Result<(), Fail> {
         r
     };
     let print = |r: &BatchResult| -> bool {
-        let mut b = serde_json::to_vec(r).unwrap_or_default();
-        b.push(b'\n');
-        emit(&b).is_ok()
+        let mut w = EmitWriter { buf: Vec::new() };
+        if serde_json::to_writer(&mut w, r).is_err() || w.write_all(b"\n").is_err() {
+            return false;
+        }
+        w.flush().is_ok()
     };
     if a.unordered {
         let next = std::sync::atomic::AtomicUsize::new(0);
