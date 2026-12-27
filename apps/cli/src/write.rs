@@ -176,6 +176,35 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
     write_atomic(path, bytes, reader_ops::pdf::durable::replace)
 }
 
+/// Write `path` atomically in one pass (`f` writes the bytes as they are produced). Stdout (`-`)
+/// is still held in memory so `emit` can capture or limit it as usual.
+pub fn write_stream<T>(path: &str, f: impl FnOnce(&mut dyn Write) -> Result<T, Fail>) -> Result<T, Fail> {
+    if path == "-" {
+        let mut buf = Vec::new();
+        let r = f(&mut buf)?;
+        emit(&buf)?;
+        return Ok(r);
+    }
+    crate::confine::write(path)?;
+    let target = PathBuf::from(path);
+    let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    if !dir.is_dir() {
+        return Err(Fail::io(format!("{}: the directory doesn't exist", dir.display())).hint("create it first"));
+    }
+    let (tmp, mut file) = reader_ops::pdf::durable::create_beside(&target, "w").map_err(|e| Fail::io(format!("{path}: {e}")))?;
+    let res = (|| -> Result<T, Fail> {
+        let r = f(&mut file)?;
+        reader_ops::pdf::durable::sync_file(&file).map_err(|e| Fail::io(format!("{path}: {e}")))?;
+        drop(file);
+        reader_ops::pdf::durable::replace(&tmp, &target).map_err(|e| Fail::io(format!("{path}: {e}")))?;
+        Ok(r)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
 /// Publish alongside a report on stdout. Never replace an existing destination.
 pub fn write_new_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
     if path == "-" {

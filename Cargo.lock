@@ -3118,6 +3118,7 @@ name = "reader-cli"
 version = "1.7.7"
 dependencies = [
  "clap",
+ "fdeflate",
  "flate2",
  "glob",
  "jpeg-encoder",

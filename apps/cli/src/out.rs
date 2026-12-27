@@ -289,6 +289,10 @@ pub use reader_ops::par_map;
 
 /// Run `f` over `items` on `threads` workers and hand each result to `sink` in input order as
 /// soon as it and everything before it are done (streaming output for long runs).
+///
+/// Results are buffered up to one window of `threads` items ahead of `sink`. Workers wait for
+/// the window to move rather than queueing the whole run, so a slow sink (a terminal, a pipe,
+/// or a many-page JSON stream) does not keep every result in memory.
 pub fn par_stream<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync, mut sink: impl FnMut(usize, R) -> bool) {
     let n = if threads == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
     let n = n.min(items.len()).max(1);
@@ -300,39 +304,78 @@ pub fn par_stream<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) 
         }
         return;
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, R)>();
+    struct State<R> {
+        next: usize,
+        want: usize,
+        stop: bool,
+        pending: std::collections::BTreeMap<usize, R>,
+    }
+    struct Stop<'a, R> {
+        state: &'a std::sync::Mutex<State<R>>,
+        cv: &'a std::sync::Condvar,
+        always: bool,
+    }
+    impl<R> Drop for Stop<'_, R> {
+        fn drop(&mut self) {
+            if self.always || std::thread::panicking() {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.stop = true;
+                self.cv.notify_all();
+            }
+        }
+    }
+    let state = std::sync::Mutex::new(State::<R> { next: 0, want: 0, stop: false, pending: std::collections::BTreeMap::new() });
+    let cv = std::sync::Condvar::new();
+    let window = n;
     std::thread::scope(|s| {
         for _ in 0..n {
-            let tx = tx.clone();
-            let (next, stop, f) = (&next, &stop, &f);
+            let (state, cv, f) = (&state, &cv, &f);
             s.spawn(move || {
+                let _stop = Stop { state, cv, always: false };
                 loop {
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
+                    let i = {
+                        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if st.stop || st.next >= items.len() {
+                                return;
+                            }
+                            if st.next < st.want + window {
+                                let i = st.next;
+                                st.next += 1;
+                                break i;
+                            }
+                            st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let r = f(&items[i]);
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.stop {
+                        return;
                     }
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if i >= items.len() {
-                        break;
-                    }
-                    if tx.send((i, f(&items[i]))).is_err() {
-                        break;
-                    }
+                    st.pending.insert(i, r);
+                    cv.notify_all();
                 }
             });
         }
-        drop(tx);
-        let mut pending = std::collections::BTreeMap::new();
-        let mut want = 0;
-        for (i, r) in rx {
-            pending.insert(i, r);
-            while let Some(r) = pending.remove(&want) {
-                if !sink(want, r) {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    return;
+        let _stop = Stop { state: &state, cv: &cv, always: true };
+        loop {
+            let (i, r) = {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let want = st.want;
+                    if let Some(r) = st.pending.remove(&want) {
+                        st.want = want + 1;
+                        cv.notify_all();
+                        break (want, r);
+                    }
+                    if st.stop || st.want >= items.len() {
+                        return;
+                    }
+                    st = cv.wait(st).unwrap_or_else(|e| e.into_inner());
                 }
-                want += 1;
+            };
+            if !sink(i, r) {
+                return;
             }
         }
     });

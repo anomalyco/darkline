@@ -18,6 +18,7 @@ clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 png = "0.18"
+fdeflate = "0.3"
 reader-ops = { path = "../../crates/ops", features = ["signing"] }
 # Form scripts, headless: the CLI never carries the engine elsewhere (info and inspect stay static).
 reader-js = { path = "../../crates/js" }

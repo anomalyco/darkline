@@ -1,6 +1,6 @@
 use crate::Global;
 use crate::input::{Common, Input};
-use crate::out::{Fail, line, par_map, print_json, r2, schema};
+use crate::out::{Fail, line, par_map, par_stream, print_json, r2, schema};
 use clap::{Args, ValueEnum};
 use reader_core::layers::LayerId;
 use reader_core::{Bitmap, CancelToken, Document, PageTheme, PixelRect, RenderRequest};
@@ -330,71 +330,185 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
             }
         }
     }
+    let thumb_px = a.thumbnail.unwrap_or(256);
+    let render_one = |plan: &Plan, doc: &Document, raster: u16, p: usize| -> Result<(Output, Option<Bitmap>), Fail> {
+        let size = doc.page_size(p)?;
+        let (rw, rh) = region.map_or((size.w, size.h), |r| (r[2], r[3]));
+        let scale = match (a.scale, a.dpi, a.width, a.height, a.thumbnail) {
+            (Some(s), ..) => s,
+            (_, Some(d), ..) => d / 72.0,
+            (_, _, Some(w), _, _) => w as f32 / rw,
+            (_, _, _, Some(h), _) => h as f32 / rh,
+            (_, _, _, _, Some(t)) => t as f32 / rw.max(rh),
+            _ if output.is_none() => thumb_px as f32 / rw.max(rh),
+            _ => 2.0,
+        };
+        let mut req = RenderRequest::page(p, scale).threads(raster);
+        req.annotations = !a.no_annotations;
+        req.theme = theme;
+        req.background = bg;
+        if let Some([x, y, w, h]) = region {
+            req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
+            // One-shot region export renders a single crop per page and never reuses a list.
+            req.display_list = false;
+        }
+        let (bm, ms) = render_page(doc, &req, &plan.on_ids, &plan.off_ids, a.preserve_rb)?;
+        // A one-shot CLI worker won't revisit a page on this thread: release per-thread decoded
+        // images, fonts and pages before the next one (viewer/gui reuse is untouched).
+        reader_core::trim_thread_caches();
+        let mut path = String::new();
+        if let Some(o) = &output {
+            let stem = stem(&plan.input.name);
+            path = o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem);
+            let mut buf = Vec::new();
+            encode(bm.width, bm.height, &bm.data, fmt_for(&path), a.quality, &mut buf)?;
+            crate::write::write_file(&path, &buf)?;
+        }
+        let out = Output { file: plan.input.name.clone(), page: p + 1, path, width: bm.width, height: bm.height, scale: r2(scale), ms: r2(ms), truncated: bm.truncated };
+        Ok((out, a.sheet.is_some().then_some(bm)))
+    };
+    // Many pages: one page per worker. One page: the rasteriser's own threads, bounded by
+    // --threads (batch gives each concurrent job --threads 1, so jobs don't oversubscribe).
+    let raster_for = |plan: &Plan| -> u16 {
+        if a.raster_threads > 0 {
+            return a.raster_threads;
+        }
+        if plan.pages.len() == 1 {
+            let n = if g.threads > 0 { g.threads } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) };
+            n.min(8) as u16
+        } else {
+            0
+        }
+    };
+    let sheet_back = if bg[3] == 0 { [255, 255, 255, 0] } else if a.dark_pages { theme.paper() } else { [235, 235, 235, 255] };
     let mut outputs = Vec::new();
     let mut thumbs: Vec<(String, usize, Bitmap)> = Vec::new();
-    let thumb_px = a.thumbnail.unwrap_or(256);
-    for plan in &plans {
-        let r = (|| -> Result<(), Fail> {
-            let doc = plan.input.doc()?;
-            let stem = stem(&plan.input.name);
-            let page_path = |o: &str, p: usize| o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem);
-            // Many pages: one page per worker. One page: the rasteriser's own threads.
-            let raster = if a.raster_threads > 0 { a.raster_threads } else if plan.pages.len() == 1 { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(4) } else { 0 };
-            let results = par_map(&plan.pages, if plan.pages.len() == 1 { 1 } else { g.threads }, |&p| -> Result<(Output, Option<Bitmap>), Fail> {
-                let size = doc.page_size(p)?;
-                let (rw, rh) = region.map_or((size.w, size.h), |r| (r[2], r[3]));
-                let scale = match (a.scale, a.dpi, a.width, a.height, a.thumbnail) {
-                    (Some(s), ..) => s,
-                    (_, Some(d), ..) => d / 72.0,
-                    (_, _, Some(w), _, _) => w as f32 / rw,
-                    (_, _, _, Some(h), _) => h as f32 / rh,
-                    (_, _, _, _, Some(t)) => t as f32 / rw.max(rh),
-                    _ if output.is_none() => thumb_px as f32 / rw.max(rh),
-                    _ => 2.0,
-                };
-                let mut req = RenderRequest::page(p, scale).threads(raster);
-                req.annotations = !a.no_annotations;
-                req.theme = theme;
-                req.background = bg;
-                if let Some([x, y, w, h]) = region {
-                    req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
-                    // One-shot region export renders a single crop per page and never reuses a list.
-                    req.display_list = false;
+    let sheet_png = a.sheet.as_ref().is_some_and(|path| fmt_for(path) == ImgFormat::Png);
+    let sheet = if sheet_png && let Some(path) = &a.sheet {
+        Some(crate::write::write_stream(path, |out| {
+            let total = plans.iter().map(|p| p.pages.len()).sum::<usize>() as u32;
+            let gap = (thumb_px / 16).max(4);
+            let cols = a.columns.max(1).min(total.max(1));
+            let rows = total.div_ceil(cols).max(1);
+            let w = cols * thumb_px + (cols + 1) * gap;
+            let h = rows * thumb_px + (rows + 1) * gap;
+            // Compress rows as bands are filled, so only the compressed image is held; the PNG
+            // chunks match encoding the whole sheet at once (byte-identical output).
+            let mut png = RowPng::new(w as usize * 4)?;
+            let fill = |buf: &mut [u8]| {
+                for px in buf.as_chunks_mut::<4>().0 {
+                    px.copy_from_slice(&sheet_back);
                 }
-                let (bm, ms) = render_page(doc, &req, &plan.on_ids, &plan.off_ids, a.preserve_rb)?;
-                let mut path = String::new();
-                if let Some(o) = &output {
-                    path = page_path(o, p);
-                    let mut buf = Vec::new();
-                    encode(bm.width, bm.height, &bm.data, fmt_for(&path), a.quality, &mut buf)?;
-                    crate::write::write_file(&path, &buf)?;
+            };
+            let mut gap_buf = vec![0u8; w as usize * gap as usize * 4];
+            fill(&mut gap_buf);
+            png.rows(&gap_buf)?;
+            let mut band = vec![0u8; w as usize * thumb_px as usize * 4];
+            fill(&mut band);
+            let mut tiles = Vec::new();
+            let mut placed = 0usize;
+            let mut rows_written = 0u32;
+            for plan in &plans {
+                let r = (|| -> Result<(), Fail> {
+                    let doc = plan.input.doc()?;
+                    let raster = raster_for(plan);
+                    let workers = if plan.pages.len() == 1 { 1 } else { g.threads };
+                    let mut err: Option<Fail> = None;
+                    par_stream(&plan.pages, workers, |&p| render_one(plan, doc, raster, p), |_, r| match r {
+                        Ok((o, bm)) => {
+                            let (file, page) = (o.file.clone(), o.page);
+                            outputs.push(o);
+                            if let Some(bm) = bm {
+                                let i = placed as u32;
+                                let (c, row) = (i % cols, i / cols);
+                                let k = (thumb_px as f32 / bm.width.max(bm.height) as f32).min(1.0);
+                                let (tw, th) = (((bm.width as f32 * k).round() as u32).max(1), ((bm.height as f32 * k).round() as u32).max(1));
+                                let tw = tw.min(thumb_px);
+                                let th = th.min(thumb_px);
+                                let x0 = gap + c * (thumb_px + gap) + (thumb_px - tw) / 2;
+                                let ly0 = (thumb_px - th) / 2;
+                                let y0 = gap + row * (thumb_px + gap) + ly0;
+                                for y in 0..th {
+                                    let sy = ((y as f32 + 0.5) / k) as u32;
+                                    for x in 0..tw {
+                                        let sx = ((x as f32 + 0.5) / k) as u32;
+                                        let s = ((sy.min(bm.height - 1) * bm.width + sx.min(bm.width - 1)) * 4) as usize;
+                                        let d = (((ly0 + y) * w + x0 + x) * 4) as usize;
+                                        band[d..d + 4].copy_from_slice(&bm.data[s..s + 4]);
+                                    }
+                                }
+                                tiles.push(Tile { file, page, rect: [x0, y0, tw, th] });
+                                placed += 1;
+                                if placed.is_multiple_of(cols as usize) || placed == total as usize {
+                                    if let Err(e) = png.rows(&band).and_then(|_| png.rows(&gap_buf)) {
+                                        err = Some(e);
+                                        return false;
+                                    }
+                                    fill(&mut band);
+                                    rows_written += 1;
+                                }
+                            }
+                            true
+                        }
+                        Err(e) => {
+                            err = Some(e);
+                            false
+                        }
+                    });
+                    if let Some(e) = err {
+                        return Err(e);
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = r {
+                    if !many || e.code == "broken_pipe" {
+                        return Err(e.file(&plan.input.name));
+                    }
+                    fails.add(e.file(&plan.input.name), g.json);
                 }
-                let out = Output { file: plan.input.name.clone(), page: p + 1, path, width: bm.width, height: bm.height, scale: r2(scale), ms: r2(ms), truncated: bm.truncated };
-                Ok((out, a.sheet.is_some().then_some(bm)))
-            });
-            for r in results {
-                let (o, bm) = r?;
-                if let Some(bm) = bm {
-                    thumbs.push((o.file.clone(), o.page, bm));
-                }
-                outputs.push(o);
             }
-            Ok(())
-        })();
-        if let Err(e) = r {
-            if !many || e.code == "broken_pipe" {
-                return Err(e.file(&plan.input.name));
+            std::mem::take(&mut fails).finish()?;
+            while rows_written < rows {
+                png.rows(&band).and_then(|_| png.rows(&gap_buf))?;
+                fill(&mut band);
+                rows_written += 1;
             }
-            fails.add(e.file(&plan.input.name), g.json);
+            let compressed = png.finish()?;
+            let mut enc = png::Encoder::new(out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().map_err(|e| Fail::io(e.to_string()))?;
+            wr.write_chunk(png::chunk::IDAT, &compressed).map_err(|e| Fail::io(e.to_string()))?;
+            wr.finish().map_err(|e| Fail::io(e.to_string()))?;
+            Ok(Sheet { path: path.clone(), width: w, height: h, columns: cols, tiles })
+        })?)
+    } else {
+        for plan in &plans {
+            let r = (|| -> Result<(), Fail> {
+                let doc = plan.input.doc()?;
+                let raster = raster_for(plan);
+                let results = par_map(&plan.pages, if plan.pages.len() == 1 { 1 } else { g.threads }, |&p| render_one(plan, doc, raster, p));
+                for r in results {
+                    let (o, bm) = r?;
+                    if let Some(bm) = bm {
+                        thumbs.push((o.file.clone(), o.page, bm));
+                    }
+                    outputs.push(o);
+                }
+                Ok(())
+            })();
+            if let Err(e) = r {
+                if !many || e.code == "broken_pipe" {
+                    return Err(e.file(&plan.input.name));
+                }
+                fails.add(e.file(&plan.input.name), g.json);
+            }
         }
-    }
-    fails.finish()?;
-    let sheet = match &a.sheet {
-        Some(path) => {
-            let back = if bg[3] == 0 { [255, 255, 255, 0] } else if a.dark_pages { theme.paper() } else { [235, 235, 235, 255] };
-            Some(contact_sheet(path, &thumbs, a.columns.max(1), thumb_px, back, fmt_for(path), a.quality)?)
+        fails.finish()?;
+        match &a.sheet {
+            Some(path) => Some(contact_sheet(path, &thumbs, a.columns.max(1), thumb_px, sheet_back, fmt_for(path), a.quality)?),
+            None => None,
         }
-        None => None,
     };
     if output.as_deref() == Some("-") {
         return Ok(());
@@ -411,7 +525,135 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Pages scaled into `tile`-pixel cells, `columns` wide, with a gap.
+/// RGBA sheet rows into the same fast deflate stream as `png`'s Adaptive filter + Compression::Fast,
+/// keeping only the compressed result instead of the whole raw sheet.
+struct RowPng {
+    compressor: fdeflate::Compressor<std::io::Cursor<Vec<u8>>>,
+    prev: Vec<u8>,
+    current: Vec<u8>,
+    row_len: usize,
+}
+
+impl RowPng {
+    fn new(row_len: usize) -> Result<Self, Fail> {
+        Ok(Self {
+            compressor: fdeflate::Compressor::new(std::io::Cursor::new(Vec::new())).map_err(|e| Fail::io(e.to_string()))?,
+            prev: vec![0; row_len],
+            current: vec![0; row_len + 1],
+            row_len,
+        })
+    }
+
+    fn rows(&mut self, data: &[u8]) -> Result<(), Fail> {
+        for row in data.chunks_exact(self.row_len) {
+            let kind = filter_choose(&self.prev, row);
+            self.current[0] = kind;
+            filter_apply(kind, &self.prev, row, &mut self.current[1..]);
+            self.compressor.write_data(&self.current).map_err(|e| Fail::io(e.to_string()))?;
+            self.prev.copy_from_slice(row);
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<u8>, Fail> {
+        Ok(self.compressor.finish().map_err(|e| Fail::io(e.to_string()))?.into_inner())
+    }
+}
+
+#[inline]
+fn abs8(v: u8) -> u64 {
+    u64::from((v as i8).unsigned_abs())
+}
+
+#[inline]
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let pa = b.max(c) - c.min(b);
+    let pb = a.max(c) - c.min(a);
+    let pc = if (a < c) == (c < b) { pa.max(pb) - pa.min(pb) } else { 255 };
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+fn filter_choose(prev: &[u8], cur: &[u8]) -> u8 {
+    let (mut up, mut sub, mut avg, mut paeth_cost) = (0u64, 0u64, 0u64, 0u64);
+    let n = cur.len();
+    let head = n.min(4);
+    for i in 0..head {
+        let x = cur[i];
+        let b = prev[i];
+        up += abs8(x.wrapping_sub(b));
+        sub += abs8(x);
+        avg += abs8(x.wrapping_sub(b / 2));
+        paeth_cost += abs8(x.wrapping_sub(b));
+    }
+    if n > 4 {
+        let m = n - 4;
+        for (((&x, &a), &b), &c) in cur[4..].iter().zip(&cur[..m]).zip(&prev[4..]).zip(&prev[..m]) {
+            up += abs8(x.wrapping_sub(b));
+            sub += abs8(x.wrapping_sub(a));
+            avg += abs8(x.wrapping_sub((((a as u16) + (b as u16)) / 2) as u8));
+            paeth_cost += abs8(x.wrapping_sub(paeth(a, b, c)));
+        }
+    }
+    let mut min_cost = u64::MAX;
+    let mut best = 0u8;
+    for (kind, cost) in [(2u8, up), (1, sub), (3, avg), (4, paeth_cost)] {
+        if cost <= min_cost {
+            min_cost = cost;
+            best = kind;
+            if cost == 0 {
+                break;
+            }
+        }
+    }
+    best
+}
+
+fn filter_apply(kind: u8, prev: &[u8], cur: &[u8], out: &mut [u8]) {
+    let n = cur.len();
+    let head = n.min(4);
+    for i in 0..head {
+        let x = cur[i];
+        out[i] = match kind {
+            1 => x,
+            2 | 4 => x.wrapping_sub(prev[i]),
+            3 => x.wrapping_sub(prev[i] / 2),
+            _ => x,
+        };
+    }
+    if n <= 4 {
+        return;
+    }
+    let m = n - 4;
+    let out = &mut out[4..];
+    let x = &cur[4..];
+    let a = &cur[..m];
+    let b = &prev[4..];
+    let c = &prev[..m];
+    match kind {
+        1 => {
+            for (o, (&x, &a)) in out.iter_mut().zip(x.iter().zip(a)) {
+                *o = x.wrapping_sub(a);
+            }
+        }
+        2 => {
+            for (o, (&x, &b)) in out.iter_mut().zip(x.iter().zip(b)) {
+                *o = x.wrapping_sub(b);
+            }
+        }
+        3 => {
+            for (o, ((&x, &a), &b)) in out.iter_mut().zip(x.iter().zip(a).zip(b)) {
+                *o = x.wrapping_sub((((a as u16) + (b as u16)) / 2) as u8);
+            }
+        }
+        _ => {
+            for (o, (((&x, &a), &b), &c)) in out.iter_mut().zip(x.iter().zip(a).zip(b).zip(c)) {
+                *o = x.wrapping_sub(paeth(a, b, c));
+            }
+        }
+    }
+}
+
+/// Pages scaled into `tile`-pixel cells, `columns` wide, with a gap (non-PNG sheets).
 fn contact_sheet(path: &str, pages: &[(String, usize, Bitmap)], columns: u32, tile: u32, back: [u8; 4], fmt: ImgFormat, quality: u8) -> Result<Sheet, Fail> {
     let gap = (tile / 16).max(4);
     let n = pages.len() as u32;
