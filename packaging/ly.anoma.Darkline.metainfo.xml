@@ -53,6 +53,17 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.6" date="2026-12-27">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.6</url>
+      <description>
+        <ul>
+          <li>Fixed missing high-resolution JPEG 2000 raster layers on large maps, added windowed decoding and off-tile culling, and reduced multi-document peak memory.</li>
+          <li>Fixed Windows DX12 shader tile over-allocation and updated Rune with macOS accessibility and Intel DX12 fixes.</li>
+          <li>Upgraded internal link hover preview cards with destination framing, hover-in retention, and in-card pan and zoom.</li>
+          <li>Fixed note text overflow across popovers and the Notes sidebar, Fit Page Space alignment, and tight numeric table exports.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.5" date="2026-12-27">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.5</url>
       <description>
