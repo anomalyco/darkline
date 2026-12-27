@@ -576,7 +576,7 @@ fn multipage_scan_redaction_undo_restores_all_images_bit_for_bit() {
     }
 }
 
-/// Cobalt #1: a surviving annotation whose `/AP /N` stream has its own `/Resources` naming `/Im0`
+/// Review finding #1: a surviving annotation whose `/AP /N` stream has its own `/Resources` naming `/Im0`
 /// must NOT keep the page's original unredacted `/Im0` scan alive in `/Page /Resources`.
 fn surviving_annot_with_own_resources_does_not_leak_page_scan() {
     let scan = vec![244u8; 100 * 100];
@@ -600,7 +600,7 @@ fn surviving_annot_with_own_resources_does_not_leak_page_scan() {
     assert!(!streams.iter().any(|s| s == &scan), "original unredacted /Im0 scan leaked because surviving /AP /N also named /Im0");
 }
 
-/// Cobalt #2: save-and-reopen sequential redactions must pick fresh `RdrI...` names and never
+/// Review finding #2: save-and-reopen sequential redactions must pick fresh `RdrI...` names and never
 /// collide with an existing `/RdrI1` entry (which would overwrite an unrelated image or revert an
 /// earlier redaction on a repeated placement).
 fn save_reopen_redaction_never_collides_on_rdri_names() {
@@ -635,7 +635,7 @@ fn save_reopen_redaction_never_collides_on_rdri_names() {
     assert_eq!(pixel(step2, 60, 10), [180, 180, 180], "right unredacted pixels must stay 180");
 }
 
-/// Cobalt #8 & #10: a surviving resource-inheriting Form XObject drawing `/Im1` keeps `/Im1` in
+/// Review findings #8 & #10: a surviving resource-inheriting Form XObject drawing `/Im1` keeps `/Im1` in
 /// page resources when a direct `/Im1 Do` on the same page is redacted, and indirect Form `/Matrix`
 /// is resolved accurately.
 fn resource_inheriting_form_and_indirect_matrix_work_together() {
@@ -673,7 +673,7 @@ fn resource_inheriting_form_and_indirect_matrix_work_together() {
     }
 }
 
-/// Cobalt #3: if a shared image falls back on two redacted pages (e.g. a malformed token stops
+/// Review finding #3: if a shared image falls back on two redacted pages (e.g. a malformed token stops
 /// content parsing before `/Im1 Do`), the fallback must accumulate both pages' areas instead of
 /// overwriting page 0's redaction with original bytes on page 1.
 fn fallback_accumulates_shared_image_across_malformed_pages() {
