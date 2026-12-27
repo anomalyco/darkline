@@ -166,6 +166,9 @@ pub fn interpret_page<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
+    // Patched: the context's text-only mode follows the device for the page and its
+    // annotations (which may interpret without the page content going first).
+    context.text_only = device.text_only();
     let resources = page.resources();
     let render_content = context.settings.render_content;
 
@@ -344,13 +347,19 @@ fn draw_image_appearance<'a>(
     let warning_sink = context.settings.warning_sink.clone();
     let transfer_function = context.compositing().transfer_function.clone();
     let cache = context.interpreter_cache.object_cache.clone();
-    let Some(image) = ImageXObject::new(
-        stream,
-        |name| context.get_color_space(resources, name),
-        &warning_sink,
-        &cache,
-        transfer_function,
-    ) else {
+    // Patched: a text-only device needs only the image's declared size.
+    let image = if context.text_only() {
+        ImageXObject::new_dims_only(stream, &cache, &warning_sink)
+    } else {
+        ImageXObject::new(
+            stream,
+            |name| context.get_color_space(resources, name),
+            &warning_sink,
+            &cache,
+            transfer_function,
+        )
+    };
+    let Some(image) = image else {
         (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
         return;
     };
@@ -456,6 +465,9 @@ pub fn interpret<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
+    // Patched: nested interpretations (forms, patterns) re-set the same mode from the
+    // same device.
+    context.text_only = device.text_only();
     let num_states = context.num_states();
     let ocg_scope = context.ocg_state.push_scope();
     let mut font_cache = FontResolutionCache::new();
@@ -494,33 +506,57 @@ fn dispatch<'a, 'b>(
 ) {
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
+            // Patched: the paint- and stroke-setting ops below are skipped whole for a
+            // text-only device (see `Device::text_only`): no colour space, pattern or
+            // stroke property is resolved, and the paint state stays at its defaults.
             TypedInstruction::StrokeColorDeviceRgb(s) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_paint_mut().color_space = ColorSpace::device_rgb();
                 context.stroke_paint_mut().color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32()];
                 context.stroke_paint_mut().pattern = None;
             }
             TypedInstruction::StrokeColorDeviceGray(s) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_paint_mut().color_space = ColorSpace::device_gray();
                 context.stroke_paint_mut().color = smallvec![s.0.as_f32()];
                 context.stroke_paint_mut().pattern = None;
             }
             TypedInstruction::StrokeColorCmyk(s) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_paint_mut().color_space = ColorSpace::device_cmyk();
                 context.stroke_paint_mut().color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32(), s.3.as_f32()];
                 context.stroke_paint_mut().pattern = None;
             }
             TypedInstruction::LineWidth(w) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_props_mut().line_width = w.0.as_f32();
             }
             TypedInstruction::LineCap(c) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_props_mut().line_cap = convert_line_cap(c);
             }
             TypedInstruction::LineJoin(j) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_props_mut().line_join = convert_line_join(j);
             }
             TypedInstruction::MiterLimit(l) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_props_mut().miter_limit = l.0.as_f32();
             }
             TypedInstruction::Transform(t) => {
@@ -573,17 +609,26 @@ fn dispatch<'a, 'b>(
                 fill_stroke_path(context, device, FillRule::NonZero);
             }
             TypedInstruction::NonStrokeColorDeviceGray(s) => {
+                if context.text_only() {
+                    return;
+                }
                 context.fill_paint_mut().color_space = ColorSpace::device_gray();
                 context.fill_paint_mut().color = smallvec![s.0.as_f32()];
                 context.fill_paint_mut().pattern = None;
             }
             TypedInstruction::NonStrokeColorDeviceRgb(s) => {
+                if context.text_only() {
+                    return;
+                }
                 context.fill_paint_mut().color_space = ColorSpace::device_rgb();
                 context.fill_paint_mut().color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32()];
                 context.fill_paint_mut().pattern = None;
             }
             TypedInstruction::NonStrokeColorCmyk(s) => {
+                if context.text_only() {
+                    return;
+                }
                 context.fill_paint_mut().color_space = ColorSpace::device_cmyk();
                 context.fill_paint_mut().color =
                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32(), s.3.as_f32()];
@@ -641,11 +686,17 @@ fn dispatch<'a, 'b>(
             }
             TypedInstruction::EndPath(_) => end_path(context, device),
             TypedInstruction::NonStrokeColor(c) => {
+                if context.text_only() {
+                    return;
+                }
                 let paint = context.fill_paint_mut();
                 paint.color = c.0.into_iter().map(|n| n.as_f32()).collect();
                 paint.pattern = None;
             }
             TypedInstruction::StrokeColor(c) => {
+                if context.text_only() {
+                    return;
+                }
                 let paint = context.stroke_paint_mut();
                 paint.color = c.0.into_iter().map(|n| n.as_f32()).collect();
                 paint.pattern = None;
@@ -661,6 +712,9 @@ fn dispatch<'a, 'b>(
                 // Ignore for now.
             }
             TypedInstruction::ColorSpaceStroke(c) => {
+                if context.text_only() {
+                    return;
+                }
                 let cs = if let Some(named) = ColorSpace::new_from_name(c.0) {
                     named
                 } else {
@@ -676,6 +730,9 @@ fn dispatch<'a, 'b>(
                 context.stroke_paint_mut().color_space = cs;
             }
             TypedInstruction::ColorSpaceNonStroke(c) => {
+                if context.text_only() {
+                    return;
+                }
                 let cs = if let Some(named) = ColorSpace::new_from_name(c.0) {
                     named
                 } else {
@@ -691,6 +748,9 @@ fn dispatch<'a, 'b>(
                 context.fill_paint_mut().color_space = cs;
             }
             TypedInstruction::DashPattern(p) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_props_mut().dash_offset = p.1.as_f32();
                 context.stroke_props_mut().dash_array = p.0.iter::<f32>().collect();
             }
@@ -698,6 +758,9 @@ fn dispatch<'a, 'b>(
                 // Ignore for now.
             }
             TypedInstruction::NonStrokeColorNamed(n) => {
+                if context.text_only() {
+                    return;
+                }
                 context.fill_paint_mut().color = n.0.into_iter().map(|n| n.as_f32()).collect();
                 context.fill_paint_mut().pattern = n.1.and_then(|name| {
                     resources
@@ -706,6 +769,9 @@ fn dispatch<'a, 'b>(
                 });
             }
             TypedInstruction::StrokeColorNamed(n) => {
+                if context.text_only() {
+                    return;
+                }
                 context.stroke_paint_mut().color = n.0.into_iter().map(|n| n.as_f32()).collect();
                 context.stroke_paint_mut().pattern = n.1.and_then(|name| {
                     resources
@@ -916,6 +982,17 @@ fn dispatch<'a, 'b>(
                 {
                     if s.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Form") {
                         FormXObject::draw_from_stream(&s, resources, context, device);
+                    } else if context.text_only() {
+                        // Patched: a text-only device needs only the image's declared size;
+                        // its colour space is never resolved (see
+                        // `ImageXObject::new_dims_only`).
+                        if s.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Image") {
+                            let cache = context.interpreter_cache.object_cache.clone();
+                            let warning_sink = context.settings.warning_sink.clone();
+                            if let Some(image) = ImageXObject::new_dims_only(&s, &cache, &warning_sink) {
+                                image.draw(context, device);
+                            }
+                        }
                     } else {
                         let cache = context.interpreter_cache.object_cache.clone();
                         let warning_sink = context.settings.warning_sink.clone();
@@ -936,13 +1013,19 @@ fn dispatch<'a, 'b>(
                 let warning_sink = context.settings.warning_sink.clone();
                 let transfer_function = context.compositing().transfer_function.clone();
                 let cache = context.interpreter_cache.object_cache.clone();
-                if let Some(x_object) = ImageXObject::new(
-                    i.0,
-                    |name| context.get_color_space(resources, name),
-                    &warning_sink,
-                    &cache,
-                    transfer_function,
-                ) {
+                // Patched: a text-only device needs only the inline image's declared size.
+                let x_object = if context.text_only() {
+                    ImageXObject::new_dims_only(i.0, &cache, &warning_sink)
+                } else {
+                    ImageXObject::new(
+                        i.0,
+                        |name| context.get_color_space(resources, name),
+                        &warning_sink,
+                        &cache,
+                        transfer_function,
+                    )
+                };
+                if let Some(x_object) = x_object {
                     x_object.draw(context, device);
                 }
             }
@@ -950,6 +1033,10 @@ fn dispatch<'a, 'b>(
                 context.text_state_mut().rise = t.0.as_f32();
             }
             TypedInstruction::Shading(s) => {
+                // Patched: a text-only device draws no shading (see `Device::text_only`).
+                if context.text_only() {
+                    return;
+                }
                 if !context.ocg_state.is_visible() {
                     return;
                 }

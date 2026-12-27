@@ -316,13 +316,19 @@ fn movie_poster<'a>(
     let warning_sink = context.settings.warning_sink.clone();
     let transfer_function = context.compositing().transfer_function.clone();
     let cache = context.interpreter_cache.object_cache.clone();
-    let Some(image) = ImageXObject::new(
-        &stream,
-        |name| context.get_color_space(resources, name),
-        &warning_sink,
-        &cache,
-        transfer_function,
-    ) else {
+    // Patched: a text-only device needs only the image's declared size.
+    let image = if context.text_only() {
+        ImageXObject::new_dims_only(&stream, &cache, &warning_sink)
+    } else {
+        ImageXObject::new(
+            &stream,
+            |name| context.get_color_space(resources, name),
+            &warning_sink,
+            &cache,
+            transfer_function,
+        )
+    };
+    let Some(image) = image else {
         return;
     };
     // The poster keeps its aspect ratio in the annotation's rect, centred; `contain` never

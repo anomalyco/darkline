@@ -11,6 +11,24 @@ pub(crate) fn fill_path<'a>(
     device: &mut impl Device<'a>,
     fill_rule: FillRule,
 ) {
+    // Patched: a text-only device discards the path; count the fill (when visible, as
+    // `fill_path_impl` would) and let `end_path` apply any pending clip from the path
+    // as built. The drain case drops the path's storage without a clip, as below.
+    if context.text_only() {
+        let drained = context.clip_mut().is_none() && context.path().elements().len() >= DRAIN_PATH_ELEMENTS;
+        if drained {
+            drop(std::mem::take(context.path_mut()));
+        }
+        if context.ocg_state.is_visible() {
+            let props = context.draw_props(false);
+            device.draw_path(&BezPath::new(), props, &DrawMode::Fill(fill_rule));
+        }
+        if !drained {
+            end_path(context, device);
+        }
+        return;
+    }
+
     if context.clip_mut().is_none() && context.path().elements().len() >= DRAIN_PATH_ELEMENTS {
         let path = std::mem::take(context.path_mut());
         fill_path_owned(context, device, fill_rule, path);
@@ -68,6 +86,24 @@ fn fill_path_owned<'a>(
 }
 
 pub(crate) fn stroke_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    // Patched: as `fill_path` above, plus the lone-point endpoint reset
+    // `stroke_path_impl_with_props` makes, since a pending clip `end_path` applies is
+    // taken from this path.
+    if context.text_only() {
+        if let [PathEl::MoveTo(p), PathEl::LineTo(_)] = context.path().elements()
+            && p == context.last_point()
+        {
+            let point = *p;
+            context.path_mut().elements_mut()[1] = PathEl::LineTo(point);
+        }
+        if context.ocg_state.is_visible() {
+            let stroke_props = context.stroke_props().clone();
+            device.draw_path(&BezPath::new(), context.draw_props(true), &DrawMode::Stroke(stroke_props));
+        }
+        end_path(context, device);
+        return;
+    }
+
     stroke_path_impl(context, device, None);
     end_path(context, device);
 }
@@ -78,6 +114,16 @@ pub(crate) fn fill_stroke_path<'a>(
     fill_rule: FillRule,
 ) {
     if !context.ocg_state.is_visible() {
+        end_path(context, device);
+        return;
+    }
+
+    // Patched: a text-only device counts the fill and the stroke separately (as the two
+    // draws below do) and never sees the implicit group between them.
+    if context.text_only() && !device.knocks_out() {
+        let stroke_props = context.stroke_props().clone();
+        device.draw_path(&BezPath::new(), context.draw_props(false), &DrawMode::Fill(fill_rule));
+        device.draw_path(&BezPath::new(), context.draw_props(true), &DrawMode::Stroke(stroke_props));
         end_path(context, device);
         return;
     }

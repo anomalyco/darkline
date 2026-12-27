@@ -881,6 +881,12 @@ fn column_quad(t: Affine, origin: kurbo::Vec2, advance: f64) -> Quad {
 }
 
 impl<'a> Device<'a> for Collect {
+    fn text_only(&self) -> bool {
+        // Unstyled extraction discards every path and paint (only the count and the clips
+        // survive), so the interpreter may skip resolving and painting them; styled
+        // extraction measures fonts, ink, rules and cover, and needs everything.
+        !self.styled
+    }
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
         self.charge();
         self.out.paths += 1;

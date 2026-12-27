@@ -432,7 +432,13 @@ diff -ruN a/src/context.rs b/src/context.rs
  }
  
  /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
-@@ -69,6 +79,11 @@
+@@ -66,9 +76,22 @@
+     pub(crate) ocg_state: OcgState,
+     nesting_depth: u32,
+     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
++    /// Patched: the device only extracts text (`Device::text_only`), set by `interpret` from
++    /// the device it is given; the interpreter then skips paint resolution and path painting.
++    pub(crate) text_only: bool,
  }
  
  impl<'a> Context<'a> {
@@ -441,10 +447,15 @@ diff -ruN a/src/context.rs b/src/context.rs
 +        self.ocg_state.hid_any()
 +    }
 +
++    /// Patched: whether the device only extracts text (see `Device::text_only`).
++    pub(crate) fn text_only(&self) -> bool {
++        self.text_only
++    }
++
      /// Create a new context.
      pub fn new(
          initial_transform: Affine,
-@@ -91,7 +106,9 @@
+@@ -91,7 +114,9 @@
          state: State<'a>,
          nesting_depth: u32,
      ) -> Self {
@@ -455,7 +466,15 @@ diff -ruN a/src/context.rs b/src/context.rs
              let root_ref = xref.root_id();
              xref.get::<Dict<'_>>(root_ref)
                  .map(|catalog| OcgState::from_catalog(&catalog))
-@@ -419,16 +436,18 @@
+@@ -112,6 +137,7 @@
+             ocg_state,
+             nesting_depth,
+             glyph_scratch: Vec::new(),
++            text_only: false,
+         }
+     }
+ 
+@@ -419,16 +445,18 @@
              PathEl::LineTo(third),
              PathEl::LineTo(fourth),
              PathEl::LineTo(last),
@@ -482,7 +501,7 @@ diff -ruN a/src/context.rs b/src/context.rs
 diff -ruN a/src/device.rs b/src/device.rs
 --- a/src/device.rs
 +++ b/src/device.rs
-@@ -7,8 +7,27 @@
+@@ -7,8 +7,39 @@
  
  /// A trait for a device that can be used to process PDF drawing instructions.
  pub trait Device<'a> {
@@ -500,6 +519,18 @@ diff -ruN a/src/device.rs b/src/device.rs
 +        false
 +    }
 +
++    /// Patched: whether the device only extracts text, so the interpreter may skip resolving
++    /// paints and painting geometry: colour spaces (ICC profiles included), patterns,
++    /// shadings, soft masks and transfer functions are never resolved, and a painted path
++    /// reaches the device as an empty path, once per fill and once per stroke, with the
++    /// current transform in its props. Everything text extraction keeps is delivered
++    /// exactly as a full device receives it: clips (path clips, form `/BBox` clips and
++    /// text-rendering-mode clips at `ET`), glyph runs in every rendering mode, form
++    /// XObjects, marked content, and image placements at their declared size.
++    fn text_only(&self) -> bool {
++        false
++    }
++
      /// Draw a path.
      fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode);
 +    /// Draw an owned path that the interpreter is done with, letting the device drop it
@@ -510,7 +541,7 @@ diff -ruN a/src/device.rs b/src/device.rs
      /// Push a new clip path to the clip stack.
      fn push_clip_path(&mut self, clip_path: &ClipPath);
      /// Push a rectangular clip to the clip stack.
-@@ -25,6 +44,30 @@
+@@ -25,6 +56,30 @@
          mask: Option<SoftMask<'a>>,
          blend_mode: BlendMode,
      );
@@ -541,7 +572,7 @@ diff -ruN a/src/device.rs b/src/device.rs
      /// Draw a run of positioned glyphs.
      fn draw_glyph_run(
          &mut self,
-@@ -49,6 +92,9 @@
+@@ -49,6 +104,9 @@
      fn begin_marked_content(&mut self, _tag: &[u8], _properties: Option<&Dict<'_>>) {}
      /// Called at the end of a marked content sequence (EMC).
      fn end_marked_content(&mut self) {}
@@ -1311,7 +1342,7 @@ diff -ruN a/src/font/type3.rs b/src/font/type3.rs
          }
      }
  }
-@@ -109,7 +120,38 @@
+@@ -109,7 +120,44 @@
          self.inner.push_clip_path(clip_path);
      }
  
@@ -1341,6 +1372,12 @@ diff -ruN a/src/font/type3.rs b/src/font/type3.rs
 +        self.inner.knocks_out()
 +    }
 +
++    /// Patched: the wrapped device's mode, so a shape glyph's cell interprets the same
++    /// way the device's own drawing does.
++    fn text_only(&self) -> bool {
++        self.inner.text_only()
++    }
++
 +    fn push_knockout_shape(&mut self) {
 +        self.inner.push_knockout_shape();
 +    }
@@ -1351,7 +1388,7 @@ diff -ruN a/src/font/type3.rs b/src/font/type3.rs
  
      fn draw_glyph_run(
          &mut self,
-@@ -124,7 +166,11 @@
+@@ -124,7 +172,11 @@
          self.inner.pop_clip();
      }
  
@@ -4310,7 +4347,7 @@ diff -ruN a/src/gradient.rs b/src/gradient.rs
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
-@@ -0,0 +1,748 @@
+@@ -0,0 +1,754 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
 +//! polygon, ink, highlight, underline, strikeout, squiggly, a note's icon, free text), and form
@@ -4629,13 +4666,19 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +    let warning_sink = context.settings.warning_sink.clone();
 +    let transfer_function = context.compositing().transfer_function.clone();
 +    let cache = context.interpreter_cache.object_cache.clone();
-+    let Some(image) = ImageXObject::new(
-+        &stream,
-+        |name| context.get_color_space(resources, name),
-+        &warning_sink,
-+        &cache,
-+        transfer_function,
-+    ) else {
++    // Patched: a text-only device needs only the image's declared size.
++    let image = if context.text_only() {
++        ImageXObject::new_dims_only(&stream, &cache, &warning_sink)
++    } else {
++        ImageXObject::new(
++            &stream,
++            |name| context.get_color_space(resources, name),
++            &warning_sink,
++            &cache,
++            transfer_function,
++        )
++    };
++    let Some(image) = image else {
 +        return;
 +    };
 +    // The poster keeps its aspect ratio in the annotation's rect, centred; `contain` never
@@ -5151,7 +5194,17 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
      }
  }
  
-@@ -156,8 +176,24 @@
+@@ -146,6 +166,9 @@
+     context: &mut Context<'a>,
+     device: &mut impl Device<'a>,
+ ) {
++    // Patched: the context's text-only mode follows the device for the page and its
++    // annotations (which may interpret without the page content going first).
++    context.text_only = device.text_only();
+     let resources = page.resources();
+     let render_content = context.settings.render_content;
+ 
+@@ -156,8 +179,24 @@
      if render_content.contains(RenderContent::ANNOTATIONS)
          && let Some(annot_arr) = page.raw().get::<Array<'_>>(ANNOTS)
      {
@@ -5178,7 +5231,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
          }
      }
  }
-@@ -174,76 +210,245 @@
+@@ -174,76 +213,251 @@
          return;
      }
  
@@ -5237,15 +5290,15 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    {
 +        return;
 +    }
- 
--        apx.draw(resources, context, device);
--        context.pop_root_transform();
--        context.restore_state(device);
++
 +    // An annotation on an optional layer that's off isn't there to draw.
 +    if !annotation_visible(annot, context) {
 +        return;
 +    }
-+
+ 
+-        apx.draw(resources, context, device);
+-        context.pop_root_transform();
+-        context.restore_state(device);
 +    let Some(rect) = annot.get::<Rect>(RECT) else {
 +        return;
 +    };
@@ -5369,13 +5422,19 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +    let warning_sink = context.settings.warning_sink.clone();
 +    let transfer_function = context.compositing().transfer_function.clone();
 +    let cache = context.interpreter_cache.object_cache.clone();
-+    let Some(image) = ImageXObject::new(
-+        stream,
-+        |name| context.get_color_space(resources, name),
-+        &warning_sink,
-+        &cache,
-+        transfer_function,
-+    ) else {
++    // Patched: a text-only device needs only the image's declared size.
++    let image = if context.text_only() {
++        ImageXObject::new_dims_only(stream, &cache, &warning_sink)
++    } else {
++        ImageXObject::new(
++            stream,
++            |name| context.get_color_space(resources, name),
++            &warning_sink,
++            &cache,
++            transfer_function,
++        )
++    };
++    let Some(image) = image else {
 +        (context.settings.warning_sink)(InterpreterWarning::UnresolvedAnnotationAppearance);
 +        return;
 +    };
@@ -5481,9 +5540,13 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
  /// Interpret the instructions from `ops` and render them into the device.
  pub fn interpret<'a>(
      mut ops: TypedIter<'_>,
-@@ -252,11 +457,41 @@
+@@ -251,41 +465,98 @@
+     context: &mut Context<'a>,
      device: &mut impl Device<'a>,
  ) {
++    // Patched: nested interpretations (forms, patterns) re-set the same mode from the
++    // same device.
++    context.text_only = device.text_only();
      let num_states = context.num_states();
 -    let mut font_dict_cache = FxHashMap::<Name<'a>, Dict<'a>>::default();
 +    let ocg_scope = context.ocg_state.push_scope();
@@ -5523,8 +5586,88 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +) {
          match op {
              TypedInstruction::SaveState(_) => context.save_state(),
++            // Patched: the paint- and stroke-setting ops below are skipped whole for a
++            // text-only device (see `Device::text_only`): no colour space, pattern or
++            // stroke property is resolved, and the paint state stays at its defaults.
              TypedInstruction::StrokeColorDeviceRgb(s) => {
-@@ -356,14 +591,8 @@
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_paint_mut().color_space = ColorSpace::device_rgb();
+                 context.stroke_paint_mut().color =
+                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32()];
+                 context.stroke_paint_mut().pattern = None;
+             }
+             TypedInstruction::StrokeColorDeviceGray(s) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_paint_mut().color_space = ColorSpace::device_gray();
+                 context.stroke_paint_mut().color = smallvec![s.0.as_f32()];
+                 context.stroke_paint_mut().pattern = None;
+             }
+             TypedInstruction::StrokeColorCmyk(s) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_paint_mut().color_space = ColorSpace::device_cmyk();
+                 context.stroke_paint_mut().color =
+                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32(), s.3.as_f32()];
+                 context.stroke_paint_mut().pattern = None;
+             }
+             TypedInstruction::LineWidth(w) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_props_mut().line_width = w.0.as_f32();
+             }
+             TypedInstruction::LineCap(c) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_props_mut().line_cap = convert_line_cap(c);
+             }
+             TypedInstruction::LineJoin(j) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_props_mut().line_join = convert_line_join(j);
+             }
+             TypedInstruction::MiterLimit(l) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_props_mut().miter_limit = l.0.as_f32();
+             }
+             TypedInstruction::Transform(t) => {
+@@ -338,17 +609,26 @@
+                 fill_stroke_path(context, device, FillRule::NonZero);
+             }
+             TypedInstruction::NonStrokeColorDeviceGray(s) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.fill_paint_mut().color_space = ColorSpace::device_gray();
+                 context.fill_paint_mut().color = smallvec![s.0.as_f32()];
+                 context.fill_paint_mut().pattern = None;
+             }
+             TypedInstruction::NonStrokeColorDeviceRgb(s) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.fill_paint_mut().color_space = ColorSpace::device_rgb();
+                 context.fill_paint_mut().color =
+                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32()];
+                 context.fill_paint_mut().pattern = None;
+             }
+             TypedInstruction::NonStrokeColorCmyk(s) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.fill_paint_mut().color_space = ColorSpace::device_cmyk();
+                 context.fill_paint_mut().color =
+                     smallvec![s.0.as_f32(), s.1.as_f32(), s.2.as_f32(), s.3.as_f32()];
+@@ -356,14 +636,8 @@
              }
              TypedInstruction::LineTo(m) => {
                  if !context.path().elements().is_empty() {
@@ -5540,9 +5683,51 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                      context.path_mut().line_to(p);
                  }
              }
-@@ -463,11 +692,7 @@
+@@ -412,11 +686,17 @@
+             }
+             TypedInstruction::EndPath(_) => end_path(context, device),
+             TypedInstruction::NonStrokeColor(c) => {
++                if context.text_only() {
++                    return;
++                }
+                 let paint = context.fill_paint_mut();
+                 paint.color = c.0.into_iter().map(|n| n.as_f32()).collect();
+                 paint.pattern = None;
+             }
+             TypedInstruction::StrokeColor(c) => {
++                if context.text_only() {
++                    return;
++                }
+                 let paint = context.stroke_paint_mut();
+                 paint.color = c.0.into_iter().map(|n| n.as_f32()).collect();
+                 paint.pattern = None;
+@@ -432,6 +712,9 @@
+                 // Ignore for now.
+             }
+             TypedInstruction::ColorSpaceStroke(c) => {
++                if context.text_only() {
++                    return;
++                }
+                 let cs = if let Some(named) = ColorSpace::new_from_name(c.0) {
+                     named
+                 } else {
+@@ -447,6 +730,9 @@
+                 context.stroke_paint_mut().color_space = cs;
+             }
+             TypedInstruction::ColorSpaceNonStroke(c) => {
++                if context.text_only() {
++                    return;
++                }
+                 let cs = if let Some(named) = ColorSpace::new_from_name(c.0) {
+                     named
+                 } else {
+@@ -462,17 +748,19 @@
+                 context.fill_paint_mut().color_space = cs;
              }
              TypedInstruction::DashPattern(p) => {
++                if context.text_only() {
++                    return;
++                }
                  context.stroke_props_mut().dash_offset = p.1.as_f32();
 -                // kurbo apparently cannot properly deal with offsets that are exactly 0.
 -                context.stroke_props_mut().dash_array =
@@ -5553,7 +5738,25 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::RenderingIntent(_) => {
                  // Ignore for now.
-@@ -493,48 +718,65 @@
+             }
+             TypedInstruction::NonStrokeColorNamed(n) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.fill_paint_mut().color = n.0.into_iter().map(|n| n.as_f32()).collect();
+                 context.fill_paint_mut().pattern = n.1.and_then(|name| {
+                     resources
+@@ -481,6 +769,9 @@
+                 });
+             }
+             TypedInstruction::StrokeColorNamed(n) => {
++                if context.text_only() {
++                    return;
++                }
+                 context.stroke_paint_mut().color = n.0.into_iter().map(|n| n.as_f32()).collect();
+                 context.stroke_paint_mut().pattern = n.1.and_then(|name| {
+                     resources
+@@ -493,48 +784,65 @@
                  // 1. A Name that references an entry in the Resources/Properties dictionary
                  // 2. An inline property-list dictionary
  
@@ -5644,7 +5847,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  device.begin_marked_content(bmc.0, None);
              }
              TypedInstruction::BeginText(_) => {
-@@ -556,13 +798,14 @@
+@@ -556,13 +864,14 @@
              TypedInstruction::EndText(_) => {
                  let has_outline = context.text_state().clip_paths.segments().next().is_some();
  
@@ -5660,7 +5863,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::TextFont(t) => {
                  let name = t.0;
-@@ -573,17 +816,25 @@
+@@ -573,17 +882,25 @@
                  // 2) In case it's `None` because we were unable to resolve the font
                  // (for whatever reason), leave it as `None`. Better showing no
                  // text at all than garbage text.
@@ -5691,7 +5894,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
              }
              TypedInstruction::ShowText(s) => {
                  if context.text_state().font.is_none() {
-@@ -660,19 +911,25 @@
+@@ -660,32 +977,55 @@
              }
              TypedInstruction::ShapeGlyph(_) => {}
              TypedInstruction::XObject(x) => {
@@ -5713,6 +5916,17 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 +                {
 +                    if s.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Form") {
 +                        FormXObject::draw_from_stream(&s, resources, context, device);
++                    } else if context.text_only() {
++                        // Patched: a text-only device needs only the image's declared size;
++                        // its colour space is never resolved (see
++                        // `ImageXObject::new_dims_only`).
++                        if s.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Image") {
++                            let cache = context.interpreter_cache.object_cache.clone();
++                            let warning_sink = context.settings.warning_sink.clone();
++                            if let Some(image) = ImageXObject::new_dims_only(&s, &cache, &warning_sink) {
++                                image.draw(context, device);
++                            }
++                        }
 +                    } else {
 +                        let cache = context.interpreter_cache.object_cache.clone();
 +                        let warning_sink = context.settings.warning_sink.clone();
@@ -5730,16 +5944,47 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
                  }
              }
              TypedInstruction::InlineImage(i) => {
-@@ -694,7 +951,7 @@
+                 let warning_sink = context.settings.warning_sink.clone();
+                 let transfer_function = context.compositing().transfer_function.clone();
+                 let cache = context.interpreter_cache.object_cache.clone();
+-                if let Some(x_object) = ImageXObject::new(
+-                    i.0,
+-                    |name| context.get_color_space(resources, name),
+-                    &warning_sink,
+-                    &cache,
+-                    transfer_function,
+-                ) {
++                // Patched: a text-only device needs only the inline image's declared size.
++                let x_object = if context.text_only() {
++                    ImageXObject::new_dims_only(i.0, &cache, &warning_sink)
++                } else {
++                    ImageXObject::new(
++                        i.0,
++                        |name| context.get_color_space(resources, name),
++                        &warning_sink,
++                        &cache,
++                        transfer_function,
++                    )
++                };
++                if let Some(x_object) = x_object {
+                     x_object.draw(context, device);
+                 }
+             }
+@@ -693,8 +1033,12 @@
+                 context.text_state_mut().rise = t.0.as_f32();
              }
              TypedInstruction::Shading(s) => {
++                // Patched: a text-only device draws no shading (see `Device::text_only`).
++                if context.text_only() {
++                    return;
++                }
                  if !context.ocg_state.is_visible() {
 -                    continue;
 +                    return;
                  }
  
                  let transfer_function = context.compositing().transfer_function.clone();
-@@ -744,14 +1001,4 @@
+@@ -744,14 +1088,4 @@
              }
              _ => {}
          }
@@ -5757,7 +6002,7 @@ diff -ruN a/src/interpret/mod.rs b/src/interpret/mod.rs
 diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
 --- a/src/interpret/path.rs
 +++ b/src/interpret/path.rs
-@@ -1,18 +1,72 @@
+@@ -1,19 +1,109 @@
  use crate::context::{Context, path_as_rect};
  use crate::device::Device;
  use crate::util::{BezPathExt, Float32Ext, x_y_advances};
@@ -5772,6 +6017,24 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
      device: &mut impl Device<'a>,
      fill_rule: FillRule,
  ) {
++    // Patched: a text-only device discards the path; count the fill (when visible, as
++    // `fill_path_impl` would) and let `end_path` apply any pending clip from the path
++    // as built. The drain case drops the path's storage without a clip, as below.
++    if context.text_only() {
++        let drained = context.clip_mut().is_none() && context.path().elements().len() >= DRAIN_PATH_ELEMENTS;
++        if drained {
++            drop(std::mem::take(context.path_mut()));
++        }
++        if context.ocg_state.is_visible() {
++            let props = context.draw_props(false);
++            device.draw_path(&BezPath::new(), props, &DrawMode::Fill(fill_rule));
++        }
++        if !drained {
++            end_path(context, device);
++        }
++        return;
++    }
++
 +    if context.clip_mut().is_none() && context.path().elements().len() >= DRAIN_PATH_ELEMENTS {
 +        let path = std::mem::take(context.path_mut());
 +        fill_path_owned(context, device, fill_rule, path);
@@ -5829,15 +6092,44 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
 +}
 +
  pub(crate) fn stroke_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
++    // Patched: as `fill_path` above, plus the lone-point endpoint reset
++    // `stroke_path_impl_with_props` makes, since a pending clip `end_path` applies is
++    // taken from this path.
++    if context.text_only() {
++        if let [PathEl::MoveTo(p), PathEl::LineTo(_)] = context.path().elements()
++            && p == context.last_point()
++        {
++            let point = *p;
++            context.path_mut().elements_mut()[1] = PathEl::LineTo(point);
++        }
++        if context.ocg_state.is_visible() {
++            let stroke_props = context.stroke_props().clone();
++            device.draw_path(&BezPath::new(), context.draw_props(true), &DrawMode::Stroke(stroke_props));
++        }
++        end_path(context, device);
++        return;
++    }
++
      stroke_path_impl(context, device, None);
      end_path(context, device);
-@@ -23,11 +77,68 @@
+ }
+@@ -23,11 +113,78 @@
      device: &mut impl Device<'a>,
      fill_rule: FillRule,
  ) {
 -    fill_path_impl(context, device, fill_rule, None);
 -    stroke_path_impl(context, device, None);
 +    if !context.ocg_state.is_visible() {
++        end_path(context, device);
++        return;
++    }
++
++    // Patched: a text-only device counts the fill and the stroke separately (as the two
++    // draws below do) and never sees the implicit group between them.
++    if context.text_only() && !device.knocks_out() {
++        let stroke_props = context.stroke_props().clone();
++        device.draw_path(&BezPath::new(), context.draw_props(false), &DrawMode::Fill(fill_rule));
++        device.draw_path(&BezPath::new(), context.draw_props(true), &DrawMode::Stroke(stroke_props));
 +        end_path(context, device);
 +        return;
 +    }
@@ -5902,7 +6194,7 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
  pub(crate) fn end_path<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
      if let Some(clip) = context.clip_mut().take()
          && !context.path().elements().is_empty()
-@@ -37,13 +148,17 @@
+@@ -37,13 +194,17 @@
      }
  
      context.path_mut().truncate(0);
@@ -5921,7 +6213,7 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
          context.path_mut().close_path();
  
          *(context.last_point_mut()) = *context.sub_path_start();
-@@ -61,6 +176,19 @@
+@@ -61,6 +222,19 @@
      }
  
      let props = context.draw_props(false);
@@ -5941,7 +6233,7 @@ diff -ruN a/src/interpret/path.rs b/src/interpret/path.rs
  
      let mut draw = |path: &BezPath| {
          // pdf.js issue 4260: Replace zero-sized paths with a small stroke instead.
-@@ -111,15 +239,38 @@
+@@ -111,15 +285,38 @@
          return;
      }
  
@@ -6024,7 +6316,20 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          }
      }
  }
-@@ -367,6 +377,7 @@
+@@ -289,6 +299,12 @@
+     context: &mut Context<'a>,
+     parent_resources: &Resources<'a>,
+ ) -> Option<()> {
++    // Patched: a text-only device never paints, so of a `gs` dictionary only the font it
++    // sets can reach its output; resolving transfer functions, soft masks and blend modes
++    // for it is the work being skipped.
++    if context.text_only() && key.as_str() != "Font" {
++        return Some(());
++    }
+     // TODO Can we use constants here somehow?
+     match key.as_str() {
+         "LW" => context.stroke_props_mut().line_width = dict.get::<f32>(key)?,
+@@ -367,6 +383,7 @@
              let font = context.resolve_font(&font_dict);
              context.text_state_mut().font_size = size;
              context.text_state_mut().font = font;
@@ -6032,7 +6337,7 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          }
          "D" => {
              let arr = dict.get::<Array<'_>>(key)?;
-@@ -375,11 +386,7 @@
+@@ -375,11 +392,7 @@
              let dash_phase = iter.next()?.into_number()?.as_f32();
  
              context.stroke_props_mut().dash_offset = dash_phase;
@@ -6045,7 +6350,7 @@ diff -ruN a/src/interpret/state.rs b/src/interpret/state.rs
          }
          "Type" => {}
          _ => {}
-@@ -390,7 +397,9 @@
+@@ -390,7 +403,9 @@
  
  fn convert_blend_mode(name: &str) -> Option<BlendMode> {
      let bm = match name {
@@ -7746,7 +8051,7 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
          }
      }
  }
-@@ -309,7 +328,38 @@
+@@ -309,7 +328,44 @@
          self.inner.push_clip_path(clip_path);
      }
  
@@ -7776,6 +8081,12 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
 +        self.inner.knocks_out()
 +    }
 +
++    /// Patched: the wrapped device's mode, so a stencil pattern's cell interprets the same
++    /// way the device's own drawing does.
++    fn text_only(&self) -> bool {
++        self.inner.text_only()
++    }
++
 +    fn push_knockout_shape(&mut self) {
 +        self.inner.push_knockout_shape();
 +    }
@@ -7786,7 +8097,7 @@ diff -ruN a/src/pattern.rs b/src/pattern.rs
  
      fn draw_glyph_run(
          &mut self,
-@@ -331,5 +381,9 @@
+@@ -331,5 +387,9 @@
          self.inner.pop_clip();
      }
  
@@ -10254,7 +10565,59 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
  
  #[derive(Clone)]
  pub(crate) struct ImageXObject<'a> {
-@@ -133,11 +139,13 @@
+@@ -55,6 +61,51 @@
+         )
+     }
+ 
++    /// Patched: an image for a text-only device (`Device::text_only`): its declared size and
++    /// mask kind, without resolving its colour space, which `new_inner` would parse (an ICC
++    /// profile included) though nothing decodes it. The result must only be drawn to such a
++    /// device, which reads no pixels.
++    pub(crate) fn new_dims_only(
++        stream: &Stream<'a>,
++        cache: &Cache,
++        warning_sink: &WarningSinkFn,
++    ) -> Option<Self> {
++        let dict = stream.dict();
++
++        let is_stencil_mask = dict
++            .get::<bool>(IM)
++            .or_else(|| dict.get::<bool>(IMAGE_MASK))
++            .unwrap_or(false);
++
++        let interpolate = dict
++            .get::<bool>(I)
++            .or_else(|| dict.get::<bool>(INTERPOLATE))
++            .unwrap_or(false);
++
++        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH))?;
++        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT))?;
++
++        if width == 0 || height == 0 {
++            return None;
++        }
++
++        Some(Self {
++            width,
++            cache: cache.clone(),
++            height,
++            color_space: None,
++            warning_sink: warning_sink.clone(),
++            transfer_function: None,
++            interpolate,
++            stream: stream.clone(),
++            kind: if is_stencil_mask {
++                ImageKind::StencilMask
++            } else {
++                ImageKind::Image
++            },
++        })
++    }
++
+     pub(crate) fn new_mask(
+         stream: &Stream<'a>,
+         warning_sink: &WarningSinkFn,
+@@ -133,11 +184,13 @@
              return;
          }
  
@@ -10272,7 +10635,7 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
              return;
          }
  
-@@ -155,8 +163,47 @@
+@@ -155,8 +208,47 @@
          ]));
          let transform = context.ctm();
  
@@ -10320,7 +10683,7 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
          let mut soft_mask = std::mem::take(&mut context.compositing_mut().soft_mask);
          let blend_mode = std::mem::take(&mut context.compositing_mut().blend_mode);
  
-@@ -168,7 +215,9 @@
+@@ -168,7 +260,9 @@
  
          device.push_transparency_group(
              context.fill_paint().alpha,
@@ -10331,7 +10694,7 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
              blend_mode,
          );
  
-@@ -193,20 +242,19 @@
+@@ -193,20 +287,19 @@
              },
          );
          device.pop_transparency_group();
@@ -10358,7 +10721,7 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
      }
  
      pub(crate) fn decoded_image(
-@@ -220,6 +268,20 @@
+@@ -220,6 +313,20 @@
          decode_image(self, target_dimension)
      }
  
@@ -10379,7 +10742,7 @@ diff -ruN a/src/x_object/image.rs b/src/x_object/image.rs
      pub(crate) fn width(&self) -> u32 {
          self.width
      }
-@@ -232,7 +294,7 @@
+@@ -232,7 +339,7 @@
          &self.stream
      }
  

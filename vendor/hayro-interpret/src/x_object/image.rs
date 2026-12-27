@@ -61,6 +61,51 @@ impl<'a> ImageXObject<'a> {
         )
     }
 
+    /// Patched: an image for a text-only device (`Device::text_only`): its declared size and
+    /// mask kind, without resolving its colour space, which `new_inner` would parse (an ICC
+    /// profile included) though nothing decodes it. The result must only be drawn to such a
+    /// device, which reads no pixels.
+    pub(crate) fn new_dims_only(
+        stream: &Stream<'a>,
+        cache: &Cache,
+        warning_sink: &WarningSinkFn,
+    ) -> Option<Self> {
+        let dict = stream.dict();
+
+        let is_stencil_mask = dict
+            .get::<bool>(IM)
+            .or_else(|| dict.get::<bool>(IMAGE_MASK))
+            .unwrap_or(false);
+
+        let interpolate = dict
+            .get::<bool>(I)
+            .or_else(|| dict.get::<bool>(INTERPOLATE))
+            .unwrap_or(false);
+
+        let width = dict.get::<u32>(W).or_else(|| dict.get::<u32>(WIDTH))?;
+        let height = dict.get::<u32>(H).or_else(|| dict.get::<u32>(HEIGHT))?;
+
+        if width == 0 || height == 0 {
+            return None;
+        }
+
+        Some(Self {
+            width,
+            cache: cache.clone(),
+            height,
+            color_space: None,
+            warning_sink: warning_sink.clone(),
+            transfer_function: None,
+            interpolate,
+            stream: stream.clone(),
+            kind: if is_stencil_mask {
+                ImageKind::StencilMask
+            } else {
+                ImageKind::Image
+            },
+        })
+    }
+
     pub(crate) fn new_mask(
         stream: &Stream<'a>,
         warning_sink: &WarningSinkFn,
