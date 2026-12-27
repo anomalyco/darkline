@@ -427,7 +427,7 @@ struct Lines {
 }
 
 fn lines_of(doc: &reader_core::Document, pages: &[usize], threads: usize, exact: bool, nocase: bool) -> Result<Lines, Fail> {
-    let per = par_map(pages, threads, |&p| doc.text_page(p).map_err(Fail::from).map(|tp| (p, tp.lines.iter().map(|l| tp.text_range(l.chars.clone())).collect::<Vec<_>>())));
+    let per = par_map(pages, threads, |&p| doc.text_page(p).map_err(Fail::from).map(|tp| (p, tp.lines.iter().map(|l| tp.chars[l.chars.clone()].iter().map(|c| c.c).collect::<String>()).collect::<Vec<_>>())));
     let mut out = Lines { text: vec![], key: vec![], at: vec![] };
     for r in per {
         let (p, ls) = r?;
