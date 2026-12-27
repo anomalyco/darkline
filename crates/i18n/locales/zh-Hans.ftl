@@ -636,6 +636,7 @@ ocr-web-downloading-size = 正在下载文本识别 { $loaded } / { $total }
 ocr-web-recognising = 正在识别第 { $done } 页，共 { $total } 页
 ocr-web-preparing = 正在准备可搜索的 PDF · { $done } / { $total }
 ocr-web-saving = 正在保存可搜索的 PDF
+ocr-web-saving-progress = 正在保存可搜索的 PDF · { $done } / { $total }
 ocr-web-download-failed = 无法下载文本识别
 ocr-web-offline = 请检查互联网连接，然后重试。
 ocr-web-damaged = 收到的文件已损坏。
@@ -2622,6 +2623,9 @@ kw-watermarks = 删除水印, 图章, 背景文字
 kw-header-footer = 页眉, 页脚, 日期, 页码
 kw-size = 分析, 为什么这么大, 占用空间
 kw-print-all-tabs = 批量打印, 打印所有标签页, 打印打开的文档
+kw-ocr-page = ocr, 文本识别, 文字识别, 光学字符识别, 识别此页, 扫描件转文字
+kw-ocr-all = ocr, 文本识别, 文字识别, 光学字符识别, 识别所有页面, 扫描件转文字
+kw-ocr-save = ocr, ocr pdf, 文本识别, 文字识别, 光学字符识别, 文本层, 设为可搜索
 
 # “多页拼版”（N-up 和小册子）对话框。
 impose-title = 多页拼版

@@ -1672,6 +1672,9 @@ fn recognition_pill(rt: &mut Window, size: (f32, f32)) -> Result<(), String> {
         (WebOcrPrompt::Downloading { loaded: 802_816, total: 3_250_586 }, &["mobile-ocr-cancel"][..]),
         (WebOcrPrompt::Downloading { loaded: 0, total: 0 }, &["mobile-ocr-cancel"][..]),
         (WebOcrPrompt::Batch { done: 3, total: 120, saving: false }, &["mobile-ocr-cancel"][..]),
+        (WebOcrPrompt::Batch { done: 3, total: 120, saving: true }, &["mobile-ocr-cancel"][..]),
+        (WebOcrPrompt::Saving { done: 3, total: 120 }, &["mobile-ocr-cancel"][..]),
+        (WebOcrPrompt::Saving { done: 120, total: 120 }, &["mobile-ocr-cancel"][..]),
         (error(WebOcrErrorKind::DownloadOffline), &["mobile-ocr-retry", "mobile-ocr-close"][..]),
         (error(WebOcrErrorKind::PageFailed), &["mobile-ocr-retry", "mobile-ocr-close"][..]),
     ];

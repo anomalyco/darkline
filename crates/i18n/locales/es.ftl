@@ -722,6 +722,7 @@ ocr-web-downloading-size = Descargando el reconocimiento de texto { $loaded } / 
 ocr-web-recognising = Reconociendo la página { $done } de { $total }
 ocr-web-preparing = Preparando el PDF con búsqueda · { $done } de { $total }
 ocr-web-saving = Guardando el PDF con búsqueda
+ocr-web-saving-progress = Guardando el PDF con búsqueda · { $done } de { $total }
 ocr-web-download-failed = No se pudo descargar el reconocimiento de texto
 ocr-web-offline = Comprueba tu conexión a internet y vuelve a intentarlo.
 ocr-web-damaged = Un archivo llegó dañado.
@@ -2793,6 +2794,9 @@ kw-watermarks = eliminar marca de agua, sello, texto de fondo
 kw-header-footer = encabezado, pie de página, fecha, número de página
 kw-size = analizar, por qué ocupa tanto, espacio usado
 kw-print-all-tabs = impresión por lotes, imprimir todas las pestañas, imprimir documentos abiertos
+kw-ocr-page = ocr, reconocimiento de texto, reconocimiento óptico de caracteres, reconocer texto, reconocer esta página, escaneo a texto
+kw-ocr-all = ocr, reconocimiento de texto, reconocimiento óptico de caracteres, reconocer texto, reconocer todas las páginas, escaneo a texto
+kw-ocr-save = ocr, ocr pdf, reconocimiento de texto, reconocimiento óptico de caracteres, reconocer texto, capa de texto, hacer buscable
 
 # Cuadro de diálogo Organizar en hojas (N-up y folleto).
 impose-title = Organizar en hojas

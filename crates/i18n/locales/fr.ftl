@@ -722,6 +722,7 @@ ocr-web-downloading-size = Téléchargement de la reconnaissance de texte { $loa
 ocr-web-recognising = Reconnaissance de la page { $done } sur { $total }
 ocr-web-preparing = Préparation du PDF consultable · { $done } sur { $total }
 ocr-web-saving = Enregistrement du PDF consultable
+ocr-web-saving-progress = Enregistrement du PDF consultable · { $done } sur { $total }
 ocr-web-download-failed = Impossible de télécharger la reconnaissance de texte
 ocr-web-offline = Vérifiez votre connexion Internet et réessayez.
 ocr-web-damaged = Un fichier est arrivé endommagé.
@@ -2842,6 +2843,9 @@ kw-watermarks = supprimer un filigrane, tampon, texte en arrière-plan
 kw-header-footer = en-tête courant, pied de page, date, numéro de page
 kw-size = analyser, pourquoi si volumineux, espace utilisé
 kw-print-all-tabs = impression groupée, imprimer tous les onglets, imprimer les documents ouverts
+kw-ocr-page = ocr, roc, reconnaissance de texte, reconnaissance optique de caractères, reconnaître le texte, reconnaitre le texte, reconnaître cette page, numérisation en texte
+kw-ocr-all = ocr, roc, reconnaissance de texte, reconnaissance optique de caractères, reconnaître le texte, reconnaitre le texte, reconnaître toutes les pages, numérisation en texte
+kw-ocr-save = ocr, ocr pdf, roc, reconnaissance de texte, reconnaissance optique de caractères, reconnaître le texte, reconnaitre le texte, couche de texte, recherchable, rendre consultable
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Disposer sur des feuilles

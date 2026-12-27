@@ -23,7 +23,11 @@ pub fn pill(prompt: WebOcrPrompt, k: &Kit) -> Option<El> {
             let label = if saving { t::ocr_web_preparing(done.min(total), total) } else { t::ocr_web_recognising((done + 1).min(total), total) };
             busy("ocr-web-batch", label, done as f32 / total.max(1) as f32, crate::ocr::cancel_batch, k)
         }
-        WebOcrPrompt::Saving => crate::chrome::lifted(crate::chrome::note("ocr-web-saving".into(), t::ocr_web_saving(), k).role("status"), k),
+        WebOcrPrompt::Saving { done, total } => {
+            let done = done.min(total);
+            let label = if total > 0 && done < total { t::ocr_web_saving_progress(done, total) } else { t::ocr_web_saving().to_string() };
+            busy("ocr-web-saving", label, WebOcrPrompt::saving_share(done, total), crate::ocr::cancel_batch, k)
+        }
         WebOcrPrompt::Error { kind, detail, details_open } => {
             let (title, about) = match kind {
                 WebOcrErrorKind::DownloadOffline => (t::ocr_web_download_failed(), Some(t::ocr_web_offline())),
@@ -72,9 +76,10 @@ fn busy(key: &'static str, label: String, share: f32, cancel: fn(&mut App), k: &
         .radius(1.0)
         .clip_rounded(1.0)
         .fill(c.border_muted)
-        .child(el().h_full().w_frac(share).fill(c.bg_accent));
+        .child(el().key("ocr-web-fill").h_full().w_frac(share).fill(c.bg_accent));
     let lead = col().shrink().min_w(0.0).py(5.0).gap(3.0).child(words(label, k)).child(line);
-    let p = capsule(key, lead, k).role("status").child(Button::new(t::cancel()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Small).on_press(cancel).build(k).key(format!("{key}-cancel")));
+    let ck = crate::chrome::capsule_kit(k.dark);
+    let p = capsule(key, lead, k).role("status").child(Button::new(t::cancel()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Small).on_press(cancel).build(ck).key(format!("{key}-cancel")));
     centred(p, k)
 }
 
@@ -123,8 +128,13 @@ mod tests {
     fn the_download_and_error_pills_keep_their_buttons_in_the_window() {
         let error = |details_open| WebOcrPrompt::Error { kind: WebOcrErrorKind::DownloadOffline, detail: "NetworkError when attempting to fetch resource.".into(), details_open };
         let cases = [
-            (WebOcrPrompt::Downloading { loaded: 1_200_000, total: 5_700_000 }, &["ocr-web-downloading-cancel"][..]),
-            (WebOcrPrompt::Batch { done: 3, total: 120, saving: false }, &["ocr-web-batch-cancel"][..]),
+            (WebOcrPrompt::Downloading { loaded: 1_200_000, total: 5_700_000 }, &["ocr-web-line", "ocr-web-downloading-cancel"][..]),
+            (WebOcrPrompt::Batch { done: 3, total: 120, saving: false }, &["ocr-web-line", "ocr-web-batch-cancel"][..]),
+            (WebOcrPrompt::Batch { done: 3, total: 120, saving: true }, &["ocr-web-line", "ocr-web-batch-cancel"][..]),
+            (WebOcrPrompt::Saving { done: 0, total: 12 }, &["ocr-web-line", "ocr-web-saving-cancel"][..]),
+            (WebOcrPrompt::Saving { done: 3, total: 12 }, &["ocr-web-line", "ocr-web-saving-cancel"][..]),
+            (WebOcrPrompt::Saving { done: 12, total: 12 }, &["ocr-web-line", "ocr-web-saving-cancel"][..]),
+            (WebOcrPrompt::Saving { done: 0, total: 0 }, &["ocr-web-line", "ocr-web-saving-cancel"][..]),
             (error(false), &["ocr-web-retry", "ocr-web-error-details", "ocr-web-error-close"][..]),
             (error(true), &["ocr-web-retry", "ocr-web-error-details", "ocr-web-error-close"][..]),
         ];
@@ -141,5 +151,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Both phases of Save searchable PDF (recognising pages and embedding/writing) draw a linear
+    /// progress bar whose fill grows with `done`, staying short of full while the file writes.
+    #[test]
+    fn saving_searchable_pdf_progress_bar_advances_linearly() {
+        let ratio = |prompt: WebOcrPrompt| {
+            let rt = layout(prompt.clone(), (1280.0, 800.0));
+            let els = rt.elements();
+            let line = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("ocr-web-line")).unwrap_or_else(|| panic!("{prompt:?}: missing ocr-web-line"));
+            let fill = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("ocr-web-fill")).unwrap_or_else(|| panic!("{prompt:?}: missing ocr-web-fill"));
+            assert_eq!(line.role, "progressbar");
+            assert!(line.rect[2] > 20.0 && line.rect[3] >= 2.0, "{prompt:?}: bad track rect {:?}", line.rect);
+            (fill.rect[2] / line.rect[2], line.label.clone().unwrap_or_default())
+        };
+
+        let (b0, _) = ratio(WebOcrPrompt::Batch { done: 0, total: 12, saving: true });
+        let (b3, bl3) = ratio(WebOcrPrompt::Batch { done: 3, total: 12, saving: true });
+        let (b6, _) = ratio(WebOcrPrompt::Batch { done: 6, total: 12, saving: true });
+        assert!(b0 < 0.01 && (b3 - 0.25).abs() < 0.02 && (b6 - 0.5).abs() < 0.02, "batch ratios: {b0}, {b3}, {b6}");
+        assert_eq!(bl3, t::ocr_web_preparing(3, 12));
+
+        let (s0, sl0) = ratio(WebOcrPrompt::Saving { done: 0, total: 12 });
+        let (s3, sl3) = ratio(WebOcrPrompt::Saving { done: 3, total: 12 });
+        let (s6, _) = ratio(WebOcrPrompt::Saving { done: 6, total: 12 });
+        let (s12, sl12) = ratio(WebOcrPrompt::Saving { done: 12, total: 12 });
+        assert!(s0 < 0.01, "s0={s0}");
+        assert!((s3 - 3.0 / 13.0).abs() < 0.02, "s3={s3}");
+        assert!((s6 - 6.0 / 13.0).abs() < 0.02, "s6={s6}");
+        assert!((s12 - 12.0 / 13.0).abs() < 0.02 && s12 < 0.99, "s12={s12}");
+        assert_eq!(sl0, t::ocr_web_saving_progress(0, 12));
+        assert_eq!(sl3, t::ocr_web_saving_progress(3, 12));
+        assert_eq!(sl12, t::ocr_web_saving());
     }
 }

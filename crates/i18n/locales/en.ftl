@@ -1266,6 +1266,8 @@ ocr-web-recognising = Recognising page { $done } of { $total }
 # Recognising pages for a searchable PDF before it's saved: $done of $total pages read.
 ocr-web-preparing = Preparing searchable PDF · { $done } of { $total }
 ocr-web-saving = Saving searchable PDF
+# Embedding recognised text into a searchable PDF before writing it: $done of $total pages done.
+ocr-web-saving-progress = Saving searchable PDF · { $done } of { $total }
 # Error pills: what couldn't be done, and what to do.
 ocr-web-download-failed = Couldn’t download text recognition
 ocr-web-offline = Check your internet connection and try again.
@@ -4485,6 +4487,9 @@ kw-watermarks = delete watermark, stamp, background text
 kw-header-footer = running head, footer, date, page number
 kw-size = analyze, why so large, space used
 kw-print-all-tabs = batch print, print every tab, print open documents
+kw-ocr-page = ocr, text recognition, optical character recognition, recognize text, recognize this page, scan to text
+kw-ocr-all = ocr, text recognition, optical character recognition, recognize text, recognize all pages, scan to text
+kw-ocr-save = ocr, ocr pdf, text recognition, optical character recognition, recognize text, recognise text, text layer, make searchable
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Arrange on sheets

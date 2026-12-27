@@ -637,6 +637,7 @@ ocr-web-downloading-size = Mengunduh pengenalan teks { $loaded } / { $total }
 ocr-web-recognising = Mengenali halaman { $done } dari { $total }
 ocr-web-preparing = Menyiapkan PDF yang dapat dicari · { $done } dari { $total }
 ocr-web-saving = Menyimpan PDF yang dapat dicari
+ocr-web-saving-progress = Menyimpan PDF yang dapat dicari · { $done } dari { $total }
 ocr-web-download-failed = Tidak dapat mengunduh pengenalan teks
 ocr-web-offline = Periksa koneksi internet Anda, lalu coba lagi.
 ocr-web-damaged = File yang diterima rusak.
@@ -2614,6 +2615,9 @@ kw-watermarks = hapus tanda air, stempel, teks latar belakang
 kw-header-footer = tajuk berjalan, kaki halaman, tanggal, nomor halaman
 kw-size = analisis, kenapa begitu besar, ruang terpakai
 kw-print-all-tabs = cetak batch, cetak semua tab, cetak dokumen terbuka
+kw-ocr-page = ocr, pengenalan teks, pengenalan karakter optik, kenali teks, kenali halaman ini, pindai ke teks
+kw-ocr-all = ocr, pengenalan teks, pengenalan karakter optik, kenali teks, kenali semua halaman, pindai ke teks
+kw-ocr-save = ocr, ocr pdf, pengenalan teks, pengenalan karakter optik, kenali teks, lapisan teks, buat dapat dicari
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Susun di lembar

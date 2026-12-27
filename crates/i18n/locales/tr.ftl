@@ -682,6 +682,7 @@ ocr-web-downloading-size = Metin tanıma indiriliyor { $loaded } / { $total }
 ocr-web-recognising = Sayfa { $done } / { $total } tanınıyor
 ocr-web-preparing = Aranabilir PDF hazırlanıyor · { $done } / { $total }
 ocr-web-saving = Aranabilir PDF kaydediliyor
+ocr-web-saving-progress = Aranabilir PDF kaydediliyor · { $done } / { $total }
 ocr-web-download-failed = Metin tanıma indirilemedi
 ocr-web-offline = İnternet bağlantınızı denetleyip yeniden deneyin.
 ocr-web-damaged = Bir dosya hasarlı geldi.
@@ -2748,6 +2749,9 @@ kw-watermarks = filigran sil, kaşe, arka plan metni
 kw-header-footer = üst bilgi, alt bilgi, tarih, sayfa numarası
 kw-size = analiz et, neden bu kadar büyük, kullanılan alan
 kw-print-all-tabs = toplu yazdırma, tüm sekmeleri yazdır, açık belgeleri yazdır
+kw-ocr-page = ocr, metin tanıma, optik karakter tanıma, metni tanı, bu sayfayı tanı, taramadan metne
+kw-ocr-all = ocr, metin tanıma, optik karakter tanıma, metni tanı, tüm sayfaları tanı, taramadan metne
+kw-ocr-save = ocr, ocr pdf, metin tanıma, optik karakter tanıma, metni tanı, metin katmanı, aranabilir yap
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Yapraklara yerleştir

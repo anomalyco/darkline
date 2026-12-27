@@ -636,6 +636,7 @@ ocr-web-downloading-size = 텍스트 인식 다운로드 중 { $loaded } / { $to
 ocr-web-recognising = { $total }페이지 중 { $done }페이지 인식 중
 ocr-web-preparing = 검색 가능한 PDF 준비 중 · { $done } / { $total }
 ocr-web-saving = 검색 가능한 PDF 저장 중
+ocr-web-saving-progress = 검색 가능한 PDF 저장 중 · { $done } / { $total }
 ocr-web-download-failed = 텍스트 인식을 다운로드할 수 없음
 ocr-web-offline = 인터넷 연결을 확인한 후 다시 시도하십시오.
 ocr-web-damaged = 손상된 파일을 받았습니다.
@@ -2622,6 +2623,9 @@ kw-watermarks = 워터마크 삭제, 스탬프, 배경 텍스트
 kw-header-footer = 머리글, 바닥글, 날짜, 페이지 번호
 kw-size = 분석, 큰 이유, 사용 공간
 kw-print-all-tabs = 일괄 프린트, 모든 탭 프린트, 열린 문서 프린트
+kw-ocr-page = ocr, 텍스트 인식, 문자 인식, 광학 문자 인식, 이 페이지 인식, 스캔 텍스트 변환
+kw-ocr-all = ocr, 텍스트 인식, 문자 인식, 광학 문자 인식, 모든 페이지 인식, 스캔 텍스트 변환
+kw-ocr-save = ocr, ocr pdf, 텍스트 인식, 문자 인식, 광학 문자 인식, 텍스트 레이어, 검색 가능하게 만들기
 
 # 용지에 배열(N-up 및 소책자) 대화 상자.
 impose-title = 용지에 배열

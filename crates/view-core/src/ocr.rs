@@ -10,9 +10,22 @@ pub enum WebOcrPrompt {
     Downloading { loaded: u64, total: u64 },
     /// A batch (Recognise All, a save or a search), `done` pages of `total`.
     Batch { done: usize, total: usize, saving: bool },
-    /// The searchable PDF is being written.
-    Saving,
+    /// The searchable PDF is having its text layer embedded and written: `done` of `total` pages
+    /// processed so far (`done == total` while the file itself is being serialised and written).
+    Saving { done: usize, total: usize },
     Error { kind: WebOcrErrorKind, detail: String, details_open: bool },
+}
+
+impl WebOcrPrompt {
+    /// Progress fraction in `0.0..1.0` for [`Self::Saving`]: keeps one step past the last page for
+    /// serialising and writing the file, so the bar stays short of full until the save finishes.
+    pub fn saving_share(done: usize, total: usize) -> f32 {
+        if total == 0 {
+            0.0
+        } else {
+            done.min(total) as f32 / total.saturating_add(1) as f32
+        }
+    }
 }
 
 /// What kind of failure a browser OCR prompt reports.

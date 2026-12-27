@@ -45,7 +45,11 @@ impl<H: Host> Ui<'_, H> {
                 let label = if *saving { t::ocr_web_preparing((*done).min(*total), *total) } else { t::ocr_web_recognising((done + 1).min(*total), *total) };
                 busy(label, *done as f32 / (*total).max(1) as f32)
             }
-            WebOcrPrompt::Saving => self.ocr_capsule(width).pr(16.).role("status").child(self.ocr_words(t::ocr_web_saving().into()).grow(1.).py(12.)),
+            WebOcrPrompt::Saving { done, total } => {
+                let done = (*done).min(*total);
+                let label = if *total > 0 && done < *total { t::ocr_web_saving_progress(done, *total) } else { t::ocr_web_saving().to_string() };
+                busy(label, WebOcrPrompt::saving_share(done, *total))
+            }
             WebOcrPrompt::Error { kind, .. } => {
                 let (title, about) = match kind {
                     WebOcrErrorKind::DownloadOffline => (t::ocr_web_download_failed(), Some(t::ocr_web_offline())),

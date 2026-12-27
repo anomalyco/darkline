@@ -636,6 +636,7 @@ ocr-web-downloading-size = 正在下載文字辨識 { $loaded } / { $total }
 ocr-web-recognising = 正在辨識第 { $done } 頁，共 { $total } 頁
 ocr-web-preparing = 正在準備可搜尋的 PDF · { $done } / { $total }
 ocr-web-saving = 正在儲存可搜尋的 PDF
+ocr-web-saving-progress = 正在儲存可搜尋的 PDF · { $done } / { $total }
 ocr-web-download-failed = 無法下載文字辨識
 ocr-web-offline = 請檢查網際網路連線，然後再試一次。
 ocr-web-damaged = 收到的檔案已損毀。
@@ -2621,6 +2622,9 @@ kw-watermarks = 刪除浮水印, 印章, 背景文字
 kw-header-footer = 頁眉, 頁尾, 日期, 頁碼
 kw-size = 分析, 為什麼這麼大, 佔用空間
 kw-print-all-tabs = 批次列印, 列印所有標籤頁, 列印打開的文件
+kw-ocr-page = ocr, 文字辨識, 光學字元辨識, 辨識此頁, 掃描轉文字
+kw-ocr-all = ocr, 文字辨識, 光學字元辨識, 辨識所有頁面, 掃描轉文字
+kw-ocr-save = ocr, ocr pdf, 文字辨識, 光學字元辨識, 文字圖層, 設為可搜尋
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = 多頁排列

@@ -39,6 +39,14 @@ fn every_language_round_trips_every_slot() {
         }
         assert_eq!(start, text.len(), "{}: the last slot ends at the text's end", lang.tag());
     }
+    // Every locale keeps the language-neutral "ocr" keyword (ASCII comma-separated) so typing OCR
+    // in the command palette finds every text-recognition command in any language.
+    for lang in Language::all() {
+        lang.set();
+        for kw in [reader_i18n::msg::KW_OCR_PAGE, reader_i18n::msg::KW_OCR_ALL, reader_i18n::msg::KW_OCR_SAVE] {
+            assert!(kw.text().split(',').any(|k| k.trim().eq_ignore_ascii_case("ocr")), "{}: missing ocr alias in {:?}", lang.tag(), kw.text());
+        }
+    }
     Language::ENGLISH.set();
     assert!(seen >= 14, "the fourteen non-English languages are all here");
 }

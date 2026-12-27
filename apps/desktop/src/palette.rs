@@ -320,14 +320,19 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
 mod tests {
     use super::*;
 
-    fn first(query: &str) -> &'static str {
+    fn matches(query: &str) -> Vec<&'static str> {
+        let q = query.trim().to_lowercase();
         let mut hits: Vec<(i32, &'static Command)> = commands::all()
             .iter()
             .filter(|e| e.is_command() && e.in_palette() && e.id() != "all-commands")
-            .filter_map(|e| best(e, query).map(|n| (n, e)))
+            .filter_map(|e| best(e, &q).map(|n| (n, e)))
             .collect();
         hits.sort_by_key(|h| -h.0);
-        hits.first().map_or("", |h| h.1.id())
+        hits.into_iter().map(|h| h.1.id()).collect()
+    }
+
+    fn first(query: &str) -> &'static str {
+        matches(query).first().copied().unwrap_or("")
     }
 
     #[test]
@@ -335,5 +340,73 @@ mod tests {
         assert_eq!(first("pdf/ua"), "check-accessibility");
         assert_eq!(first("alt text"), "repair-accessibility");
         assert_eq!(first("prop"), "properties");
+    }
+
+    #[cfg(any(feature = "ocr-native", target_arch = "wasm32"))]
+    #[test]
+    fn ocr_alias_finds_save_searchable_pdf_and_ocr_commands() {
+        let expected: Vec<&str> = if cfg!(feature = "ocr-native") {
+            vec!["recognise-text-on-this-page", "recognise-all-pages", "save-searchable-pdf"]
+        } else {
+            vec!["recognise-all-pages", "save-searchable-pdf"]
+        };
+        for query in ["ocr", "OCR", "text recognition", "optical character recognition", "recognize"] {
+            let got = matches(query);
+            assert!(got.len() >= expected.len(), "{query:?}: {got:?}");
+            assert_eq!(&got[..expected.len()], expected.as_slice(), "{query:?}: {got:?}");
+        }
+        assert_eq!(first("ocr pdf"), "save-searchable-pdf");
+        assert_eq!(first("text layer"), "save-searchable-pdf");
+        assert_eq!(first("make searchable"), "save-searchable-pdf");
+        assert_eq!(first("recognize all"), "recognise-all-pages");
+        if cfg!(feature = "ocr-native") {
+            assert_eq!(first("recognize this page"), "recognise-text-on-this-page");
+        }
+
+        // Through `listed()` with a real open scanned page and uppercase "OCR" typed in.
+        #[cfg(feature = "fs")]
+        {
+            let dir = std::env::temp_dir().join(format!("reader-palette-ocr-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("scan.pdf");
+            let mut pdf = Vec::new();
+            let mut offs = Vec::new();
+            pdf.extend_from_slice(b"%PDF-1.4\n");
+            let objs: [&[u8]; 5] = [
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+                b"<< /Length 30 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream",
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x7f\nendstream",
+            ];
+            for (i, body) in objs.iter().enumerate() {
+                offs.push(pdf.len());
+                pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+                pdf.extend_from_slice(body);
+                pdf.extend_from_slice(b"\nendobj\n");
+            }
+            let xref = pdf.len();
+            pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+            for off in offs {
+                pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+            std::fs::write(&path, pdf).unwrap();
+
+            let mut app = crate::app::init_headless();
+            app.open_path(path);
+            let doc = app.tab().and_then(|t| t.doc.clone()).expect("opened scan");
+            let _ = doc.text_page(0);
+            app.palette.open = true;
+            app.palette.query.text = "OCR".into();
+            let ids: Vec<String> = listed(&app).into_iter().map(|i| i.key()).collect();
+            assert!(ids.iter().any(|k| k == "cmd-save-searchable-pdf"), "listed: {ids:?}");
+            assert!(ids.iter().any(|k| k == "cmd-recognise-all-pages"), "listed: {ids:?}");
+            if cfg!(feature = "ocr-native") {
+                assert!(ids.iter().any(|k| k == "cmd-recognise-text-on-this-page"), "listed: {ids:?}");
+            }
+            drop(app);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

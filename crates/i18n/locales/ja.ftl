@@ -636,6 +636,7 @@ ocr-web-downloading-size = テキスト認識をダウンロード中 { $loaded 
 ocr-web-recognising = { $total }ページ中{ $done }ページ目を認識中
 ocr-web-preparing = 検索可能なPDFを準備中 · { $done } / { $total }
 ocr-web-saving = 検索可能なPDFを保存中
+ocr-web-saving-progress = 検索可能なPDFを保存中 · { $done } / { $total }
 ocr-web-download-failed = テキスト認識をダウンロードできませんでした
 ocr-web-offline = インターネット接続を確認してから、もう一度お試しください。
 ocr-web-damaged = ファイルが破損した状態で届きました。
@@ -2621,6 +2622,9 @@ kw-watermarks = ウォーターマークを削除、スタンプ、背景の文�
 kw-header-footer = 柱、フッター、日付、ページ番号
 kw-size = 分析、大きい理由、使用容量
 kw-print-all-tabs = 一括プリント, すべてのタブをプリント, 開いているドキュメントをプリント
+kw-ocr-page = ocr, テキスト認識, 文字認識, 光学文字認識, このページを認識, スキャンをテキスト化
+kw-ocr-all = ocr, テキスト認識, 文字認識, 光学文字認識, すべてのページを認識, スキャンをテキスト化
+kw-ocr-save = ocr, ocr pdf, テキスト認識, 文字認識, 光学文字認識, テキストレイヤー, 検索可能にする
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = シートに配置

@@ -722,6 +722,7 @@ ocr-web-downloading-size = Baixando o reconhecimento de texto { $loaded } / { $t
 ocr-web-recognising = Reconhecendo a página { $done } de { $total }
 ocr-web-preparing = Preparando o PDF pesquisável · { $done } de { $total }
 ocr-web-saving = Salvando o PDF pesquisável
+ocr-web-saving-progress = Salvando o PDF pesquisável · { $done } de { $total }
 ocr-web-download-failed = Não foi possível baixar o reconhecimento de texto
 ocr-web-offline = Verifique sua conexão com a internet e tente de novo.
 ocr-web-damaged = Um arquivo chegou danificado.
@@ -2824,6 +2825,9 @@ kw-watermarks = apagar marca d'água, carimbo, texto de fundo
 kw-header-footer = cabeçalho corrido, rodapé, data, número de página
 kw-size = analisar, por que tão grande, espaço usado
 kw-print-all-tabs = impressão em lote, imprimir todas as abas, imprimir documentos abertos
+kw-ocr-page = ocr, reconhecimento de texto, reconhecimento óptico de caracteres, reconhecer texto, reconhecer esta página, digitalização para texto
+kw-ocr-all = ocr, reconhecimento de texto, reconhecimento óptico de caracteres, reconhecer texto, reconhecer todas as páginas, digitalização para texto
+kw-ocr-save = ocr, ocr pdf, reconhecimento de texto, reconhecimento óptico de caracteres, reconhecer texto, camada de texto, tornar pesquisável
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Organizar em folhas
