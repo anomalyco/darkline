@@ -3259,12 +3259,15 @@ dependencies = [
 name = "reader-tear"
 version = "0.1.0"
 dependencies = [
+ "cms",
+ "der",
  "ed25519-dalek",
  "flate2",
  "hayro-interpret",
  "hayro-syntax",
  "jpeg-encoder",
  "libc",
+ "p256",
  "png",
  "reader-3d",
  "reader-core",
@@ -3286,8 +3289,11 @@ dependencies = [
  "rune-gpu",
  "serde",
  "serde_json",
+ "sha2",
+ "signature",
  "tear-host",
  "tear-pbt",
+ "x509-cert",
  "zip",
 ]
 

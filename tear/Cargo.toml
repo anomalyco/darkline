@@ -73,6 +73,13 @@ reader-win-shell = { path = "../crates/win-shell" }
 # The CLI's updates the cli-update suite drives: its releases signed with a key of the suite's own.
 reader-release = { path = "../crates/release" }
 ed25519-dalek = { version = "3", default-features = false }
+# Offline RFC 3161 timestamp tokens for the signatures suite's BER CMS checks (already locked via reader-sign).
+cms = "0.3.0-rc.2"
+der = { version = "0.8", features = ["derive", "ber"] }
+x509-cert = { version = "0.3", features = ["builder"] }
+p256 = "0.14"
+sha2 = { version = "0.11", features = ["oid"] }
+signature = "3"
 # The fake eSCL scanner's pages (crates/scan/dev/escl_fake.rs).
 jpeg-encoder = "0.6"
 # The plugins suite decodes the engine's straight-alpha PNG surfaces.
