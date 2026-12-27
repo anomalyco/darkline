@@ -1421,8 +1421,11 @@ mod sequential {
     /// Maximum fallback round-trips and full-canvas clip snapshots before declining
     /// the sequential pass so pages that alternate heavily (e.g. thousands of clipped
     /// images or alpha/text switches) run on the batch/command path without O(N) copies.
-    const MAX_SEQ_FALLBACK_FLUSHES: u32 = 32;
-    const MAX_SEQ_CLIP_SNAPSHOTS: u32 = 32;
+    /// A full-canvas copy moved ~57 MB at 14.4 MP (the map page took 32 copies): cap the
+    /// round-trips low and charge each copy below, so large pages decline early instead
+    /// of spending seconds copying before the normal path draws the page once.
+    const MAX_SEQ_FALLBACK_FLUSHES: u32 = 4;
+    const MAX_SEQ_CLIP_SNAPSHOTS: u32 = 4;
 
     enum ClipEntry {
         Rect(Rect),
@@ -6916,7 +6919,9 @@ mod sequential {
             }
             if self.fallback.is_none() {
                 let (w, h) = (self.canvas.w as u16, self.canvas.h as u16);
-                let copy_cost = (u64::from(w) * u64::from(h)) / 256;
+                // A full-canvas round-trip allocates and copies an RGBA8 pixmap plus the u16
+                // canvas (~57 MB at 14.4 MP); charge real bytes, not 1/256 of the pixels.
+                let copy_cost = (u64::from(w) * u64::from(h)) / 4;
                 if self.fallback_flushes >= MAX_SEQ_FALLBACK_FLUSHES
                     || copy_cost > self.r.global.guard.left()
                 {
@@ -6993,7 +6998,7 @@ mod sequential {
                 return;
             };
             let (w, h) = (self.canvas.w as u16, self.canvas.h as u16);
-            let copy_cost = (u64::from(w) * u64::from(h)) / 256;
+            let copy_cost = (u64::from(w) * u64::from(h)) / 4;
             if !self.r.global.guard.exceeded.get() {
                 if copy_cost > self.r.global.guard.left() {
                     self.valid = false;
@@ -7188,7 +7193,7 @@ mod sequential {
                 .iter()
                 .filter(|e| matches!(e, ClipEntry::Mask { .. }))
                 .count();
-            let copy_cost = (pixels as u64) / 256;
+            let copy_cost = (pixels as u64) / 4;
             if self.clip_snapshots >= MAX_SEQ_CLIP_SNAPSHOTS
                 || mask_depth >= 8
                 || self.clip_bytes.saturating_add(need) > MAX_CLIP_SNAPSHOT_BYTES
