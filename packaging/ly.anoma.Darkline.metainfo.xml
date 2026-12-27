@@ -53,6 +53,14 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.3" date="2026-12-27">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.3</url>
+      <description>
+        <ul>
+          <li>Kept trailing ruled columns joined with their row labels in Markdown, Word, Excel, and JSON exports without dropping surrounding prose.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.2" date="2026-12-27">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.2</url>
       <description>

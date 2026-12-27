@@ -574,6 +574,80 @@ fn header_underline_does_not_count_as_a_body_divider() {
 }
 
 #[test]
+fn rules_over_trailing_columns_keep_values_with_their_labels() {
+    let mut c = String::from("350 715 m 510 715 l S\n350 580 m 510 580 l S\n");
+    for (i, label) in ["Item", "Alpha", "Group:", "Charlie", "Delta", "Echo", "Foxtrot"].into_iter().enumerate() {
+        let y = 700.0 - i as f32 * 18.0;
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        if i == 2 {
+            continue;
+        }
+        // The two headings almost touch even though the values are far apart.
+        for (j, name) in ["First", "Second", "Current reporting", "Previous"].into_iter().enumerate() {
+            let value = if i == 0 { name.to_owned() } else { format!("{i}{j},123") };
+            text_at_size(&mut c, 10.0, 180.0 + 90.0 * j as f32, y, &value);
+        }
+    }
+    let markdown = |content: &str| {
+        let doc = Document::from_bytes(page_pdf(content), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        (doc, String::from_utf8(buf).unwrap())
+    };
+    for extra in ["", "350 695 m 510 695 l S\n", "350 695 m 510 695 l S\n260 676 m 510 676 l S\n260 600 m 510 600 l S\n"] {
+        let (doc, md) = markdown(&format!("{c}{extra}"));
+        assert!(md.contains("| Item | First | Second | Current reporting | Previous |"), "{md}");
+        assert!(md.contains("| Charlie | 30,123 | 31,123 | 32,123 | 33,123 |"), "{md}");
+        assert!(md.contains("| Foxtrot | 60,123 | 61,123 | 62,123 | 63,123 |"), "{md}");
+        let grids = page_tables(&doc, 0, &CancelToken::new()).unwrap();
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        // An edit of Previous must leave the entire preceding heading alone.
+        assert_eq!(grids[0].xs.len(), 6);
+        assert!((436.0..450.0).contains(&grids[0].xs[4]), "{grids:?}");
+    }
+    let (_, divided) = markdown(&format!("{c}350 715 m 350 580 l S\n"));
+    assert!(divided.contains("| Alpha | 10,123 | 11,123 |\n") && divided.contains("| 12,123 | 13,123 |"), "{divided}");
+
+    // Separate titles need not start exactly at the edges of their rules.
+    text_at_size(&mut c, 10.0, 40.0, 755.0, "Sales by dept.");
+    text_at_size(&mut c, 10.0, 40.0, 738.0, "In thousands");
+    text_at_size(&mut c, 10.0, 345.0, 755.0, "Interest rates");
+    text_at_size(&mut c, 10.0, 500.0, 755.0, "12");
+    let (_, titled) = markdown(&c);
+    assert!(titled.contains("| Alpha | 10,123 | 11,123 |\n") && titled.contains("| 12,123 | 13,123 |"), "{titled}");
+}
+
+#[test]
+fn trailing_columns_keep_totals_below_a_rule() {
+    let mut c = String::from("350 715 m 510 715 l S\n350 695 m 510 695 l S\n350 615 m 510 615 l S\n30 637 m 520 637 l S\n");
+    for (i, label) in ["Item", "Alpha", "Beta", "Gamma", "Total"].into_iter().enumerate() {
+        let y = 700.0 - i as f32 * 18.0;
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        for (j, name) in ["Budget", "Spent", "Revenue", "Expenses"].into_iter().enumerate() {
+            let value = match i {
+                0 => name.to_owned(),
+                4 => format!("USD {j}9k"),
+                _ => format!("{i}{j},123"),
+            };
+            text_at_size(&mut c, 10.0, 180.0 + 90.0 * j as f32, y, &value);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("| USD 29k | USD 39k |"), "{md}");
+    #[cfg(feature = "xlsx")]
+    {
+        let mut xlsx = Vec::new();
+        let opts = Options { format: Format::Xlsx, ..Default::default() };
+        export(&doc, &[0], &opts, None, &CancelToken::new(), &mut xlsx).unwrap();
+        let (_, strings) = xlsx_parts(&xlsx);
+        assert!(strings.contains("USD 29k") && strings.contains("USD 39k"), "{strings}");
+    }
+}
+
+#[test]
 fn two_disjoint_tables_do_not_drop_two_rule_hybrid_table() {
     let mut c = String::new();
     // 14pt 6-row ruled table above a 10pt 2-rule table.
@@ -1155,4 +1229,111 @@ fn page_tables_cuts_left_of_detached_currency_signs() {
         assert!(xs[col] <= sign_x + 0.5, "sign at {sign_x} left of column {col}: {xs:?}");
         assert!(sign_x + 5.0 <= xs[col + 1] + 0.5, "sign at {sign_x} crosses column {col}: {xs:?}");
     }
+}
+
+#[test]
+fn released_trailing_prose_under_right_is_not_dropped() {
+    let markdown = |content: &str| {
+        let doc = Document::from_bytes(page_pdf(content), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    };
+
+    // A tiny trailing word on the boundary of the left table: the join must be rejected rather
+    // than release the row into a box that still covers that word.
+    let mut c = String::from("280 735 m 560 735 l S\n280 575 m 560 575 l S\n");
+    for (i, (label, value)) in [("Item", "Value"), ("Alpha", "10,123"), ("Beta", "20,123"), ("Gamma", "30,123")].into_iter().enumerate() {
+        let y = 720.0 - i as f32 * 20.0;
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_at_size(&mut c, 10.0, 180.0, y, value);
+        text_at_size(&mut c, 10.0, 290.0, y, if i == 0 { "Gamma" } else { "41,123" });
+        text_at_size(&mut c, 10.0, 400.0, y, if i == 0 { "Delta" } else { "51,123" });
+    }
+    // A tall trailing word and a tiny lower word share one row; the lower word's center falls at
+    // the left table's bottom edge.
+    text_at_size(&mut c, 20.0, 290.0, 643.9, "Note");
+    text_at_size(&mut c, 1.0, 300.0, 658.17, "RELEASED");
+    // A prose line crossing the gutter at the same height keeps the old join path reachable.
+    for k in 0..7 {
+        text_at_size(&mut c, 10.0, 100.0 + 26.0 * k as f32, 647.0, "across");
+    }
+    let md = markdown(&c);
+    assert!(md.contains("Note") && md.contains("RELEASED"), "boundary trailing row was dropped:\n{md}");
+
+    // Released trailing prose under a right box is not attached to another table whose box
+    // straddles it.
+    let mut c = String::from("280 735 m 560 735 l S\n280 520 m 560 520 l S\n");
+    for (i, (label, value)) in [("Item", "Value"), ("Alpha", "10,123"), ("Beta", "20,123"), ("Gamma", "30,123")].into_iter().enumerate() {
+        let y = 720.0 - i as f32 * 20.0;
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_at_size(&mut c, 10.0, 180.0, y, value);
+        text_at_size(&mut c, 10.0, 290.0, y, if i == 0 { "Gamma" } else { "41,123" });
+        text_at_size(&mut c, 10.0, 400.0, y, if i == 0 { "Delta" } else { "51,123" });
+    }
+    text_at_size(&mut c, 10.0, 290.0, 558.0, "Note");
+    for (k, s) in [(0usize, "Side"), (1, "Row"), (2, "Next")] {
+        let y = 582.0 - k as f32 * 24.0;
+        text_at_size(&mut c, 10.0, 260.0, y, s);
+        text_at_size(&mut c, 10.0, 570.0, y, if k == 0 { "Count" } else if k == 1 { "11" } else { "22" });
+    }
+    for k in 0..7 {
+        text_at_size(&mut c, 10.0, 100.0 + 26.0 * k as f32, 558.0, "across");
+    }
+    let md = markdown(&c);
+    assert!(md.contains("| Item | Value | Gamma | Delta |"), "trailing columns were not joined:\n{md}");
+    assert!(md.contains("Note"), "released trailing prose was swallowed by a table below:\n{md}");
+}
+
+#[test]
+fn words_in_gutter_between_joined_tables_are_not_dropped() {
+    let mut c = String::from("300 715 m 540 715 l S\n300 580 m 540 580 l S\n245 706 m 310 706 l S\n245 654 m 310 654 l S\n");
+    for (i, (label, value)) in [("Item", "Value"), ("Alpha", "10,123"), ("Beta", "20,123"), ("Gamma", "30,123")].into_iter().enumerate() {
+        let y = 700.0 - i as f32 * 18.0;
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_at_size(&mut c, 10.0, 210.0, y, value);
+        text_at_size(&mut c, 10.0, 310.0, y, if i == 0 { "Gamma" } else { "41,123" });
+        text_at_size(&mut c, 10.0, 450.0, y, if i == 0 { "Delta" } else { "51,123" });
+    }
+    for (y, left, right) in [(696.0, "Ab", "Same"), (680.0, "Bb", "Same"), (664.0, "Cc", "Same")] {
+        text_at_size(&mut c, 10.0, 250.0, y, left);
+        text_at_size(&mut c, 10.0, 282.0, y, right);
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("Ab") && md.contains("Same"), "gutter words were dropped by the join:\n{md}");
+}
+
+#[test]
+fn joined_trailing_columns_keep_outer_rules_and_skip_blocked_stream_candidates() {
+    let mut c = String::from("350 715 m 510 715 l S\n350 520 m 510 520 l S\n");
+    let outer = [("Side", "Count"), ("One", "12"), ("Two", "23"), ("Three", "34")];
+    for (i, &(outer_label, outer_value)) in outer.iter().enumerate() {
+        let y = 700.0 - i as f32 * 18.0;
+        text_at_size(&mut c, 10.0, 10.0, y, outer_label);
+        text_at_size(&mut c, 10.0, 60.0, y, outer_value);
+    }
+    for i in 0..4 {
+        let y = 600.0 - i as f32 * 18.0;
+        text_at_size(&mut c, 10.0, 160.0, y, if i == 0 { "Item" } else { "Row" });
+        text_at_size(&mut c, 10.0, 230.0, y, if i == 0 { "Alpha" } else { "21,123" });
+        text_at_size(&mut c, 10.0, 300.0, y, if i == 0 { "Beta" } else { "31,123" });
+        text_at_size(&mut c, 10.0, 360.0, y, if i == 0 { "Gamma" } else { "41,123" });
+        text_at_size(&mut c, 10.0, 450.0, y, if i == 0 { "Delta" } else { "51,123" });
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 2, "expected outer stream table and joined table: {geoms:?}");
+    let joined = geoms.iter().find(|g| g.xs.len() == 6).expect("joined 5-column table");
+    assert_eq!(joined.method, TableMethod::Stream);
+    assert!((joined.xs[3] - 350.0).abs() < 1.0, "joined seam misses right rule start: {:?}, all {geoms:?}", joined.xs);
+    assert!((joined.ys[0] - (792.0 - 715.0)).abs() < 1.5, "top rule missing: {:?}", joined.ys);
+    assert!((joined.ys[joined.ys.len() - 1] - (792.0 - 520.0)).abs() < 1.5, "bottom rule missing: {:?}", joined.ys);
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("| Item | Alpha | Beta | Gamma | Delta |"), "trailing columns were not joined:\n{md}");
 }
