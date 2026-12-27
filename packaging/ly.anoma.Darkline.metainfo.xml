@@ -53,6 +53,15 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.5" date="2026-12-27">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.5</url>
+      <description>
+        <ul>
+          <li>Accepted BER indefinite-length CMS envelopes for CAdES signatures and timestamps while keeping strict DER checks on signed attributes.</li>
+          <li>Kept tightly spaced numeric columns and currency symbols separated into their own cells in Markdown, Word, Excel, and JSON table exports.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.4" date="2026-12-27">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.4</url>
       <description>

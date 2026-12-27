@@ -1,10 +1,13 @@
 //! Collect evidence for the signer and the timestamp authority. A certificate
 //! being present in a DSS does not make it a trust anchor.
 use super::{
-    Certificate, Oid, Result, TimestampServer, issued_by,
-    timestamp::{require, signed_data, verify_signature_timestamp},
+    Certificate, Oid, Result, TimestampServer, cms_ber::decode_cms, issued_by,
+    timestamp::{require, verify_signature_timestamp},
 };
-use cms::{cert::CertificateChoices, content_info::ContentInfo, signed_data::SignerIdentifier};
+use cms::{
+    cert::CertificateChoices,
+    signed_data::{SignedData, SignerIdentifier},
+};
 use der::{AnyRef, Decode, Encode};
 use rustls_pki_types::{CertificateDer, TrustAnchor, UnixTime};
 use sha1::{Digest, Sha1};
@@ -34,8 +37,7 @@ fn parse_evidence(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Result<Vec<super::ocsp
     ocsps.iter().map(|raw| super::ocsp::parse(raw)).collect()
 }
 
-fn collect(token: &ContentInfo, certs: &mut Vec<Certificate>) -> Result<Certificate> {
-    let data = signed_data(token)?;
+fn collect(data: &SignedData, certs: &mut Vec<Certificate>) -> Result<Certificate> {
     let signer = data.signer_infos.0.get(0).ok_or("missing CMS signer")?;
     let mut leaf = None;
     for choice in data.certificates.as_ref().ok_or("missing certificates")?.0.iter() {
@@ -154,11 +156,10 @@ fn current_crl(raw: &[u8], at: UnixTime) -> Option<webpki::CertRevocationList<'_
 /// archived. A local self-signed test identity cannot supply that evidence.
 pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], ocsps: &[Vec<u8>], server: &TimestampServer) -> Result<Vec<Vec<u8>>> {
     let ocsps = parse_evidence(crls, ocsps)?;
-    let token = ContentInfo::from_der(cms)?;
-    let data = signed_data(&token)?;
+    let data = decode_cms(cms, true)?;
     let info = data.signer_infos.0.get(0).ok_or("missing CMS signer")?;
     let attrs = info.unsigned_attrs.as_ref().ok_or("missing timestamp")?;
-    let timestamp = require(attrs, STAMP)?.decode_as::<ContentInfo>()?;
+    let timestamp = decode_cms(&require(attrs, STAMP)?.to_der()?, false)?;
     let evidence = Evidence { crls, ocsps: &ocsps, ..Evidence::default() };
     let (at, _, covered) = verify_signature_timestamp(&timestamp, info.signature.as_bytes(), server.root.as_ref(), evidence)?;
     if !covered {
@@ -166,7 +167,7 @@ pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], ocsps: &[Vec<u8>], server:
     }
 
     let mut certs = Vec::new();
-    let signer = collect(&token, &mut certs)?;
+    let signer = collect(&data, &mut certs)?;
     collect(&timestamp, &mut certs)?;
     if let Some(root) = &server.root {
         let cert = Certificate::from_der(root.as_ref())?;

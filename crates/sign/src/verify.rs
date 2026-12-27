@@ -1,9 +1,8 @@
 //! Detached CMS verification is independent of trust. In particular, a root bundled
 //! with the signer's certificate is never an instruction to trust that signer.
-use super::{Oid, Result, TimestampServer, check_usage, detached::*, timestamp::*};
+use super::{Oid, Result, TimestampServer, check_usage, cms_ber::decode_cms, detached::*, timestamp::*};
 use cms::{
     cert::CertificateChoices,
-    content_info::ContentInfo,
     signed_data::{CertificateSet, SignerIdentifier},
 };
 use der::{DateTime, Decode, Encode, asn1::OctetString};
@@ -263,25 +262,9 @@ fn check(
     cades: bool,
     trust: &Trust,
 ) -> Result<()> {
-    // NSS streams the outer PKCS#7 envelope using BER indefinite lengths.
-    // Keep the signed attributes strictly DER, including the original SET order.
-    let (token, padding) = if !cades && cms.starts_with(&[0x30, 0x80]) {
-        use der::{EncodingRules, Reader, SliceReader};
-        let mut reader = SliceReader::new_with_encoding_rules(cms, EncodingRules::Ber)?;
-        let mut token = ContentInfo::decode(&mut reader)?;
-        let data = token.content.decode_as_encoding::<cms::signed_data::SignedData>(EncodingRules::Ber)?;
-        if !token.content.value().ends_with(&data.signer_infos.to_der()?) {
-            return Err("noncanonical CMS signer information".into());
-        }
-        token.content = der::Any::encode_from(&data)?;
-        (token, &cms[usize::try_from(reader.position())?..])
-    } else {
-        ContentInfo::from_der_partial(cms)?
-    };
-    if padding.iter().any(|&b| b != 0) {
-        return Err("unexpected data after CMS signature".into());
-    }
-    let data = signed_data(&token)?;
+    // Allow BER indefinite lengths in the envelope, except for the signed
+    // attributes and embedded certificates, which stay strictly DER.
+    let data = decode_cms(cms, true)?;
     if data.encap_content_info.econtent_type != DATA || data.encap_content_info.econtent.is_some() {
         return Err("expected a detached document signature".into());
     }
@@ -352,8 +335,8 @@ fn check(
         && unsigned.iter().any(|a| a.oid == SIGNATURE_TIMESTAMP)
     {
         let stamp = (|| -> Result<_> {
-            let token = require(unsigned, SIGNATURE_TIMESTAMP)?.decode_as::<ContentInfo>()?;
-            verify_signature_timestamp(&token, signer.signature.as_bytes(), trust.timestamp.as_ref(), evidence)
+            let raw = require(unsigned, SIGNATURE_TIMESTAMP)?.to_der()?;
+            verify_signature_timestamp(&decode_cms(&raw, false)?, signer.signature.as_bytes(), trust.timestamp.as_ref(), evidence)
         })();
         match stamp {
             Ok((when, provider, covered)) => {
@@ -502,4 +485,779 @@ fn issuer_reason<'a>(mut child: &'a Certificate, embedded: &'a CertificateSet) -
         child = issuer;
     }
     "unknown_issuer"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cms::{
+        cert::IssuerAndSerialNumber,
+        content_info::{CmsVersion, ContentInfo},
+        signed_data::{EncapsulatedContentInfo, SignedData, SignerInfo},
+    };
+    use der::{
+        Any, Sequence,
+        asn1::{GeneralizedTime, Int},
+    };
+    use p256::ecdsa::{DerSignature, SigningKey};
+    use signature::Signer;
+    use std::time::{Duration, UNIX_EPOCH};
+    use x509_cert::{
+        TbsCertificate,
+        attr::{Attribute, Attributes},
+        builder::{Builder, CertificateBuilder, Result as BuildResult, profile::BuilderProfile},
+        ext::{
+            Extension,
+            pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsages},
+        },
+        name::Name,
+        serial_number::SerialNumber,
+        spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfo, SubjectPublicKeyInfoRef},
+        time::Validity,
+    };
+
+    const TEST_TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
+    const TEST_TST_INFO: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.1.4");
+    const OUTER_BER: &[&[usize]] = &[&[], &[1], &[1, 0], &[1, 0, 2], &[1, 0, 3], &[1, 0, 4], &[1, 0, 4, 0]];
+
+    fn test_identity() -> crate::Identity {
+        let pem = crate::create_local("BER Tests").unwrap();
+        crate::Identity::from_pem(&pem, None, "").unwrap().into_iter().next().unwrap()
+    }
+
+    struct Plain(Name, Name);
+
+    impl BuilderProfile for Plain {
+        fn get_issuer(&self, _: &Name) -> Name {
+            self.0.clone()
+        }
+
+        fn get_subject(&self) -> Name {
+            self.1.clone()
+        }
+
+        fn build_extensions(
+            &self,
+            _: SubjectPublicKeyInfoRef<'_>,
+            _: SubjectPublicKeyInfoRef<'_>,
+            _: &TbsCertificate,
+        ) -> BuildResult<Vec<Extension>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn test_cert(
+        issuer: Name,
+        subject: Name,
+        serial: u8,
+        key: &SigningKey,
+        signer: &SigningKey,
+        ca: bool,
+        timestamping: bool,
+    ) -> (Certificate, Vec<u8>) {
+        let now = crate::now();
+        let validity = Validity::new(
+            (now - Duration::from_secs(86_400)).try_into().unwrap(),
+            (now + Duration::from_secs(86_400 * 365)).try_into().unwrap(),
+        );
+        let public = SubjectPublicKeyInfo::from_key(key.verifying_key()).unwrap();
+        let profile = Plain(issuer, subject);
+        let mut builder = CertificateBuilder::new(profile, SerialNumber::new(&[serial]).unwrap(), validity, public).unwrap();
+        builder.add_extension(&BasicConstraints { ca, path_len_constraint: None }).unwrap();
+        if ca {
+            builder.add_extension(&KeyUsage(KeyUsages::KeyCertSign | KeyUsages::CRLSign)).unwrap();
+        } else {
+            builder.add_extension(&KeyUsage(KeyUsages::DigitalSignature.into())).unwrap();
+        }
+        if timestamping {
+            builder.add_extension((true, &ExtendedKeyUsage(vec![TEST_TIME_STAMPING]))).unwrap();
+        }
+        let cert = builder.build::<_, DerSignature>(signer).unwrap();
+        let der = cert.to_der().unwrap();
+        (cert, der)
+    }
+
+    #[derive(Sequence)]
+    struct TestImprint {
+        algorithm: AlgorithmIdentifierOwned,
+        hash: OctetString,
+    }
+
+    #[derive(Sequence)]
+    struct TestTstInfo {
+        version: u8,
+        policy: Oid,
+        imprint: TestImprint,
+        serial: Int,
+        time: Any,
+    }
+
+    #[derive(Sequence)]
+    struct TestEssCertIdV2 {
+        cert_hash: OctetString,
+    }
+
+    #[derive(Sequence)]
+    struct TestSigningCertificateV2 {
+        certs: Vec<TestEssCertIdV2>,
+    }
+
+    struct Tsa {
+        cert: Certificate,
+        der: Vec<u8>,
+        key: SigningKey,
+        root_der: Vec<u8>,
+    }
+
+    impl Tsa {
+        fn new() -> Self {
+            let root_key = SigningKey::from_slice(&[11; 32]).unwrap();
+            let root_name: Name = "CN=Timestamp Root".parse().unwrap();
+            let (_root, root_der) = test_cert(root_name.clone(), root_name.clone(), 1, &root_key, &root_key, true, false);
+            let key = SigningKey::from_slice(&[12; 32]).unwrap();
+            let subject: Name = "CN=Timestamp Signer".parse().unwrap();
+            let (cert, der) = test_cert(root_name, subject, 2, &key, &root_key, false, true);
+            Self { cert, der, key, root_der }
+        }
+
+        fn trust(&self) -> Trust {
+            Trust { timestamp: Some(CertificateDer::from(self.root_der.clone())), ..Trust::default() }
+        }
+
+        fn token_for(&self, imprint: &[u8]) -> Result<ContentInfo> {
+            let now = crate::now().duration_since(UNIX_EPOCH)?;
+            let time = Any::encode_from(&GeneralizedTime::from_unix_duration(Duration::from_secs(now.as_secs()))?)?;
+            let info = TestTstInfo {
+                version: 1,
+                policy: Oid::new_unwrap("1.2.3.4"),
+                imprint: TestImprint {
+                    algorithm: AlgorithmIdentifierOwned { oid: SHA256_OID, parameters: None },
+                    hash: OctetString::new(imprint.to_vec())?,
+                },
+                serial: Int::try_from(1i32)?,
+                time,
+            };
+            let info_der = info.to_der()?;
+            let digest = OctetString::new(Sha256::digest(&info_der).to_vec())?;
+            let binding = TestSigningCertificateV2 {
+                certs: vec![TestEssCertIdV2 { cert_hash: OctetString::new(Sha256::digest(&self.der).to_vec())? }],
+            };
+            let attrs = Attributes::try_from(vec![
+                test_attribute(CONTENT_TYPE, Any::encode_from(&TEST_TST_INFO)?)?,
+                test_attribute(MESSAGE_DIGEST, Any::encode_from(&digest)?)?,
+                test_attribute(SIGNING_CERT_V2, Any::encode_from(&binding)?)?,
+            ])?;
+            let sig: DerSignature = self.key.sign(&attrs.to_der()?);
+            let tbs = self.cert.tbs_certificate();
+            let digest_alg = AlgorithmIdentifierOwned { oid: SHA256_OID, parameters: None };
+            let signer = SignerInfo {
+                version: CmsVersion::V1,
+                sid: SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+                    issuer: tbs.issuer().clone(),
+                    serial_number: tbs.serial_number().clone(),
+                }),
+                digest_alg: digest_alg.clone(),
+                signed_attrs: Some(attrs),
+                signature_algorithm: AlgorithmIdentifierOwned { oid: ECDSA_SHA256, parameters: None },
+                signature: OctetString::new(sig.as_bytes().to_vec())?,
+                unsigned_attrs: None,
+            };
+            let signed = SignedData {
+                version: CmsVersion::V1,
+                digest_algorithms: vec![digest_alg].try_into()?,
+                encap_content_info: EncapsulatedContentInfo {
+                    econtent_type: TEST_TST_INFO,
+                    econtent: Some(Any::encode_from(&OctetString::new(info_der)?)?),
+                },
+                certificates: Some(vec![CertificateChoices::Certificate(self.cert.clone())].try_into()?),
+                crls: None,
+                signer_infos: vec![signer].try_into()?,
+            };
+            Ok(ContentInfo { content_type: SIGNED_DATA, content: Any::encode_from(&signed)? })
+        }
+    }
+
+    impl crate::Timestamp for Tsa {
+        fn token(&self, imprint: &[u8]) -> Result<ContentInfo> {
+            self.token_for(imprint)
+        }
+    }
+
+    fn test_attribute(oid: Oid, value: Any) -> der::Result<Attribute> {
+        Ok(Attribute { oid, values: vec![value].try_into()? })
+    }
+
+    #[derive(Clone)]
+    enum Asn1 {
+        Primitive(u8, Vec<u8>),
+        Constructed { tag: u8, indefinite: bool, children: Vec<Asn1> },
+    }
+
+    impl Asn1 {
+        fn parse(bytes: &[u8]) -> Asn1 {
+            let (node, rest) = Self::parse_partial(bytes);
+            assert!(rest.is_empty(), "trailing data after ASN.1 value");
+            node
+        }
+
+        fn parse_partial(bytes: &[u8]) -> (Asn1, &[u8]) {
+            let tag = bytes[0];
+            assert!(tag & 0x1f != 0x1f, "high tag numbers are not expected in tests");
+            let (len, used) = parse_len(&bytes[1..]);
+            let value = &bytes[1 + used..1 + used + len];
+            let rest = &bytes[1 + used + len..];
+            if tag & 0x20 != 0 {
+                let mut children = vec![];
+                let mut cur = value;
+                while !cur.is_empty() {
+                    let (child, rem) = Self::parse_partial(cur);
+                    children.push(child);
+                    cur = rem;
+                }
+                (Asn1::Constructed { tag, indefinite: false, children }, rest)
+            } else {
+                (Asn1::Primitive(tag, value.to_vec()), rest)
+            }
+        }
+
+        fn encode(&self) -> Vec<u8> {
+            let mut out = vec![];
+            self.encode_into(&mut out);
+            out
+        }
+
+        fn encode_into(&self, out: &mut Vec<u8>) {
+            match self {
+                Asn1::Primitive(tag, value) => {
+                    out.push(*tag);
+                    encode_len(value.len(), out);
+                    out.extend_from_slice(value);
+                }
+                Asn1::Constructed { tag, indefinite, children } => {
+                    let mut body = vec![];
+                    for child in children {
+                        child.encode_into(&mut body);
+                    }
+                    out.push(*tag);
+                    if *indefinite {
+                        out.push(0x80);
+                        out.extend_from_slice(&body);
+                        out.extend_from_slice(&[0, 0]);
+                    } else {
+                        encode_len(body.len(), out);
+                        out.extend_from_slice(&body);
+                    }
+                }
+            }
+        }
+
+        fn node_mut(&mut self, path: &[usize]) -> &mut Asn1 {
+            let mut node = self;
+            for &index in path {
+                let Asn1::Constructed { children, .. } = node else { panic!("expected constructed node") };
+                node = &mut children[index];
+            }
+            node
+        }
+
+        fn make_indefinite(&mut self, path: &[usize]) {
+            match self.node_mut(path) {
+                Asn1::Constructed { indefinite, .. } => *indefinite = true,
+                _ => panic!("expected constructed node at {path:?}"),
+            }
+        }
+
+        fn flip_last_byte(&mut self) {
+            match self {
+                Asn1::Primitive(_, value) => {
+                    let last = value.last_mut().expect("nonempty primitive value");
+                    *last ^= 1;
+                }
+                Asn1::Constructed { children, .. } => {
+                    children.last_mut().expect("nonempty constructed value").flip_last_byte();
+                }
+            }
+        }
+
+        fn swap_children(&mut self, path: &[usize], a: usize, b: usize) {
+            match self.node_mut(path) {
+                Asn1::Constructed { children, .. } => children.swap(a, b),
+                _ => panic!("expected constructed node at {path:?}"),
+            }
+        }
+
+        fn octet_to_constructed_indefinite(&mut self, path: &[usize]) {
+            let value = match self.node_mut(path) {
+                Asn1::Primitive(0x04, value) => value.clone(),
+                _ => panic!("expected OCTET STRING at {path:?}"),
+            };
+            let mid = value.len() / 2;
+            let mut children = Vec::new();
+            if mid > 0 {
+                children.push(Asn1::Primitive(0x04, value[..mid].to_vec()));
+            }
+            children.push(Asn1::Primitive(0x04, value[mid..].to_vec()));
+            *self.node_mut(path) = Asn1::Constructed { tag: 0x24, indefinite: true, children };
+        }
+
+        fn attribute_value_mut(&mut self, attrs_path: &[usize], oid: &Oid) -> &mut Asn1 {
+            let Asn1::Constructed { children, .. } = self.node_mut(attrs_path) else {
+                panic!("expected constructed signed attributes");
+            };
+            let attr = children
+                .iter_mut()
+                .find(|attr| {
+                    let Asn1::Constructed { children, .. } = attr else { return false };
+                    matches!(children.first(), Some(Asn1::Primitive(0x06, value)) if value.as_slice() == oid.as_bytes())
+                })
+                .expect("attribute not found");
+            let Asn1::Constructed { children, .. } = attr else { unreachable!() };
+            let Asn1::Constructed { children: values, .. } = &mut children[1] else {
+                panic!("expected attribute values SET");
+            };
+            &mut values[0]
+        }
+
+        fn remove_child(&mut self, path: &[usize], index: usize) {
+            match self.node_mut(path) {
+                Asn1::Constructed { children, .. } => {
+                    children.remove(index);
+                }
+                _ => panic!("expected constructed node at {path:?}"),
+            }
+        }
+
+        fn make_primitive(&mut self, path: &[usize], tag: u8) {
+            match self.node_mut(path) {
+                Asn1::Constructed { tag: current, indefinite, .. } => {
+                    *current = tag;
+                    *indefinite = false;
+                }
+                _ => panic!("expected constructed node at {path:?}"),
+            }
+        }
+    }
+
+    fn parse_len(bytes: &[u8]) -> (usize, usize) {
+        let first = bytes[0];
+        if first < 0x80 {
+            (usize::from(first), 1)
+        } else {
+            let count = usize::from(first & 0x7f);
+            let mut len = 0usize;
+            for &byte in &bytes[1..1 + count] {
+                len = (len << 8) | usize::from(byte);
+            }
+            (len, 1 + count)
+        }
+    }
+
+    fn encode_len(len: usize, out: &mut Vec<u8>) {
+        if len < 0x80 {
+            out.push(len as u8);
+        } else {
+            let bytes = len.to_be_bytes();
+            let start = bytes.iter().position(|&byte| byte != 0).unwrap();
+            out.push(0x80 | (bytes.len() - start) as u8);
+            out.extend_from_slice(&bytes[start..]);
+        }
+    }
+
+    fn verify_parts(cms: &[u8], message: &[u8], parts: &[&[u8]], cades: bool, trust: &Trust) -> Verification {
+        let consumed = |_: &[u8]| {};
+        let mut hashes = DocumentHashes::new(message, &consumed);
+        verify(cms, &mut hashes, parts, None, cades, trust)
+    }
+
+    fn ber_cades(identity: &crate::Identity, parts: &[&[u8]]) -> Vec<u8> {
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.encode()
+    }
+
+    #[test]
+    fn ber_cades_indefinite_envelope_is_valid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let ber = ber_cades(&identity, &parts);
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "valid", "error: {:?}", report.error);
+        assert_eq!(report.signer.as_deref(), Some(identity.subject.as_str()));
+        assert_eq!(report.fingerprint.as_deref(), Some(identity.fingerprint.as_str()));
+        assert!(report.error.is_none(), "unexpected error: {:?}", report.error);
+        assert!(report.valid(), "report was not valid: {:?}", report.error);
+    }
+
+    #[test]
+    fn ber_cades_definite_outer_indefinite_inner_is_valid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        tree.make_indefinite(&[1, 0]);
+        tree.make_indefinite(&[1, 0, 3]);
+        let ber = tree.encode();
+        assert_eq!(ber[0], 0x30);
+        assert_ne!(ber[1], 0x80, "outer ContentInfo must stay definite length");
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "valid", "error: {:?}", report.error);
+        assert!(report.valid(), "report was not valid: {:?}", report.error);
+    }
+
+    #[test]
+    fn ber_pkcs7_indefinite_envelope_is_valid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let ber = ber_cades(&identity, &parts);
+        let report = verify_parts(&ber, message, &parts, false, &Trust::default());
+        assert_eq!(report.integrity, "valid", "error: {:?}", report.error);
+        assert!(report.valid(), "report was not valid: {:?}", report.error);
+    }
+
+    #[test]
+    fn ber_cades_indefinite_signature_timestamp_is_valid() {
+        let tsa = Tsa::new();
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let timestamp = Some(&tsa as &dyn crate::Timestamp);
+        let cms = identity.detached(&parts, None, timestamp, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.make_indefinite(&[1, 0, 4, 0, 6]);
+        let stamp = [1usize, 0, 4, 0, 6, 0, 1, 0];
+        for relative in [
+            &[][..],
+            &[1],
+            &[1, 0],
+            &[1, 0, 2],
+            &[1, 0, 3],
+            &[1, 0, 4],
+            &[1, 0, 4, 0],
+            &[1, 0, 2, 1],
+        ] {
+            let mut path = stamp.to_vec();
+            path.extend_from_slice(relative);
+            tree.make_indefinite(&path);
+        }
+        let mut econtent = stamp.to_vec();
+        econtent.extend_from_slice(&[1, 0, 2, 1, 0]);
+        tree.octet_to_constructed_indefinite(&econtent);
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &tsa.trust());
+        assert_eq!(report.integrity, "valid", "error: {:?}", report.error);
+        assert_eq!(report.timestamp, "valid", "error: {:?}", report.error);
+        assert!(report.error.is_none(), "unexpected error: {:?}", report.error);
+        assert!(report.valid(), "report was not valid: {:?}", report.error);
+    }
+
+    #[test]
+    fn ber_rfc3161_document_timestamp_is_valid() {
+        let tsa = Tsa::new();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let imprint = hash_parts(SHA256_OID, &parts).unwrap();
+        let token = tsa.token_for(&imprint).unwrap().to_der().unwrap();
+        let mut tree = Asn1::parse(&token);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.make_indefinite(&[1, 0, 2, 1]);
+        tree.octet_to_constructed_indefinite(&[1, 0, 2, 1, 0]);
+        let ber = tree.encode();
+        let report = verify_document_timestamp(&ber, &parts, &tsa.trust());
+        assert_eq!(report.integrity, "valid", "error: {:?}", report.error);
+        assert_eq!(report.timestamp, "valid", "error: {:?}", report.error);
+        assert_eq!(report.trust, "trusted", "error: {:?}", report.error);
+        assert_eq!(report.signer.as_deref(), Some("Timestamp Signer"));
+        assert!(report.error.is_none(), "unexpected error: {:?}", report.error);
+    }
+
+    #[test]
+    fn ber_cades_tampered_content_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let ber = ber_cades(&identity, &parts);
+        let mut changed = message.to_vec();
+        changed[0] ^= 1;
+        let changed_parts = [&changed[..6], &changed[7..]];
+        let report = verify_parts(&ber, &changed, &changed_parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert_eq!(report.content_changed, Some(true));
+        assert_eq!(report.error.as_deref(), Some("signed PDF bytes have changed"));
+    }
+
+    #[test]
+    fn ber_cades_tampered_signed_attributes_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.attribute_value_mut(&[1, 0, 4, 0, 3], &MESSAGE_DIGEST).flip_last_byte();
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert_eq!(report.error.as_deref(), Some("invalid CMS signature"));
+    }
+
+    #[test]
+    fn ber_cades_tampered_signing_certificate_attribute_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.attribute_value_mut(&[1, 0, 4, 0, 3], &SIGNING_CERT_V2).flip_last_byte();
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert_eq!(report.error.as_deref(), Some("signing certificate ID mismatch"));
+    }
+
+    #[test]
+    fn ber_cades_tampered_signature_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.node_mut(&[1, 0, 4, 0, 5]).flip_last_byte();
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert_eq!(report.error.as_deref(), Some("invalid CMS signature"));
+    }
+
+    #[test]
+    fn ber_cades_absent_signed_attributes_is_unsupported() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        tree.remove_child(&[1, 0, 4, 0], 3);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "unsupported");
+        assert_eq!(report.error.as_deref(), Some("unsupported signature without signed attributes"));
+    }
+
+    #[test]
+    fn ber_primitive_context_0_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.make_primitive(&[1, 0, 3], 0x80);
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid", "primitive certificates [0]: {:?}", report.error);
+
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.make_primitive(&[1, 0, 4, 0, 3], 0x80);
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid", "primitive signedAttrs [0]: {:?}", report.error);
+    }
+
+    #[test]
+    fn ber_cades_reordered_signed_attributes_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.swap_children(&[1, 0, 4, 0, 3], 0, 1);
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert_eq!(report.error.as_deref(), Some("noncanonical CMS signer information"));
+    }
+
+    #[test]
+    fn ber_indefinite_signed_attributes_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.make_indefinite(&[1, 0, 4, 0, 3]);
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert!(report.error.as_deref().is_some_and(|error| error.contains("indefinite length")));
+    }
+
+    #[test]
+    fn ber_indefinite_certificate_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.make_indefinite(&[1, 0, 3, 0]);
+        let ber = tree.encode();
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert!(report.error.as_deref().is_some_and(|error| error.contains("indefinite length")));
+    }
+
+    #[test]
+    fn ber_unclosed_indefinite_length_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&parts, None, None, &consumed).unwrap();
+        let mut tree = Asn1::parse(&cms);
+        tree.make_indefinite(&[]);
+        let mut ber = tree.encode();
+        ber.truncate(ber.len() - 2);
+        let report = verify_parts(&ber, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+    }
+
+    #[test]
+    fn ber_nonzero_trailing_data_is_invalid() {
+        let identity = test_identity();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let ber = ber_cades(&identity, &parts);
+        let mut padded = ber.clone();
+        padded.extend_from_slice(&[0; 16]);
+        let report = verify_parts(&padded, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "valid", "error: {:?}", report.error);
+        let mut garbage = ber;
+        garbage.extend_from_slice(&[0, 0, 1]);
+        let report = verify_parts(&garbage, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert_eq!(report.error.as_deref(), Some("unexpected data after CMS signature"));
+    }
+
+    #[test]
+    fn ber_deeply_nested_indefinite_lengths_are_invalid() {
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let mut nested = Vec::new();
+        for _ in 0..70 {
+            nested.extend_from_slice(&[0x30, 0x80]);
+        }
+        nested.extend_from_slice(&[0x05, 0x00]);
+        for _ in 0..70 {
+            nested.extend_from_slice(&[0x00, 0x00]);
+        }
+        let report = verify_parts(&nested, message, &parts, true, &Trust::default());
+        assert_eq!(report.integrity, "invalid");
+        assert!(report.error.as_deref().is_some_and(|error| error.contains("too many nested productions")));
+    }
+
+    fn verify_document_timestamp_with_econtent(
+        tsa: &Tsa,
+        parts: &[&[u8]],
+        replace: impl FnOnce(Vec<u8>) -> Asn1,
+    ) -> Verification {
+        let imprint = hash_parts(SHA256_OID, parts).unwrap();
+        let token = tsa.token_for(&imprint).unwrap().to_der().unwrap();
+        let mut tree = Asn1::parse(&token);
+        for &path in OUTER_BER {
+            tree.make_indefinite(path);
+        }
+        tree.make_indefinite(&[1, 0, 2, 1]);
+        let info = match tree.node_mut(&[1, 0, 2, 1, 0]) {
+            Asn1::Primitive(0x04, value) => value.clone(),
+            _ => panic!("expected TSTInfo OCTET STRING"),
+        };
+        *tree.node_mut(&[1, 0, 2, 1, 0]) = replace(info);
+        let ber = tree.encode();
+        verify_document_timestamp(&ber, parts, &tsa.trust())
+    }
+
+    #[test]
+    fn rfc3161_malformed_constructed_econtent_octet_strings_are_invalid() {
+        let tsa = Tsa::new();
+        let message = b"prefix-middle-suffix";
+        let parts = [&message[..6], &message[7..]];
+        let nested_definite = |info: Vec<u8>| Asn1::Constructed {
+            tag: 0x24,
+            indefinite: true,
+            children: vec![Asn1::Constructed {
+                tag: 0x24,
+                indefinite: false,
+                children: vec![Asn1::Primitive(0x04, info)],
+            }],
+        };
+        let nested_indefinite = |info: Vec<u8>| Asn1::Constructed {
+            tag: 0x24,
+            indefinite: true,
+            children: vec![Asn1::Constructed {
+                tag: 0x24,
+                indefinite: true,
+                children: vec![Asn1::Primitive(0x04, info)],
+            }],
+        };
+        let primitive_indefinite = |info: Vec<u8>| Asn1::Constructed {
+            tag: 0x04,
+            indefinite: true,
+            children: vec![Asn1::Primitive(0x04, info)],
+        };
+        for (name, report) in [
+            ("nested definite", verify_document_timestamp_with_econtent(&tsa, &parts, nested_definite)),
+            ("nested indefinite", verify_document_timestamp_with_econtent(&tsa, &parts, nested_indefinite)),
+            ("primitive indefinite", verify_document_timestamp_with_econtent(&tsa, &parts, primitive_indefinite)),
+        ] {
+            assert_eq!(report.integrity, "invalid", "{name}: {:?}", report.error);
+            assert_eq!(report.timestamp, "invalid", "{name}: {:?}", report.error);
+        }
+    }
 }

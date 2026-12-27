@@ -12,14 +12,15 @@ use super::{Event, Events, Failure, Job, PrintPath};
 use reader_ops::print::{PrintOptions, Scale, Sheet};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{Fd, OwnedObjectPath, OwnedValue, Value};
+use std::pin::Pin;
+use zbus::export::futures_core::Stream;
+use zbus::{Connection, DynamicType, Fd, OwnedObjectPath, OwnedVariant, Proxy, Str, Variant};
 
 const DEST: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const IFACE: &str = "org.freedesktop.portal.Print";
 
-type Vars = HashMap<String, OwnedValue>;
+type Vars = HashMap<String, OwnedVariant>;
 
 /// The dialog's last settings and page setup: offered again, so it keeps the printer and paper.
 static LAST: Mutex<Option<(Vars, Vars)>> = Mutex::new(None);
@@ -70,14 +71,14 @@ fn token() -> String {
 
 /// Call `method` and wait for its request's `Response` (subscribed before the call, as the
 /// portal documents, so it can't be missed).
-fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(conn: &Connection, method: &str, body: &B, token: &str) -> Result<Vars, Fail> {
+async fn request<B: serde::Serialize + DynamicType>(conn: &Connection, method: &str, body: &B, token: &str) -> Result<Vars, Fail> {
     let sender = conn.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
     let path = format!("{PATH}/request/{sender}/{token}");
-    let req = Proxy::new(conn, DEST, path, "org.freedesktop.portal.Request")?;
-    let mut answers = req.receive_signal("Response")?;
-    let portal = Proxy::new(conn, DEST, PATH, IFACE)?;
-    let _: OwnedObjectPath = portal.call(method, body)?;
-    let msg = answers.next().ok_or_else(|| Fail::Other("the portal didn't answer".into()))?;
+    let req = Proxy::new(conn, DEST, path, "org.freedesktop.portal.Request").await?;
+    let mut answers = req.receive_signal("Response").await?;
+    let portal = Proxy::new(conn, DEST, PATH, IFACE).await?;
+    let _: OwnedObjectPath = portal.call(method, body).await?;
+    let msg = std::future::poll_fn(|cx| Pin::new(&mut answers).poll_next(cx)).await.ok_or_else(|| Fail::Other("the portal didn't answer".into()))?;
     let (code, results): (u32, Vars) = msg.body().deserialize().map_err(|e| Fail::Other(reader_log::chain(&e)))?;
     match code {
         0 => Ok(results),
@@ -86,7 +87,7 @@ fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(conn: &Connection,
     }
 }
 
-fn vars(v: Option<&OwnedValue>) -> Vars {
+fn vars(v: Option<&OwnedVariant>) -> Vars {
     v.and_then(|v| v.try_clone().ok()).and_then(|v| Vars::try_from(v).ok()).unwrap_or_default()
 }
 
@@ -100,19 +101,23 @@ fn number(m: &Vars, k: &str) -> Option<f64> {
 }
 
 fn run(job: Job, parent: &str) -> Result<(), Fail> {
-    let conn = Connection::session().map_err(|e| Fail::Unavailable(reader_log::chain(&e)))?;
+    zbus::block_on(run_async(job, parent))
+}
+
+async fn run_async(job: Job, parent: &str) -> Result<(), Fail> {
+    let conn = Connection::session().await.map_err(|e| Fail::Unavailable(reader_log::chain(&e)))?;
     let (mut settings, mut setup) = LAST.lock().unwrap().clone().unwrap_or_default();
     // GTK reads the page setup; other portals also read the print setting.
     // Replace both even on the first job, before the dialog gets the final say.
     let orientation = if job.layout.landscape { "landscape" } else { "portrait" };
     for (map, key) in [(&mut setup, "Orientation"), (&mut settings, "orientation")] {
-        map.insert(key.into(), OwnedValue::from(zbus::zvariant::Str::from(orientation)));
+        map.insert(key.into(), OwnedVariant::from(Str::from(orientation)));
     }
     // Two pages selected or more (`print::source`): the dialog starts on Selection; else on what
     // it had, unless that was a selection there's no longer.
     match (job.selected.is_empty(), text(&settings, "print-pages").as_deref()) {
         (false, _) => {
-            if let Ok(v) = OwnedValue::try_from(Value::from("selection")) {
+            if let Ok(v) = OwnedVariant::try_from(Variant::from("selection")) {
                 settings.insert("print-pages".into(), v);
             }
         }
@@ -122,12 +127,12 @@ fn run(job: Job, parent: &str) -> Result<(), Fail> {
         _ => {}
     }
     let t = token();
-    let mut o: HashMap<&str, Value> = HashMap::new();
-    o.insert("handle_token", Value::from(t.as_str()));
-    o.insert("modal", Value::from(true));
-    o.insert("has_current_page", Value::from(true));
-    o.insert("has_selected_pages", Value::from(!job.selected.is_empty()));
-    let r = request(&conn, "PreparePrint", &(parent, job.title.as_str(), &settings, &setup, o), &t)?;
+    let mut o: HashMap<&str, Variant> = HashMap::new();
+    o.insert("handle_token", Variant::from(t.as_str()));
+    o.insert("modal", Variant::from(true));
+    o.insert("has_current_page", Variant::from(true));
+    o.insert("has_selected_pages", Variant::from(!job.selected.is_empty()));
+    let r = request(&conn, "PreparePrint", &(parent, job.title.as_str(), &settings, &setup, o), &t).await?;
     let (settings, setup) = (vars(r.get("settings")), vars(r.get("page-setup")));
     let ptoken: u32 = r.get("token").and_then(|v| u32::try_from(&**v).ok()).ok_or_else(|| Fail::Other("the portal gave no token".into()))?;
     super::trace(&format!("print portal settings {settings:?} page setup {setup:?}"));
@@ -154,14 +159,14 @@ fn run(job: Job, parent: &str) -> Result<(), Fail> {
         })
         .map_err(|e| Fail::Other(reader_log::chain(&e)))?;
     let t = token();
-    let mut o: HashMap<&str, Value> = HashMap::new();
-    o.insert("handle_token", Value::from(t.as_str()));
-    o.insert("modal", Value::from(true));
-    o.insert("token", Value::from(ptoken));
+    let mut o: HashMap<&str, Variant> = HashMap::new();
+    o.insert("handle_token", Variant::from(t.as_str()));
+    o.insert("modal", Variant::from(true));
+    o.insert("token", Variant::from(ptoken));
     // Our end of the pipe closes once the call is made, so a portal that stops reading ends the
     // writer (a broken pipe) instead of leaving it waiting.
     let fd = Fd::from(std::os::fd::OwnedFd::from(reader));
-    let sent = request(&conn, "Print", &(parent, job.title.as_str(), fd, o), &t);
+    let sent = request(&conn, "Print", &(parent, job.title.as_str(), fd, o), &t).await;
     let written = writing.join().map_err(|_| Fail::Other("the job's writer stopped".into()))?;
     // A failed raster job closes the pipe before its first byte. Don't
     // replace the drawing failure with the portal's empty-file error.
@@ -246,13 +251,13 @@ mod tests {
     #[test]
     fn portal_page_setup_wins_and_turns_the_unprintable_edges() {
         let layout = super::super::Orientation::Auto.layout(&[reader_core::Size::new(400., 500.)], &[]);
-        let settings = Vars::from([("orientation".into(), OwnedValue::from(zbus::zvariant::Str::from("portrait")))]);
+        let settings = Vars::from([("orientation".into(), OwnedVariant::from(Str::from("portrait")))]);
         let mut setup = Vars::new();
         for (key, mm) in [("Width", 210.), ("Height", 297.), ("MarginLeft", 2.), ("MarginTop", 3.), ("MarginRight", 4.), ("MarginBottom", 5.)] {
-            setup.insert(key.into(), OwnedValue::from(mm));
+            setup.insert(key.into(), OwnedVariant::from(mm));
         }
         for (orientation, edges) in [("portrait", [2., 3., 4., 5.]), ("landscape", [5., 2., 3., 4.]), ("reverse-portrait", [4., 5., 2., 3.]), ("reverse-landscape", [3., 4., 5., 2.])] {
-            setup.insert("Orientation".into(), OwnedValue::from(zbus::zvariant::Str::from(orientation)));
+            setup.insert("Orientation".into(), OwnedVariant::from(Str::from(orientation)));
             let sheet = paper(layout, &settings, &setup);
             assert_eq!(sheet.width > sheet.height, orientation.contains("landscape"));
             assert_eq!(sheet.auto_rotate, orientation == "portrait");
