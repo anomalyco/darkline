@@ -447,7 +447,11 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         }
         self.touch();
         if self.can_delegate_batch() {
-            self.run_in_batch(|sub| Device::draw_image(sub, image, props));
+            if self.can_delegate_direct(props.blend_mode, props.soft_mask.is_some()) {
+                self.run_in_batch_direct(|sub| Device::draw_image(sub, image, props));
+            } else {
+                self.run_in_batch(|sub| Device::draw_image(sub, image, props));
+            }
             return;
         }
         self.finish_batch();
@@ -561,7 +565,11 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
                 return;
             }
             if path.elements().len() as u64 <= self.global.guard.max_calls && self.can_delegate_batch() {
-                self.run_in_batch(|sub| Device::draw_path(sub, path, props, draw_mode));
+                if self.can_delegate_direct(props.blend_mode, props.soft_mask.is_some()) {
+                    self.run_in_batch_direct(|sub| Device::draw_path(sub, path, props, draw_mode));
+                } else {
+                    self.run_in_batch(|sub| Device::draw_path(sub, path, props, draw_mode));
+                }
                 return;
             }
             self.finish_batch();
@@ -584,7 +592,11 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
                 Ok(()) => return,
                 Err(path) => {
                     if path.elements().len() as u64 <= self.global.guard.max_calls && self.can_delegate_batch() {
-                        self.run_in_batch(|sub| Device::draw_path_owned(sub, path, props, draw_mode));
+                        if self.can_delegate_direct(props.blend_mode, props.soft_mask.is_some()) {
+                            self.run_in_batch_direct(|sub| Device::draw_path_owned(sub, path, props, draw_mode));
+                        } else {
+                            self.run_in_batch(|sub| Device::draw_path_owned(sub, path, props, draw_mode));
+                        }
                         return;
                     }
                     self.finish_batch();
@@ -621,7 +633,11 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
                 return;
             }
             if self.can_delegate_batch() {
-                self.run_in_batch(|sub| Device::draw_rect(sub, rect, props, draw_mode));
+                if self.can_delegate_direct(props.blend_mode, props.soft_mask.is_some()) {
+                    self.run_in_batch_direct(|sub| Device::draw_rect(sub, rect, props, draw_mode));
+                } else {
+                    self.run_in_batch(|sub| Device::draw_rect(sub, rect, props, draw_mode));
+                }
                 return;
             }
             self.finish_batch();
@@ -645,7 +661,14 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
                 return;
             }
             if self.can_delegate_batch() {
-                self.run_in_batch(|sub| Device::draw_glyph_run(sub, glyph_run, props, draw_mode));
+                let plain = matches!(draw_mode, DrawMode::Fill(_))
+                    && self.can_delegate_direct(props.blend_mode, props.soft_mask.is_some())
+                    && glyph_run.glyphs().iter().all(|g| matches!(&**g, hayro_interpret::font::Glyph::Outline(_)));
+                if plain {
+                    self.run_in_batch_direct(|sub| Device::draw_glyph_run(sub, glyph_run, props, draw_mode));
+                } else {
+                    self.run_in_batch(|sub| Device::draw_glyph_run(sub, glyph_run, props, draw_mode));
+                }
                 return;
             }
             self.finish_batch();
