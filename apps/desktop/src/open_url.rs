@@ -52,10 +52,12 @@ fn system(uri: &str) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn portal(uri: &str) -> zbus::Result<()> {
-    let conn = zbus::blocking::Connection::session()?;
-    let options: std::collections::HashMap<&str, zbus::zvariant::Value> = std::collections::HashMap::new();
-    conn.call_method(Some("org.freedesktop.portal.Desktop"), "/org/freedesktop/portal/desktop", Some("org.freedesktop.portal.OpenURI"), "OpenURI", &("", uri, options))?;
-    Ok(())
+    zbus::block_on(async {
+        let conn = zbus::Connection::session().await?;
+        let options: std::collections::HashMap<&str, zbus::Variant> = std::collections::HashMap::new();
+        conn.call_method(Some("org.freedesktop.portal.Desktop"), "/org/freedesktop/portal/desktop", Some("org.freedesktop.portal.OpenURI"), "OpenURI", &("", uri, options)).await?;
+        Ok(())
+    })
 }
 
 #[cfg(target_os = "windows")]
