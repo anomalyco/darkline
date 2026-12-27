@@ -410,12 +410,265 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
             }
         }
         let bbox = Rect::new(xs[0], ys[0], *xs.last().unwrap(), *ys.last().unwrap());
+        let comp_words: Vec<&Word> = words.iter().enumerate().filter(|(k, w)| !used[*k] && bbox.contains(w.bbox.center())).map(|(_, w)| w).collect();
+        let height = median(comp_words.iter().map(|w| w.bbox.height()).collect());
+        if !(height > 0.0 && height.is_finite()) {
+            continue;
+        }
+        let base_ys = ys.clone();
+        // Index component rules by position (`at`) so rule lookups visit only local rules.
+        let mut vi_sorted = vi.clone();
+        vi_sorted.sort_by(|&a, &b| vs[a].at.total_cmp(&vs[b].at));
+        let mut hi_sorted = hi.clone();
+        hi_sorted.sort_by(|&a, &b| hs[a].at.total_cmp(&hs[b].at));
+        let base_v_drawn = |c: usize, bi: usize| {
+            let (y0, y1) = (base_ys[bi], base_ys[bi + 1]);
+            let x = xs[c];
+            let lo = vi_sorted.partition_point(|&i| vs[i].at < x - 3.0);
+            vi_sorted[lo..].iter().take_while(|&&i| vs[i].at <= x + 3.0).any(|&i| vs[i].b.min(y1) - vs[i].a.max(y0) >= 0.5 * (y1 - y0))
+        };
+        // Unruled metric sub-columns inside a coarse ruled column: their cells leave a consistent
+        // zero-coverage vertical gutter across the body lines.
+        let mut col_words: Vec<Vec<(&Word, usize)>> = vec![Vec::new(); xs.len() - 1];
+        for &w in &comp_words {
+            check_cancel(budget.cancel, &mut ops)?;
+            ops = ops.saturating_add(1);
+            if ops > MAX_LATTICE_OPS {
+                *budget.scan_ops = budget.scan_ops.saturating_add(ops);
+                return Ok(h_used);
+            }
+            let c = w.bbox.center();
+            let ci = xs.partition_point(|&x| x <= c.x).saturating_sub(1);
+            if ci >= xs.len() - 1 {
+                continue;
+            }
+            let (cx0, cx1) = (xs[ci], xs[ci + 1]);
+            if !(c.x > cx0 && c.x < cx1) || w.bbox.x0 < cx0 - 1.0 || w.bbox.x1 > cx1 + 1.0 {
+                continue;
+            }
+            let bi = base_ys.partition_point(|&y| y <= c.y).saturating_sub(1);
+            if bi >= base_ys.len() - 1 || !(c.y >= base_ys[bi] && c.y < base_ys[bi + 1]) {
+                continue;
+            }
+            if (ci > 0 && !base_v_drawn(ci, bi)) || (ci + 1 < xs.len() - 1 && !base_v_drawn(ci + 1, bi)) {
+                continue;
+            }
+            col_words[ci].push((w, bi));
+        }
+        let mut unruled_cuts: Vec<(usize, f32)> = Vec::new();
+        for ci in 0..xs.len() - 1 {
+            check_cancel(budget.cancel, &mut ops)?;
+            if ops > MAX_LATTICE_OPS {
+                *budget.scan_ops = budget.scan_ops.saturating_add(ops);
+                return Ok(h_used);
+            }
+            let (cx0, cx1) = (xs[ci], xs[ci + 1]);
+            if cx1 - cx0 < 2.0 * height {
+                continue;
+            }
+            let mut cw = col_words[ci].clone();
+            cw.sort_by(|a, b| a.0.bbox.center().y.total_cmp(&b.0.bbox.center().y).then(a.0.bbox.x0.total_cmp(&b.0.bbox.x0)));
+            let mut all_lines: Vec<(usize, Vec<&Word>)> = Vec::new();
+            for (w, bi) in cw {
+                match all_lines.last_mut() {
+                    Some((_, l)) if (w.bbox.center().y - l[0].bbox.center().y).abs() < 0.5 * height => l.push(w),
+                    _ => all_lines.push((bi, vec![w])),
+                }
+            }
+            if all_lines.len() < 2 {
+                continue;
+            }
+            for (_, l) in &mut all_lines {
+                l.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+            }
+            let body_idx: Vec<usize> = if base_ys.len() >= 3 {
+                let idx: Vec<usize> = (0..all_lines.len()).filter(|&i| all_lines[i].0 > 0).collect();
+                if idx.len() >= 2 { idx } else { (0..all_lines.len()).collect() }
+            } else {
+                (0..all_lines.len()).collect()
+            };
+            let tokens = |ws: &[&Word]| -> Vec<(f32, f32, bool, bool)> {
+                let mut out = Vec::new();
+                let mut k = 0;
+                while k < ws.len() {
+                    let w = ws[k];
+                    if is_currency_sign(&w.text)
+                        && k + 1 < ws.len()
+                        && is_amount(&ws[k + 1].text)
+                        && ws[k + 1].bbox.x0 - w.bbox.x1 < 1.2 * height
+                    {
+                        let amount = ws[k + 1];
+                        out.push((w.bbox.x0, amount.bbox.x1, true, amount.text.chars().any(|c| c.is_ascii_digit())));
+                        k += 2;
+                        continue;
+                    }
+                    out.push((w.bbox.x0, w.bbox.x1, is_numeric_cell(&w.text), w.text.chars().any(|c| c.is_ascii_digit())));
+                    k += 1;
+                }
+                out
+            };
+            let all_toks: Vec<Vec<(f32, f32, bool, bool)>> = all_lines.iter().map(|(_, l)| tokens(l)).collect();
+            let tok_prefix_max_x1: Vec<Vec<f32>> = all_toks
+                .iter()
+                .map(|ts| {
+                    let mut out = Vec::with_capacity(ts.len());
+                    let mut acc = f32::NEG_INFINITY;
+                    for t in ts {
+                        acc = acc.max(t.1);
+                        out.push(acc);
+                    }
+                    out
+                })
+                .collect();
+            let tok_prefix_min_x1: Vec<Vec<f32>> = all_toks
+                .iter()
+                .map(|ts| {
+                    let mut out = Vec::with_capacity(ts.len());
+                    let mut acc = f32::INFINITY;
+                    for t in ts {
+                        acc = acc.min(t.1);
+                        out.push(acc);
+                    }
+                    out
+                })
+                .collect();
+            let mut intervals: Vec<(f32, f32)> = body_idx.iter().flat_map(|&i| all_toks[i].iter().map(|t| (t.0, t.1))).collect();
+            if intervals.is_empty() {
+                continue;
+            }
+            intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut merged: Vec<(f32, f32)> = Vec::new();
+            for (a, b) in intervals {
+                match merged.last_mut() {
+                    Some(last) if a <= last.1 + 1e-4 => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            let body_lines = body_idx.len();
+            let mut body_pos = vec![0usize; all_toks.len()];
+            let mut all_pos = vec![0usize; all_toks.len()];
+            let mut col_cuts: Vec<f32> = Vec::new();
+            for pair in merged.windows(2) {
+                check_cancel(budget.cancel, &mut ops)?;
+                ops = ops.saturating_add(body_idx.len() + all_toks.len());
+                if ops > MAX_LATTICE_OPS {
+                    *budget.scan_ops = budget.scan_ops.saturating_add(ops);
+                    return Ok(h_used);
+                }
+                let (g0, g1) = (pair[0].1, pair[1].0);
+                let gw = g1 - g0;
+                if gw < 0.45 * height {
+                    continue;
+                }
+                let mut both_body = 0usize;
+                let mut all_numeric_body = true;
+                let mut left_digit = false;
+                let mut right_digit = false;
+                for &i in &body_idx {
+                    let ts = &all_toks[i];
+                    let pos = &mut body_pos[i];
+                    while *pos < ts.len() && ts[*pos].0 < g1 - 1e-4 {
+                        *pos += 1;
+                    }
+                    let left = pos.checked_sub(1).and_then(|p| ts.get(p)).filter(|t| t.1 <= g0 + 1e-4);
+                    let right = ts.get(*pos).filter(|t| t.0 >= g1 - 1e-4);
+                    if let (Some(l), Some(r)) = (left, right) {
+                        both_body += 1;
+                        if !(l.2 && r.2) {
+                            all_numeric_body = false;
+                        }
+                        left_digit |= l.3;
+                        right_digit |= r.3;
+                    }
+                }
+                let mut both_all = 0usize;
+                for (li, ts) in all_toks.iter().enumerate() {
+                    let pos = &mut all_pos[li];
+                    while *pos < ts.len() && ts[*pos].0 < g1 - 1e-4 {
+                        *pos += 1;
+                    }
+                    let strad = *pos > 0 && tok_prefix_max_x1[li][*pos - 1] > g0 + 1e-4;
+                    let has_left = *pos > 0 && tok_prefix_min_x1[li][*pos - 1] <= g0 + 1e-4;
+                    let has_right = ts.get(*pos).is_some_and(|t| t.0 >= g1 - 1e-4);
+                    if !strad && has_left && has_right {
+                        both_all += 1;
+                    }
+                }
+                let numeric_gutter = all_numeric_body
+                    && left_digit
+                    && right_digit
+                    && (both_body >= 3 || (both_body >= 2 && (both_all >= 3 || gw >= 0.55 * height)));
+                let wide_gutter = gw >= 1.0 * height && both_body >= 3 && both_body * 2 >= body_lines;
+                if !(numeric_gutter || wide_gutter) {
+                    continue;
+                }
+                let x_cut = (g0 + g1) / 2.0;
+                if !(x_cut > cx0 + 1.0 && x_cut < cx1 - 1.0)
+                    || !col_cuts.last().is_none_or(|&prev| x_cut - prev >= 1.0)
+                {
+                    continue;
+                }
+                col_cuts.push(x_cut);
+                unruled_cuts.push((ci, x_cut));
+            }
+        }
+        let mut final_xs: Vec<f32> = Vec::with_capacity(xs.len() + unruled_cuts.len());
+        let mut unruled_x_meta: Vec<Option<(usize, usize)>> = vec![None; xs.len() + unruled_cuts.len()];
+        let mut cut_idx = 0usize;
+        for i in 0..xs.len() {
+            let lo_idx = final_xs.len();
+            final_xs.push(xs[i]);
+            if i + 1 < xs.len() {
+                let cuts_start = final_xs.len();
+                while cut_idx < unruled_cuts.len() && unruled_cuts[cut_idx].0 == i {
+                    final_xs.push(unruled_cuts[cut_idx].1);
+                    cut_idx += 1;
+                }
+                let hi_idx = final_xs.len();
+                for slot in &mut unruled_x_meta[cuts_start..hi_idx] {
+                    *slot = Some((lo_idx, hi_idx));
+                }
+            }
+        }
+        let xs = final_xs;
+        if (base_ys.len() - 1).checked_mul(xs.len() - 1).is_none_or(|cells| cells > MAX_LATTICE_CELLS) {
+            continue;
+        }
+        let base_h_drawn = |bi: usize, c: usize| {
+            let (x0, x1) = (xs[c], xs[c + 1]);
+            let y = base_ys[bi];
+            let lo = hi_sorted.partition_point(|&i| hs[i].at < y - 3.0);
+            hi_sorted[lo..].iter().take_while(|&&i| hs[i].at <= y + 3.0).any(|&i| hs[i].b.min(x1) - hs[i].a.max(x0) >= 0.5 * (x1 - x0))
+        };
+        let cell_is_numeric = |ws: &[&Word]| -> Option<bool> {
+            if ws.len() == 1 && is_numeric_cell(&ws[0].text) {
+                return Some(ws[0].text.chars().any(|c| c.is_ascii_digit()));
+            }
+            if ws.len() == 2 && is_currency_sign(&ws[0].text) && is_amount(&ws[1].text) {
+                return Some(ws[1].text.chars().any(|c| c.is_ascii_digit()));
+            }
+            None
+        };
+        fn col_cell<'a>(line: &[&'a Word], lo: f32, hi: f32) -> Vec<&'a Word> {
+            let mut ws: Vec<&'a Word> = line
+                .iter()
+                .copied()
+                .filter(|w| {
+                    let x = w.bbox.center().x;
+                    x > lo && x < hi
+                })
+                .collect();
+            ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+            ws
+        }
         // Rows ruled only round the header (census Table A-1: its body one row of every line):
         // where a band's lines line up across most columns, a row a line, between rules not drawn.
-        let mut unruled: Vec<f32> = Vec::new();
-        let height = median(words.iter().enumerate().filter(|(k, w)| !used[*k] && bbox.contains(w.bbox.center())).map(|(_, w)| w.bbox.height()).collect());
-        for band in ys.windows(2) {
-            let mut ws: Vec<&Word> = words.iter().enumerate().filter(|(k, w)| !used[*k] && bbox.contains(w.bbox.center()) && w.bbox.center().y >= band[0] && w.bbox.center().y < band[1]).map(|(_, w)| w).collect();
+        let mut band_unruled: Vec<Vec<(f32, Vec<bool>)>> = vec![Vec::new(); base_ys.len() - 1];
+        for (bi, band) in base_ys.windows(2).enumerate() {
+            let mut ws: Vec<&Word> = comp_words.iter().copied().filter(|w| {
+                let c = w.bbox.center();
+                c.y >= band[0] && c.y < band[1]
+            }).collect();
             ws.sort_by(|a, b| a.bbox.center().y.total_cmp(&b.bbox.center().y));
             let mut lines: Vec<Vec<&Word>> = Vec::new();
             for w in ws {
@@ -428,35 +681,136 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
             // drawing's letters ("a a a" in the PDF Reference's blend figures) are no rows.
             let straddles = lines.iter().flatten().any(|w| xs[1..xs.len() - 1].iter().any(|&x| w.bbox.x0 < x - 1.0 && w.bbox.x1 > x + 1.0));
             let letters = lines.iter().flatten().filter(|w| w.text.chars().count() == 1 && w.text.chars().all(char::is_alphabetic)).count() * 2 > lines.iter().map(|l| l.len()).sum::<usize>();
-            if lines.len() < 3 || straddles || letters {
+            let full_cols: Vec<usize> = (0..xs.len() - 1)
+                .filter(|&c| lines.iter().filter(|l| l.iter().any(|w| {
+                    let x = w.bbox.center().x;
+                    x > xs[c] && x < xs[c + 1]
+                })).count() * 5 >= lines.len() * 4)
+                .collect();
+            let full = full_cols.len();
+            if straddles || letters || lines.len() < 2 || full < 3 || full * 2 < xs.len() - 1 {
                 continue;
             }
-            let full = xs.windows(2).filter(|col| lines.iter().filter(|l| l.iter().any(|w| w.bbox.center().x > col[0] && w.bbox.center().x < col[1])).count() * 5 >= lines.len() * 4).count();
-            if full >= 3 && full * 2 >= xs.len() - 1 {
-                for pair in lines.windows(2) {
-                    let low = pair[0].iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max);
-                    let high = pair[1].iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
-                    unruled.push((low + high) / 2.0);
+            let two_numeric = bi > 0 && lines.len() == 2 && {
+                let low = lines[0].iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max);
+                let high = lines[1].iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
+                let numeric_cols = (0..xs.len() - 1)
+                    .filter(|&c| {
+                        let a = cell_is_numeric(&col_cell(&lines[0], xs[c], xs[c + 1]));
+                        let b = cell_is_numeric(&col_cell(&lines[1], xs[c], xs[c + 1]));
+                        matches!((a, b), (Some(da), Some(db)) if da || db)
+                    })
+                    .count();
+                let c0_a = col_cell(&lines[0], xs[0], xs[1]);
+                let c0_b = col_cell(&lines[1], xs[0], xs[1]);
+                let label_wrap = !c0_a.is_empty()
+                    && !c0_b.is_empty()
+                    && c0_a.len() >= 2
+                    && !c0_a.last().unwrap().text.trim_end().ends_with(['.', '!', '?'])
+                    && c0_b.first().unwrap().text.chars().next().is_some_and(|ch| ch.is_lowercase());
+                high >= low - 0.15 * height && numeric_cols >= 2 && !label_wrap
+            };
+            if !(lines.len() >= 3 || two_numeric) {
+                continue;
+            }
+            if lines.len() >= 3 {
+                let numeric_cols = (0..xs.len() - 1)
+                    .filter(|&c| {
+                        let mut numeric_lines = 0usize;
+                        let mut any_digit = false;
+                        for l in &lines {
+                            if let Some(d) = cell_is_numeric(&col_cell(l, xs[c], xs[c + 1])) {
+                                numeric_lines += 1;
+                                any_digit |= d;
+                            }
+                        }
+                        numeric_lines * 5 >= lines.len() * 4 && any_digit
+                    })
+                    .count();
+                if numeric_cols == 0 {
+                    let prose_col = |c: usize| {
+                        let mut total = 0usize;
+                        let mut lower_after_nonterminal = false;
+                        let mut has_lowercase = false;
+                        let mut nonterminal_end = false;
+                        let mut prev: Option<&str> = None;
+                        for l in &lines {
+                            let ws = col_cell(l, xs[c], xs[c + 1]);
+                            total += ws.len();
+                            if let (Some(first), Some(last)) = (ws.first(), ws.last()) {
+                                if first.text.chars().next().is_some_and(|ch| ch.is_lowercase())
+                                    && prev.is_some_and(|p| !p.trim_end().ends_with(['.', '!', '?']))
+                                {
+                                    lower_after_nonterminal = true;
+                                }
+                                if ws.iter().any(|w| w.text.chars().any(|ch| ch.is_lowercase())) {
+                                    has_lowercase = true;
+                                }
+                                if !last.text.trim_end().ends_with(['.', '!', '?']) {
+                                    nonterminal_end = true;
+                                }
+                                prev = Some(last.text.as_str());
+                            }
+                        }
+                        let avg = total as f32 / lines.len() as f32;
+                        (avg >= 3.0 && lower_after_nonterminal)
+                            || (avg >= 4.0 && has_lowercase && nonterminal_end)
+                    };
+                    if full_cols.iter().any(|&c| prose_col(c)) {
+                        continue;
+                    }
+                }
+            }
+            let mut flags: Vec<bool> = Vec::with_capacity(xs.len() - 1);
+            for c in 0..xs.len() - 1 {
+                let populated: Vec<usize> = (0..lines.len())
+                    .filter(|&li| lines[li].iter().any(|w| {
+                        let x = w.bbox.center().x;
+                        x > xs[c] && x < xs[c + 1]
+                    }))
+                    .collect();
+                let flag = populated.len() >= 2
+                    || populated.iter().any(|&line| line > 0)
+                    || (populated.is_empty() && base_h_drawn(bi, c));
+                flags.push(flag);
+            }
+            let mut prev_y: Option<f32> = None;
+            for pair in lines.windows(2) {
+                let low = pair[0].iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max);
+                let high = pair[1].iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
+                let y = (low + high) / 2.0;
+                if y.is_finite()
+                    && y > band[0] + 1.0
+                    && y < band[1] - 1.0
+                    && prev_y.is_none_or(|py| y > py + 0.5)
+                {
+                    prev_y = Some(y);
+                    band_unruled[bi].push((y, flags.clone()));
                 }
             }
         }
-        ys.extend(&unruled);
-        ys.sort_by(f32::total_cmp);
+        let mut final_ys: Vec<f32> = Vec::with_capacity(base_ys.len());
+        let mut unruled_flags: Vec<Option<Vec<bool>>> = Vec::with_capacity(base_ys.len());
+        for (bi, &y_rule) in base_ys.iter().enumerate() {
+            final_ys.push(y_rule);
+            unruled_flags.push(None);
+            if bi < band_unruled.len() {
+                for (y, flags) in &band_unruled[bi] {
+                    final_ys.push(*y);
+                    unruled_flags.push(Some(flags.clone()));
+                }
+            }
+        }
+        let ys = final_ys;
         let (nr, nc) = (ys.len() - 1, xs.len() - 1);
         // Regression guard (T14-001): re-check after adding unruled rows and bail before
         // allocating `anchor`/`cells` when the component holds fewer than two unused words.
         if nr.checked_mul(nc).is_none_or(|cells| cells > MAX_LATTICE_CELLS) {
             continue;
         }
-        if words.iter().enumerate().filter(|(k, w)| !used[*k] && bbox.contains(w.bbox.center())).take(2).count() < 2 {
+        if comp_words.len() < 2 {
             continue;
         }
-        // Index component rules by position (`at`) so `ruled`/`h_drawn` check only local rules
-        // instead of scanning all component rules per grid cell.
-        let mut vi_sorted = vi.clone();
-        vi_sorted.sort_by(|&a, &b| vs[a].at.total_cmp(&vs[b].at));
-        let mut hi_sorted = hi.clone();
-        hi_sorted.sort_by(|&a, &b| hs[a].at.total_cmp(&hs[b].at));
         // Is the boundary at column `c` (rows) / row `r` (columns) drawn for this cell?
         let ruled = |c: usize, r: usize| {
             let (y0, y1) = (ys[r], ys[r + 1]);
@@ -479,6 +833,35 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
                 row_words[r].push(w);
             }
         }
+        for ws in &mut row_words {
+            ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+        }
+        let mut row_lines: Vec<Vec<Vec<&Word>>> = Vec::with_capacity(nr);
+        let mut row_line_max_x1: Vec<Vec<Vec<f32>>> = Vec::with_capacity(nr);
+        for ws in &row_words {
+            let mut by_y: Vec<&Word> = ws.clone();
+            by_y.sort_by(|a, b| a.bbox.center().y.total_cmp(&b.bbox.center().y));
+            let mut lines: Vec<Vec<&Word>> = Vec::new();
+            for w in by_y {
+                match lines.last_mut() {
+                    Some(l) if (w.bbox.center().y - l[0].bbox.center().y).abs() < 0.5 * height => l.push(w),
+                    _ => lines.push(vec![w]),
+                }
+            }
+            let mut maxes: Vec<Vec<f32>> = Vec::with_capacity(lines.len());
+            for l in &mut lines {
+                l.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+                let mut prefix = Vec::with_capacity(l.len());
+                let mut acc = f32::NEG_INFINITY;
+                for w in l.iter() {
+                    acc = acc.max(w.bbox.x1);
+                    prefix.push(acc);
+                }
+                maxes.push(prefix);
+            }
+            row_lines.push(lines);
+            row_line_max_x1.push(maxes);
+        }
         let cells_row = |r: usize| {
             let ws = &row_words[r];
             let line = ws.iter().map(|w| w.bbox.height()).fold(0.0, f32::max);
@@ -486,14 +869,44 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
             hi - lo < 0.6 * line && xs.windows(2).filter(|col| ws.iter().any(|w| w.bbox.center().x > col[0] && w.bbox.center().x < col[1])).count() >= 3
         };
         let v_drawn = |c: usize, r: usize| {
+            if let Some((lo, hi)) = unruled_x_meta[c] {
+                if (lo > 0 && !ruled(lo, r)) || (hi < nc && !ruled(hi, r)) {
+                    return false;
+                }
+                let x = xs[c];
+                for (line, maxes) in row_lines[r].iter().zip(&row_line_max_x1[r]) {
+                    let pos = line.partition_point(|w| w.bbox.x0 < x - 1.0);
+                    if pos > 0 && maxes[pos - 1] > x + 1.0 {
+                        return false;
+                    }
+                    if pos > 0 && pos < line.len() {
+                        let left_x1 = maxes[pos - 1];
+                        let right_x0 = line[pos].bbox.x0;
+                        if left_x1 <= x + 1.0
+                            && right_x0 >= x - 1.0
+                            && right_x0 - left_x1 < 0.45 * height
+                        {
+                            return false;
+                        }
+                    }
+                    if pos < line.len() && line[pos].bbox.x1 <= x + 1.0 && pos + 1 < line.len() {
+                        let left_x1 = line[pos].bbox.x1;
+                        let right_x0 = line[pos + 1].bbox.x0;
+                        if right_x0 >= x - 1.0 && right_x0 - left_x1 < 0.45 * height {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
             ruled(c, r) || (r > 0 && r + 1 < nr && ruled(c, r - 1) && ruled(c, r + 1) && cells_row(r) && !row_words[r].iter().any(|w| w.bbox.x0 < xs[c] - 1.0 && w.bbox.x1 > xs[c] + 1.0))
         };
         let h_drawn = |r: usize, c: usize| {
+            if let Some(flags) = &unruled_flags[r] {
+                return flags[c];
+            }
             let (x0, x1) = (xs[c], xs[c + 1]);
             let y = ys[r];
-            if unruled.contains(&y) {
-                return true;
-            }
             let lo = hi_sorted.partition_point(|&i| hs[i].at < y - 3.0);
             hi_sorted[lo..].iter().take_while(|&&i| hs[i].at <= y + 3.0).any(|&i| hs[i].b.min(x1) - hs[i].a.max(x0) >= 0.5 * (x1 - x0))
         };
@@ -866,6 +1279,10 @@ struct Deferred {
 fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut [bool], out: &mut Vec<Found>, scan: &mut Scan<'_>) -> Result<Vec<Deferred>> {
     let mut free: Vec<Seg> = hs.iter().zip(h_used).filter(|(s, u)| !**u && s.b - s.a >= 60.0).map(|(s, _)| *s).collect();
     free.sort_by(|a, b| a.at.total_cmp(&b.at));
+    if free.is_empty() {
+        return Ok(Vec::new());
+    }
+    let index = WordIndex::new(words);
     let mut taken = vec![false; free.len()];
     let mut deferred = Vec::new();
     for i in 0..free.len() {
@@ -880,6 +1297,50 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         for &j in &set[1..] {
             check_cancel(scan.cancel, scan.scan_ops)?;
             let (top, bottom) = (free[*run.last().unwrap()].at, free[j].at);
+            if bottom - top > 500.0 {
+                break;
+            }
+            let strip: Vec<&Word> = index
+                .y_range(words, top, bottom)
+                .iter()
+                .filter_map(|&k| (!used[k]).then_some(&words[k]))
+                .filter(|w| {
+                    let y = w.bbox.center().y;
+                    y > top && y < bottom
+                })
+                .collect();
+            *scan.scan_ops = scan.scan_ops.saturating_add(strip.len());
+            check_cancel(scan.cancel, scan.scan_ops)?;
+            let prose_across = rows_of(strip).into_iter().any(|row| {
+                if row.len() < 6 {
+                    return false;
+                }
+                let row_h = median(row.iter().map(|w| w.bbox.height()).collect()).max(4.0);
+                let mut ws = row;
+                ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+                let mut start = 0usize;
+                while start < ws.len() {
+                    let mut end = start + 1;
+                    let mut x1 = ws[start].bbox.x1;
+                    while end < ws.len() && ws[end].bbox.x0 - x1 < 0.55 * row_h {
+                        x1 = x1.max(ws[end].bbox.x1);
+                        end += 1;
+                    }
+                    if end - start >= 6 {
+                        let (px0, px1) = (ws[start].bbox.x0, x1);
+                        if (px0 < s.a - 3.0 * row_h && px1 > s.a + 3.0 * row_h)
+                            || (px0 < s.b - 3.0 * row_h && px1 > s.b + 3.0 * row_h)
+                        {
+                            return true;
+                        }
+                    }
+                    start = end;
+                }
+                false
+            });
+            if prose_across {
+                break;
+            }
             let between_words: Vec<&Word> = words
                 .iter()
                 .enumerate()
@@ -903,7 +1364,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                 let larger: Vec<&Word> = inside(top, bottom).filter(|w| w.bbox.height() > 1.15 * rows).collect();
                 larger.iter().any(|w| larger.iter().filter(|o| o.line == w.line).count() >= 8)
             };
-            if between == 0 || bottom - top > 500.0 || past {
+            if between == 0 || past {
                 break;
             }
             // A rule run ends at a caption or at running prose between tables, so a caption under
@@ -1004,7 +1465,58 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             continue;
         }
         // The header: the rows above the second rule, when there are three or more.
-        let header_rows = if run.len() >= 3 { rows.iter().filter(|r| r[0].bbox.center().y < free[run[1]].at).count().max(1) } else { 1 };
+        let header_rows = if run.len() >= 3 {
+            let is_year = |s: &str| {
+                let t = s.trim();
+                t.len() == 4
+                    && t.chars().all(|c| c.is_ascii_digit())
+                    && t.parse::<u16>().is_ok_and(|y| (1900..=2199).contains(&y))
+            };
+            let above = rows.iter().filter(|r| r[0].bbox.center().y < free[run[1]].at).count();
+            let num_above = rows[..above.min(rows.len())]
+                .iter()
+                .filter(|row| {
+                    let row_h = median(row.iter().map(|w| w.bbox.height()).collect()).max(4.0);
+                    let mut ws: Vec<&Word> = (*row).clone();
+                    ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+                    let mut phrases: Vec<Vec<&Word>> = Vec::new();
+                    let mut last_x1 = f32::NEG_INFINITY;
+                    for w in ws {
+                        match phrases.last_mut() {
+                            Some(p) if w.bbox.x0 - last_x1 < 0.5 * row_h => {
+                                last_x1 = last_x1.max(w.bbox.x1);
+                                p.push(w);
+                            }
+                            _ => {
+                                last_x1 = w.bbox.x1;
+                                phrases.push(vec![w]);
+                            }
+                        }
+                    }
+                    let pure_numeric = |p: &[&Word]| -> bool {
+                        if p.len() == 1 {
+                            let w = p[0];
+                            is_numeric_cell(&w.text)
+                                && !is_dash_placeholder(&w.text)
+                                && !is_year(&w.text)
+                                && w.text.chars().any(|c| c.is_ascii_digit())
+                        } else if p.len() == 2 {
+                            let (sign, amount) = (p[0], p[1]);
+                            is_currency_sign(&sign.text)
+                                && is_amount(&amount.text)
+                                && !is_year(&amount.text)
+                                && amount.text.chars().any(|c| c.is_ascii_digit())
+                        } else {
+                            false
+                        }
+                    };
+                    phrases.iter().filter(|p| pure_numeric(p)).count() >= 2
+                })
+                .count();
+            if above > 1 && num_above >= 2 { 1 } else { above.max(1) }
+        } else {
+            1
+        };
         let body: Vec<Vec<&Word>> = rows[header_rows.min(rows.len())..].to_vec();
         let mut cols = columns(if body.len() >= 2 { &body } else { &rows }, size, scan.page_w, scan.cancel, scan.scan_ops)?;
         // A column with few values reads as a gutter (a few rows may cross one): a header phrase
@@ -1394,6 +1906,10 @@ fn is_currency_sign(s: &str) -> bool {
     matches!(s, "$" | "£" | "€" | "¥")
 }
 
+fn is_attached_currency(s: &str) -> bool {
+    !is_currency_sign(s) && is_numeric_cell(s) && s.chars().any(|c| matches!(c, '$' | '£' | '€' | '¥'))
+}
+
 fn is_dash_placeholder(s: &str) -> bool {
     matches!(s.trim(), "—" | "–" | "-")
 }
@@ -1597,9 +2113,25 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
             pos..pos + 1
         };
 
-        if let Some(p) = (0..row_words.len().saturating_sub(1))
-            .find(|&p| is_currency_sign(&row_words[p].text) && is_amount(&row_words[p + 1].text))
-        {
+        let starts_repair = |p: usize| {
+            (is_currency_sign(&row_words[p].text)
+                && p + 1 < row_words.len()
+                && is_amount(&row_words[p + 1].text))
+                || is_attached_currency(&row_words[p].text)
+        };
+        let label_ok_at = |p: usize| {
+            p == 0 || row_words[p].bbox.x0 - row_words[p - 1].bbox.x1 >= 0.6 * size
+        };
+        let max_p = raw_cells
+            .first()
+            .map_or(0, |c| c.words.end)
+            .min(row_words.len().saturating_sub(1));
+        let found_p = if row_words.is_empty() {
+            None
+        } else {
+            (0..=max_p).find(|&p| starts_repair(p) && label_ok_at(p))
+        };
+        if let Some(p) = found_p {
             let (label_words, rest_words) = row_words.split_at(p);
             let label_cells = cells_of(label_words);
             let label_ok = label_words.is_empty()
@@ -1607,7 +2139,7 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                     && rest_words[0].bbox.x0 - label_words[p - 1].bbox.x1 >= 0.6 * size);
             if label_ok {
                 let mut items: Vec<RepairItem> = Vec::new();
-                let mut pairs = 0usize;
+                let mut currency_items = 0usize;
                 let mut ok = true;
                 let mut k = 0;
                 while k < rest_words.len() {
@@ -1615,12 +2147,18 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                     if is_currency_sign(&w.text) {
                         if k + 1 < rest_words.len() && is_amount(&rest_words[k + 1].text) {
                             items.push(RepairItem::Pair(w, rest_words[k + 1]));
-                            pairs += 1;
+                            currency_items += 1;
                             k += 2;
                             continue;
                         }
                         ok = false;
                         break;
+                    }
+                    if is_attached_currency(&w.text) {
+                        items.push(RepairItem::Plain(w));
+                        currency_items += 1;
+                        k += 1;
+                        continue;
                     }
                     if is_amount(&w.text) || is_dash_placeholder(&w.text) {
                         items.push(RepairItem::Plain(w));
@@ -1630,7 +2168,7 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                     ok = false;
                     break;
                 }
-                if ok && pairs >= 2 && !items.is_empty() {
+                if ok && currency_items >= 2 && !items.is_empty() {
                     let item_left = |it: &RepairItem| match it {
                         RepairItem::Pair(sign, _) => sign.bbox.x0,
                         RepairItem::Plain(w) => w.bbox.x0,
@@ -2241,10 +2779,46 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
             })
         };
         if keyed.len() >= 3 || head_and_row {
-            // A short amount can start nearer the next column. When any row needed repair,
-            // align numeric cells by right-edge clusters and use each cluster's leftmost start.
+            let mut lead_x0: Option<f32> = None;
+            for &r in &keyed {
+                if cells[r].len() >= 2 && !is_numeric_cell(&cells[r][0].text) {
+                    lead_x0 = Some(lead_x0.map_or(cells[r][0].x0, |x| x.min(cells[r][0].x0)));
+                }
+            }
+            let has_lead_col = lead_x0.is_some_and(|lx| {
+                keyed
+                    .iter()
+                    .filter(|&&r| cells[r].len() >= 2 && !is_numeric_cell(&cells[r][0].text) && cells[r][0].x0 <= lx + gap * 1.5)
+                    .count()
+                    >= 2
+            });
+            let is_year = |s: &str| {
+                let t = s.trim();
+                t.len() == 4 && t.chars().all(|c| c.is_ascii_digit()) && t.parse::<u16>().is_ok_and(|y| (1900..=2199).contains(&y))
+            };
+            let span_len = j - i;
+            let mut first_data_ri = 0usize;
+            while first_data_ri < span_len {
+                let r = i + first_data_ri;
+                let all_non_figure = cells[r].iter().all(|c| !figure(&c.text));
+                let header = repaired[r].is_none()
+                    && (all_non_figure
+                        || (has_lead_col
+                            && cells[r][0].x0 > lead_x0.unwrap_or(f32::NEG_INFINITY) + gap * 1.5
+                            && cells[r].iter().all(|c| !figure(&c.text) || is_year(&c.text))));
+                if !header {
+                    break;
+                }
+                first_data_ri += 1;
+            }
+            if first_data_ri >= span_len {
+                first_data_ri = span_len.saturating_sub(1);
+            }
+            let data_start = first_data_ri.max(1);
+            // A short amount can start nearer the next column. Right-align numeric cells by
+            // right-edge clusters and use each cluster's leftmost start.
             let mut aligned_starts: Option<Vec<Vec<f32>>> = None;
-            if keyed.iter().any(|&r| repaired[r].is_some() || tight_split[r]) {
+            {
                 #[derive(Clone, Copy)]
                 struct NumericCell {
                     row: usize,
@@ -2254,6 +2828,9 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                 }
                 let mut numeric_cells: Vec<NumericCell> = Vec::new();
                 for &r in &keyed {
+                    if r < i + first_data_ri {
+                        continue;
+                    }
                     let skip_leading = cells[r].first().is_some_and(|c| !is_numeric_cell(&c.text));
                     for (ci, c) in cells[r].iter().enumerate() {
                         if (ci == 0 && skip_leading) || !is_numeric_cell(&c.text) {
@@ -2287,15 +2864,15 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                     }
                     let min_x0 = cl.iter().map(|c| c.x0).fold(f32::INFINITY, f32::min);
                     let max_x1 = cl.iter().map(|c| c.x1).fold(f32::NEG_INFINITY, f32::max);
+                    let overlaps_two = keyed.iter().any(|&r| {
+                        cells[r].iter().filter(|o| o.x1 > min_x0 && o.x0 < max_x1).count() >= 2
+                    });
+                    if overlaps_two {
+                        continue;
+                    }
                     kept.push((min_x0, max_x1, cl));
                 }
                 let spaced = kept.windows(2).all(|w| w[1].0 - w[0].0 >= gap * 1.5 && w[0].1 <= w[1].0);
-                let mut lead_x0: Option<f32> = None;
-                for &r in &keyed {
-                    if cells[r].len() >= 2 && !is_numeric_cell(&cells[r][0].text) {
-                        lead_x0 = Some(lead_x0.map_or(cells[r][0].x0, |x| x.min(cells[r][0].x0)));
-                    }
-                }
                 let clear_of_labels = kept.iter().all(|(min_x0, _, cl)| {
                     let not_lead = cl.iter().all(|c| c.ci > 0 || lead_x0.is_none_or(|lx| c.x0 > lx + gap));
                     not_lead
@@ -2304,6 +2881,9 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                                 return true;
                             }
                             let c = &cells[r][0];
+                            if has_lead_col && lead_x0.is_some_and(|lx| c.x0 > lx + gap * 1.5) {
+                                return true;
+                            }
                             *min_x0 - c.x0 >= gap * 1.5
                         })
                 });
@@ -2397,7 +2977,7 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                             row[k].push(' ');
                         }
                         row[k].push_str(&cell.text);
-                        if ri > 0 && !is_group {
+                        if ri >= data_start && !is_group && is_numeric_cell(&cell.text) {
                             ends[k].push(cell.x1);
                         }
                     }
@@ -2512,7 +3092,20 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                 while k + 1 < ends.len() {
                     let both = table.iter().any(|r| !r[k].is_empty() && !r[k + 1].is_empty());
                     let edge = median(ends[k].iter().chain(&ends[k + 1]).copied().collect());
-                    let aligned = !ends[k].is_empty() && !ends[k + 1].is_empty() && ends[k].iter().chain(&ends[k + 1]).all(|x| (x - edge).abs() < 0.5 * gap);
+                    let data_numeric = (data_start..cells[i..j].len()).all(|ri| {
+                        let row_idx = i + ri;
+                        if groups.binary_search(&row_idx).is_ok() {
+                            return true;
+                        }
+                        cells[row_idx].iter().enumerate().all(|(ci, cell)| {
+                            let col = assign[ri].get(ci).copied().unwrap_or(0);
+                            (col != k && col != k + 1) || cell.text.trim().is_empty() || is_numeric_cell(&cell.text)
+                        })
+                    });
+                    let aligned = !ends[k].is_empty()
+                        && !ends[k + 1].is_empty()
+                        && data_numeric
+                        && ends[k].iter().chain(&ends[k + 1]).all(|x| (x - edge).abs() < 0.5 * gap);
                     if both || !aligned {
                         k += 1;
                         continue;
@@ -2880,8 +3473,8 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                 }
                 let had_repair = keyed.iter().any(|&r| repaired[r].is_some());
                 let had_tight_split = keyed.iter().any(|&r| tight_split[r]);
-                let cols: Vec<(f32, f32)> = if had_repair || had_tight_split || split_any {
-                    let is_header_row = |ri: usize| header_nonnumeric && row_of[ri] == 0;
+                let cols: Vec<(f32, f32)> = if had_repair || had_tight_split || split_any || aligned_starts.is_some() {
+                    let is_header_row = |ri: usize| (header_nonnumeric && row_of[ri] == 0) || ri < first_data_ri;
                     let mut data_bounds: Vec<Option<(f32, f32)>> = vec![None; anchors.len()];
                     for (ri, tokens_by_col) in row_tokens.iter().enumerate() {
                         let row_idx = i + ri;
