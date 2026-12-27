@@ -50,13 +50,10 @@ fn timesheet() -> Vec<u8> {
 
 /// The worksheet and its strings, read back from the export's zip.
 fn parts(xlsx: &[u8]) -> (String, String) {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(xlsx)).expect("the export is not a zip");
-    let mut read = |name: &str| {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut zip.by_name(name).unwrap_or_else(|_| panic!("no {name} in the export")), &mut s).unwrap();
-        s
-    };
-    (read("xl/worksheets/sheet1.xml"), read("xl/sharedStrings.xml"))
+    (
+        part(xlsx, "xl/worksheets/sheet1.xml").expect("no xl/worksheets/sheet1.xml in the export"),
+        part(xlsx, "xl/sharedStrings.xml").expect("no xl/sharedStrings.xml in the export"),
+    )
 }
 
 #[test]
@@ -79,5 +76,324 @@ fn excel_export_writes_the_table() {
     }
     for want in ["<v>7.75</v>", "<v>15.25</v>", "<v>15.5</v>"] {
         assert!(sheet.contains(want), "the numbers aren't numbers: {sheet}");
+    }
+}
+
+/// One export part by name, when the workbook has it.
+fn part(xlsx: &[u8], name: &str) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(xlsx)).expect("the export is not a zip");
+    let mut file = zip.by_name(name).ok()?;
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut file, &mut s).unwrap();
+    Some(s)
+}
+
+fn decode_xml(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn between<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let i = s.find(open)? + open.len();
+    let j = s[i..].find(close)? + i;
+    Some(&s[i..j])
+}
+
+fn attr_in(tag: &str, name: &str) -> Option<String> {
+    let needle = format!(" {name}=\"");
+    let i = tag.find(&needle)? + needle.len();
+    let end = tag[i..].find('"')? + i;
+    Some(tag[i..end].to_string())
+}
+
+/// The workbook's sheet, strings, styles and comments, read back from the export's zip.
+struct Book {
+    sheet: String,
+    strings: String,
+    styles: String,
+    comments: Option<String>,
+}
+
+impl Book {
+    fn new(xlsx: &[u8]) -> Self {
+        Self {
+            sheet: part(xlsx, "xl/worksheets/sheet1.xml").expect("no sheet1.xml"),
+            strings: part(xlsx, "xl/sharedStrings.xml").expect("no sharedStrings.xml"),
+            styles: part(xlsx, "xl/styles.xml").expect("no styles.xml"),
+            comments: part(xlsx, "xl/comments1.xml"),
+        }
+    }
+
+    fn cell(&self, r: &str) -> String {
+        let needle = format!("<c r=\"{r}\"");
+        let i = self.sheet.find(&needle).unwrap_or_else(|| panic!("no cell {r}: {}", self.sheet));
+        let rest = &self.sheet[i..];
+        let open_end = rest.find('>').unwrap();
+        if rest.as_bytes()[open_end - 1] == b'/' {
+            return rest[..open_end + 1].to_string();
+        }
+        rest[..rest.find("</c>").unwrap() + 4].to_string()
+    }
+
+    fn is_text(&self, r: &str) -> bool {
+        let c = self.cell(r);
+        let open = &c[..c.find('>').unwrap()];
+        attr_in(open, "t").as_deref() == Some("s")
+    }
+
+    fn number(&self, r: &str) -> String {
+        let c = self.cell(r);
+        between(&c, "<v>", "</v>").unwrap_or_else(|| panic!("no numeric value in {c}")).to_string()
+    }
+
+    fn shared(&self, idx: usize) -> String {
+        let si = self.strings.split("<si>").skip(1).nth(idx).unwrap_or_else(|| panic!("no shared string {idx}"));
+        let si = si.split("</si>").next().unwrap();
+        let start = si.find("<t").expect("shared string without text") + 2;
+        let body = &si[si[start..].find('>').expect("unclosed <t") + start + 1..];
+        let end = body.find("</t>").expect("unclosed </t>");
+        decode_xml(&body[..end])
+    }
+
+    /// The text of the comment bound to cell `r`, decoded from its XML.
+    fn comment(&self, r: &str) -> String {
+        let xml = self.comments.as_deref().expect("no comments1.xml in the export");
+        let needle = format!("<comment ref=\"{r}\"");
+        let i = xml.find(&needle).unwrap_or_else(|| panic!("no comment on {r}: {xml}"));
+        let rest = &xml[i..];
+        let end = rest.find("</comment>").expect("unclosed comment") + "</comment>".len();
+        decode_xml(&rest[..end])
+    }
+
+    /// A cell's format code, through its style index, cellXfs and numFmts.
+    fn format(&self, r: &str) -> String {
+        let c = self.cell(r);
+        let open = &c[..c.find('>').unwrap()];
+        let idx: usize = attr_in(open, "s").expect("cell has no style").parse().unwrap();
+        let xfs_start = self.styles.find("<cellXfs").expect("styles without cellXfs");
+        let xfs_end = self.styles[xfs_start..].find("</cellXfs>").expect("unclosed cellXfs") + xfs_start;
+        let xfs = &self.styles[xfs_start..xfs_end];
+        let xf = xfs.split("<xf").skip(1).nth(idx).unwrap_or_else(|| panic!("no xf {idx} in {xfs}"));
+        let num_fmt_id = attr_in(xf, "numFmtId").expect("xf without numFmtId");
+        if let Some(start) = self.styles.find("<numFmts") {
+            let end = self.styles[start..].find("</numFmts>").unwrap() + start;
+            for nf in self.styles[start..end].split("<numFmt").skip(1) {
+                if attr_in(nf, "numFmtId").as_deref() == Some(num_fmt_id.as_str()) {
+                    return decode_xml(&attr_in(nf, "formatCode").expect("numFmt without formatCode"));
+                }
+            }
+        }
+        format!("builtin:{num_fmt_id}")
+    }
+}
+
+fn row(label: &str, amount: &str) -> Vec<Vec<String>> {
+    vec![vec![label.to_string()], vec![amount.to_string()]]
+}
+
+fn detached_row(label: &str, sign: &str, amount: &str) -> Vec<Vec<String>> {
+    vec![vec![label.to_string()], vec![sign.to_string(), amount.to_string()]]
+}
+
+fn pdf_hex(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        let b = match ch {
+            '\u{202f}' => 0x81,
+            '€' => 0x80,
+            '†' => 0x86,
+            '\u{a0}' => 0xa0,
+            '£' => 0xa3,
+            '¥' => 0xa5,
+            c if c.is_ascii() => c as u8,
+            _ => panic!("unmapped PDF character {ch:?}"),
+        };
+        out += &format!("{b:02X}");
+    }
+    format!("<{out}>")
+}
+
+fn pdf_width(s: &str) -> f32 {
+    let em: f32 = s
+        .chars()
+        .map(|c| match c {
+            '(' | ')' | '-' | ',' | '.' | ' ' => 0.333,
+            _ => 0.556,
+        })
+        .sum();
+    em * 12.0
+}
+
+fn to_unicode_cmap() -> String {
+    let mut pairs: Vec<(u8, u32)> = (0x20u8..=0x7e).map(|b| (b, b as u32)).collect();
+    pairs.extend([(0x80, 0x20AC), (0x81, 0x202F), (0x86, 0x2020), (0xa0, 0x00A0), (0xa3, 0x00A3), (0xa5, 0x00A5)]);
+    let mut s = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n",
+    );
+    for chunk in pairs.chunks(100) {
+        s += &format!("{} beginbfchar\n", chunk.len());
+        for (b, u) in chunk {
+            s += &format!("<{b:02X}> <{u:04X}>\n");
+        }
+        s += "endbfchar\n";
+    }
+    s += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+    s
+}
+
+/// A borderless two-column table encoded through a WinAnsi font (F1), plus a ToUnicode font (F2)
+/// for cells carrying the narrow no-break space. PDF text normalization maps NBSP/NNBSP to ASCII
+/// spaces before table assembly.
+fn pdf_table(rows: &[Vec<Vec<String>>]) -> Vec<u8> {
+    let mut content = String::new();
+    for (j, r) in rows.iter().enumerate() {
+        let y = 740.0 - 24.0 * j as f32;
+        for (i, cell) in r.iter().enumerate() {
+            let mut x = if i == 0 { 40.0 } else { 300.0 };
+            for fragment in cell {
+                let font = if fragment.contains('\u{202f}') { "F2" } else { "F1" };
+                content += &format!("BT /{font} 12 Tf {x:.2} {y:.2} Td {} Tj ET\n", pdf_hex(fragment));
+                x += pdf_width(fragment) + 8.0;
+            }
+        }
+    }
+    let cmap = to_unicode_cmap();
+    let stream = |s: &str| format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len());
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".into(),
+        stream(&content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 7 0 R >>".into(),
+        stream(&cmap),
+    ])
+}
+
+fn export_book(tag: &str, rows: &[Vec<Vec<String>>]) -> Book {
+    let path = std::env::temp_dir().join(format!("reader-export-excel-{tag}-{}.pdf", std::process::id()));
+    std::fs::write(&path, pdf_table(rows)).unwrap();
+    let doc = Document::open(&path).unwrap();
+    let cancel = CancelToken::new();
+    let opts = Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() };
+    let mut xlsx = Vec::new();
+    let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(report.tables.len(), 1, "expected one table for {tag}: {report:?}");
+    Book::new(&xlsx)
+}
+
+#[test]
+fn excel_export_parses_parenthesized_amounts_in_dot_decimal_tables() {
+    let rows = vec![
+        row("Item", "Amount"),
+        row("prefix space", "$ (21,998)"),
+        detached_row("detached sign", "$", "(21,998)"),
+        row("prefix tight", "$(123)"),
+        row("suffix space", "(123) $"),
+        row("suffix tight", "(123)$"),
+        row("pound parens", "£(50.25)"),
+        row("paren currency", "($123)"),
+        row("plain parens", "(123)"),
+        row("nb space", "$\u{a0}(21,998)"),
+        row("nnb space", "$\u{202f}(21,998)"),
+        row("prefix note", "$ (21,998)*"),
+        row("suffix note", "(123) $*"),
+        row("dagger note", "$(123)†"),
+        row("positive", "$123"),
+        row("minus prefix", "-$123"),
+        row("minus after dollar", "$-123"),
+        row("yen parens", "¥(50)"),
+        row("percent parens", "(12%)"),
+        row("zero parens", "$ (0)"),
+        row("nnb note", "$\u{202f}(21,998)*"),
+    ];
+    let book = export_book("dot-parens", &rows);
+    for (r, want, format) in [
+        ("B2", "-21998", "\"$\"#,##0;(\"$\"#,##0)"),
+        ("B3", "-21998", "\"$\"#,##0;(\"$\"#,##0)"),
+        ("B4", "-123", "\"$\"0;(\"$\"0)"),
+        ("B5", "-123", "0\" $\";(0\" $\")"),
+        ("B6", "-123", "0\" $\";(0\" $\")"),
+        ("B7", "-50.25", "\"£\"0.00;(\"£\"0.00)"),
+        ("B8", "-123", "\"$\"0;(\"$\"0)"),
+        ("B9", "-123", "0;(0)"),
+        ("B10", "-21998", "\"$\"#,##0;(\"$\"#,##0)"),
+        ("B11", "-21998", "\"$\"#,##0;(\"$\"#,##0)"),
+        ("B12", "-21998", "\"$\"#,##0;(\"$\"#,##0)"),
+        ("B13", "-123", "0\" $\";(0\" $\")"),
+        ("B14", "-123", "\"$\"0;(\"$\"0)"),
+        ("B15", "123", "\"$\"0"),
+        ("B16", "-123", "\"$\"0"),
+        ("B17", "-123", "\"$\"0"),
+        ("B18", "-50", "\"¥\"0;(\"¥\"0)"),
+        ("B19", "-0.12", "0%;(0%)"),
+        ("B20", "0", "\"$\"0;(\"$\"0)"),
+        ("B21", "-21998", "\"$\"#,##0;(\"$\"#,##0)"),
+    ] {
+        assert!(!book.is_text(r), "cell {r} should be numeric: {}", book.cell(r));
+        assert_eq!(book.number(r), want, "cell {r}");
+        assert_eq!(book.format(r), format, "cell {r} format");
+    }
+    assert!(book.comments.is_some(), "footnote markers should leave notes");
+    for (r, note) in [
+        ("B12", "Marked * in the document: $ (21,998)*"),
+        ("B13", "Marked * in the document: (123) $*"),
+        ("B14", "Marked † in the document: $(123)†"),
+        ("B21", "Marked * in the document: $ (21,998)*"),
+    ] {
+        let comment = book.comment(r);
+        assert!(comment.contains(note), "cell {r} missing note {note:?}: {comment}");
+    }
+    assert!(!book.cell("B20").contains("-0"), "zero should not be written as -0: {}", book.cell("B20"));
+}
+
+#[test]
+fn excel_export_parses_parenthesized_amounts_in_comma_decimal_tables() {
+    let rows = vec![
+        row("Item", "Amount"),
+        row("prefix space", "€ (1.234,50)"),
+        row("suffix space", "(1.234,50) €"),
+        row("nnb suffix", "(1.234,50)\u{202f}€"),
+        row("prefix note", "€ (1.234,50)*"),
+    ];
+    let book = export_book("comma-parens", &rows);
+    for (r, format) in [
+        ("B2", "\"€\"#,##0.00;(\"€\"#,##0.00)"),
+        ("B3", "#,##0.00\" €\";(#,##0.00\" €\")"),
+        ("B4", "#,##0.00\" €\";(#,##0.00\" €\")"),
+        ("B5", "\"€\"#,##0.00;(\"€\"#,##0.00)"),
+    ] {
+        assert!(!book.is_text(r), "cell {r} should be numeric: {}", book.cell(r));
+        assert_eq!(book.number(r), "-1234.5", "cell {r}");
+        assert_eq!(book.format(r), format, "cell {r} format");
+    }
+    let comment = book.comment("B5");
+    assert!(comment.contains("Marked * in the document: € (1.234,50)*"), "missing comma note on B5: {comment}");
+}
+
+#[test]
+fn excel_export_keeps_malformed_amounts_as_text() {
+    let reject = [
+        "$$123", "$123$", "$123€", "$(€123)", "((123))", "$(123)$", "$(123", "123)", "(-123)", "-(123)", "$-(123)",
+        "-$(123)", "$(-123)", "($-123)", "(-$123)", "($123)$", "()", "$()", "($)", "$12%", "--123", "-$-123",
+        "$$1.234,50", "$1.234,50$",
+    ];
+    let mut rows = vec![row("Item", "Amount"), row("comma thousands", "$1,234")];
+    for (i, s) in reject.iter().enumerate() {
+        rows.push(row(&format!("reject {}", i + 1), s));
+    }
+    let book = export_book("reject-parens", &rows);
+    assert!(!book.is_text("B2"), "cell B2 should be numeric: {}", book.cell("B2"));
+    assert_eq!(book.number("B2"), "1234", "comma thousands in a dot table");
+    assert_eq!(book.format("B2"), "\"$\"#,##0", "comma thousands format");
+    for (i, s) in reject.iter().enumerate() {
+        let r = format!("B{}", i + 3);
+        assert!(book.is_text(&r), "cell {r} for {s:?} should stay text: {}", book.cell(&r));
+        let idx: usize = book.number(&r).parse().unwrap();
+        assert_eq!(book.shared(idx), *s, "cell {r} text changed");
     }
 }

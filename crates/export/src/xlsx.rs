@@ -13,6 +13,10 @@ const MAX_CELL: usize = 32_767;
 /// Columns are as wide as their longest cell, between these (in characters).
 const MIN_WIDTH: usize = 4;
 const MAX_WIDTH: usize = 60;
+/// Footnote marks stripped from a number cell (and kept as its note).
+const FOOTNOTE_MARKS: &str = "*†‡§¶ᵃᵇᶜᵈᵉ¹²³⁴⁵⁶⁷⁸⁹⁰";
+/// Minus signs accepted before a number or currency sign.
+const MINUS_SIGNS: [char; 3] = ['-', '\u{2212}', '\u{2013}'];
 
 /// A table of the flow: its first page (0-based), the pages it runs over, header rows and rows.
 struct Table {
@@ -285,25 +289,26 @@ fn document_mark(tables: &[Table]) -> Option<char> {
 }
 
 /// The decimal mark a number says it uses: "1,234.5" and "12.5" say '.', "1.234,5" and "12,5"
-/// say ','; "1,234" could be either, and says nothing.
+/// say ','; "1,234" could be either, and says nothing. Only values `number()` accepts can vote.
 fn vote(s: &str) -> Option<char> {
-    // Only what's shaped like a number votes: digits and separators, a sign, parentheses, a
-    // currency or percent sign around them (not "......" placeholders or "U.S.").
-    let s = s.trim().trim_matches(|c: char| "()-\u{2212}$€£¥% ".contains(c));
-    if !s.chars().any(|c| c.is_ascii_digit()) || !s.chars().all(|c| c.is_ascii_digit() || ",. '\u{a0}\u{202f}".contains(c)) {
-        return None;
+    match (number(s, '.').is_some(), number(s, ',').is_some()) {
+        (true, false) => Some('.'),
+        (false, true) => Some(','),
+        _ => None,
     }
-    let (d, c) = (s.rfind('.'), s.rfind(','));
-    match (d, c) {
-        (Some(d), Some(c)) => Some(if d > c { '.' } else { ',' }),
-        (Some(p), None) | (None, Some(p)) => {
-            let mark = s.as_bytes()[p] as char;
-            let tail = s[p + 1..].chars().take_while(char::is_ascii_digit).count();
-            let several = s.matches(mark).count() > 1;
-            if several { Some(if mark == '.' { ',' } else { '.' }) } else if tail != 3 && tail > 0 { Some(mark) } else { None }
+}
+
+/// A string's outer currency symbol (one at most): prefix or suffix, with the rest trimmed.
+fn strip_currency(s: &str) -> Option<(char, bool, &str)> {
+    for sym in ['$', '€', '£', '¥'] {
+        if let Some(rest) = s.strip_prefix(sym) {
+            return Some((sym, true, rest.trim_start()));
         }
-        (None, None) => None,
+        if let Some(rest) = s.strip_suffix(sym) {
+            return Some((sym, false, rest.trim_end()));
+        }
     }
+    None
 }
 
 /// A column's body cells: numbers where the column reads as numbers in its decimal mark (its
@@ -333,38 +338,45 @@ fn number(s: &str, mark: char) -> Option<Cell> {
     }
     // A footnote mark after it: "12.5*", "12.5†", "12.5ᵃ".
     let mut marker = None;
-    let ends = |t: &str| t.chars().last().is_some_and(|c| "*†‡§¶ᵃᵇᶜᵈᵉ¹²³⁴⁵⁶⁷⁸⁹⁰".contains(c));
+    let ends = |t: &str| t.chars().last().is_some_and(|c| FOOTNOTE_MARKS.contains(c));
     if ends(&t) && t.chars().count() > 1 {
-        let cut = t.char_indices().rev().take_while(|(_, c)| "*†‡§¶ᵃᵇᶜᵈᵉ¹²³⁴⁵⁶⁷⁸⁹⁰".contains(*c)).last().map(|(i, _)| i)?;
+        let cut = t.char_indices().rev().take_while(|(_, c)| FOOTNOTE_MARKS.contains(*c)).last().map(|(i, _)| i)?;
         marker = Some(t[cut..].to_string());
         t.truncate(cut);
         t = t.trim_end().to_string();
     }
     let mut negative = false;
-    if t.starts_with('(') && t.ends_with(')') && t.len() > 2 {
+    let mut parens = false;
+    let mut currency = None;
+    // A leading minus before the currency sign or number: "-$12", "-12".
+    if let Some(rest) = t.strip_prefix(MINUS_SIGNS) {
         negative = true;
-        t = t[1..t.len() - 1].trim().to_string();
-    }
-    if let Some(rest) = t.strip_prefix(['-', '\u{2212}', '\u{2013}']) {
-        negative = !negative;
         t = rest.trim_start().to_string();
     }
-    let mut currency = None;
-    for sym in ['$', '€', '£', '¥'] {
-        if let Some(rest) = t.strip_prefix(sym) {
-            currency = Some((sym, true));
-            t = rest.trim_start().to_string();
-        } else if let Some(rest) = t.strip_suffix(sym) {
-            currency = Some((sym, false));
-            t = rest.trim_end().to_string();
-        }
-    }
-    // A minus after the currency sign: "$-12".
-    if let Some(rest) = t.strip_prefix(['-', '\u{2212}']) {
-        negative = !negative;
+    // An outer currency sign before or after parentheses or a plain number: "$12", "12 $".
+    if let Some((sym, before, rest)) = strip_currency(&t) {
+        currency = Some((sym, before));
         t = rest.to_string();
     }
-    let percent = t.ends_with('%');
+    // Accounting parentheses, stripped at most once and never over a leading minus.
+    if !negative && let Some(inner) = t.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        negative = true;
+        parens = true;
+        t = inner.trim().to_string();
+        if currency.is_none() && let Some((sym, before, rest)) = strip_currency(&t) {
+            currency = Some((sym, before));
+            t = rest.to_string();
+        }
+    }
+    // A minus after a leading currency sign: "$-12".
+    if !negative
+        && matches!(currency, Some((_, true)))
+        && let Some(rest) = t.strip_prefix(MINUS_SIGNS)
+    {
+        negative = true;
+        t = rest.trim_start().to_string();
+    }
+    let percent = currency.is_none() && t.ends_with('%');
     if percent {
         t = t[..t.len() - 1].trim_end().to_string();
     }
@@ -398,7 +410,7 @@ fn number(s: &str, mark: char) -> Option<Cell> {
         return None;
     }
     let mut value: f64 = format!("{digits}.{}", if frac.is_empty() { "0" } else { frac }).parse().ok()?;
-    if negative {
+    if negative && value != 0.0 {
         value = -value;
     }
     let places = if frac.is_empty() { String::new() } else { format!(".{}", "0".repeat(frac.len())) };
@@ -412,7 +424,7 @@ fn number(s: &str, mark: char) -> Option<Cell> {
     if let Some((sym, before)) = currency {
         format = if before { format!("\"{sym}\"{format}") } else { format!("{format}\" {sym}\"") };
     }
-    if negative && s.trim().starts_with('(') {
+    if parens {
         format = format!("{format};({format})");
     }
     Some(Cell::Number { value, format, marker })
