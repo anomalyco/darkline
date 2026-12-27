@@ -17,7 +17,7 @@ use crate::tab::Tab;
 use reader_core::Point;
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::text::{self as page_text, StyledSpan, TextStyle};
-use reader_ops::edit::{FontSpec, Op, OpResult};
+use reader_ops::edit::{FontSpec, Op, OpResult, StandardFont};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, Icon, LineCap, Phase, TextEdit, Tx, canvas, el, row, text, text_input};
@@ -108,6 +108,9 @@ pub enum Tool {
     Redact,
     /// Edit: changes what the page itself draws, its text, images and tables (see `elements`).
     Text,
+    /// Format painter: copies a text area's font, weight, slant, size and colour onto another text
+    /// box or editable line of page text.
+    FormatPainter,
     /// Style eyedropper from the Add text / text box menu: samples text on the page for a text box.
     SampleStyle,
 }
@@ -215,9 +218,15 @@ pub struct State {
     pub font: Option<FontSpec>,
     /// Custom RGB colour captured by the style eyedropper (`None` uses the preset `ink` swatch).
     pub sampled_color: Option<[f64; 3]>,
+    /// Style loaded into Format painter (`None` while waiting to click source text).
+    pub(crate) painter: Option<TextStyle>,
+    /// Why the last Format painter click could not apply, shown in [`error_pill`] until dismissed.
+    painter_error: Option<String>,
     /// Where `Tool::SampleStyle` applies the sampled style.
     sample_target: SampleTarget,
-    /// Text span under the pointer while `Tool::SampleStyle` is active.
+    /// A style sample into an open text box is still in its pointer press.
+    sample_pressed: bool,
+    /// Text span under the pointer while Format painter or `Tool::SampleStyle` is active.
     sample_hover: Option<(u64, usize, StyledSpan)>,
     /// Cached page style spans per `(doc_id, page)` so pointer hover stays instantaneous.
     style_cache: StyleCache,
@@ -259,7 +268,10 @@ impl Default for State {
             size: BOX_SIZE,
             font: None,
             sampled_color: None,
+            painter: None,
+            painter_error: None,
             sample_target: SampleTarget::NewTextBox,
+            sample_pressed: false,
             sample_hover: None,
             style_cache: RefCell::new(HashMap::new()),
             size_open: false,
@@ -333,6 +345,12 @@ static ELLIPSE: Icon = Icon { name: "markup-ellipse", view: 16.0, body: r#"<elli
 static RECT: Icon = Icon { name: "markup-rect", view: 16.0, body: r#"<rect x="2.5" y="3.5" width="11" height="9" rx="0.5" stroke="currentColor"/>"# };
 pub use reader_view_core::icons::REDACT;
 pub use reader_view_core::icons::UNDO;
+/// Paint roller for Format painter, in the toolbar's 16 pt stroke style.
+pub static FORMAT_PAINTER: Icon = Icon {
+    name: "format-painter",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="2.5" width="9.5" height="4" rx="1" fill="none" stroke="currentColor"/><path d="M12 4.5H13.5V8H8V10" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><rect x="6.75" y="10" width="2.5" height="3.5" rx="0.8" fill="none" stroke="currentColor"/>"#,
+};
 /// Eyedropper for sampling a font, size and colour directly from existing document text.
 pub static EYEDROPPER: Icon = Icon {
     name: "eyedropper",
@@ -346,6 +364,9 @@ pub static EYEDROPPER: Icon = Icon {
 /// The tool's command (the toolbar, Edit ▸ Mark up, the palette, its shortcut): with text
 /// selected a text tool acts on it at once; otherwise the tool is armed, or put down if it was.
 pub fn command(s: &mut App, tool: Tool) {
+    if tool == Tool::FormatPainter {
+        return start_format_painter(s);
+    }
     let selected = s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty());
     if selected {
         match tool {
@@ -359,6 +380,45 @@ pub fn command(s: &mut App, tool: Tool) {
     let tool = if tool == Tool::Ink { s.edit.mk.pen } else { tool };
     let same = s.edit.mk.tool == tool || (tool.draws() && s.edit.mk.tool.draws());
     set_tool(s, if same { Tool::Select } else { tool });
+}
+
+/// Toggle Format painter on or off. When a text box is open/picked or page text is already
+/// selected, its style is captured immediately so the next click applies it; otherwise the next
+/// click samples a source text area on the page.
+fn start_format_painter(s: &mut App) {
+    if s.edit.mk.tool == Tool::FormatPainter {
+        set_tool(s, Tool::Select);
+        return;
+    }
+    if !super::forms::leave_focused(s) || !super::text_edit::commit(s) || !super::elements::commit(s) {
+        return;
+    }
+    let initial = if let Some(o) = s.edit.tb.open.as_ref() {
+        let font = annots::normalize_text_box_font(o.font.clone());
+        let eff = super::text_box::set_size(s.edit.tb.text.text.trim_end(), o.rect, o.size, o.fit, font.as_ref());
+        let color = o.color;
+        if !super::text_box::commit(s) {
+            return;
+        }
+        Some(style_from_parts(font, eff, color))
+    } else if let Some((_, a)) = picked_annot(s)
+        && let Some(m) = a.markup
+        && let Shape::FreeText { rect, size, font, fit, .. } = m.shape
+    {
+        let font = annots::normalize_text_box_font(font);
+        let eff = super::text_box::set_size(m.contents.as_deref().unwrap_or(""), rect, size, fit, font.as_ref());
+        Some(style_from_parts(font, eff, m.color))
+    } else if let Some((page, first)) = first_selection_rect(s) {
+        let sampled = super::editor(s).and_then(|ed| page_text::sample_style_in_rect(&ed.doc, page, first).ok().flatten()).map(|sp| sp.style);
+        clear_selection(s);
+        sampled
+    } else {
+        None
+    };
+    set_tool(s, Tool::FormatPainter);
+    if s.edit.mk.tool == Tool::FormatPainter {
+        s.edit.mk.painter = initial;
+    }
 }
 
 /// Arms `t` (Select puts the tool down): what was picked, typed or open goes with the last one.
@@ -383,7 +443,10 @@ pub fn set_tool(s: &mut App, t: Tool) {
     s.edit.mk.tool = t;
     s.edit.mk.picked = None;
     (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
+    s.edit.mk.painter = None;
+    s.edit.mk.painter_error = None;
     s.edit.mk.sample_target = SampleTarget::NewTextBox;
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
     if t.draws() {
@@ -406,6 +469,7 @@ pub fn sampling(s: &App) -> bool {
 /// Cancel style sampling without discarding an open or picked text box that invoked it.
 pub fn cancel_sample(s: &mut App) {
     let target = std::mem::take(&mut s.edit.mk.sample_target);
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
     s.edit.mk.tool = Tool::Select;
     match target {
@@ -419,7 +483,9 @@ pub fn cancel_sample(s: &mut App) {
 /// box kept alive by the style eyedropper (`choosing`) skipped its blur commit, so end sampling
 /// and commit it while its own tab is still active.
 pub fn leave_tab(s: &mut App) {
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
+    s.edit.mk.painter_error = None;
     if s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)) {
         s.edit.mk.sample_target = SampleTarget::NewTextBox;
         s.edit.mk.tool = Tool::Select;
@@ -460,7 +526,11 @@ fn start_sample_style(s: &mut App, target: SampleTarget) {
     s.edit.te.note = None;
     super::sign::reset(s);
     super::stamping::reset(s);
-    s.edit.mk.handling = None;
+    s.edit.placement.reset_tool();
+    (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
+    s.edit.mk.painter = None;
+    s.edit.mk.painter_error = None;
+    s.edit.mk.sample_pressed = false;
     s.edit.mk.sample_hover = None;
     (s.edit.mk.color_open, s.edit.mk.ink_open, s.edit.mk.fill_open, s.edit.mk.size_open) = (false, false, false, false);
     match target {
@@ -523,6 +593,11 @@ fn nearest_color(now: [f64; 3], light: bool) -> usize {
     (0..COLORS.len()).min_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(BLACK)
 }
 
+fn style_from_parts(font: Option<FontSpec>, size: f64, color: [f64; 3]) -> TextStyle {
+    let (bold, italic) = reader_ops::edit::fonts::font_style(font.as_ref());
+    TextStyle { font, size: ((size * 10.0).round() / 10.0).clamp(annots::FIT_MIN, 144.0), color: Some(color.map(|v| v.clamp(0.0, 1.0))), bold, italic }
+}
+
 fn format_size(size: f64) -> String {
     if (size - size.round()).abs() < 0.05 { format!("{:.0}", size.round()) } else { format!("{size:.1}") }
 }
@@ -550,6 +625,26 @@ fn add(s: &mut App, page: usize, m: Markup) -> Option<Ref> {
         Some(OpResult::Annot(r)) => Some(r),
         _ => None,
     }
+}
+
+/// The first line rectangle of the selected text (page space), stopping at the first page with one
+/// so Select All on a long document does not read every page.
+fn first_selection_rect(s: &App) -> Option<(usize, [f64; 4])> {
+    let tab = s.tab()?;
+    let (doc, sel) = (tab.doc.as_ref()?, tab.view.selection?);
+    if sel.is_empty() {
+        return None;
+    }
+    let (a, b) = sel.range();
+    for p in a.page..=b.page.min(doc.page_count().saturating_sub(1)) {
+        let Ok(tp) = doc.text_page(p) else { continue };
+        if let Some(r) = sel.page_range(p, tp.chars.len())
+            && let Some(&first) = line_rects(&tp, r).first()
+        {
+            return Some((p, first));
+        }
+    }
+    None
 }
 
 /// The selected text's line rectangles (page space), by page.
@@ -973,6 +1068,7 @@ pub(super) fn discard_note(s: &mut App) {
     s.edit.mk.picked = None;
     (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
     s.edit.mk.linger = None;
+    s.edit.mk.painter_error = None;
     s.edit.mk.sample_hover = None;
     s.edit.mk.style_cache.borrow_mut().clear();
 }
@@ -1172,6 +1268,9 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
 /// The viewer's drag: drawing, placing notes and text boxes, picking and moving annotations.
 /// False leaves it to the text selection (the text marks, and a press off anything movable).
 pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
+    if d.phase == Phase::Down {
+        s.edit.mk.sample_pressed = false;
+    }
     // A signature or stamp goes down on press. Its drag must not select text or follow a link.
     if std::mem::take(&mut s.edit.placement.pressed) && d.phase != Phase::Down {
         s.edit.placement.pressed = d.phase == Phase::Move;
@@ -1208,7 +1307,11 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
     }
     // The rest of the press that placed a note or text box (`State::placing`).
     if std::mem::take(&mut s.edit.mk.placing) && d.phase != Phase::Down {
-        s.edit.mk.placing = d.phase == Phase::Move;
+        let moving = d.phase == Phase::Move;
+        s.edit.mk.placing = moving;
+        if !moving {
+            s.edit.mk.sample_pressed = false;
+        }
         return true;
     }
     let page = match (d.phase, &s.edit.mk.drawing, s.edit.mk.picked) {
@@ -1513,9 +1616,9 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
             }
             true
         }
-        Tool::SampleStyle => {
+        Tool::SampleStyle | Tool::FormatPainter => {
             if d.phase == Phase::Down {
-                press_sample_style(s, page, pt);
+                press_style_tool(s, page, pt);
                 s.edit.mk.placing = true;
             }
             true
@@ -1591,7 +1694,7 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     if t == Tool::Text {
         return super::elements::cursor(s);
     }
-    if t == Tool::SampleStyle {
+    if matches!(t, Tool::FormatPainter | Tool::SampleStyle) {
         return Some(if mk.sample_hover.is_some() { Cursor::Pointer } else { Cursor::Crosshair });
     }
     if t == Tool::Select && !super::text_box::typing(s) {
@@ -1648,6 +1751,65 @@ fn sample_at(s: &mut App, page: usize, pt: [f64; 2]) -> Option<StyledSpan> {
     page_text::hit_style(&spans, pt).cloned()
 }
 
+enum PaintTarget {
+    TextBox(Box<(annots::PageAnnot, Markup)>),
+    Run(page_text::Run),
+}
+
+/// Target under `pt` for Format painter: exact text box, exact page run, then nearest padded text
+/// box and nearest padded page run (so a nearby box's margin never steals a direct hit on a line).
+fn paint_target_at(s: &App, page: usize, pt: [f64; 2]) -> Option<PaintTarget> {
+    const PAD: f64 = 2.5;
+    let inside = |r: &[f64; 4], pad: f64| pt[0] >= r[0] - pad && pt[0] <= r[2] + pad && pt[1] >= r[1] - pad && pt[1] <= r[3] + pad;
+    let dist2 = |r: &[f64; 4]| {
+        let dx = (r[0] - pt[0]).max(0.0).max(pt[0] - r[2]);
+        let dy = (r[1] - pt[1]).max(0.0).max(pt[1] - r[3]);
+        dx * dx + dy * dy
+    };
+    let boxes: Vec<(annots::PageAnnot, Markup, [f64; 4])> = s
+        .tab()
+        .and_then(|t| t.edit.editor.as_ref())
+        .and_then(|ed| annots::list(&ed.doc, page).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let m = a.markup.clone()?;
+            let Shape::FreeText { rect, .. } = m.shape else { return None };
+            Some((a, m, rect))
+        })
+        .collect();
+    if let Some((a, m, _)) = boxes.iter().rev().find(|(_, _, r)| inside(r, 0.0)) {
+        return Some(PaintTarget::TextBox(Box::new((a.clone(), m.clone()))));
+    }
+    let runs = super::text_edit::runs(s, page);
+    if let Some(r) = runs.iter().rev().find(|r| inside(&r.rect, 0.0)) {
+        return Some(PaintTarget::Run(r.clone()));
+    }
+    if let Some((a, m, _)) = boxes.iter().rev().filter(|(_, _, r)| inside(r, PAD)).min_by(|a, b| dist2(&a.2).total_cmp(&dist2(&b.2))) {
+        return Some(PaintTarget::TextBox(Box::new((a.clone(), m.clone()))));
+    }
+    runs.iter().rev().filter(|r| inside(&r.rect, PAD)).min_by(|a, b| dist2(&a.rect).total_cmp(&dist2(&b.rect))).cloned().map(PaintTarget::Run)
+}
+
+fn hover_span_at(s: &App, page: usize, pt: [f64; 2]) -> Option<StyledSpan> {
+    let mk = &s.edit.mk;
+    if mk.tool == Tool::FormatPainter && mk.painter.is_some() {
+        return match paint_target_at(s, page, pt)? {
+            PaintTarget::TextBox(tb) => {
+                let m = tb.1;
+                let Shape::FreeText { rect, size, font, fit, .. } = m.shape else { return None };
+                let font = annots::normalize_text_box_font(font);
+                let eff = super::text_box::set_size(m.contents.as_deref().unwrap_or(""), rect, size, fit, font.as_ref());
+                Some(StyledSpan { rect, style: style_from_parts(font, eff, m.color) })
+            }
+            PaintTarget::Run(run) if run.visible && run.blocked.is_none() => Some(StyledSpan { rect: run.rect, style: mk.painter.clone()? }),
+            PaintTarget::Run(_) => None,
+        };
+    }
+    let spans = page_style_spans(s, page)?;
+    page_text::hit_style(&spans, pt).cloned()
+}
+
 /// Apply a style captured by the font/style eyedropper to its target (open text box, picked text
 /// box, or new text box defaults with `Tool::TextBox` armed).
 fn apply_sampled_style(s: &mut App, style: TextStyle) {
@@ -1662,6 +1824,7 @@ fn apply_sampled_style(s: &mut App, style: TextStyle) {
     s.edit.mk.sample_hover = None;
     match target {
         SampleTarget::OpenTextBox(tab_id) if super::text_box::typing(s) && s.tab().is_some_and(|t| t.id == tab_id) => {
+            s.edit.mk.sample_pressed = true;
             s.edit.mk.tool = Tool::Select;
             let _ = super::text_box::restyle(s, Some(style.size), style.color, Some(font));
         }
@@ -1680,13 +1843,13 @@ fn apply_sampled_style(s: &mut App, style: TextStyle) {
     }
 }
 
-fn apply_style_to_text_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup, style: &TextStyle) {
+fn apply_style_to_text_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup, style: &TextStyle) -> bool {
     let font = annots::normalize_text_box_font(style.font.clone());
-    let Shape::FreeText { size, font: old_font, .. } = &mut m.shape else { return };
+    let Shape::FreeText { size, font: old_font, .. } = &mut m.shape else { return false };
     let same_color = style.color.is_none_or(|c| (0..3).all(|j| (m.color[j] - c[j]).abs() < 0.002));
     let same = same_font(old_font, &font) && (*size - style.size).abs() < 0.05 && same_color;
     if same {
-        return;
+        return false;
     }
     *size = style.size;
     *old_font = font;
@@ -1696,13 +1859,76 @@ fn apply_style_to_text_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut 
     reflow_box(s, page, a, m);
     s.edit.mk.style_cache.borrow_mut().clear();
     s.edit.mk.sample_hover = None;
+    true
 }
 
-pub(super) fn press_sample_style(s: &mut App, page: usize, pt: [f64; 2]) {
-    if s.edit.mk.tool == Tool::SampleStyle
-        && let Some(span) = sample_at(s, page, pt)
-    {
-        apply_sampled_style(s, span.style);
+pub(super) fn press_style_tool(s: &mut App, page: usize, pt: [f64; 2]) {
+    match s.edit.mk.tool {
+        Tool::SampleStyle => {
+            if let Some(span) = sample_at(s, page, pt) {
+                apply_sampled_style(s, span.style);
+            }
+        }
+        Tool::FormatPainter => {
+            if let Some(style) = s.edit.mk.painter.clone() {
+                apply_painter_at(s, page, pt, style);
+            } else if let Some(span) = sample_at(s, page, pt) {
+                s.edit.mk.painter = Some(span.style);
+                s.edit.mk.painter_error = None;
+                s.edit.mk.sample_hover = None;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Apply Format painter's loaded style to the text box or editable page text run under `pt`.
+fn apply_painter_at(s: &mut App, page: usize, pt: [f64; 2], style: TextStyle) {
+    s.edit.mk.painter_error = None;
+    if super::editor(s).is_none() {
+        s.edit.mk.painter_error = s.edit.error.take();
+        return;
+    }
+    match paint_target_at(s, page, pt) {
+        Some(PaintTarget::TextBox(tb)) => {
+            let (a, m) = *tb;
+            let prev = s.edit.error.take();
+            let changed = apply_style_to_text_box(s, page, &a, m, &style);
+            if let Some(e) = s.edit.error.take() {
+                s.edit.mk.painter_error = Some(e);
+            } else if !changed {
+                s.edit.error = prev;
+            }
+        }
+        Some(PaintTarget::Run(run)) => {
+            if let Some(why) = run.blocked {
+                s.edit.mk.painter_error = Some(why);
+                return;
+            }
+            let norm_font = annots::normalize_text_box_font(style.font);
+            let face = norm_font.clone().unwrap_or(FontSpec::Standard(StandardFont::Helvetica));
+            // Skip a no-op paint (e.g. a double-click) so Undo always reverts a real change.
+            if (run.size - style.size).abs() < 0.05
+                && let Some(cur) = s.tab().and_then(|t| t.edit.editor.as_ref()).and_then(|ed| page_text::run_style(&ed.doc, page, run.index).ok().flatten())
+            {
+                let same_face = match &face {
+                    FontSpec::Standard(sf) => run.font == sf.name(),
+                    _ => same_font(&cur.font, &norm_font),
+                };
+                let same_color = style.color.is_none_or(|c| cur.color.is_some_and(|rc| (0..3).all(|j| (rc[j] - c[j]).abs() < 0.002)));
+                if same_face && same_color {
+                    return;
+                }
+            }
+            let op = Op::EditText { page, index: run.index, text: run.text, font: Some(face), size: Some(style.size), color: style.color };
+            if super::apply(s, op).is_some() {
+                s.edit.mk.style_cache.borrow_mut().clear();
+                s.edit.mk.sample_hover = None;
+            } else {
+                s.edit.mk.painter_error = s.edit.error.take();
+            }
+        }
+        None => {}
     }
 }
 
@@ -1710,7 +1936,7 @@ pub(super) fn press_sample_style(s: &mut App, page: usize, pt: [f64; 2]) {
 /// annotation a drag moves, or a picked text box's edge. From the shown document's listing
 /// (`Document::annot_at`): microseconds, no editor. True when that changed (the cursor with it).
 pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
-    if s.edit.mk.tool == Tool::SampleStyle {
+    if matches!(s.edit.mk.tool, Tool::FormatPainter | Tool::SampleStyle) {
         let next = (|| {
             let (tab_id, page, pt) = {
                 let tab = s.tab()?;
@@ -1723,10 +1949,9 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
                 (tab.id, page, pt)
             };
             // Open the editor on demand (e.g. after switching to an unedited tab or a file reload)
-            // so hover feedback matches what a click samples.
+            // so hover feedback matches what a click samples or paints.
             let _ = super::editor(s)?;
-            let spans = page_style_spans(s, page)?;
-            let span = page_text::hit_style(&spans, pt)?.clone();
+            let span = hover_span_at(s, page, pt)?;
             Some((tab_id, page, span))
         })();
         return std::mem::replace(&mut s.edit.mk.sample_hover, next) != s.edit.mk.sample_hover;
@@ -2058,6 +2283,15 @@ pub fn choosing(s: &App) -> bool {
                 || (s.edit.mk.tool == Tool::SampleStyle && matches!(s.edit.mk.sample_target, SampleTarget::OpenTextBox(_)))))
 }
 
+/// Whether the style eyedropper is sampling into an open text box on `tab_id`: pressing on that
+/// tab's pages must preserve the text field's focus so the queued blur does not commit the box
+/// right after `apply_sampled_style` exits `Tool::SampleStyle`.
+pub fn sampling_open_text_box(s: &App, tab_id: u64) -> bool {
+    super::text_box::typing(s)
+        && ((s.edit.mk.tool == Tool::SampleStyle && s.edit.mk.sample_target == SampleTarget::OpenTextBox(tab_id))
+            || (s.edit.mk.sample_pressed && super::text_box::open_tab(s) == Some(tab_id)))
+}
+
 /// Rewrap after a width, size or family change. A box drawn to fit keeps its height; a single-click
 /// non-wrapping box expands or contracts its width cleanly when its font or size changes.
 fn reflow_box(s: &mut App, page: usize, a: &annots::PageAnnot, mut m: Markup) {
@@ -2372,7 +2606,7 @@ pub fn menu_from_keys(s: &mut App) {
     }
 }
 
-/// Drawing's, style eyedropper's or redaction's pill at the foot of the pages.
+/// Drawing's, Format painter's, style eyedropper's or redaction's pill at the foot of the pages.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let mk = &s.edit.mk;
     let tool_b = |t_: Tool, glyph: &'static Icon, label: &'static str| {
@@ -2405,6 +2639,74 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         let ck = crate::chrome::capsule_kit(k.dark);
         let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(cancel_sample).build(ck).key("pill-done").preserve_focus_on_press(true);
         vec![info, el().w(4.0), finish]
+    } else if mk.tool == Tool::FormatPainter {
+        let ck = crate::chrome::capsule_kit(k.dark);
+        let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(ck).key("pill-done").preserve_focus_on_press(true);
+        match &mk.painter {
+            Some(style) => {
+                let lead = match style.color {
+                    Some(c) => swatch(srgb_color(c), 14.0, k),
+                    None => rune::icon(&FORMAT_PAINTER, 16.0).color(k.c.icon_base),
+                };
+                let mut items = vec![
+                    row()
+                        .key("pill-painter-info")
+                        .px(8.0)
+                        .gaps(8.0, 2.0)
+                        .center_y()
+                        .flex_wrap()
+                        .shrink()
+                        .min_w(0.0)
+                        .child(lead)
+                        .child(text(style_summary(style)).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_base).truncate().shrink().min_w(0.0))
+                        .child(text(t::markup_painter_apply_prompt()).font(k.ty.ui).color(k.c.text_muted).wrap().shrink().min_w(0.0)),
+                    strip_rule(k),
+                    strip_button(ck, Some(&EYEDROPPER), t::markup_painter_pick_another(), false)
+                        .on_press(|s: &mut App| {
+                            s.edit.mk.painter = None;
+                            s.edit.mk.painter_error = None;
+                            s.edit.mk.sample_hover = None;
+                        })
+                        .build(ck)
+                        .key("pill-pick-style")
+                        .preserve_focus_on_press(true),
+                ];
+                if super::can_undo(s) {
+                    items.push(strip_button(ck, Some(&UNDO), t::undo(), false).shortcut(crate::keymap::label("undo")).on_press(super::undo).build(ck).key("pill-undo").preserve_focus_on_press(true));
+                }
+                items.extend([el().w(4.0), finish]);
+                items
+            }
+            None => {
+                let info = match mk.sample_hover.as_ref().filter(|(tab_id, _, _)| s.tab().is_some_and(|t| t.id == *tab_id)) {
+                    Some((_, _, span)) => {
+                        let lead = match span.style.color {
+                            Some(c) => swatch(srgb_color(c), 14.0, k),
+                            None => rune::icon(&FORMAT_PAINTER, 16.0).color(k.c.icon_base),
+                        };
+                        row()
+                            .key("pill-painter-info")
+                            .px(8.0)
+                            .gap(8.0)
+                            .center_y()
+                            .shrink()
+                            .min_w(0.0)
+                            .child(lead)
+                            .child(text(style_summary(&span.style)).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_base).truncate().shrink().min_w(0.0))
+                    }
+                    None => row()
+                        .key("pill-painter-info")
+                        .px(8.0)
+                        .gap(8.0)
+                        .center_y()
+                        .shrink()
+                        .min_w(0.0)
+                        .child(rune::icon(&FORMAT_PAINTER, 16.0).color(k.c.icon_base))
+                        .child(text(t::markup_painter_pick_prompt()).font(k.ty.ui).color(k.c.text_muted).wrap().shrink().min_w(0.0)),
+                };
+                vec![info, el().w(4.0), finish]
+            }
+        }
     } else if mk.tool.draws() {
         let mut items = vec![
             tool_b(Tool::Ink, &INK, t::pen()),
@@ -2432,6 +2734,16 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         vec![controls].into_iter().chain(redact.then_some(done)).collect()
     };
     Some(row().key("pill-bar").pin(Some(crate::chrome::INSET), None, Some(crate::chrome::INSET), Some(20.0)).justify_center().child(strip("markup-pill", k, items).min_h(44.0).radius(22.0).px(6.0)))
+}
+
+/// Format painter's last failure (a blocked or uneditable target), in a dismissible error pill so
+/// it stays visible even when the sidebar is closed (`DESIGN.md`: errors).
+pub fn error_pill(s: &App, k: &Kit) -> Option<El> {
+    let title = s.edit.mk.painter_error.clone()?;
+    Some(crate::chrome::error_pill(
+        crate::chrome::Failed { key: "format-painter-error", title, about: None, fix: None, details: None, close: |s: &mut App| s.edit.mk.painter_error = None },
+        k,
+    ))
 }
 
 pub fn swatch(c: Color, size: f32, k: &Kit) -> El {
@@ -2744,8 +3056,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             }
         }
     }
-    // The text area under the pointer while the style eyedropper is active.
-    if mk.tool == Tool::SampleStyle
+    // The text area under the pointer while Format painter or the style eyedropper is active.
+    if matches!(mk.tool, Tool::FormatPainter | Tool::SampleStyle)
         && let Some((tab_id, page, span)) = &mk.sample_hover
         && *tab_id == tab.id
         && *page == i
@@ -2887,6 +3199,7 @@ pub fn pressed(s: &App, id: &str) -> bool {
         "strike-through" => t == Tool::StrikeOut,
         "note" => t == Tool::Note,
         "text-box" => t == Tool::TextBox || (t == Tool::SampleStyle && s.edit.mk.sample_target == SampleTarget::NewTextBox),
+        "format-painter" => t == Tool::FormatPainter,
         "draw" => t.draws(),
         "redact" => t == Tool::Redact,
         "edit-text" => t == Tool::Text,

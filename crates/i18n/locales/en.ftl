@@ -621,11 +621,19 @@ markup-edit-text = Edit text
 markup-text-size = Size
 # A text box's menu and options: its font family.
 markup-text-font = Font
+# Markup tool: copies a text area's font, weight, slant, size and colour onto another.
+markup-format-painter = Format painter
 # Text box Font menu and options: samples font, size and colour from existing text on the page.
 markup-sample-style = Sample from page
 # Bottom pill while the style eyedropper is waiting for a click on text.
 markup-sample-prompt = Click text to sample its style
-# Sampled or hovered text style shown in the style eyedropper's pill.
+# Bottom pill while Format painter is waiting for a click on source text.
+markup-painter-pick-prompt = Click text to copy its style
+# Bottom pill while Format painter has a style ready to apply to target text.
+markup-painter-apply-prompt = Click text to apply
+# Bottom pill button in Format painter: lets the user pick a different source text style.
+markup-painter-pick-another = Pick style
+# Sampled or hovered text style shown in Format painter's and the eyedropper's pill.
 markup-style-summary = { $font } · { $size } pt
 # The field a text box is typed in where it sits, for screen readers.
 markup-text-box = Text box
@@ -1266,6 +1274,8 @@ ocr-web-recognising = Recognising page { $done } of { $total }
 # Recognising pages for a searchable PDF before it's saved: $done of $total pages read.
 ocr-web-preparing = Preparing searchable PDF · { $done } of { $total }
 ocr-web-saving = Saving searchable PDF
+# Embedding recognised text into a searchable PDF before writing it: $done of $total pages done.
+ocr-web-saving-progress = Saving searchable PDF · { $done } of { $total }
 # Error pills: what couldn't be done, and what to do.
 ocr-web-download-failed = Couldn’t download text recognition
 ocr-web-offline = Check your internet connection and try again.
@@ -4484,7 +4494,11 @@ kw-pdfa = archive, archival, PDF/A-2b, long-term
 kw-watermarks = delete watermark, stamp, background text
 kw-header-footer = running head, footer, date, page number
 kw-size = analyze, why so large, space used
+kw-format-painter = copy style, match font, size, colour, color, brush, dropper, eyedropper
 kw-print-all-tabs = batch print, print every tab, print open documents
+kw-ocr-page = ocr, text recognition, optical character recognition, recognize text, recognize this page, scan to text
+kw-ocr-all = ocr, text recognition, optical character recognition, recognize text, recognize all pages, scan to text
+kw-ocr-save = ocr, ocr pdf, text recognition, optical character recognition, recognize text, recognise text, text layer, make searchable
 
 # Arrange on sheets (N-up and booklet) dialog.
 impose-title = Arrange on sheets

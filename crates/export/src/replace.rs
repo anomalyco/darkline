@@ -214,7 +214,7 @@ fn in_runs(d: &mut EditDoc, page: usize, list: &[Named], with: &str) -> Vec<Edit
             out.push((0, ranges.into_iter().map(|(_, _, i)| Refusal { index: i, kind: Refused::Layout, reason: why.to_string() }).collect(), None));
             continue;
         }
-        match d.apply(Op::EditText { page, index, text: new, font: None }) {
+        match d.apply(Op::EditText { page, index, text: new, font: None, size: None, color: None }) {
             Ok(OpResult::Text(s)) => out.push((ranges.len(), Vec::new(), Some(s))),
             Ok(_) => out.push((ranges.len(), Vec::new(), None)),
             Err(e) => out.push((0, ranges.into_iter().map(|(_, _, i)| Refusal { index: i, kind: Refused::Other, reason: e.to_string() }).collect(), None)),

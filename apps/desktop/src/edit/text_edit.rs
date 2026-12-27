@@ -278,7 +278,7 @@ fn caret_at(p: &Preview, x: f64, y: f64, size: f64) -> usize {
         .map_or(0, |c| c.0)
 }
 
-fn runs(s: &App, page: usize) -> Rc<Vec<Run>> {
+pub(super) fn runs(s: &App, page: usize) -> Rc<Vec<Run>> {
     let Some(tab) = s.tab() else { return Rc::default() };
     let (Some(doc), Some(ed)) = (tab.doc.as_ref(), tab.edit.editor.as_ref()) else { return Rc::default() };
     let key = (doc.id(), page);
@@ -754,7 +754,7 @@ pub fn commit(s: &mut App) -> bool {
     let (page, tab) = (o.page, o.tab);
     let drawn = s.edit.te.drawn.borrow().clone().filter(|(k, _)| k.0 == t);
     let op = match &o.what {
-        What::Line { run, .. } => Op::EditText { page, index: run.index, text: t.clone(), font: None },
+        What::Line { run, .. } => Op::EditText { page, index: run.index, text: t.clone(), font: None, size: None, color: None },
         What::Para(p) => {
             // Too long for the room below it: what to do is asked (set smaller, overlap, undo).
             // Check the preview directly when no frame has painted `t` yet (e.g. paste then Cmd+S).

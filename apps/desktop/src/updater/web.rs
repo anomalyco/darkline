@@ -140,7 +140,11 @@ pub mod view {
     pub fn poll(s: &mut App, _: &mut Tx) -> bool {
         let changed = super::refresh();
         s.updates.load_dismissed();
-        let writing = crate::files::writing() || crate::store::writing();
+        #[cfg(not(feature = "ocr-native"))]
+        let ocr_saving = s.ocr.save_active();
+        #[cfg(feature = "ocr-native")]
+        let ocr_saving = false;
+        let writing = crate::files::writing() || crate::store::writing() || ocr_saving;
         let unsaved = any_unsaved(s) || crate::drive::has_unsaved();
         let dirty = unsaved || writing;
         if dirty != s.updates.dirty {

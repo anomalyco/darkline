@@ -248,10 +248,9 @@ fn gap0_plus(rt: &mut Rt, bug: Option<&str>) -> Result<[f32; 4], String> {
     Ok(plus)
 }
 
-/// The lower half of gap 0's +, a little left of its centre: the thumbs' scroll bar overlays the
-/// sidebar's right edge after its hover-reveal delay, and the + sits flush to that edge.
+/// The lower half of gap 0's +, centred horizontally (inset clear of the thumbs' scroll bar).
 fn plus_lower(plus: [f32; 4]) -> (f32, f32) {
-    (plus[0] + plus[2] * 0.25, plus[1] + plus[3] * 0.75)
+    (plus[0] + plus[2] * 0.5, plus[1] + plus[3] * 0.75)
 }
 
 /// Simulates #793 in the view: redraw with only the current page highlighted (if it's selected),

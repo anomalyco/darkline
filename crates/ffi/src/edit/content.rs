@@ -194,7 +194,7 @@ pub unsafe extern "C" fn reader_edit_set_text(edit: *mut ReaderEdit, page: u32, 
             if c.refused > 0 {
                 return Err(Fail(ReaderStatus::Unsupported, "the text has characters no font the editor has can set".into()));
             }
-            s.apply(vec![Op::EditText { page: p, index: index as usize, text: t, font: None }])?;
+            s.apply(vec![Op::EditText { page: p, index: index as usize, text: t, font: None, size: None, color: None }])?;
             Ok(c)
         })?;
         if !setting.is_null() {

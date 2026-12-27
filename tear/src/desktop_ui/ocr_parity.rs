@@ -111,13 +111,17 @@ impl Host for OcrParity {
                 if rt.state.ocr.auto_enqueued() != before || rt.state.ocr.auto_busy() {
                     return Err(format!("auto OCR fired while off on open: before={before} after={}", rt.state.ocr.auto_enqueued()));
                 }
-                // Both shared commands must be registered in File and enabled with a document open.
-                for id in ["recognise-all-pages", "save-searchable-pdf"] {
+                // Both shared commands must be registered in File and enabled with a document open,
+                // and every OCR command must carry the "ocr" palette alias.
+                for id in ["recognise-text-on-this-page", "recognise-all-pages", "save-searchable-pdf"] {
                     let Some(cmd) = reader_desktop::commands::by_id(id) else {
                         return Err(format!("missing command {id}"));
                     };
                     if !cmd.in_palette() {
                         return Err(format!("command {id} missing from palette"));
+                    }
+                    if !cmd.keywords().is_some_and(|kw| kw.split(',').any(|k| k.trim().eq_ignore_ascii_case("ocr"))) {
+                        return Err(format!("command {id} missing ocr keyword: {:?}", cmd.keywords()));
                     }
                 }
                 Ok(snap(rt))
@@ -198,7 +202,7 @@ impl Host for OcrParity {
                     }
                     Action::CancelBatch => {
                         ocr::cancel_batch(&mut rt.state);
-                        if matches!(ocr::web_prompt(&rt.state), Some(WebOcrPrompt::Batch { .. } | WebOcrPrompt::Saving)) {
+                        if matches!(ocr::web_prompt(&rt.state), Some(WebOcrPrompt::Batch { .. } | WebOcrPrompt::Saving { .. })) {
                             return Err(format!("cancel_batch left prompt active: {:?}", ocr::web_prompt(&rt.state)));
                         }
                     }
@@ -212,6 +216,18 @@ impl Host for OcrParity {
                         }
                         let dst = dir.join(format!("out-{save_idx}.pdf"));
                         ocr::save_searchable_to(&mut rt.state, dst.clone());
+                        if !matches!(ocr::web_prompt(&rt.state), Some(WebOcrPrompt::Saving { done: 0, total }) if total == PAGES) {
+                            return Err(format!("save_searchable_to did not enter Saving prompt: {:?}", ocr::web_prompt(&rt.state)));
+                        }
+                        rt.invalidate();
+                        rt.frame(FRAME);
+                        if matches!(ocr::web_prompt(&rt.state), Some(WebOcrPrompt::Saving { .. })) {
+                            for key in ["ocr-web-saving", "ocr-web-line", "ocr-web-saving-cancel"] {
+                                if rt.find(key).is_none() {
+                                    return Err(format!("Saving prompt did not mount {key}"));
+                                }
+                            }
+                        }
                         let start = Instant::now();
                         loop {
                             let _ = ocr::finished(&mut rt.state);
@@ -225,6 +241,9 @@ impl Host for OcrParity {
                                 return Err(format!("save_searchable_to timed out (prompt={:?})", ocr::web_prompt(&rt.state)));
                             }
                             std::thread::sleep(Duration::from_millis(5));
+                        }
+                        if matches!(ocr::web_prompt(&rt.state), Some(WebOcrPrompt::Saving { .. })) {
+                            return Err(format!("save_searchable_to left Saving prompt active: {:?}", ocr::web_prompt(&rt.state)));
                         }
                         let reopened = Document::open(&dst).map_err(|e| format!("reopen {}: {e}", dst.display()))?;
                         let cancel = CancelToken::new();

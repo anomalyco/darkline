@@ -902,6 +902,7 @@ pub(crate) fn show(s: &mut App, i: usize) {
     }
     // The pick and the rename are the tab in view's; an edit to a tab behind leaves them.
     if i == s.active {
+        let _ = markup::left(s);
         let keep_selected = s.edit.ol.selected.filter(|i| *i < rows);
         bookmarks::select(s, keep_selected);
         s.edit.ol.renaming = s.edit.ol.renaming.filter(|i| *i < rows);
@@ -2013,7 +2014,7 @@ mod tests {
         s.open_path(original.clone());
         assert!(s.tabs[0].edit.signed);
         let doc = &mut super::editor(&mut s).unwrap().doc;
-        doc.apply(Op::EditText { page: 0, index: 0, text: "New line".into(), font: None }).unwrap();
+        doc.apply(Op::EditText { page: 0, index: 0, text: "New line".into(), font: None, size: None, color: None }).unwrap();
         assert!(!save(&mut s, 0, None));
         assert_eq!(s.edit.signed_save, Some(s.tabs[0].id));
         assert!(s.tabs[0].edit.dirty());

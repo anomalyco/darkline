@@ -24,7 +24,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
-#[cfg(test)]
 use std::time::Duration;
 
 type Key = (u64, usize);
@@ -133,6 +132,11 @@ enum SaveOutcome {
 struct Saving {
     save: PendingSave,
     cancel: CancelToken,
+    /// Pages processed so far by the `ocr-save` worker thread.
+    progress: Arc<AtomicUsize>,
+    /// Last `progress` latched in `finished`, so `app::poll` sees `web_prompt` change and redraws.
+    done: usize,
+    total: usize,
     rx: Receiver<SaveOutcome>,
 }
 
@@ -593,12 +597,26 @@ impl Ocr {
 
     fn start_save_write(&mut self, save: PendingSave) {
         let cancel = CancelToken::new();
+        let total = save.doc.page_count();
+        let progress = Arc::new(AtomicUsize::new(0));
         let (tx, rx) = channel();
         let work = save.clone();
         let c = cancel.clone();
+        let p = progress.clone();
         let spawned = std::thread::Builder::new().name("ocr-save".into()).spawn(move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Ocr);
-            let outcome = match crate::ocr_types::build_searchable(&work.doc, work.snapshot.as_ref(), &work.source, &c) {
+            // Coalesce wakes to roughly one per frame on large documents with many fast pages;
+            // `tick` also polls briefly while a save is active so a skipped step before a slow
+            // page still appears promptly.
+            let mut last_wake: Option<std::time::Instant> = None;
+            let built = crate::ocr_types::build_searchable(&work.doc, work.snapshot.as_ref(), &work.source, &c, |done, total| {
+                p.store(done, Ordering::Release);
+                if done == total || last_wake.is_none_or(|t| t.elapsed() >= Duration::from_millis(16)) {
+                    last_wake = Some(std::time::Instant::now());
+                    wake();
+                }
+            });
+            let outcome = match built {
                 _ if c.is_cancelled() => SaveOutcome::Cancelled,
                 Ok(bytes) => SaveOutcome::Done(crate::files::write(&work.target, &bytes)),
                 Err(msg) => SaveOutcome::Done(Err(msg)),
@@ -607,7 +625,7 @@ impl Ocr {
             wake();
         });
         match spawned {
-            Ok(_) => self.saving.push(Saving { save, cancel, rx }),
+            Ok(_) => self.saving.push(Saving { save, cancel, progress, done: 0, total, rx }),
             Err(e) => {
                 let doc_id = save.doc.id();
                 self.failed_save = Some(save);
@@ -739,8 +757,8 @@ impl Ocr {
         if let Some((_, kind, detail, details_open)) = &self.error {
             return Some(WebOcrPrompt::Error { kind: *kind, detail: detail.clone(), details_open: *details_open });
         }
-        if !self.saving.is_empty() {
-            return Some(WebOcrPrompt::Saving);
+        if let Some(saving) = self.saving.first() {
+            return Some(WebOcrPrompt::Saving { done: saving.done, total: saving.total });
         }
         if let Some(batch) = &self.batch {
             return Some(WebOcrPrompt::Batch { done: batch.done, total: batch.total, saving: batch.saving });
@@ -992,7 +1010,7 @@ fn worker(
                             }
                             match result {
                                 Ok(o) => Event::Finished(key, o.word_count(), o.ms),
-                                Err(e) if e.kind == reader_core::ErrorKind::Cancelled => Event::Cancelled(key),
+                                Err(e) if e.kind == reader_core::ErrorKind::Cancelled && cancel.is_cancelled() => Event::Cancelled(key),
                                 Err(e) if e.kind == reader_core::ErrorKind::Unsupported => Event::Unavailable(key, e.to_string(), generation),
                                 Err(e) => Event::Failed(key, e.to_string()),
                             }
@@ -1277,8 +1295,11 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
                 s.ocr.batch_page_failed(k, WebOcrErrorKind::PageFailed, msg);
             }
             Event::Cancelled(k) => {
-                // Only clear when no newer job (e.g. a manual request) is live for this page.
-                if !s.ocr.has_live_job(k) && matches!(s.ocr.state.get(&k), Some(State::Queued | State::Running)) {
+                // Only clear when no newer job (e.g. a manual request) is live for this page and
+                // the active batch isn't still waiting on it: a stale cancellation from an earlier
+                // job can sit ahead of the replacement batch job's Finished/Nothing event.
+                let in_batch = s.ocr.batch.as_ref().is_some_and(|b| b.doc.id() == k.0 && b.remaining.contains(&k.1));
+                if !in_batch && !s.ocr.has_live_job(k) && matches!(s.ocr.state.get(&k), Some(State::Queued | State::Running)) {
                     s.ocr.state.remove(&k);
                     changed.push(k);
                 }
@@ -1287,11 +1308,14 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
     }
     let mut still_saving = Vec::with_capacity(s.ocr.saving.len());
     let mut completed = Vec::new();
-    for sv in s.ocr.saving.drain(..) {
+    for mut sv in s.ocr.saving.drain(..) {
         match sv.rx.try_recv() {
             Ok(outcome) => completed.push((sv, outcome)),
             Err(TryRecvError::Disconnected) => completed.push((sv, SaveOutcome::Done(Err("save worker stopped unexpectedly".into())))),
-            Err(TryRecvError::Empty) => still_saving.push(sv),
+            Err(TryRecvError::Empty) => {
+                sv.done = sv.progress.load(Ordering::Acquire).min(sv.total);
+                still_saving.push(sv);
+            }
         }
     }
     s.ocr.saving = still_saving;
@@ -1374,8 +1398,12 @@ pub fn hover_done(s: &mut App, over: bool, tx: &mut rune::Tx) {
     }
 }
 
-/// Expire the completion toast once its countdown ends; schedules a wake while it runs.
+/// Expire the completion toast once its countdown ends, and schedule wakes while a save or toast
+/// countdown is active.
 pub fn tick(s: &mut App, tx: &mut rune::Tx) -> bool {
+    if !s.ocr.saving.is_empty() {
+        tx.wake_after(Duration::from_millis(32));
+    }
     let Some(until) = s.ocr.done.as_ref().and_then(|d| d.timer.until) else { return false };
     let now = Instant::now();
     if now >= until {
@@ -1692,7 +1720,7 @@ mod tests {
             hyphenated: false,
         });
         reopened.set_ocr(0, mixed).unwrap();
-        let resaved_bytes = crate::ocr_types::build_searchable(&reopened, None, &dst, &cancel).expect("resave");
+        let resaved_bytes = crate::ocr_types::build_searchable(&reopened, None, &dst, &cancel, |_, _| {}).expect("resave");
         let resaved = Document::from_bytes(resaved_bytes, None).expect("reopen resaved");
         let p0_text = resaved.text_page(0).unwrap().text();
         assert_eq!(p0_text.matches("QUARTZITE").count(), 1, "no duplicate QUARTZITE: {p0_text:?}");
@@ -1712,6 +1740,199 @@ mod tests {
         assert!(app.ocr.pending_save.is_some(), "carry must keep doc A's pending save");
         assert_eq!(app.ocr.state(doc_a.id(), 0), Some(State::Queued), "carry keeps old state for pending save");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Running `Save searchable PDF…` shows the progress bar with advancing per-page progress and
+    /// Cancel across both the OCR batch and the embed/write phase, survives a stale cancellation
+    /// queued ahead of a finished batch page, and clears cleanly on cancel, tab close, error and
+    /// completion.
+    #[test]
+    fn save_searchable_pdf_progress_cancel_error_and_tab_close() {
+        const FRAME: f64 = 1.0 / 60.0;
+        let dir = std::env::temp_dir().join(format!("reader-ocr-progress-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("scan.pdf");
+        let dst = dir.join("scan-searchable.pdf");
+        std::fs::write(&src, scan_pdf(3)).unwrap();
+
+        let window = (1180.0, 800.0);
+        let mut rt = crate::build_headless_app(window).headless_runtime(window, rune::Env::new(false, 1.0));
+        let (ev_tx, ev_rx) = channel();
+        rt.state.settle = true;
+        rt.state.ocr = Ocr::new(0);
+        rt.state.ocr.events = ev_rx;
+        rt.frame(FRAME);
+        rt.update(|s, _| {
+            s.tabs.clear();
+            s.open_path(src.clone());
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while rt.state.tab().is_none_or(|t| t.doc.is_none()) {
+            assert!(std::time::Instant::now() < deadline, "timed out opening scan");
+            rt.frame(FRAME);
+            std::thread::yield_now();
+        }
+        rt.frame(FRAME);
+
+        let bar_ratio = |rt: &rune::Runtime<App>| -> Option<(f32, String)> {
+            let els = rt.elements();
+            let line = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("ocr-web-line"))?;
+            let fill = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("ocr-web-fill"))?;
+            assert_eq!(line.role, "progressbar");
+            assert!(line.rect[2] > 20.0 && line.rect[3] >= 2.0, "bad bar rect: {:?}", line.rect);
+            Some((fill.rect[2] / line.rect[2], line.label.clone().unwrap_or_default()))
+        };
+        let has = |rt: &rune::Runtime<App>, key: &str| rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key));
+        let click = |rt: &mut rune::Runtime<App>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(FRAME);
+        };
+
+        // 1. Trigger Save searchable PDF through the command registry and answer the Save dialog.
+        rt.update(|s, tx| {
+            crate::commands::by_id("save-searchable-pdf").expect("command").run(s, tx);
+        });
+        rt.frame(FRAME);
+        rt.resolve_file_dialog(Some(dst.clone())).expect("save dialog open");
+        rt.frame(FRAME);
+
+        let doc_id = rt.state.tab().unwrap().doc.as_ref().unwrap().id();
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Batch { done: 0, total: 3, saving: true }));
+        assert!(has(&rt, "ocr-web-batch") && has(&rt, "ocr-web-batch-cancel"));
+        let (r0, _) = bar_ratio(&rt).expect("batch progress bar mounted");
+        assert!(r0 < 0.01, "r0={r0}");
+
+        // 2. A stale Cancelled event queued ahead of a replacement Finished event must not drop
+        //    the page or leave the batch progress bar stuck.
+        rt.state.ocr.shared.0.lock().unwrap().queue.retain(|q| q.key() != (doc_id, 0));
+        ev_tx.send(Event::Cancelled((doc_id, 0))).unwrap();
+        ev_tx.send(Event::Finished((doc_id, 0), 1, 1.0)).unwrap();
+        rt.frame(FRAME);
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Batch { done: 1, total: 3, saving: true }));
+        let (r1, _) = bar_ratio(&rt).expect("batch progress bar updated");
+        assert!((r1 - 1.0 / 3.0).abs() < 0.02, "r1={r1}");
+
+        // 3. Cancel during the OCR batch clears the progress bar and writes nothing.
+        click(&mut rt, "ocr-web-batch-cancel");
+        assert_eq!(web_prompt(&rt.state), None);
+        assert!(rt.state.ocr.pending_save.is_none());
+        assert!(!has(&rt, "ocr-web-batch") && bar_ratio(&rt).is_none());
+        assert!(!dst.exists());
+
+        // 4. Closing the tab during a pending save batch clears the progress bar immediately.
+        rt.update(|s, _| save_searchable_to(s, dst.clone()));
+        rt.frame(FRAME);
+        assert!(matches!(web_prompt(&rt.state), Some(WebOcrPrompt::Batch { saving: true, .. })));
+        rt.update(|s, _| s.close_tab(0));
+        rt.frame(FRAME);
+        assert_eq!(web_prompt(&rt.state), None);
+        assert!(rt.state.ocr.pending_save.is_none());
+        assert!(!has(&rt, "ocr-web-batch") && bar_ratio(&rt).is_none());
+
+        // 5. Reopen and verify the Saving (embed + write) phase: progress latches in `finished`
+        //    so `app::poll` redraws without manual invalidation, advances per page, and cancels.
+        rt.update(|s, _| s.open_path(src.clone()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while rt.state.tab().is_none_or(|t| t.doc.is_none()) {
+            assert!(std::time::Instant::now() < deadline, "timed out reopening scan");
+            rt.frame(FRAME);
+            std::thread::yield_now();
+        }
+        let doc = rt.state.tab().unwrap().doc.clone().unwrap();
+        let save_cancel = CancelToken::new();
+        let progress = Arc::new(AtomicUsize::new(0));
+        let (save_tx, save_rx) = channel();
+        rt.update(|s, _| {
+            s.ocr.saving.push(Saving {
+                save: PendingSave { doc: doc.clone(), snapshot: None, source: src.clone(), target: dst.clone() },
+                cancel: save_cancel.clone(),
+                progress: progress.clone(),
+                done: 0,
+                total: 4,
+                rx: save_rx,
+            });
+        });
+        rt.frame(FRAME);
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Saving { done: 0, total: 4 }));
+        assert!(has(&rt, "ocr-web-saving") && has(&rt, "ocr-web-saving-cancel"));
+        let (s0, l0) = bar_ratio(&rt).expect("saving progress bar mounted");
+        assert!(s0 < 0.01 && l0 == reader_i18n::t::ocr_web_saving_progress(0, 4), "s0={s0} l0={l0:?}");
+
+        progress.store(2, Ordering::Release);
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Saving { done: 0, total: 4 }), "latched only in finished()");
+        rt.frame(FRAME);
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Saving { done: 2, total: 4 }));
+        let (s2, l2) = bar_ratio(&rt).expect("saving progress bar advanced");
+        assert!((s2 - 2.0 / 5.0).abs() < 0.02 && l2 == reader_i18n::t::ocr_web_saving_progress(2, 4), "s2={s2} l2={l2:?}");
+
+        progress.store(4, Ordering::Release);
+        rt.frame(FRAME);
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Saving { done: 4, total: 4 }));
+        let (s4, l4) = bar_ratio(&rt).expect("saving progress bar in write stage");
+        assert!((s4 - 4.0 / 5.0).abs() < 0.02 && l4 == reader_i18n::t::ocr_web_saving(), "s4={s4} l4={l4:?}");
+
+        click(&mut rt, "ocr-web-saving-cancel");
+        assert!(save_cancel.is_cancelled());
+        assert_eq!(web_prompt(&rt.state), None);
+        assert!(!has(&rt, "ocr-web-saving") && bar_ratio(&rt).is_none());
+        drop(save_tx);
+
+        // 6. `build_searchable` reports every page and stops early when cancelled.
+        for p in 0..3 {
+            doc.set_ocr(p, fake_ocr_page(&format!("WORD{p}"))).unwrap();
+        }
+        let mut seen = Vec::new();
+        let ok = crate::ocr_types::build_searchable(&doc, None, &src, &CancelToken::new(), |d, t| seen.push((d, t)));
+        assert!(ok.is_ok());
+        assert_eq!(seen, [(1, 3), (2, 3), (3, 3)]);
+
+        let mid_cancel = CancelToken::new();
+        let mut seen_cancel = Vec::new();
+        let err = crate::ocr_types::build_searchable(&doc, None, &src, &mid_cancel, |d, t| {
+            seen_cancel.push((d, t));
+            if d == 1 {
+                mid_cancel.cancel();
+            }
+        });
+        assert!(err.is_err());
+        assert_eq!(seen_cancel, [(1, 3)]);
+
+        // 7. A failed write replaces the Saving progress bar with the error pill (never stuck).
+        let bad_dst = dir.join("no-such-dir").join("out.pdf");
+        rt.update(|s, _| save_searchable_to(s, bad_dst));
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Saving { done: 0, total: 3 }));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !rt.state.ocr.saving.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for failed save");
+            rt.frame(FRAME);
+            std::thread::yield_now();
+        }
+        rt.frame(FRAME);
+        assert!(matches!(web_prompt(&rt.state), Some(WebOcrPrompt::Error { kind: WebOcrErrorKind::SaveFailed, .. })));
+        assert!(!has(&rt, "ocr-web-saving") && bar_ratio(&rt).is_none() && has(&rt, "ocr-web-error"));
+        click(&mut rt, "ocr-web-error-close");
+        assert_eq!(web_prompt(&rt.state), None);
+        assert!(!has(&rt, "ocr-web-error"));
+
+        // 8. A successful write clears the Saving progress bar and shows the completion pill.
+        rt.update(|s, _| save_searchable_to(s, dst.clone()));
+        assert_eq!(web_prompt(&rt.state), Some(WebOcrPrompt::Saving { done: 0, total: 3 }));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !rt.state.ocr.saving.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for save");
+            rt.frame(FRAME);
+            std::thread::yield_now();
+        }
+        rt.frame(FRAME);
+        assert_eq!(web_prompt(&rt.state), None);
+        assert!(!has(&rt, "ocr-web-saving") && bar_ratio(&rt).is_none() && has(&rt, "ocr-saved-pill"));
+        assert!(dst.exists());
+
+        drop(rt);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
