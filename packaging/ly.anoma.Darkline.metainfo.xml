@@ -53,6 +53,14 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.4" date="2026-12-27">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.4</url>
+      <description>
+        <ul>
+          <li>Extended horizontal tab, tab-group header, and new-tab click targets to the top edge of the window while keeping empty-space dragging.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.3" date="2026-12-27">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.3</url>
       <description>
