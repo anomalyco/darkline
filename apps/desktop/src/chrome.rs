@@ -162,6 +162,9 @@ pub fn titlebar_h(text_scale: f32) -> f32 {
     TITLEBAR_H / crate::app::sanitize_text_scale(text_scale).min(1.0)
 }
 const TOP_ROW_PAD: f32 = 8.0;
+/// Visual height of a horizontal tab pill and titlebar icon button; the horizontal tab hit box
+/// spans the full titlebar height so clicks at `y = 0` activate tabs directly (#894).
+const TAB_PILL_H: f32 = 28.0;
 pub const TRAFFIC_LIGHTS: (f32, f32) = (14.0, TOP_ROW_PAD + 14.0 - 7.0);
 /// The width kept for the traffic lights before the first tab (`macTrafficLightsBaseWidth`).
 const LIGHTS_W: f32 = 74.0;
@@ -350,8 +353,27 @@ pub fn full_strip_w(tabs: usize) -> f32 {
 /// Wayland), and empty space moves the window (a double click zooms it per the system setting);
 /// its `TabStrip` shares `strip_w` between the tabs, then scrolls, reorders by drag and closes
 /// with a middle click. A right-click opens the tab's menu.
-pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32>) -> El {
-    let c = &k.c;
+/// Kit used by the horizontal `TabStrip` shell so its slots and scroll viewport span the full
+/// titlebar height (clickable/draggable from `y = 0`) while each tab paints its own calm 28 pt
+/// visual pill inset inside the slot.
+fn horizontal_tab_kit(dark: bool) -> &'static Kit {
+    static KITS: Kits = kits();
+    let srgb = rune::theme::blends_srgb();
+    let colour = crate::theme_color::chosen();
+    KITS[colour][dark as usize][srgb as usize].get_or_init(|| {
+        let mut k = kit(dark).clone();
+        k.c.pressed = Color::TRANSPARENT;
+        k.c.hover = Color::TRANSPARENT;
+        k.c.border_focus = Color::TRANSPARENT;
+        k.c.layer_02 = Color::TRANSPARENT;
+        k.c.layer_03 = Color::TRANSPARENT;
+        k.elevation.floating.clear();
+        k
+    })
+}
+
+/// Titlebar height, top row padding, leading padding, and visual 28 pt pill top inset.
+fn tab_bar_metrics(insets: rune::ChromeInsets, text_scale: f32) -> (f32, f32, f32, f32) {
     // Rune draws the window's caption buttons in this row (Windows, frameless Linux).
     let caption_row = cfg!(target_os = "windows") || (cfg!(target_os = "linux") && insets.height > 0.0);
     let (row_pad, leading_pad) = match () {
@@ -363,21 +385,37 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
         // Under a native frame (X11, KDE) the tabs sit centred in the band.
         _ => (0.0, 8.0),
     };
+    let bar_h = titlebar_h(text_scale);
+    let top_inset = row_pad + ((bar_h - row_pad - TAB_PILL_H) * 0.5).max(0.0);
+    (bar_h, row_pad, leading_pad, top_inset)
+}
+
+pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32>) -> El {
+    let c = &k.c;
+    let (bar_h, row_pad, leading_pad, top_inset) = tab_bar_metrics(insets, s.observed_text_scale.get());
+    let horizontal_tabs = !s.tab_layout.vertical;
     let bar = WindowTitlebar::from_insets(insets)
         .key("tabs")
         // The same height under every frame, so the view below starts where `viewport_in` says.
-        .height(titlebar_h(s.observed_text_scale.get()))
-        .top_padding(row_pad)
+        .height(bar_h)
+        // Horizontal tabs extend their hit targets to `y = 0`; visual pills stay inset by `top_inset`.
+        .top_padding(if horizontal_tabs { 0.0 } else { row_pad })
         .leading_padding(leading_pad)
         // Right to left the tabs run from the right; the room for the window's own controls stays on their side.
         .direction(crate::i18n::direction())
         .fill(c.bg_deep);
     // The app's menu at the row's start on every OS, after the traffic lights on macOS (`menu::popup`).
-    let bar = bar.leading(crate::rail::leading(s, k, menu_button(s, k)));
+    let leading = crate::rail::leading(s, k, menu_button(s, k));
+    let leading = if horizontal_tabs && row_pad > 0.0 {
+        row().h_full().pt(row_pad).center_y().child(leading)
+    } else {
+        leading
+    };
+    let bar = bar.leading(leading);
     let bar = if s.tab_layout.vertical {
         bar.center(text(s.tab().map_or_else(String::new, |tab| tab.title.clone())).font(k.ty.ui_medium).color(c.text_base).truncate_middle())
     } else {
-        bar.tabs(strip(s, k, strip_w, false, false))
+        bar.tabs(horizontal_strip(s, k, strip_w, bar_h, row_pad, top_inset))
     };
     // A landmark, so F6 reaches it: the tab bar, the toolbar, the sidebar and the pages, top to
     // bottom as the window shows them (as a toolbar only Tab did).
@@ -399,6 +437,486 @@ fn distinct_title<'a>(title: &'a str, tabs: &[Tab], vertical: bool, width: f32) 
     title
 }
 
+fn tab_status(tab: &Tab) -> Option<TabItemStatus> {
+    match (&tab.doc, &tab.error) {
+        // A Start tab isn't opening anything.
+        _ if tab.start => None,
+        (_, Some(_)) => Some(TabItemStatus::Failed),
+        (None, None) => Some(TabItemStatus::Busy),
+        // Edited (rune-kit has no edited state yet: Unread's dot, said as "Edited").
+        _ if tab.edit.dirty() => Some(TabItemStatus::Unread),
+        _ => None,
+    }
+}
+
+fn tab_status_description(status: Option<TabItemStatus>) -> &'static str {
+    match status {
+        Some(TabItemStatus::Busy) => t::tab_opening(),
+        Some(TabItemStatus::Attention) => t::tab_attention(),
+        Some(TabItemStatus::Unread) => t::tab_edited(),
+        Some(TabItemStatus::Failed) => t::tab_failed(),
+        Some(TabItemStatus::Saved) => t::image_saved(),
+        None => "",
+    }
+}
+
+/// Top-edge-reaching `+` button for the horizontal tab bar: the hit target fills `bar_h` from
+/// `y = 0` while the visual 28×28 ghost button stays inset at `top_inset`.
+fn horizontal_new_tab_button(k: &Kit, bar_h: f32, top_inset: f32) -> El {
+    let c = &k.c;
+    let radius = k.radius.md;
+    let visual = row()
+        .key("new-tab-pill")
+        .pin(Some(0.0), Some(top_inset), Some(0.0), None)
+        .h(TAB_PILL_H)
+        .radius(radius)
+        .center()
+        .focus_ring(2.0, -2.0, c.border_focus)
+        .child(
+            el().key("hover")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(radius)
+                .fill(c.hover)
+                .transition(rune::Transition::none())
+                .group_opacity(0.0, 1.0)
+                .a11y_hidden(),
+        )
+        .child(
+            el().key("press")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(radius)
+                .group_press()
+                .press_fill(c.pressed)
+                .a11y_hidden(),
+        )
+        .child(icon(&ic::PLUS, 16.0).color(c.icon_muted).group_color(c.icon_base).a11y_hidden());
+    IconButton::from_el(visual)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .height(bar_h)
+        .skin_with(|mut s| {
+            s.hover = Color::TRANSPARENT;
+            s.pressed = Color::TRANSPARENT;
+            s
+        })
+        .help(t::mobile_new_tab())
+        .shortcut(crate::keymap::label("new-tab"))
+        .on_press(|s: &mut App| s.new_start_tab(None))
+        .build(k)
+        .key("new-tab")
+        .hover_group_pointer()
+        .press_group()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .no_focus_ring()
+        .preserve_focus_on_press(true)
+}
+
+/// Visual 28 pt horizontal tab pill pinned at `top_inset` inside a full-height `t-{id}` slot so
+/// clicks, hover, middle-clicks, context menus and drag-reorder work from the top edge (`y = 0`)
+/// without altering the calm 28 pt pill appearance.
+#[allow(clippy::too_many_arguments)]
+fn horizontal_tab_pill(
+    tab_id: u64,
+    label: &str,
+    status: Option<TabItemStatus>,
+    density: TabDensity,
+    active: bool,
+    grouped: bool,
+    in_pair: bool,
+    lifted: bool,
+    torn: bool,
+    drop_target: bool,
+    touch: bool,
+    group_accent: Option<Color>,
+    audio_mark: Option<El>,
+    agent_mark: Option<El>,
+    top_inset: f32,
+    lock_w: f32,
+    k: &Kit,
+) -> El {
+    let c = &k.c;
+    let radius = k.radius.md;
+    let icon_only = density == TabDensity::IconOnly;
+    let touch = touch && !icon_only;
+    let dotted = matches!(status, Some(TabItemStatus::Attention | TabItemStatus::Unread | TabItemStatus::Failed));
+    let busy = status == Some(TabItemStatus::Busy);
+    let overlay = if active || lifted {
+        c.pressed
+    } else if grouped {
+        c.hover
+    } else {
+        Color::TRANSPARENT
+    };
+    let mut pill = row()
+        .key("tab-pill")
+        .pin(Some(0.0), Some(top_inset), Some(0.0), None)
+        .h(TAB_PILL_H)
+        .radius(radius)
+        .center_y()
+        .focus_ring(2.0, -2.0, c.border_focus);
+    pill = if lifted {
+        let p = pill
+            .fill(c.bg_deep)
+            .child(el().key("ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(radius).fill(overlay).a11y_hidden());
+        if torn { k.elevate(p, &k.elevation.floating) } else { p }
+    } else {
+        pill.fill(overlay)
+    };
+    if !active && !lifted && !grouped {
+        pill = pill.child(
+            el().key("hover-wash")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(radius)
+                .fill(c.hover)
+                .transition(rune::Transition::none())
+                .group_opacity(0.0, 1.0)
+                .a11y_hidden(),
+        );
+    }
+    if drop_target {
+        pill = pill.border(1.0, c.border_focus);
+    }
+    pill = if icon_only { pill.justify_center() } else { pill.px(6.0).gap(6.0) };
+
+    // Leading mark (16 pt icon, agent activity grid, or transparent spacer under the clickable audio button).
+    let lead_el = if icon_only && busy {
+        row().key("avatar").size(16.0, 16.0).a11y_hidden()
+    } else {
+        let mark = match (&audio_mark, agent_mark) {
+            (Some(_), _) => el().size(16.0, 16.0),
+            (None, Some(m)) => m,
+            (None, None) => icon(if in_pair { &ic::SPLIT } else { &ic::FILE_DOCUMENT }, 16.0)
+                .key("icon")
+                .color(if active { c.icon_base } else { c.icon_muted }),
+        };
+        if icon_only && dotted {
+            let dot_c = match status {
+                Some(TabItemStatus::Attention) => c.warning.fg,
+                Some(TabItemStatus::Failed) => c.danger.fg,
+                _ => c.bg_accent,
+            };
+            let cut = row().key("mark").size(16.0, 16.0).center().cutout_circle([16.0, 0.0], 4.0, 5.0).child(mark);
+            row().key("avatar").size(16.0, 16.0).center().child(cut).a11y_hidden().child(
+                el().key("badge").absolute(13.0, -3.0).size(6.0, 6.0).radius(3.0).fill(dot_c),
+            )
+        } else {
+            row().key("avatar").size(16.0, 16.0).center().child(mark).a11y_hidden()
+        }
+    };
+    pill = pill.child(lead_el);
+
+    // Title (matches rune-kit's horizontal TabStrip fade and hover behaviour).
+    if !icon_only {
+        let font = TextStyle { weight: k.ty.ui_medium.weight, tracking: 0.0, ..k.ty.ui_compact };
+        let ink = if active { c.text_base } else { c.text_faint };
+        let make_label = || {
+            text(label.to_owned())
+                .key("label")
+                .font(font)
+                .color(ink)
+                .grow(1.0)
+                .shrink()
+                .a11y_hidden()
+                .isolate(0..label.len(), Direction::Auto)
+        };
+        let slot_at_rest = status.is_some() || touch;
+        let room = 4.0 + 20.0 * if touch && status.is_some() { 2.0 } else { 1.0 };
+        let fade = 16.0;
+        let fade_em = fade / font.size;
+        let title_el = if density == TabDensity::Compact {
+            if slot_at_rest {
+                row().key("title").grow(1.0).shrink().min_w(0.0).child(
+                    make_label().truncate_fade_width(0.0).opacity(0.0).transition(rune::Transition::none()),
+                )
+            } else {
+                row().key("title").grow(1.0).shrink().min_w(0.0).mr(4.0).child(
+                    make_label().truncate_fade_width(fade_em).transition(rune::Transition::none()).group_opacity(1.0, 0.0),
+                )
+            }
+        } else if slot_at_rest {
+            row().key("title").grow(1.0).shrink().min_w(0.0).mr(room).clip_fade_x_linear(0.0, fade).child(
+                make_label().truncate_fade_width(0.0),
+            )
+        } else {
+            let rest = row().key("rest").grow(1.0).shrink().min_w(0.0).mr(4.0).child(
+                make_label().truncate_fade_width(fade_em).transition(rune::Transition::none()).group_opacity(1.0, 0.0),
+            );
+            let hovered = row()
+                .key("hovered")
+                .pin(Some(0.0), Some(0.0), Some(24.0), Some(0.0))
+                .clip_fade_x_linear(0.0, fade)
+                .transition(rune::Transition::none())
+                .group_opacity(0.0, 1.0)
+                .child(make_label().truncate_fade_width(0.0));
+            row().key("title").grow(1.0).shrink().min_w(0.0).child(rest).child(hovered)
+        };
+        pill = pill.child(title_el);
+    }
+
+    // Status mark + hover-revealed close button (`×`), matching `rune-kit`'s 20 pt trailing slot.
+    let show_close = !(icon_only && !active);
+    let mark = match status {
+        Some(TabItemStatus::Busy) => Some(rune_kit::Spinner::new().size(14.0).color(if k.dark { c.icon_base } else { c.icon_muted }).build(k)),
+        Some(s) if !icon_only => {
+            let dot_c = match s {
+                TabItemStatus::Attention => c.warning.fg,
+                TabItemStatus::Failed => c.danger.fg,
+                _ => c.bg_accent,
+            };
+            Some(el().size(7.0, 7.0).radius(3.5).fill(dot_c))
+        }
+        _ => None,
+    };
+    if mark.is_some() || show_close {
+        let side = 20.0;
+        let slot_top = (TAB_PILL_H - side) * 0.5;
+        let painted = touch || (status.is_some() && !(icon_only && !busy));
+        let hover_overlay = (overlay == Color::TRANSPARENT).then_some(c.hover);
+        let mut slot = row().key("status").size(side, side).center();
+        let ground = |key: &'static str, fill: Color| {
+            el().key(key)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(fill)
+                .transition(rune::Transition::none())
+                .group_opacity(0.0, 1.0)
+                .a11y_hidden()
+        };
+        if painted {
+            slot = slot
+                .fill(c.bg_deep)
+                .child(el().key("ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(overlay).a11y_hidden());
+        } else {
+            slot = slot.child(ground("ground-base", c.bg_deep));
+            if hover_overlay.is_none() {
+                slot = slot.child(ground("ground-rest", overlay));
+            }
+        }
+        if let Some(over) = hover_overlay {
+            slot = slot.child(ground("ground-hover", over));
+        }
+        if let Some(m) = mark {
+            let keep = icon_only && busy && !active;
+            let m = row().key("status-mark").size(side, side).absolute(0.0, 0.0).center().child(m).a11y_hidden();
+            slot = slot.child(if touch && show_close {
+                m.absolute(4.0 - side, 0.0)
+            } else if show_close && !keep {
+                m.transition(rune::Transition::none()).group_opacity(1.0, 0.0)
+            } else {
+                m
+            });
+        }
+        if show_close {
+            let button = IconButton::new(k.glyph.close)
+                .control_size(ControlSize::Small)
+                .variant(IconButtonVariant::GhostMuted)
+                .label(t::close_tab())
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if lock_w > 0.0 {
+                        s.tab_drag.width_lock = Some(lock_w);
+                    }
+                    s.close_tab_id(tab_id);
+                    s.flush_quit(tx);
+                })
+                .build(k)
+                .key(format!("tab-close-{tab_id}"))
+                .focusable(false)
+                .no_focus_ring();
+            let close = row().key("close").absolute(0.0, 0.0).instant_changes().child(button);
+            slot = slot.child(if touch { close } else { close.transition(rune::Transition::none()).group_opacity(0.0, 1.0) });
+        }
+        if icon_only {
+            let wrap = row().key("status-center").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(slot);
+            pill = pill.child(if !busy { wrap.transition(rune::Transition::none()).group_opacity(0.0, 1.0) } else { wrap });
+        } else {
+            pill = pill.child(slot.pin(None, Some(slot_top), Some(4.0), None));
+        }
+    }
+
+    if let Some(mark) = audio_mark {
+        pill = pill.child(tab_audio_button(mark, density, k));
+    }
+    if let Some(accent) = group_accent {
+        pill = pill.child(el().key("group-accent").pin(Some(4.0), None, Some(4.0), Some(0.0)).h(2.0).radius(1.0).fill(accent).a11y_hidden());
+    }
+    pill
+}
+
+/// Width to lock horizontal tabs at when closing one from the pointer (matches `TabOverflow::HORIZONTAL_DEFAULT`).
+fn horizontal_close_lock_width(s: &App, strip_w: Option<f32>, group_headers_w: f32) -> f32 {
+    if let Some(lock) = s.tab_drag.width_lock {
+        return lock;
+    }
+    let visible = s.tabs.iter().filter(|t| !s.tab_groups.iter().any(|g| Some(g.id) == t.group && g.collapsed)).count();
+    if visible == 0 {
+        return 0.0;
+    }
+    let Some(vw) = strip_w else { return 224.0 };
+    let taken = TAB_PILL_H + 6.0 + group_headers_w;
+    let gaps = visible.saturating_sub(1) as f32 * 6.0;
+    ((vw - taken - gaps) / visible as f32).clamp(28.0, 224.0)
+}
+
+fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad: f32, top_inset: f32) -> El {
+    let c = &k.c;
+    let tab_kit = horizontal_tab_kit(k.dark);
+    let ids: Vec<String> = s.tabs.iter().map(|t| t.id.to_string()).collect();
+    let active_id = s.tabs.get(s.active).map(|t| t.id);
+    let active = active_id.map(|id| id.to_string());
+    // A split's other pane: its tab drawn as hovered, next to the focused one (one group).
+    let paired = crate::split::other(s).map(|(i, _)| s.tabs[i].id).filter(|id| Some(*id) != active_id);
+    let (headers, group_headers_w) = crate::rail::headers(s, k, false, false, row_pad);
+    let lock_w = horizontal_close_lock_width(s, strip_w, group_headers_w);
+    let touch = s.hover_none.get();
+    let sep_color = if k.dark { c.layer_02 } else { c.layer_03 };
+    let dragging_group = s.tab_drag.dragging_group().and_then(|g| g.parse::<u64>().ok());
+
+    let mut prev_was_tab = false;
+    let mut prev_group: Option<u64> = None;
+    let mut prev_visible_tab: Option<(u64, bool)> = None;
+    let items: Vec<TabItem<'_, App>> = s.tabs.iter().enumerate().zip(&ids).map(|((idx, tab), id)| {
+        let status = tab_status(tab);
+        let tab_id = tab.id;
+        let is_active = active_id == Some(tab_id);
+        let grouped = paired == Some(tab_id);
+        let in_pair = grouped || (paired.is_some() && is_active);
+        let has_group_header = tab.group.is_some_and(|gid| prev_group != Some(gid) && s.tab_groups.iter().any(|g| g.id == gid));
+        prev_group = tab.group;
+        if has_group_header {
+            prev_was_tab = false;
+        }
+        let hidden = tab.group.is_some_and(|gid| s.tab_groups.iter().any(|g| g.id == gid && g.collapsed));
+        let sep_prev = if !hidden && prev_was_tab && !is_active {
+            prev_visible_tab.and_then(|(pid, p_active)| (!p_active).then_some(pid))
+        } else {
+            None
+        };
+        if !hidden {
+            prev_visible_tab = Some((tab_id, is_active));
+            prev_was_tab = true;
+        }
+        let lifted = s.tab_drag.dragging() == Some(idx) || (tab.group.is_some() && dragging_group == tab.group);
+        let torn = lifted && s.tab_drag.torn_out();
+        let drop_target = !s.tab_groups.is_empty() && s.rail.over_tab(tab_id);
+        let group_accent = tab
+            .group
+            .and_then(|gid| s.tab_groups.iter().find(|g| g.id == gid))
+            .map(|g| crate::groups::color(g.color, k.dark));
+        let audio_mark = crate::media::tab_mark(s, tab_id, k);
+        let agent_mark = crate::agents::view::tab_mark(s, tab_id, k);
+        let label = distinct_title(&tab.title, &s.tabs, false, s.tab_layout.width).to_owned();
+        let title_full = tab.title.clone();
+        let desc = tab_status_description(status);
+
+        TabItem::new(id.as_str(), "")
+            .avatar(el().size(0.0, 0.0))
+            .status(None)
+            .closable(false)
+            .drag_out(!s.tab_groups.is_empty())
+            .help(title_full.clone())
+            .decorate(move |e: El, density: TabDensity| {
+                let mut e = e
+                    .label(title_full)
+                    .description_static(desc)
+                    .on_middle_press(move |s: &mut App, tx: &mut Tx| {
+                        if lock_w > 0.0 {
+                            s.tab_drag.width_lock = Some(lock_w);
+                        }
+                        s.close_tab_id(tab_id);
+                        s.flush_quit(tx);
+                    })
+                    .on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| tab_menu(s, tab_id, p, tx));
+                e = crate::rail::decorate(s, e, tab_id, false, k);
+                if let Some(prev_id) = sep_prev {
+                    let line = el()
+                        .key("line")
+                        .absolute(0.0, 0.0)
+                        .size(1.5, 12.0)
+                        .radius(0.75)
+                        .fill(sep_color)
+                        .transition(rune::Transition::none())
+                        .group_opacity(1.0, 0.0);
+                    let around = el()
+                        .key("tab-separator")
+                        .pin(Some(-3.75), Some(top_inset + (TAB_PILL_H - 12.0) * 0.5), None, None)
+                        .size(0.0, 0.0)
+                        .a11y_hidden()
+                        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+                        .group_opacity(1.0, 0.0)
+                        .hover_group_shared(format!("{STRIP}-list-hover-{prev_id}"))
+                        .transition(rune::Transition::none())
+                        .child(line);
+                    e = e.child(around);
+                }
+                e.child(horizontal_tab_pill(
+                    tab_id,
+                    &label,
+                    status,
+                    density,
+                    is_active,
+                    grouped,
+                    in_pair,
+                    lifted,
+                    torn,
+                    drop_target,
+                    touch,
+                    group_accent,
+                    audio_mark,
+                    agent_mark,
+                    top_inset,
+                    lock_w,
+                    k,
+                ))
+            })
+    }).collect();
+
+    let new_tab = horizontal_new_tab_button(k, bar_h, top_inset);
+    let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), saved: t::image_saved(), failed: t::tab_failed() };
+    // While a tab or group is actively dragged, keep the outer strip ground transparent so
+    // rune-kit's full-height grounded wrapper does not paint opaque notches around our 28 pt
+    // rounded visual pill; at rest c.bg_deep backs ScrollOverflow's edge gradient.
+    let strip_fill = if s.tab_drag.dragging().is_some() || s.tab_drag.dragging_group().is_some() {
+        Color::TRANSPARENT
+    } else {
+        c.bg_deep
+    };
+    TabStrip::new(STRIP, TabOrientation::Horizontal)
+        .row_height(bar_h)
+        .groups(headers)
+        .on_group_press(|s: &mut App, id, _| {
+            if let Ok(id) = id.parse() { crate::groups::toggle_group(s, id); }
+        })
+        .on_group_reorder(|s: &mut App, r, _| {
+            if let Ok(id) = r.id.parse() { crate::groups::move_group(s, id, r.to); }
+        })
+        .tabs(items)
+        .active(active.as_deref())
+        .viewport_width(strip_w)
+        .fill(strip_fill)
+        .label(t::tabs())
+        .words(words)
+        .trailing_action(new_tab)
+        .drag_state(&s.tab_drag, |s: &mut App| &mut s.tab_drag)
+        // A tab pulled down over the pages' left or right third opens in a split there.
+        .tear_out(Some(rune_kit::shell::TearOutSpec::default()))
+        .on_tear_move(|s: &mut App, m: rune_kit::shell::TabTearMove, _tx: &mut Tx| crate::split::tear_move(s, m.window_point, m.torn))
+        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, _tx: &mut Tx| crate::split::tear_out(s, &t.id, t.window_point))
+        .on_select(|s: &mut App, id, _| {
+            if let Some(i) = s.tabs.iter().position(|t| t.id.to_string() == id) {
+                // A tab picked from Settings: back to the documents, that one.
+                crate::settings::close(s);
+                s.activate(i);
+            }
+        })
+        .on_close(|s: &mut App, id, tx| {
+            if let Ok(id) = id.parse() {
+                s.close_tab_id(id);
+                s.flush_quit(tx);
+            }
+        })
+        .on_reorder(|s: &mut App, r, _| s.move_tab(r.from, r.to))
+        .build(tab_kit)
+}
+
 pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, compact: bool) -> El {
     let c = &k.c;
     let ids: Vec<String> = s.tabs.iter().map(|t| t.id.to_string()).collect();
@@ -407,15 +925,7 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
     let paired = crate::split::other(s).map(|(i, _)| s.tabs[i].id).filter(|id| Some(*id) != s.tab().map(|t| t.id));
     let hover = c.hover;
     let items = s.tabs.iter().zip(&ids).map(|(tab, id)| {
-        let status = match (&tab.doc, &tab.error) {
-            // A Start tab isn't opening anything.
-            _ if tab.start => None,
-            (_, Some(_)) => Some(TabItemStatus::Failed),
-            (None, None) => Some(TabItemStatus::Busy),
-            // Edited (rune-kit has no edited state yet: Unread's dot, said as "Edited").
-            _ if tab.edit.dirty() => Some(TabItemStatus::Unread),
-            _ => None,
-        };
+        let status = tab_status(tab);
         let tab_id = tab.id;
         let grouped = paired == Some(tab_id);
         let in_pair = grouped || (paired.is_some() && s.tab().is_some_and(|t| t.id == tab_id));
@@ -465,7 +975,7 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
     let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), saved: t::image_saved(), failed: t::tab_failed() };
     let orientation = if vertical { TabOrientation::Vertical } else { TabOrientation::Horizontal };
     let strip = TabStrip::new(STRIP, orientation)
-        .groups(crate::rail::headers(s, k, vertical, compact))
+        .groups(crate::rail::headers(s, k, vertical, compact, 0.0).0)
         .on_group_press(|s: &mut App, id, _| {
             if let Ok(id) = id.parse() { crate::groups::toggle_group(s, id); }
         })
@@ -3587,5 +4097,280 @@ mod tests {
         let gx = grip[0] + grip[2] * 0.5;
         assert!((sb[0] - (1000.0 - 320.0)).abs() <= 0.5, "RTL sidebar on right: {sb:?}");
         assert!((gx - sb[0]).abs() <= 0.5, "RTL grip on sidebar's inner edge: grip={grip:?} sb={sb:?}");
+    }
+
+    /// #894: moving the pointer to the top edge of the window (y = 0.5 / 2.0) over a horizontal
+    /// tab or the new-tab button switches/opens tabs directly, while keeping the visual pill inset
+    /// calm and leaving empty titlebar space draggable.
+    #[test]
+    fn horizontal_tabs_and_new_tab_are_clickable_from_top_edge() {
+        let win = (1200.0, 800.0);
+        let app = crate::build_headless_app(win);
+        let mut rt = app.headless_runtime(win, rune::Env::new(false, 1.0));
+        rt.frame(SCALE_FRAME);
+        rt.update(|s, _| {
+            let mut t1 = crate::tab::Tab::new(10, std::path::PathBuf::from("alpha.pdf"));
+            t1.title = "alpha.pdf".into();
+            let mut t2 = crate::tab::Tab::new(11, std::path::PathBuf::from("beta.pdf"));
+            t2.title = "beta.pdf".into();
+            let mut t3 = crate::tab::Tab::new(12, std::path::PathBuf::from("gamma.pdf"));
+            t3.title = "gamma.pdf".into();
+            s.tabs = vec![t1, t2, t3];
+            s.active = 0;
+        });
+        scale_frames(&mut rt, 3);
+
+        let bar = rt.presented("tabs").expect("tabs bar").0;
+        assert!(bar[1].abs() <= 0.5, "tab bar starts at top edge: {bar:?}");
+
+        let tab1 = rt.presented("t-10").expect("tab 10").0;
+        let tab2 = rt.presented("t-11").expect("tab 11").0;
+        let tab3 = rt.presented("t-12").expect("tab 12").0;
+        let plus = rt.presented("new-tab").expect("new-tab").0;
+
+        // Clicking at y = 0.5 over inactive tab 2's horizontal center switches to tab 2.
+        let t2_cx = tab2[0] + tab2[2] * 0.5;
+        rt.pointer_move(t2_cx, 0.5);
+        rt.pointer_down(t2_cx, 0.5);
+        rt.pointer_up(t2_cx, 0.5);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.active, 1, "click at y=0.5 over tab 2 (rect {tab2:?}) must activate tab 2");
+
+        // Clicking at y = 2.0 over inactive tab 3's horizontal center switches to tab 3.
+        let t3_cx = tab3[0] + tab3[2] * 0.5;
+        rt.pointer_move(t3_cx, 2.0);
+        rt.pointer_down(t3_cx, 2.0);
+        rt.pointer_up(t3_cx, 2.0);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.active, 2, "click at y=2.0 over tab 3 (rect {tab3:?}) must activate tab 3");
+
+        // Clicking at y = 0.5 over tab 1 switches back to tab 1.
+        let t1_cx = tab1[0] + tab1[2] * 0.5;
+        rt.pointer_move(t1_cx, 0.5);
+        rt.pointer_down(t1_cx, 0.5);
+        rt.pointer_up(t1_cx, 0.5);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.active, 0, "click at y=0.5 over tab 1 (rect {tab1:?}) must activate tab 1");
+
+        // Clicking empty titlebar space to the right of `+` must NOT switch tabs and must still
+        // act as a window-drag region.
+        let empty_x = (plus[0] + plus[2] + 80.0).min(win.0 - 160.0);
+        rt.pointer_move(empty_x, 0.5);
+        rt.pointer_down(empty_x, 0.5);
+        rt.pointer_move(empty_x + 16.0, 0.5);
+        let drag_action = rt.take_titlebar_action();
+        rt.pointer_up(empty_x + 16.0, 0.5);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.active, 0, "clicking empty space to the right of tabs must not switch tabs");
+        assert!(drag_action.is_some(), "dragging empty titlebar space at y=0.5 must start window drag");
+
+        // Dragging tab 1 from y = 1.0 past tab 2 reorders tab 1 after tab 2.
+        let from_x = tab1[0] + tab1[2] * 0.5;
+        let to_x = tab2[0] + tab2[2] * 0.75;
+        rt.pointer_move(from_x, 1.0);
+        rt.pointer_down(from_x, 1.0);
+        rt.frame(SCALE_FRAME);
+        for step in 1..=8 {
+            let x = from_x + (to_x - from_x) * (step as f32 / 8.0);
+            rt.pointer_move(x, 1.0);
+            rt.frame(SCALE_FRAME);
+        }
+        rt.pointer_up(to_x, 1.0);
+        scale_frames(&mut rt, 3);
+        let order: Vec<u64> = rt.state.tabs.iter().map(|t| t.id).collect();
+        assert_eq!(order, vec![11, 10, 12], "dragging tab 1 from y=1.0 must reorder tabs");
+
+        // Right-clicking tab 2 at y = 1.0 opens its context menu.
+        let tab2_after = rt.presented("t-11").expect("tab 11 after reorder").0;
+        let r_cx = tab2_after[0] + tab2_after[2] * 0.5;
+        rt.pointer_move(r_cx, 1.0);
+        rt.secondary_down(r_cx, 1.0);
+        rt.secondary_up(r_cx, 1.0);
+        scale_frames(&mut rt, 2);
+        assert!(rt.state.own_menu.is_some(), "right-click at y=1.0 over tab must open tab menu");
+        rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+        scale_frames(&mut rt, 2);
+        assert!(rt.state.own_menu.is_none());
+
+        // Clicking `+` at y = 0.5 opens a new Start tab.
+        let plus_now = rt.presented("new-tab").expect("new-tab").0;
+        let p_cx = plus_now[0] + plus_now[2] * 0.5;
+        let before_n = rt.state.tabs.len();
+        rt.pointer_move(p_cx, 0.5);
+        rt.pointer_down(p_cx, 0.5);
+        rt.pointer_up(p_cx, 0.5);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.tabs.len(), before_n + 1, "click at y=0.5 over `+` (rect {plus_now:?}) must open a new tab");
+        assert!(rt.state.tab().is_some_and(|t| t.start), "new tab opened from y=0.5 must be active Start tab");
+
+        // Visual pills stay calmly inset at y = 8..36 (28 pt tall), aligned with leading controls.
+        let pill_rect = rt.presented("t-11/tab-pill").expect("tab 11 visual pill").0;
+        assert!((pill_rect[1] - 8.0).abs() <= 0.5 && (pill_rect[3] - TAB_PILL_H).abs() <= 0.5, "visual tab pill must remain 28 pt tall at y=8: {pill_rect:?}");
+        let plus_pill = rt.presented("new-tab/new-tab-pill").expect("new-tab visual pill").0;
+        assert!((plus_pill[1] - 8.0).abs() <= 0.5 && (plus_pill[3] - TAB_PILL_H).abs() <= 0.5, "visual + pill must remain 28 pt tall at y=8: {plus_pill:?}");
+
+        // Hovering at y = 0.5 over an inactive tab hovers that tab without moving downward.
+        let hover_tab = rt.presented("t-11").expect("tab 11").0;
+        rt.pointer_move(hover_tab[0] + hover_tab[2] * 0.5, 0.5);
+        rt.frame(SCALE_FRAME);
+        assert_eq!(rt.state.tab_drag.hovered(), Some("11"), "hovering at y=0.5 must hover tab 11");
+
+        // Double-clicking empty titlebar space at y = 0.5 requests zoom/maximize without switching tabs.
+        let active_before_dbl = rt.state.active;
+        let plus_after = rt.presented("new-tab").expect("new-tab after adding start tab").0;
+        let empty_x2 = (plus_after[0] + plus_after[2] + 80.0).min(win.0 - 160.0);
+        rt.pointer_move(empty_x2, 0.5);
+        rt.pointer_down(empty_x2, 0.5);
+        rt.pointer_up(empty_x2, 0.5);
+        rt.frame(SCALE_FRAME);
+        rt.pointer_down(empty_x2, 0.5);
+        let dbl_action = rt.take_titlebar_action();
+        rt.pointer_up(empty_x2, 0.5);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.active, active_before_dbl, "double-clicking empty titlebar space must not switch tabs");
+        assert!(matches!(dbl_action, Some(rune::TitlebarAction::DoubleClick)), "double-clicking empty space at y=0.5 must trigger titlebar double-click: {dbl_action:?}");
+
+        // Middle-clicking a tab at y = 1.0 closes it.
+        let tab3_now = rt.presented("t-12").expect("tab 12").0;
+        let m_cx = tab3_now[0] + tab3_now[2] * 0.5;
+        let count_before_mid = rt.state.tabs.len();
+        rt.pointer_move(m_cx, 1.0);
+        rt.button_down(m_cx, 1.0, rune::PointerButton::Middle);
+        rt.button_up(m_cx, 1.0, rune::PointerButton::Middle);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.tabs.len(), count_before_mid - 1, "middle-click at y=1.0 must close tab");
+        assert!(rt.state.tabs.iter().all(|t| t.id != 12), "tab 12 must be closed");
+
+        // Clicking the tab's close button closes it.
+        let t10 = rt.presented("t-10").expect("tab 10").0;
+        rt.pointer_move(t10[0] + t10[2] * 0.5, 22.0);
+        rt.frame(SCALE_FRAME);
+        let close_btn = rt.presented("tab-close-10").expect("close button for tab 10").0;
+        let count_before_x = rt.state.tabs.len();
+        rt.pointer_move(close_btn[0] + close_btn[2] * 0.5, close_btn[1] + close_btn[3] * 0.5);
+        rt.pointer_down(close_btn[0] + close_btn[2] * 0.5, close_btn[1] + close_btn[3] * 0.5);
+        rt.pointer_up(close_btn[0] + close_btn[2] * 0.5, close_btn[1] + close_btn[3] * 0.5);
+        scale_frames(&mut rt, 2);
+        assert_eq!(rt.state.tabs.len(), count_before_x - 1, "clicking close button must close tab 10");
+        assert!(rt.state.tabs.iter().all(|t| t.id != 10), "tab 10 must be closed");
+
+        // Text scales (0.85x, 1.5x, 2.0x): top-edge clicks still switch tabs.
+        for scale in [0.85_f32, 1.5, 2.0] {
+            let mut srt = scale_runtime(1.0, scale);
+            srt.update(|s, _| {
+                let mut t1 = crate::tab::Tab::new(30, std::path::PathBuf::from("one.pdf"));
+                t1.title = "one.pdf".into();
+                let mut t2 = crate::tab::Tab::new(31, std::path::PathBuf::from("two.pdf"));
+                t2.title = "two.pdf".into();
+                s.tabs = vec![t1, t2];
+                s.active = 0;
+            });
+            scale_frames(&mut srt, 3);
+            let r2 = srt.presented("t-31").expect("scaled tab 31").0;
+            assert!(r2[1].abs() <= 0.5, "scale {scale}: tab 31 hit box must start at y=0: {r2:?}");
+            let cx = r2[0] + r2[2] * 0.5;
+            srt.pointer_move(cx, 0.5);
+            srt.pointer_down(cx, 0.5);
+            srt.pointer_up(cx, 0.5);
+            scale_frames(&mut srt, 2);
+            assert_eq!(srt.state.active, 1, "scale {scale}: click at y=0.5 must switch to tab 31");
+        }
+
+        // Leading-inset titlebar (traffic lights, row_pad = TOP_ROW_PAD): tab hit box reaches y=0
+        // while visual pill and leading menu button stay aligned below TOP_ROW_PAD.
+        // Passing height = 0.0 keeps caption_row == false on Linux so this always exercises TOP_ROW_PAD.
+        let mut mac_app = crate::app::init();
+        let mut m1 = crate::tab::Tab::new(40, std::path::PathBuf::from("a.pdf"));
+        m1.title = "a.pdf".into();
+        let mut m2 = crate::tab::Tab::new(41, std::path::PathBuf::from("b.pdf"));
+        m2.title = "b.pdf".into();
+        mac_app.tabs = vec![m1, m2];
+        mac_app.active = 0;
+        let mut mac_rt = rune::Runtime::new(
+            mac_app,
+            |s: &App, _: &mut rune::Cx<App>| {
+                let k = kit(false);
+                col().w_full().h_full().child(tab_bar(s, k, rune::ChromeInsets::new(74.0, 0.0, 0.0), Some(800.0)))
+            },
+            (1000.0, 120.0),
+            rune::Env::new(false, 1.0),
+        );
+        mac_rt.frame(SCALE_FRAME);
+        let mac_t2 = mac_rt.presented("t-41").expect("mac tab 41").0;
+        let mac_pill = mac_rt.presented("t-41/tab-pill").expect("mac tab 41 pill").0;
+        let mac_menu = mac_rt.presented("app-menu").expect("mac menu").0;
+        assert!(mac_t2[1].abs() <= 0.5, "mac insets: tab hit box must start at y=0: {mac_t2:?}");
+        assert!((mac_pill[1] - mac_menu[1]).abs() <= 0.5, "mac insets: visual pill y={} must align with menu button y={}", mac_pill[1], mac_menu[1]);
+        let mcx = mac_t2[0] + mac_t2[2] * 0.5;
+        mac_rt.pointer_move(mcx, 0.5);
+        mac_rt.pointer_down(mcx, 0.5);
+        mac_rt.pointer_up(mcx, 0.5);
+        scale_frames(&mut mac_rt, 2);
+        assert_eq!(mac_rt.state.active, 1, "mac insets: click at y=0.5 must switch to tab 41");
+
+        // RTL layout: clicking at y = 0.5 over the inactive tab switches cleanly.
+        let mut rtl_app = crate::app::init();
+        let mut r1 = crate::tab::Tab::new(50, std::path::PathBuf::from("rtl1.pdf"));
+        r1.title = "rtl1.pdf".into();
+        let mut r2 = crate::tab::Tab::new(51, std::path::PathBuf::from("rtl2.pdf"));
+        r2.title = "rtl2.pdf".into();
+        rtl_app.tabs = vec![r1, r2];
+        rtl_app.active = 0;
+        let mut rtl_rt = rune::Runtime::new(
+            rtl_app,
+            |s: &App, _: &mut rune::Cx<App>| {
+                let k = kit(false);
+                col().dir(Direction::Rtl).w_full().h_full().child(tab_bar(s, k, rune::ChromeInsets::default(), Some(800.0)))
+            },
+            (1000.0, 120.0),
+            rune::Env::new(false, 1.0),
+        );
+        rtl_rt.frame(SCALE_FRAME);
+        let rt1 = rtl_rt.presented("t-50").expect("rtl tab 50").0;
+        let rt2 = rtl_rt.presented("t-51").expect("rtl tab 51").0;
+        assert!(rt1[0] > rt2[0], "RTL tab 50 ({rt1:?}) must sit to the right of tab 51 ({rt2:?})");
+        assert!(rt2[1].abs() <= 0.5, "RTL tab 51 hit box must start at y=0: {rt2:?}");
+        let rcx = rt2[0] + rt2[2] * 0.5;
+        rtl_rt.pointer_move(rcx, 0.5);
+        rtl_rt.pointer_down(rcx, 0.5);
+        rtl_rt.pointer_up(rcx, 0.5);
+        scale_frames(&mut rtl_rt, 2);
+        assert_eq!(rtl_rt.state.active, 1, "RTL: click at y=0.5 must switch to tab 51");
+
+        // Grouped tabs: expanded group paints a single group-accent bar (never duplicated on the
+        // outer full-height slot), and a collapsed group emits no stray separator before the next tab.
+        let mut grp_app = crate::app::init();
+        let mut g1 = crate::tab::Tab::new(60, std::path::PathBuf::from("g1.pdf"));
+        g1.title = "g1.pdf".into();
+        let mut g2 = crate::tab::Tab::new(61, std::path::PathBuf::from("g2.pdf"));
+        g2.title = "g2.pdf".into();
+        g2.group = Some(1);
+        let mut g3 = crate::tab::Tab::new(62, std::path::PathBuf::from("g3.pdf"));
+        g3.title = "g3.pdf".into();
+        let mut g4 = crate::tab::Tab::new(63, std::path::PathBuf::from("g4.pdf"));
+        g4.title = "g4.pdf".into();
+        grp_app.tabs = vec![g1, g2, g3, g4];
+        grp_app.active = 3;
+        grp_app.tab_groups = vec![reader_core::tabs::TabGroup { id: 1, name: "Grp".into(), color: 0, collapsed: false }];
+        let mut grp_rt = rune::Runtime::new(
+            grp_app,
+            |s: &App, _: &mut rune::Cx<App>| {
+                let k = kit(false);
+                col().w_full().h_full().child(tab_bar(s, k, rune::ChromeInsets::default(), Some(800.0)))
+            },
+            (1000.0, 120.0),
+            rune::Env::new(false, 1.0),
+        );
+        grp_rt.frame(SCALE_FRAME);
+        let accent_count = grp_rt.elements().into_iter().filter(|e| !e.exiting && e.key.as_deref() == Some("group-accent")).count();
+        assert_eq!(accent_count, 1, "expanded grouped tab must render exactly one group-accent bar");
+        grp_rt.update(|s, _| s.tab_groups[0].collapsed = true);
+        scale_frames(&mut grp_rt, 2);
+        assert!(grp_rt.presented("t-62/tab-separator").is_none(), "tab immediately after a collapsed group must have no stray separator");
+
+        // Vertical tabs mode keeps working with zero regression.
+        rt.update(|s, _| s.tab_layout.vertical = true);
+        scale_frames(&mut rt, 3);
+        assert!(rt.presented("tab-rail").is_some(), "vertical tab rail must mount cleanly");
     }
 }

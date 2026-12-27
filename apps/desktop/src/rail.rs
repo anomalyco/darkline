@@ -36,6 +36,10 @@ enum Target {
 }
 
 impl State {
+    pub fn over_tab(&self, id: u64) -> bool {
+        self.over == Some(Target::Tab(id))
+    }
+
     pub fn prune(&mut self, tabs: &[crate::tab::Tab], groups: &[TabGroup]) {
         self.rows.retain(|key, _| match key {
             Target::Tab(id) => tabs.iter().any(|t| t.id == *id),
@@ -179,7 +183,8 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
 
 pub fn row_height() -> f32 { 32.0 }
 
-pub fn headers(s: &App, k: &Kit, vertical: bool, compact: bool) -> Vec<shell::TabGroup> {
+pub fn headers(s: &App, k: &Kit, vertical: bool, compact: bool, top_pad: f32) -> (Vec<shell::TabGroup>, f32) {
+    let mut total_w = 0.0;
     let mut headers = Vec::with_capacity(s.tab_groups.len());
     let mut i = 0;
     while i < s.tabs.len() {
@@ -188,13 +193,29 @@ pub fn headers(s: &App, k: &Kit, vertical: bool, compact: bool) -> Vec<shell::Ta
         while i < s.tabs.len() && s.tabs[i].group == Some(id) { i += 1; }
         let Some(g) = s.tab_groups.iter().find(|g| g.id == id) else { continue };
         let active = (start..i).contains(&s.active);
-        let (header, length) = header(s, k, g, i-start, active, vertical, compact);
-        headers.push(shell::TabGroup::new(id.to_string(), start..i, header, length)
-            .collapsed(g.collapsed).color(groups::color(g.color, k.dark))
-            .decorate(move |e| target(e, Target::Group(id)).role("button").focusable(true)
-                .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| groups::menu(s, id, p))));
+        let (mut chip, length) = header(s, k, g, i - start, active, vertical, compact);
+        if !vertical {
+            chip = chip.focus_ring(2.0, -2.0, k.c.border_focus);
+            if s.tab_drag.torn_out_group().and_then(|gid| gid.parse::<u64>().ok()) == Some(id) {
+                chip = k.elevate(chip, &k.elevation.floating);
+            }
+        }
+        let header = if !vertical && top_pad > 0.0 {
+            row().w(length).h_full().pt(top_pad).center_y().child(chip)
+        } else {
+            chip
+        };
+        total_w += length + 6.0;
+        let group = shell::TabGroup::new(id.to_string(), start..i, header, length).collapsed(g.collapsed);
+        // Horizontal tabs paint their own group-accent bar on the 28 pt inset visual pill.
+        let group = if vertical { group.color(groups::color(g.color, k.dark)) } else { group };
+        headers.push(group.decorate(move |e| {
+            let e = target(e, Target::Group(id)).role("button").focusable(true)
+                .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| groups::menu(s, id, p));
+            if vertical { e } else { e.no_focus_ring() }
+        }));
     }
-    headers
+    (headers, total_w)
 }
 
 fn header(s: &App, k: &Kit, g: &TabGroup, count: usize, active: bool, vertical: bool, compact: bool) -> (El, f32) {
@@ -238,7 +259,7 @@ fn target(e: El, key: Target) -> El {
 pub fn decorate(s: &App, e: El, id: u64, vertical: bool, k: &Kit) -> El {
     if s.tab_groups.is_empty() { return e; }
     let mut e = target(e, Target::Tab(id));
-    if s.rail.over == Some(Target::Tab(id)) { e = e.border(1.0, k.c.border_focus).radius(k.radius.md); }
+    if vertical && s.rail.over == Some(Target::Tab(id)) { e = e.border(1.0, k.c.border_focus).radius(k.radius.md); }
     e.claims_drag_axis(!vertical).drag_threshold(5.0).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
         if d.phase == Phase::Down { return; }
         let [x,y] = d.window_point();
