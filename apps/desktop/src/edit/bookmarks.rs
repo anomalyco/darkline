@@ -253,10 +253,23 @@ pub fn target(s: &App) -> Option<usize> {
     {
         return Some(i);
     }
+    if tab.outline.is_empty() {
+        return None;
+    }
+    let (rev, ptr, len) = (tab.ov.rev, tab.outline.as_ptr() as usize, tab.outline.len());
+    if let Some(c) = tab.ov.target_cache.get()
+        && c.rev == rev
+        && c.ptr == ptr
+        && c.len == len
+        && c.page == current
+    {
+        return c.row;
+    }
     // Deepest/latest outline entry whose target page is at or before `current`, preferring the
     // nearest page so an out-of-order entry pointing back to an earlier page doesn't shadow the
     // current section.
-    tab.outline
+    let row = tab
+        .outline
         .iter()
         .enumerate()
         .filter_map(|(i, o)| o.page.filter(|&p| p <= current).map(|p| (i, p)))
@@ -264,7 +277,9 @@ pub fn target(s: &App) -> Option<usize> {
             Some((_, bp)) if p < bp => best,
             _ => Some((i, p)),
         })
-        .map(|(i, _)| i)
+        .map(|(i, _)| i);
+    tab.ov.target_cache.set(Some(crate::outline::TargetCache { rev, ptr, len, page: current, row }));
+    row
 }
 
 pub fn rename(s: &mut App, i: usize) {

@@ -232,6 +232,10 @@ impl Render {
                 sizes.ptcl = vello_encoding::BufferSize::new(b.ptcl);
                 gpu.ptcl_size = b.ptcl;
             }
+            if b.blend > 0 {
+                sizes.blend_spill = vello_encoding::BufferSize::new(b.blend);
+                gpu.blend_size = b.blend;
+            }
         }
         // HACK: The coarse workgroup counts is the number of active bins.
         if (cpu_config.workgroup_counts.coarse.0

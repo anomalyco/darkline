@@ -160,6 +160,9 @@ pub struct HayroBackend {
     page_refs: outline::PageRefs,
     /// The catalog's `/PageLabels` ranges, read on first label lookup.
     page_labels: OnceLock<Vec<outline::PageLabelRange>>,
+    /// Document metadata and catalog flags, read once: every field comes from the immutable `pdf`
+    /// (edits open a new backend via `with_overlay`), and `has_encrypt_key` scans up to 64 KB.
+    info: OnceLock<DocInfo>,
     /// What the catalog says about scripts, read when it opens: the fast path that keeps a
     /// scriptless document from ever reaching a script engine (`Backend::js_probe`).
     js_probe: JsProbe,
@@ -243,7 +246,7 @@ impl HayroBackend {
         }
         let layers = catalog.map(|catalog| Arc::new(crate::layers::LayerRuntime::new(catalog)));
         LIVE.fetch_add(1, Ordering::Relaxed);
-        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: Default::default(), page_labels: OnceLock::new(), js_probe, posterless: Default::default(), layers })
+        Ok(Self { id: NEXT.fetch_add(1, Ordering::Relaxed), pdf, settings, count, sizes: OnceLock::new(), alive: Arc::new(()), edited, page_refs: Default::default(), page_labels: OnceLock::new(), info: OnceLock::new(), js_probe, posterless: Default::default(), layers })
     }
 
     fn check(&self, page: usize) -> Result<()> {
@@ -441,26 +444,30 @@ impl Backend for HayroBackend {
     }
 
     fn info(&self) -> DocInfo {
-        let m = self.pdf.metadata();
-        let s = |v: &Option<Box<[u8]>>| v.as_deref().map(strings::decode_text_string).filter(|s| !s.is_empty());
-        let date = |d: &Option<hayro_interpret::hayro_syntax::object::DateTime>| d.as_ref().map(strings::format_date);
-        DocInfo {
-            title: s(&m.title),
-            author: s(&m.author),
-            subject: s(&m.subject),
-            keywords: s(&m.keywords),
-            creator: s(&m.creator),
-            producer: s(&m.producer),
-            creation_date: date(&m.creation_date),
-            modification_date: date(&m.modification_date),
-            pdf_version: strings::version(self.pdf.version()),
-            encrypted: has_encrypt_key(self.pdf.data().as_ref()),
-            page_layout: catalog_name(&self.pdf, &[b"PageLayout"]),
-            direction: catalog_name(&self.pdf, &[b"ViewerPreferences", b"Direction"]),
-            page_mode: catalog_name(&self.pdf, &[b"PageMode"]).map(|s| crate::transition::PageMode::from_pdf_name(&s)),
-            non_full_screen_page_mode: catalog_name(&self.pdf, &[b"ViewerPreferences", b"NonFullScreenPageMode"]).map(|s| crate::transition::NonFullScreenPageMode::from_pdf_name(&s)),
-            has_form: has_form(&self.pdf),
-        }
+        self.info
+            .get_or_init(|| {
+                let m = self.pdf.metadata();
+                let s = |v: &Option<Box<[u8]>>| v.as_deref().map(strings::decode_text_string).filter(|s| !s.is_empty());
+                let date = |d: &Option<hayro_interpret::hayro_syntax::object::DateTime>| d.as_ref().map(strings::format_date);
+                DocInfo {
+                    title: s(&m.title),
+                    author: s(&m.author),
+                    subject: s(&m.subject),
+                    keywords: s(&m.keywords),
+                    creator: s(&m.creator),
+                    producer: s(&m.producer),
+                    creation_date: date(&m.creation_date),
+                    modification_date: date(&m.modification_date),
+                    pdf_version: strings::version(self.pdf.version()),
+                    encrypted: has_encrypt_key(self.pdf.data().as_ref()),
+                    page_layout: catalog_name(&self.pdf, &[b"PageLayout"]),
+                    direction: catalog_name(&self.pdf, &[b"ViewerPreferences", b"Direction"]),
+                    page_mode: catalog_name(&self.pdf, &[b"PageMode"]).map(|s| crate::transition::PageMode::from_pdf_name(&s)),
+                    non_full_screen_page_mode: catalog_name(&self.pdf, &[b"ViewerPreferences", b"NonFullScreenPageMode"]).map(|s| crate::transition::NonFullScreenPageMode::from_pdf_name(&s)),
+                    has_form: has_form(&self.pdf),
+                }
+            })
+            .clone()
     }
 
     fn js_probe(&self) -> JsProbe {

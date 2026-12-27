@@ -7,8 +7,7 @@ license.workspace = true
 description = "Optional GPU page renderer: replays reader-core's display lists with vello on wgpu."
 
 [lib]
-# No unit tests or doctests (rustdoc costs a second a crate in cargo test).
-test = false
+# No doctests (rustdoc costs a second a crate in cargo test).
 doctest = false
 
 [dependencies]

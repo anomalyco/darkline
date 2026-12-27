@@ -1545,9 +1545,12 @@ pub fn flatten(d: &mut EditDoc, pages: Option<&[usize]>) -> Result<usize> {
 
 /// Whether annotation dictionary `a` has a subtype that `flatten_annotations` bakes: not a
 /// widget, link or popup.
+fn is_flattenable_subtype_name(st: Option<&[u8]>) -> bool {
+    !matches!(st, Some(b"Widget" | b"Link" | b"Popup"))
+}
+
 fn is_flattenable_subtype(a: &Dict) -> bool {
-    let st = a.name(b"Subtype");
-    st != Some(b"Widget") && st != Some(b"Link") && st != Some(b"Popup")
+    is_flattenable_subtype_name(a.name(b"Subtype"))
 }
 
 /// Bake every non-widget, non-link, non-popup annotation on `pages` (all pages when `None`) into
@@ -1661,6 +1664,39 @@ pub fn flatten_doc(d: &mut EditDoc, forms: bool, annotations: bool, pages: Optio
         0
     };
     Ok((f_count, a_count))
+}
+
+/// Whether any page has an indirect annotation whose `/Subtype` matches `check`. Reads only the
+/// page's `/Annots` key and each annotation's `/Subtype` key, stopping at the first match.
+fn has_annot_subtype(d: &EditDoc, check: fn(Option<&[u8]>) -> bool) -> bool {
+    for p in 0..d.page_count() {
+        let Ok(pr) = d.page(p) else { continue };
+        let Some(annots) = d.key(pr, b"Annots").map(|v| d.resolve(&v)) else { continue };
+        let Some(list) = annots.as_array() else { continue };
+        for r in list.iter().filter_map(|o| o.as_ref()) {
+            let matched = match d.key(r, b"Subtype") {
+                Some(st) => check(st.as_name()),
+                // Missing `/Subtype`, non-dict ref, or a stream object (whose dict `Source::get_key`
+                // skips): fall back to `get_dict` so parity with `count_*` holds.
+                None => d.get_dict(r).is_some_and(|a| check(a.name(b"Subtype"))),
+            };
+            if matched {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether any page has a `/Widget` annotation (short-circuiting `count_form_widgets(d) > 0`).
+pub fn has_form_widgets(d: &EditDoc) -> bool {
+    has_annot_subtype(d, |st| st == Some(b"Widget"))
+}
+
+/// Whether any page has a non-widget, non-link, non-popup annotation (short-circuiting
+/// `count_flattenable_annotations(d) > 0`).
+pub fn has_flattenable_annotations(d: &EditDoc) -> bool {
+    has_annot_subtype(d, is_flattenable_subtype_name)
 }
 
 /// Total number of `/Widget` annotations across all pages.

@@ -27,12 +27,28 @@ pub struct View {
     stack: Vec<u32>,
     /// Some entry has children (rows leave room for a disclosure arrow).
     pub nested: bool,
+    /// Incremented on every `rebuild` so cached lookups against `tab.outline` invalidate.
+    pub(crate) rev: u64,
+    /// Cached `bookmarks::target` page lookup.
+    pub(crate) target_cache: std::cell::Cell<Option<TargetCache>>,
+}
+
+/// Cached `bookmarks::target` result for one outline revision and current page.
+#[derive(Clone, Copy)]
+pub(crate) struct TargetCache {
+    pub(crate) rev: u64,
+    pub(crate) ptr: usize,
+    pub(crate) len: usize,
+    pub(crate) page: usize,
+    pub(crate) row: Option<usize>,
 }
 
 impl View {
     /// New rows: open as the file has them, unless `keep` (the same rows as before, a page edit's
     /// rebuild) keeps the reader's folding.
     pub fn rebuild(&mut self, rows: &[OutlineRow], keep: bool) {
+        self.rev = self.rev.wrapping_add(1);
+        self.target_cache.set(None);
         let n = rows.len();
         if !keep || self.open.len() != n {
             self.open.clear();

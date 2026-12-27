@@ -1039,3 +1039,88 @@ fn plugin_page_text_does_not_republish_private_widget_values() {
     assert!(snapshot["query"]["fields"][1]["value"].is_null());
     assert!(!snapshot.to_string().contains("private-value"));
 }
+
+#[test]
+fn has_form_widgets_and_flattenable_annotations_match_counts() {
+    use reader_ops::edit::form_author::{count_flattenable_annotations, count_form_widgets, has_flattenable_annotations, has_form_widgets};
+
+    let cases: [(&str, Vec<u8>, bool, bool); 6] = [
+        (
+            "empty",
+            pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ]),
+            false,
+            false,
+        ),
+        (
+            "link and popup only",
+            pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+                "<< /Type /Annot /Subtype /Link /Rect [10 10 50 30] /A << /S /URI /URI (https://example.com) >> >>",
+                "<< /Type /Annot /Subtype /Popup /Rect [10 40 80 80] >>",
+            ]),
+            false,
+            false,
+        ),
+        (
+            "widget only via indirect annots array",
+            pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots 4 0 R >>",
+                "[5 0 R]",
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /Rect [10 10 90 30] >>",
+            ]),
+            true,
+            false,
+        ),
+        (
+            "markup only on second page",
+            pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+                "<< /Type /Annot /Subtype /Link /Rect [10 10 50 30] >>",
+                "<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] >>",
+            ]),
+            false,
+            true,
+        ),
+        (
+            "both widget and markup",
+            pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [10 10 30 30] >>",
+                "<< /Type /Annot /Subtype /Text /Rect [40 40 60 60] /Contents (hi) >>",
+            ]),
+            true,
+            true,
+        ),
+        (
+            "annot dict missing Subtype and dangling ref",
+            pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [99 0 R 4 0 R] >>",
+                "<< /Type /Annot /Rect [10 10 30 30] >>",
+            ]),
+            false,
+            true,
+        ),
+    ];
+    for (name, bytes, want_w, want_a) in cases {
+        let d = open(&bytes);
+        assert_eq!(has_form_widgets(&d), count_form_widgets(&d) > 0, "{name}: widget parity");
+        assert_eq!(has_flattenable_annotations(&d), count_flattenable_annotations(&d) > 0, "{name}: annot parity");
+        assert_eq!(has_form_widgets(&d), want_w, "{name}: widget");
+        assert_eq!(has_flattenable_annotations(&d), want_a, "{name}: annot");
+    }
+}
