@@ -51,21 +51,41 @@ try {
     $expectedIcon = "`"$app`",-2"
     $actualIcon = (Get-ItemProperty $defaultIconKey).'(default)'
     if ($actualIcon -ne $expectedIcon) { throw "DefaultIcon is '$actualIcon', not '$expectedIcon'." }
-    # Load and instantiate both COM classes in a short-lived child process so the DLL is
-    # verified to export DllGetClassObject and is cleanly unloaded before uninstall runs.
+    # Load and instantiate both COM classes in a short-lived child process matching the DLL's
+    # architecture so the DLL is verified to export DllGetClassObject and is cleanly unloaded
+    # before uninstall runs. On Windows ARM64, Windows PowerShell 5.1 (powershell.exe) runs
+    # under x64 emulation and cannot load an ARM64 InprocServer32 DLL, whereas pwsh.exe is
+    # native ARM64.
+    $comHost = $null
+    $pwsh = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+    if ($pwsh) { $comHost = $pwsh.Source } else { $comHost = 'powershell.exe' }
     $comScript = @'
 $ErrorActionPreference = 'Stop'
-foreach ($g in @('__THUMB__', '__PREV__')) {
-    $t = [Type]::GetTypeFromCLSID([Guid]$g, $true)
-    $o = [Activator]::CreateInstance($t)
-    if ($null -eq $o) { throw "CoCreateInstance returned null for $g" }
-    [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o)
+$arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+try {
+    foreach ($g in @('__THUMB__', '__PREV__')) {
+        $t = [Type]::GetTypeFromCLSID([Guid]$g, $true)
+        $o = [Activator]::CreateInstance($t)
+        if ($null -eq $o) { throw "CoCreateInstance returned null for $g" }
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o)
+    }
+} catch {
+    [Console]::Error.WriteLine("COM check failed (host=$arch): $($_.Exception)")
+    exit 1
 }
 '@
     $comScript = $comScript.Replace('__THUMB__', $thumbClsid).Replace('__PREV__', $prevClsid)
     $comEncoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($comScript))
-    $cp = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile', '-STA', '-EncodedCommand', $comEncoded -Wait -PassThru -WindowStyle Hidden
-    if ($cp.ExitCode -ne 0) { throw "COM instantiation check failed with exit code $($cp.ExitCode)." }
+    $comErr = Join-Path ([IO.Path]::GetTempPath()) ("$CliName-com-err-" + [Guid]::NewGuid().ToString('N') + '.txt')
+    try {
+        $cp = Start-Process -FilePath $comHost -ArgumentList '-NoProfile', '-STA', '-EncodedCommand', $comEncoded -Wait -PassThru -NoNewWindow -RedirectStandardError $comErr
+        if ($cp.ExitCode -ne 0) {
+            $detail = if (Test-Path $comErr) { (Get-Content -Raw $comErr).Trim() } else { '' }
+            throw "COM instantiation check failed via $comHost with exit code $($cp.ExitCode). $detail"
+        }
+    } finally {
+        Remove-Item -Force -ErrorAction SilentlyContinue $comErr
+    }
     # The app carries DXC and unpacks it on first launch (apps/desktop/src/portable.rs).
     if (Test-Path (Join-Path $dir 'dxcompiler.dll')) { throw 'The setup put a dxcompiler.dll beside the app, which carries its own.' }
     $v = (& (Join-Path $dir "bin\$CliName.exe") --version | Out-String).Trim()
