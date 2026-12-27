@@ -29,6 +29,8 @@ pub struct PageLink {
     pub target: LinkTarget,
     /// The targets its action's `/Next` chains to, in order (16 deep, each action once).
     pub next: Vec<LinkTarget>,
+    /// Where on its page a `Page` target points, beside its top.
+    pub place: crate::DestPlace,
 }
 
 /// An annotation a click could pick (not a link, form field or popup, nor a hidden one), or a

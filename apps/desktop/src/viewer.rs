@@ -1151,7 +1151,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| {
-                let dismissed = !inside && crate::link_preview::on_pane_leave(s, side);
+                let dismissed = !inside && crate::link_preview::on_pane_leave(s, side, tx);
                 bar_region(s, 1, inside, tx);
                 if dismissed {
                     tx.live_only = false;
@@ -2285,15 +2285,17 @@ mod tests {
         let (footer, _) = rt.presented("link-preview-footer").expect("preview footer mounted");
         assert_eq!((img[0] - card[0], img[1] - card[1]), (1.0, 1.0), "image inset inside 1 pt border: card={card:?} img={img:?}");
         assert_eq!((card[2], card[3]), (img[2] + 2.0, img[3] + footer[3] + 2.0), "card wraps 1 pt border on all sides: card={card:?} img={img:?} footer={footer:?}");
-        assert_eq!(rt.state.link_preview.caption(), Some(t::page_n("Ch-1")));
+        assert_eq!(rt.state.link_preview.caption(), Some(t::mobile_go_to_page_number("Ch-1")));
         assert!(card[0] >= 0.0 && card[1] >= 0.0 && card[0] + card[2] <= 800.0 && card[1] + card[3] <= 600.0, "clamped in pane: {card:?}");
         let overlaps_link = card[0] < lrect[2] && card[0] + card[2] > lrect[0] && card[1] < lrect[3] && card[1] + card[3] > lrect[1];
         assert!(!overlaps_link, "card {card:?} must not cover hovered link {lrect:?}");
-        assert_eq!(rt.state.link_preview.cached_len(), 1);
+        assert_eq!(rt.state.link_preview.cached().0, 1);
 
-        // Leaving the link dismisses immediately.
+        // Leaving the link lets the card go once the pointer had time to reach it.
         rt.pointer_move(10.0, 10.0);
         rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_some());
+        dwell_link_preview(&mut rt);
         assert!(rt.presented("link-preview").is_none());
 
         // Re-hovering hits the LRU cache right after the dwell delay with no async render.
@@ -2411,11 +2413,236 @@ mod tests {
 
         let (card, _) = rt.presented("link-preview").expect("preview card in unfocused split pane");
         assert!(card[0] >= pane_rect[0] && card[0] + card[2] <= pane_rect[0] + pane_rect[2] + 1.0, "card {card:?} stays within right pane {pane_rect:?}");
-        assert_eq!(rt.state.link_preview.caption(), Some(t::page_n("Ch-1")));
+        assert_eq!(rt.state.link_preview.caption(), Some(t::mobile_go_to_page_number("Ch-1")));
 
-        // Leaving into the left pane dismisses the right pane's preview cleanly.
+        // Leaving into the left pane lets the right pane's preview go.
         rt.pointer_move(10.0, 40.0);
+        dwell_link_preview(&mut rt);
+        assert!(rt.presented("link-preview").is_none());
+    }
+
+    /// A page of 10 pt text inside its margins, and links to it on another: by corner (`/XYZ`), by
+    /// top (`/FitH`), by rectangle (`/FitR`), and to a figure's caption.
+    fn readable_preview_app() -> App {
+        let line = "The results of estimating equation one with and without controls are displayed here";
+        let mut content = String::from("BT /F 10 Tf 14 TL 108 700 Td\n");
+        for i in 0..40 {
+            match i {
+                // A figure's room, then its caption, 210 pt down the text.
+                4..15 => content.push_str("T*\n"),
+                15 => content.push_str("(Figure 1: What is drawn over this line) Tj T*\nT*\n"),
+                _ => content.push_str(&format!("({line}) Tj T*\n")),
+            }
+        }
+        content.push_str("ET");
+        let link = |i: usize, dest: &str| format!("<< /Type /Annot /Subtype /Link /Rect [80 {} 280 {}] /Dest [4 0 R {dest}] >>", 700 - 40 * i, 715 - 40 * i);
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F 6 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            link(0, "/XYZ 108 400 0"),
+            link(1, "/FitH 400"),
+            link(2, "/FitR 100 300 300 420"),
+            link(3, "/XYZ 108 501 0"),
+        ];
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj {object} endobj\n", i + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        let doc = reader_core::Document::from_bytes(bytes, None).expect("open the pdf");
+        let mut app = link_preview_app();
+        let tab = &mut app.tabs[0];
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, [800.0, 600.0], 1.0);
+        tab.view.apply_scroll([800.0, 600.0], 1.0);
+        app
+    }
+
+    /// The middle of link `i` of `readable_preview_app`, in the pane.
+    fn readable_link(rt: &rune::Runtime<App>, i: usize) -> [f32; 2] {
+        let v = view(&rt.state);
+        let r = v.layout.page_rect(0);
+        let z = v.layout.zoom;
+        [r.x0 + 180.0 * z - v.scroll[0], r.y0 + (792.0 - 707.0 + 40.0 * i as f32) * z - v.scroll[1]]
+    }
+
+    fn open_preview(rt: &mut rune::Runtime<App>, i: usize) -> [f32; 4] {
+        let [x, y] = readable_link(rt, i);
+        rt.pointer_move(x, y);
+        dwell_link_preview(rt);
+        wait_link_preview(rt);
+        rt.presented("link-preview").expect("the card").0
+    }
+
+    /// Frames and polls until what the card shows is rendered.
+    fn settle_preview(rt: &mut rune::Runtime<App>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        dwell_link_preview(rt);
+        while rt.state.link_preview.unsettled() {
+            assert!(std::time::Instant::now() < deadline, "link preview worker timed out");
+            poll_link_preview(rt);
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+    }
+
+    /// #910: a preview shows the text's column at a size it can be read at, not the whole page's
+    /// width, from just above the place the link goes to.
+    #[test]
+    fn issue_910_a_link_preview_opens_readable_at_its_destination() {
+        let mut rt = pane_rt(readable_preview_app());
+        for (i, name) in ["XYZ", "FitH"].into_iter().enumerate() {
+            let card = open_preview(&mut rt, i);
+            let (zoom, at, _) = rt.state.link_preview.seen().unwrap();
+            assert!(zoom >= 1.0, "{name}: {zoom}");
+            assert!((80.0..=108.0).contains(&at[0]), "{name}: starts at its column, not {at:?}");
+            assert!((340.0..392.0).contains(&at[1]), "{name}: starts just over its top, not {at:?}");
+            assert!(card[2] >= 400.0 && card[0] >= 0.0 && card[0] + card[2] <= 800.0 && card[1] + card[3] <= 600.0, "{name}: {card:?}");
+            rt.pointer_move(10.0, 10.0);
+            dwell_link_preview(&mut rt);
+        }
+        // A rectangle is seen whole.
+        let card = open_preview(&mut rt, 2);
+        let (zoom, at, _) = rt.state.link_preview.seen().unwrap();
+        assert!(zoom >= 1.0 && at[0] <= 100.0 && (at[1] - 372.0).abs() < 1.0, "FitR: {zoom} {at:?}");
+        assert!(card[2] / zoom >= 200.0 && (card[3] - 34.0) / zoom >= 119.0, "FitR: {card:?}");
+        rt.pointer_move(10.0, 10.0);
+        dwell_link_preview(&mut rt);
+        // A link to a figure's caption shows the figure over it.
+        open_preview(&mut rt, 3);
+        let (_, at, _) = rt.state.link_preview.seen().unwrap();
+        assert!((130.0..180.0).contains(&at[1]), "the figure over its caption: {at:?}");
+    }
+
+    /// #910: the pointer can go into the card, which stays; the wheel there moves and zooms the
+    /// page in it and never the pages behind; it goes on Esc, on a click (to the destination) and
+    /// once the pointer has left.
+    #[test]
+    fn issue_910_a_link_preview_is_entered_moved_zoomed_and_left() {
+        let mut rt = pane_rt(readable_preview_app());
+        let card = open_preview(&mut rt, 0);
+        let mid = [card[0] + card[2] * 0.5, card[1] + card[3] * 0.4];
+        let behind = |rt: &rune::Runtime<App>| (view(&rt.state).scroll, view(&rt.state).layout.zoom);
+        let pages = behind(&rt);
+
+        // Across the gap, over nothing, then onto the card.
+        rt.pointer_move(mid[0], card[1] - 3.0);
+        rt.frame(0.1);
+        poll_link_preview(&mut rt);
+        rt.pointer_move(mid[0], mid[1]);
+        for _ in 0..3 {
+            dwell_link_preview(&mut rt);
+        }
+        assert!(rt.presented("link-preview").is_some(), "the card stays under the pointer");
+
+        let (zoom, at, _) = rt.state.link_preview.seen().unwrap();
+        rt.wheel_event(WheelEvent::new(0.0, -40.0).precise(true).at(mid[0], mid[1]));
+        settle_preview(&mut rt);
+        let (_, moved, _) = rt.state.link_preview.seen().unwrap();
+        assert!((moved[1] - at[1] - 40.0 / zoom).abs() < 0.01, "{at:?} became {moved:?}");
+        rt.wheel_event(WheelEvent::new(0.0, -40.0).notch(true).at(mid[0], mid[1]));
+        let mut last = moved[1];
+        for _ in 0..4 {
+            let (_, now, _) = rt.state.link_preview.seen().unwrap();
+            assert!(now[1] >= last, "a notch never steps back: {last} to {}", now[1]);
+            last = now[1];
+            rt.frame(1.0 / 60.0);
+            poll_link_preview(&mut rt);
+        }
+        settle_preview(&mut rt);
+        let (_, notched, _) = rt.state.link_preview.seen().unwrap();
+        assert!((notched[1] - moved[1] - 40.0 / zoom).abs() < 0.01, "a notch lands: {moved:?} became {notched:?}");
+
+        // Zoomed all the way in and out, its bitmap and what's kept stay bounded.
+        for (dy, limit) in [(-100.0, 8.0), (100.0, 1.0)] {
+            for _ in 0..12 {
+                let mut e = WheelEvent::new(0.0, dy).precise(true).at(mid[0], mid[1]);
+                e.mods.cmd = true;
+                rt.wheel_event(e);
+            }
+            settle_preview(&mut rt);
+            let (zoom, _, [w, h]) = rt.state.link_preview.seen().unwrap();
+            assert!(if dy < 0.0 { zoom == limit } else { zoom < limit }, "{zoom}");
+            assert!(w * h <= 3_010_000, "{w} x {h}");
+            assert!(rt.state.link_preview.cached().1 <= 24 << 20);
+        }
+        assert_eq!(behind(&rt), pages, "the pages behind stay as they were");
+
+        // The footer's buttons zoom too.
+        let before = rt.state.link_preview.seen().unwrap().0;
+        let (b, _) = rt.presented("link-preview-zoom-in").expect("zoom in");
+        rt.pointer_move(b[0] + b[2] * 0.5, b[1] + b[3] * 0.5);
+        rt.pointer_down(b[0] + b[2] * 0.5, b[1] + b[3] * 0.5);
+        rt.pointer_up(b[0] + b[2] * 0.5, b[1] + b[3] * 0.5);
+        settle_preview(&mut rt);
+        assert!(rt.state.link_preview.seen().unwrap().0 > before);
+
+        // A drag moves the page and isn't a click.
+        rt.pointer_move(mid[0], mid[1]);
+        rt.pointer_down(mid[0], mid[1]);
+        rt.pointer_move(mid[0], mid[1] - 30.0);
+        rt.pointer_up(mid[0], mid[1] - 30.0);
+        settle_preview(&mut rt);
+        assert!(rt.presented("link-preview").is_some());
+        assert_eq!(behind(&rt), pages);
+
+        // Straight back onto its link, it stays.
+        let [x, y] = readable_link(&rt, 0);
+        rt.pointer_move(x, y);
+        for _ in 0..2 {
+            dwell_link_preview(&mut rt);
+        }
+        assert!(rt.presented("link-preview").is_some(), "from the card back to its link");
+        // On to another link and out of the pane, neither's card is left behind.
+        let [x, y] = readable_link(&rt, 1);
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.pointer_leave();
+        for _ in 0..3 {
+            dwell_link_preview(&mut rt);
+        }
+        assert!(rt.presented("link-preview").is_none(), "no card once the pointer is gone");
+        open_preview(&mut rt, 0);
+
+        // Out of the card, it goes.
+        rt.pointer_move(10.0, 10.0);
+        dwell_link_preview(&mut rt);
+        assert!(rt.presented("link-preview").is_none());
+
+        // Esc closes it, and it doesn't come back until the pointer has left the link.
+        open_preview(&mut rt, 0);
+        rt.update(|s, _| assert!(crate::link_preview::escape(s)));
         rt.frame(0.0);
         assert!(rt.presented("link-preview").is_none());
+        let [x, y] = readable_link(&rt, 0);
+        rt.pointer_move(x + 5.0, y);
+        dwell_link_preview(&mut rt);
+        assert!(rt.presented("link-preview").is_none());
+        rt.pointer_move(10.0, 10.0);
+        rt.frame(0.0);
+
+        // A click goes there.
+        let card = open_preview(&mut rt, 0);
+        let mid = [card[0] + card[2] * 0.5, card[1] + card[3] * 0.4];
+        rt.pointer_move(mid[0], mid[1]);
+        rt.frame(0.0);
+        rt.pointer_down(mid[0], mid[1]);
+        rt.pointer_up(mid[0], mid[1]);
+        rt.frame(0.0);
+        assert!(rt.presented("link-preview").is_none());
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 1);
+        assert!(crate::nav::can_back(&rt.state));
     }
 }

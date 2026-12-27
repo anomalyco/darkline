@@ -890,6 +890,7 @@ mod tests {
             rect: [20.0, 200.0, 120.0, 220.0],
             target: LinkTarget::JavaScript(r#"this.getField("out").value = "ran";"#.into()),
             next: Vec::new(),
+            place: Default::default(),
         };
         let mut tx = Tx::default();
         assert!(crate::nav::follow_link(&mut app, &mut tx, 0, &link));

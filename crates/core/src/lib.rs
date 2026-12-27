@@ -12,6 +12,7 @@
 pub mod action;
 pub mod backend;
 pub mod compare;
+pub mod dest_frame;
 pub mod display;
 pub mod document;
 pub mod error;
@@ -80,6 +81,7 @@ pub use gotor::{FileSpec, Outside, Refusal, RemoteDest, RemotePath, Resolution, 
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrCache, OcrEngine};
 pub use ocr::{OcrLine, OcrPage, OcrRegion, OcrWord, Recognizer};
+pub use dest_frame::{DestFrame, DestPlace};
 pub use outline::{LinkTarget, OutlineItem, PageLink};
 pub use pages::parse_page_range;
 pub use presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};

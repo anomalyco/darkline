@@ -1413,7 +1413,7 @@ pub unsafe extern "C" fn reader_widget_actions_open(document: *const ReaderDocum
         let found: Vec<reader_core::PageLink> = d
             .widget_actions(page_of(d, page)?, widget)
             .into_iter()
-            .map(|target| reader_core::PageLink { rect: [0.0; 4], target, next: Vec::new() })
+            .map(|target| reader_core::PageLink { rect: [0.0; 4], target, next: Vec::new(), place: Default::default() })
             .collect();
         unsafe { out(links, Box::into_raw(Box::new(links_of(found)))) }
     })

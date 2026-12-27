@@ -232,10 +232,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let root = root
         .on_key_up(keymap::key_up)
-        .on_any_press(|s: &mut App, _, _, _| {
+        .on_any_press(|s: &mut App, _, p: rune::PointerEvent, _| {
             s.keyed = false;
             s.alt_tap = None;
-            link_preview::dismiss(s);
+            link_preview::pressed(s, [p.window_x, p.window_y]);
         })
         // Nothing fades, scales or slides in (DESIGN.md); leaving keeps its motion.
         .instant_entrances()
