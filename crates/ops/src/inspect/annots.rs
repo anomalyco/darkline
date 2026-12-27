@@ -3,9 +3,11 @@
 use super::media::{MediaClip, MoviePlay, SoundInfo, command_args, movie_activation, movie_action_target, rendition_clip, sound_action_info};
 use super::{Inspector, ModelMeta, apply, date, dict_json, id_str, name, page_transform, quads_of, rect_of, text, user_rect};
 use crate::util::{r2, rect4};
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, ObjRef};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, ObjRef, String as PdfString};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 /// Where a link or outline entry goes inside the document.
 #[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema)]
@@ -229,6 +231,83 @@ pub struct OutlineEntry {
 
 pub(crate) const FLAGS: [&str; 10] = ["invisible", "hidden", "print", "no_zoom", "no_rotate", "no_view", "read_only", "locked", "toggle_no_view", "locked_contents"];
 
+type Limits = (Vec<u8>, Vec<u8>);
+
+/// An owned object value kept in the named-destination tree cache. Only the fields `dest_of`
+/// reads are decoded; references resolve against the PDF on lookup.
+#[derive(Clone)]
+enum OwnedVal {
+    Ref(ObjRef),
+    Name(Vec<u8>),
+    Str(Vec<u8>),
+    Number(f64),
+    Array(Vec<OwnedElem>),
+    Dict(Option<Box<OwnedVal>>),
+    Other,
+}
+
+#[derive(Clone)]
+enum OwnedElem {
+    Ref(ObjRef),
+    Val(OwnedVal),
+}
+
+fn owned_elem(m: MaybeRef<Object<'_>>, depth: usize) -> OwnedElem {
+    match m {
+        MaybeRef::Ref(r) => OwnedElem::Ref(r),
+        MaybeRef::NotRef(o) => OwnedElem::Val(owned_val_obj(o, depth)),
+    }
+}
+
+fn owned_val(m: MaybeRef<Object<'_>>, depth: usize) -> OwnedVal {
+    match m {
+        MaybeRef::Ref(r) => OwnedVal::Ref(r),
+        MaybeRef::NotRef(o) => owned_val_obj(o, depth),
+    }
+}
+
+fn owned_val_obj(o: Object<'_>, depth: usize) -> OwnedVal {
+    match o {
+        Object::Number(n) => OwnedVal::Number(n.as_f64()),
+        Object::String(s) => OwnedVal::Str(s.to_vec()),
+        Object::Name(n) => OwnedVal::Name(n.to_vec()),
+        Object::Array(a) if depth < 6 => OwnedVal::Array(a.raw_iter().map(|m| owned_elem(m, depth + 1)).collect()),
+        Object::Dict(d) if depth < 6 => OwnedVal::Dict(d.get_raw::<Object<'_>>(b"D").map(|m| Box::new(owned_val(m, depth + 1)))),
+        _ => OwnedVal::Other,
+    }
+}
+
+struct Leaf {
+    entries: Vec<(Vec<u8>, OwnedVal)>,
+    ordered: bool,
+}
+
+struct KidList {
+    kids: Vec<Kid>,
+    ordered: bool,
+}
+
+struct Kid {
+    id: ObjRef,
+    limits: Option<Limits>,
+}
+
+pub(super) struct CachedNode {
+    names: Option<Leaf>,
+    kids: Option<KidList>,
+}
+
+pub(super) struct DestRoot {
+    node: CachedNode,
+    id: Option<ObjectIdentifier>,
+}
+
+enum TreeLookup {
+    Found(OwnedVal),
+    Miss,
+    Fallback,
+}
+
 impl Inspector {
     pub(crate) fn named_dests(&self) -> &HashMap<Vec<u8>, Dest> {
         self.dests.get_or_init(|| {
@@ -285,15 +364,284 @@ impl Inspector {
 
     /// A destination: an explicit array, a name or string to look up, or a dict with `/D`.
     fn dest_of(&self, o: &Object<'_>, depth: usize) -> Option<Dest> {
+        self.dest_of_at(o, depth, 0)
+    }
+
+    fn dest_of_at(&self, o: &Object<'_>, depth: usize, named_depth: usize) -> Option<Dest> {
         if depth > 4 {
             return None;
         }
         match o {
             Object::Array(a) => Some(self.explicit_dest(a)),
-            Object::Dict(d) => d.get::<Object<'_>>(b"D").and_then(|o| self.dest_of(&o, depth + 1)),
-            Object::Name(n) => self.named_dests().get(&n.to_vec()).cloned().map(|d| Dest { name: Some(String::from_utf8_lossy(n).into_owned()), ..d }),
-            Object::String(s) => self.named_dests().get(&s.to_vec()).cloned().map(|d| Dest { name: Some(crate::util::decode_text(s)), ..d }),
+            Object::Dict(d) => d.get::<Object<'_>>(b"D").and_then(|o| self.dest_of_at(&o, depth + 1, named_depth)),
+            Object::Name(n) => self.named_dest(n, named_depth).map(|d| Dest { name: Some(String::from_utf8_lossy(n).into_owned()), ..d }),
+            Object::String(s) => self.named_dest(s, named_depth).map(|d| Dest { name: Some(crate::util::decode_text(s)), ..d }),
             _ => None,
+        }
+    }
+
+    fn dest_of_owned(&self, v: &OwnedVal, depth: usize, named_depth: usize) -> Option<Dest> {
+        if depth > 4 {
+            return None;
+        }
+        match v {
+            OwnedVal::Ref(r) => self.get(MaybeRef::Ref(*r)).and_then(|o| self.dest_of_at(&o, depth, named_depth)),
+            OwnedVal::Name(n) => self.named_dest(n, named_depth).map(|d| Dest { name: Some(String::from_utf8_lossy(n).into_owned()), ..d }),
+            OwnedVal::Str(s) => self.named_dest(s, named_depth).map(|d| Dest { name: Some(crate::util::decode_text(s)), ..d }),
+            OwnedVal::Array(a) => Some(self.explicit_dest_owned(a)),
+            OwnedVal::Dict(d) => d.as_deref().and_then(|d| self.dest_of_owned(d, depth + 1, named_depth)),
+            OwnedVal::Number(_) | OwnedVal::Other => None,
+        }
+    }
+
+    /// One named destination from `/Dests` and `/Names /Dests` without building the full map.
+    /// The full map is only needed for `destinations`; an outline or a link resolves just its
+    /// own names.
+    fn named_dest(&self, key: &[u8], named_depth: usize) -> Option<Dest> {
+        if named_depth > 16 {
+            return None;
+        }
+        if let Some(hit) = self.dest_memo.lock().unwrap().get(key) {
+            return hit.clone();
+        }
+        let value_depth = named_depth + 1;
+        let mut out = None;
+        if let Some(cat) = self.catalog()
+            && let Some(d) = cat.get::<Dict<'_>>(b"Dests")
+            && let Some(raw) = d.get_raw::<Object<'_>>(key)
+            && let Some(o) = self.get(raw)
+        {
+            out = self.dest_of_at(&o, 0, value_depth);
+        }
+        if let Some(d) = self.named_tree_lookup(key, value_depth) {
+            out = Some(d);
+        }
+        self.dest_memo.lock().unwrap().insert(key.to_vec(), out.clone());
+        out
+    }
+
+    fn named_tree_lookup(&self, key: &[u8], named_depth: usize) -> Option<Dest> {
+        if !self.dest_anomaly.load(Ordering::Relaxed) {
+            let root = self.dest_root();
+            if !self.dest_anomaly.load(Ordering::Relaxed)
+                && let Some(root) = root
+            {
+                let mut seen = HashSet::new();
+                if let TreeLookup::Found(v) = self.lookup_cached(&root.node, root.id, key, 0, &mut seen) {
+                    let dest = self.dest_of_owned(&v, 0, named_depth);
+                    if !self.dest_anomaly.load(Ordering::Relaxed) {
+                        return dest;
+                    }
+                }
+            }
+        }
+        self.scan_tree_key(key, named_depth)
+    }
+
+    fn dest_root(&self) -> Option<&DestRoot> {
+        self.dest_tree
+            .get_or_init(|| {
+                let cat = self.catalog()?;
+                let names = cat.get::<Dict<'_>>(b"Names")?;
+                let (tree, id) = match names.get_raw::<Dict<'_>>(b"Dests")? {
+                    MaybeRef::Ref(r) => (self.pdf.xref().get::<Dict<'_>>(r.into())?, Some(ObjectIdentifier::from(r))),
+                    MaybeRef::NotRef(d) => {
+                        let id = d.obj_id();
+                        (d, id)
+                    }
+                };
+                Some(DestRoot { node: self.parse_node(&tree), id })
+            })
+            .as_ref()
+    }
+
+    fn parse_limits(dict: &Dict<'_>) -> Option<Limits> {
+        let arr = dict.get::<Array<'_>>(b"Limits")?;
+        let mut it = arr.flex_iter();
+        let lo = it.next::<PdfString<'_>>()?.as_bytes().to_vec();
+        let hi = it.next::<PdfString<'_>>()?.as_bytes().to_vec();
+        Some((lo, hi))
+    }
+
+    fn parse_node(&self, dict: &Dict<'_>) -> CachedNode {
+        let names = dict.get::<Array<'_>>(b"Names").map(|arr| self.parse_leaf(&arr, dict));
+        let kids = dict.get::<Array<'_>>(b"Kids").map(|arr| self.parse_kids(&arr, dict.obj_id()));
+        if names.is_some() && kids.is_some() {
+            self.dest_anomaly.store(true, Ordering::Relaxed);
+        }
+        CachedNode { names, kids }
+    }
+
+    fn parse_leaf(&self, arr: &Array<'_>, dict: &Dict<'_>) -> Leaf {
+        let mut entries = Vec::new();
+        let mut it = arr.raw_iter();
+        while let (Some(k), Some(v)) = (it.next(), it.next()) {
+            let key = match self.get(k) {
+                Some(Object::String(s)) => s.to_vec(),
+                Some(Object::Name(n)) => n.to_vec(),
+                _ => continue,
+            };
+            entries.push((key, owned_val(v, 0)));
+        }
+        let mut ordered = entries.windows(2).all(|w| w[0].0 < w[1].0);
+        if ordered
+            && let Some((lo, hi)) = Self::parse_limits(dict)
+            && let (Some(first), Some(last)) = (entries.first(), entries.last())
+            && (first.0 < lo || last.0 > hi)
+        {
+            ordered = false;
+        }
+        if !ordered {
+            self.dest_anomaly.store(true, Ordering::Relaxed);
+        }
+        Leaf { entries, ordered }
+    }
+
+    fn parse_kids(&self, arr: &Array<'_>, node_id: Option<ObjectIdentifier>) -> KidList {
+        let mut kids = Vec::new();
+        let mut ordered = true;
+        for item in arr.raw_iter() {
+            let (dict, id) = match item {
+                MaybeRef::Ref(r) => {
+                    if node_id.is_some_and(|id| id == ObjectIdentifier::from(r)) {
+                        self.dest_anomaly.store(true, Ordering::Relaxed);
+                        return KidList { kids, ordered: false };
+                    }
+                    match self.pdf.xref().get::<Dict<'_>>(r.into()) {
+                        Some(d) => (d, r),
+                        None => break,
+                    }
+                }
+                MaybeRef::NotRef(Object::Dict(_)) => {
+                    self.dest_anomaly.store(true, Ordering::Relaxed);
+                    return KidList { kids, ordered: false };
+                }
+                _ => break,
+            };
+            let limits = Self::parse_limits(&dict);
+            if limits.is_none() {
+                ordered = false;
+            }
+            kids.push(Kid { id, limits });
+        }
+        if ordered {
+            for i in 0..kids.len() {
+                let Some((lo, hi)) = &kids[i].limits else {
+                    ordered = false;
+                    break;
+                };
+                if lo > hi {
+                    ordered = false;
+                    break;
+                }
+                if let Some((_, prev_hi)) = i.checked_sub(1).and_then(|j| kids[j].limits.as_ref())
+                    && prev_hi >= lo
+                {
+                    ordered = false;
+                    break;
+                }
+            }
+        }
+        if !ordered {
+            self.dest_anomaly.store(true, Ordering::Relaxed);
+        }
+        KidList { kids, ordered }
+    }
+
+    fn cached_node(&self, id: ObjRef) -> Option<Arc<CachedNode>> {
+        if let Some(node) = self.dest_nodes.lock().unwrap().get(&id) {
+            return Some(node.clone());
+        }
+        let dict = self.pdf.xref().get::<Dict<'_>>(id.into())?;
+        let node = Arc::new(self.parse_node(&dict));
+        let mut nodes = self.dest_nodes.lock().unwrap();
+        Some(nodes.entry(id).or_insert(node).clone())
+    }
+
+    fn lookup_cached(&self, node: &CachedNode, id: Option<ObjectIdentifier>, key: &[u8], depth: usize, seen: &mut HashSet<ObjectIdentifier>) -> TreeLookup {
+        if depth > 32 {
+            return TreeLookup::Miss;
+        }
+        if let Some(id) = id
+            && !seen.insert(id)
+        {
+            return TreeLookup::Miss;
+        }
+        match (&node.names, &node.kids) {
+            (Some(names), None) => {
+                if !names.ordered {
+                    return TreeLookup::Fallback;
+                }
+                match names.entries.binary_search_by(|(k, _)| k.as_slice().cmp(key)) {
+                    Ok(i) => TreeLookup::Found(names.entries[i].1.clone()),
+                    Err(_) => TreeLookup::Miss,
+                }
+            }
+            (None, Some(kids)) => {
+                if !kids.ordered {
+                    return TreeLookup::Fallback;
+                }
+                let i = kids.kids.partition_point(|k| k.limits.as_ref().is_some_and(|l| l.1.as_slice() < key));
+                let Some(kid) = kids.kids.get(i) else {
+                    return TreeLookup::Miss;
+                };
+                let Some((lo, _)) = &kid.limits else {
+                    return TreeLookup::Fallback;
+                };
+                if key < lo.as_slice() {
+                    return TreeLookup::Miss;
+                }
+                let Some(child) = self.cached_node(kid.id) else {
+                    return TreeLookup::Miss;
+                };
+                self.lookup_cached(&child, Some(ObjectIdentifier::from(kid.id)), key, depth + 1, seen)
+            }
+            (None, None) => TreeLookup::Miss,
+            (Some(_), Some(_)) => TreeLookup::Fallback,
+        }
+    }
+
+    /// The original depth-first walk, used when a tree node is malformed or a key is not found
+    /// by the ordered lookup. Values are resolved only when their key matches, so a fallback
+    /// still doesn't convert destinations that nobody asked for.
+    fn scan_tree_key(&self, key: &[u8], named_depth: usize) -> Option<Dest> {
+        let cat = self.catalog()?;
+        let tree = cat.get::<Dict<'_>>(b"Names")?.get::<Dict<'_>>(b"Dests")?;
+        let mut seen = HashSet::new();
+        let mut out = None;
+        self.scan_node_key(&tree, 0, &mut seen, key, &mut out, named_depth);
+        out
+    }
+
+    fn scan_node_key<'a>(&'a self, node: &Dict<'a>, depth: usize, seen: &mut HashSet<ObjectIdentifier>, key: &[u8], out: &mut Option<Dest>, named_depth: usize) {
+        if depth > 32 {
+            return;
+        }
+        if let Some(id) = node.obj_id()
+            && !seen.insert(id)
+        {
+            return;
+        }
+        if let Some(names) = node.get::<Array<'a>>(b"Names") {
+            let mut it = names.raw_iter();
+            while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                let same = match self.get(k) {
+                    Some(Object::String(s)) => s.as_bytes() == key,
+                    Some(Object::Name(n)) => n.as_ref() == key,
+                    _ => false,
+                };
+                if same
+                    && let Some(o) = self.get(v)
+                    && let Some(d) = self.dest_of_at(&o, 0, named_depth)
+                {
+                    *out = Some(d);
+                }
+            }
+        }
+        if let Some(kids) = node.get::<Array<'a>>(b"Kids") {
+            for kid in kids.iter::<Dict<'a>>() {
+                self.scan_node_key(&kid, depth + 1, seen, key, out, named_depth);
+            }
         }
     }
 
@@ -314,6 +662,30 @@ impl Inspector {
                 _ => None,
             })
             .collect();
+        self.build_dest(page, fit, nums)
+    }
+
+    fn explicit_dest_owned(&self, a: &[OwnedElem]) -> Dest {
+        let mut it = a.iter();
+        let page = match it.next() {
+            Some(OwnedElem::Ref(r)) => self.page_index(ObjectIdentifier::from(*r)),
+            Some(OwnedElem::Val(OwnedVal::Number(n))) => Some(n.max(0.0) as usize).filter(|&i| i < self.page_count()),
+            _ => None,
+        };
+        let fit = match it.next() {
+            Some(OwnedElem::Val(OwnedVal::Name(n))) => String::from_utf8_lossy(n).into_owned(),
+            _ => "XYZ".into(),
+        };
+        let nums: Vec<Option<f64>> = it
+            .map(|m| match m {
+                OwnedElem::Val(OwnedVal::Number(n)) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        self.build_dest(page, fit, nums)
+    }
+
+    fn build_dest(&self, page: Option<usize>, fit: String, nums: Vec<Option<f64>>) -> Dest {
         let mut dest = Dest { page: page.map(|p| p + 1), fit: fit.clone(), ..Default::default() };
         if let Some(p) = page.and_then(|p| self.pdf.pages().get(p)) {
             let t = page_transform(p);

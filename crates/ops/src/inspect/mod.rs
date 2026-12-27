@@ -30,7 +30,7 @@ pub use sizes::{SizeBreakdown, SizeCategory};
 pub use standards::{CheckInstance, CheckSection, CheckStatus, FigureMissingAlt, HeadingInfo, StandardCheck, StandardsClaims, StandardsReport};
 
 use crate::util::{Bytes, bad_pdf, decode_text, pdf_date};
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, String as PdfString};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, ObjRef, Object, ObjectIdentifier, String as PdfString};
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use hayro_interpret::util::TransformExt;
@@ -38,7 +38,8 @@ use kurbo::Affine;
 use reader_core::{Error, ErrorKind, Point, Quad, Rect, Result};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// An open document, for structure reports.
 pub struct Inspector {
@@ -46,6 +47,10 @@ pub struct Inspector {
     bytes: Arc<Bytes>,
     page_ids: HashMap<ObjectIdentifier, usize>,
     dests: OnceLock<HashMap<Vec<u8>, Dest>>,
+    dest_tree: OnceLock<Option<annots::DestRoot>>,
+    dest_nodes: Mutex<HashMap<ObjRef, Arc<annots::CachedNode>>>,
+    dest_anomaly: AtomicBool,
+    dest_memo: Mutex<HashMap<Vec<u8>, Option<Dest>>>,
     password: bool,
     ocg_visibility: Option<Arc<hayro_interpret::OcgVisibility>>,
 }
@@ -214,7 +219,7 @@ impl Inspector {
         let _ = pages.get(0);
         pages.settle();
         let page_ids = pdf.pages().iter().enumerate().filter_map(|(i, p)| p.raw().obj_id().map(|id| (id, i))).collect();
-        Ok(Self { pdf: Arc::new(pdf), bytes, page_ids, dests: OnceLock::new(), password: password.is_some_and(|p| !p.is_empty()), ocg_visibility: None })
+        Ok(Self { pdf: Arc::new(pdf), bytes, page_ids, dests: OnceLock::new(), dest_tree: OnceLock::new(), dest_nodes: Mutex::new(HashMap::new()), dest_anomaly: AtomicBool::new(false), dest_memo: Mutex::new(HashMap::new()), password: password.is_some_and(|p| !p.is_empty()), ocg_visibility: None })
     }
 
     /// The parsed PDF shared by this inspector (for opening a `reader_core::Document` without
@@ -229,7 +234,7 @@ impl Inspector {
     pub fn from_engine(pdf: Arc<Pdf>) -> Self {
         let bytes = Arc::new(Bytes::Shared(pdf.data().clone()));
         let page_ids = pdf.pages().iter().enumerate().filter_map(|(i, p)| p.raw().obj_id().map(|id| (id, i))).collect();
-        Self { pdf, bytes, page_ids, dests: OnceLock::new(), password: false, ocg_visibility: None }
+        Self { pdf, bytes, page_ids, dests: OnceLock::new(), dest_tree: OnceLock::new(), dest_nodes: Mutex::new(HashMap::new()), dest_anomaly: AtomicBool::new(false), dest_memo: Mutex::new(HashMap::new()), password: false, ocg_visibility: None }
     }
 
     /// Reading an open `reader_core::Document` with its current layer visibility: edits and
