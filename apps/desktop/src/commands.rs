@@ -658,10 +658,24 @@ fn show_tab(s: &mut App, i: usize) {
 fn screen(s: &mut App, tx: &mut Tx, down: bool) {
     if crate::reading::active(s) {
         tx.scroll_page("reading", if down { 1 } else { -1 });
-    } else {
-        let h = s.viewport[1] - 40.0;
-        s.scroll_by(0.0, if down { h } else { -h });
+        return;
     }
+    let h = s.viewport[1] - 40.0;
+    let dy = fitted_screen(s, down).unwrap_or(if down { h } else { -h });
+    s.scroll_by(0.0, dy);
+}
+
+/// The usual 40-point overlap drifts out of alignment in Fit Page. Use the next
+/// row's actual top, keeping the overlap if a taller page would skip content.
+fn fitted_screen(s: &App, down: bool) -> Option<f32> {
+    let view = &s.tab()?.view;
+    if view.fit != Fit::Page || view.layout.arrange.grid() || s.overlay.active {
+        return None;
+    }
+    let row = view.layout.row_of(view.current_page(s.viewport));
+    let target = if down { row.end } else { row.start.checked_sub(1)? };
+    let dy = view.layout.row_tops.get(target)? - crate::layout::GAP - view.scroll[1];
+    (dy.abs() <= s.viewport[1]).then_some(dy)
 }
 
 /// The document's first or last page, in the pages or reading mode's column.
