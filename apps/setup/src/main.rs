@@ -16,7 +16,7 @@
 //! close, and Windows Defender's check of the new exe runs before the first start.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod archive;
 #[cfg(windows)]
 mod install;

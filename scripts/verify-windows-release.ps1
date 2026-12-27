@@ -11,7 +11,8 @@ param(
     [Parameter(Mandatory)] [string]$Version,
     [Parameter(Mandatory)] [string]$Name,
     [Parameter(Mandatory)] [string]$Id,
-    [Parameter(Mandatory)] [string]$CliName
+    [Parameter(Mandatory)] [string]$CliName,
+    [switch]$RequireSigned
 )
 $ErrorActionPreference = 'Stop'
 # The setup's Apps & features entry (apps/setup/src/register.rs).
@@ -34,6 +35,10 @@ if ($p.ExitCode -ne 0) { throw "The setup exited with $($p.ExitCode)." }
 try {
     foreach ($f in @($app, $shellDll, (Join-Path $dir "bin\$CliName.exe"), (Join-Path $dir 'uninstall.exe'))) {
         if (-not (Test-Path $f)) { throw "The setup put no $f." }
+    }
+    if ($RequireSigned) {
+        $verifyAuth = Join-Path $PSScriptRoot '..\.github\release\verify-authenticode.ps1'
+        & $verifyAuth -Folders $dir -Extensions @('.exe', '.dll') -Recurse -ExpectedCount 4
     }
     $thumbInproc = (Get-ItemProperty "$thumbKey\InprocServer32").'(default)'
     if ($thumbInproc -ne $shellDll) { throw "Thumbnail InprocServer32 is '$thumbInproc', not '$shellDll'." }

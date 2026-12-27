@@ -14,9 +14,6 @@ pub const VERSION: &str = env!("SETUP_VERSION");
 pub const MAKER: &str = env!("SETUP_MAKER");
 pub const WEBSITE: &str = env!("SETUP_WEBSITE");
 
-/// The app (see `build.rs`).
-static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zst"));
-
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -242,9 +239,11 @@ impl Failure {
 
 /// Installs the app at `root` and registers it, telling `step` how far it is.
 pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
-    if PAYLOAD.is_empty() {
+    let exe = std::env::current_exe().map_err(|e| Failure::Install(e.to_string()))?;
+    let mut file = std::fs::File::open(&exe).map_err(|e| Failure::Install(e.to_string()))?;
+    let Some(overlay) = crate::archive::find_overlay(&mut file).map_err(Failure::Install)? else {
         return Err(Failure::Empty);
-    }
+    };
     let started = Instant::now();
     log(&format!("installing {NAME} {VERSION} into {}", root.display()));
     let roots = [root.to_path_buf()];
@@ -261,15 +260,17 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
     std::fs::create_dir_all(parent).map_err(|e| fail(format!("{}: {e}", parent.display())))?;
     let staging = beside(root, &format!("setup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    let total = env!("SETUP_PAYLOAD_BYTES").parse::<u64>().unwrap_or(1).max(1);
+    let total = overlay.uncompressed_len.max(1);
     let mut shown = u32::MAX;
     step(Step::Copying(0.0));
-    let unpacked = crate::archive::unpack(PAYLOAD, &staging, &mut |done| {
-        let percent = (done * 100 / total) as u32;
-        if percent != shown {
-            shown = percent;
-            step(Step::Copying(percent as f32 / 100.0));
-        }
+    let unpacked = std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(overlay.offset)).map_err(|e| e.to_string()).and_then(|_| {
+        crate::archive::unpack(std::io::Read::take(file, overlay.len), &staging, &mut |done| {
+            let percent = (done.saturating_mul(100) / total).min(100) as u32;
+            if percent != shown {
+                shown = percent;
+                step(Step::Copying(percent as f32 / 100.0));
+            }
+        })
     });
     // Said of the install folder, not the hidden one beside it, and without Windows' error number.
     let plain = |e: String| {

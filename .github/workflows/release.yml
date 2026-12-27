@@ -5,7 +5,7 @@ name: Release
 # (role/github/darkline-release, anomalyco/secrets), publishes every channel to Anomaly's
 # release service (https://anoma.ly/release/darkline), and mirrors stable releases to GitHub.
 #
-# - build-* and verify-macos run repository code with read-only contents, no environment, no
+# - build-* and verify-* run repository code with read-only contents, no environment, no
 #   secrets and no id-token.
 # - sign-* and publish run in the release environment (dev only). They check out only
 #   .github/release/ (plus brand/Cargo data files), verify every artifact SHA256SUMS digest,
@@ -263,6 +263,7 @@ jobs:
       contents: read
       id-token: write
     env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.release-version }}
       PLATFORM: windows-x64
       BUILD_DIGEST: ${{ needs.build-windows-x64.outputs.digest }}
     outputs:
@@ -284,6 +285,9 @@ jobs:
         with:
           pattern: build-${{ env.PLATFORM }}
           digests: build-${{ env.PLATFORM }}=${{ env.BUILD_DIGEST }}
+      - name: Unpack unsigned setup payload
+        if: steps.mode.outputs.enabled == 'true'
+        run: bash .github/release/windows-setup.sh unpack "$RUNNER_TEMP/in/build-$PLATFORM" "$RUNNER_TEMP/work"
       - name: Azure login
         if: steps.mode.outputs.enabled == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
@@ -291,14 +295,37 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Sign Windows executables
+      - name: Sign inner Windows binaries
         if: steps.mode.outputs.enabled == 'true'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
         with:
           endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
           certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
-          files-folder: ${{ runner.temp }}\in\build-${{ env.PLATFORM }}
+          files-folder: ${{ runner.temp }}\work\payload
+          files-folder-filter: exe,dll
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          description: Darkline
+          description-url: https://anoma.ly/darkline
+      - name: Verify inner Authenticode signatures
+        if: steps.mode.outputs.enabled == 'true'
+        shell: pwsh
+        run: .github/release/verify-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work/payload" -Extensions @('.exe', '.dll') -Recurse -ExpectedCount 4
+      - name: Pack signed payload into setup
+        if: steps.mode.outputs.enabled == 'true'
+        run: bash .github/release/windows-setup.sh pack "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
+      - name: Sign Windows setup
+        if: steps.mode.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          files-folder: ${{ runner.temp }}\work\setup
           files-folder-filter: exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
@@ -306,13 +333,15 @@ jobs:
           cache-dependencies: false
           description: Darkline
           description-url: https://anoma.ly/darkline
+      - name: Extract and check signed setup payload
+        if: steps.mode.outputs.enabled == 'true'
+        run: bash .github/release/windows-setup.sh verify "$RUNNER_TEMP/work" "$RUNNER_TEMP/out"
       - name: Verify Authenticode signatures
         if: steps.mode.outputs.enabled == 'true'
         shell: pwsh
         run: |
-          .github/release/verify-authenticode.ps1 -Folders "$env:RUNNER_TEMP/in/build-$env:PLATFORM"
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/out" | Out-Null
-          Copy-Item "$env:RUNNER_TEMP/in/build-$env:PLATFORM/*.exe" "$env:RUNNER_TEMP/out/"
+          .github/release/verify-authenticode.ps1 -Folders "$env:RUNNER_TEMP/out" -Extensions @('.exe') -ExpectedCount 3
+          .github/release/verify-authenticode.ps1 -Folders "$env:RUNNER_TEMP/work/verified-payload" -Extensions @('.exe', '.dll') -Recurse -ExpectedCount 4
       - id: upload
         if: steps.mode.outputs.enabled == 'true'
         uses: ./.github/release/upload
@@ -331,6 +360,7 @@ jobs:
       contents: read
       id-token: write
     env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.release-version }}
       PLATFORM: windows-arm64
       BUILD_DIGEST: ${{ needs.build-windows-arm64.outputs.digest }}
     outputs:
@@ -359,6 +389,44 @@ jobs:
           digests: sign-macos=${{ needs.sign-macos.outputs.digest }}
       - run: scripts/verify-macos-release.sh "$RUNNER_TEMP/in/sign-macos" "$READER_VERSION"
 
+  verify-windows-x64:
+    name: Verify Windows x64
+    needs: [plan, sign-windows-x64]
+    if: ${{ !cancelled() && needs.sign-windows-x64.result == 'success' && needs.sign-windows-x64.outputs.signed == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      READER_VERSION: ${{ needs.plan.outputs.release-version }}
+      PLATFORM: windows-x64
+      SIGN_DIGEST: ${{ needs.sign-windows-x64.outputs.digest }}
+    steps: &verify-windows-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/release/download
+        with:
+          pattern: sign-${{ env.PLATFORM }}
+          digests: sign-${{ env.PLATFORM }}=${{ env.SIGN_DIGEST }}
+      - name: Install, verify signed files and uninstall
+        run: |
+          . .github/release/lib.sh
+          setup="$(posix "$RUNNER_TEMP")/in/sign-$PLATFORM/$CLI-setup-$READER_VERSION-$PLATFORM.exe"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$PWD/scripts/verify-windows-release.ps1")" \
+            -Setup "$(cygpath -w "$setup")" -Version "$READER_VERSION" -Name "$NAME" -Id "$ID" -CliName "$CLI" -RequireSigned
+
+  verify-windows-arm64:
+    name: Verify Windows arm64
+    needs: [plan, sign-windows-arm64]
+    if: ${{ !cancelled() && needs.sign-windows-arm64.result == 'success' && needs.sign-windows-arm64.outputs.signed == 'true' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    env:
+      READER_VERSION: ${{ needs.plan.outputs.release-version }}
+      PLATFORM: windows-arm64
+      SIGN_DIGEST: ${{ needs.sign-windows-arm64.outputs.digest }}
+    steps: *verify-windows-steps
+
   # ---- Audit & Publish --------------------------------------------------------
 
   audit:
@@ -380,12 +448,14 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [plan, audit, build-linux-x64, build-linux-arm64, build-macos, sign-macos, verify-macos, build-windows-x64, build-windows-arm64, sign-windows-x64, sign-windows-arm64]
+    needs: [plan, audit, build-linux-x64, build-linux-arm64, build-macos, sign-macos, verify-macos, build-windows-x64, build-windows-arm64, sign-windows-x64, sign-windows-arm64, verify-windows-x64, verify-windows-arm64]
     if: >-
       ${{ !cancelled() && needs.audit.result == 'success'
       && needs.build-linux-x64.result == 'success' && needs.build-linux-arm64.result == 'success'
       && needs.build-windows-x64.result == 'success' && needs.build-windows-arm64.result == 'success'
       && needs.sign-windows-x64.result == 'success' && needs.sign-windows-arm64.result == 'success'
+      && (needs.verify-windows-x64.result == 'success' || (needs.sign-windows-x64.outputs.signed != 'true' && needs.verify-windows-x64.result == 'skipped'))
+      && (needs.verify-windows-arm64.result == 'success' || (needs.sign-windows-arm64.outputs.signed != 'true' && needs.verify-windows-arm64.result == 'skipped'))
       && needs.build-macos.result == 'success' && needs.sign-macos.result == 'success'
       && needs.verify-macos.result == 'success' }}
     runs-on: ubuntu-24.04
