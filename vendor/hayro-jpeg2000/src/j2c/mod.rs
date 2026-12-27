@@ -21,7 +21,8 @@ use crate::{DecodeSettings, Image, resolve_alpha_and_color_space};
 use crate::math::{SIMD_WIDTH, SimdBuffer};
 pub(crate) use codestream::Header;
 pub use decode::DecoderContext;
-pub(crate) use decode::decode;
+pub(crate) use decode::{decode, decode_region, decode_region_tiles};
+pub(crate) use rect::IntRect;
 
 pub(crate) struct ParsedCodestream<'a> {
     pub(crate) header: Header,

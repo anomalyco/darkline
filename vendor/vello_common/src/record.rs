@@ -259,6 +259,19 @@ impl<D> CommandRecorder<D> {
         self.has_non_default_blend = false;
         self.active_layer = None;
         self.layer_stack.clear();
+        // Patched: bound retained command-recorder capacities across pooled frames.
+        if self.nodes.capacity() > 16_384 {
+            self.nodes.shrink_to(16_384);
+        }
+        if self.draws.capacity() > 16_384 {
+            self.draws.shrink_to(16_384);
+        }
+        if self.layers.capacity() > 1024 {
+            self.layers.shrink_to(1024);
+        }
+        if self.filter_layers.capacity() > 256 {
+            self.filter_layers.shrink_to(256);
+        }
     }
 
     /// Push a new layer.

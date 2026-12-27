@@ -92,7 +92,21 @@ pub(super) fn gridfit(transform: Affine, width: u32, height: u32) -> Affine {
 /// in place, and only once the image is known to go on the grid. Hermite's weights are never
 /// negative and sum to 256, and colour and alpha round the same way, so the reduced colour
 /// never exceeds its alpha.
-pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform: Affine, night: bool, level: Level, workers: usize) -> Option<(Pixmap, Affine, Rect)> {
+/// When `target` is `Some((tw, th))`, only destination device pixels inside `[0, tw) x [0, th)`
+/// are computed while keeping the full image's exact Hermite kernel phase (bit-identical to
+/// reducing the whole image). When `sub` is `Some((origin, full_size))`, `image` holds only the
+/// decoded sub-rectangle starting at `origin` in `full_size` and `transform` maps `full_size`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn on_grid(
+    image: &mut ImageData,
+    alpha: Option<&LumaData>,
+    transform: Affine,
+    night: bool,
+    level: Level,
+    workers: usize,
+    target: Option<(u16, u16)>,
+    sub: Option<((u32, u32), (u32, u32))>,
+) -> Option<(Pixmap, Affine, Rect)> {
     let (w, h, pixels) = match image {
         ImageData::Rgb(i) => (i.width, i.height, i.data.len() / 3),
         ImageData::Luma(i) => (i.width, i.height, i.data.len()),
@@ -103,8 +117,9 @@ pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform
     if let Some(a) = alpha && (a.width != w || a.height != h || a.data.len() != pixels) {
         return None;
     }
+    let (origin, (fw, fh)) = sub.unwrap_or(((0, 0), (w, h)));
     let alpha = alpha.map(|a| &a.data[..]);
-    grid(w, h, transform, alpha.is_some(), |horizontal, vertical| {
+    grid(fw, fh, origin, (w, h), transform, target, alpha.is_some(), |horizontal, vertical| {
         if let Some(alpha) = alpha {
             match image {
                 ImageData::Rgb(i) => super::image::premultiply_with_alpha::<3>(level, &mut i.data, alpha),
@@ -120,12 +135,18 @@ pub(super) fn on_grid(image: &mut ImageData, alpha: Option<&LumaData>, transform
 
 /// A soft mask of another size than its image, as the image's coverage: black premultiplied by
 /// the mask, for a `DestIn` layer.
-pub(super) fn mask_on_grid(mask: &LumaData, transform: Affine, level: Level, workers: usize) -> Option<(Pixmap, Affine, Rect)> {
+pub(super) fn mask_on_grid(
+    mask: &LumaData,
+    transform: Affine,
+    level: Level,
+    workers: usize,
+    target: Option<(u16, u16)>,
+) -> Option<(Pixmap, Affine, Rect)> {
     let (w, h) = (mask.width, mask.height);
     if u64::from(w) * u64::from(h) != mask.data.len() as u64 {
         return None;
     }
-    grid(w, h, transform, true, |horizontal, vertical| {
+    grid(w, h, (0, 0), (w, h), transform, target, true, |horizontal, vertical| {
         let mut out = reduce_par::<1>(&mask.data, None, w as usize, horizontal, vertical, false, level, workers);
         for p in out.as_chunks_mut::<4>().0 {
             *p = [0, 0, 0, p[0]];
@@ -134,10 +155,48 @@ pub(super) fn mask_on_grid(mask: &LumaData, transform: Affine, level: Level, wor
     })
 }
 
+/// Whether `on_grid` can reduce a `w x h` image under `transform` while preserving the full
+/// image's sampling phase (axis-aligned without 90-degree rotation, reduced in both axes within
+/// `1/256..1.0`, and fitting `u16::MAX / 2`).
+pub(super) fn can_grid(w: u32, h: u32, transform: Affine) -> bool {
+    let [a, b, c, d, x, y] = transform.as_coeffs();
+    if ![a, b, c, d, x, y].iter().all(|v| v.is_finite()) || b != 0.0 || c != 0.0 {
+        return false;
+    }
+    let reduction = 1.0 / 256.0..1.0;
+    let (span_x, span_y) = (a.abs(), d.abs());
+    if !reduction.contains(&span_x) || !reduction.contains(&span_y) {
+        return false;
+    }
+    let (width, height) = (extent(w, span_x), extent(h, span_y));
+    let fits = 1.0..=f64::from(u16::MAX / 2);
+    if !fits.contains(&width) || !fits.contains(&height)
+        || width >= f64::from(w) || height >= f64::from(h)
+    {
+        return false;
+    }
+    let origin_x = if a > 0.0 { x } else { x - width };
+    let origin_y = if d > 0.0 { y } else { y - height };
+    let left = (origin_x + LEAST).floor();
+    let top = (origin_y + LEAST).floor();
+    let cols_f = (origin_x + width - LEAST).ceil() - left;
+    let rows_f = (origin_y + height - LEAST).ceil() - top;
+    if !fits.contains(&cols_f) || !fits.contains(&rows_f) {
+        return false;
+    }
+    let scale_x = cols_f / f64::from(w);
+    let scale_y = rows_f / f64::from(h);
+    reduction.contains(&scale_x) && reduction.contains(&scale_y)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn grid(
     w: u32,
     h: u32,
+    src_origin: (u32, u32),
+    src_avail: (u32, u32),
     transform: Affine,
+    target: Option<(u16, u16)>,
     transparent: bool,
     render: impl FnOnce(&Axis, &Axis) -> Option<Vec<u8>>,
 ) -> Option<(Pixmap, Affine, Rect)> {
@@ -176,18 +235,32 @@ fn grid(
     let rows = rows_f as u16;
     let scale_x = f64::from(cols) / f64::from(w);
     let scale_y = f64::from(rows) / f64::from(h);
-    if !reduction.contains(&scale_x)
-        || !reduction.contains(&scale_y)
-        || cols as usize * rows as usize * 4 > hayro_interpret::hayro_syntax::max_decoded_len()
+    if !reduction.contains(&scale_x) || !reduction.contains(&scale_y) {
+        return None;
+    }
+    let (dx0, out_cols, dy0, out_rows) = if let Some((tw, th)) = target {
+        let x0 = (0.0 - left).max(0.0).min(cols_f) as usize;
+        let x1 = (f64::from(tw) - left).max(0.0).min(cols_f) as usize;
+        let y0 = (0.0 - top).max(0.0).min(rows_f) as usize;
+        let y1 = (f64::from(th) - top).max(0.0).min(rows_f) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        (x0, (x1 - x0) as u16, y0, (y1 - y0) as u16)
+    } else {
+        (0, cols, 0, rows)
+    };
+    if (out_cols as usize).checked_mul(out_rows as usize)?.checked_mul(4)?
+        > hayro_interpret::hayro_syntax::max_decoded_len()
     {
         return None;
     }
-    let bounds = Rect::new(0.0, 0.0, f64::from(cols), f64::from(rows));
-    let horizontal = Axis::new(w, cols, scale_x, a < 0.0);
-    let vertical = Axis::new(h, rows, scale_y, d < 0.0);
+    let bounds = Rect::new(0.0, 0.0, f64::from(out_cols), f64::from(out_rows));
+    let horizontal = Axis::new_range(w, cols, dx0, out_cols as usize, scale_x, a < 0.0, src_origin.0 as usize, src_avail.0 as usize)?;
+    let vertical = Axis::new_range(h, rows, dy0, out_rows as usize, scale_y, d < 0.0, src_origin.1 as usize, src_avail.1 as usize)?;
     let pixels = render(&horizontal, &vertical)?;
     let metadata = PixelMetadata { may_have_transparency: transparent, ..Default::default() };
-    Some((Pixmap::from_parts(pixels, cols, rows, metadata), Affine::translate((left, top)), bounds))
+    Some((Pixmap::from_parts(pixels, out_cols, out_rows, metadata), Affine::translate((left + dx0 as f64, top + dy0 as f64)), bounds))
 }
 
 /// Snap a coordinate that is an exact integer up to floating-point roundoff.
@@ -848,6 +921,7 @@ fn streamed_hermite(
         }
         line += 1;
         while first < order.len()
+            && !sums.is_empty()
             && (line == h as usize || line >= y.starts[order[first]] + y.taps)
         {
             let dest = order[first];
@@ -896,9 +970,11 @@ pub(super) fn streamed(
     transform: Affine,
     target_width: u16,
     target_height: u16,
+    force_interpolate: bool,
     level: Level,
     guard: &super::Guard,
-) -> Option<(Pixmap, Affine, Rect)> {
+) -> Option<(Pixmap, Affine, Rect, vello_cpu::peniko::ImageQuality)> {
+    use vello_cpu::peniko::ImageQuality;
     let (w, h) = (image.width(), image.height());
     if w == 0 || h == 0 {
         return None;
@@ -918,7 +994,7 @@ pub(super) fn streamed(
         // the exact area filter, whose footprint spans many source pixels.
         let fitted = gridfit(transform, w, h);
         let [fa, _, _, fd, _, _] = fitted.as_coeffs();
-        if fa.abs() < AREA_SCALE && fd.abs() < AREA_SCALE {
+        let res = if fa.abs() < AREA_SCALE && fd.abs() < AREA_SCALE {
             streamed_axis_aligned(
                 rows,
                 w,
@@ -930,17 +1006,18 @@ pub(super) fn streamed(
                 target_width,
                 target_height,
                 guard,
-            )
+            )?
         } else {
-            grid(w, h, fitted, false, |x_axis, y_axis| {
+            grid(w, h, (0, 0), (w, h), fitted, Some((target_width, target_height)), false, |x_axis, y_axis| {
                 streamed_hermite(rows, h, x_axis, y_axis, level, guard)
-            })
-        }
+            })?
+        };
+        Some((res.0, res.1, res.2, ImageQuality::Low))
     } else if a == 0.0 && d == 0.0 && b != 0.0 && c != 0.0 {
         if !reduction.contains(&b.abs()) || !reduction.contains(&c.abs()) {
             return None;
         }
-        streamed_rotated(
+        let res = streamed_rotated(
             rows,
             w,
             h,
@@ -951,9 +1028,41 @@ pub(super) fn streamed(
             target_width,
             target_height,
             guard,
-        )
+        )?;
+        Some((res.0, res.1, res.2, ImageQuality::Low))
     } else {
-        None
+        // Non-axis-aligned (rotated or skewed) reduction: stream-reduce in source space to the
+        // drawn extent with the same Hermite kernel instead of inflating the whole image into
+        // memory before resampling.
+        let (x_adv, y_adv) = hayro_interpret::util::x_y_advances(&transform);
+        let (sx, sy) = (x_adv.length(), y_adv.length());
+        if !reduction.contains(&sx) || !reduction.contains(&sy) {
+            return None;
+        }
+        let fits = 1.0..=f64::from(u16::MAX / 2);
+        let (nw_f, nh_f) = (extent(w, sx).ceil(), extent(h, sy).ceil());
+        if !fits.contains(&nw_f) || !fits.contains(&nh_f) || nw_f >= f64::from(w) || nh_f >= f64::from(h) {
+            return None;
+        }
+        let (nw, nh) = (nw_f as u16, nh_f as u16);
+        let (scale_x, scale_y) = (f64::from(nw) / f64::from(w), f64::from(nh) / f64::from(h));
+        if !reduction.contains(&scale_x) || !reduction.contains(&scale_y) {
+            return None;
+        }
+        let limit = hayro_interpret::hayro_syntax::max_decoded_len();
+        let out_bytes = (nw as usize).checked_mul(nh as usize)?.checked_mul(4)?;
+        let row_work = (w as usize).checked_mul(3)?.checked_mul(2)?.checked_mul(4)?;
+        if out_bytes.checked_add(row_work)? > limit {
+            return None;
+        }
+        let x_axis = Axis::new_range(w, nw, 0, nw as usize, scale_x, false, 0, w as usize)?;
+        let y_axis = Axis::new_range(h, nh, 0, nh as usize, scale_y, false, 0, h as usize)?;
+        let pixels = streamed_hermite(rows, h, &x_axis, &y_axis, level, guard)?;
+        let pixmap = Pixmap::from_parts(pixels, nw, nh, PixelMetadata { may_have_transparency: false, ..Default::default() });
+        let at = transform * Affine::scale_non_uniform(f64::from(w) / f64::from(nw), f64::from(h) / f64::from(nh));
+        let bounds = Rect::new(0.0, 0.0, f64::from(nw), f64::from(nh));
+        let quality = if image.interpolate() || force_interpolate { ImageQuality::Medium } else { ImageQuality::Low };
+        Some((pixmap, at, bounds, quality))
     }
 }
 
@@ -964,22 +1073,37 @@ struct Axis {
 }
 
 impl Axis {
-    fn new(src: u32, dst: u16, scale: f64, flip: bool) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn new_range(
+        src: u32,
+        full_dst: u16,
+        dst_start: usize,
+        dst_len: usize,
+        scale: f64,
+        flip: bool,
+        src_offset: usize,
+        src_avail: usize,
+    ) -> Option<Self> {
         // Radius one in device space. Pad the kernels with zeros to a
         // common even stride to unroll the inner loop once per scanline.
         let taps = ((2.0 / scale).ceil() as usize).next_multiple_of(2);
         let src_len = src as usize;
-        let dst_len = dst as usize;
+        let full_len = full_dst as usize;
+        let src_end = src_offset.checked_add(src_avail)?;
         let mut starts = Vec::with_capacity(dst_len);
-        let mut weights = vec![0; taps * dst_len];
+        let mut weights = vec![0; taps.checked_mul(dst_len)?];
         let mut cumulative = vec![0.0; taps];
-        for (i, kernel) in weights.chunks_exact_mut(taps).enumerate() {
+        for (k, kernel) in weights.chunks_exact_mut(taps).enumerate() {
+            let i = dst_start + k;
             // A negative scale mirrors the destination order; the source
             // indices still increase with the source coordinate.
-            let pos = if flip { dst_len - 1 - i } else { i };
+            let pos = if flip { full_len - 1 - i } else { i };
             let centre = pos as f64 + 0.5;
             let start = (((centre - 1.0) / scale + 0.5).floor().max(0.0) as usize).min(src_len);
             let count = taps.min(src_len - start);
+            if count > 0 && (start < src_offset || start + count > src_end) {
+                return None;
+            }
             let mut sum = 0.0;
             for (j, v) in cumulative[..count].iter_mut().enumerate() {
                 let t = (((start + j) as f64 + 0.5) * scale - centre).abs().min(1.0);
@@ -996,9 +1120,9 @@ impl Axis {
                     prev = next;
                 }
             }
-            starts.push(start);
+            starts.push(if count > 0 { start - src_offset } else { 0 });
         }
-        Self { starts, weights, taps }
+        Some(Self { starts, weights, taps })
     }
 }
 

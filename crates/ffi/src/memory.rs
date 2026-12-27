@@ -43,6 +43,7 @@ pub(crate) fn closed(d: &Document) {
 pub(crate) fn set_budget(bytes: usize) {
     BUDGET.store(bytes, Ordering::Relaxed);
     reader_core::set_display_list_budget(bytes / 2);
+    reader_core::set_decoded_image_budget(bytes / 8);
     reader_core::set_glyph_budget(bytes / 16);
     reader_core::set_default_text_index_budget(bytes / 4);
     for d in open().iter() {

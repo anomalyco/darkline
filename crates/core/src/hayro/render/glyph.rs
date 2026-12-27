@@ -113,15 +113,21 @@ impl Renderer<'_> {
     ) -> Option<Arc<BezPath>> {
         let key = (id, ppem.to_bits());
 
-        if let Some(path) = self.global.outline_cache.borrow().get(&key) {
+        if let Some(path) = self.global.outline_cache.borrow().map.get(&key) {
             return path.clone();
         }
 
         let path = path().map(Arc::new);
-        self.global
-            .outline_cache
-            .borrow_mut()
-            .insert(key, path.clone());
+        let cost = path.as_ref().map_or(0, |p| p.elements().len() * size_of::<kurbo::PathEl>() + 32) + 48;
+        let limit = super::glyph_cache::glyph_budget().min(16 << 20);
+        let mut cache = self.global.outline_cache.borrow_mut();
+        if cache.bytes.saturating_add(cost) > limit {
+            *cache = super::OutlineCache::default();
+        }
+        if cost <= limit {
+            cache.bytes += cost;
+            cache.map.insert(key, path.clone());
+        }
         path
     }
 
@@ -224,13 +230,20 @@ impl Renderer<'_> {
                         let probe_tf = if try_hint { Affine::new([a, b, c, d, e, f.round()]) } else { full };
                         let hit = super::glyph_cache::lookup(&self.global.glyph_cache.borrow(), id, try_hint, probe_tf);
                         if let Some(placed) = hit {
-                            if let Some((cached, x, y)) = placed {
+                            if let Some((cached, x, y)) = placed
+                                && !self.misses_target(cached.rect(x, y))
+                            {
                                 super::glyph_cache::draw_placed_identity_paint(self.ctx, &cached, x, y, color);
                             }
                             continue;
                         }
                     }
                     let (path, transform, hinted) = self.fill_outline(outline, id, full, hint);
+                    if !self.ctx.recording()
+                        && self.misses_target(transform.transform_rect_bbox(path.control_box()).inflate(1.0, 1.0))
+                    {
+                        continue;
+                    }
 
                     if use_cache && self.ctx.recording() {
                         // Kept with its unhinted outline too, to be drawn at larger scales
@@ -291,6 +304,14 @@ impl Renderer<'_> {
                     };
 
                     let outline = self.cached_outline(outline, outline.identifier().cache_key());
+                    if !self.ctx.recording() {
+                        let stroke = self.ctx.stroke();
+                        let extent = stroke.width * 0.5 * stroke.miter_limit.max(std::f64::consts::SQRT_2);
+                        let local = glyph.transform().transform_rect_bbox(outline.control_box()).inflate(extent, extent);
+                        if self.misses_target(props.transform.transform_rect_bbox(local)) {
+                            continue;
+                        }
+                    }
                     let outline = glyph.transform() * outline.as_ref().clone();
                     self.ctx.stroke_path(&outline);
                 }

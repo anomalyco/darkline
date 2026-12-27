@@ -158,7 +158,11 @@ thread_local! {
 pub fn trim_thread_caches() {
     super::render::trim_replayed_glyphs();
     #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
-    let _ = SPARE_CTX.try_with(|c| drop(c.take()));
+    let _ = SPARE_CTX.try_with(|c| {
+        if let Ok(mut slot) = c.try_lock() {
+            drop(slot.take());
+        }
+    });
     let _ = CACHES.try_with(|c| {
         if let Some(mut slots) = c.try_slots() {
             slots.retain(|s| s.alive.strong_count() > 0);
@@ -167,11 +171,17 @@ pub fn trim_thread_caches() {
                     cache.pages.borrow_mut().clear();
                     cache.interpreter_cache.clear_fonts();
                     *cache.decoded_images.borrow_mut() = Default::default();
+                    *cache.outline_cache.borrow_mut() = Default::default();
                 });
             }
         }
     });
 }
+
+/// Threshold of freed cache/list bytes on document close that triggers returning allocator
+/// pages to the OS, avoiding per-close overhead on small documents while keeping long-lived
+/// multi-document workers from retaining tens of megabytes of freed arena memory.
+const RELEASE_ON_CLOSE_BYTES: usize = 16 << 20;
 
 /// Drop every thread's render cache of document `id`, whose backend is going: each holds the whole
 /// parsed document (and its file's mapping) and what its pages decoded. A thread rendering now
@@ -180,20 +190,35 @@ pub fn trim_thread_caches() {
 /// with it until the next render, and the recent files' thumbnailer never let go: 1.2 GB of a
 /// closed tab's caches stayed.
 pub(super) fn forget_caches(id: u64) {
+    let mut freed = 0usize;
     let threads: Vec<Arc<ThreadCaches>> = threads().lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
     for t in threads {
         if let Some(mut slots) = t.try_slots() {
-            slots.retain(|s| s.id != id);
+            slots.retain(|s| {
+                if s.id == id {
+                    s.cached.with_dependent(|_, cache| {
+                        freed = freed.saturating_add(cache.decoded_images.borrow().bytes());
+                        freed = freed.saturating_add(cache.outline_cache.borrow().bytes);
+                    });
+                    false
+                } else {
+                    true
+                }
+            });
         }
+    }
+    if freed >= RELEASE_ON_CLOSE_BYTES {
+        crate::text_index::release_memory();
     }
 }
 
 /// Let go of what rendering keeps between renders, for memory pressure (the mobile apps' trim),
 /// on every thread, not only this one: glyphs drawn for lists replayed at other scales, closed
-/// documents' caches, and display lists past the quarter of their budget used last. With `all`,
-/// every display list and every thread's render caches too (parsed fonts, glyph and image caches,
-/// the pages each drew last): an idle thread's go now, a busy one's as its next render starts.
-/// All are made again as pages are drawn. Then the freed memory goes back to the system.
+/// documents' caches, pooled multi-threaded render contexts, and display lists past the quarter
+/// of their budget used last. With `all`, every display list and every thread's render caches
+/// too (parsed fonts, glyph and image caches, the pages each drew last): an idle thread's go
+/// now, a busy one's as its next render starts. All are made again as pages are drawn. Then the
+/// freed memory goes back to the system.
 pub fn trim_caches(all: bool) {
     if all {
         TRIMS.fetch_add(1, Ordering::Relaxed);
@@ -210,6 +235,10 @@ pub fn trim_caches(all: bool) {
                 slots.retain(|s| s.alive.strong_count() > 0);
             }
         }
+    }
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+    if all {
+        trim_all_spare_contexts();
     }
     super::render::trim_all_replayed_glyphs();
     if all {
@@ -302,8 +331,13 @@ fn lists() -> &'static Mutex<Lists> {
 
 /// Bytes of display lists kept across all documents (default 320 MB).
 pub fn set_display_list_budget(bytes: usize) {
-    LIST_BUDGET.store(bytes, Ordering::Relaxed);
-    evict(None, bytes);
+    let prev = LIST_BUDGET.swap(bytes, Ordering::Relaxed);
+    let mut l = lists().lock().unwrap();
+    if bytes > prev {
+        // Drop entries refused for size under the smaller budget so they can be retried.
+        l.map.retain(|_, e| !(e.heavy && e.cell.get().is_some_and(Option::is_none)));
+    }
+    evict_locked(&mut l, None, bytes);
 }
 
 /// Bytes of display lists held now, and how many.
@@ -315,6 +349,10 @@ pub fn display_list_usage() -> (usize, usize) {
 /// Drop the least recently used lists (not `keep`) until they hold `budget` bytes or fewer.
 fn evict(keep: Option<ListKey>, budget: usize) {
     let mut l = lists().lock().unwrap();
+    evict_locked(&mut l, keep, budget);
+}
+
+fn evict_locked(l: &mut Lists, keep: Option<ListKey>, budget: usize) {
     while l.bytes > budget {
         let Some(k) = l.map.iter().filter(|(k, _)| Some(**k) != keep).min_by_key(|(_, e)| e.tick).map(|(k, _)| *k) else { break };
         if let Some(e) = l.map.remove(&k) {
@@ -325,12 +363,19 @@ fn evict(keep: Option<ListKey>, budget: usize) {
 
 /// Forget a document's lists (it was closed).
 pub(crate) fn forget_lists(doc: u64) {
-    let mut l = lists().lock().unwrap();
-    let keys: Vec<ListKey> = l.map.keys().filter(|k| k.doc == doc).copied().collect();
-    for k in keys {
-        if let Some(e) = l.map.remove(&k) {
-            l.bytes -= e.bytes;
+    let mut freed = 0usize;
+    {
+        let mut l = lists().lock().unwrap();
+        let keys: Vec<ListKey> = l.map.keys().filter(|k| k.doc == doc).copied().collect();
+        for k in keys {
+            if let Some(e) = l.map.remove(&k) {
+                l.bytes -= e.bytes;
+                freed = freed.saturating_add(e.bytes);
+            }
         }
+    }
+    if freed >= RELEASE_ON_CLOSE_BYTES {
+        crate::text_index::release_memory();
     }
 }
 
@@ -391,6 +436,9 @@ fn serving(l: &mut Lists, key: ListKey, scale: f64) -> Option<(f64, Arc<DisplayL
 }
 
 fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::InterpreterSettings, vector: bool) -> Source {
+    if LIST_BUDGET.load(Ordering::Relaxed) == 0 {
+        return Source::None { heavy: false };
+    }
     let _tag = crate::memtag::scope(crate::memtag::Tag::Record);
     let layers = settings.ocg_visibility.as_ref().map_or(0, |v| v.fingerprint());
     let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale_f64().to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector, layers };
@@ -444,14 +492,17 @@ fn list_source(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret
         .clone();
     if built {
         let bytes = list.as_ref().map_or(0, |l| l.bytes);
-        {
-            let mut l = lists().lock().unwrap();
-            if let Some(e) = l.map.get_mut(&key) {
+        let mut l = lists().lock().unwrap();
+        let budget = LIST_BUDGET.load(Ordering::Relaxed);
+        if l.map.get(&key).is_some_and(|e| Arc::ptr_eq(&e.cell, &cell)) {
+            if bytes > budget {
+                l.map.remove(&key);
+            } else if let Some(e) = l.map.get_mut(&key) {
                 e.bytes = bytes;
                 l.bytes += bytes;
             }
         }
-        evict(Some(key), LIST_BUDGET.load(Ordering::Relaxed));
+        evict_locked(&mut l, (bytes <= budget).then_some(key), budget);
     } else if list.is_none() {
         heavy = lists().lock().unwrap().map.get(&key).is_some_and(|e| e.heavy);
     }
@@ -476,13 +527,26 @@ fn record(b: &HayroBackend, req: &RenderRequest, settings: &hayro_interpret::Int
     if b.pdf.pages().get(req.page).is_none() {
         return (None, false);
     }
-    let mut rec = Recorder::new(w as u16, h as u16, LIST_MAX_BYTES);
+    let max_bytes = LIST_MAX_BYTES.min(LIST_BUDGET.load(Ordering::Relaxed));
+    if max_bytes == 0 {
+        return (None, false);
+    }
+    let mut rec = Recorder::new(w as u16, h as u16, max_bytes);
     let guard = Guard::new(None, DRAW_BUDGET, MAX_CALLS);
     let done = guarded(b, || {
         with_cache(b, |pdf, cache| {
             let Some(page) = page(pdf, cache, req.page) else { return };
             let render_settings = RenderSettings { theme: req.theme, glyph_caching: !vector, ..RenderSettings::default() };
-            render_into(&page, cache, settings, &render_settings, &mut rec, page_transform(&page, req.scale_f64()), guard.clone(), SequentialMode::Auto);
+            // Catch `AbortRecord` inside `with_cache` so giving up a recording keeps the
+            // thread's already-decoded page stream warm for the immediate direct render.
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render_into(&page, cache, settings, &render_settings, &mut rec, page_transform(&page, req.scale_f64()), guard.clone(), SequentialMode::Auto);
+            }));
+            if let Err(payload) = res
+                && !payload.is::<super::render::record::AbortRecord>()
+            {
+                std::panic::resume_unwind(payload);
+            }
         })
     });
     let too_big = !done || rec.truncated;
@@ -582,20 +646,52 @@ pub(crate) fn recycle(data: Vec<u8>) {
 // spawning and tearing down OS threads on every page. Always reset (dropping
 // `encoded_paints`, bucketed `Arc` masks, and any `Arc<Pixmap>`s) before
 // returning to the slot. Dropped immediately by `trim_thread_caches()`, and
-// after `trim_caches(true)` on the thread's next eligible render (or exit).
+// for every idle thread by `trim_caches(true)` (a thread busy inside a render
+// drops its own on its next eligible render or exit).
 #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
 const SPARE_CTX_MAX_PIXELS: usize = 4096 * 4096;
 
 #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+type SpareSlot = Mutex<Option<(u16, u64, RenderContext)>>;
+
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+fn spare_contexts() -> &'static Mutex<Vec<Weak<SpareSlot>>> {
+    static ALL: Mutex<Vec<Weak<SpareSlot>>> = Mutex::new(Vec::new());
+    &ALL
+}
+
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
 thread_local! {
-    static SPARE_CTX: std::cell::Cell<Option<(u16, u64, RenderContext)>> = const { std::cell::Cell::new(None) };
+    static SPARE_CTX: Arc<SpareSlot> = {
+        let slot = Arc::new(Mutex::new(None));
+        let mut all = spare_contexts().lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|s| s.strong_count() > 0);
+        all.push(Arc::downgrade(&slot));
+        slot
+    };
+}
+
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+fn trim_all_spare_contexts() {
+    let slots: Vec<Arc<SpareSlot>> = spare_contexts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    for slot in slots {
+        if let Ok(mut guard) = slot.try_lock() {
+            drop(guard.take());
+        }
+    }
 }
 
 fn take_render_context(w: u16, h: u16, threads: u16) -> RenderContext {
     #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
     if threads > 0 && usize::from(w) * usize::from(h) <= SPARE_CTX_MAX_PIXELS {
         let trims = TRIMS.load(Ordering::Relaxed);
-        if let Some((t, seen_trims, mut ctx)) = SPARE_CTX.take()
+        let taken = SPARE_CTX.with(|c| c.lock().unwrap_or_else(|e| e.into_inner()).take());
+        if let Some((t, seen_trims, mut ctx)) = taken
             && t == threads
             && seen_trims == trims
         {
@@ -610,7 +706,8 @@ fn put_render_context(mut ctx: RenderContext, w: u16, h: u16, threads: u16) {
     #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
     if threads > 0 && usize::from(w) * usize::from(h) <= SPARE_CTX_MAX_PIXELS {
         ctx.reset();
-        SPARE_CTX.set(Some((threads, TRIMS.load(Ordering::Relaxed), ctx)));
+        let entry = Some((threads, TRIMS.load(Ordering::Relaxed), ctx));
+        SPARE_CTX.with(|c| *c.lock().unwrap_or_else(|e| e.into_inner()) = entry);
         return;
     }
     let _ = (&mut ctx, w, h, threads);
@@ -863,7 +960,13 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     settings.hidden_annotations.extend(req.hidden_annot);
     let (w, h) = (region.w as u16, region.h as u16);
     let (fw, fh) = req.page_pixels(size);
-    let whole = region.x == 0 && region.y == 0 && region.w == fw && region.h == fh;
+    // Callers fitting a full page via `floor(size * scale)` or `round` can be 1 px short of
+    // `page_pixels` (which uses `ceil`); treat that as a whole-page render so it does not
+    // record a throwaway display list.
+    let whole = region.x == 0
+        && region.y == 0
+        && region.w.saturating_add(1) >= fw
+        && region.h.saturating_add(1) >= fh;
     let page_to_pixel = Transform::scale(req.scale_f64() as f32).then(&Transform::translate(-(region.x as f32), -(region.y as f32)));
     let mut heavy_tile = false;
 
@@ -954,11 +1057,13 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
         let mut tracked = Tracked::new(&mut ctx);
         let color_workers = if cfg!(feature = "threads") { usize::from(req.threads.max(1)) } else { 1 };
         let finished = guarded(b, || {
-            hayro_interpret::color::with_color_workers(color_workers, || {
-                with_cache(b, |pdf, cache| {
-                    let Some(page) = page(pdf, cache, req.page) else { return };
-                    let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale_f64());
-                    render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), mode);
+            hayro_interpret::hayro_syntax::with_decode_workers(color_workers, || {
+                hayro_interpret::color::with_color_workers(color_workers, || {
+                    with_cache(b, |pdf, cache| {
+                        let Some(page) = page(pdf, cache, req.page) else { return };
+                        let transform = Affine::translate((-(region.x as f64), -(region.y as f64))) * page_transform(&page, req.scale_f64());
+                        render_into(&page, cache, &settings, &render_settings, &mut tracked, transform, guard.clone(), mode);
+                    })
                 })
             })
         });
@@ -977,7 +1082,7 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     }
     // Drop the context after an unusually heavy page so its internal recorder
     // and bucketer capacities do not stay pinned in the thread-local slot.
-    let reuse_threads = if guard.exceeded.get() || guard.calls.get() > 50_000 { 0 } else { ctx_threads };
+    let reuse_threads = if guard.exceeded.get() || guard.calls.get() > 50_000 || guard.used().0 > 500_000 { 0 } else { ctx_threads };
     let mut data = finish_with(ctx, w, h, paper, dest.take(), prefill, reuse_threads);
     if cancel.is_cancelled() {
         return Err(Error::cancelled());

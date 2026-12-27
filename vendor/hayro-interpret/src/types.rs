@@ -117,6 +117,32 @@ impl<'a> RasterImage<'a> {
         }
     }
 
+    /// Patched: decode only `window` (`[x0, y0, x1, y1]` in declared image pixels) when the
+    /// stream supports region decoding (`JPXDecode` or byte-aligned `FlateDecode`), invoking
+    /// `func(image, alpha, origin, full_size)`. When `full_size` is `Some((fw, fh))`, `origin`
+    /// is the top-left of `image` in the `fw x fh` decoded-resolution grid; otherwise the full
+    /// image was decoded and `origin` is `(0, 0)`.
+    pub fn with_rgba_window(
+        &self,
+        func: impl FnOnce(ImageData, Option<LumaData>, (u32, u32), Option<(u32, u32)>),
+        target_dimension: Option<(u32, u32)>,
+        window: [u32; 4],
+        allow_flate_stream: bool,
+        check_cancel: &dyn Fn(),
+    ) {
+        if let Some(decoded) =
+            self.0
+                .decoded_image_window(target_dimension, window, allow_flate_stream, check_cancel)
+        {
+            func(decoded.image, decoded.alpha, decoded.origin, decoded.full_size);
+        }
+    }
+
+    /// Patched: whether this image's dictionary requests `/Interpolate`.
+    pub fn interpolate(&self) -> bool {
+        self.0.interpolate
+    }
+
     /// Return the underlying stream object.
     ///
     /// This allows you to get access to the raw encoded image data, without doing any decoding.

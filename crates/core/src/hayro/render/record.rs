@@ -293,6 +293,26 @@ impl DisplayList {
     }
 }
 
+/// Unwind payload that stops a display-list recording immediately once it exceeds its byte cap
+/// or encounters an unrecordable operation, avoiding scanning the rest of the page twice.
+pub(crate) struct AbortRecord;
+
+/// Last state ops emitted into `Recorder::items`, so consecutive identical state changes do not
+/// each spend a 96-byte `Item`. Both `replay_scaled` and `visit` execute all state ops even
+/// inside skipped groups; only `take_current_state` and `record_glyph` invalidate them.
+#[derive(Default)]
+struct EmittedState {
+    transform: Option<[u64; 6]>,
+    fill: Option<Fill>,
+    blend: Option<BlendMode>,
+    paint_transform: Option<[u64; 6]>,
+    solid: Option<[u32; 4]>,
+    tint_none: bool,
+    aliasing: Option<Option<u8>>,
+    mask_reset: bool,
+    filter_reset: bool,
+}
+
 /// A `Canvas` that records. Getters answer from the state it tracks.
 pub(crate) struct Recorder {
     items: Vec<Item>,
@@ -308,8 +328,10 @@ pub(crate) struct Recorder {
     fill: Fill,
     stroke: Stroke,
     blend: BlendMode,
+    emitted: EmittedState,
     settings: RenderSettings,
     images: HashSet<usize>,
+    outlines: HashSet<usize>,
     bytes: usize,
     max_bytes: usize,
     /// Why the page can't be recorded, if it can't.
@@ -335,8 +357,10 @@ impl Recorder {
             fill: Fill::NonZero,
             stroke: Stroke::default(),
             blend: BlendMode::default(),
+            emitted: EmittedState::default(),
             settings: RenderSettings { num_threads: 0, ..RenderSettings::default() },
             images: HashSet::new(),
+            outlines: HashSet::new(),
             bytes: 0,
             max_bytes,
             unsupported: None,
@@ -346,10 +370,12 @@ impl Recorder {
         }
     }
 
-    pub(crate) fn finish(self) -> Option<DisplayList> {
+    pub(crate) fn finish(mut self) -> Option<DisplayList> {
         if self.unsupported.is_some() || self.truncated || !self.open.is_empty() {
             return None;
         }
+        self.items.shrink_to_fit();
+        self.paths.shrink_to_fit();
         Some(DisplayList {
             items: self.items,
             paths: self.paths,
@@ -365,21 +391,45 @@ impl Recorder {
         self.unsupported.is_none() && !self.truncated
     }
 
+    fn give_up(&mut self) {
+        self.items = Vec::new();
+        self.paths = Vec::new();
+        self.open = Vec::new();
+        self.layer_backdrop = Vec::new();
+        self.images = HashSet::new();
+        self.outlines = HashSet::new();
+        self.bytes = 0;
+        // Targets built with `panic = "abort"` (such as wasm32-unknown-unknown) trap on
+        // `resume_unwind`; there we simply return and let `live()` ignore the rest of the page.
+        #[cfg(panic = "unwind")]
+        std::panic::resume_unwind(Box::new(AbortRecord));
+    }
+
     fn account(&mut self, bytes: usize) {
-        self.bytes += bytes;
+        if !self.live() {
+            return;
+        }
+        self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > self.max_bytes {
             self.truncated = true;
+            self.give_up();
         }
     }
 
     fn push_item(&mut self, op: Op, bbox: Rect) {
+        self.account(std::mem::size_of::<Item>());
+        if !self.live() {
+            return;
+        }
         let i = self.items.len() as u32;
         self.items.push(Item { op, bbox, end: i });
-        self.account(std::mem::size_of::<Item>());
     }
 
     fn add_path(&mut self, p: &BezPath) -> u32 {
         self.account(p.elements().len() * std::mem::size_of::<PathEl>() + 32);
+        if !self.live() {
+            return 0;
+        }
         self.paths.push(p.clone());
         (self.paths.len() - 1) as u32
     }
@@ -391,6 +441,9 @@ impl Recorder {
     }
 
     fn draw(&mut self, op: Op, bbox: Rect) {
+        if !self.live() {
+            return;
+        }
         if self.blend != BlendMode::default() && self.layer_backdrop.last() == Some(&true) {
             self.unsupported("non-isolated transparency group");
             return;
@@ -416,16 +469,21 @@ impl Recorder {
     fn push_group(&mut self, op: Op, clip: Option<Rect>) {
         let i = self.items.len();
         self.push_item(op, clip.unwrap_or(EVERYTHING));
-        self.open.push((i, NOTHING));
+        if self.live() {
+            self.open.push((i, NOTHING));
+        }
     }
 
     fn pop_group(&mut self, op: Op) {
         let Some((i, drawn)) = self.open.pop() else {
-            self.unsupported = Some("unbalanced group");
+            self.unsupported("unbalanced group");
             return;
         };
         let end = self.items.len() as u32;
         self.push_item(op, EVERYTHING);
+        if !self.live() {
+            return;
+        }
         // A group shows at most what it drew, inside its clip.
         let item = &mut self.items[i];
         item.end = end;
@@ -449,6 +507,11 @@ impl Canvas for Recorder {
     }
     fn set_transform(&mut self, t: Affine) {
         self.transform = t;
+        let bits = t.as_coeffs().map(f64::to_bits);
+        if self.emitted.transform == Some(bits) {
+            return;
+        }
+        self.emitted.transform = Some(bits);
         self.state(Op::Transform(t));
     }
     fn transform(&self) -> &Affine {
@@ -456,31 +519,45 @@ impl Canvas for Recorder {
     }
     fn set_fill_rule(&mut self, f: Fill) {
         self.fill = f;
+        if self.emitted.fill == Some(f) {
+            return;
+        }
+        self.emitted.fill = Some(f);
         self.state(Op::FillRule(f));
     }
     fn fill_rule(&self) -> &Fill {
         &self.fill
     }
     fn set_paint_dyn(&mut self, p: PaintType) {
+        if let PaintType::Solid(c) = p {
+            let bits = c.components.map(f32::to_bits);
+            if self.emitted.solid == Some(bits) {
+                return;
+            }
+            self.emitted.solid = Some(bits);
+            self.state(Op::Solid(c));
+            return;
+        }
+        self.emitted.solid = None;
         if let PaintType::Image(img) = &p
             && let ImageSource::Pixmap(px) = &img.image
             && self.images.insert(std::sync::Arc::as_ptr(px) as usize)
         {
             self.account(px.width() as usize * px.height() as usize * 4);
         }
-        let op = match p {
-            PaintType::Solid(c) => Op::Solid(c),
-            p => {
-                self.account(std::mem::size_of::<PaintType>());
-                Op::Paint(Box::new(p))
-            }
-        };
-        self.state(op);
+        self.account(std::mem::size_of::<PaintType>());
+        self.state(Op::Paint(Box::new(p)));
     }
     fn set_paint_transform(&mut self, t: Affine) {
+        let bits = t.as_coeffs().map(f64::to_bits);
+        if self.emitted.paint_transform == Some(bits) {
+            return;
+        }
+        self.emitted.paint_transform = Some(bits);
         self.state(Op::PaintTransform(t));
     }
     fn set_gradient_transform(&mut self, inverse: Affine, gradient: Affine) {
+        self.emitted.paint_transform = None;
         self.account(std::mem::size_of::<(Affine, Affine)>());
         self.state(Op::GradientTransform(Box::new((inverse, gradient))));
     }
@@ -499,15 +576,27 @@ impl Canvas for Recorder {
     }
     fn set_blend_mode(&mut self, b: BlendMode) {
         self.blend = b;
+        if self.emitted.blend == Some(b) {
+            return;
+        }
+        self.emitted.blend = Some(b);
         self.state(Op::Blend(b));
     }
     fn blend_mode(&self) -> BlendMode {
         self.blend
     }
     fn set_tint(&mut self, t: Option<Tint>) {
+        if t.is_none() && self.emitted.tint_none {
+            return;
+        }
+        self.emitted.tint_none = t.is_none();
         self.state(Op::Tint(t));
     }
     fn set_aliasing_threshold(&mut self, a: Option<u8>) {
+        if self.emitted.aliasing == Some(a) {
+            return;
+        }
+        self.emitted.aliasing = Some(a);
         self.state(Op::Aliasing(a));
     }
     fn fill_path(&mut self, p: &BezPath) {
@@ -594,12 +683,21 @@ impl Canvas for Recorder {
         self.unsupported("soft mask");
     }
     fn reset_mask(&mut self) {
+        if self.emitted.mask_reset {
+            return;
+        }
+        self.emitted.mask_reset = true;
         self.state(Op::ResetMask);
     }
     fn reset_filter_effect(&mut self) {
+        if self.emitted.filter_reset {
+            return;
+        }
+        self.emitted.filter_reset = true;
         self.state(Op::ResetFilter);
     }
     fn take_current_state(&mut self) {
+        self.emitted = EmittedState::default();
         self.state(Op::TakeState);
     }
     fn render_settings(&self) -> &RenderSettings {
@@ -613,6 +711,7 @@ impl Canvas for Recorder {
     fn unsupported(&mut self, what: &'static str) {
         if self.unsupported.is_none() {
             self.unsupported = Some(what);
+            self.give_up();
         }
     }
     fn scale_bound(&mut self) {
@@ -622,8 +721,9 @@ impl Canvas for Recorder {
         self.live() && self.bytes.saturating_add(bytes) <= self.max_bytes
     }
     fn cannot_hold(&mut self, bytes: usize) -> bool {
-        if self.bytes.saturating_add(bytes) > self.max_bytes {
+        if self.live() && self.bytes.saturating_add(bytes) > self.max_bytes {
             self.truncated = true;
+            self.give_up();
         }
         !self.live()
     }
@@ -634,10 +734,20 @@ impl Canvas for Recorder {
         if !self.live() {
             return;
         }
+        // Replaying a glyph mutates the target canvas's transform, paint, paint transform,
+        // fill rule and tint when it hits a tile, so subsequent state ops must be emitted.
+        self.emitted.transform = None;
+        self.emitted.paint_transform = None;
+        self.emitted.solid = None;
+        self.emitted.tint_none = false;
+        self.emitted.fill = None;
         if let GlyphAt::Bitmap(c, ..) = &g.at
             && self.images.insert(Arc::as_ptr(c.pixmap()) as usize)
         {
             self.account(c.bytes());
+        }
+        if self.outlines.insert(Arc::as_ptr(&g.outline) as usize) {
+            self.account(g.outline.elements().len() * std::mem::size_of::<PathEl>() + 32);
         }
         self.account(std::mem::size_of::<GlyphOp>());
         let bbox = g.bbox();

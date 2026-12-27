@@ -46,6 +46,7 @@ mod glyph;
 mod glyph_cache;
 pub use glyph_cache::set_glyph_budget;
 mod image;
+pub use image::set_decoded_image_budget;
 mod mask;
 mod night;
 mod paint;
@@ -53,7 +54,11 @@ mod path;
 mod reduce;
 mod tiling;
 
-type OutlineCache = FxHashMap<(u128, u32), Option<std::sync::Arc<BezPath>>>;
+#[derive(Default)]
+pub(crate) struct OutlineCache {
+    pub(crate) map: FxHashMap<(u128, u32), Option<std::sync::Arc<BezPath>>>,
+    pub(crate) bytes: usize,
+}
 
 pub(crate) struct GlobalState {
     level: Level,
@@ -354,8 +359,18 @@ impl<'r> Renderer<'r> {
     }
 
     fn misses_target(&self, bbox: Rect) -> bool {
+        if !bbox.is_finite() {
+            return false;
+        }
         let target = Rect::new(0.0, 0.0, self.ctx.width() as f64, self.ctx.height() as f64);
-        !bbox.overlaps(target)
+        if self.clip_bounds.is_empty() {
+            return !bbox.overlaps(target);
+        }
+        let vis = self.visible_bounds();
+        if vis.is_zero_area() {
+            return true;
+        }
+        !bbox.overlaps(vis.inflate(1.0, 1.0).intersect(target))
     }
 
     fn child_context(&self, width: u16, height: u16) -> RenderContext {
@@ -391,6 +406,20 @@ impl<'r> Renderer<'r> {
 }
 
 impl<'a, 'r> Device<'a> for Renderer<'r> {
+    fn skip_offscreen(&mut self, device_bbox: Rect) -> bool {
+        let misses = if let Some(batch) = &self.batch {
+            batch.borrow().misses(device_bbox)
+        } else {
+            self.misses_target(device_bbox)
+        };
+        if misses {
+            self.global.guard.charge(16);
+            true
+        } else {
+            false
+        }
+    }
+
     fn draw_isolated(&mut self, form: &hayro_interpret::IsolatedForm<'_, 'a>) -> bool {
         self.touch();
         if self.can_delegate_batch() {
@@ -403,6 +432,19 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
     }
 
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
+        // A strip doesn't decode the images in the other strips, and an off-tile image must not
+        // flush or clone an active `Batch`. Still count every placement for the drawing budget.
+        let local = Rect::new(0., 0., image.width() as f64, image.height() as f64);
+        let bounds = props.transform.transform_rect_bbox(local);
+        let misses = if let Some(batch) = &self.batch {
+            batch.borrow().misses(bounds)
+        } else {
+            self.misses_target(bounds)
+        };
+        if misses {
+            self.global.guard.charge(64);
+            return;
+        }
         self.touch();
         if self.can_delegate_batch() {
             self.run_in_batch(|sub| Device::draw_image(sub, image, props));
@@ -419,14 +461,6 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         // limit of a few bytes was a canvas-sized mask, 8 GB in 14 s), and a page gets halves
         // for at most 16 images.
         const SMALLEST_SHARE: u64 = 64 + 64;
-        // A strip doesn't decode the images in the other strips. Still count
-        // every placement: an offscreen form can do just as much interpreter work.
-        let local = Rect::new(0., 0., image.width() as f64, image.height() as f64);
-        let bounds = props.transform.transform_rect_bbox(local);
-        if self.misses_target(bounds) {
-            self.global.guard.charge(64);
-            return;
-        }
         let pixels = u64::from(image.width()) * u64::from(image.height());
         let units = 64 + pixels.min(max_decoded_len() as u64) / 256;
         let left = self.global.guard.left();
@@ -660,7 +694,7 @@ impl<'a> RenderCache<'a> {
     pub fn new() -> Self {
         Self {
             interpreter_cache: InterpreterCache::new(),
-            outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
+            outline_cache: Rc::new(RefCell::new(OutlineCache::default())),
             glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
             decoded_images: Rc::new(RefCell::new(image::DecodedImages::default())),
             hinting_cache: HintingCache::new(),

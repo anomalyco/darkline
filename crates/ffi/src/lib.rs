@@ -1076,7 +1076,9 @@ pub unsafe extern "C" fn reader_thumbnail(
         let scale = (max_width as f32 / s.w.max(1.0)).min(max_height as f32 / s.h.max(1.0));
         let (w, h) = (((s.w * scale).floor() as u32).clamp(1, max_width), ((s.h * scale).floor() as u32).clamp(1, max_height));
         let px = unsafe { buffer(pixels, stride, capacity, w, h) }?;
-        let bm = d.render(&RenderRequest::page(p, scale).region(PixelRect::new(0, 0, w, h)), &token(cancel))?;
+        let mut req = RenderRequest::page(p, scale).region(PixelRect::new(0, 0, w, h));
+        req.display_list = false;
+        let bm = d.render(&req, &token(cancel))?;
         blit(&bm, w, h, px, stride, Format::Rgba, PageTheme::Original);
         unsafe { out(width, w) }?;
         unsafe { out(height, h) }
@@ -1614,8 +1616,9 @@ pub unsafe extern "C" fn reader_links_free(links: *mut ReaderLinks) {
 
 /// Bound what the core keeps between calls to about `bytes`, for every document together:
 /// recorded pages (display lists, replayed for each tile) up to half of it, each document's
-/// search text up to a quarter (documents opened before included), and each rendering thread's
-/// glyph bitmaps a sixteenth. Size it from what the system leaves the app
+/// search text up to a quarter (documents opened before included), each rendering thread's
+/// per-document decoded-image cache up to an eighth, and each rendering thread's glyph bitmaps
+/// a sixteenth. Size it from what the system leaves the app
 /// (`os_proc_available_memory()` on iOS, the memory class on Android): the desktop keeps 256 MB of
 /// recorded pages, a reading view on a phone needs far less. Cheap, any thread.
 #[unsafe(no_mangle)]

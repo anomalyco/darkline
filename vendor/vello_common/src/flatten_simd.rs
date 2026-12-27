@@ -353,6 +353,17 @@ pub struct FlattenCtx {
     flattened_cubics: Vec<Point32>,
 }
 
+impl FlattenCtx {
+    /// Patched: shrink the reusable cubic buffer after a heavy frame.
+    pub(crate) fn shrink_scratch(&mut self) {
+        const MAX_POINTS: usize = 16_384;
+        self.flattened_cubics.clear();
+        if self.flattened_cubics.capacity() > MAX_POINTS {
+            self.flattened_cubics.shrink_to(MAX_POINTS);
+        }
+    }
+}
+
 #[inline(always)]
 fn is_finite_simd<S: Simd>(x: f32x4<S>) -> mask32x4<S> {
     let simd = x.simd;

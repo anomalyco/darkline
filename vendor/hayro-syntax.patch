@@ -2421,12 +2421,69 @@ diff -ruN a/src/filter/jbig2.rs b/src/filter/jbig2.rs
 diff -ruN a/src/filter/jpx.rs b/src/filter/jpx.rs
 --- a/src/filter/jpx.rs
 +++ b/src/filter/jpx.rs
-@@ -20,16 +20,14 @@
- pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterResult<'static>> {
-     use crate::object::stream::ImageColorSpace;
+@@ -1,6 +1,6 @@
+ use crate::bit_reader::BitWriter;
+ use crate::filter::FilterResult;
+-use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams};
++use crate::object::stream::{ImageColorSpace, ImageData, ImageDecodeParams, WindowedImage};
+ use alloc::borrow::Cow;
+ use alloc::vec;
+ use alloc::vec::Vec;
+@@ -17,19 +17,63 @@
+     }
+ }
  
--    let settings = DecodeSettings {
-+    let mut settings = DecodeSettings {
++/// Map a window in the PDF image's declared `[0..orig_w] x [0..orig_h]` coordinates onto the
++/// current decoded resolution `[0..dec_w] x [0..dec_h]`, padding by one sample when scaled so
++/// downstream filtering never clips a boundary texel.
++fn map_window(
++    window: Option<[u32; 4]>,
++    orig_w: u32,
++    orig_h: u32,
++    dec_w: u32,
++    dec_h: u32,
++) -> Option<[u32; 4]> {
++    let Some([x0, y0, x1, y1]) = window else {
++        return Some([0, 0, dec_w, dec_h]);
++    };
++    if orig_w == 0 || orig_h == 0 {
++        return Some([0, 0, dec_w, dec_h]);
++    }
++    let x0 = x0.min(orig_w);
++    let y0 = y0.min(orig_h);
++    let x1 = x1.min(orig_w);
++    let y1 = y1.min(orig_h);
++    if x0 >= x1 || y0 >= y1 {
++        return None;
++    }
++    let mut rx0 = (u128::from(x0) * u128::from(dec_w) / u128::from(orig_w)) as u32;
++    let mut ry0 = (u128::from(y0) * u128::from(dec_h) / u128::from(orig_h)) as u32;
++    let mut rx1 = (u128::from(x1) * u128::from(dec_w)).div_ceil(u128::from(orig_w)) as u32;
++    let mut ry1 = (u128::from(y1) * u128::from(dec_h)).div_ceil(u128::from(orig_h)) as u32;
++    if dec_w != orig_w {
++        rx0 = rx0.saturating_sub(2);
++        rx1 = rx1.saturating_add(2);
++    }
++    if dec_h != orig_h {
++        ry0 = ry0.saturating_sub(2);
++        ry1 = ry1.saturating_add(2);
++    }
++    let rx1 = rx1.min(dec_w);
++    let ry1 = ry1.min(dec_h);
++    (rx0 < rx1 && ry0 < ry1).then_some([rx0, ry0, rx1, ry1])
++}
++
+ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterResult<'static>> {
+-    use crate::object::stream::ImageColorSpace;
++    decode_window(data, params, None).map(|w| w.result)
++}
+ 
++pub(crate) fn decode_window(
++    data: &[u8],
++    params: &ImageDecodeParams,
++    window: Option<[u32; 4]>,
++) -> Option<WindowedImage<'static>> {
+     let settings = DecodeSettings {
          resolve_palette_indices: false,
          strict: false,
          target_resolution: params.target_dimension,
@@ -2440,34 +2497,179 @@ diff -ruN a/src/filter/jpx.rs b/src/filter/jpx.rs
      let bpc = if params.is_indexed {
          params.bpc.unwrap_or(image.original_bit_depth())
      } else {
-@@ -51,6 +49,26 @@
+@@ -51,8 +95,62 @@
          },
      };
      let has_alpha = image.has_alpha();
-+    // Patched: an image whose samples (four bytes each while decoding, at the resolution asked
-+    // for) would come to more than the limit (30000 x 30000 in one tile: 3.6 GB) is decoded at
-+    // the highest resolution level that fits instead, drawn less sharp; refused only without one.
+-    let mut decoder_context = hayro_jpeg2000::DecoderContext::default();
+-    let bitmap = image.decode(&mut decoder_context).ok()?.data_u8();
++    // Patched: bound peak decoding memory by `max_decoded_len()`, stepping down directly by
++    // wavelet resolution level (ISO/IEC 15444-1 B-14) via `reduce_resolution` rather than
++    // passing `width.div_ceil(2)` as `target_resolution` (whose floor-division `ilog2` stalled
++    // on odd dimensions and multi-step halving and silently dropped the image). Non-subsampled
++    // multi-tile images decode one tile at a time straight to `u8`, and a `window` decodes only
++    // intersecting tiles; single-tile images still account for the full tile's `f32` scratch.
 +    let channels = usize::from(cs.num_components()) + usize::from(has_alpha);
-+    loop {
-+        let (width, height) = (image.width(), image.height());
-+        let samples = (width as usize)
-+            .checked_mul(height as usize)?
-+            .checked_mul(channels)?;
-+        if samples.checked_mul(4)? <= crate::max_decoded_len() {
-+            break;
-+        }
-+        settings.target_resolution = Some((width.div_ceil(2), height.div_ceil(2)));
-+        let lower = hayro_jpeg2000::Image::new(data, &settings).ok()?;
-+        if lower.width() >= width && lower.height() >= height {
++    let raw_channels = image.num_components().max(channels);
++    if channels == 0 {
++        return None;
++    }
++    let limit = crate::max_decoded_len();
++    let tile_by_tile = image.num_tiles() > 1 && !image.is_subsampled();
++    let (full_w, full_h, region) = loop {
++        let (dec_w, dec_h) = (image.width(), image.height());
++        if dec_w == 0 || dec_h == 0 {
 +            return None;
 +        }
-+        image = lower;
-+    }
-+    let (width, height) = (image.width(), image.height());
-     let mut decoder_context = hayro_jpeg2000::DecoderContext::default();
-     let bitmap = image.decode(&mut decoder_context).ok()?.data_u8();
++        let region = map_window(window, params.width, params.height, dec_w, dec_h)?;
++        let rw = (region[2] - region[0]) as usize;
++        let rh = (region[3] - region[1]) as usize;
++        let (tw, th) = image.max_tile_dimensions();
++        let (tw, th) = (tw as usize, th as usize);
++        let needed = if tile_by_tile {
++            let out = rw.checked_mul(rh).and_then(|p| p.checked_mul(raw_channels));
++            let out = if has_alpha {
++                out.and_then(|b| b.checked_mul(2))
++            } else {
++                out
++            };
++            let tile_planes = tw
++                .min(rw)
++                .checked_mul(th.min(rh))
++                .and_then(|p| p.checked_mul(raw_channels))
++                .and_then(|s| s.checked_mul(4));
++            let tile_scratch = tw.checked_mul(th).and_then(|p| p.checked_mul(8));
++            out.and_then(|o| o.checked_add(tile_planes?))
++                .and_then(|o| o.checked_add(tile_scratch?))
++        } else {
++            let planes = rw
++                .checked_mul(rh)
++                .and_then(|p| p.checked_mul(raw_channels))
++                .and_then(|s| s.checked_mul(4));
++            let tile_scratch = tw.checked_mul(th).and_then(|p| p.checked_mul(8));
++            planes.and_then(|p| p.checked_add(tile_scratch?))
++        };
++        if needed.is_some_and(|n| n <= limit) {
++            break (dec_w, dec_h, region);
++        }
++        if !image.reduce_resolution() {
++            return None;
++        }
++    };
++    let width = region[2] - region[0];
++    let height = region[3] - region[1];
++    let bitmap = decode_region_maybe_parallel(&image, region, channels, tile_by_tile, has_alpha, limit)?;
  
-@@ -99,7 +117,8 @@
+     let (mut data, mut alpha) = if !has_alpha {
+         (bitmap, None)
+@@ -80,18 +178,97 @@
+         alpha = alpha.and_then(|alpha| scale(&alpha, bpc, cs.num_components(), width, height));
+     }
+ 
+-    Some(FilterResult {
+-        data: Cow::Owned(data),
+-        image_data: Some(ImageData {
+-            alpha,
+-            color_space: Some(cs),
+-            bits_per_component: bpc,
+-            width,
+-            height,
+-        }),
++    let is_window = region != [0, 0, full_w, full_h];
++    Some(WindowedImage {
++        result: FilterResult {
++            data: Cow::Owned(data),
++            image_data: Some(ImageData {
++                alpha,
++                color_space: Some(cs),
++                bits_per_component: bpc,
++                width,
++                height,
++            }),
++        },
++        origin: (region[0], region[1]),
++        full_size: is_window.then_some((full_w, full_h)),
+     })
+ }
+ 
++fn decode_region_maybe_parallel(
++    image: &hayro_jpeg2000::Image<'_>,
++    region: [u32; 4],
++    channels: usize,
++    tile_by_tile: bool,
++    has_alpha: bool,
++    limit: usize,
++) -> Option<Vec<u8>> {
++    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
++    if tile_by_tile && image.num_components() == channels {
++        let [x0, y0, x1, y1] = region;
++        let (rw, rh) = ((x1 - x0) as usize, (y1 - y0) as usize);
++        let asked = crate::decode_workers().min(8);
++        if asked > 1 && rw.saturating_mul(rh) >= 262_144 {
++            let bounds = image.tile_row_bounds(y0, y1);
++            let num_rows = bounds.len().saturating_sub(1);
++            if num_rows > 1 {
++                let (tw, th) = image.max_tile_dimensions();
++                let (tw, th) = (tw as usize, th as usize);
++                let out_len = rw.checked_mul(rh)?.checked_mul(channels)?;
++                let reserved = if has_alpha { out_len.saturating_mul(2) } else { out_len };
++                let per_worker = tw
++                    .min(rw)
++                    .saturating_mul(th.min(rh))
++                    .saturating_mul(channels)
++                    .saturating_mul(4)
++                    .saturating_add(tw.saturating_mul(th).saturating_mul(8))
++                    .max(1);
++                let max_by_mem = limit.saturating_sub(reserved) / per_worker;
++                let workers = asked.min(num_rows).min(max_by_mem);
++                if workers > 1 {
++                    let mut out = vec![0u8; out_len];
++                    let row_stride = rw * channels;
++                    let mut bands = Vec::with_capacity(workers);
++                    let mut rem = out.as_mut_slice();
++                    let mut idx = 0usize;
++                    for w in 0..workers {
++                        let take = (num_rows - idx).div_ceil(workers - w);
++                        let sy0 = bounds[idx];
++                        let sy1 = bounds[idx + take];
++                        idx += take;
++                        let bytes = (sy1 - sy0) as usize * row_stride;
++                        let (slice, rest) = rem.split_at_mut(bytes);
++                        rem = rest;
++                        bands.push((sy0, sy1, slice));
++                    }
++                    let ok = std::thread::scope(|s| {
++                        let mut handles = Vec::with_capacity(bands.len().saturating_sub(1));
++                        let mut it = bands.into_iter();
++                        let first = it.next();
++                        for (sy0, sy1, slice) in it {
++                            handles.push(s.spawn(move || {
++                                image.decode_region_u8_into([x0, sy0, x1, sy1], channels, slice)
++                            }));
++                        }
++                        let mut all_ok = first.is_some_and(|(sy0, sy1, slice)| {
++                            image.decode_region_u8_into([x0, sy0, x1, sy1], channels, slice).is_ok()
++                        });
++                        for h in handles {
++                            all_ok &= matches!(h.join(), Ok(Ok(())));
++                        }
++                        all_ok
++                    });
++                    if ok {
++                        return Some(out);
++                    }
++                }
++            }
++        }
++    }
++    let _ = (channels, tile_by_tile, has_alpha, limit);
++    image.decode_region_u8(region).ok()
++}
++
+ fn scale(
+     data: &[u8],
+     bit_per_component: u8,
+@@ -99,7 +276,8 @@
      width: u32,
      height: u32,
  ) -> Option<Vec<u8>> {
@@ -4363,6 +4565,27 @@ diff -ruN a/src/filter/mod.rs b/src/filter/mod.rs
              #[cfg(feature = "images")]
              Self::DctDecode => {
                  dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode)
+@@ -105,4 +115,20 @@
+             _ => Err(DecodeFailure::StreamDecode),
+         }
+     }
++
++    pub(crate) fn apply_window(
++        &self,
++        #[cfg_attr(not(feature = "images"), allow(unused))] data: &[u8],
++        #[cfg_attr(not(feature = "images"), allow(unused))] image_params: &ImageDecodeParams,
++        #[cfg_attr(not(feature = "images"), allow(unused))] window: [u32; 4],
++    ) -> Option<Result<crate::object::stream::WindowedImage<'static>, DecodeFailure>> {
++        match self {
++            #[cfg(feature = "images")]
++            Self::JpxDecode => Some(
++                jpx::decode_window(data, image_params, Some(window))
++                    .ok_or(DecodeFailure::ImageDecode),
++            ),
++            _ => None,
++        }
++    }
+ }
 diff -ruN a/src/filter/png/mod.rs b/src/filter/png/mod.rs
 --- a/src/filter/png/mod.rs
 +++ b/src/filter/png/mod.rs
@@ -5040,6 +5263,18 @@ diff -ruN a/src/filter/run_length.rs b/src/filter/run_length.rs
          let length = reader.read_byte()?;
  
          match length {
+@@ -20,8 +26,9 @@
+                 decoded.extend(bytes);
+             }
+             _ => {
+-                let length = 257 - length as usize;
+-                decoded.extend([reader.read_byte()?].repeat(length));
++                let length = (257 - length as usize).min(max - decoded.len());
++                let byte = reader.read_byte()?;
++                decoded.resize(decoded.len() + length, byte);
+             }
+         }
+     }
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
@@ -5063,7 +5298,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
  pub mod metadata;
  pub mod object;
  pub mod page;
-@@ -106,5 +108,47 @@
+@@ -106,5 +108,78 @@
  pub mod reader;
  
  pub use data::PdfData;
@@ -5109,6 +5344,37 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +    let _restore = Restore(THREAD_MAX_DECODED_LEN.with(|l| l.replace(bytes.max(1).min(l.get()))));
 +    f()
 +}
++#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
++std::thread_local! {
++    static DECODE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
++}
++
++/// Patched: run `f` allowing multi-tile image decoders on the calling thread to split
++/// independent tile-row bands across up to `workers` scoped threads (default 1).
++pub fn with_decode_workers<R>(workers: usize, f: impl FnOnce() -> R) -> R {
++    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
++    {
++        struct Restore(usize);
++        impl Drop for Restore {
++            fn drop(&mut self) {
++                DECODE_WORKERS.with(|w| w.set(self.0));
++            }
++        }
++        let _restore = Restore(DECODE_WORKERS.with(|w| w.replace(workers.max(1))));
++        f()
++    }
++    #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
++    {
++        let _ = workers;
++        f()
++    }
++}
++
++#[cfg(all(feature = "std", feature = "images", not(target_arch = "wasm32")))]
++pub(crate) fn decode_workers() -> usize {
++    DECODE_WORKERS.with(|w| w.get())
++}
++
  pub use filter::*;
  pub use pdf::*;
 diff -ruN a/src/object/array.rs b/src/object/array.rs
@@ -5360,19 +5626,82 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
      /// Return the decoded data of the stream.
      ///
      /// Note that the result of this method will not be cached, so calling it multiple
-@@ -207,6 +249,11 @@
+@@ -198,6 +240,25 @@
+         &self,
+         image_params: &ImageDecodeParams,
+     ) -> Result<FilterResult<'a>, DecodeFailure> {
++        self.decoded_image_inner(image_params, None).map(|w| w.result)
++    }
++
++    /// Patched: decode an image stream, optionally restricting the final filter to `window`
++    /// (`[x0, y0, x1, y1]` in declared image pixels) when that filter supports region decoding
++    /// (currently `JPXDecode`). Other filters decode the full image with `full_size: None`.
++    pub fn decoded_image_window(
++        &self,
++        image_params: &ImageDecodeParams,
++        window: [u32; 4],
++    ) -> Result<WindowedImage<'a>, DecodeFailure> {
++        self.decoded_image_inner(image_params, Some(window))
++    }
++
++    fn decoded_image_inner(
++        &self,
++        image_params: &ImageDecodeParams,
++        window: Option<[u32; 4]>,
++    ) -> Result<WindowedImage<'a>, DecodeFailure> {
+         if matches!(
+             self.dict.get::<Object<'_>>(F),
+             Some(Object::String(_) | Object::Dict(_))
+@@ -207,6 +268,12 @@
  
          let data = self.raw_data();
          let filters_and_params = self.filters_and_params();
 +        // Patched: each filter may decode to the limit, so a long chain multiplies the work; no
 +        // document seen has more than three.
-+        if filters_and_params.filters.len() > 8 {
++        let count = filters_and_params.filters.len();
++        if count > 8 {
 +            return Err(DecodeFailure::StreamDecode);
 +        }
  
          let mut current: Option<FilterResult<'a>> = None;
  
-@@ -272,7 +319,11 @@
+@@ -220,18 +287,26 @@
+                 continue;
+             }
+ 
+-            let new = filter.apply(
+-                current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data),
+-                params,
+-                image_params,
+-            )?;
++            let input = current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data);
++            if i + 1 == count
++                && let Some(win) = window
++                && let Some(res) = filter.apply_window(input, image_params, win)
++            {
++                return res;
++            }
++
++            let new = filter.apply(input, params, image_params)?;
+             current = Some(new);
+         }
+ 
+-        Ok(current.unwrap_or(FilterResult {
+-            data,
+-            image_data: None,
+-        }))
++        Ok(WindowedImage {
++            result: current.unwrap_or(FilterResult {
++                data,
++                image_data: None,
++            }),
++            origin: (0, 0),
++            full_size: None,
++        })
+     }
+ 
+     fn crypt_filter(&self) -> Option<Name<'a>> {
+@@ -272,7 +347,11 @@
          let offset = r.offset();
          parse_proper(r, &dict).or_else(|| {
              r.jump(offset);
@@ -5385,7 +5714,24 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
          })
      }
  }
-@@ -334,7 +385,7 @@
+@@ -325,6 +404,16 @@
+     pub image_data: Option<ImageData>,
+ }
+ 
++/// Patched: the result of [`Stream::decoded_image_window`].
++pub struct WindowedImage<'a> {
++    /// The decoded samples and metadata for the returned rectangle.
++    pub result: FilterResult<'a>,
++    /// Top-left offset of `result` inside `full_size` (in decoded-resolution pixels).
++    pub origin: (u32, u32),
++    /// Full decoded-resolution dimensions when only a sub-rectangle was decoded, else `None`.
++    pub full_size: Option<(u32, u32)>,
++}
++
+ impl FilterResult<'_> {
+     pub(crate) fn from_data(data: Vec<u8>) -> Self {
+         Self {
+@@ -334,7 +423,7 @@
      }
  }
  

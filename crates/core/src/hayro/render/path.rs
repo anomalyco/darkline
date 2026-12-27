@@ -227,6 +227,105 @@ impl Renderer<'_> {
         guard.charge(units + 1);
     }
 
+    /// Drop off-tile subpaths (and, for undashed open/closed polylines, off-tile segment runs)
+    /// of a large stroked path before stroke expansion. `view` is inflated in user space by
+    /// `extent` (half-width times `miter_limit.max(SQRT_2)`) plus 2 device pixels, so every
+    /// join or cap that can reach the visible target stays intact and any synthetic break lies
+    /// strictly outside the target.
+    fn cull_stroke_path(&self, path: &BezPath, transform: Affine, extent: f64, undashed: bool) -> Option<BezPath> {
+        let inv = transform.inverse();
+        if !inv.is_finite() || !extent.is_finite() {
+            return None;
+        }
+        let vis = self.visible_bounds();
+        if vis.is_zero_area() {
+            return Some(BezPath::new());
+        }
+        let view = inv.transform_rect_bbox(vis.inflate(2.0, 2.0)).inflate(extent, extent);
+        if !view.is_finite() {
+            return None;
+        }
+        let els = path.elements();
+        let mut out = BezPath::new();
+        let mut dropped = false;
+        let mut i = 0;
+        while i < els.len() {
+            let start = i;
+            i += 1;
+            while i < els.len() && !matches!(els[i], PathEl::MoveTo(_)) {
+                i += 1;
+            }
+            let sub = &els[start..i];
+            let PathEl::MoveTo(p0) = sub[0] else {
+                out.extend(sub.iter().copied());
+                continue;
+            };
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (p0.x, p0.y, p0.x, p0.y);
+            let mut polyline = true;
+            let mut closed = false;
+            let mut include = |p: Point| {
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            };
+            for (k, el) in sub[1..].iter().enumerate() {
+                match *el {
+                    PathEl::LineTo(p) => include(p),
+                    PathEl::QuadTo(a, b) => { polyline = false; include(a); include(b); }
+                    PathEl::CurveTo(a, b, c) => { polyline = false; include(a); include(b); include(c); }
+                    PathEl::ClosePath => {
+                        if k + 2 == sub.len() {
+                            closed = true;
+                        } else {
+                            polyline = false;
+                        }
+                    }
+                    PathEl::MoveTo(_) => unreachable!(),
+                }
+            }
+            let sbox = Rect::new(min_x, min_y, max_x, max_y);
+            if sbox.is_finite() && (sbox.x1 < view.x0 || sbox.x0 > view.x1 || sbox.y1 < view.y0 || sbox.y0 > view.y1) {
+                dropped = true;
+                continue;
+            }
+            // Trim long undashed polylines to contiguous runs of segments crossing `view`.
+            // Keep closed subpaths whole when `p0` lies in `view` so the closing join at `p0`
+            // is never split into two caps.
+            if undashed && polyline && sbox.is_finite() && sub.len() >= 128 && !(closed && view.contains(p0)) {
+                let mut prev = p0;
+                let mut open = false;
+                let mut sub_dropped = false;
+                let body = if closed { &sub[1..sub.len() - 1] } else { &sub[1..] };
+                let mut emit_seg = |a: Point, b: Point| {
+                    if clip_line(a, b, view).is_some() {
+                        if !open {
+                            out.move_to(a);
+                            open = true;
+                        }
+                        out.line_to(b);
+                    } else {
+                        open = false;
+                        sub_dropped = true;
+                    }
+                };
+                for el in body {
+                    if let PathEl::LineTo(p) = *el {
+                        emit_seg(prev, p);
+                        prev = p;
+                    }
+                }
+                if closed && prev != p0 {
+                    emit_seg(prev, p0);
+                }
+                dropped |= sub_dropped;
+            } else {
+                out.extend(sub.iter().copied());
+            }
+        }
+        dropped.then_some(out)
+    }
+
     pub(super) fn stroke_spec(&self, stroke_props: &StrokeProps, is_text: bool) -> StrokeSpec {
         StrokeSpec {
             line_width: stroke_props.line_width,
@@ -264,6 +363,15 @@ impl Renderer<'_> {
         stroke_props: &StrokeProps,
         is_text: bool,
     ) {
+        // Cull off-tile strokes before scanning for degenerate subpaths, evaluating soft masks,
+        // or emitting stroke state.
+        let spec = self.stroke_spec(stroke_props, is_text);
+        let stroke = spec.stroke(&props.transform);
+        let extent = stroke.width * 0.5 * stroke.miter_limit.max(SQRT_2);
+        let bbox = path.control_box().inflate(extent, extent);
+        if self.misses_target(props.transform.transform_rect_bbox(bbox)) {
+            return;
+        }
         // ISO 32000-1 8.5.3.2: a degenerate subpath (a single-point closed path or two or more
         // points at the same coordinates) paints only with round caps, as a filled circle;
         // butt and projecting caps paint nothing, and a lone MoveTo paints nothing. The other
@@ -314,7 +422,31 @@ impl Renderer<'_> {
         if let Some(clip_path) = clip_path.as_ref() {
             self.push_clip_path_inner(clip_path, FillRule::NonZero);
         }
-        if let [PathEl::MoveTo(p0), PathEl::LineTo(p1)] = path.elements()
+        let culled = if !self.ctx.recording() && path.elements().len() >= 256 {
+            self.cull_stroke_path(path, props.transform, extent, self.ctx.stroke().dash_pattern.is_empty())
+        } else {
+            None
+        };
+        if let Some(trimmed) = culled.as_ref() {
+            if !trimmed.elements().is_empty() {
+                // Preserve the full path's stroke-expansion mode (tolerance and union flag) so
+                // dropping an off-tile hairpin or curve cannot shift AA pixels across tiles.
+                let stroke = self.ctx.stroke().clone();
+                let (orig_tol, orig_force) =
+                    vello_common::flatten::stroke_expansion_params(path.elements(), &stroke, props.transform);
+                let (trim_tol, trim_force) =
+                    vello_common::flatten::stroke_expansion_params(trimmed.elements(), &stroke, props.transform);
+                let orig_union = orig_force || vello_common::flatten::stroke_needs_union(path.elements(), &stroke);
+                let trim_union = trim_force || vello_common::flatten::stroke_needs_union(trimmed.elements(), &stroke);
+                if orig_tol != trim_tol || orig_union != trim_union {
+                    let expanded = vello_common::flatten::stroke_outline_exact(trimmed.elements(), &stroke, orig_tol, orig_union);
+                    self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
+                    self.ctx.fill_path(&expanded);
+                } else {
+                    self.ctx.stroke_path(trimmed);
+                }
+            }
+        } else if let [PathEl::MoveTo(p0), PathEl::LineTo(p1)] = path.elements()
             && let Some(outline) = segment_outline([*p0, *p1], self.ctx.stroke())
         {
             self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
@@ -437,6 +569,9 @@ impl Renderer<'_> {
     }
 
     fn fill_path_inner(&mut self, path: Cow<'_, BezPath>, props: DrawProps<'_>, fill_rule: FillRule) {
+        if self.misses_target(props.transform.transform_rect_bbox(path.control_box())) {
+            return;
+        }
         self.ctx.set_fill_rule(convert_fill_rule(fill_rule));
         self.apply_draw_props(&props);
 
@@ -493,6 +628,9 @@ impl Renderer<'_> {
     ) {
         match draw_mode {
             DrawMode::Fill(fill_rule) => {
+                if self.misses_target(props.transform.transform_rect_bbox(rect.abs())) {
+                    return;
+                }
                 self.ctx.set_fill_rule(convert_fill_rule(*fill_rule));
                 self.apply_draw_props(&props);
 

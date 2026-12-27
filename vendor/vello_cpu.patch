@@ -37,7 +37,40 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
              _ => unreachable!("layer stack must point to a PushBuf command"),
          }
  
-@@ -273,7 +280,8 @@
+@@ -258,6 +265,32 @@
+         self.clip_bboxes[0] = clip_bbox;
+     }
+ 
++    /// Patched: release oversized per-row and attribute capacities when pooling a context.
++    pub(crate) fn shrink_scratch(&mut self) {
++        self.rows.shrink_retained(512, |row| {
++            row.clear();
++            if row.render_cmds.capacity() > 128 {
++                row.render_cmds.shrink_to(128);
++            }
++            if row.depth_cmds.capacity() > 128 {
++                row.depth_cmds.shrink_to(128);
++            }
++            if row.layer_stack.capacity() > 16 {
++                row.layer_stack.shrink_to(16);
++            }
++        });
++        if self.paint_fill_attrs.capacity() > 4096 {
++            self.paint_fill_attrs.shrink_to(4096);
++        }
++        if self.layer_fill_attrs.capacity() > 1024 {
++            self.layer_fill_attrs.shrink_to(1024);
++        }
++        if self.filter_paints.capacity() > 256 {
++            self.filter_paints.shrink_to(256);
++        }
++        self.occupied_rows_pool = VecPool::default();
++    }
++
+     fn next_draw_id(&mut self) -> u32 {
+         let draw_id = self.next_draw_id;
+         self.next_draw_id += 1;
+@@ -273,7 +306,8 @@
          }
  
          for layer_idx in layer_depth..self.active_layers.len() {
@@ -47,7 +80,7 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
              self.active_layers[layer_idx].occupied_rows.push(row_idx);
          }
      }
-@@ -392,6 +400,7 @@
+@@ -392,6 +426,7 @@
              blend_mode: props.blend_mode,
              opacity: props.opacity,
              clip: props.clip_path.clone(),
@@ -55,7 +88,7 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
              span: Self::bbox_span(bbox),
              occupied_rows: self.occupied_rows_pool.take(),
          });
-@@ -433,6 +442,7 @@
+@@ -433,6 +468,7 @@
                  mask: layer.mask.clone(),
                  draw_id,
                  thread_idx: clip.thread_idx,
@@ -63,7 +96,7 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
              });
              self.clip_bboxes.pop();
  
-@@ -494,6 +504,7 @@
+@@ -494,6 +530,7 @@
                  mask: layer.mask.clone(),
                  draw_id,
                  thread_idx: 0,
@@ -71,7 +104,7 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
              });
  
              for row_idx in layer.occupied_rows.drain(..) {
-@@ -747,6 +758,7 @@
+@@ -747,6 +784,7 @@
      pub(crate) blend_mode: BlendMode,
      pub(crate) opacity: f32,
      pub(crate) clip: Option<LayerClip>,
@@ -79,7 +112,7 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
      pub(crate) span: TileAlignedSpan,
      /// Which rows have been drawn into and thus contain lazily-allocated `PushBuf` instructions.
      pub(crate) occupied_rows: Vec<usize>,
-@@ -803,6 +815,7 @@
+@@ -803,6 +841,7 @@
              opacity: 1.0,
              mask: None,
              clip_path: None,
@@ -87,7 +120,7 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
          }
      }
  
-@@ -816,6 +829,7 @@
+@@ -816,6 +855,7 @@
                  thread_idx: 0,
                  bbox,
              }),
@@ -95,7 +128,7 @@ diff -ruN a/src/coarse/bucketer.rs b/src/coarse/bucketer.rs
          }
      }
  
-@@ -839,6 +853,7 @@
+@@ -839,6 +879,7 @@
                  thread_idx: 0,
                  bbox,
              }),
@@ -158,6 +191,20 @@ diff -ruN a/src/dispatch/multi_threaded/worker.rs b/src/dispatch/multi_threaded/
                      };
  
                      render_task
+@@ -235,6 +237,13 @@
+     }
+ 
+     pub(crate) fn finalize(&mut self) -> Vec<u8> {
++        // Patched: release oversized worker-local scratch before the worker goes idle so pooled
++        // contexts do not hold heavy-page allocations until the next broadcast reset.
++        self.strip_storage.strips.clear();
++        if self.strip_storage.strips.capacity() > 16_384 {
++            self.strip_storage.strips.shrink_to(16_384);
++        }
++        self.strip_generator.shrink_scratch();
+         std::mem::take(&mut self.strip_storage.alphas)
+     }
+ }
 diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
 --- a/src/dispatch/multi_threaded.rs
 +++ b/src/dispatch/multi_threaded.rs
@@ -329,28 +376,36 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
          });
          self.layer_depth += 1;
      }
-@@ -575,10 +613,19 @@
+@@ -575,36 +613,44 @@
      fn reset(&mut self, width: u16, height: u16) {
          self.flush();
  
 -        // Bucketer will be reset lazily during rasterization with the active viewport.
 +        // Patched: clear the bucketer eagerly so `PaintFillAttrs`/`LayerFillAttrs`
 +        // do not retain the previous render's `Arc` masks while a context is pooled.
-+        self.bucketer
-+            .get_mut()
-+            .unwrap_or_else(|e| e.into_inner())
-+            .reset(RectU16::new(0, 0, 0, 0));
++        let bucketer = self.bucketer.get_mut().unwrap_or_else(|e| e.into_inner());
++        bucketer.reset(RectU16::new(0, 0, 0, 0));
++        bucketer.shrink_scratch();
          self.clip_context.reset();
 +        self.cached_clip = None;
          self.recorder.reset(width, height);
          self.strip_storage.clear();
+-        self.allocation_group.clear();
 +        if self.strip_storage.strips.capacity() > 65_536 {
 +            self.strip_storage.strips.shrink_to(65_536);
 +        }
-         self.allocation_group.clear();
++        if self.strip_storage.alphas.capacity() > 262_144 {
++            self.strip_storage.alphas.shrink_to(262_144);
++        }
++        self.allocation_group.shrink();
++        self.allocations.shrink();
          self.batch_cost = 0.0;
          self.task_idx = 0;
-@@ -589,22 +636,17 @@
+         self.layer_depth = 0;
+         self.task_sender = None;
+         self.recorded_command_receiver = None;
+         self.strip_generator.reset(width, height);
++        self.strip_generator.shrink_scratch();
          self.alpha_storage.with_inner(|alphas| {
              for alpha in alphas {
                  alpha.clear();
@@ -381,7 +436,7 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
      }
  
      fn flush(&mut self) {
-@@ -692,6 +734,7 @@
+@@ -692,6 +738,7 @@
          aliasing_threshold: Option<u8>,
      ) {
          self.flush_tasks();
@@ -389,7 +444,7 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
          self.clip_context.push_clip_path(
              path.iter(),
              &mut self.strip_generator,
-@@ -703,12 +746,14 @@
+@@ -703,12 +750,14 @@
  
      fn push_clip_rect(&mut self, rect: &Rect) {
          self.flush_tasks();
@@ -404,7 +459,64 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
          self.clip_context.pop_clip();
      }
  
-@@ -830,7 +875,7 @@
+@@ -759,6 +808,18 @@
+         allocation.clear();
+         self.entries.push(allocation);
+     }
++
++    /// Patched: bound pooled batch buffers across frames so one heavy page does not retain
++    /// hundreds of megabytes of empty vectors.
++    fn shrink(&mut self, max_entries: usize, max_cap: usize) {
++        self.entries.retain(|v| v.capacity() <= max_cap);
++        if self.entries.len() > max_entries {
++            self.entries.truncate(max_entries);
++        }
++        if self.entries.capacity() > max_entries * 2 {
++            self.entries.shrink_to(max_entries);
++        }
++    }
+ }
+ 
+ impl<T> Default for AllocationManager<T> {
+@@ -808,6 +869,13 @@
+         self.strips.put(allocation.strips);
+         self.recorded_commands.put(allocation.recorded_commands);
+     }
++
++    fn shrink(&mut self) {
++        self.render_tasks.shrink(16, 1024);
++        self.paths.shrink(16, 4096);
++        self.strips.shrink(16, 4096);
++        self.recorded_commands.shrink(16, 1024);
++    }
+ }
+ 
+ #[derive(Default, Debug)]
+@@ -819,18 +887,30 @@
+ }
+ 
+ impl AllocationGroup {
+-    fn clear(&mut self) {
++    fn shrink(&mut self) {
+         self.path.clear();
++        if self.path.capacity() > 4096 {
++            self.path.shrink_to(4096);
++        }
+         self.render_tasks.clear();
++        if self.render_tasks.capacity() > 1024 {
++            self.render_tasks.shrink_to(1024);
++        }
+         self.strips.clear();
++        if self.strips.capacity() > 4096 {
++            self.strips.shrink_to(4096);
++        }
+         self.recorded_commands.clear();
++        if self.recorded_commands.capacity() > 1024 {
++            self.recorded_commands.shrink_to(1024);
++        }
+     }
+ }
+ 
  #[derive(Debug)]
  pub(crate) struct RenderTask {
      pub(crate) idx: u32,
@@ -413,7 +525,7 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
      pub(crate) allocation_group: AllocationGroup,
  }
  
-@@ -867,6 +912,7 @@
+@@ -867,6 +947,7 @@
          mask: Option<Mask>,
          fill_rule: Fill,
          aliasing_threshold: Option<u8>,
@@ -421,7 +533,7 @@ diff -ruN a/src/dispatch/multi_threaded.rs b/src/dispatch/multi_threaded.rs
      },
      PopLayer,
  }
-@@ -891,6 +937,7 @@
+@@ -891,6 +972,7 @@
          blend_mode: BlendMode,
          mask: Option<Mask>,
          opacity: f32,

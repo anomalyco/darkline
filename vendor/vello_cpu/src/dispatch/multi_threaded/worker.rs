@@ -237,6 +237,13 @@ impl Worker {
     }
 
     pub(crate) fn finalize(&mut self) -> Vec<u8> {
+        // Patched: release oversized worker-local scratch before the worker goes idle so pooled
+        // contexts do not hold heavy-page allocations until the next broadcast reset.
+        self.strip_storage.strips.clear();
+        if self.strip_storage.strips.capacity() > 16_384 {
+            self.strip_storage.strips.shrink_to(16_384);
+        }
+        self.strip_generator.shrink_scratch();
         std::mem::take(&mut self.strip_storage.alphas)
     }
 }

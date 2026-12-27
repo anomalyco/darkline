@@ -21,8 +21,10 @@ impl Renderer<'_> {
 
     pub(super) fn push_clip_path(&mut self, clip_path: &ClipPath) {
         const MAX_BACKDROP_CLIP_LAYERS: usize = 4;
-        self.clip_bounds.push(self.visible_bounds().intersect(clip_path.path.control_box()));
-        let can_layer = self.clip_layer_depth < MAX_BACKDROP_CLIP_LAYERS
+        let next = self.visible_bounds().intersect(clip_path.path.control_box());
+        self.clip_bounds.push(next);
+        let can_layer = !next.is_zero_area()
+            && self.clip_layer_depth < MAX_BACKDROP_CLIP_LAYERS
             && self.shape == 0
             && !self.inside_pattern
             && !self.in_type3_glyph
@@ -46,7 +48,9 @@ impl Renderer<'_> {
     pub(super) fn push_clip_rect(&mut self, rect: &Rect) {
         self.ctx.set_fill_rule(convert_fill_rule(FillRule::NonZero));
         self.ctx.set_transform(Affine::IDENTITY);
-        self.clip_bounds.push(self.visible_bounds().intersect(*rect));
+        let r = rect.abs();
+        let snapped = crate::display::pixel_clip(Affine::IDENTITY, r).unwrap_or(r);
+        self.clip_bounds.push(self.visible_bounds().intersect(snapped));
         self.clip_is_layer.push(false);
         self.ctx.push_clip_rect(rect);
     }

@@ -358,6 +358,8 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
                 req.background = bg;
                 if let Some([x, y, w, h]) = region {
                     req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
+                    // One-shot region export renders a single crop per page and never reuses a list.
+                    req.display_list = false;
                 }
                 let (bm, ms) = render_page(doc, &req, &plan.on_ids, &plan.off_ids, a.preserve_rb)?;
                 let mut path = String::new();

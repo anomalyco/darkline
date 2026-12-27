@@ -476,6 +476,20 @@ impl Tiles {
         self.sorted = false;
     }
 
+    /// Patched: shrink oversized tile scratch buffers after a heavy frame while keeping modest
+    /// capacity for normal pages.
+    pub fn shrink_scratch(&mut self) {
+        const MAX_TILES: usize = 65_536;
+        self.tile_buf.clear();
+        if self.tile_buf.capacity() > MAX_TILES {
+            self.tile_buf.shrink_to(MAX_TILES);
+        }
+        self.scratch.clear();
+        if self.scratch.capacity() > MAX_TILES {
+            self.scratch.shrink_to(MAX_TILES);
+        }
+    }
+
     /// Sort the tiles in the container.
     pub fn sort_tiles(&mut self) {
         self.sorted = true;

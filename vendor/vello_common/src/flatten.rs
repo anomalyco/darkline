@@ -328,7 +328,22 @@ pub fn stroke_outline_with(
     if !stroke_width_is_valid(style) {
         return BezPath::new();
     }
-    if force_union || stroke_needs_union(path, style) {
+    stroke_outline_exact(path, style, tolerance, force_union || stroke_needs_union(path, style))
+}
+
+/// Patched: expand a stroked path slice using the caller's exact `use_union` choice without
+/// re-probing `stroke_needs_union`, so a trimmed tile subpath keeps the full path's expansion
+/// mode even when the trimmed run alone would have switched to union expansion.
+pub fn stroke_outline_exact(
+    path: &[PathEl],
+    style: &Stroke,
+    tolerance: f64,
+    use_union: bool,
+) -> BezPath {
+    if !stroke_width_is_valid(style) {
+        return BezPath::new();
+    }
+    if use_union {
         expand_stroke_union(path.iter().copied(), style, tolerance)
     } else {
         kurbo::stroke(path.iter().copied(), style, &StrokeOpts::default(), tolerance)
@@ -630,7 +645,10 @@ impl SubpathProbe {
     }
 }
 
-fn stroke_needs_union(elements: &[PathEl], style: &Stroke) -> bool {
+/// Patched: whether `elements` contains a short/sharp corner or tight closed loop that selects
+/// `expand_stroke_union` in [`stroke`], exposed so callers trimming off-tile segments can keep
+/// the same expansion mode as the full path (avoiding AA drift across tile boundaries).
+pub fn stroke_needs_union(elements: &[PathEl], style: &Stroke) -> bool {
     let width = style.width;
     let mut active: Option<SubpathProbe> = None;
     let mut pending_start: Option<KurboPoint> = None;

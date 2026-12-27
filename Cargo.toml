@@ -84,7 +84,10 @@ panic = "abort"
 # (Microsoft Print to PDF's all do), not taken for a broken xref; predictor row and output
 # allocations bounded by the decode limit; indirect-object resolution depth capped at 256;
 # BrotliDecode (PDF 2.0, ISO/TS 32001) with PNG/TIFF predictors; encryption errors preserved when
-# rebuilding a damaged xref (including catalogs stored in encrypted object streams).
+# rebuilding a damaged xref (including catalogs stored in encrypted object streams); JPEG 2000
+# resolution step-down by level (fixing odd-dimension and multi-step stalls), windowed JPEG 2000
+# decoding (`Stream::decoded_image_window`) with optional scoped parallel tile-row decoding
+# (`with_decode_workers`), and allocation-free run expansion in RunLengthDecode.
 hayro-syntax = { path = "vendor/hayro-syntax" }
 # hayro-interpret: 1-bit masks box-filtered to the size they're drawn at (the USGS map's stencil
 # took 720 MB for a 650-pixel preview); a glyph run's font dictionary, for text extraction;
@@ -105,7 +108,10 @@ hayro-syntax = { path = "vendor/hayro-syntax" }
 # another draw (#468); calculator functions lowered over pixel spans with typed logical
 # results and PostScript half ties; preserve actual zero dash lengths for subpixel coverage; a
 # luminosity soft mask whose group has no /CS reads /BC by its component count (it was dropped:
-# fades drew solid, #643).
+# fades drew solid, #643); `Device::skip_offscreen` culling for Form XObjects (by `/BBox`, before
+# decoding the stream) and Image XObjects (before opening their enclosing group), skipping hidden
+# OCG `Do` lookups, and `RasterImage::with_rgba_window` for JPEG 2000 (including matching-size
+# JPEG 2000 soft masks) and byte-aligned single-Flate images (including matching-size Flate masks).
 hayro-interpret = { path = "vendor/hayro-interpret" }
 # hayro-font: a code no CID is mapped to read at its codespace length (one byte, it put every
 # code after it out of step: a Japanese line lost its rest), and a Unicode CMap's codes read as
@@ -132,7 +138,10 @@ hayro-font = { path = "vendor/hayro-font" }
 # their characters.
 hayro-cmap = { path = "vendor/hayro-cmap" }
 # hayro-jpeg2000: at most 65535 tiles a codestream, what a tile-part can number (4 million 4 x 4
-# tiles asked for 400 MB and minutes).
+# tiles asked for 400 MB and minutes); in-place wavelet resolution step-down (`reduce_resolution`),
+# region-only tile decoding skipping non-intersecting tile-part bodies, tile-by-tile `u8` output
+# for non-subsampled multi-tile codestreams, and releasing transient IDWT scratch before `u8`
+# packing.
 hayro-jpeg2000 = { path = "vendor/hayro-jpeg2000" }
 # hayro-jbig2: a symbol dictionary with more empty height classes than symbols refused (past its
 # data's end they repeated for 38 s); consecutive zero-length exported-symbol runs capped at 16 as a robustness bound against non-advancing streams (ISO/IEC 14492 6.5.10); a refinement region refining the page on it; a pattern's
@@ -151,12 +160,15 @@ pkcs12 = { path = "vendor/pkcs12" }
 # layers require full target dimensions even for a tiny, translated soft mask. Subpixel-width
 # curved strokes (< 1 px) flatten their centerline before offsetting so left and right edges
 # cannot pinch or cross and cancel coverage; zero-length round-cap subpaths are preserved.
+# Shrink oversized scratch capacities on reset/pooling and expose `stroke_needs_union` and `stroke_outline_exact` so trimmed
+# off-tile strokes preserve the full path's expansion mode.
 vello_common = { path = "vendor/vello_common" }
 # vello_cpu: an axis-aligned image's sample position stepped along a row in f64, as a skewed
 # image's is (an f32 running sum drifted a hundredth of a sample 1537 pixels along, so a page's long
 # row and its tile's shorter one took neighbouring samples: a one-pixel seam at the tile's edge).
 # Separable u8 blend modes (Multiply, Screen, Darken, Lighten, Difference) combine terms before a
-# single div_255 to avoid double-rounding.
+# single div_255 to avoid double-rounding. Bound pooled multi-threaded dispatcher, bucketer,
+# allocation-pool, and worker scratch capacities across resets.
 vello_cpu = { path = "vendor/vello_cpu" }
 # vello (only the optional reader-render-gpu): on Rune's GPU device so a page draws directly
 # into the window's frame. Work buffers sized per frame by the caller, with

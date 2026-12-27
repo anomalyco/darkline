@@ -77,38 +77,102 @@ impl<'a> TilePart<'a> {
     }
 }
 
+/// Patched: reference-grid rectangle of tile `idx` (ISO/IEC 15444-1 B-7..B-10) without allocating.
+pub(crate) fn tile_rect(idx: u32, header: &Header) -> IntRect {
+    let size_data = &header.size_data;
+
+    let x_coord = u64::from(size_data.tile_x_coord(idx));
+    let y_coord = u64::from(size_data.tile_y_coord(idx));
+
+    // See B-7, B-8, B-9 and B-10.
+    let x0 = u64::max(
+        u64::from(size_data.tile_x_offset) + x_coord * u64::from(size_data.tile_width),
+        u64::from(size_data.image_area_x_offset),
+    ) as u32;
+    let y0 = u64::max(
+        u64::from(size_data.tile_y_offset) + y_coord * u64::from(size_data.tile_height),
+        u64::from(size_data.image_area_y_offset),
+    ) as u32;
+
+    // Note that `x1` and `y1` are exclusive.
+    let x1 = u64::min(
+        u64::from(size_data.tile_x_offset) + (x_coord + 1) * u64::from(size_data.tile_width),
+        u64::from(size_data.reference_grid_width),
+    ) as u32;
+    let y1 = u64::min(
+        u64::from(size_data.tile_y_offset) + (y_coord + 1) * u64::from(size_data.tile_height),
+        u64::from(size_data.reference_grid_height),
+    ) as u32;
+
+    IntRect::from_ltrb(x0, y0, x1, y1)
+}
+
+/// Patched: output-image rectangle of a non-subsampled tile at the header's current resolution
+/// (ISO/IEC 15444-1 B-14), relative to `(image_x_offset, image_y_offset)`.
+pub(crate) fn tile_output_rect(rect: IntRect, header: &Header) -> IntRect {
+    let shift = u64::from(header.size_data.x_resolution_shrink_factor);
+    let shift_y = u64::from(header.size_data.y_resolution_shrink_factor);
+    let ox = header.size_data.image_x_offset();
+    let oy = header.size_data.image_y_offset();
+    let iw = header.size_data.image_width();
+    let ih = header.size_data.image_height();
+    let x0 = (u64::from(rect.x0).div_ceil(shift) as u32).saturating_sub(ox).min(iw);
+    let y0 = (u64::from(rect.y0).div_ceil(shift_y) as u32).saturating_sub(oy).min(ih);
+    let x1 = (u64::from(rect.x1).div_ceil(shift) as u32).saturating_sub(ox).min(iw);
+    let y1 = (u64::from(rect.y1).div_ceil(shift_y) as u32).saturating_sub(oy).min(ih);
+    IntRect::from_ltrb(x0, y0, x1.max(x0), y1.max(y0))
+}
+
+/// Patched: whether any component of `rect` writes into output-image `region` (matches `store`).
+pub(crate) fn tile_intersects_region(rect: IntRect, header: &Header, region: IntRect) -> bool {
+    let res_x = u64::from(header.size_data.x_resolution_shrink_factor);
+    let res_y = u64::from(header.size_data.y_resolution_shrink_factor);
+    let shrink_x = u64::from(header.size_data.x_shrink_factor);
+    let shrink_y = u64::from(header.size_data.y_shrink_factor);
+    let ox = u64::from(header.size_data.image_x_offset());
+    let oy = u64::from(header.size_data.image_y_offset());
+    let wx0 = ox + u64::from(region.x0);
+    let wy0 = oy + u64::from(region.y0);
+    let wx1 = ox + u64::from(region.x1);
+    let wy1 = oy + u64::from(region.y1);
+
+    header.component_infos.iter().any(|info| {
+        let sx = u64::from(info.size_info.horizontal_resolution);
+        let sy = u64::from(info.size_info.vertical_resolution);
+        let cx0 = u64::from(rect.x0).div_ceil(sx).div_ceil(res_x);
+        let cy0 = u64::from(rect.y0).div_ceil(sy).div_ceil(res_y);
+        let cx1 = u64::from(rect.x1).div_ceil(sx).div_ceil(res_x);
+        let cy1 = u64::from(rect.y1).div_ceil(sy).div_ceil(res_y);
+        if cx0 >= cx1 || cy0 >= cy1 {
+            return false;
+        }
+        let (gx0, gx1) = if sx == 1 && sy == 1 {
+            (cx0, cx1)
+        } else {
+            let start = if rect.x0 == header.size_data.image_area_x_offset {
+                ox
+            } else {
+                (sx * cx0) / shrink_x
+            };
+            (start, (sx * cx1) / shrink_x)
+        };
+        let (gy0, gy1) = if sx == 1 && sy == 1 {
+            (cy0, cy1)
+        } else {
+            let start = if rect.y0 == header.size_data.image_area_y_offset {
+                oy
+            } else {
+                (sy * cy0) / shrink_y
+            };
+            (start, (sy * cy1) / shrink_y)
+        };
+        gx0 < wx1 && gx1 > wx0 && gy0 < wy1 && gy1 > wy0
+    })
+}
+
 impl<'a> Tile<'a> {
     fn new(idx: u32, header: &Header) -> Self {
-        let rect = {
-            let size_data = &header.size_data;
-
-            let x_coord = u64::from(size_data.tile_x_coord(idx));
-            let y_coord = u64::from(size_data.tile_y_coord(idx));
-
-            // See B-7, B-8, B-9 and B-10.
-            let x0 = u64::max(
-                u64::from(size_data.tile_x_offset) + x_coord * u64::from(size_data.tile_width),
-                u64::from(size_data.image_area_x_offset),
-            ) as u32;
-            let y0 = u64::max(
-                u64::from(size_data.tile_y_offset) + y_coord * u64::from(size_data.tile_height),
-                u64::from(size_data.image_area_y_offset),
-            ) as u32;
-
-            // Note that `x1` and `y1` are exclusive.
-            let x1 = u64::min(
-                u64::from(size_data.tile_x_offset)
-                    + (x_coord + 1) * u64::from(size_data.tile_width),
-                u64::from(size_data.reference_grid_width),
-            ) as u32;
-            let y1 = u64::min(
-                u64::from(size_data.tile_y_offset)
-                    + (y_coord + 1) * u64::from(size_data.tile_height),
-                u64::from(size_data.reference_grid_height),
-            ) as u32;
-
-            IntRect::from_ltrb(x0, y0, x1, y1)
-        };
+        let rect = tile_rect(idx, header);
 
         Tile {
             // Will be filled once we start parsing.
@@ -132,23 +196,42 @@ impl<'a> Tile<'a> {
     }
 }
 
-/// Create the tiles and parse their constituent tile parts.
-pub(crate) fn parse<'a>(
+/// Patched: create the tiles intersecting `region` (all tiles when `None`) and parse their
+/// constituent tile parts, skipping the bodies of non-intersecting tile parts while keeping
+/// `tile_part_idx` aligned with any main-header `PPM` packets.
+pub(crate) fn parse_region<'a>(
     reader: &mut BitReader<'a>,
     main_header: &'a Header,
+    region: Option<IntRect>,
 ) -> Result<Vec<Tile<'a>>> {
     let tile_count = main_header.size_data.num_tiles()?;
-    let mut tiles = (0..tile_count)
-        .map(|idx| Tile::new(idx, main_header))
-        .collect::<Vec<_>>();
+    let (mut tiles, slot_of) = match region {
+        None => (
+            (0..tile_count)
+                .map(|idx| Tile::new(idx, main_header))
+                .collect::<Vec<_>>(),
+            None,
+        ),
+        Some(region) => {
+            let mut slot_of = vec![u32::MAX; tile_count as usize];
+            let mut tiles = Vec::new();
+            for idx in 0..tile_count {
+                if tile_intersects_region(tile_rect(idx, main_header), main_header, region) {
+                    slot_of[idx as usize] = tiles.len() as u32;
+                    tiles.push(Tile::new(idx, main_header));
+                }
+            }
+            (tiles, Some(slot_of))
+        }
+    };
 
     let mut tile_part_idx = 0;
 
-    parse_tile_part(reader, main_header, &mut tiles, tile_part_idx)?;
+    parse_tile_part(reader, main_header, &mut tiles, slot_of.as_deref(), tile_part_idx)?;
     tile_part_idx += 1;
 
     while reader.peek_marker() == Some(markers::SOT) {
-        parse_tile_part(reader, main_header, &mut tiles, tile_part_idx)?;
+        parse_tile_part(reader, main_header, &mut tiles, slot_of.as_deref(), tile_part_idx)?;
         tile_part_idx += 1;
     }
 
@@ -163,6 +246,7 @@ fn parse_tile_part<'a>(
     reader: &mut BitReader<'a>,
     main_header: &'a Header,
     tiles: &mut [Tile<'a>],
+    slot_of: Option<&[u32]>,
     tile_part_idx: usize,
 ) -> Result<()> {
     if reader.read_marker()? != markers::SOT {
@@ -185,9 +269,26 @@ fn parse_tile_part<'a>(
             .ok_or(TileError::Invalid)?
     };
 
+    let slot = match slot_of {
+        Some(map) => {
+            let s = map[tile_part_header.tile_index as usize];
+            if s == u32::MAX {
+                if reader.skip_bytes(data_len).is_none() {
+                    if main_header.strict {
+                        bail!(TileError::Invalid);
+                    }
+                    reader.jump_to_end();
+                }
+                return Ok(());
+            }
+            s as usize
+        }
+        None => tile_part_header.tile_index as usize,
+    };
+
     let start = reader.offset();
 
-    let tile = &mut tiles[tile_part_header.tile_index as usize];
+    let tile = &mut tiles[slot];
     let num_components = tile.component_infos.len();
 
     let mut ppt_headers = vec![];
