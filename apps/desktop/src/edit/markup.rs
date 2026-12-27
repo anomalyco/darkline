@@ -21,7 +21,7 @@ use reader_ops::edit::{FontSpec, Op, OpResult, StandardFont};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, Icon, LineCap, Phase, TextEdit, Tx, canvas, el, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover, ScrollBar, ScrollBarStyle};
 use rune_theme_opencode::icons as ic;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -2802,39 +2802,70 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let _ = fills(s, k).padding(8.0).child(swatches).build(k, layer);
     }
     if mk.note_open {
-        let field = text_input(&mk.note, k.ty.ui)
+        let picked = picked_annot(s);
+        let end_pad = ScrollBarStyle::from_kit(k).strip();
+        let input = text_input(&mk.note, k.ty.ui)
             .key("note-text")
             .placeholder(t::markup_note().to_string(), k.c.text_faint)
-            // The bubble's width while there is room for it, and the bubble's own when Rune
-            // narrows it to fit the window (in its row, below): it kept this width then, and
-            // stood out past the bubble's edge.
-            .w(NOTE_W)
-            .shrink()
+            .w_full()
             .min_w(0.0)
             .min_h(72.0)
-            .max_lines(12)
-            .px(8.0)
+            .pl(8.0)
+            .pr(end_pad)
             .py(6.0)
-            .radius(k.radius.md)
-            .fill(k.c.bg_base)
-            .border(1.0, k.c.border_base)
+            .wrap_anywhere()
             .color(k.c.text_base)
             .caret(k.c.text_base, k.selection())
             .on_edit(|s: &mut App| &mut s.edit.mk.note)
             // Esc closes it as Done does (its text kept; a text box left empty goes): the popover's
             // own, through `on_close` (`keymap.rs`'s Popup layer).
             ;
+        let scroll_key = picked.as_ref().map_or_else(
+            || "note-text-scroll".to_string(),
+            |(p, a)| format!("note-text-scroll-{p}-{}-{}-{}", a.annot.src, a.annot.num, a.annot.gn),
+        );
+        let scroll = rune::col()
+            .key(scroll_key)
+            .w_full()
+            .shrink()
+            .min_w(0.0)
+            .min_h(72.0)
+            .max_h(12.0 * k.ty.ui.line_px() + 12.0)
+            .scroll(rune::ScrollSpec::default())
+            .scroll_edge_fade(12.0)
+            .scroll_margin(6.0)
+            .child(input);
+        // The bubble's width while there is room for it, and the bubble's own when Rune narrows
+        // it to fit the window (in its row, below): it kept this width then, and stood out past
+        // the bubble's edge.
+        let field = rune::col()
+            .key("note-field")
+            .role("textbox")
+            .w(NOTE_W)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .radius(k.radius.md)
+            .fill(k.c.bg_base)
+            .border(1.0, k.c.border_base)
+            .clip_rounded(k.radius.md)
+            .child(scroll.scroll_bar(k));
         // A note's or a highlight's: who wrote it and when, the colour it was given, its replies
         // (other apps'), and its colours. A text box's bubble is its words alone.
-        let picked = picked_annot(s);
         let texty_box = picked.as_ref().and_then(|(_, a)| a.markup.as_ref()).is_some_and(|m| matches!(m.shape, Shape::FreeText { .. }));
         let note = (!texty_box).then(|| super::notes::picked(s).and_then(|(p, i)| super::notes::note(s, p, i))).flatten();
         let c = &k.c;
         let head = note.as_ref().map(|n| (super::notes::byline(&n.annot), n.annot.color)).filter(|(by, _)| !by.is_empty()).map(|(by, colour)| {
-            row().key("note-head").w_full().pb(6.0).gap(6.0).center_y().children(super::notes::dot(colour, k)).child(text(by).font(k.ty.small).color(c.text_faint).wrap().shrink().min_w(0.0))
+            row().key("note-head").w_full().pb(6.0).gap(6.0).center_y().children(super::notes::dot(colour, k)).child(text(by).font(k.ty.small).color(c.text_faint).wrap_anywhere().shrink().min_w(0.0))
         });
         let replies = note.iter().flat_map(|n| n.replies.iter()).map(|r| {
-            rune::col().w_full().pt(8.0).gap(2.0).child(text(super::notes::byline(r)).font(k.ty.small).color(c.text_faint).wrap()).child(text(r.contents.clone().unwrap_or_default()).font(k.ty.ui).color(c.text_base).wrap())
+            rune::col()
+                .w_full()
+                .min_w(0.0)
+                .pt(8.0)
+                .gap(2.0)
+                .child(text(super::notes::byline(r)).font(k.ty.small).color(c.text_faint).w_full().min_w(0.0).wrap_anywhere())
+                .child(text(r.contents.clone().unwrap_or_default()).font(k.ty.ui).color(c.text_base).w_full().min_w(0.0).wrap_anywhere())
         });
         let current = current_color(s);
         let swatches = (!texty_box).then(|| {
@@ -2860,7 +2891,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             Some(span) => crate::chrome::beside_or_under(s, span, NOTE_W + 20.0, Placement::RightStart),
             None => Placement::RightStart,
         };
-        let _ = Popover::new("markup-note").label(t::markup_note()).trigger(el()).open(true).placement(placement).on_close_tx(close_from).padding(10.0).child(rune::col().key("note-bubble").max_w(NOTE_W).children(head).child(row().w_full().child(field)).children(replies).child(actions)).build(k, layer);
+        let _ = Popover::new("markup-note").label(t::markup_note()).trigger(el()).open(true).placement(placement).on_close_tx(close_from).padding(10.0).child(rune::col().key("note-bubble").shrink().min_h(0.0).max_w(NOTE_W).children(head).child(row().w_full().shrink().min_h(0.0).child(field)).children(replies).child(actions)).build(k, layer);
     }
 }
 
@@ -3837,6 +3868,619 @@ mod recolor_tests {
         pick_toolbar_color(&mut rt, 4);
         assert!(same_color(annot_color(&rt.state, hl), yellow));
         assert!(!rt.state.tab().unwrap().edit.dirty());
+    }
+
+    fn note_pdf() -> Vec<u8> {
+        let quote = "https://www.tandfonline.com/doi/full/10.1080/07352166.2020.1741785#quote-unbroken-0123456789";
+        let body = format!("BT /F1 10 Tf 1 0 0 1 24 668 Tm ({quote}) Tj ET\n");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 700] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        ];
+        let mut out = String::from("%PDF-1.7\n");
+        let mut at = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            at.push(out.len());
+            out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+        }
+        let x = out.len();
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
+        at.iter().for_each(|o| out += &format!("{o:010} 00000 n \n"));
+        out += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1);
+        out.into_bytes()
+    }
+
+    fn note_elem(rt: &rune::Runtime<App>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing element {key:?}"))
+    }
+
+    fn note_is_glyph(inst: &rune::render::Instance) -> bool {
+        inst.kind() == Some(rune::render::Kind::Glyph)
+    }
+
+    fn note_visible(rt: &rune::Runtime<App>, inst: &rune::render::Instance) -> Option<[f32; 4]> {
+        let [x, y, w, h] = inst.rect;
+        let mut c = inst.clip;
+        if let Some(node) = rt.spatial_nodes().get(inst.spatial_id() as usize) {
+            c = [c[0].max(node.clip[0]), c[1].max(node.clip[1]), c[2].min(node.clip[2]), c[3].min(node.clip[3])];
+        }
+        let (x0, y0) = (x.max(c[0]), y.max(c[1]));
+        let (x1, y1) = ((x + w).min(c[2]), (y + h).min(c[3]));
+        (x1 > x0 + 0.05 && y1 > y0 + 0.05).then_some([x0, y0, x1 - x0, y1 - y0])
+    }
+
+    fn note_frame(rt: &mut rune::Runtime<App>) {
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            let _ = crate::app::poll(s, 0.0, tx);
+        });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn note_settle(rt: &mut rune::Runtime<App>) {
+        for _ in 0..2 {
+            note_frame(rt);
+        }
+    }
+
+    fn note_glyphs(rt: &rune::Runtime<App>, y0: f32, y1: f32, x_min: f32) -> Vec<&rune::render::Instance> {
+        rt.instances()
+            .iter()
+            .filter(|i| {
+                note_is_glyph(i)
+                    && (i.rect[1] + i.rect[3] * 0.5) >= y0 - 0.5
+                    && (i.rect[1] + i.rect[3] * 0.5) <= y1 + 0.5
+                    && (i.rect[0] + i.rect[2] * 0.5) >= x_min - 0.5
+            })
+            .collect()
+    }
+
+    fn note_visible_glyphs(rt: &rune::Runtime<App>, rect: [f32; 4], x_min: f32) -> Vec<&rune::render::Instance> {
+        let (right, bottom) = (rect[0] + rect[2], rect[1] + rect[3]);
+        rt.instances()
+            .iter()
+            .filter(|i| {
+                note_is_glyph(i)
+                    && (i.rect[0] + i.rect[2] * 0.5) >= x_min - 0.5
+                    && note_visible(rt, i).is_some_and(|v| v[0] < right && v[0] + v[2] > rect[0] && v[1] < bottom && v[1] + v[3] > rect[1])
+            })
+            .collect()
+    }
+
+    fn note_sel_rects(rt: &rune::Runtime<App>) -> Vec<&rune::render::Instance> {
+        rt.core().paint.selection_rect_indices.iter().filter_map(|&i| rt.instances().get(i)).collect()
+    }
+
+    fn note_assert_glyphs_within(glyphs: &[&rune::render::Instance], left: f32, right: f32, label: &str) {
+        const LEFT_EPS: f32 = 2.0;
+        const RIGHT_EPS: f32 = 0.5;
+        if let Some(bad) = glyphs.iter().find(|g| g.rect[0] < left - LEFT_EPS || g.rect[0] + g.rect[2] > right + RIGHT_EPS) {
+            let max_right = glyphs.iter().map(|g| g.rect[0] + g.rect[2]).fold(f32::MIN, f32::max);
+            panic!("{label}: glyph overflows horizontal bounds [{left:.1}, {right:.1}]: max_right={max_right:.1}, rect={:?}", bad.rect);
+        }
+    }
+
+    fn note_assert_visible_within(rt: &rune::Runtime<App>, glyphs: &[&rune::render::Instance], rect: [f32; 4], label: &str) {
+        const EPS: f32 = 0.5;
+        let (left, top, right, bottom) = (rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]);
+        for g in glyphs {
+            if let Some(v) = note_visible(rt, g) {
+                assert!(
+                    v[0] >= left - EPS && v[1] >= top - EPS && v[0] + v[2] <= right + EPS && v[1] + v[3] <= bottom + EPS,
+                    "{label}: visible glyph {v:?} (clip {:?}, spatial {}) escapes box {rect:?}",
+                    g.clip,
+                    g.spatial_id()
+                );
+            }
+        }
+    }
+
+    fn note_scroll_key(rt: &rune::Runtime<App>, prefix: &str) -> String {
+        rt.elements()
+            .into_iter()
+            .find_map(|e| e.key.filter(|k| k.starts_with(prefix) && !k.ends_with("-scroll-area")))
+            .unwrap_or_else(|| panic!("missing scroll viewport keyed with prefix {prefix:?}"))
+    }
+
+    fn note_thumb(rt: &rune::Runtime<App>, scroll_key: &str) -> rune::ElementInfo {
+        let area = format!("{scroll_key}-scroll-area");
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("thumb") && e.path.split('/').any(|s| s == area))
+            .unwrap_or_else(|| panic!("missing scroll bar thumb for {scroll_key:?}"))
+    }
+
+    fn note_drag_thumb(rt: &mut rune::Runtime<App>, scroll_key: &str, dy: f32) {
+        let thumb = note_thumb(rt, scroll_key);
+        assert!(thumb.rect[2] > 0.0 && thumb.rect[3] > 0.0, "scroll bar thumb must be drawn: {:?}", thumb.rect);
+        let x = thumb.rect[0] + thumb.rect[2] * 0.5;
+        let y0 = thumb.rect[1] + thumb.rect[3] * 0.5;
+        rt.pointer_move(x, y0);
+        rt.pointer_down(x, y0);
+        for step in [0.34, 0.67, 1.0] {
+            rt.pointer_move(x, y0 + dy * step);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(x, y0 + dy);
+        note_frame(rt);
+    }
+
+    fn note_assert_scrollbar_clearance(glyphs: &[&rune::render::Instance], field: [f32; 4], strip: f32, label: &str) {
+        let limit = field[0] + field[2] - strip + 0.5;
+        let max_right = glyphs.iter().map(|g| g.rect[0] + g.rect[2]).fold(f32::MIN, f32::max);
+        assert!(
+            max_right <= limit,
+            "{label}: glyphs reach {max_right:.2}, overlapping the scroll bar strip (limit {limit:.2}, field right {:.2}, strip {strip:.2})",
+            field[0] + field[2]
+        );
+    }
+
+    fn note_assert_field_clips_below(rt: &rune::Runtime<App>, field: [f32; 4], label: &str) {
+        let (left, top, right, bottom) = (field[0], field[1], field[0] + field[2], field[1] + field[3]);
+        let mut clipped_below = 0usize;
+        for g in rt.instances().iter().filter(|i| note_is_glyph(i)) {
+            let Some(node) = rt.spatial_nodes().get(g.spatial_id() as usize) else { continue };
+            let c = node.clip;
+            let owned = c[0] >= left - 1.0 && c[1] >= top - 1.0 && c[0] < right && c[2] <= right + 1.0 && c[2] > left && c[3] <= bottom + 1.0;
+            if !owned {
+                continue;
+            }
+            let rect_bottom = g.rect[1] + g.rect[3];
+            if g.rect[1] > bottom + 0.5 {
+                clipped_below += 1;
+            }
+            let visible_bottom = rect_bottom.min(c[3]);
+            assert!(
+                visible_bottom <= bottom + 0.5,
+                "{label}: field glyph has visible bottom {visible_bottom:.2} below field bottom {bottom:.2} (rect {:?}, clip {:?})",
+                g.rect,
+                c
+            );
+            if let Some(v) = note_visible(rt, g) {
+                assert!(
+                    v[1] + v[3] <= bottom + 0.5,
+                    "{label}: visible field glyph {v:?} lies below field bottom {bottom:.2}"
+                );
+            }
+        }
+        assert!(
+            clipped_below > 0,
+            "{label}: expected tall note glyphs laid out below the field bottom to exercise clipping"
+        );
+    }
+
+    fn note_line_count(glyphs: &[&rune::render::Instance], line_h: f32) -> usize {
+        let mut ys: Vec<f32> = glyphs.iter().map(|g| g.rect[1] + g.rect[3] * 0.5).collect();
+        ys.sort_by(|a, b| a.total_cmp(b));
+        let mut lines = 0;
+        let mut last = f32::NEG_INFINITY;
+        for y in ys {
+            if y - last > line_h * 0.6 {
+                lines += 1;
+                last = y;
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn note_text_wraps_and_clips_inside_popovers_and_sidebar() {
+        crate::init_headless_process();
+        let long_note = format!(
+            "Long link:\nhttps://www.tandfonline.com/doi/full/10.1080/07352166.2020.1741785#d1e344\nTest:\n{}",
+            "asdf".repeat(25)
+        );
+        let reply_url = "https://www.tandfonline.com/doi/full/10.1080/07352166.2020.1741785#reply-long-unbroken-segment-0123456789".to_string();
+        let tall_note = (0..25)
+            .map(|i| format!("line {i:02} https://www.tandfonline.com/doi/full/10.1080/07352166.2020.1741785#d1e344-{}", "asdf".repeat(8)))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let doc = reader_core::Document::from_bytes(note_pdf(), None).expect("open notes pdf");
+        let tp = doc.text_page(0).expect("notes pdf text page");
+        let quote_rect = line_rects(&tp, 0..tp.chars.len())[0];
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init_headless();
+        app.viewport = [1180.0, 900.0];
+        app.canvas = [1180.0, 900.0];
+        app.scale = 1.0;
+        let mut tab = Tab::new(1, std::path::PathBuf::from("notes.pdf"));
+        tab.doc = Some(doc.clone());
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+        tab.view.placed = true;
+        tab.view.viewport = app.viewport;
+        tab.view.vis = crate::tiles::vis_key(&tab.view, app.viewport, app.scale);
+        app.tabs = vec![tab];
+        app.active = 0;
+        let mut rt = rune::Runtime::new(app, crate::view, (1180.0, 900.0), rune::Env::new(false, 1.0));
+        let k = crate::chrome::kit(false);
+        let line_h = k.ty.ui.line_px();
+        let strip = ScrollBarStyle::from_kit(k).strip();
+        note_settle(&mut rt);
+
+        // Surface A: a highlight's note popover with a long URL and a long unbroken token,
+        // with the token selected (the issue's screenshot).
+        rt.update(|s, _| {
+            let shape = Shape::Highlight(vec![quote_rect]);
+            let r = add(s, 0, Markup { shape: shape.clone(), contents: Some(long_note.clone()), ..mark(shape, 0) }).unwrap();
+            s.edit.mk.picked = Some((0, r));
+            open_picked_bubble(s);
+        });
+        note_settle(&mut rt);
+        rt.update(|s, _| {
+            let start = s.edit.mk.note.text.find("asdf").unwrap();
+            let end = start + "asdf".repeat(25).len();
+            s.edit.mk.note.set_selection(start, end);
+        });
+        note_settle(&mut rt);
+
+        let bubble = note_elem(&rt, "note-bubble");
+        let field = note_elem(&rt, "note-text");
+        let field_rect = field.rect;
+        let glyphs = note_glyphs(&rt, field_rect[1], field_rect[1] + field_rect[3], bubble.rect[0]);
+        let lines = note_line_count(&glyphs, line_h);
+        let max_right = glyphs.iter().map(|g| g.rect[0] + g.rect[2]).fold(f32::MIN, f32::max);
+        assert!(
+            lines >= 7,
+            "note-text must wrap the long URL and long token onto multiple lines: {} lines (glyphs={}, max_right={max_right:.1}, field_right={:.1})",
+            lines,
+            glyphs.len(),
+            field_rect[0] + field_rect[2]
+        );
+        note_assert_glyphs_within(&glyphs, field_rect[0], field_rect[0] + field_rect[2], "highlight note field glyphs");
+        let sel = note_sel_rects(&rt);
+        assert!(!sel.is_empty(), "selected token must paint selection rects");
+        note_assert_glyphs_within(&sel, field_rect[0], field_rect[0] + field_rect[2], "highlight note selection");
+        note_assert_visible_within(&rt, &sel, field_rect, "highlight note selection visible");
+
+        // Clicking the field's padding keeps it open and focused, not closing the bubble.
+        let before_note = rt.state.edit.mk.note.text.clone();
+        let (click_x, click_y) = (field_rect[0] + 3.0, field_rect[1] + field_rect[3] - 3.0);
+        rt.pointer_down(click_x, click_y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(click_x, click_y);
+        note_settle(&mut rt);
+        assert!(bubble_open(&rt.state), "clicking the note field padding keeps the bubble open");
+        assert!(note_elem(&rt, "note-text").focused, "clicking the note field padding focuses note-text");
+        assert_eq!(rt.state.edit.mk.note.text, before_note, "clicking the note field padding must not change its text");
+
+        // The same popover with 25 long lines is bounded to 12 lines and scrolls, with scroll
+        // bars always shown too.
+        rt.set_system_scroll_bars(rune::ScrollBars::Always);
+        rt.update(|s, _| {
+            s.edit.mk.note.text = tall_note.clone();
+            let end = s.edit.mk.note.text.find('\n').unwrap_or(s.edit.mk.note.text.len());
+            s.edit.mk.note.set_selection(0, end);
+        });
+        note_settle(&mut rt);
+        let bubble = note_elem(&rt, "note-bubble");
+        let field = note_elem(&rt, "note-text");
+        let field_box = note_elem(&rt, "note-field");
+        assert_eq!(field_box.role, "textbox", "note-field keeps textbox focus on its scrollbar and border");
+        let scroll_key = note_scroll_key(&rt, "note-text-scroll-");
+        let first_scroll_key = scroll_key.clone();
+        let scroll = note_elem(&rt, &scroll_key);
+        let max_h = 12.5 * line_h + 16.0;
+        assert!(field_box.rect[3] <= max_h, "note field height must stay bounded: {} <= {max_h}", field_box.rect[3]);
+        assert!(scroll.rect[3] <= max_h, "note scroll viewport height must stay bounded: {} <= {max_h}", scroll.rect[3]);
+        assert!(
+            field.rect[3] > scroll.rect[3] + line_h,
+            "tall note text must be taller than and scroll inside its viewport: field={:?} scroll={:?}",
+            field.rect, scroll.rect
+        );
+        let visible_glyphs = note_visible_glyphs(&rt, field_box.rect, bubble.rect[0]);
+        let tall_raw = note_glyphs(&rt, field_box.rect[1], field_box.rect[1] + field_box.rect[3], bubble.rect[0]);
+        assert!(!visible_glyphs.is_empty(), "visible note text glyphs must render inside the bounded field");
+        note_assert_glyphs_within(&tall_raw, field_box.rect[0], field_box.rect[0] + field_box.rect[2], "tall note glyphs");
+        note_assert_scrollbar_clearance(&tall_raw, field_box.rect, strip, "tall note glyphs");
+        note_assert_field_clips_below(&rt, field_box.rect, "tall note field");
+        note_assert_visible_within(&rt, &visible_glyphs, field_box.rect, "tall note visible glyphs");
+        let sel = note_sel_rects(&rt);
+        assert!(!sel.is_empty(), "tall note selection must paint selection rects");
+        note_assert_glyphs_within(&sel, field_box.rect[0], field_box.rect[0] + field_box.rect[2], "tall note selection");
+        note_assert_scrollbar_clearance(&sel, field_box.rect, strip, "tall note selection");
+        note_assert_visible_within(&rt, &sel, field_box.rect, "tall note selection visible");
+
+        // Dragging the always-shown scrollbar thumb scrolls the popover's note while keeping
+        // note-text focused (the role="textbox" field owns the strip and the border press).
+        rt.update(|_, tx| tx.focus("note-text", false));
+        note_settle(&mut rt);
+        assert!(note_elem(&rt, "note-text").focused, "note-text focused before popover scrollbar drag");
+        let before_drag_scroll = rt.scroll_offset_f64(&scroll_key).expect("note text scroll offset").1;
+        let before_drag_text = rt.state.edit.mk.note.text.clone();
+        assert!(note_thumb(&rt, &scroll_key).opacity > 0.9, "always-shown popover scroll bar thumb must be visible");
+        note_drag_thumb(&mut rt, &scroll_key, 32.0);
+        note_settle(&mut rt);
+        let after_drag_scroll = rt.scroll_offset_f64(&scroll_key).expect("note text scroll offset").1;
+        assert!(
+            after_drag_scroll > before_drag_scroll + 1.0,
+            "dragging note scrollbar thumb scrolls note-text: {before_drag_scroll} -> {after_drag_scroll}"
+        );
+        assert!(note_elem(&rt, "note-text").focused, "dragging note popover scrollbar thumb keeps note-text focused");
+        assert!(bubble_open(&rt.state), "dragging note popover scrollbar thumb keeps the bubble open");
+        assert_eq!(rt.state.edit.mk.note.text, before_drag_text, "dragging note scrollbar thumb must not edit text");
+
+        // Surface B: switch in one update from the scrolled highlight bubble to a tall sticky
+        // note's popover with its own text and a reply holding a long URL. Its per-annotation
+        // scroll viewport starts at the top instead of keeping Note A's scroll offset.
+        rt.update(|s, _| {
+            let shape = Shape::Note([360.0, 300.0]);
+            let r = add(s, 0, Markup { shape: shape.clone(), contents: Some(tall_note.clone()), ..mark(shape.clone(), 0) }).unwrap();
+            let _reply = add(s, 0, Markup { shape, contents: Some(reply_url.clone()), in_reply_to: Some(r), ..mark(Shape::Note([360.0, 300.0]), 1) }).unwrap();
+            s.edit.mk.picked = Some((0, r));
+            open_picked_bubble(s);
+        });
+        note_settle(&mut rt);
+        let sticky_scroll_key = note_scroll_key(&rt, "note-text-scroll-");
+        assert_ne!(sticky_scroll_key, first_scroll_key, "each picked annotation must have its own note scroll key");
+        let sticky_scroll_max = rt.scroll_max_f64(&sticky_scroll_key).expect("sticky note scroll max").1;
+        assert!(sticky_scroll_max > 0.0, "the switched-to sticky note must be tall enough to scroll: max={sticky_scroll_max}");
+        let sticky_scroll_offset = rt.scroll_offset_f64(&sticky_scroll_key).expect("sticky note scroll offset").1;
+        assert!(
+            sticky_scroll_offset.abs() < 0.01,
+            "switching directly between scrolled note bubbles must reset Note B to the top: offset={sticky_scroll_offset}, max={sticky_scroll_max}"
+        );
+        let doc_list = rt.state.tab().unwrap().doc.as_ref().unwrap().annots(0);
+        let sticky_idx = doc_list
+            .iter()
+            .find(|a| a.subtype == "Text" && a.contents.as_deref() == Some(tall_note.as_str()))
+            .expect("sticky note listed")
+            .index;
+        assert!(
+            doc_list.iter().any(|a| a.subtype == "Text" && a.contents.as_deref() == Some(reply_url.as_str()) && a.reply_to == Some(sticky_idx)),
+            "reply annotation exists and replies to the sticky note"
+        );
+        let sticky_note = crate::edit::notes::note(&rt.state, 0, sticky_idx).expect("sticky note note()");
+        assert_eq!(sticky_note.replies.len(), 1, "reply must list under the sticky note");
+
+        let bubble = note_elem(&rt, "note-bubble");
+        let field_box = note_elem(&rt, "note-field");
+        let done = note_elem(&rt, "note-done");
+        let bubble_glyphs: Vec<_> = rt
+            .instances()
+            .iter()
+            .filter(|i| {
+                note_is_glyph(i)
+                    && (i.rect[1] + i.rect[3] * 0.5) >= bubble.rect[1] - 0.5
+                    && (i.rect[1] + i.rect[3] * 0.5) <= bubble.rect[1] + bubble.rect[3] + 0.5
+                    && (i.rect[0] + i.rect[2] * 0.5) >= bubble.rect[0] - 0.5
+            })
+            .collect();
+        let field_bottom = field_box.rect[1] + field_box.rect[3];
+        let reply_glyphs: Vec<_> = bubble_glyphs
+            .iter()
+            .copied()
+            .filter(|g| {
+                let cy = g.rect[1] + g.rect[3] * 0.5;
+                cy > field_bottom && cy < done.rect[1]
+            })
+            .collect();
+        assert!(!reply_glyphs.is_empty(), "reply text glyphs must render between the field and actions");
+        note_assert_glyphs_within(&bubble_glyphs, bubble.rect[0], bubble.rect[0] + bubble.rect[2], "sticky note bubble glyphs");
+
+        // Surface C: the notes sidebar's displayed note body and long highlight quote, then inline editing.
+        rt.update(|s, _| close_bubble(s));
+        note_settle(&mut rt);
+        rt.update(|s, _| {
+            s.edit.mk.picked = None;
+            s.edit.nt.hover = None;
+            crate::edit::notes::toggle(s);
+        });
+        note_settle(&mut rt);
+        let sidebar = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("notes") && e.role == "complementary")
+            .expect("notes sidebar shown");
+        let hl_idx = rt.state.tab().unwrap().doc.as_ref().unwrap().annots(0).iter().find(|a| a.subtype == "Highlight" && a.contents.as_deref() == Some(long_note.as_str())).expect("highlight listed").index;
+        let quote = crate::edit::notes::note(&rt.state, 0, hl_idx).and_then(|n| n.quote).unwrap_or_default();
+        assert!(quote.contains("tandfonline"), "highlight note must carry the long quote; got {quote:?}");
+        let side_glyphs = note_glyphs(&rt, sidebar.rect[1], sidebar.rect[1] + sidebar.rect[3], sidebar.rect[0] + 4.0);
+        assert!(!side_glyphs.is_empty(), "sidebar must show note glyphs");
+        note_assert_glyphs_within(&side_glyphs, sidebar.rect[0], sidebar.rect[0] + sidebar.rect[2], "notes sidebar glyphs");
+
+        rt.update(|s, _| {
+            s.edit.nt.editing = Some((0, hl_idx));
+            s.edit.nt.text = TextEdit::new(long_note.clone());
+        });
+        note_settle(&mut rt);
+        rt.update(|s, _| {
+            let start = s.edit.nt.text.text.find("asdf").unwrap();
+            let end = start + "asdf".repeat(25).len();
+            s.edit.nt.text.set_selection(start, end);
+        });
+        rt.update(|_, tx| tx.focus("note-row-text", false));
+        note_settle(&mut rt);
+        let row_box = note_elem(&rt, "note-row-field");
+        let row_field = note_elem(&rt, "note-row-text");
+        let row_scroll = note_elem(&rt, "note-row-scroll");
+        assert!(row_scroll.rect[3] <= max_h, "inline note scroll viewport height must stay bounded: {} <= {max_h}", row_scroll.rect[3]);
+        let row_glyphs = note_glyphs(&rt, row_field.rect[1], row_field.rect[1] + row_field.rect[3], row_box.rect[0]);
+        let row_lines = note_line_count(&row_glyphs, line_h);
+        assert!(row_lines >= 7, "inline note editor must wrap long URL and token: {} lines", row_lines);
+        note_assert_glyphs_within(&row_glyphs, row_box.rect[0], row_box.rect[0] + row_box.rect[2], "inline note editor glyphs");
+        let sel = note_sel_rects(&rt);
+        assert!(!sel.is_empty(), "inline note selection must paint selection rects");
+        note_assert_glyphs_within(&sel, row_box.rect[0], row_box.rect[0] + row_box.rect[2], "inline note selection");
+        note_assert_visible_within(&rt, &sel, row_box.rect, "inline note selection visible");
+
+        // Clicking the inline field's padding keeps editing and does not commit.
+        let before_text = rt.state.edit.nt.text.text.clone();
+        let (click_x, click_y) = (row_box.rect[0] + 3.0, row_box.rect[1] + row_box.rect[3] - 3.0);
+        rt.pointer_down(click_x, click_y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(click_x, click_y);
+        note_settle(&mut rt);
+        assert_eq!(rt.state.edit.nt.editing, Some((0, hl_idx)), "clicking the inline editor padding must not blur or commit it");
+        assert_eq!(rt.state.edit.nt.text.text, before_text, "clicking the inline editor padding must not change its text");
+
+        // The same sidebar inline editor with 25 long lines is bounded to 12 lines and scrolls.
+        rt.update(|s, _| {
+            s.edit.nt.text.text = tall_note.clone();
+            let end = s.edit.nt.text.text.find('\n').unwrap_or(s.edit.nt.text.text.len());
+            s.edit.nt.text.set_selection(0, end);
+        });
+        rt.update(|_, tx| tx.focus("note-row-text", false));
+        note_settle(&mut rt);
+        let row_box = note_elem(&rt, "note-row-field");
+        assert_eq!(row_box.role, "textbox", "note-row-field keeps textbox focus on its scrollbar and border");
+        let row_field = note_elem(&rt, "note-row-text");
+        let row_scroll = note_elem(&rt, "note-row-scroll");
+        assert!(row_box.rect[3] <= max_h, "inline note field height must stay bounded: {} <= {max_h}", row_box.rect[3]);
+        assert!(row_scroll.rect[3] <= max_h, "inline note scroll viewport height must stay bounded: {} <= {max_h}", row_scroll.rect[3]);
+        assert!(
+            row_field.rect[3] > row_scroll.rect[3] + line_h,
+            "tall inline note text must be taller than and scroll inside its viewport: field={:?} scroll={:?}",
+            row_field.rect, row_scroll.rect
+        );
+        let visible = note_visible_glyphs(&rt, row_box.rect, row_box.rect[0]);
+        let raw = note_glyphs(&rt, row_box.rect[1], row_box.rect[1] + row_box.rect[3], row_box.rect[0]);
+        assert!(!visible.is_empty(), "inline note editor must render visible glyphs");
+        note_assert_glyphs_within(&raw, row_box.rect[0], row_box.rect[0] + row_box.rect[2], "tall inline note glyphs");
+        note_assert_scrollbar_clearance(&raw, row_box.rect, strip, "tall inline note glyphs");
+        note_assert_field_clips_below(&rt, row_box.rect, "tall inline note field");
+        note_assert_visible_within(&rt, &visible, row_box.rect, "tall inline note visible glyphs");
+        let sel = note_sel_rects(&rt);
+        assert!(!sel.is_empty(), "tall inline note selection must paint selection rects");
+        note_assert_glyphs_within(&sel, row_box.rect[0], row_box.rect[0] + row_box.rect[2], "tall inline note selection");
+        note_assert_scrollbar_clearance(&sel, row_box.rect, strip, "tall inline note selection");
+        note_assert_visible_within(&rt, &sel, row_box.rect, "tall inline note selection visible");
+
+        // Dragging the sidebar editor's scrollbar thumb scrolls it without blurring the field or
+        // committing/closing the inline editor.
+        let before_edit_scroll = rt.scroll_offset_f64("note-row-scroll").expect("inline note scroll offset").1;
+        let before_edit_text = rt.state.edit.nt.text.text.clone();
+        let before_annot = rt
+            .state
+            .tab()
+            .unwrap()
+            .doc
+            .as_ref()
+            .unwrap()
+            .annots(0)
+            .iter()
+            .find(|a| a.index == hl_idx)
+            .and_then(|a| a.contents.clone());
+        assert!(note_thumb(&rt, "note-row-scroll").opacity > 0.9, "always-shown sidebar scroll bar thumb must be visible");
+        note_drag_thumb(&mut rt, "note-row-scroll", 28.0);
+        note_settle(&mut rt);
+        let after_edit_scroll = rt.scroll_offset_f64("note-row-scroll").expect("inline note scroll offset").1;
+        assert!(
+            after_edit_scroll > before_edit_scroll + 1.0,
+            "dragging sidebar scrollbar thumb scrolls inline note: {before_edit_scroll} -> {after_edit_scroll}"
+        );
+        assert_eq!(rt.state.edit.nt.editing, Some((0, hl_idx)), "dragging sidebar scrollbar thumb must not blur/commit the inline editor");
+        assert_eq!(rt.state.edit.nt.text.text, before_edit_text, "dragging sidebar scrollbar thumb must not modify the note text");
+        let after_annot = rt
+            .state
+            .tab()
+            .unwrap()
+            .doc
+            .as_ref()
+            .unwrap()
+            .annots(0)
+            .iter()
+            .find(|a| a.index == hl_idx)
+            .and_then(|a| a.contents.clone());
+        assert_eq!(after_annot, before_annot, "dragging sidebar scrollbar thumb must not commit the note annotation");
+
+        // A press 0.2 pt inside the inline field's 1 pt border keeps the editor open and focused.
+        let row_box = note_elem(&rt, "note-row-field");
+        let border_x = row_box.rect[0] + 0.2;
+        let border_y = row_box.rect[1] + row_box.rect[3] * 0.5;
+        rt.pointer_down(border_x, border_y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(border_x, border_y);
+        note_settle(&mut rt);
+        assert_eq!(
+            rt.state.edit.nt.editing,
+            Some((0, hl_idx)),
+            "clicking 0.2 pt inside note-row-field's border must not blur or close the inline editor"
+        );
+        assert!(note_elem(&rt, "note-row-text").focused, "note-row-text remains focused after border press");
+        assert_eq!(rt.state.edit.nt.text.text, before_edit_text, "border press must not change the inline note text");
+
+        // Surface D: the hover preview card over the page.
+        rt.update(|s, _| {
+            s.edit.nt.editing = None;
+            if crate::edit::notes::shown(s) {
+                crate::edit::notes::toggle(s);
+            }
+            s.edit.nt.hover = Some((0, sticky_idx));
+        });
+        note_settle(&mut rt);
+        let preview = note_elem(&rt, "note-preview");
+        let preview_glyphs = note_glyphs(&rt, preview.rect[1], preview.rect[1] + preview.rect[3], preview.rect[0]);
+        assert!(!preview_glyphs.is_empty(), "hover preview must draw the note text");
+        note_assert_glyphs_within(&preview_glyphs, preview.rect[0], preview.rect[0] + preview.rect[2], "hover preview glyphs");
+
+        // A height-clamped popover (mid-page highlight at y = 350 in H = 700, and the same
+        // spot in a small H = 360 window) shrinks the field and keeps note-done inside the
+        // popover content instead of pinning the field at its 12-line maximum and pushing the
+        // actions past markup-note-content's bottom.
+        let natural_field_max = 12.0 * line_h + 12.0;
+        rt.update(|s, _| {
+            s.edit.nt.hover = None;
+            if bubble_open(s) {
+                close_bubble(s);
+            }
+        });
+        note_settle(&mut rt);
+        for (h, target_y) in [(700.0_f32, 350.0_f32), (360.0, 350.0)] {
+            rt.set_viewport((1180.0, h), 1.0);
+            rt.invalidate();
+            note_frame(&mut rt);
+            let py = {
+                let t = rt.state.tab().unwrap();
+                let r = t.view.layout.page_rect(0);
+                (target_y - rt.state.canvas_at[1] - r.y0 + t.view.scroll[1]) / t.view.layout.zoom
+            } as f64;
+            rt.update(|s, _| {
+                let hl = Shape::Highlight(vec![[120.0, py, 200.0, py + 14.0]]);
+                let r = add(s, 0, Markup { shape: hl.clone(), contents: Some(tall_note.clone()), ..mark(hl, 0) }).unwrap();
+                let _ = add(s, 0, Markup { shape: Shape::Note([360.0, py]), contents: Some(reply_url.clone()), in_reply_to: Some(r), ..mark(Shape::Note([360.0, py]), 1) }).unwrap();
+                s.edit.mk.picked = Some((0, r));
+                open_picked_bubble(s);
+            });
+            note_settle(&mut rt);
+            let content = note_elem(&rt, "markup-note-content");
+            let bubble = note_elem(&rt, "note-bubble");
+            let field = note_elem(&rt, "note-field");
+            let done = note_elem(&rt, "note-done");
+            let scroll_key = note_scroll_key(&rt, "note-text-scroll-");
+            let scroll = note_elem(&rt, &scroll_key);
+            let content_bottom = content.rect[1] + content.rect[3];
+            let done_bottom = done.rect[1] + done.rect[3];
+            let window_bottom = h - 8.0;
+            assert!(
+                field.rect[3] < natural_field_max - 1.0,
+                "H={h}: constrained popover field must shrink below its 12-line maximum {natural_field_max:.1}: field={:?} content={:?}",
+                field.rect,
+                content.rect
+            );
+            assert!(
+                field.rect[3] >= 72.0 - 0.5 && (field.rect[3] - scroll.rect[3]).abs() <= 1.0,
+                "H={h}: clamped field must track its scroll viewport down to its 72 pt floor: field={:?} scroll={:?}",
+                field.rect,
+                scroll.rect
+            );
+            assert!(
+                done_bottom <= content_bottom + 0.5,
+                "H={h}: note-done bottom {done_bottom:.2} must stay inside markup-note-content bottom {content_bottom:.2} (content={:?}, bubble={:?}, field={:?}, done={:?})",
+                content.rect,
+                bubble.rect,
+                field.rect,
+                done.rect
+            );
+            assert!(
+                content_bottom <= window_bottom + 0.5,
+                "H={h}: clamped popover content bottom {content_bottom:.2} must stay inside the window ({window_bottom:.2})"
+            );
+        }
     }
 }
 
