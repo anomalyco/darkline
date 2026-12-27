@@ -88,6 +88,8 @@ panic = "abort"
 # resolution step-down by level (fixing odd-dimension and multi-step stalls), windowed JPEG 2000
 # decoding (`Stream::decoded_image_window`) with optional scoped parallel tile-row decoding
 # (`with_decode_workers`), and allocation-free run expansion in RunLengthDecode.
+# AES-128/AES-256 stream and string decryption uses the RustCrypto `aes` crate
+# (AES-NI/ARMv8 hardware where present) instead of the scalar pdf.js port.
 hayro-syntax = { path = "vendor/hayro-syntax" }
 # hayro-interpret: 1-bit masks box-filtered to the size they're drawn at (the USGS map's stencil
 # took 720 MB for a 650-pixel preview); a glyph run's font dictionary, for text extraction;

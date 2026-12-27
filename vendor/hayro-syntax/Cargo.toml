@@ -67,6 +67,10 @@ required-features = ["images"]
 name = "iterate"
 path = "examples/iterate.rs"
 
+# Patched: hardware AES (AES-NI/ARMv8 at runtime, software fallback elsewhere) for PDF decryption.
+[dependencies.aes]
+version = "0.9"
+
 [dependencies.brotli-decompressor]
 version = "5"
 default-features = false
@@ -113,11 +117,8 @@ path = "../zune-jpeg"
 optional = true
 default-features = false
 
-[dev-dependencies.aes]
-version = "0.8.4"
-
 [dev-dependencies.cbc]
-version = "0.1.2"
+version = "0.2"
 
 [dev-dependencies.md5]
 version = "0.8"
