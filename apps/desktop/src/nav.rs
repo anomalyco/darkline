@@ -55,6 +55,7 @@ impl Tab {
                 link_rect: l.rect,
                 dest_page,
                 dest_top,
+                dest_place: l.place,
             }),
             _ => None,
         });

@@ -14,7 +14,7 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInf
 
 const HOST: &str = "render-invariants";
 const DEFAULT_BUG: &str = "stale-image-cache";
-const NAMED_BUGS: [&str; 12] = [
+const NAMED_BUGS: [&str; 15] = [
     "thread-nondeterminism",
     "bm-skip-compatible",
     "isolated-group-backdrop",
@@ -27,6 +27,9 @@ const NAMED_BUGS: [&str; 12] = [
     "rec709-luminosity-mask",
     "blend-double-rounding",
     "thin-stroke-dropped",
+    "jpx-window-dropped",
+    "stroke-cull-overdrop",
+    "flate-window-shifted",
 ];
 const MAX_STEPS: usize = 14;
 const THREADS: [i64; 5] = [0, 1, 2, 4, 8];
@@ -63,7 +66,10 @@ fn plant_code(plant: Option<&str>) -> u8 {
         Some("rec709-luminosity-mask") => 11,
         Some("blend-double-rounding") => 12,
         Some("thin-stroke-dropped") => 13,
-        Some(_) => 14,
+        Some("jpx-window-dropped") => 14,
+        Some("stroke-cull-overdrop") => 15,
+        Some("flate-window-shifted") => 16,
+        Some(_) => 17,
     }
 }
 
@@ -71,6 +77,7 @@ fn plant_code(plant: Option<&str>) -> u8 {
 enum Action {
     Render { case: usize, night: bool, threads: usize, direct: bool },
     Tiled { case: usize, night: bool, threads: usize },
+    ZoomRegion { variant: usize, threads: usize, direct: bool, tight_budget: bool },
     Cancel { case: usize, night: bool, mode: usize },
     Trim { all: bool },
     Reopen { doc: usize },
@@ -131,6 +138,19 @@ impl Test for Suite {
                 ),
             )
             .weight(4),
+            Choice::generated(
+                "zoom-region",
+                variant(
+                    "ZoomRegion",
+                    vec![
+                        ("variant", g::int(0, 9)),
+                        ("threads", g::element(THREADS)),
+                        ("direct", g::boolean()),
+                        ("tight_budget", g::boolean()),
+                    ],
+                ),
+            )
+            .weight(6),
             Choice::generated(
                 "render-parallel",
                 variant(
@@ -563,7 +583,119 @@ fn build_images(plant: Option<&str>) -> Vec<u8> {
     let p6 = b.add_str(format!(
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 160] /Resources << /Shading << /ShA {sh_a} 0 R /ShRc {sh_rc} 0 R /ShS {sh_s} 0 R /ShSr {sh_sr} 0 R >> >> /Contents {p6_content} 0 R >>"
     ));
-    b.finish(&[p0, p1, p2, p3, p4, p5, p6])
+    // Page 7: odd-dimension 1025x1027 tiled (128x128) RGB JPEG 2000 with 1-px stripes across the
+    // (512, 512) tile boundary and odd-sized right/bottom edge tiles.
+    static TILED_JPX: &[u8] = include_bytes!("../../crates/core/tests/fixtures/jpx-1025x1027-tiled.j2k");
+    let p7_img = b.stream(
+        "/Type /XObject /Subtype /Image /Width 1025 /Height 1027 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
+        TILED_JPX,
+    );
+    let p7_ops: &[u8] = if plant == Some("jpx-window-dropped") {
+        b""
+    } else {
+        b"q 1025 0 0 1027 0 0 cm /Im0 Do Q"
+    };
+    let p7_content = b.stream("", p7_ops);
+    let p7 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1025 1027] /Resources << /XObject << /Im0 {p7_img} 0 R >> >> /Contents {p7_content} 0 R >>"
+    ));
+    // Page 8: long undashed open and closed polylines (exercising off-tile subpath/segment stroke
+    // culling) plus Form XObjects with normal and inverted /BBox crossing and missing tiles.
+    let mut poly = String::from("0 0 0 RG 2 w 0 j 4 M ");
+    if plant != Some("stroke-cull-overdrop") {
+        for i in 0..320u32 {
+            let x = f64::from(i) * 0.8;
+            let y = 128.0 + ((f64::from(i) * 0.17).sin() * 90.0);
+            if i == 0 {
+                poly.push_str(&format!("{x:.2} {y:.2} m "));
+            } else {
+                poly.push_str(&format!("{x:.2} {y:.2} l "));
+            }
+        }
+        // Closed polyline whose start vertex is near the corner (outside interior tiles).
+        for i in 0..200u32 {
+            let a = f64::from(i) * std::f64::consts::TAU / 200.0;
+            let x = 128.0 + a.cos() * 110.0;
+            let y = 128.0 + a.sin() * 110.0;
+            if i == 0 {
+                poly.push_str(&format!("{x:.2} {y:.2} m "));
+            } else {
+                poly.push_str(&format!("{x:.2} {y:.2} l "));
+            }
+        }
+        poly.push_str("h S ");
+    }
+    let fm_vis = b.stream("/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << >>", b"0.8 0.1 0.2 rg 4 4 32 32 re f");
+    let fm_inv = b.stream("/Type /XObject /Subtype /Form /BBox [40 40 0 0] /Resources << >>", b"0.1 0.6 0.3 rg 4 4 32 32 re f");
+    poly.push_str("q 1 0 0 1 16 16 cm /Fv Do Q q 1 0 0 1 80 80 cm /Fi Do Q q 1 0 0 1 200 200 cm /Fv Do Q");
+    let p8_content = b.stream("", poly.as_bytes());
+    let p8 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 256 256] /Resources << /XObject << /Fv {fm_vis} 0 R /Fi {fm_inv} 0 R >> >> /Contents {p8_content} 0 R >>"
+    ));
+    // Page 9: 1024x1024 FlateDecode RGB image with matching FlateDecode /SMask (above the 1 MP
+    // scanline-window threshold).
+    static FLATE_PAIR: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+    let (f_rgb, f_mask) = FLATE_PAIR.get_or_init(|| {
+        use std::io::Write;
+        let (w, h) = (1024usize, 1024usize);
+        let mut rgb = vec![30u8; w * h * 3];
+        let mut mask = vec![0u8; w * h];
+        for y in 200..360 {
+            for x in 200..360 {
+                let i = (y * w + x) * 3;
+                rgb[i] = ((x * 5) & 255) as u8;
+                rgb[i + 1] = ((y * 7) & 255) as u8;
+                rgb[i + 2] = (((x ^ y) * 3) & 255) as u8;
+                mask[y * w + x] = 180;
+            }
+        }
+        let enc = |data: &[u8]| {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            z.write_all(data).expect("zlib write");
+            z.finish().expect("zlib finish")
+        };
+        (enc(&rgb), enc(&mask))
+    });
+    let p9_mask = b.stream(
+        "/Type /XObject /Subtype /Image /Width 1024 /Height 1024 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+        f_mask,
+    );
+    let p9_img = b.stream(
+        &format!("/Type /XObject /Subtype /Image /Width 1024 /Height 1024 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask {p9_mask} 0 R"),
+        f_rgb,
+    );
+    let p9_content = b.stream("", b"q 1024 0 0 1024 0 0 cm /Im0 Do Q");
+    let p9 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1024 1024] /Resources << /XObject << /Im0 {p9_img} 0 R >> >> /Contents {p9_content} 0 R >>"
+    ));
+    // Page 10: /Rotate 90 page with the tiled 1025x1027 JPX (guards reduced-image sampling phase
+    // on rotated direct tiles).
+    let p10 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1025 1027] /Rotate 90 /Resources << /XObject << /Im0 {p7_img} 0 R >> >> /Contents {p7_content} 0 R >>"
+    ));
+    // Page 11: one-axis reduction (reduced in x, enlarged in y) of the tiled 1025x1027 JPX.
+    let p11_content = b.stream("", b"q 600 0 0 1200 0 0 cm /Im0 Do Q");
+    let p11 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 1200] /Resources << /XObject << /Im0 {p7_img} 0 R >> >> /Contents {p11_content} 0 R >>"
+    ));
+    // Page 12: 1200-point 9 pt wide round-join polyline (guards preserving the full path's
+    // stroke-expansion mode when trimming off-tile segments).
+    let mut wide = String::from("0.2 0.3 0.7 RG 9 w 1 j 1 J ");
+    for i in 0..1200u32 {
+        let x = f64::from(i) * 0.4;
+        let y = 160.0 + (f64::from(i) * 0.03).sin() * 110.0;
+        if i == 0 {
+            wide.push_str(&format!("{x:.2} {y:.2} m "));
+        } else {
+            wide.push_str(&format!("{x:.2} {y:.2} l "));
+        }
+    }
+    wide.push('S');
+    let p12_content = b.stream("", wide.as_bytes());
+    let p12 = b.add_str(format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 480 320] /Resources << >> /Contents {p12_content} 0 R >>"
+    ));
+    b.finish(&[p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12])
 }
 
 fn build_clip(plant: Option<&str>) -> Vec<u8> {
@@ -932,6 +1064,8 @@ const TILED_CASES: &[(DocKind, u8, f64)] = &[
     (DocKind::Images, 2, 0.25),
     (DocKind::Images, 2, 0.5),
     (DocKind::Images, 6, 1.0),
+    (DocKind::Images, 7, 0.25),
+    (DocKind::Images, 8, 1.0),
     (DocKind::Precision, 0, 64.0 / 14400.0),
     (DocKind::Precision, 0, 128.0 / 14400.0),
     (DocKind::Precision, 0, 256.0 / 14400.0),
@@ -1185,6 +1319,9 @@ impl Trial {
                 }
                 self.tiled_checked(case, night, threads)
             }
+            Action::ZoomRegion { variant, threads, direct, tight_budget } => {
+                self.zoom_region_checked(variant, threads, direct, tight_budget)
+            }
             Action::Cancel { case, night, mode } => {
                 if case >= render_case_count() {
                     return Err(Failure::assert("cancel-case", format!("case {case} out of range")));
@@ -1309,6 +1446,113 @@ impl Trial {
                 "tiled-replay-matches-reference",
                 format!("{label}: first pixel difference at ({x}, {y}): got {:?}, want {:?}", &assembled[at * 4..at * 4 + 4], &reference.data[at * 4..at * 4 + 4]),
             ));
+        }
+        Ok(())
+    }
+
+    fn zoom_region_checked(&self, variant: usize, threads: usize, direct: bool, tight_budget: bool) -> Result<(), Failure> {
+        struct RestoreBudget(Option<usize>);
+        impl Drop for RestoreBudget {
+            fn drop(&mut self) {
+                if let Some(b) = self.0 {
+                    reader_core::set_display_list_budget(b);
+                }
+            }
+        }
+        const TIGHT: usize = 64 * 1024;
+        let _restore = if tight_budget {
+            reader_core::set_display_list_budget(TIGHT);
+            RestoreBudget(Some(320 << 20))
+        } else {
+            RestoreBudget(None)
+        };
+        let (page, scale, rect) = match variant % 10 {
+            // Tiled odd-dimension JPX: center tile boundary + 1-px stripes at 1x, 0.5x, 4x, and odd edge tile.
+            0 => (7usize, 1.0, PixelRect::new(480, 480, 64, 64)),
+            1 => (7, 0.5, PixelRect::new(208, 208, 96, 96)),
+            2 => (7, 4.0, PixelRect::new(496 * 4, 496 * 4, 64, 64)),
+            3 => (7, 1.0, PixelRect::new(961, 963, 64, 64)),
+            // Long polyline + normal/inverted-BBox Form XObjects (direct tile culling vs full page).
+            4 => (8, 1.0, PixelRect::new(64, 64, 96, 96)),
+            5 => (8, 2.0, PixelRect::new(160, 160, 128, 128)),
+            // 1024x1024 FlateDecode RGB + /SMask scanline window.
+            6 => (9, 1.0, PixelRect::new(180, 180, 96, 96)),
+            // /Rotate 90 reduced JPX (0.6x) and one-axis-reduced JPX (x reduced, y enlarged).
+            7 => (10, 0.6, PixelRect::new(260, 260, 96, 96)),
+            8 => (11, 1.0, PixelRect::new(250, 550, 96, 96)),
+            // 1200-point 9 pt wide round-join polyline (exact stroke-expansion mode on trim).
+            _ => (12, 1.0, PixelRect::new(160, 80, 120, 160)),
+        };
+        let req_rect = if page == 9 && self.plant.as_deref() == Some("flate-window-shifted") {
+            PixelRect::new(rect.x + 1, rect.y, rect.w, rect.h)
+        } else {
+            rect
+        };
+        let req = self.make_request(page, scale, false, threads, direct).region(req_rect);
+        let mut bm = self.render_raw(DocKind::Images, &req)?;
+        self.mutate_returned(threads, &mut bm);
+        let label = format!("Images p{page} v={variant} scale={scale} threads={threads} direct={direct} tight={tight_budget}");
+        if bm.truncated {
+            return Err(Failure::assert("zoom-region-complete", format!("{label}: unexpectedly truncated")));
+        }
+        if bm.width != rect.w || bm.height != rect.h {
+            return Err(Failure::assert("zoom-region-size", format!("{label}: got {}x{}, want {}x{}", bm.width, bm.height, rect.w, rect.h)));
+        }
+        if tight_budget {
+            let (held, _) = reader_core::display_list_usage();
+            if held > TIGHT {
+                return Err(Failure::assert("display-list-budget-respected", format!("{label}: held {held} > {TIGHT}")));
+            }
+        }
+        if page == 7 && scale == 4.0 {
+            // 1-px alternating blue/red stripes at source x=496..512, enlarged 4x.
+            for col in 0..16u32 {
+                let want = if col % 2 == 0 { [10, 20, 230] } else { [230, 20, 10] };
+                let got = rgb_top(&bm.data, bm.width, bm.height, col * 4 + 2, 16)?;
+                if got != want {
+                    return Err(Failure::assert("jpx-zoom-stripe-sharp", format!("{label} col={col}: got {got:?}, want {want:?}")));
+                }
+            }
+            return Ok(());
+        }
+        // Vector strokes flattened in f32 after shifting by the tile origin can cross a 0.5/255
+        // rounding boundary by 1 LSB relative to the unshifted full page; check <= 1 LSB against
+        // the full page and exact bit equality between direct (culled) and display-list (unculled)
+        // tile renders when the budget allows recording. Raster pages stay strictly 0 LSB.
+        let is_vector = matches!(page, 8 | 12);
+        let tol = if is_vector { 1u8 } else { 0u8 };
+        if is_vector && direct && !tight_budget {
+            let dl_req = self.make_request(page, scale, false, threads, false).region(rect);
+            let dl_bm = self.render_raw(DocKind::Images, &dl_req)?;
+            if bm.data != dl_bm.data {
+                let at = bm.data.chunks(4).zip(dl_bm.data.chunks(4)).position(|(a, b)| a != b).unwrap_or(0);
+                return Err(Failure::assert(
+                    "zoom-region-direct-matches-list",
+                    format!("{label}: mismatch vs display-list tile at ({}, {}): got {:?}, want {:?}", at % rect.w as usize, at / rect.w as usize, &bm.data[at * 4..at * 4 + 4], &dl_bm.data[at * 4..at * 4 + 4]),
+                ));
+            }
+        }
+        let reference = get_ref(DocKind::Images, page, scale, false)?;
+        for y in 0..rect.h {
+            for x in 0..rect.w {
+                let ri = (((rect.y + y) * reference.width + (rect.x + x)) * 4) as usize;
+                let bi = ((y * rect.w + x) * 4) as usize;
+                let got = &bm.data[bi..bi + 4];
+                let want = &reference.data[ri..ri + 4];
+                if got.iter().zip(want).any(|(a, b)| a.abs_diff(*b) > tol) {
+                    return Err(Failure::assert(
+                        "zoom-region-matches-reference",
+                        format!("{label}: mismatch at ({}, {}): got {got:?}, want {want:?}", rect.x + x, rect.y + y),
+                    ));
+                }
+            }
+        }
+        if page == 7 && scale == 1.0 && rect.x == 480 {
+            let even = rgb_top(&bm.data, bm.width, bm.height, 20, 20)?;
+            let odd = rgb_top(&bm.data, bm.width, bm.height, 21, 20)?;
+            if even != [10, 20, 230] || odd != [230, 20, 10] {
+                return Err(Failure::assert("jpx-window-stripe-exact", format!("{label}: even={even:?} odd={odd:?}")));
+            }
         }
         Ok(())
     }

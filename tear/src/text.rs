@@ -4,16 +4,35 @@
 //! and its text (as reader-core reads it) against that after every step.
 
 use crate::common;
+use flate2::read::ZlibDecoder;
 use reader::*;
+use reader_core::{CancelToken, Document, FindEvent, FindRequest, Query, SearchOptions};
+use reader_ops::Bytes;
+use reader_ops::edit::{self, FontSpec, StandardFont, text as ops_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::{CStr, CString};
+use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq};
+use std::sync::{Arc, OnceLock};
+use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq, g};
 
 /// Planted in this host, not in the core: a run is set to its text without the last character.
 const BUG: &str = "set-text-drops-last-char";
+/// Planted via `--bug-name`: shifts the embedded version/digit run onto a second baseline so
+/// mixed Arabic RTL + LTR extraction splits into two lines.
+const BUG_BIDI_SPLIT: &str = "page-text-bidi-baseline-split";
+/// Planted via `--bug-name`: omits `/FontFile2` from the opaque `/CIDFont+F*` descriptor so
+/// `page_styles` falls back to the misleading PDF `/Flags` (TimesRoman) instead of SFNT metadata.
+const BUG_OPAQUE_SFNT: &str = "page-text-opaque-sfnt-stripped";
+/// Planted via `--bug-name`: maps the omitted subset glyph code directly to its raw ASCII byte in
+/// `/ToUnicode` so text extraction leaks the raw ASCII character (such as `'K'` for `0x4B`).
+const BUG_UNMAPPED_LEAK: &str = "page-text-unmapped-ascii-leak";
+/// Planted via `--bug-name`: writes the bare unvowelled Arabic word into the synthetic PDF so the
+/// search highlight span and extracted text miss the expected harakat marks.
+const BUG_HARAKAT_DROP: &str = "page-text-harakat-mark-dropped";
 const HOST: &str = "session";
 const PAGE_H: f64 = 792.0;
 
@@ -70,6 +89,17 @@ pub enum Action {
     Save,
     SetParagraph { text: String },
     CloseUp,
+    CheckBidi { case: usize, emit_rtl: bool, gap_tenths: u8, size: u8 },
+    CheckHarakat { word: usize, mark: u8, trailing_mark: bool, whole_word: bool },
+    CheckUnmappedGlyph { type0: bool, source: UnmappedSource, code_idx: usize, mark: u8 },
+    CheckOpaqueSfnt { face: usize, cid_num: u8, flags_idx: usize, form_xobject: bool, size_tenths: u16 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnmappedSource {
+    PostName,
+    UnicodeCmap,
+    None,
 }
 
 #[derive(Default, Serialize)]
@@ -110,6 +140,7 @@ pub struct Session {
     /// The file the session's in-place saves write: moved to a copy once Save As makes one.
     path: PathBuf,
     bug: bool,
+    bug_name: Option<String>,
     /// Calls so far, naming the copies saved.
     calls: usize,
 }
@@ -416,6 +447,30 @@ pub enum Call {
     Save,
     SetParagraph { text: String },
     CloseUp,
+    CheckBidi { case: usize, emit_rtl: bool, gap_tenths: u8, size: u8 },
+    CheckHarakat { word: usize, mark: u8, trailing_mark: bool, whole_word: bool },
+    CheckUnmappedGlyph { type0: bool, source: UnmappedSource, code_idx: usize, mark: u8 },
+    CheckOpaqueSfnt { face: usize, cid_num: u8, flags_idx: usize, form_xobject: bool, size_tenths: u16 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HitInfo {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub rect_count: usize,
+    pub any_empty_rect: bool,
+    pub span_width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SampledSpan {
+    pub bold: bool,
+    pub italic: bool,
+    pub size: f64,
+    pub font_label: String,
+    pub matches_expected_family: bool,
+    pub is_times: bool,
 }
 
 /// A paragraph edit: down to a line (no paragraph to edit), none found (each block's lines and why),
@@ -440,6 +495,17 @@ pub enum Reply {
     Replaced { status: String, why: String, n: u32, kinds: Vec<(u32, u32, u32, u32)>, refused: usize, fit: Option<bool> },
     /// The saved copy's text as reader-core reads it.
     Saved(Vec<Vec<String>>),
+    Bidi { lines: usize, text: String },
+    Harakat {
+        direct: Vec<HitInfo>,
+        indexed: Vec<HitInfo>,
+        hamza_strict: Vec<(Vec<String>, Vec<String>)>,
+        hamza_folded_count: usize,
+        latin_strict_count: usize,
+        latin_folded_count: usize,
+    },
+    Unmapped { text: String },
+    OpaqueSfnt { spans: Vec<SampledSpan> },
 }
 
 /// The session as the app shows it: each page's runs (text and box), the edited document's text,
@@ -496,7 +562,7 @@ impl Host for SessionHost {
         let file = dir.join("doc.pdf");
         common::ok("tmp", std::fs::write(&file, fixture()))?;
         let (doc, edit) = open_file(&file)?;
-        Ok(Session { doc, edit, dir, path: file, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+        Ok(Session { doc, edit, dir, path: file, bug: ctx.bug.as_deref() == Some(BUG), bug_name: ctx.bug.clone(), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, call: Call, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -581,6 +647,18 @@ impl Host for SessionHost {
                 status("save", unsafe { reader_edit_save(app.edit, -1, &mut rep, &mut st) })?;
                 // Read the file it wrote in place, as a reader would.
                 Reply::Saved(read_path(&app.path)?)
+            }
+            Call::CheckBidi { case, emit_rtl, gap_tenths, size } => {
+                run_bidi_probe(case, emit_rtl, gap_tenths, size, app.bug_name.as_deref() == Some(BUG_BIDI_SPLIT))?
+            }
+            Call::CheckHarakat { word, mark, trailing_mark, whole_word } => {
+                run_harakat_probe(word, mark, trailing_mark, whole_word, app.bug_name.as_deref() == Some(BUG_HARAKAT_DROP))?
+            }
+            Call::CheckUnmappedGlyph { type0, source, code_idx, mark } => {
+                run_unmapped_probe(type0, source, code_idx, mark, app.bug_name.as_deref() == Some(BUG_UNMAPPED_LEAK))?
+            }
+            Call::CheckOpaqueSfnt { face, cid_num, flags_idx, form_xobject, size_tenths } => {
+                run_opaque_sfnt_probe(face, cid_num, flags_idx, form_xobject, size_tenths, app.bug_name.as_deref() == Some(BUG_OPAQUE_SFNT))?
             }
         })
     }
@@ -685,6 +763,74 @@ impl Test for TextTest {
         c.push(Choice::exact(Action::SaveAs { reopen: false }).weight(8));
         c.push(Choice::exact(Action::SaveAs { reopen: true }).weight(8));
         c.push(Choice::exact(Action::Save).weight(6));
+        c.push(
+            Choice::generated(
+                "check-bidi",
+                g::object([(
+                    "CheckBidi",
+                    g::object([
+                        ("case", g::int(0, BIDI_CASES.len() as i64 - 1)),
+                        ("emit_rtl", g::boolean()),
+                        ("gap_tenths", g::int(30, 55)),
+                        ("size", g::frequency(vec![(1, g::constant(10u8)), (2, g::constant(12u8)), (1, g::constant(14u8))])),
+                    ]),
+                )]),
+            )
+            .weight(25),
+        );
+        c.push(
+            Choice::generated(
+                "check-harakat",
+                g::object([(
+                    "CheckHarakat",
+                    g::object([
+                        ("word", g::int(0, HARAKAT_WORDS.len() as i64 - 1)),
+                        ("mark", g::int(0, 7)),
+                        ("trailing_mark", g::boolean()),
+                        ("whole_word", g::boolean()),
+                    ]),
+                )]),
+            )
+            .weight(25),
+        );
+        c.push(
+            Choice::generated(
+                "check-unmapped-glyph",
+                g::object([(
+                    "CheckUnmappedGlyph",
+                    g::object([
+                        ("type0", g::boolean()),
+                        (
+                            "source",
+                            g::frequency(vec![
+                                (2, g::constant(UnmappedSource::PostName)),
+                                (2, g::constant(UnmappedSource::UnicodeCmap)),
+                                (2, g::constant(UnmappedSource::None)),
+                            ]),
+                        ),
+                        ("code_idx", g::int(0, UNMAPPED_CODES.len() as i64 - 1)),
+                        ("mark", g::int(0, 7)),
+                    ]),
+                )]),
+            )
+            .weight(25),
+        );
+        c.push(
+            Choice::generated(
+                "check-opaque-sfnt",
+                g::object([(
+                    "CheckOpaqueSfnt",
+                    g::object([
+                        ("face", g::int(0, SFNT_FACES.len() as i64 - 1)),
+                        ("cid_num", g::int(1, 9)),
+                        ("flags_idx", g::int(0, SFNT_FLAGS.len() as i64 - 1)),
+                        ("form_xobject", g::boolean()),
+                        ("size_tenths", g::int(90, 180)),
+                    ]),
+                )]),
+            )
+            .weight(25),
+        );
         c
     }
 
@@ -692,7 +838,11 @@ impl Test for TextTest {
         // The runs as the step began, as the snapshot at quiet shows them.
         let runs = shown_of(w)?.runs;
         let s = &mut *w.state;
-        let by = s.offer.take();
+        let is_probe = matches!(
+            action,
+            Action::CheckBidi { .. } | Action::CheckHarakat { .. } | Action::CheckUnmappedGlyph { .. } | Action::CheckOpaqueSfnt { .. }
+        );
+        let by = if is_probe { s.offer } else { s.offer.take() };
         let pp = LINES.len();
         let para = matches!(action, Action::SetParagraph { .. } | Action::CloseUp) || matches!(&action, Action::Replace { query, with, case } if replaced(&s.pages[pp][0], query, with, *case).1 > 0);
         s.step = Step { prev: s.pages.clone(), runs, para, by, ..Step::default() };
@@ -723,6 +873,12 @@ impl Test for TextTest {
             Action::Save => Call::Save,
             Action::SetParagraph { text } => Call::SetParagraph { text },
             Action::CloseUp => Call::CloseUp,
+            Action::CheckBidi { case, emit_rtl, gap_tenths, size } => Call::CheckBidi { case, emit_rtl, gap_tenths, size },
+            Action::CheckHarakat { word, mark, trailing_mark, whole_word } => Call::CheckHarakat { word, mark, trailing_mark, whole_word },
+            Action::CheckUnmappedGlyph { type0, source, code_idx, mark } => Call::CheckUnmappedGlyph { type0, source, code_idx, mark },
+            Action::CheckOpaqueSfnt { face, cid_num, flags_idx, form_xobject, size_tenths } => {
+                Call::CheckOpaqueSfnt { face, cid_num, flags_idx, form_xobject, size_tenths }
+            }
         };
         w.send(HOST, call);
         Ok(())
@@ -823,6 +979,83 @@ impl Test for TextTest {
                 saved(s);
                 return Ok(());
             }
+            (Call::CheckBidi { case, .. }, Reply::Bidi { lines, text }) => {
+                let want = bidi_expected(case);
+                expect_eq!("bidi-single-logical-line", lines, 1);
+                expect_eq!("bidi-logical-order", text, want);
+                return Ok(());
+            }
+            (
+                Call::CheckHarakat { word, mark, trailing_mark, .. },
+                Reply::Harakat { direct, indexed, hamza_strict, hamza_folded_count, latin_strict_count, latin_folded_count },
+            ) => {
+                let (_, vowelled) = harakat_pair(word, mark, trailing_mark);
+                expect_eq!("harakat-direct-count", direct.len(), 1);
+                expect_eq!("harakat-indexed-count", indexed.len(), 1);
+                let (d, ix) = (&direct[0], &indexed[0]);
+                expect_eq!("harakat-span-start", d.start, ix.start);
+                expect_eq!("harakat-span-end", d.end, ix.end);
+                expect_eq!("harakat-direct-text", d.text, vowelled);
+                expect_eq!("harakat-indexed-text", ix.text, vowelled);
+                if d.rect_count == 0 || d.any_empty_rect {
+                    return Err(Failure::assert("harakat-rects", format!("missing or empty highlight rect: {d:?}")));
+                }
+                // Fixed-width DW=600 at 12pt gives 7.2pt per glyph (including combining marks).
+                let glyphs = vowelled.chars().count() as f32;
+                let (min_width, max_width) = ((glyphs - 0.5) * 7.2, (glyphs + 0.5) * 7.2);
+                if d.span_width < min_width || d.span_width > max_width {
+                    return Err(Failure::assert(
+                        "harakat-highlight-covers-word",
+                        format!("highlight width {:.2} outside [{min_width:.2}, {max_width:.2}] for {vowelled:?}", d.span_width),
+                    ));
+                }
+                for (form, (ds, is)) in HAMZA_FORMS.iter().zip(&hamza_strict) {
+                    let want = vec![(*form).to_string()];
+                    expect_eq!("hamza-distinct-direct", ds, &want);
+                    expect_eq!("hamza-distinct-indexed", is, &want);
+                }
+                expect_eq!("hamza-folded-all", hamza_folded_count, HAMZA_FORMS.len());
+                expect_eq!("latin-diacritic-strict", latin_strict_count, 0);
+                expect_eq!("latin-diacritic-folded", latin_folded_count, 1);
+                return Ok(());
+            }
+            (Call::CheckUnmappedGlyph { source, code_idx, mark, .. }, Reply::Unmapped { text }) => {
+                let raw_ascii = UNMAPPED_CODES[code_idx] as char;
+                if text.contains(raw_ascii) || text.chars().any(|ch| ch.is_ascii()) {
+                    return Err(Failure::assert(
+                        "unmapped-no-ascii-leak",
+                        format!("leaked ASCII (code 0x{:02X} = {raw_ascii:?}) in {text:?}", UNMAPPED_CODES[code_idx]),
+                    ));
+                }
+                let mark_ch = char::from_u32(0x064B + u32::from(mark)).unwrap();
+                let want = match source {
+                    UnmappedSource::PostName | UnmappedSource::UnicodeCmap => format!("جنيه{mark_ch}ا"),
+                    UnmappedSource::None => "جنيها".to_string(),
+                };
+                expect_eq!("unmapped-glyph-recovery", text, want);
+                return Ok(());
+            }
+            (Call::CheckOpaqueSfnt { face, form_xobject, size_tenths, .. }, Reply::OpaqueSfnt { spans }) => {
+                let spec = &SFNT_FACES[face];
+                let want_len = if form_xobject { 2 } else { 1 };
+                expect_eq!("opaque-sfnt-span-count", spans.len(), want_len);
+                let want_size = size_tenths as f64 / 10.0;
+                for sp in &spans {
+                    expect_eq!("opaque-sfnt-not-times", sp.is_times, false);
+                    if !sp.matches_expected_family {
+                        return Err(Failure::assert(
+                            "opaque-sfnt-family",
+                            format!("expected {:?} ({}), got {}", spec.family, spec.system_name, sp.font_label),
+                        ));
+                    }
+                    expect_eq!("opaque-sfnt-bold", sp.bold, spec.bold);
+                    expect_eq!("opaque-sfnt-italic", sp.italic, spec.italic);
+                    if (sp.size - want_size).abs() > 0.05 {
+                        return Err(Failure::assert("opaque-sfnt-size", format!("expected {want_size:.2} pt, got {:.2} pt", sp.size)));
+                    }
+                }
+                return Ok(());
+            }
             (call, reply) => return Err(Failure::assert("reply", format!("{reply:?} to {call:?}"))),
         }
         untouched(&step.prev, &s.pages, step.para, &step.runs, &now.runs)?;
@@ -839,9 +1072,9 @@ impl Test for TextTest {
         let want = expected(&s.pages);
         let runs: Vec<Vec<String>> = now.runs.into_iter().map(|p| p.into_iter().map(|r| norm(&r.0)).filter(|t| !t.is_empty()).collect()).collect();
         // Verify that every unsplit line stays strictly one run and every split bottom line has 2 runs.
-        for pi in 0..LINES.len() {
+        for (pi, page_runs) in runs.iter().enumerate().take(LINES.len()) {
             let want_runs: usize = s.pages[pi].iter().map(|l| l.split('\n').filter(|x| !norm(x).is_empty()).count()).sum();
-            expect_eq!("run-count-matches-lines", runs[pi].len(), want_runs);
+            expect_eq!("run-count-matches-lines", page_runs.len(), want_runs);
         }
         expect_eq!("runs-read-as-typed", shaped(runs, &s.pages), want);
         expect_eq!("document-text", shaped(now.text, &s.pages), want);
@@ -850,6 +1083,509 @@ impl Test for TextTest {
         expect_eq!("can-redo", now.can_redo, !s.redo.is_empty());
         Ok(())
     }
+}
+
+const BIDI_CASES: [&[(bool, &str)]; 5] = [
+    &[(true, "استخدمنا"), (false, "Python"), (false, "3.12"), (true, "مع"), (true, "مكتبة")],
+    &[(false, "Python"), (false, "3.12"), (true, "في"), (true, "مشروع")],
+    &[(true, "استخدمنا"), (false, "Visual"), (false, "Studio"), (false, "1.9"), (true, "مع"), (true, "مكتبة")],
+    &[(true, "إصدار"), (false, "Rust"), (false, "1.99.1"), (true, "يدعم"), (false, "Unicode"), (false, "16.0"), (true, "الآن")],
+    &[(true, "تحديث"), (false, "Node"), (false, "22.4"), (true, "على"), (true, "خادم"), (false, "2026")],
+];
+
+const HARAKAT_WORDS: [&str; 5] = ["الكتاب", "مدرسة", "الطاولة", "مكتبة", "قرشا"];
+const HAMZA_FORMS: [&str; 4] = ["أمل", "إمل", "آمل", "امل"];
+const UNMAPPED_CODES: [u8; 4] = [0x4B, 0x41, 0x5A, 0x6D];
+const SFNT_FLAGS: [u32; 5] = [6, 6 | 64, 6 | (1 << 18), 6 | 64 | (1 << 18), 4];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SfntFamily {
+    Sans,
+    Mono,
+}
+
+struct SfntFace {
+    family: SfntFamily,
+    bold: bool,
+    italic: bool,
+    standard: StandardFont,
+    system_name: &'static str,
+    packed: &'static [u8],
+}
+
+const SFNT_FACES: [SfntFace; 8] = [
+    SfntFace { family: SfntFamily::Sans, bold: false, italic: false, standard: StandardFont::Helvetica, system_name: "Liberation Sans", packed: include_bytes!("../../crates/ops/fonts/LiberationSans-Regular.ttf.z") },
+    SfntFace { family: SfntFamily::Sans, bold: true, italic: false, standard: StandardFont::HelveticaBold, system_name: "Liberation Sans Bold", packed: include_bytes!("../../crates/ops/fonts/LiberationSans-Bold.ttf.z") },
+    SfntFace { family: SfntFamily::Sans, bold: false, italic: true, standard: StandardFont::HelveticaOblique, system_name: "Liberation Sans Italic", packed: include_bytes!("../../crates/ops/fonts/LiberationSans-Italic.ttf.z") },
+    SfntFace { family: SfntFamily::Sans, bold: true, italic: true, standard: StandardFont::HelveticaBoldOblique, system_name: "Liberation Sans Bold Italic", packed: include_bytes!("../../crates/ops/fonts/LiberationSans-BoldItalic.ttf.z") },
+    SfntFace { family: SfntFamily::Mono, bold: false, italic: false, standard: StandardFont::Courier, system_name: "Liberation Mono", packed: include_bytes!("../../crates/ops/fonts/LiberationMono-Regular.ttf.z") },
+    SfntFace { family: SfntFamily::Mono, bold: true, italic: false, standard: StandardFont::CourierBold, system_name: "Liberation Mono Bold", packed: include_bytes!("../../crates/ops/fonts/LiberationMono-Bold.ttf.z") },
+    SfntFace { family: SfntFamily::Mono, bold: false, italic: true, standard: StandardFont::CourierOblique, system_name: "Liberation Mono Italic", packed: include_bytes!("../../crates/ops/fonts/LiberationMono-Italic.ttf.z") },
+    SfntFace { family: SfntFamily::Mono, bold: true, italic: true, standard: StandardFont::CourierBoldOblique, system_name: "Liberation Mono Bold Italic", packed: include_bytes!("../../crates/ops/fonts/LiberationMono-BoldItalic.ttf.z") },
+];
+
+fn sfnt_bytes(face: usize) -> &'static [u8] {
+    static CACHE: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    let all = CACHE.get_or_init(|| {
+        SFNT_FACES
+            .iter()
+            .map(|f| {
+                let mut out = Vec::new();
+                ZlibDecoder::new(f.packed).read_to_end(&mut out).expect("inflate bundled font");
+                out
+            })
+            .collect()
+    });
+    &all[face]
+}
+
+fn pdf_bytes(objs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::with_capacity(objs.len());
+    for (i, body) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+fn pdf_stream(extra: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = format!("<< {extra} /Length {} >>\nstream\n", data.len()).into_bytes();
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\nendstream");
+    out
+}
+
+fn unicode_page_pdf(content: &str) -> Vec<u8> {
+    pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /TestArabic /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode /Identity-H >>".to_vec(),
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestArabic /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R /DW 600 >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /TestArabic /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 >>".to_vec(),
+        pdf_stream("", content.as_bytes()),
+    ])
+}
+
+fn hex_utf16(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 4);
+    for u in s.encode_utf16() {
+        let _ = write!(out, "{u:04X}");
+    }
+    out
+}
+
+fn bidi_expected(case: usize) -> String {
+    BIDI_CASES[case].iter().map(|(_, t)| *t).collect::<Vec<_>>().join(" ")
+}
+
+fn run_bidi_probe(case: usize, emit_rtl: bool, gap_tenths: u8, size: u8, split_bug: bool) -> Result<Reply, Failure> {
+    let tokens = BIDI_CASES[case];
+    // Group consecutive LTR tokens into one LTR run; each RTL token is its own run (glyphs reversed).
+    let mut runs: Vec<Vec<(bool, String)>> = Vec::new();
+    for &(is_rtl, tok) in tokens {
+        if is_rtl {
+            runs.push(vec![(true, tok.chars().rev().collect())]);
+        } else if let Some(last) = runs.last_mut().filter(|r| !r[0].0) {
+            last.push((false, tok.to_string()));
+        } else {
+            runs.push(vec![(false, tok.to_string())]);
+        }
+    }
+    // RTL paragraph order: last logical run is visually leftmost; tokens inside an LTR run stay L->R.
+    let sz = size as f32;
+    let gap = gap_tenths as f32 / 10.0;
+    let mut x = 40.0f32;
+    let mut pieces: Vec<(f32, f32, String)> = Vec::new();
+    let mut shifted = false;
+    for run in runs.into_iter().rev() {
+        for (is_rtl, vis) in run {
+            let y = if split_bug && !shifted && !is_rtl && vis.chars().any(|ch| ch.is_ascii_digit()) {
+                shifted = true;
+                180.0
+            } else {
+                200.0
+            };
+            let w = vis.chars().count() as f32 * 0.6 * sz;
+            pieces.push((x, y, vis));
+            x += w + gap;
+        }
+    }
+    if emit_rtl {
+        pieces.reverse();
+    }
+    let mut content = String::new();
+    for (px, py, vis) in pieces {
+        let _ = writeln!(content, "BT /F1 {size} Tf 1 0 0 1 {px:.2} {py:.2} Tm <{}> Tj ET", hex_utf16(&vis));
+    }
+    let doc = common::ok("bidi-open", Document::from_bytes(unicode_page_pdf(&content), None))?;
+    let tp = common::ok("bidi-text", doc.text_page(0))?;
+    Ok(Reply::Bidi { lines: tp.lines.len(), text: tp.text().to_string() })
+}
+
+fn harakat_pair(word: usize, mark: u8, trailing_mark: bool) -> (&'static str, String) {
+    let bare = HARAKAT_WORDS[word];
+    let m1 = char::from_u32(0x064B + u32::from(mark)).unwrap();
+    let m2 = char::from_u32(0x064B + u32::from((mark + 3) % 8)).unwrap();
+    let mut vowelled = String::new();
+    for (i, ch) in bare.chars().enumerate() {
+        vowelled.push(ch);
+        if i == 1 {
+            vowelled.push(m1);
+        }
+    }
+    if trailing_mark {
+        vowelled.push(m2);
+    }
+    (bare, vowelled)
+}
+
+fn find_indexed(doc: &Document, query: &str, opts: SearchOptions) -> Result<Vec<reader_core::SearchHit>, Failure> {
+    let q = common::ok("query", Query::new(query, opts))?;
+    let req = FindRequest::new(q);
+    let mut hits = Vec::new();
+    let mut err = None;
+    common::ok(
+        "doc-find",
+        doc.find(&req, &CancelToken::new(), |ev| {
+            if let FindEvent::Page(pm) = ev {
+                match doc.resolve_matches(pm.page, &pm.matches) {
+                    Ok(res) => hits.extend(res),
+                    Err(e) => {
+                        err = Some(e.to_string());
+                        return false;
+                    }
+                }
+            }
+            true
+        }),
+    )?;
+    if let Some(e) = err {
+        return Err(Failure::assert("resolve-matches", e));
+    }
+    Ok(hits)
+}
+
+fn hit_info(tp: &reader_core::TextPage, h: &reader_core::SearchHit) -> HitInfo {
+    let min_x = h.rects.iter().map(|r| r.x0).fold(f32::INFINITY, f32::min);
+    let max_x = h.rects.iter().map(|r| r.x1).fold(f32::NEG_INFINITY, f32::max);
+    let span_width = if h.rects.is_empty() { 0.0 } else { (max_x - min_x).max(0.0) };
+    HitInfo {
+        start: h.start,
+        end: h.end,
+        text: tp.text_range(h.start..h.end).to_string(),
+        rect_count: h.rects.len(),
+        any_empty_rect: h.rects.iter().any(|r| r.is_empty()),
+        span_width,
+    }
+}
+
+fn run_harakat_probe(word: usize, mark: u8, trailing_mark: bool, whole_word: bool, drop_bug: bool) -> Result<Reply, Failure> {
+    let (bare, vowelled) = harakat_pair(word, mark, trailing_mark);
+    let drawn = if drop_bug { bare } else { vowelled.as_str() };
+    let vis = |s: &str| -> String { s.chars().rev().collect() };
+    let line1 = vis(&format!("قالت {drawn} هنا"));
+    let line2 = vis(&HAMZA_FORMS.join(" "));
+    let content = format!(
+        "BT /F1 12 Tf 1 0 0 1 50 220 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 50 180 Tm <{}> Tj ET\n\
+         BT /F1 12 Tf 1 0 0 1 50 140 Tm <{}> Tj ET\n",
+        hex_utf16(&line1),
+        hex_utf16(&line2),
+        hex_utf16("café"),
+    );
+    let doc = common::ok("harakat-open", Document::from_bytes(unicode_page_pdf(&content), None))?;
+    let tp = common::ok("harakat-text", doc.text_page(0))?;
+    let opts = SearchOptions { whole_word, ignore_diacritics: false, ..Default::default() };
+    let direct = tp.find(bare, opts).iter().map(|h| hit_info(&tp, h)).collect();
+    let indexed = find_indexed(&doc, bare, opts)?.iter().map(|h| hit_info(&tp, h)).collect();
+
+    let strict = SearchOptions { ignore_diacritics: false, ..Default::default() };
+    let folded = SearchOptions { ignore_diacritics: true, ..Default::default() };
+    let mut hamza_strict = Vec::with_capacity(HAMZA_FORMS.len());
+    for form in HAMZA_FORMS {
+        let ds = tp.find(form, strict).into_iter().map(|h| tp.text_range(h.start..h.end).to_string()).collect();
+        let is = find_indexed(&doc, form, strict)?.into_iter().map(|h| tp.text_range(h.start..h.end).to_string()).collect();
+        hamza_strict.push((ds, is));
+    }
+    let hamza_folded_count = tp.find("امل", folded).len();
+    let latin_strict_count = tp.find("cafe", strict).len();
+    let latin_folded_count = tp.find("cafe", folded).len();
+    Ok(Reply::Harakat { direct, indexed, hamza_strict, hamza_folded_count, latin_strict_count, latin_folded_count })
+}
+
+fn push_be(out: &mut Vec<u8>, vals: &[u32], widths: &[usize]) {
+    for (&v, &w) in vals.iter().zip(widths) {
+        let b = v.to_be_bytes();
+        out.extend_from_slice(&b[4 - w..]);
+    }
+}
+
+fn build_subset_ttf(
+    num_glyphs: u16,
+    mac_roman: Option<&[(u8, u8)]>,
+    win_symbol: Option<&[(u16, u16)]>,
+    win_unicode: Option<&[(u16, u16)]>,
+    post_names: Option<&[(u16, &str)]>,
+) -> Vec<u8> {
+    let n = u32::from(num_glyphs);
+    let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
+    let mut head = Vec::new();
+    push_be(&mut head, &[0x10000, 0x10000, 0, 0x5F0F_3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0], &[4, 4, 4, 4, 2, 2, 4, 4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"head", head));
+    let mut hhea = Vec::new();
+    push_be(&mut hhea, &[0x10000, 880, 0xFF88, 0, 1000, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, n], &[4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+    tables.push((b"hhea", hhea));
+    let mut maxp = Vec::new();
+    push_be(&mut maxp, &[0x10000, n], &[4, 2]);
+    maxp.resize(32, 0);
+    tables.push((b"maxp", maxp));
+    tables.push((b"hmtx", (0..n).flat_map(|_| [0x02, 0x58, 0, 0]).collect()));
+    tables.push((b"loca", vec![0; (n as usize + 1) * 2]));
+    tables.push((b"glyf", Vec::new()));
+
+    let build_format4 = |entries: &[(u16, u16)]| -> Vec<u8> {
+        let mut sorted = entries.to_vec();
+        sorted.sort_by_key(|&(c, _)| c);
+        let seg_count = sorted.len() + 1;
+        let len = 14 + seg_count * 8 + 2;
+        let mut sub = Vec::with_capacity(len);
+        push_be(&mut sub, &[4, len as u32, 0, (seg_count * 2) as u32, 2, 0, 0], &[2, 2, 2, 2, 2, 2, 2]);
+        for &(c, _) in &sorted {
+            push_be(&mut sub, &[u32::from(c)], &[2]);
+        }
+        push_be(&mut sub, &[0xFFFF, 0], &[2, 2]);
+        for &(c, _) in &sorted {
+            push_be(&mut sub, &[u32::from(c)], &[2]);
+        }
+        push_be(&mut sub, &[0xFFFF], &[2]);
+        for &(c, g) in &sorted {
+            push_be(&mut sub, &[u32::from(g.wrapping_sub(c))], &[2]);
+        }
+        push_be(&mut sub, &[1], &[2]);
+        for _ in 0..seg_count {
+            push_be(&mut sub, &[0], &[2]);
+        }
+        sub
+    };
+    let mut subtables: Vec<(u16, u16, Vec<u8>)> = Vec::new();
+    if let Some(map) = mac_roman {
+        let mut sub = Vec::with_capacity(262);
+        push_be(&mut sub, &[0, 262, 0], &[2, 2, 2]);
+        let mut ids = [0u8; 256];
+        for &(code, gid) in map {
+            ids[code as usize] = gid;
+        }
+        sub.extend_from_slice(&ids);
+        subtables.push((1, 0, sub));
+    }
+    if let Some(map) = win_symbol {
+        subtables.push((3, 0, build_format4(map)));
+    }
+    if let Some(map) = win_unicode {
+        subtables.push((3, 1, build_format4(map)));
+    }
+    if !subtables.is_empty() {
+        subtables.sort_by_key(|&(p, e, _)| (p, e));
+        let mut cmap = Vec::new();
+        push_be(&mut cmap, &[0, subtables.len() as u32], &[2, 2]);
+        let mut off = 4 + 8 * subtables.len();
+        for &(p, e, ref sub) in &subtables {
+            push_be(&mut cmap, &[u32::from(p), u32::from(e), off as u32], &[2, 2, 4]);
+            off += sub.len();
+        }
+        for (_, _, sub) in subtables {
+            cmap.extend_from_slice(&sub);
+        }
+        tables.push((b"cmap", cmap));
+    }
+
+    let mut post = Vec::new();
+    if let Some(names) = post_names {
+        push_be(&mut post, &[0x0002_0000, 0, 0, 0, 0, 0, 0, 0, 0, n], &[4, 4, 2, 2, 4, 4, 4, 4, 4, 2]);
+        let mut idxs = vec![0u16; num_glyphs as usize];
+        let mut extra = Vec::new();
+        for &(gid, name) in names {
+            idxs[usize::from(gid)] = 258 + extra.len() as u16;
+            extra.push(name);
+        }
+        for idx in idxs {
+            push_be(&mut post, &[u32::from(idx)], &[2]);
+        }
+        for name in extra {
+            post.push(name.len() as u8);
+            post.extend_from_slice(name.as_bytes());
+        }
+    } else {
+        push_be(&mut post, &[0x0003_0000, 0, 0, 0, 0, 0, 0, 0, 0], &[4, 4, 2, 2, 4, 4, 4, 4, 4]);
+    }
+    tables.push((b"post", post));
+
+    tables.sort_by_key(|t| *t.0);
+    let mut out = Vec::new();
+    push_be(&mut out, &[0x10000, tables.len() as u32, 0, 0, 0], &[4, 2, 2, 2, 2]);
+    let mut offset = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend_from_slice(*tag);
+        push_be(&mut out, &[0, offset as u32, data.len() as u32], &[4, 4, 4]);
+        offset += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+fn to_unicode_cmap(two_byte: bool, entries: &[(u16, char)]) -> Vec<u8> {
+    let range = if two_byte { "<0000> <FFFF>" } else { "<00> <FF>" };
+    let mut chars = String::new();
+    for &(code, ch) in entries {
+        if two_byte {
+            let _ = writeln!(chars, "<{code:04X}> <{:04X}>", ch as u32);
+        } else {
+            let _ = writeln!(chars, "<{code:02X}> <{:04X}>", ch as u32);
+        }
+    }
+    let body = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Subset-UCS def /CMapType 2 def\n\
+         1 begincodespacerange {range} endcodespacerange\n\
+         {} beginbfchar\n{chars}endbfchar\n\
+         endcmap CMapName currentdict /CMap defineresource pop end end",
+        entries.len()
+    );
+    pdf_stream("", body.as_bytes())
+}
+
+fn run_unmapped_probe(type0: bool, source: UnmappedSource, code_idx: usize, mark: u8, leak_bug: bool) -> Result<Reply, Failure> {
+    let code = UNMAPPED_CODES[code_idx];
+    let code16 = u16::from(code);
+    let mark_cp = 0x064Bu16 + u16::from(mark);
+    let glyph_name = format!("uni{mark_cp:04X}");
+    let mac_map = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (code, code)];
+    let sym_map = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (code16, code16)];
+    let uni_map = [(mark_cp, code16)];
+    let post_entry = [(code16, glyph_name.as_str())];
+    let num_glyphs = code16 + 8;
+    let ttf = match source {
+        UnmappedSource::PostName => build_subset_ttf(num_glyphs, Some(&mac_map), None, None, Some(&post_entry)),
+        UnmappedSource::UnicodeCmap => build_subset_ttf(num_glyphs, None, Some(&sym_map), Some(&uni_map), None),
+        UnmappedSource::None => build_subset_ttf(num_glyphs, Some(&mac_map), None, None, None),
+    };
+    let mut entries = vec![(1, 'ج'), (2, 'ن'), (3, 'ي'), (4, 'ه'), (5, 'ا')];
+    if leak_bug {
+        entries.push((code16, code as char));
+    }
+    let to_uni = to_unicode_cmap(type0, &entries);
+    let font_stream = pdf_stream(&format!("/Length1 {}", ttf.len()), &ttf);
+    let bytes = if type0 {
+        let content = format!("BT /F1 12 Tf 1 0 0 1 100 100 Tm <0005{code16:04X}0004000300020001> Tj ET");
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 9 0 R >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /BAAAAA+SubsetArabic /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 8 0 R >>".to_vec(),
+            format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /BAAAAA+SubsetArabic /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /W [{code16} [0]] /FontDescriptor 6 0 R >>").into_bytes(),
+            b"<< /Type /FontDescriptor /FontName /BAAAAA+SubsetArabic /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>".to_vec(),
+            font_stream,
+            to_uni,
+            pdf_stream("", content.as_bytes()),
+        ])
+    } else {
+        let mut widths = vec!["600"; code as usize + 1];
+        widths[code as usize] = "0";
+        let content = format!("BT /F1 12 Tf 1 0 0 1 100 100 Tm <05{code:02X}04030201> Tj ET");
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >>".to_vec(),
+            format!("<< /Type /Font /Subtype /TrueType /BaseFont /BAAAAA+SubsetArabic /FirstChar 0 /LastChar {code} /Widths [{}] /FontDescriptor 5 0 R /ToUnicode 7 0 R >>", widths.join(" ")).into_bytes(),
+            b"<< /Type /FontDescriptor /FontName /BAAAAA+SubsetArabic /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 6 0 R >>".to_vec(),
+            font_stream,
+            to_uni,
+            pdf_stream("", content.as_bytes()),
+        ])
+    };
+    let doc = common::ok("unmapped-open", Document::from_bytes(bytes, None))?;
+    let tp = common::ok("unmapped-text", doc.text_page(0))?;
+    Ok(Reply::Unmapped { text: tp.text().to_string() })
+}
+
+fn run_opaque_sfnt_probe(
+    face: usize,
+    cid_num: u8,
+    flags_idx: usize,
+    form_xobject: bool,
+    size_tenths: u16,
+    strip_font_bug: bool,
+) -> Result<Reply, Failure> {
+    let spec = &SFNT_FACES[face];
+    let ttf = sfnt_bytes(face);
+    let base_font = format!("CIDFont+F{cid_num}");
+    let flags = SFNT_FLAGS[flags_idx];
+    let size_tf = (size_tenths as f64 / 10.0) / 0.75;
+    let draw = format!("0.75 0 0 -0.75 0 792 cm\nBT /F1 {size_tf:.4} Tf 1 0 0 -1 100 100 Tm <00240025> Tj ET\n");
+    let font_file_ref = if strip_font_bug { "" } else { " /FontFile2 7 0 R" };
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        if form_xobject {
+            b"<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 8 0 R >> >> /Contents 9 0 R >>".to_vec()
+        } else {
+            b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 8 0 R >>".to_vec()
+        },
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /{base_font} /Encoding /Identity-H /DescendantFonts [5 0 R] >>").into_bytes(),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{base_font} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /DW 600 /FontDescriptor 6 0 R >>").into_bytes(),
+        format!("<< /Type /FontDescriptor /FontName /{base_font} /Flags {flags} /Ascent 905 /Descent -211 /CapHeight 716 /ItalicAngle 0 /StemV 80 /FontBBox [-100 -211 1000 905]{font_file_ref} >>").into_bytes(),
+        pdf_stream("", ttf),
+    ];
+    if form_xobject {
+        objs.push(pdf_stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >>", draw.as_bytes()));
+        objs.push(pdf_stream("", b"q /Fm Do Q\nq 1 0 0 1 0 -40 cm /Fm Do Q\n"));
+    } else {
+        objs.push(pdf_stream("", draw.as_bytes()));
+    }
+    let bytes = pdf_bytes(&objs);
+    let doc = common::ok("sfnt-open", edit::open(Arc::new(Bytes::Owned(bytes)), None, None))?;
+    let raw_spans = common::ok("sfnt-styles", ops_text::page_styles(&doc, 0))?;
+    let spans = raw_spans
+        .into_iter()
+        .map(|sp| {
+            let st = &sp.style;
+            let is_times = matches!(
+                st.font,
+                Some(FontSpec::Standard(
+                    StandardFont::TimesRoman | StandardFont::TimesBold | StandardFont::TimesItalic | StandardFont::TimesBoldItalic
+                ))
+            );
+            let matches_expected_family = match &st.font {
+                None => spec.standard == StandardFont::Helvetica,
+                Some(FontSpec::Standard(sf)) => *sf == spec.standard,
+                Some(FontSpec::System(name)) => name.eq_ignore_ascii_case(spec.system_name),
+                _ => false,
+            };
+            SampledSpan {
+                bold: st.bold,
+                italic: st.italic,
+                size: st.size,
+                font_label: format!("{:?}", st.font),
+                matches_expected_family,
+                is_times,
+            }
+        })
+        .collect();
+    Ok(Reply::OpaqueSfnt { spans })
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {

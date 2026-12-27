@@ -911,19 +911,25 @@ fn dispatch<'a, 'b>(
             }
             TypedInstruction::ShapeGlyph(_) => {}
             TypedInstruction::XObject(x) => {
-                let cache = context.interpreter_cache.object_cache.clone();
-                let warning_sink = context.settings.warning_sink.clone();
-                let transfer_function = context.compositing().transfer_function.clone();
-                if let Some(x_object) = resources.get_x_object(x.0).and_then(|s| {
-                    XObject::new(
-                        &s,
-                        |name| context.get_color_space(resources, name),
-                        &warning_sink,
-                        &cache,
-                        transfer_function.clone(),
-                    )
-                }) {
-                    x_object.draw(resources, context, device);
+                if context.ocg_state.is_visible()
+                    && let Some(s) = resources.get_x_object(x.0)
+                {
+                    if s.dict().get::<Name<'_>>(SUBTYPE).as_deref() == Some(b"Form") {
+                        FormXObject::draw_from_stream(&s, resources, context, device);
+                    } else {
+                        let cache = context.interpreter_cache.object_cache.clone();
+                        let warning_sink = context.settings.warning_sink.clone();
+                        let transfer_function = context.compositing().transfer_function.clone();
+                        if let Some(x_object) = XObject::new(
+                            &s,
+                            |name| context.get_color_space(resources, name),
+                            &warning_sink,
+                            &cache,
+                            transfer_function,
+                        ) {
+                            x_object.draw(resources, context, device);
+                        }
+                    }
                 }
             }
             TypedInstruction::InlineImage(i) => {

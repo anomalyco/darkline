@@ -1,18 +1,19 @@
 //! Standards and accessibility suites: the Inspector's standards report and accessibility
 //! repair on an untagged two-page fixture and a falsely tagged PDF/UA-1 claim, plus the real
-//! desktop app's Properties Standards row, Findings, Repair and Undo through Rune's headless
-//! runtime.
+//! desktop app's Properties Standards row, Findings, Repair, Undo and O(visible) virtualization
+//! on 5,000-item reports through Rune's headless runtime (`--bug-name standards-ui-unvirtualized`
+//! mounts all 5,000 rows as live Rune elements).
 
 use crate::common;
 use reader_core::{CancelToken, Document};
 use reader_desktop::app::App;
 use reader_desktop::edit::accessibility::{self, Pane};
 use reader_desktop::edit::document::{self, PropsTab, Which};
-use reader_desktop::rune::{Env, Runtime, Tx};
+use reader_desktop::rune::{AppSpec, Cx, El, Env, Runtime, Tx, WheelEvent, col, text};
 use reader_ops::Bytes;
 use reader_ops::edit::accessibility::{AccessibilityRepairSpec, FigureAltFix, FigureFix};
 use reader_ops::edit::{self, EditDoc, Op, SaveOptions};
-use reader_ops::inspect::{CheckStatus, Inspector, StandardsReport};
+use reader_ops::inspect::{CheckInstance, CheckSection, CheckStatus, FigureMissingAlt, Inspector, StandardCheck, StandardsReport};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,6 +23,12 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, T
 const A11Y_HOST: &str = "standards-a11y";
 const A11Y_BUG: &str = "a11y-skip-mark-tagged";
 const UI_HOST: &str = "standards-desktop-ui";
+const UI_BUG_UNVIRTUALIZED: &str = "standards-ui-unvirtualized";
+/// Synthetic large accessibility report size for the O(visible) virtualization invariant (#825).
+const LARGE_COUNT: usize = 5_000;
+/// Live Rune element ceiling across every `standards-desktop-ui` frame (well below 2,000 even with
+/// 5,000 missing-alt figures and 5,000 expanded findings instances).
+const ELEMENT_CEILING: usize = 1_200;
 const WINDOW: (f32, f32) = (1180.0, 860.0);
 const FRAME: f64 = 1.0 / 60.0;
 const ALT_TEXT: &str = "Chart showing growth";
@@ -1003,13 +1010,13 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    fn start(dir: PathBuf) -> Result<Desktop, Failure> {
+    fn start(dir: PathBuf, unvirtualized: bool) -> Result<Desktop, Failure> {
         let (tx, rx) = channel();
         let (ready, built) = channel();
         let owner_dir = dir.clone();
         let join = std::thread::Builder::new()
             .name(UI_HOST.into())
-            .spawn(move || ui_owner(owner_dir, rx, ready))
+            .spawn(move || ui_owner(owner_dir, unvirtualized, rx, ready))
             .map_err(|e| Failure::assert("standards-ui-thread", e.to_string()))?;
         built.recv().map_err(|_| Failure::assert("standards-ui-open", "the app thread stopped while starting"))??;
         Ok(Desktop { tx, join: Some(join), dir })
@@ -1050,7 +1057,23 @@ fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
-fn ui_owner(dir: PathBuf, rx: Receiver<UiCmd>, ready: Sender<Result<(), Failure>>) {
+/// Planted fault (`standards-ui-unvirtualized`): mounts every missing-alt figure as a live Rune
+/// element whenever the accessibility dialog is open on a large report, matching pre-#825 O(N)
+/// rendering.
+fn unvirtualized_view(s: &App, cx: &mut Cx<App>) -> El {
+    let root = reader_desktop::view(s, cx);
+    let n = if s.edit.a11y.open {
+        accessibility::cached_report(s).map_or(0, |r| r.figures_missing_alt.len())
+    } else {
+        0
+    };
+    if n < 1_000 {
+        return root;
+    }
+    root.child(col().key("planted-unvirtualized").children((0..n).map(|i| text(format!("Figure {i}")))))
+}
+
+fn ui_owner(dir: PathBuf, unvirtualized: bool, rx: Receiver<UiCmd>, ready: Sender<Result<(), Failure>>) {
     // SAFETY: tear runs one trial at a time in this process, and this thread is it.
     unsafe {
         std::env::set_var("RUNE_DIRS_ROOT", dir.join("dirs"));
@@ -1058,7 +1081,20 @@ fn ui_owner(dir: PathBuf, rx: Receiver<UiCmd>, ready: Sender<Result<(), Failure>
     }
     reader_desktop::init_headless_process();
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let app = reader_desktop::build_headless_app(WINDOW);
+        let app = if unvirtualized {
+            let spec = AppSpec {
+                setup: Some(reader_desktop::app::setup),
+                poll: Some(reader_desktop::app::poll),
+                on_key: Some(reader_desktop::keymap::after),
+                min_size: Some((480.0, 360.0)),
+                ..AppSpec::new(reader_desktop::brand::NAME, WINDOW, reader_desktop::app::init_headless, unvirtualized_view)
+            };
+            reader_desktop::rune::App::new(spec)
+                .tab_visits_controls(true)
+                .on_key_capture(reader_desktop::keymap::dispatch)
+        } else {
+            reader_desktop::build_headless_app(WINDOW)
+        };
         let mut rt = app.headless_runtime(WINDOW, Env::new(false, 1.0));
         rt.frame(FRAME);
         rt
@@ -1159,6 +1195,8 @@ pub struct UiSnap {
     pub history: usize,
     pub a11y_error: Option<String>,
     pub edit_error: Option<String>,
+    #[serde(default)]
+    pub element_count: usize,
 }
 
 fn snap_ui(rt: &UiRt) -> UiSnap {
@@ -1192,7 +1230,66 @@ fn snap_ui(rt: &UiRt) -> UiSnap {
         history: s.tab().and_then(|t| t.edit.editor.as_ref()).map_or(0, |e| e.doc.history().len()),
         a11y_error: s.edit.a11y.error.clone(),
         edit_error: s.edit.error.clone(),
+        element_count: rt.elements().len(),
     }
+}
+
+fn large_report(n: usize) -> StandardsReport {
+    let figures_missing_alt = (0..n)
+        .map(|i| {
+            let page = i / 10 + 1;
+            let index = i % 10;
+            FigureMissingAlt {
+                page,
+                index,
+                display_index: index + 1,
+                bbox: None,
+                elem_ref: None,
+                label: "Figure".into(),
+            }
+        })
+        .collect();
+    let instances = (0..n)
+        .map(|i| CheckInstance {
+            page: i / 10 + 1,
+            label: "Instance".into(),
+            detail: None,
+            bbox: None,
+            elem_ref: None,
+        })
+        .collect();
+    StandardsReport {
+        checks: vec![StandardCheck {
+            id: "figures-alt".into(),
+            section: CheckSection::Structure,
+            title: "Figures have alternative text".into(),
+            rule: "7.3".into(),
+            status: CheckStatus::Fail,
+            value: String::new(),
+            auto_fixable: false,
+            guided_fixable: true,
+            instances,
+        }],
+        pass_count: 0,
+        fail_count: 1,
+        tagged_marked: true,
+        has_struct_tree: true,
+        display_doc_title: true,
+        modify_permitted: true,
+        figures_total: n,
+        figures_missing_alt,
+        ..StandardsReport::default()
+    }
+}
+
+fn require_element_ceiling(rt: &UiRt, label: &str) -> Result<(), String> {
+    let count = rt.elements().len();
+    if count >= ELEMENT_CEILING {
+        return Err(format!(
+            "{label}: live Rune element count {count} exceeded O(visible) ceiling {ELEMENT_CEILING}"
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1205,6 +1302,10 @@ pub enum UiAction {
     ApplyGuidedFigureAlt,
     GlobalUndo,
     UndoRepair,
+    /// Install a synthetic 5,000-item report and open Findings (expanded, Show all) or Repair.
+    LargeReport { repair: bool },
+    /// Scroll the active 5,000-item pane: 0 top, 1 middle, 2 bottom, 3 wheel step.
+    ScrollLarge { pos: u8 },
 }
 
 fn apply_ui(rt: &mut UiRt, action: &UiAction, dir: &Path) -> Result<UiSnap, String> {
@@ -1379,7 +1480,127 @@ fn apply_ui(rt: &mut UiRt, action: &UiAction, dir: &Path) -> Result<UiSnap, Stri
                 return Err("Findings body is missing after Undo".into());
             }
         }
+        UiAction::LargeReport { repair } => {
+            let pane = if *repair { Pane::Repair } else { Pane::Findings };
+            let report = Arc::new(large_report(LARGE_COUNT));
+            rt.update(move |s, tx| {
+                let Some(tab) = s.tab() else { return };
+                let mark = tab.edit.editor.as_ref().map_or(0, |e| e.doc.state_mark());
+                let key = (tab.id, mark);
+                s.edit.a11y = accessibility::State::default();
+                s.edit.a11y.cached = Some((key.0, key.1, report));
+                accessibility::open(s, pane, tx);
+                let body = if pane == Pane::Repair { "a11y-repair-body" } else { "a11y-findings-body" };
+                tx.scroll_to_instant(body, 0.0, 0.0);
+            });
+            settle_ui(rt);
+            require_element_ceiling(rt, "large-open")?;
+            if *repair {
+                let max_y = rt.scroll_max_f64("a11y-repair-body").ok_or("missing a11y-repair-body scroll")?.1;
+                if max_y < 100_000.0 {
+                    return Err(format!("repair scroll max {max_y} does not span {LARGE_COUNT} figures"));
+                }
+                if rt.find("a11y-figure-1:0").is_none() {
+                    return Err("top figure a11y-figure-1:0 not mounted".into());
+                }
+                let last_key = format!("a11y-figure-{}:{}", (LARGE_COUNT - 1) / 10 + 1, (LARGE_COUNT - 1) % 10);
+                if rt.find(&last_key).is_some() {
+                    return Err(format!("bottom figure {last_key} should be unmounted at top"));
+                }
+            } else {
+                rt.try_click("a11y-check-figures-alt").map_err(|e| format!("expand figures-alt: {e}"))?;
+                settle_ui(rt);
+                require_element_ceiling(rt, "large-findings-preview")?;
+                rt.try_click("a11y-show-all-figures-alt").map_err(|e| format!("show all figures-alt: {e}"))?;
+                settle_ui(rt);
+                require_element_ceiling(rt, "large-findings-all")?;
+                let max_y = rt.scroll_max_f64("a11y-findings-body").ok_or("missing a11y-findings-body scroll")?.1;
+                if max_y < 50_000.0 {
+                    return Err(format!("findings scroll max {max_y} does not span {LARGE_COUNT} instances"));
+                }
+                if rt.find("a11y-instance-figures-alt-0").is_none() {
+                    return Err("top instance a11y-instance-figures-alt-0 not mounted".into());
+                }
+                let last_key = format!("a11y-instance-figures-alt-{}", LARGE_COUNT - 1);
+                if rt.find(&last_key).is_some() {
+                    return Err(format!("bottom instance {last_key} should be unmounted at top"));
+                }
+            }
+        }
+        UiAction::ScrollLarge { pos } => {
+            let repair = rt.state.edit.a11y.pane == Pane::Repair;
+            let body = if repair { "a11y-repair-body" } else { "a11y-findings-body" };
+            let max_y = rt.scroll_max_f64(body).ok_or_else(|| format!("missing {body} scroll"))?.1;
+            match *pos {
+                0 => {
+                    rt.update(|_, tx| tx.scroll_to_instant(body, 0.0, 0.0));
+                    settle_ui(rt);
+                    let first = if repair { "a11y-figure-1:0" } else { "a11y-instance-figures-alt-0" };
+                    if rt.find(first).is_none() {
+                        return Err(format!("{body} top: {first} not mounted"));
+                    }
+                }
+                1 => {
+                    rt.update(|_, tx| tx.scroll_to_instant(body, 0.0, (max_y * 0.5) as f32));
+                    settle_ui(rt);
+                    let elems = rt.elements();
+                    let mounted_mid = if repair {
+                        elems.iter().any(|e| {
+                            !e.exiting
+                                && e.key.as_deref().is_some_and(|k| {
+                                    k.strip_prefix("a11y-figure-")
+                                        .and_then(|r| r.split(':').next())
+                                        .and_then(|p| p.parse::<usize>().ok())
+                                        .is_some_and(|p| (50..450).contains(&p))
+                                })
+                        })
+                    } else {
+                        elems.iter().any(|e| {
+                            !e.exiting
+                                && e.key.as_deref().is_some_and(|k| {
+                                    k.strip_prefix("a11y-instance-figures-alt-")
+                                        .and_then(|i| i.parse::<usize>().ok())
+                                        .is_some_and(|i| (500..4_500).contains(&i))
+                                })
+                        })
+                    };
+                    if !mounted_mid {
+                        return Err(format!("{body} middle: no middle-range row mounted at max_y={max_y:.0}"));
+                    }
+                }
+                2 => {
+                    rt.update(|_, tx| tx.scroll_to_bottom_instant(body));
+                    settle_ui(rt);
+                    let last = if repair {
+                        format!("a11y-figure-{}:{}", (LARGE_COUNT - 1) / 10 + 1, (LARGE_COUNT - 1) % 10)
+                    } else {
+                        format!("a11y-instance-figures-alt-{}", LARGE_COUNT - 1)
+                    };
+                    if rt.find(&last).is_none() {
+                        return Err(format!("{body} bottom: {last} not mounted"));
+                    }
+                }
+                _ => {
+                    let mut before = rt.scroll_offset_f64(body).ok_or_else(|| format!("missing {body} offset"))?.1;
+                    if before + 10.0 >= max_y {
+                        rt.update(|_, tx| tx.scroll_to_instant(body, 0.0, 0.0));
+                        settle_ui(rt);
+                        before = rt.scroll_offset_f64(body).ok_or_else(|| format!("missing {body} offset"))?.1;
+                    }
+                    let (x, y) = rt.find(body).ok_or_else(|| format!("missing {body} center"))?;
+                    rt.wheel_event(WheelEvent::new(0.0, -600.0).precise(true).at(x, y));
+                    settle_ui(rt);
+                    let after = rt.scroll_offset_f64(body).ok_or_else(|| format!("missing {body} offset"))?.1;
+                    if after <= before {
+                        return Err(format!("{body} wheel did not scroll: {before:.1} -> {after:.1} (max_y={max_y:.1})"));
+                    }
+                }
+            }
+            require_element_ceiling(rt, &format!("{body}-scroll-{pos}"))?;
+        }
     }
+    require_element_ceiling(rt, &format!("{action:?}"))?;
+    crate::ui_geometry::require_clean(rt, &format!("standards-ui/{action:?}"))?;
     let snap = snap_ui(rt);
     if snap.a11y_error.is_some() || snap.edit_error.is_some() {
         return Err(format!("app reported an error: a11y={:?} edit={:?}", snap.a11y_error, snap.edit_error));
@@ -1399,7 +1620,7 @@ impl Host for StandardsUiHost {
         let dir = common::trial_dir(ctx, UI_HOST)?;
         std::fs::write(dir.join("fixture.pdf"), untagged_fixture())
             .map_err(|e| Failure::assert("standards-ui-fixture", e.to_string()))?;
-        Desktop::start(dir)
+        Desktop::start(dir, ctx.bug.as_deref() == Some(UI_BUG_UNVIRTUALIZED))
     }
 
     fn act(&self, app: &mut Desktop, action: UiAction, _ctx: &HostCtx) -> Result<UiSnap, Failure> {
@@ -1427,6 +1648,7 @@ const STAGE_REPAIRED: u8 = 5;
 const STAGE_GUIDED_ALT: u8 = 6;
 const STAGE_GLOBAL_UNDONE: u8 = 7;
 const STAGE_UNDONE: u8 = 8;
+const STAGE_LARGE: u8 = 9;
 
 pub struct StandardsUiTest;
 
@@ -1438,10 +1660,11 @@ impl Test for StandardsUiTest {
         TestInfo {
             id: UI_HOST.into(),
             description: Some(
-                "The real desktop app through Rune's headless runtime: Properties Info Standards row, Check standards and accessibility Findings, Repair pane, auto-repair and Undo"
+                "The real desktop app through Rune's headless runtime: Properties Info Standards row, Check standards and accessibility Findings, Repair pane, auto-repair, Undo, and O(visible) virtualization on 5,000-item reports"
                     .into(),
             ),
-            max_steps: Some(10),
+            max_steps: Some(12),
+            bug: Some(UI_BUG_UNVIRTUALIZED.into()),
             ..Default::default()
         }
     }
@@ -1457,13 +1680,29 @@ impl Test for StandardsUiTest {
     fn choices(&self, w: &World<'_, UiModel>) -> Vec<Choice<UiAction>> {
         match w.state.stage {
             STAGE_UNOPENED => vec![Choice::exact(UiAction::OpenFixture).weight(1)],
-            STAGE_OPENED => vec![Choice::exact(UiAction::PropsInfo).weight(1)],
+            STAGE_OPENED => vec![
+                Choice::exact(UiAction::PropsInfo).weight(3),
+                Choice::exact(UiAction::LargeReport { repair: false }).weight(1),
+                Choice::exact(UiAction::LargeReport { repair: true }).weight(1),
+            ],
             STAGE_PROPS => vec![Choice::exact(UiAction::OpenStandards).weight(1)],
             STAGE_FINDINGS => vec![Choice::exact(UiAction::SwitchRepair).weight(1)],
             STAGE_REPAIR => vec![Choice::exact(UiAction::ApplyRepair).weight(1)],
             STAGE_REPAIRED => vec![Choice::exact(UiAction::ApplyGuidedFigureAlt).weight(1)],
             STAGE_GUIDED_ALT => vec![Choice::exact(UiAction::GlobalUndo).weight(1)],
             STAGE_GLOBAL_UNDONE => vec![Choice::exact(UiAction::UndoRepair).weight(1)],
+            STAGE_UNDONE => vec![
+                Choice::exact(UiAction::LargeReport { repair: false }).weight(1),
+                Choice::exact(UiAction::LargeReport { repair: true }).weight(1),
+            ],
+            STAGE_LARGE => vec![
+                Choice::exact(UiAction::ScrollLarge { pos: 0 }).weight(2),
+                Choice::exact(UiAction::ScrollLarge { pos: 1 }).weight(3),
+                Choice::exact(UiAction::ScrollLarge { pos: 2 }).weight(3),
+                Choice::exact(UiAction::ScrollLarge { pos: 3 }).weight(2),
+                Choice::exact(UiAction::LargeReport { repair: false }).weight(1),
+                Choice::exact(UiAction::LargeReport { repair: true }).weight(1),
+            ],
             _ => Vec::new(),
         }
     }
@@ -1478,6 +1717,8 @@ impl Test for StandardsUiTest {
             (UiAction::ApplyGuidedFigureAlt, STAGE_REPAIRED) => STAGE_GUIDED_ALT,
             (UiAction::GlobalUndo, STAGE_GUIDED_ALT) => STAGE_GLOBAL_UNDONE,
             (UiAction::UndoRepair, STAGE_GLOBAL_UNDONE) => STAGE_UNDONE,
+            (UiAction::LargeReport { .. }, STAGE_OPENED | STAGE_UNDONE | STAGE_LARGE) => STAGE_LARGE,
+            (UiAction::ScrollLarge { .. }, STAGE_LARGE) => STAGE_LARGE,
             _ => return Err(Failure::assert("standards-ui-stage", format!("action {action:?} is out of order at stage {}", w.state.stage))),
         };
         w.send(UI_HOST, action);
@@ -1542,7 +1783,16 @@ impl Test for StandardsUiTest {
                 expect_eq!("standards-ui-fail-restored", snap.standards_fail, Some(10));
                 expect_eq!("standards-ui-pass-restored", snap.standards_pass, Some(4));
             }
+            UiAction::LargeReport { repair } => {
+                expect_eq!("standards-ui-large-open", snap.a11y_open, true);
+                expect_eq!("standards-ui-large-pane", snap.pane, Some(u8::from(repair)));
+                expect_eq!("standards-ui-large-count", snap.figures_missing_alt, Some(LARGE_COUNT));
+            }
+            UiAction::ScrollLarge { .. } => {
+                expect_eq!("standards-ui-large-scroll-open", snap.a11y_open, true);
+            }
         }
+        expect_eq!("standards-ui-element-ceiling", snap.element_count < ELEMENT_CEILING, true);
         expect_eq!("standards-ui-stage", w.state.stage > STAGE_UNOPENED, snap.tabs > 0);
         Ok(())
     }

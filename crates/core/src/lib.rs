@@ -12,6 +12,7 @@
 pub mod action;
 pub mod backend;
 pub mod compare;
+pub mod dest_frame;
 pub mod display;
 pub mod document;
 pub mod error;
@@ -54,7 +55,7 @@ pub use document::{Document, OcrParams, PageAnalysis, PageKind};
 pub use error::{Error, ErrorKind, Result};
 pub use hayro::raster::{display_list_usage, fill_paths, fill_paths_each, set_display_list_budget, trim_caches, trim_thread_caches};
 pub use hayro::strings::{decode_js_bytes, decode_text_raw};
-pub use hayro::render::set_glyph_budget;
+pub use hayro::render::{set_decoded_image_budget, set_glyph_budget};
 
 /// The browser build: installs the standard fonts and cmaps the page fetched beside
 /// app_bg.wasm (`assets/standard-fonts.bin`, `assets/cmaps.brotli`), so a PDF without its own
@@ -80,6 +81,7 @@ pub use gotor::{FileSpec, Outside, Refusal, RemoteDest, RemotePath, Resolution, 
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrCache, OcrEngine};
 pub use ocr::{OcrLine, OcrPage, OcrRegion, OcrWord, Recognizer};
+pub use dest_frame::{DestFrame, DestPlace};
 pub use outline::{LinkTarget, OutlineItem, PageLink};
 pub use pages::parse_page_range;
 pub use presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};

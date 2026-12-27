@@ -611,6 +611,14 @@ impl<const N: usize> SimdBuffer<N> {
         Self { data, original_len }
     }
 
+    /// Patched: resize and zero-fill in place so tile-by-tile decoding reuses one allocation.
+    pub(crate) fn reset_zeros(&mut self, original_len: usize) {
+        let padded_len = Self::padded_len(original_len);
+        self.data.clear();
+        self.data.resize(padded_len, 0.0);
+        self.original_len = original_len;
+    }
+
     /// Returns only the original (non-padded) data as an immutable slice.
     pub(crate) fn truncated(&self) -> &[f32] {
         &self.data[..self.original_len]

@@ -642,6 +642,11 @@ fn columns(rows: &[Vec<&Word>], size: f32, page_w: f32, cancel: &CancelToken, sc
     }
     let allowed = rows.len() / 5;
     let min_gap = (0.6 * size / step) as usize;
+    // `size` is word bbox height (~1.12-1.15 em for standard fonts) and `mark[a..=b]` is
+    // inclusive of both boundary bins, so 0.60 em numeric gutters fall in 0.45..0.60 * size.
+    // Keep 0.6 * size for general text (a fixed-pitch Courier space is 0.60 em and must not split
+    // a command column like "git add"), and allow 0.45..0.60 * size only between numeric columns.
+    let min_num_gap = (0.45 * size / step) as usize;
     let mut cols = Vec::new();
     let mut start = 0;
     let mut i = 0;
@@ -651,7 +656,40 @@ fn columns(rows: &[Vec<&Word>], size: f32, page_w: f32, cancel: &CancelToken, sc
             while i < n && cover[i] <= allowed {
                 i += 1;
             }
-            if i - s >= min_gap.max(2) && s > 0 && i < n {
+            let width = i - s;
+            let mut accept = width >= min_gap.max(2);
+            if !accept && width >= min_num_gap.max(2) && s > 0 && i < n {
+                let gx0 = x0 + s as f32 * step;
+                let gx1 = x0 + i as f32 * step;
+                let mut both = 0usize;
+                let mut all_numeric = true;
+                let mut left_digit = false;
+                let mut right_digit = false;
+                for row in rows {
+                    check_cancel(cancel, &mut ops)?;
+                    let mut left: Option<&Word> = None;
+                    let mut right: Option<&Word> = None;
+                    for &w in row {
+                        if w.bbox.x1 <= gx0 + step && left.is_none_or(|p| w.bbox.x1 > p.bbox.x1) {
+                            left = Some(w);
+                        } else if w.bbox.x0 >= gx1 - step && right.is_none_or(|p| w.bbox.x0 < p.bbox.x0) {
+                            right = Some(w);
+                        }
+                    }
+                    if let (Some(l), Some(r)) = (left, right) {
+                        let r_ok = is_numeric_cell(&r.text) || is_currency_sign(&r.text);
+                        if !is_numeric_cell(&l.text) || !r_ok {
+                            all_numeric = false;
+                            break;
+                        }
+                        both += 1;
+                        left_digit |= l.text.chars().any(|c| c.is_ascii_digit());
+                        right_digit |= r.text.chars().any(|c| c.is_ascii_digit()) || is_currency_sign(&r.text);
+                    }
+                }
+                accept = all_numeric && both >= 2 && left_digit && right_digit;
+            }
+            if accept && s > 0 && i < n {
                 cols.push((x0 + start as f32 * step, x0 + s as f32 * step));
                 start = i;
             }
@@ -819,6 +857,8 @@ struct Deferred {
     bottom: f32,
     region: Rect,
     enclosed_rows: Vec<Vec<String>>,
+    /// True when the rules cover only trailing numeric columns beside unused left-hand row words.
+    partial_trailing: bool,
     found: Found,
 }
 
@@ -1026,12 +1066,67 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             }
             continue;
         }
-        // Two rules may enclose only the middle of a table. Hold this candidate until all other
+        // Two rules may enclose only the middle of a table, and partial horizontal rules (such as
+        // a financial table's header underline and total over/underline) may cover only trailing
+        // numeric columns while row labels sit to the left. Hold such candidates until all other
         // ruled tables have claimed their words, then compare against the aligned pass on the
         // final free-word set so no later `used` change can drop this table silently.
-        let defer_rows = (scan.auto && run.len() == 2 && !captioned && filled == grid_rows.len()
-            && words.len() >= mine.len() + 2 * cols.len())
-            .then(|| grid_rows.clone());
+        let partial_trailing = if scan.auto && !captioned && filled == grid_rows.len() {
+            let headerless_numeric = grid_rows.first().is_some_and(|first| {
+                let mut any = false;
+                first.iter().filter(|c| !c.trim().is_empty()).all(|c| {
+                    any = true;
+                    is_numeric_cell(c)
+                }) && any
+            });
+            let mostly_numeric = headerless_numeric && {
+                let mut non_empty = 0usize;
+                let mut numeric = 0usize;
+                for row in &grid_rows {
+                    for cell in row {
+                        if !cell.trim().is_empty() {
+                            non_empty += 1;
+                            numeric += usize::from(is_numeric_cell(cell));
+                        }
+                    }
+                }
+                non_empty > 0 && numeric * 5 >= non_empty * 4
+            };
+            if mostly_numeric {
+                check_cancel(scan.cancel, scan.scan_ops)?;
+                let mut left_ys: Vec<f32> = words
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, w)| {
+                        if used[k] || w.bbox.x1 >= region.x0 {
+                            return None;
+                        }
+                        let cy = w.bbox.center().y;
+                        (cy >= top && cy <= bottom).then_some(cy)
+                    })
+                    .collect();
+                *scan.scan_ops = scan.scan_ops.saturating_add(words.len());
+                left_ys.sort_by(f32::total_cmp);
+                let mut left_aligned = 0usize;
+                for r in &rows {
+                    check_cancel(scan.cancel, scan.scan_ops)?;
+                    let y0 = r.iter().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
+                    let y1 = r.iter().map(|w| w.bbox.y1).fold(f32::MIN, f32::max);
+                    let pos = left_ys.partition_point(|&y| y < y0);
+                    if left_ys.get(pos).is_some_and(|&y| y <= y1) {
+                        left_aligned += 1;
+                    }
+                }
+                left_aligned >= 2 && left_aligned * 2 >= rows.len()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let defer_middle = scan.auto && run.len() == 2 && !captioned && filled == grid_rows.len()
+            && words.len() >= mine.len() + 2 * cols.len();
+        let defer_rows = (defer_middle || partial_trailing).then(|| grid_rows.clone());
         // A label centred down a band of rows between two rules (attention's "(A)" beside its four)
         // is the band's: its first row's, where its group starts.
         let mut grid_rows = grid_rows;
@@ -1135,7 +1230,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         let ys = y_edges(region, &row_bands);
         let found = Found { bbox: region, rows: grid_rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans, widths: Vec::new(), xs, ys, chars: Vec::new() };
         if let Some(enclosed_rows) = defer_rows {
-            deferred.push(Deferred { mine, top, bottom, region, enclosed_rows, found });
+            deferred.push(Deferred { mine, top, bottom, region, enclosed_rows, partial_trailing, found });
         } else {
             for k in mine {
                 used[k] = true;
@@ -1360,6 +1455,27 @@ fn is_numeric_cell(s: &str) -> bool {
     is_amount(core)
 }
 
+/// Right edges (and whether each holds a digit) of numeric/dash words in `row` separated from
+/// neighbouring words by at least `0.45 * row_size` (ignoring an immediately preceding detached
+/// currency sign). Used so tightly packed numeric rows confirm each other's column right edges
+/// even when no single row stayed below the `1.2 * size` initial cell-merge gap.
+fn separated_numeric_edges(row: &[&Word], row_size: f32) -> Vec<(f32, bool)> {
+    let min_sep = 0.45 * row_size;
+    let mut out = Vec::new();
+    for (wi, w) in row.iter().enumerate() {
+        if !is_numeric_cell(&w.text) {
+            continue;
+        }
+        let left_idx = if wi > 0 && is_currency_sign(&row[wi - 1].text) { wi - 1 } else { wi };
+        let left_ok = left_idx == 0 || row[left_idx].bbox.x0 - row[left_idx - 1].bbox.x1 >= min_sep;
+        let right_ok = wi + 1 == row.len() || row[wi + 1].bbox.x0 - w.bbox.x1 >= min_sep;
+        if left_ok && right_ok {
+            out.push((w.bbox.x1, w.text.chars().any(|c| c.is_ascii_digit())));
+        }
+    }
+    out
+}
+
 /// Borderless tables: three rows or more that split into short cells at the same places.
 fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], out: &mut Vec<Found>, cancel: &CancelToken, scan_ops: &mut usize) -> Result<()> {
     if free.is_empty() {
@@ -1405,6 +1521,13 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
         Plain(&'a Word),
     }
     let orig_cells = cells.clone();
+    let sep_edges: Vec<Vec<(f32, bool)>> = rows
+        .iter()
+        .map(|row| {
+            let r_size = median(row.iter().map(|w| w.bbox.height()).collect()).max(1.0);
+            separated_numeric_edges(row, r_size)
+        })
+        .collect();
     let mut repaired: Vec<Option<Vec<f32>>> = vec![None; rows.len()];
     let mut tight_split: Vec<bool> = vec![false; rows.len()];
     let mut currency_clean = vec![false; rows.len()];
@@ -1433,6 +1556,9 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                     edges.push((cell.x1, k, cell.text.chars().any(|c| c.is_ascii_digit())));
                 }
             }
+            for &(x1, has_digit) in &sep_edges[k] {
+                edges.push((x1, k, has_digit));
+            }
         }
         let mut prev = i;
         for _ in 0..6 {
@@ -1454,6 +1580,9 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                 if is_numeric_cell(&cell.text) {
                     edges.push((cell.x1, k, cell.text.chars().any(|c| c.is_ascii_digit())));
                 }
+            }
+            for &(x1, has_digit) in &sep_edges[k] {
+                edges.push((x1, k, has_digit));
             }
         }
         let prev_row = if i > 0 && row_y[i].0 - row_y[i - 1].1 <= 1.8 * size && orig_cells[i - 1].len() >= 2 {
@@ -1665,6 +1794,12 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                     });
                 if all_numeric {
                     let mut confirming = Vec::new();
+                    let mut word_confirming = Vec::new();
+                    let mut saw_digit = vec![false; cell_words.len()];
+                    for (wi, w) in cell_words.iter().enumerate() {
+                        saw_digit[wi] = w.text.chars().any(|c| c.is_ascii_digit());
+                    }
+                    let word_tol = tol.min(0.35 * row_size);
                     for &k in &nearby {
                         let other_cells = &orig_cells[k];
                         if other_cells.len() <= 1 || !edges.iter().any(|e| e.1 == k) {
@@ -1687,10 +1822,53 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                         if all {
                             confirming.push(k);
                         }
+                        // Also confirm against gutter-separated numeric words in `rows[k]` when
+                        // every nearby row is itself packed tighter than `1.2 * size`.
+                        let k_edges = &sep_edges[k];
+                        let mut used_wi = vec![false; k_edges.len()];
+                        let mut matched_digits = vec![false; cell_words.len()];
+                        let mut all_words = true;
+                        for (wi, w) in cell_words.iter().enumerate() {
+                            let candidate = k_edges.iter().enumerate().find(|(ei, (x1, _))| {
+                                !used_wi[*ei] && (x1 - w.bbox.x1).abs() <= word_tol
+                            });
+                            match candidate {
+                                Some((ei, (_, d))) => {
+                                    used_wi[ei] = true;
+                                    matched_digits[wi] = *d;
+                                }
+                                None => {
+                                    all_words = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if all_words {
+                            for (s, d) in saw_digit.iter_mut().zip(matched_digits) {
+                                *s |= d;
+                            }
+                            word_confirming.push(k);
+                        }
                     }
                     confirming.sort_unstable();
                     confirming.dedup();
-                    if confirming.len() >= 2 {
+                    word_confirming.sort_unstable();
+                    word_confirming.dedup();
+                    // Only split via `word_confirming` when at least one nearby row already split
+                    // an interior boundary of this cell (which would otherwise collide with an
+                    // existing anchor in the post-placement gutter splitter); when every row is
+                    // merged uniformly (including a tight header like "First Second"), leave it to
+                    // the post-placement gutter splitter so the header splits along the same cut.
+                    let has_interior_split = word_confirming.len() >= 2
+                        && nearby.iter().any(|&k| {
+                            orig_cells[k].iter().any(|c| {
+                                cell_words.iter().any(|w| {
+                                    (c.x1 - w.bbox.x1).abs() <= tol
+                                        && (c.x0 > cell.x0 + 0.5 * row_size || c.x1 < cell.x1 - 0.5 * row_size)
+                                })
+                            })
+                        });
+                    if confirming.len() >= 2 || (has_interior_split && saw_digit.iter().all(|&d| d)) {
                         parts = Some(
                             cell_words
                                 .iter()
@@ -2444,7 +2622,7 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                     let mut pos = vec![0usize; data.len()];
                     for pair in merged.windows(2) {
                         let (g0, g1) = (pair[0].1, pair[1].0);
-                        if g1 - g0 < 0.55 * table_size {
+                        if g1 - g0 < 0.45 * table_size {
                             continue;
                         }
                         let mut both_rows = 0usize;
@@ -3377,15 +3555,40 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
             }
         }
         let enclosed = |d: &Deferred, tables: &[Found]| {
+            let d_cols = d.enclosed_rows.first().map_or(0, Vec::len);
             tables.iter().any(|t| {
-                t.bbox.y0 < d.top
+                let middle = t.bbox.y0 < d.top
                     && t.bbox.y1 > d.bottom
                     && t.bbox.x0 >= d.region.x0
                     && t.bbox.x1 <= d.region.x1
                     && t.rows.len() >= d.enclosed_rows.len() + 2
                     && t.rows[1..t.rows.len() - 1]
                         .windows(d.enclosed_rows.len())
-                        .any(|window| window == d.enclosed_rows)
+                        .any(|window| window == d.enclosed_rows);
+                if middle {
+                    return true;
+                }
+                if !d.partial_trailing || d_cols == 0 {
+                    return false;
+                }
+                let t_cols = t.rows.first().map_or(0, Vec::len);
+                if t_cols <= d_cols
+                    || t.bbox.y0 >= d.top
+                    || t.bbox.x0 >= d.region.x0 - 2.0
+                    || t.rows.len() < d.enclosed_rows.len()
+                    || !d.mine.iter().all(|&k| t.bbox.contains(words[k].bbox.center()))
+                {
+                    return false;
+                }
+                // Subsequence match on trailing `d_cols` cells so an intervening left-only group
+                // label row (absent from `d.enclosed_rows`) does not prevent matching.
+                let mut di = 0usize;
+                for tr in &t.rows {
+                    if di < d.enclosed_rows.len() && tr.len() >= d_cols && tr[tr.len() - d_cols..] == d.enclosed_rows[di][..] {
+                        di += 1;
+                    }
+                }
+                di == d.enclosed_rows.len()
             })
         };
         let free = |used: &[bool]| words.iter().filter(|w| !used[w.idx]).collect();

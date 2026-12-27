@@ -615,10 +615,9 @@ impl Dispatcher for MultiThreadedDispatcher {
 
         // Patched: clear the bucketer eagerly so `PaintFillAttrs`/`LayerFillAttrs`
         // do not retain the previous render's `Arc` masks while a context is pooled.
-        self.bucketer
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset(RectU16::new(0, 0, 0, 0));
+        let bucketer = self.bucketer.get_mut().unwrap_or_else(|e| e.into_inner());
+        bucketer.reset(RectU16::new(0, 0, 0, 0));
+        bucketer.shrink_scratch();
         self.clip_context.reset();
         self.cached_clip = None;
         self.recorder.reset(width, height);
@@ -626,13 +625,18 @@ impl Dispatcher for MultiThreadedDispatcher {
         if self.strip_storage.strips.capacity() > 65_536 {
             self.strip_storage.strips.shrink_to(65_536);
         }
-        self.allocation_group.clear();
+        if self.strip_storage.alphas.capacity() > 262_144 {
+            self.strip_storage.alphas.shrink_to(262_144);
+        }
+        self.allocation_group.shrink();
+        self.allocations.shrink();
         self.batch_cost = 0.0;
         self.task_idx = 0;
         self.layer_depth = 0;
         self.task_sender = None;
         self.recorded_command_receiver = None;
         self.strip_generator.reset(width, height);
+        self.strip_generator.shrink_scratch();
         self.alpha_storage.with_inner(|alphas| {
             for alpha in alphas {
                 alpha.clear();
@@ -804,6 +808,18 @@ impl<T> AllocationManager<T> {
         allocation.clear();
         self.entries.push(allocation);
     }
+
+    /// Patched: bound pooled batch buffers across frames so one heavy page does not retain
+    /// hundreds of megabytes of empty vectors.
+    fn shrink(&mut self, max_entries: usize, max_cap: usize) {
+        self.entries.retain(|v| v.capacity() <= max_cap);
+        if self.entries.len() > max_entries {
+            self.entries.truncate(max_entries);
+        }
+        if self.entries.capacity() > max_entries * 2 {
+            self.entries.shrink_to(max_entries);
+        }
+    }
 }
 
 impl<T> Default for AllocationManager<T> {
@@ -853,6 +869,13 @@ impl Allocations {
         self.strips.put(allocation.strips);
         self.recorded_commands.put(allocation.recorded_commands);
     }
+
+    fn shrink(&mut self) {
+        self.render_tasks.shrink(16, 1024);
+        self.paths.shrink(16, 4096);
+        self.strips.shrink(16, 4096);
+        self.recorded_commands.shrink(16, 1024);
+    }
 }
 
 #[derive(Default, Debug)]
@@ -864,11 +887,23 @@ pub(crate) struct AllocationGroup {
 }
 
 impl AllocationGroup {
-    fn clear(&mut self) {
+    fn shrink(&mut self) {
         self.path.clear();
+        if self.path.capacity() > 4096 {
+            self.path.shrink_to(4096);
+        }
         self.render_tasks.clear();
+        if self.render_tasks.capacity() > 1024 {
+            self.render_tasks.shrink_to(1024);
+        }
         self.strips.clear();
+        if self.strips.capacity() > 4096 {
+            self.strips.shrink_to(4096);
+        }
         self.recorded_commands.clear();
+        if self.recorded_commands.capacity() > 1024 {
+            self.recorded_commands.shrink_to(1024);
+        }
     }
 }
 

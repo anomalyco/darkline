@@ -193,32 +193,115 @@ impl<'a> Image<'a> {
         self.header.component_infos[0].size_info.precision
     }
 
-    /// Decode the image and return its decoded components.
-    pub fn decode<'b>(
-        &'a self,
-        decoder_context: &'b mut DecoderContext<'a>,
-    ) -> Result<DecodedImage<'b>> {
-        let settings = &self.settings;
-        j2c::decode(self.codestream, &self.header, decoder_context)?;
-        let mut decoded_image = DecodedImage {
-            decoded_components: &mut decoder_context.channel_data,
-            boxes: self.boxes.clone(),
-        };
+    /// The total number of tiles in the codestream.
+    pub fn num_tiles(&self) -> u32 {
+        self.header.size_data.num_tiles().unwrap_or(1)
+    }
 
+    /// The number of raw codestream components declared in the SIZ marker.
+    pub fn num_components(&self) -> usize {
+        self.header.component_infos.len()
+    }
+
+    /// Whether any component is subsampled relative to the reference grid.
+    pub fn is_subsampled(&self) -> bool {
+        self.header.component_infos.iter().any(|c| {
+            c.size_info.horizontal_resolution != 1 || c.size_info.vertical_resolution != 1
+        })
+    }
+
+    /// Upper bound on a single tile's decoded width and height at the current resolution level.
+    pub fn max_tile_dimensions(&self) -> (u32, u32) {
+        let sd = &self.header.size_data;
+        let dx = u64::from(sd.x_shrink_factor) * u64::from(sd.x_resolution_shrink_factor);
+        let dy = u64::from(sd.y_shrink_factor) * u64::from(sd.y_resolution_shrink_factor);
+        // ceil((a + t) / d) - ceil(a / d) <= ceil(t / d).
+        let tw = u64::from(sd.tile_width).div_ceil(dx).min(u64::from(self.width())) as u32;
+        let th = u64::from(sd.tile_height).div_ceil(dy).min(u64::from(self.height())) as u32;
+        (tw, th)
+    }
+
+    /// Output-image `y` boundaries of tile rows overlapping `[y0, y1)` for a non-subsampled
+    /// image, starting with `y0` and ending with `y1`. Callers can decode consecutive
+    /// `[b[i], b[i + 1])` bands independently without decoding any tile twice.
+    pub fn tile_row_bounds(&self, y0: u32, y1: u32) -> Vec<u32> {
+        let mut bounds = vec![y0];
+        if self.is_subsampled() || y0 >= y1 {
+            return bounds;
+        }
+        let sd = &self.header.size_data;
+        let shift_y = u64::from(sd.y_resolution_shrink_factor);
+        let oy = sd.image_y_offset();
+        let ih = sd.image_height();
+        let num_y = sd.num_y_tiles();
+        for ty in 0..num_y {
+            let ref_y1 = u64::min(
+                u64::from(sd.tile_y_offset) + (u64::from(ty) + 1) * u64::from(sd.tile_height),
+                u64::from(sd.reference_grid_height),
+            );
+            let out_y1 = (ref_y1.div_ceil(shift_y) as u32).saturating_sub(oy).min(ih);
+            if out_y1 > *bounds.last().unwrap() && out_y1 < y1 {
+                bounds.push(out_y1);
+            }
+            if out_y1 >= y1 {
+                break;
+            }
+        }
+        bounds.push(y1);
+        bounds
+    }
+
+    /// Step down one wavelet resolution level in place (ISO/IEC 15444-1 B-14).
+    ///
+    /// Returns `false` when no lower non-empty resolution level exists or when the image
+    /// carries a JP2 palette box (whose indices cannot be wavelet-reduced).
+    pub fn reduce_resolution(&mut self) -> bool {
+        if self.boxes.palette.is_some() {
+            return false;
+        }
+        let min_levels = self
+            .header
+            .component_infos
+            .iter()
+            .map(|c| c.num_resolution_levels())
+            .min()
+            .unwrap_or(1);
+        let next_skip = self.header.skipped_resolution_levels.saturating_add(1);
+        if next_skip >= min_levels {
+            return false;
+        }
+        let (old_w, old_h) = (self.width(), self.height());
+        let (old_x, old_y) = (
+            self.header.size_data.x_resolution_shrink_factor,
+            self.header.size_data.y_resolution_shrink_factor,
+        );
+        let (Some(new_x), Some(new_y)) = (old_x.checked_mul(2), old_y.checked_mul(2)) else {
+            return false;
+        };
+        self.header.size_data.x_resolution_shrink_factor = new_x;
+        self.header.size_data.y_resolution_shrink_factor = new_y;
+        let (new_w, new_h) = (self.width(), self.height());
+        if new_w == 0 || new_h == 0 || (new_w >= old_w && new_h >= old_h) {
+            self.header.size_data.x_resolution_shrink_factor = old_x;
+            self.header.size_data.y_resolution_shrink_factor = old_y;
+            return false;
+        }
+        self.header.skipped_resolution_levels = next_skip;
+        true
+    }
+
+    fn postprocess_in_place(&self, components: &mut Vec<ComponentData>) -> Result<()> {
         // Resolve palette indices.
-        if settings.resolve_palette_indices {
-            let components = core::mem::take(decoded_image.decoded_components);
-            *decoded_image.decoded_components =
-                resolve_palette_indices(components, &decoded_image.boxes)?;
+        if self.settings.resolve_palette_indices {
+            let taken = core::mem::take(components);
+            *components = resolve_palette_indices(taken, &self.boxes)?;
         }
 
-        if let Some(cdef) = &decoded_image.boxes.channel_definition {
+        if let Some(cdef) = &self.boxes.channel_definition {
             // Sort by the channel association. Note that this will only work if
             // each component is referenced only once.
-            let mut components = decoded_image
-                .decoded_components
-                .iter()
-                .cloned()
+            let mut sorted = core::mem::take(components)
+                .into_iter()
                 .zip(
                     cdef.channel_definitions
                         .iter()
@@ -228,15 +311,156 @@ impl<'a> Image<'a> {
                         }),
                 )
                 .collect::<Vec<_>>();
-            components.sort_by_key(|c1| c1.1);
-            *decoded_image.decoded_components = components.into_iter().map(|c| c.0).collect();
+            sorted.sort_by_key(|c1| c1.1);
+            *components = sorted.into_iter().map(|c| c.0).collect();
         }
 
+        let Some(first) = components.first() else {
+            bail!(ValidationError::InvalidComponentMetadata);
+        };
         // Note that this is only valid if all images have the same bit depth.
-        let bit_depth = decoded_image.decoded_components[0].bit_depth;
-        convert_color_space(&mut decoded_image, bit_depth)?;
+        let bit_depth = first.bit_depth;
+        convert_color_space(components, &self.boxes, bit_depth)
+    }
 
-        Ok(decoded_image)
+    /// Decode the image and return its decoded components.
+    pub fn decode<'b>(
+        &'a self,
+        decoder_context: &'b mut DecoderContext<'a>,
+    ) -> Result<DecodedImage<'b>> {
+        j2c::decode(self.codestream, &self.header, decoder_context)?;
+        self.postprocess_in_place(&mut decoder_context.channel_data)?;
+        Ok(DecodedImage {
+            decoded_components: &mut decoder_context.channel_data,
+            boxes: self.boxes.clone(),
+        })
+    }
+
+    /// Decode `[x0, y0, x1, y1]` of a non-subsampled multi-tile image straight into `out`, which
+    /// must hold `(x1 - x0) * (y1 - y0) * expected_channels` bytes.
+    pub fn decode_region_u8_into(
+        &self,
+        region: [u32; 4],
+        expected_channels: usize,
+        out: &mut [u8],
+    ) -> Result<()> {
+        let [x0, y0, x1, y1] = region;
+        let (iw, ih) = (self.width(), self.height());
+        if x0 >= x1
+            || y0 >= y1
+            || x1 > iw
+            || y1 > ih
+            || expected_channels == 0
+            || self.is_subsampled()
+        {
+            bail!(ValidationError::InvalidDimensions);
+        }
+        let rw = (x1 - x0) as usize;
+        let rh = (y1 - y0) as usize;
+        let total = rw
+            .checked_mul(rh)
+            .and_then(|p| p.checked_mul(expected_channels))
+            .ok_or(ValidationError::ImageTooLarge)?;
+        if out.len() != total {
+            bail!(ValidationError::InvalidDimensions);
+        }
+        let rect = j2c::IntRect::from_ltrb(x0, y0, x1, y1);
+        let mut ctx = DecoderContext::default();
+        let mut tile_buf: Vec<u8> = Vec::new();
+        let mut saw_tile = false;
+        let dst_stride = rw * expected_channels;
+        j2c::decode_region_tiles(self.codestream, &self.header, rect, &mut ctx, |sub, chans| {
+            self.postprocess_in_place(chans)?;
+            if chans.len() != expected_channels {
+                bail!(ValidationError::InvalidComponentMetadata);
+            }
+            saw_tile = true;
+            let sw = sub.width() as usize;
+            let sh = sub.height() as usize;
+            let row_bytes = sw * expected_channels;
+            tile_buf.resize(row_bytes * sh, 0);
+            interleave_and_convert(chans, &mut tile_buf);
+            let dx = (sub.x0 - x0) as usize * expected_channels;
+            let dy = (sub.y0 - y0) as usize;
+            for (r, src_row) in tile_buf.chunks_exact(row_bytes).enumerate() {
+                let dst_off = (dy + r) * dst_stride + dx;
+                out[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
+            }
+            Ok(())
+        })?;
+        if !saw_tile {
+            bail!(TileError::Invalid);
+        }
+        Ok(())
+    }
+
+    /// Decode `[x0, y0, x1, y1]` (in the current resolution's pixel coordinates) directly to
+    /// interleaved unsigned 8-bit samples.
+    ///
+    /// Only codestream tiles intersecting `region` are decoded. Non-subsampled multi-tile
+    /// images are converted to `u8` one tile at a time so peak `f32` memory is bounded by a
+    /// single tile rather than the whole image.
+    pub fn decode_region_u8(&self, region: [u32; 4]) -> Result<Vec<u8>> {
+        let [x0, y0, x1, y1] = region;
+        let (iw, ih) = (self.width(), self.height());
+        if x0 >= x1 || y0 >= y1 || x1 > iw || y1 > ih {
+            bail!(ValidationError::InvalidDimensions);
+        }
+        let rect = j2c::IntRect::from_ltrb(x0, y0, x1, y1);
+        let rw = (x1 - x0) as usize;
+        let rh = (y1 - y0) as usize;
+        let mut ctx = DecoderContext::default();
+
+        if self.num_tiles() > 1 && !self.is_subsampled() {
+            let mut out: Vec<u8> = Vec::new();
+            let mut out_channels = 0usize;
+            let mut tile_buf: Vec<u8> = Vec::new();
+            j2c::decode_region_tiles(self.codestream, &self.header, rect, &mut ctx, |sub, chans| {
+                self.postprocess_in_place(chans)?;
+                let n = chans.len();
+                if out_channels == 0 {
+                    out_channels = n;
+                    let total = rw
+                        .checked_mul(rh)
+                        .and_then(|p| p.checked_mul(n))
+                        .ok_or(ValidationError::ImageTooLarge)?;
+                    out = vec![0; total];
+                } else if n != out_channels {
+                    bail!(ValidationError::InvalidComponentMetadata);
+                }
+                let sw = sub.width() as usize;
+                let sh = sub.height() as usize;
+                let row_bytes = sw * n;
+                tile_buf.resize(row_bytes * sh, 0);
+                interleave_and_convert(chans, &mut tile_buf);
+                let dx = (sub.x0 - x0) as usize * n;
+                let dy = (sub.y0 - y0) as usize;
+                let dst_stride = rw * n;
+                for (r, src_row) in tile_buf.chunks_exact(row_bytes).enumerate() {
+                    let dst_off = (dy + r) * dst_stride + dx;
+                    out[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
+                }
+                Ok(())
+            })?;
+            if out_channels == 0 {
+                bail!(TileError::Invalid);
+            }
+            Ok(out)
+        } else {
+            let full = x0 == 0 && y0 == 0 && x1 == iw && y1 == ih;
+            j2c::decode_region(self.codestream, &self.header, rect, !full, &mut ctx)?;
+            ctx.release_scratch();
+            self.postprocess_in_place(&mut ctx.channel_data)?;
+            let n = ctx.channel_data.len();
+            let total = ctx.channel_data[0]
+                .samples()
+                .len()
+                .checked_mul(n)
+                .ok_or(ValidationError::ImageTooLarge)?;
+            let mut buf = vec![0; total];
+            interleave_and_convert(&ctx.channel_data, &mut buf);
+            Ok(buf)
+        }
     }
 }
 
@@ -390,12 +614,11 @@ impl DecodedImage<'_> {
     ///
     /// The buffer must have the correct size.
     pub fn store_u8_into(&self, buf: &mut [u8]) {
-        interleave_and_convert(self, buf);
+        interleave_and_convert(self.decoded_components, buf);
     }
 }
 
-fn interleave_and_convert(image: &DecodedImage<'_>, buf: &mut [u8]) {
-    let components = &*image.decoded_components;
+fn interleave_and_convert(components: &[ComponentData], buf: &mut [u8]) {
     let num_components = components.len();
 
     let mut all_same_bit_depth = Some(components[0].bit_depth);
@@ -516,9 +739,12 @@ fn interleave_to_u8_impl<S: Simd, const N: usize>(
     }
 }
 
-fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()> {
-    if let Some(jp2::colr::ColorSpace::Enumerated(e)) = &image
-        .boxes
+fn convert_color_space(
+    components: &mut [ComponentData],
+    boxes: &ImageBoxes,
+    bit_depth: u8,
+) -> Result<()> {
+    if let Some(jp2::colr::ColorSpace::Enumerated(e)) = &boxes
         .color_specification
         .as_ref()
         .map(|i| &i.color_space)
@@ -526,17 +752,17 @@ fn convert_color_space(image: &mut DecodedImage<'_>, bit_depth: u8) -> Result<()
         match e {
             EnumeratedColorspace::Sycc => {
                 dispatch!(Level::new(), simd => {
-                    sycc_to_rgb(simd, image.decoded_components, bit_depth)
+                    sycc_to_rgb(simd, components, bit_depth)
                 })?;
             }
             EnumeratedColorspace::CieLab(cielab) => {
                 dispatch!(Level::new(), simd => {
-                    cielab_to_rgb(simd, image.decoded_components, bit_depth, cielab)
+                    cielab_to_rgb(simd, components, bit_depth, cielab)
                 })?;
             }
             EnumeratedColorspace::Ycck => {
                 dispatch!(Level::new(), simd => {
-                    ycck_to_cmyk(simd, image.decoded_components, bit_depth)
+                    ycck_to_cmyk(simd, components, bit_depth)
                 })?;
             }
             _ => {}

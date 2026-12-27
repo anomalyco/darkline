@@ -13,6 +13,14 @@ pub trait Device<'a> {
         false
     }
 
+    /// Patched: return `true` when an XObject whose entire clipped device-space bounds lie
+    /// within `_device_bbox` cannot affect the device's output and may be skipped before
+    /// decoding or opening its enclosing group. Implementations that enforce a drawing budget
+    /// should still charge the skipped placement.
+    fn skip_offscreen(&mut self, _device_bbox: Rect) -> bool {
+        false
+    }
+
     /// Draw a path.
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode);
     /// Draw an owned path that the interpreter is done with, letting the device drop it

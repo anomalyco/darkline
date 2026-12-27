@@ -225,6 +225,9 @@ impl Batch {
     }
 
     pub(super) fn push_rect(&mut self, rect: Rect, guard: &Guard) {
+        // Match `canvas::push_pixel_clip` so tiles that stay in `Batch` (e.g. after an off-tile
+        // group is skipped) clip to the exact same whole device pixels as the regular canvas.
+        let rect = crate::display::pixel_clip(Affine::IDENTITY, rect).unwrap_or(rect);
         guard.account(5, 0);
         self.restore(guard);
         if self.run.is_some() || self.deferred.is_some() {
@@ -311,15 +314,31 @@ impl Batch {
         guard.stream(self.mask.alphas.len());
     }
 
+    /// Conservative off-tile test without forcing a deferred clip-mask rebuild.
+    pub(super) fn misses(&self, device_bbox: Rect) -> bool {
+        if !device_bbox.is_finite() {
+            return false;
+        }
+        if !device_bbox.overlaps(self.target) {
+            return true;
+        }
+        !self.dirty && (self.bounds.is_zero_area() || !device_bbox.overlaps(self.bounds.inflate(1.0, 1.0)))
+    }
+
     pub(super) fn rect(&mut self, rect: Rect, props: &DrawProps<'_>, mode: &DrawMode, global: &GlobalState) -> bool {
         let DrawMode::Fill(_) = mode else { return false };
+        let mapped = props.transform.transform_rect_bbox(rect.abs());
+        if self.misses(mapped) {
+            global.guard.account(5, 0);
+            return true;
+        }
         let Some(color) = solid(props) else { return false };
         let [a, b, c, d, ..] = props.transform.as_coeffs();
         if !(b == 0. && c == 0. || a == 0. && d == 0.) {
             return false;
         }
         self.scratch.clear();
-        let rect = props.transform.transform_rect_bbox(rect);
+        let rect = mapped;
         self.restore(&global.guard);
         global.guard.account(5, 0);
         if self.bounds.is_zero_area() || !rect.overlaps(self.bounds) {
@@ -365,13 +384,32 @@ impl Batch {
             }
             self.settle();
         }
-        self.restore(guard);
+        let t = props.transform;
         guard.stream(path.elements().len() * size_of::<PathEl>() / size_of::<Color>() + 1);
+        // Cull off-tile fills and strokes before checking `solid(props)`, rebuilding a dirty clip
+        // mask, or delegating to `run_in_batch` (which clones the full target pixmap).
+        match mode {
+            DrawMode::Fill(_) => {
+                let bbox = t.transform_rect_bbox(path.control_box());
+                if self.misses(bbox) {
+                    return Ok(());
+                }
+            }
+            DrawMode::Stroke(s) | DrawMode::FillAndStroke(_, s) => {
+                let stroke = r.stroke_spec(s, false).stroke(&t);
+                let extent = stroke_extent(&stroke);
+                let bbox = t.transform_rect_bbox(path.control_box().inflate(extent, extent));
+                if self.misses(bbox) {
+                    return Ok(());
+                }
+            }
+            DrawMode::Invisible => return Ok(()),
+        }
+        self.restore(guard);
         if self.bounds.is_zero_area() {
             return Ok(());
         }
         let Some(color) = solid(props) else { return Err(path) };
-        let t = props.transform;
         self.scratch.clear();
         let large = path.elements().len() as u64 > guard.max_calls;
         match mode {
@@ -420,14 +458,18 @@ impl Batch {
                     super::sequential::StrokeGeometry::Mixed => return Err(path),
                     super::sequential::StrokeGeometry::Regular => {}
                 }
-                if !self.clips.is_empty() {
-                    return Err(path);
-                }
                 let stroke = r.stroke_spec(s, false).stroke(&t);
                 let extent = stroke_extent(&stroke);
                 let bounds = t.transform_rect_bbox(path.control_box().inflate(extent, extent));
-                if !bounds.overlaps(self.target) {
+                if !bounds.overlaps(self.bounds) {
                     return Ok(());
+                }
+                // An axis-aligned clip covering the whole target (e.g. a page frame around a
+                // zoomed-in tile) does not clip any pixel inside the target.
+                let unclipped = self.clips.is_empty()
+                    || matches!(self.shape, ClipShape::AxisAlignedRect(cr) if cr.contains_rect(self.target) || cr.contains_rect(bounds));
+                if !unclipped {
+                    return Err(path);
                 }
                 if large && s.dash_array.is_empty() {
                     self.stroke_bands(&path, t, &stroke, color, guard);
@@ -447,7 +489,34 @@ impl Batch {
     }
 
     pub(super) fn glyphs(&mut self, run: &GlyphRun<'_, '_>, props: &DrawProps<'_>, mode: &DrawMode, r: &Renderer<'_>) -> bool {
-        if !self.clips.is_empty() || !matches!(mode, DrawMode::Fill(_)) || !r.hint(run) || !run.glyphs().iter().all(|g| matches!(&**g, Glyph::Outline(_))) {
+        if matches!(mode, DrawMode::Invisible) {
+            return true;
+        }
+        if !self.dirty && self.bounds.is_zero_area() {
+            r.global.guard.stream(run.glyphs().len() * 8);
+            return true;
+        }
+        let outlines_only = run.glyphs().iter().all(|g| matches!(&**g, Glyph::Outline(_)));
+        let unclipped = self.clips.is_empty()
+            || (!self.dirty
+                && self.run.is_none()
+                && self.deferred.is_none()
+                && matches!(self.shape, ClipShape::AxisAlignedRect(cr) if cr.contains_rect(self.target)));
+        if !unclipped || !matches!(mode, DrawMode::Fill(_)) || !r.hint(run) || !outlines_only {
+            // Avoid cloning the full batch pixmap in `run_in_batch` for off-tile outline runs.
+            if outlines_only && matches!(mode, DrawMode::Fill(_)) {
+                let hint = r.hint(run);
+                let all_miss = run.glyphs().iter().all(|glyph| {
+                    let Glyph::Outline(outline) = &**glyph else { return false };
+                    let id = outline.identifier().cache_key();
+                    let (path, t, _) = r.fill_outline(outline, id, props.transform * glyph.transform(), hint);
+                    self.misses(t.transform_rect_bbox(path.control_box()).inflate(1.0, 1.0))
+                });
+                if all_miss {
+                    r.global.guard.stream(run.glyphs().len() * 8);
+                    return true;
+                }
+            }
             return false;
         }
         let Some(color) = solid(props) else { return false };

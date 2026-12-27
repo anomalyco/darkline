@@ -410,6 +410,28 @@ impl StripGenerator {
         self.tiles.reset(width, height);
         self.temp_storage.clear();
     }
+
+    /// Patched: bound retained scratch capacities between pooled frames so one dense path does
+    /// not pin tens of megabytes per worker thread.
+    pub fn shrink_scratch(&mut self) {
+        const MAX_LINES: usize = 32_768;
+        const MAX_STRIPS: usize = 16_384;
+        const MAX_ALPHAS: usize = 262_144;
+        self.line_buf.clear();
+        if self.line_buf.capacity() > MAX_LINES {
+            self.line_buf.shrink_to(MAX_LINES);
+        }
+        self.tiles.shrink_scratch();
+        self.flatten_ctx.shrink_scratch();
+        self.stroke_ctx = StrokeCtx::default();
+        self.temp_storage.clear();
+        if self.temp_storage.strips.capacity() > MAX_STRIPS {
+            self.temp_storage.strips.shrink_to(MAX_STRIPS);
+        }
+        if self.temp_storage.alphas.capacity() > MAX_ALPHAS {
+            self.temp_storage.alphas.shrink_to(MAX_ALPHAS);
+        }
+    }
 }
 
 /// Render strips via `render_fn` with optional clip intersection.

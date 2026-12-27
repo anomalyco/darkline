@@ -369,6 +369,20 @@ impl<T: Clear> RetainVec<T> {
         self.len = 0;
     }
 
+    /// Patched: drop retained elements past `max_len` and trim the remaining entries with `trim`.
+    pub fn shrink_retained(&mut self, max_len: usize, mut trim: impl FnMut(&mut T)) {
+        let keep = max_len.max(self.len);
+        if self.inner.len() > keep {
+            self.inner.truncate(keep);
+        }
+        if self.inner.capacity() > keep.saturating_mul(2).max(64) {
+            self.inner.shrink_to(keep);
+        }
+        for item in &mut self.inner {
+            trim(item);
+        }
+    }
+
     /// Resize the vector.
     pub fn resize_with(&mut self, new_len: usize, mut init: impl FnMut() -> T) {
         let old_len = self.len;

@@ -240,6 +240,25 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
+        self.decoded_image_inner(image_params, None).map(|w| w.result)
+    }
+
+    /// Patched: decode an image stream, optionally restricting the final filter to `window`
+    /// (`[x0, y0, x1, y1]` in declared image pixels) when that filter supports region decoding
+    /// (currently `JPXDecode`). Other filters decode the full image with `full_size: None`.
+    pub fn decoded_image_window(
+        &self,
+        image_params: &ImageDecodeParams,
+        window: [u32; 4],
+    ) -> Result<WindowedImage<'a>, DecodeFailure> {
+        self.decoded_image_inner(image_params, Some(window))
+    }
+
+    fn decoded_image_inner(
+        &self,
+        image_params: &ImageDecodeParams,
+        window: Option<[u32; 4]>,
+    ) -> Result<WindowedImage<'a>, DecodeFailure> {
         if matches!(
             self.dict.get::<Object<'_>>(F),
             Some(Object::String(_) | Object::Dict(_))
@@ -251,7 +270,8 @@ impl<'a> Stream<'a> {
         let filters_and_params = self.filters_and_params();
         // Patched: each filter may decode to the limit, so a long chain multiplies the work; no
         // document seen has more than three.
-        if filters_and_params.filters.len() > 8 {
+        let count = filters_and_params.filters.len();
+        if count > 8 {
             return Err(DecodeFailure::StreamDecode);
         }
 
@@ -267,18 +287,26 @@ impl<'a> Stream<'a> {
                 continue;
             }
 
-            let new = filter.apply(
-                current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data),
-                params,
-                image_params,
-            )?;
+            let input = current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data);
+            if i + 1 == count
+                && let Some(win) = window
+                && let Some(res) = filter.apply_window(input, image_params, win)
+            {
+                return res;
+            }
+
+            let new = filter.apply(input, params, image_params)?;
             current = Some(new);
         }
 
-        Ok(current.unwrap_or(FilterResult {
-            data,
-            image_data: None,
-        }))
+        Ok(WindowedImage {
+            result: current.unwrap_or(FilterResult {
+                data,
+                image_data: None,
+            }),
+            origin: (0, 0),
+            full_size: None,
+        })
     }
 
     fn crypt_filter(&self) -> Option<Name<'a>> {
@@ -374,6 +402,16 @@ pub struct FilterResult<'a> {
     pub data: Cow<'a, [u8]>,
     /// Additional data that is extracted from JPX image streams.
     pub image_data: Option<ImageData>,
+}
+
+/// Patched: the result of [`Stream::decoded_image_window`].
+pub struct WindowedImage<'a> {
+    /// The decoded samples and metadata for the returned rectangle.
+    pub result: FilterResult<'a>,
+    /// Top-left offset of `result` inside `full_size` (in decoded-resolution pixels).
+    pub origin: (u32, u32),
+    /// Full decoded-resolution dimensions when only a sub-rectangle was decoded, else `None`.
+    pub full_size: Option<(u32, u32)>,
 }
 
 impl FilterResult<'_> {

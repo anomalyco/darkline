@@ -12,6 +12,7 @@ use super::build::{CodeBlock, Decomposition, Layer, Precinct, Segment, SubBand, 
 use super::codestream::{ComponentInfo, Header, QuantizationStyle, WaveletTransform};
 use super::idwt::IDWTOutput;
 use super::progression::{ProgressionData, progression_iterator};
+use super::rect::IntRect;
 use super::tag_tree::TagNode;
 use super::tile::{ComponentTile, ResolutionTile, Tile};
 use super::{ComponentData, bitplane, build, idwt, mct, segment, tile};
@@ -26,14 +27,35 @@ pub(crate) fn decode<'a>(
     header: &'a Header,
     ctx: &mut DecoderContext<'a>,
 ) -> Result<()> {
+    let full = IntRect::from_xywh(
+        0,
+        0,
+        header.size_data.image_width(),
+        header.size_data.image_height(),
+    );
+    decode_region(data, header, full, false, ctx)
+}
+
+/// Patched: decode only the tiles intersecting `region` (in output-image coordinates) into
+/// `ctx.channel_data` sized to `region`.
+pub(crate) fn decode_region<'a>(
+    data: &'a [u8],
+    header: &'a Header,
+    region: IntRect,
+    filter_tiles: bool,
+    ctx: &mut DecoderContext<'a>,
+) -> Result<()> {
     let mut reader = BitReader::new(data);
-    let tiles = tile::parse(&mut reader, header)?;
+    let tiles = tile::parse_region(&mut reader, header, filter_tiles.then_some(region))?;
 
     if tiles.is_empty() {
         bail!(TileError::Invalid);
     }
 
-    ctx.reset(header, &tiles[0])?;
+    let sample_count = (region.width() as usize)
+        .checked_mul(region.height() as usize)
+        .ok_or(ValidationError::ImageTooLarge)?;
+    ctx.reset_samples(sample_count, &tiles[0].component_infos);
 
     for tile in &tiles {
         let progression_iterator = progression_iterator(tile, header)?;
@@ -45,6 +67,7 @@ pub(crate) fn decode<'a>(
             &mut ctx.tile_decode_context,
             &mut ctx.channel_data,
             &mut ctx.storage,
+            region,
         )?;
     }
 
@@ -60,6 +83,59 @@ pub(crate) fn decode<'a>(
     Ok(())
 }
 
+/// Patched: decode each non-subsampled tile intersecting `region` independently into a reused
+/// tile-sized `f32` buffer, applying its own inverse MCT and DC level shift before passing the
+/// clipped output rectangle and components to `on_tile`. Keeps peak `f32` storage proportional
+/// to a single tile rather than the whole image or region.
+pub(crate) fn decode_region_tiles<'a>(
+    data: &'a [u8],
+    header: &'a Header,
+    region: IntRect,
+    ctx: &mut DecoderContext<'a>,
+    mut on_tile: impl FnMut(IntRect, &mut Vec<ComponentData>) -> Result<()>,
+) -> Result<()> {
+    let mut reader = BitReader::new(data);
+    let full = region.x0 == 0
+        && region.y0 == 0
+        && region.x1 == header.size_data.image_width()
+        && region.y1 == header.size_data.image_height();
+    let tiles = tile::parse_region(&mut reader, header, (!full).then_some(region))?;
+
+    if tiles.is_empty() {
+        bail!(TileError::Invalid);
+    }
+
+    for tile in &tiles {
+        let sub = tile::tile_output_rect(tile.rect, header).intersect(region);
+        if sub.width() == 0 || sub.height() == 0 {
+            continue;
+        }
+        let sample_count = (sub.width() as usize)
+            .checked_mul(sub.height() as usize)
+            .ok_or(ValidationError::ImageTooLarge)?;
+        ctx.reset_samples(sample_count, &tile.component_infos);
+
+        let progression_iterator = progression_iterator(tile, header)?;
+        decode_tile(
+            tile,
+            header,
+            progression_iterator,
+            &mut ctx.tile_decode_context,
+            &mut ctx.channel_data,
+            &mut ctx.storage,
+            sub,
+        )?;
+
+        if tile.mct {
+            mct::apply_inverse(&mut ctx.channel_data, &tile.component_infos, header)?;
+        }
+        apply_sign_shift(&mut ctx.channel_data, &header.component_infos);
+        on_tile(sub, &mut ctx.channel_data)?;
+    }
+
+    Ok(())
+}
+
 /// A decoder context for decoding JPEG2000 images.
 #[derive(Default)]
 pub struct DecoderContext<'a> {
@@ -70,23 +146,31 @@ pub struct DecoderContext<'a> {
 }
 
 impl DecoderContext<'_> {
-    fn reset(&mut self, header: &Header, initial_tile: &Tile<'_>) -> Result<()> {
+    fn reset_samples(&mut self, sample_count: usize, component_infos: &[ComponentInfo]) {
         self.tile_decode_context.reset();
         self.storage.reset();
 
-        self.channel_data.clear();
-        let sample_count = (header.size_data.image_width() as usize)
-            .checked_mul(header.size_data.image_height() as usize)
-            .ok_or(ValidationError::ImageTooLarge)?;
-        // TODO: SIMD Buffers should be reused across runs!
-        for info in &initial_tile.component_infos {
-            self.channel_data.push(ComponentData {
-                container: SimdBuffer::zeros(sample_count),
-                bit_depth: info.size_info.precision,
-            });
+        if self.channel_data.len() == component_infos.len() {
+            for (channel, info) in self.channel_data.iter_mut().zip(component_infos) {
+                channel.container.reset_zeros(sample_count);
+                channel.bit_depth = info.size_info.precision;
+            }
+        } else {
+            self.channel_data.clear();
+            for info in component_infos {
+                self.channel_data.push(ComponentData {
+                    container: SimdBuffer::zeros(sample_count),
+                    bit_depth: info.size_info.precision,
+                });
+            }
         }
+    }
 
-        Ok(())
+    /// Patched: drop transient coefficient and IDWT buffers while keeping `channel_data`, so
+    /// callers converting `channel_data` to `u8` do not hold both sets of scratch simultaneously.
+    pub(crate) fn release_scratch(&mut self) {
+        self.storage = DecompositionStorage::default();
+        self.tile_decode_context = TileDecodeContext::default();
     }
 }
 
@@ -97,6 +181,7 @@ fn decode_tile<'a, 'b>(
     tile_ctx: &mut TileDecodeContext,
     channel_data: &mut [ComponentData],
     storage: &mut DecompositionStorage<'a>,
+    region: IntRect,
 ) -> Result<()> {
     storage.reset();
 
@@ -142,6 +227,7 @@ fn decode_tile<'a, 'b>(
             tile_ctx,
             &mut channel_data[idx],
             component_info,
+            region,
         );
     }
 
@@ -420,6 +506,7 @@ fn store<'a>(
     tile_ctx: &mut TileDecodeContext,
     channel_data: &mut ComponentData,
     component_info: &ComponentInfo,
+    region: IntRect,
 ) {
     let idwt_output = &mut tile_ctx.idwt_output;
 
@@ -440,86 +527,93 @@ fn store<'a>(
         component_info.size_info.vertical_resolution,
     );
 
-    let (image_x_offset, image_y_offset) = (
-        header.size_data.image_x_offset(),
-        header.size_data.image_y_offset(),
-    );
+    let image_x_offset = u64::from(header.size_data.image_x_offset());
+    let image_y_offset = u64::from(header.size_data.image_y_offset());
+    let win_x0 = image_x_offset + u64::from(region.x0);
+    let win_y0 = image_y_offset + u64::from(region.y0);
+    let win_x1 = image_x_offset + u64::from(region.x1);
+    let win_y1 = image_y_offset + u64::from(region.y1);
+    let win_w = region.width() as usize;
 
     if scale_x == 1 && scale_y == 1 {
-        // If no sub-sampling, use a fast path where we copy rows of coefficients
-        // at once.
+        // If no sub-sampling, copy the portion of each row inside `region` at once.
+        let in_x0 = u64::from(idwt_output.rect.x0);
+        let in_y0 = u64::from(idwt_output.rect.y0);
+        let in_x1 = u64::from(idwt_output.rect.x1);
+        let in_y1 = u64::from(idwt_output.rect.y1);
+        let copy_x0 = in_x0.max(win_x0);
+        let copy_y0 = in_y0.max(win_y0);
+        let copy_x1 = in_x1.min(win_x1);
+        let copy_y1 = in_y1.min(win_y1);
+        if copy_x0 >= copy_x1 || copy_y0 >= copy_y1 {
+            return;
+        }
 
-        // The rect of the IDWT output corresponds to the rect of the highest
-        // decomposition level of the tile, which is usually not 1:1 aligned
-        // with the actual tile rectangle. We also need to account for the
-        // offset of the reference grid.
-
-        let skip_x = image_x_offset.saturating_sub(idwt_output.rect.x0);
-        let skip_y = image_y_offset.saturating_sub(idwt_output.rect.y0);
+        let skip_x = (copy_x0 - in_x0) as usize;
+        let skip_y = (copy_y0 - in_y0) as usize;
+        let out_x = (copy_x0 - win_x0) as usize;
+        let out_y = (copy_y0 - win_y0) as usize;
+        let len_x = (copy_x1 - copy_x0) as usize;
+        let len_y = (copy_y1 - copy_y0) as usize;
 
         let input_row_iter = idwt_output
             .coefficients
             .chunks_exact(idwt_output.rect.width() as usize)
-            .skip(skip_y as usize)
-            .take(idwt_output.rect.height() as usize);
+            .skip(skip_y)
+            .take(len_y);
 
-        let output_row_iter = channel_data
-            .container
-            .chunks_exact_mut(header.size_data.image_width() as usize)
-            .skip(resolution_tile.rect.y0.saturating_sub(image_y_offset) as usize);
+        let output_row_iter = channel_data.container.chunks_exact_mut(win_w).skip(out_y);
 
         for (input_row, output_row) in input_row_iter.zip(output_row_iter) {
-            let input_row = &input_row[skip_x as usize..];
-            let output_row = &mut output_row
-                [resolution_tile.rect.x0.saturating_sub(image_x_offset) as usize..]
-                [..input_row.len()];
-
-            output_row.copy_from_slice(input_row);
+            output_row[out_x..out_x + len_x].copy_from_slice(&input_row[skip_x..skip_x + len_x]);
         }
     } else {
-        let image_width = header.size_data.image_width();
-        let image_height = header.size_data.image_height();
+        let x_shrink_factor = u64::from(header.size_data.x_shrink_factor);
+        let y_shrink_factor = u64::from(header.size_data.y_shrink_factor);
+        let sx = u64::from(scale_x);
+        let sy = u64::from(scale_y);
 
-        let x_shrink_factor = header.size_data.x_shrink_factor;
-        let y_shrink_factor = header.size_data.y_shrink_factor;
-
-        // Otherwise, copy sample by sample.
+        // Otherwise, copy sample by sample, clamped to `region`.
         let first_x = (tile.rect.x0 == header.size_data.image_area_x_offset)
             .then_some(resolution_tile.rect.x0);
         let first_y = (tile.rect.y0 == header.size_data.image_area_y_offset)
             .then_some(resolution_tile.rect.y0);
 
         for y in resolution_tile.rect.y0..resolution_tile.rect.y1 {
-            let relative_y = (y - idwt_output.rect.y0) as usize;
             let reference_grid_y = if first_y == Some(y) {
                 image_y_offset
             } else {
-                (scale_y as u32 * y) / y_shrink_factor
+                (sy * u64::from(y)) / y_shrink_factor
             };
-            let y_end = (scale_y as u32 * (y + 1)) / y_shrink_factor;
+            let y_end = (sy * (u64::from(y) + 1)) / y_shrink_factor;
+            let py0 = reference_grid_y.max(win_y0);
+            let py1 = y_end.min(win_y1);
+            if py0 >= py1 {
+                continue;
+            }
+            let relative_y = (y - idwt_output.rect.y0) as usize;
 
             for x in resolution_tile.rect.x0..resolution_tile.rect.x1 {
-                let relative_x = (x - idwt_output.rect.x0) as usize;
                 let reference_grid_x = if first_x == Some(x) {
                     image_x_offset
                 } else {
-                    (scale_x as u32 * x) / x_shrink_factor
+                    (sx * u64::from(x)) / x_shrink_factor
                 };
-                let x_end = (scale_x as u32 * (x + 1)) / x_shrink_factor;
+                let x_end = (sx * (u64::from(x) + 1)) / x_shrink_factor;
+                let px0 = reference_grid_x.max(win_x0);
+                let px1 = x_end.min(win_x1);
+                if px0 >= px1 {
+                    continue;
+                }
+                let relative_x = (x - idwt_output.rect.x0) as usize;
 
                 let sample = idwt_output.coefficients
                     [relative_y * idwt_output.rect.width() as usize + relative_x];
 
-                for x_position in u32::max(reference_grid_x, image_x_offset)
-                    ..u32::min(x_end, image_width + image_x_offset)
-                {
-                    for y_position in u32::max(reference_grid_y, image_y_offset)
-                        ..u32::min(y_end, image_height + image_y_offset)
-                    {
-                        let pos = (y_position - image_y_offset) as usize * image_width as usize
-                            + (x_position - image_x_offset) as usize;
-
-                        channel_data.container[pos] = sample;
+                for y_position in py0..py1 {
+                    let row = (y_position - win_y0) as usize * win_w;
+                    for x_position in px0..px1 {
+                        channel_data.container[row + (x_position - win_x0) as usize] = sample;
                     }
                 }
             }

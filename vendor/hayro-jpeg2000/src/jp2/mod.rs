@@ -33,6 +33,7 @@ pub struct DecodedImage<'a> {
     pub(crate) decoded_components: &'a mut Vec<ComponentData>,
     /// The JP2 boxes of the image. In the case of a raw codestream, we
     /// will synthesize the necessary boxes.
+    #[allow(dead_code)]
     pub(crate) boxes: ImageBoxes,
 }
 

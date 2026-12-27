@@ -79,6 +79,19 @@ impl ClipContext {
         self.clip_stack.clear();
         self.storage.clear();
         self.temp_storage.clear();
+        // Patched: bound retained clip-strip capacities across pooled frames.
+        if self.storage.strips.capacity() > 16_384 {
+            self.storage.strips.shrink_to(16_384);
+        }
+        if self.storage.alphas.capacity() > 262_144 {
+            self.storage.alphas.shrink_to(262_144);
+        }
+        if self.temp_storage.strips.capacity() > 16_384 {
+            self.temp_storage.strips.shrink_to(16_384);
+        }
+        if self.temp_storage.alphas.capacity() > 262_144 {
+            self.temp_storage.alphas.shrink_to(262_144);
+        }
     }
 
     /// Get the data of the current clip path.

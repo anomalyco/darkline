@@ -1770,3 +1770,122 @@ fn spanning_header_over_tight_decimals_keeps_increasing_xs() {
     assert!((175.0..184.0).contains(&xs[2]), "gutter cut missing: {xs:?}");
 }
 
+#[test]
+fn tight_060em_mixed_numeric_booktabs_and_headerless_trailing_rules() {
+    let cancel = CancelToken::new();
+    let export_md = |content: &str| {
+        let doc = Document::from_bytes(page_pdf(content), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+        let geoms = page_tables(&doc, 0, &cancel).unwrap();
+        (String::from_utf8(buf).unwrap(), geoms)
+    };
+
+    // 1. Borderless 4-column numeric table at 0.60 em (6 pt at 10 pt) where no single body row
+    // keeps all four columns separated by the 1.2 * size initial cell gap.
+    let mut c = String::new();
+    let cols = [161.68_f32, 192.70, 223.72, 261.40];
+    text_at_size(&mut c, 10.0, 36.0, 735.0, "Line");
+    for (r, h) in cols.iter().zip(["Q1", "Q2", "Q3", "Q4"]) {
+        // Exact Helvetica width of "Q" (0.778 em) + digit (0.556 em) at 10 pt.
+        text_at_size(&mut c, 10.0, *r - 13.34, 735.0, h);
+    }
+    for (y, label, vals) in [
+        (717.0, "Alpha", ["(1,234)", "—", "-567", "1,000"]),
+        (701.0, "Beta", ["2,345", "-567", "—", "(1,234)"]),
+        (685.0, "Gamma", ["3,120", "2,450", "1,890", "4,010"]),
+        (669.0, "Total", ["6,200", "5,810", "4,930", "7,140"]),
+    ] {
+        text_at_size(&mut c, 10.0, 36.0, y, label);
+        for (r, v) in cols.iter().zip(vals) {
+            text_right_size(&mut c, 10.0, *r, y, v);
+        }
+    }
+    let (md, geoms) = export_md(&c);
+    for want in [
+        "| Line | Q1 | Q2 | Q3 | Q4 |",
+        "| Alpha | (1,234) | — | -567 | 1,000 |",
+        "| Beta | 2,345 | -567 | — | (1,234) |",
+        "| Gamma | 3,120 | 2,450 | 1,890 | 4,010 |",
+        "| Total | 6,200 | 5,810 | 4,930 | 7,140 |",
+    ] {
+        assert!(md.lines().any(|l| l.trim() == want), "missing `{want}`:\n{md}");
+    }
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 6, "{:?}", geoms[0].xs);
+    assert!(geoms[0].xs.windows(2).all(|w| w[0] < w[1]), "{:?}", geoms[0].xs);
+
+    // 2. Same table with headerless partial horizontal rules over only the trailing numeric
+    // columns (header underline + total over/underline): must not drop labels or collapse rows.
+    let mut ruled = c;
+    for ry in [730.0, 680.0, 665.0] {
+        ruled += &format!("128 {ry} m 264 {ry} l S\n");
+    }
+    let (rmd, rgeoms) = export_md(&ruled);
+    assert_eq!(rmd, md, "partial trailing rules altered table:\n{rmd}");
+    assert_eq!(rgeoms.len(), 1, "{rgeoms:?}");
+    assert_eq!(rgeoms[0].xs.len(), 6, "{:?}", rgeoms[0].xs);
+
+    // 3. Booktabs table with 0.60 em (6 pt at 10 pt) inter-column gaps across 4 decimal columns.
+    let mut bt = String::new();
+    let bcols = [155.02_f32, 186.04, 217.06, 248.08];
+    for ry in [743.0, 725.0, 670.0] {
+        bt += &format!("30 {ry} m 256 {ry} l S\n");
+    }
+    text_at_size(&mut bt, 10.0, 36.0, 730.0, "Metric");
+    for (r, h) in bcols.iter().zip(["M1", "M2", "M3", "M4"]) {
+        // Exact Helvetica width of "M" (0.833 em) + digit (0.556 em) at 10 pt.
+        text_at_size(&mut bt, 10.0, *r - 13.89, 730.0, h);
+    }
+    for (y, label, vals) in [
+        (712.0, "Alpha", ["20.23", "22.34", "24.45", "26.56"]),
+        (694.0, "Beta", ["27.40", "29.51", "31.62", "33.73"]),
+        (676.0, "Gamma", ["34.57", "36.68", "38.79", "40.90"]),
+    ] {
+        text_at_size(&mut bt, 10.0, 36.0, y, label);
+        for (r, v) in bcols.iter().zip(vals) {
+            text_right_size(&mut bt, 10.0, *r, y, v);
+        }
+    }
+    let (bmd, bgeoms) = export_md(&bt);
+    assert!(bmd.lines().any(|l| l.trim() == "| Metric | M1 | M2 | M3 | M4 |"), "{bmd}");
+    assert!(bmd.lines().any(|l| l.trim() == "| Alpha | 20.23 | 22.34 | 24.45 | 26.56 |"), "{bmd}");
+    assert_eq!(bgeoms.len(), 1, "{bgeoms:?}");
+    assert_eq!(bgeoms[0].xs.len(), 6, "{:?}", bgeoms[0].xs);
+    assert!(bgeoms[0].xs.windows(2).all(|w| w[0] < w[1]), "{:?}", bgeoms[0].xs);
+
+    // 4. Fixed-pitch Courier space (0.60 em) inside a non-numeric command column must NOT be split
+    // into two columns by the tighter numeric-only gutter threshold.
+    let mut mono = String::new();
+    for ry in [743.0, 725.0, 670.0] {
+        mono += &format!("30 {ry} m 420 {ry} l S\n");
+    }
+    mono += "BT /F1 10 Tf 36 730 Td (Command) Tj ET\n";
+    mono += "BT /F1 10 Tf 180 730 Td (Description) Tj ET\n";
+    for (y, cmd, desc) in [
+        (712.0, "git add", "Stage the changed files"),
+        (694.0, "git log", "Show recent commit history"),
+        (676.0, "git tag", "List or create release tags"),
+    ] {
+        mono += &format!("BT /F2 10 Tf 36 {y} Td ({cmd}) Tj ET\n");
+        mono += &format!("BT /F1 10 Tf 180 {y} Td ({desc}) Tj ET\n");
+    }
+    let mono_pdf = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{mono}\nendstream", mono.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+    ]);
+    let mdoc = Document::from_bytes(mono_pdf, None).unwrap();
+    let mut mbuf = Vec::new();
+    export(&mdoc, &[0], &Options::default(), None, &cancel, &mut mbuf).unwrap();
+    let mmd = String::from_utf8(mbuf).unwrap();
+    assert!(mmd.lines().any(|l| l.trim() == "| Command | Description |"), "Courier column split:\n{mmd}");
+    assert!(mmd.lines().any(|l| l.trim() == "| git add | Stage the changed files |"), "Courier command split:\n{mmd}");
+    let mgeoms = page_tables(&mdoc, 0, &cancel).unwrap();
+    assert_eq!(mgeoms.len(), 1, "{mgeoms:?}");
+    assert_eq!(mgeoms[0].xs.len(), 3, "expected 2 columns: {:?}", mgeoms[0].xs);
+}
+

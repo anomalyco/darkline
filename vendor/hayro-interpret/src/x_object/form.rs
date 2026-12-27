@@ -286,6 +286,68 @@ impl<'a> FormXObject<'a> {
         }
     }
 
+    /// Patched: resolve a form's metadata and cull hidden or off-screen placements by `/BBox`
+    /// (ISO 32000-1 8.10.1) before decompressing its content stream.
+    pub(crate) fn draw_from_stream(
+        stream: &Stream<'a>,
+        resources: &Resources<'a>,
+        context: &mut Context<'a>,
+        device: &mut impl Device<'a>,
+    ) {
+        if !context.ocg_state.is_visible() {
+            return;
+        }
+        let cache = context.interpreter_cache.object_cache.clone();
+        let Some(store) = form_store(&cache) else {
+            return;
+        };
+        let indirect_key = stream.dict().obj_id().map(|_| stream.cache_key());
+        let Some(meta) = (match indirect_key {
+            Some(key) => cached_meta(stream, &store, key),
+            None => read_form_meta(stream.dict(), Some(&store)),
+        }) else {
+            return;
+        };
+        if !context.begin_nested_interpretation() {
+            return;
+        }
+        let ocg_scope = context.ocg_state.push_scope();
+        let has_oc = xobject_oc(stream.dict(), context);
+        if has_oc && !context.ocg_state.is_visible() {
+            context.ocg_state.pop_scope(ocg_scope);
+            context.end_nested_interpretation();
+            return;
+        }
+        if Self::is_offscreen(meta.matrix, meta.bbox, context, device) {
+            context.path_mut().truncate(0);
+            context.ocg_state.pop_scope(ocg_scope);
+            context.end_nested_interpretation();
+            return;
+        }
+        let decoded = match indirect_key {
+            Some(key) => decoded_content(stream, &store, key),
+            None => stream.decoded_data().ok().map(FormContent::Decoded),
+        };
+        if let Some(decoded) = decoded {
+            let form = Self::from_parts(stream, meta, decoded);
+            form.draw_visible(resources, context, device);
+        }
+        context.ocg_state.pop_scope(ocg_scope);
+        context.end_nested_interpretation();
+    }
+
+    fn is_offscreen(
+        matrix: Affine,
+        bbox: [f32; 4],
+        context: &Context<'a>,
+        device: &mut impl Device<'a>,
+    ) -> bool {
+        let [x0, y0, x1, y1] = bbox.map(f64::from);
+        let bounds = Rect::new(x0, y0, x1, y1).abs();
+        let device_bbox = (context.ctm() * matrix).transform_rect_bbox(bounds);
+        device_bbox.is_finite() && device.skip_offscreen(device_bbox.inflate(1.0, 1.0))
+    }
+
     pub(crate) fn draw(
         &self,
         resources: &Resources<'a>,
@@ -311,6 +373,25 @@ impl<'a> FormXObject<'a> {
             return;
         }
 
+        if Self::is_offscreen(self.matrix, self.bbox, context, device) {
+            context.path_mut().truncate(0);
+            context.ocg_state.pop_scope(ocg_scope);
+            context.end_nested_interpretation();
+            return;
+        }
+
+        self.draw_visible(resources, context, device);
+
+        context.ocg_state.pop_scope(ocg_scope);
+        context.end_nested_interpretation();
+    }
+
+    fn draw_visible(
+        &self,
+        resources: &Resources<'a>,
+        context: &mut Context<'a>,
+        device: &mut impl Device<'a>,
+    ) {
         // A group in a knockout group is one element: its shape clears the group first.
         if self.is_transparency_group && device.knocks_out() {
             let shape_scope = context.ocg_state.push_scope();
@@ -320,9 +401,6 @@ impl<'a> FormXObject<'a> {
             context.ocg_state.pop_scope(shape_scope);
         }
         self.draw_content(resources, context, device);
-
-        context.ocg_state.pop_scope(ocg_scope);
-        context.end_nested_interpretation();
     }
 
     fn draw_content(

@@ -2901,8 +2901,9 @@ void reader_links_free(struct ReaderLinks *links);
 /**
  * Bound what the core keeps between calls to about `bytes`, for every document together:
  * recorded pages (display lists, replayed for each tile) up to half of it, each document's
- * search text up to a quarter (documents opened before included), and each rendering thread's
- * glyph bitmaps a sixteenth. Size it from what the system leaves the app
+ * search text up to a quarter (documents opened before included), each rendering thread's
+ * per-document decoded-image cache up to an eighth, and each rendering thread's glyph bitmaps
+ * a sixteenth. Size it from what the system leaves the app
  * (`os_proc_available_memory()` on iOS, the memory class on Android): the desktop keeps 256 MB of
  * recorded pages, a reading view on a phone needs far less. Cheap, any thread.
  */

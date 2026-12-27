@@ -658,9 +658,45 @@ fn show_tab(s: &mut App, i: usize) {
 fn screen(s: &mut App, tx: &mut Tx, down: bool) {
     if crate::reading::active(s) {
         tx.scroll_page("reading", if down { 1 } else { -1 });
-    } else {
-        let h = s.viewport[1] - 40.0;
-        s.scroll_by(0.0, if down { h } else { -h });
+        return;
+    }
+    let h = (s.viewport[1] - 40.0).max(0.0);
+    let dy = fitted_screen(s, down).unwrap_or(if down { h } else { -h });
+    s.scroll_by(0.0, dy);
+}
+
+/// The usual 40-point overlap drifts out of alignment in Fit Page. Use the next
+/// row's actual top, keeping the overlap if a taller page would skip content.
+fn fitted_screen(s: &App, down: bool) -> Option<f32> {
+    let view = &s.tab()?.view;
+    if view.fit != Fit::Page || view.layout.arrange.grid() || s.overlay.active {
+        return None;
+    }
+    if !s.viewport[1].is_finite() || s.viewport[1] <= 0.0 {
+        return None;
+    }
+    let scale = if s.scale.is_finite() { s.scale.max(0.1) } else { 1.0 };
+    let maxy = (view.layout.height - s.viewport[1]).max(0.0);
+    let mut row = view.layout.row_of(view.current_page(s.viewport));
+    loop {
+        let target = if down { row.end } else { row.start.checked_sub(1)? };
+        let dy = view.layout.row_tops.get(target)? - crate::layout::GAP - view.scroll[1];
+        let signed = if down { dy } else { -dy };
+        if !signed.is_finite() || signed > s.viewport[1] {
+            return None;
+        }
+        if signed > 0.0 {
+            // Mixed-height rows can make the current page's forward probe skip a
+            // row, and fractional DPI snapping can round a move back to where it
+            // started. Only take a step whose snapped result actually progresses
+            // in the requested direction; otherwise keep walking to the next row
+            // instead of scrolling backward or deadlocking.
+            let snapped = ((view.scroll[1] + dy).clamp(0.0, maxy) * scale).round() / scale;
+            if if down { snapped > view.scroll[1] } else { snapped < view.scroll[1] } {
+                return Some(dy);
+            }
+        }
+        row = view.layout.row_of(target);
     }
 }
 
@@ -1315,5 +1351,149 @@ mod tests {
                 assert!(!c.is_enabled(&app), "disabled without an open document");
             }
         }
+    }
+
+    /// A headless app with one tab whose Fit Page layout is fitted to page 0.
+    fn screen_app(sizes: Vec<reader_core::Size>, viewport: [f32; 2], scale: f32, arrange: crate::layout::Arrange, fit: Fit) -> App {
+        let mut app = crate::app::init_headless();
+        (app.viewport, app.canvas, app.scale) = (viewport, viewport, scale);
+        let sizes = std::sync::Arc::new(sizes);
+        let zoom = crate::tab::fit_zoom_of(&sizes, 0, arrange, fit, viewport).unwrap_or(1.0);
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.hints = Some((false, false));
+        tab.view.fit = fit;
+        tab.view.layout = crate::layout::Layout::arranged(sizes, zoom, viewport, scale, arrange);
+        (tab.view.placed, tab.view.viewport) = (true, viewport);
+        (app.tabs, app.active) = (vec![tab], 0);
+        app
+    }
+
+    /// Screen steps in Fit Page land on row tops without drift, while mixed-height,
+    /// thin and fractional-DPI rows never skip back or deadlock.
+    #[test]
+    fn fit_page_screen_steps_align_and_never_stall() {
+        use crate::layout::{Arrange, GAP};
+        use reader_core::Size;
+
+        let mut tx = rune::Tx::default();
+
+        // Uniform portrait pages: the usual overlap no longer accumulates drift.
+        let portrait = vec![Size::new(612.0, 792.0); 10];
+        let vp = [1694.0, 981.0];
+        let mut app = screen_app(portrait, vp, 1.0, Arrange::default(), Fit::Page);
+        for _ in 0..7 {
+            screen(&mut app, &mut tx, true);
+        }
+        let tab = app.tab().unwrap();
+        assert_eq!(tab.view.current_page(vp), 7);
+        assert_eq!(tab.view.scroll[1], tab.view.layout.row_tops[7] - GAP);
+        for _ in 0..7 {
+            screen(&mut app, &mut tx, false);
+        }
+        let tab = app.tab().unwrap();
+        assert_eq!(tab.view.current_page(vp), 0);
+        assert_eq!(tab.view.scroll[1], 0.0);
+        app.fit(Fit::Width);
+        let before = app.tab().unwrap().view.scroll[1];
+        screen(&mut app, &mut tx, true);
+        let after = app.tab().unwrap().view.scroll[1];
+        assert_eq!(after - before, vp[1] - 40.0);
+
+        // Two-up spreads, with and without a cover page.
+        for cover in [false, true] {
+            let arrange = Arrange { per_row: 2, cover, r2l: false };
+            let vp = [1600.0, 900.0];
+            let mut app = screen_app(vec![Size::new(612.0, 792.0); 8], vp, 1.0, arrange, Fit::Page);
+            let layout = app.tab().unwrap().view.layout.clone();
+            let mut rows = Vec::new();
+            let mut i = 0;
+            while i < layout.len() {
+                let row = layout.row_of(i);
+                rows.push(row.start);
+                i = row.end;
+            }
+            let maxy = (layout.height - vp[1]).max(0.0);
+            let mut tx = rune::Tx::default();
+            for &start in &rows[1..] {
+                screen(&mut app, &mut tx, true);
+                let want = layout.row_tops[start] - GAP;
+                let got = app.tab().unwrap().view.scroll[1];
+                if want <= maxy {
+                    assert_eq!(got, want, "cover {cover} down to {start}");
+                } else {
+                    assert_eq!(got, maxy.round(), "cover {cover} bottom at {start}");
+                }
+            }
+            for &start in rows[..rows.len() - 1].iter().rev() {
+                screen(&mut app, &mut tx, false);
+                assert_eq!(app.tab().unwrap().view.scroll[1], layout.row_tops[start] - GAP, "cover {cover} up to {start}");
+            }
+            assert_eq!(app.tab().unwrap().view.scroll[1], 0.0);
+        }
+
+        // A tall page drops to the 40-point overlap step from its top, so it skips nothing.
+        let vp = [1000.0, 900.0];
+        let mut app = screen_app(vec![Size::new(612.0, 792.0), Size::new(612.0, 2000.0), Size::new(612.0, 792.0)], vp, 1.0, Arrange::default(), Fit::Page);
+        screen(&mut app, &mut tx, true);
+        let tall_top = app.tab().unwrap().view.scroll[1];
+        assert_eq!(tall_top, app.tab().unwrap().view.layout.row_tops[1] - GAP);
+        screen(&mut app, &mut tx, true);
+        assert_eq!(app.tab().unwrap().view.scroll[1] - tall_top, vp[1] - 40.0);
+
+        // Mixed-height rows: up moves strictly upward back to the top at 1.0 and 1.2.
+        for scale in [1.0, 1.2] {
+            let vp = [1000.0, 900.0];
+            let sizes = vec![Size::new(612.0, 792.0), Size::new(612.0, 180.0), Size::new(612.0, 792.0), Size::new(612.0, 792.0)];
+            let mut app = screen_app(sizes, vp, scale, Arrange::default(), Fit::Page);
+            screen(&mut app, &mut tx, true);
+            let mut last = app.tab().unwrap().view.scroll[1];
+            assert!(last > 0.0, "down did not advance at {scale}");
+            for _ in 0..8 {
+                if last == 0.0 {
+                    break;
+                }
+                screen(&mut app, &mut tx, false);
+                let now = app.tab().unwrap().view.scroll[1];
+                assert!(now < last, "up stalled or reversed at {scale}: {last} -> {now}");
+                last = now;
+            }
+            assert_eq!(last, 0.0, "up never returned to the top at {scale}");
+
+            let vp = [1000.0, 816.0];
+            let sizes = vec![Size::new(612.0, 792.0), Size::new(612.0, 100.0), Size::new(612.0, 792.0)];
+            let mut app = screen_app(sizes, vp, 1.0, Arrange::default(), Fit::Page);
+            app.tab_mut().unwrap().view.scroll[1] = 700.0;
+            let mut last = 700.0;
+            for _ in 0..8 {
+                if last == 0.0 {
+                    break;
+                }
+                screen(&mut app, &mut tx, false);
+                let now = app.tab().unwrap().view.scroll[1];
+                assert!(now < last, "up from 700 reversed or stalled: {last} -> {now}");
+                last = now;
+            }
+            assert_eq!(last, 0.0);
+        }
+
+        // A thin row after fitting a wide page cannot deadlock or reverse on snappy steps.
+        for scale in [1.0, 1.3] {
+            let vp = [800.0, 800.0];
+            let sizes = vec![Size::new(6120.0, 80.0), Size::new(612.0, 7920.0), Size::new(612.0, 7920.0)];
+            let mut app = screen_app(sizes, vp, scale, Arrange::default(), Fit::Page);
+            let mut last = 0.0;
+            for _ in 0..3 {
+                screen(&mut app, &mut tx, true);
+                let now = app.tab().unwrap().view.scroll[1];
+                assert!(now > last, "down stalled or reversed at {scale}: {last} -> {now}");
+                last = now;
+            }
+        }
+        let vp = [800.0, 800.0];
+        let sizes = vec![Size::new(6120.0, 80.0), Size::new(612.0, 7920.0), Size::new(612.0, 7920.0)];
+        let mut app = screen_app(sizes, vp, 1.0, Arrange::default(), Fit::Page);
+        app.tab_mut().unwrap().view.scroll[1] = 23.0;
+        screen(&mut app, &mut tx, true);
+        assert!(app.tab().unwrap().view.scroll[1] > 23.0, "down reversed from 23 to {}", app.tab().unwrap().view.scroll[1]);
     }
 }

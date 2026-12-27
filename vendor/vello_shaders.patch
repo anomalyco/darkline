@@ -35,7 +35,7 @@ diff -ruN a/build.rs b/build.rs
 @@ -37,6 +47,22 @@
          }
      };
-
+ 
 +    if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
 +        for shader in shaders.values_mut() {
 +            let source = shader.source
@@ -115,6 +115,20 @@ diff -ruN a/shader/backdrop_dyn.wgsl b/shader/backdrop_dyn.wgsl
      if failed != 0u {
          return;
      }
+diff -ruN a/shader/bbox_clear.wgsl b/shader/bbox_clear.wgsl
+--- a/shader/bbox_clear.wgsl
++++ b/shader/bbox_clear.wgsl
+@@ -18,7 +18,8 @@
+     if ix < config.n_path {
+         path_bboxes[ix].x0 = 0x7fffffff;
+         path_bboxes[ix].y0 = 0x7fffffff;
+-        path_bboxes[ix].x1 = -0x80000000;
+-        path_bboxes[ix].y1 = -0x80000000;
++        // Not -0x80000000: FXC compiles a bare -2147483648 literal to 0x7fffffff.
++        path_bboxes[ix].x1 = -0x7fffffff - 1;
++        path_bboxes[ix].y1 = -0x7fffffff - 1;
+     }
+ }
 diff -ruN a/shader/binning.wgsl b/shader/binning.wgsl
 --- a/shader/binning.wgsl
 +++ b/shader/binning.wgsl
@@ -138,6 +152,19 @@ diff -ruN a/shader/binning.wgsl b/shader/binning.wgsl
                          idx += (count_packed >> (16u * (count_ix & 1u))) & 0xffffu;
                      }
                      let offset = config.bin_data_start + sh_chunk_offset[sh_bin_ix];
+diff -ruN a/shader/clip_leaf.wgsl b/shader/clip_leaf.wgsl
+--- a/shader/clip_leaf.wgsl
++++ b/shader/clip_leaf.wgsl
+@@ -71,7 +71,8 @@
+     if ix < config.n_clip {
+         return clip_inp[ix].path_ix;
+     } else {
+-        return -2147483648;
++        // Not -2147483648: FXC compiles that literal to 0x7fffffff, treating padding lanes as pushes.
++        return -2147483647 - 1;
+         // literal too large?
+         // return 0x80000000;
+     }
 diff -ruN a/shader/clip_reduce.wgsl b/shader/clip_reduce.wgsl
 --- a/shader/clip_reduce.wgsl
 +++ b/shader/clip_reduce.wgsl
@@ -395,13 +422,17 @@ diff -ruN a/shader/fine.wgsl b/shader/fine.wgsl
          }
      }
      let xy_uint = vec2<u32>(xy);
-@@ -1394,3 +1413,5 @@
+@@ -1392,7 +1411,9 @@
+             // Max with a small epsilon to avoid NaNs
+             let a_inv = 1.0 / max(fg.a, 1e-6);
              let rgba_sep = vec4(fg.rgb * a_inv, fg.a);
 -            textureStore(output, vec2<i32>(coords), rgba_sep);
 +            // A neighbouring split may save this pixel to the packed clip stack even
 +            // at zero coverage. Use the same UNORM rounding on the direct store.
 +            textureStore(output, vec2<i32>(coords), unpack4x8unorm(pack4x8unorm(rgba_sep)));
          }
+     } 
+ }
 diff -ruN a/shader/flatten.wgsl b/shader/flatten.wgsl
 --- a/shader/flatten.wgsl
 +++ b/shader/flatten.wgsl
@@ -416,7 +447,7 @@ diff -ruN a/shader/flatten.wgsl b/shader/flatten.wgsl
 +        lines[line_ix].p1 = p1;
      }
  }
-
+ 
 diff -ruN a/shader/shared/metal.wgsl b/shader/shared/metal.wgsl
 --- a/shader/shared/metal.wgsl
 +++ b/shader/shared/metal.wgsl
@@ -468,7 +499,7 @@ diff -ruN a/shader/shared/metal.wgsl b/shader/shared/metal.wgsl
 diff -ruN a/shader/tile_alloc.wgsl b/shader/tile_alloc.wgsl
 --- a/shader/tile_alloc.wgsl
 +++ b/shader/tile_alloc.wgsl
-@@ -44,6 +44,8 @@
+@@ -44,7 +44,9 @@
          let failed = (atomicLoad(&bump.failed) & (STAGE_BINNING | STAGE_FLATTEN)) != 0u;
          sh_previous_failed = u32(failed);
      }
@@ -478,6 +509,7 @@ diff -ruN a/shader/tile_alloc.wgsl b/shader/tile_alloc.wgsl
 +    workgroupBarrier();
      if failed != 0u {
          return;
+     }    
 @@ -96,13 +98,13 @@
              offset = 0u;
              atomicOr(&bump.failed, STAGE_TILE_ALLOC);

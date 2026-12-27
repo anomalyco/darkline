@@ -22,7 +22,9 @@
 //! would: the checks that pass clean runs must fail. By --bug-name, `toolbar-redo-drops-typing`:
 //! Redo pressed while a box is typed in drops the words and redoes; `watermark-image-dialog-cancelled`:
 //! the Watermark dialog is closed with Esc once its image is chosen, not OK;
-//! `stamp-toolbar-pressed`: picking a stamp from the library's chevron leaves Draw on beside Stamp.
+//! `stamp-toolbar-pressed`: picking a stamp from the library's chevron leaves Draw on beside Stamp;
+//! `markup-ux-stale-picked-on-close`: closing a duplicate tab leaves `mk.picked` pointing at the
+//! shared annotation so Backspace or recolor mutates the surviving tab.
 
 use super::{FRAME, Pdf, Rt, Snap, primary_mod, settle, stream};
 use crate::common;
@@ -39,10 +41,13 @@ const BUG: &str = "edge-scroll-runs-on-after-release";
 const BUG_REDO_TYPING: &str = "toolbar-redo-drops-typing";
 const BUG_WATERMARK: &str = "watermark-image-dialog-cancelled";
 const BUG_STAMP_PRESSED: &str = "stamp-toolbar-pressed";
+const BUG_STALE_PICKED: &str = "markup-ux-stale-picked-on-close";
 /// What the Watermark dialog's file picker is answered with, in the trial's folder: an image, and
 /// a file named like one that isn't.
 const LOGO: &str = "logo.png";
 const BROKEN: &str = "broken.png";
+/// A saved one-page PDF carrying a single highlight annotation for duplicate-tab-close checks (#870).
+const DUP_HL: &str = "dup_hl.pdf";
 /// The fonts offered first in a box's Font menu on these pages (their own Helvetica, then the
 /// standard Times and Courier): `own-menu-font-<i>`.
 const FONTS: [Option<StandardFont>; 3] = [None, Some(StandardFont::TimesRoman), Some(StandardFont::Courier)];
@@ -132,6 +137,10 @@ pub(super) enum Action {
     EdgeSelect { down: bool, depth: i8, back: bool, fast: bool },
     /// The Redact tool dragged from the middle to `depth` past the bottom edge, held, let go.
     EdgeRedact { depth: i8, fast: bool },
+    /// Open a saved highlighted PDF, duplicate its tab, pick the highlight in the copy, close the
+    /// copy, and verify `mk.picked` is cleared and Backspace / recolor does not mutate the
+    /// surviving tab (#870).
+    DuplicateClosePick { recolor: bool },
 }
 
 /// One document as a person sees it: its text boxes and stamps, and the edits made (what undo
@@ -588,7 +597,150 @@ fn choose_image(rt: &mut Rt, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool, cancels: bool, planted_stamp: bool) -> Result<(), String> {
+fn dup_hl_pdf() -> Vec<u8> {
+    let mut p = Pdf::new();
+    p.str(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    p.str(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    p.str(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R] >>");
+    p.str(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    p.str(5, stream("BT /F1 14 Tf 100 584 Td (Highlighted passage) Tj ET", ""));
+    // PDF [100, 576, 260, 600] on 600x800 corresponds to top-left [100, 200, 260, 224].
+    p.str(6, "<< /Type /Annot /Subtype /Highlight /Rect [100 576 260 600] /QuadPoints [100 600 260 600 100 576 260 576] /C [1 0.85 0.2] /CA 1 /F 4 >>");
+    p.finish()
+}
+
+fn wait_tab_doc(rt: &mut Rt, idx: usize) -> Result<(), String> {
+    for _ in 0..600 {
+        if rt.state.tabs.get(idx).is_some_and(|t| t.doc.is_some()) {
+            settle(rt);
+            return Ok(());
+        }
+        rt.frame(FRAME);
+        std::thread::yield_now();
+    }
+    Err(format!("timed out opening tab {idx}"))
+}
+
+type AnnotColor = (String, Option<[u8; 3]>);
+
+fn highlight_snapshot(s: &reader_desktop::app::App, idx: usize) -> Result<Vec<AnnotColor>, String> {
+    let tab = s.tabs.get(idx).ok_or("missing surviving tab")?;
+    let list = if let Some(ed) = tab.edit.editor.as_ref() {
+        annots::list(&ed.doc, 0).map_err(|e| e.to_string())?
+    } else {
+        let bytes = std::fs::read(&tab.path).map_err(|e| e.to_string())?;
+        let ed = reader_ops::edit::open(std::sync::Arc::new(reader_ops::Bytes::Owned(bytes)), None, Some(&tab.path))
+            .map_err(|e| e.to_string())?;
+        annots::list(&ed, 0).map_err(|e| e.to_string())?
+    };
+    Ok(list
+        .into_iter()
+        .map(|a| {
+            let rgb = a.markup.map(|m| {
+                let c = m.color;
+                [(c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8]
+            });
+            (a.subtype, rgb)
+        })
+        .collect())
+}
+
+fn duplicate_close_pick(rt: &mut Rt, dir: &std::path::Path, recolor: bool, stale_picked: bool) -> Result<(), String> {
+    let prev_active = rt.state.active;
+    let prev_color = rt.state.edit.mk.color;
+    let prev_tool = rt.state.edit.mk.tool;
+    let base_len = rt.state.tabs.len();
+    let path = dir.join(DUP_HL);
+
+    rt.state.open_path(path);
+    let orig_idx = base_len;
+    let res = (|| -> Result<(), String> {
+        wait_tab_doc(rt, orig_idx)?;
+        let orig_id = rt.state.tabs[orig_idx].id;
+        let before = highlight_snapshot(&rt.state, orig_idx)?;
+        if before.len() != 1 || before[0].0 != "Highlight" {
+            return Err(format!("expected 1 Highlight in {DUP_HL}, got {before:?}"));
+        }
+        markup::set_tool(&mut rt.state, Tool::Select);
+        rt.state.duplicate_tab(orig_id);
+        let copy_idx = rt.state.active;
+        if rt.state.tabs.len() != base_len + 2 || copy_idx == orig_idx {
+            return Err(format!("duplicate_tab did not open and activate copy (len={}, active={copy_idx})", rt.state.tabs.len()));
+        }
+        wait_tab_doc(rt, copy_idx)?;
+        reveal(rt, 0, [180.0, 212.0]);
+        // Advance past Rune's double-click window so back-to-back runs at the same point are a
+        // fresh single click rather than a word-selecting double click.
+        rt.pointer_move(0.0, 0.0);
+        rt.frame(0.6);
+        let (cx, cy) = window_at(rt, 0, [180.0, 212.0])?;
+        rt.pointer_move(cx, cy);
+        rt.frame(FRAME);
+        rt.pointer_down(cx, cy);
+        rt.frame(FRAME);
+        rt.pointer_up(cx, cy);
+        settle(rt);
+        let picked = rt.state.edit.mk.picked.ok_or("highlight was not picked in duplicate tab")?;
+
+        rt.state.close_tab(copy_idx);
+        settle(rt);
+        if rt.state.tabs.len() != base_len + 1 {
+            return Err(format!("closing duplicate tab left {} tabs (expected {})", rt.state.tabs.len(), base_len + 1));
+        }
+        if rt.state.active != orig_idx {
+            rt.state.activate(orig_idx);
+            settle(rt);
+        }
+        if stale_picked {
+            // Planted fault (pre-#870): close_tab left mk.picked pointing at the shared object ref.
+            rt.state.edit.mk.picked = Some(picked);
+            settle(rt);
+        }
+        let leaked = rt.state.edit.mk.picked;
+        if recolor {
+            markup::pick_mark_color(&mut rt.state, 2);
+            settle(rt);
+        } else {
+            rt.update(|_, tx| tx.blur());
+            press(rt, Key::Backspace, Mods::default());
+            settle(rt);
+        }
+        let after = highlight_snapshot(&rt.state, orig_idx)?;
+        let dirty = rt.state.tabs[orig_idx].edit.editor.as_ref().is_some_and(|e| !e.doc.history().is_empty());
+        if after != before || dirty {
+            return Err(format!(
+                "surviving tab mutated after closing duplicate (recolor={recolor}, leaked={leaked:?}, dirty={dirty}): {before:?} -> {after:?}"
+            ));
+        }
+        if leaked.is_some() {
+            return Err(format!("closing duplicate tab left mk.picked={leaked:?}"));
+        }
+        Ok(())
+    })();
+
+    // Remove any scratch tabs cleanly (including if a planted fault dirtied the surviving tab).
+    for _ in 0..8 {
+        if rt.state.tabs.len() <= base_len {
+            break;
+        }
+        let last = rt.state.tabs.len() - 1;
+        rt.state.tabs[last].edit.editor = None;
+        rt.state.close_tab(last);
+        rt.state.edit.closing = None;
+    }
+    if rt.state.tabs.len() > base_len {
+        rt.state.tabs.truncate(base_len);
+    }
+    rt.state.edit.mk.picked = None;
+    rt.state.edit.mk.color = prev_color;
+    markup::set_tool(&mut rt.state, prev_tool);
+    rt.state.activate(prev_active.min(rt.state.tabs.len().saturating_sub(1)));
+    settle(rt);
+    res
+}
+
+#[allow(clippy::too_many_arguments)]
+fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bool, drops_typing: bool, cancels: bool, planted_stamp: bool, stale_picked: bool) -> Result<(), String> {
     match a {
         Action::Switch => {
             let to = 1 - rt.state.active;
@@ -903,6 +1055,9 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, planted: bool, drops_typing: bool,
             markup::set_tool(&mut rt.state, Tool::Select);
             settle(rt);
         }
+        Action::DuplicateClosePick { recolor } => {
+            duplicate_close_pick(rt, dir, recolor, stale_picked)?;
+        }
     }
     Ok(())
 }
@@ -939,6 +1094,7 @@ fn check(rt: &Rt, m: &Model) -> Result<(), String> {
     if let Some(e) = &rt.state.edit.error {
         return Err(format!("an action failed: {e}"));
     }
+    crate::ui_geometry::require_clean(rt, "markup-ux")?;
     Ok(())
 }
 
@@ -970,6 +1126,7 @@ impl Host for MarkupUxHost {
         }
         common::ok(HOST, std::fs::write(dir.join(LOGO), logo()?))?;
         common::ok(HOST, std::fs::write(dir.join(BROKEN), b"not a picture"))?;
+        common::ok(HOST, std::fs::write(dir.join(DUP_HL), dup_hl_pdf()))?;
         let desktop = super::Desktop::start(dir.clone())?;
         common::ok(
             HOST,
@@ -994,9 +1151,11 @@ impl Host for MarkupUxHost {
         let drops_typing = ctx.bug.as_deref() == Some(BUG_REDO_TYPING);
         let cancels = ctx.bug.as_deref() == Some(BUG_WATERMARK);
         let planted_stamp = ctx.bug.as_deref() == Some(BUG_STAMP_PRESSED);
+        let stale_picked = ctx.bug.as_deref() == Some(BUG_STALE_PICKED);
+        let dir = app.dir.clone();
         *PICKED_FONT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         app.run(move |rt| {
-            perform(rt, action, &m, planted, drops_typing, cancels, planted_stamp)?;
+            perform(rt, action, &m, &dir, planted, drops_typing, cancels, planted_stamp, stale_picked)?;
             check(rt, &m)?;
             Ok(Snap::default())
         })
@@ -1044,6 +1203,8 @@ impl Test for MarkupUx {
             Choice::exact(WatermarkImage { bad: true, behind: true }),
             Choice::exact(EdgeRedact { depth: 30, fast: false }),
             Choice::exact(EdgeRedact { depth: -6, fast: true }),
+            Choice::exact(DuplicateClosePick { recolor: false }).weight(2),
+            Choice::exact(DuplicateClosePick { recolor: true }).weight(2),
         ];
         for drag in 0..3 {
             c.push(Choice::exact(TextBox { drag, long: drag == 2 }).weight(2));
@@ -1174,7 +1335,7 @@ impl Test for MarkupUx {
                 m.picked = Some(Picked::Nothing);
             }
             // A press on the pages, off anything placed, lets go of what was picked.
-            EdgeSelect { .. } | EdgeRedact { .. } => m.picked = Some(Picked::Nothing),
+            EdgeSelect { .. } | EdgeRedact { .. } | DuplicateClosePick { .. } => m.picked = Some(Picked::Nothing),
         }
         let after = w.state.clone();
         w.send(HOST, (action, after));

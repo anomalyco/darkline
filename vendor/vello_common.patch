@@ -1,3 +1,26 @@
+diff -ruN a/src/clip.rs b/src/clip.rs
+--- a/src/clip.rs
++++ b/src/clip.rs
+@@ -79,6 +79,19 @@
+         self.clip_stack.clear();
+         self.storage.clear();
+         self.temp_storage.clear();
++        // Patched: bound retained clip-strip capacities across pooled frames.
++        if self.storage.strips.capacity() > 16_384 {
++            self.storage.strips.shrink_to(16_384);
++        }
++        if self.storage.alphas.capacity() > 262_144 {
++            self.storage.alphas.shrink_to(262_144);
++        }
++        if self.temp_storage.strips.capacity() > 16_384 {
++            self.temp_storage.strips.shrink_to(16_384);
++        }
++        if self.temp_storage.alphas.capacity() > 262_144 {
++            self.temp_storage.alphas.shrink_to(262_144);
++        }
+     }
+ 
+     /// Get the data of the current clip path.
 diff -ruN a/src/flatten.rs b/src/flatten.rs
 --- a/src/flatten.rs
 +++ b/src/flatten.rs
@@ -18,7 +41,7 @@ diff -ruN a/src/flatten.rs b/src/flatten.rs
  
  pub use crate::flatten_simd::FlattenCtx;
  
-@@ -228,25 +233,114 @@
+@@ -228,25 +233,129 @@
      stroke_ctx: &mut StrokeCtx,
      cull_bbox: RectU16,
  ) {
@@ -133,7 +156,22 @@ diff -ruN a/src/flatten.rs b/src/flatten.rs
 +    if !stroke_width_is_valid(style) {
 +        return BezPath::new();
 +    }
-+    if force_union || stroke_needs_union(path, style) {
++    stroke_outline_exact(path, style, tolerance, force_union || stroke_needs_union(path, style))
++}
++
++/// Patched: expand a stroked path slice using the caller's exact `use_union` choice without
++/// re-probing `stroke_needs_union`, so a trimmed tile subpath keeps the full path's expansion
++/// mode even when the trimmed run alone would have switched to union expansion.
++pub fn stroke_outline_exact(
++    path: &[PathEl],
++    style: &Stroke,
++    tolerance: f64,
++    use_union: bool,
++) -> BezPath {
++    if !stroke_width_is_valid(style) {
++        return BezPath::new();
++    }
++    if use_union {
 +        expand_stroke_union(path.iter().copied(), style, tolerance)
 +    } else {
 +        kurbo::stroke(path.iter().copied(), style, &StrokeOpts::default(), tolerance)
@@ -150,7 +188,7 @@ diff -ruN a/src/flatten.rs b/src/flatten.rs
  pub fn expand_stroke(
      path: impl IntoIterator<Item = PathEl>,
      style: &Stroke,
-@@ -256,6 +350,977 @@
+@@ -256,6 +365,980 @@
      kurbo::stroke_with(path, style, &StrokeOpts::default(), tolerance, stroke_ctx);
  }
  
@@ -434,7 +472,10 @@ diff -ruN a/src/flatten.rs b/src/flatten.rs
 +    }
 +}
 +
-+fn stroke_needs_union(elements: &[PathEl], style: &Stroke) -> bool {
++/// Patched: whether `elements` contains a short/sharp corner or tight closed loop that selects
++/// `expand_stroke_union` in [`stroke`], exposed so callers trimming off-tile segments can keep
++/// the same expansion mode as the full path (avoiding AA drift across tile boundaries).
++pub fn stroke_needs_union(elements: &[PathEl], style: &Stroke) -> bool {
 +    let width = style.width;
 +    let mut active: Option<SubpathProbe> = None;
 +    let mut pending_start: Option<KurboPoint> = None;
@@ -1128,6 +1169,27 @@ diff -ruN a/src/flatten.rs b/src/flatten.rs
  struct FlattenerCallback<'a> {
      line_buf: &'a mut Vec<Line>,
      start: Point,
+diff -ruN a/src/flatten_simd.rs b/src/flatten_simd.rs
+--- a/src/flatten_simd.rs
++++ b/src/flatten_simd.rs
+@@ -353,6 +353,17 @@
+     flattened_cubics: Vec<Point32>,
+ }
+ 
++impl FlattenCtx {
++    /// Patched: shrink the reusable cubic buffer after a heavy frame.
++    pub(crate) fn shrink_scratch(&mut self) {
++        const MAX_POINTS: usize = 16_384;
++        self.flattened_cubics.clear();
++        if self.flattened_cubics.capacity() > MAX_POINTS {
++            self.flattened_cubics.shrink_to(MAX_POINTS);
++        }
++    }
++}
++
+ #[inline(always)]
+ fn is_finite_simd<S: Simd>(x: f32x4<S>) -> mask32x4<S> {
+     let simd = x.simd;
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
@@ -1276,7 +1338,27 @@ diff -ruN a/src/record.rs b/src/record.rs
  }
  
  /// Clip path associated with a recorded layer.
-@@ -287,7 +291,7 @@
+@@ -255,6 +259,19 @@
+         self.has_non_default_blend = false;
+         self.active_layer = None;
+         self.layer_stack.clear();
++        // Patched: bound retained command-recorder capacities across pooled frames.
++        if self.nodes.capacity() > 16_384 {
++            self.nodes.shrink_to(16_384);
++        }
++        if self.draws.capacity() > 16_384 {
++            self.draws.shrink_to(16_384);
++        }
++        if self.layers.capacity() > 1024 {
++            self.layers.shrink_to(1024);
++        }
++        if self.filter_layers.capacity() > 256 {
++            self.filter_layers.shrink_to(256);
++        }
+     }
+ 
+     /// Push a new layer.
+@@ -287,7 +304,7 @@
          if layer.props.blend_mode != BlendMode::default() {
              self.has_non_default_blend = true;
  
@@ -1285,7 +1367,7 @@ diff -ruN a/src/record.rs b/src/record.rs
                  self.root_is_blend_target = true;
              }
          }
-@@ -381,6 +385,13 @@
+@@ -381,6 +398,13 @@
          }
      }
  
@@ -1299,7 +1381,7 @@ diff -ruN a/src/record.rs b/src/record.rs
      fn push_layer_node(&mut self, layer_id: u32) {
          let draw_idx = self.draws.len() as u32;
  
-@@ -424,10 +435,10 @@
+@@ -424,10 +448,10 @@
      /// Push a draw command.
      #[inline]
      pub fn push_draw(&mut self, draw: D, strips: &[Strip]) {
@@ -1314,7 +1396,7 @@ diff -ruN a/src/record.rs b/src/record.rs
          {
              self.root_is_blend_target = true;
          }
-@@ -515,6 +526,7 @@
+@@ -515,6 +539,7 @@
              opacity: 1.0,
              mask: None,
              clip_path: None,
@@ -1346,7 +1428,7 @@ diff -ruN a/src/strip_generator.rs b/src/strip_generator.rs
      /// Generate the strips for a filled path.
      pub fn generate_filled_path(
          &mut self,
-@@ -138,9 +143,150 @@
+@@ -138,7 +143,148 @@
              cull_bbox,
          );
  
@@ -1382,9 +1464,9 @@ diff -ruN a/src/strip_generator.rs b/src/strip_generator.rs
 +            }
 +        }
 +
-         self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
-     }
- 
++        self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
++    }
++
 +    /// Generate strips from the lines currently in `line_buf`.
 +    ///
 +    /// If all lines lie strictly inside one in-viewport tile, there is no clip path,
@@ -1420,7 +1502,7 @@ diff -ruN a/src/strip_generator.rs b/src/strip_generator.rs
 +            }
 +        }
 +
-+        self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
+         self.generate_with_clip(aliasing_threshold, strip_storage, fill_rule, clip_path);
 +        None
 +    }
 +
@@ -1492,11 +1574,38 @@ diff -ruN a/src/strip_generator.rs b/src/strip_generator.rs
 +        }
 +
 +        Some((tx, ty, has_non_horiz))
-+    }
-+
+     }
+ 
      /// Generate the strips for a stroked path.
-     pub fn generate_stroked_path(
-         &mut self,
+@@ -264,6 +410,28 @@
+         self.tiles.reset(width, height);
+         self.temp_storage.clear();
+     }
++
++    /// Patched: bound retained scratch capacities between pooled frames so one dense path does
++    /// not pin tens of megabytes per worker thread.
++    pub fn shrink_scratch(&mut self) {
++        const MAX_LINES: usize = 32_768;
++        const MAX_STRIPS: usize = 16_384;
++        const MAX_ALPHAS: usize = 262_144;
++        self.line_buf.clear();
++        if self.line_buf.capacity() > MAX_LINES {
++            self.line_buf.shrink_to(MAX_LINES);
++        }
++        self.tiles.shrink_scratch();
++        self.flatten_ctx.shrink_scratch();
++        self.stroke_ctx = StrokeCtx::default();
++        self.temp_storage.clear();
++        if self.temp_storage.strips.capacity() > MAX_STRIPS {
++            self.temp_storage.strips.shrink_to(MAX_STRIPS);
++        }
++        if self.temp_storage.alphas.capacity() > MAX_ALPHAS {
++            self.temp_storage.alphas.shrink_to(MAX_ALPHAS);
++        }
++    }
+ }
+ 
+ /// Render strips via `render_fn` with optional clip intersection.
 diff -ruN a/src/strip.rs b/src/strip.rs
 --- a/src/strip.rs
 +++ b/src/strip.rs
@@ -2273,7 +2382,24 @@ diff -ruN a/src/tile.rs b/src/tile.rs
              level,
              sorted: false,
              width,
-@@ -477,8 +479,223 @@
+@@ -474,11 +476,240 @@
+         self.sorted = false;
+     }
+ 
++    /// Patched: shrink oversized tile scratch buffers after a heavy frame while keeping modest
++    /// capacity for normal pages.
++    pub fn shrink_scratch(&mut self) {
++        const MAX_TILES: usize = 65_536;
++        self.tile_buf.clear();
++        if self.tile_buf.capacity() > MAX_TILES {
++            self.tile_buf.shrink_to(MAX_TILES);
++        }
++        self.scratch.clear();
++        if self.scratch.capacity() > MAX_TILES {
++            self.scratch.shrink_to(MAX_TILES);
++        }
++    }
++
      /// Sort the tiles in the container.
      pub fn sort_tiles(&mut self) {
          self.sorted = true;
@@ -2499,7 +2625,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
      }
  
      /// Get the tile at a certain index.
-@@ -550,9 +767,6 @@
+@@ -550,9 +781,6 @@
          let tile_columns = width.div_ceil(Tile::WIDTH);
          let tile_rows = height.div_ceil(Tile::HEIGHT);
  
@@ -2509,7 +2635,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
          let tile_height_f32 = Tile::HEIGHT as f32;
  
          for (line_idx, line) in lines.iter().take(MAX_LINES_PER_PATH as usize).enumerate() {
-@@ -595,11 +809,9 @@
+@@ -595,11 +823,9 @@
              }
  
              let dir = if p0_y >= p1_y { 1 } else { -1 };
@@ -2522,7 +2648,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
                      let y_idx_f32 = f32::from($y_idx);
                      let local_y_start = ($segment_top_y - y_idx_f32) * tile_height_f32;
                      let local_y_end = ($segment_bottom_y - y_idx_f32) * tile_height_f32;
-@@ -607,13 +819,17 @@
+@@ -607,13 +833,17 @@
                      let start_v = f32x4::splat(s, local_y_start);
                      let end_v = f32x4::splat(s, local_y_end);
  
@@ -2541,7 +2667,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
                  let is_start_culled = line_top_y < 0.0;
  
                  // This branch is for handling the "start" of the line. In case
-@@ -631,7 +847,14 @@
+@@ -631,7 +861,14 @@
                      }
  
                      let fractional_coverage =
@@ -2557,7 +2683,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
                      let target_row = &mut self.windings.partial[y_top_tiles as usize];
                      let current = f32x4::from_slice(s, target_row);
  
-@@ -666,7 +889,14 @@
+@@ -666,7 +903,14 @@
                      // Ends implicitly cross the top.
                      self.windings.coarse[y_end_middle as usize] += dir;
                      let fractional_coverage =
@@ -2573,7 +2699,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
                      let target_row = &mut self.windings.partial[y_end_middle as usize];
                      let current = f32x4::from_slice(s, target_row);
                      // Subtract the inverse direction to avoid double counting with the coarse winding.
-@@ -768,6 +998,10 @@
+@@ -768,6 +1012,10 @@
                              let row_right_x = f32::max(row_top_x, row_bottom_x).min(line_right_x);
  
                              if row_left_x < 0.0 {
@@ -2584,7 +2710,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
                                  self.windings.culled = true;
  
                                  if row_right_x < 0.0 {
-@@ -782,7 +1016,14 @@
+@@ -782,7 +1030,14 @@
                                      }
  
                                      let fractional_coverage =
@@ -2600,7 +2726,7 @@ diff -ruN a/src/tile.rs b/src/tile.rs
                                      let target_row = &mut self.windings.partial[y_idx as usize];
                                      let current = f32x4::from_slice(s, target_row);
  
-@@ -810,6 +1051,9 @@
+@@ -810,6 +1065,9 @@
                                      if off_screen_top_y < off_screen_bottom_y {
                                          self.windings.mark_row_active(y_idx as usize);
                                          let fractional_coverage = calc_fractional_coverage!(
@@ -2635,3 +2761,24 @@ diff -ruN a/src/util.rs b/src/util.rs
      }
  }
  
+@@ -361,6 +369,20 @@
+         self.len = 0;
+     }
+ 
++    /// Patched: drop retained elements past `max_len` and trim the remaining entries with `trim`.
++    pub fn shrink_retained(&mut self, max_len: usize, mut trim: impl FnMut(&mut T)) {
++        let keep = max_len.max(self.len);
++        if self.inner.len() > keep {
++            self.inner.truncate(keep);
++        }
++        if self.inner.capacity() > keep.saturating_mul(2).max(64) {
++            self.inner.shrink_to(keep);
++        }
++        for item in &mut self.inner {
++            trim(item);
++        }
++    }
++
+     /// Resize the vector.
+     pub fn resize_with(&mut self, new_len: usize, mut init: impl FnMut() -> T) {
+         let old_len = self.len;

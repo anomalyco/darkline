@@ -150,5 +150,36 @@ pub fn with_max_decoded_len<R>(bytes: usize, f: impl FnOnce() -> R) -> R {
     let _restore = Restore(THREAD_MAX_DECODED_LEN.with(|l| l.replace(bytes.max(1).min(l.get()))));
     f()
 }
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+std::thread_local! {
+    static DECODE_WORKERS: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
+}
+
+/// Patched: run `f` allowing multi-tile image decoders on the calling thread to split
+/// independent tile-row bands across up to `workers` scoped threads (default 1).
+pub fn with_decode_workers<R>(workers: usize, f: impl FnOnce() -> R) -> R {
+    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+    {
+        struct Restore(usize);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                DECODE_WORKERS.with(|w| w.set(self.0));
+            }
+        }
+        let _restore = Restore(DECODE_WORKERS.with(|w| w.replace(workers.max(1))));
+        f()
+    }
+    #[cfg(not(all(feature = "std", not(target_arch = "wasm32"))))]
+    {
+        let _ = workers;
+        f()
+    }
+}
+
+#[cfg(all(feature = "std", feature = "images", not(target_arch = "wasm32")))]
+pub(crate) fn decode_workers() -> usize {
+    DECODE_WORKERS.with(|w| w.get())
+}
+
 pub use filter::*;
 pub use pdf::*;

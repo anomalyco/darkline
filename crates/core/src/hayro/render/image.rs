@@ -81,42 +81,66 @@ impl RenderImageData {
     }
 }
 
-/// Raster images a render draws more than once, decoded for a target size: kept from the
-/// second draw (an image drawn once isn't copied), at most `DECODED_IMAGES_BYTES` of them. A
-/// slide drew one 2x2 image with a 34862x4332 1-bit soft mask 40 times, each decoding and
-/// reducing the mask's 151 M pixels again: 16 ms a draw, 0.65 s for the page.
+type DecodedKey = (u128, u32, u32, Option<[u32; 4]>);
+type DecodedEntry = (ImageData, Option<LumaData>, (u32, u32), Option<(u32, u32)>);
+
+/// Raster images a render draws more than once, decoded for a target size (and optional source
+/// window): kept from the second draw (an image drawn once isn't copied), at most
+/// `decoded_image_budget()` bytes of them. A slide drew one 2x2 image with a 34862x4332 1-bit
+/// soft mask 40 times, each decoding and reducing the mask's 151 M pixels again: 16 ms a draw,
+/// 0.65 s for the page.
 #[derive(Default)]
 pub(crate) struct DecodedImages {
-    images: FxHashMap<(u128, u32, u32), Option<(ImageData, Option<LumaData>)>>,
-    order: std::collections::VecDeque<(u128, u32, u32)>,
+    images: FxHashMap<DecodedKey, Option<DecodedEntry>>,
+    order: std::collections::VecDeque<DecodedKey>,
     bytes: usize,
 }
 
-const DECODED_IMAGES_BYTES: usize = 32 << 20;
+const DEFAULT_DECODED_IMAGES_BYTES: usize = 32 << 20;
 const DECODED_IMAGES_MAX_KEYS: usize = 4096;
+/// Minimum pixel count before a single-Flate image uses scanline window decoding instead of a
+/// single buffered inflate.
+const FLATE_WINDOW_MIN_PIXELS: u64 = 1_000_000;
+
+static DECODED_IMAGES_BUDGET: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DEFAULT_DECODED_IMAGES_BYTES);
+
+/// Bound the decoded raster images each rendering thread's per-document cache keeps (default 32 MiB).
+pub fn set_decoded_image_budget(bytes: usize) {
+    DECODED_IMAGES_BUDGET.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn decoded_image_budget() -> usize {
+    DECODED_IMAGES_BUDGET.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 impl DecodedImages {
-    fn insert(&mut self, key: (u128, u32, u32), value: Option<(ImageData, Option<LumaData>)>) {
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn insert(&mut self, key: DecodedKey, value: Option<DecodedEntry>) {
+        let budget = decoded_image_budget();
         let prev = self.images.remove(&key);
-        if let Some(Some((old_img, old_alpha))) = &prev {
+        if let Some(Some((old_img, old_alpha, ..))) = &prev {
             self.bytes = self.bytes.saturating_sub(decoded_bytes(old_img, old_alpha.as_ref()));
         }
-        let add = value.as_ref().map_or(0, |(img, alpha)| decoded_bytes(img, alpha.as_ref()));
-        if add > DECODED_IMAGES_BYTES {
+        let add = value.as_ref().map_or(0, |(img, alpha, ..)| decoded_bytes(img, alpha.as_ref()));
+        if add > budget {
             if prev.is_some() {
                 self.order.retain(|k| *k != key);
             }
             return;
         }
         let mut still_queued = prev.is_some();
-        while (self.bytes + add > DECODED_IMAGES_BYTES || self.images.len() >= DECODED_IMAGES_MAX_KEYS)
+        while (self.bytes + add > budget || self.images.len() >= DECODED_IMAGES_MAX_KEYS)
             && let Some(oldest) = self.order.pop_front()
         {
             if oldest == key {
                 still_queued = false;
                 continue;
             }
-            if let Some(Some((old_img, old_alpha))) = self.images.remove(&oldest) {
+            if let Some(Some((old_img, old_alpha, ..))) = self.images.remove(&oldest) {
                 self.bytes = self.bytes.saturating_sub(decoded_bytes(&old_img, old_alpha.as_ref()));
             }
         }
@@ -126,6 +150,19 @@ impl DecodedImages {
             self.order.push_back(key);
         }
     }
+}
+
+/// Crop a packed `N`-byte-per-pixel buffer of `src_w x src_h` to `[x0, y0, x1, y1]`.
+fn crop_packed<const N: usize>(data: &[u8], src_w: u32, [x0, y0, x1, y1]: [u32; 4]) -> Vec<u8> {
+    let stride = src_w as usize * N;
+    let row_len = (x1 - x0) as usize * N;
+    let start = x0 as usize * N;
+    let mut out = Vec::with_capacity(row_len * (y1 - y0) as usize);
+    for y in y0 as usize..y1 as usize {
+        let off = y * stride + start;
+        out.extend_from_slice(&data[off..off + row_len]);
+    }
+    out
 }
 
 fn decoded_bytes(image: &ImageData, alpha: Option<&LumaData>) -> usize {
@@ -204,6 +241,53 @@ impl Renderer<'_> {
         let width = reduce::extent(img_width, x.length());
         let height = reduce::extent(img_height, y.length());
         let needs_resize = width < f64::from(img_width) || height < f64::from(img_height);
+        // On direct 1:1 or enlarged draws (e.g. wide image strips crossing a zoomed tile), crop
+        // to the visible source window (with a 2-texel filter margin) before expanding to RGBA
+        // and retaining the `Pixmap` in the rasteriser's paint list.
+        let (image_data, alpha_data) = if !needs_resize
+            && !self.ctx.recording()
+            && !self.in_type3_glyph
+            && let Some(win) = self.visible_window_with_margin(
+                cur_transform,
+                Rect::new(0.0, 0.0, f64::from(img_width), f64::from(img_height)),
+                2.0,
+                2.0,
+            )
+        {
+            let (cw, ch) = (win[2] - win[0], win[3] - win[1]);
+            let src_w = img_width;
+            let cropped_img = match image_data {
+                RenderImageData::Rgb(mut d) => {
+                    d.data = crop_packed::<3>(&d.data, src_w, win);
+                    d.width = cw;
+                    d.height = ch;
+                    RenderImageData::Rgb(d)
+                }
+                RenderImageData::Luma(mut d, night) => {
+                    d.data = crop_packed::<1>(&d.data, src_w, win);
+                    d.width = cw;
+                    d.height = ch;
+                    RenderImageData::Luma(d, night)
+                }
+                RenderImageData::Solid(mut s) => {
+                    s.width = cw;
+                    s.height = ch;
+                    RenderImageData::Solid(s)
+                }
+            };
+            let cropped_alpha = alpha_data.map(|mut a| {
+                a.data = crop_packed::<1>(&a.data, src_w, win);
+                a.width = cw;
+                a.height = ch;
+                a
+            });
+            additional_transform = Affine::translate((f64::from(win[0]), f64::from(win[1])));
+            img_width = cw;
+            img_height = ch;
+            (cropped_img, cropped_alpha)
+        } else {
+            (image_data, alpha_data)
+        };
         let (new_width, new_height) = if needs_resize {
             let w = (width.ceil() as u32).clamp(1, u32::from(u16::MAX / 2));
             let h = (height.ceil() as u32).clamp(1, u32::from(u16::MAX / 2));
@@ -468,19 +552,30 @@ impl Renderer<'_> {
     /// Draws a reduced image 1:1 on the device pixel grid (`reduce`), with its soft mask or colour
     /// key, rather than resizing it and then filtering the result again. A mask of another size
     /// is reduced on its own and applied as `draw_image_with_alpha_mask` applies it.
-    fn draw_on_grid(&mut self, image: &mut ImageData, alpha: &mut Option<LumaData>, transform: Affine, night: bool) -> bool {
+    fn draw_on_grid(
+        &mut self,
+        image: &mut ImageData,
+        alpha: &mut Option<LumaData>,
+        transform: Affine,
+        night: bool,
+        sub: Option<((u32, u32), (u32, u32))>,
+    ) -> bool {
         let level = self.global.level;
         let workers = self.shading_workers();
+        let target = (!self.ctx.recording()).then(|| (self.ctx.width(), self.ctx.height()));
         let (width, height) = (image.width(), image.height());
         let Some(mask) = alpha.as_ref().filter(|a| (a.width, a.height) != (width, height)) else {
-            let Some((pixmap, at, bounds)) = reduce::on_grid(image, alpha.as_ref(), transform, night, level, workers) else {
+            let Some((pixmap, at, bounds)) = reduce::on_grid(image, alpha.as_ref(), transform, night, level, workers, target, sub) else {
                 return false;
             };
             self.ctx.scale_bound();
             self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
             return true;
         };
-        let Some((pixmap, at, bounds)) = reduce::on_grid(image, None, transform, night, level, workers) else {
+        if sub.is_some() {
+            return false;
+        }
+        let Some((pixmap, at, bounds)) = reduce::on_grid(image, None, transform, night, level, workers, target, None) else {
             return false;
         };
         let mask_transform = transform
@@ -489,7 +584,7 @@ impl Renderer<'_> {
         self.ctx.push_layer(None, None, None, None, None);
         self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
         self.ctx.push_layer(None, Some(peniko::BlendMode::new(Mix::Normal, Compose::DestIn)), None, None, None);
-        if let Some((pixmap, at, bounds)) = reduce::mask_on_grid(mask, mask_transform, level, workers) {
+        if let Some((pixmap, at, bounds)) = reduce::mask_on_grid(mask, mask_transform, level, workers, target) {
             self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
         } else if let Some(mask) = alpha.take() {
             // An enlarged mask goes through the scaler.
@@ -521,8 +616,21 @@ impl Renderer<'_> {
     /// The part of an image (`local`, in its pixels) that `transform` puts on the target, two
     /// pixels wider for filtering, when that's at most half the image.
     fn visible_window(&self, transform: Affine, local: Rect) -> Option<[u32; 4]> {
+        self.visible_window_with_margin(transform, local, 2.0, 2.0)
+    }
+
+    /// Like [`Self::visible_window`], with an explicit source-pixel margin `(mx, my)` so
+    /// downsampling kernels centered on edge device pixels stay inside the decoded window.
+    fn visible_window_with_margin(&self, transform: Affine, local: Rect, mx: f64, my: f64) -> Option<[u32; 4]> {
+        let inv = transform.inverse();
+        if !inv.is_finite() {
+            return None;
+        }
         let target = Rect::new(0.0, 0.0, self.ctx.width() as f64, self.ctx.height() as f64);
-        let r = transform.inverse().transform_rect_bbox(target).inflate(2.0, 2.0).intersect(local);
+        let r = inv.transform_rect_bbox(target).inflate(mx, my).intersect(local);
+        if !r.is_finite() {
+            return None;
+        }
         let r = Rect::new(r.x0.floor(), r.y0.floor(), r.x1.ceil(), r.y1.ceil());
         (r.area() > 0.0 && r.area() <= local.area() / 2.0).then(|| [r.x0, r.y0, r.x1, r.y1].map(|v| v as u32))
     }
@@ -542,7 +650,9 @@ impl Renderer<'_> {
         // A recording that can't keep the decoded image gives up before decoding it (a map's
         // 24765x29060 stencil is 720 MB, more than a list is kept to).
         let channels = if matches!(image, hayro_interpret::Image::Stencil(_)) { 1 } else { 4 };
-        let bytes = image.width().min(target_width) as usize * image.height().min(target_height) as usize * channels;
+        let bytes = (image.width().min(target_width) as usize)
+            .saturating_mul(image.height().min(target_height) as usize)
+            .saturating_mul(channels);
         if self.ctx.cannot_hold(bytes) {
             return;
         }
@@ -731,28 +841,71 @@ impl Renderer<'_> {
             // classifies the whole source before changing its colours.
             hayro_interpret::Image::Raster(ref r)
                 if full_charge && !self.in_type3_glyph && self.theme == crate::PageTheme::Original
-                && u64::from(r.width()) * u64::from(r.height()) > (DECODED_IMAGES_BYTES.min(hayro_interpret::hayro_syntax::max_decoded_len()) / 3) as u64
-                && let Some((pixmap, at, bounds)) = reduce::streamed(
+                && u64::from(r.width()) * u64::from(r.height()) > (decoded_image_budget().min(hayro_interpret::hayro_syntax::max_decoded_len()) / 3) as u64
+                && let Some((pixmap, at, bounds, quality)) = reduce::streamed(
                     r,
                     props.transform,
                     self.ctx.width(),
                     self.ctx.height(),
+                    self.global.force_image_interpolation,
                     self.global.level,
                     &self.global.guard,
                 ) =>
             {
                 decoded = true;
                 self.ctx.scale_bound();
-                self.draw_pixmap(Arc::new(pixmap), ImageQuality::Low, at, bounds);
+                self.draw_pixmap(Arc::new(pixmap), quality, at, bounds);
             }
             hayro_interpret::Image::Raster(r) => {
-                let key = r.reusable().then(|| (r.cache_key(), target_width, target_height));
+                // On direct draws (not recording, not Night mode which inspects the whole image),
+                // decode only the visible source window for JPEG 2000 and large Flate images.
+                let window = if !self.ctx.recording()
+                    && !self.in_type3_glyph
+                    && self.theme == crate::PageTheme::Original
+                {
+                    let filters = r.stream().filters();
+                    let is_jpx = filters.last() == Some(&hayro_interpret::hayro_syntax::Filter::JpxDecode);
+                    let is_large_flate = filters.as_slice() == [hayro_interpret::hayro_syntax::Filter::FlateDecode]
+                        && u64::from(r.width()) * u64::from(r.height()) >= FLATE_WINDOW_MIN_PIXELS;
+                    // Only window when the full image's sampling phase is preserved: either
+                    // neither axis is reduced (1:1 or enlarged, any rotation/skew) or `on_grid`
+                    // handles the reduction directly (axis-aligned, reduced in both axes).
+                    // Otherwise `draw_image` would resample the cropped window to its own rounded
+                    // size and shift the phase relative to the full page.
+                    let (tx, ty) = x_y_advances(&transform);
+                    let not_reduced = reduce::extent(r.width(), tx.length()) >= f64::from(r.width())
+                        && reduce::extent(r.height(), ty.length()) >= f64::from(r.height());
+                    let phase_safe = not_reduced || reduce::can_grid(r.width(), r.height(), transform);
+                    if (is_jpx || is_large_flate) && phase_safe {
+                        let margin = |len: f64, dim: u32| {
+                            if len > 0.0 && len < 1.0 {
+                                ((2.0 / len).ceil() + 4.0).min(f64::from(dim))
+                            } else {
+                                2.0
+                            }
+                        };
+                        self.visible_window_with_margin(
+                            transform,
+                            local,
+                            margin(tx.length(), r.width()),
+                            margin(ty.length(), r.height()),
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let budget = decoded_image_budget();
+                let key = r.reusable().then(|| (r.cache_key(), target_width, target_height, window));
                 let kept = key.and_then(|k| self.global.decoded_images.borrow().images.get(&k).cloned());
                 let hit = matches!(kept, Some(Some(_)));
                 let mut keep = None;
+                let mut fallback_window = None;
+                let base_transform = transform;
+                let guard = self.global.guard.clone();
                 let mut draw =
-                    |mut image: ImageData, mut alpha: Option<LumaData>| {
-                        decoded = true;
+                    |mut image: ImageData, mut alpha: Option<LumaData>, origin: (u32, u32), full_size: Option<(u32, u32)>, allow_window_resize: bool| -> Option<DecodedEntry> {
                         let night = self.theme == crate::PageTheme::Night && {
                             // Scanners can split one page into full-width or full-height bands.
                             // Compare with the whole crop, not with the tile being rendered.
@@ -773,30 +926,76 @@ impl Renderer<'_> {
                             alpha.interpolate |= image.interpolate();
                         }
                         let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        if !self.in_type3_glyph && self.draw_on_grid(&mut image, &mut alpha, transform, night) {
-                            return;
+                        let mut tf = base_transform * Affine::scale_non_uniform(sx as f64, sy as f64);
+                        let sub = full_size.map(|fs| (origin, fs));
+                        if !self.in_type3_glyph && self.draw_on_grid(&mut image, &mut alpha, tf, night, sub) {
+                            decoded = true;
+                            return None;
                         }
-                        self.ctx.set_transform(transform);
+                        // If a JPX resolution step-down landed on an exact 1:1 size on one axis
+                        // and a reduction on the other, `on_grid` declines; ask for the full
+                        // decode so resampling keeps the full image's phase.
+                        if sub.is_some() && !allow_window_resize {
+                            let (dx, dy) = x_y_advances(&tf);
+                            let reduced = reduce::extent(image.width(), dx.length()) < f64::from(image.width())
+                                || reduce::extent(image.height(), dy.length()) < f64::from(image.height());
+                            if reduced {
+                                return Some((image, alpha, origin, full_size));
+                            }
+                        }
+                        decoded = true;
+                        if origin != (0, 0) {
+                            tf *= Affine::translate((f64::from(origin.0), f64::from(origin.1)));
+                        }
+                        self.ctx.set_transform(tf);
                         let source = match image {
                             ImageData::Luma(gray) => RenderImageData::Luma(gray, night),
                             ImageData::Rgb(rgb) => RenderImageData::Rgb(rgb),
                         };
                         self.draw_image(source, alpha);
+                        None
                     };
-                match kept {
-                    Some(Some((image, alpha))) => draw(image, alpha),
-                    seen => r.with_rgba(
-                        |image, alpha| {
-                            if seen.is_some() && decoded_bytes(&image, alpha.as_ref()) <= DECODED_IMAGES_BYTES {
-                                keep = Some((image.clone(), alpha.clone()));
+                match (kept, window) {
+                    (Some(Some((image, alpha, origin, full_size))), _) => {
+                        let _ = draw(image, alpha, origin, full_size, true);
+                    }
+                    (seen, Some(win)) => r.with_rgba_window(
+                        |image, alpha, origin, full_size| {
+                            let candidate = (seen.is_some() && decoded_bytes(&image, alpha.as_ref()) <= budget)
+                                .then(|| (image.clone(), alpha.clone(), origin, full_size));
+                            fallback_window = draw(image, alpha, origin, full_size, false);
+                            if fallback_window.is_none() {
+                                keep = candidate;
                             }
-                            draw(image, alpha);
+                        },
+                        Some((target_width, target_height)),
+                        win,
+                        full_charge,
+                        &|| guard.check_cancelled(),
+                    ),
+                    (seen, None) => r.with_rgba(
+                        |image, alpha| {
+                            if seen.is_some() && decoded_bytes(&image, alpha.as_ref()) <= budget {
+                                keep = Some((image.clone(), alpha.clone(), (0, 0), None));
+                            }
+                            let _ = draw(image, alpha, (0, 0), None, true);
                         },
                         Some((target_width, target_height)),
                     ),
                 }
-                if let Some(key) = key
+                if let Some((image, alpha, origin, full_size)) = fallback_window {
+                    let mut drew_full = false;
+                    r.with_rgba(
+                        |fi, fa| {
+                            drew_full = true;
+                            let _ = draw(fi, fa, (0, 0), None, true);
+                        },
+                        Some((target_width, target_height)),
+                    );
+                    if !drew_full {
+                        let _ = draw(image, alpha, origin, full_size, true);
+                    }
+                } else if let Some(key) = key
                     && !hit
                 {
                     self.global.decoded_images.borrow_mut().insert(key, keep);

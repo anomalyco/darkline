@@ -265,6 +265,32 @@ impl CommandBucketer {
         self.clip_bboxes[0] = clip_bbox;
     }
 
+    /// Patched: release oversized per-row and attribute capacities when pooling a context.
+    pub(crate) fn shrink_scratch(&mut self) {
+        self.rows.shrink_retained(512, |row| {
+            row.clear();
+            if row.render_cmds.capacity() > 128 {
+                row.render_cmds.shrink_to(128);
+            }
+            if row.depth_cmds.capacity() > 128 {
+                row.depth_cmds.shrink_to(128);
+            }
+            if row.layer_stack.capacity() > 16 {
+                row.layer_stack.shrink_to(16);
+            }
+        });
+        if self.paint_fill_attrs.capacity() > 4096 {
+            self.paint_fill_attrs.shrink_to(4096);
+        }
+        if self.layer_fill_attrs.capacity() > 1024 {
+            self.layer_fill_attrs.shrink_to(1024);
+        }
+        if self.filter_paints.capacity() > 256 {
+            self.filter_paints.shrink_to(256);
+        }
+        self.occupied_rows_pool = VecPool::default();
+    }
+
     fn next_draw_id(&mut self) -> u32 {
         let draw_id = self.next_draw_id;
         self.next_draw_id += 1;

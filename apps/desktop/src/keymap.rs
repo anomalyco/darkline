@@ -513,6 +513,11 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         if tx.key_repeat() {
             return true;
         }
+        // A link's preview is over everything on the pages.
+        if crate::link_preview::escape(s) {
+            s.keyed = true;
+            return true;
+        }
         for layer in &stack {
             match layer.escape(s, tx) {
                 Esc::Done => {
