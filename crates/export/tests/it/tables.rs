@@ -574,6 +574,80 @@ fn header_underline_does_not_count_as_a_body_divider() {
 }
 
 #[test]
+fn rules_over_trailing_columns_keep_values_with_their_labels() {
+    let mut c = String::from("350 715 m 510 715 l S\n350 580 m 510 580 l S\n");
+    for (i, label) in ["Item", "Alpha", "Group:", "Charlie", "Delta", "Echo", "Foxtrot"].into_iter().enumerate() {
+        let y = 700.0 - i as f32 * 18.0;
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        if i == 2 {
+            continue;
+        }
+        // The two headings almost touch even though the values are far apart.
+        for (j, name) in ["First", "Second", "Current reporting", "Previous"].into_iter().enumerate() {
+            let value = if i == 0 { name.to_owned() } else { format!("{i}{j},123") };
+            text_at_size(&mut c, 10.0, 180.0 + 90.0 * j as f32, y, &value);
+        }
+    }
+    let markdown = |content: &str| {
+        let doc = Document::from_bytes(page_pdf(content), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        (doc, String::from_utf8(buf).unwrap())
+    };
+    for extra in ["", "350 695 m 510 695 l S\n", "350 695 m 510 695 l S\n260 676 m 510 676 l S\n260 600 m 510 600 l S\n"] {
+        let (doc, md) = markdown(&format!("{c}{extra}"));
+        assert!(md.contains("| Item | First | Second | Current reporting | Previous |"), "{md}");
+        assert!(md.contains("| Charlie | 30,123 | 31,123 | 32,123 | 33,123 |"), "{md}");
+        assert!(md.contains("| Foxtrot | 60,123 | 61,123 | 62,123 | 63,123 |"), "{md}");
+        let grids = page_tables(&doc, 0, &CancelToken::new()).unwrap();
+        assert_eq!(grids.len(), 1, "{grids:?}");
+        // An edit of Previous must leave the entire preceding heading alone.
+        assert_eq!(grids[0].xs.len(), 6);
+        assert!((436.0..450.0).contains(&grids[0].xs[4]), "{grids:?}");
+    }
+    let (_, divided) = markdown(&format!("{c}350 715 m 350 580 l S\n"));
+    assert!(divided.contains("| Alpha | 10,123 | 11,123 |\n") && divided.contains("| 12,123 | 13,123 |"), "{divided}");
+
+    // Separate titles need not start exactly at the edges of their rules.
+    text_at_size(&mut c, 10.0, 40.0, 755.0, "Sales by dept.");
+    text_at_size(&mut c, 10.0, 40.0, 738.0, "In thousands");
+    text_at_size(&mut c, 10.0, 345.0, 755.0, "Interest rates");
+    text_at_size(&mut c, 10.0, 500.0, 755.0, "12");
+    let (_, titled) = markdown(&c);
+    assert!(titled.contains("| Alpha | 10,123 | 11,123 |\n") && titled.contains("| 12,123 | 13,123 |"), "{titled}");
+}
+
+#[test]
+fn trailing_columns_keep_totals_below_a_rule() {
+    let mut c = String::from("350 715 m 510 715 l S\n350 695 m 510 695 l S\n350 615 m 510 615 l S\n30 637 m 520 637 l S\n");
+    for (i, label) in ["Item", "Alpha", "Beta", "Gamma", "Total"].into_iter().enumerate() {
+        let y = 700.0 - i as f32 * 18.0;
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        for (j, name) in ["Budget", "Spent", "Revenue", "Expenses"].into_iter().enumerate() {
+            let value = match i {
+                0 => name.to_owned(),
+                4 => format!("USD {j}9k"),
+                _ => format!("{i}{j},123"),
+            };
+            text_at_size(&mut c, 10.0, 180.0 + 90.0 * j as f32, y, &value);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("| USD 29k | USD 39k |"), "{md}");
+    #[cfg(feature = "xlsx")]
+    {
+        let mut xlsx = Vec::new();
+        let opts = Options { format: Format::Xlsx, ..Default::default() };
+        export(&doc, &[0], &opts, None, &CancelToken::new(), &mut xlsx).unwrap();
+        let (_, strings) = xlsx_parts(&xlsx);
+        assert!(strings.contains("USD 29k") && strings.contains("USD 39k"), "{strings}");
+    }
+}
+
+#[test]
 fn two_disjoint_tables_do_not_drop_two_rule_hybrid_table() {
     let mut c = String::new();
     // 14pt 6-row ruled table above a 10pt 2-rule table.

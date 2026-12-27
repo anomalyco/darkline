@@ -1916,6 +1916,155 @@ fn checkboxes(rules: &[Rect], cancel: &CancelToken, scan_ops: &mut usize) -> Res
     Ok(out)
 }
 
+/// Horizontal rules over just the last columns can split a table in two. Join
+/// only complete detections so a failed match cannot lose words to another
+/// ruled table or to the code filter.
+fn join_trailing_columns(tables: &mut Vec<Found>, words: &[Word], vs: &[Seg]) {
+    for i in (0..tables.len()).rev() {
+        let right = &tables[i];
+        if right.method != TableMethod::Hybrid || right.rows.len() < 4 || right.rows[0].iter().any(String::is_empty) {
+            continue;
+        }
+        let Some(j) = tables.iter().position(|t| {
+            t.method == TableMethod::Stream && t.rows.len() >= 4 && t.rows[0].len() >= 2
+                && t.bbox.x0 < right.bbox.x0 && t.bbox.x1 <= right.bbox.x0 + 4.0
+                && t.bbox.y0 >= right.bbox.y0 && t.bbox.y1 <= right.bbox.y1
+        }) else { continue };
+        let left = &tables[j];
+        if left.ys.len() != left.rows.len() + 1 || left.xs.len() != left.rows[0].len() + 1
+            || tables.iter().enumerate().any(|(k, t)| k != i && k != j
+                && t.bbox.x1 > left.bbox.x0 && t.bbox.x0 < right.bbox.x1
+                && t.bbox.y1 > left.bbox.y0 && t.bbox.y0 < left.bbox.y1)
+        {
+            continue;
+        }
+        let Ok([left, right]) = tables.get_disjoint_mut([j, i]) else { continue };
+        if append_trailing_columns(left, right, words, vs).is_some() {
+            tables.remove(i);
+        }
+    }
+}
+
+// A caption can be on two lines, or staggered relative to the other title.
+// Look back to the preceding paragraph, including subtitles on either side.
+fn separate_titles(left: Rect, right: Rect, words: &[Word], depth: f32) -> bool {
+    let above = words.iter().filter(|w| w.bbox.y1 <= right.y0 && right.y0 - w.bbox.y1 < depth
+        && w.bbox.x1 > left.x0 && w.bbox.x0 < right.x1);
+    let (mut first, mut second) = (false, false);
+    for mut line in rows_of(above.collect()).into_iter().rev() {
+        line.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+        let cut = line.partition_point(|w| w.bbox.x0 < left.x1);
+        let (a, b) = line.split_at_mut(cut);
+        if let (Some(l), Some(r)) = (a.last(), b.first())
+            && r.bbox.x0 - l.bbox.x1 < l.bbox.height()
+        {
+            break;
+        }
+        if !b.is_empty() && crate::doc::caption(&cell_text(b)) {
+            return true;
+        }
+        // A title can end in an abbreviation. Only stop at a sentence
+        // in running text, never between two distinct headings.
+        if b.is_empty() && a.len() >= 5 && a.last().is_some_and(|w| w.text.ends_with('.')) {
+            break;
+        }
+        first |= !a.is_empty();
+        second |= !b.is_empty();
+        if first && second {
+            return true;
+        }
+    }
+    false
+}
+
+fn append_trailing_columns(left: &mut Found, right: &mut Found, words: &[Word], vs: &[Seg]) -> Option<()> {
+    let width = right.bbox.width() / right.rows[0].len() as f32;
+    let rows = rows_of(words.iter().filter(|w| right.bbox.contains(w.bbox.center())).collect());
+    if rows.len() != right.rows.len() {
+        return None;
+    }
+    // A rule can pair with a rule on the next table. Only release text below
+    // the last left row if a line of prose runs across the gap there.
+    let n = rows.partition_point(|row| row[0].bbox.center().y < left.bbox.y1);
+    if n < 4 || right.spans.iter().any(|s| s.row < n) {
+        return None;
+    }
+    if n < rows.len() {
+        let y = rows[n][0].bbox.center().y;
+        let line: Vec<_> = words.iter().filter(|w| w.bbox.y0 <= y && y <= w.bbox.y1).collect();
+        let last_column = left.xs[left.rows[0].len() - 1];
+        if !phrases(&line).iter().any(|&(a, b)| a < last_column && b > right.bbox.x0)
+            || right.rows[n..].iter().any(|r| r[1..].iter().any(|s| !s.is_empty()) || r[0].bytes().any(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+    }
+    let mut bands = vec![(f32::MAX, f32::MIN); left.rows.len()];
+    for w in words.iter().filter(|w| left.bbox.contains(w.bbox.center())) {
+        let r = left.ys.partition_point(|&y| y < w.bbox.center().y).saturating_sub(1);
+        let band = bands.get_mut(r)?;
+        band.0 = band.0.min(w.bbox.y0);
+        band.1 = band.1.max(w.bbox.y1);
+    }
+    // Use the actual word extents, including the headings. Midpoints between
+    // column starts can put part of a heading in the next editable cell.
+    let mut bounds = vec![(f32::MAX, f32::MIN); right.rows[0].len()];
+    let mut indices = Vec::with_capacity(n);
+    let mut expected = left.rows.iter().enumerate().filter(|(i, r)| *i == 0 || r[1..].iter().any(|s| !s.is_empty()));
+    for (mut row, cells) in rows.into_iter().take(n).zip(&right.rows) {
+        let (r, label) = expected.next()?;
+        if r > 0 && (!label[0].chars().any(char::is_alphabetic) || !label.last()?.bytes().any(|b| b.is_ascii_digit())
+            || !cells.iter().all(|s| s.bytes().any(|b| b.is_ascii_digit()) && !s.chars().any(char::is_alphabetic)))
+        {
+            return None;
+        }
+        row.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+        let mut ws = row.into_iter();
+        for (cell, bound) in cells.iter().zip(&mut bounds) {
+            let mut text = cell.as_str();
+            while !text.is_empty() {
+                let w = ws.next()?;
+                let (top, bottom) = bands[r];
+                if w.bbox.y0 < left.ys[r] || w.bbox.y1 > left.ys[r + 1]
+                    || w.bbox.y0.max(top) >= w.bbox.y1.min(bottom)
+                {
+                    return None;
+                }
+                text = text.strip_prefix(&w.text)?.trim_start();
+                bound.0 = bound.0.min(w.bbox.x0);
+                bound.1 = bound.1.max(w.bbox.x1);
+            }
+        }
+        if ws.next().is_some() {
+            return None;
+        }
+        indices.push(r);
+    }
+    let start = bounds[0].0;
+    if start <= left.bbox.x1 || start - left.bbox.x1 > width || bounds.windows(2).any(|w| w[0].1 >= w[1].0)
+        || vs.iter().any(|v| v.at >= left.bbox.x1 && v.at <= start && v.a < left.bbox.y1 && v.b > left.bbox.y0)
+    {
+        return None;
+    }
+    if separate_titles(left.bbox, right.bbox, words, width) {
+        return None;
+    }
+    // Keep rule endpoints that fall in the gutters so row edits can still
+    // identify and move the horizontal rules belonging to these columns.
+    let cols = left.rows[0].len();
+    let mid = if right.bbox.x0 > left.bbox.x1 && right.bbox.x0 <= start { right.bbox.x0 } else { (left.bbox.x1 + start) / 2.0 };
+    left.bbox.x1 = right.bbox.x1.max(bounds.last()?.1);
+    left.xs.truncate(cols);
+    left.xs.extend(x_edges(Rect { x0: mid, ..left.bbox }, &bounds));
+    for (r, cells) in indices.into_iter().zip(&mut right.rows) {
+        left.rows[r].append(cells);
+    }
+    for row in &mut left.rows {
+        row.resize(cols + bounds.len(), String::new());
+    }
+    Some(())
+}
+
 pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], cancel: &CancelToken, scan_ops: &mut usize, keep_empty: bool) -> Result<Vec<Found>> {
     let words = words(tp);
     let mut used = vec![false; words.len()];
@@ -1989,6 +2138,9 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
                 }
             }
         }
+    }
+    if mode == Tables::Auto {
+        join_trailing_columns(&mut out, &words, &vs);
     }
     // Each word a cell holds, by the table whose box holds it: every character in one cell or in
     // the flow, never both (a line across a table's edge gave its words to the cells and stayed a
