@@ -53,6 +53,16 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.1" date="2026-12-27">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.1</url>
+      <description>
+        <ul>
+          <li>Added Format painter, in-place styled text editing, command palette OCR aliases, and a per-page progress bar when saving searchable PDFs.</li>
+          <li>Signed every executable and shell extension DLL packed inside the Windows setup for Smart App Control.</li>
+          <li>Inset the sidebar insert-page button clear of the scrollbar and fixed opaque embedded CID font sampling and open text-box focus.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.0" date="2026-12-26">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.0</url>
       <description>
