@@ -214,10 +214,63 @@ fn fit(s: &App, k: &Kit, tools: &[&'static Command]) -> (bool, usize) {
     (false, n)
 }
 
+/// A row tile's width while customising: its icon square without words, else its labelled button.
+fn edit_tile_w(k: &Kit, id: &str, labels: bool) -> f32 {
+    if !labels {
+        return icon_side(k);
+    }
+    crate::commands::tool(id).map_or_else(|| icon_side(k), |e| button_w(k, label(e), true))
+}
+
+fn edit_row_w(k: &Kit, ids: &[&str], labels: bool) -> f32 {
+    if ids.is_empty() {
+        return 0.0;
+    }
+    ids.iter().map(|id| edit_tile_w(k, id, labels)).sum::<f32>() + (ids.len().saturating_sub(1)) as f32 * ROW_GAP
+}
+
+/// Whether the customised row shows labels now. It follows the toolbar's own fit (so Read and the
+/// row agree) and never lets the row overflow the toolbar's ends.
+fn edit_labels(s: &App, k: &Kit) -> bool {
+    if s.hide_labels {
+        return false;
+    }
+    if s.canvas[0] <= 0.0 {
+        return true;
+    }
+    let tools = items(s);
+    if !fit(s, k, &tools).0 {
+        return false;
+    }
+    let (lead, trail) = ends(s, k, true);
+    let room = s.canvas[0] - lead - trail - 16.0;
+    let ids: Vec<&'static str> = tools.iter().filter_map(|e| e.tool.map(|(id, _)| id)).collect();
+    // Counting an in-flight grid drag up front keeps the row from overflowing `room` or shifting its
+    // center when a wide tool hovers over it.
+    let incoming = s.custom.drag.as_ref().filter(|d| d.started && d.from.is_none()).map(|d| d.id);
+    let row_w = edit_row_w(k, &ids, true);
+    let need = match incoming {
+        Some(id) => {
+            if ids.is_empty() {
+                edit_tile_w(k, id, true)
+            } else {
+                row_w + ROW_GAP + edit_tile_w(k, id, true)
+            }
+        }
+        None => row_w,
+    };
+    // The customiser frame adds 2 pt padding and 1 pt border on each side.
+    need.max(icon_side(k)) + 6.0 <= room
+}
+
 /// Whether the toolbar's buttons show their words now: Reading mode's follows the group's,
 /// in reading mode too (where the group isn't shown), so it keeps its width as it toggles.
 pub fn labels(s: &App, k: &Kit) -> bool {
-    fit(s, k, &items(s)).0
+    if s.custom.open {
+        edit_labels(s, k)
+    } else {
+        fit(s, k, &items(s)).0
+    }
 }
 
 /// What the toolbar's tool runs: the command, but Highlight makes the mark its ▾ picked.
@@ -551,6 +604,8 @@ struct Dragging {
     /// there, and the travel since.
     origin: [f32; 2],
     pointer: [f32; 2],
+    /// Whether the row flows right to left (Rune mirrors absolute placements there).
+    rtl: bool,
     travel: Live<[f32; 2]>,
     started: bool,
     zone: Zone,
@@ -583,13 +638,11 @@ const TILE_GAP: f32 = 4.0;
 
 /// A tool's square in the grid and, by default, in the row being customised.
 const BUTTON: f32 = 28.0;
+/// Gap between tiles in the customised row and the grid's buttons.
+const ROW_GAP: f32 = 2.0;
 
 fn row_button(s: &App) -> f32 {
     if s.large_icons { crate::chrome::TOOLBAR_BTN_LARGE } else { BUTTON }
-}
-
-fn row_step(s: &App) -> f32 {
-    row_button(s) + 2.0
 }
 
 fn row_icon(s: &App) -> f32 {
@@ -641,15 +694,45 @@ fn inside(r: [f32; 4], p: [f32; 2], pad: [f32; 2]) -> bool {
     p[0] >= r[0] - pad[0] && p[0] <= r[0] + r[2] + pad[0] && p[1] >= r[1] - pad[1] && p[1] <= r[1] + r[3] + pad[1]
 }
 
-/// Where the tool would go with the pointer at `p` (window points).
-fn zone(s: &App, d: &Dragging, p: [f32; 2]) -> Zone {
+/// Where the tool would go with the pointer at `p` (window points), using variable-width tiles.
+fn zone(s: &App, d: &Dragging, p: [f32; 2], dx: f32) -> Zone {
     let r = s.custom.row_at;
-    let n = base(s, d).len();
-    let (btn, step) = (row_button(s), row_step(s));
-    let band = [r[0], r[1], (n as f32 * step).max(r[2]), r[3]];
+    let tk = crate::chrome::toolbar_kit(false, s.large_icons);
+    let show_labels = edit_labels(s, tk);
+    let base_ids = base(s, d);
+    let drag_w = edit_tile_w(tk, d.id, show_labels);
+    let base_w = edit_row_w(tk, &base_ids, show_labels);
+    let full_w = if base_ids.is_empty() { drag_w } else { base_w + ROW_GAP + drag_w };
+    let r_center = r[0] + r[2] * 0.5;
+    let band_w = full_w.max(r[2]);
+    let band = [r_center - band_w * 0.5, r[1], band_w, r[3]];
     if inside(band, p, [24.0, 10.0]) {
-        let at = p[0] - r[0];
-        return Zone::Row((0..n).filter(|i| *i as f32 * step + btn / 2.0 < at).count());
+        let mut at_idx = 0;
+        let mut cursor = 0.0;
+        if d.from.is_some() {
+            let row_left = r_center - full_w * 0.5;
+            let center = (d.origin[0] + drag_w * 0.5 + dx) - row_left;
+            let rel_center = if d.rtl { full_w - center } else { center };
+            for id in &base_ids {
+                let w = edit_tile_w(tk, id, show_labels);
+                let mid = cursor + (drag_w + w + ROW_GAP) * 0.5;
+                if mid < rel_center {
+                    at_idx += 1;
+                }
+                cursor += w + ROW_GAP;
+            }
+        } else {
+            let base_left = r_center - base_w * 0.5;
+            let rel_x = if d.rtl { r_center + base_w * 0.5 - p[0] } else { p[0] - base_left };
+            for id in &base_ids {
+                let w = edit_tile_w(tk, id, show_labels);
+                if cursor + w * 0.5 < rel_x {
+                    at_idx += 1;
+                }
+                cursor += w + ROW_GAP;
+            }
+        }
+        return Zone::Row(at_idx);
     }
     // Just off the row it stays the row's (a ghost); past the threshold, over the grid it goes
     // back there, anywhere else to the trash.
@@ -670,24 +753,31 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut Tx, id: &'static str, from: Optio
     match d.phase {
         Phase::Down => {
             let pointer = [elem[0] + d.start_x, elem[1] + d.start_y];
-            s.custom.drag = Some(Dragging { id, from, origin, pointer, travel: Live::new([0.0, 0.0]), started: false, zone: Zone::Ghost });
+            s.custom.drag = Some(Dragging { id, from, origin, pointer, rtl: d.rtl, travel: Live::new([0.0, 0.0]), started: false, zone: Zone::Ghost });
             tx.live_only();
         }
         Phase::Move => {
-            let Some(drag) = &s.custom.drag else { return };
-            if !drag.started && d.dx.hypot(d.dy) < SLOP {
-                tx.live_only();
-                return;
-            }
-            drag.travel.set([d.dx, d.dy]);
-            let p = [drag.pointer[0] + d.dx, drag.pointer[1] + d.dy];
-            let z = zone(s, drag, p);
+            let (was_started, pointer) = {
+                let Some(drag) = &mut s.custom.drag else { return };
+                if !drag.started && d.dx.hypot(d.dy) < SLOP {
+                    tx.live_only();
+                    return;
+                }
+                let was_started = drag.started;
+                drag.started = true;
+                drag.travel.set([d.dx, d.dy]);
+                (was_started, drag.pointer)
+            };
+            let p = [pointer[0] + d.dx, pointer[1] + d.dy];
+            let z = match &s.custom.drag {
+                Some(drag) => zone(s, drag, p, d.dx),
+                None => return,
+            };
             let Some(drag) = &mut s.custom.drag else { return };
-            if drag.started && z == drag.zone {
+            if was_started && z == drag.zone {
                 tx.live_only();
                 return;
             }
-            drag.started = true;
             drag.zone = z;
         }
         Phase::Up => {
@@ -744,6 +834,60 @@ fn icon_of(id: &str) -> &'static Icon {
     crate::commands::tool(id).and_then(|e| e.tool).map_or(&ic::OUTLINE_DOTS, |(_, i)| i)
 }
 
+/// A tile's face while customising: its icon square without words, else its labelled face.
+fn tile_face(k: &Kit, id: &str, labels: bool, side: f32, glyph: f32) -> El {
+    if !labels {
+        return square(k, icon_of(id), side, glyph);
+    }
+    let Some(e) = crate::commands::tool(id) else {
+        return square(k, icon_of(id), side, glyph);
+    };
+    let bm = btn_metrics(k);
+    let radius = if side > BUTTON { 10.0 } else { bm.radius };
+    let w = button_w(k, label(e), true);
+    row()
+        .size(w, side)
+        .px(bm.padding_x)
+        .gap(6.0)
+        .center_y()
+        .radius(radius)
+        .child(rune::icon(icon_of(id), glyph).color(k.c.icon_base))
+        .child(text(label(e)).font(k.ty.ui).color(k.c.text_base).max_lines(1))
+}
+
+/// Places `ids` along the customised row with variable-width tiles, leaving `gap`'s width at index
+/// `g` for a dragged tile. Returns each tile's x, the gap's x, and the row's total width.
+fn edit_layout(k: &Kit, ids: &[&str], labels: bool, gap: Option<(usize, f32)>) -> (Vec<f32>, Option<f32>, f32) {
+    let mut xs = Vec::with_capacity(ids.len());
+    let mut gap_x = None;
+    let mut cursor = 0.0;
+    for (i, id) in ids.iter().copied().enumerate() {
+        if let Some((g, gw)) = gap
+            && g == i
+        {
+            gap_x = Some(cursor);
+            cursor += gw + ROW_GAP;
+        }
+        xs.push(cursor);
+        cursor += edit_tile_w(k, id, labels) + ROW_GAP;
+    }
+    if let Some((g, gw)) = gap
+        && g >= ids.len()
+    {
+        gap_x = Some(cursor);
+        cursor += gw + ROW_GAP;
+    }
+    let total = if cursor > 0.0 { cursor - ROW_GAP } else { 0.0 };
+    (xs, gap_x, total)
+}
+
+/// A tile's x in the full customised row (without a drag gap).
+fn edit_tile_x(s: &App, k: &Kit, index: usize) -> f32 {
+    let ids = list(s);
+    let labels = edit_labels(s, k);
+    ids.iter().take(index).map(|id| edit_tile_w(k, id, labels) + ROW_GAP).sum()
+}
+
 /// The row being customised: every tool at its place, the gap a dragged one would land in (or
 /// its ghost, in its slot), neighbours springing aside as the gap moves. The tool being dragged
 /// keeps its element (it holds the pointer) as the ghost, or unseen; only its square takes a new
@@ -759,24 +903,30 @@ fn edit_row(s: &App, k: &Kit) -> El {
         (Zone::Ghost, Some(i)) => Some(i),
         _ => None,
     });
-    let (btn, step, glyph) = (row_button(s), row_step(s), row_icon(s));
-    let radius = if s.large_icons { 10.0 } else { k.radius.md };
-    // Each tool's x, a tool's room left at the gap.
-    let x = |i: usize| (i + gap.is_some_and(|g| g <= i) as usize) as f32 * step;
-    let end = (ids.len() + gap.is_some() as usize) as f32 * step;
+    let show_labels = edit_labels(s, k);
+    let gap_spec = gap.zip(drag).map(|(g, d)| (g, edit_tile_w(k, d.id, show_labels)));
+    let (xs, gap_x, end) = edit_layout(k, &ids, show_labels, gap_spec);
+    let (btn, glyph) = (row_button(s), row_icon(s));
+    let radius = if s.large_icons { 10.0 } else if show_labels { btn_metrics(k).radius } else { k.radius.md };
     let mut tiles = el().key("tools-buttons").size(end.max(btn), btn).animated_changes().on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
         s.custom.row_at = r;
         tx.live_only();
     });
     let tile = |id: &'static str, key: String, at: f32, from: usize, square_key: &'static str, shown: f32| {
-        let mut sq = square(k, icon_of(id), btn, glyph).key(square_key);
+        let tile_w = edit_tile_w(k, id, show_labels);
+        let mut sq = tile_face(k, id, show_labels, btn, glyph).key(square_key);
         if square_key == "square" {
             sq = sq.matched(format!("tool-{id}"));
         }
         // Its focus ring inside it: the row clips to the tools' height.
-        let t = el().key(key).focusable(true).focus_ring(2.0, -2.0, k.c.border_focus).focus_ring_radius(radius).absolute(at, 0.0).size(btn, btn).opacity(shown).cursor(rune::Cursor::Grab).child(sq).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            // Where it was when pressed: its place in the row as it was then.
-            let at = [s.custom.row_at[0] + from as f32 * row_step(s), s.custom.row_at[1]];
+        let t = el().key(key).focusable(true).focus_ring(2.0, -2.0, k.c.border_focus).focus_ring_radius(radius).absolute(at, 0.0).size(tile_w, btn).opacity(shown).cursor(rune::Cursor::Grab).child(sq).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+            // Where it was when pressed: its place in the row as it was then. Rune mirrors
+            // absolute placements in a right-to-left row, so convert to window points.
+            let tk = crate::chrome::toolbar_kit(false, s.large_icons);
+            let labels = edit_labels(s, tk);
+            let x = edit_tile_x(s, tk, from);
+            let x = if d.rtl { s.custom.row_at[2] - x - edit_tile_w(tk, id, labels) } else { x };
+            let at = [s.custom.row_at[0] + x, s.custom.row_at[1]];
             on_drag(s, d, tx, id, Some(from), at, at)
         });
         t.role("button").label(crate::commands::tool(id).map_or_else(|| id.to_string(), |e| e.name()))
@@ -788,13 +938,13 @@ fn edit_row(s: &App, k: &Kit) -> El {
             Some(f) if i >= f => i + 1,
             _ => i,
         };
-        tiles = tiles.child(tile(id, format!("tile-{id}"), x(i), full, "square", 1.0));
+        tiles = tiles.child(tile(id, format!("tile-{id}"), xs[i], full, "square", 1.0));
     }
     if let Some(d) = drag
         && let Some(f) = d.from
     {
         let ghost = d.zone == Zone::Ghost;
-        let at = gap.map_or(0.0, |g| g as f32 * step);
+        let at = gap_x.unwrap_or(0.0);
         tiles = tiles.child(tile(d.id, format!("tile-{}", d.id), at, f, "ghost", if ghost { 0.3 } else { 0.0 }));
     }
     tiles
@@ -853,6 +1003,7 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
                 save(s, ids);
             })
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+                let x = if d.rtl { s.custom.tiles_at[2] - x - TILE_W } else { x };
                 let tile = [s.custom.tiles_at[0] + x, s.custom.tiles_at[1] + y];
                 on_drag(s, d, tx, id, None, tile, [tile[0] + (TILE_W - BUTTON) / 2.0, tile[1] + 6.0])
             })
@@ -917,18 +1068,586 @@ fn drag_el(s: &App, k: &Kit) -> Option<El> {
     let d = s.custom.drag.as_ref().filter(|d| d.started)?;
     let c = &k.c;
     let trash = d.zone == Zone::Trash;
-    let (side, glyph) = if d.from.is_some() { (row_button(s), row_icon(s)) } else { (BUTTON, 16.0) };
-    let radius = if side > BUTTON { 10.0 } else { k.radius.md };
-    let sq = if trash {
-        el().size(side, side).radius(radius).center().fill(c.danger.bg).border(1.0, c.danger.border).child(rune::icon(&ic::TRASH, glyph).color(c.danger.fg))
+    let tk = crate::chrome::toolbar_kit(k.dark, s.large_icons);
+    let e = if d.from.is_some() {
+        let (side, glyph) = (row_button(s), row_icon(s));
+        let show_labels = edit_labels(s, tk);
+        let tile_w = edit_tile_w(tk, d.id, show_labels);
+        if trash {
+            let radius = if side > BUTTON { 10.0 } else { k.radius.md };
+            // Keep the trash icon under the pointer within the wide labelled button's extent.
+            let x = d.origin[0] + (d.pointer[0] - d.origin[0] - side * 0.5).clamp(0.0, (tile_w - side).max(0.0));
+            el().size(side, side).radius(radius).center().fill(c.danger.bg).border(1.0, c.danger.border).child(rune::icon(&ic::TRASH, glyph).color(c.danger.fg)).absolute(x, d.origin[1])
+        } else {
+            tile_face(tk, d.id, show_labels, side, glyph).fill(c.bg_base).border(1.0, c.border_base).absolute(d.origin[0], d.origin[1])
+        }
     } else {
-        square(k, icon_of(d.id), side, glyph).fill(c.bg_base).border(1.0, c.border_base)
+        square(k, icon_of(d.id), BUTTON, 16.0).fill(c.bg_base).border(1.0, c.border_base).absolute(d.origin[0], d.origin[1])
     };
     // Its flight id: the row's tile where it lands (or goes back), else the grid's.
     let id = match (d.zone, d.from) {
         (Zone::Row(_), _) | (Zone::Ghost, Some(_)) => format!("tool-{}", d.id),
         _ => format!("tool-{}-grid", d.id),
     };
-    let e = sq.key("tool-drag").absolute(d.origin[0], d.origin[1]).live_offset(&d.travel).matched(id).cursor(rune::Cursor::Grabbing);
+    // `d.origin` is in physical window points; `kit-root` is RTL in RTL locales, so keep the overlay placement unmirrored while its inner tile face still mirrors.
+    let e = e.unmirrored().key("tool-drag").live_offset(&d.travel).matched(id).cursor(rune::Cursor::Grabbing);
     Some(k.elevate(e, &k.elevation.floating))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn three_page_pdf() -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push_obj(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        push_obj(b"2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >> endobj\n");
+        push_obj(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >> endobj\n");
+        push_obj(b"4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >> endobj\n");
+        push_obj(b"5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >> endobj\n");
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        pdf
+    }
+
+    fn test_app(canvas: [f32; 2], pages: usize, zoom: f32) -> App {
+        let doc = reader_core::Document::from_bytes(three_page_pdf(), None).expect("open pdf");
+        let mut app = crate::app::init();
+        app.viewport = [canvas[0], canvas[1] - 200.0];
+        app.canvas = canvas;
+        app.scale = 1.0;
+        app.sidebar = false;
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("test.pdf"));
+        tab.doc = Some(doc);
+        let sizes = std::sync::Arc::new(vec![reader_core::Size::new(600.0, 800.0); pages]);
+        tab.view.layout = crate::layout::Layout::new(sizes, zoom, app.viewport, app.scale);
+        tab.view.placed = true;
+        tab.view.viewport = app.viewport;
+        tab.view.vis = crate::tiles::vis_key(&tab.view, app.viewport, app.scale);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn toolbar_view(s: &App, cx: &mut rune::Cx<App>) -> El {
+        toolbar_base(s, cx, false)
+    }
+
+    fn toolbar_view_rtl(s: &App, cx: &mut rune::Cx<App>) -> El {
+        toolbar_base(s, cx, true)
+    }
+
+    fn toolbar_base(s: &App, cx: &mut rune::Cx<App>, rtl: bool) -> El {
+        let k = crate::chrome::kit(false);
+        let mut layer = Vec::new();
+        crate::tools::layers(s, k, &mut layer);
+        let under = match s.own_menu.as_ref().map(|o| o.at.clone()) {
+            Some(crate::own_menu::At::Under(key)) => cx.window_layout_with(key.as_str(), |r| r),
+            _ => None,
+        };
+        crate::own_menu::layer(s, k, under, Some(s.canvas[0]), &mut layer);
+        let body = col().w_full().grow(1.0).min_h(0.0).children(grid_el(s, k));
+        let base = col()
+            .w_full()
+            .h_full()
+            .child(crate::chrome::toolbar(s, k).w(s.canvas[0]))
+            .child(body);
+        let root = rune_kit::root(base, layer);
+        if rtl { root.dir(rune::Direction::Rtl) } else { root }
+    }
+
+    fn visible_texts_in(rt: &rune::Runtime<App>, key: &str) -> Vec<String> {
+        let Some((area, _)) = rt.presented(key) else { return Vec::new() };
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.opacity > 0.01 && e.text.is_some())
+            .filter_map(|e| {
+                let r = e.rect;
+                let (cx, cy) = (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+                let inside = cx >= area[0] - 0.5 && cx <= area[0] + area[2] + 0.5 && cy >= area[1] - 0.5 && cy <= area[1] + area[3] + 0.5;
+                inside.then_some(e.text.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    const SEVEN: [&str; 7] = ["Highlight", "Note", "Draw", "Edit", "Add text", "Sign", "Stamp"];
+
+    fn rect(rt: &rune::Runtime<App>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("missing element {key}")).0
+    }
+
+    fn settle(rt: &mut rune::Runtime<App>) {
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        // Let geometry springs land so presented rects reflect the settled customiser.
+        rt.frame(0.35);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn click_at(rt: &mut rune::Runtime<App>, x: f32, y: f32) {
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn click_key(rt: &mut rune::Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing element {key}"));
+        click_at(rt, x, y);
+    }
+
+    fn assert_more_fits(rt: &rune::Runtime<App>, ctx: &str) {
+        let more = rect(rt, "more");
+        let w = rt.state.canvas[0];
+        assert!(more[0] >= -0.5 && more[0] + more[2] <= w + 0.5, "{ctx}: more overflows the toolbar ({more:?}, canvas {w})");
+        let group = rect(rt, "tool-group");
+        assert!(group[0] >= -0.5 && group[0] + group[2] <= w + 0.5, "{ctx}: tool group overflows the toolbar ({group:?}, canvas {w})");
+    }
+
+    fn assert_no_overlap(mut rects: Vec<[f32; 4]>, ctx: &str) {
+        rects.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap());
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0][0] + pair[0][2] <= pair[1][0] + 0.5,
+                "{ctx}: tiles overlap: {:?} and {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    fn assert_custom_labels(rt: &rune::Runtime<App>, expected: &[&str], ctx: &str) {
+        let texts = visible_texts_in(rt, "tool-group");
+        assert_eq!(texts, expected, "{ctx}: customised row labels");
+        let read = rect(rt, "reading-toggle");
+        assert!(read[2] > 29.0, "{ctx}: Read should show its words ({read:?})");
+        assert_eq!(visible_texts_in(rt, "reading-toggle"), vec!["Read"], "{ctx}: Read label text");
+        let ids = list(&rt.state);
+        let mut rects = Vec::new();
+        for (id, _) in ids.iter().zip(expected) {
+            let r = rect(rt, &format!("tile-{id}"));
+            assert!(r[2] > 28.0, "{ctx}: labelled tile {id} should be wider than 28 pt ({r:?})");
+            rects.push(r);
+        }
+        assert_no_overlap(rects, ctx);
+        assert_more_fits(rt, ctx);
+    }
+
+    fn assert_custom_icon_only(rt: &rune::Runtime<App>, ctx: &str) {
+        assert!(visible_texts_in(rt, "tool-group").is_empty(), "{ctx}: customised row should have no visible labels");
+        let read = rect(rt, "reading-toggle");
+        assert!(read[2] <= 29.0, "{ctx}: Read should be icon-only ({read:?})");
+        assert!(visible_texts_in(rt, "reading-toggle").is_empty(), "{ctx}: Read should have no visible label");
+        for id in list(&rt.state) {
+            let r = rect(rt, &format!("tile-{id}"));
+            assert!(
+                (r[2] - 28.0).abs() <= 0.5 && (r[3] - 28.0).abs() <= 0.5,
+                "{ctx}: icon-only tile {id} should be a 28x28 square ({r:?})"
+            );
+        }
+        assert_more_fits(rt, ctx);
+    }
+
+    fn normal_tool_rect(rt: &rune::Runtime<App>, id: &str) -> [f32; 4] {
+        let wrap = format!("tool-wrap-{id}");
+        if rt.presented(&wrap).is_some() { rect(rt, &wrap) } else { rect(rt, &format!("tool-{id}")) }
+    }
+
+    fn assert_normal_labels(rt: &rune::Runtime<App>, expected: &[&str], ctx: &str) {
+        assert_eq!(visible_texts_in(rt, "tool-group"), expected, "{ctx}: normal toolbar labels");
+        let read = rect(rt, "reading-toggle");
+        assert!(read[2] > 29.0, "{ctx}: Read should show its words ({read:?})");
+        assert_eq!(visible_texts_in(rt, "reading-toggle"), vec!["Read"], "{ctx}: Read label text");
+        let ids = list(&rt.state);
+        let mut rects = Vec::new();
+        for id in &ids {
+            let r = normal_tool_rect(rt, id);
+            assert!(r[2] > 28.0, "{ctx}: tool {id} should show its label ({r:?})");
+            rects.push(r);
+        }
+        assert_no_overlap(rects, ctx);
+        assert_more_fits(rt, ctx);
+    }
+
+    fn assert_normal_icon_only(rt: &rune::Runtime<App>, ctx: &str) {
+        assert!(visible_texts_in(rt, "tool-group").is_empty(), "{ctx}: normal toolbar should have no visible labels");
+        let read = rect(rt, "reading-toggle");
+        assert!(read[2] <= 29.0, "{ctx}: Read should be icon-only ({read:?})");
+        assert!(visible_texts_in(rt, "reading-toggle").is_empty(), "{ctx}: Read should have no visible label");
+        for id in list(&rt.state) {
+            let r = rect(rt, &format!("tool-{id}"));
+            assert!(r[2] <= 29.0, "{ctx}: tool {id} should be an icon-only button ({r:?})");
+        }
+        assert_more_fits(rt, ctx);
+    }
+
+    fn drag_from_to(rt: &mut rune::Runtime<App>, start: [f32; 2], end: [f32; 2], steps: usize, during: impl FnOnce(&rune::Runtime<App>)) {
+        rt.pointer_move(start[0], start[1]);
+        rt.pointer_down(start[0], start[1]);
+        rt.frame(1.0 / 60.0);
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            rt.pointer_move(start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.frame(1.0 / 60.0);
+        during(rt);
+        rt.pointer_up(end[0], end[1]);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn edge_toward(rect: [f32; 4], toward_x: f32) -> [f32; 2] {
+        let x = if toward_x > rect[0] + rect[2] * 0.5 { rect[0] + rect[2] - 3.0 } else { rect[0] + 3.0 };
+        [x, rect[1] + rect[3] * 0.5]
+    }
+
+    fn toolbar_empty_point(rt: &rune::Runtime<App>) -> [f32; 2] {
+        let row = rect(rt, "toolbar-row");
+        let group = rect(rt, "tool-group");
+        let left_end = rect(rt, "reading-toggle");
+        let right_start = rect(rt, "page-layout");
+        let left_gap = group[0] - (left_end[0] + left_end[2]);
+        let right_gap = right_start[0] - (group[0] + group[2]);
+        let y = row[1] + row[3] * 0.5;
+        if left_gap >= right_gap {
+            assert!(left_gap > 8.0, "no empty toolbar space left of the group: {left_gap}");
+            [(left_end[0] + left_end[2] + group[0]) * 0.5, y]
+        } else {
+            assert!(right_gap > 8.0, "no empty toolbar space right of the group: {right_gap}");
+            [(group[0] + group[2] + right_start[0]) * 0.5, y]
+        }
+    }
+
+    fn open_context(rt: &mut rune::Runtime<App>) {
+        let p = toolbar_empty_point(rt);
+        rt.pointer_move(p[0], p[1]);
+        rt.secondary_down(p[0], p[1]);
+        rt.secondary_up(p[0], p[1]);
+        settle(rt);
+        assert_eq!(
+            rt.state.own_menu.as_ref().expect("toolbar context menu").item_ids(),
+            ["customize", "labels", "large-icons"],
+            "right-click on empty toolbar space should open the toolbar context menu"
+        );
+    }
+
+    /// #926: customising the toolbar with Show tool labels checked must show each tool's words
+    /// live, agree with Read, fit the toolbar, and restore them when toggled from the sheet or
+    /// the context menu.
+    #[test]
+    fn customizer_shows_and_toggles_tool_labels_live() {
+        crate::config::with_test("", || {
+            let mut rt = rune::Runtime::new(test_app([1446.0, 910.0], 869, 1.48), toolbar_view, (1462.0, 910.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert!(!rt.state.hide_labels);
+            rt.update(|s, _| customize(s));
+            settle(&mut rt);
+            assert!(rt.state.custom.open);
+
+            // Default 7 tools with Show tool labels checked: every word shows, wider than 28 pt,
+            // non-overlapping, and more stays inside the toolbar.
+            assert_custom_labels(&rt, &SEVEN, "1462x910 labels on");
+
+            // Toggle labels off from the sheet: both Read and the group drop their words at once.
+            click_key(&mut rt, "tools-labels");
+            assert!(rt.state.hide_labels);
+            assert_eq!(crate::config::switch("toolbar.labels"), Some(false));
+            assert_custom_icon_only(&rt, "1462x910 labels off");
+            assert_eq!(list(&rt.state), DEFAULT, "toggling labels must not change the tools");
+
+            // Toggle them back on: both restore immediately and the setting clears.
+            click_key(&mut rt, "tools-labels");
+            assert!(!rt.state.hide_labels);
+            assert_eq!(crate::config::switch("toolbar.labels"), None);
+            assert_custom_labels(&rt, &SEVEN, "1462x910 labels on again");
+
+            // Large icons with labels on: 44 pt tall tiles keep their words and fit.
+            click_key(&mut rt, "tools-large-icons");
+            assert!(rt.state.large_icons);
+            assert_eq!(crate::config::switch("toolbar.large-icons"), Some(true));
+            assert_custom_labels(&rt, &SEVEN, "large icons labels on");
+            for id in list(&rt.state) {
+                let r = rect(&rt, &format!("tile-{id}"));
+                assert!(
+                    (r[3] - crate::chrome::TOOLBAR_BTN_LARGE).abs() <= 0.5,
+                    "large labelled tile {id} should be 44 pt tall ({r:?})"
+                );
+            }
+            click_key(&mut rt, "tools-large-icons");
+            assert!(!rt.state.large_icons);
+            assert_eq!(crate::config::switch("toolbar.large-icons"), None);
+            assert_custom_labels(&rt, &SEVEN, "1462x910 labels on after large off");
+
+            // Narrow 1012 pt window (1280 with a 260 pt sidebar): 7 tools drop their words, Read
+            // agrees, and more does not overflow. With 2 tools left, labels come back immediately.
+            let mut narrow = rune::Runtime::new(test_app([1012.0, 800.0], 869, 1.48), toolbar_view, (1012.0, 800.0), rune::Env::new(false, 1.0));
+            narrow.frame(0.0);
+            narrow.update(|s, _| customize(s));
+            settle(&mut narrow);
+            assert!(narrow.state.custom.open);
+            assert_custom_icon_only(&narrow, "1012x800 seven tools");
+            narrow.update(|s, _| s.tool_ids = Some(vec!["highlight".into(), "note".into()]));
+            settle(&mut narrow);
+            assert_eq!(visible_texts_in(&narrow, "tool-group"), ["Highlight", "Note"]);
+            assert_custom_labels(&narrow, &["Highlight", "Note"], "1012x800 two tools");
+
+            // Close Customize toolbar and toggle Show tool labels from the right-click menu:
+            // the normal toolbar (group and Read together) follows each toggle.
+            click_key(&mut narrow, "tools-done");
+            assert!(!narrow.state.custom.open);
+            assert_normal_labels(&narrow, &["Highlight", "Note"], "normal toolbar labels on");
+            open_context(&mut narrow);
+            click_key(&mut narrow, "own-menu-labels");
+            assert!(narrow.state.hide_labels);
+            assert_eq!(crate::config::switch("toolbar.labels"), Some(false));
+            assert_normal_icon_only(&narrow, "normal toolbar labels off");
+            open_context(&mut narrow);
+            click_key(&mut narrow, "own-menu-labels");
+            assert!(!narrow.state.hide_labels);
+            assert_eq!(crate::config::switch("toolbar.labels"), None);
+            assert_normal_labels(&narrow, &["Highlight", "Note"], "normal toolbar labels back on");
+        });
+    }
+
+    /// Drag-reorders, grid inserts, trash and grid removals all hit-test variable-width tiles in
+    /// LTR, icon-only, large labelled and RTL presentations, with the drag overlay mounted.
+    #[test]
+    fn customizer_drag_reorder_add_and_remove_with_labels_and_rtl() {
+        crate::config::with_test("", || {
+            let mut rt = rune::Runtime::new(test_app([1446.0, 910.0], 3, 1.0), toolbar_view, (1462.0, 910.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.update(|s, _| customize(s));
+            settle(&mut rt);
+
+            // Labels on, default icons, LTR: grab Highlight near its right edge and drag it past
+            // Note; the wide labelled overlay must follow and the order must swap exactly.
+            let h = rect(&rt, "tile-highlight");
+            let n = rect(&rt, "tile-note");
+            let start = edge_toward(h, n[0] + n[2] * 0.5);
+            let end = [n[0] + n[2] * 0.5, n[1] + n[3] * 0.5];
+            drag_from_to(&mut rt, start, end, 10, |rt| {
+                let overlay = rect(rt, "tool-drag");
+                assert!(overlay[2] > 28.0, "labelled drag overlay should be wide ({overlay:?})");
+                assert!(visible_texts_in(rt, "tool-drag").iter().any(|t| t == "Highlight"), "labelled drag overlay should show its label");
+                assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(1));
+            });
+            assert_eq!(list(&rt.state), ["note", "highlight", "draw", "edit-text", "text-box", "sign", "stamps"]);
+
+            // Drag a tool from the grid into the middle of the labelled row.
+            let grid_tile = rect(&rt, "grid-underline");
+            let draw = rect(&rt, "tile-draw");
+            drag_from_to(
+                &mut rt,
+                [grid_tile[0] + grid_tile[2] * 0.5, grid_tile[1] + grid_tile[3] * 0.5],
+                [draw[0] + draw[2] * 0.5, draw[1] + draw[3] * 0.5],
+                12,
+                |rt| {
+                    assert!(rt.presented("tool-drag").is_some(), "grid drag overlay should mount");
+                    assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(2));
+                },
+            );
+            assert_eq!(list(&rt.state), ["note", "highlight", "underline", "draw", "edit-text", "text-box", "sign", "stamps"]);
+
+            // Drag a labelled tool out past THRESHOLD (not over the grid) to Trash: the overlay
+            // shows and turns into the trash while staying under the pointer, and release removes it.
+            let u = rect(&rt, "tile-underline");
+            let start = [u[0] + u[2] - 3.0, u[1] + u[3] * 0.5];
+            let end = [start[0], u[1] - 60.0];
+            drag_from_to(&mut rt, start, end, 10, |rt| {
+                assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Trash);
+                let overlay = rect(rt, "tool-drag");
+                assert!(overlay[2] <= 28.5 && overlay[3] <= 28.5, "trash overlay should be a 28 pt square ({overlay:?})");
+                assert!(start[0] >= overlay[0] - 0.5 && start[0] <= overlay[0] + overlay[2] + 0.5, "trash overlay should stay under the pointer ({overlay:?}, pointer {})", start[0]);
+                assert!(overlay[0] >= u[0] - 0.5 && overlay[0] + overlay[2] <= u[0] + u[2] + 0.5, "trash overlay should stay within the wide tile ({overlay:?}, tile {u:?})");
+            });
+            assert_eq!(list(&rt.state), ["note", "highlight", "draw", "edit-text", "text-box", "sign", "stamps"]);
+
+            // Drag a labelled tool down into the grid to remove it.
+            let s = rect(&rt, "tile-sign");
+            let grid = rect(&rt, "tools-grid");
+            drag_from_to(
+                &mut rt,
+                [s[0] + s[2] * 0.5, s[1] + s[3] * 0.5],
+                [grid[0] + grid[2] * 0.5, grid[1] + grid[3] * 0.5],
+                12,
+                |rt| {
+                    assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Grid);
+                    assert!(rt.presented("tool-drag").is_some(), "grid removal overlay should mount");
+                },
+            );
+            assert_eq!(list(&rt.state), ["note", "highlight", "draw", "edit-text", "text-box", "stamps"]);
+
+            // Labels off (icon-only): the same reorder, grid insert and trash removal hit-test
+            // exactly on 28 pt squares.
+            click_key(&mut rt, "tools-labels");
+            assert!(rt.state.hide_labels);
+            assert_eq!(crate::config::switch("toolbar.labels"), Some(false));
+            assert_custom_icon_only(&rt, "icon-only customiser");
+
+            let first = rect(&rt, "tile-note");
+            let second = rect(&rt, "tile-highlight");
+            drag_from_to(
+                &mut rt,
+                [first[0] + first[2] * 0.5, first[1] + first[3] * 0.5],
+                [second[0] + second[2] * 0.5, second[1] + second[3] * 0.5],
+                10,
+                |rt| {
+                    let overlay = rect(rt, "tool-drag");
+                    assert!(overlay[2] <= 28.5 && overlay[3] <= 28.5, "icon-only overlay should be 28 pt ({overlay:?})");
+                    assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(1));
+                },
+            );
+            assert_eq!(list(&rt.state), ["highlight", "note", "draw", "edit-text", "text-box", "stamps"]);
+
+            let grid_tile = rect(&rt, "grid-underline");
+            let draw = rect(&rt, "tile-draw");
+            drag_from_to(
+                &mut rt,
+                [grid_tile[0] + grid_tile[2] * 0.5, grid_tile[1] + grid_tile[3] * 0.5],
+                [draw[0] + draw[2] * 0.5, draw[1] + draw[3] * 0.5],
+                12,
+                |rt| assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(2)),
+            );
+            assert_eq!(list(&rt.state), ["highlight", "note", "underline", "draw", "edit-text", "text-box", "stamps"]);
+
+            let u = rect(&rt, "tile-underline");
+            let start = [u[0] + u[2] * 0.5, u[1] + u[3] * 0.5];
+            drag_from_to(&mut rt, start, [start[0], u[1] - 60.0], 10, |rt| {
+                assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Trash);
+                assert!(rt.presented("tool-drag").is_some(), "icon-only trash overlay should mount");
+            });
+            assert_eq!(list(&rt.state), ["highlight", "note", "draw", "edit-text", "text-box", "stamps"]);
+
+            // Large icons with labels on: variable-width 44 pt tall tiles reorder cleanly too.
+            click_key(&mut rt, "tools-labels");
+            click_key(&mut rt, "tools-large-icons");
+            assert!(!rt.state.hide_labels && rt.state.large_icons);
+            assert_custom_labels(&rt, &["Highlight", "Note", "Draw", "Edit", "Add text", "Stamp"], "large labelled customiser before drag");
+            let h = rect(&rt, "tile-highlight");
+            let n = rect(&rt, "tile-note");
+            assert!((h[3] - crate::chrome::TOOLBAR_BTN_LARGE).abs() <= 0.5, "large tile height {h:?}");
+            let start = edge_toward(h, n[0] + n[2] * 0.5);
+            let end = [n[0] + n[2] * 0.5, n[1] + n[3] * 0.5];
+            drag_from_to(&mut rt, start, end, 12, |rt| {
+                let overlay = rect(rt, "tool-drag");
+                assert!(overlay[2] > 28.0 && (overlay[3] - crate::chrome::TOOLBAR_BTN_LARGE).abs() <= 0.5, "large labelled overlay {overlay:?}");
+                assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(1));
+            });
+            assert_eq!(list(&rt.state), ["note", "highlight", "draw", "edit-text", "text-box", "stamps"]);
+            click_key(&mut rt, "tools-large-icons");
+            assert!(!rt.state.large_icons);
+
+            // Right-to-left: all labels show without overlap, more stays inside, and dragging
+            // Highlight past Note (leftward, the row's reading direction) reorders cleanly.
+            crate::config::with_test("", || {
+                let mut rtl = rune::Runtime::new(test_app([1446.0, 910.0], 3, 1.0), toolbar_view_rtl, (1462.0, 910.0), rune::Env::new(false, 1.0));
+                rtl.frame(0.0);
+                rtl.update(|s, _| customize(s));
+                settle(&mut rtl);
+                assert!(!rtl.state.large_icons && !rtl.state.hide_labels);
+                assert_custom_labels(&rtl, &SEVEN, "RTL labelled customiser");
+                let h = rect(&rtl, "tile-highlight");
+                let n = rect(&rtl, "tile-note");
+                assert!(h[0] > n[0], "RTL should place Highlight on the right of Note ({h:?}, {n:?})");
+                let start = edge_toward(h, n[0] + n[2] * 0.5);
+                let end = [n[0] + n[2] * 0.5, n[1] + n[3] * 0.5];
+                drag_from_to(&mut rtl, start, end, 12, |rt| {
+                    let overlay = rect(rt, "tool-drag");
+                    assert!(overlay[2] > 28.0, "RTL labelled drag overlay should be wide ({overlay:?})");
+                    assert!(visible_texts_in(rt, "tool-drag").iter().any(|t| t == "Highlight"), "RTL drag overlay should show its label");
+                    assert!(
+                        (overlay[0] - (h[0] + (end[0] - start[0]))).abs() <= 1.0,
+                        "RTL drag overlay should track the dragged tile, not be mirrored ({overlay:?}, tile {h:?}, expected x {})",
+                        h[0] + (end[0] - start[0])
+                    );
+                    assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(1));
+                });
+                assert_eq!(list(&rtl.state), ["note", "highlight", "draw", "edit-text", "text-box", "sign", "stamps"]);
+
+                // RTL grid-to-row insertion: the overlay tracks the dragged grid tile's square and
+                // the tool lands at the hovered row index.
+                let grid_tile = rect(&rtl, "grid-underline");
+                let draw = rect(&rtl, "tile-draw");
+                let grid_start = [grid_tile[0] + grid_tile[2] * 0.5, grid_tile[1] + grid_tile[3] * 0.5];
+                let grid_end = [draw[0] + draw[2] * 0.5, draw[1] + draw[3] * 0.5];
+                drag_from_to(&mut rtl, grid_start, grid_end, 12, |rt| {
+                    let overlay = rect(rt, "tool-drag");
+                    let expected = grid_tile[0] + (TILE_W - BUTTON) / 2.0 + (grid_end[0] - grid_start[0]);
+                    assert!(
+                        (overlay[0] - expected).abs() <= 1.0,
+                        "RTL grid drag overlay should track the grid tile's square ({overlay:?}, expected x {expected})"
+                    );
+                    assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(2));
+                });
+                assert_eq!(list(&rtl.state), ["note", "highlight", "underline", "draw", "edit-text", "text-box", "sign", "stamps"]);
+
+                // RTL trash removal: the trash overlay stays within the wide tile's physical
+                // extent under the pointer and release removes the tool.
+                let sign = rect(&rtl, "tile-sign");
+                let start = [sign[0] + sign[2] - 3.0, sign[1] + sign[3] * 0.5];
+                let end = [start[0], sign[1] - 60.0];
+                drag_from_to(&mut rtl, start, end, 10, |rt| {
+                    assert_eq!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Trash);
+                    let overlay = rect(rt, "tool-drag");
+                    assert!(overlay[2] <= 28.5 && overlay[3] <= 28.5, "RTL trash overlay should be 28 pt ({overlay:?})");
+                    assert!(start[0] >= overlay[0] - 0.5 && start[0] <= overlay[0] + overlay[2] + 0.5, "RTL trash overlay should stay under the pointer ({overlay:?}, pointer {})", start[0]);
+                    assert!(overlay[0] >= sign[0] - 0.5 && overlay[0] + overlay[2] <= sign[0] + sign[2] + 0.5, "RTL trash overlay should stay within the wide tile ({overlay:?}, tile {sign:?})");
+                });
+                assert_eq!(list(&rtl.state), ["note", "highlight", "underline", "draw", "edit-text", "text-box", "stamps"]);
+            });
+        });
+    }
+
+    /// At 1180 pt (canvas 1164) the 7 default tools fit labelled in the customised row; hovering a
+    /// wide grid tool over it must not overflow more or clip Read, and dropping must stay clean.
+    #[test]
+    fn customizer_wide_grid_drag_keeps_row_from_overflowing() {
+        crate::config::with_test("", || {
+            let mut rt = rune::Runtime::new(test_app([1164.0, 800.0], 3, 1.0), toolbar_view, (1180.0, 800.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            rt.update(|s, _| customize(s));
+            settle(&mut rt);
+            assert!(!rt.state.hide_labels);
+            assert_custom_labels(&rt, &SEVEN, "1180 pt labelled customiser");
+
+            let grid_tile = rect(&rt, "grid-check-accessibility");
+            let draw = rect(&rt, "tile-draw");
+            let start = [grid_tile[0] + grid_tile[2] * 0.5, grid_tile[1] + grid_tile[3] * 0.5];
+            let end = [draw[0] + draw[2] * 0.5, draw[1] + draw[3] * 0.5];
+            drag_from_to(&mut rt, start, end, 12, |rt| {
+                assert!(matches!(rt.state.custom.drag.as_ref().unwrap().zone, Zone::Row(_)), "wide grid tool should hover over the row");
+                assert_more_fits(rt, "wide grid drag");
+                let read = rect(rt, "reading-toggle");
+                let group = rect(rt, "tool-group");
+                assert!(read[0] >= 0.0, "wide grid drag: Read clipped at the window edge ({read:?})");
+                assert!(read[0] + read[2] <= group[0], "wide grid drag: Read clipped by the group ({read:?}, group {group:?})");
+            });
+            let ids = list(&rt.state);
+            assert!(ids.contains(&"check-accessibility"), "wide grid drag should insert the tool ({ids:?})");
+            assert_more_fits(&rt, "wide grid drag after drop");
+            let read = rect(&rt, "reading-toggle");
+            let group = rect(&rt, "tool-group");
+            assert!(read[0] >= 0.0, "wide grid drop: Read clipped at the window edge ({read:?})");
+            assert!(read[0] + read[2] <= group[0], "wide grid drop: Read clipped by the group ({read:?}, group {group:?})");
+            let mut rects = Vec::new();
+            for id in &ids {
+                let r = rect(&rt, &format!("tile-{id}"));
+                assert!(r[0] >= -0.5 && r[0] + r[2] <= rt.state.canvas[0] + 0.5, "wide grid drop: tile {id} overflows the toolbar ({r:?})");
+                rects.push(r);
+            }
+            assert_no_overlap(rects, "wide grid drop");
+        });
+    }
 }
