@@ -561,6 +561,24 @@ fn two_rule_pdf(first_rule: f32, last: (f32, &str, &str)) -> Vec<u8> {
     page_pdf(&c)
 }
 
+#[cfg(feature = "docx")]
+#[test]
+fn docx_respects_table_mode() {
+    let doc = Document::from_bytes(two_rule_pdf(667.0, (612.0, "Total", "48.95")), None).unwrap();
+    let cancel = CancelToken::new();
+    for (tables, rows) in [(Tables::Auto, 5), (Tables::Stream, 5), (Tables::Lattice, 2), (Tables::None, 0)] {
+        let opts = Options { format: Format::Docx, tables, ..Default::default() };
+        let mut bytes = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut bytes).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let xml = std::io::read_to_string(zip.by_name("word/document.xml").unwrap()).unwrap();
+        assert_eq!(xml.matches("</w:tr>").count(), rows, "{tables:?}");
+        assert_eq!(xml.matches("</w:tbl>").count(), report.tables.len(), "{tables:?}");
+        assert_eq!(report.tables.len(), usize::from(rows > 0), "{tables:?}");
+        assert!(xml.contains("Total") && xml.contains("48.95"), "{tables:?} lost the last row");
+    }
+}
+
 #[test]
 fn internal_rules_keep_the_outer_rows() {
     let (doc, path) = open_temp("internal-rules", &two_rule_pdf(667.0, (612.0, "Dividend yield", "0.50%")));

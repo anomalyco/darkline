@@ -119,16 +119,29 @@ fn tables_keep_every_cell_once_in_reading_order() {
 
 #[test]
 fn json_export_respects_table_mode() {
+    use serde_json::{Value, json};
+
     let d = tmp("json-table-mode");
     let mut c = String::new();
     for (y, item, count) in [(700, "Item", "Count"), (678, "Apples", "3"), (656, "Pears", "5")] {
         c.push_str(&format!("BT /F1 10 Tf 72 {y} Td ({item}) Tj 150 0 Td ({count}) Tj ET\n"));
     }
     let f = one_page(&d, &c);
-    for (mode, expected) in [("stream", true), ("none", false), ("lattice", false)] {
+    for (mode, expected) in [("auto", true), ("stream", true), ("none", false), ("lattice", false)] {
         let flow = json(&["export", "--to", "json", "--tables", mode, s(&f)]);
-        let blocks = flow["blocks"].as_array().unwrap();
-        assert_eq!(blocks.iter().any(|b| b["kind"] == "table"), expected, "{mode}: {flow}");
+        let to = d.join(format!("{mode}.json"));
+        let args = json!({"file": f, "op": "convert", "format": "json", "tables": mode, "to": to});
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "export", "arguments": args}});
+        let out = run_stdin(&["mcp", "--root", s(&d)], format!("{call}\n").as_bytes());
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let mcp: Value = serde_json::from_slice(&std::fs::read(to).unwrap()).unwrap();
+        for (source, result) in [("CLI", flow), ("MCP", mcp)] {
+            let blocks = result["blocks"].as_array().unwrap();
+            assert_eq!(blocks.iter().any(|b| b["kind"] == "table"), expected, "{source} {mode}: {result}");
+            assert!(result["blocks"].to_string().contains("Pears"), "{source} {mode}: {result}");
+        }
     }
 }
 
