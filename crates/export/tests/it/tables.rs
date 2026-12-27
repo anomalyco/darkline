@@ -183,6 +183,70 @@ fn grouped_borderless_table_keeps_header_groups_and_all_rows() {
 }
 
 #[test]
+fn short_currency_amounts_stay_in_their_columns() {
+    // Close signs already form good cells. Wider gaps need repair, including
+    // when a later row also has short amounts aligned on the same right edge.
+    for (offset, short_row) in [(15.0, None), (29.0, Some(2)), (29.0, Some(4))] {
+        let mut c = String::new();
+        for (i, y) in [720.0, 705.0, 690.0, 675.0, 660.0].into_iter().enumerate() {
+            text_at_size(&mut c, 10.0, 65.0, y, "Item");
+            for k in 0..4 {
+                let x = 220.0 + 48.0 * k as f32;
+                if i == 0 {
+                    text_at_size(&mut c, 10.0, x + 27.8 - offset, y, "$");
+                }
+                if i == 0 || short_row == Some(i) {
+                    text_at_size(&mut c, 10.0, x + 27.8, y, &(i + k + 1).to_string());
+                } else {
+                    text_at_size(&mut c, 10.0, x, y, &format!("{i}{k}0000"));
+                }
+            }
+        }
+        let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert!(md.contains("| Item | $ 1 | $ 2 | $ 3 | $ 4 |"), "{md}");
+        if let Some(i) = short_row {
+            assert!(md.contains(&format!("| Item | {} | {} | {} | {} |", i + 1, i + 2, i + 3, i + 4)), "{md}");
+        }
+    }
+}
+
+#[test]
+fn detached_currency_and_nested_groups_keep_their_rows() {
+    let mut c = String::new();
+    for (i, name) in ["First item", "Second item", "Third item", "Fourth item", "Last item"].iter().enumerate() {
+        let y = [740.0, 725.0, 710.0, 665.0, 650.0][i];
+        text_at(&mut c, if i < 3 { 60.0 } else { 72.0 }, y, name);
+        for k in 0..5 {
+            let x = 240.0 + 69.0 * k as f32;
+            if i == 0 {
+                text_at(&mut c, x - 20.0, y, "$");
+            }
+            text_at(&mut c, x, y, &format!("{}0,{}00", i + 1, k));
+        }
+    }
+    text_at(&mut c, 42.0, 695.0, "Group:");
+    text_at(&mut c, 48.0, 680.0, "Subgroup:");
+    let markdown = |content: &str| {
+        let doc = Document::from_bytes(page_pdf(content), None).unwrap();
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    };
+    let md = markdown(&c);
+    assert!(md.contains("| First item | $ 10,000 | $ 10,100 | $ 10,200 | $ 10,300 | $ 10,400 |"), "{md}");
+    assert!(md.contains("| Group: |  |  |  |  |  |\n| Subgroup: |  |  |  |  |  |\n| Fourth item | 40,000 |"), "{md}");
+    assert!(md.contains("| Last item | 50,000 | 50,100 | 50,200 | 50,300 | 50,400 |"), "{md}");
+
+    // A full-width divider below the labels starts a separate block.
+    c += "40 676 m 560 676 l S\n";
+    let divided = markdown(&c);
+    assert!(!divided.contains("| Subgroup: |"), "{divided}");
+}
+
+#[test]
 fn prose_between_borderless_tables_does_not_merge_them() {
     let mut c = String::new();
     // First table (4 rows, 3 columns at x=40, 240, 430).
@@ -894,4 +958,201 @@ fn page_tables_reports_lattice_and_stream_grid_geometry() {
         }
     }
     let _ = std::fs::remove_file(&path);
+}
+
+
+#[test]
+fn narrow_right_edge_aligned_columns_do_not_collapse() {
+    // A repaired row with short amounts and a right-aligned row whose second
+    // column starts close to the first must not align the second column into
+    // the first column's anchor.
+    // Row 0: detached signs, short amounts right-aligned at x=180 and x=218.46.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 740.0, "Item");
+    text_at_size(&mut c, 10.0, 155.44, 740.0, "$");
+    text_at_size(&mut c, 10.0, 174.44, 740.0, "1");
+    text_at_size(&mut c, 10.0, 193.9, 740.0, "$");
+    text_at_size(&mut c, 10.0, 212.9, 740.0, "2");
+    text_at_size(&mut c, 10.0, 40.0, 725.0, "Alpha");
+    text_at_size(&mut c, 10.0, 174.44, 725.0, "3");
+    text_at_size(&mut c, 10.0, 212.9, 725.0, "4");
+    text_at_size(&mut c, 10.0, 40.0, 710.0, "Wide");
+    text_at_size(&mut c, 10.0, 174.44, 710.0, "5");
+    text_at_size(&mut c, 10.0, 193.44, 710.0, "1,000");
+
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("| Item | $ 1 | $ 2 |"), "{md}");
+    assert!(md.contains("| Alpha | 3 | 4 |"), "{md}");
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "expected one table: {geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 4, "three columns expected: {:?}", geoms[0].xs);
+}
+
+#[test]
+fn repaired_single_digit_currency_rows_keep_groups_and_stop_at_rules() {
+    let markdown = |content: &str| {
+        let doc = Document::from_bytes(page_pdf(content), None).unwrap();
+        let mut buf = Vec::new();
+        let report = export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        (report.tables.len(), String::from_utf8(buf).unwrap())
+    };
+
+    // A repaired single-digit row is numeric enough for the nested subgroup
+    // alignment check above it.
+    let mut c = String::new();
+    for (y, label, a, b) in [
+        (740.0, "First item", "1", "2"),
+        (725.0, "Second item", "3", "4"),
+        (710.0, "Third item", "5", "6"),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_at_size(&mut c, 10.0, 247.8, y, a);
+        text_at_size(&mut c, 10.0, 295.8, y, b);
+    }
+    text_at_size(&mut c, 10.0, 22.0, 695.0, "Group:");
+    text_at_size(&mut c, 10.0, 28.0, 680.0, "Subgroup:");
+    text_at_size(&mut c, 10.0, 52.0, 665.0, "Fourth item");
+    text_at_size(&mut c, 10.0, 218.8, 665.0, "$");
+    text_at_size(&mut c, 10.0, 247.8, 665.0, "1");
+    text_at_size(&mut c, 10.0, 266.8, 665.0, "$");
+    text_at_size(&mut c, 10.0, 295.8, 665.0, "2");
+    for (y, label, a, b) in [(650.0, "Fifth item", "3", "4"), (635.0, "Sixth item", "5", "6")] {
+        text_at_size(&mut c, 10.0, 52.0, y, label);
+        text_at_size(&mut c, 10.0, 247.8, y, a);
+        text_at_size(&mut c, 10.0, 295.8, y, b);
+    }
+    let (tables, md) = markdown(&c);
+    assert_eq!(tables, 1, "{md}");
+    assert!(md.contains("| Group: |  |  |"), "{md}");
+    assert!(md.contains("| Subgroup: |  |  |"), "{md}");
+    assert!(md.contains("| Fourth item | $ 1 | $ 2 |"), "{md}");
+
+    // A repaired single-digit first row is a data row, not a header underlined
+    // by the horizontal rule below it.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 740.0, "Item");
+    text_at_size(&mut c, 10.0, 218.8, 740.0, "$");
+    text_at_size(&mut c, 10.0, 247.8, 740.0, "1");
+    text_at_size(&mut c, 10.0, 266.8, 740.0, "$");
+    text_at_size(&mut c, 10.0, 295.8, 740.0, "2");
+    text_at_size(&mut c, 10.0, 40.0, 722.0, "Alpha");
+    text_at_size(&mut c, 10.0, 247.8, 722.0, "3");
+    text_at_size(&mut c, 10.0, 295.8, 722.0, "4");
+    text_at_size(&mut c, 10.0, 40.0, 704.0, "Beta");
+    text_at_size(&mut c, 10.0, 247.8, 704.0, "5");
+    text_at_size(&mut c, 10.0, 295.8, 704.0, "6");
+    c += "30 736 m 340 736 l S\n";
+    let (tables, md) = markdown(&c);
+    assert_eq!(tables, 0, "repaired row crossed the rule as a header:\n{md}");
+    assert!(!md.contains("| Item | $ 1 | $ 2 |"), "{md}");
+}
+
+#[test]
+fn wrapped_line_at_split_leading_start_is_not_a_nested_group() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 740.0, "Item");
+    text_at_size(&mut c, 10.0, 240.0, 740.0, "100");
+    text_at_size(&mut c, 10.0, 340.0, 740.0, "200");
+    // Split leading sub-cell creates a start at x=59.
+    text_at_size(&mut c, 10.0, 40.0, 725.0, "1");
+    text_at_size(&mut c, 10.0, 59.0, 725.0, "2");
+    text_at_size(&mut c, 10.0, 240.0, 725.0, "100");
+    text_at_size(&mut c, 10.0, 40.0, 710.0, "Item");
+    text_at_size(&mut c, 10.0, 240.0, 710.0, "100");
+    text_at_size(&mut c, 10.0, 340.0, 710.0, "200");
+    text_at_size(&mut c, 10.0, 22.0, 695.0, "Group");
+    text_at_size(&mut c, 10.0, 59.0, 680.0, "Detail");
+    text_at_size(&mut c, 10.0, 59.0, 665.0, "3");
+    text_at_size(&mut c, 10.0, 240.0, 665.0, "100");
+    text_at_size(&mut c, 10.0, 340.0, 665.0, "200");
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Vec<Vec<String>>> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one table: {tables:?}");
+    assert_eq!(tables[0].len(), 3, "group swallowed the wrapped line: {tables:?}");
+    assert!(tables[0].iter().all(|r| !r.iter().any(|c| c.contains("Group") || c.contains("Detail"))), "{tables:?}");
+}
+
+#[test]
+fn repaired_table_before_rule_keeps_following_aligned_table() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 748.0, "Item");
+    text_at_size(&mut c, 10.0, 165.44, 748.0, "$");
+    text_at_size(&mut c, 10.0, 194.44, 748.0, "1");
+    text_at_size(&mut c, 10.0, 265.44, 748.0, "$");
+    text_at_size(&mut c, 10.0, 294.44, 748.0, "2");
+    for (y, label, a, b) in [
+        (733.0, "Alpha", "10,000", "20,000"),
+        (718.0, "Beta", "30,000", "40,000"),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_at_size(&mut c, 10.0, 169.42, y, a);
+        text_at_size(&mut c, 10.0, 269.42, y, b);
+    }
+    c += "30 700 m 340 700 l S\n";
+    for (y, label, a, b) in [
+        (675.0, "Gamma", "10,000", "20,000"),
+        (645.0, "Delta", "30,000", "40,000"),
+        (615.0, "Epsilon", "50,000", "60,000"),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_at_size(&mut c, 10.0, 169.42, y, a);
+        text_at_size(&mut c, 10.0, 269.42, y, b);
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 2, "second aligned table dropped:\n{md}");
+    assert!(md.contains("| Item | $ 1 | $ 2 |"), "{md}");
+    assert!(md.contains("| Gamma | 10,000 | 20,000 |"), "{md}");
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 2, "{geoms:?}");
+}
+
+#[test]
+fn page_tables_cuts_left_of_detached_currency_signs() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 65.0, 740.0, "Item");
+    text_at_size(&mut c, 10.0, 218.8, 740.0, "$");
+    text_at_size(&mut c, 10.0, 247.8, 740.0, "1");
+    text_at_size(&mut c, 10.0, 266.8, 740.0, "$");
+    text_at_size(&mut c, 10.0, 295.8, 740.0, "2");
+    for (y, label, a, b) in [
+        (725.0, "Alpha", "3", "4"),
+        (710.0, "Beta", "5", "6"),
+    ] {
+        text_at_size(&mut c, 10.0, 65.0, y, label);
+        text_at_size(&mut c, 10.0, 247.8, y, a);
+        text_at_size(&mut c, 10.0, 295.8, y, b);
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.contains("| Item | $ 1 | $ 2 |"), "{md}");
+    assert!(md.contains("| Alpha | 3 | 4 |"), "{md}");
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    let xs = &geoms[0].xs;
+    assert_eq!(xs.len(), 4, "three columns expected: {xs:?}");
+    for (sign_x, col) in [(218.8_f64, 1), (266.8_f64, 2)] {
+        assert!(xs[col] <= sign_x + 0.5, "sign at {sign_x} left of column {col}: {xs:?}");
+        assert!(sign_x + 5.0 <= xs[col + 1] + 0.5, "sign at {sign_x} crosses column {col}: {xs:?}");
+    }
 }
