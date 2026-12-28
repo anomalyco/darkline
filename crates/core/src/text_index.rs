@@ -411,20 +411,12 @@ impl TextIndex {
                                 // Publish `hit` before `searched` (Release/Acquire) so a concurrent
                                 // narrowing search never observes `searched && !hit` for a matching page.
                                 set(&memo.hit, p as usize);
-                                let hits = if want_hits {
-                                    let tp = match tp {
-                                        Some(tp) => tp,
-                                        None => match doc.text_page_transient(p as usize) {
-                                            Ok(tp) => tp,
-                                            Err(e) if e.kind == crate::error::ErrorKind::Cancelled => return,
-                                            Err(e) => {
-                                                failure.lock().unwrap().get_or_insert(e);
-                                                stop.store(true, Ordering::Relaxed);
-                                                return;
-                                            }
-                                        },
-                                    };
-                                    Some(tp.hits_for(&m))
+                                // Hits are resolved from the extraction that just searched the
+                                // page. An already-indexed page has no extraction here: the
+                                // delivery thread resolves its hits lazily, only for the pages
+                                // whose hits are delivered (not past `max_matches`).
+                                let hits = if want_hits && !m.is_empty() {
+                                    tp.map(|tp| tp.hits_for(&m))
                                 } else {
                                     None
                                 };
@@ -462,16 +454,34 @@ impl TextIndex {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 while let Some(out) = pending.remove(&want) {
-                    for (p, count, mut m, hits) in out {
+                    for (p, count, mut m, mut hits) in out {
                         if req.max_matches != usize::MAX {
                             let room = req.max_matches.saturating_sub(delivered.load(Ordering::Relaxed));
                             m.truncate(room);
+                            if let Some(h) = hits.as_mut() {
+                                h.truncate(room);
+                            }
                         }
                         delivered.fetch_add(m.len(), Ordering::Relaxed);
                         progress.hits += count;
                         progress.pages_with_hits += 1;
                         let keep = if let Some(on_hit) = on_hit.as_mut() {
-                            on_hit(p as usize, hits.unwrap_or_default())
+                            let found = match hits {
+                                Some(h) => h,
+                                None if m.is_empty() => Vec::new(),
+                                None => match doc.text_page_transient(p as usize) {
+                                    Ok(tp) => tp.hits_for(&m),
+                                    Err(e) if e.kind == crate::error::ErrorKind::Cancelled => {
+                                        cancelled = true;
+                                        break 'recv;
+                                    }
+                                    Err(e) => {
+                                        failure.lock().unwrap().get_or_insert(e);
+                                        break 'recv;
+                                    }
+                                },
+                            };
+                            on_hit(p as usize, found)
                         } else if let Some(on) = on.as_mut() {
                             on(FindEvent::Page(PageMatches { page: p as usize, count, matches: m }))
                         } else {

@@ -95,6 +95,38 @@ fn text_formats_and_search() {
     assert!(o.status.success());
 }
 
+#[test]
+fn search_one_shot_honors_max_hits_and_context_and_huge_context() {
+    let d = tmp("search-limits");
+    let f = fixture(&d);
+    let f = s(&f);
+    // Three "page t" hits across the fixture's three pages; stop after two.
+    let hits = json(&["search", f, "page t", "--max-hits", "2", "--context", "2"]);
+    assert_eq!(hits["hit_count"], 2);
+    assert_eq!(hits["hits"][0]["page"], 1);
+    assert_eq!(hits["hits"][0]["text"], "page t");
+    assert_eq!(hits["hits"][0]["before"], "o ");
+    assert_eq!(hits["hits"][0]["after"], "wo");
+    assert_eq!(hits["hits"][1]["page"], 2);
+    assert_eq!(hits["hits"][1]["text"], "Page t");
+    assert_eq!(hits["hits"][1]["before"], "");
+    assert_eq!(hits["hits"][1]["after"], "wo");
+
+    // --max-hits 1 keeps only the first page's first hit.
+    let single = json(&["search", f, "page t", "--max-hits", "1"]);
+    assert_eq!(single["hit_count"], 1);
+    assert_eq!(single["hits"][0]["page"], 1);
+
+    // A context larger than the page end clamps at the page's end without overflowing.
+    let big = usize::MAX.to_string();
+    let huge = json(&["search", f, "page t", "--context", big.as_str(), "--max-hits", "1"]);
+    assert_eq!(huge["hit_count"], 1);
+    assert_eq!(huge["hits"][0]["page"], 1);
+    assert_eq!(huge["hits"][0]["text"], "page t");
+    assert_eq!(huge["hits"][0]["before"], "Hello World Second line 123-45-6789 here Go to ");
+    assert_eq!(huge["hits"][0]["after"], "wo");
+}
+
 /// A case-sensitive query with a capital finds nothing on a page without one (it found every
 /// lower-case match there: the case check read only the page's capitals).
 #[test]

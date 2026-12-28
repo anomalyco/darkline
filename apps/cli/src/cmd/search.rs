@@ -124,37 +124,54 @@ pub fn run(a: &SearchArgs, g: &Global) -> Result<(), Fail> {
             .map(|h| {
                 let (start, end) = (h.start, h.end);
                 let before = tp.text_range(start.saturating_sub(a.context)..start);
-                let after = tp.text_range(end..(end + a.context).min(tp.chars.len()));
+                let after = tp.text_range(end..end.saturating_add(a.context).min(tp.chars.len()));
                 Hit { page: page + 1, text: flat(tp.text_range(start..end)), before: flat(before), after: flat(after), rects: h.rects.iter().map(rect).collect() }
             })
             .collect()
     };
     let mut hits = if !crate::input::cached() {
         // A one-shot search extracts each page once: no index to keep and no second pass for
-        // the hit pages.
+        // the hit pages. Release a long scan's freed page buffers back to the system as it goes.
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let cap = if a.max_hits > 0 { a.max_hits } else { usize::MAX };
-        let (mut hits, mut collected, mut failed) = (Vec::new(), 0usize, None);
+        let threads = if g.threads > 0 { g.threads } else { std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).min(16) };
+        let delivered = AtomicUsize::new(0);
+        let (mut hits, mut collected, mut scanned, mut failed) = (Vec::new(), 0usize, 0usize, None);
         par_stream(
             &pages,
-            g.threads,
+            threads,
             |&p| -> Result<Vec<Hit>, Fail> {
-                let tp = doc.text_page(p)?;
-                Ok(hits_for(p, &tp, tp.find_query(&query)))
-            },
-            |_, r| match r {
-                Ok(page_hits) => {
-                    for h in page_hits.into_iter().take(cap.saturating_sub(collected)) {
-                        collected += 1;
-                        hits.push(h);
-                    }
-                    collected < cap
+                let remaining = cap.saturating_sub(delivered.load(Ordering::Relaxed));
+                if remaining == 0 {
+                    return Ok(Vec::new());
                 }
-                Err(e) => {
-                    failed = Some(e);
-                    false
+                let (tp, found) = doc.search_page_transient(p, &query, remaining)?;
+                Ok(hits_for(p, &tp, found))
+            },
+            |_, r| {
+                scanned += 1;
+                if scanned.is_multiple_of(256) {
+                    doc.release_memory();
+                }
+                match r {
+                    Ok(page_hits) => {
+                        for h in page_hits.into_iter().take(cap.saturating_sub(collected)) {
+                            collected += 1;
+                            hits.push(h);
+                        }
+                        delivered.store(collected, Ordering::Relaxed);
+                        collected < cap
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        false
+                    }
                 }
             },
         );
+        if scanned >= 256 && !scanned.is_multiple_of(256) {
+            doc.release_memory();
+        }
         if let Some(e) = failed {
             return Err(e);
         }

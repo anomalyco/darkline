@@ -15,7 +15,7 @@ use vello_common::geometry::RectU16;
 use vello_common::strip_generator::{StripGenerator, StripStorage};
 use vello_common::util::strip_bbox;
 use vello_cpu::peniko::{Fill, ImageQuality, ImageSampler};
-use vello_cpu::{Image, ImageSource, Pixmap, PixmapMut, RasterizerSettings, RenderSettings, TargetInit};
+use vello_cpu::{Image, ImageSource, Pixmap, RasterizerSettings, RenderSettings, TargetInit};
 
 type Color = [u8; 4];
 
@@ -82,7 +82,9 @@ impl Renderer<'_> {
     /// Whether a delegated draw composites normally over the batch's existing pixels,
     /// so it can render straight into them (`run_in_batch_direct`) instead of over a
     /// copy of the whole target. Non-normal blends and soft masks need the copy as
-    /// their backdrop; everything else does not.
+    /// their backdrop; `Normal` stays `Normal` under every theme (including `Night`),
+    /// and a knockout shape (`shape != 0`) is drawn inside a layer on the outer
+    /// context, so none of those may be direct.
     pub(super) fn can_delegate_direct(&self, blend_mode: BlendMode, masked: bool) -> bool {
         blend_mode == BlendMode::Normal && !masked && self.shape == 0
     }
@@ -140,9 +142,11 @@ impl Renderer<'_> {
     /// `run_in_batch` for an operation made only of normal-blend, unmasked draws. It
     /// renders straight over the batch's existing pixels with `SrcOver` instead of
     /// copying the whole target into the context as a backdrop and rasterising it
-    /// again: that cost two full-page passes per delegated image or glyph run (a
-    /// 3456x4176 map at 32 delegations: 32 copies of 57 MB and 517k page faults).
+    /// again: that cost two full-page passes per delegated image or glyph run.
     /// `SrcOver` unpacks only the tiles the operation touches and keeps the rest.
+    /// Replayed `Clip::Path` layers are backdrop-seeded (`PushBackdropBuf`): with no
+    /// non-default blend reaching the root, `root_is_blend_target` stays false, so
+    /// they copy exactly the pixels `SrcOver` just unpacked as their backdrop.
     pub(super) fn run_in_batch_direct(&self, draw: impl FnOnce(&mut Renderer<'_>)) {
         let Some(batch_cell) = &self.batch else { return };
         let mut batch = batch_cell.borrow_mut();
@@ -176,13 +180,11 @@ impl Renderer<'_> {
             }
         }
         ctx.flush();
-        if let Some(target) = PixmapMut::new(w, h, batch.pixels.data_as_u8_slice_mut()) {
-            ctx.render_with(
-                target,
-                &mut vello_cpu::Resources::default(),
-                RasterizerSettings { target_init: TargetInit::SrcOver, ..Default::default() },
-            );
-        }
+        ctx.render_with(
+            &mut batch.pixels,
+            &mut vello_cpu::Resources::default(),
+            RasterizerSettings { target_init: TargetInit::SrcOver, ..Default::default() },
+        );
         batch.pixels.set_may_have_transparency(false);
         guard.account((u64::from(w) * u64::from(h)) / 256, 0);
     }

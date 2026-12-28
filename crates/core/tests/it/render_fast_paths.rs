@@ -311,3 +311,111 @@ fn lazy_system_font_lookup_is_consistent_before_and_after_full_init() {
     assert_eq!(before, after);
     assert_eq!(before[4], None);
 }
+
+fn batch_direct_pdf(batched: bool) -> Vec<u8> {
+    // Nine distinct nested clip paths push the sequential pass past its mask depth, so it
+    // declines and the page stays on the batched path. When `batched` is true the stream is
+    // padded past the 8 MB threshold (as a comment) so `Batch::for_page` activates and the
+    // delegated draws run through `run_in_batch_direct`. When `batched` is false the stream
+    // is identical without the padding comment, so the page renders on the standard command
+    // path (no batch, no `run_in_batch_direct`).
+    let mut content = String::new();
+    for i in 0..9 {
+        let x = i as f64 * 0.25;
+        content.push_str(&format!(
+            "q {x:.2} {x:.2} m {:.2} {:.2} l {:.2} {:.2} l h W n ",
+            102.0 - x,
+            x + 1.0,
+            x + 2.0,
+            66.0 - x
+        ));
+    }
+    for _ in 0..9 {
+        content.push_str("Q ");
+    }
+    // Opaque rect fills are consumed by Batch itself and establish non-paper batch pixels.
+    content.push_str("0.2 0.6 0.2 rg 5 5 40 35 re f 0.8 0.2 0.1 rg 60 10 33 40 re f ");
+    // Each clipped draw opens and closes its own clip so the unbatched command-path reference
+    // matches per-delegation clip replay (both run_in_batch and run_in_batch_direct replay the
+    // clip stack around each delegated draw individually).
+    content.push_str("q 3 10 m 98 8 l 40 62 l h W n /Pattern cs /P1 scn 0 0 103 67 re f Q ");
+    content.push_str("q 3 10 m 98 8 l 40 62 l h W n 0.9 0 0.9 RG 3 w 8 18 m 50 40 l 90 20 l S Q ");
+    content.push_str("q 3 10 m 98 8 l 40 62 l h W n /G50 gs 0.1 0.9 0.8 rg 15 12 60 30 re f Q ");
+    content.push_str("q /G50 gs 0 0.8 0.1 rg 70 56 m 100 58 l 100 64 l 70 64 l h f Q ");
+    content.push_str("q /G50 gs 0 0 0.9 RG 2.5 w 10 3 m 35 3 l S Q ");
+    if batched {
+        content.push_str(&format!("\n%{}", "x".repeat(8_000_000)));
+    }
+    let objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 103 67] /Resources << /Pattern << /P1 7 0 R >> /ExtGState << /G50 8 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream_obj("", content.as_bytes()),
+        b"<< /FunctionType 2 /Domain [0 1] /C0 [0.1 0.2 0.8] /C1 [0.9 0.8 0.1] /N 1 >>".to_vec(),
+        b"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 103 0] /Function 5 0 R /Extend [true true] >>".to_vec(),
+        b"<< /Type /Pattern /PatternType 2 /Shading 6 0 R >>".to_vec(),
+        b"<< /Type /ExtGState /ca 0.5 /CA 0.5 >>".to_vec(),
+    ];
+    build_pdf(&objs)
+}
+
+#[test]
+fn batched_direct_delegation_matches_backdrop_render() {
+    // The 103x67 page has a >8 MB content stream, so `Batch::for_page` keeps the page's
+    // pixels under `PageTheme::Original`; the nine initial clip pushes make the sequential
+    // pass decline, leaving the batched path. The pattern gradient (non-solid paint),
+    // clipped stroke (shaped clip), and /ca /CA 0.5 fill and stroke are all delegated out
+    // of the batch, hitting `run_in_batch_direct`. The unpadded reference renders the exact
+    // same operations without a batch (and `PageTheme::Night` stays on the command path,
+    // verifying theme parity).
+    let direct_doc = Document::from_bytes(batch_direct_pdf(true), None).unwrap();
+    let reference_doc = Document::from_bytes(batch_direct_pdf(false), None).unwrap();
+    for theme in [PageTheme::Original, PageTheme::Night] {
+        let mut req = RenderRequest::page_f64(0, 1.0);
+        req.theme = theme;
+        let direct = direct_doc.render(&req, &CancelToken::new()).unwrap();
+        let reference = reference_doc.render(&req, &CancelToken::new()).unwrap();
+        assert_eq!((direct.width, direct.height), (103, 67), "theme {theme:?}");
+        let diffs: Vec<_> = direct
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.data.as_chunks::<4>().0.iter())
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, (a, b))| (i % 103, i / 103, *a, *b))
+            .collect();
+        assert!(diffs.is_empty(), "direct delegation differs for {theme:?} at {} px: {:?}", diffs.len(), &diffs[..diffs.len().min(10)]);
+        let width = direct.width as usize;
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * width + x) * 4;
+            [direct.data[i], direct.data[i + 1], direct.data[i + 2], direct.data[i + 3]]
+        };
+        // Outside the diagonal clip and the alpha shapes, the pixel is the untouched paper.
+        assert_eq!(px(100, 61), theme.paper(), "outside clip changed for {theme:?}");
+        // Inside the clip the delegated gradient changed the pixel from the paper.
+        let inside = px(55, 41);
+        assert_ne!(inside, theme.paper(), "clipped gradient did not paint for {theme:?}");
+        // The half-alpha fill and stroke changed their pixels from the paper.
+        assert_ne!(px(95, 6), theme.paper(), "alpha fill did not paint for {theme:?}");
+        assert_ne!(px(20, 63), theme.paper(), "alpha stroke did not paint for {theme:?}");
+        let distinct = direct.data.as_chunks::<4>().0.iter().copied().collect::<std::collections::HashSet<_>>().len();
+        assert!(distinct > 32, "theme {theme:?}: only {distinct} colors, expected gradient/AA/alpha variation");
+        if theme == PageTheme::Original {
+            assert_ne!(inside, [0, 0, 0, 255], "clipped gradient is black");
+            // The clipped translucent stroke is blue over white, and the translucent fill is green.
+            let blue = px(20, 63);
+            assert!(blue[2] > blue[0] + 50, "alpha stroke not translucent blue: {blue:?}");
+            let green = px(95, 6);
+            assert!(green[1] > green[0] && green[1] > green[2], "alpha fill not translucent green: {green:?}");
+            let stroke_present = (10..55).any(|y| {
+                (10..95).any(|x| {
+                    let p = px(x, y);
+                    p[0] > 180 && p[2] > 180 && p[1] < 80
+                })
+            });
+            assert!(stroke_present, "clipped magenta stroke is missing");
+        }
+    }
+}
