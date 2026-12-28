@@ -135,6 +135,67 @@ fn render_formats() {
 }
 
 #[test]
+fn render_sheet_streaming_and_limits() {
+    let d = tmp("render-sheet");
+    let f = fixture(&d);
+    let f = s(&f);
+    let decode = |p: &Path| -> (u32, u32, Vec<u8>) {
+        let bytes = std::fs::read(p).unwrap();
+        let dec = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = dec.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        buf.truncate(info.buffer_size());
+        (info.width, info.height, buf)
+    };
+    let cases: Vec<(Vec<&str>, usize)> = vec![
+        (vec!["-p", "1", "--columns", "3", "--thumbnail", "48"], 1),
+        (vec!["--columns", "2", "--thumbnail", "48"], 3),
+        (vec!["--columns", "1", "--thumbnail", "48"], 3),
+        (vec!["--columns", "3", "--thumbnail", "48"], 3),
+    ];
+    for (ci, (args, pages)) in cases.into_iter().enumerate() {
+        let mut decoded = Vec::new();
+        for threads in ["1", "4"] {
+            let path = d.join(format!("stream-{ci}-t{threads}.png"));
+            let mut cmd = vec!["render", f, "--sheet", s(&path), "--threads", threads];
+            cmd.extend(args.iter().copied());
+            let rep = json(&cmd);
+            assert_eq!(rep["sheet"]["tiles"].as_array().unwrap().len(), pages, "{args:?}");
+            let (w, h, rgba) = decode(&path);
+            assert_eq!(u64::from(w), rep["sheet"]["width"].as_u64().unwrap(), "{args:?}");
+            assert_eq!(u64::from(h), rep["sheet"]["height"].as_u64().unwrap(), "{args:?}");
+            decoded.push((w, h, rgba));
+        }
+        assert_eq!(decoded[0], decoded[1], "{args:?} differs between --threads 1 and 4");
+    }
+    let bad_cases: Vec<(&str, Vec<&str>)> = vec![
+        ("too-large-u32", vec!["--thumbnail", "4294967295", "--columns", "4"]),
+        ("too-large-i32", vec!["--thumbnail", "2147483647", "--columns", "2"]),
+        ("too-many-columns", vec!["--thumbnail", "1000000000", "--columns", "3"]),
+        ("huge-buffer", vec!["-p", "1", "--thumbnail", "1000000000", "--columns", "1"]),
+        ("zero-thumbnail", vec!["--thumbnail", "0"]),
+    ];
+    for (name, extra) in bad_cases {
+        let sheet = d.join(format!("bad-{name}.png"));
+        let mut cmd = vec!["render", f, "--sheet", s(&sheet), "--json"];
+        cmd.extend(extra);
+        let o = run(&cmd);
+        assert_eq!(o.status.code(), Some(2), "{name}: {}", String::from_utf8_lossy(&o.stderr));
+        let err: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+        assert_eq!(err["error"]["code"], "invalid_argument", "{name}");
+        assert!(!sheet.exists(), "{name} wrote the sheet");
+    }
+    for entry in std::fs::read_dir(&d).unwrap() {
+        let name = entry.unwrap().file_name();
+        let name = name.to_string_lossy();
+        assert!(!name.contains(".tmp"), "leftover temporary file {name}");
+    }
+}
+
+#[test]
 fn security_and_metadata() {
     let d = tmp("sec");
     let f = fixture(&d);

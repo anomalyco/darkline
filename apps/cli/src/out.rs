@@ -289,6 +289,11 @@ pub use reader_ops::par_map;
 
 /// Run `f` over `items` on `threads` workers and hand each result to `sink` in input order as
 /// soon as it and everything before it are done (streaming output for long runs).
+///
+/// The sliding window is `(n * 4).max(16)` where `n` is the active worker count, so it stays
+/// bounded in `O(threads)` while absorbing uneven item times. Because `want` advances before
+/// `sink` runs, workers stay pipelined while `sink` runs, so up to `window` items may be in
+/// flight or buffered plus 1 currently in `sink` (`window + 1` total).
 pub fn par_stream<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync, mut sink: impl FnMut(usize, R) -> bool) {
     let n = if threads == 0 { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) } else { threads };
     let n = n.min(items.len()).max(1);
@@ -300,39 +305,103 @@ pub fn par_stream<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) 
         }
         return;
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, R)>();
+    struct State<R> {
+        next: usize,
+        want: usize,
+        stop: bool,
+        pending: std::collections::BTreeMap<usize, R>,
+        waiting_workers: usize,
+        consumer_waiting: bool,
+    }
+    struct Stop<'a, R> {
+        state: &'a std::sync::Mutex<State<R>>,
+        ready: &'a std::sync::Condvar,
+        space: &'a std::sync::Condvar,
+        always: bool,
+    }
+    impl<R> Drop for Stop<'_, R> {
+        fn drop(&mut self) {
+            if self.always || std::thread::panicking() {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.stop = true;
+                self.ready.notify_all();
+                self.space.notify_all();
+            }
+        }
+    }
+    let state = std::sync::Mutex::new(State::<R> {
+        next: 0,
+        want: 0,
+        stop: false,
+        pending: std::collections::BTreeMap::new(),
+        waiting_workers: 0,
+        consumer_waiting: false,
+    });
+    let ready = std::sync::Condvar::new();
+    let space = std::sync::Condvar::new();
+    let window = n.saturating_mul(4).max(16);
     std::thread::scope(|s| {
+        // Bound before spawning so if `s.spawn` panics mid-loop, already-spawned workers wake and
+        // exit instead of blocking forever on a full window when the scope joins them.
+        let _stop = Stop { state: &state, ready: &ready, space: &space, always: true };
         for _ in 0..n {
-            let tx = tx.clone();
-            let (next, stop, f) = (&next, &stop, &f);
+            let (state, ready, space, f) = (&state, &ready, &space, &f);
             s.spawn(move || {
+                let _stop = Stop { state, ready, space, always: false };
                 loop {
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
+                    let i = {
+                        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if st.stop || st.next >= items.len() {
+                                return;
+                            }
+                            if st.next < st.want.saturating_add(window) {
+                                let i = st.next;
+                                st.next += 1;
+                                if st.next >= items.len() && st.waiting_workers > 0 {
+                                    space.notify_all();
+                                }
+                                break i;
+                            }
+                            st.waiting_workers += 1;
+                            st = space.wait(st).unwrap_or_else(|e| e.into_inner());
+                            st.waiting_workers -= 1;
+                        }
+                    };
+                    let r = f(&items[i]);
+                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.stop {
+                        return;
                     }
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if i >= items.len() {
-                        break;
-                    }
-                    if tx.send((i, f(&items[i]))).is_err() {
-                        break;
+                    st.pending.insert(i, r);
+                    if i == st.want && st.consumer_waiting {
+                        ready.notify_one();
                     }
                 }
             });
         }
-        drop(tx);
-        let mut pending = std::collections::BTreeMap::new();
-        let mut want = 0;
-        for (i, r) in rx {
-            pending.insert(i, r);
-            while let Some(r) = pending.remove(&want) {
-                if !sink(want, r) {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    return;
+        loop {
+            let (i, r) = {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let want = st.want;
+                    if let Some(r) = st.pending.remove(&want) {
+                        st.want = want + 1;
+                        if st.waiting_workers > 0 {
+                            space.notify_one();
+                        }
+                        break (want, r);
+                    }
+                    if st.stop || st.want >= items.len() {
+                        return;
+                    }
+                    st.consumer_waiting = true;
+                    st = ready.wait(st).unwrap_or_else(|e| e.into_inner());
+                    st.consumer_waiting = false;
                 }
-                want += 1;
+            };
+            if !sink(i, r) {
+                return;
             }
         }
     });
@@ -360,5 +429,208 @@ mod tests {
         assert_eq!(super::command_line(args.into_iter()), "cli decrypt x.pdf --password … --owner-password=… -o y.pdf");
         let args = ["cli", "sign", "--timestamp", "https://example.org/?token=secret", "--timestamp=https://user:secret@example.org"].map(String::from);
         assert_eq!(super::command_line(args.into_iter()), "cli sign --timestamp … --timestamp=…");
+    }
+
+    use super::par_stream;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+
+    #[test]
+    fn par_stream_delivers_in_order_for_all_thread_counts() {
+        for threads in [0, 1, 4] {
+            let items: Vec<usize> = (0..64).collect();
+            let mut got = Vec::new();
+            par_stream(&items, threads, |&i| i * 2, |i, r| {
+                got.push((i, r));
+                true
+            });
+            assert_eq!(got, items.iter().map(|&i| (i, i * 2)).collect::<Vec<_>>());
+
+            let empty: &[usize] = &[];
+            let mut called = false;
+            par_stream(empty, threads, |_| 0usize, |_, _| {
+                called = true;
+                true
+            });
+            assert!(!called);
+
+            let mut got = Vec::new();
+            par_stream(&[42usize], threads, |&x| x + 1, |i, r| {
+                got.push((i, r));
+                true
+            });
+            assert_eq!(got, vec![(0, 43)]);
+        }
+    }
+
+    #[test]
+    fn par_stream_holds_order_when_later_items_finish_first() {
+        let items: Vec<usize> = (0..64).collect();
+        let done = Mutex::new(false);
+        let cv = Condvar::new();
+        let finish_order = Mutex::new(Vec::new());
+        let mut got = Vec::new();
+        par_stream(&items, 4, |&i| {
+            if i == 0 {
+                let mut d = done.lock().unwrap();
+                while !*d {
+                    d = cv.wait(d).unwrap();
+                }
+            }
+            finish_order.lock().unwrap().push(i);
+            if i == 1 {
+                let mut d = done.lock().unwrap();
+                *d = true;
+                cv.notify_all();
+            }
+            i
+        }, |i, r| {
+            got.push((i, r));
+            true
+        });
+        assert_eq!(got, items.iter().map(|&i| (i, i)).collect::<Vec<_>>());
+        let order = finish_order.into_inner().unwrap();
+        let pos1 = order.iter().position(|&i| i == 1).unwrap();
+        let pos0 = order.iter().position(|&i| i == 0).unwrap();
+        assert!(pos1 < pos0);
+    }
+
+    #[test]
+    fn par_stream_bounds_lookahead_and_parallelism() {
+        const ITEMS: usize = 64;
+        const WINDOW: usize = 16;
+        let items: Vec<usize> = (0..ITEMS).collect();
+        let gate = Mutex::new(false);
+        let gate_cv = Condvar::new();
+        let progress = Mutex::new(());
+        let progress_cv = Condvar::new();
+        let started = AtomicUsize::new(0);
+        let max_index = AtomicUsize::new(0);
+        let finished_non_zero = AtomicUsize::new(0);
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+        let running = AtomicUsize::new(0);
+        let max_running = AtomicUsize::new(0);
+        let got = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                let mut got = Vec::new();
+                par_stream(&items, 4, |&i| {
+                    let now_running = running.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_running.fetch_max(now_running, Ordering::SeqCst);
+                    let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(now_active, Ordering::SeqCst);
+                    started.fetch_add(1, Ordering::SeqCst);
+                    max_index.fetch_max(i, Ordering::SeqCst);
+                    if i == 0 {
+                        {
+                            let _guard = progress.lock().unwrap();
+                            progress_cv.notify_all();
+                        }
+                        let mut g = gate.lock().unwrap();
+                        while !*g {
+                            g = gate_cv.wait(g).unwrap();
+                        }
+                    }
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    if i > 0 {
+                        finished_non_zero.fetch_add(1, Ordering::SeqCst);
+                        let _guard = progress.lock().unwrap();
+                        progress_cv.notify_all();
+                    }
+                    i
+                }, |i, r| {
+                    got.push((i, r));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    true
+                });
+                got
+            });
+            let mut guard = progress.lock().unwrap();
+            while finished_non_zero.load(Ordering::SeqCst) < 15 || started.load(Ordering::SeqCst) < 16 {
+                guard = progress_cv.wait(guard).unwrap();
+            }
+            drop(guard);
+            let observed_started = started.load(Ordering::SeqCst);
+            let observed_max = max_index.load(Ordering::SeqCst);
+            {
+                let mut g = gate.lock().unwrap();
+                *g = true;
+                gate_cv.notify_all();
+            }
+            let got = worker.join().unwrap();
+            assert_eq!(observed_started, 16);
+            assert_eq!(observed_max, 15);
+            got
+        });
+        assert_eq!(got, items.iter().map(|&i| (i, i)).collect::<Vec<_>>());
+        assert!(max_running.load(Ordering::SeqCst) <= 4);
+        assert!(max_active.load(Ordering::SeqCst) <= WINDOW + 1);
+    }
+
+    #[test]
+    fn par_stream_stops_on_early_sink_false() {
+        let items: Vec<usize> = (0..200).collect();
+        let started = AtomicUsize::new(0);
+        let mut got = Vec::new();
+        par_stream(&items, 4, |&i| {
+            started.fetch_add(1, Ordering::SeqCst);
+            i
+        }, |i, r| {
+            got.push((i, r));
+            i < 2
+        });
+        assert_eq!(got, vec![(0, 0), (1, 1), (2, 2)]);
+        let started = started.load(Ordering::SeqCst);
+        assert!(started < 64, "started {started}");
+    }
+
+    #[test]
+    fn par_stream_propagates_worker_panics() {
+        for bad in [0usize, 5usize] {
+            let items: Vec<usize> = (0..64).collect();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                par_stream(&items, 4, |&i| {
+                    if i == bad {
+                        panic!("worker panic on {i}");
+                    }
+                    i
+                }, |_, _| true);
+            }));
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn par_stream_reports_errors_in_input_order() {
+        let items: Vec<usize> = (0..64).collect();
+        let failed_three = Mutex::new(false);
+        let cv = Condvar::new();
+        let mut seen = Vec::new();
+        let mut first_err = None;
+        par_stream(&items, 4, |&i| -> Result<usize, usize> {
+            if i == 1 {
+                let mut done = failed_three.lock().unwrap();
+                while !*done {
+                    done = cv.wait(done).unwrap();
+                }
+                Err(1)
+            } else if i == 3 {
+                let mut done = failed_three.lock().unwrap();
+                *done = true;
+                cv.notify_all();
+                Err(3)
+            } else {
+                Ok(i)
+            }
+        }, |i, r| {
+            seen.push((i, r));
+            if let Err(e) = r {
+                first_err = Some(e);
+                return false;
+            }
+            true
+        });
+        assert_eq!(first_err, Some(1));
+        assert_eq!(seen, vec![(0, Ok(0)), (1, Err(1))]);
     }
 }
