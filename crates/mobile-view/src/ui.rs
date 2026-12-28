@@ -323,7 +323,6 @@ impl<H: Host> Ui<'_, H> {
                 host.mobile().touch(phase, 0, Point::new(d.x, d.y), d.time);
                 tx.wake_after(std::time::Duration::ZERO);
             });
-        let selected = s.selected_rects();
         let z = s.zoom();
         let theme = s.page_theme();
         let night = theme == PageTheme::Night;
@@ -370,11 +369,11 @@ impl<H: Host> Ui<'_, H> {
                     markup::Feedback::Stroke(ink, points) => page = page.child(stroke(points, *ink)),
                 }
             }
-            for (_, r) in selected.iter().filter(|(p, _)| *p == i) {
+            for r in s.selected_rects_on_page(i) {
                 let preview = match s.tool.filter(|_| s.marking()) {
-                    Some(t @ (Tool::Underline | Tool::Strikeout | Tool::Highlight)) => mark(t, *r, s.swatch(t).paint()),
-                    Some(Tool::Redact) => highlight(*r, (if night { Color::WHITE } else { Color::BLACK }).alpha(0.75)),
-                    _ => highlight(*r, wash(selection, 0.3)),
+                    Some(t @ (Tool::Underline | Tool::Strikeout | Tool::Highlight)) => mark(t, r, s.swatch(t).paint()),
+                    Some(Tool::Redact) => highlight(r, (if night { Color::WHITE } else { Color::BLACK }).alpha(0.75)),
+                    _ => highlight(r, wash(selection, 0.3)),
                 };
                 page = page.child(preview);
             }
@@ -399,10 +398,10 @@ impl<H: Host> Ui<'_, H> {
             canvas = canvas.child(self.committed(page, i, z));
         }
         if !s.marking()
-            && let (Some((p, first)), Some((q, last))) = (selected.first(), selected.last())
+            && let Some([first, last]) = s.handle_edges()
         {
             // Keep the knobs outside the glyphs. The stems show the actual text boundaries.
-            for (page, rect, start) in [(*p, first, true), (*q, last, false)] {
+            for (page, rect, start) in [(first.0, first.1, true), (last.0, last.1, false)] {
                 let edge = if start { rect.x0 } else { rect.x1 };
                 let pt = s.layout.to_view(page, Point::new(edge, rect.y0));
                 let x = pt.x - s.scroll[0];

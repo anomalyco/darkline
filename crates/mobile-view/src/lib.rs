@@ -1320,8 +1320,8 @@ impl MobileView {
                 return;
             }
             if matches!(t, Tool::EditText | Tool::Note) {
-                if let Some((page, r)) = self.selected_rects().first() {
-                    self.target = (*page, Point::new(r.x0, r.y0));
+                if let Some((page, r)) = self.first_rect() {
+                    self.target = (page, Point::new(r.x0, r.y0));
                 }
                 if t == Tool::Note {
                     self.selection = None;
@@ -1412,7 +1412,7 @@ impl MobileView {
     }
     pub fn tick(&mut self, now: f64) -> bool {
         let (changed, moving) = self.update(now);
-        changed || moving
+        changed || moving || self.search.is_pending()
     }
 
     /// A live translation needs another animation tick, but not a rebuild of
@@ -1421,7 +1421,7 @@ impl MobileView {
         let (mut changed, moving) = self.update(now);
         let (wn_changed, wn_wake) = self.tick_whats_new_at(rune::time::Instant::now());
         changed |= wn_changed;
-        if changed || moving {
+        if changed || moving || self.search.is_pending() {
             tx.wake_after(std::time::Duration::ZERO);
         } else {
             let ocr_wake = self.ocr.again.then_some(std::time::Duration::from_millis(16));
