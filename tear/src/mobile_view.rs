@@ -6,13 +6,18 @@
 //! and a size in it never wraps between its number and unit).
 //! Named bugs: `mobile-recents-kept-when-off` loses the switch, `mobile-ocr-dropped-on-edit`
 //! drops recognised words when an edit replaces the document, `mobile-geometry-overflow` mounts
-//! unwrapped overflowing text inside a dialog while a sheet is open.
-use reader_core::Point;
+//! unwrapped overflowing text inside a dialog while a sheet is open, `mobile-follow-app-raw-os`
+//! resolves Follow app from the raw OS preference instead of the effective app appearance,
+//! `mobile-override-bleed` clears a pinned tab's override on a global change or bleeds it into a
+//! new tab, `mobile-change-colours-mutates-default` makes Change page colours change the global
+//! default to Custom, `mobile-improve-contrast-noop` restores low-contrast ink after Improve
+//! contrast, and `mobile-invalid-hex-applied` writes a bogus colour when invalid hex is entered.
+use reader_core::{PageAppearance, PagePreset, PageTheme, Point, contrast_ratio, format_hex_rgb};
 use reader_desktop::rune::{
     Env, Key, KeyEvent, Mods, PaintCommand, Runtime,
     TouchPhase::{Ended, Moved, Started},
 };
-use reader_mobile_view::{MobileView, RecentChange, Request, Sheet, Tool, WebOcrErrorKind, WebOcrPrompt};
+use reader_mobile_view::{Appearance, MobileView, RecentChange, Request, Sheet, Tool, WebOcrErrorKind, WebOcrPrompt};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
@@ -23,6 +28,11 @@ const MARK_BUG: &str = "mobile-highlight-missing";
 const RECENTS_BUG: &str = "mobile-recents-kept-when-off";
 const OCR_BUG: &str = "mobile-ocr-dropped-on-edit";
 const GEOM_BUG: &str = "mobile-geometry-overflow";
+const FOLLOW_APP_BUG: &str = "mobile-follow-app-raw-os";
+const OVERRIDE_BUG: &str = "mobile-override-bleed";
+const CHANGE_COLOURS_BUG: &str = "mobile-change-colours-mutates-default";
+const CONTRAST_BUG: &str = "mobile-improve-contrast-noop";
+const INVALID_HEX_BUG: &str = "mobile-invalid-hex-applied";
 const PHONE: (f32, f32) = (390., 844.);
 /// A Pixel 8a in Chrome, where the download's pill once ended "784 KB / 3.1" with "MB" alone below.
 const PIXEL_8A: (f32, f32) = (411., 914.);
@@ -56,6 +66,22 @@ enum BarAct {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum AppAct {
+    /// App appearance, OS dark, Follow app, every page appearance and Keep image colours.
+    AppAndPages(u8),
+    /// Custom colour editor: swatches, live hex, three-digit commit, invalid input, contrast.
+    CustomColours(u8),
+    /// More -> Page appearance: every preset, pinning, global changes, Change page colours.
+    OverrideSheet(u8),
+    /// Per-tab override isolation on a tablet and opening a new document unpinned.
+    TabsAndOpen(u8),
+    /// Appearance sheets and editors across portrait, landscape, 1.5x text and tablet viewports.
+    Geometry(u8),
+    /// A seeded themed session that pans, zooms, saves, reopens and opens another document.
+    SeededSequence(u8),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 enum Action {
     Open(u8),
     Drag(u8),
@@ -85,6 +111,7 @@ enum Action {
     /// Universal layout-geometry probe across narrow viewports, 1.5x text scale, sheets, and
     /// hostile strings (80+ char URL, 40-range list, RTL Arabic, CJK).
     HostileLayout(u8),
+    Appearance(AppAct),
 }
 
 struct Suite;
@@ -95,7 +122,7 @@ impl Test for Suite {
         TestInfo {
             id: HOST.into(),
             description: Some(
-                "Touch pan, active markup drags, selection actions, all markup tools, undo/redo, save/reopen, privacy, Keep recent files, text in scans and tablet/phone layouts in a Rune mobile reader"
+                "Touch pan, active markup drags, selection actions, all markup tools, undo/redo, save/reopen, privacy, Keep recent files, text in scans, app and page appearance with custom colours and contrast, and tablet/phone layouts in a Rune mobile reader"
                     .into(),
             ),
             max_steps: Some(16),
@@ -166,7 +193,20 @@ impl Test for Suite {
         for b in [BarAct::Highlight, BarAct::Note, BarAct::Underline, BarAct::Strikeout, BarAct::EditText, BarAct::Copy, BarAct::Colour] {
             v.push(SelectionBar(b));
         }
-        v.into_iter().map(Choice::exact).collect()
+        let mut choices: Vec<Choice<Action>> = v.into_iter().map(Choice::exact).collect();
+        for seed in 0..4u8 {
+            for a in [
+                AppAct::AppAndPages(seed),
+                AppAct::CustomColours(seed),
+                AppAct::OverrideSheet(seed),
+                AppAct::TabsAndOpen(seed),
+                AppAct::Geometry(seed),
+                AppAct::SeededSequence(seed),
+            ] {
+                choices.push(Choice::exact(Appearance(a)).weight(2));
+            }
+        }
+        choices
     }
     fn act(&self, w: &mut World<'_, usize>, action: Action) -> Result<(), Failure> {
         *w.state += 1;
@@ -177,7 +217,7 @@ impl Test for Suite {
 
 // Runtime is !Send. Only the trial thread touches Rune or its state.
 struct Runner {
-    tx: Sender<(Action, bool)>,
+    tx: Sender<(Action, Option<String>)>,
     rx: Receiver<Result<(), String>>,
 }
 impl Host for Suite {
@@ -187,7 +227,7 @@ impl Host for Suite {
     type Snap = ();
     fn open(&self, ctx: &HostCtx) -> Result<Runner, Failure> {
         let geom_bug = ctx.bug.as_deref() == Some(GEOM_BUG);
-        let (tx, requests) = channel();
+        let (tx, requests) = channel::<(Action, Option<String>)>();
         let (replies, rx) = channel();
         std::thread::Builder::new()
             .name(HOST.into())
@@ -219,7 +259,7 @@ impl Host for Suite {
                 let mut rt = Runtime::new(view, view_fn, PHONE, Env::new(false, 1.));
                 let mut time = 1.;
                 while let Ok((action, bug)) = requests.recv() {
-                    let result = step(&mut rt, action, time, bug);
+                    let result = step(&mut rt, action, time, bug.as_deref());
                     time += 2.;
                     if replies.send(result).is_err() {
                         break;
@@ -230,13 +270,7 @@ impl Host for Suite {
         Ok(Runner { tx, rx })
     }
     fn act(&self, r: &mut Runner, a: Action, ctx: &HostCtx) -> Result<(), Failure> {
-        let bug = match a {
-            Action::Coast(_) => BUG,
-            Action::KeepRecents(_) => RECENTS_BUG,
-            Action::Scan(_) => OCR_BUG,
-            _ => MARK_BUG,
-        };
-        r.tx.send((a, ctx.bug.as_deref() == Some(bug))).map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?;
+        r.tx.send((a, ctx.bug.clone())).map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?;
         r.rx.recv().map_err(|e| Failure::assert("mobile-runtime", e.to_string()))?.map_err(|e| Failure::assert("mobile-property", format!("{a:?}: {e}")))
     }
     fn observe(&self, _: &Runner, _: &HostCtx) -> Option<()> {
@@ -771,13 +805,13 @@ fn edit_pixels(rt: &mut Window, time: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), String> {
+fn step(rt: &mut Window, action: Action, time: f64, bug: Option<&str>) -> Result<(), String> {
     use Action::*;
     match action {
         Open(kind) => {
             prepare(rt, kind)?;
         }
-        Coast(brake) => coast(rt, time, brake, bug)?,
+        Coast(brake) => coast(rt, time, brake, bug == Some(BUG))?,
         Slow(paused) => slow_drag(rt, time, paused)?,
         Loupe(start) => loupe(rt, time, start)?,
         EditPixels => edit_pixels(rt, time)?,
@@ -821,7 +855,7 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                     let from = view_at(rt, 58., 198.);
                     let to = view_at(rt, 158., 198.);
                     drag_words(rt, from, to, time, 7)?;
-                    if bug && matches!(which, ToolAct::Highlight) {
+                    if bug == Some(MARK_BUG) && matches!(which, ToolAct::Highlight) {
                         rt.state.undo();
                         paint(rt);
                     }
@@ -960,7 +994,7 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                         _ => ("Strike-through", "StrikeOut"),
                     };
                     click_in(rt, "selection-actions", label)?;
-                    if bug && matches!(which, BarAct::Highlight) {
+                    if bug == Some(MARK_BUG) && matches!(which, BarAct::Highlight) {
                         rt.state.undo();
                         paint(rt);
                     }
@@ -1436,9 +1470,10 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
             }
             prepare(rt, 0)?;
         }
-        KeepRecents(from_document) => keep_recents(rt, from_document, bug)?,
+        KeepRecents(from_document) => keep_recents(rt, from_document, bug == Some(RECENTS_BUG))?,
+        Appearance(kind) => appearance(rt, kind, bug)?,
         Scan(0) => text_asks_nothing(rt, time)?,
-        Scan(1) => scanned_words(rt, time, bug)?,
+        Scan(1) => scanned_words(rt, time, bug == Some(OCR_BUG))?,
         Scan(which) => recognition_pill(rt, match which { 2 => (360., 780.), 4 => PIXEL_8A, _ => PHONE })?,
         Privacy => {
             home(rt)?;
@@ -1487,7 +1522,7 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                 rt.state.open_bytes(fname, text_pdf(2))?;
                 paint(rt);
                 crate::ui_geometry::require_clean(rt, &format!("mobile-hostile/s{str_idx}c{cfg_idx}/doc"))?;
-                for sheet in [Sheet::More, Sheet::Settings, Sheet::Privacy, Sheet::Tools, Sheet::Find] {
+                for sheet in [Sheet::More, Sheet::Settings, Sheet::PageAppearance, Sheet::Privacy, Sheet::Tools, Sheet::Find] {
                     rt.state.show(Some(sheet));
                     paint(rt);
                     if sheet == Sheet::Find {
@@ -1552,6 +1587,1149 @@ fn inside(r: [f32; 4], (w, h): (f32, f32)) -> bool {
 }
 fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn new(seed: u8) -> Self {
+        Self(0x9E37_79B9_7F4A_7C15 ^ (u64::from(seed) + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+    }
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 >> 33
+    }
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[(self.next() as usize) % items.len()]
+    }
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j = (self.next() as usize) % (i + 1);
+            items.swap(i, j);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AppearanceState {
+    system_dark: bool,
+    appearance: Appearance,
+    page_appearance: PageAppearance,
+    custom_paper: [u8; 3],
+    custom_ink: [u8; 3],
+    keep_images: bool,
+    override_preset: Option<PagePreset>,
+}
+
+impl AppearanceState {
+    fn read(rt: &Window, system_dark: bool) -> Self {
+        let s = &rt.state;
+        Self {
+            system_dark,
+            appearance: s.appearance,
+            page_appearance: s.page_appearance(),
+            custom_paper: s.custom_paper(),
+            custom_ink: s.custom_ink(),
+            keep_images: s.keep_images(),
+            override_preset: s.page_theme_override(),
+        }
+    }
+    fn app_dark(&self) -> bool {
+        match self.appearance {
+            Appearance::System => self.system_dark,
+            Appearance::Light => false,
+            Appearance::Dark => true,
+        }
+    }
+    fn default_theme(&self) -> PageTheme {
+        self.page_appearance.resolve(self.app_dark(), self.custom_paper, self.custom_ink, self.keep_images)
+    }
+    fn page_theme(&self) -> PageTheme {
+        match self.override_preset {
+            Some(preset) => preset.resolve(self.custom_paper, self.custom_ink, self.keep_images),
+            None => self.default_theme(),
+        }
+    }
+    fn check(&self, rt: &Window, at: &str) -> Result<(), String> {
+        let s = &rt.state;
+        if s.appearance != self.appearance {
+            return Err(format!("{at}: app appearance {:?}, expected {:?}", s.appearance, self.appearance));
+        }
+        let dark = self.app_dark();
+        if s.dark != dark {
+            return Err(format!("{at}: effective app dark {}, expected {dark}", s.dark));
+        }
+        if s.page_appearance() != self.page_appearance {
+            return Err(format!("{at}: page appearance {:?}, expected {:?}", s.page_appearance(), self.page_appearance));
+        }
+        if s.custom_paper() != self.custom_paper || s.custom_ink() != self.custom_ink {
+            return Err(format!(
+                "{at}: custom colours {:?}/{:?}, expected {:?}/{:?}",
+                s.custom_paper(),
+                s.custom_ink(),
+                self.custom_paper,
+                self.custom_ink
+            ));
+        }
+        if s.keep_images() != self.keep_images {
+            return Err(format!("{at}: keep images {}, expected {}", s.keep_images(), self.keep_images));
+        }
+        let want_default = self.default_theme();
+        if s.default_page_theme() != want_default {
+            return Err(format!("{at}: default page theme {:?}, expected {want_default:?}", s.default_page_theme()));
+        }
+        let want = self.page_theme();
+        if s.page_theme() != want {
+            return Err(format!("{at}: page theme {:?}, expected {want:?}", s.page_theme()));
+        }
+        if s.dark_pages() != want.is_dark() {
+            return Err(format!("{at}: dark_pages {} disagrees with page theme {want:?}", s.dark_pages()));
+        }
+        if s.page_theme_override() != self.override_preset {
+            return Err(format!("{at}: page override {:?}, expected {:?}", s.page_theme_override(), self.override_preset));
+        }
+        Ok(())
+    }
+}
+
+fn plant_follow_app_bug(rt: &mut Window, expected: &AppearanceState, bug: Option<&str>) -> Result<(), String> {
+    if bug == Some(FOLLOW_APP_BUG)
+        && expected.page_appearance == PageAppearance::FollowApp
+        && expected.app_dark() != expected.system_dark
+    {
+        let raw = if expected.system_dark { PagePreset::Dark } else { PagePreset::Original };
+        rt.state.set_page_preset(Some(raw));
+        paint(rt);
+        if rt.state.dark != expected.app_dark() {
+            return Err(format!(
+                "planted Follow app bug changed effective app dark to {}, expected {}",
+                rt.state.dark,
+                expected.app_dark()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Scroll a keyed control into its sheet viewport, click it, and settle the view.
+fn click_key_revealed(rt: &mut Window, key: &str) -> Result<(), String> {
+    let k = key.to_owned();
+    rt.update(move |_, tx| {
+        tx.instant();
+        tx.scroll_into_view(k);
+    });
+    paint(rt);
+    rt.try_click(key).map_err(|e| format!("{key}: {e}"))?;
+    paint(rt);
+    Ok(())
+}
+
+fn close_sheet_ui(rt: &mut Window) -> Result<(), String> {
+    if rt.state.sheet().is_some() {
+        click_key_revealed(rt, "close-sheet")?;
+        if rt.state.sheet().is_some() {
+            return Err(format!("close sheet left {:?}", rt.state.sheet()));
+        }
+    }
+    Ok(())
+}
+
+fn scroll_settings_top(rt: &mut Window) -> Result<(), String> {
+    if rt.state.sheet() != Some(Sheet::Settings) {
+        return Err(format!("Settings is not open: {:?}", rt.state.sheet()));
+    }
+    rt.update(|_, tx| {
+        tx.instant();
+        tx.scroll_to_instant("sheet-Settings", 0., 0.);
+    });
+    paint(rt);
+    Ok(())
+}
+
+fn scroll_settings_bottom(rt: &mut Window) -> Result<(), String> {
+    if rt.state.sheet() != Some(Sheet::Settings) {
+        return Err(format!("Settings is not open: {:?}", rt.state.sheet()));
+    }
+    rt.update(|_, tx| {
+        tx.instant();
+        tx.scroll_to_instant("sheet-Settings", 0., 1_000_000.);
+    });
+    paint(rt);
+    Ok(())
+}
+
+fn scroll_sheet_bottom(rt: &mut Window, sheet: Sheet) -> Result<(), String> {
+    if rt.state.sheet() != Some(sheet) {
+        return Err(format!("{sheet:?} is not open: {:?}", rt.state.sheet()));
+    }
+    let key = format!("sheet-{sheet:?}");
+    rt.update(move |_, tx| {
+        tx.instant();
+        tx.scroll_to_instant(key, 0., 1_000_000.);
+    });
+    paint(rt);
+    Ok(())
+}
+
+fn check_colour_fields_aligned(rt: &Window, label: &str) -> Result<(), String> {
+    let fields = rect(rt, "page-colour-fields").ok_or_else(|| format!("{label}: missing colour fields row"))?;
+    let paper = rect(rt, "page-paper-input").ok_or_else(|| format!("{label}: missing paper input"))?;
+    let ink = rect(rt, "page-ink-input").ok_or_else(|| format!("{label}: missing ink input"))?;
+    if (paper[1] - ink[1]).abs() > 0.5 || (paper[3] - ink[3]).abs() > 0.5 || (paper[2] - ink[2]).abs() > 1.0 {
+        return Err(format!("{label}: colour inputs are no longer aligned: paper {paper:?}, ink {ink:?}"));
+    }
+    if paper[0] >= ink[0] || ink[0] < paper[0] + paper[2] - 0.5 {
+        return Err(format!("{label}: colour inputs shifted horizontally: paper {paper:?}, ink {ink:?}"));
+    }
+    for input in [paper, ink] {
+        if input[0] < fields[0] - 0.5
+            || input[1] < fields[1] - 0.5
+            || input[0] + input[2] > fields[0] + fields[2] + 0.5
+            || input[1] + input[3] > fields[1] + fields[3] + 0.5
+        {
+            return Err(format!("{label}: colour input {input:?} escaped the fields row {fields:?}"));
+        }
+    }
+    for (input, key) in [(paper, "page-paper-error"), (ink, "page-ink-error")] {
+        if let Some(error) = rect(rt, key)
+            && error[1] < input[1] + input[3] - 0.5
+        {
+            return Err(format!("{label}: {key} {error:?} overlaps its input {input:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn plant_invalid_hex_bug(rt: &mut Window, paper_field: bool, bug: Option<&str>) {
+    if bug != Some(INVALID_HEX_BUG) {
+        return;
+    }
+    let (paper, ink) = if paper_field {
+        let current = rt.state.custom_paper();
+        let bad = if current == [0, 0, 0] { [0xFF, 0, 0xFF] } else { [0, 0, 0] };
+        (bad, rt.state.custom_ink())
+    } else {
+        let current = rt.state.custom_ink();
+        let bad = if current == [0, 0, 0] { [0xFF, 0, 0xFF] } else { [0, 0, 0] };
+        (rt.state.custom_paper(), bad)
+    };
+    rt.state.set_custom_page_colours(paper, ink, false);
+    paint(rt);
+}
+
+fn open_more(rt: &mut Window) -> Result<(), String> {
+    click_key(rt, "mobile-more")?;
+    if rt.state.sheet() != Some(Sheet::More) {
+        return Err(format!("More did not open: {:?}", rt.state.sheet()));
+    }
+    Ok(())
+}
+
+fn open_settings_via_more(rt: &mut Window) -> Result<(), String> {
+    open_more(rt)?;
+    rt.update(|_, tx| {
+        tx.instant();
+        tx.scroll_to_instant("sheet-More", 0., 1_000_000.);
+    });
+    paint(rt);
+    click_in(rt, "mobile-sheet", "Settings")?;
+    if rt.state.sheet() != Some(Sheet::Settings) {
+        return Err(format!("Settings did not open: {:?}", rt.state.sheet()));
+    }
+    Ok(())
+}
+
+fn open_page_appearance(rt: &mut Window) -> Result<(), String> {
+    open_more(rt)?;
+    click_key_revealed(rt, "mobile-page-appearance-row")?;
+    if rt.state.sheet() != Some(Sheet::PageAppearance) {
+        return Err(format!("Page appearance did not open: {:?}", rt.state.sheet()));
+    }
+    Ok(())
+}
+
+fn replace_field(rt: &mut Window, key: &str, text: &str) -> Result<(), String> {
+    click_key_revealed(rt, key)?;
+    rt.key(KeyEvent { key: Key::Text("a".into()), mods: Mods { cmd: true, ..Default::default() } });
+    rt.frame(FRAME);
+    rt.paste(text);
+    rt.frame(FRAME);
+    paint(rt);
+    Ok(())
+}
+
+fn press_enter(rt: &mut Window) -> Result<(), String> {
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    rt.frame(FRAME);
+    paint(rt);
+    Ok(())
+}
+
+fn blur_field(rt: &mut Window) -> Result<(), String> {
+    rt.update(|_, tx| tx.blur());
+    rt.frame(FRAME);
+    paint(rt);
+    Ok(())
+}
+
+fn pick_app(rt: &mut Window, exp: &mut AppearanceState, appearance: Appearance, bug: Option<&str>) -> Result<(), String> {
+    scroll_settings_top(rt)?;
+    let label = match appearance {
+        Appearance::System => "System",
+        Appearance::Light => "Light",
+        Appearance::Dark => "Dark",
+    };
+    click_in(rt, "mobile-sheet", label)?;
+    exp.appearance = appearance;
+    plant_follow_app_bug(rt, exp, bug)?;
+    exp.check(rt, &format!("app appearance {label}"))
+}
+
+fn pick_os_dark(rt: &mut Window, exp: &mut AppearanceState, dark: bool, bug: Option<&str>) -> Result<(), String> {
+    rt.state.set_system_dark(dark);
+    paint(rt);
+    exp.system_dark = dark;
+    plant_follow_app_bug(rt, exp, bug)?;
+    exp.check(rt, &format!("OS dark {dark}"))
+}
+
+fn pick_page_appearance(
+    rt: &mut Window,
+    exp: &mut AppearanceState,
+    choice: PageAppearance,
+    bug: Option<&str>,
+) -> Result<(), String> {
+    let old_global = exp.page_appearance;
+    let had_override = exp.override_preset.is_some();
+    click_key_revealed(rt, &format!("page-appearance-{}", choice.id()))?;
+    exp.page_appearance = choice;
+    if bug == Some(OVERRIDE_BUG) && old_global != choice && had_override {
+        rt.state.set_page_preset(None);
+        paint(rt);
+    }
+    exp.check(rt, &format!("page appearance {}", choice.id()))
+}
+
+fn toggle_keep_images(rt: &mut Window, exp: &mut AppearanceState) -> Result<(), String> {
+    click_key_revealed(rt, "mobile-keep-image-colours")?;
+    exp.keep_images = !exp.keep_images;
+    exp.check(rt, "keep image colours")
+}
+
+fn pick_preset(rt: &mut Window, exp: &mut AppearanceState, preset: Option<PagePreset>) -> Result<(), String> {
+    let key = match preset {
+        None => "page-appearance-use-default",
+        Some(PagePreset::Original) => "page-appearance-original",
+        Some(PagePreset::Sepia) => "page-appearance-sepia",
+        Some(PagePreset::Sage) => "page-appearance-sage",
+        Some(PagePreset::Dark) => "page-appearance-dark",
+        Some(PagePreset::Custom) => "page-appearance-custom",
+    };
+    click_key_revealed(rt, key)?;
+    exp.override_preset = preset;
+    exp.check(rt, &format!("page preset {preset:?}"))
+}
+
+fn click_swatch(rt: &mut Window, exp: &mut AppearanceState, index: usize) -> Result<(), String> {
+    click_key_revealed(rt, &format!("page-colour-swatch-{index}"))?;
+    let (paper, ink) = PageTheme::CUSTOM_SWATCHES[index];
+    exp.custom_paper = paper;
+    exp.custom_ink = ink;
+    exp.check(rt, &format!("custom swatch {index}"))
+}
+
+fn set_live_hex(rt: &mut Window, exp: &mut AppearanceState, paper_field: bool, text: &str) -> Result<(), String> {
+    let key = if paper_field { "page-paper-input" } else { "page-ink-input" };
+    replace_field(rt, key, text)?;
+    let rgb = reader_core::parse_hex_rgb_exact(text)
+        .ok_or_else(|| format!("test hex {text:?} is not an exact six-digit colour"))?;
+    if paper_field {
+        exp.custom_paper = rgb;
+    } else {
+        exp.custom_ink = rgb;
+    }
+    if paper_field && rt.state.paper_error || !paper_field && rt.state.ink_error {
+        return Err(format!("valid hex {text:?} marked an error"));
+    }
+    exp.check(rt, &format!("live hex {key} {text}"))
+}
+
+fn make_low_contrast(rt: &mut Window, exp: &mut AppearanceState, label: &str, seed: u8) -> Result<(), String> {
+    let pairs = [
+        ([0xF0, 0xF0, 0xF0], [0xE0, 0xE0, 0xE0]),
+        ([0x30, 0x30, 0x30], [0x40, 0x40, 0x40]),
+        ([0xAA, 0x88, 0xCC], [0x99, 0x77, 0xBB]),
+    ];
+    let (paper, ink) = pairs[(usize::from(seed)) % pairs.len()];
+    set_live_hex(rt, exp, true, &format_hex_rgb(paper))?;
+    set_live_hex(rt, exp, false, &format_hex_rgb(ink))?;
+    if contrast_ratio(exp.custom_paper, exp.custom_ink) >= PageTheme::MIN_CONTRAST {
+        return Err("fixture colours are not low contrast".into());
+    }
+    if rect(rt, "page-colours-low-contrast").is_none() {
+        return Err("low contrast warning is missing".into());
+    }
+    crate::ui_geometry::require_clean(rt, &format!("{label}/low-contrast"))
+}
+
+fn improve_low_contrast(
+    rt: &mut Window,
+    exp: &mut AppearanceState,
+    bug: Option<&str>,
+    label: &str,
+) -> Result<(), String> {
+    let old_ink = exp.custom_ink;
+    click_key_revealed(rt, "page-colours-improve")?;
+    if bug == Some(CONTRAST_BUG) {
+        rt.state.set_custom_page_colours(rt.state.custom_paper(), old_ink, true);
+        paint(rt);
+    }
+    if rt.state.custom_paper() != exp.custom_paper {
+        return Err("Improve contrast changed paper".into());
+    }
+    let improved = rt.state.custom_ink();
+    let ratio = contrast_ratio(exp.custom_paper, improved);
+    if ratio < PageTheme::MIN_CONTRAST {
+        return Err(format!("Improve contrast left ink at contrast {ratio:.2}"));
+    }
+    if improved == old_ink {
+        return Err("Improve contrast left ink unchanged".into());
+    }
+    if rect(rt, "page-colours-low-contrast").is_some() {
+        return Err("low contrast warning stayed after Improve contrast".into());
+    }
+    if rt.state.paper_error || rt.state.ink_error {
+        return Err("Improve contrast left a hex error".into());
+    }
+    if rt.state.ink_hex.text != format_hex_rgb(improved) {
+        return Err("Improve contrast did not sync the ink draft".into());
+    }
+    exp.custom_ink = improved;
+    exp.check(rt, "improve contrast")?;
+    crate::ui_geometry::require_clean(rt, &format!("{label}/improved"))
+}
+
+fn reset_appearance(rt: &mut Window, exp: &mut AppearanceState) -> Result<(), String> {
+    cleanup(rt);
+    if rt.state.document().is_none() {
+        return Err("appearance fixture lost its document before reset".into());
+    }
+    rt.state.set_system_dark(false);
+    rt.state.set_custom_page_colours(PageTheme::DEFAULT_CUSTOM_PAPER, PageTheme::DEFAULT_CUSTOM_INK, true);
+    paint(rt);
+    exp.system_dark = false;
+    exp.custom_paper = PageTheme::DEFAULT_CUSTOM_PAPER;
+    exp.custom_ink = PageTheme::DEFAULT_CUSTOM_INK;
+    open_settings_via_more(rt)?;
+    pick_app(rt, exp, Appearance::System, None)?;
+    pick_page_appearance(rt, exp, PageAppearance::Original, None)?;
+    if !exp.keep_images {
+        toggle_keep_images(rt, exp)?;
+    }
+    if exp.override_preset.is_some() {
+        close_sheet_ui(rt)?;
+        open_page_appearance(rt)?;
+        pick_preset(rt, exp, None)?;
+        close_sheet_ui(rt)?;
+    } else {
+        close_sheet_ui(rt)?;
+    }
+    exp.check(rt, "appearance reset")
+}
+
+fn appearance_doc_prepare(rt: &mut Window, size: (f32, f32), tablet: bool) -> Result<(), String> {
+    cleanup(rt);
+    home(rt)?;
+    rt.state.set_tablet_hint(tablet);
+    rt.set_viewport(size, 1.);
+    rt.set_system_text_scale(1.);
+    paint(rt);
+    if rt.state.dirty() {
+        rt.state.saved(rt.state.revision());
+    }
+    open(rt, 0)?;
+    rt.state.zoom_at(0.001, Point::new(0., 0.));
+    rt.state.goto(0);
+    paint(rt);
+    if rt.state.sheet().is_some() || rt.state.document().is_none() {
+        return Err("appearance fixture did not settle on a document".into());
+    }
+    Ok(())
+}
+
+fn appearance(rt: &mut Window, kind: AppAct, bug: Option<&str>) -> Result<(), String> {
+    match kind {
+        AppAct::AppAndPages(seed) => app_and_pages(rt, bug, seed),
+        AppAct::CustomColours(seed) => custom_colours(rt, bug, seed),
+        AppAct::OverrideSheet(seed) => override_sheet(rt, bug, seed),
+        AppAct::TabsAndOpen(seed) => tabs_and_open(rt, bug, seed),
+        AppAct::Geometry(seed) => appearance_geometry(rt, bug, seed),
+        AppAct::SeededSequence(seed) => seeded_sequence(rt, bug, seed),
+    }
+}
+
+fn app_and_pages(rt: &mut Window, bug: Option<&str>, seed: u8) -> Result<(), String> {
+    appearance_doc_prepare(rt, PHONE, false)?;
+    rt.state.set_system_dark(false);
+    paint(rt);
+    let mut exp = AppearanceState::read(rt, false);
+    exp.check(rt, "appearance baseline")?;
+    open_settings_via_more(rt)?;
+    pick_app(rt, &mut exp, Appearance::System, bug)?;
+    pick_page_appearance(rt, &mut exp, PageAppearance::FollowApp, bug)?;
+    if rt.state.page_theme() != PageTheme::Original {
+        return Err(format!("Follow app on a light system is {:?}", rt.state.page_theme()));
+    }
+    pick_os_dark(rt, &mut exp, true, bug)?;
+    if !exp.app_dark() || rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+        return Err(format!("Follow app on a dark system is {:?}", rt.state.page_theme()));
+    }
+    pick_app(rt, &mut exp, Appearance::Light, bug)?;
+    if exp.app_dark() || rt.state.page_theme() != PageTheme::Original {
+        return Err(format!("Follow app with Light app on a dark system is {:?}", rt.state.page_theme()));
+    }
+    pick_os_dark(rt, &mut exp, false, bug)?;
+    pick_app(rt, &mut exp, Appearance::Dark, bug)?;
+    if !exp.app_dark() || rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+        return Err(format!("Follow app with Dark app on a light system is {:?}", rt.state.page_theme()));
+    }
+    pick_os_dark(rt, &mut exp, true, bug)?;
+    pick_app(rt, &mut exp, Appearance::System, bug)?;
+    let mut pages = PageAppearance::ALL;
+    let mut rng = Lcg::new(seed ^ 0x11);
+    rng.shuffle(&mut pages);
+    for choice in pages {
+        pick_page_appearance(rt, &mut exp, choice, bug)?;
+        let want = choice.resolve(exp.app_dark(), exp.custom_paper, exp.custom_ink, exp.keep_images);
+        if rt.state.page_theme() != want {
+            return Err(format!("page appearance {} resolved to {:?}, not {want:?}", choice.id(), rt.state.page_theme()));
+        }
+    }
+    pick_page_appearance(rt, &mut exp, PageAppearance::FollowApp, bug)?;
+    toggle_keep_images(rt, &mut exp)?;
+    if rt.state.page_theme() != PageTheme::dark(exp.keep_images) || rt.state.page_theme().keep_images() != exp.keep_images {
+        return Err(format!("Keep image colours left dark theme {:?}", rt.state.page_theme()));
+    }
+    toggle_keep_images(rt, &mut exp)?;
+    pick_os_dark(rt, &mut exp, false, bug)?;
+    pick_app(rt, &mut exp, Appearance::Dark, bug)?;
+    if !exp.app_dark() || rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+        return Err("Dark app on a light system did not darken Follow app pages".into());
+    }
+    pick_os_dark(rt, &mut exp, true, bug)?;
+    pick_app(rt, &mut exp, Appearance::Light, bug)?;
+    pick_page_appearance(rt, &mut exp, PageAppearance::Original, bug)?;
+    if rt.state.dark || rt.state.page_theme() != PageTheme::Original {
+        return Err("Original stayed dark under a light app".into());
+    }
+    pick_page_appearance(rt, &mut exp, PageAppearance::Dark, bug)?;
+    if rt.state.dark || rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+        return Err(format!(
+            "Dark page appearance did not stay dark under a light app: dark={} theme={:?}",
+            rt.state.dark,
+            rt.state.page_theme()
+        ));
+    }
+    let apps = [Appearance::System, Appearance::Light, Appearance::Dark];
+    let pages = PageAppearance::ALL;
+    for _ in 0..4 {
+        match rng.next() % 4 {
+            0 => {
+                let app = rng.pick(&apps);
+                pick_app(rt, &mut exp, app, bug)?;
+            }
+            1 => {
+                let dark = rng.next() % 2 == 0;
+                pick_os_dark(rt, &mut exp, dark, bug)?;
+            }
+            2 => {
+                let page = rng.pick(&pages);
+                pick_page_appearance(rt, &mut exp, page, bug)?;
+            }
+            _ => toggle_keep_images(rt, &mut exp)?,
+        }
+    }
+    reset_appearance(rt, &mut exp)
+}
+
+fn custom_colours(rt: &mut Window, bug: Option<&str>, seed: u8) -> Result<(), String> {
+    appearance_doc_prepare(rt, PHONE, false)?;
+    rt.state.set_system_dark(false);
+    paint(rt);
+    let mut exp = AppearanceState::read(rt, false);
+    exp.check(rt, "custom baseline")?;
+    open_settings_via_more(rt)?;
+    pick_app(rt, &mut exp, Appearance::System, bug)?;
+    pick_page_appearance(rt, &mut exp, PageAppearance::Custom, bug)?;
+    if rect(rt, "page-colour-swatches").is_none() || rect(rt, "page-colour-fields").is_none() {
+        return Err("Custom editor did not show for Custom page appearance".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/editor")?;
+    crate::ui_geometry::require_clean(rt, "mobile-custom/editor")?;
+    let mut rng = Lcg::new(seed ^ 0x22);
+    let mut order: Vec<usize> = (0..PageTheme::CUSTOM_SWATCHES.len()).collect();
+    rng.shuffle(&mut order);
+    for i in order {
+        click_swatch(rt, &mut exp, i)?;
+        let (paper, ink) = PageTheme::CUSTOM_SWATCHES[i];
+        if rt.state.paper_hex.text != format_hex_rgb(paper) || rt.state.ink_hex.text != format_hex_rgb(ink) {
+            return Err(format!("swatch {i} did not sync hex drafts"));
+        }
+        if rt.state.paper_error || rt.state.ink_error || rect(rt, "page-paper-error").is_some() || rect(rt, "page-ink-error").is_some() {
+            return Err(format!("swatch {i} left a hex error"));
+        }
+        check_colour_fields_aligned(rt, &format!("mobile-custom/swatch-{i}"))?;
+    }
+    let dark_swatches = [3usize, 4, 5];
+    let dark_index = rng.pick(&dark_swatches);
+    click_swatch(rt, &mut exp, dark_index)?;
+    if !exp.page_theme().is_dark() || !exp.page_theme().is_custom() {
+        return Err(format!("Dark swatch {dark_index} made {:?}", exp.page_theme()));
+    }
+    let keep = exp.keep_images;
+    toggle_keep_images(rt, &mut exp)?;
+    if !exp.page_theme().is_custom() || exp.page_theme().keep_images() != exp.keep_images {
+        return Err("Keep image colours did not change the dark custom theme".into());
+    }
+    toggle_keep_images(rt, &mut exp)?;
+    if exp.keep_images != keep {
+        return Err("Keep image colours did not restore".into());
+    }
+    click_swatch(rt, &mut exp, 0)?;
+    set_live_hex(rt, &mut exp, true, "1F1C18")?;
+    set_live_hex(rt, &mut exp, false, "E6DFD3")?;
+    check_colour_fields_aligned(rt, "mobile-custom/live")?;
+    replace_field(rt, "page-paper-input", "#abc")?;
+    exp.check(rt, "three-digit paper draft does not apply early")?;
+    if rt.state.paper_error {
+        return Err("valid three-digit draft marked an error".into());
+    }
+    press_enter(rt)?;
+    exp.custom_paper = [0xAA, 0xBB, 0xCC];
+    exp.check(rt, "three-digit Return expands paper")?;
+    if rt.state.paper_hex.text != "#AABBCC" {
+        return Err(format!("Return left paper draft {:?}", rt.state.paper_hex.text));
+    }
+    replace_field(rt, "page-ink-input", "#012")?;
+    exp.check(rt, "three-digit ink draft does not apply early")?;
+    blur_field(rt)?;
+    exp.custom_ink = [0x00, 0x11, 0x22];
+    exp.check(rt, "three-digit blur expands ink")?;
+    if rt.state.ink_hex.text != "#001122" {
+        return Err(format!("blur left ink draft {:?}", rt.state.ink_hex.text));
+    }
+    let (paper_before, ink_before) = (exp.custom_paper, exp.custom_ink);
+
+    // Partial but syntactically valid draft: no live apply, error only on blur.
+    replace_field(rt, "page-paper-input", "#12345")?;
+    exp.check(rt, "partial paper draft preserves colours")?;
+    if rt.state.paper_error {
+        return Err("valid partial paper draft marked an error".into());
+    }
+    blur_field(rt)?;
+    exp.check(rt, "partial paper blur preserves colours")?;
+    if !rt.state.paper_error || rect(rt, "page-paper-error").is_none() {
+        return Err("partial paper blur did not show the error".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/partial-paper-blur")?;
+    crate::ui_geometry::require_clean(rt, "mobile-custom/partial-paper")?;
+    replace_field(rt, "page-paper-input", &format_hex_rgb(paper_before))?;
+    exp.custom_paper = paper_before;
+    exp.custom_ink = ink_before;
+    exp.check(rt, "valid paper clears the partial error")?;
+    if rt.state.paper_error || rect(rt, "page-paper-error").is_some() {
+        return Err("valid paper did not clear the partial error".into());
+    }
+
+    // Empty ink draft: live preserves, Return flags the error and keeps the colour.
+    replace_field(rt, "page-ink-input", "")?;
+    exp.check(rt, "empty ink draft preserves colours")?;
+    if rt.state.ink_error {
+        return Err("empty ink draft marked a live error".into());
+    }
+    press_enter(rt)?;
+    exp.check(rt, "empty ink Return preserves colours")?;
+    if !rt.state.ink_error || rect(rt, "page-ink-error").is_none() {
+        return Err("empty ink Return did not show the error".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/empty-ink-return")?;
+    replace_field(rt, "page-ink-input", &format_hex_rgb(ink_before))?;
+    exp.custom_ink = ink_before;
+    exp.check(rt, "valid ink clears the empty error")?;
+    if rt.state.ink_error || rect(rt, "page-ink-error").is_some() {
+        return Err("valid ink did not clear the empty error".into());
+    }
+
+    // Invalid live paper draft: error immediately, blur keeps it, colour stays untouched.
+    replace_field(rt, "page-paper-input", "#12G")?;
+    plant_invalid_hex_bug(rt, true, bug);
+    exp.check(rt, "invalid #12G preserves last valid colours")?;
+    if !rt.state.paper_error || rect(rt, "page-paper-error").is_none() {
+        return Err("invalid #12G did not show the paper error".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/invalid-paper-live")?;
+    crate::ui_geometry::require_clean(rt, "mobile-custom/invalid-paper")?;
+    blur_field(rt)?;
+    exp.check(rt, "invalid paper blur preserves last valid colours")?;
+    if !rt.state.paper_error || rect(rt, "page-paper-error").is_none() {
+        return Err("invalid paper blur did not keep the error".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/invalid-paper-blur")?;
+    replace_field(rt, "page-paper-input", &format_hex_rgb(paper_before))?;
+    exp.custom_paper = paper_before;
+    exp.custom_ink = ink_before;
+    exp.check(rt, "valid paper clears the invalid error")?;
+    if rt.state.paper_error || rect(rt, "page-paper-error").is_some() {
+        return Err("valid paper did not clear the invalid error".into());
+    }
+
+    // Invalid ink draft: error immediately, blur keeps it, colour stays untouched.
+    replace_field(rt, "page-ink-input", "ZZZZZZ")?;
+    plant_invalid_hex_bug(rt, false, bug);
+    exp.check(rt, "invalid ink preserves last valid colours")?;
+    if !rt.state.ink_error || rect(rt, "page-ink-error").is_none() {
+        return Err("invalid ink did not show the ink error".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/invalid-ink-live")?;
+    crate::ui_geometry::require_clean(rt, "mobile-custom/invalid-ink")?;
+    blur_field(rt)?;
+    exp.check(rt, "invalid ink blur preserves last valid colours")?;
+    if !rt.state.ink_error || rect(rt, "page-ink-error").is_none() {
+        return Err("invalid ink blur did not keep the error".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/invalid-ink-blur")?;
+    replace_field(rt, "page-ink-input", &format_hex_rgb(ink_before))?;
+    exp.custom_ink = ink_before;
+    exp.check(rt, "valid ink clears the invalid error")?;
+    if rt.state.ink_error || rect(rt, "page-ink-error").is_some() {
+        return Err("valid ink did not clear the invalid error".into());
+    }
+
+    // Invalid paper with Return keeps the colour and error.
+    replace_field(rt, "page-paper-input", "ZZZZZZ")?;
+    plant_invalid_hex_bug(rt, true, bug);
+    exp.check(rt, "invalid paper preserves last valid colours")?;
+    if !rt.state.paper_error || rect(rt, "page-paper-error").is_none() {
+        return Err("invalid paper did not show the paper error".into());
+    }
+    press_enter(rt)?;
+    exp.check(rt, "invalid paper Return preserves last valid colours")?;
+    if !rt.state.paper_error || rect(rt, "page-paper-error").is_none() {
+        return Err("invalid paper Return did not keep the error".into());
+    }
+    check_colour_fields_aligned(rt, "mobile-custom/invalid-paper-return")?;
+    crate::ui_geometry::require_clean(rt, "mobile-custom/invalid-paper-return")?;
+    replace_field(rt, "page-paper-input", &format_hex_rgb(paper_before))?;
+    exp.custom_paper = paper_before;
+    exp.custom_ink = ink_before;
+    exp.check(rt, "valid paper clears the final error")?;
+    if rt.state.paper_error || rect(rt, "page-paper-error").is_some() {
+        return Err("valid paper did not clear the final error".into());
+    }
+    click_swatch(rt, &mut exp, 0)?;
+    make_low_contrast(rt, &mut exp, "mobile-custom", seed)?;
+    improve_low_contrast(rt, &mut exp, bug, "mobile-custom")?;
+    reset_appearance(rt, &mut exp)
+}
+
+fn override_sheet(rt: &mut Window, bug: Option<&str>, seed: u8) -> Result<(), String> {
+    appearance_doc_prepare(rt, PHONE, false)?;
+    rt.state.set_system_dark(false);
+    paint(rt);
+    let mut exp = AppearanceState::read(rt, false);
+    exp.check(rt, "override baseline")?;
+    let mut rng = Lcg::new(seed ^ 0x33);
+    let defaults = [PageAppearance::Original, PageAppearance::Sepia, PageAppearance::Sage];
+    let start_global = rng.pick(&defaults);
+    let other_global = defaults[(usize::from(seed) + 1) % defaults.len()];
+    let pinned_preset = match start_global {
+        PageAppearance::Original => PagePreset::Original,
+        PageAppearance::Sepia => PagePreset::Sepia,
+        PageAppearance::Sage => PagePreset::Sage,
+        _ => return Err("unexpected default fixture".into()),
+    };
+    open_settings_via_more(rt)?;
+    pick_app(rt, &mut exp, Appearance::System, bug)?;
+    pick_page_appearance(rt, &mut exp, start_global, bug)?;
+    let default_theme = start_global.resolve(exp.app_dark(), exp.custom_paper, exp.custom_ink, exp.keep_images);
+    close_sheet_ui(rt)?;
+    open_page_appearance(rt)?;
+    pick_preset(rt, &mut exp, None)?;
+    let mut presets = PagePreset::ALL;
+    rng.shuffle(&mut presets);
+    for preset in presets {
+        pick_preset(rt, &mut exp, Some(preset))?;
+        let want = preset.resolve(exp.custom_paper, exp.custom_ink, exp.keep_images);
+        if rt.state.page_theme() != want {
+            return Err(format!("pinned preset {preset:?} resolved to {:?}, not {want:?}", rt.state.page_theme()));
+        }
+    }
+    pick_preset(rt, &mut exp, Some(pinned_preset))?;
+    if exp.override_preset != Some(pinned_preset) || rt.state.page_theme() != default_theme {
+        return Err(format!(
+            "pinning {pinned_preset:?} equal to the default did not keep an override: {:?} {:?}",
+            rt.state.page_theme_override(),
+            rt.state.page_theme()
+        ));
+    }
+    close_sheet_ui(rt)?;
+    open_settings_via_more(rt)?;
+    pick_page_appearance(rt, &mut exp, other_global, bug)?;
+    if exp.override_preset != Some(pinned_preset) || rt.state.page_theme() != default_theme {
+        return Err("changing the global default moved a pinned tab".into());
+    }
+    close_sheet_ui(rt)?;
+    open_page_appearance(rt)?;
+    let (global_before, override_before, theme_before) = (exp.page_appearance, exp.override_preset, exp.page_theme());
+    click_key_revealed(rt, "page-appearance-change-colours")?;
+    if bug == Some(CHANGE_COLOURS_BUG) && global_before != PageAppearance::Custom {
+        rt.state.set_page_appearance(PageAppearance::Custom);
+        paint(rt);
+    }
+    exp.check(rt, "Change page colours keeps the global default")?;
+    if rt.state.sheet() != Some(Sheet::Settings) || !rt.state.custom_colours_open {
+        return Err(format!("Change page colours did not open Settings on the editor: {:?}", rt.state.sheet()));
+    }
+    if rect(rt, "page-colour-fields").is_none() || rect(rt, "page-colour-swatches").is_none() {
+        return Err("Change page colours did not show the Custom editor".into());
+    }
+    if exp.page_appearance != global_before || exp.override_preset != override_before || exp.page_theme() != theme_before {
+        return Err("Change page colours changed the page appearance state".into());
+    }
+    crate::ui_geometry::require_clean(rt, "mobile-override/change-colours")?;
+    close_sheet_ui(rt)?;
+    if rt.state.custom_colours_open {
+        return Err("closing Settings left the Custom editor forced open".into());
+    }
+    open_page_appearance(rt)?;
+    pick_preset(rt, &mut exp, None)?;
+    let other_theme = other_global.resolve(exp.app_dark(), exp.custom_paper, exp.custom_ink, exp.keep_images);
+    if exp.override_preset.is_some() || rt.state.page_theme() != other_theme {
+        return Err("Use default did not follow the global default".into());
+    }
+    close_sheet_ui(rt)?;
+    open_settings_via_more(rt)?;
+    pick_page_appearance(rt, &mut exp, PageAppearance::FollowApp, bug)?;
+    pick_app(rt, &mut exp, Appearance::System, bug)?;
+    pick_os_dark(rt, &mut exp, true, bug)?;
+    if exp.override_preset.is_some() || rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+        return Err("Use default did not track Follow app turning dark".into());
+    }
+    pick_os_dark(rt, &mut exp, false, bug)?;
+    pick_app(rt, &mut exp, Appearance::System, bug)?;
+    close_sheet_ui(rt)?;
+    open_page_appearance(rt)?;
+    pick_preset(rt, &mut exp, Some(PagePreset::Original))?;
+    close_sheet_ui(rt)?;
+    rt.state.set_system_dark(true);
+    paint(rt);
+    exp.system_dark = true;
+    plant_follow_app_bug(rt, &exp, bug)?;
+    exp.check(rt, "pinned Original survives an OS dark flip")?;
+    if exp.default_theme() != PageTheme::dark(exp.keep_images) || rt.state.page_theme() != PageTheme::Original {
+        return Err("pinned Original did not stay light when the default turned dark".into());
+    }
+    open_page_appearance(rt)?;
+    pick_preset(rt, &mut exp, None)?;
+    if rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+        return Err("Use default did not switch to the new dark default".into());
+    }
+    reset_appearance(rt, &mut exp)
+}
+
+fn tabs_and_open(rt: &mut Window, bug: Option<&str>, seed: u8) -> Result<(), String> {
+    appearance_doc_prepare(rt, (768., 1024.), true)?;
+    rt.state.set_system_dark(false);
+    paint(rt);
+    let mut exp = AppearanceState::read(rt, false);
+    exp.check(rt, "tabs baseline")?;
+    let mut rng = Lcg::new(seed ^ 0x44);
+    let ids = rt.state.tab_ids();
+    if ids.len() != 1 {
+        return Err(format!("tablet fixture expected one tab, got {}", ids.len()));
+    }
+    let id_a = ids[0];
+    let globals = [PageAppearance::Original, PageAppearance::Sepia, PageAppearance::Sage, PageAppearance::Dark];
+    let global_initial = rng.pick(&globals);
+    open_settings_via_more(rt)?;
+    pick_app(rt, &mut exp, Appearance::System, bug)?;
+    pick_page_appearance(rt, &mut exp, PageAppearance::Custom, bug)?;
+    let swatch = (rng.next() as usize) % PageTheme::CUSTOM_SWATCHES.len();
+    click_swatch(rt, &mut exp, swatch)?;
+    if seed & 1 != 0 {
+        toggle_keep_images(rt, &mut exp)?;
+    }
+    if seed & 2 != 0 {
+        toggle_keep_images(rt, &mut exp)?;
+    }
+    pick_page_appearance(rt, &mut exp, global_initial, bug)?;
+    if exp.page_appearance == PageAppearance::Custom {
+        return Err("global page appearance should not be Custom here".into());
+    }
+    close_sheet_ui(rt)?;
+    open_page_appearance(rt)?;
+    pick_preset(rt, &mut exp, Some(PagePreset::Custom))?;
+    if !rt.state.any_tab_uses_custom() {
+        return Err("active Custom override not reported by any_tab_uses_custom".into());
+    }
+    close_sheet_ui(rt)?;
+    let saved_override = exp.override_preset;
+    open(rt, 1)?;
+    let ids = rt.state.tab_ids();
+    if ids.len() != 2 {
+        return Err(format!("opening a tablet document expected two tabs, got {}", ids.len()));
+    }
+    let id_b = ids[1];
+    if rt.state.active_tab_id() != Some(id_b) {
+        return Err("new tablet document is not the active tab".into());
+    }
+    exp.override_preset = None;
+    if bug == Some(OVERRIDE_BUG) && saved_override.is_some() {
+        rt.state.set_page_preset(saved_override);
+        paint(rt);
+    }
+    exp.check(rt, "new tab starts unpinned while global settings persist")?;
+    if rt.state.page_theme_override().is_some() {
+        return Err("a new document inherited the pinned override".into());
+    }
+    if !rt.state.any_tab_uses_custom() {
+        return Err("stashed tab's Custom override not reported by any_tab_uses_custom".into());
+    }
+    open_settings_via_more(rt)?;
+    if exp.page_appearance == PageAppearance::Custom || !rt.state.any_tab_uses_custom() {
+        return Err("unpinned tab lost the stashed tab's Custom editor condition".into());
+    }
+    if rect(rt, "page-colour-fields").is_none() || rect(rt, "page-colour-swatches").is_none() {
+        return Err("Custom colour editor not visible on the unpinned tab while another tab is pinned Custom".into());
+    }
+    crate::ui_geometry::require_clean(rt, "mobile-tabs/custom-editor-visible")?;
+    pick_page_appearance(rt, &mut exp, PageAppearance::FollowApp, bug)?;
+    if rt.state.page_theme_override().is_some() || rt.state.page_theme() != PageTheme::Original {
+        return Err("unpinned tab did not start Follow app light".into());
+    }
+    if seed % 2 == 0 {
+        pick_os_dark(rt, &mut exp, true, bug)?;
+        if rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+            return Err("unpinned tab did not follow OS dark".into());
+        }
+        pick_app(rt, &mut exp, Appearance::Light, bug)?;
+        if rt.state.dark || rt.state.page_theme() != PageTheme::Original {
+            return Err(format!(
+                "unpinned tab did not follow a light app on a dark system: dark={} theme={:?}",
+                rt.state.dark,
+                rt.state.page_theme()
+            ));
+        }
+    } else {
+        pick_app(rt, &mut exp, Appearance::Dark, bug)?;
+        if !rt.state.dark || rt.state.page_theme() != PageTheme::dark(exp.keep_images) {
+            return Err("unpinned tab did not follow a dark app".into());
+        }
+        pick_os_dark(rt, &mut exp, true, bug)?;
+        pick_app(rt, &mut exp, Appearance::Light, bug)?;
+        if rt.state.dark || rt.state.page_theme() != PageTheme::Original {
+            return Err("unpinned tab did not follow a light app after OS dark".into());
+        }
+    }
+    exp.check(rt, "unpinned tab tracks Follow app")?;
+    close_sheet_ui(rt)?;
+    click_key(rt, &format!("tab-{id_a}"))?;
+    if rt.state.active_tab_id() != Some(id_a) {
+        return Err("tab strip did not switch back to the first tab".into());
+    }
+    exp.override_preset = saved_override;
+    if rt.state.page_theme_override() != saved_override {
+        return Err(format!("first tab lost its override: {:?}", rt.state.page_theme_override()));
+    }
+    let pinned_theme = saved_override
+        .ok_or("pinned tab should have a Custom override")?
+        .resolve(exp.custom_paper, exp.custom_ink, exp.keep_images);
+    if rt.state.page_theme() != pinned_theme {
+        return Err(format!("pinned tab theme moved to {:?}, not {pinned_theme:?}", rt.state.page_theme()));
+    }
+    exp.check(rt, "pinned tab stays pinned while other tab follows global")?;
+    if !rt.state.any_tab_uses_custom() {
+        return Err("pinned Custom tab not reported by any_tab_uses_custom".into());
+    }
+    click_key(rt, &format!("tab-{id_b}"))?;
+    exp.override_preset = None;
+    if rt.state.page_theme_override().is_some() || rt.state.page_theme() != PageTheme::Original {
+        return Err("second tab did not stay unpinned after switching".into());
+    }
+    exp.check(rt, "second tab stays unpinned after Follow app change")?;
+    cleanup(rt);
+    click_key(rt, "mobile-back")?;
+    if rt.state.active_tab_id() != Some(id_a) || rt.state.document().is_none() {
+        return Err("closing the unpinned tab did not reveal the pinned tab".into());
+    }
+    rt.state.set_tablet_hint(false);
+    rt.set_viewport(PHONE, 1.);
+    paint(rt);
+    exp.override_preset = saved_override;
+    exp.check(rt, "pinned tab before phone Open")?;
+    open(rt, 0)?;
+    exp.override_preset = None;
+    exp.check(rt, "phone Open starts unpinned while global settings persist")?;
+    if rt.state.any_tab_uses_custom() {
+        return Err("replaced Custom override lingered in any_tab_uses_custom".into());
+    }
+    reset_appearance(rt, &mut exp)
+}
+
+fn appearance_geometry(rt: &mut Window, bug: Option<&str>, seed: u8) -> Result<(), String> {
+    let mut cases: Vec<((f32, f32), f32, bool)> = vec![
+        ((390., 844.), 1., false),
+        ((360., 800.), 1., false),
+        ((844., 390.), 1., false),
+        ((800., 360.), 1., false),
+    ];
+    if seed & 1 == 0 {
+        cases.push(((390., 844.), 1.5, false));
+        cases.push(((768., 1024.), 1., true));
+    } else {
+        cases.push(((844., 390.), 1.5, false));
+        cases.push(((1024., 768.), 1., true));
+    }
+    for ((w, h), scale, tablet) in cases {
+        let label = format!("{w}x{h}@{scale}{}", if tablet { "/tablet" } else { "" });
+        cleanup(rt);
+        if rt.state.dirty() {
+            rt.state.saved(rt.state.revision());
+        }
+        home(rt)?;
+        rt.state.set_tablet_hint(tablet);
+        rt.set_viewport((w, h), 1.);
+        rt.set_system_text_scale(scale);
+        paint(rt);
+        open(rt, 0)?;
+        rt.state.zoom_at(0.001, Point::new(0., 0.));
+        rt.state.goto(0);
+        paint(rt);
+        rt.state.set_system_dark(false);
+        paint(rt);
+        let mut exp = AppearanceState::read(rt, false);
+        exp.check(rt, &format!("{label} geometry baseline"))?;
+        open_settings_via_more(rt)?;
+        pick_app(rt, &mut exp, Appearance::System, bug)?;
+        pick_page_appearance(rt, &mut exp, PageAppearance::Original, bug)?;
+        if rect(rt, "page-colour-fields").is_some() {
+            return Err(format!("{label}: Custom editor shown for a non-Custom default"));
+        }
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-default"))?;
+        scroll_settings_bottom(rt)?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-default-bottom"))?;
+        pick_page_appearance(rt, &mut exp, PageAppearance::Custom, bug)?;
+        if rect(rt, "page-colour-fields").is_none() || rect(rt, "page-colour-swatches").is_none() {
+            return Err(format!("{label}: Custom editor missing for Custom default"));
+        }
+        check_colour_fields_aligned(rt, &format!("{label} settings-custom"))?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-custom"))?;
+        scroll_settings_bottom(rt)?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-custom-bottom"))?;
+        replace_field(rt, "page-paper-input", "ZZZZZZ")?;
+        plant_invalid_hex_bug(rt, true, bug);
+        exp.check(rt, &format!("{label}: invalid hex preserves colours"))?;
+        if !rt.state.paper_error || rect(rt, "page-paper-error").is_none() {
+            return Err(format!("{label}: invalid hex error is not shown"));
+        }
+        check_colour_fields_aligned(rt, &format!("{label} settings-invalid"))?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-invalid"))?;
+        scroll_settings_bottom(rt)?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-invalid-bottom"))?;
+        click_swatch(rt, &mut exp, 0)?;
+        if rt.state.paper_error || rect(rt, "page-paper-error").is_some() {
+            return Err(format!("{label}: swatch did not clear the hex error"));
+        }
+        make_low_contrast(rt, &mut exp, &format!("mobile-geometry/{label}/settings"), seed)?;
+        scroll_settings_bottom(rt)?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-low-contrast-bottom"))?;
+        improve_low_contrast(rt, &mut exp, bug, &format!("mobile-geometry/{label}/settings"))?;
+        scroll_settings_bottom(rt)?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/settings-improved-bottom"))?;
+        close_sheet_ui(rt)?;
+        open_page_appearance(rt)?;
+        for key in [
+            "page-appearance-use-default",
+            "page-appearance-original",
+            "page-appearance-sepia",
+            "page-appearance-sage",
+            "page-appearance-dark",
+            "page-appearance-custom",
+        ] {
+            if rect(rt, key).is_none() {
+                return Err(format!("{label}: Page appearance sheet missing {key}"));
+            }
+        }
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/page-appearance"))?;
+        scroll_sheet_bottom(rt, Sheet::PageAppearance)?;
+        crate::ui_geometry::require_clean(rt, &format!("mobile-geometry/{label}/page-appearance-bottom"))?;
+        close_sheet_ui(rt)?;
+    }
+    rt.state.set_tablet_hint(false);
+    rt.set_viewport(PHONE, 1.);
+    rt.set_system_text_scale(1.);
+    paint(rt);
+    rt.state.set_system_dark(false);
+    paint(rt);
+    let mut exp = AppearanceState::read(rt, false);
+    reset_appearance(rt, &mut exp)?;
+    prepare(rt, 0)
+}
+
+fn seeded_sequence(rt: &mut Window, bug: Option<&str>, seed: u8) -> Result<(), String> {
+    appearance_doc_prepare(rt, PHONE, false)?;
+    rt.state.set_system_dark(false);
+    paint(rt);
+    let mut exp = AppearanceState::read(rt, false);
+    exp.check(rt, "seeded baseline")?;
+    let mut rng = Lcg::new(seed ^ 0x55);
+    open_settings_via_more(rt)?;
+    let apps = [Appearance::System, Appearance::Light, Appearance::Dark];
+    let app = rng.pick(&apps);
+    pick_app(rt, &mut exp, app, bug)?;
+    let dark = rng.next() % 2 == 0;
+    pick_os_dark(rt, &mut exp, dark, bug)?;
+    let pages = PageAppearance::ALL;
+    let page = rng.pick(&pages);
+    pick_page_appearance(rt, &mut exp, page, bug)?;
+    if page == PageAppearance::Custom {
+        let swatch = (rng.next() as usize) % PageTheme::CUSTOM_SWATCHES.len();
+        click_swatch(rt, &mut exp, swatch)?;
+    }
+    if rng.next() % 2 == 0 {
+        toggle_keep_images(rt, &mut exp)?;
+    }
+    if rng.next() % 2 == 0 {
+        let page = rng.pick(&pages);
+        pick_page_appearance(rt, &mut exp, page, bug)?;
+    }
+    close_sheet_ui(rt)?;
+    let presets = PagePreset::ALL;
+    let preset = rng.pick(&presets);
+    open_page_appearance(rt)?;
+    pick_preset(rt, &mut exp, Some(preset))?;
+    close_sheet_ui(rt)?;
+    let zoom_before = rt.state.zoom();
+    rt.state.zoom_at(1.5, Point::new(190., 420.));
+    paint(rt);
+    if (rt.state.zoom() / zoom_before - 1.5).abs() > 0.05 {
+        return Err(format!("themed zoom changed {zoom_before} to {}", rt.state.zoom()));
+    }
+    let scroll_before = rt.state.scroll()[1];
+    rt.state.pan(0., 36.);
+    paint(rt);
+    if rt.state.scroll()[1] < scroll_before + 30. {
+        return Err(format!("themed pan moved scroll from {scroll_before} to {}", rt.state.scroll()[1]));
+    }
+    let bytes = save_via_more(rt, false)?;
+    rt.state.saved(rt.state.revision());
+    rt.state.open("saved.pdf", bytes.into()).map_err(|e| e.to_string())?;
+    paint(rt);
+    exp.override_preset = None;
+    exp.check(rt, "save/reopen preserves global appearance")?;
+    open(rt, 1)?;
+    exp.check(rt, "Open preserves appearance settings")?;
+    reset_appearance(rt, &mut exp)
 }
 
 /// Settings' Keep recent files, as the browser host keeps it (`recent-files`): off, the list and

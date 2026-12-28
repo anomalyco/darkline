@@ -35,6 +35,12 @@
 //! `+` overlapping the scroll bar track), `desktop-ui-top-edge-tab-miss` (4 pt dead strip above
 //! horizontal tabs and `+`), `desktop-ui-fit-page-drift` (fixed 40 pt overlap step in Fit Page) and
 //! `desktop-ui-empty-tab-menu` (right-clicking a Start, loading or error tab opens a page menu).
+//! Appearance and page appearance: Settings ▸ Appearance and More ▸ Page appearance driven through
+//! the real UI (app appearance and OS dark flips, global page appearance, Keep image colours,
+//! custom swatches/hex rules/low contrast, per-tab overrides across tabs and split panes, Change
+//! page colours…), with `desktop-ui-follow-app-raw-os`, `desktop-ui-override-bleed`,
+//! `desktop-ui-change-colours-mutates-default`, `desktop-ui-invalid-hex-applied` and
+//! `desktop-ui-improve-contrast-noop` planted as real runtime-state faults.
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -320,6 +326,9 @@ pub struct Snap {
     /// Whether `Action::Jump` or `Action::Outline` moved the camera past `Spot::near`.
     #[serde(default)]
     pub spot_moved: bool,
+    /// Appearance, page appearance and persisted settings read from the live app.
+    #[serde(default)]
+    pub app: appearance::AppSnap,
 }
 
 /// The toolbar's icons: Large icons on, its setting, the bar's height (none: no toolbar shown),
@@ -440,6 +449,13 @@ pub struct TabSnap {
     /// Pages per row, and whether the reader locked the count (Auto otherwise).
     pub per_row: u8,
     pub per_row_locked: bool,
+    /// Per-tab page appearance override and resolved theme bits for both panes.
+    #[serde(default)]
+    pub page_override: Option<String>,
+    #[serde(default)]
+    pub theme_bits: u64,
+    #[serde(default)]
+    pub second_theme_bits: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -560,6 +576,9 @@ fn tab_snap(s: &App, t: &reader_desktop::tab::Tab) -> TabSnap {
         outline: t.outline.len(),
         per_row: t.view.layout.arrange.per_row,
         per_row_locked: t.view.per_row_locked,
+        page_override: t.page_theme_override.map(|p| p.id().to_string()),
+        theme_bits: t.view.page_theme.to_bits(),
+        second_theme_bits: t.second.as_ref().map(|v| v.page_theme.to_bits()),
     }
 }
 
@@ -597,6 +616,7 @@ fn snap_with(rt: &Runtime<App>, planted_toolbar: bool) -> Snap {
         icons: icons_snap(rt, planted_toolbar),
         geometry: crate::ui_geometry::check_runtime(rt),
         spot_moved: false,
+        app: appearance::app_snap(rt),
     }
 }
 
@@ -795,6 +815,26 @@ fn placeholder_models(dir: &Path) -> PathBuf {
     models
 }
 
+const APPEARANCE_KEYS: [&str; 6] = ["appearance", "page-theme", "dark-pages", "page-paper", "page-ink", "preserve-images"];
+
+fn reset_appearance() {
+    for key in APPEARANCE_KEYS {
+        reader_desktop::config::set(key, None::<bool>);
+    }
+    reader_desktop::appearance::reread();
+}
+
+/// Appearance and page appearance are process-wide (appearance::CHOSEN and config's cached
+/// document): clear them on startup and again however owner() ends, so later suites in this
+/// process start from System / Original.
+struct RestoreAppearance;
+
+impl Drop for RestoreAppearance {
+    fn drop(&mut self) {
+        reset_appearance();
+    }
+}
+
 fn owner(dir: PathBuf, bug: Option<String>, rx: Receiver<Cmd>, ready: Sender<Result<(), Failure>>) {
     TRIAL.with(|d| *d.borrow_mut() = dir.clone());
     // Rune's folders (config, data, cache, state, logs) under this trial's own root, and pages on
@@ -805,6 +845,7 @@ fn owner(dir: PathBuf, bug: Option<String>, rx: Receiver<Cmd>, ready: Sender<Res
         std::env::set_var("READER_GPU", "0");
         std::env::set_var("READER_OCR_MODELS", placeholder_models(&dir));
     }
+    let _restore = RestoreAppearance;
     reader_desktop::init_headless_process();
     // Settings are the process's, read once: every trial starts from the defaults it checks
     // (another suite may have switched these in this process), before building the app and its
@@ -815,6 +856,7 @@ fn owner(dir: PathBuf, bug: Option<String>, rx: Receiver<Cmd>, ready: Sender<Res
     for key in ["synctex.editor", "synctex.editor-program", "synctex.editor-args"] {
         reader_desktop::config::set(key, None::<bool>);
     }
+    reset_appearance();
     reader_desktop::keymap::reset_all();
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let app = invariants::build_app(bug.as_deref());
@@ -933,6 +975,27 @@ pub enum Action {
     SidebarGapProbe { narrow: bool, always_bar: bool },
     /// Repeated `Space` / `Shift+Space` in `Fit::Page` (Single Page / TwoUp, uniform / mixed) (#914).
     FitPageStep { two_up: bool, cover: bool, mixed: bool, scale_frac: bool },
+    /// Settings ▸ Appearance: pick System (0), Light (1) or Dark (2) app appearance.
+    AppAppearance { choice: u8 },
+    /// A simulated OS dark-mode change (`system_dark`).
+    SystemDark { dark: bool },
+    /// Settings ▸ Appearance: pick the global Page appearance tile 0..5.
+    PageAppearance { choice: u8 },
+    /// Settings ▸ Appearance: toggle Keep image colours on dark pages.
+    KeepImages,
+    /// Settings ▸ Appearance's Custom editor: click starter swatch 0..5.
+    Swatch { index: u8 },
+    /// Settings ▸ Appearance's Custom editor: type into hex field 0 (paper) or 1 (text);
+    /// kind 0 six-digit live, 1 #RGB Return, 2 #RGB blur, 3..6 invalid then fixed.
+    Hex { field: u8, kind: u8 },
+    /// Set a low-contrast pair (variant 0/1), check the warning, press Improve contrast.
+    ImproveContrast { variant: u8 },
+    /// More ▸ Page appearance for the active tab: Use default (`None`) or preset 0..4.
+    PageOverride { preset: Option<u8> },
+    /// More ▸ Page appearance with the active tab split against itself (`tab.second`).
+    SplitOverride { preset: Option<u8> },
+    /// More ▸ Page appearance ▸ Change page colours…
+    ChangeColours,
 }
 
 fn settle(rt: &mut Rt) {
@@ -1568,6 +1631,16 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
         Action::FitPageStep { two_up, cover, mixed, scale_frac } => {
             invariants::fit_page_step(rt, dir, *two_up, *cover, *mixed, *scale_frac, bug == Some(invariants::BUG_FIT_PAGE_DRIFT))?;
         }
+        Action::AppAppearance { choice } => appearance::act_app_appearance(rt, *choice, bug)?,
+        Action::SystemDark { dark } => appearance::act_system_dark(rt, *dark, bug)?,
+        Action::PageAppearance { choice } => appearance::act_page_appearance(rt, *choice, bug)?,
+        Action::KeepImages => appearance::act_keep_images(rt, bug)?,
+        Action::Swatch { index } => appearance::act_swatch(rt, *index, bug)?,
+        Action::Hex { field, kind } => appearance::act_hex(rt, *field, *kind, bug)?,
+        Action::ImproveContrast { variant } => appearance::act_improve_contrast(rt, *variant, bug)?,
+        Action::PageOverride { preset } => appearance::act_page_override(rt, *preset, bug)?,
+        Action::SplitOverride { preset } => appearance::act_split_override(rt, *preset, bug)?,
+        Action::ChangeColours => appearance::act_change_colours(rt, bug)?,
     }
     let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
     if matches!(action, Action::Ui) {
@@ -1624,6 +1697,20 @@ pub struct Model {
     /// Large icons on (the toolbar's right-click menu).
     #[serde(default)]
     pub large_icons: bool,
+    /// App appearance and simulated OS dark mode.
+    #[serde(default)]
+    pub app_appearance: appearance::AppM,
+    #[serde(default)]
+    pub system_dark: bool,
+    /// Global page appearance, custom colours and raster image handling.
+    #[serde(default)]
+    pub page_appearance: appearance::PageAppM,
+    #[serde(default)]
+    pub custom_paper: [u8; 3],
+    #[serde(default)]
+    pub custom_ink: [u8; 3],
+    #[serde(default)]
+    pub keep_images: bool,
     /// forms_js.pdf's bytes as the trial wrote them, hashed (first seen).
     pub forms_disk: Option<u64>,
 }
@@ -1635,6 +1722,9 @@ pub struct TabM {
     /// A Start tab: no file (`path` empty).
     pub start: bool,
     pub group: Option<u64>,
+    /// The per-tab Page appearance override (none: Use default).
+    #[serde(default)]
+    pub page_override: Option<appearance::PresetM>,
     pub pages: usize,
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
@@ -2109,6 +2199,16 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
             None => m.lock_expect = Some(false),
         },
         Action::Fit { page } => m.fit_expect = Some(if *page { "page" } else { "width" }.into()),
+        Action::AppAppearance { .. }
+        | Action::SystemDark { .. }
+        | Action::PageAppearance { .. }
+        | Action::KeepImages
+        | Action::Swatch { .. }
+        | Action::Hex { .. }
+        | Action::ImproveContrast { .. }
+        | Action::PageOverride { .. }
+        | Action::SplitOverride { .. }
+        | Action::ChangeColours => appearance::predict(m, a).map_err(|e| Failure::assert("appearance", e))?,
         Action::Wheel { .. }
         | Action::Scroll { .. }
         | Action::Ui
@@ -2237,6 +2337,7 @@ fn verify_state(m: &Model, s: &Snap) -> Result<(), Failure> {
     if !s.geometry.is_empty() {
         return Err(fail("ui/geometry", format!("{} layout violation(s): {}", s.geometry.len(), s.geometry.join(" | "))));
     }
+    appearance::verify(m, s)?;
     let i = &s.icons;
     if i.large != m.large_icons || i.setting != m.large_icons.then_some(true) {
         return Err(fail("icons/setting", format!("Large icons {} with the setting {:?}, the model has {}", i.large, i.setting, m.large_icons)));
@@ -2535,7 +2636,18 @@ impl Test for DesktopUi {
 
     fn state(&self) -> Model {
         // The app opens on the Pages panel, sidebar closed, its first tab numbered 1.
-        Model { panel: "pages".into(), preferred: "pages".into(), next_id: 1, ..Model::default() }
+        Model {
+            panel: "pages".into(),
+            preferred: "pages".into(),
+            next_id: 1,
+            app_appearance: appearance::AppM::System,
+            system_dark: false,
+            page_appearance: appearance::PageAppM::Original,
+            custom_paper: reader_core::PageTheme::DEFAULT_CUSTOM_PAPER,
+            custom_ink: reader_core::PageTheme::DEFAULT_CUSTOM_INK,
+            keep_images: true,
+            ..Model::default()
+        }
     }
 
     fn choices(&self, w: &World<'_, Model>) -> Vec<Choice<Action>> {
@@ -2605,21 +2717,22 @@ impl Test for DesktopUi {
         if let Some(f) = m.form_focus {
             let field = m.last.tabs.get(m.active).and_then(|t| t.fields.get(f[1] as usize));
             let text = field.is_some_and(|f| f.kind == "text");
+            let changed = m.typing != m.values.get("qty").cloned().unwrap_or_default();
             if text {
                 for t in ["7", "42", "150", "0"] {
-                    c.push(Choice::exact(Type { text: t.into() }).weight(3));
+                    c.push(Choice::exact(Type { text: t.into() }).weight(if changed { 4 } else { 6 }));
                 }
-                c.push(Choice::exact(Commit).weight(8));
+                c.push(Choice::exact(Commit).weight(if changed { 10 } else { 6 }));
             } else {
-                c.push(Choice::exact(Check).weight(6));
+                c.push(Choice::exact(Check).weight(5));
             }
             c.push(Choice::exact(Escape).weight(5));
             // The toolbar's Undo and Redo, pressed with the keys still in the field.
             if text && !m.undo.is_empty() {
-                c.push(Choice::exact(HistoryButton { redo: false }).weight(4));
+                c.push(Choice::exact(HistoryButton { redo: false }).weight(if changed { 12 } else { 4 }));
             }
             if text && !m.redo.is_empty() {
-                c.push(Choice::exact(HistoryButton { redo: true }).weight(4));
+                c.push(Choice::exact(HistoryButton { redo: true }).weight(if changed { 12 } else { 4 }));
             }
             // Closing a tab while a field has the keys: its value is unchanged, so it closes clean.
             if m.typing == m.values.get("qty").cloned().unwrap_or_default() {
@@ -2639,12 +2752,11 @@ impl Test for DesktopUi {
             let other = (m.active + 1) % m.tabs.len();
             c.push(Choice::exact(Activate { index: other as u8 }).weight(5));
             c.push(Choice::exact(ClickTab { index: other as u8 }).weight(3));
-            // With unsaved form changes in a tab behind, come back to it.
-            if m.forms_dirty()
-                && let Some(i) = m.tabs.iter().position(|t| fixture_of(&t.path) == Some(FORMS))
+            // With form changes in a tab behind (dirty or not), come back to it.
+            if let Some(i) = m.tabs.iter().position(|t| fixture_of(&t.path) == Some(FORMS))
                 && i != m.active
             {
-                c.push(Choice::exact(Activate { index: i as u8 }).weight(8));
+                c.push(Choice::exact(Activate { index: i as u8 }).weight(if m.forms_dirty() { 8 } else { 4 }));
             }
         }
         let closing_now = active == Some(FORMS) && m.forms_dirty();
@@ -2660,6 +2772,9 @@ impl Test for DesktopUi {
         c.push(Choice::exact(Ui).weight(5));
         c.push(Choice::exact(BurgerMenu).weight(4));
         c.push(Choice::exact(AltTab).weight(3));
+        if !m.last.popup {
+            c.extend(appearance::choices(m, w.seed, m.steps));
+        }
         // Start tabs, the tab rail, idle time and the chords.
         c.push(Choice::exact(NewTab { key: true }).weight(3));
         c.push(Choice::exact(NewTab { key: false }).weight(3));
@@ -2760,23 +2875,23 @@ impl Test for DesktopUi {
         // The form.
         if active == Some(FORMS) {
             if m.last.tabs.get(m.active).is_some_and(|t| !t.fields.is_empty() && t.per_row < 4) {
-                c.push(Choice::exact(Field { name: "qty".into() }).weight(6));
-                c.push(Choice::exact(Check).weight(4));
+                c.push(Choice::exact(Field { name: "qty".into() }).weight(12));
+                c.push(Choice::exact(Check).weight(6));
                 if m.script_count < 3 {
-                    c.push(Choice::exact(Trigger).weight(4));
-                    c.push(Choice::exact(Ask).weight(3));
+                    c.push(Choice::exact(Trigger).weight(5));
+                    c.push(Choice::exact(Ask).weight(4));
                 }
             }
             if !m.undo.is_empty() {
                 c.push(Choice::exact(Undo).weight(10));
                 if m.script.is_none() && m.closing.is_none() {
-                    c.push(Choice::exact(HistoryButton { redo: false }).weight(6));
+                    c.push(Choice::exact(HistoryButton { redo: false }).weight(8));
                 }
             }
             if !m.redo.is_empty() {
                 c.push(Choice::exact(Redo).weight(10));
                 if m.script.is_none() && m.closing.is_none() {
-                    c.push(Choice::exact(HistoryButton { redo: true }).weight(6));
+                    c.push(Choice::exact(HistoryButton { redo: true }).weight(8));
                 }
             }
         }
@@ -3589,6 +3704,7 @@ impl Test for SplitClip {
     }
 }
 
+mod appearance;
 mod autosave;
 mod direct_editing;
 mod image_paste;
