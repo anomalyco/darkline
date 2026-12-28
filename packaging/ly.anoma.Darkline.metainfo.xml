@@ -53,6 +53,14 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.9" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.9</url>
+      <description>
+        <ul>
+          <li>Reset the Settings scroll position to the top when switching pages, reopening Settings, or opening a page from plugin actions.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.8" date="2026-12-28">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.8</url>
       <description>
