@@ -43,7 +43,7 @@ const EXTENDED_KEY_USAGE_OID: Oid = Oid::new_unwrap("2.5.29.37");
 // The TLS bundle omits DigiCert Trusted Root G4. Pin the self-signed certificate
 // for timestamping only, independent of any cross-certificate in the response.
 // SHA-256 from DigiCert's root directory: 552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988.
-static DIGICERT_G4: CertificateDer<'static> = CertificateDer::from_slice(include_bytes!("../digicert-trusted-root-g4.der"));
+pub(super) static DIGICERT_G4: CertificateDer<'static> = CertificateDer::from_slice(include_bytes!("../digicert-trusted-root-g4.der"));
 
 pub struct TimestampServer {
     #[cfg(not(target_arch = "wasm32"))]

@@ -42,7 +42,17 @@ const MAX_RESPONSE: u64 = 4 << 20;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: &[Vec<u8>]) -> Fetched {
     let certs: Vec<Certificate> = certs_der.iter().filter_map(|d| Certificate::from_der(d).ok()).collect();
-    let anchors = system_anchors();
+    let mut anchors = system_anchors();
+    if let Ok(root) = Certificate::from_der(crate::timestamp::DIGICERT_G4.as_ref()) {
+        anchors.push(root);
+    }
+    // A cross-signed copy of a root already trusted here (the timestamp token carries DigiCert's)
+    // needs no issuer of its own; the anchor's key is the same, so it is skipped with the root.
+    let self_signed: Vec<Certificate> = certs.iter().filter(|c| {
+        let t = c.tbs_certificate();
+        t.subject() == t.issuer()
+    }).cloned().collect();
+    anchors.extend(self_signed);
     let given_crls: Vec<CertificateList> = crls_der.iter().filter_map(|d| CertificateList::from_der(d).ok()).collect();
     let given_ocsps: Vec<ParsedOcsp> = ocsps_der.iter().filter_map(|d| parse_ocsp(d).ok()).collect();
     let mut out = Fetched::default();
@@ -52,6 +62,14 @@ pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: 
     // several certificates, and a CRL one issuer answered for covers the rest of its certificates.
     for cert in &certs {
         let tbs = cert.tbs_certificate();
+        if anchors.iter().any(|root| {
+            let other = root.tbs_certificate();
+            other.subject() == tbs.subject()
+                && other.subject_public_key_info().subject_public_key.as_bytes()
+                    == tbs.subject_public_key_info().subject_public_key.as_bytes()
+        }) {
+            continue;
+        }
         let issuer = match certs.iter().chain(anchors.iter()).find(|c| {
             let other = c.tbs_certificate();
             other.subject() == tbs.issuer() && other.subject() != tbs.subject()
