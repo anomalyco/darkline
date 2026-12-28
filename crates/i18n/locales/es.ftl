@@ -2308,7 +2308,7 @@ scene3d-orbit-down = Girar modelo hacia abajo
 scene3d-zoom-in = Acercarse al modelo
 scene3d-zoom-out = Alejarse del modelo
 settings-3d-open = Abrir modelos 3D automáticamente
-settings-3d-open-about = Los modelos que un documento marca para abrirse con su página se abren solos poco después de abrirla. Si está desactivado, esperan a que se haga clic.
+settings-3d-open-about = Si está activado, el PDF decide qué modelos 3D se abren automáticamente. Si está desactivado, haz clic dentro del recuadro de un modelo para abrirlo.
 settings-reopen = Volver a abrir los documentos al iniciar
 settings-reopen-about = Recupera los documentos que quedaron abiertos la última vez. Si está desactivado, solo aparecen los archivos que abras; los cambios sin guardar se siguen ofreciendo para restaurarlos.
 settings-close-on-last-tab = Salir al cerrar la última pestaña
@@ -2317,6 +2317,8 @@ settings-recent-files = Recordar archivos recientes
 settings-recent-files-about = Muestra los últimos archivos cerrados cuando no hay ningún documento abierto y en Abrir recientes. Si está desactivado, no se guarda ninguno y la lista se borra.
 settings-smooth-scroll = Desplazamiento suave
 settings-smooth-scroll-about = Desliza suavemente cada paso de la rueda del ratón hasta su posición. Si está desactivado, cada paso se mueve al instante.
+settings-arrow-keys = Navegación con las teclas de flecha
+settings-arrow-keys-about = Izquierda y Derecha van a la página anterior o siguiente; Arriba y Abajo se deslizan cuando Desplazamiento suave está activado. Si está desactivado, cada flecha se desplaza una línea al instante.
 
 mobile-scripts-setting = Ejecutar scripts de documentos
 mobile-scripts-setting-about = Los formularios pueden comprobar lo que escribes, calcular totales y hacer preguntas. Los scripts se ejecutan aislados: no pueden acceder a tus archivos, y antes de imprimir o abrir un enlace se te pregunta.

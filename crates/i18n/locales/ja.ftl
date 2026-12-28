@@ -2162,7 +2162,7 @@ scene3d-orbit-down = モデルを下に回転
 scene3d-zoom-in = モデルに近づく
 scene3d-zoom-out = モデルから離れる
 settings-3d-open = 3Dモデルを自動的に開く
-settings-3d-open-about = ページと同時に開くよう書類で指定されているモデルを、ページが開いた少し後に自動的に開きます。オフにすると、クリックするまで開きません。
+settings-3d-open-about = オンにすると、PDFがどの3Dモデルを自動的に開くかを決めます。オフにすると、モデルの枠内をクリックして開きます。
 settings-reopen = 起動時に書類を再び開く
 settings-reopen-about = 前回開いたままだった書類を再び開きます。オフにすると、開いたファイルだけが表示されます。保存されていない変更は、オフでも復元を提案します。
 settings-close-on-last-tab = 最後のタブを閉じたら終了
@@ -2171,6 +2171,8 @@ settings-recent-files = 最近使った項目を記録
 settings-recent-files-about = 最後に閉じたファイルを、書類を開いていないときと「最近使った項目を開く」に表示します。オフにすると記録されなくなり、一覧も消去されます。
 settings-smooth-scroll = スムーズスクロール
 settings-smooth-scroll-about = マウスホイールのスクロールを滑らかに移動させます。オフにすると、1段階ごとにすぐ移動します。
+settings-arrow-keys = 矢印キーでの移動
+settings-arrow-keys-about = 左右キーで前後のページに移動し、上下キーはスムーズスクロールがオンのときに滑らかにスクロールします。オフのときは、どの矢印キーも1行ずつすぐにスクロールします。
 
 mobile-scripts-setting = 書類のスクリプトを実行
 mobile-scripts-setting-about = フォームで入力内容の確認、合計の計算、質問ができます。スクリプトは隔離された環境で動作し、ファイルにはアクセスできません。プリントやリンクを開く前には必ず確認します。

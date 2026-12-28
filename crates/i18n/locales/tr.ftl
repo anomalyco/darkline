@@ -2234,7 +2234,7 @@ scene3d-orbit-down = Modeli aşağı döndür
 scene3d-zoom-in = Modele yaklaş
 scene3d-zoom-out = Modelden uzaklaş
 settings-3d-open = 3D modelleri otomatik olarak aç
-settings-3d-open-about = Belgenin, sayfasıyla birlikte açılacak diye işaretlediği modeller, belge açıldıktan kısa bir süre sonra kendiliğinden açılır. Kapalıyken tıklanmayı beklerler.
+settings-3d-open-about = Açıkken PDF hangi 3D modellerin otomatik olarak açılacağını belirler. Kapalıyken bir modeli açmak için kutusunun içine tıklayın.
 settings-reopen = Başlangıçta belgeleri yeniden aç
 settings-reopen-about = Son seferde açık kalan belgeler yeniden açılır. Kapalıyken yalnızca açtığınız dosyalar görünür; kaydedilmemiş değişiklikler yine de geri yüklenmek üzere sunulur.
 settings-close-on-last-tab = Son sekmeyi kapatınca çık
@@ -2243,6 +2243,8 @@ settings-recent-files = Son kullanılan dosyaları hatırla
 settings-recent-files-about = Açık belge yokken ve Son kullanılanı aç altında en son kapatılan dosyaları gösterir. Kapalıyken hiçbiri hatırlanmaz ve liste temizlenir.
 settings-smooth-scroll = Akıcı kaydırma
 settings-smooth-scroll-about = Fare tekerleği adımlarını yerine akıcı biçimde kaydırır. Kapalıyken her adım anında hareket eder.
+settings-arrow-keys = Ok tuşlarıyla gezinme
+settings-arrow-keys-about = Sol ve Sağ önceki veya sonraki sayfaya gider; Yukarı ve Aşağı, Akıcı kaydırma açıkken akıcı biçimde kaydırır. Kapalıyken her ok tuşu anında bir satır kaydırır.
 
 mobile-scripts-setting = Belge betiklerini çalıştır
 mobile-scripts-setting-about = Formlar yazılanları denetleyebilir, toplamları hesaplayabilir ve soru sorabilir. Betikler yalıtılmış çalışır: dosyalarınıza erişemez, yazdırmadan veya bağlantı açmadan önce her zaman size sorulur.

@@ -630,7 +630,7 @@ impl Test for OutlinePicks {
             }
             Action::Delete => {
                 let picks = m.picks_here();
-                let gone = if picks.is_empty() { m.target.clone().into_iter().collect() } else { picks };
+                let gone = if picks.is_empty() { m.target.clone().and_then(|t| m.listed_at(&t)).into_iter().collect() } else { picks };
                 m.delete(gone);
                 m.focus = false;
             }

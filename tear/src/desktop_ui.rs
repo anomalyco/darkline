@@ -41,6 +41,17 @@
 //! page colours…), with `desktop-ui-follow-app-raw-os`, `desktop-ui-override-bleed`,
 //! `desktop-ui-change-colours-mutates-default`, `desktop-ui-invalid-hex-applied` and
 //! `desktop-ui-improve-contrast-noop` planted as real runtime-state faults.
+//! Outline folding/filtering and arrow-key navigation: nested, flat and malformed depth-1-only
+//! outlines, Expand all / Collapse all label and shown-row transitions, the folds button hidden
+//! while filtering with the other tools unmoved and adjacent, and tool-button geometry across
+//! sidebar widths and LTR/RTL; the Settings > General Arrow key
+//! navigation switch persistence to settings.toml, Up/Down glide vs instant under smooth-scroll,
+//! Reduce Motion and the enabled switch, Left/Right page turns in LTR/RTL, single-page, spread
+//! and cover layouts, and focused Find bar, Outline filter, form field, Settings and Reading
+//! isolation. Planted as live runtime-state faults: `desktop-ui-outline-toggle-noop`,
+//! `desktop-ui-outline-filter-shift`, `desktop-ui-arrow-nav-ignored`,
+//! `desktop-ui-arrow-nav-no-glide`, `desktop-ui-arrow-nav-steals-input`,
+//! `desktop-ui-arrow-nav-rtl-reversed` and `desktop-ui-arrow-nav-unsaved`.
 
 use crate::common;
 use reader_core::layers::FlatLayerKind;
@@ -821,7 +832,12 @@ fn reset_appearance() {
     for key in APPEARANCE_KEYS {
         reader_desktop::config::set(key, None::<bool>);
     }
+    for key in ["arrow-key-navigation", "smooth-scroll"] {
+        reader_desktop::config::set(key, None::<bool>);
+    }
+    reader_desktop::config::set("language", None::<&str>);
     reader_desktop::appearance::reread();
+    reader_desktop::i18n::reread();
 }
 
 /// Appearance and page appearance are process-wide (appearance::CHOSEN and config's cached
@@ -996,6 +1012,18 @@ pub enum Action {
     SplitOverride { preset: Option<u8> },
     /// More ▸ Page appearance ▸ Change page colours…
     ChangeColours,
+    /// Outline Expand all / Collapse all, the folds button hidden while filtering with the other
+    /// tools unmoved and adjacent, and tool geometry on nested, flat and malformed outlines, at
+    /// one sidebar width and LTR/RTL language.
+    OutlineFoldsProbe { width_idx: u8, rtl: bool, start_collapsed: bool },
+    /// Settings ▸ General Arrow key navigation switch off/on persistence and geometry.
+    ArrowNavSettingsProbe,
+    /// Up/Down line glide vs instant with smooth-scroll, Reduce Motion and the enabled setting.
+    ArrowNavScrollProbe { smooth: bool, reduced_motion: bool, enabled: bool },
+    /// Left/Right page turns in LTR/RTL, single-page/spread/cover, plus disabled horizontal pan.
+    ArrowNavPageProbe { per_row: u8, r2l: bool, cover: bool },
+    /// Arrow keys with focus in Find bar, Outline filter, form field, Settings or Reading mode.
+    ArrowNavIsolationProbe { target: u8 },
 }
 
 fn settle(rt: &mut Rt) {
@@ -1641,6 +1669,21 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
         Action::PageOverride { preset } => appearance::act_page_override(rt, *preset, bug)?,
         Action::SplitOverride { preset } => appearance::act_split_override(rt, *preset, bug)?,
         Action::ChangeColours => appearance::act_change_colours(rt, bug)?,
+        Action::OutlineFoldsProbe { width_idx, rtl, start_collapsed } => {
+            outline_and_arrows::outline_folds_probe(rt, dir, *width_idx, *rtl, *start_collapsed, bug)?;
+        }
+        Action::ArrowNavSettingsProbe => {
+            outline_and_arrows::arrow_settings_probe(rt, bug)?;
+        }
+        Action::ArrowNavScrollProbe { smooth, reduced_motion, enabled } => {
+            outline_and_arrows::arrow_scroll_probe(rt, dir, *smooth, *reduced_motion, *enabled, bug)?;
+        }
+        Action::ArrowNavPageProbe { per_row, r2l, cover } => {
+            outline_and_arrows::arrow_page_probe(rt, dir, *per_row, *r2l, *cover, bug)?;
+        }
+        Action::ArrowNavIsolationProbe { target } => {
+            outline_and_arrows::arrow_isolation_probe(rt, dir, *target, bug)?;
+        }
     }
     let mut out = snap_with(rt, bug == Some(BUG_TOOLBAR_UNCENTERED));
     if matches!(action, Action::Ui) {
@@ -2219,7 +2262,12 @@ fn predict(m: &mut Model, a: &Action) -> Result<(), Failure> {
         | Action::PropertiesProbe { .. }
         | Action::NotePopoverProbe { .. }
         | Action::SidebarGapProbe { .. }
-        | Action::FitPageStep { .. } => {}
+        | Action::FitPageStep { .. }
+        | Action::OutlineFoldsProbe { .. }
+        | Action::ArrowNavSettingsProbe
+        | Action::ArrowNavScrollProbe { .. }
+        | Action::ArrowNavPageProbe { .. }
+        | Action::ArrowNavIsolationProbe { .. } => {}
     }
     // A group none of the tabs is in goes (`App::prune_tab_groups`).
     let used: Vec<u64> = m.tabs.iter().filter_map(|t| t.group).collect();
@@ -2811,6 +2859,31 @@ impl Test for DesktopUi {
         c.push(Choice::exact(FitPageStep { two_up: false, cover: false, mixed: false, scale_frac: (mix & 1) != 0 }).weight(3));
         c.push(Choice::exact(FitPageStep { two_up: true, cover: (mix & 2) != 0, mixed: false, scale_frac: (mix & 4) != 0 }).weight(3));
         c.push(Choice::exact(FitPageStep { two_up: (mix & 1) != 0, cover: false, mixed: true, scale_frac: (mix & 4) != 0 }).weight(2));
+        let ow = (mix % 3) as u8;
+        let ow2 = ((mix / 3) % 3) as u8;
+        c.push(Choice::exact(OutlineFoldsProbe { width_idx: ow, rtl: (mix & 4) == 0, start_collapsed: (mix & 8) == 0 }).weight(4));
+        c.push(Choice::exact(OutlineFoldsProbe { width_idx: ow2, rtl: (mix & 4) != 0, start_collapsed: (mix & 8) != 0 }).weight(4));
+        c.push(Choice::exact(ArrowNavSettingsProbe).weight(5));
+        c.push(Choice::exact(ArrowNavScrollProbe { smooth: true, reduced_motion: false, enabled: true }).weight(6));
+        let sv = (mix / 7) % 6;
+        let (ss, sr, se) = match sv {
+            0 => (false, false, true),
+            1 => (true, true, true),
+            2 => (false, true, true),
+            3 => (true, false, false),
+            4 => (false, false, false),
+            _ => (true, true, false),
+        };
+        c.push(Choice::exact(ArrowNavScrollProbe { smooth: ss, reduced_motion: sr, enabled: se }).weight(3));
+        let pr = if mix & 1 == 0 { 2 } else { 1 };
+        c.push(Choice::exact(ArrowNavPageProbe { per_row: pr, r2l: true, cover: (mix & 2) != 0 }).weight(5));
+        c.push(Choice::exact(ArrowNavPageProbe { per_row: if pr == 1 { 2 } else { 1 }, r2l: true, cover: (mix & 4) != 0 }).weight(4));
+        c.push(Choice::exact(ArrowNavPageProbe { per_row: pr, r2l: false, cover: (mix & 8) != 0 }).weight(3));
+        c.push(Choice::exact(ArrowNavIsolationProbe { target: 0 }).weight(4));
+        c.push(Choice::exact(ArrowNavIsolationProbe { target: 1 }).weight(4));
+        c.push(Choice::exact(ArrowNavIsolationProbe { target: 2 }).weight(4));
+        c.push(Choice::exact(ArrowNavIsolationProbe { target: 3 }).weight(2));
+        c.push(Choice::exact(ArrowNavIsolationProbe { target: 4 }).weight(2));
         if active == Some(LAYERS) {
             c.push(Choice::exact(Panel { panel: 2 }).weight(5));
             if m.last.tabs.get(m.active).is_some_and(|t| t.per_row == 1) {
@@ -3715,6 +3788,7 @@ mod markup_ux;
 mod markups_list;
 mod ocr_page;
 mod ocr_parity;
+mod outline_and_arrows;
 mod outline_picks;
 mod page_frames;
 mod pages_ui;

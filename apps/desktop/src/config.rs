@@ -69,6 +69,8 @@ const KNOWN: &[(&str, Kind)] = &[
     // On by default: notched mouse-wheel steps glide into place; off, each step lands at once
     // (app.rs, viewer.rs).
     ("smooth-scroll", Kind::Switch),
+    // Off by default: on, Up and Down glide and Left and Right turn the page (app.rs, commands.rs).
+    ("arrow-key-navigation", Kind::Switch),
     // Off by default: a file is written only when the person saves it, unless they switch this
     // on (src/edit/autosave.rs).
     ("auto-save", Kind::Switch),
