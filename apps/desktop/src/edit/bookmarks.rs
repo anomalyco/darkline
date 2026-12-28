@@ -282,6 +282,13 @@ pub fn target(s: &App) -> Option<usize> {
     row
 }
 
+/// The listed row `target` resolves to (itself, or the closed/listed entry highlighted for it,
+/// matching `chrome.rs` and `fold`), so keyboard actions never edit a hidden folded entry.
+pub fn listed_target(s: &App) -> Option<usize> {
+    let t = s.tab()?;
+    target(s).and_then(|r| t.ov.listed_at(r)).map(|i| t.ov.shown[i] as usize)
+}
+
 pub fn rename(s: &mut App, i: usize) {
     let Some(title) = s.tab().and_then(|t| t.outline.get(i)).map(|r| r.title.clone()) else { return };
     let mut t = TextEdit::new(title.clone());
@@ -315,7 +322,7 @@ pub fn rename_cancel(s: &mut App) {
 /// one undo brings them all back.
 pub fn delete(s: &mut App) {
     let picks: Vec<usize> = crate::outline::picks(s).iter().copied().collect();
-    let rows = if picks.is_empty() { target(s).into_iter().collect() } else { picks };
+    let rows = if picks.is_empty() { listed_target(s).into_iter().collect() } else { picks };
     let Some(&i) = rows.first() else { return };
     let Some(mut items) = entries(s) else { return };
     // Last first, so the rows above keep their places; a child goes before its parent, so a
@@ -331,7 +338,7 @@ pub fn delete(s: &mut App) {
 }
 
 pub fn indent(s: &mut App) {
-    let Some(i) = target(s) else { return };
+    let Some(i) = listed_target(s) else { return };
     let Some(mut items) = entries(s) else { return };
     if outline::indent(&mut items, i) {
         commit(s, items, Some(i));
@@ -339,7 +346,7 @@ pub fn indent(s: &mut App) {
 }
 
 pub fn outdent(s: &mut App) {
-    let Some(i) = target(s) else { return };
+    let Some(i) = listed_target(s) else { return };
     let Some(mut items) = entries(s) else { return };
     if outline::outdent(&mut items, i) {
         commit(s, items, Some(i));
@@ -383,7 +390,7 @@ pub fn drop_row(s: &mut App, from: usize, to: usize) {
 
 /// Point the picked bookmark at the view.
 pub fn retarget(s: &mut App) {
-    if let Some(i) = target(s) {
+    if let Some(i) = listed_target(s) {
         retarget_row(s, i);
     }
 }
@@ -602,7 +609,7 @@ pub fn fold(s: &mut App, open: bool, all: bool) {
         return;
     }
     let Some(t) = s.tab() else { return };
-    let Some(r) = target(s).and_then(|r| t.ov.listed_at(r)).map(|i| t.ov.shown[i] as usize) else { return };
+    let Some(r) = listed_target(s) else { return };
     let (unfolded, kids) = (t.ov.open[r], t.ov.has_children(r));
     if all {
         if kids {
@@ -623,5 +630,5 @@ pub fn fold(s: &mut App, open: bool, all: bool) {
 
 /// A bookmark to act on: one picked, or the one the reader is in.
 pub fn has_bookmark(s: &App) -> bool {
-    s.tab().is_some_and(|t| t.doc.is_some()) && (target(s).is_some() || !crate::outline::picks(s).is_empty()) && preview(s).is_none()
+    s.tab().is_some_and(|t| t.doc.is_some()) && (listed_target(s).is_some() || !crate::outline::picks(s).is_empty()) && preview(s).is_none()
 }

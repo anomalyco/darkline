@@ -817,6 +817,45 @@ fn list_spans(ls: &[Line]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+// Where to cut a block so each of its `rows` is a paragraph of its own.
+fn row_cuts(block: &[Line], rows: impl Iterator<Item = usize>) -> Vec<usize> {
+    let spans = list_spans(block);
+    let mut cuts: Vec<usize> = rows.flat_map(|k| [spans[k].0, spans[k].1]).filter(|&c| c > 0 && c < block.len()).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts
+}
+
+// A recognised page's rows: lines read one after the other side by side join (a job's title and its
+// dates), when what's read next goes back under the first: under the last, they're the end of one
+// column and the top of another. Before blocks: on a crooked scan (`tilt`, down over across) the
+// dates stand higher or lower than the title, and would go with the text above or below.
+fn join_read_rows(lines: Vec<Line>, tilt: f32) -> Vec<Line> {
+    let apart = |a: &Rect, b: &Rect| a.x1 <= b.x0 || b.x1 <= a.x0;
+    let row = |a: &Line, b: &Line| {
+        let (p, q) = (a.bbox.center(), b.bbox.center());
+        a.order + 1 == b.order && apart(&a.bbox, &b.bbox) && (q.y - p.y - tilt * (q.x - p.x)).abs() < 0.4 * a.size.min(b.size)
+    };
+    let mut rows: Vec<Line> = Vec::with_capacity(lines.len());
+    let mut lines = lines.into_iter().peekable();
+    while let Some(first) = lines.next() {
+        let mut beside: Vec<Line> = Vec::new();
+        while let Some(line) = lines.next_if(|l| row(beside.last().unwrap_or(&first), l)) {
+            beside.push(line);
+        }
+        let back = lines.peek().is_none_or(|l| !apart(&l.bbox, &first.bbox));
+        rows.push(first);
+        if back && !beside.is_empty() {
+            let row = rows.last_mut().unwrap();
+            row.lead = Some(row.text.len());
+            beside.into_iter().for_each(|l| join_piece(row, l));
+        } else {
+            rows.append(&mut beside);
+        }
+    }
+    rows
+}
+
 // A line on its own at the right of a block's line (a job's dates beside its title) that the page
 // reads between that line and the next: one row, so it joins that line. Left apart, it was read
 // after the whole block. Several under one another (a place over the dates) go one to a row when
@@ -1047,24 +1086,12 @@ fn join_asides(groups: &mut Vec<Vec<Line>>, rules: &[Rect], found: &[Found], fig
             end += 1;
         }
         let block_joins = &joins[i..end];
-        let spans = list_spans(&groups[b]);
-        let mut cuts = Vec::new();
-        for &(_, k, _, _) in block_joins {
-            let (lo, hi) = spans[k];
-            if lo > 0 {
-                cuts.push(lo);
-            }
-            if hi < groups[b].len() {
-                cuts.push(hi);
-            }
-        }
-        cuts.sort_unstable();
-        cuts.dedup();
+        let cuts = row_cuts(&groups[b], block_joins.iter().map(|j| j.1));
         for &(_, k, g, j) in block_joins.iter().rev() {
             debug_assert_eq!(j, groups[g].len() - 1);
             let Some(aside) = groups[g].pop() else { continue };
             let line = &mut groups[b][k];
-            line.lead = Some(line.text.len());
+            line.lead.get_or_insert(line.text.len());
             join_piece(line, aside);
         }
         for cut in cuts.into_iter().rev() {
@@ -1692,7 +1719,48 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     });
 
     // Blocks, then everything in reading order.
+    let recognised = tp.source == TextSource::Ocr;
+    if recognised {
+        let slopes = lines.iter().filter(|l| l.size > 0.0 && l.bbox.width() > 10.0 * l.size).filter_map(|l| {
+            let (mut left, mut right): (Option<Point>, Option<Point>) = (None, None);
+            for range in &l.chars {
+                for c in &tp.chars[range.clone()] {
+                    if c.synthetic || c.c.is_whitespace() {
+                        continue;
+                    }
+                    let p = c.quad.bbox().center();
+                    if !p.x.is_finite() || !p.y.is_finite() {
+                        continue;
+                    }
+                    if left.is_none_or(|v| p.x < v.x) {
+                        left = Some(p);
+                    }
+                    if right.is_none_or(|v| p.x > v.x) {
+                        right = Some(p);
+                    }
+                }
+            }
+            let (a, b) = (left?, right?);
+            let dx = b.x - a.x;
+            if dx <= 10.0 * l.size {
+                return None;
+            }
+            let s = (b.y - a.y) / dx;
+            (s.is_finite() && s.abs() <= 0.3).then_some(s)
+        });
+        let tilt = median(slopes.collect());
+        lines = join_read_rows(lines, tilt);
+    }
     let mut groups = blocks(lines, cancel, &mut scan_ops)?;
+    if recognised {
+        for g in 0..groups.len() {
+            let cuts = row_cuts(&groups[g], (0..groups[g].len()).filter(|&k| groups[g][k].lead.is_some()));
+            for cut in cuts.into_iter().rev() {
+                let tail = groups[g].split_off(cut);
+                groups.push(tail);
+            }
+        }
+    }
     // The page's own order, when it reads top to bottom within each column: no paragraph
     // comes after one that it sits above. Computed before `pair_weights` so splitting a
     // 2-line label+body block does not drop it from the multi-line consistency check.

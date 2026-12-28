@@ -71,8 +71,11 @@ pub fn show_hint(s: &App) -> bool {
 
 pub fn cursor(s: &App) -> Option<Cursor> {
     if !active(s) { return None; }
-    #[cfg(feature = "fs")]
-    if sign::placing_details(&s.edit.sg) { return Some(Cursor::Crosshair); }
+    // A preview that couldn't be drawn (such as signer details with a missing glyph) leaves
+    // nothing under the pointer: show the placement crosshair over the page instead of an arrow.
+    if let Some(p) = &s.edit.placement.preview && p.page.is_some() && p.image.is_none() {
+        return Some(Cursor::Crosshair);
+    }
     let cursor = s.edit.placement.preview.as_ref().filter(|p| p.centered).and_then(|p| p.cursor.as_ref());
     Some(cursor.map_or(Cursor::Default, |c| Cursor::Image(c.image)))
 }
@@ -100,10 +103,11 @@ impl Detail {
         if self.jobs.is_none() {
             let stamp = stamp.cloned();
             let sig = if stamp.is_none() { sign::artwork(sg).cloned() } else { None };
+            let details = if stamp.is_none() { sign::details(sg).cloned() } else { None };
             self.jobs = crate::background::Lane::latest("placement", move |(height, out): Render| {
                 let pixels = match &stamp {
                     Some(look) => stamping::preview(look, theme, |_| height).map(|(px, _)| px),
-                    None => sig.as_ref().and_then(|sig| sign::preview(sig, theme, height)),
+                    None => sign::preview(sig.as_ref(), details.as_ref(), theme, |_| height).map(|(px, _)| px),
                 };
                 if out.send(pixels).is_ok() {
                     crate::boot::wake();
@@ -254,7 +258,7 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
         let pages = s.tab().and_then(|t| t.doc.as_ref()).map_or(0, |d| d.page_count());
         (page, pages)
     });
-    let fonts = fields.is_some() && reader_ops::edit::text::bundled_ready();
+    let fonts = (fields.is_some() || sign::details(&s.edit.sg).is_some()) && reader_ops::edit::text::bundled_ready();
     if s.edit.placement.preview.as_ref().is_none_or(|p| p.theme != theme || p.fonts != fonts || p.fields != fields) {
         let stamp = s.edit.sp.placing.clone().and_then(|which| stamping::look_for(s, &which, page));
         // A page change only needs new artwork if it changes the filled-in stamp.
@@ -266,10 +270,7 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
             let image = if fields.is_some() {
                 stamp.as_ref().and_then(|look| stamping::preview(look, theme, preview_height))
             } else {
-                sign::artwork(&s.edit.sg).and_then(|sig| {
-                    let px = sign::preview(sig, theme, preview_height(sig.size))?;
-                    Some((px, sig.size))
-                })
+                sign::preview(sign::artwork(&s.edit.sg), sign::details(&s.edit.sg), theme, preview_height)
             };
             s.edit.placement.preview = Some(Preview {
                 theme, fonts, fields, page: None, stamp, image, rect: Live::new([0.0; 4]), cursor: None, centered: false,
@@ -289,7 +290,7 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
     let Some((px, natural)) = &p.image else { return changed };
     let dims = match &p.stamp {
         Some(look) => stamping::dimensions(look, *natural, size),
-        None => sign::dimensions(*natural, size),
+        None => sign::dimensions(*natural, size, sign::details(&s.edit.sg)),
     };
 
     let extent = dims.map(|v| v as f32 * z);
@@ -605,6 +606,26 @@ mod tests {
             assert!(!s.edit.ms.on);
             assert!(active(s));
         });
+    }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn failed_details_preview_shows_placement_crosshair() {
+        let viewport = [1000.0, 800.0];
+        let mut s = app_with_pdf(rotated_pdf(&[0]), viewport, 1.0, 1.0);
+        let details = reader_ops::edit::certificate::SignerDetails::for_preview(String::new(), "", "");
+        sign::arm_details_for_test(&mut s, details);
+        let at = {
+            let v = &s.tab().unwrap().view;
+            let w = v.layout.to_view(0, Point::new(200.0, 300.0));
+            Point::new(w.x - v.scroll[0], w.y - v.scroll[1])
+        };
+        let mut tx = Tx::default();
+        hover(&mut s, Some(at), &mut tx);
+        let preview = s.edit.placement.preview.as_ref().expect("preview state");
+        assert_eq!(preview.page, Some(0));
+        assert!(preview.image.is_none(), "an empty signer name must not draw a preview");
+        assert_eq!(cursor(&s), Some(Cursor::Crosshair));
     }
 
     #[test]

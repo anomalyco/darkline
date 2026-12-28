@@ -407,7 +407,7 @@ pub fn verify(m: &Model, s: &Snap) -> Result<(), super::Failure> {
     Ok(())
 }
 
-fn element_shown(rt: &Rt, key: &str) -> bool {
+pub(super) fn element_shown(rt: &Rt, key: &str) -> bool {
     rt.elements().into_iter().any(|e| !e.exiting && e.opacity > 0.01 && e.key.as_deref() == Some(key) && e.rect[2] > 1.0 && e.rect[3] > 1.0 && e.rect.iter().all(|v| v.is_finite()))
 }
 
@@ -433,7 +433,7 @@ fn settings_bottom(rt: &mut Rt) -> Result<(), String> {
 
 /// Scroll Settings just enough to bring `key` clear of the sticky page header and into view,
 /// rather than clamping at the scroll end where a small content-height change would move it.
-fn ensure_key_visible(rt: &mut Rt, key: &str) -> Result<(), String> {
+pub(super) fn ensure_key_visible(rt: &mut Rt, key: &str) -> Result<(), String> {
     for attempt in 0..10 {
         let rect = {
             let elems = rt.elements();
@@ -477,7 +477,7 @@ fn open_settings_appearance(rt: &mut Rt) -> Result<(), String> {
     Ok(())
 }
 
-fn close_settings(rt: &mut Rt) -> Result<(), String> {
+pub(super) fn close_settings(rt: &mut Rt) -> Result<(), String> {
     if rt.state.settings.open {
         rt.try_click("settings-back").map_err(|e| format!("settings-back: {e}"))?;
         settle(rt);

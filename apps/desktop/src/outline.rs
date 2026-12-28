@@ -75,7 +75,7 @@ impl View {
             reader_core::search::fold_text(&r.title, &mut self.folded, &mut self.from);
         }
         self.at.push(self.folded.len() as u32);
-        self.nested = rows.iter().any(|r| r.depth > 0);
+        self.nested = (0..n).any(|i| self.has_children(i));
         self.hit.clear();
         self.hit.resize(n, 0);
         self.refresh(rows);
@@ -171,6 +171,11 @@ impl View {
     pub fn set_all(&mut self, rows: &[OutlineRow], open: bool) {
         self.open.fill(open);
         self.refresh(rows);
+    }
+
+    /// Some listed entry shows its children.
+    pub fn any_open(&self) -> bool {
+        self.shown.iter().any(|&r| self.open.get(r as usize).copied().unwrap_or(false) && self.has_children(r as usize))
     }
 
     /// The listed row at or above row `r` (`r` itself, or the entry it's folded into).

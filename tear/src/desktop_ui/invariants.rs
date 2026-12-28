@@ -231,7 +231,7 @@ pub fn hostile_pdf() -> Vec<u8> {
     raw.replace("/Root 1 0 R >>", &format!("/Root 1 0 R /Info {info_id} 0 R >>")).into_bytes()
 }
 
-fn settle_hard(rt: &mut Rt) {
+pub(super) fn settle_hard(rt: &mut Rt) {
     rt.invalidate();
     for _ in 0..4 {
         rt.frame(FRAME);
@@ -239,7 +239,7 @@ fn settle_hard(rt: &mut Rt) {
     }
 }
 
-fn make_scratch_tab(path: &Path, bytes: Vec<u8>, viewport: [f32; 2], scale: f32) -> Result<Tab, String> {
+pub(super) fn make_scratch_tab(path: &Path, bytes: Vec<u8>, viewport: [f32; 2], scale: f32) -> Result<Tab, String> {
     let doc = Document::from_bytes(bytes, None).map_err(|e| format!("open scratch pdf: {e}"))?;
     let sizes = Arc::new(doc.page_sizes_quick(&[]).0);
     let mut tab = Tab::new(SCRATCH_ID, path.to_path_buf());
@@ -253,7 +253,7 @@ fn make_scratch_tab(path: &Path, bytes: Vec<u8>, viewport: [f32; 2], scale: f32)
     Ok(tab)
 }
 
-struct ScratchGuard {
+pub(super) struct ScratchGuard {
     active: usize,
     sidebar: bool,
     notes: bool,
@@ -261,7 +261,7 @@ struct ScratchGuard {
     preferred_panel: Panel,
 }
 
-fn push_scratch(rt: &mut Rt, tab: Tab) -> ScratchGuard {
+pub(super) fn push_scratch(rt: &mut Rt, tab: Tab) -> ScratchGuard {
     let g = ScratchGuard {
         active: rt.state.active,
         sidebar: rt.state.sidebar,
@@ -274,7 +274,7 @@ fn push_scratch(rt: &mut Rt, tab: Tab) -> ScratchGuard {
     g
 }
 
-fn pop_scratch(rt: &mut Rt, g: ScratchGuard) {
+pub(super) fn pop_scratch(rt: &mut Rt, g: ScratchGuard) {
     rt.state.tabs.retain(|t| t.id != SCRATCH_ID);
     rt.state.active = g.active.min(rt.state.tabs.len().saturating_sub(1));
     // Re-establish `panel_override_tab` when the prior tab had Outline pinned without an outline.

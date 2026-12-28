@@ -2,7 +2,7 @@
 //! borderless column grid stay in the table so no header or trailing groups are dropped in
 //! Markdown or XLSX, while wide prose between two separate tables does not merge them.
 
-use reader_core::{CancelToken, Document};
+use reader_core::{CancelToken, Document, OcrLine, OcrPage, OcrWord, Quad, Rect};
 use reader_export::{Block, CellSpan, Format, Options, Pass, TableMethod, Tables, export, flow, page_tables, plain, table_cells};
 #[cfg(feature = "xlsx")]
 use reader_export::Sheets;
@@ -2988,4 +2988,135 @@ fn hybrid_unlabeled_subtotals_stay_separate_rows() {
         }
         assert!(!sheet.contains("<v>-245.231</v>") && !sheet.contains("<v>190239.644</v>"), "xlsx merged a subtotal into the row above: {sheet}");
     }
+}
+
+/// The Markdown of a recognised page whose lines are at `(x, y)`, 5 pt a character, its right side
+/// `tilt` higher a point across.
+fn scan_markdown(tag: &str, tilt: f32, lines: &[(f32, f32, &str)]) -> String {
+    let (doc, path) = open_temp(tag, &page_pdf(""));
+    let lines = lines
+        .iter()
+        .map(|&(x, y, text)| {
+            let mut at = x;
+            let words = text
+                .split(' ')
+                .map(|w| {
+                    let (x0, wide) = (at, 5.0 * w.len() as f32);
+                    at += wide + 5.0;
+                    let top = y - tilt * x0;
+                    OcrWord { text: w.into(), quad: Quad::from_rect(Rect::new(x0, top, x0 + wide, top + 10.0)), confidence: 1.0 }
+                })
+                .collect();
+            OcrLine { words, ..Default::default() }
+        })
+        .collect();
+    doc.set_ocr(0, OcrPage { lines, engine: "test".into(), ..Default::default() }).unwrap();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let _ = std::fs::remove_file(path);
+    String::from_utf8(buf).unwrap()
+}
+
+fn scan_ocr_markdown(tag: &str, lines: Vec<OcrLine>) -> String {
+    let (doc, path) = open_temp(tag, &page_pdf(""));
+    doc.set_ocr(0, OcrPage { lines, engine: "test".into(), ..Default::default() }).unwrap();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let _ = std::fs::remove_file(path);
+    String::from_utf8(buf).unwrap()
+}
+
+/// A real bug's guard: a scan's dates, read with their jobs, were moved after the last job, more so
+/// when the scan was a little crooked: one row's two ends weren't at one height.
+#[test]
+fn a_scans_rows_stay_as_they_were_read() {
+    let did = "Taught maths to classes of thirty students for six years and wrote the reports for the board";
+    for tilt in [0.0, 0.0175] {
+        let md = scan_markdown(
+            "scan-rows",
+            tilt,
+            &[
+                (60.0, 100.0, "Northwind"),
+                (500.0, 100.0, "Tallinn"),
+                (60.0, 112.0, "Engineer"),
+                (480.0, 112.0, "2016 - 2020"),
+                (60.0, 124.0, did),
+                (60.0, 136.0, "Teacher, Greenfield"),
+                (480.0, 136.0, "2012 - 2016"),
+                (60.0, 148.0, did),
+            ],
+        );
+        assert_eq!(md.trim(), format!("Northwind Tallinn\n\nEngineer 2016 - 2020\n\n{did}\n\nTeacher, Greenfield 2012 - 2016\n\n{did}"), "tilt {tilt}");
+        // A row is a paragraph of its own, after a line as long too.
+        let md = scan_markdown(
+            "scan-paragraphs",
+            tilt,
+            &[(60.0, 100.0, did), (60.0, 112.0, "Data Volunteer, Lagos Food Bank and Kitchen"), (480.0, 112.0, "2012"), (60.0, 124.0, did), (60.0, 136.0, "and for the press.")],
+        );
+        assert_eq!(md.trim(), format!("{did}\n\nData Volunteer, Lagos Food Bank and Kitchen 2012\n\n{did} and for the press."), "tilt {tilt}");
+        // The end of one address and the top of the next are no row.
+        let md = scan_markdown(
+            "scan-addresses",
+            tilt,
+            &[(60.0, 100.0, "Northwind Ltd"), (60.0, 112.0, "Long Street 12"), (60.0, 124.0, "10115 Tallinn"), (330.0, 124.0, "Harbour Bank"), (330.0, 136.0, "Marina Road 4"), (330.0, 148.0, "Lagos")],
+        );
+        assert!(md.contains("10115 Tallinn\n") && md.contains("Harbour Bank Marina"), "tilt {tilt}: {md}");
+    }
+
+    // A raised footnote mark beside a wide line (its chars appended after the line's) leaves rows joined.
+    let md = scan_markdown(
+        "scan-footnote",
+        0.0,
+        &[
+            (55.0, 98.0, "1"),
+            (60.0, 100.0, did),
+            (60.0, 112.0, "Analyst"),
+            (480.0, 112.0, "2017 - 2021"),
+            (60.0, 124.0, "Engineer"),
+            (480.0, 124.0, "2018 - 2022"),
+        ],
+    );
+    assert!(md.contains("Analyst 2017 - 2021"), "{md}");
+    assert!(md.contains("Engineer 2018 - 2022"), "{md}");
+
+    // A steep diagonal watermark does not skew the tilt or join unrelated lines at different heights.
+    let flat = |x: f32, y: f32, text: &str| {
+        let mut at = x;
+        let words = text
+            .split(' ')
+            .map(|w| {
+                let (x0, wide) = (at, 5.0 * w.len() as f32);
+                at += wide + 5.0;
+                OcrWord { text: w.into(), quad: Quad::from_rect(Rect::new(x0, y, x0 + wide, y + 10.0)), confidence: 1.0 }
+            })
+            .collect();
+        OcrLine { words, ..Default::default() }
+    };
+    let watermark = OcrLine {
+        words: "WATERMARK"
+            .chars()
+            .enumerate()
+            .map(|(k, c)| {
+                let (x, y) = (180.0 + 20.0 * k as f32, 300.0 + 10.0 * k as f32);
+                OcrWord { text: c.to_string(), quad: Quad::from_rect(Rect::new(x, y, x + 5.0, y + 10.0)), confidence: 1.0 }
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let md = scan_ocr_markdown(
+        "scan-watermark",
+        vec![
+            watermark,
+            flat(60.0, 100.0, "Engineer"),
+            flat(480.0, 100.0, "2016 - 2020"),
+            flat(60.0, 112.0, "Analyst"),
+            flat(480.0, 112.0, "2017 - 2021"),
+            flat(60.0, 500.0, "Left note here"),
+            flat(257.0, 600.0, "Right note here"),
+        ],
+    );
+    assert!(md.contains("Engineer 2016 - 2020"), "{md}");
+    assert!(md.contains("Analyst 2017 - 2021"), "{md}");
+    assert!(md.contains("Left note here") && md.contains("Right note here"), "{md}");
+    assert!(!md.contains("Left note here Right note here"), "{md}");
 }

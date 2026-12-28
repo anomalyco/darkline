@@ -754,12 +754,41 @@ fn end(s: &mut App, last: bool) {
 
 /// The page before or after the current one, in the pages or reading mode's column.
 fn by_page(s: &mut App, next: bool) {
+    if s.overlay.active {
+        let to = if next { s.overlay.page.saturating_add(1) } else { s.overlay.page.saturating_sub(1) };
+        crate::overlay::set_page(s, to);
+        return;
+    }
     let viewport = s.viewport;
     let Some(tab) = s.tab() else { return };
+    let n = tab.view.layout.len();
+    if n == 0 {
+        return;
+    }
     let reading = crate::reading::active(s);
     let now = if reading { crate::reading::current_page(s).unwrap_or(0) } else { tab.view.current_page(viewport) };
-    let n = tab.view.layout.len();
-    let to = if next { (now + 1).min(n.saturating_sub(1)) } else { now.saturating_sub(1) };
+    // Side by side, a row at a time: the row's other page is at the same scroll, so a step of one stays put.
+    let spread = !reading && !tab.view.layout.arrange.grid();
+    let row = if spread { tab.view.layout.row_of(now) } else { now..now + 1 };
+    let to = if spread {
+        let layout = &tab.view.layout;
+        let target = if next {
+            // At the last row, stay put: never step to the trailing page beside it.
+            if row.end >= n {
+                return;
+            }
+            layout.row_of(row.end)
+        } else {
+            layout.row_of(row.start.saturating_sub(1))
+        };
+        // Shorter pages in a mixed-height spread are vertically centred; pick the highest top so
+        // go_to lands on the row top (matching fitted_screen) instead of clipping its taller mate.
+        target.clone().min_by(|&a, &b| layout.tops[a].total_cmp(&layout.tops[b])).unwrap_or(target.start)
+    } else if next {
+        (now + 1).min(n - 1)
+    } else {
+        now.saturating_sub(1)
+    };
     if reading { crate::reading::go(s, to, None) } else { s.go_to_page(to, None) }
 }
 
@@ -775,6 +804,34 @@ fn on_pages(s: &App) -> bool {
 
 /// A line's scroll by the arrows.
 const LINE: f32 = 48.0;
+
+/// Up or Down: a line, gliding as a wheel's notch does with `arrow-key-navigation` on (the
+/// approved exception recorded in `DESIGN.md`; reuse `App::notch`, so Reduce Motion or
+/// `smooth-scroll = false` lands it at once).
+fn line(s: &mut App, tx: &mut Tx, down: bool) {
+    let dy = if down { LINE } else { -LINE };
+    if !crate::app::arrow_key_navigation() {
+        s.scroll_by(0.0, dy);
+        return;
+    }
+    s.notch(0.0, dy, tx.clock());
+    if s.tab().is_some_and(|t| t.view.notching()) {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+}
+
+/// Left or Right: a line across, or the page before or after with `arrow-key-navigation` on.
+fn across(s: &mut App, tx: &Tx, right: bool) {
+    // The thumbnails and the notes list have their own navigation; Left and Right pan there.
+    let paging = crate::app::arrow_key_navigation() && !tx.focus_within("thumbs") && !tx.focus_within("notes-list");
+    if paging {
+        // Pages set right to left: the next one lies to the left (single-page or spread).
+        let r2l = s.tab_mut().is_some_and(crate::tab::Tab::right_to_left);
+        by_page(s, right != r2l);
+    } else {
+        s.scroll_by(if right { LINE } else { -LINE }, 0.0);
+    }
+}
 
 /// The active tab's group id, when that group exists.
 fn current_group(s: &App) -> Option<u64> {
@@ -1095,7 +1152,7 @@ fn table() -> Vec<Command> {
         item("Bookmarks", msg::ADD_BOOKMARK, same("mod+d"), |s, _| bookmarks::add(s)).tool("bookmark", &ic::PLUS),
         // Return, ⌫, Tab and ⇧Tab while the outline has the keyboard.
         item("Bookmarks", msg::RENAME_BOOKMARK, same("enter"), |s, _| {
-            if let Some(i) = bookmarks::target(s) {
+            if let Some(i) = bookmarks::listed_target(s) {
                 bookmarks::rename(s, i);
             }
         })
@@ -1130,18 +1187,10 @@ fn table() -> Vec<Command> {
         // The page view: arrows by a line, Page Up and Down and Space by a screen (Space pans
         // while held, so it pages when let go), Home and End to the ends; ⌘↑ and ⌘↓ on macOS
         // (Safari, Finder).
-        key(Document, msg::SCROLL_UP, same("up"), |s, _| {
-            s.scroll_by(0.0, -LINE);
-        }).when(on_pages),
-        key(Document, msg::SCROLL_DOWN, same("down"), |s, _| {
-            s.scroll_by(0.0, LINE);
-        }).when(on_pages),
-        key(Document, msg::SCROLL_LEFT, same("left"), |s, _| {
-            s.scroll_by(-LINE, 0.0);
-        }).when(on_pages),
-        key(Document, msg::SCROLL_RIGHT, same("right"), |s, _| {
-            s.scroll_by(LINE, 0.0);
-        }).when(on_pages),
+        key(Document, msg::SCROLL_UP, same("up"), |s, tx| line(s, tx, false)).when(on_pages),
+        key(Document, msg::SCROLL_DOWN, same("down"), |s, tx| line(s, tx, true)).when(on_pages),
+        key(Document, msg::SCROLL_LEFT, same("left"), |s, tx| across(s, tx, false)).when(on_pages),
+        key(Document, msg::SCROLL_RIGHT, same("right"), |s, tx| across(s, tx, true)).when(on_pages),
         key(Document, msg::PREVIOUS_SCREEN, same("pageup, shift+space"), |s, tx| screen(s, tx, false)),
         key(Document, msg::NEXT_SCREEN, same("pagedown"), |s, tx| screen(s, tx, true)),
         key(Document, msg::NEXT_SCREEN_OR_PAN, same("space"), |s, tx| screen(s, tx, true)).on_release_().id_("next-screen-or-pan"),
@@ -1440,6 +1489,29 @@ mod tests {
         }
     }
 
+    /// A blank PDF of n letter pages, for opening a document in command tests.
+    fn blank_pdf(n: usize) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        let mut push_obj = |body: &[u8]| {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(body);
+        };
+        push_obj(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
+        push_obj(format!("2 0 obj << /Type /Pages /Kids [{}] /Count {n} >> endobj\n", kids.join(" ")).as_bytes());
+        for i in 0..n {
+            push_obj(format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n", 3 + i).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        for off in &offsets[1..] {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
+        pdf
+    }
+
     /// A headless app with one tab whose Fit Page layout is fitted to page 0.
     fn screen_app(sizes: Vec<reader_core::Size>, viewport: [f32; 2], scale: f32, arrange: crate::layout::Arrange, fit: Fit) -> App {
         let mut app = crate::app::init_headless();
@@ -1453,6 +1525,94 @@ mod tests {
         (tab.view.placed, tab.view.viewport) = (true, viewport);
         (app.tabs, app.active) = (vec![tab], 0);
         app
+    }
+
+    /// Next and previous page move a row at a time in a spread, keep their direction in RTL
+    /// and with a cover, stop at the ends, and ignore an empty layout.
+    #[test]
+    fn page_steps_leave_a_spread() {
+        use crate::layout::Arrange;
+        let vp = [1600.0, 900.0];
+        let page = |app: &App| app.tab().unwrap().view.current_page(vp);
+        for (cover, r2l) in [(false, false), (true, false), (false, true), (true, true)] {
+            let arrange = Arrange { per_row: 2, cover, r2l };
+            let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0); 9], vp, 1.0, arrange, Fit::Page);
+            let starts: Vec<usize> = if cover { vec![0, 1, 3, 5, 7] } else { vec![0, 2, 4, 6, 8] };
+            for &start in &starts[1..] {
+                by_page(&mut app, true);
+                assert_eq!(page(&app), start, "cover {cover} r2l {r2l} next to {start}");
+            }
+            by_page(&mut app, true);
+            assert_eq!(page(&app), starts[starts.len() - 1], "cover {cover} r2l {r2l} next at the end");
+            for &start in starts[..starts.len() - 1].iter().rev() {
+                by_page(&mut app, false);
+                assert_eq!(page(&app), start, "cover {cover} r2l {r2l} previous to {start}");
+            }
+            by_page(&mut app, false);
+            assert_eq!(page(&app), starts[0], "cover {cover} r2l {r2l} previous at the start");
+        }
+
+        // Mixed heights: previous steps to the previous row's first page, not its trailing page.
+        let arrange = Arrange { per_row: 2, cover: false, r2l: false };
+        let sizes = vec![
+            reader_core::Size::new(612.0, 180.0),
+            reader_core::Size::new(612.0, 792.0),
+            reader_core::Size::new(612.0, 792.0),
+            reader_core::Size::new(612.0, 792.0),
+        ];
+        let mut app = screen_app(sizes, vp, 1.0, arrange, Fit::Page);
+        let layout = app.tab().unwrap().view.layout.clone();
+        by_page(&mut app, true);
+        assert_eq!(page(&app), 2);
+        by_page(&mut app, false);
+        assert_eq!(page(&app), 0, "previous row's first page");
+        assert_eq!(app.tab().unwrap().view.scroll[1], layout.row_tops[0] - crate::layout::GAP);
+
+        // Previous from partway down page 0 scrolls back to the top of page 0.
+        let arrange = Arrange { per_row: 2, cover: false, r2l: false };
+        let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0); 4], vp, 1.0, arrange, Fit::Width);
+        let layout = app.tab().unwrap().view.layout.clone();
+        app.scroll_by(0.0, 200.0);
+        assert!(app.tab().unwrap().view.scroll[1] > 100.0, "fixture scrolls down page 0");
+        assert_eq!(page(&app), 0);
+        by_page(&mut app, false);
+        assert_eq!(page(&app), 0, "previous partway down page 0 stays on page 0");
+        assert_eq!(app.tab().unwrap().view.scroll[1], layout.row_tops[0] - crate::layout::GAP);
+
+        // A revision overlay steps one page at a time from its own page, even in a spread.
+        let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0); 3], vp, 1.0, arrange, Fit::Page);
+        let doc = reader_core::Document::from_bytes(blank_pdf(3), None).expect("overlay pdf opens");
+        app.overlay.active = true;
+        app.overlay.new_doc = Some(doc);
+        for (next, want) in [(true, 1), (true, 2), (true, 2), (false, 1), (false, 0)] {
+            by_page(&mut app, next);
+            assert_eq!(app.overlay.page, want, "overlay next {next}");
+        }
+
+        // With arrow key navigation on, Right and Left follow the document's reading direction in
+        // both spreads and single-page view.
+        crate::config::with_test("version = 1\narrow-key-navigation = true\n", || {
+            let tx = rune::Tx::default();
+            for (r2l, right, want) in [(false, true, 2), (false, false, 0), (true, true, 0), (true, false, 2)] {
+                let arrange = Arrange { per_row: 2, cover: false, r2l };
+                let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0); 8], vp, 1.0, arrange, Fit::Page);
+                across(&mut app, &tx, right);
+                assert_eq!(page(&app), want, "spread r2l {r2l} right {right}");
+            }
+            for (r2l, right, want) in [(false, true, 1), (false, false, 0), (true, true, 0), (true, false, 1)] {
+                let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0); 4], vp, 1.0, Arrange::default(), Fit::Page);
+                app.tab_mut().unwrap().hints = Some((false, r2l));
+                across(&mut app, &tx, right);
+                assert_eq!(page(&app), want, "single r2l {r2l} right {right}");
+            }
+        });
+
+        // An empty layout (a Start tab or one still loading) does nothing.
+        let mut empty = screen_app(Vec::new(), vp, 1.0, Arrange::default(), Fit::Page);
+        by_page(&mut empty, true);
+        by_page(&mut empty, false);
+        assert_eq!(page(&empty), 0);
+        assert_eq!(empty.tab().unwrap().view.scroll, [0.0, 0.0]);
     }
 
     /// Screen steps in Fit Page land on row tops without drift, while mixed-height,

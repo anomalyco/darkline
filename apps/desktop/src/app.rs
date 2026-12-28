@@ -415,6 +415,7 @@ pub fn agents_prefs() -> [bool; 2] {
 
 pub const CLOSE_APP_ON_LAST_TAB: &str = "close-app-on-last-tab";
 pub const SMOOTH_SCROLL: &str = "smooth-scroll";
+pub const ARROW_KEY_NAVIGATION: &str = "arrow-key-navigation";
 
 /// Whether closing the last open tab quits the app instead of showing the start screen.
 /// Desktop only: a browser page cannot quit the browser (`Needs::Quit` in commands.rs).
@@ -432,6 +433,18 @@ pub fn set_close_app_on_last_tab(on: bool) {
 /// Reduce Motion also lands them at once).
 pub fn smooth_scroll() -> bool {
     crate::config::switch(SMOOTH_SCROLL).unwrap_or(true)
+}
+
+/// Whether Up and Down glide and Left and Right go to the previous or next page, rather than
+/// each arrow scrolling a line at once (off by default). The glide is the wheel's (`App::notch`),
+/// so Reduce Motion or `smooth-scroll = false` still lands it at once.
+pub fn arrow_key_navigation() -> bool {
+    crate::config::switch(ARROW_KEY_NAVIGATION).unwrap_or(false)
+}
+
+/// Turn arrow key navigation on or off (only `true` is written; the default is off).
+pub fn set_arrow_key_navigation(on: bool) {
+    crate::config::set(ARROW_KEY_NAVIGATION, on.then_some(true));
 }
 
 /// Turn smooth scrolling on or off (only `false` is written; the default is on), stopping any

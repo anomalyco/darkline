@@ -14,6 +14,7 @@ use reader_plugins::Capability;
 use super::markup::Tool;
 use crate::app::App;
 use reader_ops::edit::annots;
+use reader_ops::edit::certificate::SignerDetails;
 use reader_ops::edit::sign::{self as engine, Signature};
 use reader_ops::edit::{Op, OpResult};
 use reader_ops::pdf::Ref;
@@ -784,25 +785,61 @@ pub(super) fn arm_for_test(s: &mut App, sig: Signature) {
     start_placing(s, 0);
 }
 
-pub(super) fn dimensions([w, h]: [f32; 2], size: reader_core::Size) -> [f64; 2] {
+#[cfg(all(test, feature = "fs"))]
+pub(super) fn arm_details_for_test(s: &mut App, details: SignerDetails) {
+    s.edit.sg.placing = None;
+    s.edit.sg.cert.preview_details = Some(details);
+    s.edit.sg.cert.placing = true;
+    s.edit.placement.invalidate();
+}
+
+fn natural_size(artwork: Option<&Signature>, details: Option<&SignerDetails>) -> [f32; 2] {
+    if details.is_some() {
+        [if artwork.is_some() { 264.0 } else { 160.0 }, 60.0]
+    } else {
+        artwork.map_or([1.0; 2], |sig| sig.size)
+    }
+}
+
+pub(super) fn dimensions([w, h]: [f32; 2], size: reader_core::Size, details: Option<&SignerDetails>) -> [f64; 2] {
+    if details.is_some() {
+        let [w, h] = [w, h].map(f64::from);
+        let scale = (size.w as f64 / w).min(size.h as f64 / h).min(1.0);
+        return [w * scale, h * scale];
+    }
     let aspect = w.max(1e-3) as f64 / h.max(1e-3) as f64;
     let h = HEIGHT.min(size.h as f64).min(MAX_W.min(size.w as f64) / aspect);
     [h * aspect, h]
 }
 
 pub(super) fn artwork(sg: &State) -> Option<&Signature> {
-    #[cfg(feature = "fs")]
-    if placing_details(sg) { return None; }
     Some(&sg.library.as_ref()?.get(sg.placing?)?.sig)
 }
 
-pub(super) fn preview(sig: &Signature, theme: reader_core::PageTheme, height: u32) -> Option<Pixels> {
-    let (w, h, data) = engine::render_on(sig, height, [0; 4], theme).ok()?;
-    Some(Pixels::from_rgba(w, h, data))
+pub(super) fn details(_sg: &State) -> Option<&SignerDetails> {
+    #[cfg(feature = "fs")]
+    return _sg.cert.preview_details.as_ref().filter(|_| _sg.cert.placing);
+    #[cfg(not(feature = "fs"))]
+    None
+}
+
+pub(super) fn preview(
+    artwork: Option<&Signature>, details: Option<&SignerDetails>, theme: reader_core::PageTheme, height: impl FnOnce([f32; 2]) -> u32,
+) -> Option<(Pixels, [f32; 2])> {
+    let size = natural_size(artwork, details);
+    let pixels = if let Some(details) = details {
+        let b = details.render(artwork, size, height(size), theme).ok()?;
+        Pixels::from_rgba(b.width, b.height, b.data)
+    } else {
+        let (w, h, data) = engine::render_on(artwork?, height(size), [0; 4], theme).ok()?;
+        Pixels::from_rgba(w, h, data)
+    };
+    Some((pixels, size))
 }
 
 /// Put the signature being placed on page `page`, centred on `pt`, and pick it.
 fn place(s: &mut App, page: usize, pt: [f64; 2]) {
+    let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else { return };
     let placing = s.edit.sg.placing.take();
     if let Some(key) = s.edit.sg.plugin_placement.take()
         && s.tab().is_none_or(|t|t.doc.as_ref().is_none_or(|d|
@@ -812,16 +849,8 @@ fn place(s: &mut App, page: usize, pt: [f64; 2]) {
         return;
     }
     let artwork = placing.and_then(|i| s.edit.sg.library.as_ref()?.get(i)).map(|x| x.sig.clone());
-    let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(page).copied()) else { return };
-    let dims = dimensions(artwork.as_ref().map_or([1.0; 2], |sig| sig.size), size);
-    #[cfg(feature = "fs")]
-    let dims = if placing_details(&s.edit.sg) {
-        let w = if artwork.is_some() { 264.0 } else { 160.0 };
-        let scale = (size.w as f64 / w).min(size.h as f64 / 60.0).min(1.0);
-        [w * scale, 60.0 * scale]
-    } else {
-        dims
-    };
+    let details = details(&s.edit.sg);
+    let dims = dimensions(natural_size(artwork.as_ref(), details), size, details);
     let rect = super::placement::bounds(size, pt, dims);
     #[cfg(feature = "fs")]
     if s.edit.sg.cert.placing {
@@ -1019,12 +1048,6 @@ pub fn grabbing(s: &App) -> bool {
 /// Whether markup's own frame for the picked annotation gives way to the one above.
 pub fn frames(subtype: &str) -> bool {
     subtype == "Stamp"
-}
-
-// A certificate with signer details has a different footprint from the artwork alone.
-#[cfg(feature = "fs")]
-pub(super) fn placing_details(sg: &State) -> bool {
-    sg.cert.placing && sg.cert.show_details
 }
 
 /// The signatures' menu is open (its Esc is the menu's).
