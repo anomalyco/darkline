@@ -53,6 +53,17 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.8" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.8</url>
+      <description>
+        <ul>
+          <li>Rendered normal-blend batched draws straight onto page targets and added lazy state and chunked culling for display-list replay.</li>
+          <li>Sped up text extraction, search, parallel plain-text export, image inspection, named-destination lookups, and TextPage indexing.</li>
+          <li>Streamed PNG contact sheets in bounded memory, bounded parallel CLI streams, and page-scoped mobile selection and search.</li>
+          <li>Wrapped unbroken filenames and paths cleanly inside the password prompt and sibling document dialogs.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.7" date="2026-12-27">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.7</url>
       <description>

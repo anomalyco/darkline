@@ -176,6 +176,46 @@ pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
     write_atomic(path, bytes, reader_ops::pdf::durable::replace)
 }
 
+/// Removes the temporary output file when dropped unless disarmed, including during unwinding.
+struct RemoveOnDrop(Option<PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Write `path` atomically in one pass (`f` writes the bytes as they are produced). Stdout (`-`)
+/// is still held in memory so `emit` can capture or limit it as usual.
+pub fn write_stream<T>(path: &str, f: impl FnOnce(&mut dyn Write) -> Result<T, Fail>) -> Result<T, Fail> {
+    if path == "-" {
+        let mut buf = Vec::new();
+        let r = f(&mut buf)?;
+        emit(&buf)?;
+        return Ok(r);
+    }
+    crate::confine::write(path)?;
+    let target = PathBuf::from(path);
+    let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    if !dir.is_dir() {
+        return Err(Fail::io(format!("{}: the directory doesn't exist", dir.display())).hint("create it first"));
+    }
+    // Bound before `file` so on unwind `guard` runs after `file` is dropped (closed); Windows
+    // cannot unlink an open file.
+    let mut guard = RemoveOnDrop(None);
+    let (tmp, mut file) = reader_ops::pdf::durable::create_beside(&target, "w").map_err(|e| Fail::io(format!("{path}: {e}")))?;
+    guard.0 = Some(tmp);
+    let r = f(&mut file)?;
+    reader_ops::pdf::durable::sync_file(&file).map_err(|e| Fail::io(format!("{path}: {e}")))?;
+    drop(file);
+    let Some(tmp) = guard.0.as_deref() else { unreachable!() };
+    reader_ops::pdf::durable::replace(tmp, &target).map_err(|e| Fail::io(format!("{path}: {e}")))?;
+    guard.0 = None;
+    Ok(r)
+}
+
 /// Publish alongside a report on stdout. Never replace an existing destination.
 pub fn write_new_file(path: &str, bytes: &[u8]) -> Result<(), Fail> {
     if path == "-" {
@@ -256,6 +296,62 @@ mod tests {
         super::write_file(&out.to_string_lossy(), b"new bytes").unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"new bytes");
         assert!(std::fs::read(&victim).unwrap() == b"the victim's file", "wrote through a planted symlink");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_stream_cleans_up_temp_on_error_and_panic() {
+        let d = std::env::temp_dir().join(format!("reader-cli-write-stream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let names = |dir: &std::path::Path| -> Vec<String> {
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+        };
+
+        let out = d.join("err.pdf");
+        let out_s = out.to_string_lossy().into_owned();
+        let res = super::write_stream(&out_s, |w| -> Result<(), super::Fail> {
+            w.write_all(b"partial").unwrap();
+            Err(super::Fail::usage("boom"))
+        });
+        assert!(res.is_err());
+        assert!(!out.exists());
+        assert!(names(&d).is_empty());
+
+        let existing = d.join("existing.pdf");
+        std::fs::write(&existing, b"prior").unwrap();
+        let existing_s = existing.to_string_lossy().into_owned();
+        let res = super::write_stream(&existing_s, |w| -> Result<(), super::Fail> {
+            w.write_all(b"partial").unwrap();
+            Err(super::Fail::usage("boom"))
+        });
+        assert!(res.is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"prior");
+        assert_eq!(names(&d), vec!["existing.pdf".to_string()]);
+        std::fs::remove_file(&existing).unwrap();
+
+        let panicked = d.join("panic.pdf");
+        let panicked_s = panicked.to_string_lossy().into_owned();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::write_stream(&panicked_s, |w| -> Result<(), super::Fail> {
+                w.write_all(b"partial").unwrap();
+                panic!("boom");
+            })
+        }));
+        assert!(res.is_err());
+        assert!(!panicked.exists());
+        assert!(names(&d).is_empty());
+
+        let ok = d.join("ok.pdf");
+        let ok_s = ok.to_string_lossy().into_owned();
+        let returned = super::write_stream(&ok_s, |w| {
+            w.write_all(b"hello").unwrap();
+            Ok::<u32, super::Fail>(7)
+        });
+        assert_eq!(returned.ok(), Some(7));
+        assert_eq!(std::fs::read(&ok).unwrap(), b"hello");
+        assert_eq!(names(&d), vec!["ok.pdf".to_string()]);
+
         let _ = std::fs::remove_dir_all(&d);
     }
 }

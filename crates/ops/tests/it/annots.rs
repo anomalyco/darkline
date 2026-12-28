@@ -5,6 +5,7 @@
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
 use reader_ops::edit::annots::{self, Markup, Shape};
+use reader_ops::inspect::{Dest, Inspector};
 use reader_ops::edit::{self, EditDoc, Op, SaveOptions};
 use std::sync::Arc;
 
@@ -982,4 +983,273 @@ fn embedded_font_metadata_bounds_flags_and_non_sfnt_streams() {
     assert_eq!(spans.len(), 1);
     assert!(!spans[0].style.bold && !spans[0].style.italic);
     assert!(is_regular_sans(&spans[0].style.font), "got {:?}", spans[0].style.font);
+}
+
+fn dest_inspector(catalog_extra: &str, links: &[&str], extra: &[String]) -> Inspector {
+    let annot_start = 4 + extra.len();
+    let annot_refs: Vec<String> = (0..links.len()).map(|i| format!("{} 0 R", annot_start + i)).collect();
+    let page = if annot_refs.is_empty() {
+        "<< /Type /Page /Parent 2 0 R >>".to_string()
+    } else {
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", annot_refs.join(" "))
+    };
+    let mut objs = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog_extra} >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        page,
+    ];
+    objs.extend(extra.iter().cloned());
+    for key in links {
+        objs.push(format!("<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] /Dest ({key}) >>"));
+    }
+    Inspector::open(Arc::new(Bytes::Owned(pdf(&objs))), None).unwrap()
+}
+
+fn resolved(ins: &Inspector) -> Vec<Option<Dest>> {
+    ins.links(0).unwrap().into_iter().map(|l| l.action.dest).collect()
+}
+
+fn named(ins: &Inspector, key: &str) -> Option<reader_ops::inspect::NamedDestInfo> {
+    ins.destinations().into_iter().find(|d| d.name == key)
+}
+
+fn dest_value(dest: &Option<Dest>) -> serde_json::Value {
+    serde_json::to_value(dest).unwrap()
+}
+
+fn check_fallback(catalog: &str, keys: &[&str], extra: &[String]) -> Inspector {
+    let ins = dest_inspector(catalog, keys, extra);
+    let links = resolved(&ins);
+    assert_eq!(links.len(), keys.len());
+    for (key, dest) in keys.iter().zip(&links) {
+        match (named(&ins, key), dest) {
+            (Some(info), Some(dest)) => {
+                assert_eq!(dest.page, info.page, "{key}");
+                assert_eq!(Some(dest.fit.as_str()), info.fit.as_deref(), "{key}");
+                assert_eq!(dest.y.map(|y| (y as f64 * 100.0).round() / 100.0), info.top, "{key}");
+            }
+            (None, None) => {}
+            _ => panic!("fallback/link mismatch for {key}"),
+        }
+    }
+    ins
+}
+
+#[test]
+fn named_dest_ordered_tree_and_missing_names_are_clean() {
+    let extra = vec![
+        "<< /Kids [5 0 R 6 0 R] >>".into(),
+        "<< /Limits [(a) (b)] /Names [(a) [3 0 R /FitH 100] (b) [3 0 R /XYZ 10 20 2]] >>".into(),
+        "<< /Limits [(c) (d)] /Names [(c) [3 0 R /FitR 0 0 100 200] (d) [3 0 R /Fit]] >>".into(),
+    ];
+    let keys = ["a", "b", "c", "d", "missing"];
+    let ins = dest_inspector("/Names << /Dests 4 0 R >>", &keys, &extra);
+    let links = resolved(&ins);
+    assert_eq!(links[0].as_ref().unwrap().fit, "FitH");
+    assert_eq!(links[1].as_ref().unwrap().fit, "XYZ");
+    assert_eq!(links[2].as_ref().unwrap().fit, "FitR");
+    assert_eq!(links[3].as_ref().unwrap().fit, "Fit");
+    assert!(links[4].is_none());
+    for (key, dest) in keys.iter().zip(&links) {
+        match (named(&ins, key), dest) {
+            (Some(info), Some(dest)) => {
+                assert_eq!(dest.page, info.page, "{key}");
+                assert_eq!(Some(dest.fit.as_str()), info.fit.as_deref(), "{key}");
+            }
+            (None, None) => {}
+            _ => panic!("ordered lookup mismatch for {key}"),
+        }
+    }
+    for _ in 0..32 {
+        let spare = dest_inspector("/Names << /Dests 4 0 R >>", &["missing"], &extra);
+        assert!(resolved(&spare).remove(0).is_none());
+        assert_eq!(spare.destinations().len(), 4);
+        assert!(named(&spare, "missing").is_none());
+    }
+    for (catalog, count) in [
+        ("", 0),
+        ("/Names << /Other << /Names [(key) [3 0 R /Fit]] >> >>", 0),
+        ("/Names << /Dests << /Names [(other) [3 0 R /Fit]] >> >>", 1),
+    ] {
+        let missing = dest_inspector(catalog, &["key"], &[]);
+        assert!(resolved(&missing).remove(0).is_none(), "{catalog}");
+        assert_eq!(missing.destinations().len(), count, "{catalog}");
+        assert!(named(&missing, "key").is_none(), "{catalog}");
+    }
+}
+
+#[test]
+fn named_dest_malformed_trees_match_destinations() {
+    // Unordered leaf /Names.
+    let ins = check_fallback("/Names << /Dests 4 0 R >>", &["a", "b"], &["<< /Names [(b) [3 0 R /Fit] (a) [3 0 R /FitH 50]] >>".into()]);
+    let links = resolved(&ins);
+    assert_eq!(links[0].as_ref().unwrap().fit, "FitH");
+    assert_eq!(links[1].as_ref().unwrap().fit, "Fit");
+
+    // Overlapping /Kids /Limits, with a duplicate key where the later leaf wins.
+    let extra = vec![
+        "<< /Kids [5 0 R 6 0 R] >>".into(),
+        "<< /Limits [(a) (m)] /Names [(a) [3 0 R /Fit] (m) [3 0 R /FitH 10]] >>".into(),
+        "<< /Limits [(m) (z)] /Names [(m) [3 0 R /FitR 1 2 3 4] (z) [3 0 R /FitV 200]] >>".into(),
+    ];
+    let ins = check_fallback("/Names << /Dests 4 0 R >>", &["m", "z"], &extra);
+    let links = resolved(&ins);
+    assert_eq!(links[0].as_ref().unwrap().fit, "FitR");
+    assert_eq!(links[1].as_ref().unwrap().fit, "FitV");
+
+    // Three-element /Limits array with a dangling third reference, and reversed /Limits bounds.
+    check_fallback("/Names << /Dests 4 0 R >>", &["a"], &["<< /Limits [(a) (z) 99 0 R] /Names [(a) [3 0 R /Fit]] >>".into()]);
+    check_fallback("/Names << /Dests 4 0 R >>", &["a"], &["<< /Limits [(z) (a)] /Names [(a) [3 0 R /Fit]] >>".into()]);
+
+    // Parent-mismatched /Limits, child low below parent low and child high above parent high.
+    let low = vec![
+        "<< /Limits [(b) (y)] /Kids [5 0 R] >>".into(),
+        "<< /Limits [(a) (x)] /Names [(a) [3 0 R /Fit]] >>".into(),
+    ];
+    assert_eq!(check_fallback("/Names << /Dests 4 0 R >>", &["a"], &low).links(0).unwrap()[0].action.dest.as_ref().unwrap().fit, "Fit");
+    let high = vec![
+        "<< /Limits [(a) (x)] /Kids [5 0 R] >>".into(),
+        "<< /Limits [(b) (z)] /Names [(z) [3 0 R /FitV 90]] >>".into(),
+    ];
+    assert_eq!(check_fallback("/Names << /Dests 4 0 R >>", &["z"], &high).links(0).unwrap()[0].action.dest.as_ref().unwrap().fit, "FitV");
+
+    // Duplicate key where the later duplicate is invalid or cyclic: the earlier valid one wins.
+    let invalid = check_fallback("/Names << /Dests 4 0 R >>", &["k"], &["<< /Names [(k) [3 0 R /Fit] (k) 42] >>".into()]);
+    assert_eq!(invalid.links(0).unwrap()[0].action.dest.as_ref().unwrap().fit, "Fit");
+    let cyclic = check_fallback("/Names << /Dests 4 0 R >>", &["k"], &["<< /Names [(k) [3 0 R /FitH 50] (k) (k)] >>".into()]);
+    assert_eq!(cyclic.links(0).unwrap()[0].action.dest.as_ref().unwrap().fit, "FitH");
+
+    // Node with both /Names and /Kids still walks both in the fallback map.
+    let both_extra = vec![
+        "<< /Names [(a) [3 0 R /Fit] (b) [3 0 R /FitH 10]] /Kids [5 0 R] >>".into(),
+        "<< /Limits [(c) (d)] /Names [(c) [3 0 R /FitR 0 0 10 10] (d) [3 0 R /FitV 5]] >>".into(),
+    ];
+    check_fallback("/Names << /Dests 4 0 R >>", &["a", "b", "c", "d"], &both_extra);
+
+    // Cyclic /Kids terminates and matches the empty full walk.
+    let cycle_extra = vec!["<< /Limits [(a) (z)] /Kids [5 0 R] >>".into(), "<< /Limits [(a) (z)] /Kids [4 0 R] >>".into()];
+    let cyc = check_fallback("/Names << /Dests 4 0 R >>", &["a"], &cycle_extra);
+    assert!(resolved(&cyc).remove(0).is_none());
+    assert!(cyc.destinations().is_empty());
+}
+
+#[test]
+fn named_dest_alias_chains_and_cycles_are_order_independent() {
+    let mut entries: Vec<(String, String)> = (0..18).map(|i| (format!("n{i}"), format!("/n{}", i + 1))).collect();
+    entries.push(("n18".into(), "[3 0 R /Fit]".into()));
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let list = entries.iter().map(|(k, v)| format!("({k}) {v}")).collect::<Vec<_>>().join(" ");
+    let extra = vec![format!("<< /Names [{list}] >>")];
+    let forward_keys = ["n0", "n2", "n5", "n18"];
+    let forward = dest_inspector("/Names << /Dests 4 0 R >>", &forward_keys, &extra);
+    let forward_links = resolved(&forward);
+    let forward_vals: Vec<_> = forward_links.iter().map(dest_value).collect();
+    assert_eq!(forward_vals[0], serde_json::Value::Null);
+    for (idx, key) in forward_keys.iter().enumerate().skip(1) {
+        let dest = forward_links[idx].as_ref().unwrap();
+        assert_eq!(dest.fit, "Fit", "{key}");
+        let info = named(&forward, key).unwrap();
+        assert_eq!(dest.page, info.page);
+        assert_eq!(Some(dest.fit.as_str()), info.fit.as_deref());
+    }
+    assert!(named(&forward, "n0").is_none());
+    assert!(named(&forward, "n1").is_none());
+
+    let reverse_keys = ["n18", "n5", "n2", "n0"];
+    let reverse = dest_inspector("/Names << /Dests 4 0 R >>", &reverse_keys, &extra);
+    let reverse_vals: Vec<_> = resolved(&reverse).iter().map(dest_value).collect();
+    let reverse_back: Vec<_> = reverse_vals.into_iter().rev().collect();
+    assert_eq!(forward_vals, reverse_back);
+    assert_eq!(named(&forward, "n2").unwrap().page, named(&reverse, "n2").unwrap().page);
+
+    let cycle_extra = vec!["<< /Names [(a) /b (b) /a (c) /c (d) [3 0 R /Fit]] >>".into()];
+    let keys_a = ["a", "b", "c", "d"];
+    let keys_b = ["b", "a", "c", "d"];
+    let a = dest_inspector("/Names << /Dests 4 0 R >>", &keys_a, &cycle_extra);
+    let b = dest_inspector("/Names << /Dests 4 0 R >>", &keys_b, &cycle_extra);
+    let a_links = resolved(&a);
+    let b_links = resolved(&b);
+    assert!(a_links[0].is_none() && a_links[1].is_none() && a_links[2].is_none());
+    assert!(b_links[0].is_none() && b_links[1].is_none() && b_links[2].is_none());
+    assert_eq!(a_links[3].as_ref().unwrap().fit, "Fit");
+    assert_eq!(b_links[3].as_ref().unwrap().fit, "Fit");
+    assert_eq!(a.destinations().len(), 1);
+}
+
+#[test]
+fn named_dest_legacy_tree_precedence_matches_full_map() {
+    let both = dest_inspector(
+        "/Dests << /k [3 0 R /Fit] >> /Names << /Dests << /Names [(k) [3 0 R /FitH 50]] >> >>",
+        &["k"],
+        &[],
+    );
+    assert_eq!(resolved(&both).remove(0).unwrap().fit, "FitH");
+    assert_eq!(named(&both, "k").unwrap().fit.as_deref(), Some("FitH"));
+
+    let invalid_tree = dest_inspector(
+        "/Dests << /k [3 0 R /FitV 200] >> /Names << /Dests << /Names [(k) 42] >> >>",
+        &["k"],
+        &[],
+    );
+    assert_eq!(resolved(&invalid_tree).remove(0).unwrap().fit, "FitV");
+    assert_eq!(named(&invalid_tree, "k").unwrap().fit.as_deref(), Some("FitV"));
+
+    let legacy_only = dest_inspector("/Dests << /legacy [3 0 R /XYZ 10 20 1.5] >>", &["legacy", "other"], &[]);
+    let links = resolved(&legacy_only);
+    let legacy = links[0].as_ref().unwrap();
+    assert_eq!((legacy.page, legacy.fit.as_str()), (Some(1), "XYZ"));
+    assert_eq!(legacy.zoom, Some(1.5));
+    assert!(links[1].is_none());
+    let info = named(&legacy_only, "legacy").unwrap();
+    assert_eq!(legacy.page, info.page);
+    assert_eq!(Some(legacy.fit.as_str()), info.fit.as_deref());
+
+    let mixed = dest_inspector(
+        "/Dests << /legacy [3 0 R /Fit] >> /Names << /Dests << /Names [(tree) [3 0 R /FitH 10]] >> >>",
+        &["tree", "legacy", "missing"],
+        &[],
+    );
+    let links = resolved(&mixed);
+    assert_eq!(links[0].as_ref().unwrap().fit, "FitH");
+    assert_eq!(links[1].as_ref().unwrap().fit, "Fit");
+    assert!(links[2].is_none());
+}
+
+#[test]
+fn named_dest_huge_arrays_are_bounded_and_resolve_identically() {
+    fn append_tail(parts: &mut Vec<String>) {
+        for i in 6..520 {
+            parts.push(match i % 3 {
+                0 => format!("<< /Nested << /D [{i}] >> >>"),
+                1 => format!("[[{i} [{i} 1]]]"),
+                _ => i.to_string(),
+            });
+        }
+    }
+    let mut fitr_parts = vec!["3 0 R".to_string(), "/FitR".into(), "10".into(), "20".into(), "[1 [2 3]]".into(), "200".into()];
+    append_tail(&mut fitr_parts);
+    let fitr = format!("[{}]", fitr_parts.join(" "));
+    let mut xyz_parts = vec!["3 0 R".to_string(), "/XYZ".into(), "15".into(), "25".into(), "1.5".into(), "[[9 [10]]]".into()];
+    append_tail(&mut xyz_parts);
+    let xyz = format!("[{}]", xyz_parts.join(" "));
+
+    let ordered_extra = vec![format!("<< /Names [(huge_fitr) {fitr} (huge_xyz) {xyz}] >>")];
+    let unordered_extra = vec![format!("<< /Names [(huge_xyz) {xyz} (huge_fitr) {fitr}] >>")];
+    let keys = ["huge_fitr", "huge_xyz"];
+    let ordered = dest_inspector("/Names << /Dests 4 0 R >>", &keys, &ordered_extra);
+    let unordered = dest_inspector("/Names << /Dests 4 0 R >>", &keys, &unordered_extra);
+    let ordered_links = resolved(&ordered);
+    let unordered_links = resolved(&unordered);
+    assert_eq!(ordered_links.iter().map(dest_value).collect::<Vec<_>>(), unordered_links.iter().map(dest_value).collect::<Vec<_>>());
+    let fitr_dest = ordered_links[0].as_ref().unwrap();
+    assert_eq!((fitr_dest.page, fitr_dest.fit.as_str()), (Some(1), "FitR"));
+    let xyz_dest = ordered_links[1].as_ref().unwrap();
+    assert_eq!((xyz_dest.page, xyz_dest.fit.as_str()), (Some(1), "XYZ"));
+    assert_eq!(xyz_dest.zoom, Some(1.5));
+    for (key, dest) in keys.iter().zip(&ordered_links) {
+        let info = named(&ordered, key).unwrap();
+        let dest = dest.as_ref().unwrap();
+        assert_eq!(dest.page, info.page, "{key}");
+        assert_eq!(Some(dest.fit.as_str()), info.fit.as_deref(), "{key}");
+    }
 }

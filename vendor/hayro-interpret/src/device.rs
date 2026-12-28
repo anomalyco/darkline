@@ -21,6 +21,18 @@ pub trait Device<'a> {
         false
     }
 
+    /// Patched: whether the device only extracts text, so the interpreter may skip resolving
+    /// paints and painting geometry: colour spaces (ICC profiles included), patterns,
+    /// shadings, soft masks and transfer functions are never resolved, and a painted path
+    /// reaches the device as an empty path, once per fill and once per stroke, with the
+    /// current transform in its props. Everything text extraction keeps is delivered
+    /// exactly as a full device receives it: clips (path clips, form `/BBox` clips and
+    /// text-rendering-mode clips at `ET`), glyph runs in every rendering mode, form
+    /// XObjects, marked content, and image placements at their declared size.
+    fn text_only(&self) -> bool {
+        false
+    }
+
     /// Draw a path.
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode);
     /// Draw an owned path that the interpreter is done with, letting the device drop it

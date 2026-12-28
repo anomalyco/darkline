@@ -144,6 +144,7 @@ fn bbox(r: &Rect) -> String {
 fn hocr_page(file: &str, tp: &TextPage) -> String {
     let p = tp.page + 1;
     let mut s = format!("<div class=\"ocr_page\" id=\"page_{p}\" title=\"image &quot;{}&quot;; bbox 0 0 {} {}; ppageno {}\">\n", esc(file), tp.size.w.round() as i64, tp.size.h.round() as i64, tp.page);
+    let mut text = String::new();
     for (li, l) in tp.lines.iter().enumerate() {
         if l.chars.is_empty() {
             continue;
@@ -154,7 +155,9 @@ fn hocr_page(file: &str, tp: &TextPage) -> String {
             if wi > 0 {
                 s.push(' ');
             }
-            s.push_str(&format!("<span class=\"ocrx_word\" id=\"word_{p}_{}_{}\" title=\"{}\">{}</span>", li + 1, wi + 1, bbox(&w.bbox), esc(&tp.text_range(w.chars.clone()))));
+            text.clear();
+            tp.text_range_into(&mut text, w.chars.clone());
+            s.push_str(&format!("<span class=\"ocrx_word\" id=\"word_{p}_{}_{}\" title=\"{}\">{}</span>", li + 1, wi + 1, bbox(&w.bbox), esc(&text)));
         }
         s.push_str("</span>\n");
     }
@@ -404,10 +407,13 @@ pub fn hidden(a: &HiddenArgs, g: &Global) -> Result<(), Fail> {
                     return print_json(&PageHidden { schema: schema("hidden"), file: input.name.clone(), page: p + 1, width: r2(size.w), height: r2(size.h), lines });
                 }
                 let mut s = String::new();
+                let mut text = String::new();
                 for (by, tp) in &hidden {
                     for l in &tp.lines {
                         let b = rect(&l.bbox);
-                        s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", p + 1, b[0], b[1], b[2], b[3], Reason::of(*by).1, tp.text_range(l.chars.clone())));
+                        text.clear();
+                        tp.text_range_into(&mut text, l.chars.clone());
+                        s.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", p + 1, b[0], b[1], b[2], b[3], Reason::of(*by).1, text));
                     }
                 }
                 emit(s.as_bytes())

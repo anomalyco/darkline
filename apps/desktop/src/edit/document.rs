@@ -1406,8 +1406,8 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     };
     let description = el()
         .w_full()
-        .h(36.0)
-        .child(text(about).font(k.ty.ui.lh(k.text_size(20.0))).color(k.c.text_muted).wrap().w_full());
+        .min_h(40.0)
+        .child(text(about).font(k.ty.ui.lh(k.text_size(20.0))).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0));
     let mut inner = col().w_full().gap(12.0).child(description).child(mode);
     if restrict_mode {
         inner = inner
@@ -1504,22 +1504,6 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
 // ---- Properties ----
 
 const FIELDS: [(Msg, &str); 4] = [(msg::META_TITLE, "title"), (msg::META_AUTHOR, "author"), (msg::META_SUBJECT, "subject"), (msg::META_KEYWORDS, "keywords")];
-
-fn ellipsize_middle(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_string();
-    }
-    if max_chars < 2 {
-        return String::new();
-    }
-    let keep = max_chars - 1;
-    let head = keep.div_ceil(2);
-    let tail = keep / 2;
-    let start: String = text.chars().take(head).collect();
-    let end: String = text.chars().skip(count.saturating_sub(tail)).collect();
-    format!("{start}…{end}")
-}
 
 fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, section: PropsSection, tx: &mut Tx) {
     let Some(ed) = super::editor(s) else { return };
@@ -2909,7 +2893,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         .shrink()
         .min_w(0.0)
         .fill(c.bg_base)
-        .child(text(msg.as_str()).font(k.ty.small_medium).color(c.text_base).wrap().shrink().min_w(0.0))
+        .child(text(msg.as_str()).font(k.ty.small_medium).color(c.text_base).wrap_anywhere().shrink().min_w(0.0).py(4.0))
         .child(timer.line("document-hint-time", w, 14.0, k));
     Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)))
 }
@@ -3039,12 +3023,25 @@ fn prompt(s: &App, k: &Kit, layer: &mut Vec<El>, a: Asking) {
         .gap(8.0)
         .child(Button::new(t::cancel()).variant(ButtonVariant::Neutral).on_press(cancel).build(k).key("open-pw-cancel").grow(1.0))
         .child(Button::new(t::password_unlock()).variant(ButtonVariant::Submit).on_press(submit).build(k).key("open-pw-ok").grow(1.0));
+    let heading = col()
+        .key("open-pw-head")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .items_center()
+        .gap(6.0)
+        .child(text(title.clone()).font(TextStyle { size: 17.0, weight: 650.0, ..k.ty.ui_medium }.lh(22.0)).color(c.text_strong).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0))
+        .child(text(about.clone()).font(k.ty.ui.lh(20.0)).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0));
     let card = col()
         .key("open-password-dialog")
         .role("dialog")
-        .label(title.clone())
-        .description(about.clone())
-        .w(340.0)
+        .label(title)
+        .description(about)
+        .w_full()
+        .max_w(340.0)
+        .shrink()
+        .min_h(0.0)
         .px(24.0)
         .pt(28.0)
         .pb(20.0)
@@ -3053,11 +3050,10 @@ fn prompt(s: &App, k: &Kit, layer: &mut Vec<El>, a: Asking) {
         .fill(c.layer_01)
         .border(1.0, c.border_muted)
         .child(el().size(44.0, 44.0).radius(12.0).fill(c.layer_02).center().child(rune::icon(glyph, 22.0).color(c.icon_base)))
-        .child(text(title).font(TextStyle { size: 17.0, weight: 650.0, ..k.ty.ui_medium }.lh(22.0)).color(c.text_strong).wrap().align(rune::Align::Center).w_full().mt(14.0))
-        .child(text(about).font(k.ty.ui.lh(20.0)).color(c.text_muted).wrap().align(rune::Align::Center).w_full().mt(6.0))
+        .child(heading.mt(14.0))
         .child(field.mt(20.0))
         // Its line is kept free, so saying a password didn't work moves nothing.
-        .child(row().w_full().h(18.0).mt(6.0).justify_center().children(a.wrong.then(|| text(t::password_didnt_work()).font(k.ty.ui).color(c.danger.fg).align(rune::Align::Center).role("alert").key("open-pw-wrong"))))
+        .child(row().w_full().min_h(k.ty.ui.line_px()).mt(6.0).justify_center().children(a.wrong.then(|| text(t::password_didnt_work()).font(k.ty.ui).color(c.danger.fg).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).role("alert").key("open-pw-wrong"))))
         .child(buttons.mt(14.0))
         .modal(true, cancel);
     layer.push(el().key("open-password-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).a11y_hidden());
@@ -3074,8 +3070,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     password_dialog(s, k, layer);
     let Some(which) = s.edit.dc.open else { return };
     let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
-    let base = |title: String| Dialog::new("document", title).close_button(false).width(440.0).fit().open(true).on_close(close);
-    let d = |title: String, desc: &str| base(title).description(desc.to_string());
+    let base = |title: String| crate::chrome::dialog("document", title, None, k).width(440.0).fit().open(true).on_close(close);
+    let d = |title: String, desc: &str| crate::chrome::dialog("document", title, Some(desc.to_string()), k).width(440.0).fit().open(true).on_close(close);
     let d = match which {
         // Wider for the four choices and Target size's sizes beside its field.
         Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name)).width(520.0)),
@@ -3084,7 +3080,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             encrypt_dialog(s, k, base(title).width(520.0))
         }
         Which::Properties => {
-            let desc = ellipsize_middle(&name, 64);
+            let desc = crate::chrome::ellipsize_middle(&name, 64);
             properties_dialog(s, k, d(t::properties_title().into(), &desc).width(560.0))
         }
     };
@@ -3863,6 +3859,631 @@ mod tests {
             violations.len(),
             violations.join("
 ")
+        );
+    }
+
+    fn check_bounded_surface(
+        rt: &rune::Runtime<App>,
+        container_key: &str,
+        label: &str,
+        out: &mut Vec<String>,
+    ) -> Option<[f32; 4]> {
+        let elems = rt.elements();
+        let dlg = elems
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(container_key))?;
+        let dlg_rect = dlg.rect;
+        let (vw, vh) = rt.viewport();
+        if dlg_rect[0] < -1.0
+            || dlg_rect[1] < -1.0
+            || dlg_rect[0] + dlg_rect[2] > vw + 1.0
+            || dlg_rect[1] + dlg_rect[3] > vh + 1.0
+        {
+            out.push(format!(
+                "VIEWPORT {label}: container {container_key:?} rect={dlg_rect:?} viewport=({vw:.1}, {vh:.1})"
+            ));
+        }
+        let child_prefix = format!("{}/", dlg.path);
+        let mut texts: Vec<(&rune::ElementInfo, String, [f32; 4])> = Vec::new();
+        for e in &elems {
+            if e.exiting || !(e.path == dlg.path || e.path.starts_with(&child_prefix)) {
+                continue;
+            }
+            let Some(text) = e.text.as_deref() else { continue };
+            if text.trim().is_empty() || e.role != "text" {
+                continue;
+            }
+            if e.opacity <= 0.01
+                || e.layer_opacity <= 0.01
+                || e.text_color.is_some_and(|c| c.a <= 0.01)
+            {
+                continue;
+            }
+            let [rx, ry, rw, rh] = e.rect;
+            let mut clip = dlg_rect;
+            let mut prefix = String::new();
+            for seg in e.path.split('/') {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(seg);
+                if prefix == e.path {
+                    break;
+                }
+                if let Some(anc) = elems.iter().find(|a| !a.exiting && a.clips && a.path == prefix) {
+                    clip = clip_rect(clip, anc.rect);
+                }
+            }
+            let tag = format!("{label} key={:?} text={:?}", e.key, preview(text));
+            let collapsed = rw <= 0.5 || rh <= 0.5;
+            let anchor_inside = rx >= clip[0] - 0.5
+                && rx <= clip[0] + clip[2] + 0.5
+                && ry >= clip[1] - 0.5
+                && ry <= clip[1] + clip[3] + 0.5;
+            let in_clip = clip_rect(e.rect, clip);
+            if in_clip[2] <= 0.5 || in_clip[3] <= 0.5 {
+                if collapsed && anchor_inside {
+                    out.push(format!("COLLAPSED {tag} rect={:?} clip={clip:?}", e.rect));
+                }
+                continue;
+            }
+            if collapsed {
+                out.push(format!("COLLAPSED {tag} rect={:?} clip={clip:?}", e.rect));
+                continue;
+            }
+            let visible_dialog = clip_rect(e.visible, dlg_rect);
+            if visible_dialog[2] <= 0.5 || visible_dialog[3] <= 0.5 {
+                continue;
+            }
+            if rx < dlg_rect[0] - 0.5 || rx + rw > dlg_rect[0] + dlg_rect[2] + 0.5 {
+                out.push(format!(
+                    "HORIZONTAL BOUNDS {tag} rect={:?} container={dlg_rect:?}",
+                    e.rect
+                ));
+            }
+            let inner_w = (rw - e.inset[0] - e.inset[2]).max(0.0);
+            let inner_h = (rh - e.inset[1] - e.inset[3]).max(0.0);
+            let mut paint = e.rect;
+            if let Some([tw, th]) = e.text_size {
+                if !e.truncate && tw > inner_w + 1.0 {
+                    let over = tw - inner_w;
+                    out.push(format!(
+                        "TEXT OVERFLOW X {tag} text_size=[{tw:.2}, {th:.2}] inner_w={inner_w:.2} overflow={over:.2} rect={:?}",
+                        e.rect
+                    ));
+                    paint[0] = rx - over;
+                    paint[2] = rw + 2.0 * over;
+                }
+                if !e.clips && !(e.truncate && e.wrap) && th > inner_h + 1.0 {
+                    out.push(format!(
+                        "TEXT OVERFLOW Y {tag} text_size=[{tw:.2}, {th:.2}] inner_h={inner_h:.2} overflow={:.2} rect={:?}",
+                        th - inner_h,
+                        e.rect
+                    ));
+                    paint[3] = (e.inset[1] + th).max(paint[3]);
+                }
+            }
+            let clipped = clip_rect(paint, [dlg_rect[0], e.visible[1], dlg_rect[2], e.visible[3]]);
+            if clipped[2] > 0.5 && clipped[3] > 0.5 {
+                texts.push((e, tag, clipped));
+            }
+        }
+        for i in 0..texts.len() {
+            for j in i + 1..texts.len() {
+                let (a, la, ra) = &texts[i];
+                let (b, lb, rb) = &texts[j];
+                if a.path.starts_with(&format!("{}/", b.path))
+                    || b.path.starts_with(&format!("{}/", a.path))
+                {
+                    continue;
+                }
+                let ox = (ra[0] + ra[2]).min(rb[0] + rb[2]) - ra[0].max(rb[0]);
+                let oy = (ra[1] + ra[3]).min(rb[1] + rb[3]) - ra[1].max(rb[1]);
+                if ox > 0.5 && oy > 0.5 {
+                    out.push(format!(
+                        "TEXT OVERLAP {label}: {la} {ra:?} <-> {lb} {rb:?} overlap={ox:.2}x{oy:.2}"
+                    ));
+                }
+            }
+        }
+        Some(dlg_rect)
+    }
+
+    /// Check painted glyphs inside a centered modal card's horizontal content bounds (`card` inset
+    /// by `pad_x` on each side). Allows 1.5 device px on the left for glyph left side-bearing.
+    /// Returns `(min_x, max_x)` of glyphs inside the optional `y_band` (in window points).
+    fn check_card_glyphs(
+        rt: &rune::Runtime<App>,
+        card: [f32; 4],
+        pad_x: f32,
+        y_band: Option<[f32; 2]>,
+        label: &str,
+        out: &mut Vec<String>,
+    ) -> Option<[f32; 2]> {
+        let px = rt.input_scale();
+        let px = if px.is_finite() && px > 0.0 { px } else { 1.0 };
+        let left = (card[0] + pad_x) * px;
+        let top = card[1] * px;
+        let right = (card[0] + card[2] - pad_x) * px;
+        let bottom = (card[1] + card[3]) * px;
+        let mut found = 0usize;
+        let mut band_bounds: Option<[f32; 2]> = None;
+        let card_px = [card[0] * px, card[1] * px, card[2] * px, card[3] * px];
+        let instances = rt.instances();
+        // Start scanning after the card's own background quad so background page/start-screen
+        // glyphs behind the modal scrim are excluded.
+        let start_idx = instances
+            .iter()
+            .rposition(|i| {
+                i.kind() != Some(rune::render::Kind::Glyph)
+                    && (i.rect[0] - card_px[0]).abs() <= 2.0 * px
+                    && (i.rect[1] - card_px[1]).abs() <= 2.0 * px
+                    && (i.rect[2] - card_px[2]).abs() <= 2.0 * px
+                    && (i.rect[3] - card_px[3]).abs() <= 2.0 * px
+            })
+            .map_or(0, |idx| idx + 1);
+        for inst in &instances[start_idx..] {
+            if inst.kind() != Some(rune::render::Kind::Glyph) {
+                continue;
+            }
+            let [x, y, w, h] = inst.rect;
+            let cy = y + h * 0.5;
+            if cy < top - 0.5 || cy > bottom + 0.5 {
+                continue;
+            }
+            let mut c = inst.clip;
+            if let Some(node) = rt.spatial_nodes().get(inst.spatial_id() as usize) {
+                c = [c[0].max(node.clip[0]), c[1].max(node.clip[1]), c[2].min(node.clip[2]), c[3].min(node.clip[3])];
+            }
+            let (vx0, vy0) = (x.max(c[0]), y.max(c[1]));
+            let (vx1, vy1) = ((x + w).min(c[2]), (y + h).min(c[3]));
+            if vx1 <= vx0 + 0.05 || vy1 <= vy0 + 0.05 {
+                continue;
+            }
+            found += 1;
+            if vx0 < left - 1.5 * px || vx1 > right + 0.5 * px {
+                out.push(format!(
+                    "GLYPH OVERFLOW {label}: glyph [{vx0:.1}, {vx1:.1}] outside content [{left:.1}, {right:.1}] (rect={:?})",
+                    inst.rect
+                ));
+                break;
+            }
+            if let Some([by0, by1]) = y_band
+                && cy >= by0 * px - 0.5
+                && cy <= by1 * px + 0.5
+            {
+                let (lx0, lx1) = (vx0 / px, vx1 / px);
+                band_bounds = Some(match band_bounds {
+                    Some([a, b]) => [a.min(lx0), b.max(lx1)],
+                    None => [lx0, lx1],
+                });
+            }
+        }
+        assert!(found > 0, "{label}: expected painted glyphs inside card {card:?}");
+        band_bounds
+    }
+
+    #[test]
+    fn filename_overflow_dialog_geometry() {
+        crate::init_headless_process();
+        const ISSUE_FILE: &str = "A_VERY_LARGE_FILE_NAME_JUST_INVENTED.pdf";
+        const LONG_UNDERSCORE: &str =
+            "A_VERY_LARGE_FILE_NAME_JUST_INVENTED_WITH_UNDERSCORES_01234567890_FINAL_COPY.pdf";
+        const SPACED_FILE: &str = "A VERY LARGE FILE NAME JUST INVENTED.pdf";
+        const SHORT_FILE: &str = "Budget.pdf";
+        assert_eq!(LONG_UNDERSCORE.chars().count(), 80);
+
+        let mut violations = Vec::new();
+
+        // 1. Password dialog (#963): exact issue filename, 80-char unbroken underscore filename,
+        // narrow viewport (16 pt margin), spaced filename (clean word wrap + centered), and short
+        // filename (1 line + centered).
+        for (tag, win, file) in [
+            ("password-issue-963", WINDOW, ISSUE_FILE),
+            ("password-80-char", WINDOW, LONG_UNDERSCORE),
+            ("password-narrow", (340.0, 600.0), ISSUE_FILE),
+            ("password-spaced", WINDOW, SPACED_FILE),
+            ("password-short", WINDOW, SHORT_FILE),
+        ] {
+            let mut rt = crate::build_headless_app(win).headless_runtime(win, rune::Env::new(false, 1.0));
+            rt.frame(FRAME);
+            rt.update(|s, _| {
+                s.tabs.clear();
+                s.active = 0;
+                let mut tab = Tab::new(1, PathBuf::from(file));
+                tab.title = file.to_string();
+                tab.error = Some("This file is password-protected.".to_string());
+                s.tabs.push(tab);
+            });
+            settle(&mut rt);
+            let card = check_bounded_surface(&rt, "open-password-dialog", tag, &mut violations)
+                .unwrap_or_else(|| panic!("{tag}: missing open-password-dialog"));
+
+            if tag == "password-narrow" {
+                assert!(
+                    card[0] >= 15.5 && card[2] <= win.0 - 32.0 + 0.5,
+                    "{tag}: card must respect 16 pt outer layer margin: card={card:?}"
+                );
+            }
+
+            let title_str = t::password_locked(file);
+            let title_el = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref() == Some(title_str.as_str()))
+                .unwrap_or_else(|| panic!("{tag}: missing password title text"));
+            let title_band = [title_el.rect[1], title_el.rect[1] + title_el.rect[3]];
+            let glyph_span = check_card_glyphs(&rt, card, 24.0, Some(title_band), tag, &mut violations)
+                .unwrap_or_else(|| panic!("{tag}: expected painted title glyphs"));
+            let [tw, th] = title_el.text_size.expect("title text_size");
+            let inner_w = title_el.rect[2] - title_el.inset[0] - title_el.inset[2];
+            if file == ISSUE_FILE || file == LONG_UNDERSCORE {
+                assert!(th > 26.0, "{tag}: long unbroken filename must wrap onto multiple lines: th={th:.1}");
+            }
+            if file == SHORT_FILE {
+                assert!(th <= 26.0, "{tag}: short title should stay on one line, got th={th:.1}");
+            }
+            if file == SPACED_FILE {
+                assert!(
+                    th > 26.0 && th <= 72.0,
+                    "{tag}: spaced filename should wrap cleanly across 2-3 lines without breaking short words: th={th:.1}"
+                );
+                assert!(
+                    tw <= inner_w + 1.0,
+                    "{tag}: spaced filename text_size width {tw:.1} exceeded inner_w {inner_w:.1}"
+                );
+            }
+            if file == SHORT_FILE || file == SPACED_FILE {
+                let card_mid = card[0] + card[2] * 0.5;
+                let glyph_mid = (glyph_span[0] + glyph_span[1]) * 0.5;
+                assert!(
+                    (glyph_mid - card_mid).abs() <= 4.0,
+                    "{tag}: title glyphs should stay centered in card: glyph_mid={glyph_mid:.1} vs card_mid={card_mid:.1} (span={glyph_span:?}, card={card:?})"
+                );
+            }
+        }
+
+        // 1b. Wrong-password alert must not shift the Unlock button vertically.
+        {
+            let mut rt = crate::build_headless_app(WINDOW).headless_runtime(WINDOW, rune::Env::new(false, 1.0));
+            rt.frame(FRAME);
+            rt.update(|s, _| {
+                s.tabs.clear();
+                s.active = 0;
+                let mut tab = Tab::new(1, PathBuf::from(ISSUE_FILE));
+                tab.title = ISSUE_FILE.to_string();
+                tab.error = Some("This file is password-protected.".to_string());
+                s.tabs.push(tab);
+            });
+            settle(&mut rt);
+            let ok_before = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("open-pw-ok")).unwrap().rect[1];
+            rt.update(|s, _| {
+                s.edit.dc.tried.insert(1);
+            });
+            settle(&mut rt);
+            let card = check_bounded_surface(&rt, "open-password-dialog", "password-wrong", &mut violations)
+                .expect("missing open-password-dialog (wrong)");
+            let _ = check_card_glyphs(&rt, card, 24.0, None, "password-wrong", &mut violations);
+            let ok_after = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("open-pw-ok")).unwrap().rect[1];
+            assert!(
+                (ok_after - ok_before).abs() <= 0.5,
+                "wrong-password alert must not shift Unlock button: before={ok_before:.1}, after={ok_after:.1}"
+            );
+        }
+
+        // 1c. Short viewport at 1.5x text scale with 80-char filename keeps card & buttons in viewport.
+        {
+            let mut rt = crate::build_headless_app((580.0, 480.0))
+                .headless_runtime((580.0, 480.0), rune::Env::new(false, 1.0));
+            rt.frame(FRAME);
+            rt.set_system_text_scale(1.5);
+            settle(&mut rt);
+            rt.update(|s, _| {
+                s.tabs.clear();
+                s.active = 0;
+                let mut tab = Tab::new(1, PathBuf::from(LONG_UNDERSCORE));
+                tab.title = LONG_UNDERSCORE.to_string();
+                tab.error = Some("This file is password-protected.".to_string());
+                s.tabs.push(tab);
+            });
+            settle(&mut rt);
+            let card = check_bounded_surface(&rt, "open-password-dialog", "password-short-vp", &mut violations)
+                .expect("missing open-password-dialog (short-vp)");
+            let (_, vh) = rt.viewport();
+            assert!(
+                card[1] >= 15.5 && card[1] + card[3] <= vh - 15.5,
+                "password-short-vp: card must fit inside 16 pt vertical viewport margins: card={card:?}, vh={vh:.1}"
+            );
+            let ok = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("open-pw-ok")).unwrap();
+            assert!(
+                ok.rect[1] + ok.rect[3] <= card[1] + card[3] + 0.5,
+                "password-short-vp: Unlock button must remain inside card: ok={:?} card={card:?}",
+                ok.rect
+            );
+        }
+
+        // 1d. Agent-requested password dialog with 80-char filename and long unbroken agent name.
+        {
+            let mut rt = crate::build_headless_app(WINDOW).headless_runtime(WINDOW, rune::Env::new(false, 1.0));
+            rt.frame(FRAME);
+            let (reply, _rx) = std::sync::mpsc::sync_channel(1);
+            rt.update(|s, _| {
+                s.tabs.clear();
+                s.active = 0;
+                s.agents.password = Some(crate::agents::PasswordAsk {
+                    id: 1,
+                    session: crate::agents::Session {
+                        host: crate::agents::Host::Local(
+                            "unbroken_agent_client_identifier_0123456789_without_spaces".to_string(),
+                        ),
+                        id: "1".to_string(),
+                    },
+                    path: PathBuf::from(LONG_UNDERSCORE),
+                    reply,
+                    focused: false,
+                    wrong: false,
+                });
+            });
+            settle(&mut rt);
+            let card = check_bounded_surface(&rt, "open-password-dialog", "password-agent", &mut violations)
+                .expect("missing open-password-dialog (agent)");
+            let _ = check_card_glyphs(&rt, card, 24.0, None, "password-agent", &mut violations);
+        }
+
+        // 2. Sibling filename-interpolating dialogs & cards with 80-char unbroken underscore filename.
+        let mut rt = crate::build_headless_app(WINDOW).headless_runtime(WINDOW, rune::Env::new(false, 1.0));
+        rt.frame(FRAME);
+        let reset_tab = |rt: &mut rune::Runtime<App>, error: Option<String>| {
+            rt.update(|s, _| {
+                s.tabs.clear();
+                s.active = 0;
+                s.edit.closing = None;
+                s.edit.signed_save = None;
+                s.edit.dc.open = None;
+                s.edit.dc.hint = None;
+                s.edit.fl.open = false;
+                s.edit.pa.open = false;
+                s.export.open = None;
+                s.recovery.changed = None;
+                s.recovery.failed = None;
+                s.recovery.result = None;
+                s.pending_gotor = None;
+                s.gotor_notice = None;
+                let mut tab = Tab::new(1, PathBuf::from(LONG_UNDERSCORE));
+                tab.title = LONG_UNDERSCORE.to_string();
+                tab.error = error;
+                s.tabs.push(tab);
+            });
+        };
+
+        // Failed / damaged document card (chrome::failed)
+        reset_tab(&mut rt, Some("corrupt xref stream".to_string()));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "failed", "failed-card", &mut violations)
+            .expect("missing failed card");
+
+        // Closing unsaved changes dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| s.edit.closing = Some(crate::edit::Closing::Tab(1)));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "closing-dialog", "closing", &mut violations)
+            .expect("missing closing-dialog");
+
+        // Signed-save dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| s.edit.signed_save = Some(1));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "signed-save-dialog", "signed-save", &mut violations)
+            .expect("missing signed-save-dialog");
+
+        // File-changed dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| s.recovery.changed = Some(1));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "file-changed-dialog", "file-changed", &mut violations)
+            .expect("missing file-changed-dialog");
+
+        // Save-failed & recovery-result closable dialogs: verify bounds and close-button clearance.
+        for (tag, key) in [
+            ("save-failed", "save-failed-dialog"),
+            ("recovery-result", "recovery-result-dialog"),
+        ] {
+            reset_tab(&mut rt, None);
+            rt.update(|s, _| {
+                if key == "save-failed-dialog" {
+                    s.recovery.failed = Some((1, "permission denied".to_string()));
+                } else {
+                    s.recovery.result = Some((
+                        t::recovery_title().to_string(),
+                        t::recovery_own_changes(LONG_UNDERSCORE),
+                    ));
+                }
+            });
+            settle(&mut rt);
+            let _ = check_bounded_surface(&rt, key, tag, &mut violations)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            let els = rt.elements();
+            let dlg = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+            let close_btn = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("close") && e.path.starts_with(&format!("{}/", dlg.path)))
+                .unwrap_or_else(|| panic!("{tag}: missing close button"));
+            if close_btn.rect[0] + close_btn.rect[2] > dlg.rect[0] + dlg.rect[2] + 0.5 {
+                violations.push(format!("{tag}: close button {:?} escapes dialog {:?}", close_btn.rect, dlg.rect));
+            }
+            let header = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("header") && e.path.starts_with(&format!("{}/", dlg.path)))
+                .unwrap_or_else(|| panic!("{tag}: missing header"));
+            let head_prefix = format!("{}/", header.path);
+            for e in &els {
+                if !e.exiting
+                    && e.role == "text"
+                    && e.path.starts_with(&head_prefix)
+                    && e.rect[0] + e.rect[2] > close_btn.rect[0] + 0.5
+                {
+                    violations.push(format!(
+                        "{tag}: header text {:?} overlaps/passes close button {:?}",
+                        e.rect, close_btn.rect
+                    ));
+                }
+            }
+        }
+
+        // GoToR confirm-outside dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| {
+            s.pending_gotor = Some(crate::nav::PendingGoToR::ConfirmOutside {
+                source_tab_id: 1,
+                resolved: PathBuf::from(format!("/tmp/{LONG_UNDERSCORE}")),
+                display_name: LONG_UNDERSCORE.to_string(),
+                reason: reader_core::gotor::Outside::ParentEscape,
+                dest: None,
+                new_window: None,
+            });
+        });
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "gotor-confirm-dialog", "gotor-confirm", &mut violations)
+            .expect("missing gotor-confirm-dialog");
+
+        // GoToR pick-sandboxed dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| {
+            s.pending_gotor = Some(crate::nav::PendingGoToR::PickSandboxed {
+                file_name: LONG_UNDERSCORE.to_string(),
+                relative_hint: format!("docs/{LONG_UNDERSCORE}"),
+                dest: None,
+                new_window: None,
+            });
+        });
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "gotor-find-dialog", "gotor-find", &mut violations)
+            .expect("missing gotor-find-dialog");
+
+        // Reduce File Size dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| s.edit.dc.open = Some(Which::Reduce));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "document-dialog", "reduce", &mut violations)
+            .expect("missing document-dialog (Reduce)");
+
+        // Encrypt dialog: unencrypted (filename in title) AND encrypted (filename in password_dialog_about)
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| s.edit.dc.open = Some(Which::Encrypt));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "document-dialog", "encrypt", &mut violations)
+            .expect("missing document-dialog (Encrypt)");
+
+        let enc_path = PathBuf::from(LONG_UNDERSCORE);
+        remember_password(&enc_path, "test-secret".to_string());
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "document-dialog", "encrypt-already-encrypted", &mut violations)
+            .expect("missing document-dialog (Encrypt already encrypted)");
+        set_password(&enc_path, None);
+
+        // Properties dialog (80-char underscore filename at 1.0x and narrow 1.5x text scale)
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| populate_properties(s));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "document-dialog", "properties", &mut violations)
+            .expect("missing document-dialog (Properties)");
+
+        let mut rt_narrow = crate::build_headless_app((580.0, 480.0))
+            .headless_runtime((580.0, 480.0), rune::Env::new(false, 1.0));
+        rt_narrow.frame(FRAME);
+        rt_narrow.set_system_text_scale(1.5);
+        settle(&mut rt_narrow);
+        rt_narrow.update(|s, _| {
+            s.tabs.clear();
+            s.active = 0;
+            let mut tab = Tab::new(1, PathBuf::from(LONG_UNDERSCORE));
+            tab.title = LONG_UNDERSCORE.to_string();
+            s.tabs.push(tab);
+            populate_properties(s);
+        });
+        settle(&mut rt_narrow);
+        let _ = check_bounded_surface(&rt_narrow, "document-dialog", "properties-narrow-1.5x", &mut violations)
+            .expect("missing document-dialog (Properties 1.5x)");
+
+        // Export dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| s.export.open = Some(crate::export::Kind::Markdown));
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "export-dialog", "export", &mut violations)
+            .expect("missing export-dialog");
+
+        // Flatten dialog
+        reset_tab(&mut rt, None);
+        rt.update(|s, _| {
+            s.edit.fl.open = true;
+            s.edit.fl.form_count = 2;
+            s.edit.fl.markup_count = 1;
+        });
+        settle(&mut rt);
+        let _ = check_bounded_surface(&rt, "flatten-dialog", "flatten", &mut violations)
+            .expect("missing flatten-dialog");
+
+        // Certificate dialog on a short window: header and footer must never overlap.
+        {
+            let mut rt_cert = crate::build_headless_app((600.0, 260.0))
+                .headless_runtime((600.0, 260.0), rune::Env::new(false, 1.0));
+            rt_cert.frame(FRAME);
+            let doc = reader_core::Document::from_bytes(edit::blank_pdf(200.0, 300.0), None).unwrap();
+            rt_cert.update(|s, _| {
+                s.tabs.clear();
+                s.active = 0;
+                let mut tab = Tab::new(1, PathBuf::from(LONG_UNDERSCORE));
+                tab.title = LONG_UNDERSCORE.to_string();
+                tab.doc = Some(doc.clone());
+                s.tabs.push(tab);
+                crate::edit::sign::certificate::open(s);
+            });
+            settle(&mut rt_cert);
+            let _ = check_bounded_surface(&rt_cert, "certificate-dialog", "certificate-short-win", &mut violations)
+                .expect("missing certificate-dialog");
+            let els = rt_cert.elements();
+            let header = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("header")).expect("cert header");
+            let footer = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some("footer")).expect("cert footer");
+            if footer.rect[1] < header.rect[1] + header.rect[3] - 0.5 {
+                violations.push(format!(
+                    "certificate-short-win: footer {:?} overlaps header {:?}",
+                    footer.rect, header.rect
+                ));
+            }
+        }
+
+        // GoToR error pill and document hint pill (narrow viewport with 80-char underscore filename)
+        let mut rt_pill = crate::build_headless_app((480.0, 400.0))
+            .headless_runtime((480.0, 400.0), rune::Env::new(false, 1.0));
+        rt_pill.frame(FRAME);
+        rt_pill.update(|s, _| {
+            s.tabs.clear();
+            s.active = 0;
+            let mut tab = Tab::new(1, PathBuf::from(LONG_UNDERSCORE));
+            tab.title = LONG_UNDERSCORE.to_string();
+            s.tabs.push(tab);
+            s.gotor_notice = Some((t::gotor_not_found(LONG_UNDERSCORE), None));
+        });
+        settle(&mut rt_pill);
+        let _ = check_bounded_surface(&rt_pill, "gotor-error", "gotor-error-pill", &mut violations)
+            .expect("missing gotor-error pill");
+
+        rt_pill.update(|s, _| {
+            s.gotor_notice = None;
+            s.edit.dc.hint = Some(Hint {
+                text: t::attach_saved_hint(LONG_UNDERSCORE),
+                at: Instant::now(),
+            });
+        });
+        settle(&mut rt_pill);
+        let _ = check_bounded_surface(&rt_pill, "document-hint-pill", "document-hint-pill", &mut violations)
+            .expect("missing document-hint-pill");
+
+        assert!(
+            violations.is_empty(),
+            "filename overflow dialog geometry violations ({}):\n{}",
+            violations.len(),
+            violations.join("\n")
         );
     }
 }

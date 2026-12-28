@@ -6,7 +6,7 @@ use reader_i18n::t;
 use reader_ops::edit::certificate::{self, SignatureReport};
 #[cfg(not(target_arch = "wasm32"))]
 use reader_ops::edit::certificate::{Identity, Options, Placement, Trust};
-use rune::{El, FileDialogOptions, FileHandle, TextEdit, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, FileHandle, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, TextInput};
 #[cfg(target_arch = "wasm32")]
 use serde_json::json;
@@ -877,15 +877,18 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
     if !st.refused {
         actions = actions.child(chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(action).build(k).key("web-sign-ok"));
     }
-    Dialog::new("web-sign", t::cert_title())
-        .description(t::cert_about(&tab.title))
+    let scroll = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0));
+    chrome::dialog("web-sign", t::cert_title(), Some(t::cert_about(&tab.title)), k)
         .width(480.0)
         .fit()
         .open(true)
-        .close_button(false)
         .on_close(close)
-        .body_scrollable(true)
-        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0))
-        .footer(actions)
+        .child(scroll)
+        .child(chrome::dialog_footer(actions, k))
         .build(k, layer);
 }

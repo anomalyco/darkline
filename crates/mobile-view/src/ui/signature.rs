@@ -98,7 +98,7 @@ impl<H: Host> Ui<'_, H> {
                         .gap(8.)
                         .px(4.)
                         .child(icon(&ic::CIRCLE_EXCLAMATION, 18.).color(k.c.danger.fg))
-                        .child(text(e.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap().grow(1.).min_w(0.)),
+                        .child(text(e.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap_anywhere().grow(1.).min_w(0.)),
                 );
             }
             body = body.child(self.primary(t::mobile_sign_save(), MobileView::save_signature).w_full().key("sign-save"));

@@ -4,31 +4,60 @@ use crate::Global;
 use crate::input::{Common, Docs, Input, parse_pages};
 use crate::out::{Fail, line, note, print_json, schema};
 use clap::Args;
-use reader_core::{Point, Rect};
+use reader_core::{Rect, TextPage};
 use reader_ops::inspect::{Annotation, Attachment, Field, FontInfo, Layer, LayerConfig, Link, OutlineEntry};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+/// The text whose characters' centres fall inside each group of `areas`, in reading order.
+fn text_under_page(tp: &TextPage, groups: &[&[[f32; 4]]]) -> Vec<Option<String>> {
+    if groups.is_empty() || groups.iter().all(|a| a.is_empty()) {
+        return vec![None; groups.len()];
+    }
+    struct State {
+        rects: Vec<Rect>,
+        s: String,
+        last_line: Option<usize>,
+    }
+    let mut states: Vec<State> = groups
+        .iter()
+        .map(|areas| State {
+            rects: areas.iter().map(|a| Rect::new(a[0] - 0.5, a[1] - 0.5, a[2] + 0.5, a[3] + 0.5)).collect(),
+            s: String::new(),
+            last_line: None,
+        })
+        .collect();
+    let mut line = 0usize;
+    for (i, c) in tp.chars.iter().enumerate() {
+        while line < tp.lines.len() && tp.lines[line].chars.end <= i {
+            line += 1;
+        }
+        let l = tp.lines.get(line).filter(|l| l.chars.contains(&i)).map(|_| line);
+        let center = c.quad.bbox().center();
+        for st in &mut states {
+            if !st.rects.iter().any(|r| r.contains(center)) {
+                continue;
+            }
+            if st.last_line.is_some() && l != st.last_line && !st.s.ends_with(' ') {
+                st.s.push(' ');
+            }
+            st.last_line = l;
+            st.s.push(c.c);
+        }
+    }
+    states
+        .into_iter()
+        .map(|st| {
+            let s = st.s.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!s.is_empty()).then_some(s)
+        })
+        .collect()
+}
+
 /// The text whose characters' centres fall inside `areas`, in reading order.
 pub fn text_under(input: &Input, page: usize, areas: &[[f32; 4]]) -> Option<String> {
     let tp = input.doc().ok()?.text_page(page).ok()?;
-    let rects: Vec<Rect> = areas.iter().map(|a| Rect::new(a[0] - 0.5, a[1] - 0.5, a[2] + 0.5, a[3] + 0.5)).collect();
-    let inside = |p: Point| rects.iter().any(|r| r.contains(p));
-    let mut s = String::new();
-    let mut last_line = None;
-    for (i, c) in tp.chars.iter().enumerate() {
-        if !inside(c.quad.bbox().center()) {
-            continue;
-        }
-        let l = tp.line_of(i);
-        if last_line.is_some() && l != last_line && !s.ends_with(' ') {
-            s.push(' ');
-        }
-        last_line = l;
-        s.push(c.c);
-    }
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!s.is_empty()).then_some(s)
+    text_under_page(&tp, &[areas]).pop().flatten()
 }
 
 // ---- outline ----
@@ -126,9 +155,19 @@ pub fn links(a: &LinksArgs, g: &Global) -> Result<(), Fail> {
         let pages = a.common.pages(input)?;
         let per = crate::out::par_map(&pages, g.threads, |&p| -> Result<Vec<Link>, Fail> {
             let mut v = insp.links(p)?;
-            if !a.no_text {
-                for l in &mut v {
-                    l.text = text_under(input, p, &[l.rect]);
+            if !a.no_text && !v.is_empty() {
+                if let Some(tp) = input.doc().ok().and_then(|d| d.text_page(p).ok()) {
+                    let texts = {
+                        let groups: Vec<&[[f32; 4]]> = v.iter().map(|l| std::slice::from_ref(&l.rect)).collect();
+                        text_under_page(&tp, &groups)
+                    };
+                    for (l, t) in v.iter_mut().zip(texts) {
+                        l.text = t;
+                    }
+                } else {
+                    for l in &mut v {
+                        l.text = None;
+                    }
                 }
             }
             Ok(v)

@@ -3,8 +3,11 @@
 //! Southeast Asian / Tibetan scripts.
 
 use super::cjk_and_jpx::{obj, pdf, stream};
-use reader_core::{CancelToken, Document, FindEvent, FindRequest, Query, SearchHit, SearchOptions};
+use reader_core::{
+    Backend, Bitmap, CancelToken, DocInfo, Document, Error, ErrorKind, FindEvent, FindRequest, OutlineItem, PageContent, Point, Quad, Query, Rasterizer, RawGlyph, RenderRequest, Result, SearchHit, SearchOptions, Size, Transform,
+};
 use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
 
 /// Build a single-page PDF containing `lines` (one per visual line) using a Type 0 Identity-H
 /// font with `/ToUnicode /Identity-H` and fixed glyph width so any BMP Unicode script extracts
@@ -348,4 +351,203 @@ fn search_line_breaks_handle_invisibles_combining_marks_and_adversarial_hyphens(
     let inv_lines: Vec<&str> = (0..2000).map(|i| if i % 2 == 0 { "\u{200C}" } else { "\u{00AD}" }).collect();
     let inv_many = Document::from_bytes(unicode_lines_pdf(&inv_lines), None).unwrap();
     assert!(inv_many.text_page(0).unwrap().find("a", def).is_empty());
+}
+
+/// A page-source backend that records which pages `content` interpreted and can fail chosen
+/// pages, so tests can tell when search extracts a page again.
+struct CountingBackend {
+    pages: Vec<String>,
+    calls: Arc<Mutex<Vec<usize>>>,
+    broken: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Backend for CountingBackend {
+    fn name(&self) -> &'static str {
+        "counting"
+    }
+    fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+    fn page_size(&self, _page: usize) -> Result<Size> {
+        Ok(Size { w: 400.0, h: 100.0 })
+    }
+    fn info(&self) -> DocInfo {
+        DocInfo::default()
+    }
+    fn outline(&self) -> Vec<OutlineItem> {
+        Vec::new()
+    }
+    fn content(&self, page: usize) -> Result<PageContent> {
+        self.calls.lock().unwrap().push(page);
+        if self.broken.lock().unwrap().get(page).copied().unwrap_or(false) {
+            return Err(Error::new(ErrorKind::Unsupported, format!("page {page} is broken")));
+        }
+        let mut glyphs = Vec::new();
+        for (i, c) in self.pages[page].chars().enumerate() {
+            let x = 10.0 + i as f32 * 7.0;
+            glyphs.push(RawGlyph {
+                text: c.to_string(),
+                quad: Quad { points: [Point::new(x, 10.0), Point::new(x + 6.0, 10.0), Point::new(x + 6.0, 22.0), Point::new(x, 22.0)] },
+                size: 12.0,
+                ..Default::default()
+            });
+        }
+        Ok(PageContent { glyphs, ..Default::default() })
+    }
+    fn rasterizer(&self) -> &dyn Rasterizer {
+        self
+    }
+}
+
+impl Rasterizer for CountingBackend {
+    fn render(&self, _req: &RenderRequest, _cancel: &CancelToken) -> Result<Bitmap> {
+        Ok(Bitmap { width: 1, height: 1, data: vec![255; 4], page_to_pixel: Transform::scale(1.0), truncated: false, provisional: false })
+    }
+}
+
+fn needle_query() -> Query {
+    Query::new("needle", SearchOptions::default()).unwrap()
+}
+
+#[test]
+fn search_hits_truncates_to_max_matches_on_fresh_and_indexed_pages() {
+    let q = needle_query();
+    // Page 0 holds three matches and is slow enough to extract that another worker takes page 1
+    // (two matches) while page 0 is still unread, so page 1's matches are found before page 0's
+    // hits have been delivered.
+    let pages = vec![format!("needle needle needle {}", "x ".repeat(4000)), "needle needle".to_string(), "nothing".to_string()];
+    for indexed in [false, true] {
+        for max_matches in [0usize, 1, 4] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let broken = Arc::new(Mutex::new(vec![false; 3]));
+            let doc = Document::from_backend(Box::new(CountingBackend { pages: pages.clone(), calls, broken }));
+            if indexed {
+                for p in 0..3 {
+                    doc.find_on_page(p, &q, usize::MAX).unwrap();
+                }
+            }
+            let req = FindRequest { pages: Some(vec![0, 1, 2]), max_matches, threads: 2, build_index: false, ..FindRequest::new(q.clone()) };
+            let mut per_page: Vec<(usize, usize)> = Vec::new();
+            doc.search_hits(&req, &CancelToken::new(), |p, hits| {
+                per_page.push((p, hits.len()));
+                true
+            })
+            .unwrap();
+            let total: usize = per_page.iter().map(|(_, n)| n).sum();
+            let expected = match max_matches {
+                0 => 0,
+                1 => 1,
+                4 => 4,
+                _ => unreachable!(),
+            };
+            assert_eq!(total, expected, "indexed={indexed} max_matches={max_matches}: {per_page:?}");
+            if max_matches == 4 {
+                let page0 = per_page.iter().find(|(p, _)| *p == 0).map_or(0, |(_, n)| *n);
+                let page1 = per_page.iter().find(|(p, _)| *p == 1).map_or(0, |(_, n)| *n);
+                assert_eq!((page0, page1), (3, 1), "indexed={indexed}: {per_page:?}");
+            }
+            if max_matches == 1 {
+                let page0 = per_page.iter().find(|(p, _)| *p == 0).map_or(0, |(_, n)| *n);
+                let page1 = per_page.iter().find(|(p, _)| *p == 1).map_or(0, |(_, n)| *n);
+                assert_eq!((page0, page1), (1, 0), "indexed={indexed}: {per_page:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn search_hits_extracts_already_indexed_pages_lazily_and_propagates_errors() {
+    let q = needle_query();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let broken = Arc::new(Mutex::new(vec![false; 3]));
+    let doc = Document::from_backend(Box::new(CountingBackend {
+        pages: vec!["needle needle".to_string(), "needle".to_string(), "needle".to_string()],
+        calls: calls.clone(),
+        broken: broken.clone(),
+    }));
+    for p in 0..3 {
+        doc.find_on_page(p, &q, usize::MAX).unwrap();
+    }
+    assert_eq!(*calls.lock().unwrap(), vec![0, 1, 2], "indexing extracted each page once");
+    calls.lock().unwrap().clear();
+    for p in 1..3 {
+        broken.lock().unwrap()[p] = true;
+    }
+
+    // Stopping after the first hit page resolves only that page's hits: the later indexed
+    // pages are never extracted again, so their armed errors never happen.
+    let req = FindRequest { pages: Some(vec![0, 1, 2]), max_matches: usize::MAX, threads: 1, build_index: false, ..FindRequest::new(q.clone()) };
+    let mut seen = Vec::new();
+    doc.search_hits(&req, &CancelToken::new(), |p, hits| {
+        seen.push((p, hits.len()));
+        false
+    })
+    .unwrap();
+    assert_eq!(seen, vec![(0, 2)]);
+    assert_eq!(*calls.lock().unwrap(), vec![0]);
+
+    // Reaching max_matches on page 0 leaves no room on the later matching pages: they are
+    // delivered empty and not extracted either.
+    calls.lock().unwrap().clear();
+    let req_capped = FindRequest { max_matches: 1, ..req };
+    let mut seen = Vec::new();
+    doc.search_hits(&req_capped, &CancelToken::new(), |p, hits| {
+        seen.push((p, hits.len()));
+        true
+    })
+    .unwrap();
+    assert_eq!(seen, vec![(0, 1), (1, 0), (2, 0)]);
+    assert_eq!(*calls.lock().unwrap(), vec![0]);
+
+    // Without an early stop or cap, a hit page whose lazy extraction fails surfaces the error
+    // after the earlier pages were delivered.
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let broken = Arc::new(Mutex::new(vec![false; 2]));
+    let doc = Document::from_backend(Box::new(CountingBackend {
+        pages: vec!["needle".to_string(), "needle".to_string()],
+        calls,
+        broken: broken.clone(),
+    }));
+    for p in 0..2 {
+        doc.find_on_page(p, &q, usize::MAX).unwrap();
+    }
+    broken.lock().unwrap()[1] = true;
+    let req = FindRequest { pages: Some(vec![0, 1]), max_matches: usize::MAX, threads: 1, build_index: false, ..FindRequest::new(q) };
+    let mut seen = Vec::new();
+    let err = doc
+        .search_hits(&req, &CancelToken::new(), |p, hits| {
+            seen.push((p, hits.len()));
+            true
+        })
+        .unwrap_err();
+    assert_eq!(seen, vec![(0, 1)]);
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+}
+
+#[test]
+fn search_page_transient_respects_max_matches_and_does_not_fill_page_caches() {
+    let q = needle_query();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let doc = Document::from_backend(Box::new(CountingBackend {
+        pages: vec!["needle needle needle".to_string(), "nothing".to_string()],
+        calls: calls.clone(),
+        broken: Arc::new(Mutex::new(vec![false; 2])),
+    }));
+    for (max_matches, want) in [(0usize, 0usize), (1, 1), (2, 2), (usize::MAX, 3)] {
+        let (tp, hits) = doc.search_page_transient(0, &q, max_matches).unwrap();
+        assert_eq!(tp.page, 0);
+        assert_eq!(hits.len(), want, "max_matches={max_matches}");
+        assert!(hits.iter().all(|h| h.page == 0 && h.start < h.end && !h.rects.is_empty()));
+        for h in &hits {
+            assert_eq!(tp.text_range(h.start..h.end), "needle");
+        }
+    }
+    // Each call extracted the page again (nothing was kept in the text or OCR region caches).
+    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert!(doc.ocr_regions_known(0).is_none());
+    assert!(doc.cached_analysis(0).is_none());
+    // A cached text layer still gains its OCR plan through the ordinary page path.
+    let _ = doc.text_page(0).unwrap();
+    assert!(doc.ocr_regions_known(0).is_some());
+    assert!(doc.cached_analysis(0).is_some());
 }

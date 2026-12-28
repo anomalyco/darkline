@@ -9,7 +9,7 @@ use reader_i18n::t;
 use reader_ops::edit::{Op, form_author, forms};
 use rune::time::Instant;
 use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Checkbox, Kit};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -238,9 +238,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else {
         t::flatten_title_markup(name)
     };
-    Dialog::new("flatten", title)
-        .close_button(false)
-        .description(t::flatten_about())
+    crate::chrome::dialog("flatten", title, Some(t::flatten_about().into()), k)
         .width(480.0)
         .fit()
         .open(true)

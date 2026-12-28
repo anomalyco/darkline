@@ -138,12 +138,14 @@ pub fn table(doc: &Document, page: usize) -> Value {
         return empty();
     }
     let mut words = Vec::new();
+    let mut buf = String::new();
     for w in &tp.words {
         if regions.iter().any(|r| r.intersects(&w.bbox)) {
             continue;
         }
-        let text = tp.text_range(w.chars.clone());
-        let text = text.trim();
+        buf.clear();
+        tp.text_range_into(&mut buf, w.chars.clone());
+        let text = buf.trim();
         if text.is_empty() {
             continue;
         }
@@ -165,8 +167,9 @@ pub fn table(doc: &Document, page: usize) -> Value {
         let mut ws = Vec::new();
         for wi in line.words.clone() {
             let Some(w) = tp.words.get(wi) else { continue };
-            let text = tp.text_range(w.chars.clone());
-            let text = text.trim();
+            buf.clear();
+            tp.text_range_into(&mut buf, w.chars.clone());
+            let text = buf.trim();
             if text.is_empty() {
                 continue;
             }
@@ -211,12 +214,14 @@ fn page_words(doc: &Document, page: usize) -> Vec<Value> {
     let Some(regions) = widget_regions(doc, page) else {
         return vec![];
     };
+    let mut buf = String::new();
     tp.words
         .iter()
         .filter(|w| !regions.iter().any(|r| r.intersects(&w.bbox)))
         .filter_map(|w| {
-            let text = tp.text_range(w.chars.clone());
-            let text = text.trim();
+            buf.clear();
+            tp.text_range_into(&mut buf, w.chars.clone());
+            let text = buf.trim();
             if text.is_empty() {
                 return None;
             }

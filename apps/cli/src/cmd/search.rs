@@ -117,46 +117,97 @@ pub fn run(a: &SearchArgs, g: &Global) -> Result<(), Fail> {
     crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
     let opts = SearchOptions { case_sensitive: a.case_sensitive, whole_word: a.whole_word, ignore_diacritics: a.ignore_diacritics, regex: a.regex };
     let query = reader_core::Query::new(&a.query, opts).map_err(|e| Fail::from(e).hint("regexes use Rust syntax (https://docs.rs/regex)"))?;
-    // The core's search: its text index when the document stays open (batch, mcp), page by
-    // page otherwise.
-    let mut req = reader_core::FindRequest::new(query);
-    req.pages = Some(pages.clone());
-    req.threads = g.threads;
-    req.build_index = crate::input::cached() && a.ocr == crate::cmd::ocr::OcrMode::Off;
-    req.max_matches = if a.max_hits > 0 { a.max_hits } else { usize::MAX };
-    let mut found = Vec::new();
-    let mut collected = 0usize;
-    doc.find(&req, &reader_core::CancelToken::new(), |ev| {
-        if let reader_core::FindEvent::Page(pm) = ev
-            && !pm.matches.is_empty()
-        {
-            collected += pm.matches.len();
-            found.push(pm);
-            if a.max_hits > 0 && collected >= a.max_hits {
-                return false;
-            }
-        }
-        true
-    })
-    .map_err(Fail::from)?;
-    let per_page = par_map(&found, g.threads, |pm| -> Result<Vec<Hit>, Fail> {
-        let tp = doc.text_page(pm.page)?;
-        let flat = |s: String| s.replace('\n', " ");
-        Ok(doc
-            .resolve_matches(pm.page, &pm.matches)?
+    let flat = |s: String| s.replace('\n', " ");
+    let hits_for = |page: usize, tp: &TextPage, found: Vec<reader_core::SearchHit>| -> Vec<Hit> {
+        found
             .into_iter()
             .map(|h| {
                 let (start, end) = (h.start, h.end);
                 let before = tp.text_range(start.saturating_sub(a.context)..start);
-                let after = tp.text_range(end..(end + a.context).min(tp.chars.len()));
-                Hit { page: pm.page + 1, text: flat(tp.text_range(start..end)), before: flat(before), after: flat(after), rects: h.rects.iter().map(rect).collect() }
+                let after = tp.text_range(end..end.saturating_add(a.context).min(tp.chars.len()));
+                Hit { page: page + 1, text: flat(tp.text_range(start..end)), before: flat(before), after: flat(after), rects: h.rects.iter().map(rect).collect() }
             })
-            .collect())
-    });
-    let mut hits = Vec::new();
-    for h in per_page {
-        hits.extend(h?);
-    }
+            .collect()
+    };
+    let mut hits = if !crate::input::cached() {
+        // A one-shot search extracts each page once: no index to keep and no second pass for
+        // the hit pages. Release a long scan's freed page buffers back to the system as it goes.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cap = if a.max_hits > 0 { a.max_hits } else { usize::MAX };
+        let threads = if g.threads > 0 { g.threads } else { std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).min(16) };
+        let delivered = AtomicUsize::new(0);
+        let (mut hits, mut collected, mut scanned, mut failed) = (Vec::new(), 0usize, 0usize, None);
+        par_stream(
+            &pages,
+            threads,
+            |&p| -> Result<Vec<Hit>, Fail> {
+                let remaining = cap.saturating_sub(delivered.load(Ordering::Relaxed));
+                if remaining == 0 {
+                    return Ok(Vec::new());
+                }
+                let (tp, found) = doc.search_page_transient(p, &query, remaining)?;
+                Ok(hits_for(p, &tp, found))
+            },
+            |_, r| {
+                scanned += 1;
+                if scanned.is_multiple_of(256) {
+                    doc.release_memory();
+                }
+                match r {
+                    Ok(page_hits) => {
+                        for h in page_hits.into_iter().take(cap.saturating_sub(collected)) {
+                            collected += 1;
+                            hits.push(h);
+                        }
+                        delivered.store(collected, Ordering::Relaxed);
+                        collected < cap
+                    }
+                    Err(e) => {
+                        failed = Some(e);
+                        false
+                    }
+                }
+            },
+        );
+        if scanned >= 256 && !scanned.is_multiple_of(256) {
+            doc.release_memory();
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        hits
+    } else {
+        // The core's search: its text index when the document stays open (batch, mcp).
+        let mut req = reader_core::FindRequest::new(query);
+        req.pages = Some(pages.clone());
+        req.threads = g.threads;
+        req.build_index = a.ocr == crate::cmd::ocr::OcrMode::Off;
+        req.max_matches = if a.max_hits > 0 { a.max_hits } else { usize::MAX };
+        let mut found = Vec::new();
+        let mut collected = 0usize;
+        doc.find(&req, &reader_core::CancelToken::new(), |ev| {
+            if let reader_core::FindEvent::Page(pm) = ev
+                && !pm.matches.is_empty()
+            {
+                collected += pm.matches.len();
+                found.push(pm);
+                if a.max_hits > 0 && collected >= a.max_hits {
+                    return false;
+                }
+            }
+            true
+        })
+        .map_err(Fail::from)?;
+        let per_page = par_map(&found, g.threads, |pm| -> Result<Vec<Hit>, Fail> {
+            let tp = doc.text_page(pm.page)?;
+            Ok(hits_for(pm.page, &tp, doc.resolve_matches(pm.page, &pm.matches)?))
+        });
+        let mut hits = Vec::new();
+        for h in per_page {
+            hits.extend(h?);
+        }
+        hits
+    };
     if a.max_hits > 0 {
         hits.truncate(a.max_hits);
     }

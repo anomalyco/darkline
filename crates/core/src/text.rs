@@ -78,7 +78,9 @@ pub struct TextPage {
     pub page: usize,
     pub size: Size,
     pub chars: Vec<TextChar>,
+    /// Non-empty (`start < end <= chars.len()`), ordered by character range without overlap; lookup methods rely on this.
     pub words: Vec<TextWord>,
+    /// Non-empty (`start < end <= chars.len()`), ordered by character range and covering `chars` without overlap; lookup methods rely on this.
     pub lines: Vec<TextLine>,
     pub source: TextSource,
     /// Character styles (`TextChar::style`); empty unless read with styles.
@@ -1095,41 +1097,63 @@ impl TextPage {
     }
 
     /// The text of `range` (caret positions), lines joined by `\n`; a word hyphenated across
-    /// two lines is joined back without its hyphen.
-    pub fn text_range(&self, range: Range<usize>) -> String {
-        let mut s = String::new();
+    /// two lines is joined back without its hyphen. Appended to `out`.
+    pub fn text_range_into(&self, out: &mut String, range: Range<usize>) {
         let (a, b) = (range.start.min(self.chars.len()), range.end.min(self.chars.len()));
+        if a >= b {
+            return;
+        }
+        // Lines are contiguous and ordered by their characters, so only overlapping lines matter.
         let mut join = false;
-        for line in &self.lines {
+        let mut written = false;
+        let start = self.lines.partition_point(|l| l.chars.end <= a);
+        for line in &self.lines[start..] {
+            if line.chars.start >= b {
+                break;
+            }
             let (la, lb) = (line.chars.start.max(a), line.chars.end.min(b));
             if la >= lb {
                 continue;
             }
             if join {
-                if s.ends_with('-') {
-                    s.pop();
+                if out.ends_with('-') {
+                    out.pop();
                 }
-            } else if !s.is_empty() {
-                s.push('\n');
+            } else if written {
+                out.push('\n');
             }
-            s.extend(self.chars[la..lb].iter().map(|c| c.c));
+            for c in &self.chars[la..lb] {
+                out.push(c.c);
+            }
+            written = true;
             join = line.hyphenated && lb == line.chars.end;
         }
+    }
+
+    /// The text of `range` (caret positions), lines joined by `\n`; a word hyphenated across
+    /// two lines is joined back without its hyphen.
+    pub fn text_range(&self, range: Range<usize>) -> String {
+        let mut s = String::new();
+        self.text_range_into(&mut s, range);
         s
     }
 
     /// All text of the page, lines joined by `\n`.
     pub fn text(&self) -> String {
-        self.text_range(0..self.chars.len())
+        let mut s = String::with_capacity(self.chars.len() + self.lines.len().saturating_sub(1));
+        self.text_range_into(&mut s, 0..self.chars.len());
+        s
     }
 
     pub fn line_of(&self, index: usize) -> Option<usize> {
         let i = index.min(self.chars.len().saturating_sub(1));
-        self.lines.iter().position(|l| l.chars.contains(&i))
+        let start = self.lines.partition_point(|l| l.chars.end <= i);
+        self.lines.get(start).filter(|l| l.chars.contains(&i)).map(|_| start)
     }
 
     pub fn word_of(&self, index: usize) -> Option<&TextWord> {
-        self.words.iter().find(|w| w.chars.contains(&index))
+        let start = self.words.partition_point(|w| w.chars.end <= index);
+        self.words.get(start).filter(|w| w.chars.contains(&index))
     }
 
     /// The character whose box contains `p`.
@@ -1189,8 +1213,16 @@ impl TextPage {
     /// Highlight rectangles for caret range `range`: one per line it touches.
     pub fn range_rects(&self, range: Range<usize>) -> Vec<Rect> {
         let mut out = Vec::new();
-        for line in &self.lines {
-            let (a, b) = (line.chars.start.max(range.start), line.chars.end.min(range.end));
+        let (ra, rb) = (range.start.min(self.chars.len()), range.end.min(self.chars.len()));
+        if ra >= rb {
+            return out;
+        }
+        let start = self.lines.partition_point(|l| l.chars.end <= ra);
+        for line in &self.lines[start..] {
+            if line.chars.start >= rb {
+                break;
+            }
+            let (a, b) = (line.chars.start.max(ra), line.chars.end.min(rb));
             if a >= b {
                 continue;
             }

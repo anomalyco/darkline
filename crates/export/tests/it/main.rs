@@ -3,7 +3,6 @@
 mod columns;
 #[cfg(feature = "xlsx")]
 mod excel;
-#[cfg(any(feature = "docx", feature = "xlsx"))]
 mod failed_pages;
 mod figures;
 mod footnotes;

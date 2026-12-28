@@ -316,13 +316,19 @@ fn movie_poster<'a>(
     let warning_sink = context.settings.warning_sink.clone();
     let transfer_function = context.compositing().transfer_function.clone();
     let cache = context.interpreter_cache.object_cache.clone();
-    let Some(image) = ImageXObject::new(
-        &stream,
-        |name| context.get_color_space(resources, name),
-        &warning_sink,
-        &cache,
-        transfer_function,
-    ) else {
+    // Patched: a text-only device needs only the image's declared size.
+    let image = if context.text_only() {
+        ImageXObject::new_dims_only(&stream, &cache, &warning_sink)
+    } else {
+        ImageXObject::new(
+            &stream,
+            |name| context.get_color_space(resources, name),
+            &warning_sink,
+            &cache,
+            transfer_function,
+        )
+    };
+    let Some(image) = image else {
         return;
     };
     // The poster keeps its aspect ratio in the annotation's rect, centred; `contain` never
@@ -404,6 +410,21 @@ fn pdf_string(codes: &[u8], s: &mut String) {
         }
     }
     s.push(')');
+}
+
+/// A PDF name: `/` and regular bytes, with whitespace, delimiters, `#` and non-ASCII
+/// bytes `#XX`-escaped so a font name can't inject operators.
+fn pdf_name(name: &[u8], s: &mut String) {
+    s.push('/');
+    for &b in name {
+        let regular = (0x21..=0x7E).contains(&b)
+            && !matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | b'#');
+        if regular {
+            s.push(b as char);
+        } else {
+            let _ = write!(s, "#{b:02X}");
+        }
+    }
 }
 
 /// Whether `d` is a check box or radio button: a button field that isn't a push button.
@@ -562,7 +583,9 @@ fn free_text<'a>(d: &Dict<'a>, r: kurbo::Rect, context: &mut Context<'a>, out: &
     let pad = 2.0 + w;
     let q = d.get::<i32>(b"Q".as_slice()).unwrap_or(0);
     let s = &mut out.s;
-    let _ = writeln!(s, "q {} {} {} {} re W n BT /{} {size} Tf {}", r.x0, r.y0, r.width(), r.height(), String::from_utf8_lossy(&name), da.color);
+    let _ = write!(s, "q {} {} {} {} re W n BT ", r.x0, r.y0, r.width(), r.height());
+    pdf_name(&name, s);
+    let _ = writeln!(s, " {size} Tf {}", da.color);
     let inner = r.width() as f32 - 2.0 * pad;
     let mut y = r.y1 as f32 - pad - size * 0.8;
     for line in wrap(&text, inner, &m) {
@@ -711,7 +734,9 @@ fn widget<'a>(d: &Dict<'a>, r: kurbo::Rect, context: &mut Context<'a>, out: &mut
                         rows.push(label);
                     }
                 }
-                let _ = writeln!(s, "BT /{} {size} Tf {}", String::from_utf8_lossy(&name), da.color);
+                let _ = write!(s, "BT ");
+                pdf_name(&name, &mut s);
+                let _ = writeln!(s, " {size} Tf {}", da.color);
                 let max_len = inherited_number(d, b"MaxLen").unwrap_or(0.0).max(0.0) as u32;
                 if ft.as_slice() == b"Tx" && ff & COMB != 0 && max_len > 0 && !multiline {
                     // One character a cell.

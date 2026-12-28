@@ -26,7 +26,7 @@ use reader_ops::edit::EditDoc;
 use reader_ops::edit::forms::FormField;
 use rune::time::Instant;
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, ScrollBar, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use std::time::Duration;
 
@@ -993,7 +993,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         .shrink()
         .min_w(0.0)
         .fill(c.bg_base)
-        .child(text(words).font(k.ty.small_medium).color(if failed { c.danger.fg } else { c.text_muted }).wrap().shrink().min_w(0.0).py(5.0));
+        .child(text(words).font(k.ty.small_medium).color(if failed { c.danger.fg } else { c.text_muted }).wrap_anywhere().shrink().min_w(0.0).py(5.0));
     if resume {
         p = p.child(Button::new(t::scripts_resume()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(k).key("scripts-resume"));
     }
@@ -1108,9 +1108,7 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
         .child(Button::new(t::scripts_stop()).variant(ButtonVariant::GhostMuted).on_press(stop).build(k).key("scripts-stop"))
         .child(rune::el().grow(1.0))
         .children(buttons);
-    let mut d = Dialog::new("script-dialog", header)
-        .close_button(false)
-        .description(t::script_from_document(crate::brand::NAME).to_string())
+    let mut d = crate::chrome::dialog("script-dialog", header, Some(t::script_from_document(crate::brand::NAME).to_string()), k)
         .width(440.0)
         .fit()
         .open(true)
@@ -1183,30 +1181,26 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(if guarded { cancel_btn.autofocus() } else { cancel_btn })
         .child(ok_btn);
-    let mut d = Dialog::new("script-ask", title).close_button(false).width(440.0).fit().open(true).on_close(cancel);
-    match a {
+    let desc = matches!(a, Ask::Reset { .. }).then(|| body.clone());
+    let mut d = crate::chrome::dialog("script-ask", title, desc, k).width(440.0).fit().open(true).on_close(cancel);
+    if matches!(a, Ask::Link { .. }) {
         // The address is body text (the dialog's description cannot scroll), in a box that takes
         // what a long one needs up to a few lines' room and scrolls beyond, so the verb stays in
         // sight and every character stays inspectable.
-        Ask::Link { .. } => {
-            let mut words = col()
-                .key("script-link-address")
-                .w_full()
-                .px(16.0)
-                .pb(8.0)
-                .shrink()
-                .min_h(0.0)
-                .max_h(360.0)
-                .scroll(rune::ScrollSpec { stick_bottom: false })
-                .child(text(body).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().key("script-link-about"));
-            if let Some(warning) = warning {
-                words = words.child(text(truncate(&warning, MAX_WORDS)).font(k.ty.ui).color(k.c.danger.fg).wrap_anywhere().selectable(true).w_full().pt(8.0).key("script-link-leak-warning"));
-            }
-            d = d.child(words.scroll_bar(k));
+        let mut words = col()
+            .key("script-link-address")
+            .w_full()
+            .px(16.0)
+            .pb(8.0)
+            .shrink()
+            .min_h(0.0)
+            .max_h(360.0)
+            .scroll(rune::ScrollSpec { stick_bottom: false })
+            .child(text(body).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().key("script-link-about"));
+        if let Some(warning) = warning {
+            words = words.child(text(truncate(&warning, MAX_WORDS)).font(k.ty.ui).color(k.c.danger.fg).wrap_anywhere().selectable(true).w_full().pt(8.0).key("script-link-leak-warning"));
         }
-        // A reset's words are short: the dialog's description (under its title) says them.
-        Ask::Reset { .. } => d = d.description(body),
-        Ask::Submit(_) => {}
+        d = d.child(words.scroll_bar(k));
     }
     d.child(actions).build(k, layer);
 }
@@ -1230,7 +1224,7 @@ fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
             t.js.ask = None;
         }
     };
-    let mut d = Dialog::new("script-submit", t::submit_title(&p.host)).close_button(false).width(480.0).fit().open(true).on_close(cancel);
+    let mut d = crate::chrome::dialog("script-submit", t::submit_title(&p.host), None, k).width(480.0).fit().open(true).on_close(cancel);
     let address = col()
         .key("submit-address")
         .w_full()

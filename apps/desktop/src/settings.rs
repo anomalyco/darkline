@@ -406,7 +406,7 @@ pub fn card(k: &Kit, key: &str, rows: Vec<El>) -> El {
 
 /// A row: its label over what it does, the control at its end.
 pub fn setting(k: &Kit, key: &str, label: &str, about: Option<&str>, control: Option<El>) -> El {
-    setting_with(k, key, label, about.map(|a| text(a.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap().w_full()), control)
+    setting_with(k, key, label, about.map(|a| text(a.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0)), control)
 }
 
 /// [`setting`] with what it does already drawn (a colour of its own, a path cut in the middle).

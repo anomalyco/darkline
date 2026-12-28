@@ -329,6 +329,16 @@ fn click_key(rt: &mut Window, key: &str) -> Result<(), String> {
     paint(rt);
     Ok(())
 }
+/// Run the incremental search's slices to completion, as the host's poll loop does.
+fn drain_search(rt: &mut Window, time: f64) -> Result<(), String> {
+    for i in 0..4096 {
+        if !rt.state.search_pending() {
+            return Ok(());
+        }
+        rt.state.tick(time + i as f64 * FRAME);
+    }
+    if rt.state.search_pending() { Err("search did not settle".into()) } else { Ok(()) }
+}
 fn type_value(rt: &mut Window, words: &str) -> Result<(), String> {
     rt.try_click("mobile-input").map_err(|e| e.to_string())?;
     rt.frame(FRAME);
@@ -1484,6 +1494,8 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: bool) -> Result<(), Str
                         rt.try_click("mobile-input").map_err(|e| format!("Find mobile-input: {e}"))?;
                         rt.frame(FRAME);
                         rt.paste(hostile);
+                        rt.frame(FRAME);
+                        drain_search(rt, time)?;
                         paint(rt);
                     }
                     crate::ui_geometry::require_clean(rt, &format!("mobile-hostile/s{str_idx}c{cfg_idx}/{sheet:?}"))?;
@@ -1673,6 +1685,8 @@ fn scanned_words(rt: &mut Window, time: f64, bug: bool) -> Result<(), String> {
     rt.try_click("mobile-input").map_err(|e| e.to_string())?;
     rt.frame(FRAME);
     rt.paste("Scanned");
+    rt.frame(FRAME);
+    drain_search(rt, time)?;
     paint(rt);
     let id = doc.id();
     let mut done = Vec::new();
@@ -1683,6 +1697,7 @@ fn scanned_words(rt: &mut Window, time: f64, bug: bool) -> Result<(), String> {
     if !rt.state.ocr_recognised(&done) {
         return Err("the view ignored the pages recognised".into());
     }
+    drain_search(rt, time)?;
     paint(rt);
     rt.state.step_hit(true);
     paint(rt);

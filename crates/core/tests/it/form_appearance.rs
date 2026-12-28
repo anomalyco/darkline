@@ -87,3 +87,53 @@ fn check_box_off_without_an_off_appearance_draws_empty() {
     let doc = form_with(&["/FT /Tx /Rect [10 50 80 80] /AS /Off /AP << /N << /1 6 0 R >> >>"], b"0 g 0 0 70 30 re f");
     assert!(doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap().data.iter().any(|&c| c < 128));
 }
+
+#[test]
+fn synthesized_appearances_escape_dangerous_font_names_in_da() {
+    // A registered font name with NUL and slash bytes, encoded in the resource dictionary as
+    // `#00`/`#2F`. Put raw into a `/DA`, its bytes would end the name and run `/Im0 Do` (after
+    // `ET Q q ... cm`) and break the text; escaped as `#XX` they stay one name.
+    let malicious = [b"F".as_slice(), b"\0ET\0Q\0q\0", b"200\0", b"0\0", b"0\0", b"200\0", b"10\0", b"60\0", b"cm\0/Im0\0Do"].concat();
+    let key: String = malicious
+        .iter()
+        .map(|&b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("#{b:02X}") })
+        .collect();
+    let mut da = b"/".to_vec();
+    for &b in &malicious {
+        match b {
+            0 => da.extend_from_slice(b"\\000"),
+            b'(' | b')' | b'\\' => {
+                da.push(b'\\');
+                da.push(b);
+            }
+            0x21..=0x7E => da.push(b),
+            _ => da.extend_from_slice(format!("\\{b:03o}").as_bytes()),
+        }
+    }
+    da.extend_from_slice(b" 12 Tf 0 g");
+    let acro = format!(
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /DR << /Font << /{key} 4 0 R >> /XObject << /Im0 7 0 R >> >> >> >>"
+    );
+    let mut free = b"<< /Type /Annot /Subtype /FreeText /Rect [10 60 190 95] /Contents (LabelFree) /DA (".to_vec();
+    free.extend_from_slice(&da);
+    free.extend_from_slice(b") >>");
+    let mut widget = b"<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [10 15 190 50] /V (LabelWidget) /DA (".to_vec();
+    widget.extend_from_slice(&da);
+    widget.extend_from_slice(b") >>");
+    let objs = vec![
+        obj(&acro),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 120] /Annots [5 0 R 6 0 R] >>"),
+        obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+        free,
+        widget,
+        stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+    ];
+    let doc = Document::from_bytes(pdf(&objs), None).unwrap();
+    let text = doc.text_page(0).unwrap().text();
+    assert!(text.contains("LabelFree"), "{text:?}");
+    assert!(text.contains("LabelWidget"), "{text:?}");
+    let image = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let red = image.data.as_chunks::<4>().0.iter().any(|p| p[0] > 200 && p[1] < 50 && p[2] < 50);
+    assert!(!red, "injected /Im0 Do drew the red image");
+}

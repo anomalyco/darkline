@@ -6,8 +6,7 @@ impl<H: Host> Ui<'_, H> {
         let finger = s.gesture.lens()?;
         let selection = s.selection?;
         let start = s.gesture.moving_start(selection);
-        let selected = s.selected_rects();
-        let (page, rect) = if let Some(&edge) = if start { selected.first() } else { selected.last() } {
+        let (page, rect) = if let Some(edge) = if start { s.first_rect() } else { s.last_rect() } {
             edge
         } else {
             // Even when the handles cross and the selection collapses to a caret.
@@ -38,7 +37,7 @@ impl<H: Host> Ui<'_, H> {
         let z = s.zoom() * 1.9;
         let accent = kit(s.dark_pages()).c.bg_accent;
         let mut crop = s.paint.page(&s.layout, page, z, s.page_theme()).key("loupe-source").absolute(w * 0.5 - edge * z, h * 0.5 - rect.center().y * z);
-        for (_, r) in selected.iter().filter(|(p, _)| *p == page) {
+        for r in s.selected_rects_on_page(page) {
             crop = crop.child(el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(accent.alpha(if s.dark_pages() { 0.18 } else { 0.3 })));
         }
         let stem = rect.height() * z;

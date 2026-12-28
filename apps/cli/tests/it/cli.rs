@@ -95,6 +95,38 @@ fn text_formats_and_search() {
     assert!(o.status.success());
 }
 
+#[test]
+fn search_one_shot_honors_max_hits_and_context_and_huge_context() {
+    let d = tmp("search-limits");
+    let f = fixture(&d);
+    let f = s(&f);
+    // Three "page t" hits across the fixture's three pages; stop after two.
+    let hits = json(&["search", f, "page t", "--max-hits", "2", "--context", "2"]);
+    assert_eq!(hits["hit_count"], 2);
+    assert_eq!(hits["hits"][0]["page"], 1);
+    assert_eq!(hits["hits"][0]["text"], "page t");
+    assert_eq!(hits["hits"][0]["before"], "o ");
+    assert_eq!(hits["hits"][0]["after"], "wo");
+    assert_eq!(hits["hits"][1]["page"], 2);
+    assert_eq!(hits["hits"][1]["text"], "Page t");
+    assert_eq!(hits["hits"][1]["before"], "");
+    assert_eq!(hits["hits"][1]["after"], "wo");
+
+    // --max-hits 1 keeps only the first page's first hit.
+    let single = json(&["search", f, "page t", "--max-hits", "1"]);
+    assert_eq!(single["hit_count"], 1);
+    assert_eq!(single["hits"][0]["page"], 1);
+
+    // A context larger than the page end clamps at the page's end without overflowing.
+    let big = usize::MAX.to_string();
+    let huge = json(&["search", f, "page t", "--context", big.as_str(), "--max-hits", "1"]);
+    assert_eq!(huge["hit_count"], 1);
+    assert_eq!(huge["hits"][0]["page"], 1);
+    assert_eq!(huge["hits"][0]["text"], "page t");
+    assert_eq!(huge["hits"][0]["before"], "Hello World Second line 123-45-6789 here Go to ");
+    assert_eq!(huge["hits"][0]["after"], "wo");
+}
+
 /// A case-sensitive query with a capital finds nothing on a page without one (it found every
 /// lower-case match there: the case check read only the page's capitals).
 #[test]
@@ -132,6 +164,67 @@ fn render_formats() {
     assert_eq!(sheet["sheet"]["tiles"].as_array().unwrap().len(), 3);
     let o = run(&["render", f, "-p", "1", "--background", "transparent", "--scale", "0.5", "-o", "-"]);
     assert!(o.stdout.starts_with(b"\x89PNG"));
+}
+
+#[test]
+fn render_sheet_streaming_and_limits() {
+    let d = tmp("render-sheet");
+    let f = fixture(&d);
+    let f = s(&f);
+    let decode = |p: &Path| -> (u32, u32, Vec<u8>) {
+        let bytes = std::fs::read(p).unwrap();
+        let dec = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = dec.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(info.bit_depth, png::BitDepth::Eight);
+        buf.truncate(info.buffer_size());
+        (info.width, info.height, buf)
+    };
+    let cases: Vec<(Vec<&str>, usize)> = vec![
+        (vec!["-p", "1", "--columns", "3", "--thumbnail", "48"], 1),
+        (vec!["--columns", "2", "--thumbnail", "48"], 3),
+        (vec!["--columns", "1", "--thumbnail", "48"], 3),
+        (vec!["--columns", "3", "--thumbnail", "48"], 3),
+    ];
+    for (ci, (args, pages)) in cases.into_iter().enumerate() {
+        let mut decoded = Vec::new();
+        for threads in ["1", "4"] {
+            let path = d.join(format!("stream-{ci}-t{threads}.png"));
+            let mut cmd = vec!["render", f, "--sheet", s(&path), "--threads", threads];
+            cmd.extend(args.iter().copied());
+            let rep = json(&cmd);
+            assert_eq!(rep["sheet"]["tiles"].as_array().unwrap().len(), pages, "{args:?}");
+            let (w, h, rgba) = decode(&path);
+            assert_eq!(u64::from(w), rep["sheet"]["width"].as_u64().unwrap(), "{args:?}");
+            assert_eq!(u64::from(h), rep["sheet"]["height"].as_u64().unwrap(), "{args:?}");
+            decoded.push((w, h, rgba));
+        }
+        assert_eq!(decoded[0], decoded[1], "{args:?} differs between --threads 1 and 4");
+    }
+    let bad_cases: Vec<(&str, Vec<&str>)> = vec![
+        ("too-large-u32", vec!["--thumbnail", "4294967295", "--columns", "4"]),
+        ("too-large-i32", vec!["--thumbnail", "2147483647", "--columns", "2"]),
+        ("too-many-columns", vec!["--thumbnail", "1000000000", "--columns", "3"]),
+        ("huge-buffer", vec!["-p", "1", "--thumbnail", "1000000000", "--columns", "1"]),
+        ("zero-thumbnail", vec!["--thumbnail", "0"]),
+    ];
+    for (name, extra) in bad_cases {
+        let sheet = d.join(format!("bad-{name}.png"));
+        let mut cmd = vec!["render", f, "--sheet", s(&sheet), "--json"];
+        cmd.extend(extra);
+        let o = run(&cmd);
+        assert_eq!(o.status.code(), Some(2), "{name}: {}", String::from_utf8_lossy(&o.stderr));
+        let err: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+        assert_eq!(err["error"]["code"], "invalid_argument", "{name}");
+        assert!(!sheet.exists(), "{name} wrote the sheet");
+    }
+    for entry in std::fs::read_dir(&d).unwrap() {
+        let name = entry.unwrap().file_name();
+        let name = name.to_string_lossy();
+        assert!(!name.contains(".tmp"), "leftover temporary file {name}");
+    }
 }
 
 #[test]
@@ -819,4 +912,138 @@ fn arabic_rtl_text_and_diacritic_insensitive_search() {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["hits"].as_array().map(|a| a.len()), Some(1));
     assert_eq!(v["hits"][0]["text"], "الكتابَ");
+}
+
+/// A one-page PDF of Helvetica text lines on separate baselines, each line a separate content
+/// stream operation.
+fn simple_text_pdf(d: &Path, name: &str, lines: &[&str]) -> std::path::PathBuf {
+    let mut content = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        content.push_str(&format!("BT /F1 12 Tf 20 {} Td ({line}) Tj ET\n", 700 - i * 20));
+    }
+    let bytes = pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        stream_obj("", content.as_bytes()),
+    ]);
+    let f = d.join(name);
+    std::fs::write(&f, bytes).unwrap();
+    f
+}
+
+#[test]
+fn text_lookups_through_cli_paths() {
+    let d = tmp("text-lookups");
+    // Page 1 text and links, page 2 text with no links.
+    let page1 = "BT /F1 12 Tf 20 700 Td (First line) Tj ET\n\
+                 BT /F1 12 Tf 20 680 Td (Second line) Tj ET\n\
+                 BT /F1 12 Tf 20 640 Td (Duplicate me) Tj ET";
+    let page2 = "BT /F1 12 Tf 20 700 Td (Page two text) Tj ET";
+    let link = |rect: &str, n: usize| {
+        format!(
+            "<< /Type /Annot /Subtype /Link /Rect [{rect}] /Border [0 0 0] /A << /S /URI /URI (https://example.com/{n}) >> >>"
+        )
+    };
+    let objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 13 0 R >>".to_vec(),
+        stream_obj("", page1.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        link("20 670 300 715", 1).into_bytes(),
+        link("20 630 300 655", 2).into_bytes(),
+        link("20 630 300 655", 2).into_bytes(),
+        link("20 690 200 715", 3).into_bytes(),
+        link("20 100 100 120", 4).into_bytes(),
+        link("250 250 250 250", 5).into_bytes(),
+        stream_obj("", page2.as_bytes()),
+    ];
+    let f = d.join("links.pdf");
+    std::fs::write(&f, pdf_bytes(&objs)).unwrap();
+
+    let links = json(&["links", s(&f)]);
+    assert_eq!(links["schema"], "reader.links/1");
+    assert_eq!(links["count"], 6);
+    let rows = links["links"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|l| l["page"] == 1), "{links}");
+    assert_eq!(rows[1]["rect"], rows[2]["rect"]);
+    let texts: Vec<Option<&str>> = rows.iter().map(|l| l.get("text").and_then(|t| t.as_str())).collect();
+    assert_eq!(
+        texts,
+        vec![
+            Some("First line Second line"),
+            Some("Duplicate me"),
+            Some("Duplicate me"),
+            Some("First line"),
+            None,
+            None,
+        ],
+        "{links}"
+    );
+
+    let text_pages = json_lines(&["text", s(&f), "--detail", "words"]);
+    assert_eq!(text_pages.len(), 2);
+    let line_texts: Vec<&str> = text_pages[0]["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap()).collect();
+    assert_eq!(line_texts, ["First line", "Second line", "Duplicate me"]);
+    let line_words: Vec<Vec<&str>> = text_pages[0]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["words"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap()).collect())
+        .collect();
+    assert_eq!(line_words, vec![vec!["First", "line"], vec!["Second", "line"], vec!["Duplicate", "me"]]);
+    assert_eq!(text_pages[1]["lines"][0]["text"], "Page two text");
+
+    let words_pages = json_lines(&["words", s(&f)]);
+    assert_eq!(words_pages.len(), 2);
+    let words: Vec<&str> = words_pages[0]["words"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap()).collect();
+    assert_eq!(words, ["First", "line", "Second", "line", "Duplicate", "me"]);
+    let words2: Vec<&str> = words_pages[1]["words"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap()).collect();
+    assert_eq!(words2, ["Page", "two", "text"]);
+
+    // Two distinct invisible lines in non-JSON TSV mode: the reused buffer is cleared per line.
+    let mut hidden_content = String::new();
+    for (y, line) in [(200, "first hidden"), (100, "second hidden")] {
+        hidden_content.push_str(&format!("BT 3 Tr /F1 12 Tf 20 {y} Td ({line}) Tj ET\n"));
+    }
+    let hidden_bytes = pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        stream_obj("", hidden_content.as_bytes()),
+    ]);
+    let hidden_f = d.join("hidden-tsv.pdf");
+    std::fs::write(&hidden_f, hidden_bytes).unwrap();
+    let out = ok(&["hidden", s(&hidden_f)]);
+    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows[0], ["page", "x0", "y0", "x1", "y1", "reason", "text"]);
+    assert_eq!(rows.len(), 3, "{out}");
+    assert_eq!(rows[1][5], "invisible");
+    assert_eq!(rows[2][5], "invisible");
+    assert_eq!(rows[1][6], "first hidden");
+    assert_eq!(rows[2][6], "second hidden");
+
+    // textdiff: one changed line and one changed hyphenated line.
+    let a = simple_text_pdf(&d, "a.pdf", &["Title", "Old value", "Unchanged", "hyphen-", "Tail"]);
+    let b = simple_text_pdf(&d, "b.pdf", &["Title", "New value", "Unchanged", "hyphenated-", "Tail"]);
+    let o = run(&["textdiff", s(&a), s(&b), "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
+    let diff: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(diff["schema"], "reader.textdiff/1");
+    assert_eq!(diff["identical"], false);
+    assert_eq!(diff["lines_a"], 5);
+    assert_eq!(diff["lines_b"], 5);
+    let changes = diff["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{diff}");
+    assert_eq!(changes[0]["op"], "replace");
+    assert_eq!(changes[0]["a"]["lines"], serde_json::json!(["Old value"]));
+    assert_eq!(changes[0]["b"]["lines"], serde_json::json!(["New value"]));
+    assert_eq!(changes[1]["op"], "replace");
+    assert_eq!(changes[1]["a"]["lines"], serde_json::json!(["hyphen-"]));
+    assert_eq!(changes[1]["b"]["lines"], serde_json::json!(["hyphenated-"]));
 }

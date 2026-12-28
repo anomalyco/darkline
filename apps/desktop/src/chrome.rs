@@ -1805,7 +1805,7 @@ pub fn pills(notes: &[String], below: Vec<El>, foot: f32, k: &Kit) -> Option<El>
 /// A note's pill: its words, small and muted, on the base, a capsule at least 24 pt high.
 pub fn note(key: String, words: &str, k: &Kit) -> El {
     let c = &k.c;
-    row().key(key).min_h(24.0).py(4.0).px(10.0).radius(12.0).center().shrink().min_w(0.0).fill(c.bg_base).child(text(words.to_string()).font(k.ty.small_medium).color(c.text_muted).wrap().align(rune::Align::Center).shrink().min_w(0.0))
+    row().key(key).min_h(24.0).py(4.0).px(10.0).radius(12.0).center().shrink().min_w(0.0).fill(c.bg_base).child(text(words.to_string()).font(k.ty.small_medium).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).shrink().min_w(0.0))
 }
 
 /// An error about a field or an object, under it (DESIGN.md: errors): the warning circle and the
@@ -1819,7 +1819,7 @@ pub fn inline_error(key: &str, words: String, k: &Kit) -> El {
         // Center the 14 pt icon on the first 12 pt line, even when the message wraps.
         .items_start()
         .child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg))
-        .child(text(words).font(k.ty.small).color(c.danger.fg).wrap().shrink().min_w(0.0).mt(1.0))
+        .child(text(words).font(k.ty.small).color(c.danger.fg).wrap_anywhere().shrink().min_w(0.0).mt(1.0))
 }
 
 /// The last edit that failed atop a sidebar panel (Pages, Outline): the error's words and sign
@@ -1867,9 +1867,9 @@ pub struct Details {
 /// works or what it's about goes, so it has no countdown line.
 pub fn error_pill(f: Failed, k: &Kit) -> El {
     let c = &k.c;
-    let mut words = col().shrink().min_w(0.0).py(5.0).gap(2.0).child(text(f.title).font(k.ty.small_medium).color(c.text_base).wrap());
+    let mut words = col().shrink().min_w(0.0).py(5.0).gap(2.0).child(text(f.title).font(k.ty.small_medium).color(c.text_base).wrap_anywhere().min_w(0.0));
     if let Some(about) = f.about {
-        words = words.child(text(about).font(k.ty.small).color(c.text_muted).wrap());
+        words = words.child(text(about).font(k.ty.small).color(c.text_muted).wrap_anywhere().min_w(0.0));
     }
     let mut details = None;
     if let Some(Details { why, shown, toggle }) = f.details {
@@ -1984,6 +1984,130 @@ pub fn gotor_pill(s: &App, k: &Kit) -> Option<El> {
     Some(error_pill(Failed { key: "gotor-error", title, about: None, fix, details: None, close: crate::nav::dismiss_gotor_notice }, k))
 }
 
+/// Cut a long file name or path in the middle with `…` so both ends stay readable (DESIGN.md).
+pub fn ellipsize_middle(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars < 2 {
+        return String::new();
+    }
+    let keep = max_chars - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep / 2;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count.saturating_sub(tail)).collect();
+    format!("{start}…{end}")
+}
+
+fn dialog_padding(k: &Kit) -> f32 {
+    let dm = k.metrics.dialog.unwrap_or_else(|| rune_kit::DialogMetrics::kit(k));
+    if dm.padding.is_finite() { dm.padding.max(0.0) } else { 0.0 }
+}
+
+/// Dialog header matching `rune_kit::Dialog`'s built-in header, with `wrap_anywhere` on both
+/// title and description so long unbroken filenames, paths, and hostnames stay inside the card.
+fn dialog_header(title: &str, description: Option<&str>, close: Option<El>, k: &Kit) -> El {
+    let dm = k.metrics.dialog.unwrap_or_else(|| rune_kit::DialogMetrics::kit(k));
+    let padding = dialog_padding(k);
+    let title_font = dm.title.unwrap_or_else(|| {
+        if description.is_some() {
+            TextStyle { size: k.text_size(15.0), tracking: k.text_size(-0.13), ..k.ty.ui_medium }.lh(k.text_size(20.0))
+        } else {
+            k.ty.ui_medium.lh(k.text_size(16.0))
+        }
+    });
+    let mut head = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(4.0)
+        .child(text(title.to_string()).font(title_font).color(k.c.text_base).wrap_anywhere().w_full().min_w(0.0));
+    if let Some(desc) = description {
+        head = head.child(text(desc.to_string()).font(k.ty.ui.lh(k.text_size(20.0))).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0));
+    }
+    let mut header = row().key("header").w_full().padding(padding).items_start().child(head);
+    if let Some(dismiss) = close {
+        header = header.gap(8.0).child(dismiss);
+    }
+    header
+}
+
+/// Pinned divider footer matching `rune_kit::Dialog::footer`, placed inside `body` beside
+/// `dialog_header` and a shrinking scroll column so header and footer never overlap on short
+/// viewports.
+pub fn dialog_footer(footer: El, k: &Kit) -> El {
+    row()
+        .key("footer")
+        .w_full()
+        .padding(dialog_padding(k))
+        .items_center()
+        .justify_end()
+        .border_sides([k.metrics.divider_thickness.filter(|t| t.is_finite()).map_or(1.0, |t| t.max(0.0)), 0.0, 0.0, 0.0], k.c.border_base)
+        .child(footer)
+}
+
+/// A `rune_kit::Dialog` without a header close button whose title and description wrap long
+/// unbroken tokens inside the card while preserving `Dialog`'s accessible name and description.
+/// Callers must not chain `.header(true)`, `.description(...)`, `.body_scrollable(true)`,
+/// `.body_padded(true)`, or `.footer(...)` on the returned builder (use an inner shrinking scroll
+/// column and [`dialog_footer`] instead).
+pub fn dialog(key: impl Into<String>, title: impl Into<String>, description: Option<String>, k: &Kit) -> rune_kit::Dialog {
+    let title = title.into();
+    let header = dialog_header(&title, description.as_deref(), None, k);
+    let mut d = rune_kit::Dialog::new(key, title).header(false).close_button(false);
+    if let Some(desc) = description {
+        d = d.description(desc);
+    }
+    d.child(header)
+}
+
+/// A `rune_kit::Dialog` with a header close button whose title and description wrap long unbroken
+/// tokens inside the card while preserving `Dialog`'s accessible name, description, and dismiss
+/// behaviour. Do not chain `.close_disabled(...)` or the header/body/footer setters listed on
+/// [`dialog`] on the returned builder.
+pub fn dialog_closable<S: 'static>(
+    key: impl Into<String>,
+    title: impl Into<String>,
+    description: Option<String>,
+    close_label: impl Into<String>,
+    on_close: impl Fn(&mut S) + Clone + 'static,
+    k: &Kit,
+) -> rune_kit::Dialog {
+    let title = title.into();
+    let raw_label = close_label.into();
+    let close_label = if raw_label.trim().is_empty() {
+        rune::labels::label(rune::Label::Close)
+    } else {
+        raw_label
+    };
+    let dm = k.metrics.dialog.unwrap_or_else(|| rune_kit::DialogMetrics::kit(k));
+    let close_size = dm.close_button_size.unwrap_or(ControlSize::Regular);
+    let use_icon_button_metrics = dm.close_button_size.is_some() || k.metrics.icon_button.is_some();
+    let mut dismiss = IconButton::new(k.glyph.close)
+        .variant(IconButtonVariant::Ghost)
+        .control_size(close_size)
+        .label(close_label.clone())
+        .on_press(on_close.clone())
+        .build(k)
+        .key("close");
+    if !use_icon_button_metrics {
+        let side = k.text_size(20.0);
+        dismiss = dismiss.size(side, side).mt(-2.0).mr(-2.0);
+    }
+    let header = dialog_header(&title, description.as_deref(), Some(dismiss), k);
+    let mut d = rune_kit::Dialog::new(key, title)
+        .header(false)
+        .close_button(false)
+        .close_label(close_label)
+        .on_close(on_close);
+    if let Some(desc) = description {
+        d = d.description(desc);
+    }
+    d.child(header)
+}
+
 /// A document link's next step, asked in a dialog: open a file outside this document's folder,
 /// its path under the question cut in the middle; or, where files have no folders (the browser),
 /// choose the file it names.
@@ -2005,7 +2129,7 @@ pub fn gotor_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         PendingGoToR::PickSandboxed { file_name, relative_hint, .. } => {
             let name = if relative_hint.is_empty() { file_name } else { relative_hint };
-            let hint = text(t::gotor_sandboxed_body_hint(name)).font(k.ty.small).color(c.text_muted).wrap().grow(1.0).shrink().min_w(0.0).key("gotor-hint");
+            let hint = text(t::gotor_sandboxed_body_hint(name)).font(k.ty.small).color(c.text_muted).wrap_anywhere().grow(1.0).shrink().min_w(0.0).key("gotor-hint");
             let pick = Button::new(t::gotor_sandboxed_pick()).variant(ButtonVariant::Submit).shortcut("↩").on_press(crate::nav::pick_gotor_sandboxed).build(k).key("gotor-pick").default_button();
             ("gotor-find", t::gotor_sandboxed_title(file_name), t::gotor_sandboxed_body().to_string(), hint, pick)
         }
@@ -2017,9 +2141,7 @@ pub fn gotor_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(crate::nav::cancel_gotor).build(k).key("gotor-cancel"))
         .child(go);
-    rune_kit::Dialog::new(key, title)
-        .close_button(false)
-        .description(body)
+    dialog(key, title, Some(body), k)
         .width(440.0)
         .fit()
         .open(true)
@@ -2643,11 +2765,11 @@ pub fn failed(tab: &crate::tab::Tab, error: &str, k: &Kit) -> El {
         .center()
         .px(24.0)
         .gap(6.0)
-        .child(text(t::cant_open(&tab.title)).font(TITLE).color(c.text_base).wrap().align(rune::Align::Center).max_w(520.0))
-        .child(text(why).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).max_w(420.0))
+        .child(text(t::cant_open(&tab.title)).font(TITLE).color(c.text_base).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0))
+        .child(text(why).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).w_full().min_w(0.0).max_w(420.0))
         .child(el().h(6.0))
         .child(details)
-        .children(tab.details.then(|| text(error.to_string()).font(k.ty.small).color(c.text_faint).wrap_anywhere().align(rune::Align::Center).max_w(520.0).key("failed-why")))
+        .children(tab.details.then(|| text(error.to_string()).font(k.ty.small).color(c.text_faint).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0).key("failed-why")))
 }
 
 /// The caption buttons' symbols (Windows, frameless Linux): whichever of white and black reads

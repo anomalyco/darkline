@@ -405,7 +405,7 @@ fn settle(s: &mut App, done: Done) {
                 d.push_ask(Ask::Open { files: vec![file], exported });
                 return;
             }
-            let (why, retry) = if code == "notPdf" { (t::drive_not_pdf(why), None) } else { (why, Some(Retry::Open(vec![file], exported))) };
+            let (why, retry) = if code == "notPdf" { (t::drive_not_pdf(crate::chrome::ellipsize_middle(&why, 36)), None) } else { (why, Some(Retry::Open(vec![file], exported))) };
             d.note = Some(Note::Failed { title: t::drive_open_failed().into(), why, retry });
         }),
         Done::Sent { path, bytes, got } => sent(s, path, bytes, got),
@@ -447,7 +447,7 @@ fn sent(s: &mut App, path: PathBuf, bytes: Vec<u8>, got: Result<String, Failure>
                 place.failed = Some(next.unwrap_or(bytes));
                 place.failed_rev = cur_rev;
                 place.close_tab = None;
-                d.note = Some(Note::Failed { title: t::drive_save_failed(shown_name(&path)), why: why.clone(), retry: Some(Retry::Save(path.clone())) });
+                d.note = Some(Note::Failed { title: t::drive_save_failed(crate::chrome::ellipsize_middle(&shown_name(&path), 36)), why: why.clone(), retry: Some(Retry::Save(path.clone())) });
                 After::Failed
             }
         }
@@ -547,7 +547,7 @@ fn upload(path: PathBuf, bytes: Vec<u8>) {
         Some(Some(p)) => p,
     };
     let name = shown_name(&path);
-    with(|d| d.note = Some(Note::Busy(t::drive_saving(&name))));
+    with(|d| d.note = Some(Note::Busy(t::drive_saving(crate::chrome::ellipsize_middle(&name, 36)))));
     let started = call("upload", &[opt(&id), opt(&folder), JsValue::from_str(&keys), JsValue::from_str(&name), Uint8Array::from(&bytes[..]).into()]);
     spawn_local(async move {
         let got = match started {
@@ -827,7 +827,7 @@ fn cancel(s: &mut App) {
                 }
                 if !open {
                     d.note = Some(Note::Failed {
-                        title: t::drive_save_failed(shown_name(&path)),
+                        title: t::drive_save_failed(crate::chrome::ellipsize_middle(&shown_name(&path), 36)),
                         why: t::drive_save_about().to_string(),
                         retry: Some(Retry::Save(path.clone())),
                     });
@@ -894,7 +894,7 @@ pub fn dialog(_: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(rune::el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("drive-cancel"))
         .child(Button::new(t::drive_sign_in()).variant(ButtonVariant::Submit).shortcut("↩").on_press(sign_in).build(k).key("drive-sign-in").default_button());
-    Dialog::new("drive", title).close_button(false).description(about).width(420.0).fit().open(true).on_close(cancel).child(actions).build(k, layer);
+    crate::chrome::dialog("drive", title, Some(about), k).width(420.0).fit().open(true).on_close(cancel).child(actions).build(k, layer);
 }
 
 /// Drive's toast, bottom right where the others show: opening or saving, saved, view only, or
@@ -917,7 +917,7 @@ pub fn toast(_: &App, k: &Kit, window_w: Option<f32>) -> Option<El> {
                         }
                     })
                 }),
-            Note::ReadOnly(name) => Toast::new("drive-toast", t::drive_read_only(name)).wrap_title(true).icon(k, &icons::LOCK).description(t::drive_read_only_about()).on_close(close).build(k),
+            Note::ReadOnly(name) => Toast::new("drive-toast", t::drive_read_only(crate::chrome::ellipsize_middle(name, 36))).wrap_title(true).icon(k, &icons::LOCK).description(t::drive_read_only_about()).on_close(close).build(k),
             Note::Failed { title, why, retry: again } => {
                 let toast = Toast::new("drive-toast", title.clone()).wrap_title(true).lead(rune::icon(&icons::WARNING, 16.0).color(k.c.danger.fg)).description(why.clone()).on_close(close);
                 match again.clone() {

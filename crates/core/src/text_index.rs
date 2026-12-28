@@ -18,7 +18,8 @@
 use crate::document::Document;
 use crate::error::{Error, Result};
 use crate::render::CancelToken;
-use crate::search::{PageText, Query, Scratch, TextMatch, pages_from, pages_outward};
+use crate::search::{PageText, Query, Scratch, SearchHit, TextMatch, pages_from, pages_outward};
+use crate::text::TextPage;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -255,10 +256,11 @@ impl TextIndex {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The page's search text, from the index or extracted (and indexed when it fits).
-    pub fn page_text(&self, doc: &Document, page: usize) -> Result<(Arc<PageText>, bool)> {
+    /// The page's search text, from the index or extracted (and indexed when it fits),
+    /// keeping the extracted text layer when `keep_text` asks for it.
+    fn page_text_inner(&self, doc: &Document, page: usize, keep_text: bool) -> Result<(Arc<PageText>, bool, Option<Arc<TextPage>>)> {
         if let Some(pt) = self.page(page) {
-            return Ok((pt, false));
+            return Ok((pt, false, None));
         }
         let epoch = self.generation.load(Ordering::Relaxed);
         set(&self.claimed, page);
@@ -268,11 +270,34 @@ impl TextIndex {
         if self.generation.load(Ordering::Relaxed) == epoch {
             self.insert(page, pt.clone());
         }
-        Ok((pt, true))
+        Ok((pt, true, keep_text.then_some(tp)))
+    }
+
+    /// The page's search text, from the index or extracted (and indexed when it fits).
+    pub fn page_text(&self, doc: &Document, page: usize) -> Result<(Arc<PageText>, bool)> {
+        self.page_text_inner(doc, page, false).map(|(pt, fresh, _)| (pt, fresh))
     }
 
     /// Search `req`; see `Document::find`.
     pub fn find(&self, doc: &Document, req: &FindRequest, cancel: &CancelToken, on: &mut dyn FnMut(FindEvent) -> bool) -> Result<FindSummary> {
+        self.find_impl(doc, req, cancel, Some(on), None)
+    }
+
+    /// Search `req` and deliver each hit page's resolved hits, from the same extraction
+    /// that searched the page.
+    pub(crate) fn search_hits(&self, doc: &Document, req: &FindRequest, cancel: &CancelToken, on: &mut dyn FnMut(usize, Vec<SearchHit>) -> bool) -> Result<()> {
+        self.find_impl(doc, req, cancel, None, Some(on)).map(|_| ())
+    }
+
+    fn find_impl(
+        &self,
+        doc: &Document,
+        req: &FindRequest,
+        cancel: &CancelToken,
+        mut on: Option<&mut dyn FnMut(FindEvent) -> bool>,
+        mut on_hit: Option<&mut dyn FnMut(usize, Vec<SearchHit>) -> bool>,
+    ) -> Result<FindSummary> {
+        let want_hits = on_hit.is_some();
         let t0 = Instant::now();
         let n = self.pages.len();
         let q = &req.query;
@@ -346,8 +371,10 @@ impl TextIndex {
         let mut stopped_by_caller = false;
         let mut cancelled = false;
 
+        type HitPage = (u32, usize, Vec<TextMatch>, Option<Vec<SearchHit>>);
+        type Chunk = Vec<HitPage>;
         crate::par::scope(|s| {
-            let (tx, rx) = mpsc::channel::<(usize, Vec<(u32, usize, Vec<TextMatch>)>)>();
+            let (tx, rx) = mpsc::channel::<(usize, Chunk)>();
             for _ in 0..threads {
                 let tx = tx.clone();
                 let (order, chunks, next, stop, delivered, extracted, failure, memo) =
@@ -365,7 +392,7 @@ impl TextIndex {
                             if stop.load(Ordering::Relaxed) || cancel.is_cancelled() {
                                 return;
                             }
-                            let (pt, fresh) = match self.page_text(doc, p as usize) {
+                            let (pt, fresh, tp) = match self.page_text_inner(doc, p as usize, want_hits) {
                                 Ok(x) => x,
                                 Err(e) if e.kind == crate::error::ErrorKind::Cancelled => return,
                                 Err(e) => {
@@ -384,7 +411,16 @@ impl TextIndex {
                                 // Publish `hit` before `searched` (Release/Acquire) so a concurrent
                                 // narrowing search never observes `searched && !hit` for a matching page.
                                 set(&memo.hit, p as usize);
-                                out.push((p, count, m));
+                                // Hits are resolved from the extraction that just searched the
+                                // page. An already-indexed page has no extraction here: the
+                                // delivery thread resolves its hits lazily, only for the pages
+                                // whose hits are delivered (not past `max_matches`).
+                                let hits = if want_hits && !m.is_empty() {
+                                    tp.map(|tp| tp.hits_for(&m))
+                                } else {
+                                    None
+                                };
+                                out.push((p, count, m, hits));
                             }
                             set(&memo.searched, p as usize);
                         }
@@ -397,7 +433,7 @@ impl TextIndex {
             drop(tx);
 
             // Deliver chunks in order.
-            let mut pending: BTreeMap<usize, Vec<(u32, usize, Vec<TextMatch>)>> = BTreeMap::new();
+            let mut pending: BTreeMap<usize, Chunk> = BTreeMap::new();
             let mut want = 0;
             let mut last_progress = Instant::now();
             'recv: while want < chunks.len() {
@@ -418,15 +454,40 @@ impl TextIndex {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
                 while let Some(out) = pending.remove(&want) {
-                    for (p, count, mut m) in out {
+                    for (p, count, mut m, mut hits) in out {
                         if req.max_matches != usize::MAX {
                             let room = req.max_matches.saturating_sub(delivered.load(Ordering::Relaxed));
                             m.truncate(room);
+                            if let Some(h) = hits.as_mut() {
+                                h.truncate(room);
+                            }
                         }
                         delivered.fetch_add(m.len(), Ordering::Relaxed);
                         progress.hits += count;
                         progress.pages_with_hits += 1;
-                        if !on(FindEvent::Page(PageMatches { page: p as usize, count, matches: m })) {
+                        let keep = if let Some(on_hit) = on_hit.as_mut() {
+                            let found = match hits {
+                                Some(h) => h,
+                                None if m.is_empty() => Vec::new(),
+                                None => match doc.text_page_transient(p as usize) {
+                                    Ok(tp) => tp.hits_for(&m),
+                                    Err(e) if e.kind == crate::error::ErrorKind::Cancelled => {
+                                        cancelled = true;
+                                        break 'recv;
+                                    }
+                                    Err(e) => {
+                                        failure.lock().unwrap().get_or_insert(e);
+                                        break 'recv;
+                                    }
+                                },
+                            };
+                            on_hit(p as usize, found)
+                        } else if let Some(on) = on.as_mut() {
+                            on(FindEvent::Page(PageMatches { page: p as usize, count, matches: m }))
+                        } else {
+                            true
+                        };
+                        if !keep {
                             stopped_by_caller = true;
                             break 'recv;
                         }
@@ -435,7 +496,9 @@ impl TextIndex {
                     want += 1;
                     if last_progress.elapsed() >= Duration::from_millis(8) && want < chunks.len() {
                         last_progress = Instant::now();
-                        if !on(FindEvent::Progress(progress)) {
+                        if let Some(on) = on.as_mut()
+                            && !on(FindEvent::Progress(progress))
+                        {
                             stopped_by_caller = true;
                             break 'recv;
                         }
@@ -450,7 +513,9 @@ impl TextIndex {
         if cancelled || cancel.is_cancelled() {
             return Err(Error::cancelled());
         }
-        if !stopped_by_caller {
+        if !stopped_by_caller
+            && let Some(on) = on.as_mut()
+        {
             on(FindEvent::Progress(progress));
         }
         let extracted = extracted.into_inner();

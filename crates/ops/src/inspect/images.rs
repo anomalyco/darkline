@@ -1,10 +1,13 @@
 //! Images as drawn: each placement with its page-space box and effective resolution, and the
 //! pixels, in the file's own encoding (JPEG, JPEG 2000) or decoded to RGB(A) or gray.
 
-use super::{Inspector, id_str, page_transform};
+use super::{Inspector, id_str, name, page_transform};
 use crate::util::r2;
 use hayro_interpret::font::GlyphRun;
-use hayro_interpret::hayro_syntax::object::{Dict, Object, Stream};
+use hayro_interpret::hayro_syntax::content::TypedIter;
+use hayro_interpret::hayro_syntax::content::ops::TypedInstruction;
+use hayro_interpret::hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier, Stream};
+use hayro_interpret::hayro_syntax::page::{Page, Resources};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageData, ImageDrawProps, InterpreterCache, InterpreterSettings, LumaData,
     SoftMask, interpret_page,
@@ -410,6 +413,164 @@ impl<'a> Device<'a> for Collect<'_> {
     fn pop_transparency_group(&mut self) {}
 }
 
+const PROBE_MAX_DEPTH: u32 = 50;
+const PROBE_BUDGET: usize = 50_000;
+
+/// Whether `page` can draw an image at all, without interpreting its content. A page with no
+/// image XObject in its reachable resources or forms, no inline-image `BI` operator in any
+/// stream it can run, and no image annotation appearance or movie poster cannot produce an
+/// image placement. Anything uncertain counts as possibly drawing and keeps the full
+/// interpreter path: streams that fail to decode might hold one, and deep or huge resource
+/// graphs give up rather than risk missing one.
+fn page_may_draw_images(page: &Page<'_>) -> bool {
+    let mut probe = ImageProbe::new();
+    if probe.resources_may_draw(page.resources(), 0) {
+        return true;
+    }
+    if let Some(bytes) = page.page_stream()
+        && content_may_have_inline_image(bytes)
+    {
+        return true;
+    }
+    if let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") {
+        for annot in annots.iter::<Dict<'_>>() {
+            if probe.annotation_may_draw(&annot, 0) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn content_may_have_inline_image(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    if !bytes.contains(&b'#') {
+        return has_bi_token(bytes);
+    }
+    // A '#' can escape a letter of an operator name (`B#49` is `BI`), so let the content parser
+    // decide on the rare streams that use one.
+    let mut ops = TypedIter::new(bytes);
+    while let Some(op) = ops.next() {
+        if matches!(op, TypedInstruction::InlineImage(_)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_bi_token(b: &[u8]) -> bool {
+    let boundary = |c: u8| matches!(c, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    (0..b.len().saturating_sub(1)).any(|i| {
+        b[i] == b'B'
+            && b[i + 1] == b'I'
+            && (i == 0 || boundary(b[i - 1]) || matches!(b[i - 1], b'-' | b'.') || b[..i].ends_with(b"endstream"))
+            && (i + 2 == b.len() || boundary(b[i + 2]))
+    })
+}
+
+struct ImageProbe {
+    seen: HashSet<(ObjectIdentifier, usize)>,
+    budget: usize,
+}
+
+impl ImageProbe {
+    fn new() -> Self {
+        Self { seen: HashSet::new(), budget: PROBE_BUDGET }
+    }
+
+    fn spend(&mut self, depth: u32) -> bool {
+        if depth > PROBE_MAX_DEPTH || self.budget == 0 {
+            return false;
+        }
+        self.budget -= 1;
+        true
+    }
+
+    fn resources_may_draw<'a>(&mut self, res: &Resources<'a>, depth: u32) -> bool {
+        if !self.spend(depth) {
+            return true;
+        }
+        // Only a Form or Image XObject can reach `draw_image`. Tiled patterns are painted from
+        // `draw_path`, Type 3 glyph programs from `draw_glyph_run`, and soft masks from
+        // `push_transparency_group`, all no-ops in `Collect`; probing fonts, patterns and
+        // ExtGState would only keep pages on the full interpreter path for images never drawn.
+        for (k, _) in res.x_objects.entries() {
+            if !self.spend(depth) {
+                return true;
+            }
+            let Some(s) = res.x_objects.get::<Stream<'_>>(&k) else { continue };
+            let subtype = name(s.dict(), b"Subtype");
+            if subtype.as_deref() == Some("Image") {
+                return true;
+            }
+            if subtype.as_deref() == Some("Form") && self.stream_may_draw(&s, depth + 1) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn stream_may_draw<'a>(&mut self, s: &Stream<'a>, depth: u32) -> bool {
+        let id = s.obj_id();
+        if id.obj_number != 0
+            && !s.dict().is_empty()
+            && !self.seen.insert((id, s.dict().data().as_ptr() as usize))
+        {
+            return false;
+        }
+        if !self.spend(depth) {
+            return true;
+        }
+        if let Some(r) = s.dict().get::<Dict<'_>>(b"Resources")
+            && self.resources_may_draw(&Resources::new(r), depth + 1)
+        {
+            return true;
+        }
+        match s.decoded_data() {
+            Ok(bytes) => content_may_have_inline_image(bytes.as_ref()),
+            Err(_) => true,
+        }
+    }
+
+    fn annotation_may_draw<'a>(&mut self, a: &Dict<'a>, depth: u32) -> bool {
+        if !self.spend(depth) {
+            return true;
+        }
+        if let Some(ap) = a.get::<Dict<'_>>(b"AP") {
+            match ap.get::<Object<'_>>(b"N") {
+                Some(Object::Stream(s)) => {
+                    if name(s.dict(), b"Subtype").as_deref() == Some("Image") || self.stream_may_draw(&s, depth + 1) {
+                        return true;
+                    }
+                }
+                Some(Object::Dict(states)) => {
+                    for (k, _) in states.entries() {
+                        if !self.spend(depth) {
+                            return true;
+                        }
+                        let Some(s) = states.get::<Stream<'_>>(&k) else { continue };
+                        if name(s.dict(), b"Subtype").as_deref() == Some("Image") || self.stream_may_draw(&s, depth + 1) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
+        // Without /AP, a Movie annotation's /Poster stream is drawn as an image.
+        if name(a, b"Subtype").as_deref() == Some("Movie")
+            && let Some(movie) = a.get::<Dict<'_>>(b"Movie")
+            && matches!(movie.get::<Object<'_>>(b"Poster"), Some(Object::Stream(_)))
+        {
+            return true;
+        }
+        false
+    }
+}
+
 impl Inspector {
     /// The image a figure is, when it's exactly one: the one image drawn over `rect` (`[x0, y0,
     /// x1, y1]` in page space) on `page`, covering nine tenths of it and lying mostly inside it,
@@ -492,6 +653,9 @@ impl Inspector {
         collect_hits: bool,
     ) -> Result<(PageImages, Vec<PageImageHit>)> {
         let p = self.page(page)?;
+        if !page_may_draw_images(p) {
+            return Ok((PageImages { placements: vec![], images: vec![], pixels: vec![] }, vec![]));
+        }
         let (w, h) = p.render_dimensions();
         let page_rect = KRect::new(0.0, 0.0, w as f64, h as f64);
         let cache = InterpreterCache::new();

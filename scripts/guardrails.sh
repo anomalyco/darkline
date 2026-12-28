@@ -71,9 +71,9 @@ ftl=$(perl -CSD -e '
     print "$f: " . @miss . " missing: " . join(", ", @miss[0 .. ($#miss < 7 ? $#miss : 7)]) . (@miss > 8 ? ", ..." : "") . "\n" if @miss } ')
 [ -z "$ftl" ] || fail "locales: every one parses and translates every message in en.ftl" "$ftl"
 english=$(git ls-files 'apps/desktop/src/*.rs' | xargs perl -CSD -ne '
-  BEGIN { @sinks = (".help(", ".label(", ".description(", ".placeholder(", "text(", "Button::new(", "IconButton::new(", "Dialog::new(", "PopupItem::new(",
+  BEGIN { @sinks = (".help(", ".label(", ".description(", ".placeholder(", "text(", "Button::new(", "IconButton::new(", "Dialog::new(", "chrome::dialog(", "chrome::dialog_closable(", "PopupItem::new(",
     "SegmentedControl::new(&[", "Popover::new(", "error = Some(", "set_error(s, ", "notes.push(", ".submenu(", "Failure::new(", "notice(");
-    %id_first = map { $_ => 1 } ("Dialog::new(", "PopupItem::new(", "Popover::new(") }
+    %id_first = map { $_ => 1 } ("Dialog::new(", "chrome::dialog(", "chrome::dialog_closable(", "PopupItem::new(", "Popover::new(") }
   $in_test = 1 if /^\s*#\[cfg\(test\)\]/; if ($in_test) { $in_test = 0, close ARGV if eof; next }
   if (/^\s*\/\//) { close ARGV if eof; next }
   for my $s (@sinks) { my $from = 0;

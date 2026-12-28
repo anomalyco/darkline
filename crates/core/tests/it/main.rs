@@ -33,6 +33,7 @@ mod shading;
 mod substitute_fonts;
 mod synctex;
 mod syntax_brotli_and_encrypted_xref;
+mod text_lookups;
 mod tiles;
 mod transition;
 mod truncated;
