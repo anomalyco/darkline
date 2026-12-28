@@ -1658,11 +1658,16 @@ impl App {
                 if let Some(old_id) = tab.doc.as_ref().map(|d| d.id()) {
                     self.link_preview.forget_doc(old_id);
                 }
+                let (is_pdf, caps) = (doc.is_pdf(), doc.capabilities());
                 tab.doc = Some(doc);
                 // A document left in reading mode reopens in it (reading::poll, once it's shown).
                 tab.reading.resume = !tab.reading.on && self.reading_docs.contains(&tab.path);
-                crate::repair::check(tab);
-                crate::js::opened(tab);
+                if is_pdf {
+                    crate::repair::check(tab);
+                }
+                if caps.contains(reader_core::FormatCapabilities::SCRIPTS) {
+                    crate::js::opened(tab);
+                }
                 tab.view.layout = Layout::new(sizes.clone(), 1.0 / text_scale, [viewport[0].max(1.0), viewport[1]], scale);
                 tab.view.ui_scale = text_scale;
                 if viewport[0] > 0.0 {
@@ -1678,7 +1683,9 @@ impl App {
             }
         }
         crate::edit::sync_panel(self);
-        crate::synctex::on_doc_opened(self, id);
+        if self.tabs.iter().find(|t| t.id == id).and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().contains(reader_core::FormatCapabilities::SYNCTEX)) {
+            crate::synctex::on_doc_opened(self, id);
+        }
         if self.tab().is_some_and(|t| t.id == id) && crate::launch::page_shown() {
             tiles::handoff(self);
         } else {
@@ -2080,7 +2087,7 @@ impl App {
             (0, Some(r)) => r.per_row_locked,
             _ => v.per_row_locked,
         };
-        SavedTab { path: path.to_path_buf(), page, page_offset, zoom, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
+        SavedTab { path: path.to_path_buf(), page, page_offset, location: None, zoom, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
     }
 
     fn saved_sidebar_w(&self) -> Option<f32> {

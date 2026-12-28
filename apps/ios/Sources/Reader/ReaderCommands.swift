@@ -41,7 +41,7 @@ struct ReaderCommands: Commands {
                 Button(Strings.deletePages) { if let s = session, !s.selectedPages.isEmpty { s.deletePages(s.targetPages) } }
                     .keyboardShortcut(.delete)
             }
-            .disabled(session?.editing == nil)
+            .disabled(session?.isEditable != true)
         }
         CommandGroup(after: .textEditing) {
             Section {
@@ -53,7 +53,7 @@ struct ReaderCommands: Commands {
                     .keyboardShortcut("g", modifiers: [.command, .shift])
                 // The desktop's key; pressed again with the row open, it closes it.
                 Button(Strings.replaceMenu) {
-                    guard let s = session, s.editing != nil else { return }
+                    guard let s = session, s.isEditable else { return }
                     if s.searchShown, s.replaceShown { s.replaceShown = false } else { s.searchShown = true; s.replaceShown = true }
                 }
                 .keyboardShortcut("f", modifiers: [.command, .option])
@@ -176,37 +176,40 @@ extension ReaderSession {
         func add(_ id: String, _ title: String, _ symbol: String, _ run: @escaping @MainActor () -> Void) {
             all.append(ReaderCommand(id: id, title: title, symbol: symbol, run: run))
         }
-        if editState.canUndo { add("undo", Strings.undo, "arrow.uturn.backward") { self.undo() } }
-        if editState.canRedo { add("redo", Strings.redo, "arrow.uturn.forward") { self.redo() } }
-        add("highlight", Strings.highlight, "highlighter") { self.toggleHighlight() }
-        if selected {
-            add("underline", Strings.underline, "underline") { _ = self.surface?.markSelection(.underline) }
-            add("strike-through", Strings.strike, "strikethrough") { _ = self.surface?.markSelection(.strike) }
-            add("edit-text", Strings.editText, "character.cursor.ibeam") { _ = self.surface?.editSelectedText() }
-        }
-        add("note", Strings.addNote, "note.text") { self.place(.note) }
-        add("draw", Strings.draw, "pencil.tip.crop.circle") { self.draw(true) }
-        add("text-box", Strings.addTextBox, "character.textbox") { self.place(.textBox) }
-        add("sign", Strings.sign, "signature") { self.sign() }
-        add("image", Strings.addImage, "photo") { self.imagePicking = true }
-        add("stamps", Strings.stamps, "seal") { self.openStamps() }
-        add("stamp", Strings.watermark, "drop") { self.stamping = StampEntry() }
-        add("scan", Strings.scanPages, "doc.viewfinder") { self.onScan?() }
-        add("rotate-left", Strings.rotateLeft, "rotate.left") { self.rotatePages(self.targetPages, by: -90) }
-        add("rotate-right", Strings.rotateRight, "rotate.right") { self.rotatePages(self.targetPages, by: 90) }
-        add("insert-blank-page", Strings.insertBlankPage, "doc.badge.plus") { self.insertBlankPage() }
-        add("extract", Strings.extractPages, "doc.badge.arrow.up") { self.extractPages(self.targetPages) }
-        if !selectedPages.isEmpty {
-            add("duplicate-pages", Strings.duplicatePages, "plus.square.on.square") { self.duplicatePages(self.targetPages) }
-            add("delete-pages", Strings.deletePages, "trash") { self.deletePages(self.targetPages) }
+        if isEditable {
+            if editState.canUndo { add("undo", Strings.undo, "arrow.uturn.backward") { self.undo() } }
+            if editState.canRedo { add("redo", Strings.redo, "arrow.uturn.forward") { self.redo() } }
+            add("highlight", Strings.highlight, "highlighter") { self.toggleHighlight() }
+            if selected {
+                add("underline", Strings.underline, "underline") { _ = self.surface?.markSelection(.underline) }
+                add("strike-through", Strings.strike, "strikethrough") { _ = self.surface?.markSelection(.strike) }
+                add("edit-text", Strings.editText, "character.cursor.ibeam") { _ = self.surface?.editSelectedText() }
+            }
+            add("note", Strings.addNote, "note.text") { self.place(.note) }
+            add("draw", Strings.draw, "pencil.tip.crop.circle") { self.draw(true) }
+            add("text-box", Strings.addTextBox, "character.textbox") { self.place(.textBox) }
+            add("sign", Strings.sign, "signature") { self.sign() }
+            add("image", Strings.addImage, "photo") { self.imagePicking = true }
+            add("stamps", Strings.stamps, "seal") { self.openStamps() }
+            add("stamp", Strings.watermark, "drop") { self.stamping = StampEntry() }
+            add("scan", Strings.scanPages, "doc.viewfinder") { self.onScan?() }
+            add("rotate-left", Strings.rotateLeft, "rotate.left") { self.rotatePages(self.targetPages, by: -90) }
+            add("rotate-right", Strings.rotateRight, "rotate.right") { self.rotatePages(self.targetPages, by: 90) }
+            add("insert-blank-page", Strings.insertBlankPage, "doc.badge.plus") { self.insertBlankPage() }
+            add("extract", Strings.extractPages, "doc.badge.arrow.up") { self.extractPages(self.targetPages) }
+            if !selectedPages.isEmpty {
+                add("duplicate-pages", Strings.duplicatePages, "plus.square.on.square") { self.duplicatePages(self.targetPages) }
+                add("delete-pages", Strings.deletePages, "trash") { self.deletePages(self.targetPages) }
+            }
         }
         if !readingText {
             add("dark-pages", Strings.pageAppearanceDark, "moon") { self.toggleDark(appDark: appDark) }
         }
         add("go-to-page", Strings.goToPage, "arrow.turn.down.right") { self.goToShown = true }
         add("copy-page-text", Strings.copyPageText, "doc.on.doc") { self.copyPageText() }
-        add("print", Strings.printDialog, "printer") { self.print() }
-        if editing != nil { add("reduce", Strings.reduceFileSize, "arrow.down.right.and.arrow.up.left") { self.beginReducing() } }
+        if canConvertToPdf { add("convert-to-pdf", Strings.convertToPdf, "doc.badge.arrow.up") { self.convertToPdf() } }
+        if isPdf || canConvertToPdf { add("print", Strings.printDialog, "printer") { self.print() } }
+        if isEditable { add("reduce", Strings.reduceFileSize, "arrow.down.right.and.arrow.up.left") { self.beginReducing() } }
         return all
     }
 

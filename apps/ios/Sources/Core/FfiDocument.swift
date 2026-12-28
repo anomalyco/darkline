@@ -18,6 +18,11 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
     /// Opens the file at `url`, with `password` for a protected one (the core keeps none).
     private let sizesExact: Bool
     let layoutHints: LayoutHints
+    let isPdf: Bool
+    let isEditable: Bool
+    let canConvertToPdf: Bool
+    let capabilities: UInt64
+    let formatName: String
 
     init(url: URL, password: String?, start: Int) throws {
         var d: OpaquePointer?
@@ -59,6 +64,12 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         layoutHints = LayoutHints(twoPages: h & UInt32(READER_HINT_TWO_PAGES) != 0,
                                   coverAlone: h & UInt32(READER_HINT_COVER_ALONE) != 0,
                                   rightToLeft: h & UInt32(READER_HINT_RIGHT_TO_LEFT) != 0)
+        let caps = reader_document_capabilities(d)
+        capabilities = caps
+        isEditable = reader_document_is_editable(d)
+        isPdf = reader_document_format(d) == UInt32(READER_FORMAT_PDF)
+        canConvertToPdf = caps & UInt64(READER_CAP_CONVERT_TO_PDF) != 0
+        formatName = Self.readFormatName(of: d)
     }
 
     /// The document as edited, shaped `like` the one before it, or (its pages moved: added,
@@ -67,6 +78,12 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         doc = handle
         sizesExact = true
         layoutHints = like.layoutHints
+        let caps = reader_document_capabilities(handle)
+        capabilities = caps
+        isEditable = reader_document_is_editable(handle)
+        isPdf = reader_document_format(handle) == UInt32(READER_FORMAT_PDF)
+        canConvertToPdf = caps & UInt64(READER_CAP_CONVERT_TO_PDF) != 0
+        formatName = Self.readFormatName(of: handle)
         guard pagesMoved else {
             pageCount = like.pageCount
             pageSizes = like.pageSizes
@@ -98,6 +115,12 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         layoutHints = LayoutHints(twoPages: h & UInt32(READER_HINT_TWO_PAGES) != 0,
                                   coverAlone: h & UInt32(READER_HINT_COVER_ALONE) != 0,
                                   rightToLeft: h & UInt32(READER_HINT_RIGHT_TO_LEFT) != 0)
+        let caps = reader_document_capabilities(handle)
+        capabilities = caps
+        isEditable = reader_document_is_editable(handle)
+        isPdf = reader_document_format(handle) == UInt32(READER_FORMAT_PDF)
+        canConvertToPdf = caps & UInt64(READER_CAP_CONVERT_TO_PDF) != 0
+        formatName = Self.readFormatName(of: handle)
         var sizes = [ReaderSize](repeating: ReaderSize(width: 612, height: 792), count: n)
         var exact: UInt32 = 0
         _ = reader_page_sizes(handle, UInt32(READER_PAGE_SIZES_EXACT), nil, 0, &sizes, sizes.count, &exact)
@@ -480,6 +503,16 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         return String(decoding: UnsafeBufferPointer(start: bytes + offset, count: len), as: UTF8.self)
     }
 
+    /// The format's name: the core gives its byte count, then fills the buffer.
+    private static func readFormatName(of doc: OpaquePointer) -> String {
+        let n = reader_document_format_name(doc, nil, 0)
+        guard n > 0 else { return "" }
+        var bytes = [UInt8](repeating: 0, count: n)
+        let written = bytes.withUnsafeMutableBufferPointer { reader_document_format_name(doc, $0.baseAddress, $0.count) }
+        guard written > 0 else { return "" }
+        return String(decoding: bytes.prefix(min(written, n)), as: UTF8.self)
+    }
+
     /// What the catalog says about scripts (READER_JS_* bits): a few dictionary lookups, no VM, 0
     /// for a document without any.
     var scriptHints: UInt32 { reader_document_javascript(doc) }
@@ -526,6 +559,9 @@ struct FfiError: LocalizedError {
         case READER_STATUS_INVALID_PDF: Strings.damaged
         case READER_STATUS_TRUNCATED: Strings.truncated
         case READER_STATUS_ENCRYPTED: Strings.errorEncrypted
+        case READER_STATUS_DRM_PROTECTED: Strings.openDrmBody
+        case READER_STATUS_FORMAT_DISABLED: Strings.openFormatDisabledGeneric
+        case READER_STATUS_INVALID_DOCUMENT: Strings.openDamagedDocument
         default: Strings.errorOther(detail)
         }
     }

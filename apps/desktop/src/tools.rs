@@ -88,6 +88,13 @@ fn items(s: &App) -> Vec<&'static Command> {
     own.unwrap_or_else(|| DEFAULT.to_vec()).into_iter().filter_map(commands::tool).collect()
 }
 
+/// The group's tools as the live toolbar shows them: on a read-only document the dead edit
+/// tools are left out. The customizer keeps the full list (`items`) so saving never drops them.
+fn visible_items(s: &App) -> Vec<&'static Command> {
+    let read_only = s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| !d.is_editable());
+    items(s).into_iter().filter(|c| !read_only || c.is_enabled(s)).collect()
+}
+
 fn icon_metrics(k: &Kit) -> rune_kit::IconButtonMetrics {
     k.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(k)).get(ControlSize::Large)
 }
@@ -270,7 +277,7 @@ pub fn labels(s: &App, k: &Kit) -> bool {
     if s.custom.open {
         edit_labels(s, k)
     } else {
-        fit(s, k, &items(s)).0
+        fit(s, k, &visible_items(s)).0
     }
 }
 
@@ -418,11 +425,11 @@ fn options(s: &App, k: &Kit, id: &'static str) -> Menu {
 /// The tool group, between the toolbar's ends; while it's customised, its tools to drag. The
 /// tools a narrow toolbar has no room for go into ⋯ (returned).
 pub fn group(s: &App, k: &Kit) -> (El, Vec<&'static Command>) {
-    let tools = items(s);
     if s.custom.open {
         let r = row().key("tool-group").padding(2.0).radius(9.0).border(1.0, k.c.border_strong).child(edit_row(s, k));
         return (r, Vec::new());
     }
+    let tools = visible_items(s);
     let (labels, n) = fit(s, k, &tools);
     let g = row().key("tool-group").gap(2.0).center_y().children(tools[..n].iter().map(|e| tool_button(s, k, e, labels)));
     (g, tools[n..].to_vec())
@@ -488,7 +495,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     }
     // Show notes, checked while markers show; before it the
     // notes' list, when a narrow toolbar has no room for its button.
-    if s.tab().is_some_and(|t| t.doc.is_some()) {
+    if crate::commands::has_editable_document(s) {
         if crate::chrome::narrow_frame(s) {
             let keys = crate::keymap::label("notes");
             let i = MenuItem::new(t::notes()).key("more-notes").icon(&ic::COMMENT).checked(s.edit.nt.open).on_select(|s: &mut App| {
@@ -515,7 +522,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     }
     // The inserts under where they go, and the page dialogs (`page_commands`: Extract, which acts
     // on selected pages, is the strip's).
-    if s.tab().is_some_and(|t| t.doc.is_some()) {
+    if crate::commands::has_editable_document(s) {
         use crate::edit::page_commands::{self, Scope};
         let close = |s: &mut App| {
             s.custom.menu = None;
@@ -524,13 +531,25 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         m = page_commands::add_to(m.group_label(t::insert_after_page(page_commands::insert_gap(s))), s, |c| c.scope == Scope::Gap, None, close).separator();
         m = page_commands::add_to(m.group_label(t::pages()), s, |c| c.scope == Scope::Document, None, close).separator();
     }
+    let read_only = s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| !d.is_editable());
+    let mut convert = if crate::commands::can_convert_to_pdf(s) { crate::commands::by_id("convert-to-pdf") } else { None };
     let groups: [(&str, &[&str]); 2] = [(t::more_add(), &["image", "measure"]), (t::more_document(), &["reduce", "encrypt", "flatten-forms-and-markup", "replace-pages", "print"])];
     for (title, ids) in groups {
+        let mut tools: Vec<&'static Command> = ids.iter().filter_map(|id| crate::commands::by_id(id)).filter(|c| !read_only || c.is_enabled(s)).collect();
+        if title == t::more_document() && let Some(e) = convert.take() {
+            tools.push(e);
+        }
+        if tools.is_empty() {
+            continue;
+        }
         m = m.group_label(title);
-        for e in ids.iter().filter_map(|id| crate::commands::by_id(id)) {
+        for e in tools {
             m = m.item(item(e));
         }
         m = m.separator();
+    }
+    if let Some(e) = convert {
+        m = m.group_label(t::more_document()).item(item(e)).separator();
     }
     let plugin_tools = plugins::actions(s, Hook::Tool);
     if !plugin_tools.is_empty() {

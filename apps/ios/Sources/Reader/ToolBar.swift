@@ -17,17 +17,20 @@ struct ToolBar: View {
         HStack(spacing: 0) {
             BarButton(Strings.pages, "square.grid.2x2", action: pages)
                 .accessibilityIdentifier("tool-pages")
-            BarButton(Strings.highlight, "highlighter", on: session.highlighting) { session.toggleHighlight() }
-            BarButton(Strings.draw, "pencil.tip.crop.circle") { session.draw(true) }
-                .accessibilityIdentifier("tool-draw")
-            BarButton(Strings.sign, "signature") { session.sign() }
-            // Its menu is made once the first page is in (building a menu costs the first page
-            // time): until then the same button, looking the same.
-            if session.firstPageIn {
-                Menu { AddItems(session: session) } label: { BarLabel(Strings.add, "plus.circle") }
-                    .menuOrder(.fixed)
-            } else {
-                BarButton(Strings.add, "plus.circle") {}
+            // A read-only document has no editing tools: never offer buttons that can do nothing.
+            if session.isEditable {
+                BarButton(Strings.highlight, "highlighter", on: session.highlighting) { session.toggleHighlight() }
+                BarButton(Strings.draw, "pencil.tip.crop.circle") { session.draw(true) }
+                    .accessibilityIdentifier("tool-draw")
+                BarButton(Strings.sign, "signature") { session.sign() }
+                // Its menu is made once the first page is in (building a menu costs the first page
+                // time): until then the same button, looking the same.
+                if session.firstPageIn {
+                    Menu { AddItems(session: session) } label: { BarLabel(Strings.add, "plus.circle") }
+                        .menuOrder(.fixed)
+                } else {
+                    BarButton(Strings.add, "plus.circle") {}
+                }
             }
         }
         .padding(.horizontal, Self.inset)

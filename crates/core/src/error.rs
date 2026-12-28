@@ -29,6 +29,12 @@ pub enum ErrorKind {
     /// The document's file changed on disk since it was opened (another app wrote it): not
     /// written over unless the person chooses to.
     Changed,
+    /// The document is protected by digital rights management.
+    DrmProtected,
+    /// The document's format was recognised but its bytes are invalid.
+    InvalidDocument,
+    /// Support for the document's format is turned off in settings.
+    FormatDisabled,
 }
 
 impl ErrorKind {
@@ -45,6 +51,9 @@ impl ErrorKind {
             ErrorKind::Unsupported => "unsupported",
             ErrorKind::Limit => "limit",
             ErrorKind::Changed => "changed",
+            ErrorKind::DrmProtected => "drm_protected",
+            ErrorKind::InvalidDocument => "invalid_document",
+            ErrorKind::FormatDisabled => "format_disabled",
         }
     }
 }
@@ -68,6 +77,32 @@ impl Error {
     pub fn page(index: usize, count: usize) -> Self {
         Self::new(ErrorKind::PageOutOfRange, format!("page index {index} is out of range (the document has {count} pages)"))
     }
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Unsupported, message)
+    }
+    /// A DRM-protected document. Callers must not use the substring "password-protected" in the
+    /// message: the desktop app treats that substring as an encrypted PDF asking for a password.
+    pub fn drm_protected(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::DrmProtected, message)
+    }
+    pub fn format_disabled(id: crate::format::FormatId) -> Self {
+        Self::new(ErrorKind::FormatDisabled, format!("{}: {} support is turned off in settings", id.code(), id.display_name()))
+    }
+    pub fn invalid_document(id: crate::format::FormatId, why: impl std::fmt::Display) -> Self {
+        Self::new(ErrorKind::InvalidDocument, format!("{}: {why}", id.code()))
+    }
+}
+
+/// The format code in a format error message (a leading id.code() before ':'), accepting either
+/// the bare message or its Display form with the error code prefix.
+pub fn parse_format_error_code(message: &str) -> Option<&str> {
+    let message = message
+        .strip_prefix("format_disabled: ")
+        .or_else(|| message.strip_prefix("invalid_document: "))
+        .unwrap_or(message);
+    let (code, _) = message.split_once(':')?;
+    let code = code.trim();
+    (!code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))).then_some(code)
 }
 
 /// `f`'s result, with a panic inside it (a bug in the engine on this file or page) as a `kind`

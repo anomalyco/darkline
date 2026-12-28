@@ -45,7 +45,7 @@ struct PagesSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if session.selectingPages, !session.selectedPages.isEmpty {
+                if session.selectingPages, !session.selectedPages.isEmpty, session.isEditable {
                     if session.sharePagesShown { SharePagesBar(session: session).padding(.bottom, 8) } else { PageActions(session: session).padding(.bottom, 8) }
                 }
             }
@@ -59,8 +59,9 @@ struct PagesSheet: View {
                         Button(Strings.close, systemImage: "xmark") { dismiss() }
                     }
                 }
-                // Share pages… is picking already; + and Select are the pages' own.
-                if shown == .pages, !session.sharePagesShown {
+                // Share pages… is picking already; + and Select are the pages' own (not for a
+                // read-only document, whose pages can't be changed).
+                if shown == .pages, !session.sharePagesShown, session.isEditable {
                     ToolbarItem(placement: .topBarTrailing) {
                         InsertMenu(session: session) {
                             scanWhenClosed = true
@@ -137,6 +138,7 @@ struct InsertMenu: UIViewRepresentable {
 
     func updateUIView(_ b: InsertButton, context: Context) {
         b.scan = scan
+        b.isEditable = session.isEditable
         b.accessibilityLabel = Strings.insertAfterPage(session.insertAfter + 1)
     }
 }
@@ -146,11 +148,22 @@ struct InsertMenu: UIViewRepresentable {
 final class InsertButton: UIButton {
     private let session: ReaderSession
     var scan: () -> Void
+    /// A read-only document hides the insert button: its pages can't be changed.
+    var isEditable = true {
+        didSet {
+            isHidden = !isEditable
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    override var intrinsicContentSize: CGSize { isEditable ? super.intrinsicContentSize : .zero }
 
     init(session: ReaderSession, scan: @escaping () -> Void) {
         self.session = session
         self.scan = scan
         super.init(frame: .zero)
+        isEditable = session.isEditable
+        isHidden = !isEditable
         var c = UIButton.Configuration.plain()
         c.image = UIImage(systemName: "plus")
         c.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
@@ -166,6 +179,7 @@ final class InsertButton: UIButton {
 
     private func items() -> [UIMenuElement] {
         let s = session, after = s.insertAfter
+        guard s.isEditable else { return [] }
         var items: [UIMenuElement] = [
             UIAction(title: Strings.blankPage, image: UIImage(systemName: "doc.badge.plus")) { _ in s.insertBlankPage() },
             UIAction(title: Strings.insertFile, image: UIImage(systemName: "doc.badge.ellipsis")) { _ in
@@ -234,17 +248,19 @@ struct SelectButton: View {
     var height: CGFloat?
 
     var body: some View {
-        Button {
-            var t = Transaction()
-            t.disablesAnimations = true
-            withTransaction(t) { session.selectingPages.toggle() }
-        } label: {
-            Text(session.selectingPages ? Strings.done : Strings.select)
-                .frame(minHeight: height)
-                .contentShape(.rect)
+        if session.isEditable {
+            Button {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { session.selectingPages.toggle() }
+            } label: {
+                Text(session.selectingPages ? Strings.done : Strings.select)
+                    .frame(minHeight: height)
+                    .contentShape(.rect)
+            }
+            .fontWeight(session.selectingPages ? .semibold : .regular)
+            .accessibilityIdentifier("select-pages")
         }
-        .fontWeight(session.selectingPages ? .semibold : .regular)
-        .accessibilityIdentifier("select-pages")
     }
 }
 
@@ -257,26 +273,28 @@ struct PageActions: View {
 
     var body: some View {
         let pages = session.selectedPages.sorted()
-        HStack(spacing: 0) {
-            BarButton(Strings.rotate, "rotate.right") { session.rotatePages(pages, by: 90) }
-            BarButton(Strings.extract, "doc.badge.arrow.up") { session.extractPages(pages) }
-            if pages.count < session.document.pageCount {
-                Button { session.deletePages(pages) } label: { BarLabel(Strings.delete, "trash", danger: true) }
+        if session.isEditable {
+            HStack(spacing: 0) {
+                BarButton(Strings.rotate, "rotate.right") { session.rotatePages(pages, by: 90) }
+                BarButton(Strings.extract, "doc.badge.arrow.up") { session.extractPages(pages) }
+                if pages.count < session.document.pageCount {
+                    Button { session.deletePages(pages) } label: { BarLabel(Strings.delete, "trash", danger: true) }
+                }
+                Menu {
+                    Button(Strings.rotateLeft, systemImage: "rotate.left") { session.rotatePages(pages, by: -90) }
+                    Button(Strings.duplicatePages, systemImage: "plus.square.on.square") { session.duplicatePages(pages) }
+                } label: {
+                    BarLabel(Strings.more, "ellipsis.circle")
+                }
+                .menuOrder(.fixed)
+                .accessibilityIdentifier("pages-more")
             }
-            Menu {
-                Button(Strings.rotateLeft, systemImage: "rotate.left") { session.rotatePages(pages, by: -90) }
-                Button(Strings.duplicatePages, systemImage: "plus.square.on.square") { session.duplicatePages(pages) }
-            } label: {
-                BarLabel(Strings.more, "ellipsis.circle")
-            }
-            .menuOrder(.fixed)
-            .accessibilityIdentifier("pages-more")
+            .padding(.horizontal, 6)
+            .frame(height: ToolBar.height)
+            .contentShape(.capsule)
+            .surface(in: .capsule)
+            .padding(.horizontal, 16)
         }
-        .padding(.horizontal, 6)
-        .frame(height: ToolBar.height)
-        .contentShape(.capsule)
-        .surface(in: .capsule)
-        .padding(.horizontal, 16)
     }
 }
 
@@ -565,7 +583,7 @@ final class ThumbnailController: UICollectionViewController {
     }
 
     // The pointer's Shift- and Command-click and a two-finger drag pick several pages, Select on.
-    override func collectionView(_ cv: UICollectionView, shouldBeginMultipleSelectionInteractionAt ip: IndexPath) -> Bool { true }
+    override func collectionView(_ cv: UICollectionView, shouldBeginMultipleSelectionInteractionAt ip: IndexPath) -> Bool { session.isEditable }
 
     override func collectionView(_ cv: UICollectionView, didBeginMultipleSelectionInteractionAt ip: IndexPath) {
         session.selectingPages = true
@@ -577,7 +595,7 @@ final class ThumbnailController: UICollectionViewController {
     /// A long press: the page's menu under its preview. Selecting, the menu is the picked pages',
     /// the pressed page joining them first (touch adds to the picks; it never replaces them).
     override func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemsAt ips: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
-        guard let page = ips.first?.item else { return nil }
+        guard session.isEditable, let page = ips.first?.item else { return nil }
         return UIContextMenuConfiguration(identifier: page as NSNumber, previewProvider: nil) { [weak self] _ in self?.menu(page) }
     }
 
@@ -650,6 +668,7 @@ extension ThumbnailController: UIGestureRecognizerDelegate {
 extension ThumbnailController: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     /// Moving from the lift: the page, or selecting, every picked page (the pressed one joining).
     func collectionView(_ cv: UICollectionView, itemsForBeginning drag: UIDragSession, at ip: IndexPath) -> [UIDragItem] {
+        guard session.isEditable else { return [] }
         let page = ip.item
         if cv.isEditing { join(page) }
         let pages = cv.isEditing ? session.selectedPages.sorted() : [page]
@@ -671,17 +690,17 @@ extension ThumbnailController: UICollectionViewDragDelegate, UICollectionViewDro
         return p
     }
 
-    func collectionView(_ cv: UICollectionView, canHandle drop: UIDropSession) -> Bool { drop.localDragSession?.localContext is [Int] }
+    func collectionView(_ cv: UICollectionView, canHandle drop: UIDropSession) -> Bool { session.isEditable && drop.localDragSession?.localContext is [Int] }
 
     func collectionView(_ cv: UICollectionView, dropSessionDidUpdate drop: UIDropSession, withDestinationIndexPath ip: IndexPath?) -> UICollectionViewDropProposal {
-        guard drop.localDragSession?.localContext is [Int] else { return UICollectionViewDropProposal(operation: .forbidden) }
+        guard session.isEditable, drop.localDragSession?.localContext is [Int] else { return UICollectionViewDropProposal(operation: .forbidden) }
         return UICollectionViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
     }
 
     /// The pages put where they're dropped, in their order: one step to undo. One page moves
     /// in place at once (the cell where it lands); several as the edit lands.
     func collectionView(_ cv: UICollectionView, performDropWith c: UICollectionViewDropCoordinator) {
-        guard let pages = c.session.localDragSession?.localContext as? [Int] else { return }
+        guard session.isEditable, let pages = c.session.localDragSession?.localContext as? [Int] else { return }
         let count = session.document.pageCount
         let to = c.destinationIndexPath.map { min($0.item, count - 1) } ?? count - pages.count
         if pages.count == 1, let item = c.items.first, let from = item.sourceIndexPath, from.item != to {

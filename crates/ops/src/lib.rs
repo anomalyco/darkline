@@ -18,6 +18,7 @@
 #![cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
 
 pub mod action;
+pub mod convert;
 pub mod edit;
 pub mod inspect;
 pub mod pdf;

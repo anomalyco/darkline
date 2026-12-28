@@ -2,6 +2,7 @@
 
 use crate::backend::{Backend, DocInfo, HiddenBy, PageContent};
 use crate::error::{Error, ErrorKind, Result};
+use crate::format::{AttachmentMeta, DocLocation, DocSource, FormatCapabilities, FormatId, NotePreview, OpenOptions, PaginationState, ReflowOptions, SealInfo};
 use crate::geom::{Rect, Size};
 use crate::hayro::HayroBackend;
 use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, OcgStateOp, SetOcgStateAction};
@@ -23,6 +24,28 @@ const ANNOT_CACHE_PAGES: usize = 128;
 const MEDIA_CACHE_PAGES: usize = 256;
 const REGION_CACHE_PAGES: usize = 256;
 const ANALYSIS_CACHE_PAGES: usize = 512;
+
+/// Wraps shared bytes so a resolved file can be handed to the PDF engine without copying.
+struct SharedPdfData(crate::format::SharedBytes);
+
+impl AsRef<[u8]> for SharedPdfData {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref().as_ref()
+    }
+}
+
+fn shared_pdf_data(bytes: crate::format::SharedBytes) -> hayro_interpret::hayro_syntax::PdfData {
+    hayro_interpret::hayro_syntax::PdfData::from(std::sync::Arc::new(SharedPdfData(bytes)))
+}
+
+fn open_options_with_password(base: &OpenOptions, password: Option<&str>) -> OpenOptions {
+    OpenOptions {
+        password: password.map(str::to_string),
+        reflow: base.reflow.clone(),
+        eager: base.eager,
+        cancel: base.cancel.clone(),
+    }
+}
 
 /// What a page is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,50 +256,219 @@ impl Document {
     /// Open a file. Parses only the cross-reference table and page tree; pages, text and
     /// pixels come later, on demand.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_password(path, None)
+        Self::open_with_options(path, &OpenOptions::default())
     }
 
     pub fn open_with_password(path: impl AsRef<Path>, password: Option<&str>) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_path(path.as_ref(), None, password, &OpenOptions::default())
+    }
+
+    pub fn open_with_options(path: impl AsRef<Path>, opts: &OpenOptions) -> Result<Self> {
+        Self::open_path(path.as_ref(), None, opts.password.as_deref(), opts)
+    }
+
+    pub fn open_with_registry(path: impl AsRef<Path>, registry: &crate::format::FormatRegistry, opts: &OpenOptions) -> Result<Self> {
+        Self::open_path(path.as_ref(), Some(registry), opts.password.as_deref(), opts)
+    }
+
+    fn open_path(
+        path: &Path,
+        registry: Option<&crate::format::FormatRegistry>,
+        password: Option<&str>,
+        opts: &OpenOptions,
+    ) -> Result<Self> {
         let file = std::fs::File::open(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
-        let mut doc = Self::open_file(file, &path.display().to_string(), password)?;
-        Arc::get_mut(&mut doc.inner).expect("fresh").path = Some(path.to_path_buf());
-        Ok(doc)
+        Self::open_file_inner(file, &path.display().to_string(), Some(path), registry, password, opts)
     }
 
     /// Open a file already open (one another process handed over, as Android does for its
     /// content:// documents), from its start; `name` is for messages.
-    pub fn open_file(mut file: std::fs::File, name: &str, password: Option<&str>) -> Result<Self> {
+    pub fn open_file(file: std::fs::File, name: &str, password: Option<&str>) -> Result<Self> {
+        Self::open_file_inner(file, name, None, None, password, &OpenOptions::default())
+    }
+
+    fn open_file_inner(
+        mut file: std::fs::File,
+        name: &str,
+        path: Option<&Path>,
+        registry: Option<&crate::format::FormatRegistry>,
+        password: Option<&str>,
+        opts: &OpenOptions,
+    ) -> Result<Self> {
+        enum FileSource {
+            Bytes(Vec<u8>),
+            Mapped(memmap2::Mmap),
+        }
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("{name}: {e}"));
         std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).map_err(io)?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-        let read = |file: &mut std::fs::File| -> Result<hayro_interpret::hayro_syntax::PdfData> {
+        let read = |file: &mut std::fs::File| -> Result<Vec<u8>> {
             let mut v = Vec::with_capacity(len.min(MAP_ABOVE) as usize);
             std::io::Read::read_to_end(file, &mut v).map_err(io)?;
-            Ok(v.into())
+            Ok(v)
         };
         // A small file is read (a file cut short underneath a mapping faults: SIGBUS, a crash);
         // a big one is memory-mapped, so a 500 MB scan opens without reading it, or read when it
         // can't be.
-        let bytes = if len <= MAP_ABOVE {
-            read(&mut file)?
+        let source = if len <= MAP_ABOVE {
+            FileSource::Bytes(read(&mut file)?)
         } else {
             // SAFETY: the map is read-only; a big file truncated by another process while open
             // can fault, the same trade every mmap-based reader makes.
             #[allow(unsafe_code)]
             match unsafe { memmap2::Mmap::map(&file) } {
-                Ok(m) => crate::hayro::mapped_data(m, file),
-                Err(_) => read(&mut file)?,
+                Ok(m) => FileSource::Mapped(m),
+                Err(_) => FileSource::Bytes(read(&mut file)?),
             }
         };
-        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(bytes, password))?;
-        Ok(Self::from_backend(Box::new(backend)))
+        let is_pdf = {
+            let bytes: &[u8] = match &source {
+                FileSource::Bytes(v) => v,
+                FileSource::Mapped(m) => m,
+            };
+            crate::format::has_pdf_header(bytes)
+        };
+        if is_pdf {
+            let data = match source {
+                FileSource::Bytes(v) => hayro_interpret::hayro_syntax::PdfData::from(v),
+                FileSource::Mapped(m) => crate::hayro::mapped_data(m, file),
+            };
+            let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || {
+                HayroBackend::open(data, password)
+            })?;
+            let mut doc = Self::from_backend(Box::new(backend));
+            Arc::get_mut(&mut doc.inner).expect("fresh").path = path.map(|p| p.to_path_buf());
+            return Ok(doc);
+        }
+        let registry = match registry {
+            Some(registry) => registry,
+            None => crate::format::FormatRegistry::global(),
+        };
+        if registry.is_empty() {
+            let data = match source {
+                FileSource::Bytes(v) => hayro_interpret::hayro_syntax::PdfData::from(v),
+                FileSource::Mapped(m) => crate::hayro::mapped_data(m, file),
+            };
+            let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || {
+                HayroBackend::open(data, password)
+            })?;
+            let mut doc = Self::from_backend(Box::new(backend));
+            Arc::get_mut(&mut doc.inner).expect("fresh").path = path.map(|p| p.to_path_buf());
+            return Ok(doc);
+        }
+        let shared: crate::format::SharedBytes = match source {
+            FileSource::Bytes(v) => std::sync::Arc::new(v),
+            FileSource::Mapped(m) => std::sync::Arc::new(m),
+        };
+        let name = (!name.is_empty()).then_some(name);
+        let plugin_opts = open_options_with_password(opts, password);
+        Self::open_shared_non_pdf(shared, name, path, registry, &plugin_opts)
+    }
+
+    fn open_shared_non_pdf(
+        shared: crate::format::SharedBytes,
+        name: Option<&str>,
+        path: Option<&Path>,
+        registry: &crate::format::FormatRegistry,
+        opts: &OpenOptions,
+    ) -> Result<Self> {
+        let mut source = DocSource::from_shared(shared.clone());
+        if let Some(name) = name {
+            source = source.with_name(name);
+        }
+        if let Some(path) = path {
+            source = source.with_path(path);
+        }
+        if let Some(res) = registry.open_non_pdf(source, opts) {
+            let backend = res?;
+            let mut doc = Self::from_backend(backend);
+            Arc::get_mut(&mut doc.inner).expect("fresh").path = path.map(|p| p.to_path_buf());
+            return Ok(doc);
+        }
+        // No plugin recognised it: fall through to the PDF engine, which reports invalid_pdf.
+        let data = shared_pdf_data(shared);
+        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || {
+            HayroBackend::open(data, opts.password.as_deref())
+        })?;
+        let mut doc = Self::from_backend(Box::new(backend));
+        Arc::get_mut(&mut doc.inner).expect("fresh").path = path.map(|p| p.to_path_buf());
+        Ok(doc)
+    }
+
+    /// Open an already-shared buffer with its name, path and open options, checking the PDF
+    /// header first so callers holding an opened Arc never reopen the file by path.
+    pub fn from_shared_with(
+        shared: crate::format::SharedBytes,
+        name: Option<&str>,
+        path: Option<&Path>,
+        registry: &crate::format::FormatRegistry,
+        opts: &OpenOptions,
+    ) -> Result<Self> {
+        if crate::format::has_pdf_header(shared.as_ref().as_ref()) {
+            let data = shared_pdf_data(shared);
+            let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || {
+                HayroBackend::open(data, opts.password.as_deref())
+            })?;
+            let mut doc = Self::from_backend(Box::new(backend));
+            Arc::get_mut(&mut doc.inner).expect("fresh").path = path.map(|p| p.to_path_buf());
+            return Ok(doc);
+        }
+        Self::open_shared_non_pdf(shared, name, path, registry, opts)
     }
 
     /// Open from bytes (stdin, network).
     pub fn from_bytes(bytes: Vec<u8>, password: Option<&str>) -> Result<Self> {
-        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || HayroBackend::open(bytes.into(), password))?;
+        if crate::format::has_pdf_header(&bytes) {
+            return Self::open_pdf_bytes(bytes, password);
+        }
+        let registry = crate::format::FormatRegistry::global();
+        if registry.is_empty() {
+            return Self::open_pdf_bytes(bytes, password);
+        }
+        let opts = OpenOptions { password: password.map(str::to_string), ..OpenOptions::default() };
+        Self::open_shared_non_pdf(std::sync::Arc::new(bytes), None, None, registry, &opts)
+    }
+
+    /// Open bytes with a name (for messages and plugin extension hints) and a borrowed password,
+    /// keeping the PDF path free of registry initialisation and copies.
+    pub fn from_bytes_named(bytes: Vec<u8>, name: Option<&str>, password: Option<&str>) -> Result<Self> {
+        if crate::format::has_pdf_header(&bytes) {
+            return Self::open_pdf_bytes(bytes, password);
+        }
+        let registry = crate::format::FormatRegistry::global();
+        if registry.is_empty() {
+            return Self::open_pdf_bytes(bytes, password);
+        }
+        let opts = OpenOptions { password: password.map(str::to_string), ..OpenOptions::default() };
+        Self::open_shared_non_pdf(std::sync::Arc::new(bytes), name, None, registry, &opts)
+    }
+
+    fn open_pdf_bytes(bytes: Vec<u8>, password: Option<&str>) -> Result<Self> {
+        let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || {
+            HayroBackend::open(bytes.into(), password)
+        })?;
         Ok(Self::from_backend(Box::new(backend)))
+    }
+
+    pub fn from_bytes_with(
+        bytes: Vec<u8>,
+        name: Option<&str>,
+        registry: &crate::format::FormatRegistry,
+        opts: &OpenOptions,
+    ) -> Result<Self> {
+        if crate::format::has_pdf_header(&bytes) {
+            let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || {
+                HayroBackend::open(bytes.into(), opts.password.as_deref())
+            })?;
+            return Ok(Self::from_backend(Box::new(backend)));
+        }
+        if registry.is_empty() {
+            let backend = crate::error::contained(ErrorKind::InvalidPdf, "reading the document", || {
+                HayroBackend::open(bytes.into(), opts.password.as_deref())
+            })?;
+            return Ok(Self::from_backend(Box::new(backend)));
+        }
+        Self::open_shared_non_pdf(std::sync::Arc::new(bytes), name, None, registry, opts)
     }
 
     /// A file already parsed (an editor's: `reader-ops`'s sources), shared, not read again.
@@ -336,6 +528,66 @@ impl Document {
     }
     pub fn engine(&self) -> &'static str {
         self.inner.backend.name()
+    }
+    pub fn format(&self) -> FormatId {
+        self.inner.backend.format()
+    }
+    pub fn is_pdf(&self) -> bool {
+        self.format().is_pdf()
+    }
+    pub fn capabilities(&self) -> FormatCapabilities {
+        self.inner.backend.capabilities()
+    }
+    pub fn is_editable(&self) -> bool {
+        self.capabilities().is_editable()
+    }
+    pub fn format_version(&self) -> Option<String> {
+        self.inner.backend.format_version()
+    }
+    pub fn reflow_options(&self) -> Option<&ReflowOptions> {
+        self.inner.backend.reflow_options()
+    }
+    /// Re-lay out a reflowable document with `opts`; the result shares its bytes and gets a
+    /// fresh document id.
+    pub fn reflow(&self, opts: &ReflowOptions, cancel: &CancelToken) -> Result<Self> {
+        let backend = self
+            .inner
+            .backend
+            .reflow(opts, cancel)
+            .ok_or_else(|| Error::new(ErrorKind::Unsupported, "reflow is not supported for this document"))??;
+        let mut doc = Self::from_backend(backend);
+        Arc::get_mut(&mut doc.inner).expect("fresh").path = self.inner.path.clone();
+        Ok(doc)
+    }
+    pub fn pagination_state(&self) -> PaginationState {
+        self.inner.backend.pagination_state()
+    }
+    pub fn settle_pagination(&self, cancel: &CancelToken) -> Result<Option<Self>> {
+        let Some(res) = self.inner.backend.settle_pagination(cancel) else { return Ok(None) };
+        let mut doc = Self::from_backend(res?);
+        Arc::get_mut(&mut doc.inner).expect("fresh").path = self.inner.path.clone();
+        Ok(Some(doc))
+    }
+    pub fn anchor_at(&self, page: usize, top: Option<f32>) -> DocLocation {
+        self.inner.backend.anchor_at(page, top)
+    }
+    pub fn locate(&self, loc: &DocLocation) -> Option<(usize, Option<f32>)> {
+        self.inner.backend.locate(loc)
+    }
+    pub fn note_preview(&self, page: usize, link_index: usize) -> Option<NotePreview> {
+        self.inner.backend.note_preview(page, link_index)
+    }
+    pub fn seals(&self) -> &[SealInfo] {
+        self.inner.backend.seals()
+    }
+    pub fn text_source(&self) -> crate::text::TextSource {
+        self.inner.backend.text_source()
+    }
+    pub fn attachments_meta(&self) -> Vec<AttachmentMeta> {
+        self.inner.backend.attachments_meta()
+    }
+    pub fn read_attachment(&self, index: usize, max_bytes: usize) -> Result<Vec<u8>> {
+        self.inner.backend.read_attachment(index, max_bytes)
     }
     pub fn page_count(&self) -> usize {
         self.inner.backend.page_count()
@@ -718,6 +970,7 @@ impl Document {
         let content = self.inner.backend.content(page)?;
         let mut analysis = analyze(size, &content);
         let mut tp = TextPage::from_glyphs(page, size, &content.glyphs);
+        tp.source = self.inner.backend.text_source();
         let images: Vec<Rect> = content.images.iter().map(|q| q.bbox()).collect();
         let invisible: Vec<(Rect, &str)> = content.glyphs.iter().filter(|g| g.invisible && !g.text.trim().is_empty()).map(|g| (g.quad.bbox(), g.text.as_str())).collect();
         self.inner
@@ -738,6 +991,7 @@ impl Document {
         let size = self.page_size(page)?;
         let content = self.inner.backend.content(page)?;
         let mut tp = TextPage::from_glyphs(page, size, &content.glyphs);
+        tp.source = self.inner.backend.text_source();
         if let Some(ocr) = self.inner.ocr.lock().unwrap().get(&page).cloned() {
             tp = tp.with_ocr(&ocr);
         }
@@ -752,6 +1006,7 @@ impl Document {
         let size = self.page_size(page)?;
         let content = self.inner.backend.content_styled(page)?;
         let mut tp = TextPage::from_content(page, size, &content);
+        tp.source = self.inner.backend.text_source();
         if let Some(ocr) = self.inner.ocr.lock().unwrap().get(&page).cloned() {
             tp = tp.with_ocr(&ocr);
         }
@@ -764,7 +1019,16 @@ impl Document {
     pub fn hidden_text(&self, page: usize) -> Result<Vec<(HiddenBy, TextPage)>> {
         let size = self.page_size(page)?;
         let hidden = self.inner.backend.hidden_glyphs(page)?;
-        Ok(hidden.into_iter().map(|(by, glyphs)| (by, TextPage::from_glyphs(page, size, &glyphs))).filter(|(_, tp)| !tp.lines.is_empty()).collect())
+        let source = self.inner.backend.text_source();
+        Ok(hidden
+            .into_iter()
+            .map(|(by, glyphs)| {
+                let mut tp = TextPage::from_glyphs(page, size, &glyphs);
+                tp.source = source;
+                (by, tp)
+            })
+            .filter(|(_, tp)| !tp.lines.is_empty())
+            .collect())
     }
 
     /// The page's text layer (PDF text, plus OCR words once [`Document::set_ocr`] gave them).
@@ -810,7 +1074,9 @@ impl Document {
             return self.text_page_transient(page);
         }
         let content = self.inner.backend.content(page)?;
-        Ok(Arc::new(TextPage::from_glyphs(page, self.page_size(page)?, &content.glyphs)))
+        let mut tp = TextPage::from_glyphs(page, self.page_size(page)?, &content.glyphs);
+        tp.source = self.inner.backend.text_source();
+        Ok(Arc::new(tp))
     }
 
     #[cfg_attr(not(feature = "threads"), allow(dead_code, reason = "the background index build is threads only"))]

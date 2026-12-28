@@ -57,15 +57,16 @@ import reader.ffi.Native
 // other one is Cancel, so nothing moves; a failure is said under the
 // format picked, in its line's place, until the sheet closes or another begins.
 
-/** The formats, each with what its file has. */
-private val FORMATS = listOf(
-    Triple(Native.EXPORT_DOCX, R.string.export_word, R.string.export_word_about),
-    Triple(Native.EXPORT_XLSX, R.string.export_excel, R.string.export_excel_about),
-)
+/** The formats, each with what its file has; PDF only when the document can be converted to it. */
+private fun formats(canConvertPdf: Boolean) = buildList {
+    if (canConvertPdf) add(Triple(Native.EXPORT_PDF, R.string.convert_to_pdf, R.string.save_as_pdf))
+    add(Triple(Native.EXPORT_DOCX, R.string.export_word, R.string.export_word_about))
+    add(Triple(Native.EXPORT_XLSX, R.string.export_excel, R.string.export_excel_about))
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ExportSheet(state: ReaderModel.Export, onFormat: (Int) -> Unit, onShare: () -> Unit, onFiles: () -> Unit, onCancel: () -> Unit, onDismiss: () -> Unit) {
+internal fun ExportSheet(state: ReaderModel.Export, canConvertPdf: Boolean, onFormat: (Int) -> Unit, onShare: () -> Unit, onFiles: () -> Unit, onCancel: () -> Unit, onDismiss: () -> Unit) {
     val t = LocalTokens.current
     val running = state.running
     // A file under way for a moment: only then the spinner and Cancel.
@@ -80,7 +81,7 @@ internal fun ExportSheet(state: ReaderModel.Export, onFormat: (Int) -> Unit, onS
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.export), style = MaterialTheme.typography.titleMedium, color = t.text)
             Column(Modifier.selectableGroup()) {
-                for ((format, name, about) in FORMATS) {
+                for ((format, name, about) in formats(canConvertPdf)) {
                     val picked = state.format == format
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(picked, enabled = running == null, role = Role.RadioButton) { onFormat(format) }.padding(vertical = 8.dp),
@@ -89,7 +90,7 @@ internal fun ExportSheet(state: ReaderModel.Export, onFormat: (Int) -> Unit, onS
                         RadioButton(selected = picked, onClick = null, colors = RadioButtonDefaults.colors(selectedColor = t.accent, unselectedColor = t.textMuted, disabledSelectedColor = t.accent, disabledUnselectedColor = t.textMuted))
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(stringResource(name), style = MaterialTheme.typography.bodyLarge, color = t.text)
+                            Text(if (format == Native.EXPORT_PDF) "PDF" else stringResource(name), style = MaterialTheme.typography.bodyLarge, color = t.text)
                             // Two lines kept, so a failure said here moves nothing.
                             val error = state.error.takeIf { picked }
                             Text(error ?: stringResource(about), style = MaterialTheme.typography.bodyMedium, color = if (error != null) t.danger else t.textMuted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)

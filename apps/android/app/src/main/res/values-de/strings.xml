@@ -762,4 +762,14 @@
     <string name="group_orange">Orange</string>
     <string name="group_yellow">Gelb</string>
     <string name="group_green">Grün</string>
+    <string name="convert_to_pdf">In PDF umwandeln …</string>
+    <string name="convert_to_pdf_failed">Diese Datei konnte nicht in PDF umgewandelt werden</string>
+    <string name="format_read_only_notice">Diese %1$s-Datei ist schreibgeschützt. Zum Bearbeiten, Kommentieren oder Unterschreiben in PDF umwandeln.</string>
+    <string name="format_read_only_cant_edit">Dieses Dokument ist schreibgeschützt. Zum Bearbeiten in PDF umwandeln.</string>
+    <string name="open_drm_body">Diese Datei ist durch digitale Rechteverwaltung (DRM) geschützt und kann hier nicht geöffnet werden. Stattdessen eine DRM-freie Kopie öffnen.</string>
+    <string name="open_format_disabled">Die %1$s-Unterstützung ist in den Einstellungen ausgeschaltet.</string>
+    <string name="open_format_disabled_generic">Dieses Dateiformat ist in den Einstellungen ausgeschaltet.</string>
+    <string name="open_damaged_format">Diese %1$s-Datei ist beschädigt oder unvollständig und konnte nicht gelesen werden.</string>
+    <string name="open_damaged_document">Dieses Dokument ist beschädigt oder unvollständig und konnte nicht gelesen werden.</string>
+    <string name="plugins_builtin_formats">Integrierte Formate</string>
 </resources>

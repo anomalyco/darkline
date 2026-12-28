@@ -262,7 +262,7 @@ pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&
     let (drafts, failed) = flow_drafts(doc, pages, &pass, opts.tables, images, opts.threads, cancel)?;
     let mut report = Report { pages: pages.iter().map(|p| p + 1).collect(), failed_pages: failed, ..Default::default() };
     for d in &drafts {
-        if d.source != reader_core::TextSource::Pdf {
+        if matches!(d.source, reader_core::TextSource::Ocr | reader_core::TextSource::Mixed) {
             report.ocr_pages.push(d.page + 1);
         }
         if d.chars == 0 {

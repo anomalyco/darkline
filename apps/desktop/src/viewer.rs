@@ -898,6 +898,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     }
     // Stacked, the link under the pointer on top.
     notes.extend(crate::print::pill(app));
+    notes.extend(crate::export::pill(app));
     notes.extend(crate::edit::picture::pill(app));
     notes.extend(crate::edit::crop::pill(app));
     notes.extend(crate::edit::measure::pill_note(app));
@@ -930,7 +931,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let below: Vec<El> = [
         #[cfg(feature = "fs")]
         crate::edit::sign::certificate::error_pill(app, k),
-        crate::print::notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::replace_pages::error_pill(app, k), crate::overlay::error_pill(app, k), crate::edit::markup::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::tool_palette::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::ocr_view::done_pill(app, k), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
+        crate::print::notice(app, k), crate::export::convert_notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::replace_pages::error_pill(app, k), crate::overlay::error_pill(app, k), crate::edit::markup::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::tool_palette::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::ocr_view::done_pill(app, k), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
     #[cfg(target_arch = "wasm32")]
     let errors = !below.is_empty();
     let pills = crate::chrome::pills(&notes, below, foot, k);
@@ -941,9 +942,9 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     over.extend(crate::snapshot::bar(app, k));
     over.extend(panel);
     // A notice about the document under the top bar, as the phones' banner: repaired, else its
-    // scripts not running, else its asking to open full screen (one at a time: the next shows
-    // once the one before is closed).
-    over.extend(crate::repair::notice(app, k).or_else(|| crate::edit::signed_notice(app, k)).or_else(|| crate::js::notice(app, k)).or_else(|| crate::chrome::fullscreen_notice(app, k)));
+    // scripts not running, else its asking to open full screen, else a read-only format notice
+    // (one at a time: the next shows once the one before is closed).
+    over.extend(crate::repair::notice(app, k).or_else(|| crate::edit::signed_notice(app, k)).or_else(|| crate::js::notice(app, k)).or_else(|| crate::chrome::fullscreen_notice(app, k)).or_else(|| crate::chrome::readonly_notice(app, k)));
     over.extend(agent);
     over.extend(crate::link_preview::overlay(app, k, side));
     if side.is_none() {
@@ -1186,8 +1187,13 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         return body.child(crate::start::view(app, k, None));
     };
     if let Some(err) = &tab.error {
-        // A locked file: its password dialog says so, over nothing.
-        if crate::edit::document::needs_password(err) {
+        // A locked file: its password dialog says so, over nothing (not for format errors, whose
+        // own failure card says what happened).
+        let format_failure = matches!(
+            tab.failure,
+            Some(crate::chrome::Failure::Drm | crate::chrome::Failure::FormatDisabled(_) | crate::chrome::Failure::DamagedFormat(_))
+        );
+        if crate::edit::document::needs_password(err) && !format_failure {
             return body;
         }
         return body.child(crate::chrome::failed(tab, err, k));

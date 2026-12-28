@@ -11,6 +11,10 @@ description = "Headless command-line tools for PDFs, built for scripts and agent
 name = "darkline"
 path = "src/main.rs"
 
+[features]
+# The deterministic test document format, for tests and tear; never on by default.
+test-format = ["reader-core/test-format"]
+
 [dependencies]
 reader-ink = { path = "../../crates/ink" }
 reader-core = { path = "../../crates/core", features = ["serde", "ocr", "system-fonts"] }

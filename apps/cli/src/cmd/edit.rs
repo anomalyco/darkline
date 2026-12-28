@@ -61,13 +61,24 @@ pub fn stem(name: &str) -> String {
     std::path::Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "doc".into())
 }
 
+/// Refuse a non-PDF format before the PDF editor opens its bytes.
+fn ensure_pdf_input(input: &Input) -> Result<(), Fail> {
+    let raw = input.bytes.as_ref().as_ref();
+    if !reader_core::format::has_pdf_header(raw) && reader_core::FormatRegistry::global().probe_bytes(raw, Some(&input.name)).is_some() {
+        return Err(Fail::unsupported("This command only edits PDF files.").hint("Run \"convert\" to create an editable PDF copy.").file(&input.name));
+    }
+    Ok(())
+}
+
 /// Open an input for editing (lazily: only its cross-reference table is read).
 pub fn open(input: &Input, password: Option<&str>) -> Result<EditDoc, Fail> {
+    ensure_pdf_input(input)?;
     let path = (input.name != "-").then(|| Path::new(&input.name));
     edit::open(input.bytes.clone(), password, path).map_err(|e| Fail::from(e).file(&input.name))
 }
 
 pub fn source(input: &Input, password: Option<&str>, index: u16) -> Result<Arc<edit::Source>, Fail> {
+    ensure_pdf_input(input)?;
     let path = (input.name != "-").then(|| Path::new(&input.name));
     edit::source(input.bytes.clone(), password, path, index).map(Arc::new).map_err(|e| Fail::from(e).file(&input.name))
 }

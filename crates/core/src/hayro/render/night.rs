@@ -11,7 +11,7 @@ impl PageTheme {
         self.paint(rgba, text, false)
     }
 
-    pub(super) fn paint(self, rgba: [u8; 4], text: bool, highlight: bool) -> [u8; 4] {
+    pub fn paint(self, rgba: [u8; 4], text: bool, highlight: bool) -> [u8; 4] {
         if self.is_original() {
             return rgba;
         }
@@ -41,7 +41,7 @@ impl PageTheme {
 
     /// A mesh commonly repeats the same 8-bit colour across hundreds of adjacent pixels.
     /// Cache the unassociated colour, not the alpha, and keep the day path allocation-free.
-    pub(super) fn texture_mapper(self) -> impl FnMut([f32; 4]) -> AlphaColor<Srgb> {
+    pub fn texture_mapper(self) -> impl FnMut([f32; 4]) -> AlphaColor<Srgb> {
         let mut cache = (!self.is_original()).then(|| vec![None; 256]);
         move |sample| {
             let color = AlphaColor::<Srgb>::new(sample);
@@ -59,7 +59,7 @@ impl PageTheme {
         }
     }
 
-    pub(super) fn shade(self, rgba: [f32; 4]) -> AlphaColor<Srgb> {
+    pub fn shade(self, rgba: [f32; 4]) -> AlphaColor<Srgb> {
         let color = AlphaColor::new(rgba);
         if self.is_original() {
             return color;
@@ -71,6 +71,44 @@ impl PageTheme {
                 map_colored(self, color, paper_ok, ink_ok, false, false)
             }
         }
+    }
+
+    /// Adapt a straight-alpha RGBA8 image with the same rules decoded PDF images use. Returns
+    /// [`adapt`]'s result, which is always `false` here because the input is RGB (only an
+    /// in-place mapped single-channel image reports `true`).
+    pub fn adapt_rgba_image(self, rgba: &mut [u8], width: u32, height: u32, paper_sized: bool, glyph: bool) -> bool {
+        if self.is_original() || width == 0 || height == 0 {
+            return false;
+        }
+        let Some(pixels) = (width as usize).checked_mul(height as usize) else { return false };
+        let Some(rgba_len) = pixels.checked_mul(4) else { return false };
+        if rgba.len() < rgba_len {
+            return false;
+        }
+        let mut rgb = Vec::with_capacity(pixels.saturating_mul(3));
+        let mut transparent = false;
+        for px in rgba[..rgba_len].chunks_exact(4) {
+            rgb.extend_from_slice(&px[..3]);
+            transparent |= px[3] != 255;
+        }
+        let mut image = ImageData::Rgb(RgbData { data: rgb, width, height, interpolate: false, scale_factors: (1.0, 1.0) });
+        let alpha = transparent.then(|| {
+            let mut mask = Vec::with_capacity(pixels);
+            for px in rgba[..rgba_len].chunks_exact(4) {
+                mask.push(px[3]);
+            }
+            LumaData { data: mask, width, height, interpolate: false, scale_factors: (1.0, 1.0) }
+        });
+        let adapted = adapt(self, &mut image, alpha.as_ref(), paper_sized, glyph);
+        match image {
+            ImageData::Rgb(rgb) if rgb.data.len() == pixels * 3 && rgb.width == width && rgb.height == height => {
+                for (px, sample) in rgba[..rgba_len].chunks_exact_mut(4).zip(rgb.data.chunks_exact(3)) {
+                    px[..3].copy_from_slice(sample);
+                }
+            }
+            _ => {}
+        }
+        adapted
     }
 }
 

@@ -1584,11 +1584,14 @@ pub fn has_unread_scans(s: &App) -> bool {
     (0..doc.page_count()).any(|page| doc.ocr_page(page).is_none() && doc.ocr_regions_known(page).is_some_and(|regions| !regions.is_empty()))
 }
 pub fn save_searchable_pdf(s: &mut App, tx: &mut rune::Tx) {
-    let Some(tab) = s.tab().filter(|tab| tab.doc.is_some()) else { return };
+    let Some(tab) = s.tab().filter(|tab| tab.doc.as_ref().is_some_and(|d| d.is_editable())) else { return };
     let id = tab.id;
     let options = crate::ocr_types::save_dialog_options(&tab.path, &tab.title);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
         let Some(i) = s.tabs.iter().position(|tab| tab.id == id) else { return };
+        if !s.tabs[i].doc.as_ref().is_some_and(|d| d.is_editable()) {
+            return;
+        }
         if i == s.active {
             crate::edit::commit_typing(s);
         }

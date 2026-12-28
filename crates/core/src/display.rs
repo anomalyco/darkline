@@ -6,13 +6,17 @@
 //! paint, stroke and path types are vello_cpu's, re-exported as [`vello_cpu`], so a sink
 //! converts them to its own renderer's.
 
-use crate::hayro::render::record::DisplayList;
+use crate::hayro::render::canvas::Canvas;
+use crate::hayro::render::record::{DisplayList, Recorder};
+use crate::geom::Size;
+use crate::render::{Bitmap, CancelToken, RenderRequest};
 use std::sync::Arc;
 
 pub use vello_cpu;
+use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Rect, Stroke};
-use vello_cpu::peniko::{BlendMode, Fill};
-use vello_cpu::{PaintType, Tint};
+use vello_cpu::peniko::{BlendMode, Fill, ImageAlphaType, ImageSampler};
+use vello_cpu::{Image, ImageSource, PaintType, PixelMetadata, Pixmap, PixmapMut, RasterizerSettings, RenderContext, Resources, TargetInit, Tint};
 
 /// How to record a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,4 +136,179 @@ impl PageList {
     pub fn replay(&self, sink: &mut dyn Sink, region: Option<Rect>) {
         self.list.visit(sink, region);
     }
+}
+/// Records drawing operations for a non-PDF format into a display list at a fixed scale.
+pub struct PageListBuilder {
+    recorder: Recorder,
+    scale: f32,
+    theme: crate::PageTheme,
+}
+
+impl PageListBuilder {
+    pub fn new(width: u16, height: u16, scale: f32, theme: crate::PageTheme, max_bytes: usize) -> Self {
+        Self { recorder: Recorder::new_no_unwind(width, height, max_bytes), scale, theme }
+    }
+
+    pub fn set_transform(&mut self, t: Affine) {
+        self.recorder.set_transform(t);
+    }
+    pub fn set_fill_rule(&mut self, f: Fill) {
+        self.recorder.set_fill_rule(f);
+    }
+    pub fn set_paint(&mut self, p: PaintType) {
+        self.recorder.set_paint_dyn(p);
+    }
+    pub fn set_paint_rgba(&mut self, rgba: [u8; 4]) {
+        let [r, g, b, a] = rgba;
+        self.recorder.set_paint_dyn(PaintType::Solid(AlphaColor::<Srgb>::from_rgba8(r, g, b, a)));
+    }
+    pub fn set_paint_transform(&mut self, t: Affine) {
+        self.recorder.set_paint_transform(t);
+    }
+    pub fn set_stroke(&mut self, s: Stroke) {
+        self.recorder.set_stroke(s);
+    }
+    pub fn set_blend_mode(&mut self, b: BlendMode) {
+        self.recorder.set_blend_mode(b);
+    }
+    pub fn fill_path(&mut self, p: &BezPath) {
+        self.recorder.fill_path(p);
+    }
+    pub fn stroke_path(&mut self, p: &BezPath) {
+        self.recorder.stroke_path(p);
+    }
+    pub fn fill_rect(&mut self, r: &Rect) {
+        self.recorder.fill_rect(r);
+    }
+    pub fn push_clip_path(&mut self, p: &BezPath) {
+        self.recorder.push_clip_path(p);
+    }
+    pub fn push_clip_rect(&mut self, r: &Rect) {
+        self.recorder.push_clip_rect(r);
+    }
+    pub fn pop_clip(&mut self) {
+        self.recorder.pop_clip();
+    }
+    pub fn push_layer(&mut self, clip: Option<&BezPath>, blend: Option<BlendMode>, opacity: Option<f32>) {
+        self.recorder.push_layer(clip, blend, opacity, None, None);
+    }
+    pub fn pop_layer(&mut self) {
+        self.recorder.pop_layer();
+    }
+
+    /// Draw a straight-alpha RGBA8 image scaled onto `rect` in the current coordinate space.
+    pub fn draw_rgba_image(&mut self, rect: Rect, width: u16, height: u16, rgba: &[u8]) {
+        if width == 0
+            || height == 0
+            || !(rect.x0.is_finite()
+                && rect.y0.is_finite()
+                && rect.x1.is_finite()
+                && rect.y1.is_finite()
+                && rect.width().is_finite()
+                && rect.height().is_finite())
+            || !(rect.width() > 0.0 && rect.height() > 0.0)
+        {
+            return;
+        }
+        let Some(len) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else {
+            return;
+        };
+        if rgba.len() < len {
+            return;
+        }
+        let mut data = vec![0u8; len];
+        let mut transparent = false;
+        for (dst, src) in data.as_chunks_mut::<4>().0.iter_mut().zip(rgba[..len].as_chunks::<4>().0) {
+            let a = u32::from(src[3]);
+            transparent |= src[3] != 255;
+            if a == 255 {
+                dst.copy_from_slice(src);
+            } else if a != 0 {
+                dst[0] = ((u32::from(src[0]) * a + 127) / 255) as u8;
+                dst[1] = ((u32::from(src[1]) * a + 127) / 255) as u8;
+                dst[2] = ((u32::from(src[2]) * a + 127) / 255) as u8;
+                dst[3] = src[3];
+            }
+        }
+        let pixmap = Pixmap::from_parts(
+            data,
+            width,
+            height,
+            PixelMetadata::new(ImageAlphaType::AlphaPremultiplied, transparent),
+        );
+        let image = Image { image: ImageSource::Pixmap(Arc::new(pixmap)), sampler: ImageSampler::default() };
+        let paint_transform = Affine::translate((rect.x0, rect.y0))
+            * Affine::scale_non_uniform(rect.width() / f64::from(width), rect.height() / f64::from(height));
+        self.recorder.set_paint_dyn(PaintType::from(image));
+        self.recorder.set_paint_transform(paint_transform);
+        self.recorder.fill_rect(&rect);
+        self.recorder.set_paint_transform(Affine::IDENTITY);
+    }
+
+    pub fn finish(self) -> Option<PageList> {
+        self.recorder.finish().map(|list| PageList { list: Arc::new(list), scale: self.scale, theme: self.theme, layers: 0 })
+    }
+}
+
+/// Rasterise a recorded page list on the CPU for `req`, over the request's background.
+pub fn render_page_list(list: &PageList, req: &RenderRequest, page_size: Size, cancel: &CancelToken) -> crate::Result<Bitmap> {
+    if cancel.is_cancelled() {
+        return Err(crate::Error::cancelled());
+    }
+    let scale = req.scale_f64();
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(crate::Error::new(crate::ErrorKind::InvalidArgument, format!("scale {scale} must be finite and positive")));
+    }
+    let region = req.resolved_region(page_size);
+    if region.w == 0 || region.h == 0 || !RenderRequest::fits(region.w, region.h) {
+        return Err(crate::Error::new(
+            crate::ErrorKind::InvalidArgument,
+            format!("region {}x{} is empty or too large; lower the scale", region.w, region.h),
+        ));
+    }
+    if !list.scale.is_finite() || list.scale <= 0.0 {
+        return Err(crate::Error::new(crate::ErrorKind::InvalidArgument, "display list has an invalid scale"));
+    }
+    let paper = if req.background == [255; 4] { req.theme.paper() } else { req.background };
+    let (w, h) = (region.w as u16, region.h as u16);
+    let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: req.threads, ..Default::default() });
+    let target = Rect::new(region.x as f64, region.y as f64, (region.x + region.w) as f64, (region.y + region.h) as f64);
+    let ratio = scale / f64::from(list.scale);
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return Err(crate::Error::new(crate::ErrorKind::InvalidArgument, "display list scale ratio is invalid"));
+    }
+    if ratio == 1.0 {
+        list.list.replay(&mut ctx as &mut dyn Canvas, target);
+    } else {
+        list.list.replay_scaled(&mut ctx as &mut dyn Canvas, 0, target, ratio);
+    }
+    if cancel.is_cancelled() {
+        return Err(crate::Error::cancelled());
+    }
+    ctx.flush();
+    let len = usize::from(w) * usize::from(h) * 4;
+    let mut data = vec![0u8; len];
+    let settings = RasterizerSettings {
+        target_init: TargetInit::Clear(AlphaColor::from_rgba8(paper[0], paper[1], paper[2], paper[3])),
+        ..Default::default()
+    };
+    if let Some(pixmap) = PixmapMut::new(w, h, &mut data) {
+        ctx.render_with(pixmap, &mut Resources::default(), settings);
+    }
+    if cancel.is_cancelled() {
+        return Err(crate::Error::cancelled());
+    }
+    if paper[3] < 255 {
+        for px in data.as_chunks_mut::<4>().0 {
+            let a = px[3] as u32;
+            if a > 0 && a < 255 {
+                for c in &mut px[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
+    let page_to_pixel = crate::geom::Transform::scale(scale as f32)
+        .then(&crate::geom::Transform::translate(-(region.x as f32), -(region.y as f32)));
+    Ok(Bitmap { width: region.w, height: region.h, data, page_to_pixel, truncated: false, provisional: false })
 }

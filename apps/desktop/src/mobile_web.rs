@@ -233,6 +233,10 @@ struct Browser {
     keep_images: bool,
     keep_recents: bool,
 }
+fn is_engine_code(code: &str) -> bool {
+    matches!(code, "io" | "invalid_pdf" | "truncated" | "encrypted" | "page_out_of_range" | "invalid_argument" | "cancelled" | "render_failed" | "unsupported" | "limit" | "changed" | "drm_protected" | "invalid_document" | "format_disabled")
+}
+
 fn parse_page_appearance(value: &str) -> PageAppearance {
     let value = value.trim();
     if let Some(choice) = PageAppearance::parse(value) {
@@ -380,8 +384,27 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
         changed = true;
         match event {
             ResultEvent::File(name, bytes, group) => {
-                if let Err(e) = s.open_bytes(name, bytes) {
-                    s.report(format!("Couldn’t open this PDF. {e}"));
+                let pdf = crate::files::has_pdf_header(&bytes);
+                if let Err(e) = s.open_bytes(name.clone(), bytes) {
+                    // Engine errors are `code: message`; map them to the interface's words and
+                    // keep the raw error in the log. Already-localized notices (DRM, format turned
+                    // off, damaged) pass through as they are.
+                    let code = reader_core::parse_format_error_code(&e).filter(|code| is_engine_code(code));
+                    if code.is_some() {
+                        tracing::warn!("can't open {name}: {e}");
+                    }
+                    let message = match code {
+                        Some("io") => reader_i18n::t::open_unreadable().to_string(),
+                        Some("invalid_pdf") => (if pdf { reader_i18n::t::open_damaged() } else { reader_i18n::t::open_not_pdf() }).to_string(),
+                        Some("truncated") => reader_i18n::t::open_truncated().to_string(),
+                        Some("encrypted") => reader_i18n::t::mobile_error_encrypted().to_string(),
+                        Some("drm_protected") => reader_i18n::t::open_drm_body().to_string(),
+                        Some("format_disabled") => reader_i18n::t::open_format_disabled_generic().to_string(),
+                        Some("invalid_document") => reader_i18n::t::open_damaged_document().to_string(),
+                        Some(_) => reader_i18n::t::open_damaged().to_string(),
+                        None => e,
+                    };
+                    s.report(message);
                 } else if let (Some(id), Some(group)) = (s.active_tab_id(), group) {
                     s.set_tab_group(id, Some(group));
                     if s.tab_groups.iter().any(|g| g.id == group && g.collapsed) {

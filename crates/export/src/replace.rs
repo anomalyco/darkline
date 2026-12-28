@@ -85,6 +85,9 @@ type Edited = (usize, Vec<Refusal>, Option<Setting>);
 /// Each of `hits` (on `view`, the document as `d` reads now) replaced with `with`, applied to `d`
 /// an edit at a time. An error reading a page stops it; the edits made before stay applied.
 pub fn replace(d: &mut EditDoc, view: &Document, hits: &[Match], with: &str, cancel: &CancelToken) -> Result<Replaced> {
+    if !view.is_editable() {
+        return Err(reader_core::Error::unsupported("this document is read-only; convert it to PDF to edit"));
+    }
     let pass = Pass::sample(view, cancel)?;
     let mut done = Replaced::default();
     let mut pages: Vec<usize> = hits.iter().map(|h| h.page).collect();

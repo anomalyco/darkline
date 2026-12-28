@@ -107,6 +107,9 @@ impl State {
 }
 
 fn snapshot(doc: &Document, path: &std::path::Path) -> Result<ops::EditDoc, Problem> {
+    if !doc.capabilities().contains(reader_core::FormatCapabilities::SIGNATURES) {
+        return Err(Problem::Read);
+    }
     let password = edit::document::password(path).map(Zeroizing::new);
     let pdf = doc.engine_file().ok_or(Problem::Read)?;
     ops::open_engine(pdf, password.as_ref().map(|pw| pw.as_str()), None).map_err(|_| Problem::Read)
@@ -157,6 +160,9 @@ fn begin(s: &mut App, field: Option<String>) {
     }
     let Some(tab) = s.tab() else { return };
     let Some(doc) = revision(tab).cloned() else { return };
+    if !doc.capabilities().contains(reader_core::FormatCapabilities::SIGNATURES) {
+        return;
+    }
     let mut st = State {
         tab: tab.id,
         revision: tab.edit.rev(),

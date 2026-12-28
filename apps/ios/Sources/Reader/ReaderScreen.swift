@@ -94,7 +94,6 @@ struct ReaderScreen: View {
     @State private var readingPanelShown = false
     @State private var readingPanelHeight: CGFloat = 300
     @State private var contentsShown = false
-    @State private var exportShown = false
     @State private var photo: PhotosPickerItem?
     /// The screen's width, for whether the iPad's tools fit with their words.
     @State private var width: CGFloat = 0
@@ -139,7 +138,7 @@ struct ReaderScreen: View {
             .onChange(of: readingStyle) { _, s in s.save() }
             // Another tab's document: what this screen had open over the last one goes.
             .onChange(of: ObjectIdentifier(session)) {
-                (asking, renaming, pagesShown, readingPanelShown, contentsShown, exportShown, goToText) = (false, false, false, false, false, false, "")
+                (asking, renaming, pagesShown, readingPanelShown, contentsShown, goToText) = (false, false, false, false, false, "")
             }
             // The iPad's screen goes on from tab to tab: only a nudge of the same document's counts.
             .onChange(of: Nudge(session: ObjectIdentifier(session), nudge: session.readingSizeNudge)) { old, n in
@@ -226,7 +225,7 @@ struct ReaderScreen: View {
                         if session.searchShown, session.searched {
                             // What a replace did, the replace row (its chevron opens it), then the count.
                             if let n = session.replaceNotice { ReplaceNoticePill(notice: n, session: session).frame(maxWidth: 640).id(n.id) }
-                            if session.replaceShown, session.editing != nil { ReplaceBar(session: session).frame(maxWidth: 640) }
+                            if session.replaceShown, session.isEditable { ReplaceBar(session: session).frame(maxWidth: 640) }
                             SearchBar(session: session)
                         }
                         if !session.chromeHidden {
@@ -254,6 +253,9 @@ struct ReaderScreen: View {
                     if ownTitle, !session.searchShown, !session.chromeHidden { Menu { renameItem } label: { ReaderTitle(session: session) }.buttonStyle(.plain) }
                     if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown) { searchHeight = $0 }.frame(maxWidth: 560) }
                     if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
+                    if !session.isEditable, !session.isPdf, !session.readOnlyDismissed, !session.chromeHidden {
+                        ReadOnlyBanner(session: session) { session.readOnlyDismissed = true }
+                    }
                     // A document that asks to open as a presentation: Present offered, for this time.
                     if session.presentOffered, !session.chromeHidden, !session.searchShown { PresentNotice(session: session) }
                     if !session.chromeHidden { ScriptsNotice.Slot(scripts: session.scripts) }
@@ -329,7 +331,7 @@ struct ReaderScreen: View {
         }
         // Undo beside Search wherever the document can be edited: always there (it says so
         // when there's nothing to undo), never greyed. Redo is in ⋯.
-        if session.editing != nil, !session.readingText {
+        if session.isEditable, !session.readingText {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(Strings.undo, systemImage: "arrow.uturn.backward") { session.undoOrSay() }
                     .accessibilityIdentifier("undo")
@@ -451,7 +453,7 @@ struct ReaderScreen: View {
             }
             // Share's export: its progress over the reader (the Export sheet's is in its button).
             .overlay { if let job = session.exporting, !job.toFiles { ExportProgress(job: job) { session.cancelExport() } } }
-            .sheet(isPresented: $exportShown) { ExportSheet(session: session) }
+            .sheet(isPresented: $session.exportShown) { ExportSheet(session: session) }
             .sheet(item: $session.reducing) { ReduceSheet(model: $0, folder: session.revealable ? session.url.deletingLastPathComponent() : nil) }
             // Share on the phone (the iPad's is a popover by its button).
             .sheet(isPresented: Binding(get: { !shareInBar && session.shareShown }, set: { session.shareShown = $0 })) {
@@ -577,13 +579,19 @@ struct ReaderScreen: View {
             }
             Section {
                 ControlGroup {
-                    Button(Strings.exportMenu, systemImage: "arrow.up.doc") { exportShown = true }
+                    if session.canConvertToPdf {
+                        Button(Strings.convertToPdf, systemImage: "doc.badge.arrow.up") { session.convertToPdf() }
+                            .accessibilityIdentifier("convert-to-pdf")
+                    }
+                    Button(Strings.exportMenu, systemImage: "arrow.up.doc") { session.showExport() }
                     // The iPad's Share is in the top bar (unless Mute took its place).
                     if !shareInBar {
                         Button(Strings.share, systemImage: "square.and.arrow.up") { session.shareShown = true }
                     }
-                    Button(Strings.printDialog, systemImage: "printer") { session.print() }
-                    if session.editing != nil {
+                    if session.isPdf || session.canConvertToPdf {
+                        Button(Strings.printDialog, systemImage: "printer") { session.print() }
+                    }
+                    if session.isEditable {
                         Button(Strings.reduceFileSize, systemImage: "arrow.down.right.and.arrow.up.left") { session.beginReducing() }
                             .accessibilityIdentifier("reduce-open")
                     }
@@ -599,7 +607,7 @@ struct ReaderScreen: View {
             }
             // The iPad's tool group has no Add: what it holds is here, one row (five would push the
             // menu past its height).
-            if regular, !session.readingText {
+            if regular, !session.readingText, session.isEditable {
                 Section { Menu(Strings.add, systemImage: "plus.circle") { AddItems(session: session) } }
             }
             if !readingInBar || !session.readingText {
@@ -681,8 +689,8 @@ private struct ToolGroup: ViewModifier {
             content
                 .toolbar(id: "tools") {
                     // While reading, the page tools step aside (the design's bar: Page, Aa, Search, ⋯); Text
-                    // stays where the reader put it, to go back.
-                    if !session.readingText {
+                    // stays where the reader put it, to go back. A read-only document has no page tools.
+                    if !session.readingText, session.isEditable {
                         ToolbarItem(id: "highlight", placement: .secondaryAction) {
                             tool(Strings.highlight, "highlighter", on: session.highlighting) { session.toggleHighlight() }
                                 .accessibilityIdentifier("tool-highlight")
@@ -721,7 +729,7 @@ private struct ToolGroup: ViewModifier {
                         .toggleStyle(.button)
                         .accessibilityLabel(Strings.readingMode)
                     }
-                    if !session.readingText {
+                    if !session.readingText, session.isEditable {
                         ToolbarItem(id: "scan", placement: .secondaryAction, showsByDefault: false) {
                             tool(Strings.scanPages, "doc.viewfinder") { session.onScan?() }
                         }
@@ -926,7 +934,7 @@ private struct SearchBar: View {
     var body: some View {
         HStack(spacing: 4) {
             // The replace row's chevron first, as the desktop's find bar, where the document can be edited.
-            if session.editing != nil {
+            if session.isEditable {
                 StepButton(label: Strings.replaceToggle, symbol: session.replaceShown ? "chevron.down" : "chevron.right") { session.replaceShown.toggle() }
                     .accessibilityIdentifier("replace-toggle")
             }
@@ -946,7 +954,7 @@ private struct SearchBar: View {
             }
             .monospacedDigit()
             .font(.subheadline)
-            .padding(.leading, session.editing != nil ? 0 : 16)
+            .padding(.leading, session.isEditable ? 0 : 16)
             .accessibilityIdentifier("search-count")
             .accessibilityAddTraits(.updatesFrequently)
             .accessibilityShowsLargeContentViewer()
@@ -958,7 +966,7 @@ private struct SearchBar: View {
         }
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .frame(minHeight: 44)
-        .padding(.leading, session.editing != nil ? 4 : 0)
+        .padding(.leading, session.isEditable ? 4 : 0)
         .padding(.trailing, session.hitCount > 0 ? 4 : 16)
         // Taps anywhere on the bar stay on it; none fall through to the page (which hides the bars).
         .contentShape(.capsule)
@@ -1140,12 +1148,54 @@ private struct RepairedBanner: View {
             Text(Strings.close).lineLimit(stacked ? nil : 1).fixedSize(horizontal: false, vertical: stacked).frame(maxWidth: stacked ? .infinity : nil)
         }
         .buttonStyle(.glass)
-        if session.editing != nil {
+        if session.isEditable {
             Button { session.repaired = false; session.saveCopy() } label: {
                 Text(Strings.saveCopy).lineLimit(stacked ? nil : 1).fixedSize(horizontal: false, vertical: stacked).frame(maxWidth: stacked ? .infinity : nil).onPrimaryInk()
             }
             .buttonStyle(.glassProminent)
             .primaryTint()
+        }
+    }
+}
+
+/// A read-only non-PDF: said under the top bar, with Convert to PDF… when the format can be
+/// converted; Close puts the notice away for this document.
+private struct ReadOnlyBanner: View {
+    let session: ReaderSession
+    let dismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Strings.formatReadOnlyNotice(session.formatName))
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    buttons(stacked: false)
+                }
+                VStack(spacing: 8) { buttons(stacked: true) }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: 520)
+        .surface(in: .rect(cornerRadius: 24))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("read-only-notice")
+    }
+
+    @ViewBuilder private func buttons(stacked: Bool) -> some View {
+        Button(action: dismiss) {
+            Text(Strings.close).lineLimit(stacked ? nil : 1).fixedSize(horizontal: false, vertical: stacked).frame(maxWidth: stacked ? .infinity : nil)
+        }
+        .buttonStyle(.glass)
+        if session.canConvertToPdf {
+            Button { session.convertToPdf() } label: {
+                Text(Strings.convertToPdf).lineLimit(stacked ? nil : 1).fixedSize(horizontal: false, vertical: stacked).frame(maxWidth: stacked ? .infinity : nil).onPrimaryInk()
+            }
+            .buttonStyle(.glassProminent)
+            .primaryTint()
+            .accessibilityIdentifier("read-only-convert")
         }
     }
 }

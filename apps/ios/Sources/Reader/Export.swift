@@ -3,16 +3,52 @@ import SwiftUI
 import UIKit
 
 /// Export: the whole document as the reading flow reads it, written to a file of its own. ⋯ ▸
-/// Export… opens the Export sheet (Android's: Word or Excel, then Save to Files…); Share's Export
-/// to Word and Export to Excel offer the file in the share sheet.
+/// Export… opens the Export sheet (Android's: Word or Excel, or Convert to PDF… for a read-only
+/// document, then Save to Files…); Share's Export to Word and Export to Excel offer the file in the
+/// share sheet.
 enum ExportFormat: Sendable {
-    case word, excel
+    case pdf, word, excel
 
-    var code: UInt32 { self == .word ? UInt32(READER_EXPORT_DOCX) : UInt32(READER_EXPORT_XLSX) }
-    var fileExtension: String { self == .word ? "docx" : "xlsx" }
-    var title: String { self == .word ? Strings.exportWord : Strings.exportExcel }
-    var about: String { self == .word ? Strings.exportWordAbout : Strings.exportExcelAbout }
-    var symbol: String { self == .word ? "doc.richtext" : "tablecells" }
+    var code: UInt32 {
+        switch self {
+        case .pdf: UInt32(READER_EXPORT_PDF)
+        case .word: UInt32(READER_EXPORT_DOCX)
+        case .excel: UInt32(READER_EXPORT_XLSX)
+        }
+    }
+
+    var fileExtension: String {
+        switch self {
+        case .pdf: "pdf"
+        case .word: "docx"
+        case .excel: "xlsx"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .pdf: "PDF"
+        case .word: Strings.exportWord
+        case .excel: Strings.exportExcel
+        }
+    }
+
+    /// The PDF conversion has no separate description: the action's name says it.
+    var about: String {
+        switch self {
+        case .pdf: ""
+        case .word: Strings.exportWordAbout
+        case .excel: Strings.exportExcelAbout
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .pdf: "doc"
+        case .word: "doc.richtext"
+        case .excel: "tablecells"
+        }
+    }
 }
 
 /// An export under way, for its progress and Cancel; `toFiles`: the Export sheet's (saved where the
@@ -90,6 +126,7 @@ extension ReaderSession {
                     try? FileManager.default.removeItem(at: dir)
                     let problem: ExportProblem = noTables ? .noTables : status == READER_STATUS_IO ? .write : .failed(error)
                     if toFiles {
+                        // Said in the Export sheet, under the choices.
                         self.exportNote = problem
                     } else if noTables {
                         // A choice: Word instead.
@@ -107,6 +144,25 @@ extension ReaderSession {
         exporting = nil
     }
 
+    /// Opens the Export sheet: ⋯ ▸ Export… (PDF picked when the document can be converted, as
+    /// Android's first choice) or Convert to PDF…, PDF picked.
+    func showExport(_ format: ExportFormat? = nil) {
+        exportProblem = nil
+        exportNote = nil
+        if let format {
+            exportFormat = format
+        } else if canConvertToPdf {
+            exportFormat = .pdf
+        }
+        exportShown = true
+    }
+
+    /// Converts a read-only document to an editable PDF copy: the Export sheet, its PDF format picked.
+    func convertToPdf() {
+        guard canConvertToPdf else { return }
+        showExport(.pdf)
+    }
+
     /// The share sheet or the save closed: the file goes (anything that kept it has its own copy).
     func exportShared() {
         for f in [exported, exportToSave].compactMap({ $0 }) { try? FileManager.default.removeItem(at: f.url.deletingLastPathComponent()) }
@@ -119,7 +175,6 @@ extension ReaderSession {
 /// is written); no tables said under Excel, a failure under the choices. As Android's sheet.
 struct ExportSheet: View {
     @Bindable var session: ReaderSession
-    @State private var format = ExportFormat.word
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -128,6 +183,7 @@ struct ExportSheet: View {
         NavigationStack {
             List {
                 Section {
+                    if session.canConvertToPdf { choice(.pdf) }
                     choice(.word)
                     choice(.excel)
                 } footer: {
@@ -145,7 +201,7 @@ struct ExportSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button { session.export(format, toFiles: true) } label: {
+                Button { session.export(session.exportFormat, toFiles: true) } label: {
                     Group {
                         if busy { ProgressView().onPrimaryTint().accessibilityLabel(Strings.exporting) } else { Text(Strings.saveToFiles) }
                     }
@@ -174,7 +230,7 @@ struct ExportSheet: View {
 
     private func choice(_ f: ExportFormat) -> some View {
         Button {
-            format = f
+            session.exportFormat = f
             session.exportNote = nil
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -182,19 +238,19 @@ struct ExportSheet: View {
                 if !typeSize.isAccessibilitySize { Image(systemName: f.symbol).frame(width: 28).accessibilityHidden(true) }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(f.title).foregroundStyle(.primary)
-                    Text(f.about).font(.subheadline).foregroundStyle(.secondary)
+                    if !f.about.isEmpty { Text(f.about).font(.subheadline).foregroundStyle(.secondary) }
                     if f == .excel, session.exportNote == .noTables {
                         InlineError(Strings.exportNoTables)
                     }
                 }
                 Spacer()
-                if format == f { Image(systemName: "checkmark").accentInk().accessibilityHidden(true) }
+                if session.exportFormat == f { Image(systemName: "checkmark").accentInk().accessibilityHidden(true) }
             }
             .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(format == f ? .isSelected : [])
+        .accessibilityAddTraits(session.exportFormat == f ? .isSelected : [])
     }
 }
 

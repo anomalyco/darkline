@@ -48,7 +48,7 @@ pub use glyph_cache::{glyph_budget, set_glyph_budget};
 mod image;
 pub use image::set_decoded_image_budget;
 mod mask;
-mod night;
+pub(crate) mod night;
 mod paint;
 mod path;
 mod reduce;

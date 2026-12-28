@@ -11,6 +11,7 @@
 
 use crate::action::JsProbe;
 use crate::error::{Error, ErrorKind, Result};
+use crate::format::{AttachmentMeta, DocLocation, FormatCapabilities, FormatId, NotePreview, PaginationState, ReflowOptions, SealInfo};
 use crate::geom::{Quad, Size};
 use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, SetOcgStateAction};
 use crate::outline::OutlineItem;
@@ -201,6 +202,51 @@ pub trait Backend: Send + Sync {
     /// Internal render-cache key for backends that share the process-wide raster caches.
     fn cache_id(&self) -> Option<u64> {
         None
+    }
+    fn format(&self) -> FormatId {
+        FormatId::Pdf
+    }
+    fn capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities::PDF_DEFAULT
+    }
+    fn format_version(&self) -> Option<String> {
+        None
+    }
+    fn reflow_options(&self) -> Option<&ReflowOptions> {
+        None
+    }
+    fn reflow(&self, _opts: &ReflowOptions, _cancel: &CancelToken) -> Option<Result<Box<dyn Backend>>> {
+        None
+    }
+    fn pagination_state(&self) -> PaginationState {
+        PaginationState::Exact
+    }
+    fn settle_pagination(&self, _cancel: &CancelToken) -> Option<Result<Box<dyn Backend>>> {
+        None
+    }
+    fn anchor_at(&self, page: usize, top: Option<f32>) -> DocLocation {
+        DocLocation::Page { page, top }
+    }
+    fn locate(&self, loc: &DocLocation) -> Option<(usize, Option<f32>)> {
+        match loc {
+            DocLocation::Page { page, top } if *page < self.page_count() => Some((*page, *top)),
+            _ => None,
+        }
+    }
+    fn note_preview(&self, _page: usize, _link_index: usize) -> Option<NotePreview> {
+        None
+    }
+    fn seals(&self) -> &[SealInfo] {
+        &[]
+    }
+    fn text_source(&self) -> crate::text::TextSource {
+        crate::text::TextSource::Pdf
+    }
+    fn attachments_meta(&self) -> Vec<AttachmentMeta> {
+        Vec::new()
+    }
+    fn read_attachment(&self, _index: usize, _max_bytes: usize) -> Result<Vec<u8>> {
+        Err(Error::unsupported("attachments are not supported for this document"))
     }
     fn page_count(&self) -> usize;
     /// The page's displayed size in points (after rotation and the crop box).

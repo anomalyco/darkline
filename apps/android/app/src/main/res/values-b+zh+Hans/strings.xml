@@ -740,4 +740,14 @@
     <string name="group_orange">橙色</string>
     <string name="group_yellow">黄色</string>
     <string name="group_green">绿色</string>
+    <string name="convert_to_pdf">转换为 PDF…</string>
+    <string name="convert_to_pdf_failed">无法将此文件转换为 PDF</string>
+    <string name="format_read_only_notice">此 %1$s 文件为只读。转换为 PDF 后即可编辑、批注或签名。</string>
+    <string name="format_read_only_cant_edit">此文档为只读。转换为 PDF 后即可编辑。</string>
+    <string name="open_drm_body">此文件受数字版权管理（DRM）保护，无法在此打开。请改为打开不含 DRM 的副本。</string>
+    <string name="open_format_disabled">已在“设置”中关闭 %1$s 支持。</string>
+    <string name="open_format_disabled_generic">已在“设置”中关闭此文件格式。</string>
+    <string name="open_damaged_format">此 %1$s 文件已损坏或不完整，无法读取。</string>
+    <string name="open_damaged_document">此文档已损坏或不完整，无法读取。</string>
+    <string name="plugins_builtin_formats">内置格式</string>
 </resources>

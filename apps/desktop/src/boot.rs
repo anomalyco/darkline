@@ -333,10 +333,10 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         let t0 = Instant::now();
         // A certification can live only in the catalog. Avoid opening an editor
         // for documents without form fields and verify signatures only on request.
-        let (fields, scripts, signed) = if doc.info().has_form {
+        let (fields, scripts, signed) = if doc.capabilities().contains(reader_core::FormatCapabilities::FORMS) && doc.info().has_form {
             crate::edit::forms::load(&doc, &path)
         } else {
-            (Vec::new(), false, reader_ops::edit::EditDoc::has_doc_mdp(&doc))
+            (Vec::new(), false, doc.is_pdf() && reader_ops::edit::EditDoc::has_doc_mdp(&doc))
         };
         if !fields.is_empty() || scripts || signed {
             if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {

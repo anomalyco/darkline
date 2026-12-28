@@ -17,6 +17,16 @@ protocol PdfDocument: AnyObject, Sendable {
     var title: String? { get }
     /// How the file asks to be laid out side by side (its `/PageLayout` and `/Direction`).
     var layoutHints: LayoutHints { get }
+    /// Whether the document is a PDF.
+    var isPdf: Bool { get }
+    /// Whether the document can be edited, annotated or signed.
+    var isEditable: Bool { get }
+    /// Whether the document can be converted to an editable PDF copy.
+    var canConvertToPdf: Bool { get }
+    /// The core's capability bits (`READER_CAP_*`).
+    var capabilities: UInt64 { get }
+    /// The document's format as its reader names it ("PDF", "EPUB", …).
+    var formatName: String { get }
     /// The part `rect` (pixels) of page `page` drawn at `scale` pixels a point, with its
     /// annotations or (a form field's box under its text typed in place) without; nil when
     /// cancelled or failed.
@@ -234,6 +244,13 @@ final class Cancel: @unchecked Sendable {
 }
 
 extension PdfDocument {
+    /// A PDF (every implementation but the core's).
+    var isPdf: Bool { true }
+    var isEditable: Bool { true }
+    var canConvertToPdf: Bool { false }
+    var capabilities: UInt64 { UInt64(READER_CAP_EDITABLE) }
+    var formatName: String { "PDF" }
+
     func notes(page: Int) -> [PageNote] { notes(page: page, also: nil) }
 
     /// A document without 3D annotations (every implementation but the core's).

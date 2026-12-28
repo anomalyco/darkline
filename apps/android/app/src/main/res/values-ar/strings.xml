@@ -850,4 +850,14 @@
     <string name="group_orange">برتقالي</string>
     <string name="group_yellow">أصفر</string>
     <string name="group_green">أخضر</string>
+    <string name="convert_to_pdf">التحويل إلى PDF…</string>
+    <string name="convert_to_pdf_failed">تعذّر تحويل هذا الملف إلى PDF</string>
+    <string name="format_read_only_notice">هذا الملف بصيغة ⁨%1$s⁩ للقراءة فقط. حوّله إلى PDF للتحرير أو التعليق أو التوقيع.</string>
+    <string name="format_read_only_cant_edit">هذا المستند للقراءة فقط. حوّله إلى PDF لتحريره.</string>
+    <string name="open_drm_body">هذا الملف محمي بإدارة الحقوق الرقمية (DRM) ولا يمكن فتحه هنا. افتح نسخة خالية من DRM بدلاً من ذلك.</string>
+    <string name="open_format_disabled">تم إيقاف دعم ⁨%1$s⁩ في الإعدادات.</string>
+    <string name="open_format_disabled_generic">تم إيقاف صيغة الملف هذه في الإعدادات.</string>
+    <string name="open_damaged_format">هذا الملف بصيغة ⁨%1$s⁩ تالف أو غير مكتمل وتعذّرت قراءته.</string>
+    <string name="open_damaged_document">هذا المستند تالف أو غير مكتمل وتعذّرت قراءته.</string>
+    <string name="plugins_builtin_formats">الصيغ المدمجة</string>
 </resources>

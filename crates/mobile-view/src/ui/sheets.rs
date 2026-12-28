@@ -598,6 +598,9 @@ impl<H: Host> Ui<'_, H> {
             );
         }
         if sheet == Sign {
+            if !s.is_editable() {
+                return root;
+            }
             return self.sign_sheet(root);
         }
         if sheet == Find {
@@ -664,9 +667,11 @@ impl<H: Host> Ui<'_, H> {
         };
         let two_columns = width >= 560. && available < 460. && matches!(sheet, More | Tools | Arrange);
         let mut items = Vec::new();
+        let rules = std::cell::Cell::new(0usize);
         let rule = |items: &mut Vec<El>| {
             if !two_columns {
                 items.push(self.menu_rule());
+                rules.set(rules.get() + 1);
             }
         };
         let info = |label: &str| text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full().px(8.).py(12.);
@@ -688,15 +693,19 @@ impl<H: Host> Ui<'_, H> {
             }
             Bookmarks => {
                 let page = s.page();
+                let editable = s.is_editable();
                 let outline = s.outline();
-                let present = outline.iter().any(|(name, index)| *index == page && *name == t::mobile_page(page + 1));
+                let present = editable && outline.iter().any(|(name, index)| *index == page && *name == t::mobile_page(page + 1));
                 let toggle = move |s: &mut MobileView| {
                     if let Err(e) = s.bookmark(page) {
                         s.report(e);
                     }
                 };
-                if !present {
+                if editable && !present {
                     items.push(self.menu_row(t::add_bookmark(), &BOOKMARK, toggle));
+                }
+                if outline.is_empty() && !editable {
+                    items.push(info(t::web_no_outline()));
                 }
                 for (name, page) in outline {
                     items.push(self.item(&name, move |s| {
@@ -704,7 +713,7 @@ impl<H: Host> Ui<'_, H> {
                         s.show(None);
                     }));
                 }
-                if present {
+                if editable && present {
                     rule(&mut items);
                     items.push(self.danger_row(t::delete_bookmark(), &ic::TRASH, toggle));
                 }
@@ -779,30 +788,34 @@ impl<H: Host> Ui<'_, H> {
                 }
             }
             Tools => {
-                for (tool, glyph) in [
-                    (Tool::Highlight, &icons::HIGHLIGHT),
-                    (Tool::Underline, &icons::UNDERLINE),
-                    (Tool::Strikeout, &icons::STRIKE),
-                    (Tool::Ink, &icons::INK),
-                    (Tool::Note, &ic::COMMENT),
-                    (Tool::AddText, &ic::OUTLINE_TEXT),
-                    (Tool::EditText, &ic::PENCIL_LINE),
-                    (Tool::Stamp, &STAMP),
-                ] {
-                    items.push(self.menu_row(tool_name(tool), glyph, move |s| s.select_tool(tool)));
+                if s.is_editable() {
+                    for (tool, glyph) in [
+                        (Tool::Highlight, &icons::HIGHLIGHT),
+                        (Tool::Underline, &icons::UNDERLINE),
+                        (Tool::Strikeout, &icons::STRIKE),
+                        (Tool::Ink, &icons::INK),
+                        (Tool::Note, &ic::COMMENT),
+                        (Tool::AddText, &ic::OUTLINE_TEXT),
+                        (Tool::EditText, &ic::PENCIL_LINE),
+                        (Tool::Stamp, &STAMP),
+                    ] {
+                        items.push(self.menu_row(tool_name(tool), glyph, move |s| s.select_tool(tool)));
+                    }
+                    items.push(self.menu_row(t::mobile_sign(), &icons::SIGN, MobileView::sign));
+                    rule(&mut items);
+                    items.push(self.danger_row(t::markup_redact(), &icons::REDACT, |s| s.select_tool(Tool::Redact)));
                 }
-                items.push(self.menu_row(t::mobile_sign(), &icons::SIGN, MobileView::sign));
-                rule(&mut items);
-                items.push(self.danger_row(t::markup_redact(), &icons::REDACT, |s| s.select_tool(Tool::Redact)));
             }
             More => {
-                if s.edit.as_ref().is_some_and(EditDoc::can_redo) {
+                if s.is_editable() && s.edit.as_ref().is_some_and(EditDoc::can_redo) {
                     items.push(self.menu_row(t::redo(), &icons::REDO, |s| {
                         s.redo();
                         s.show(None);
                     }));
                 }
-                items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
+                if s.is_editable() {
+                    items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
+                }
                 items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
                 if !s.reading {
                     let current = match s.page_theme_override() {
@@ -846,12 +859,27 @@ impl<H: Host> Ui<'_, H> {
                 items.push(self.menu_row(t::mobile_contents(), &ic::BULLET_LIST, |s| s.show(Some(Outline))));
                 items.push(self.menu_row(t::menu_bookmarks(), &BOOKMARK, |s| s.show(Some(Bookmarks))));
                 items.push(self.menu_row(t::layers(), &ic::CUBE, |s| s.show(Some(Layers))));
+                if s.is_editable() {
+                    rule(&mut items);
+                    items.push(self.menu_row(t::scope_tool(), &ic::PENCIL_LINE, |s| s.show(Some(Tools))));
+                    items.push(self.menu_row(t::web_arrange_pages(), &ic::OUTLINE_SLIDERS, |s| s.show(Some(Arrange))));
+                }
                 rule(&mut items);
-                items.push(self.menu_row(t::scope_tool(), &ic::PENCIL_LINE, |s| s.show(Some(Tools))));
-                items.push(self.menu_row(t::web_arrange_pages(), &ic::OUTLINE_SLIDERS, |s| s.show(Some(Arrange))));
-                rule(&mut items);
-                items.push(self.menu_row(t::web_export_reduce(), &ic::OUTLINE_SHARE, |s| s.show(Some(Export))));
-                items.push(self.menu_row(t::ocr_web_find(), &ic::MAGNIFYING_GLASS, |s| s.show(Some(Ocr))));
+                if s.can_convert_to_pdf() {
+                    items.push(
+                        self.menu_row(t::convert_to_pdf().trim_end_matches('…'), &ic::OUTLINE_SHARE, |s| {
+                            if s.convert_to_pdf().is_ok() {
+                                s.show(None);
+                            }
+                        })
+                        .key("mobile-convert-to-pdf"),
+                    );
+                }
+                let export_label = if s.is_editable() { t::web_export_reduce() } else { t::mobile_export() };
+                items.push(self.menu_row(export_label, &ic::OUTLINE_SHARE, |s| s.show(Some(Export))));
+                if s.doc.as_ref().is_some_and(|d| d.capabilities().supports_ocr()) {
+                    items.push(self.menu_row(t::ocr_web_find(), &ic::MAGNIFYING_GLASS, |s| s.show(Some(Ocr))));
+                }
                 rule(&mut items);
                 items.push(self.menu_row(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Settings))));
             }
@@ -998,28 +1026,30 @@ impl<H: Host> Ui<'_, H> {
             }
             Privacy => items.push(info(t::web_privacy_about())),
             Arrange => {
-                let run = |action: Action| {
-                    move |s: &mut MobileView| match s.organize(action) {
-                        Ok(()) => s.show(None),
-                        Err(e) => s.report(e),
+                if s.is_editable() {
+                    let run = |action: Action| {
+                        move |s: &mut MobileView| match s.organize(action) {
+                            Ok(()) => s.show(None),
+                            Err(e) => s.report(e),
+                        }
+                    };
+                    items.push(self.menu_row(t::rotate_right(), &ic::OUTLINE_ROTATE_CLOCKWISE, run(Action::Rotate)));
+                    rule(&mut items);
+                    if s.page() > 0 {
+                        items.push(self.menu_row(t::web_move_earlier(), &ic::ARROW_LEFT, run(Action::Earlier)));
                     }
-                };
-                items.push(self.menu_row(t::rotate_right(), &ic::OUTLINE_ROTATE_CLOCKWISE, run(Action::Rotate)));
-                rule(&mut items);
-                if s.page() > 0 {
-                    items.push(self.menu_row(t::web_move_earlier(), &ic::ARROW_LEFT, run(Action::Earlier)));
-                }
-                if s.page() + 1 < s.layout.len() {
-                    items.push(self.menu_row(t::web_move_later(), &ic::ARROW_RIGHT, run(Action::Later)));
-                }
-                if s.layout.len() > 1 {
-                    rule(&mut items);
-                }
-                items.push(self.menu_row(t::pages_duplicate(), &ic::COPY, run(Action::Duplicate)));
-                items.push(self.menu_row(t::mobile_insert_blank_page(), &ic::PLUS, run(Action::Insert)));
-                if s.layout.len() > 1 {
-                    rule(&mut items);
-                    items.push(self.danger_row(t::mobile_delete_page(), &ic::TRASH, run(Action::Delete)));
+                    if s.page() + 1 < s.layout.len() {
+                        items.push(self.menu_row(t::web_move_later(), &ic::ARROW_RIGHT, run(Action::Later)));
+                    }
+                    if s.layout.len() > 1 {
+                        rule(&mut items);
+                    }
+                    items.push(self.menu_row(t::pages_duplicate(), &ic::COPY, run(Action::Duplicate)));
+                    items.push(self.menu_row(t::mobile_insert_blank_page(), &ic::PLUS, run(Action::Insert)));
+                    if s.layout.len() > 1 {
+                        rule(&mut items);
+                        items.push(self.danger_row(t::mobile_delete_page(), &ic::TRASH, run(Action::Delete)));
+                    }
                 }
             }
             Layers => {
@@ -1033,18 +1063,24 @@ impl<H: Host> Ui<'_, H> {
                 }
             }
             Export => {
-                for (label, format) in [
-                    (t::web_export_plain_text(), Format::Text),
-                    (t::web_export_markdown(), Format::Markdown),
-                    (t::mobile_export_word(), Format::Word),
-                    (t::mobile_export_excel(), Format::Excel),
-                    (t::reduce_title(), Format::Reduce),
-                ] {
-                    items.push(self.item(label, move |s| {
+                let mut formats: Vec<(&str, Format)> = Vec::new();
+                if s.can_convert_to_pdf() {
+                    formats.push((t::convert_to_pdf().trim_end_matches('…'), Format::Pdf));
+                }
+                formats.push((t::web_export_plain_text(), Format::Text));
+                formats.push((t::web_export_markdown(), Format::Markdown));
+                formats.push((t::mobile_export_word(), Format::Word));
+                formats.push((t::mobile_export_excel(), Format::Excel));
+                if s.is_editable() {
+                    formats.push((t::reduce_title(), Format::Reduce));
+                }
+                for (label, format) in formats {
+                    let item = self.item(label, move |s| {
                         if s.export(format).is_ok() {
                             s.show(None);
                         }
-                    }));
+                    });
+                    items.push(if format == Format::Pdf { item.key("mobile-convert-to-pdf") } else { item });
                 }
             }
             Ocr => {
@@ -1083,13 +1119,15 @@ impl<H: Host> Ui<'_, H> {
                 items.push(self.danger_row(t::dont_save(), &ic::CLOSE, MobileView::discard_and_close));
             }
             Save => {
-                for (label, request) in [
-                    (t::save_as(), Request::Save as fn(String, Vec<u8>) -> Request),
-                    (t::ocr_models_download(), Request::Download),
-                    (t::mobile_share(), Request::Share),
-                    (t::web_save_to_drive(), Request::DriveSave),
-                ] {
-                    items.push(self.item(label, move |s| s.send_pdf(request)));
+                if s.is_editable() {
+                    for (label, request) in [
+                        (t::save_as(), Request::Save as fn(String, Vec<u8>) -> Request),
+                        (t::ocr_models_download(), Request::Download),
+                        (t::mobile_share(), Request::Share),
+                        (t::web_save_to_drive(), Request::DriveSave),
+                    ] {
+                        items.push(self.item(label, move |s| s.send_pdf(request)));
+                    }
                 }
             }
             TabMenu => {
@@ -1271,6 +1309,7 @@ impl<H: Host> Ui<'_, H> {
             Sign => {}
             Find => unreachable!(),
         }
+        let rule_count = rules.get();
         let read_narrow = width - 32. < 420.;
         let max_height = (h - top - bottom - if centered { 48. } else { 12. }).max(1.);
         let height = match sheet {
@@ -1283,14 +1322,11 @@ impl<H: Host> Ui<'_, H> {
                 let cell = grid_thumb_h(grid_cell(width - 32.)) + 28.;
                 84. + rows as f32 * (cell + 8.) + if s.layout.len() > 6 { 48. } else { 0. }
             }
-            More => 84. + (items.len() - 4) as f32 * 52. + 4. * 21.,
+            More | Arrange | Tools => {
+                84. + items.len().saturating_sub(rule_count) as f32 * 52. + rule_count as f32 * 21.
+            }
             PageAppearance => 84. + 6. * 48. + 5. * 4. + 17. + 48.,
             Settings => max_height,
-            Arrange => {
-                let rules = if s.layout.len() > 1 { 3 } else { 1 };
-                84. + (items.len() - rules) as f32 * 52. + rules as f32 * 21.
-            }
-            Tools => 84. + 10. * 52. + 21.,
             Note | ConfirmRedaction => 370.,
             Read => {
                 if read_narrow {

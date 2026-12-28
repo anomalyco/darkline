@@ -59,6 +59,8 @@ pub enum Probe {
     Empty,
     NotPdf,
     Pdf,
+    /// A registered built-in format's file (EPUB, DjVu, OFD or a plugin's own).
+    Document(reader_core::FormatId),
     Unreadable,
 }
 
@@ -78,6 +80,20 @@ pub fn has_pdf_header(bytes: &[u8]) -> bool {
 /// first 1024 bytes.
 pub fn is_pdf_candidate(name: &str, head: &[u8]) -> bool {
     has_pdf_extension(name) || has_pdf_header(head)
+}
+
+/// Whether a file named `name` with leading bytes `head` is a document this reader may open:
+/// a PDF, a registered format's extension, or bytes a format plugin recognises. Disabled formats
+/// still count so they open the honest off notice with its one-click enable.
+pub fn is_document_candidate(name: &str, head: &[u8]) -> bool {
+    if is_pdf_candidate(name, head) {
+        return true;
+    }
+    let registry = reader_core::FormatRegistry::global();
+    if registry.probe_bytes(head, Some(name)).is_some() {
+        return true;
+    }
+    Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|ext| registry.has_extension(ext, false))
 }
 
 /// Ensure a suggested save filename ends with `.pdf` without doubling an existing `.pdf` suffix
@@ -147,7 +163,7 @@ pub fn filter_pdf_intake(files: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)
     let mut accepted = Vec::new();
     let mut first_rejected: Option<(String, Vec<u8>)> = None;
     for (name, mut bytes) in files {
-        if is_pdf_candidate(&name, &bytes) {
+        if is_document_candidate(&name, &bytes) {
             accepted.push((name, bytes));
         } else if first_rejected.is_none() {
             bytes.truncate(PDF_HEADER_SNIFF_LEN);

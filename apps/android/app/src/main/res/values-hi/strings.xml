@@ -762,4 +762,14 @@
     <string name="group_orange">नारंगी</string>
     <string name="group_yellow">पीला</string>
     <string name="group_green">हरा</string>
+    <string name="convert_to_pdf">PDF में बदलें…</string>
+    <string name="convert_to_pdf_failed">इस फ़ाइल को PDF में नहीं बदला जा सका</string>
+    <string name="format_read_only_notice">यह %1$s फ़ाइल केवल पढ़ने के लिए है। इसे संपादित करने, एनोटेशन जोड़ने या हस्ताक्षर करने के लिए PDF में बदलें।</string>
+    <string name="format_read_only_cant_edit">यह दस्तावेज़ केवल पढ़ने के लिए है। इसे संपादित करने के लिए PDF में बदलें।</string>
+    <string name="open_drm_body">यह फ़ाइल डिजिटल अधिकार प्रबंधन (DRM) द्वारा सुरक्षित है और यहाँ नहीं खोली जा सकती। इसके बजाय DRM-मुक्त प्रति खोलें।</string>
+    <string name="open_format_disabled">सेटिंग्स में %1$s समर्थन बंद है।</string>
+    <string name="open_format_disabled_generic">सेटिंग्स में यह फ़ाइल प्रारूप बंद है।</string>
+    <string name="open_damaged_format">यह %1$s फ़ाइल क्षतिग्रस्त या अधूरी है और पढ़ी नहीं जा सकी।</string>
+    <string name="open_damaged_document">यह दस्तावेज़ क्षतिग्रस्त या अधूरा है और पढ़ा नहीं जा सका।</string>
+    <string name="plugins_builtin_formats">अंतर्निहित प्रारूप</string>
 </resources>

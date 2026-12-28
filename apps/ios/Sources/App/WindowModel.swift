@@ -509,6 +509,12 @@ extension WindowModel {
             return Failure(name: a.name, reason: Strings.damaged, kind: .damaged, entry: entry)
         case READER_STATUS_TRUNCATED:
             return Failure(name: a.name, reason: Strings.truncated, kind: .damaged, entry: entry)
+        case READER_STATUS_DRM_PROTECTED:
+            return Failure(name: a.name, reason: Strings.openDrmBody, kind: .other, entry: entry)
+        case READER_STATUS_FORMAT_DISABLED:
+            return Failure(name: a.name, reason: Strings.openFormatDisabledGeneric, kind: .other, entry: entry)
+        case READER_STATUS_INVALID_DOCUMENT:
+            return Failure(name: a.name, reason: Strings.openDamagedDocument, kind: .damaged, entry: entry)
         default:
             return Failure(name: a.name, reason: e.localizedDescription, entry: entry)
         }

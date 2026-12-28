@@ -29,6 +29,8 @@ ocr = ["dep:reader-ocr", "store", "serde"]
 # Non-embedded Chinese, Japanese and Korean fonts, and other non-embedded fonts the system has by
 # name, drawn with the system's fonts (src/hayro/system_fonts.rs).
 system-fonts = ["dep:fontique"]
+# The deterministic test document format (src/formats/test_format.rs), for tests and tear.
+test-format = []
 
 [dependencies]
 # The PDF engine: hayro's interpreter, and its renderer vendored in src/hayro/render

@@ -120,7 +120,7 @@ impl MobileView {
     /// otherwise the new-signature form. Bars and the Tools list call this; direct
     /// select_tool(Tool::Signature) remains the inline draw-on-page tool.
     pub fn sign(&mut self) {
-        if self.doc.is_none() {
+        if !self.is_editable() {
             return;
         }
         self.reading = false;

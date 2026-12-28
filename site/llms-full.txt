@@ -16,7 +16,7 @@
 
 ## 1. Core Principles
 
-1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, certificate signatures, the 91 command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
+1. **Free and open source forever**: Every feature—text editing, permanent redaction, offline OCR, Word/Excel/Markdown export, document comparison, certificate signatures, the 92 command CLI, and the MCP server—is included under `MIT OR Apache-2.0`. No paywalls, no watermarks, no accounts.
 2. **100% local-first**: Opening, rendering, searching, editing, annotating, filling forms, signing, redacting, scanning, OCR, and exporting execute strictly on the user's device in Rust or in-tab WebAssembly. Darkline has no cloud PDF-processing backend.
 3. **Zero built-in AI bloat**: Darkline has no built-in chat sidebar, no summarizer, and makes zero remote AI model calls.
 4. **First-class agent & developer automation**: Built headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`, `reader-mcp`). Everything the app can do is available via the `darkline` CLI with versioned JSON schemas (`reader.<name>/1`) and via an opt-in local MCP server (`darkline mcp` or desktop `--mcp`) for OpenCode, Claude Desktop, Cursor, Codex, or custom MCP clients.
@@ -152,7 +152,7 @@ brew install darkline-cli
 
 ---
 
-## 4. Complete `darkline` CLI Reference (91 Commands)
+## 4. Complete `darkline` CLI Reference (92 Commands)
 
 Page: %SITE_URL%/cli-mcp/
 
@@ -161,7 +161,7 @@ All commands support `--json` with versioned schemas (`reader.<name>/1`), unifor
 - **Inspect (18)**: `info`, `outline`, `links`, `annotations`, `forms`, `scripts`, `attachments`, `media`, `fonts`, `runs`, `blocks`, `images`, `models` (alias `3d`), `layers`, `destinations`, `labels`, `standards`, `takeoff`
 - **Extract, Search & OCR (10)**: `text`, `words`, `chars`, `hidden`, `export`, `search`, `find`, `grep`, `ocr`, `textdiff`
 - **Render & Compare (5)**: `render`, `print` (writes a print-ready PDF with `-o`, or prints one or more PDFs silently with `--printer` or `--default-printer`), `printers` (lists installed printers, paper sizes, and trays), `diff`, `overlay`
-- **Edit, Forms, Redact & Scan (20)**: `edit-text`, `move-text`, `edit-table`, `replace`, `edit-image`, `add-text`, `add-image`, `draw`, `annotate`, `scale`, `measure`, `link`, `stamp` (alias `watermark`), `number`, `form`, `script`, `redact`, `create`, `images-to-pdf`, `scan`
+- **Edit, Forms, Redact & Scan (21)**: `edit-text`, `move-text`, `edit-table`, `replace`, `edit-image`, `add-text`, `add-image`, `draw`, `annotate`, `scale`, `measure`, `link`, `stamp` (alias `watermark`), `number`, `form`, `script`, `redact`, `create`, `images-to-pdf`, `scan`, `convert`
 - **Assemble, Optimize & Security (27)**: `merge`, `split`, `pages`, `replace-pages`, `rotate`, `crop`, `resize`, `nup`, `booklet`, `margins`, `header-footer`, `watermarks`, `greyscale`, `pdfa`, `accessibility-repair`, `compress`, `optimize`, `repair`, `encrypt`, `decrypt`, `metadata`, `layer`, `attach`, `dest`, `page-labels`, `viewer`, `transition`
 - **Signatures (4)**: `sign`, `verify`, `signatures`, `certs`
 - **Automation & Agents (7)**: `commands`, `schema`, `plugin`, `batch`, `mcp`, `synctex` (TeX forward and inverse search), `update` (updates the CLI itself, checked against the release signature)

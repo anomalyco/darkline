@@ -996,6 +996,9 @@ pub(crate) struct Recorder {
     scale_free: bool,
     /// The smallest glyph that could be hinted, in pixels to the em.
     min_ppem: f64,
+    /// Unwind with `AbortRecord` when the page can't be recorded. Off for callers that
+    /// don't catch it (the PDF path keeps this on).
+    unwind_on_abort: bool,
 }
 
 impl Recorder {
@@ -1021,7 +1024,12 @@ impl Recorder {
             truncated: false,
             scale_free: true,
             min_ppem: f64::INFINITY,
+            unwind_on_abort: true,
         }
+    }
+
+    pub(crate) fn new_no_unwind(width: u16, height: u16, max_bytes: usize) -> Self {
+        Self { unwind_on_abort: false, ..Self::new(width, height, max_bytes) }
     }
 
     pub(crate) fn finish(mut self) -> Option<DisplayList> {
@@ -1059,9 +1067,12 @@ impl Recorder {
         self.outlines = HashSet::new();
         self.bytes = 0;
         // Targets built with `panic = "abort"` (such as wasm32-unknown-unknown) trap on
-        // `resume_unwind`; there we simply return and let `live()` ignore the rest of the page.
-        #[cfg(panic = "unwind")]
-        std::panic::resume_unwind(Box::new(AbortRecord));
+        // `resume_unwind`; callers without a catch on this path also just let `live()`
+        // ignore the rest of the page.
+        if self.unwind_on_abort {
+            #[cfg(panic = "unwind")]
+            std::panic::resume_unwind(Box::new(AbortRecord));
+        }
     }
 
     fn account(&mut self, bytes: usize) {

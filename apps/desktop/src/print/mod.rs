@@ -419,13 +419,19 @@ fn source(s: &App) -> Option<Source> {
     Some(Source { doc, path: tab.path.clone(), title: tab.title.clone(), current: tab.view.current_page(s.viewport), selected, displayed })
 }
 
-fn open_doc(doc: Option<EditDoc>, path: &Path, password: Option<&str>) -> Result<EditDoc, String> {
-    match doc {
-        Some(d) => Ok(d),
-        None => reader_ops::Bytes::open(path)
-            .and_then(|b| reader_ops::edit::open(Arc::new(b), password, Some(path)))
-            .map_err(|e| reader_log::chain(&e)),
+fn open_doc(doc: Option<EditDoc>, displayed: Option<&reader_core::Document>, path: &Path, password: Option<&str>) -> Result<EditDoc, String> {
+    if let Some(d) = doc {
+        return Ok(d);
     }
+    // A read-only format that converts prints from its rendered PDF.
+    if let Some(shown) = displayed.filter(|d| !d.is_pdf() && d.capabilities().can_convert_to_pdf()) {
+        return reader_ops::convert::to_edit_doc(shown, &reader_ops::convert::ConvertOptions::for_print(None), &reader_core::CancelToken::new())
+            .map(|(d, _)| d)
+            .map_err(|e| reader_log::chain(&e));
+    }
+    reader_ops::Bytes::open(path)
+        .and_then(|b| reader_ops::edit::open(Arc::new(b), password, Some(path)))
+        .map_err(|e| reader_log::chain(&e))
 }
 
 /// A document that doesn't allow printing, named `title`: Save as PDF… is refused too.
@@ -469,6 +475,8 @@ pub fn collect_batch_items(s: &App) -> Vec<BatchItem> {
                 BatchSource::Unavailable(tab.error.clone().unwrap_or_else(|| t::print_all_tabs_not_open().to_string()))
             } else if let Some(ed) = &tab.edit.editor {
                 BatchSource::Doc(ed.doc.clone())
+            } else if let Some(shown) = tab.doc.as_ref().filter(|d| !d.is_pdf() && d.capabilities().can_convert_to_pdf()) {
+                BatchSource::Convert(shown.clone())
             } else {
                 BatchSource::File { path: tab.path.clone(), password: crate::edit::document::password(&tab.path) }
             };
@@ -522,10 +530,11 @@ fn start(s: &mut App) {
         sweep();
         let t0 = Instant::now();
         // An unedited document is read from a snapshot of its file (macOS), so the job is the
-        // file as it was at ⌘P whatever happens to it later.
-        let snapshot = if doc.is_none() { Snapshot::take(&path) } else { None };
+        // file as it was at ⌘P whatever happens to it later. A converted one has no file to clone.
+        let converting = doc.is_none() && !displayed.is_pdf() && displayed.capabilities().can_convert_to_pdf();
+        let snapshot = if doc.is_none() && !converting { Snapshot::take(&path) } else { None };
         let password = crate::edit::document::password(&path);
-        let doc = match open_doc(doc, snapshot.as_ref().map_or(path.as_path(), |s| s.path()), password.as_deref()) {
+        let doc = match open_doc(doc, Some(&displayed), snapshot.as_ref().map_or(path.as_path(), |s| s.path()), password.as_deref()) {
             Ok(d) => d,
             Err(e) => return ev.send(Event::Failed(Failure::new(t::cant_print(&title), e, &path))),
         };
@@ -538,6 +547,10 @@ fn start(s: &mut App) {
         let rewrite = std::thread::Builder::new()
             .name("print-check".into())
             .spawn(move || {
+                // A converted document must never be handed off as its own file: the source isn't a PDF.
+                if converting {
+                    return Some("converted");
+                }
                 let t = Instant::now();
                 let r = reader_ops::print::needs_rewrite(&check);
                 trace(&format!("print check: {} in {:.1} ms", r.unwrap_or("prints as it is"), t.elapsed().as_secs_f64() * 1000.0));
@@ -546,7 +559,17 @@ fn start(s: &mut App) {
             .ok();
         // The view may still have provisional sizes (every page like the first).
         // Resolve them here on the worker, including edits, before choosing paper.
-        let sizes = displayed.page_sizes();
+        let sizes = if converting {
+            (0..doc.page_count())
+                .filter_map(|p| doc.page(p).ok())
+                .map(|r| {
+                    let (w, h) = reader_ops::edit::PageGeom::of(&doc, r).size();
+                    reader_core::Size { w: w as f32, h: h as f32 }
+                })
+                .collect()
+        } else {
+            displayed.page_sizes()
+        };
         let layout = mode.layout(&sizes, &selected);
         ev.send(Event::Ready(Box::new(Job { layout, doc, path, title, current, selected, permission, sizes, snapshot, rewrite })));
     });
@@ -849,7 +872,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// flag, form values drawn, nothing interactive left) written to a file.
 pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
     crate::edit::commit_typing(s);
-    let Some(Source { doc, path, title, .. }) = source(s) else { return };
+    let Some(Source { doc, path, title, displayed, .. }) = source(s) else { return };
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t::print_document().into());
     let options = FileDialogOptions { title: t::print_save_title().into(), file_name: Some(t::print_file_name(stem)), directory: path.parent().map(Path::to_path_buf), ..Default::default() }.filter("PDF", &["pdf"]);
     let ev = events(s, 0);
@@ -863,7 +886,7 @@ pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
         let _ = std::thread::Builder::new().name("print-save".into()).spawn(move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Edit);
             let password = crate::edit::document::password(&path);
-            let r = open_doc(doc, &path, password.as_deref()).map_err(|e| Failure::new(t::print_cant_save(&title), e, &path)).and_then(|d| {
+            let r = open_doc(doc, Some(&displayed), &path, password.as_deref()).map_err(|e| Failure::new(t::print_cant_save(&title), e, &path)).and_then(|d| {
                 if reader_ops::print::permission(&d) == PrintPermission::Denied {
                     return Err(Failure { no_fix: true, ..Failure::new(t::print_cant_save(&title), "", &path).about(t::print_refused()) });
                 }

@@ -302,7 +302,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | pdfa::poll(s)
         | greyscale::poll(s)
         | accessibility::poll(s)
-        | markups_list::poll(s)
+        | (crate::commands::has_editable_document(s) && markups_list::poll(s))
         | measure::poll(s)
         | tool_palette::poll(s)
         | replace_pages::poll(s)
@@ -410,8 +410,8 @@ pub fn sync_panel(s: &mut App) -> bool {
         }
         return true;
     }
-    // The tool palette is available only while enabled.
-    if s.edit.panel == Panel::ToolPalette && !tool_palette::enabled(s) {
+    // The tool palette is available only while enabled, on an editable document.
+    if s.edit.panel == Panel::ToolPalette && (!tool_palette::enabled(s) || !crate::commands::has_editable_document(s)) {
         s.edit.panel = Panel::Pages;
         if s.edit.panel_override_tab == Some(id) {
             s.edit.panel_override_tab = None;
@@ -427,7 +427,7 @@ pub fn sync_panel(s: &mut App) -> bool {
         return false;
     }
     let desired = match s.edit.preferred_panel {
-        Panel::ToolPalette if tool_palette::enabled(s) => Panel::ToolPalette,
+        Panel::ToolPalette if tool_palette::enabled(s) && crate::commands::has_editable_document(s) => Panel::ToolPalette,
         Panel::Layers if layered => Panel::Layers,
         Panel::Plugins if crate::plugins::has_panels(s) => Panel::Plugins,
         Panel::Outline if outlined => Panel::Outline,
@@ -457,7 +457,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) ->
         if layered {
             panels.push((Panel::Layers, t::layers(), &crate::layers::ICON, "layers"));
         }
-        if tool_palette::enabled(s) {
+        if tool_palette::enabled(s) && crate::commands::has_editable_document(s) {
             panels.push((Panel::ToolPalette, t::tool_palette_tab(), &tool_palette::ICON, "tool-palette"));
         }
         if comparing {
@@ -468,7 +468,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) ->
         }
         let shown = match s.edit.panel {
             _ if outline.is_none() => Panel::Pages,
-            Panel::ToolPalette if tool_palette::enabled(s) => Panel::ToolPalette,
+            Panel::ToolPalette if tool_palette::enabled(s) && crate::commands::has_editable_document(s) => Panel::ToolPalette,
             Panel::Changes if comparing => Panel::Changes,
             Panel::Layers if layered => Panel::Layers,
             Panel::Plugins if plugin_panels => Panel::Plugins,
@@ -543,6 +543,9 @@ fn open_bytes(path: &Path) -> reader_core::Result<Arc<Bytes>> {
 /// Keep the fields, including signature targets, on the same snapshot as the
 /// editor and the displayed pages even if another app replaces the file.
 fn open_edit(doc: &Document, path: &Path) -> reader_core::Result<EditDoc> {
+    if !doc.is_editable() {
+        return Err(reader_core::Error::unsupported("this document is read-only; convert it to PDF to edit"));
+    }
     let password = document::password(path);
     match doc.engine_file() {
         Some(pdf) => edit::open_engine(pdf, password.as_deref(), Some(path)),
@@ -558,6 +561,9 @@ pub(crate) fn editor(s: &mut App) -> Option<&mut Editor> {
 /// Tab `i`'s editor, opened on its first edit.
 pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
     let tab = s.tabs.get_mut(i)?;
+    if tab.doc.as_ref().is_some_and(|d| !d.is_editable()) {
+        return None;
+    }
     if tab.edit.editor.is_none() {
         let base = tab.doc.clone()?;
         let t0 = rune::time::now();
@@ -579,6 +585,11 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
         tab.edit.editor = Some(Editor::new(doc, base, keys, ckeys));
     }
     tab.edit.editor.as_mut()
+}
+
+/// Whether tab `i` has an editor open (its edits are loaded).
+pub fn has_editor(s: &App, i: usize) -> bool {
+    s.tabs.get(i).is_some_and(|t| t.edit.editor.is_some())
 }
 
 /// Give tab `i` an editor holding `doc`'s edits (restored from a recovery journal), unsaved,
@@ -1408,6 +1419,9 @@ pub fn save_over(s: &mut App, i: usize) -> bool {
 }
 
 fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
+    if !s.tabs.get(i).and_then(|t| t.doc.as_ref()).is_some_and(|d| d.is_editable()) {
+        return false;
+    }
     if i == s.active && !commit_typing(s) {
         return false;
     }
@@ -1546,6 +1560,9 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
 
 /// ⌘S: save the active tab where it is, or ask where for an untitled one.
 pub fn save_command(s: &mut App, tx: &mut Tx) {
+    if !crate::commands::has_editable_document(s) {
+        return;
+    }
     // In the browser a file opened has nowhere to be written back: Save asks where (files.rs).
     // A Google Drive file the person can only view is saved as a new file of theirs in Drive.
     #[cfg(target_arch = "wasm32")]

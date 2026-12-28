@@ -83,6 +83,14 @@
 //!     external fun transitionPlanSample(plan: Long, t: Float): ByteArray?   // TRANSITION_FRAME
 //!     external fun transitionPlanApplyMaskDelta(plan: Long, dst: ByteBuffer, newPixels: ByteBuffer, width: Int, height: Int, prevT: Float, nextT: Float): Int
 //!     external fun transitionPlanFree(plan: Long)
+//!     // Formats: READER_FORMAT_* / READER_CAP_*, and the enabled-format mask (READER_FORMAT_BIT_*)
+//!     external fun documentFormat(doc: Long): Int
+//!     external fun documentCapabilities(doc: Long): Long
+//!     external fun documentIsEditable(doc: Long): Boolean
+//!     external fun documentFormatName(doc: Long): String   // e.g. "EPUB", "PDF"
+//!     external fun setEnabledFormats(mask: Int)
+//!     external fun enabledFormats(): Int
+//!     external fun registeredFormats(): Int
 //!     // Layers (src/layers.rs): layersOpen fills state with [count, hasLayers, isDefault, generation]
 //!     external fun documentHasLayers(doc: Long): Boolean
 //!     external fun documentLayerGeneration(doc: Long): Long
@@ -338,6 +346,17 @@ unsafe fn new_string(env: *mut JNIEnv, s: &str) -> jstring {
     unsafe { (**env).NewString.unwrap()(env, units.as_ptr(), units.len() as i32) }
 }
 
+/// A non-null Java string for Kotlin callers that declare a non-null String: an empty string
+/// when the JVM could not make one.
+unsafe fn jstr(env: *mut JNIEnv, s: &str) -> jstring {
+    let j = unsafe { new_string(env, s) };
+    if j.is_null() {
+        unsafe { new_string(env, "") }
+    } else {
+        j
+    }
+}
+
 /// A Java array's length (0 for null): checked before a region is written into it, which past its
 /// end throws from inside the native call.
 unsafe fn len(env: *mut JNIEnv, a: jobject) -> usize {
@@ -414,6 +433,54 @@ extern "system" fn close(_: *mut JNIEnv, _: jclass, doc: jlong) {
 
 extern "system" fn page_count(_: *mut JNIEnv, _: jclass, doc: jlong) -> jint {
     unsafe { reader_page_count(doc as *const ReaderDocument) as jint }
+}
+
+/// The document's format (READER_FORMAT_*): READER_FORMAT_PDF for null.
+extern "system" fn document_format(_: *mut JNIEnv, _: jclass, doc: jlong) -> jint {
+    guard(READER_FORMAT_PDF as jint, || unsafe { reader_document_format(doc as *const ReaderDocument) as jint })
+}
+
+/// The document's capability bits (READER_CAP_*): 0 for null.
+extern "system" fn document_capabilities(_: *mut JNIEnv, _: jclass, doc: jlong) -> jlong {
+    guard(0, || unsafe { reader_document_capabilities(doc as *const ReaderDocument) as jlong })
+}
+
+/// Whether the document accepts an edit session: false for null.
+extern "system" fn document_is_editable(_: *mut JNIEnv, _: jclass, doc: jlong) -> jboolean {
+    guard(0, || u8::from(unsafe { reader_document_is_editable(doc as *const ReaderDocument) }))
+}
+
+/// The document's format name (e.g. "EPUB", "PDF"), never null (empty for a null document).
+extern "system" fn document_format_name(env: *mut JNIEnv, _: jclass, doc: jlong) -> jstring {
+    let out = guard(ptr::null_mut(), || unsafe {
+        let d = doc as *const ReaderDocument;
+        let n = reader_document_format_name(d, ptr::null_mut(), 0);
+        if n == 0 {
+            return jstr(env, "");
+        }
+        let mut b = vec![0u8; n];
+        let n = reader_document_format_name(d, b.as_mut_ptr(), b.len()).min(b.len());
+        if n == 0 {
+            return jstr(env, "");
+        }
+        jstr(env, &String::from_utf8_lossy(&b[..n]))
+    });
+    if out.is_null() { unsafe { jstr(env, "") } } else { out }
+}
+
+/// Which built-in formats may open (READER_FORMAT_BIT_*); set before opening.
+extern "system" fn set_enabled_formats(_: *mut JNIEnv, _: jclass, mask: jint) {
+    reader_set_enabled_formats(mask as u32)
+}
+
+/// The enabled built-in format bits (READER_FORMAT_BIT_*).
+extern "system" fn enabled_formats(_: *mut JNIEnv, _: jclass) -> jint {
+    guard(0, || reader_enabled_formats() as jint)
+}
+
+/// The registered built-in format bits (READER_FORMAT_BIT_*).
+extern "system" fn registered_formats(_: *mut JNIEnv, _: jclass) -> jint {
+    guard(0, || reader_registered_formats() as jint)
 }
 
 extern "system" fn page_sizes(env: *mut JNIEnv, _: jclass, doc: jlong, flags: jint, exact_pages: jintArray, sizes: jfloatArray) -> jint {
@@ -881,7 +948,7 @@ extern "system" fn figure_image(env: *mut JNIEnv, _: jclass, doc: jlong, page: j
 extern "system" fn export(env: *mut JNIEnv, _: jclass, doc: jlong, format: jint, fd: jint, cancel: jlong, report: jlongArray) -> jint {
     guard(ReaderStatus::Internal as jint, || unsafe {
         let mut r = ReaderExportReport::default();
-        let st = reader_export(doc as *const ReaderDocument, format.max(0) as u32, fd, cancel as *const ReaderCancel, &mut r);
+        let st = reader_export(doc as *const ReaderDocument, format as u32, fd, cancel as *const ReaderCancel, &mut r);
         let n = |v: u32| v as jlong;
         set_longs(env, report, &[n(r.pages), n(r.tables), n(r.headings), n(r.paragraphs), n(r.lists), n(r.figures), n(r.footnotes), n(r.images), r.chars as jlong]);
         status(st)
@@ -2579,6 +2646,13 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"transitionPlanSample", c"(JF)[B", presentation::transition_plan_sample as *mut c_void),
             method(c"transitionPlanApplyMaskDelta", c"(JLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;IIFF)I", presentation::transition_plan_apply_mask_delta as *mut c_void),
             method(c"transitionPlanFree", c"(J)V", presentation::transition_plan_free as *mut c_void),
+            method(c"documentFormat", c"(J)I", document_format as *mut c_void),
+            method(c"documentCapabilities", c"(J)J", document_capabilities as *mut c_void),
+            method(c"documentIsEditable", c"(J)Z", document_is_editable as *mut c_void),
+            method(c"documentFormatName", c"(J)Ljava/lang/String;", document_format_name as *mut c_void),
+            method(c"setEnabledFormats", c"(I)V", set_enabled_formats as *mut c_void),
+            method(c"enabledFormats", c"()I", enabled_formats as *mut c_void),
+            method(c"registeredFormats", c"()I", registered_formats as *mut c_void),
             method(c"documentHasLayers", c"(J)Z", layers::document_has_layers as *mut c_void),
             method(c"documentLayerGeneration", c"(J)J", layers::document_layer_generation as *mut c_void),
             method(c"layersOpen", c"(J[J)J", layers::layers_open as *mut c_void),

@@ -95,19 +95,22 @@ pub fn bytes(path: &Path) -> Result<Bytes> {
 
 pub(crate) fn open_tab(path: &Path, password: Option<&str>) -> Result<Document> {
     let bytes = read(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
-    Document::from_bytes(bytes, password)
+    Document::from_bytes_named(bytes, path.file_name().and_then(|n| n.to_str()), password)
 }
 
 pub(crate) fn open_tab_complete(path: &Path, password: Option<&str>) -> Result<Document> {
     let bytes = read(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
-    if !bytes.trim_ascii_end().ends_with(b"%%EOF") {
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    if !bytes.trim_ascii_end().ends_with(b"%%EOF")
+        && (super::has_pdf_header(&bytes) || reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none())
+    {
         return Err(Error::new(ErrorKind::InvalidPdf, "missing %%EOF trailer"));
     }
-    Document::from_bytes(bytes, password)
+    Document::from_bytes_named(bytes, file_name, password)
 }
 
 pub fn open_document(path: &Path, password: Option<&str>) -> Result<Document> {
-    Document::from_bytes(get(path)?.as_ref().clone(), password)
+    Document::from_bytes_named(get(path)?.as_ref().clone(), path.file_name().and_then(|n| n.to_str()), password)
 }
 
 /// Quick inspection of the held bytes at `path` to classify an open failure.
@@ -117,10 +120,12 @@ pub fn probe(path: &Path) -> super::Probe {
     };
     if bytes.is_empty() {
         super::Probe::Empty
-    } else if !super::has_pdf_header(&bytes) {
-        super::Probe::NotPdf
-    } else {
+    } else if super::has_pdf_header(&bytes) {
         super::Probe::Pdf
+    } else if let Some((meta, _)) = reader_core::FormatRegistry::global().probe_bytes(&bytes, path.file_name().and_then(|n| n.to_str())) {
+        super::Probe::Document(meta.id)
+    } else {
+        super::Probe::NotPdf
     }
 }
 
@@ -478,7 +483,7 @@ fn read_pdfs(handles: Vec<FileHandle>, skip_non_pdf_sidecars: bool, then: Then) 
         let mut first_rejected: Option<(String, Vec<u8>)> = None;
         for h in handles {
             let name = h.name().to_string();
-            if super::has_pdf_extension(&name) {
+            if super::is_document_candidate(&name, &[]) {
                 match h.read().await {
                     Ok(b) => accepted.push((name, b)),
                     Err(e) => tracing::warn!("can't read {name}: {e}"),
@@ -486,7 +491,7 @@ fn read_pdfs(handles: Vec<FileHandle>, skip_non_pdf_sidecars: bool, then: Then) 
                 continue;
             }
             match h.read_range(0, super::PDF_HEADER_SNIFF_LEN).await {
-                Ok(head) if super::has_pdf_header(&head) => match h.read().await {
+                Ok(head) if super::is_document_candidate(&name, &head) => match h.read().await {
                     Ok(b) => accepted.push((name, b)),
                     Err(e) => tracing::warn!("can't read {name}: {e}"),
                 },
@@ -508,14 +513,14 @@ fn read_pdfs(handles: Vec<FileHandle>, skip_non_pdf_sidecars: bool, then: Then) 
         let mut first_rejected: Option<(String, Vec<u8>)> = None;
         for h in handles {
             let name = h.name().to_string();
-            if super::has_pdf_extension(&name) {
+            if super::is_document_candidate(&name, &[]) {
                 if let Ok(b) = h.read_bytes() {
                     accepted.push((name, b));
                 }
                 continue;
             }
             if let Ok(head) = h.read_range_bytes(0, super::PDF_HEADER_SNIFF_LEN) {
-                if super::has_pdf_header(&head) {
+                if super::is_document_candidate(&name, &head) {
                     if let Ok(b) = h.read_bytes() {
                         accepted.push((name, b));
                     }

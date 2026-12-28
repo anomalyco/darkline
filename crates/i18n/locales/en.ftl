@@ -5508,3 +5508,33 @@ props-hidden-clipped = Clipped
 props-hidden-painted-over = Painted over
 props-hidden-layer-off = Layer off
 props-hidden-invisible = Invisible
+# All apps: menu and button to convert a read-only document to an editable PDF copy.
+convert-to-pdf = Convert to PDF…
+# Save dialog title when converting a read-only document to PDF.
+convert-to-pdf-save = Save PDF copy
+# All apps: shown when converting a document to PDF fails.
+convert-to-pdf-failed = Couldn’t convert this file to PDF
+# All apps: neutral notice shown when viewing a read-only non-PDF document.
+format-read-only-notice = This { $format } file is read-only. Convert it to PDF to edit, annotate, or sign.
+# All apps: shown when an edit action is refused on a read-only document.
+format-read-only-cant-edit = This document is read-only. Convert it to PDF to edit it.
+# All apps: shown when a file cannot be opened because it is protected by DRM.
+open-drm-body = This file is protected by digital rights management (DRM) and can’t be opened here. Open a DRM-free copy instead.
+# All apps: shown when a file's built-in format is turned off in Settings.
+open-format-disabled = { $format } support is turned off in Settings.
+# All apps: shown when a file's built-in format is turned off in Settings and the format name is unknown.
+open-format-disabled-generic = This file format is turned off in Settings.
+# Button on the disabled-format screen to enable that format and reopen the file.
+open-format-enable = Turn on { $format } support
+# Button on the disabled-format screen when the format must be turned on in Settings.
+open-format-settings = Open Settings
+# All apps: shown when a non-PDF document of a known format is damaged or incomplete.
+open-damaged-format = This { $format } file is damaged or incomplete and couldn’t be read.
+# All apps: shown when a non-PDF document is damaged or incomplete.
+open-damaged-document = This document is damaged or incomplete and couldn’t be read.
+# All apps: heading for the built-in document formats section in Settings.
+plugins-builtin-formats = Built-in formats
+# Description under the built-in formats heading in Settings.
+plugins-builtin-formats-about = Built-in document formats open read-only and can be converted to PDF.
+# Description for a built-in read-only format switch row in Settings.
+format-read-only-desc = Open and read { $format } files (read-only).

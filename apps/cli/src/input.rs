@@ -128,6 +128,16 @@ impl Input {
 
     /// The structure inspector (fonts, annotations, forms...).
     pub fn inspector(&self) -> Result<&Inspector, Fail> {
+        // Non-PDF formats are read by their own backend; only PDFs have this inspector.
+        if let Some(Ok(doc)) = self.doc.get()
+            && !doc.is_pdf()
+        {
+            return Err(inspect_needs_pdf(&self.name));
+        }
+        let raw = self.bytes.as_ref().as_ref();
+        if !reader_core::format::has_pdf_header(raw) && reader_core::FormatRegistry::global().probe_bytes(raw, Some(&self.name)).is_some() {
+            return Err(inspect_needs_pdf(&self.name));
+        }
         self.inspector
             .get_or_init(|| {
                 if let Some(Ok(doc)) = self.doc.get()
@@ -182,20 +192,26 @@ pub fn enable_cache() {
     }
 }
 
-/// Whether `path` in a directory listing is a PDF: ends in `.pdf` (case-insensitive) or has no
-/// extension and carries a `%PDF-` header within its first 1024 bytes.
+fn inspect_needs_pdf(name: &str) -> Fail {
+    Fail::unsupported("this command only inspects PDF files").hint("Run \"convert\" to create a PDF copy.").file(name)
+}
+
+/// Whether `path` in a directory listing is a PDF or an enabled non-PDF format: `.pdf`; an
+/// extension a registered format claims; or no extension with a `%PDF-` header or a format probe.
 fn is_dir_pdf(path: &std::path::Path) -> bool {
     if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) {
         return true;
     }
-    if path.extension().is_some() {
-        return false;
+    if let Some(ext) = path.extension().and_then(|x| x.to_str()) {
+        return reader_core::FormatRegistry::global().has_extension(ext, true);
     }
     use std::io::Read;
     let mut head = [0u8; 1024];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read(&mut head))
-        .is_ok_and(|n| head[..n].windows(5).any(|w| w == b"%PDF-"))
+    let Ok(n) = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) else { return false };
+    if head[..n].windows(5).any(|w| w == b"%PDF-") {
+        return true;
+    }
+    reader_core::FormatRegistry::global().probe_bytes(&head[..n], path.to_str()).is_some_and(|(_, enabled)| enabled)
 }
 
 /// Expand paths, globs and directories, in the order given; matches of one glob sorted.

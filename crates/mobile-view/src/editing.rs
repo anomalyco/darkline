@@ -10,6 +10,9 @@ const MAX_RECOVERY_JOURNAL: usize = 4 << 20;
 
 impl MobileView {
     pub(super) fn editor(&mut self) -> Result<&mut EditDoc, String> {
+        if !self.is_editable() {
+            return Err(reader_i18n::t::format_read_only_cant_edit().to_string());
+        }
         if self.edit.is_none() {
             let pdf = self.base.as_ref().and_then(Document::engine_file).ok_or("This document cannot be edited")?;
             let edit = open_engine(pdf, None, None).map_err(|e| e.to_string())?;
@@ -32,6 +35,9 @@ impl MobileView {
         Ok(())
     }
     pub fn apply(&mut self, op: Op) -> Result<(), String> {
+        if !self.is_editable() {
+            return Err(reader_i18n::t::format_read_only_cant_edit().to_string());
+        }
         let additive = matches!(op, Op::AddMarkup { .. } | Op::AddSignature { .. });
         self.editor()?.apply(op).map_err(|e| e.to_string())?;
         if !additive {
@@ -67,6 +73,9 @@ impl MobileView {
     }
     /// A snapshot only. The host acknowledges the revision after its write completes.
     pub fn save_bytes(&mut self) -> Result<Vec<u8>, String> {
+        if !self.is_editable() {
+            return Err(reader_i18n::t::format_read_only_cant_edit().to_string());
+        }
         if self.field.is_some() {
             self.submit_field()?;
         }
@@ -86,6 +95,9 @@ impl MobileView {
     }
 
     pub fn bookmark(&mut self, page: usize) -> Result<(), String> {
+        if !self.is_editable() {
+            return Err(reader_i18n::t::format_read_only_cant_edit().to_string());
+        }
         if page >= self.layout.len() {
             return Err("Choose a page in this document".into());
         }
@@ -140,6 +152,9 @@ impl MobileView {
 
     /// Whether a host request writes a copy of this document (a save, not an export or a share).
     pub fn saving_request(&self, request: &Request) -> bool {
+        if !self.is_editable() {
+            return false;
+        }
         match request {
             Request::Save(..) | Request::DriveSave(..) => true,
             Request::Download(name, _) => {
@@ -190,8 +205,8 @@ impl MobileView {
     }
 
     fn recovery_base_of(base: Option<&Document>, edit: Option<&EditDoc>, saved: u64) -> Option<Vec<u8>> {
-        base?;
-        if !Self::doc_dirty(edit, saved) {
+        let base = base?;
+        if !base.is_editable() || !Self::doc_dirty(edit, saved) {
             return None;
         }
         let edit = edit?;
@@ -203,8 +218,8 @@ impl MobileView {
     }
 
     fn recovery_journal_of(base: Option<&Document>, edit: Option<&EditDoc>, name: &str, saved: u64) -> Option<Vec<u8>> {
-        base?;
-        if !Self::doc_dirty(edit, saved) {
+        let base = base?;
+        if !base.is_editable() || !Self::doc_dirty(edit, saved) {
             return None;
         }
         let edit = edit?;
@@ -222,12 +237,18 @@ impl MobileView {
 
     /// The original bytes to keep beside the journal, once per dirty session.
     pub fn recovery_base(&self) -> Option<Vec<u8>> {
+        if !self.is_editable() {
+            return None;
+        }
         Self::recovery_base_of(self.base.as_ref(), self.edit.as_ref(), self.saved)
     }
 
     /// The unsaved operations as a journal, encoded only when the host flushes after a quiet
     /// period, never the whole PDF on each edit.
     pub fn recovery_journal(&self) -> Option<Vec<u8>> {
+        if !self.is_editable() {
+            return None;
+        }
         Self::recovery_journal_of(self.base.as_ref(), self.edit.as_ref(), &self.name, self.saved)
     }
 

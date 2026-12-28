@@ -170,3 +170,32 @@ fn a_selections_ends_say_which_way_their_lines_read() {
         reader_close(d);
     }
 }
+
+/// The format and capability getters describe a PDF: fixed pages, editable, no conversion.
+#[test]
+fn a_pdf_document_reports_its_format_and_capabilities() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".into(),
+    ]);
+    let (s, d) = open(&bytes);
+    assert_eq!(s, ReaderStatus::Ok);
+    unsafe {
+        assert_eq!(reader_document_format(d), READER_FORMAT_PDF);
+        let caps = reader_document_capabilities(d);
+        assert!(caps & READER_CAP_FIXED_PAGE != 0 && caps & READER_CAP_EDITABLE != 0);
+        assert_eq!(caps & READER_CAP_CONVERT_TO_PDF, 0);
+        assert!(reader_document_is_editable(d));
+        let n = reader_document_format_name(d, ptr::null_mut(), 0);
+        let mut b = vec![0u8; n];
+        assert_eq!(reader_document_format_name(d, b.as_mut_ptr(), b.len()), n);
+        assert_eq!(&b, b"PDF");
+        assert_eq!(reader_document_format(ptr::null()), READER_FORMAT_PDF);
+        assert_eq!(reader_document_capabilities(ptr::null()), 0);
+        assert!(!reader_document_is_editable(ptr::null()));
+        assert_eq!(reader_document_format_name(ptr::null(), ptr::null_mut(), 0), 0);
+        assert_eq!((ReaderStatus::DrmProtected as i32, ReaderStatus::InvalidDocument as i32, ReaderStatus::FormatDisabled as i32), (16, 17, 18));
+        reader_close(d);
+    }
+}

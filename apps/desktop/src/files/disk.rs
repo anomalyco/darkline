@@ -68,24 +68,39 @@ pub(crate) fn open_tab_with_limit(path: &Path, password: Option<&str>, require_e
     let io = |e: std::io::Error| reader_core::Error::new(reader_core::ErrorKind::Io, format!("{}: {e}", path.display()));
     let mut file = reader_ops::pdf::durable::open_nofollow(path).map_err(io)?;
     let len = file.metadata().map_err(io)?.len();
+    let file_name = path.file_name().and_then(|n| n.to_str());
     if len <= copy_max {
         let bytes = read_exact_file(file, len).map_err(io)?;
-        if require_eof && !bytes.trim_ascii_end().ends_with(b"%%EOF") {
+        if require_eof
+            && !bytes.trim_ascii_end().ends_with(b"%%EOF")
+            && (super::has_pdf_header(&bytes) || reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none())
+        {
             return Err(reader_core::Error::new(reader_core::ErrorKind::InvalidPdf, "missing %%EOF trailer"));
         }
-        return Document::from_bytes(bytes, password);
+        return Document::from_bytes_named(bytes, file_name, password);
     }
     if require_eof {
-        let tail_start = len.saturating_sub(EOF_TAIL_LEN);
-        let expect = (len - tail_start) as usize;
-        file.seek(SeekFrom::Start(tail_start)).map_err(io)?;
-        let mut tail = Vec::with_capacity(expect);
-        file.by_ref().take(expect as u64).read_to_end(&mut tail).map_err(io)?;
-        if tail.len() != expect || file.metadata().map_err(io)?.len() != len {
-            return Err(io(std::io::Error::from(ErrorKind::UnexpectedEof)));
+        let registry = reader_core::FormatRegistry::global();
+        let mut skip_eof = false;
+        if !registry.is_empty() {
+            let mut head = vec![0u8; super::PDF_HEADER_SNIFF_LEN];
+            let n = file.read(&mut head).map_err(io)?;
+            if !super::has_pdf_header(&head[..n]) && registry.probe_bytes(&head[..n], file_name).is_some() {
+                skip_eof = true;
+            }
         }
-        if !tail.trim_ascii_end().ends_with(b"%%EOF") {
-            return Err(reader_core::Error::new(reader_core::ErrorKind::InvalidPdf, "missing %%EOF trailer"));
+        if !skip_eof {
+            let tail_start = len.saturating_sub(EOF_TAIL_LEN);
+            let expect = (len - tail_start) as usize;
+            file.seek(SeekFrom::Start(tail_start)).map_err(io)?;
+            let mut tail = Vec::with_capacity(expect);
+            file.by_ref().take(expect as u64).read_to_end(&mut tail).map_err(io)?;
+            if tail.len() != expect || file.metadata().map_err(io)?.len() != len {
+                return Err(io(std::io::Error::from(ErrorKind::UnexpectedEof)));
+            }
+            if !tail.trim_ascii_end().ends_with(b"%%EOF") {
+                return Err(reader_core::Error::new(reader_core::ErrorKind::InvalidPdf, "missing %%EOF trailer"));
+            }
         }
     }
     Document::open_file(file, &path.display().to_string(), password)
@@ -106,8 +121,11 @@ pub fn probe(path: &Path) -> super::Probe {
         Err(e) if e.kind() == ErrorKind::PermissionDenied => super::Probe::Denied,
         Err(_) => super::Probe::Unreadable,
         Ok(0) => super::Probe::Empty,
-        Ok(n) if !super::has_pdf_header(&head[..n]) => super::Probe::NotPdf,
-        Ok(_) => super::Probe::Pdf,
+        Ok(n) if super::has_pdf_header(&head[..n]) => super::Probe::Pdf,
+        Ok(n) => match reader_core::FormatRegistry::global().probe_bytes(&head[..n], path.file_name().and_then(|n| n.to_str())) {
+            Some((meta, _)) => super::Probe::Document(meta.id),
+            None => super::Probe::NotPdf,
+        },
     }
 }
 
@@ -298,6 +316,15 @@ pub fn ask_folder(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mu
 /// its first 1024 bytes contain a `%PDF-` header.
 pub fn is_pdf_file(path: &Path) -> bool {
     super::has_pdf_extension(&path.to_string_lossy()) || matches!(probe(path), super::Probe::Pdf)
+}
+
+/// Whether `path` is a document this reader may open: a PDF by name or header, a registered
+/// format's extension, or bytes a plugin recognises.
+pub fn is_document_file(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    super::has_pdf_extension(&name)
+        || path.extension().and_then(|e| e.to_str()).is_some_and(|ext| reader_core::FormatRegistry::global().has_extension(ext, false))
+        || matches!(probe(path), super::Probe::Pdf | super::Probe::Document(_))
 }
 
 /// The system's Open dialog; `then` with the files chosen (none when it was cancelled).

@@ -784,4 +784,14 @@
     <string name="group_orange">Arancione</string>
     <string name="group_yellow">Giallo</string>
     <string name="group_green">Verde</string>
+    <string name="convert_to_pdf">Converti in PDF…</string>
+    <string name="convert_to_pdf_failed">Impossibile convertire questo file in PDF</string>
+    <string name="format_read_only_notice">Questo file %1$s è di sola lettura. Convertilo in PDF per modificarlo, annotarlo o firmarlo.</string>
+    <string name="format_read_only_cant_edit">Questo documento è di sola lettura. Convertilo in PDF per modificarlo.</string>
+    <string name="open_drm_body">Questo file è protetto dalla gestione dei diritti digitali (DRM) e non può essere aperto qui. Apri invece una copia senza DRM.</string>
+    <string name="open_format_disabled">Il supporto per %1$s è disattivato nelle Impostazioni.</string>
+    <string name="open_format_disabled_generic">Questo formato di file è disattivato nelle Impostazioni.</string>
+    <string name="open_damaged_format">Questo file %1$s è danneggiato o incompleto e non è stato possibile leggerlo.</string>
+    <string name="open_damaged_document">Questo documento è danneggiato o incompleto e non è stato possibile leggerlo.</string>
+    <string name="plugins_builtin_formats">Formati integrati</string>
 </resources>

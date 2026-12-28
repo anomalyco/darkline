@@ -223,14 +223,16 @@ impl From<Error> for Fail {
         let exit = match e.kind {
             ErrorKind::InvalidArgument | ErrorKind::PageOutOfRange => 2,
             ErrorKind::Io | ErrorKind::Changed => 3,
-            ErrorKind::InvalidPdf | ErrorKind::Truncated => 4,
+            ErrorKind::InvalidPdf | ErrorKind::Truncated | ErrorKind::InvalidDocument => 4,
             ErrorKind::Encrypted => 5,
-            ErrorKind::Render | ErrorKind::IncompleteRender | ErrorKind::Unsupported | ErrorKind::Cancelled | ErrorKind::Limit => 6,
+            ErrorKind::Render | ErrorKind::IncompleteRender | ErrorKind::Unsupported | ErrorKind::Cancelled | ErrorKind::Limit | ErrorKind::DrmProtected | ErrorKind::FormatDisabled => 6,
         };
         let hint = match e.kind {
             ErrorKind::Encrypted => Some("give its password with --password-file PATH or --password-stdin".to_string()),
             ErrorKind::PageOutOfRange => Some(format!("page numbers are 1-based; `{BIN} info FILE --no-analysis --json` gives page_count")),
             ErrorKind::InvalidPdf => Some(format!("the file may be truncated or not a PDF; `{BIN} info` reports what can be read")),
+            ErrorKind::DrmProtected => Some("open a DRM-free copy instead".to_string()),
+            ErrorKind::FormatDisabled => Some("turn on this format in Settings".to_string()),
             _ => None,
         };
         Fail { code: e.code(), message: e.message, exit, hint, file: None, reported: false }

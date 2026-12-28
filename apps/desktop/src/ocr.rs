@@ -1583,7 +1583,7 @@ pub fn recognize_for_search(s: &mut App) {
 /// File ▸ Save searchable PDF…: ask where to save, recognise any remaining scanned pages if needed,
 /// and write a dual-layer searchable copy atomically on a background thread.
 pub fn save_searchable_pdf(s: &mut App, tx: &mut rune::Tx) {
-    let Some(tab) = s.tab().filter(|tab| tab.doc.is_some()) else { return };
+    let Some(tab) = s.tab().filter(|tab| tab.doc.as_ref().is_some_and(|d| d.is_editable())) else { return };
     let id = tab.id;
     let options = crate::ocr_types::save_dialog_options(&tab.path, &tab.title);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
@@ -1600,6 +1600,9 @@ pub fn save_searchable_to(s: &mut App, target: crate::files::Target) {
 
 fn save_searchable_tab(s: &mut App, tab_id: u64, target: crate::files::Target) {
     let Some(i) = s.tabs.iter().position(|tab| tab.id == tab_id) else { return };
+    if !s.tabs[i].doc.as_ref().is_some_and(|d| d.is_editable()) {
+        return;
+    }
     if i == s.active {
         crate::edit::commit_typing(s);
     }
