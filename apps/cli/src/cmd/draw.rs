@@ -224,7 +224,9 @@ pub struct AddTextArgs {
     /// The text; a newline starts a line.
     #[arg(long, allow_hyphen_values = true)]
     pub text: String,
-    /// `x,y` (one line), or `x,y,w,h` to wrap into a box.
+    /// `x,y` (one line), or `x,y,w,h` to wrap into a box. Lines the box has no room for are left
+    /// out, with a warning; `--json` gives their text (`rest`), where the others are (`text_rect`,
+    /// before rotation) and how many (`lines`).
     #[arg(long, value_name = "X,Y[,W,H]")]
     pub at: String,
     /// A standard font's name (Helvetica, Helvetica-Bold, Times-Roman, Courier, Symbol...) or a
@@ -303,6 +305,9 @@ pub fn add_text(a: &AddTextArgs, g: &Global) -> Result<(), Fail> {
     if rect.iter().any(|x| !x.is_finite()) {
         return Err(Fail::usage("--at takes finite numbers"));
     }
+    if !a.line_height.is_finite() {
+        return Err(Fail::usage("--line-height takes a finite number"));
+    }
     let spec = font(a)?;
     let color = match &a.color {
         Some(c) => rgb(c)?,
@@ -332,8 +337,14 @@ pub fn add_text(a: &AddTextArgs, g: &Global) -> Result<(), Fail> {
         let mut item = item.clone();
         item.ocg = a.layer.as_deref().map(|l| edit::layers::find_layer(doc, l).map_err(Fail::from)).transpose()?;
         let font = item.font.describe();
-        doc.apply(edit::Op::AddText { page, item }).map_err(Fail::from)?;
-        Ok((edit::SaveOptions::default(), serde_json::json!({"page": page + 1, "font": font, "rect": rect}), vec![]))
+        let edit::OpResult::TextSet(set) = doc.apply(edit::Op::AddText { page, item }).map_err(Fail::from)? else {
+            return Err(Fail::usage("not a text box"));
+        };
+        let mut details = serde_json::json!({"page": page + 1, "font": font, "rect": rect, "text_rect": set.rect.map(|v| (v * 100.0).round() / 100.0 + 0.0), "lines": set.lines});
+        if set.lines_left > 0 {
+            details["rest"] = set.rest.as_str().into();
+        }
+        Ok((edit::SaveOptions::default(), details, set.warning().into_iter().collect()))
     })
 }
 
