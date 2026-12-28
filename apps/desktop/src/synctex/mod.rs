@@ -517,9 +517,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel_confirm).build(k).key("synctex-confirm-cancel"))
         .child(open);
-    rune_kit::Dialog::new("synctex-confirm", t::synctex_confirm_title(&name))
-        .close_button(false)
-        .description(t::synctex_confirm_body(&name))
+    crate::chrome::dialog("synctex-confirm", t::synctex_confirm_title(&name), Some(t::synctex_confirm_body(&name)), k)
         .width(440.0)
         .fit()
         .open(true)

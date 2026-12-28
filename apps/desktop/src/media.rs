@@ -1567,7 +1567,7 @@ pub fn asking(s: &App) -> bool {
 /// A clip the document links to on the web: asked, with the host in full (punycode for a
 /// look-alike), before anything is opened; nothing is fetched by this app either way.
 fn question(s: &App, k: &Kit, layer: &mut Vec<El>) {
-    use rune_kit::{Button, ButtonVariant, Dialog};
+    use rune_kit::{Button, ButtonVariant};
     let Some(ask) = s.media.host.ask() else { return };
     let Some(host) = ask.host.clone() else { return };
     let key = ask.key;
@@ -1590,7 +1590,7 @@ fn question(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("media-ask-open")
                 .default_button(),
         );
-    let mut d = Dialog::new("media-ask", t::media_ask_title()).close_button(false).description(t::media_ask_body(&host)).width(420.0).fit().open(true).on_close(move |s: &mut App| s.media.host.dismiss_prompt(key));
+    let mut d = crate::chrome::dialog("media-ask", t::media_ask_title(), Some(t::media_ask_body(&host)), k).width(420.0).fit().open(true).on_close(move |s: &mut App| s.media.host.dismiss_prompt(key));
     if plain {
         d = d.child(row().w_full().px(16.0).child(text(t::media_ask_unencrypted().to_string()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0)));
     }

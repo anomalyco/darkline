@@ -125,10 +125,11 @@ impl<H: Host> Ui<'_, H> {
                     text(msg.clone())
                         .font(self.k.ty.ui)
                         .color(self.k.c.text_base)
-                        .wrap()
+                        .wrap_anywhere()
                         .grow(1.)
                         .min_w(0.)
-                        .px(8.),
+                        .px(8.)
+                        .py(8.),
                 );
                 if s.error.is_some() {
                     if let Some(retry) = s.retry {

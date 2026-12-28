@@ -9,7 +9,7 @@ use reader_i18n::t;
 use reader_ops::edit::pdfa::{self, PdfAPreflight};
 use rune::time::Instant;
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 use rune_theme_opencode::icons as ic;
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, channel};
@@ -296,9 +296,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("pdfa-check-again")
         }));
 
-    Dialog::new("pdfa", t::pdfa_title())
-        .close_button(false)
-        .description(t::pdfa_about(name))
+    crate::chrome::dialog("pdfa", t::pdfa_title(), Some(t::pdfa_about(name)), k)
         .width(520.0)
         .fit()
         .open(true)

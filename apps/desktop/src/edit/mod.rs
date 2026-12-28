@@ -1556,7 +1556,7 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
 
 /// "Save changes to …?" while closing a tab or the window with unsaved edits.
 pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
-    use rune_kit::{Button, ButtonVariant, Dialog};
+    use rune_kit::{Button, ButtonVariant};
     if let Some(id) = s.edit.signed_save
         && let Some(tab) = s.tabs.iter().find(|t| t.id == id)
     {
@@ -1576,8 +1576,8 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
                         }
                     });
                 }).build(k).key("signed-save-copy").default_button());
-        let mut dialog = Dialog::new("signed-save", t::save_changes(&tab.title)).close_button(false)
-            .description(t::signed_save_about()).width(440.0).fit().open(true).on_close(cancel);
+        let mut dialog = crate::chrome::dialog("signed-save", t::save_changes(&tab.title), Some(t::signed_save_about().into()), k)
+            .width(440.0).fit().open(true).on_close(cancel);
         if let Some(e) = &s.edit.error {
             dialog = dialog.child(row().w_full().px(16.0).child(crate::chrome::inline_error("signed-error", e.clone(), k).grow(1.0)));
         }
@@ -1599,7 +1599,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
         .child(rune::el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, tx: &mut Tx| settle(s, None, tx)).build(k).key("cancel"))
         .child(Button::new(t::save()).variant(ButtonVariant::Submit).shortcut("↩").on_press(|s: &mut App, tx: &mut Tx| settle(s, Some(true), tx)).build(k).key("save").default_button());
-    let mut d = Dialog::new("closing", title).close_button(false).description(t::save_changes_about()).width(420.0).fit().open(true).on_close(|s: &mut App| {
+    let mut d = crate::chrome::dialog("closing", title, Some(t::save_changes_about().into()), k).width(420.0).fit().open(true).on_close(|s: &mut App| {
         // Esc or a click outside cancels as Cancel does (`settle`).
         cancel_closing(s);
     }).child(actions);

@@ -12,7 +12,7 @@ use reader_ops::edit::Op;
 use reader_ops::inspect::Inspector;
 use rune::time::Instant;
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field, Kit, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, Field, Kit, SegmentedControl, TextInput};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -289,9 +289,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("grey-cancel"))
                 .child(chrome::busy_button(t::grey_btn(), busy, ButtonVariant::Submit, k).on_press(submit).build(k).key("grey-ok"));
         }
-        Dialog::new("greyscale", t::grey_title())
-            .close_button(false)
-            .description(name)
+        chrome::dialog("greyscale", t::grey_title(), Some(name), k)
             .width(480.0)
             .fit()
             .open(true)

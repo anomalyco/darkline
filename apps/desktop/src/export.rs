@@ -7,7 +7,7 @@ use crate::plugins::{self, Hook};
 use reader_core::{CancelToken, Document, PageKind};
 use reader_i18n::t;
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field, Kit, ScrollBar, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, Field, Kit, ScrollBar, SegmentedControl, TextInput};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 
@@ -353,5 +353,5 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("export-cancel"))
         .child(crate::chrome::busy_button(t::export_button(), busy, ButtonVariant::Submit, k).shortcut("↩").on_press(choose).build(k).key("export-ok"));
-    Dialog::new("export", title).close_button(false).description(name).width(440.0).fit().open(true).on_close(close).child(body).child(actions).build(k, layer);
+    crate::chrome::dialog("export", title, Some(name), k).width(440.0).fit().open(true).on_close(close).child(body).child(actions).build(k, layer);
 }

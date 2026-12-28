@@ -4,9 +4,9 @@ use super::{fit, library, open_create, paper_box};
 use crate::app::App;
 use reader_i18n::t;
 use reader_ops::edit::certificate::{self, Identity, LongTerm, Options, Placement, Source, TimestampServer};
-use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 use std::io::Read;
@@ -1084,19 +1084,23 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if ready && let Some(e) = &st.error {
         actions = col().w_full().gap(8.0).child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full()).child(actions);
     }
-    Dialog::new("certificate", t::cert_title())
-        .description(match &st.target {
-            Some(name) => t::cert_about_field(name, &tab.title),
-            None => t::cert_about(&tab.title),
-        })
+    let desc = match &st.target {
+        Some(name) => t::cert_about_field(name, &tab.title),
+        None => t::cert_about(&tab.title),
+    };
+    let scroll = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0));
+    crate::chrome::dialog("certificate", t::cert_title(), Some(desc), k)
         .width(480.0)
         .fit()
         .open(true)
-        .close_button(false)
         .close_disabled(busy && ready)
         .on_close(close)
-        .body_scrollable(true)
-        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0))
-        .footer(actions)
+        .child(scroll)
+        .child(crate::chrome::dialog_footer(actions, k))
         .build(k, layer);
 }

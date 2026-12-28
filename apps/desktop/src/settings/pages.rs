@@ -253,7 +253,7 @@ fn settings_file(s: &App, k: &Kit) -> El {
     }
     let storage_note = crate::store::unavailable().then(|| t::settings_storage_unavailable_about().to_string());
     for p in storage_note.into_iter().chain(s.settings.file_note.iter().cloned()).chain(crate::config::problems()).chain(crate::keymap::problems()) {
-        about = about.child(text(p).font(k.ty.small).color(k.c.danger.fg).wrap().w_full());
+        about = about.child(text(p).font(k.ty.small).color(k.c.danger.fg).wrap_anywhere().w_full().min_w(0.0));
     }
     super::setting_with(k, "settings-file", t::settings_file(), Some(about), Some(buttons))
 }
