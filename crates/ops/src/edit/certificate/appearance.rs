@@ -1,5 +1,8 @@
 use super::{EditDoc, Obj, pages, set_normal, sign, widget};
-use crate::edit::{chain, scripts::Setter};
+use crate::edit::{
+    chain,
+    scripts::{Line, Setter},
+};
 use crate::pdf::Dict;
 use crate::util::{invalid, pdf_date};
 use kurbo::{Rect, Shape};
@@ -59,7 +62,7 @@ impl SignerDetails {
             return Err(SignerDetailsError::EmptyName);
         }
         let mut set = Setter::new(&self.lines.concat(), &|_| None, &|_| 0.0, None);
-        if !chain::sans_bold().is_some_and(|data| set.seed(data, 0)) {
+        if !chain::sans().is_some_and(|data| set.seed(data, 0)) {
             return Err(SignerDetailsError::FontUnavailable);
         }
         for line in &self.lines {
@@ -113,47 +116,260 @@ pub(super) fn details(doc: &mut EditDoc, artwork: Option<&sign::Signature>, sign
     if signer.lines[0].trim().is_empty() {
         return Err(invalid("the signing certificate has no name to display"));
     }
-    let fonts = draw_text(doc, &mut body, text, &signer.lines)?;
+    let name = signer.lines[0].clone();
+    let mut details = vec!["Digitally signed by".to_owned(), normalize(&name)];
+    for line in &signer.lines[1..] {
+        details.push(normalize(line));
+    }
+    let fonts = draw_text(doc, &mut body, text, &name, &details)?;
     let mut res = Dict::new();
     res.set("Font", fonts);
     Ok(sign::appearance_stream(doc, size, rotate, body, image, res))
 }
 
-fn draw_text(doc: &mut EditDoc, body: &mut String, area: Rect, lines: &[String]) -> Result<Dict> {
-    let mut set = Setter::new(&lines.concat(), &|_| None, &|_| 0.0, None);
-    if !chain::sans_bold().is_some_and(|data| set.seed(data, 0)) {
+fn normalize(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn wrap(
+    set: &mut Setter,
+    text: &str,
+    max_units: f64,
+    em: f64,
+) -> std::result::Result<Vec<String>, char> {
+    let text = normalize(text);
+    let mut rows = Vec::new();
+    let mut current = String::new();
+    for word in text.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        let candidate = if current.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{current} {word}")
+        };
+        if current.is_empty() || set.measure(&candidate)? * em <= max_units {
+            current = candidate;
+        } else {
+            rows.push(std::mem::take(&mut current));
+            current = word.to_owned();
+        }
+    }
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    Ok(rows)
+}
+
+struct Row {
+    line: Line,
+    em: f64,
+    left: f64,
+    baseline: f64,
+}
+
+struct Block {
+    rows: Vec<Row>,
+    width: f64,
+    height: f64,
+}
+
+fn bounds_of(set: &Setter, line: &Line) -> Rect {
+    // Accents and fallback scripts can overhang both the advances and the line metrics.
+    let mut bounds = Rect::new(0.0, -180.0, line.width, 740.0);
+    for path in set
+        .placed(line, &|_| None)
+        .into_iter()
+        .filter_map(|g| g.outline)
+    {
+        bounds = bounds.union(path.bounding_box());
+    }
+    bounds
+}
+
+fn block(
+    set: &mut Setter,
+    texts: &[String],
+    em: f64,
+    width: f64,
+    size: f64,
+) -> std::result::Result<Block, char> {
+    let max_units = width * 1000.0 / (size * em);
+    let mut rows = Vec::new();
+    let (mut used_width, mut height) = (0.0_f64, 0.0);
+    for text in texts {
+        for part in wrap(set, text, max_units, em)? {
+            let line = set.line(&part)?;
+            let bounds = bounds_of(set, &line);
+            used_width = used_width.max(bounds.width() * em);
+            let baseline = height + bounds.y1 * em;
+            rows.push(Row {
+                line,
+                em,
+                left: -bounds.x0 * em,
+                baseline,
+            });
+            height += bounds.height() * em + 320.0;
+        }
+    }
+    if !rows.is_empty() {
+        height -= 320.0;
+    }
+    Ok(Block {
+        rows,
+        width: used_width,
+        height,
+    })
+}
+
+fn draw_block(
+    set: &Setter,
+    body: &mut String,
+    base: &str,
+    block: &Block,
+    rect: Rect,
+    size: f64,
+    gray: f64,
+) {
+    if block.rows.is_empty() {
+        return;
+    }
+    let scale = size / 1000.0;
+    let fit = scale.min(if block.width > 0.0 {
+        rect.width() / block.width
+    } else {
+        scale
+    });
+    let fit = if block.height > 0.0 {
+        fit.min(rect.height() / block.height)
+    } else {
+        fit
+    };
+    let top = rect.y1 - (rect.height() - block.height * fit) / 2.0;
+    for row in &block.rows {
+        let k = row.em * fit;
+        let x = rect.x0 + row.left * fit;
+        let y = top - row.baseline * fit;
+        let ops = set.show(&row.line, base, 1000.0);
+        let _ = writeln!(
+            body,
+            "BT {gray} g {k:.9} 0 0 {k:.9} {x:.6} {y:.6} Tm {ops} ET"
+        );
+    }
+}
+
+fn fits(block: &Block, width: f64, height: f64, size: f64) -> bool {
+    block.width * size / 1000.0 <= width + 0.01 && block.height * size / 1000.0 <= height + 0.01
+}
+
+fn draw_text(
+    doc: &mut EditDoc,
+    body: &mut String,
+    area: Rect,
+    name: &str,
+    details: &[String],
+) -> Result<Dict> {
+    let mut set = Setter::new(&details.concat(), &|_| None, &|_| 0.0, None);
+    if !chain::sans().is_some_and(|data| set.seed(data, 0)) {
         return Err(invalid("the signature font is unavailable"));
     }
     let missing = |c| invalid(format!("no font on this system has “{c}”"));
-    // Work in thousandths of an em. Each item stays on one line: wrapping a name or reason
-    // mid-phrase reads worse than a smaller block.
-    let mut rows = Vec::new();
-    let (mut width, mut height) = (0.0_f64, 0.0);
-    for (i, line) in lines.iter().enumerate() {
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        let em: f64 = if i == 0 { 1.32 } else { 1.0 };
-        let row = set.line(&line).map_err(missing)?;
-        // Accents and fallback scripts can overhang both the advances and the line metrics.
-        let mut bounds = Rect::new(0.0, -180.0, row.width, 740.0);
-        for path in set.placed(&row, &|_| None).into_iter().filter_map(|g| g.outline) {
-            bounds = bounds.union(path.bounding_box());
+    let two_column = area.width() >= area.height() * 2.0;
+    let name = normalize(name);
+    if two_column {
+        let gap = area.width() * 0.075;
+        let left_w = (area.width() - gap) * 0.46;
+        let left = Rect::new(area.x0, area.y0, area.x0 + left_w, area.y1);
+        let right = Rect::new(left.x1 + gap, area.y0, area.x1, area.y1);
+        let (mut lo, mut hi) = (1.0_f64, 80.0_f64);
+        for _ in 0..26 {
+            let mid = (lo + hi) / 2.0;
+            let a = block(&mut set, std::slice::from_ref(&name), 1.6, left.width(), mid).map_err(missing)?;
+            let b = block(&mut set, details, 1.0, right.width(), mid).map_err(missing)?;
+            if fits(&a, left.width(), left.height(), mid)
+                && fits(&b, right.width(), right.height(), mid)
+            {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
         }
-        width = width.max(bounds.width() * em);
-        let baseline = height + bounds.y1 * em;
-        rows.push((row, i == 0, em, -bounds.x0 * em, baseline));
-        height += bounds.height() * em + 320.0;
+        let a = block(&mut set, std::slice::from_ref(&name), 1.6, left.width(), lo).map_err(missing)?;
+        let b = block(&mut set, details, 1.0, right.width(), lo).map_err(missing)?;
+        let fonts = set.fonts(doc);
+        let base = fonts
+            .first()
+            .ok_or_else(|| invalid("the signature font could not be embedded"))?;
+        let base = String::from_utf8_lossy(&base.0).into_owned();
+        let mid = left.x1 + gap / 2.0;
+        let _ = writeln!(
+            body,
+            "0.78 G 0.55 w {mid:.3} {:.3} m {mid:.3} {:.3} l S",
+            area.y0, area.y1
+        );
+        draw_block(&set, body, &base, &a, left, lo, 0.08);
+        draw_block(&set, body, &base, &b, right, lo, 0.24);
+        let mut resources = Dict::new();
+        for (name, r) in fonts {
+            resources.set(name, r);
+        }
+        return Ok(resources);
     }
-    height -= 320.0;
-    let fit = (area.width() / width).min(area.height() / height);
-    let top = area.y1 - (area.height() - height * fit) / 2.0;
+    let (mut lo, mut hi) = (1.0_f64, 80.0_f64);
+    for _ in 0..26 {
+        let mid = (lo + hi) / 2.0;
+        let a = block(&mut set, std::slice::from_ref(&name), 1.45, area.width(), mid).map_err(missing)?;
+        let b = block(&mut set, details, 1.0, area.width(), mid).map_err(missing)?;
+        if fits(&a, area.width(), area.height(), mid) && fits(&b, area.width(), area.height(), mid)
+        {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let a = block(&mut set, std::slice::from_ref(&name), 1.45, area.width(), lo).map_err(missing)?;
+    let b = block(&mut set, details, 1.0, area.width(), lo).map_err(missing)?;
     let fonts = set.fonts(doc);
-    let base = fonts.first().ok_or_else(|| invalid("the signature font could not be embedded"))?;
-    let base = String::from_utf8_lossy(&base.0);
-    for (row, name, scale, left, baseline) in rows {
-        let gray = if name { 0.08 } else { 0.25 };
-        let (k, x, y) = (scale * fit, area.x0 + left * fit, top - baseline * fit);
-        let ops = set.show(&row, &base, 1000.0);
-        let _ = writeln!(body, "BT {gray} g {k:.9} 0 0 {k:.9} {x:.6} {y:.6} Tm {ops} ET");
+    let base = fonts
+        .first()
+        .ok_or_else(|| invalid("the signature font could not be embedded"))?;
+    let base = String::from_utf8_lossy(&base.0).into_owned();
+    // Stack the name and details, keeping the whole composition within the area.
+    let gap = 0.3 * lo;
+    let total_units = a.height + b.height + gap * 1000.0 / lo;
+    let scale = (lo / 1000.0)
+        .min(if a.width.max(b.width) > 0.0 {
+            area.width() / a.width.max(b.width)
+        } else {
+            lo / 1000.0
+        })
+        .min(if total_units > 0.0 {
+            area.height() / total_units
+        } else {
+            lo / 1000.0
+        });
+    let top = area.y1 - (area.height() - total_units * scale) / 2.0;
+    for row in &a.rows {
+        let k = row.em * scale;
+        let x = area.x0 + row.left * scale;
+        let y = top - row.baseline * scale;
+        let _ = writeln!(
+            body,
+            "BT 0.08 g {k:.9} 0 0 {k:.9} {x:.6} {y:.6} Tm {} ET",
+            set.show(&row.line, &base, 1000.0)
+        );
+    }
+    let above = gap * 1000.0 / lo + a.height;
+    for row in &b.rows {
+        let k = row.em * scale;
+        let x = area.x0 + row.left * scale;
+        let y = top - (above + row.baseline) * scale;
+        let _ = writeln!(
+            body,
+            "BT 0.24 g {k:.9} 0 0 {k:.9} {x:.6} {y:.6} Tm {} ET",
+            set.show(&row.line, &base, 1000.0)
+        );
     }
     let mut resources = Dict::new();
     for (name, r) in fonts {
