@@ -2485,3 +2485,149 @@ fn hybrid_two_line_header_with_numbers_and_years_stays_header() {
         assert!(md.lines().any(|l| l.trim() == want), "missing `{want}`:\n{md}");
     }
 }
+
+/// A real bug's guard: a CV's dates, set at the right of each job's title, came out together after
+/// the last job. A margin note beside wrapped text stays out of the sentence.
+#[test]
+fn dates_beside_a_title_stay_with_it_and_margin_notes_out_of_the_text() {
+    let run_md = |tag: &str, c: &str| {
+        let (doc, path) = open_temp(tag, &page_pdf(c));
+        let mut buf = Vec::new();
+        export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+        let _ = std::fs::remove_file(path);
+        String::from_utf8(buf).unwrap()
+    };
+    let mut c = String::new();
+    for (y, title, dates, did) in [
+        (700.0, "Maths Teacher, Greenfield College", "2018 - 2024", "Taught maths to classes of 30 to 35 students aged 13 to 17 for six years."),
+        (674.0, "Data Volunteer, Lagos Food Bank", "2023 - 2024", "Cleaned donation records and produced a monthly dashboard for the board."),
+    ] {
+        text_at_size(&mut c, 10.0, 60.0, y, title);
+        text_at_size(&mut c, 10.0, 490.0, y, dates);
+        text_at_size(&mut c, 10.0, 60.0, y - 13.0, did);
+    }
+    let md = run_md("job-dates", &c);
+    assert!(md.contains("Greenfield College 2018 - 2024\n"), "{md}");
+    assert!(md.contains("Lagos Food Bank 2023 - 2024\n"), "{md}");
+
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "The committee met to review the plan, and the chair then asked each region to");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "go ahead, provided that the costs stay within the budget agreed last year in");
+    text_at_size(&mut c, 10.0, 440.0, 687.0, "See page 4");
+    text_at_size(&mut c, 10.0, 60.0, 674.0, "Tallinn and Lagos. The board will publish a short summary in the autumn.");
+    let md = run_md("margin-note", &c);
+    assert!(md.contains("last year in Tallinn and Lagos"), "{md}");
+}
+
+fn run_markdown(tag: &str, content: &str) -> String {
+    let (doc, path) = open_temp(tag, &page_pdf(content));
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &CancelToken::new(), &mut buf).unwrap();
+    let _ = std::fs::remove_file(path);
+    String::from_utf8(buf).unwrap()
+}
+
+#[test]
+fn last_line_aside_joins_with_whole_block_and_all_or_none_rejects_trailing_column() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "Globale Nummer:");
+    text_at_size(&mut c, 10.0, 430.0, 700.0, "12345");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "Name:");
+    text_at_size(&mut c, 10.0, 330.0, 687.0, "Lieferant GmbH");
+    let md = run_markdown("invoice-last-line", &c);
+    assert!(md.contains("Globale Nummer: 12345"), "{md}");
+    assert!(md.contains("Name: Lieferant GmbH"), "{md}");
+
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "Name:");
+    text_at_size(&mut c, 10.0, 300.0, 700.0, "ACME");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "City:");
+    text_at_size(&mut c, 10.0, 420.0, 687.0, "Berlin");
+    text_at_size(&mut c, 10.0, 420.0, 674.0, "Germany");
+    let md = run_markdown("invoice-all-or-none", &c);
+    assert!(!md.contains("Name: ACME"), "{md}");
+    assert!(!md.contains("City: Berlin"), "{md}");
+    assert!(md.contains("ACME") && md.contains("Germany"), "{md}");
+}
+
+#[test]
+fn preceding_wrapped_description_stays_one_paragraph_and_jobs_keep_dates() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 730.0, "Senior Data Analyst, Northwind Systems");
+    text_at_size(&mut c, 10.0, 500.0, 730.0, "2020 - 2024");
+    text_at_size(&mut c, 10.0, 60.0, 717.0, "Built forecasting models for regional sales and presented weekly results to the board.");
+    text_at_size(&mut c, 10.0, 60.0, 704.0, "They also prepared weekly labs for new analysts.");
+    text_at_size(&mut c, 10.0, 60.0, 691.0, "Research Assistant, Baltic Institute");
+    text_at_size(&mut c, 10.0, 500.0, 691.0, "2017 - 2019");
+    text_at_size(&mut c, 10.0, 60.0, 678.0, "Collected survey data and maintained the project database.");
+    let md = run_markdown("wrapped-desc-dates", &c);
+    assert!(md.contains("Northwind Systems 2020 - 2024\n"), "{md}");
+    assert!(md.contains("Baltic Institute 2017 - 2019\n"), "{md}");
+    assert!(md.contains("to the board. They also prepared weekly labs"), "{md}");
+}
+
+#[test]
+fn heading_with_multi_token_percent_aside_keeps_heading_level() {
+    let mut c = String::new();
+    text_at_size(&mut c, 12.0, 50.0, 720.0, "1. Growth");
+    text_at_size(&mut c, 10.0, 400.0, 720.0, "YoY 12%");
+    text_at_size(&mut c, 10.0, 50.0, 705.0, "Revenue grew across every region during the quarter.");
+    text_at_size(&mut c, 12.0, 50.0, 680.0, "2. Outlook");
+    text_at_size(&mut c, 10.0, 50.0, 665.0, "Margins should hold steady through the coming year.");
+    let md = run_markdown("heading-pct-aside", &c);
+    assert!(md.lines().any(|l| l.starts_with('#') && l.contains("1. Growth YoY 12%")), "{md}");
+    assert!(md.contains("## 1. Growth YoY 12%") || md.contains("# 1. Growth YoY 12%"), "{md}");
+}
+
+#[test]
+fn asides_reject_unsafe_layouts_and_accept_slash_dates() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "Alpha:");
+    text_at_size(&mut c, 10.0, 60.0, 674.0, "Gamma:");
+    text_at_size(&mut c, 10.0, 420.0, 700.0, "2020");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "Beta:");
+    let md = run_markdown("non-monotonic-stream", &c);
+    assert!(!md.contains("Alpha: 2020"), "{md}");
+    assert!(md.find("Alpha").unwrap() < md.find("Gamma").unwrap(), "{md}");
+
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "Label:");
+    text_at_size(&mut c, 10.0, 220.0, 700.0, "Revenue increased steadily across every region during the quarter.");
+    text_at_size(&mut c, 10.0, 40.0, 687.0, "Value:");
+    let md = run_markdown("two-col-sentence", &c);
+    assert!(!md.contains("Label: Revenue"), "{md}");
+    assert!(md.contains("Revenue increased steadily"), "{md}");
+
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "Name:");
+    text_at_size(&mut c, 10.0, 300.0, 700.0, "Section");
+    text_at_size(&mut c, 10.0, 40.0, 687.0, "Date:");
+    text_at_size(&mut c, 10.0, 300.0, 678.0, "Body line one stays in column two.");
+    text_at_size(&mut c, 10.0, 300.0, 664.0, "Body line two stays in column two.");
+    let md = run_markdown("two-col-heading", &c);
+    assert!(!md.contains("Name: Section"), "{md}");
+    assert!(md.contains("Body line one stays"), "{md}");
+
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "Name:");
+    text_at_size(&mut c, 48.0, 300.0, 700.0, "APPROVED");
+    text_at_size(&mut c, 10.0, 40.0, 687.0, "Date:");
+    let md = run_markdown("font-mismatch", &c);
+    assert!(!md.contains("Name: APPROVED"), "{md}");
+
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "Analyst, Example Corp");
+    text_at_size(&mut c, 10.0, 490.0, 700.0, "01/2024");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "Led research projects and prepared quarterly reports for the board.");
+    let md = run_markdown("slash-date", &c);
+    assert!(md.contains("Example Corp 01/2024"), "{md}");
+
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "The project covered non-");
+    text_at_size(&mut c, 10.0, 440.0, 700.0, "see note 3");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "European countries and regions in detail.");
+    let md = run_markdown("hyphen-aside", &c);
+    assert!(!md.contains("non- see note 3"), "{md}");
+    assert!(md.contains("see note 3"), "{md}");
+    assert!(md.contains("European"), "{md}");
+}

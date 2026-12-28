@@ -1,6 +1,7 @@
 //! Pass 1, a page at a time (pages in parallel): the page read with styles, its lines as
 //! styled spans, its tables and figures, its lines grouped into blocks, and their reading order.
 
+use crate::doc::{hyphen_end, marker, page_number, terminated};
 use crate::model::{CellSpan, Link, Span, TableMethod};
 use crate::tables::{self, Found};
 use crate::{ImageWriter, TableGeom, Tables};
@@ -42,6 +43,9 @@ pub(crate) struct Line {
     pub chars: Vec<Range<usize>>,
     /// Joined from pieces drawn apart on one baseline (a label and its value).
     pub pieces: bool,
+    /// Where its own text ends, a line at its right joined to it (`join_asides`): a heading is
+    /// known by the text before.
+    pub lead: Option<usize>,
     /// Drawn in render mode 3 (`3 Tr`, an OCR layer over a scan): never visible in a figure's
     /// image, so never one of the figure's labels.
     pub invisible: bool,
@@ -302,7 +306,7 @@ fn read_line(tp: &TextPage, li: usize, flags: &[Flags], links: &[(Rect, Link)], 
     let text: String = spans.iter().map(|s| s.text.as_str()).collect();
     let bbox = real.iter().fold(Rect::EMPTY, |r, &i| r.union(&tp.chars[i].quad.bbox()));
     let chars = std::iter::once(idx[0]..idx[idx.len() - 1] + 1).collect();
-    Some(Line { spans, text, bbox, size, bold: bold_n * 10 >= own.len() * 9, mono, advance, order: li, chars, pieces: false, invisible: false })
+    Some(Line { spans, text, bbox, size, bold: bold_n * 10 >= own.len() * 9, mono, advance, order: li, chars, pieces: false, lead: None, invisible: false })
 }
 
 /// A right-to-left letter (Hebrew, Arabic and their kin).
@@ -694,6 +698,234 @@ fn pair_weights(groups: &mut [Vec<Line>], rules: &[Rect], scan_ops: &mut usize) 
         i += 2;
     }
     *scan_ops = scan_ops.saturating_add(MAX_LINE_SCAN_OPS - budget);
+}
+
+/// A year on its own, a job's or a degree's (including date forms like `01/2024` and year
+/// ranges like `2023/2024`), though `page_number` takes them for one.
+fn is_year(t: &str) -> bool {
+    let t = t.trim();
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let year = |s: &str| s.len() == 4 && digits(s) && s.parse::<u32>().is_ok_and(|n| (1900..2100).contains(&n));
+    if year(t) {
+        return true;
+    }
+    if let Some((a, b)) = t.split_once('/') {
+        let (a, b) = (a.trim(), b.trim());
+        let month = |s: &str| s.len() <= 2 && digits(s) && s.parse::<u32>().is_ok_and(|n| (1..=12).contains(&n));
+        return month(a) && year(b) || year(a) && year(b);
+    }
+    false
+}
+
+// Whether `line` ends on purpose above `next`, in a block that reaches `right`: `next` is a bullet,
+// `line` a short label ("Name:"), or the next word would have fitted after it, which wrapped text
+// never leaves room for. Not above lower case, which goes on with a sentence.
+fn ends_before(line: &Line, next: &Line, right: f32) -> bool {
+    if hyphen_end(&line.text) {
+        return false;
+    }
+    let text = next.text.trim_start();
+    if text.starts_with(char::is_lowercase) {
+        return false;
+    }
+    let word = text.split_whitespace().next().unwrap_or("").chars().count();
+    let width = next.bbox.width() * word as f32 / next.text.chars().count().max(1) as f32;
+    matches!(marker(text), Some((false, ..)))
+        || line.text.trim_end().ends_with(':') && line.text.chars().count() < 28
+        || line.bbox.x1 + width + 1.5 * line.size < right
+}
+
+// A line on its own at the right of a block's line (a job's dates beside its title) that the page
+// reads between that line and the next: one row, so it joins that line. Left apart, it was read
+// after the whole block. All of a block's or none: with anything else at its right (a column, a
+// form's answers) the block stays whole. Not over a vertical rule, table or figure, in code or a
+// scan's own text, nor a list's item or a page number, which a contents page's headings do
+// without.
+fn join_asides(groups: &mut Vec<Vec<Line>>, rules: &[Rect], found: &[Found], figures: &[Rect], scan_ops: &mut usize) {
+    if groups.len() <= 1 || !groups.iter().any(|g| g.len() >= 2) {
+        return;
+    }
+    let mut budget = MAX_LINE_SCAN_OPS;
+    let mut by_y1: Vec<(f32, f32, usize)> = groups.iter().enumerate().flat_map(|(g, ls)| ls.iter().map(move |l| (l.bbox.y1, l.bbox.x0, g))).collect();
+    by_y1.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    let mut all_orders: Vec<usize> = groups.iter().flat_map(|g| g.iter().map(|l| l.order)).collect();
+    all_orders.sort_unstable();
+    let mut claimed = vec![false; groups.len()];
+    let mut joins: Vec<(usize, usize, usize)> = Vec::new();
+    'blocks: for (b, block) in groups.iter().enumerate() {
+        if block.len() < 2 || !block.windows(2).all(|w| w[0].order < w[1].order) {
+            continue;
+        }
+        let left = block.iter().map(|l| l.bbox.x0).fold(f32::INFINITY, f32::min);
+        let x1 = block.iter().map(|l| l.bbox.x1).fold(f32::NEG_INFINITY, f32::max);
+        let right = if block.len() >= 4 {
+            let mut xs: Vec<f32> = block.iter().map(|l| l.bbox.x1).collect();
+            xs.sort_by(|a, b| b.total_cmp(a));
+            let (m1, m2, m3) = (xs[0], xs[1], xs[2]);
+            if m2 - m3 <= 2.0 * block[0].size.max(1.0) && (m2 - left) >= 0.75 * (m1 - left) {
+                m2
+            } else {
+                m1
+            }
+        } else {
+            x1
+        };
+        let from = joins.len();
+        'lines: for (k, line) in block.iter().enumerate() {
+            let (y, tol) = (line.bbox.y1, 0.5 * line.size);
+            let lo = by_y1.partition_point(|r| r.0 < y - tol);
+            let mut beside: Option<usize> = None;
+            let mut two = false;
+            for &(ry, rx, g) in &by_y1[lo..] {
+                if ry > y + tol {
+                    break;
+                }
+                if budget == 0 {
+                    joins.truncate(from);
+                    break 'blocks;
+                }
+                budget -= 1;
+                if g != b && rx >= line.bbox.x1 {
+                    if beside.is_some() {
+                        two = true;
+                        break;
+                    }
+                    beside = Some(g);
+                }
+            }
+            if two {
+                joins.truncate(from);
+                continue 'blocks;
+            }
+            let Some(g) = beside else { continue 'lines };
+            if groups[g].len() != 1 || claimed[g] {
+                joins.truncate(from);
+                continue 'blocks;
+            }
+            let aside = &groups[g][0];
+            let order_ok = if k + 1 < block.len() {
+                aside.order > line.order
+                    && aside.order < block[k + 1].order
+                    && ends_before(line, &block[k + 1], right)
+            } else {
+                joins.len() > from
+                    && aside.order > line.order
+                    && all_orders.get(all_orders.partition_point(|&o| o <= line.order)) == Some(&aside.order)
+            };
+            let joined = order_ok
+                && !(k > 0 && line.text.trim_start().starts_with(char::is_lowercase) && !terminated(&block[k - 1].text))
+                && line.size > 0.0
+                && aside.size >= 0.65 * line.size
+                && aside.size <= 1.35 * line.size
+                && aside.text.len() <= 192
+                && aside.text.chars().count() <= 48
+                && aside.text.split_whitespace().count() <= 8
+                && !line.text.chars().any(is_rtl)
+                && !aside.text.chars().any(is_rtl)
+                && (aside.bbox.y1 - y).abs() <= 0.2 * line.size
+                && aside.bbox.x0 - line.bbox.x1 >= line.size
+                && !(line.mono || line.invisible || aside.mono || aside.invisible)
+                && (is_year(&aside.text) || !page_number(&aside.text))
+                && marker(aside.text.trim_start()).is_none();
+            if !joined {
+                joins.truncate(from);
+                continue 'blocks;
+            }
+            let mut column_heading = false;
+            let mut budget_hit = false;
+            let scan_lo = by_y1.partition_point(|r| r.0 < aside.bbox.y1);
+            for &(ry, _, h) in &by_y1[scan_lo..] {
+                if ry > aside.bbox.y1 + 4.5 * aside.size {
+                    break;
+                }
+                if budget == 0 {
+                    budget_hit = true;
+                    break;
+                }
+                budget -= 1;
+                if h != b && h != g && groups[h].len() >= 2 {
+                    let top = &groups[h][0].bbox;
+                    if top.y0 >= aside.bbox.y1 - 0.3 * aside.size
+                        && top.y0 - aside.bbox.y1 <= 2.5 * aside.size
+                        && (top.x0 - aside.bbox.x0).abs() <= 1.5 * aside.size
+                        && top.x0 >= right + line.size
+                    {
+                        column_heading = true;
+                        break;
+                    }
+                }
+            }
+            if budget_hit {
+                joins.truncate(from);
+                break 'blocks;
+            }
+            if column_heading {
+                joins.truncate(from);
+                continue 'blocks;
+            }
+            let obstacle_count = rules.len() + found.len() + figures.len();
+            if obstacle_count > budget {
+                joins.truncate(from);
+                break 'blocks;
+            }
+            budget -= obstacle_count;
+            let mid = line.bbox.center().y;
+            let ruled = rules.iter().any(|r| {
+                r.x0.is_finite()
+                    && r.y0.is_finite()
+                    && r.x1.is_finite()
+                    && r.y1.is_finite()
+                    && r.height() > r.width()
+                    && r.y0 <= mid
+                    && mid <= r.y1
+                    && r.center().x >= line.bbox.x1
+                    && r.center().x <= aside.bbox.x0
+            });
+            let blocked = found
+                .iter()
+                .map(|t| &t.bbox)
+                .chain(figures.iter())
+                .any(|obs| {
+                    obs.x0.is_finite()
+                        && obs.y0.is_finite()
+                        && obs.x1.is_finite()
+                        && obs.y1.is_finite()
+                        && obs.y0 <= mid
+                        && mid <= obs.y1
+                        && obs.x1 > line.bbox.x1
+                        && obs.x0 < aside.bbox.x0
+                });
+            if ruled || blocked {
+                joins.truncate(from);
+                continue 'blocks;
+            }
+            joins.push((b, k, g));
+        }
+        for &(_, _, g) in &joins[from..] {
+            claimed[g] = true;
+        }
+    }
+    *scan_ops = scan_ops.saturating_add(MAX_LINE_SCAN_OPS - budget);
+    // Last first: a block's earlier lines keep their places, and each joined line is its own
+    // paragraph so its aside's width never stretches the lines before it.
+    for (b, k, g) in joins.into_iter().rev() {
+        let Some(aside) = groups[g].pop() else { continue };
+        if k + 1 < groups[b].len() {
+            let after = groups[b].split_off(k + 1);
+            groups.push(after);
+        }
+        if k > 0 {
+            let mut mid = groups[b].split_off(k);
+            mid[0].lead = Some(mid[0].text.len());
+            join_piece(&mut mid[0], aside);
+            groups.push(mid);
+        } else {
+            let line = &mut groups[b][0];
+            line.lead = Some(line.text.len());
+            join_piece(line, aside);
+        }
+    }
+    groups.retain(|g| !g.is_empty());
 }
 
 /// A recursive XY-cut over boxes: columns first when both sides hold running text, else rows.
@@ -1350,6 +1582,9 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     }
     if !rtl_page {
         pair_weights(&mut groups, &content.rules, &mut scan_ops);
+        if consistent {
+            join_asides(&mut groups, &content.rules, &found, &figures, &mut scan_ops);
+        }
     }
     enum Raw {
         Block(Vec<Line>),
