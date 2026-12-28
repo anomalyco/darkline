@@ -89,10 +89,8 @@
     <string name="default_reader_ask">Android asks which app opens PDF files.</string>
     <!-- Both apps, a Settings group: how documents show. -->
     <string name="reading">Reading</string>
-    <!-- Both apps, a Settings switch: the same as the reader's Dim pages, in dark mode. -->
-    <string name="dim_pages_dark">Dim pages in dark mode</string>
     <!-- Both apps, under that switch. -->
-    <string name="dim_pages_about">Lowers the brightness of white paper.</string>
+    <string name="dim_pages_about">Lowers the brightness of light pages.</string>
     <!-- Both apps, a Settings row: how documents are zoomed when they open (its choices are Width and Page). -->
     <string name="fit">Fit</string>
     <!-- Both apps, that row's choice: the pages fill the screen's width (one short word). -->
@@ -354,10 +352,56 @@
     <string name="open">Open</string>
     <!-- Both apps, the Settings row that opens the system's setting for the app's own language (Android 13 and up). -->
     <string name="language">Language</string>
-    <!-- Both apps, page colours in the reader menu and appearance settings. -->
-    <string name="dark_pages">Dark pages</string>
-    <!-- Both apps, explanation under the dark pages switch in Settings. -->
-    <string name="dark_pages_about">Use light text on dark paper without changing the file.</string>
+    <!-- All apps, a Settings row: how a page looks on screen (Original, Sepia, Sage, Dark or Custom), not the file. -->
+    <string name="page_appearance">Page appearance</string>
+    <!-- All apps, under that row: explains it changes only the screen view, and that prints and exports keep the original colours. -->
+    <string name="page_appearance_about">Changes how pages look on screen, not the file. Prints and exports keep their original colours.</string>
+    <!-- All apps, page appearance choice: follows the app's light or dark setting (light pages in light mode, dark pages in dark mode). -->
+    <string name="page_appearance_follow_app">Follow app</string>
+    <!-- All apps, page appearance choice: the page's own colours. -->
+    <string name="page_appearance_original">Original</string>
+    <!-- All apps, page appearance choice: warm, paper-coloured background with brown text (one short word). -->
+    <string name="page_appearance_sepia">Sepia</string>
+    <!-- All apps, page appearance choice: a soft, muted green paper with dark green text (not the herb; one short word). -->
+    <string name="page_appearance_sage">Sage</string>
+    <!-- All apps, page appearance choice: light text on dark paper, images keep their colours unless the keep-image-colours switch is off (one short word). -->
+    <string name="page_appearance_dark">Dark</string>
+    <!-- All apps, page appearance choice: the user's chosen paper and text colours (one short word). -->
+    <string name="page_appearance_custom">Custom</string>
+    <!-- All apps, page appearance row's choice: clears this tab's override and uses the default page appearance. -->
+    <string name="page_appearance_use_default">Use default</string>
+    <!-- All apps, the button that opens the custom paper and text colour editor. -->
+    <string name="page_appearance_change_colours">Change page colours…</string>
+    <!-- All apps, the two-letter preview glyph inside a page appearance swatch (keep Aa, or a 1-2 character sample in the locale's script). -->
+    <string name="page_theme_sample">Aa</string>
+    <!-- All apps, a Settings switch: on dark pages, leave images as they are instead of turning them dark. -->
+    <string name="keep_image_colours">Keep image colours on dark pages</string>
+    <!-- All apps, under that switch: photos and colour figures stay as they are, while black and white scans still turn dark. -->
+    <string name="keep_image_colours_about">Photos and colour figures stay as they are. Black and white scans still turn dark.</string>
+    <!-- All apps, a Settings group title: the user's own paper and text colours for Custom page appearance. -->
+    <string name="page_colours">Custom colours</string>
+    <!-- All apps, the page background colour field's label (the colour of the page, not a paper size). -->
+    <string name="page_colours_paper">Paper</string>
+    <!-- All apps, the text colour field's label. -->
+    <string name="page_colours_text">Text</string>
+    <!-- All apps, the error under a colour field when the hex value is not valid. -->
+    <string name="page_colours_invalid">Enter a hex colour, such as #F6EEDB</string>
+    <!-- All apps, the warning under the colours when their contrast is low; $ratio is a formatted decimal string like 2.4. -->
+    <string name="page_colours_low_contrast">Low contrast (%1$s:1). Text may be hard to read.</string>
+    <!-- All apps, the button that adjusts the text colour to improve contrast against the paper. -->
+    <string name="page_colours_improve">Improve contrast</string>
+    <!-- All apps, a preset paper and text colour pair's name (a light cream paper). -->
+    <string name="page_colours_cream">Cream</string>
+    <!-- All apps, a preset paper and text colour pair's name (a soft green paper). -->
+    <string name="page_colours_soft_green">Soft green</string>
+    <!-- All apps, a preset paper and text colour pair's name (a pale blue paper). -->
+    <string name="page_colours_pale_blue">Pale blue</string>
+    <!-- All apps, a preset paper and text colour pair's name (a warm dark paper). -->
+    <string name="page_colours_warm_dark">Warm dark</string>
+    <!-- All apps, a preset paper and text colour pair's name (a dark blue-grey paper). -->
+    <string name="page_colours_dark_slate">Dark slate</string>
+    <!-- All apps, a preset paper and text colour pair's name (a black paper with light text). -->
+    <string name="page_colours_black">Black</string>
     <!-- Both apps, the reader's More menu, a switch: darkens the pages (and what's around them) without changing their colours. -->
     <string name="dim_pages">Dim pages</string>
     <!-- Both apps, the list of a search's matches, each with the words around it: its title, and on iOS the search bar's button that opens it. -->

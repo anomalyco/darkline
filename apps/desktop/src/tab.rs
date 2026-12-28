@@ -2,7 +2,7 @@
 //! scroll, pinch, selection), dogfooded directly from `reader-rune-view`.
 
 use crate::layout::Arrange;
-use reader_core::{Document, LinkTarget, PageTheme};
+use reader_core::{Document, LinkTarget, PageAppearance, PagePreset, PageTheme, format_hex_rgb, parse_hex_rgb};
 pub use reader_rune_view::view::{
     BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, BarTrack, EXIT, Fit, Flip, Gesture, MOVE, Place, RETURN, Restore, Search, SearchMsg, View, VisKey, fit_zoom_of, fit_zoom_of_scaled, initial_view, initial_view_scaled, sanitize_ui_scale,
 };
@@ -21,8 +21,65 @@ pub struct OutlineRow {
     pub action: Option<LinkTarget>,
 }
 
-pub fn default_page_theme() -> PageTheme {
-    PageTheme::from_dark(crate::config::switch("dark-pages").unwrap_or(false))
+/// The page appearance preferences from settings.toml.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageThemePrefs {
+    pub appearance: PageAppearance,
+    pub custom_paper: [u8; 3],
+    pub custom_ink: [u8; 3],
+    pub keep_images: bool,
+}
+
+impl PageThemePrefs {
+    /// Read the preference, falling back to the legacy `dark-pages` switch when `page-theme` is
+    /// absent or unrecognized.
+    pub fn configured() -> Self {
+        let appearance = crate::config::string("page-theme")
+            .as_deref()
+            .and_then(PageAppearance::parse)
+            .unwrap_or_else(|| {
+                if crate::config::switch("dark-pages").unwrap_or(false) { PageAppearance::Dark } else { PageAppearance::Original }
+            });
+        let custom_paper = crate::config::string("page-paper").as_deref().and_then(parse_hex_rgb).unwrap_or(PageTheme::DEFAULT_CUSTOM_PAPER);
+        let custom_ink = crate::config::string("page-ink").as_deref().and_then(parse_hex_rgb).unwrap_or(PageTheme::DEFAULT_CUSTOM_INK);
+        let keep_images = crate::config::switch("preserve-images").unwrap_or(true);
+        Self { appearance, custom_paper, custom_ink, keep_images }
+    }
+
+    /// Persist `page-theme`, clearing the legacy `dark-pages` switch in the same save.
+    pub fn save_appearance(choice: PageAppearance) {
+        let page_theme: Option<toml_edit::Value> = (choice != PageAppearance::default()).then(|| toml_edit::Value::from(choice.id()));
+        crate::config::set_many(&[("page-theme", page_theme), ("dark-pages", None::<toml_edit::Value>)]);
+    }
+
+    /// Persist custom colours, omitting either that equals its default.
+    pub fn save_custom(paper: [u8; 3], ink: [u8; 3]) {
+        let paper_value: Option<toml_edit::Value> =
+            (paper != PageTheme::DEFAULT_CUSTOM_PAPER).then(|| toml_edit::Value::from(format_hex_rgb(paper)));
+        let ink_value: Option<toml_edit::Value> =
+            (ink != PageTheme::DEFAULT_CUSTOM_INK).then(|| toml_edit::Value::from(format_hex_rgb(ink)));
+        crate::config::set_many(&[("page-paper", paper_value), ("page-ink", ink_value)]);
+    }
+
+    /// Persist whether raster images keep their colours on dark pages.
+    pub fn save_keep_images(keep: bool) {
+        crate::config::set("preserve-images", (!keep).then_some(false));
+    }
+
+    pub fn default_theme(self, app_dark: bool) -> PageTheme {
+        self.appearance.resolve(app_dark, self.custom_paper, self.custom_ink, self.keep_images)
+    }
+
+    pub fn resolve(self, override_preset: Option<PagePreset>, app_dark: bool) -> PageTheme {
+        match override_preset {
+            Some(preset) => preset.resolve(self.custom_paper, self.custom_ink, self.keep_images),
+            None => self.default_theme(app_dark),
+        }
+    }
+}
+
+pub fn default_page_theme(app_dark: bool) -> PageTheme {
+    PageThemePrefs::configured().default_theme(app_dark)
 }
 
 pub fn new_view(theme: PageTheme) -> View {
@@ -66,8 +123,8 @@ pub struct Tab {
     /// pane's is always `view`).
     pub view: View,
     pub second: Option<View>,
-    /// View ▸ Dark pages applies to both panes until the tab closes.
-    pub page_theme_override: Option<PageTheme>,
+    /// View ▸ Page appearance override applies to both panes until the tab closes.
+    pub page_theme_override: Option<PagePreset>,
     /// The file needed repairing to be read (repair.rs).
     pub damaged: Option<crate::repair::Damaged>,
     /// The document's scripts: whether it has any, their session, what they ask (src/js.rs).
@@ -91,6 +148,10 @@ pub struct Tab {
 
 impl Tab {
     pub fn new(id: u64, path: PathBuf) -> Self {
+        Self::new_themed(id, path, default_page_theme(false))
+    }
+
+    pub fn new_themed(id: u64, path: PathBuf, theme: PageTheme) -> Self {
         let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
         Self {
             id,
@@ -113,7 +174,7 @@ impl Tab {
             opened_at: Instant::now(),
             first_paint: None,
             edit: Default::default(),
-            view: new_view(default_page_theme()),
+            view: new_view(theme),
             second: None,
             page_theme_override: None,
             damaged: None,
@@ -129,16 +190,17 @@ impl Tab {
 
     /// A Start tab: no file, the start screen, called New tab.
     pub fn start(id: u64) -> Self {
-        Self { start: true, title: reader_i18n::t::mobile_new_tab().into(), ..Self::new(id, PathBuf::new()) }
+        Self::start_themed(id, default_page_theme(false))
     }
 
-    /// Keep both cameras in step, including the one behind an inactive split.
-    pub fn apply_page_theme(&mut self, default: PageTheme) -> bool {
-        if self.page_theme_override == Some(default) {
-            self.page_theme_override = None;
-        }
-        let theme = self.page_theme_override.unwrap_or(default);
-        let changed = self.view.page_theme != theme;
+    pub fn start_themed(id: u64, theme: PageTheme) -> Self {
+        Self { start: true, title: reader_i18n::t::mobile_new_tab().into(), ..Self::new_themed(id, PathBuf::new(), theme) }
+    }
+
+    /// Re-resolve the page theme from preferences while keeping any explicit per-tab override.
+    pub fn apply_page_theme_prefs(&mut self, prefs: PageThemePrefs, app_dark: bool) -> bool {
+        let theme = prefs.resolve(self.page_theme_override, app_dark);
+        let changed = self.view.page_theme != theme || self.second.as_ref().is_some_and(|v| v.page_theme != theme);
         self.view.page_theme = theme;
         if let Some(v) = &mut self.second {
             v.page_theme = theme;

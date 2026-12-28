@@ -17,7 +17,7 @@ final class TileStore: @unchecked Sendable {
         let y: Int
         /// The page's revision it shows (an edit redraws a page under a new one).
         var rev = 0
-        let darkPages: Bool
+        let theme: PageTheme
     }
 
     static let preview = -1

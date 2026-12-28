@@ -13,7 +13,7 @@ final class ReaderSession: Hashable, Identifiable {
     /// The document: as opened, then as edited once pages move (its text, links and pages).
     private(set) var document: PdfDocument
     /// The reader menu overrides Settings for this open document only.
-    var darkPagesOverride: Bool?
+    var pageThemeOverride: PagePreset?
     /// The document the pages render from: the one opened, then as edited.
     @ObservationIgnored private(set) var pagesDocument: PdfDocument
     /// Each page's revision: an edit that redraws a page moves it on (its old images go as the new
@@ -730,6 +730,8 @@ final class ReaderSession: Hashable, Identifiable {
     var exportProblem: ExportProblem?
     var exportToSave: ExportedFile?
     var exportNote: ExportProblem?
+    /// Change page colours…: the reader's Settings sheet, with the custom colour editor open.
+    var settingsShown = false
     /// Share: the system sheet shows; what one of the app's own actions in it does once it's gone.
     var shareShown = false
     @ObservationIgnored var afterShare: (() -> Void)?
@@ -1635,7 +1637,7 @@ private final class ReplacedBox: @unchecked Sendable {
 /// The page surface in SwiftUI.
 struct PageSurface: UIViewControllerRepresentable {
     let session: ReaderSession
-    @Environment(\.darkPages) private var darkPages
+    @Environment(\.pageTheme) private var pageTheme
     let dimmed: Bool
     let fitPage: Bool
     var showNotes = true
@@ -1644,7 +1646,7 @@ struct PageSurface: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ReaderController { ReaderController(session: session) }
     func updateUIViewController(_ controller: ReaderController, context: Context) {
         controller.setStrip(top)
-        controller.setPageColours(dark: darkPages, dimmed: dimmed)
+        controller.setPageColours(theme: pageTheme, dimmed: dimmed)
         controller.setFitPage(fitPage)
         controller.notes.setShown(showNotes)
     }
@@ -1655,7 +1657,7 @@ struct PageSurface: UIViewControllerRepresentable {
 struct TabSurface: UIViewControllerRepresentable {
     let session: ReaderSession
     let tabs: WindowTabs
-    @Environment(\.darkPages) private var darkPages
+    @Environment(\.pageTheme) private var pageTheme
     let dimmed: Bool
     let fitPage: Bool
     var showNotes = true
@@ -1666,7 +1668,7 @@ struct TabSurface: UIViewControllerRepresentable {
         let c = tabs.surface(for: session)
         host.show(c)
         c.setStrip(strip)
-        c.setPageColours(dark: darkPages, dimmed: dimmed)
+        c.setPageColours(theme: pageTheme, dimmed: dimmed)
         c.setFitPage(fitPage)
         c.notes.setShown(showNotes)
     }

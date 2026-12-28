@@ -13,8 +13,9 @@ use crate::app::App;
 use crate::edit::markup::{self, Tool};
 use crate::commands::{self, Command};
 use crate::plugins::{self, Hook};
-use rune::{Drag, El, Icon, Live, Phase, PointerPress, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement, ScrollBar};
+use reader_core::PagePreset;
+use rune::{Color, Drag, El, Icon, Live, Phase, PointerPress, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuEntry, MenuItem, Placement, ScrollBar};
 use rune_theme_opencode::icons as ic;
 
 /// The group by default: the most-used marks, changing the page's own text beside adding a text
@@ -443,6 +444,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     let item = |e: &'static Command| {
         let mut i = MenuItem::new(e.title()).key(format!("more-{}", e.id())).on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.custom.menu = None;
+            s.custom.page_appearance_open = false;
             run(s, e, tx);
         });
         if let Some((_, glyph)) = e.tool {
@@ -451,7 +453,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         let keys = crate::keymap::label(e.id());
         if keys.is_empty() { i } else { i.shortcut(keys) }
     };
-    let mut m = Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| s.custom.menu = None);
+    let mut m = Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| {
+        s.custom.menu = None;
+        s.custom.page_appearance_open = false;
+    });
     // Closed, the trigger is all the frame needs: the rows are built only while shown.
     if !open {
         return m;
@@ -460,6 +465,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     if let Some(e) = crate::commands::by_id(crate::toolbox::ID).filter(|e| e.is_enabled(s)) {
         m = m.item(MenuItem::new(e.title()).key("more-all-tools").icon(&crate::toolbox::TOOLBOX).on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.custom.menu = None;
+            s.custom.page_appearance_open = false;
             e.run(s, tx);
         })).separator();
     }
@@ -468,12 +474,17 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         let keys = crate::keymap::label("reading-mode");
         let i = MenuItem::new(t::reading_mode()).key("more-reading-mode").icon(&crate::reading::view::READER).checked(crate::reading::active(s)).on_select(|s: &mut App| {
             s.custom.menu = None;
+            s.custom.page_appearance_open = false;
             crate::nav::jump(s, crate::reading::toggle);
         });
         m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) }).separator();
     }
     if let Some(e) = crate::commands::by_id("dark-pages").filter(|e| e.is_enabled(s)) {
-        m = m.item(item(e).icon(&ic::APPEARANCE).checked(s.dark_pages())).separator();
+        m = m.item(item(e).icon(&ic::APPEARANCE).checked(s.dark_pages()));
+        if !crate::reading::active(s) && !crate::present::is_active(s) {
+            m = m.item(page_appearance_menu(s, k));
+        }
+        m = m.separator();
     }
     // Show notes, checked while markers show; before it the
     // notes' list, when a narrow toolbar has no room for its button.
@@ -482,6 +493,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
             let keys = crate::keymap::label("notes");
             let i = MenuItem::new(t::notes()).key("more-notes").icon(&ic::COMMENT).checked(s.edit.nt.open).on_select(|s: &mut App| {
                 s.custom.menu = None;
+                s.custom.page_appearance_open = false;
                 crate::edit::notes::toggle(s);
             });
             m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) });
@@ -489,6 +501,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         let keys = crate::keymap::label("show-notes");
         let i = MenuItem::new(t::show_notes()).key("more-show-notes").icon(&ic::COMMENT).checked(crate::edit::notes::markers_on()).on_select(|s: &mut App| {
             s.custom.menu = None;
+            s.custom.page_appearance_open = false;
             crate::edit::notes::toggle_markers(s);
         });
         m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) }).separator();
@@ -504,7 +517,10 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     // on selected pages, is the strip's).
     if s.tab().is_some_and(|t| t.doc.is_some()) {
         use crate::edit::page_commands::{self, Scope};
-        let close = |s: &mut App| s.custom.menu = None;
+        let close = |s: &mut App| {
+            s.custom.menu = None;
+            s.custom.page_appearance_open = false;
+        };
         m = page_commands::add_to(m.group_label(t::insert_after_page(page_commands::insert_gap(s))), s, |c| c.scope == Scope::Gap, None, close).separator();
         m = page_commands::add_to(m.group_label(t::pages()), s, |c| c.scope == Scope::Document, None, close).separator();
     }
@@ -523,6 +539,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
             let key = format!("more-plugin-{}", action.key);
             m = m.item(MenuItem::new(action.label.clone()).key(key).icon(&ic::EXTENSIONS).on_select_tx(move |s: &mut App, tx: &mut Tx| {
                 s.custom.menu = None;
+                s.custom.page_appearance_open = false;
                 plugins::invoke(s, &action, tx);
             }));
         }
@@ -581,6 +598,64 @@ pub fn context(s: &mut App, p: PointerPress, _tx: &mut Tx) {
     });
 }
 
+/// ⋯ ▸ Page appearance: the six per-tab choices as one radio group plus Change page colours…
+fn page_appearance_menu(s: &App, k: &Kit) -> MenuItem {
+    let current = s.page_theme_override();
+    let choice = |id: &'static str, label: &str, preset: Option<PagePreset>, lead: Option<El>| {
+        let mut item = MenuItem::new(label.to_string())
+            .key(format!("more-{id}"))
+            .checked(current == preset)
+            .on_select_tx(move |s: &mut App, tx: &mut Tx| {
+                s.custom.menu = None;
+                s.custom.page_appearance_open = false;
+                tx.instant();
+                s.set_page_preset(s.active, preset);
+            });
+        if let Some(lead) = lead {
+            item = item.lead(lead);
+        }
+        MenuEntry::item(item)
+    };
+    let entries = vec![
+        choice("page-appearance-default", t::page_appearance_use_default(), None, None),
+        MenuEntry::Separator,
+        choice("page-appearance-original", t::page_appearance_original(), Some(PagePreset::Original), Some(page_preset_swatch(s, k, PagePreset::Original))),
+        choice("page-appearance-sepia", t::page_appearance_sepia(), Some(PagePreset::Sepia), Some(page_preset_swatch(s, k, PagePreset::Sepia))),
+        choice("page-appearance-sage", t::page_appearance_sage(), Some(PagePreset::Sage), Some(page_preset_swatch(s, k, PagePreset::Sage))),
+        choice("page-appearance-dark", t::page_appearance_dark(), Some(PagePreset::Dark), Some(page_preset_swatch(s, k, PagePreset::Dark))),
+        choice("page-appearance-custom", t::page_appearance_custom(), Some(PagePreset::Custom), Some(page_preset_swatch(s, k, PagePreset::Custom))),
+        MenuEntry::Separator,
+        MenuEntry::item(
+            MenuItem::new(t::page_appearance_change_colours())
+                .key("more-page-appearance-change-colours")
+                .on_select_tx(|s: &mut App, tx: &mut Tx| {
+                    s.custom.menu = None;
+                    s.custom.page_appearance_open = false;
+                    crate::settings::open_page_colours(s, tx);
+                }),
+        ),
+    ];
+    MenuItem::new(t::page_appearance())
+        .key("more-page-appearance")
+        .icon(&ic::APPEARANCE)
+        .submenu(entries, s.custom.page_appearance_open)
+        .on_submenu(|s: &mut App, open| s.custom.page_appearance_open = open)
+}
+
+/// A preset's paper and ink as a small swatch for the ⋯ submenu.
+fn page_preset_swatch(s: &App, k: &Kit, preset: PagePreset) -> El {
+    let theme = preset.resolve(s.page_prefs.custom_paper, s.page_prefs.custom_ink, s.page_prefs.keep_images);
+    let paper = theme.paper();
+    let ink = theme.ink_color();
+    el()
+        .size(14.0, 14.0)
+        .radius(4.0)
+        .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+        .border(1.0, k.c.border_base)
+        .center()
+        .child(el().size(4.0, 4.0).radius(2.0).fill(Color::srgb_u8(ink[0], ink[1], ink[2])))
+}
+
 // ---- Customising the group ----
 
 /// The group being customised (the grid of tools open, and a tool being dragged between them), and
@@ -590,6 +665,8 @@ pub struct Custom {
     pub open: bool,
     pub menu: Option<&'static str>,
     drag: Option<Dragging>,
+    /// The ⋯ menu's Page appearance submenu open.
+    pub page_appearance_open: bool,
     /// The row's tiles and the grid, as last laid out, in window points: `[x, y, w, h]`.
     row_at: [f32; 4],
     grid_at: [f32; 4],

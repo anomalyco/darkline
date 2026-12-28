@@ -20,16 +20,19 @@ impl AsRef<[u8]> for PixmapBytes {
 
 /// Images seen so far, by pixmap and tint, so each is one blob (vello keeps one atlas entry
 /// per blob across frames).
+type ImageKey = (usize, Option<(u8, [u8; 4])>);
+
 #[derive(Default)]
 pub(crate) struct Images {
-    map: HashMap<(usize, Option<[u8; 4]>), ImageData>,
+    map: HashMap<ImageKey, ImageData>,
     pub(crate) bytes: usize,
     pub(crate) regions: Vec<Rect>,
 }
 
 impl Images {
     fn get(&mut self, px: &Arc<Pixmap>, tint: Option<Tint>) -> ImageData {
-        let tkey = tint.map(|t| t.color.to_rgba8().to_u8_array());
+        // The mode is part of the key: AlphaMask ignores the pixels while Multiply uses them.
+        let tkey = tint.map(|t| (t.mode.as_u32() as u8, t.color.to_rgba8().to_u8_array()));
         let key = (Arc::as_ptr(px) as usize, tkey);
         if let Some(d) = self.map.get(&key) {
             return d.clone();

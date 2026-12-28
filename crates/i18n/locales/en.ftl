@@ -1920,10 +1920,8 @@ mobile-default-reader-other = Another app opens PDF files. Open its settings and
 mobile-default-reader-ask = Android asks which app opens PDF files.
 # Both apps, a Settings group: how documents show.
 mobile-reading = Reading
-# Both apps, a Settings switch: the same as the reader's Dim pages, in dark mode.
-mobile-dim-pages-dark = Dim pages in dark mode
 # Both apps, under that switch.
-mobile-dim-pages-about = Lowers the brightness of white paper.
+mobile-dim-pages-about = Lowers the brightness of light pages.
 # Both apps, a Settings row: how documents are zoomed when they open (its choices are Width and Page).
 mobile-fit = Fit
 # Both apps, that row's choice: the pages fill the screen's width (one short word).
@@ -2204,12 +2202,61 @@ mobile-password-wrong = That password didn’t open it. Try again.
 mobile-open = Open
 # Both apps, the Settings row that opens the system's setting for the app's own language (Android 13 and up).
 mobile-language = Language
-# Both apps, page colours in the reader menu and appearance settings.
-mobile-dark-pages = Dark pages
-# Both apps, explanation under the dark pages switch in Settings.
-mobile-dark-pages-about = Use light text on dark paper without changing the file.
 use-dark-pages = Use dark pages
-dark-pages-default = Dark pages by default
+# All apps, a Settings row: how a page looks on screen (Original, Sepia, Sage, Dark or Custom), not the file.
+page-appearance = Page appearance
+# All apps, under that row: explains it changes only the screen view, and that prints and exports keep the original colours.
+page-appearance-about = Changes how pages look on screen, not the file. Prints and exports keep their original colours.
+# All apps, page appearance choice: follows the app's light or dark setting (light pages in light mode, dark pages in dark mode).
+page-appearance-follow-app = Follow app
+# All apps, page appearance choice: the page's own colours.
+page-appearance-original = Original
+# All apps, page appearance choice: warm, paper-coloured background with brown text (one short word).
+page-appearance-sepia = Sepia
+# All apps, page appearance choice: a soft, muted green paper with dark green text (not the herb; one short word).
+page-appearance-sage = Sage
+# All apps, page appearance choice: light text on dark paper, images keep their colours unless the keep-image-colours switch is off (one short word).
+page-appearance-dark = Dark
+# All apps, page appearance choice: the user's chosen paper and text colours (one short word).
+page-appearance-custom = Custom
+# All apps, page appearance row's choice: clears this tab's override and uses the default page appearance.
+page-appearance-use-default = Use default
+# All apps, the button that opens the custom paper and text colour editor.
+page-appearance-change-colours = Change page colours…
+# Command palette: sets the page appearance ($name is a page appearance choice's name, such as Sepia).
+page-appearance-named = Page appearance: { $name }
+# Command palette: sets the app appearance ($name: System, Light or Dark).
+app-appearance-named = App appearance: { $name }
+# All apps, the two-letter preview glyph inside a page appearance swatch (keep Aa, or a 1-2 character sample in the locale's script).
+page-theme-sample = Aa
+# All apps, a Settings switch: on dark pages, leave images as they are instead of turning them dark.
+keep-image-colours = Keep image colours on dark pages
+# All apps, under that switch: photos and colour figures stay as they are, while black and white scans still turn dark.
+keep-image-colours-about = Photos and colour figures stay as they are. Black and white scans still turn dark.
+# All apps, a Settings group title: the user's own paper and text colours for Custom page appearance.
+page-colours = Custom colours
+# All apps, the page background colour field's label (the colour of the page, not a paper size).
+page-colours-paper = Paper
+# All apps, the text colour field's label.
+page-colours-text = Text
+# All apps, the error under a colour field when the hex value is not valid.
+page-colours-invalid = Enter a hex colour, such as #F6EEDB
+# All apps, the warning under the colours when their contrast is low; $ratio is a formatted decimal string like 2.4.
+page-colours-low-contrast = Low contrast ({ $ratio }:1). Text may be hard to read.
+# All apps, the button that adjusts the text colour to improve contrast against the paper.
+page-colours-improve = Improve contrast
+# All apps, a preset paper and text colour pair's name (a light cream paper).
+page-colours-cream = Cream
+# All apps, a preset paper and text colour pair's name (a soft green paper).
+page-colours-soft-green = Soft green
+# All apps, a preset paper and text colour pair's name (a pale blue paper).
+page-colours-pale-blue = Pale blue
+# All apps, a preset paper and text colour pair's name (a warm dark paper).
+page-colours-warm-dark = Warm dark
+# All apps, a preset paper and text colour pair's name (a dark blue-grey paper).
+page-colours-dark-slate = Dark slate
+# All apps, a preset paper and text colour pair's name (a black paper with light text).
+page-colours-black = Black
 # Both apps, the reader's More menu, a switch: darkens the pages (and what's around them) without changing their colours.
 mobile-dim-pages = Dim pages
 # Both apps, the list of a search's matches, each with the words around it: its title, and on iOS the search bar's button that opens it.

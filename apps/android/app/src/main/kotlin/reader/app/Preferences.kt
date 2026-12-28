@@ -16,6 +16,9 @@ import androidx.core.net.toUri
 import java.io.File
 import kotlin.concurrent.thread
 import reader.app.ui.ThemeColor
+import reader.engine.PageAppearance
+import reader.engine.PagePreset
+import reader.engine.PageTheme
 
 /**
  * What Settings keeps, and where: the reader's defaults in "reader" (the keys the reader reads),
@@ -25,6 +28,10 @@ import reader.app.ui.ThemeColor
 object Prefs {
     const val READER = "reader"
     const val DARK_PAGES = "dark_pages"
+    const val PAGE_THEME = "page_theme"
+    const val PAGE_PAPER = "page_paper"
+    const val PAGE_INK = "page_ink"
+    const val PRESERVE_IMAGES = "preserve_images"
     const val DIM = "dim"
     const val FIT_PAGE = "fit_page"
     const val KEEP_ON = "keep_on"
@@ -74,6 +81,66 @@ object AppAppearance {
     @Volatile private var legacy: Appearance? = null
 
     fun legacy(context: Context): Appearance = legacy ?: get(context).also { legacy = it }
+
+    /** The app's effective dark boolean: the stored appearance applied to the system's current dark mode. */
+    fun isDark(context: Context, systemDark: Boolean): Boolean = when (get(context)) {
+        Appearance.SYSTEM -> systemDark
+        Appearance.LIGHT -> false
+        Appearance.DARK -> true
+    }
+}
+
+/**
+ * Page appearance preferences (global default, custom paper/ink, keep image colours) in "reader".
+ * Legacy dark_pages is read as a fallback when page_theme is absent or unrecognized and cleared
+ * whenever page_theme is saved.
+ */
+data class PageThemePrefs(
+    val appearance: PageAppearance = PageAppearance.ORIGINAL,
+    val paper: Int = PageTheme.DEFAULT_CUSTOM_PAPER,
+    val ink: Int = PageTheme.DEFAULT_CUSTOM_INK,
+    val keepImages: Boolean = true,
+) {
+    fun defaultTheme(appDark: Boolean): PageTheme = appearance.resolve(appDark, paper, ink, keepImages)
+
+    /** The theme for a tab's preset override (null: use the global default). */
+    fun resolve(override: PagePreset?, appDark: Boolean): PageTheme =
+        (override ?: appearance.preset(appDark)).resolve(paper, ink, keepImages)
+
+    companion object {
+        fun get(context: Context): PageThemePrefs {
+            val prefs = Prefs.prefs(context, Prefs.READER)
+            val appearance = PageAppearance.parse(prefs.getString(Prefs.PAGE_THEME, null))
+                ?: if (prefs.getBoolean(Prefs.DARK_PAGES, false)) PageAppearance.DARK else PageAppearance.ORIGINAL
+            val paper = prefs.getString(Prefs.PAGE_PAPER, null)?.let { PageTheme.parseHex(it) } ?: PageTheme.DEFAULT_CUSTOM_PAPER
+            val ink = prefs.getString(Prefs.PAGE_INK, null)?.let { PageTheme.parseHex(it) } ?: PageTheme.DEFAULT_CUSTOM_INK
+            val keep = prefs.getBoolean(Prefs.PRESERVE_IMAGES, true)
+            return PageThemePrefs(appearance, paper, ink, keep)
+        }
+
+        /** Saves page_theme (omitted for Original) and clears the legacy dark_pages key in the same edit. */
+        fun saveAppearance(context: Context, choice: PageAppearance) {
+            Prefs.prefs(context, Prefs.READER).edit {
+                remove(Prefs.DARK_PAGES)
+                if (choice == PageAppearance.ORIGINAL) remove(Prefs.PAGE_THEME) else putString(Prefs.PAGE_THEME, choice.id)
+            }
+        }
+
+        /** Saves the custom paper and ink colours, omitting each when it is the default. */
+        fun saveCustom(context: Context, paper: Int, ink: Int) {
+            Prefs.prefs(context, Prefs.READER).edit {
+                if (paper == PageTheme.DEFAULT_CUSTOM_PAPER) remove(Prefs.PAGE_PAPER) else putString(Prefs.PAGE_PAPER, PageTheme.formatHex(paper))
+                if (ink == PageTheme.DEFAULT_CUSTOM_INK) remove(Prefs.PAGE_INK) else putString(Prefs.PAGE_INK, PageTheme.formatHex(ink))
+            }
+        }
+
+        /** keep_images is on by default: omitted when true, stored as false when off. */
+        fun saveKeepImages(context: Context, keep: Boolean) {
+            Prefs.prefs(context, Prefs.READER).edit {
+                if (keep) remove(Prefs.PRESERVE_IMAGES) else putBoolean(Prefs.PRESERVE_IMAGES, false)
+            }
+        }
+    }
 }
 
 /**

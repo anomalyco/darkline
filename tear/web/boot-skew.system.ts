@@ -98,6 +98,7 @@ const files: Record<string, string | Uint8Array> = {
   "index.html": pageFor("./boot.js"),
   "boot.js": bootFor(null),
   "app.js": APP_JS,
+  "appearance.js": read("apps/desktop/assets/web/appearance.js"),
   "notice.js": read("apps/desktop/assets/web/notice.js"),
   "pwa.js": read("apps/desktop/assets/web/pwa.js"),
   "icon-16.png": new Uint8Array(readFileSync(repo("apps/desktop/assets/icon/png/icon-16.png"))),

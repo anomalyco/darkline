@@ -200,6 +200,7 @@ final class WindowModel {
         let size = viewSize == .zero ? screen?.bounds.size ?? .zero : viewSize
         let view = CGSize(width: size.width - sidebarWidth, height: size.height), scale = viewSize == .zero ? screen?.scale ?? displayScale : displayScale
         let key = known?.id.uuidString
+        let appDark = PageThemePrefs.appDark(systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { () throws -> (PdfDocument, DocumentEdit?, TileStore, Int, Double?) in
                 let (doc, editor) = try Self.document(a, password: password, start: start, key: key)
@@ -218,7 +219,7 @@ final class WindowModel {
                 }
                 start = min(max(start, 0), doc.pageCount - 1)
                 let store = TileStore(budget: min(Int(ProcessInfo.processInfo.physicalMemory / 48), 128 << 20), workers: 3, name: "tiles")
-                Tiles.firstScreen(store, doc, sizes: doc.pageSizes, start: start, view: view, screenScale: scale)
+                Tiles.firstScreen(store, doc, sizes: doc.pageSizes, start: start, view: view, screenScale: scale, appDark: appDark)
                 return (doc, editor, store, start, offset)
             }
             DispatchQueue.main.async {

@@ -100,7 +100,7 @@ impl Renderer<'_> {
             mask
         };
         let blend = convert_blend_mode(blend_mode, self.theme);
-        if self.highlight_depth != 0 || blend.mix == vello_cpu::peniko::Mix::Screen {
+        if self.theme.is_dark() && (self.highlight_depth != 0 || blend.mix == vello_cpu::peniko::Mix::Screen) {
             self.highlight_depth += 1;
         }
         let coverage = mask.as_ref().map(|m| self.draw_soft_mask(m));

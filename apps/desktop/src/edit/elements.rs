@@ -1331,10 +1331,10 @@ fn text_frame(s: &App, t: &TextPick, i: usize, z: f32, ink: Color, mut e: El) ->
     let r = set.or(grab.map(|g| g.rect)).unwrap_or_else(|| shifted(t.rect, nudged(s, i)));
     e = e.child(boxed(r, z, CLEAR).key("text-select-frame").radius(2.0).border(1.5, ink));
     if handles(t, z) && grab.is_none_or(|g| g.act != Act::Move) {
-        let paper = crate::chrome::kit(s.dark_pages());
+        let paper = crate::tiles::solid_color(Some(s.tab().map(|t| t.view.page_theme).unwrap_or_default().paper()));
         let y = (r[1] + r[3]) as f32 / 2.0 * z;
         for (key, x) in [("text-handle-left", r[0] as f32 * z - CLEAR), ("text-handle-right", r[2] as f32 * z + CLEAR)] {
-            e = e.child(el().key(key).absolute(x - HANDLE / 2.0, y - HANDLE / 2.0).size(HANDLE, HANDLE).radius(HANDLE / 2.0).fill(paper.c.bg_base).border(1.5, ink));
+            e = e.child(el().key(key).absolute(x - HANDLE / 2.0, y - HANDLE / 2.0).size(HANDLE, HANDLE).radius(HANDLE / 2.0).fill(paper).border(1.5, ink));
         }
     }
     e

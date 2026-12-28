@@ -217,7 +217,7 @@ final class Library {
             guard let size = doc.value.pageSizes.first, size.width > 0 else { return }
             let s = Self.thumbWidth * scale / size.width
             let rect = CGRect(x: 0, y: 0, width: (size.width * s).rounded(.up), height: (size.height * s).rounded(.up))
-            guard let cg = doc.value.render(page: 0, scale: s, rect: rect, cancel: Cancel())?.image else { return }
+            guard let cg = doc.value.render(page: 0, scale: s, rect: rect, cancel: Cancel(), theme: .original)?.image else { return }
             let image = UIImage(cgImage: cg, scale: scale, orientation: .up)
             try? FileManager.default.createDirectory(at: Self.thumbnails, withIntermediateDirectories: true)
             try? image.pngData()?.write(to: Self.thumbnail(id), options: .atomic)

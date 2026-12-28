@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,6 +54,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -184,6 +186,7 @@ import reader.engine.NamedAction
 import reader.engine.OutlineItem
 import reader.engine.PageMedia
 import reader.engine.PageNote
+import reader.engine.PagePreset
 import reader.engine.Snippet
 import reader.engine.SubmitTarget
 import reader.engine.Tabs
@@ -322,8 +325,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // Resources that follow a configuration change (the app's language among them).
     val resources = LocalResources.current
     val search by model.search.collectAsStateWithLifecycle()
-    val darkPages by model.darkPages.collectAsStateWithLifecycle()
+    val pageTheme by model.pageTheme.collectAsStateWithLifecycle()
+    val pageThemeOverride by model.pageThemeOverride.collectAsStateWithLifecycle()
     val dim by model.dim.collectAsStateWithLifecycle()
+    // Page appearance ▸ Follow app follows the app's effective light/dark, not the raw OS mode.
+    val appDark = AppAppearance.isDark(context, isSystemInDarkTheme())
+    LaunchedEffect(appDark) { model.setAppDark(appDark) }
     val showNotes by model.showNotes.collectAsStateWithLifecycle()
     val openNote by model.openNote.collectAsStateWithLifecycle()
     val fitPage by model.fitPage.collectAsStateWithLifecycle()
@@ -437,7 +444,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // Back in front: Settings may have switched active-content options on or off.
     LifecycleResumeEffect(scripts, playback, model) {
         scripts.refresh()
-        model.refreshDarkPages()
+        model.refreshPageTheme()
         val appPrefs = Prefs.prefs(context, Prefs.APP)
         playback.updateEnabled(appPrefs.getBoolean(Prefs.MEDIA, true))
         model.updateModels3DEnabled(appPrefs.getBoolean(Prefs.MODELS_3D, true))
@@ -558,11 +565,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     var fieldBar by remember { mutableIntStateOf(0) }
     var pill by remember { mutableIntStateOf(0) }
     val ime = WindowInsets.ime.getBottom(density)
-    val pageAccent = if (darkPages) AppThemeColor.current(context)?.accentDark ?: MonoAccentDark else t.accent
+    val themeIsDark = pageTheme.isDark
+    val pageAccent = if (themeIsDark) AppThemeColor.current(context)?.accentDark ?: MonoAccentDark else t.accent
     val accent = pageAccent.toArgb()
-    val selection = if (darkPages) pageAccent.copy(alpha = 0.35f) else t.selection
-    val pageHit = if (darkPages) t.hit.copy(alpha = 0.22f) else t.hit
-    val currentHit = if (darkPages) t.currentHit.copy(alpha = 0.42f) else t.currentHit
+    val selection = if (themeIsDark) pageAccent.copy(alpha = 0.35f) else t.selection
+    val pageHit = if (themeIsDark) t.hit.copy(alpha = 0.22f) else t.hit
+    val currentHit = if (themeIsDark) t.currentHit.copy(alpha = 0.42f) else t.currentHit
 
     // Edit text at a page point: its paragraph typed in place, or its line so ([oneLine], or where
     // its block can't be a paragraph's edit, the bar saying why).
@@ -664,6 +672,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // View ▸ Present (and a full-screen document's notice): the pages full screen from the page being read. The words typed
     // go in first; reading mode and a tool give way to the pages.
     var presenting by rememberSaveable { mutableStateOf(false) }
+    var pageAppearanceOpen by remember { mutableStateOf(false) }
     val offerPresent by model.offerPresent.collectAsStateWithLifecycle()
     val present: () -> Unit = {
         commitFilling(false)
@@ -1590,8 +1599,19 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     MenuDivider()
                                     // Names what it switches to.
                                     MenuRow(if (fitPage) R.drawable.ic_m_fit_width else R.drawable.ic_m_fit_page, stringResource(if (fitPage) R.string.fit_width else R.string.fit_page), onClick = act { model.setFitPage(!fitPage) })
-                                    MenuRow(R.drawable.ic_m_dim, stringResource(R.string.dark_pages), checked = darkPages, onClick = act { model.setDarkPages(!darkPages) })
-                                    if (!darkPages) MenuRow(R.drawable.ic_r_light_mode, stringResource(R.string.dim_pages), checked = dim, onClick = act { model.setDim(!dim) })
+                                    val appearanceLabel = when (pageThemeOverride) {
+                                        null -> stringResource(R.string.page_appearance_use_default)
+                                        PagePreset.ORIGINAL -> stringResource(R.string.page_appearance_original)
+                                        PagePreset.SEPIA -> stringResource(R.string.page_appearance_sepia)
+                                        PagePreset.SAGE -> stringResource(R.string.page_appearance_sage)
+                                        PagePreset.DARK -> stringResource(R.string.page_appearance_dark)
+                                        PagePreset.CUSTOM -> stringResource(R.string.page_appearance_custom)
+                                    }
+                                    MenuRow(R.drawable.ic_m_dim, stringResource(R.string.page_appearance) + ": " + appearanceLabel) {
+                                        close()
+                                        pageAppearanceOpen = true
+                                    }
+                                    if (!pageTheme.isDark) MenuRow(R.drawable.ic_r_light_mode, stringResource(R.string.dim_pages), checked = dim, onClick = act { model.setDim(!dim) })
                                     // Notes' markers on the pages (highlights stay: they're the page's marks).
                                     MenuRow(R.drawable.ic_r_note, stringResource(R.string.show_notes), checked = showNotes, onClick = act { model.setShowNotes(!showNotes) })
                                 }
@@ -1876,6 +1896,22 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         }
     }
 
+    if (pageAppearanceOpen) {
+        PageAppearanceSheet(
+            current = pageThemeOverride,
+            onDismiss = { pageAppearanceOpen = false },
+            onPick = { model.setPagePreset(it) },
+            onChangeColours = {
+                pageAppearanceOpen = false
+                context.startActivity(
+                    Intent(context, SettingsActivity::class.java)
+                        .putExtra(SettingsActivity.EXTRA_REVEAL_CUSTOM_COLOURS, true)
+                        .putExtra(SettingsActivity.EXTRA_ANY_CUSTOM, pageTheme.isCustom),
+                )
+            },
+        )
+    }
+
     noteAt?.let { at ->
         TextDialog(stringResource(R.string.note), "", null, onDismiss = { noteAt = null }) { text ->
             noteAt = null
@@ -2081,6 +2117,52 @@ private val ROW_LABELS = 1000.dp
 private val PANE = 320.dp
 private val ZOOM_IN = setOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD)
 private val ZOOM_OUT = setOf(KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PageAppearanceSheet(
+    current: PagePreset?,
+    onDismiss: () -> Unit,
+    onPick: (PagePreset?) -> Unit,
+    onChangeColours: () -> Unit,
+) {
+    val t = LocalTokens.current
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp).selectableGroup()) {
+            PageAppearanceRow(stringResource(R.string.page_appearance_use_default), selected = current == null) { onPick(null) }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 1.dp, color = t.border)
+            for (preset in PagePreset.entries) {
+                val name = when (preset) {
+                    PagePreset.ORIGINAL -> stringResource(R.string.page_appearance_original)
+                    PagePreset.SEPIA -> stringResource(R.string.page_appearance_sepia)
+                    PagePreset.SAGE -> stringResource(R.string.page_appearance_sage)
+                    PagePreset.DARK -> stringResource(R.string.page_appearance_dark)
+                    PagePreset.CUSTOM -> stringResource(R.string.page_appearance_custom)
+                }
+                PageAppearanceRow(name, selected = current == preset) { onPick(preset) }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 1.dp, color = t.border)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onChangeColours() },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.page_appearance_change_colours), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge, color = t.text)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageAppearanceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    val t = LocalTokens.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge, color = t.text)
+        if (selected) Icon(painterResource(R.drawable.ic_m_check), null, Modifier.size(22.dp), tint = t.text)
+    }
+}
 
 @Composable
 internal fun BarIcon(icon: Int, label: String, onClick: () -> Unit) {
@@ -2341,7 +2423,7 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
         snapshotFlow { grid.layoutInfo.visibleItemsInfo.map { it.index } }.collect { shown ->
             if (shown.isEmpty()) return@collect
             val ahead = (shown.last() + 1..minOf(pages.doc.pageCount - 1, shown.last() + 9))
-            pages.wantExtra((shown + ahead).map { TileKey(it, 0, -1, -1, pages.darkPages) })
+            pages.wantExtra((shown + ahead).map { TileKey(it, 0, -1, -1, pages.pageTheme.bits) })
         }
     }
     // A long press (or a screen reader's): Select mode with this page picked, or this page picked too.

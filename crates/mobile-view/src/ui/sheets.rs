@@ -1,5 +1,6 @@
 use super::*;
 use crate::{export::Format, organize::Action};
+use reader_core::PageAppearance;
 use Sheet::*;
 
 // The shared set has chevrons down, left and right; this is its down chevron turned back up.
@@ -20,7 +21,426 @@ static STAMP: Icon = Icon {
     body: r#"<path d="M6.5 8.5V6.8C6.5 6 5.5 5.5 5.5 4C5.5 2.9 6.6 2 8 2C9.4 2 10.5 2.9 10.5 4C10.5 5.5 9.5 6 9.5 6.8V8.5M2.5 11.5V10C2.5 9.2 3.2 8.5 4 8.5H12C12.8 8.5 13.5 9.2 13.5 10V11.5H2.5ZM3.5 13.5H12.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"#,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HexField {
+    Paper,
+    Ink,
+}
+
+fn page_appearance_name(choice: PageAppearance) -> &'static str {
+    match choice {
+        PageAppearance::FollowApp => t::page_appearance_follow_app(),
+        PageAppearance::Original => t::page_appearance_original(),
+        PageAppearance::Sepia => t::page_appearance_sepia(),
+        PageAppearance::Sage => t::page_appearance_sage(),
+        PageAppearance::Dark => t::page_appearance_dark(),
+        PageAppearance::Custom => t::page_appearance_custom(),
+    }
+}
+
+fn preset_name(preset: PagePreset) -> &'static str {
+    match preset {
+        PagePreset::Original => t::page_appearance_original(),
+        PagePreset::Sepia => t::page_appearance_sepia(),
+        PagePreset::Sage => t::page_appearance_sage(),
+        PagePreset::Dark => t::page_appearance_dark(),
+        PagePreset::Custom => t::page_appearance_custom(),
+    }
+}
+
+fn swatch_name(i: usize) -> &'static str {
+    match i {
+        0 => t::page_colours_cream(),
+        1 => t::page_colours_soft_green(),
+        2 => t::page_colours_pale_blue(),
+        3 => t::page_colours_warm_dark(),
+        4 => t::page_colours_dark_slate(),
+        _ => t::page_colours_black(),
+    }
+}
+
+fn page_colour_changed(s: &mut MobileView, field: HexField) {
+    let text = match field {
+        HexField::Paper => s.paper_hex.text.clone(),
+        HexField::Ink => s.ink_hex.text.clone(),
+    };
+    if !is_hex_draft_valid(&text) {
+        match field {
+            HexField::Paper => s.paper_error = true,
+            HexField::Ink => s.ink_error = true,
+        }
+        return;
+    }
+    match field {
+        HexField::Paper => s.paper_error = false,
+        HexField::Ink => s.ink_error = false,
+    }
+    if let Some(rgb) = parse_hex_rgb_exact(&text) {
+        let (paper, ink) = match field {
+            HexField::Paper => (rgb, s.custom_ink()),
+            HexField::Ink => (s.custom_paper(), rgb),
+        };
+        s.set_custom_page_colours(paper, ink, false);
+    }
+}
+
+fn commit_page_colour(s: &mut MobileView, field: HexField) {
+    let text = match field {
+        HexField::Paper => s.paper_hex.text.clone(),
+        HexField::Ink => s.ink_hex.text.clone(),
+    };
+    match parse_hex_rgb(&text) {
+        Some(rgb) => {
+            let (paper, ink) = match field {
+                HexField::Paper => (rgb, s.custom_ink()),
+                HexField::Ink => (s.custom_paper(), rgb),
+            };
+            s.set_custom_page_colours(paper, ink, true);
+        }
+        None => match field {
+            HexField::Paper => s.paper_error = true,
+            HexField::Ink => s.ink_error = true,
+        },
+    }
+}
+
 impl<H: Host> Ui<'_, H> {
+    fn page_choice_colours(&self, choice: PageAppearance) -> ([u8; 3], [u8; 3]) {
+        let s = self.s;
+        match choice {
+            PageAppearance::FollowApp | PageAppearance::Original => ([255, 255, 255], [0, 0, 0]),
+            PageAppearance::Sepia => (PageTheme::SEPIA_PAPER, PageTheme::SEPIA_INK),
+            PageAppearance::Sage => (PageTheme::SAGE_PAPER, PageTheme::SAGE_INK),
+            PageAppearance::Dark => (PageTheme::DARK_PAPER, PageTheme::DARK_INK),
+            PageAppearance::Custom => (s.custom_paper(), s.custom_ink()),
+        }
+    }
+
+    fn solid_page_preview(&self, paper: [u8; 3], ink: [u8; 3]) -> El {
+        let k = self.k;
+        el()
+            .w_full()
+            .h(48.)
+            .radius(8.)
+            .border(1., k.c.border_base)
+            .clip_rounded(8.)
+            .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+            .center()
+            .child(
+                text(t::page_theme_sample())
+                    .font(TextStyle::new(16., 560.))
+                    .color(Color::srgb_u8(ink[0], ink[1], ink[2]))
+                    .a11y_hidden(),
+            )
+    }
+
+    fn follow_app_preview(&self) -> El {
+        let k = self.k;
+        let sample = t::page_theme_sample();
+        let mut chars = sample.chars();
+        let first = chars.next();
+        let second = chars.next();
+        let (left, right) = match (first, second) {
+            (Some(a), Some(b)) if chars.next().is_none() => (a.to_string(), b.to_string()),
+            _ => (sample.to_string(), sample.to_string()),
+        };
+        let half = |paper: [u8; 3], ink: [u8; 3], glyph: String| {
+            el()
+                .grow(1.)
+                .h_full()
+                .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+                .center()
+                .child(
+                    text(glyph)
+                        .font(TextStyle::new(14., 500.))
+                        .color(Color::srgb_u8(ink[0], ink[1], ink[2]))
+                        .a11y_hidden(),
+                )
+        };
+        row()
+            .w_full()
+            .h(48.)
+            .radius(8.)
+            .border(1., k.c.border_base)
+            .clip_rounded(8.)
+            .child(half([255, 255, 255], [0, 0, 0], left))
+            .child(half(PageTheme::DARK_PAPER, PageTheme::DARK_INK, right))
+    }
+
+    fn page_appearance_tile(
+        &self,
+        choice: PageAppearance,
+        on: bool,
+        action: impl Fn(&mut MobileView) + 'static,
+    ) -> El {
+        let k = self.k;
+        let name = page_appearance_name(choice);
+        let preview = match choice {
+            PageAppearance::FollowApp => self.follow_app_preview(),
+            _ => {
+                let (paper, ink) = self.page_choice_colours(choice);
+                self.solid_page_preview(paper, ink)
+            }
+        };
+        el()
+            .key(format!("page-appearance-{}", choice.id()))
+            .role("radio")
+            .checked(on)
+            .label(name)
+            .focusable(true)
+            .press_on_return()
+            .focus_selected(on)
+            .cursor(rune::Cursor::Pointer)
+            .grow(1.)
+            .min_w(0.)
+            .min_h(96.)
+            .padding(2.)
+            .radius(10.)
+            .border(2., if on { k.c.text_base } else { Color::TRANSPARENT })
+            .child(
+                col()
+                    .w_full()
+                    .gap(6.)
+                    .child(preview)
+                    .child(
+                        text(name)
+                            .font(if on { k.ty.small_medium } else { k.ty.small })
+                            .color(k.c.text_base)
+                            .wrap()
+                            .align(rune::Align::Center)
+                            .w_full()
+                            .min_w(0.),
+                    ),
+            )
+            .on_press(move |host: &mut H| action(host.mobile()))
+    }
+
+    fn settings_page_appearance_grid(&self) -> El {
+        let s = self.s;
+        let width = sheet_width(s.window[0], s.window[1], s.view_insets());
+        let cols = if width < 320. { 2 } else { 3 };
+        let mut grid = col()
+            .key("page-appearance-grid")
+            .role("radiogroup")
+            .label(t::page_appearance())
+            .gap(8.)
+            .focus_group()
+            .w_full();
+        for chunk in PageAppearance::ALL.chunks(cols) {
+            let mut line = row().w_full().gap(8.).items_stretch();
+            for &choice in chunk {
+                let on = s.page_appearance() == choice;
+                line = line.child(self.page_appearance_tile(choice, on, move |s| {
+                    s.set_page_appearance(choice);
+                }));
+            }
+            grid = grid.child(line);
+        }
+        grid
+    }
+
+    fn page_colour_field(&self, field: HexField) -> El {
+        let s = self.s;
+        let k = self.k;
+        let (label, input_key, swatch_key, error_key) = match field {
+            HexField::Paper => (t::page_colours_paper(), "page-paper-input", "page-paper-swatch", "page-paper-error"),
+            HexField::Ink => (t::page_colours_text(), "page-ink-input", "page-ink-swatch", "page-ink-error"),
+        };
+        let rgb = match field {
+            HexField::Paper => s.custom_paper(),
+            HexField::Ink => s.custom_ink(),
+        };
+        let error = match field {
+            HexField::Paper => s.paper_error,
+            HexField::Ink => s.ink_error,
+        };
+        let swatch = el()
+            .key(swatch_key)
+            .size(20., 20.)
+            .radius(10.)
+            .fill(Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
+            .border(1., k.c.border_base);
+        let edit = match field {
+            HexField::Paper => &s.paper_hex,
+            HexField::Ink => &s.ink_hex,
+        };
+        let input = rune::text_input(edit, TextStyle { size: 15., ..k.ty.mono })
+            .key(input_key)
+            .label(label)
+            .single_line()
+            .w_full()
+            .min_w(0.)
+            .h(48.)
+            .py(13.)
+            .px(12.)
+            .radius(16.)
+            .fill(k.c.layer_02)
+            .border(1., if error { k.c.danger.fg } else { k.c.border_base })
+            .color(k.c.text_base)
+            .caret(k.c.text_base, k.selection())
+            .dir(rune::Direction::Ltr)
+            .autocorrect(false)
+            .spellcheck(false)
+            .on_edit(move |h: &mut H| match field {
+                HexField::Paper => &mut h.mobile().paper_hex,
+                HexField::Ink => &mut h.mobile().ink_hex,
+            })
+            .on_input_change(move |h: &mut H, tx: &mut Tx| {
+                page_colour_changed(h.mobile(), field);
+                tx.instant();
+            })
+            .on_submit(move |h: &mut H, tx: &mut Tx| {
+                commit_page_colour(h.mobile(), field);
+                tx.instant();
+            })
+            .on_focus_change(move |h: &mut H, focused: bool, tx: &mut Tx| {
+                if !focused {
+                    commit_page_colour(h.mobile(), field);
+                    tx.instant();
+                }
+            });
+        let mut column = col()
+            .key(format!("page-colour-{}-field", if field == HexField::Paper { "paper" } else { "ink" }))
+            .grow(1.)
+            .min_w(0.)
+            .gap(6.)
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.)
+                    .center_y()
+                    .child(text(label).font(k.ty.small_medium).color(k.c.text_muted).grow(1.).min_w(0.))
+                    .child(swatch),
+            )
+            .child(input);
+        if error {
+            column = column.child(
+                row()
+                    .key(error_key)
+                    .w_full()
+                    .gap(6.)
+                    .items_start()
+                    .child(icon(&ic::CIRCLE_EXCLAMATION, 14.).color(k.c.danger.fg))
+                    .child(
+                        text(t::page_colours_invalid())
+                            .font(k.ty.small)
+                            .color(k.c.danger.fg)
+                            .wrap()
+                            .grow(1.)
+                            .min_w(0.),
+                    ),
+            );
+        }
+        column
+    }
+
+    fn custom_page_colours(&self) -> El {
+        let s = self.s;
+        let k = self.k;
+        let current = (s.custom_paper(), s.custom_ink());
+        let mut swatches = row()
+            .key("page-colour-swatches")
+            .role("radiogroup")
+            .label(t::page_colours())
+            .w_full()
+            .gap(8.)
+            .flex_wrap()
+            .focus_group();
+        for (i, &(paper, ink)) in PageTheme::CUSTOM_SWATCHES.iter().enumerate() {
+            let on = current == (paper, ink);
+            let name = swatch_name(i);
+            let button = self
+                .button(name, move |s| s.set_custom_page_colours(paper, ink, true))
+                .key(format!("page-colour-swatch-{i}"))
+                .size(48., 48.)
+                .padding(4.)
+                .radius(24.)
+                .border(2., if on { k.c.text_base } else { Color::TRANSPARENT })
+                .role("radio")
+                .checked(on)
+                .label(name)
+                .child(
+                    el()
+                        .size(32., 32.)
+                        .radius(16.)
+                        .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+                        .border(1., k.c.border_base)
+                        .center()
+                        .child(
+                            el()
+                                .size(12., 12.)
+                                .radius(6.)
+                                .fill(Color::srgb_u8(ink[0], ink[1], ink[2])),
+                        ),
+                );
+            swatches = swatches.child(button);
+        }
+        let fields = row()
+            .key("page-colour-fields")
+            .w_full()
+            .gap(12.)
+            .items_start()
+            .child(self.page_colour_field(HexField::Paper))
+            .child(self.page_colour_field(HexField::Ink));
+        let mut editor = col()
+            .key("set-page-colours")
+            .w_full()
+            .gap(12.)
+            .pt(4.)
+            .child(text(t::page_colours()).font(k.ty.ui_medium).color(k.c.text_base).w_full().px(8.))
+            .child(swatches)
+            .child(fields);
+        if let Some(warning) = self.contrast_warning() {
+            editor = editor.child(warning);
+        }
+        editor
+    }
+
+    fn contrast_warning(&self) -> Option<El> {
+        let s = self.s;
+        let k = self.k;
+        if s.paper_error || s.ink_error {
+            return None;
+        }
+        let (paper, ink) = (s.custom_paper(), s.custom_ink());
+        let ratio = contrast_ratio(paper, ink);
+        if ratio >= PageTheme::MIN_CONTRAST {
+            return None;
+        }
+        let improve = self
+            .word(t::page_colours_improve(), |s| {
+                let paper = s.custom_paper();
+                let ink = improve_ink_contrast(paper, s.custom_ink());
+                s.set_custom_page_colours(paper, ink, true);
+            })
+            .key("page-colours-improve")
+            .radius(12.)
+            .border(1., k.c.border_base);
+        Some(
+            col()
+                .key("page-colours-low-contrast")
+                .w_full()
+                .gap(4.)
+                .px(8.)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.)
+                        .items_start()
+                        .child(icon(&ic::CIRCLE_EXCLAMATION, 14.).color(k.c.text_muted))
+                        .child(
+                            text(t::page_colours_low_contrast(format_contrast_floor(ratio)))
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .grow(1.)
+                                .min_w(0.),
+                        ),
+                )
+                .child(row().w_full().justify_end().child(improve)),
+        )
+    }
+
     pub(super) fn item(&self, label: &str, action: impl Fn(&mut MobileView) + 'static) -> El {
         self.button(label, action).w_full().child(
             row()
@@ -235,6 +655,7 @@ impl<H: Host> Ui<'_, H> {
             GroupMenu => group_title.as_str(),
             GroupColor => t::change_group_color(),
             GroupName => t::rename_tab_group(),
+            PageAppearance => t::page_appearance(),
             Find => unreachable!(),
         };
         let two_columns = width >= 560. && available < 460. && matches!(sheet, More | Tools | Arrange);
@@ -380,13 +801,41 @@ impl<H: Host> Ui<'_, H> {
                 items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
                 items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
                 if !s.reading {
-                    let toggle = self.switch(t::use_dark_pages(), s.dark_pages(), |s, dark| {
-                        s.set_dark_pages(dark);
-                        s.show(None);
-                    });
-                    items.push(row().w_full().center_y().pl(8.).gap(4.)
-                        .child(icon(&ic::APPEARANCE, 22.).color(k.c.icon_base))
-                        .child(toggle.key("mobile-dark-pages").grow(1.).shrink().min_w(0.)));
+                    let current = match s.page_theme_override() {
+                        None => t::page_appearance_use_default(),
+                        Some(preset) => preset_name(preset),
+                    };
+                    let appearance_row = self
+                        .button(t::page_appearance(), |s| s.show(Some(PageAppearance)))
+                        .key("mobile-page-appearance-row")
+                        .w_full()
+                        .child(
+                            row()
+                                .w_full()
+                                .h(48.)
+                                .center_y()
+                                .px(8.)
+                                .gap(12.)
+                                .child(icon(&ic::APPEARANCE, 22.).color(k.c.icon_base))
+                                .child(
+                                    text(t::page_appearance())
+                                        .font(k.ty.ui)
+                                        .color(k.c.text_base)
+                                        .truncate()
+                                        .min_w(0.)
+                                        .grow(1.),
+                                )
+                                .child(
+                                    text(current.to_owned())
+                                        .font(k.ty.small)
+                                        .color(k.c.text_muted)
+                                        .truncate()
+                                        .shrink()
+                                        .min_w(0.),
+                                )
+                                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(k.c.icon_muted)),
+                        );
+                    items.push(appearance_row);
                 }
                 rule(&mut items);
                 items.push(self.menu_row(t::pages(), &bars::PAGES, |s| s.show(Some(Pages))));
@@ -419,8 +868,36 @@ impl<H: Host> Ui<'_, H> {
                         .child(choice(t::mobile_appearance_light(), s.appearance == Appearance::Light, Appearance::Light))
                         .child(choice(t::mobile_appearance_dark(), s.appearance == Appearance::Dark, Appearance::Dark)),
                 );
-                items.push(self.switch(t::dark_pages_default(), s.dark_pages_default(), MobileView::set_dark_pages_default).key("mobile-dark-pages-default"));
-                items.push(text(t::mobile_dark_pages_about()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(8.).pb(8.));
+                items.push(text(t::pages()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().px(8.).py(8.));
+                let mut pages_section = col()
+                    .key("settings-pages")
+                    .w_full()
+                    .gap(8.)
+                    .child(text(t::page_appearance()).font(k.ty.small_medium).color(k.c.text_base).w_full().px(8.).pt(4.))
+                    .child(self.settings_page_appearance_grid())
+                    .child(
+                        text(t::page_appearance_about())
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .w_full()
+                            .px(8.),
+                    );
+                if s.page_appearance() == PageAppearance::Custom || s.any_tab_uses_custom() || s.custom_colours_open {
+                    pages_section = pages_section.child(self.custom_page_colours());
+                }
+                pages_section = pages_section
+                    .child(self.switch(t::keep_image_colours(), s.keep_images(), MobileView::set_keep_images).key("mobile-keep-image-colours"))
+                    .child(
+                        text(t::keep_image_colours_about())
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .w_full()
+                            .px(8.)
+                            .pb(8.),
+                    );
+                items.push(pages_section);
                 items.push(self.switch(t::settings_recent_files(), s.keep_recents(), MobileView::set_keep_recents).key("mobile-recent-files"));
                 items.push(link(t::web_privacy(), Privacy));
                 items.push(
@@ -433,6 +910,77 @@ impl<H: Host> Ui<'_, H> {
                 if !s.recent_files().is_empty() {
                     items.push(self.item(t::web_clear_recents(), MobileView::clear_recents));
                 }
+            }
+            PageAppearance => {
+                let override_preset = s.page_theme_override();
+                let mut choices = col()
+                    .key("page-appearance-choices")
+                    .role("radiogroup")
+                    .label(t::page_appearance())
+                    .w_full()
+                    .gap(4.);
+                for (preset, label, id) in [
+                    (None, t::page_appearance_use_default(), "use-default"),
+                    (Some(PagePreset::Original), t::page_appearance_original(), "original"),
+                    (Some(PagePreset::Sepia), t::page_appearance_sepia(), "sepia"),
+                    (Some(PagePreset::Sage), t::page_appearance_sage(), "sage"),
+                    (Some(PagePreset::Dark), t::page_appearance_dark(), "dark"),
+                    (Some(PagePreset::Custom), t::page_appearance_custom(), "custom"),
+                ] {
+                    let on = override_preset == preset;
+                    let mark = el()
+                        .size(20., 20.)
+                        .radius(10.)
+                        .border(1.5, if on { k.c.bg_accent } else { k.c.border_base })
+                        .fill(if on { k.c.bg_accent } else { Color::TRANSPARENT })
+                        .center()
+                        .child(if on {
+                            icon(&ic::CHECK_SMALL, 14.).color(k.c.submit_fg)
+                        } else {
+                            el().size(1., 1.)
+                        });
+                    choices = choices.child(
+                        self.button(label, move |s| s.set_page_preset(preset))
+                            .key(format!("page-appearance-{id}"))
+                            .w_full()
+                            .h(48.)
+                            .px(8.)
+                            .role("radio")
+                            .checked(on)
+                            .label(label)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .center_y()
+                                    .gap(8.)
+                                    .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_base).grow(1.).min_w(0.).truncate())
+                                    .child(mark),
+                            ),
+                    );
+                }
+                items.push(choices);
+                rule(&mut items);
+                items.push(
+                    self.button(t::page_appearance_change_colours(), |s| s.open_page_colours_settings())
+                        .key("page-appearance-change-colours")
+                        .w_full()
+                        .px(8.)
+                        .child(
+                            row()
+                                .w_full()
+                                .h(48.)
+                                .center_y()
+                                .child(
+                                    text(t::page_appearance_change_colours())
+                                        .font(k.ty.ui_medium)
+                                        .color(k.c.text_base)
+                                        .grow(1.)
+                                        .min_w(0.)
+                                        .truncate(),
+                                )
+                                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(k.c.icon_muted)),
+                        ),
+                );
             }
             Privacy => items.push(info(t::web_privacy_about())),
             Arrange => {
@@ -722,6 +1270,8 @@ impl<H: Host> Ui<'_, H> {
                 84. + rows as f32 * (cell + 8.) + if s.layout.len() > 6 { 48. } else { 0. }
             }
             More => 84. + (items.len() - 4) as f32 * 52. + 4. * 21.,
+            PageAppearance => 84. + 6. * 48. + 5. * 4. + 17. + 48.,
+            Settings => max_height,
             Arrange => {
                 let rules = if s.layout.len() > 1 { 3 } else { 1 };
                 84. + (items.len() - rules) as f32 * 52. + rules as f32 * 21.

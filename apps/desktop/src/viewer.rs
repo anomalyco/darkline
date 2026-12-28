@@ -4,7 +4,7 @@
 use reader_i18n::t;
 use crate::app::App;
 use crate::tab::{BAR_REVEAL, BAR_STRIP, Tab, View};
-use reader_core::{Granularity, PageTheme, Point, Rect, Selection};
+use reader_core::{Granularity, PageTheme, Point, Rect, Selection, contrast_ratio};
 use reader_rune_view::PdfViewTheme;
 use reader_rune_view::render::{PageLayer, PageLens, page_el_with_lens, scroll_bars_el};
 use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, WheelEvent, el};
@@ -15,7 +15,24 @@ mod lens;
 
 /// The ground around the pages follows the window appearance.
 fn canvas(k: &Kit, dark: bool, theme: PageTheme) -> Color {
-    if dark && theme == PageTheme::Original { k.c.bg_base } else { k.c.layer_02 }
+    if dark && !theme.is_dark() { k.c.bg_base } else { k.c.layer_02 }
+}
+
+/// A Rune colour (linear sRGB) as 8-bit sRGB, for contrast against an sRGB paper colour.
+fn srgb_u8(c: Color) -> [u8; 3] {
+    let ch = |v: f32| (rune::color::srgb_encode(v.clamp(0.0, 1.0)) * 255.0).round().clamp(0.0, 255.0) as u8;
+    [ch(c.r), ch(c.g), ch(c.b)]
+}
+
+/// A hairline when a tinted or custom page's paper nearly matches the canvas, so its edge never
+/// vanishes.
+fn page_border(k: &Kit, theme: PageTheme, canvas_bg: Color) -> Option<Color> {
+    if theme.is_original() {
+        return None;
+    }
+    let paper = theme.paper();
+    let paper = [paper[0], paper[1], paper[2]];
+    (contrast_ratio(paper, srgb_u8(canvas_bg)) < 1.18).then_some(k.c.border_muted)
 }
 
 /// Search highlights on paper: hits in amber, the current hit in ember.
@@ -38,13 +55,14 @@ fn ink() -> &'static Ink {
 /// Build the `reader-rune-view` theme matching the desktop kit and active theme colour.
 fn view_theme(k: &Kit, dark: bool, page_theme: PageTheme) -> PdfViewTheme {
     let i = ink();
+    let canvas_bg = canvas(k, dark, page_theme);
     PdfViewTheme {
-        canvas_bg: canvas(k, dark, page_theme),
+        canvas_bg,
         empty_bg: k.c.bg_base,
         paper_bg: Color::WHITE,
-        page_border: None,
+        page_border: page_border(k, page_theme, canvas_bg),
         page_shadow: None,
-        selection: crate::chrome::kit(page_theme == PageTheme::Night).c.bg_accent.alpha(0.28),
+        selection: crate::chrome::kit(page_theme.is_dark()).c.bg_accent.alpha(0.28),
         search_hit: i.hit,
         search_current: i.current,
         scrollbar: k.c.text_faint.alpha(0.8),

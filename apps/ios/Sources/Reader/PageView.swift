@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 final class PageView: UIView {
     private(set) var page = -1
-    private var darkPages = false
+    private var pageTheme: PageTheme = .original
     let previewLayer = CALayer()
     /// The preview is in (pixels, or a blank page's colour), and the page's revision it shows.
     private(set) var hasPreview = false
@@ -50,11 +50,12 @@ final class PageView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func recolour() {
-        hitsLayer.fillColor = (darkPages ? Palette.hit.withAlphaComponent(0.22) : Palette.hit).cgColor
-        currentHitLayer.fillColor = (darkPages ? Palette.currentHit.withAlphaComponent(0.32) : Palette.currentHit).cgColor
+        let dark = pageTheme.isDark
+        hitsLayer.fillColor = (dark ? Palette.hit.withAlphaComponent(0.22) : Palette.hit).cgColor
+        currentHitLayer.fillColor = (dark ? Palette.currentHit.withAlphaComponent(0.32) : Palette.currentHit).cgColor
         for o in overlays { o.recolour(o.layer) }
-        selectionLayer.fillColor = (darkPages ? Palette.darkPageAccent.withAlphaComponent(0.32) : Palette.selection).cgColor
-        fieldsLayer.fillColor = (darkPages ? Palette.darkPageAccent.withAlphaComponent(0.12) : Palette.field).cgColor
+        selectionLayer.fillColor = (dark ? Palette.darkPageAccent.withAlphaComponent(0.32) : Palette.selection).cgColor
+        fieldsLayer.fillColor = (dark ? Palette.darkPageAccent.withAlphaComponent(0.12) : Palette.field).cgColor
         focusLayer.strokeColor = focusColour.cgColor
     }
 
@@ -68,11 +69,11 @@ final class PageView: UIView {
     }
 
     /// A pooled view may still have the same page's preview in the other colours.
-    func setDarkPages(_ dark: Bool) {
-        guard dark != darkPages else { return }
-        darkPages = dark
+    func setPageTheme(_ theme: PageTheme) {
+        guard theme != pageTheme else { return }
+        pageTheme = theme
         without {
-            backgroundColor = dark ? Palette.darkPaper : Palette.paper
+            backgroundColor = theme.paperColor
             clearPixels()
             recolour()
         }
@@ -379,8 +380,8 @@ final class PageView: UIView {
 
     /// The outline of the field typed in, in the paper's danger or focus colour.
     private var focusColour: UIColor {
-        if refused { return UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: darkPages ? .dark : .light)) }
-        return darkPages ? Palette.darkPageAccent : Palette.fieldFocus
+        if refused { return UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: pageTheme.isDark ? .dark : .light)) }
+        return pageTheme.isDark ? Palette.darkPageAccent : Palette.fieldFocus
     }
 
     func setSelection(_ rects: [CGRect]) {

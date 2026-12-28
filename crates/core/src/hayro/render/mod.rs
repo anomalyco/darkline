@@ -303,7 +303,7 @@ impl<'r> Renderer<'r> {
             || self.in_glyph_run
             || self.in_type3_glyph
             || self.inside_pattern
-            || self.theme != crate::PageTheme::Original
+            || !self.theme.is_original()
             || self.ctx.recording()
             || props.blend_mode != BlendMode::Normal
             || props.soft_mask.is_some()
@@ -355,7 +355,7 @@ impl<'r> Renderer<'r> {
     }
 
     fn is_highlight(&self) -> bool {
-        self.highlight_depth != 0 || self.ctx.blend_mode().mix == Mix::Screen
+        self.theme.is_dark() && (self.highlight_depth != 0 || self.ctx.blend_mode().mix == Mix::Screen)
     }
 
     fn misses_target(&self, bbox: Rect) -> bool {
@@ -785,7 +785,7 @@ pub(crate) fn can_stream(
     render_settings: &RenderSettings,
 ) -> bool {
     render_settings.paper[3] == 255
-        && render_settings.theme == crate::PageTheme::Original
+        && render_settings.theme.is_original()
         && settings.render_content.contains(hayro_interpret::RenderContent::PAGE)
         && sequential::eligible(page, render_settings.paper)
         && {
@@ -855,7 +855,7 @@ pub(crate) fn render_into<'a>(
         // the first operation. Don't bake it into a group, mask or replay.
         let can_try_sequential = !clip_crop_box
             && !device.ctx.recording()
-            && device.theme == crate::PageTheme::Original
+            && device.theme.is_original()
             && interpreter_settings.render_content.contains(hayro_interpret::RenderContent::PAGE);
         if can_try_sequential
             && sequential_mode != SequentialMode::Skip
@@ -1193,7 +1193,7 @@ fn convert_blend_mode(blend_mode: BlendMode, theme: crate::PageTheme) -> peniko:
     };
 
     // Multiply highlights can only darken the paper. Use the dual blend on light ink.
-    let mix = if theme == crate::PageTheme::Night {
+    let mix = if theme.is_dark() {
         match mix {
             Mix::Multiply => Mix::Screen,
             Mix::Screen => Mix::Multiply,

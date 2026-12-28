@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Settings (Home's gear; docs: first start, Home and Settings, direction A): the desktop's groups
 /// in the platform's grouped list, switches in the main action's colour (the theme colour's when one
@@ -36,9 +37,18 @@ struct SettingsView: View {
         }
     }
 
+    /// Opened by Change page colours…: show the custom colour editor without changing the default.
+    var revealCustomColours = false
+    var anyDocumentUsesCustom = false
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dismiss) private var dismiss
-    @State private var picked: Pane? = .general
+    @State private var picked: Pane?
+
+    init(revealCustomColours: Bool = false, anyDocumentUsesCustom: Bool = false) {
+        self.revealCustomColours = revealCustomColours
+        self.anyDocumentUsesCustom = anyDocumentUsesCustom
+        _picked = State(initialValue: revealCustomColours ? .reading : .general)
+    }
 
     var body: some View {
         Group {
@@ -49,14 +59,36 @@ struct SettingsView: View {
                         .toolbar { done }
                 } detail: {
                     NavigationStack {
-                        Form { PaneSection(pane: picked ?? .general, titled: false) }
+                        Form {
+                            PaneSection(pane: picked ?? .general, titled: false,
+                                        revealCustomColours: revealCustomColours,
+                                        anyDocumentUsesCustom: anyDocumentUsesCustom)
+                        }
                             .navigationTitle((picked ?? .general).title)
                             .navigationBarTitleDisplayMode(.inline)
                     }
                 }
+            } else if revealCustomColours {
+                // Opened by Change page colours…: show just the Reading pane, editor visible.
+                NavigationStack {
+                    Form {
+                        PaneSection(pane: .reading,
+                                    revealCustomColours: true,
+                                    anyDocumentUsesCustom: anyDocumentUsesCustom)
+                    }
+                        .navigationTitle(Pane.reading.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { done }
+                }
             } else {
                 NavigationStack {
-                    Form { ForEach(Pane.allCases) { PaneSection(pane: $0) } }
+                    Form {
+                        ForEach(Pane.allCases) {
+                            PaneSection(pane: $0,
+                                        revealCustomColours: revealCustomColours,
+                                        anyDocumentUsesCustom: anyDocumentUsesCustom)
+                        }
+                    }
                         .navigationTitle(Strings.settings)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { done }
@@ -76,8 +108,10 @@ private struct PaneSection: View {
     let pane: SettingsView.Pane
     /// The pane's name over its group: the iPad's detail names it in its bar, so it leaves it out.
     var titled = true
+    var revealCustomColours = false
+    var anyDocumentUsesCustom = false
     @AppStorage(Appearance.key) private var appearance = 0
-    @AppStorage(Tiles.darkPagesKey) private var darkPages = false
+    @AppStorage(PageThemePrefs.keepImagesKey) private var keepImages = true
     @AppStorage("dim-pages") private var dim = false
     @AppStorage("fit-page") private var fitPage = false
     @AppStorage(ScreenOn.key) private var screenOn = false
@@ -138,17 +172,21 @@ private struct PaneSection: View {
             }
         case .reading:
             section {
-                Toggle(isOn: $darkPages) {
-                    Text(Strings.darkPages)
-                    Text(Strings.darkPagesAbout)
+                PageAppearanceEditor(revealCustomColours: revealCustomColours, anyDocumentUsesCustom: anyDocumentUsesCustom)
+            }
+            Section {
+                Toggle(isOn: $keepImages) {
+                    Text(Strings.keepImageColours)
+                    Text(Strings.keepImageColoursAbout)
                 }
                 .controlTint()
-                .accessibilityIdentifier("dark-pages-switch")
+                .accessibilityIdentifier("keep-image-colours-switch")
                 Toggle(isOn: $dim) {
                     Text(Strings.dimPages)
                     Text(Strings.dimPagesAbout)
                 }
                 .controlTint()
+                .accessibilityIdentifier("dim-pages-switch")
                 Picker(Strings.fit, selection: $fitPage) {
                     Text(Strings.fitWidthChoice).tag(false)
                     Text(Strings.fitPageChoice).tag(true)
@@ -231,6 +269,373 @@ private struct PaneSection: View {
     private static var language: String {
         let code = Bundle.main.preferredLocalizations.first ?? "en"
         return Locale(identifier: code).localizedString(forIdentifier: code).map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? code
+    }
+}
+
+/// Page appearance and the Custom colours editor, in Settings ▸ Reading. The grid is the global
+/// default; Change page colours… reveals the editor without changing that default.
+private struct PageAppearanceEditor: View {
+    let revealCustomColours: Bool
+    let anyDocumentUsesCustom: Bool
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(PageThemePrefs.themeKey) private var themeRaw = ""
+    @AppStorage(PageThemePrefs.legacyDarkKey) private var legacyDark = false
+    @State private var paperRGB: UInt32
+    @State private var inkRGB: UInt32
+    @State private var paperDraft: String
+    @State private var inkDraft: String
+    @State private var paperError = false
+    @State private var inkError = false
+
+    init(revealCustomColours: Bool, anyDocumentUsesCustom: Bool) {
+        self.revealCustomColours = revealCustomColours
+        self.anyDocumentUsesCustom = anyDocumentUsesCustom
+        let paper = PageThemePrefs.customPaper
+        let ink = PageThemePrefs.customInk
+        _paperRGB = State(initialValue: paper)
+        _inkRGB = State(initialValue: ink)
+        _paperDraft = State(initialValue: PageTheme.formatHex(paper))
+        _inkDraft = State(initialValue: PageTheme.formatHex(ink))
+    }
+
+    private var appearance: PageAppearance {
+        PageAppearance.parse(themeRaw) ?? (legacyDark ? .dark : .original)
+    }
+
+    private var showCustom: Bool {
+        appearance == .custom || anyDocumentUsesCustom || revealCustomColours
+    }
+
+    private var columns: [GridItem] {
+        let count = dynamicTypeSize.isAccessibilitySize ? 2 : 3
+        return Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: count)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Strings.pageAppearance)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(PageAppearance.allCases) { choice in
+                    PageAppearanceCard(
+                        choice: choice,
+                        theme: choice.preset(appDark: false).resolve(paper: paperRGB, ink: inkRGB, keepImages: true),
+                        on: appearance == choice
+                    ) { choose(choice) }
+                }
+            }
+            .accessibilityElement(children: .contain)
+            Text(Strings.pageAppearanceAbout)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if showCustom {
+                Divider()
+                customColours
+            }
+        }
+        .padding(.vertical, 4)
+        .onChange(of: paperDraft) { _, v in paperChanged(v) }
+        .onChange(of: inkDraft) { _, v in inkChanged(v) }
+    }
+
+    @ViewBuilder
+    private var customColours: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Strings.pageColours)
+                .font(.headline)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(44), spacing: 4, alignment: .center), count: 6), alignment: .leading, spacing: 8) {
+                ForEach(PageTheme.customSwatches) { swatchButton($0) }
+            }
+            .accessibilityElement(children: .contain)
+            HexColourRow(title: Strings.pageColoursPaper,
+                         draft: $paperDraft,
+                         color: paperColorBinding,
+                         error: paperError,
+                         onCommit: commitPaper,
+                         onRevert: revertPaper)
+            HexColourRow(title: Strings.pageColoursText,
+                         draft: $inkDraft,
+                         color: inkColorBinding,
+                         error: inkError,
+                         onCommit: commitInk,
+                         onRevert: revertInk)
+            if let ratio = lowContrastRatio {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(Strings.pageColoursLowContrast(PageTheme.formatContrastFloor(ratio)), systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(Strings.pageColoursImprove) { improve() }
+                        .font(.footnote.weight(.semibold))
+                        .accessibilityIdentifier("page-colours-improve")
+                }
+            }
+        }
+    }
+
+    private func swatchButton(_ swatch: PageTheme.Swatch) -> some View {
+        let on = paperRGB == swatch.paper && inkRGB == swatch.ink
+        return Button { chooseSwatch(swatch) } label: {
+            ZStack {
+                Circle().fill(Color(uiColor: ThemeColor.rgb(swatch.paper)))
+                Circle().fill(Color(uiColor: ThemeColor.rgb(swatch.ink))).frame(width: 12, height: 12)
+            }
+            .frame(width: 32, height: 32)
+            .overlay(Circle().strokeBorder(on ? Color.primary : Color.clear, lineWidth: 2))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(swatch.name)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var contrastPair: (paper: UInt32, ink: UInt32)? {
+        guard !paperError, !inkError,
+              let p = PageTheme.parseHexExact(paperDraft),
+              let i = PageTheme.parseHexExact(inkDraft) else { return nil }
+        return (p, i)
+    }
+
+    /// The contrast ratio only while both fields are valid and it is below the floor.
+    private var lowContrastRatio: Float? {
+        guard let pair = contrastPair else { return nil }
+        let ratio = PageTheme.contrast(paper: pair.paper, ink: pair.ink)
+        return ratio < PageTheme.minContrast ? ratio : nil
+    }
+
+    private var paperColorBinding: Binding<Color> {
+        Binding(
+            get: { Color(uiColor: ThemeColor.rgb(paperRGB)) },
+            set: { c in if let rgb = Self.rgb(c) { setPaper(rgb) } }
+        )
+    }
+
+    private var inkColorBinding: Binding<Color> {
+        Binding(
+            get: { Color(uiColor: ThemeColor.rgb(inkRGB)) },
+            set: { c in if let rgb = Self.rgb(c) { setInk(rgb) } }
+        )
+    }
+
+    private func choose(_ choice: PageAppearance) {
+        themeRaw = choice == .original ? "" : choice.rawValue
+        legacyDark = false
+        PageThemePrefs.saveAppearance(choice)
+    }
+
+    private func chooseSwatch(_ swatch: PageTheme.Swatch) {
+        setPair(paper: swatch.paper, ink: swatch.ink)
+    }
+
+    private func setPair(paper: UInt32, ink: UInt32) {
+        paperRGB = paper
+        inkRGB = ink
+        paperDraft = PageTheme.formatHex(paper)
+        inkDraft = PageTheme.formatHex(ink)
+        paperError = false
+        inkError = false
+        save()
+    }
+
+    private func setPaper(_ rgb: UInt32) {
+        paperRGB = rgb
+        paperDraft = PageTheme.formatHex(rgb)
+        paperError = false
+        save()
+    }
+
+    private func setInk(_ rgb: UInt32) {
+        inkRGB = rgb
+        inkDraft = PageTheme.formatHex(rgb)
+        inkError = false
+        save()
+    }
+
+    private func paperChanged(_ value: String) {
+        guard PageTheme.isHexDraftValid(value) else {
+            paperError = true
+            return
+        }
+        paperError = false
+        if let rgb = PageTheme.parseHexExact(value), rgb != paperRGB {
+            paperRGB = rgb
+            save()
+        }
+    }
+
+    private func inkChanged(_ value: String) {
+        guard PageTheme.isHexDraftValid(value) else {
+            inkError = true
+            return
+        }
+        inkError = false
+        if let rgb = PageTheme.parseHexExact(value), rgb != inkRGB {
+            inkRGB = rgb
+            save()
+        }
+    }
+
+    private func commitPaper() {
+        guard let rgb = PageTheme.parseHex(paperDraft) else {
+            paperError = true
+            return
+        }
+        paperError = false
+        if rgb != paperRGB { paperRGB = rgb; save() }
+        let hex = PageTheme.formatHex(rgb)
+        if paperDraft != hex { paperDraft = hex }
+    }
+
+    private func commitInk() {
+        guard let rgb = PageTheme.parseHex(inkDraft) else {
+            inkError = true
+            return
+        }
+        inkError = false
+        if rgb != inkRGB { inkRGB = rgb; save() }
+        let hex = PageTheme.formatHex(rgb)
+        if inkDraft != hex { inkDraft = hex }
+    }
+
+    private func revertPaper() {
+        paperDraft = PageTheme.formatHex(paperRGB)
+        paperError = false
+    }
+
+    private func revertInk() {
+        inkDraft = PageTheme.formatHex(inkRGB)
+        inkError = false
+    }
+
+    private func improve() {
+        guard let pair = contrastPair else { return }
+        let improved = PageTheme.improveInk(paper: pair.paper, ink: pair.ink)
+        paperRGB = pair.paper
+        inkRGB = improved
+        paperDraft = PageTheme.formatHex(pair.paper)
+        inkDraft = PageTheme.formatHex(improved)
+        paperError = false
+        inkError = false
+        save()
+    }
+
+    private func save() {
+        PageThemePrefs.saveCustom(paper: paperRGB, ink: inkRGB)
+    }
+
+    private static func rgb(_ color: Color) -> UInt32? {
+        let ui = UIColor(color)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        func byte(_ v: CGFloat) -> UInt32 { UInt32(min(max(v * 255, 0), 255).rounded()) }
+        return (byte(r) << 16) | (byte(g) << 8) | byte(b)
+    }
+}
+
+/// One page appearance choice: an inset Aa preview with a reserved 2pt selection ring and its name
+/// below (never truncated), a radio button to VoiceOver.
+private struct PageAppearanceCard: View {
+    let choice: PageAppearance
+    let theme: PageTheme
+    let on: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                preview
+                Text(choice.name)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .top)
+            }
+            .frame(maxWidth: .infinity, alignment: .top)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(choice.name)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("page-appearance-\(choice.rawValue)")
+    }
+
+    private var preview: some View {
+        ZStack {
+            if choice == .followApp {
+                HStack(spacing: 0) {
+                    Rectangle().fill(Color(uiColor: ThemeColor.rgb(0xFFFFFF)))
+                    Rectangle().fill(Color(uiColor: ThemeColor.rgb(0x18181A)))
+                }
+                HStack(spacing: 0) {
+                    Text(Strings.pageThemeSample)
+                        .foregroundStyle(Color(uiColor: ThemeColor.rgb(0x000000)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Text(Strings.pageThemeSample)
+                        .foregroundStyle(Color(uiColor: ThemeColor.rgb(0xD8D8DA)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                Color(uiColor: theme.paperColor)
+                Text(Strings.pageThemeSample)
+                    .foregroundStyle(Color(uiColor: theme.inkColor))
+            }
+        }
+        .font(.system(size: 17, weight: .semibold))
+        .frame(maxWidth: .infinity)
+        .frame(height: 52)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .padding(3)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(on ? Color.primary : Color.clear, lineWidth: 2)
+        )
+        .accessibilityHidden(true)
+    }
+}
+
+/// A Paper or Text colour row: the native colour picker and a hex field applied live at six digits,
+/// #RGB expanded on Return or blur, impossible drafts flagged at once.
+private struct HexColourRow: View {
+    let title: String
+    @Binding var draft: String
+    @Binding var color: Color
+    let error: Bool
+    let onCommit: () -> Void
+    let onRevert: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text(title)
+                Spacer(minLength: 8)
+                ColorPicker("", selection: $color, supportsOpacity: false)
+                    .labelsHidden()
+                    .accessibilityLabel(title)
+                TextField("#F6EEDB", text: $draft)
+                    .keyboardType(.asciiCapable)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .environment(\.layoutDirection, .leftToRight)
+                    .font(.body.monospaced())
+                    .frame(width: 112)
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit { onCommit() }
+                    .onChange(of: focused) { _, now in if !now { onCommit() } }
+                    .onKeyPress(.escape) { _ in onRevert(); return .handled }
+                    .accessibilityLabel(title)
+            }
+            if error {
+                Label(Strings.pageColoursInvalid, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(Color(.danger))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

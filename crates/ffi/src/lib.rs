@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 52;
+pub const READER_ABI_VERSION: u32 = 53;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -59,6 +59,22 @@ pub const READER_RENDERED_TRUNCATED: u32 = 1;
 pub const READER_RENDER_NO_NOTES: u32 = 8;
 /// Draw light text on dark paper for reading. A view-only render flag.
 pub const READER_RENDER_DARK_PAGES: u32 = 16;
+
+/// Page theme bits: bits 0..3 select the kind (0 original, 1 dark, 2 sepia, 3 sage,
+/// 4 custom), bit 3 inverts images on dark themes, bits 8..32 hold custom paper as
+/// 0xRRGGBB, and bits 32..56 hold custom ink as 0xRRGGBB. Original: white paper,
+/// black ink.
+pub const READER_PAGE_THEME_ORIGINAL: u64 = 0;
+/// Dark paper and light ink, colour images kept: kind 1.
+pub const READER_PAGE_THEME_DARK: u64 = 1;
+/// Warm sepia paper and ink: kind 2.
+pub const READER_PAGE_THEME_SEPIA: u64 = 2;
+/// Soft green paper and ink: kind 3.
+pub const READER_PAGE_THEME_SAGE: u64 = 3;
+/// Custom paper and ink, from bits 8..32 and bits 32..56: kind 4.
+pub const READER_PAGE_THEME_CUSTOM: u64 = 4;
+/// Bit 3: on dark themes, invert raster image lightness while keeping hue.
+pub const READER_PAGE_THEME_INVERT_IMAGES: u64 = 8;
 /// Every pixel of the tile is the same (blank paper, a margin): its colour is the first pixel's,
 /// so an app can show that colour and let go of the pixels. A flag a render reports.
 pub const READER_RENDERED_SOLID: u32 = 2;
@@ -971,7 +987,31 @@ pub unsafe extern "C" fn reader_render(
     flags: u32,
     rendered: *mut u32,
 ) -> ReaderStatus {
-    unsafe { render_tile(document, page, scale, [x, y, width, height], pixels, stride, capacity, cancel, flags, None, rendered) }
+    unsafe { render_tile(document, page, scale, [x, y, width, height], pixels, stride, capacity, cancel, flags, PageTheme::from_dark(flags & READER_RENDER_DARK_PAGES != 0), None, rendered) }
+}
+
+/// Render a tile as reader_render does, with the page appearance given as READER_PAGE_THEME_*
+/// bits (see reader_page_theme_paper): PageTheme::from_bits(theme) is the single source of truth,
+/// so READER_RENDER_DARK_PAGES in `flags` is ignored.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_render_themed(
+    document: *const ReaderDocument,
+    page: u32,
+    scale: f32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    pixels: *mut u8,
+    stride: usize,
+    capacity: usize,
+    cancel: *const ReaderCancel,
+    flags: u32,
+    theme: u64,
+    rendered: *mut u32,
+) -> ReaderStatus {
+    unsafe { render_tile(document, page, scale, [x, y, width, height], pixels, stride, capacity, cancel, flags, PageTheme::from_bits(theme), None, rendered) }
 }
 
 /// Render a tile as reader_render does, with the annotation at place `hidden` of the page's
@@ -994,7 +1034,75 @@ pub unsafe extern "C" fn reader_render_hiding(
     hidden: u32,
     rendered: *mut u32,
 ) -> ReaderStatus {
-    unsafe { render_tile(document, page, scale, [x, y, width, height], pixels, stride, capacity, cancel, flags, Some(hidden as usize), rendered) }
+    unsafe { render_tile(document, page, scale, [x, y, width, height], pixels, stride, capacity, cancel, flags, PageTheme::from_dark(flags & READER_RENDER_DARK_PAGES != 0), Some(hidden as usize), rendered) }
+}
+
+/// Render a tile as reader_render_hiding does, with the page appearance given as
+/// READER_PAGE_THEME_* bits: PageTheme::from_bits(theme) is the single source of truth, so
+/// READER_RENDER_DARK_PAGES in `flags` is ignored.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_render_hiding_themed(
+    document: *const ReaderDocument,
+    page: u32,
+    scale: f32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    pixels: *mut u8,
+    stride: usize,
+    capacity: usize,
+    cancel: *const ReaderCancel,
+    flags: u32,
+    theme: u64,
+    hidden: u32,
+    rendered: *mut u32,
+) -> ReaderStatus {
+    unsafe { render_tile(document, page, scale, [x, y, width, height], pixels, stride, capacity, cancel, flags, PageTheme::from_bits(theme), Some(hidden as usize), rendered) }
+}
+
+/// A theme's paper as 0x00RRGGBB, decoded from READER_PAGE_THEME_* bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn reader_page_theme_paper(theme: u64) -> u32 {
+    rgb(PageTheme::from_bits(theme).paper())
+}
+
+/// A theme's ink as 0x00RRGGBB, decoded from READER_PAGE_THEME_* bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn reader_page_theme_ink(theme: u64) -> u32 {
+    rgb(PageTheme::from_bits(theme).ink_color())
+}
+
+/// 1 when the theme has dark paper, else 0: READER_PAGE_THEME_* bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn reader_page_theme_is_dark(theme: u64) -> u32 {
+    u32::from(PageTheme::from_bits(theme).is_dark())
+}
+
+/// The WCAG 2.1 contrast ratio between two 0x00RRGGBB colours.
+#[unsafe(no_mangle)]
+pub extern "C" fn reader_page_theme_contrast(paper_rgb: u32, ink_rgb: u32) -> f32 {
+    reader_core::contrast_ratio(rgb_parts(paper_rgb), rgb_parts(ink_rgb))
+}
+
+/// The ink colour (0x00RRGGBB) closest to `ink_rgb` that reads on `paper_rgb`: OKLab hue and chroma
+/// are kept while contrast is raised to at least 7:1 where possible.
+#[unsafe(no_mangle)]
+pub extern "C" fn reader_page_theme_improve_ink(paper_rgb: u32, ink_rgb: u32) -> u32 {
+    rgb3(reader_core::improve_ink_contrast(rgb_parts(paper_rgb), rgb_parts(ink_rgb)))
+}
+
+fn rgb([r, g, b, _]: [u8; 4]) -> u32 {
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+fn rgb3([r, g, b]: [u8; 3]) -> u32 {
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+fn rgb_parts(v: u32) -> [u8; 3] {
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1008,6 +1116,7 @@ unsafe fn render_tile(
     capacity: usize,
     cancel: *const ReaderCancel,
     flags: u32,
+    theme: PageTheme,
     hidden: Option<usize>,
     rendered: *mut u32,
 ) -> ReaderStatus {
@@ -1020,7 +1129,7 @@ unsafe fn render_tile(
         let fmt = format(flags)?;
         let px = unsafe { buffer(pixels, stride, capacity, width, height) }?;
         let req = RenderRequest {
-            theme: PageTheme::from_dark(flags & READER_RENDER_DARK_PAGES != 0),
+            theme,
             region: Some(PixelRect::new(x, y, width, height)),
             annotations: flags & READER_RENDER_NO_ANNOTATIONS == 0,
             no_zoom: flags & READER_RENDER_NO_NOTES == 0,

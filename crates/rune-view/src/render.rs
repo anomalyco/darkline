@@ -4,7 +4,7 @@
 use crate::theme::PdfViewTheme;
 use crate::tiles::{Shown, preview_key, solid_color};
 use crate::view::{BAR_W, BAR_W_HOT, Search, View};
-use reader_core::{Document, PageRenderer, PageTheme, Rect, TileKey, TileKind};
+use reader_core::{Document, PageRenderer, Rect, TileKey, TileKind};
 use rune::{Color, El, Pixels, Spring, el};
 use std::collections::HashMap;
 
@@ -163,9 +163,12 @@ pub fn page_el_with_lens(
     let r = l.page_rect(i);
     let z = l.zoom;
     let grid = l.arrange.grid();
-    let night = v.page_theme == PageTheme::Night;
-    let paper = if night { solid_color(Some(v.page_theme.paper())) } else { ctx.theme.paper_bg };
+    let dark_page = v.page_theme.is_dark();
+    let paper = if !v.page_theme.is_original() { solid_color(Some(v.page_theme.paper())) } else { ctx.theme.paper_bg };
     let mut e = decorate_root(el().key(format!("page-{i}")).absolute(r.x0, r.y0 - v.origin_y).size(r.width(), r.height()).fill(paper).motion(Spring::NONE));
+    if let Some(border) = ctx.theme.page_border {
+        e = e.border(1.0, border);
+    }
     // Moving to a new layout: from where it was drawn, on the render thread.
     if let Some(f) = v.flip(i) {
         e = e.origin(0.0, 0.0).live_offset(f.offset.smooth(f.spring)).live_scale(f.scale.smooth(f.spring)).live_opacity(f.opacity.smooth(f.spring));
@@ -184,7 +187,7 @@ pub fn page_el_with_lens(
         let el = el().absolute(0.0, 0.0).size(r.width(), r.height());
         e = e.child(show_lensed(el, k, s, draw_lens));
     } else if ctx.renderer.failed(&pk) {
-        let mut msg = rune::text(ctx.theme.page_failed_label.clone()).color(if night { Color::srgb(0xbcbcc2) } else { ctx.theme.muted_text });
+        let mut msg = rune::text(ctx.theme.page_failed_label.clone()).color(if dark_page { Color::srgb(0xbcbcc2) } else { ctx.theme.muted_text });
         if let Some(font) = ctx.theme.ui_font {
             msg = msg.font(font);
         }
@@ -221,17 +224,17 @@ pub fn page_el_with_lens(
     for (n, h) in ctx.search.hits_on(i).iter().enumerate() {
         let current = ctx.search.current == Some((i, n));
         let color = if current { ctx.theme.search_current } else { ctx.theme.search_hit };
-        let color = if night { night_highlight(color, paper) } else { color };
+        let color = if dark_page { night_highlight(color, paper) } else { color };
         for rect in &h.rects {
             let mark = place(el(), scale_rect(rect, z).inflate(1.0, 1.0)).fill(color).radius(2.0);
-            e = e.child(if night && current { mark.border(1.0, color.alpha(0.85)) } else { mark });
+            e = e.child(if dark_page && current { mark.border(1.0, color.alpha(0.85)) } else { mark });
         }
     }
     if let Some(sel) = &v.selection
         && let Ok(tp) = doc.text_page(i)
         && let Some(range) = sel.page_range(i, tp.chars.len())
     {
-        let color = if night { night_highlight(ctx.theme.selection, paper) } else { ctx.theme.selection };
+        let color = if dark_page { night_highlight(ctx.theme.selection, paper) } else { ctx.theme.selection };
         for rect in tp.range_rects(range) {
             e = e.child(place(el(), scale_rect(&rect, z)).fill(color));
         }

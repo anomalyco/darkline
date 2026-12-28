@@ -503,7 +503,7 @@ pub(super) fn preview(
     req.theme = theme;
     // A black-and-white image filling the whole page looks like a scan to the night
     // renderer. Give the impression room on the page and render just its rectangle.
-    let [pw, ph] = if theme == reader_core::PageTheme::Night {
+    let [pw, ph] = if theme.is_dark() {
         req.region = Some(req.resolved_region(reader_core::Size { w, h }));
         req.display_list = false;
         [2.0 * w, 2.0 * h]

@@ -1,12 +1,13 @@
-//! Settings' pages besides Keyboard shortcuts: General, Appearance (theme colour, tab position,
-//! dark pages), Text recognition (automatic recognition, and models on Windows and Linux), Troubleshooting (debug logs, the log
-//! file) and About.
+//! Settings' pages besides Keyboard shortcuts: General, Appearance (app appearance, theme colour,
+//! tab position, page appearance and custom colours), Text recognition (automatic recognition,
+//! and models on Windows and Linux), Troubleshooting (debug logs, the log file) and About.
 
-use super::{Page, section, setting};
+use super::{Page, Settings, section, setting};
 use crate::app::App;
+use reader_core::{PageAppearance, PageTheme, contrast_ratio, format_contrast_floor, format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact};
 use reader_i18n::t;
-use rune::{El, Tx, col, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch};
+use rune::{Align, Color, Cursor, El, Key, KeyEvent, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
@@ -210,19 +211,413 @@ fn tab_position(s: &App, k: &Kit) -> El {
 }
 
 fn appearance(s: &App, k: &Kit) -> El {
-    let dark = crate::tab::default_page_theme() == reader_core::PageTheme::Night;
-    let switch = Switch::new(dark)
-        .flat()
-        .label(t::dark_pages_default())
-        .hide_label()
-        .on_toggle(move |s: &mut App| {
-            crate::config::set("dark-pages", (!dark).then_some(true));
-            s.apply_page_theme_default();
+    let app_card = vec![crate::appearance::setting(k), crate::theme_color::setting(k), tab_position(s, k)];
+    let mut page_rows = vec![page_appearance_row(s, k)];
+    if show_page_colours(s) {
+        page_rows.push(page_colours_row(s, k));
+    }
+    page_rows.push(keep_image_colours_row(s, k));
+    col()
+        .w_full()
+        .gap(24.0)
+        .child(section(k, "appearance", None, app_card))
+        .child(section(k, "pages", Some(t::pages()), page_rows))
+}
+
+fn show_page_colours(s: &App) -> bool {
+    s.page_prefs.appearance == PageAppearance::Custom || s.any_tab_uses_custom() || s.settings.custom_colours_open
+}
+
+fn page_appearance_name(choice: PageAppearance) -> &'static str {
+    match choice {
+        PageAppearance::FollowApp => t::page_appearance_follow_app(),
+        PageAppearance::Original => t::page_appearance_original(),
+        PageAppearance::Sepia => t::page_appearance_sepia(),
+        PageAppearance::Sage => t::page_appearance_sage(),
+        PageAppearance::Dark => t::page_appearance_dark(),
+        PageAppearance::Custom => t::page_appearance_custom(),
+    }
+}
+
+/// The full-width 3×2 grid (2×3 below about 360 pt of card width) of page appearance tiles.
+fn page_appearance_row(s: &App, k: &Kit) -> El {
+    let inner = if s.viewport[0] > 0.0 { (s.viewport[0] - 64.0).max(0.0) } else { 696.0 };
+    let cols = if inner < 360.0 { 2 } else { 3 };
+    let mut grid = col().key("page-appearance").role("radiogroup").label(t::page_appearance()).gap(8.0).focus_group().w_full();
+    for chunk in PageAppearance::ALL.chunks(cols) {
+        let tiles = chunk.iter().map(|&choice| page_appearance_tile(s, k, choice)).collect::<Vec<_>>();
+        grid = grid.child(row().w_full().gap(8.0).items_stretch().children(tiles));
+    }
+    col()
+        .key("set-page-appearance")
+        .w_full()
+        .py(12.0)
+        .gap(12.0)
+        .child(text(t::page_appearance()).font(k.ty.ui_medium).color(k.c.text_strong))
+        .child(text(t::page_appearance_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0))
+        .child(grid)
+}
+
+fn page_appearance_tile(s: &App, k: &Kit, choice: PageAppearance) -> El {
+    let on = s.page_prefs.appearance == choice;
+    let name = page_appearance_name(choice);
+    let preview = match choice {
+        PageAppearance::FollowApp => follow_app_preview(k),
+        _ => {
+            let (paper, ink) = page_appearance_colours(s, choice);
+            solid_page_preview(paper, ink, k)
+        }
+    };
+    col()
+        .key(format!("page-appearance-{}", choice.id()))
+        .role("radio")
+        .checked(on)
+        .label(name)
+        .focusable(true)
+        .press_on_return()
+        .focus_selected(on)
+        .cursor(Cursor::Pointer)
+        .grow(1.0)
+        .min_w(0.0)
+        .padding(2.0)
+        .radius(10.0)
+        .border(2.0, if on { k.c.text_base } else { Color::TRANSPARENT })
+        .gap(6.0)
+        .child(preview)
+        .child(
+            text(name)
+                .font(if on { k.ty.small_medium } else { k.ty.small })
+                .color(k.c.text_base)
+                .wrap()
+                .align(Align::Center)
+                .w_full()
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            s.set_page_appearance(choice);
         })
+}
+
+fn page_appearance_colours(s: &App, choice: PageAppearance) -> ([u8; 3], [u8; 3]) {
+    match choice {
+        PageAppearance::FollowApp | PageAppearance::Original => ([255, 255, 255], [0, 0, 0]),
+        PageAppearance::Sepia => (PageTheme::SEPIA_PAPER, PageTheme::SEPIA_INK),
+        PageAppearance::Sage => (PageTheme::SAGE_PAPER, PageTheme::SAGE_INK),
+        PageAppearance::Dark => (PageTheme::DARK_PAPER, PageTheme::DARK_INK),
+        PageAppearance::Custom => (s.page_prefs.custom_paper, s.page_prefs.custom_ink),
+    }
+}
+
+fn solid_page_preview(paper: [u8; 3], ink: [u8; 3], k: &Kit) -> El {
+    el()
+        .w_full()
+        .h(48.0)
+        .radius(8.0)
+        .border(1.0, k.c.border_base)
+        .clip_rounded(8.0)
+        .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+        .center()
+        .child(
+            text(t::page_theme_sample())
+                .font(TextStyle::new(16.0, 560.0))
+                .color(Color::srgb_u8(ink[0], ink[1], ink[2]))
+                .a11y_hidden(),
+        )
+}
+
+fn follow_app_preview(k: &Kit) -> El {
+    let sample = t::page_theme_sample();
+    let mut chars = sample.chars();
+    let first = chars.next();
+    let second = chars.next();
+    let (left, right) = match (first, second) {
+        (Some(a), Some(b)) if chars.next().is_none() => (a.to_string(), b.to_string()),
+        _ => (sample.to_string(), sample.to_string()),
+    };
+    let half = |paper: [u8; 3], ink: [u8; 3], glyph: String| {
+        el()
+            .grow(1.0)
+            .h_full()
+            .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+            .center()
+            .child(
+                text(glyph)
+                    .font(TextStyle::new(14.0, 500.0))
+                    .color(Color::srgb_u8(ink[0], ink[1], ink[2]))
+                    .a11y_hidden(),
+            )
+    };
+    row()
+        .w_full()
+        .h(48.0)
+        .radius(8.0)
+        .border(1.0, k.c.border_base)
+        .clip_rounded(8.0)
+        .child(half([255, 255, 255], [0, 0, 0], left))
+        .child(half(PageTheme::DARK_PAPER, PageTheme::DARK_INK, right))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HexField {
+    Paper,
+    Ink,
+}
+
+impl HexField {
+    fn edit(self, settings: &Settings) -> &rune::TextEdit {
+        match self {
+            Self::Paper => &settings.paper_hex,
+            Self::Ink => &settings.ink_hex,
+        }
+    }
+
+    fn edit_mut(self, settings: &mut Settings) -> &mut rune::TextEdit {
+        match self {
+            Self::Paper => &mut settings.paper_hex,
+            Self::Ink => &mut settings.ink_hex,
+        }
+    }
+
+    fn error(self, settings: &Settings) -> bool {
+        match self {
+            Self::Paper => settings.paper_error,
+            Self::Ink => settings.ink_error,
+        }
+    }
+
+    fn set_error(self, settings: &mut Settings, on: bool) {
+        match self {
+            Self::Paper => settings.paper_error = on,
+            Self::Ink => settings.ink_error = on,
+        }
+    }
+
+    fn last_valid(self, s: &App) -> [u8; 3] {
+        match self {
+            Self::Paper => s.page_prefs.custom_paper,
+            Self::Ink => s.page_prefs.custom_ink,
+        }
+    }
+}
+
+fn swatch_name(i: usize) -> &'static str {
+    match i {
+        0 => t::page_colours_cream(),
+        1 => t::page_colours_soft_green(),
+        2 => t::page_colours_pale_blue(),
+        3 => t::page_colours_warm_dark(),
+        4 => t::page_colours_dark_slate(),
+        _ => t::page_colours_black(),
+    }
+}
+
+fn page_colours_row(s: &App, k: &Kit) -> El {
+    let current = (s.page_prefs.custom_paper, s.page_prefs.custom_ink);
+    let swatches = PageTheme::CUSTOM_SWATCHES.iter().enumerate().map(|(i, &(paper, ink))| {
+        let on = current == (paper, ink);
+        let name = swatch_name(i);
+        el()
+            .key(format!("page-colour-swatch-{i}"))
+            .role("radio")
+            .checked(on)
+            .label(name)
+            .help(name)
+            .focusable(true)
+            .press_on_return()
+            .focus_selected(on)
+            .cursor(Cursor::Pointer)
+            .padding(4.0)
+            .radius(22.0)
+            .border(2.0, if on { k.c.text_base } else { Color::TRANSPARENT })
+            .child(
+                el()
+                    .size(32.0, 32.0)
+                    .radius(16.0)
+                    .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+                    .border(1.0, k.c.border_base)
+                    .center()
+                    .child(el().size(10.0, 10.0).radius(5.0).fill(Color::srgb_u8(ink[0], ink[1], ink[2]))),
+            )
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.set_custom_page_colours(paper, ink, true);
+                tx.instant();
+            })
+    });
+    let swatches = row()
+        .key("page-colour-swatches")
+        .role("radiogroup")
+        .label(t::page_colours())
+        .gap(4.0)
+        .focus_group()
+        .flex_wrap()
+        .children(swatches);
+    let fields = row().key("page-colour-fields").w_full().gap(24.0).items_start().child(colour_field(s, k, HexField::Paper)).child(colour_field(s, k, HexField::Ink));
+    let mut body = col()
+        .key("set-page-colours")
+        .w_full()
+        .py(12.0)
+        .gap(12.0)
+        .child(text(t::page_colours()).font(k.ty.ui_medium).color(k.c.text_strong))
+        .child(swatches)
+        .child(fields);
+    if let Some(warning) = contrast_warning(s, k) {
+        body = body.child(warning);
+    }
+    body
+}
+
+fn colour_field(s: &App, k: &Kit, field: HexField) -> El {
+    let (label, input_key, swatch_key, error_key) = match field {
+        HexField::Paper => (t::page_colours_paper(), "page-paper-input", "page-paper-swatch", "page-paper-error"),
+        HexField::Ink => (t::page_colours_text(), "page-ink-input", "page-ink-swatch", "page-ink-error"),
+    };
+    let rgb = field.last_valid(s);
+    let swatch = el()
+        .key(swatch_key)
+        .size(20.0, 20.0)
+        .radius(10.0)
+        .fill(Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
+        .border(1.0, k.c.border_base);
+    let input = TextInput::new(field.edit(&s.settings))
+        .label(label)
+        .width(Some(112.0))
+        .dir(rune::Direction::Ltr)
+        .invalid(field.error(&s.settings))
+        .text_style(TextStyle { size: 13.0, ..k.ty.mono })
+        .autocorrect(false)
+        .spellcheck(false)
+        .on_edit(move |s: &mut App| match field {
+            HexField::Paper => &mut s.settings.paper_hex,
+            HexField::Ink => &mut s.settings.ink_hex,
+        })
+        .on_change(move |s: &mut App, tx: &mut Tx| colour_changed(s, tx, field))
+        .on_submit(move |s: &mut App, tx: &mut Tx| colour_commit(s, tx, field))
+        .on_blur(move |s: &mut App, tx: &mut Tx| colour_commit(s, tx, field))
+        .on_key_preview(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| colour_key(s, ev, tx, field))
+        .build(k)
+        .key(input_key);
+    let mut col = col()
+        .key(format!("page-colour-{}-field", if field == HexField::Paper { "paper" } else { "ink" }))
+        .gap(6.0)
+        .min_w(0.0)
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(text(label).font(k.ty.small_medium).color(k.c.text_muted))
+                .child(swatch),
+        )
+        .child(input);
+    if field.error(&s.settings) {
+        col = col.child(crate::chrome::inline_error(error_key, t::page_colours_invalid().to_string(), k));
+    }
+    col
+}
+
+fn colour_changed(s: &mut App, tx: &mut Tx, field: HexField) {
+    let text = field.edit(&s.settings).text.clone();
+    if !is_hex_draft_valid(&text) {
+        field.set_error(&mut s.settings, true);
+        tx.instant();
+        return;
+    }
+    field.set_error(&mut s.settings, false);
+    if let Some(rgb) = parse_hex_rgb_exact(&text) {
+        let (paper, ink) = match field {
+            HexField::Paper => (rgb, s.page_prefs.custom_ink),
+            HexField::Ink => (s.page_prefs.custom_paper, rgb),
+        };
+        s.set_custom_page_colours(paper, ink, false);
+    }
+    tx.instant();
+}
+
+fn colour_commit(s: &mut App, tx: &mut Tx, field: HexField) {
+    let text = field.edit(&s.settings).text.clone();
+    match parse_hex_rgb(&text) {
+        Some(rgb) => {
+            let (paper, ink) = match field {
+                HexField::Paper => (rgb, s.page_prefs.custom_ink),
+                HexField::Ink => (s.page_prefs.custom_paper, rgb),
+            };
+            s.set_custom_page_colours(paper, ink, true);
+            field.set_error(&mut s.settings, false);
+            let normalized = format_hex_rgb(field.last_valid(s));
+            if field.edit(&s.settings).text != normalized {
+                field.edit_mut(&mut s.settings).replace_text(normalized);
+            }
+            tx.instant();
+        }
+        None => {
+            field.set_error(&mut s.settings, true);
+            tx.instant();
+        }
+    }
+}
+
+fn colour_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx, field: HexField) -> bool {
+    if ev.key == Key::Escape {
+        let last = field.last_valid(s);
+        field.edit_mut(&mut s.settings).replace_text(format_hex_rgb(last));
+        field.set_error(&mut s.settings, false);
+        tx.instant();
+        true
+    } else {
+        false
+    }
+}
+
+fn contrast_warning(s: &App, k: &Kit) -> Option<El> {
+    if s.settings.paper_error || s.settings.ink_error {
+        return None;
+    }
+    let (paper, ink) = (s.page_prefs.custom_paper, s.page_prefs.custom_ink);
+    let ratio = contrast_ratio(paper, ink);
+    if ratio >= PageTheme::MIN_CONTRAST {
+        return None;
+    }
+    let improve = Button::new(t::page_colours_improve())
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            let paper = s.page_prefs.custom_paper;
+            let ink = s.page_prefs.custom_ink;
+            let ink = improve_ink_contrast(paper, ink);
+            s.set_custom_page_colours(paper, ink, true);
+            tx.instant();
+        })
+        .build(k)
+        .key("page-colours-improve");
+    Some(
+        row()
+            .key("page-colours-low-contrast")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(k.c.text_muted))
+            .child(
+                text(t::page_colours_low_contrast(format_contrast_floor(ratio)))
+                    .font(k.ty.small.features(crate::chrome::TNUM))
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(improve),
+    )
+}
+
+fn keep_image_colours_row(s: &App, k: &Kit) -> El {
+    let keep = s.page_prefs.keep_images;
+    let switch = Switch::new(keep)
+        .label(t::keep_image_colours())
+        .hide_label()
+        .on_toggle(move |s: &mut App| s.set_keep_image_colours(!keep))
         .build(crate::chrome::switch_kit(k.dark))
-        .key("dark-pages-switch");
-    let pages = setting(k, "dark-pages", t::dark_pages_default(), Some(t::mobile_dark_pages_about()), Some(switch));
-    section(k, "appearance", None, vec![crate::theme_color::setting(k), tab_position(s, k), pages])
+        .key("keep-image-colours-switch");
+    setting(k, "keep-image-colours", t::keep_image_colours(), Some(t::keep_image_colours_about()), Some(switch))
 }
 
 /// The settings file: where it is, Show, Import… and Export…, and under it what in the file is
@@ -335,6 +730,7 @@ fn about(s: &App, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reader_core::PagePreset;
 
     /// Active-content switches (document scripts, audio/video, 3D models) are grouped in Settings
     /// ▸ General, default to on, persist through `config.rs`, and gate active features cleanly.
@@ -447,6 +843,249 @@ mod tests {
                 let expect_models = cfg!(all(any(windows, target_os = "linux"), feature = "ocr-native"));
                 assert_eq!(rt.find("set-ocr-models").is_some(), expect_models);
             });
+        });
+    }
+
+    fn app_with_tab() -> App {
+        let mut app = crate::app::init_headless();
+        let theme = app.default_page_theme();
+        let mut tab = crate::tab::Tab::new_themed(1, std::path::PathBuf::from("test.pdf"), theme);
+        tab.second = Some(crate::tab::new_view(theme));
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    #[test]
+    fn app_appearance_persists_and_resolves_dark() {
+        crate::config::with_test("version = 1\n", || {
+            let mut app = crate::app::init_headless();
+            let mut tx = rune::Tx::default();
+            crate::appearance::set(&mut app, 1, &mut tx);
+            let saved = crate::config::export();
+            assert!(saved.contains("appearance = \"light\""), "{saved}");
+            assert_eq!(crate::appearance::index(), 1);
+            assert!(!crate::appearance::dark(true), "forced Light wins on a dark OS");
+            assert!(!crate::appearance::dark(false));
+
+            crate::appearance::set(&mut app, 2, &mut tx);
+            let saved = crate::config::export();
+            assert!(saved.contains("appearance = \"dark\""), "{saved}");
+            assert!(crate::appearance::dark(false));
+
+            crate::appearance::set(&mut app, 0, &mut tx);
+            let saved = crate::config::export();
+            assert!(!saved.contains("appearance"), "System is omitted: {saved}");
+            assert!(crate::appearance::dark(true));
+            assert!(!crate::appearance::dark(false));
+            assert!(crate::config::problems().is_empty());
+        });
+    }
+
+    #[test]
+    fn follow_app_page_appearance_tracks_app_appearance() {
+        crate::config::with_test("version = 1\npage-theme = \"follow-app\"\n", || {
+            let mut app = app_with_tab();
+            let mut tx = rune::Tx::default();
+            assert_eq!(app.page_theme(), PageTheme::Original);
+            app.set_system_dark(true);
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            // Forced Light keeps Follow app pages light while the OS is dark.
+            crate::appearance::set(&mut app, 1, &mut tx);
+            assert_eq!(app.page_theme(), PageTheme::Original);
+            // Light <-> Dark flips live.
+            crate::appearance::set(&mut app, 2, &mut tx);
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            crate::appearance::set(&mut app, 0, &mut tx);
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            app.set_system_dark(false);
+            assert_eq!(app.page_theme(), PageTheme::Original);
+            app.set_system_dark(true);
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            assert_eq!(app.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Night);
+            assert!(app.tabs[0].page_theme_override.is_none());
+        });
+    }
+
+    #[test]
+    fn legacy_dark_pages_falls_back_and_saving_original_clears_it() {
+        crate::config::with_test("version = 1\ndark-pages = true\n", || {
+            assert!(crate::config::problems().is_empty(), "{:?}", crate::config::problems());
+            let mut app = app_with_tab();
+            assert_eq!(app.page_prefs.appearance, PageAppearance::Dark);
+            assert!(app.page_theme().is_dark());
+            app.set_page_appearance(PageAppearance::Original);
+            let saved = crate::config::export();
+            assert!(!saved.contains("dark-pages"), "legacy switch cleared in one save: {saved}");
+            assert!(!saved.contains("page-theme"), "Original is omitted: {saved}");
+            assert_eq!(app.page_theme(), PageTheme::Original);
+            assert!(crate::config::problems().is_empty());
+        });
+    }
+
+    #[test]
+    fn page_preset_overrides_pin_and_default_follows_global() {
+        crate::config::with_test("version = 1\npage-theme = \"follow-app\"\n", || {
+            let mut app = app_with_tab();
+            let mut tx = rune::Tx::default();
+            app.set_system_dark(true);
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            app.set_page_preset(0, Some(PagePreset::Dark));
+            assert_eq!(app.tabs[0].page_theme_override, Some(PagePreset::Dark));
+            // Picking Dark while Follow app is dark pins it, even when the app flips Light.
+            crate::appearance::set(&mut app, 1, &mut tx);
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            assert_eq!(app.tabs[0].page_theme_override, Some(PagePreset::Dark));
+            // Changing the global default never clears an explicit override.
+            app.set_page_appearance(PageAppearance::Sepia);
+            assert_eq!(app.tabs[0].page_theme_override, Some(PagePreset::Dark));
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            assert_eq!(app.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Night);
+            // Use default clears it and follows the new default in both panes.
+            app.set_page_preset(0, None);
+            assert_eq!(app.tabs[0].page_theme_override, None);
+            assert_eq!(app.page_theme(), PageTheme::Sepia);
+            assert_eq!(app.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Sepia);
+            // Unrelated config reload preserves the override.
+            app.set_page_preset(0, Some(PagePreset::Sage));
+            crate::config::set("theme-color", Some("rose"));
+            app.apply_page_theme_default();
+            assert_eq!(app.tabs[0].page_theme_override, Some(PagePreset::Sage));
+            assert_eq!(app.page_theme(), PageTheme::Sage);
+            // The shortcut no-ops when already the same polarity...
+            app.set_dark_pages(0, false);
+            assert_eq!(app.tabs[0].page_theme_override, Some(PagePreset::Sage));
+            // ...and clears the override when its result equals the default.
+            app.set_page_appearance(PageAppearance::Original);
+            app.set_page_preset(0, Some(PagePreset::Dark));
+            app.set_dark_pages(0, true);
+            assert_eq!(app.tabs[0].page_theme_override, Some(PagePreset::Dark), "already dark is a no-op");
+            app.set_dark_pages(0, false);
+            assert_eq!(app.tabs[0].page_theme_override, None);
+            assert_eq!(app.page_theme(), PageTheme::Original);
+            assert_eq!(app.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Original);
+            // Default dark: Original override cleared by turning pages dark.
+            app.set_page_appearance(PageAppearance::Dark);
+            app.set_page_preset(0, Some(PagePreset::Original));
+            assert!(!app.page_theme().is_dark());
+            app.set_dark_pages(0, true);
+            assert_eq!(app.tabs[0].page_theme_override, None);
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            assert_eq!(app.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Night);
+        });
+    }
+
+    #[test]
+    fn change_page_colours_opens_settings_without_changing_page_appearance() {
+        crate::config::with_test("version = 1\npage-theme = \"sepia\"\n", || {
+            let mut app = crate::app::init_headless();
+            let mut tx = rune::Tx::default();
+            assert_eq!(app.page_prefs.appearance, PageAppearance::Sepia);
+            crate::settings::open_page_colours(&mut app, &mut tx);
+            assert!(app.settings.open);
+            assert_eq!(app.settings.page_id(), "appearance");
+            assert!(app.settings.custom_colours_open);
+            assert_eq!(app.page_prefs.appearance, PageAppearance::Sepia);
+            assert_eq!(app.settings.paper_hex.text, format_hex_rgb(app.page_prefs.custom_paper));
+            let saved = crate::config::export();
+            assert!(!saved.contains("page-theme = \"custom\""), "{saved}");
+            crate::settings::close(&mut app);
+            assert!(!app.settings.custom_colours_open);
+            assert!(!app.settings.open);
+        });
+    }
+
+    #[test]
+    fn custom_page_colours_hex_rules_contrast_and_keep_images() {
+        crate::config::with_test("version = 1\n", || {
+            let mut app = app_with_tab();
+            let mut tx = rune::Tx::default();
+            app.set_page_appearance(PageAppearance::Custom);
+            // #RGB is not applied live (no pink flash), and expands on commit.
+            app.settings.paper_hex.replace_text("#F6E");
+            colour_changed(&mut app, &mut tx, HexField::Paper);
+            assert!(!app.settings.paper_error);
+            assert_eq!(app.page_prefs.custom_paper, PageTheme::DEFAULT_CUSTOM_PAPER);
+            colour_commit(&mut app, &mut tx, HexField::Paper);
+            assert_eq!(app.page_prefs.custom_paper, [0xFF, 0x66, 0xEE]);
+            assert_eq!(app.settings.paper_hex.text, "#FF66EE");
+            assert!(!app.settings.paper_error);
+            // Six digits apply live.
+            app.settings.paper_hex.replace_text("#112233");
+            colour_changed(&mut app, &mut tx, HexField::Paper);
+            assert_eq!(app.page_prefs.custom_paper, [0x11, 0x22, 0x33]);
+            // Impossible digits and too many digits are flagged immediately.
+            app.settings.paper_hex.replace_text("#11223G");
+            colour_changed(&mut app, &mut tx, HexField::Paper);
+            assert!(app.settings.paper_error);
+            app.settings.paper_hex.replace_text("#1122334");
+            colour_changed(&mut app, &mut tx, HexField::Paper);
+            assert!(app.settings.paper_error);
+            assert_eq!(app.page_prefs.custom_paper, [0x11, 0x22, 0x33], "invalid keeps last valid");
+            app.settings.paper_hex.replace_text("#112233");
+            colour_changed(&mut app, &mut tx, HexField::Paper);
+            assert!(!app.settings.paper_error);
+            // Escape restores the last valid value.
+            app.settings.paper_hex.replace_text("#BAD");
+            colour_changed(&mut app, &mut tx, HexField::Paper);
+            let esc = KeyEvent { key: Key::Escape, mods: rune::Mods::default() };
+            assert!(colour_key(&mut app, &esc, &mut tx, HexField::Paper));
+            assert_eq!(app.settings.paper_hex.text, "#112233");
+            assert!(!app.settings.paper_error);
+            // The text field follows the same rules.
+            app.settings.ink_hex.replace_text("#abc");
+            colour_changed(&mut app, &mut tx, HexField::Ink);
+            assert_eq!(app.page_prefs.custom_ink, PageTheme::DEFAULT_CUSTOM_INK);
+            colour_commit(&mut app, &mut tx, HexField::Ink);
+            assert_eq!(app.page_prefs.custom_ink, [0xAA, 0xBB, 0xCC]);
+            assert_eq!(app.settings.ink_hex.text, "#AABBCC");
+            // Low contrast shows the neutral warning and Improve contrast fixes it.
+            let (paper, ink) = ([0x77, 0x77, 0x77], [0x88, 0x88, 0x88]);
+            app.set_custom_page_colours(paper, ink, true);
+            assert!(contrast_ratio(paper, ink) < PageTheme::MIN_CONTRAST);
+            assert!(contrast_warning(&app, crate::chrome::kit(false)).is_some());
+            let fixed = improve_ink_contrast(paper, ink);
+            app.set_custom_page_colours(paper, fixed, true);
+            assert!(contrast_ratio(paper, app.page_prefs.custom_ink) >= PageTheme::MIN_CONTRAST);
+            assert!(contrast_warning(&app, crate::chrome::kit(false)).is_none());
+            assert_eq!(app.settings.ink_hex.text, format_hex_rgb(app.page_prefs.custom_ink));
+            // The warning hides while a field is invalid.
+            app.set_custom_page_colours(paper, ink, true);
+            app.settings.paper_error = true;
+            assert!(contrast_warning(&app, crate::chrome::kit(false)).is_none());
+            app.settings.paper_error = false;
+            // Keep image colours toggles the dark theme's image handling in both panes.
+            app.set_page_preset(0, Some(PagePreset::Dark));
+            app.set_keep_image_colours(false);
+            assert!(!app.page_prefs.keep_images);
+            assert!(crate::config::export().contains("preserve-images = false"));
+            assert_eq!(app.page_theme(), PageTheme::NightInverted);
+            assert_eq!(app.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::NightInverted);
+            app.set_keep_image_colours(true);
+            assert!(app.page_prefs.keep_images);
+            assert!(!crate::config::export().contains("preserve-images"));
+            assert_eq!(app.page_theme(), PageTheme::Night);
+            assert_eq!(app.tabs[0].second.as_ref().unwrap().page_theme, PageTheme::Night);
+        });
+    }
+
+    #[test]
+    fn appearance_page_mounts_tiles_custom_colours_and_keep_images() {
+        crate::config::with_test("version = 1\n", || {
+            let app = app_with_tab();
+            fn view(s: &App, _: &mut rune::Cx<App>) -> El {
+                appearance(s, crate::chrome::kit(false))
+            }
+            let mut rt = rune::Runtime::new(app, view, (900.0, 1000.0), rune::Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert!(rt.find("appearance-choice").is_some());
+            assert!(rt.find("theme-colours").is_some());
+            assert!(rt.find("tab-position").is_some());
+            for choice in PageAppearance::ALL {
+                assert!(rt.find(&format!("page-appearance-{}", choice.id())).is_some(), "{}", choice.id());
+            }
+            assert!(rt.find("set-page-colours").is_none());
+            assert!(rt.find("keep-image-colours-switch").is_some());
         });
     }
 }

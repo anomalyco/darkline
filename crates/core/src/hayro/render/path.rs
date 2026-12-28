@@ -909,7 +909,7 @@ impl Renderer<'_> {
         }
         let coverage = spec.dash_coverage(stroke.width);
         // Keep unquantized components through the f32 accumulation pass and round once at output.
-        let [r, g, b, a] = if self.theme == crate::PageTheme::Original && self.shape == 0 {
+        let [r, g, b, a] = if self.theme.is_original() && self.shape == 0 {
             c.to_rgba().components().map(|v| v.clamp(0.0, 1.0))
         } else {
             self.solid_color(c.to_rgba().to_rgba8()).to_rgba8().to_u8_array().map(|v| f32::from(v) / 255.0)

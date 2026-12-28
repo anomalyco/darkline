@@ -92,7 +92,7 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
             v.addOverlay(l) { [weak host] layer in
                 guard let host else { return }
                 if tool == .textBox {
-                    layer.strokeColor = (host.darkPages ? Palette.darkPageAccent : Palette.handle).cgColor
+                    layer.strokeColor = (host.pageTheme.isDark ? Palette.darkPageAccent : Palette.handle).cgColor
                     return
                 }
                 let (r, g, b) = host.editorInk((style.red, style.green, style.blue))

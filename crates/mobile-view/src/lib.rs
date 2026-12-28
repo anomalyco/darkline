@@ -19,7 +19,10 @@ mod ui;
 
 pub use gesture::Phase;
 use reader_core::tabs::{TabGroup, TabLayout};
-use reader_core::{Document, PageTheme, Point, Rect, Selection};
+use reader_core::{
+    Document, PageAppearance, PagePreset, PageTheme, Point, Rect, Selection, contrast_ratio, format_contrast_floor,
+    format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact,
+};
 use reader_ops::edit::{EditDoc, Op};
 use reader_view_core::layout::Layout;
 pub use recents::{RecentChange, RecentFile};
@@ -102,6 +105,7 @@ pub enum Sheet {
     GroupMenu,
     GroupColor,
     GroupName,
+    PageAppearance,
 }
 pub enum Request {
     Open,
@@ -166,7 +170,7 @@ struct Stashed {
     choice: Option<forms::Choice>,
     error: Option<String>,
     retry: Option<fn(&mut MobileView)>,
-    page_theme_override: Option<PageTheme>,
+    page_theme_override: Option<PagePreset>,
     reading: bool,
     search: search::Search,
     gesture: gesture::Gesture,
@@ -257,8 +261,16 @@ pub struct MobileView {
     pub dark: bool,
     pub appearance: Appearance,
     system_dark: bool,
-    dark_pages_default: bool,
-    page_theme_override: Option<PageTheme>,
+    page_appearance: PageAppearance,
+    custom_paper: [u8; 3],
+    custom_ink: [u8; 3],
+    keep_images: bool,
+    page_theme_override: Option<PagePreset>,
+    pub custom_colours_open: bool,
+    pub paper_hex: rune::TextEdit,
+    pub ink_hex: rune::TextEdit,
+    pub paper_error: bool,
+    pub ink_error: bool,
     pub reading: bool,
     pub serif: bool,
     pub font_size: f32,
@@ -340,8 +352,16 @@ impl MobileView {
             dark: false,
             appearance: Appearance::System,
             system_dark: false,
-            dark_pages_default: false,
+            page_appearance: PageAppearance::default(),
+            custom_paper: PageTheme::DEFAULT_CUSTOM_PAPER,
+            custom_ink: PageTheme::DEFAULT_CUSTOM_INK,
+            keep_images: true,
             page_theme_override: None,
+            custom_colours_open: false,
+            paper_hex: rune::TextEdit::new(format_hex_rgb(PageTheme::DEFAULT_CUSTOM_PAPER)),
+            ink_hex: rune::TextEdit::new(format_hex_rgb(PageTheme::DEFAULT_CUSTOM_INK)),
+            paper_error: false,
+            ink_error: false,
             reading: false,
             serif: true,
             font_size: 19.,
@@ -906,40 +926,201 @@ impl MobileView {
     pub fn set_system_dark(&mut self, dark: bool) -> bool {
         self.system_dark = dark;
         let effective = self.appearance.dark(dark);
-        let changed = self.dark != effective;
+        let ui_changed = self.dark != effective;
+        if !ui_changed {
+            return false;
+        }
+        let before_default = self.default_page_theme();
+        let before_active = self.page_theme();
+        let (before_paper, before_ink, before_keep) = (self.custom_paper, self.custom_ink, self.keep_images);
         self.dark = effective;
-        changed
+        let page_changed = self.refresh_page_themes(
+            before_default,
+            before_active,
+            before_paper,
+            before_ink,
+            before_keep,
+        );
+        ui_changed || page_changed
     }
     /// Settings' Appearance choice, applied at once.
     pub fn set_appearance(&mut self, appearance: Appearance) {
         self.appearance = appearance;
-        self.dark = appearance.dark(self.system_dark);
-    }
-    /// Override page colours for this document only, including previews of edits.
-    pub fn set_dark_pages(&mut self, dark: bool) {
-        if dark != self.dark_pages() {
-            self.thumbs.clear();
+        let effective = appearance.dark(self.system_dark);
+        if self.dark == effective {
+            return;
         }
-        self.page_theme_override = (dark != self.dark_pages_default).then_some(PageTheme::from_dark(dark));
+        let before_default = self.default_page_theme();
+        let before_active = self.page_theme();
+        let (before_paper, before_ink, before_keep) = (self.custom_paper, self.custom_ink, self.keep_images);
+        self.dark = effective;
+        let _ = self.refresh_page_themes(
+            before_default,
+            before_active,
+            before_paper,
+            before_ink,
+            before_keep,
+        );
     }
-    fn page_theme(&self) -> PageTheme {
-        self.page_theme_override.unwrap_or(PageTheme::from_dark(self.dark_pages_default))
+    /// The default page theme from the global choice and the effective app appearance.
+    pub fn default_page_theme(&self) -> PageTheme {
+        self.page_appearance.resolve(self.dark, self.custom_paper, self.custom_ink, self.keep_images)
+    }
+    /// This tab's effective page theme: its pinned preset, else the global default.
+    pub fn page_theme(&self) -> PageTheme {
+        match self.page_theme_override {
+            Some(preset) => preset.resolve(self.custom_paper, self.custom_ink, self.keep_images),
+            None => self.default_page_theme(),
+        }
     }
     pub fn dark_pages(&self) -> bool {
-        self.page_theme() == PageTheme::Night
+        self.page_theme().is_dark()
     }
-    /// Only the Settings choice is persisted by the host.
-    pub fn set_dark_pages_default(&mut self, dark: bool) {
-        if self.page_theme_override.is_none() && self.dark_pages_default != dark {
+    pub fn page_appearance(&self) -> PageAppearance {
+        self.page_appearance
+    }
+    pub fn custom_paper(&self) -> [u8; 3] {
+        self.custom_paper
+    }
+    pub fn custom_ink(&self) -> [u8; 3] {
+        self.custom_ink
+    }
+    pub fn keep_images(&self) -> bool {
+        self.keep_images
+    }
+    pub fn page_theme_override(&self) -> Option<PagePreset> {
+        self.page_theme_override
+    }
+    pub fn any_tab_uses_custom(&self) -> bool {
+        self.page_theme_override == Some(PagePreset::Custom)
+            || self.pages.iter().any(|slot| {
+                slot.state
+                    .as_ref()
+                    .is_some_and(|st| st.page_theme_override == Some(PagePreset::Custom))
+            })
+    }
+    /// Clear thumbnails on the active and stashed tabs whose effective theme changed.
+    fn refresh_page_themes(
+        &mut self,
+        before_default: PageTheme,
+        before_active: PageTheme,
+        before_paper: [u8; 3],
+        before_ink: [u8; 3],
+        before_keep: bool,
+    ) -> bool {
+        let after_default = self.default_page_theme();
+        let (paper, ink, keep) = (self.custom_paper, self.custom_ink, self.keep_images);
+        let active_changed = self.page_theme() != before_active;
+        if active_changed {
             self.thumbs.clear();
         }
-        if self.page_theme_override == Some(PageTheme::from_dark(dark)) {
-            self.page_theme_override = None;
+        let mut changed = active_changed;
+        for slot in &mut self.pages {
+            if let Some(st) = &mut slot.state {
+                let before = st
+                    .page_theme_override
+                    .map_or(before_default, |preset| preset.resolve(before_paper, before_ink, before_keep));
+                let after = st
+                    .page_theme_override
+                    .map_or(after_default, |preset| preset.resolve(paper, ink, keep));
+                if before != after {
+                    st.thumbs.clear();
+                    changed = true;
+                }
+            }
         }
-        self.dark_pages_default = dark;
+        changed
     }
-    pub fn dark_pages_default(&self) -> bool {
-        self.dark_pages_default
+    /// Pin a preset for this document only, or clear the pin with `None`.
+    pub fn set_page_preset(&mut self, preset: Option<PagePreset>) {
+        let before = self.page_theme();
+        self.page_theme_override = preset;
+        if self.page_theme() != before {
+            self.thumbs.clear();
+        }
+    }
+    /// Override dark pages for this document only, including previews of edits.
+    pub fn set_dark_pages(&mut self, dark: bool) {
+        if self.dark_pages() == dark {
+            return;
+        }
+        let default = self.default_page_theme();
+        let preset = if dark {
+            if default.is_dark() { None } else { Some(PagePreset::Dark) }
+        } else if !default.is_dark() {
+            None
+        } else {
+            Some(PagePreset::Original)
+        };
+        let before = self.page_theme();
+        self.page_theme_override = preset;
+        if self.page_theme() != before {
+            self.thumbs.clear();
+        }
+    }
+    /// Choose the global default page appearance; explicit per-tab overrides stay pinned.
+    pub fn set_page_appearance(&mut self, choice: PageAppearance) {
+        if self.page_appearance == choice {
+            return;
+        }
+        let before_default = self.default_page_theme();
+        let before_active = self.page_theme();
+        let (before_paper, before_ink, before_keep) = (self.custom_paper, self.custom_ink, self.keep_images);
+        self.page_appearance = choice;
+        let _ = self.refresh_page_themes(
+            before_default,
+            before_active,
+            before_paper,
+            before_ink,
+            before_keep,
+        );
+    }
+    /// Set the global custom colours; `sync_drafts` also rewrites the hex fields.
+    pub fn set_custom_page_colours(&mut self, paper: [u8; 3], ink: [u8; 3], sync_drafts: bool) {
+        let before_default = self.default_page_theme();
+        let before_active = self.page_theme();
+        let (before_paper, before_ink, before_keep) = (self.custom_paper, self.custom_ink, self.keep_images);
+        self.custom_paper = paper;
+        self.custom_ink = ink;
+        if sync_drafts {
+            self.sync_page_colour_drafts();
+        }
+        let _ = self.refresh_page_themes(
+            before_default,
+            before_active,
+            before_paper,
+            before_ink,
+            before_keep,
+        );
+    }
+    /// Keep raster image colours on dark pages, or invert them too.
+    pub fn set_keep_images(&mut self, keep: bool) {
+        if self.keep_images == keep {
+            return;
+        }
+        let before_default = self.default_page_theme();
+        let before_active = self.page_theme();
+        let (before_paper, before_ink, before_keep) = (self.custom_paper, self.custom_ink, self.keep_images);
+        self.keep_images = keep;
+        let _ = self.refresh_page_themes(
+            before_default,
+            before_active,
+            before_paper,
+            before_ink,
+            before_keep,
+        );
+    }
+    fn sync_page_colour_drafts(&mut self) {
+        self.paper_hex.replace_text(format_hex_rgb(self.custom_paper));
+        self.ink_hex.replace_text(format_hex_rgb(self.custom_ink));
+        self.paper_error = false;
+        self.ink_error = false;
+    }
+    /// Open Settings on the custom colours editor without changing the global page appearance.
+    pub fn open_page_colours_settings(&mut self) {
+        self.custom_colours_open = true;
+        self.sync_page_colour_drafts();
+        self.show(Some(Sheet::Settings));
     }
     pub fn open(&mut self, name: impl Into<String>, bytes: Arc<[u8]>) -> Result<(), String> {
         self.open_bytes(name, bytes.to_vec())
@@ -1095,9 +1276,14 @@ impl MobileView {
         if !matches!(sheet, Some(Sheet::Save)) {
             self.closing_group = None;
         }
+        let leaving_settings = self.sheet == Some(Sheet::Settings) && sheet != Some(Sheet::Settings);
         let find_changed = (self.sheet == Some(Sheet::Find)) != (sheet == Some(Sheet::Find));
         self.sheet = sheet;
         self.sheet_offset = 0.;
+        if leaving_settings {
+            self.custom_colours_open = false;
+            self.sync_page_colour_drafts();
+        }
         if find_changed && !self.layout.is_empty() {
             self.relayout(self.zoom() / self.fit);
         }
@@ -1459,5 +1645,132 @@ impl MobileView {
 
     fn live_pan(&self, visible: std::ops::Range<usize>, page: usize) -> bool {
         !self.reading && self.sheet.is_none() && self.selection.is_none() && self.visible() == visible && self.page() == page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed_thumbs(s: &mut MobileView) {
+        s.thumbs.push((0, rune::Pixels::new()));
+        if let Some(st) = s.pages.first_mut().and_then(|slot| slot.state.as_mut()) {
+            st.thumbs.push((0, rune::Pixels::new()));
+        }
+    }
+
+    fn two_tabs() -> MobileView {
+        let pdf = reader_ops::edit::blank_pdf(200., 200.);
+        let mut s = MobileView::new();
+        s.set_tablet_hint(true);
+        s.open_bytes("a.pdf", pdf.clone()).expect("open a");
+        s.open_bytes("b.pdf", pdf).expect("open b");
+        s
+    }
+
+    #[test]
+    fn follow_app_tracks_effective_app_darkness() {
+        let mut s = MobileView::new();
+        s.set_system_dark(true);
+        s.set_page_appearance(PageAppearance::FollowApp);
+        assert_eq!(s.page_theme(), PageTheme::Night);
+        assert!(s.dark_pages());
+
+        // Forced light app appearance overrides a dark OS for Follow app.
+        s.set_appearance(Appearance::Light);
+        assert_eq!(s.page_theme(), PageTheme::Original);
+        assert!(!s.dark_pages());
+
+        s.set_appearance(Appearance::Dark);
+        assert_eq!(s.page_theme(), PageTheme::Night);
+        assert!(s.dark_pages());
+    }
+
+    #[test]
+    fn stashed_thumbs_clear_and_overrides_stay_pinned() {
+        let mut s = two_tabs();
+        s.set_system_dark(true);
+        s.set_page_appearance(PageAppearance::FollowApp);
+        assert_eq!(s.default_page_theme(), PageTheme::Night);
+        seed_thumbs(&mut s);
+
+        // Pinning the preset that matches Follow app still stores an explicit override.
+        s.set_page_preset(Some(PagePreset::Dark));
+        assert_eq!(s.page_theme_override(), Some(PagePreset::Dark));
+        assert_eq!(s.page_theme(), PageTheme::Night);
+        assert!(!s.thumbs.is_empty());
+
+        // App turns light: the pinned tab stays dark, the stashed Follow app tab turns light
+        // and its thumbnails are cleared.
+        s.set_system_dark(false);
+        assert_eq!(s.page_theme_override(), Some(PagePreset::Dark));
+        assert_eq!(s.page_theme(), PageTheme::Night);
+        assert!(s.dark_pages());
+        assert!(!s.thumbs.is_empty());
+        assert!(s.pages[0].state.as_ref().expect("tab a stashed").thumbs.is_empty());
+
+        // Changing the global default keeps the explicit override and clears stashed thumbs.
+        s.pages[0].state.as_mut().expect("tab a stashed").thumbs.push((0, rune::Pixels::new()));
+        s.set_page_appearance(PageAppearance::Sepia);
+        assert_eq!(s.page_theme_override(), Some(PagePreset::Dark));
+        assert_eq!(s.page_theme(), PageTheme::Night);
+        assert!(s.pages[0].state.as_ref().expect("tab a stashed").thumbs.is_empty());
+
+        // Use default unpins to the global default.
+        s.set_page_preset(None);
+        assert!(s.page_theme_override().is_none());
+        assert_eq!(s.page_theme(), PageTheme::Sepia);
+
+        // The colour editor shortcut opens Settings without changing the global default.
+        s.open_page_colours_settings();
+        assert_eq!(s.page_appearance(), PageAppearance::Sepia);
+        assert_eq!(s.sheet(), Some(Sheet::Settings));
+        assert!(s.custom_colours_open);
+
+        // Closing Settings clears the forced editor and refreshes the draft fields.
+        s.show(None);
+        assert!(!s.custom_colours_open);
+    }
+
+    #[test]
+    fn custom_colours_and_keep_images_update_active_and_stashed_tabs() {
+        let mut s = two_tabs();
+        s.set_page_appearance(PageAppearance::Custom);
+        assert!(!s.page_theme().is_dark());
+        assert!(s.page_theme().keep_images());
+        seed_thumbs(&mut s);
+
+        // Light Custom ignores the keep-images switch: no tab's effective theme changes.
+        s.set_keep_images(false);
+        assert!(!s.keep_images());
+        assert_eq!(s.page_theme(), PageTheme::custom(
+            PageTheme::DEFAULT_CUSTOM_PAPER,
+            PageTheme::DEFAULT_CUSTOM_INK,
+            false,
+        ));
+        assert!(!s.page_theme().is_dark());
+        assert!(s.page_theme().keep_images());
+        assert!(!s.thumbs.is_empty());
+        assert!(!s.pages[0].state.as_ref().expect("tab a stashed").thumbs.is_empty());
+
+        // A dark custom pair changes both tabs' themes and clears their thumbnails.
+        let paper = [0x1F, 0x1C, 0x18];
+        let ink = [0xE6, 0xDF, 0xD3];
+        s.set_custom_page_colours(paper, ink, true);
+        assert_eq!(s.custom_paper(), paper);
+        assert_eq!(s.custom_ink(), ink);
+        assert_eq!(s.paper_hex.text, format_hex_rgb(paper));
+        assert_eq!(s.ink_hex.text, format_hex_rgb(ink));
+        assert!(s.page_theme().is_dark());
+        assert!(s.thumbs.is_empty());
+        assert!(s.pages[0].state.as_ref().expect("tab a stashed").thumbs.is_empty());
+
+        // Keep image colours changes dark Custom on both tabs and clears thumbnails again.
+        seed_thumbs(&mut s);
+        s.set_keep_images(true);
+        assert_eq!(s.page_theme(), PageTheme::custom(paper, ink, true));
+        assert!(s.page_theme().keep_images());
+        assert!(s.thumbs.is_empty());
+        assert!(s.pages[0].state.as_ref().expect("tab a stashed").thumbs.is_empty());
     }
 }

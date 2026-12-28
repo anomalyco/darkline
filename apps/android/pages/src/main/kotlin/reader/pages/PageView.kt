@@ -79,6 +79,7 @@ import reader.engine.TextBlock
 import java.nio.ByteBuffer
 import reader.engine.PageMedia
 import reader.engine.PageNote
+import reader.engine.PageTheme
 import reader.engine.TextSelection
 import reader.engine.SearchHit
 import reader.ffi.Native
@@ -756,10 +757,10 @@ class PageView(context: Context) : View(context) {
     // ---- Drawing ----
 
     private fun changePaper(p: Pages) {
-        probe = TileKey(darkPages = p.darkPages)
+        probe = TileKey(themeBits = p.pageTheme.bits)
         previewKeys.clear()
         paper.color = p.paperColor
-        val blend = if (p.darkPages) BlendMode.SCREEN else BlendMode.MULTIPLY
+        val blend = if (p.pageTheme.isDark) BlendMode.SCREEN else BlendMode.MULTIPLY
         hitPaint.blendMode = blend
         currentHitPaint.blendMode = blend
         selectionPaint.blendMode = blend
@@ -784,7 +785,7 @@ class PageView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         val p = pages ?: return
         if (sizes.isEmpty()) return
-        if (probe.darkPages != p.darkPages) changePaper(p)
+        if (probe.themeBits != p.pageTheme.bits) changePaper(p)
         // A video over a page follows it on this frame (the parent draws it right after this view).
         if (anchor != null) placeAnchor()
         want.clear()
@@ -820,7 +821,7 @@ class PageView(context: Context) : View(context) {
         }
         drawMarks(canvas)
         // Over the pages and their highlights, under the handles: dimmed, not recoloured.
-        if (dim > 0f && !p.darkPages) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
+        if (dim > 0f && !p.pageTheme.isDark) canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
         drawAnnotFrame(canvas)
         drawHandles(canvas)
         drawFieldError(canvas)
@@ -902,7 +903,7 @@ class PageView(context: Context) : View(context) {
     private val byDistance = Comparator<TileKey> { a, b -> distance(a).compareTo(distance(b)) }
     private val previewKeys = SparseArray<TileKey>()
 
-    private fun previewKey(i: Int): TileKey = previewKeys.get(i) ?: TileKey(i, 0, -1, -1, probe.darkPages).also { previewKeys.put(i, it) }
+    private fun previewKey(i: Int): TileKey = previewKeys.get(i) ?: TileKey(i, 0, -1, -1, probe.themeBits).also { previewKeys.put(i, it) }
 
     private fun addPreviewIfNeeded(p: Pages, page: Int) {
         val k = previewKey(page)
@@ -3282,7 +3283,7 @@ class PageView(context: Context) : View(context) {
         }
         val buf = o.buffer ?: return
         buf.clear()
-        if (!o.paragraph.draw(k, area[0], area[1], w, h, buf, probe.darkPages)) return
+        if (!o.paragraph.draw(k, area[0], area[1], w, h, buf, PageTheme(probe.themeBits))) return
         buf.rewind()
         bmp.copyPixelsFromBuffer(buf)
         o.area = area

@@ -7,7 +7,7 @@ use crate::session::{self, SavedTab, Session};
 use crate::tab::{Fit, OutlineRow, SearchMsg, Tab};
 use crate::tiles::{self, Shown};
 use reader_core::tabs::{TabGroup, TabLayout};
-use reader_core::{CancelToken, Document, FindEvent, FindRequest, OutlineItem, PageRenderer, PageTheme, Query, SearchOptions, Selection, TextPos, TileKey};
+use reader_core::{CancelToken, Document, FindEvent, FindRequest, OutlineItem, PageAppearance, PagePreset, PageRenderer, PageTheme, Query, SearchOptions, Selection, TextPos, TileKey};
 use rune::dirs::AppDirs;
 use rune::{TextEdit, Tx, Waker};
 use std::collections::{HashMap, HashSet};
@@ -177,6 +177,14 @@ pub struct App {
     pub text_scale: f32,
     /// The system text scale the last view saw.
     pub observed_text_scale: std::cell::Cell<f32>,
+    /// The appearance changed: the window is told on the next `poll` (appearance.rs).
+    pub sync_color_scheme: bool,
+    /// The OS light/dark appearance last applied to page themes following the app.
+    pub system_dark: bool,
+    /// The OS light/dark appearance the last view saw (`Cx::system_dark`).
+    pub observed_system_dark: std::cell::Cell<bool>,
+    /// The page appearance preferences last read from settings.toml.
+    pub page_prefs: crate::tab::PageThemePrefs,
     pub waker: Option<Waker>,
     #[cfg(feature = "fs")]
     pub(crate) watcher: crate::files::watch::Watcher,
@@ -454,6 +462,9 @@ pub fn apply_smooth_scroll(s: &mut App) {
 pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::i18n::reread();
     crate::theme_color::reread();
+    if crate::appearance::reread() {
+        s.sync_color_scheme = true;
+    }
     s.apply_page_theme_default();
     crate::reading::reread(s);
     crate::js::reread(s);
@@ -506,6 +517,8 @@ fn restored(headless: bool) -> App {
     // Text edits look for characters in the document's other subsets of a font: what was found
     // is kept with the OCR cache, by file.
     reader_ops::edit::text::set_font_cache_dir(app_dirs().map(|d| d.cache().join("fonts")));
+    let system_dark = boot.is_some_and(|b| b.system_dark);
+    let page_prefs = crate::tab::PageThemePrefs::configured();
     let mut app = App {
         tabs: Vec::new(),
         active: 0,
@@ -520,6 +533,10 @@ fn restored(headless: bool) -> App {
         scale: 2.0,
         text_scale: 1.0,
         observed_text_scale: std::cell::Cell::new(1.0),
+        sync_color_scheme: false,
+        system_dark,
+        observed_system_dark: std::cell::Cell::new(system_dark),
+        page_prefs,
         waker: None,
         #[cfg(feature = "fs")]
         watcher: Default::default(),
@@ -651,8 +668,9 @@ fn restored(headless: bool) -> App {
         app.scale = crate::boot::scale_guess();
         app.tab_layout = b.tab_layout;
         app.tab_groups = b.tab_groups.clone();
+        let default_theme = app.default_page_theme();
         for t in b.tabs.lock().unwrap().drain(..) {
-            let mut tab = Tab::new(t.id, t.path.clone());
+            let mut tab = Tab::new_themed(t.id, t.path.clone(), default_theme);
             tab.view.fit = t.fit;
             tab.view.restore = t.restore;
             tab.group = t.group;
@@ -854,6 +872,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     if std::mem::take(&mut s.sync_wheel_glide) {
         tx.set_wheel_glide(smooth_scroll());
+    }
+    if std::mem::take(&mut s.sync_color_scheme) {
+        crate::appearance::apply(tx);
+    }
+    if s.set_system_dark(s.observed_system_dark.get()) {
+        changed = true;
     }
     if crate::store::take_blobs_ready() {
         crate::edit::sign::sync_store(s);
@@ -1166,42 +1190,190 @@ impl App {
         self.tabs.get_mut(self.active)
     }
 
+    pub fn app_dark(&self) -> bool {
+        crate::appearance::dark(self.system_dark)
+    }
+
+    pub fn default_page_theme(&self) -> PageTheme {
+        self.page_prefs.default_theme(self.app_dark())
+    }
+
+    pub fn page_theme(&self) -> PageTheme {
+        self.tab().map_or_else(|| self.default_page_theme(), |tab| tab.view.page_theme)
+    }
+
+    pub fn page_theme_override(&self) -> Option<PagePreset> {
+        self.tab().and_then(|tab| tab.page_theme_override)
+    }
+
     pub fn dark_pages(&self) -> bool {
-        self.tab().is_some_and(|tab| tab.view.page_theme == PageTheme::Night)
+        self.page_theme().is_dark()
     }
 
-    /// Choosing the default again returns this document to following Settings.
-    pub fn set_dark_pages(&mut self, tab_index: usize, dark: bool) {
-        let Some(tab) = self.tabs.get_mut(tab_index) else { return };
-        let default = crate::tab::default_page_theme();
-        let theme = PageTheme::from_dark(dark);
-        tab.page_theme_override = (theme != default).then_some(theme);
-        if tab.apply_page_theme(default) {
-            crate::link_preview::dismiss(self);
-            tiles::handoff(self);
-        }
+    pub fn any_tab_uses_custom(&self) -> bool {
+        self.tabs.iter().any(|t| t.page_theme_override == Some(PagePreset::Custom))
     }
 
-    pub fn apply_page_theme_default(&mut self) {
-        let default = crate::tab::default_page_theme();
+    fn reapply_page_themes(&mut self) -> bool {
+        let (prefs, app_dark) = (self.page_prefs, self.app_dark());
         let presenting = crate::present::tab_id(self);
         let mut changed = false;
         for tab in &mut self.tabs {
-            // A presentation keeps its original frames. Pick up a new default on exit.
-            if Some(tab.id) != presenting || tab.page_theme_override.is_some() {
-                changed |= tab.apply_page_theme(default);
+            // A presentation keeps the theme it started with; present::exit restores this.
+            if Some(tab.id) == presenting {
+                continue;
             }
+            changed |= tab.apply_page_theme_prefs(prefs, app_dark);
         }
+        changed
+    }
+
+    /// Sync the OS light/dark appearance. Non-overridden tabs following the app update when the
+    /// effective app appearance changes. Returns true if any open tab's theme changed.
+    pub fn set_system_dark(&mut self, system_dark: bool) -> bool {
+        self.observed_system_dark.set(system_dark);
+        let was_dark = self.app_dark();
+        self.system_dark = system_dark;
+        if was_dark == self.app_dark() {
+            return false;
+        }
+        let changed = self.reapply_page_themes();
+        crate::link_preview::dismiss(self);
+        if changed {
+            tiles::jumped(self);
+            crate::menu::sync(self);
+        }
+        changed
+    }
+
+    /// Reapply page themes after the app appearance changed. Returns true if any tab changed.
+    pub fn sync_app_dark(&mut self) -> bool {
+        let changed = self.reapply_page_themes();
+        crate::link_preview::dismiss(self);
+        if changed {
+            tiles::jumped(self);
+            crate::menu::sync(self);
+        }
+        changed
+    }
+
+    /// Menu action: `None` is Use default; any `Some` pins that preset even when it matches the
+    /// current default.
+    pub fn set_page_preset(&mut self, tab_index: usize, preset: Option<PagePreset>) {
+        let (prefs, app_dark) = (self.page_prefs, self.app_dark());
+        let Some(tab) = self.tabs.get_mut(tab_index) else { return };
+        let was = tab.page_theme_override;
+        tab.page_theme_override = preset;
+        let changed = tab.apply_page_theme_prefs(prefs, app_dark);
         if changed {
             crate::link_preview::dismiss(self);
+            tiles::handoff(self);
+        }
+        if changed || was != preset {
+            crate::menu::sync(self);
+        }
+    }
+
+    /// Shortcut and agent action: toggle dark pages, returning to the default when it matches.
+    pub fn set_dark_pages(&mut self, tab_index: usize, dark: bool) {
+        let Some(tab) = self.tabs.get(tab_index) else { return };
+        if tab.view.page_theme.is_dark() == dark {
+            return;
+        }
+        let default_dark = self.default_page_theme().is_dark();
+        let preset = if dark {
+            if default_dark { None } else { Some(PagePreset::Dark) }
+        } else if !default_dark {
+            None
+        } else {
+            Some(PagePreset::Original)
+        };
+        let (prefs, app_dark) = (self.page_prefs, self.app_dark());
+        let Some(tab) = self.tabs.get_mut(tab_index) else { return };
+        let was = tab.page_theme_override;
+        tab.page_theme_override = preset;
+        let changed = tab.apply_page_theme_prefs(prefs, app_dark);
+        if changed {
+            crate::link_preview::dismiss(self);
+            tiles::handoff(self);
+        }
+        if changed || was != preset {
+            crate::menu::sync(self);
+        }
+    }
+
+    /// Choose the default page appearance. Explicit per-tab overrides stay pinned.
+    pub fn set_page_appearance(&mut self, choice: PageAppearance) {
+        if self.page_prefs.appearance == choice {
+            return;
+        }
+        crate::tab::PageThemePrefs::save_appearance(choice);
+        self.page_prefs.appearance = choice;
+        let changed = self.reapply_page_themes();
+        crate::link_preview::dismiss(self);
+        if changed {
             tiles::jumped(self);
+            crate::menu::sync(self);
+        }
+    }
+
+    /// Set custom page colours. `sync_drafts` also rewrites the Settings colour fields.
+    pub fn set_custom_page_colours(&mut self, paper: [u8; 3], ink: [u8; 3], sync_drafts: bool) {
+        crate::tab::PageThemePrefs::save_custom(paper, ink);
+        self.page_prefs.custom_paper = paper;
+        self.page_prefs.custom_ink = ink;
+        if sync_drafts {
+            self.settings.sync_page_colours(paper, ink, true);
+        }
+        let changed = self.reapply_page_themes();
+        for tab in &self.tabs {
+            if tab.view.page_theme.is_custom()
+                && let Some(doc) = &tab.doc
+            {
+                self.renderer.forget_other_custom_themes(doc.id(), tab.view.page_theme);
+            }
+        }
+        crate::link_preview::dismiss(self);
+        if changed {
+            tiles::jumped(self);
+            crate::menu::sync(self);
+        }
+    }
+
+    /// Keep raster image colours on dark pages or invert them too.
+    pub fn set_keep_image_colours(&mut self, keep: bool) {
+        if self.page_prefs.keep_images == keep {
+            return;
+        }
+        crate::tab::PageThemePrefs::save_keep_images(keep);
+        self.page_prefs.keep_images = keep;
+        let changed = self.reapply_page_themes();
+        crate::link_preview::dismiss(self);
+        if changed {
+            tiles::jumped(self);
+            crate::menu::sync(self);
+        }
+    }
+
+    /// Config reload or import: reread page appearance prefs and apply them without clearing
+    /// explicit per-tab overrides.
+    pub fn apply_page_theme_default(&mut self) {
+        let prefs = crate::tab::PageThemePrefs::configured();
+        self.page_prefs = prefs;
+        self.settings.sync_page_colours(prefs.custom_paper, prefs.custom_ink, false);
+        let changed = self.reapply_page_themes();
+        crate::link_preview::dismiss(self);
+        if changed {
+            tiles::jumped(self);
+            crate::menu::sync(self);
         }
     }
 
     fn add_tab(&mut self, path: PathBuf) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab::new(id, path));
+        let theme = self.default_page_theme();
+        self.tabs.push(Tab::new_themed(id, path, theme));
         id
     }
 
@@ -1230,7 +1402,8 @@ impl App {
             None => {
                 let id = self.next_id;
                 self.next_id += 1;
-                self.tabs.push(Tab::start(id));
+                let theme = self.default_page_theme();
+                self.tabs.push(Tab::start_themed(id, theme));
                 self.start.task = None;
                 id
             }
@@ -1270,7 +1443,8 @@ impl App {
         let id = match start.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
             Some(i) => {
                 let (id, group) = (self.tabs[i].id, self.tabs[i].group);
-                self.tabs[i] = Tab { group, ..Tab::new(id, path.clone()) };
+                let theme = self.default_page_theme();
+                self.tabs[i] = Tab { group, ..Tab::new_themed(id, path.clone(), theme) };
                 // As a new tab's would: an untitled document's cache file is named by it.
                 self.next_id += 1;
                 id

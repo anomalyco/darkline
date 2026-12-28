@@ -153,18 +153,19 @@ final class TextEditor: NSObject, UITextFieldDelegate {
 
     private func recolour() {
         guard let box, let field else { return }
-        let accent = host.darkPages ? Palette.darkPageAccent : Palette.accent
+        let theme = host.pageTheme
+        let accent = theme.isDark ? Palette.darkPageAccent : Palette.accent
         if let caret {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             box.layer.borderColor = accent.cgColor
             caret.fillColor = accent.withAlphaComponent(0.25).cgColor
-            caret.strokeColor = (host.darkPages ? accent : UIColor.black).cgColor
+            caret.strokeColor = (theme.isDark ? accent : theme.inkColor).cgColor
             CATransaction.commit()
         } else {
-            box.backgroundColor = host.darkPages ? Palette.darkPaper : Palette.paper
+            box.backgroundColor = theme.paperColor
             // ReaderTextRun supplies the font but no ink colour.
-            field.textColor = host.darkPages ? Palette.darkInk : .black
+            field.textColor = theme.inkColor
             field.tintColor = accent
         }
     }
@@ -293,7 +294,7 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         guard let e = entry, let p = paragraph, let area = drawn, let image else { return }
         let r = host.rectInScroll(area, page: e.page)
         let k = r.width / max(area.width, 1)
-        image.image = p.draw(scale: k * host.traitCollection.displayScale, area: area, darkPages: host.darkPages).map { UIImage(cgImage: $0) }
+        image.image = p.draw(scale: k * host.traitCollection.displayScale, area: area, theme: host.pageTheme).map { UIImage(cgImage: $0) }
         place()
     }
 

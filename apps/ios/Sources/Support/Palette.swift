@@ -24,10 +24,8 @@ enum Palette {
     static let contrast = UIColor(named: "Contrast")!
     static let onContrast = UIColor(named: "OnContrast")!
     static let paper = UIColor.white
-    /// The core's night paper and ink, also while a page is waiting for pixels.
-    static let darkPaper = ThemeColor.rgb(0x18181A)
-    static let darkInk = ThemeColor.rgb(0xD8D8DA)
-    static var darkPageAccent: UIColor { ThemeColor.chosen.map { ThemeColor.rgb($0.accentDark) } ?? darkInk }
+    /// The dark-page accent: the theme colour's dark accent, or the core's night ink.
+    static var darkPageAccent: UIColor { ThemeColor.chosen.map { ThemeColor.rgb($0.accentDark) } ?? ThemeColor.rgb(PageTheme.darkInk) }
     /// Behind the pages: a ground for white paper in light, dim in dark.
     static let canvas = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.07, alpha: 1) : UIColor(white: 0.93, alpha: 1) }
     static let hit = UIColor(red: 1.0, green: 0.773, blue: 0.239, alpha: 0.40)

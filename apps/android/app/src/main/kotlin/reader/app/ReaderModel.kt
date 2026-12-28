@@ -8,6 +8,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -66,6 +67,8 @@ import reader.engine.Link
 import reader.engine.NeedsPassword
 import reader.engine.OutlineItem
 import reader.engine.PageImage
+import reader.engine.PagePreset
+import reader.engine.PageTheme
 import reader.engine.Paragraph
 import reader.engine.Scan
 import reader.engine.SearchHit
@@ -132,10 +135,16 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** Whole pages fit the screen (true), or the pages fill its width (remembered for every document). */
     val fitPage: StateFlow<Boolean> = _fitPage
 
-    private var darkPagesOverride: Boolean? = null
-    private val _darkPages = MutableStateFlow(false)
-    /** Settings supplies the initial paper; a change in the reader belongs to this document only. */
-    val darkPages: StateFlow<Boolean> = _darkPages
+    /** This document's page preset override (null: use the global default); set from the reader's More menu. */
+    @Volatile private var pageThemeOverride: PagePreset? = null
+    private val _pageThemeOverride = MutableStateFlow<PagePreset?>(null)
+    /** A tab's pinned page preset, or null when it follows the global default. */
+    val pageThemeOverride: StateFlow<PagePreset?> = _pageThemeOverride
+    private val _pageTheme = MutableStateFlow(PageTheme.ORIGINAL)
+    /** The theme the pages are drawn in now. */
+    val pageTheme: StateFlow<PageTheme> = _pageTheme
+    /** Effective app dark (System/Light/Dark applied to the OS mode), kept current by the screen and resume. */
+    @Volatile private var appDark = false
     private val _dim = MutableStateFlow(false)
     /** Whether the pages are dimmed (remembered for every document). */
     val dim: StateFlow<Boolean> = _dim
@@ -353,7 +362,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private inline fun ifCurrent(gen: Long, f: () -> Unit): Boolean = synchronized(loadLock) { (gen == loads).also { if (it) f() } }
 
     private fun load(uri: Uri, password: String?) {
-        val paperOverride = darkPagesOverride
+        val presetOverride = pageThemeOverride
         val gen = synchronized(loadLock) { ++loads }
         // Read where they're set (the main thread): a later load reads its own.
         val camera = at
@@ -396,8 +405,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                         ?: throw java.io.FileNotFoundException(app.getString(R.string.gone))
                     val metrics = app.resources.displayMetrics
                     val previewWidth = min(480, min(metrics.widthPixels, metrics.heightPixels) / 3)
-                    val dark = paperOverride ?: settings.getBoolean(Prefs.DARK_PAGES, false)
-                    val p = Pages(d, previewWidth, tileBudget(), previewBudget(previewWidth), darkPages = dark)
+                    val dark = AppAppearance.isDark(app, (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+                    val theme = PageThemePrefs.get(app).resolve(presetOverride, dark)
+                    val p = Pages(d, previewWidth, tileBudget(), previewBudget(previewWidth), pageTheme = theme)
                     opened = p
                     // A /GoToR link's file opens at the place the link names (a named destination in
                     // it, or a page and a top), not where it was read last.
@@ -420,7 +430,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 val shown = ifCurrent(gen) {
                     opened = null
                     pages = p
-                    _darkPages.value = p.darkPages
+                    _pageTheme.value = p.pageTheme
                     this@ReaderModel.name = name
                     pendingRemote = null
                     startPage = start
@@ -561,10 +571,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         l = {
             p.preview(0)?.let { bmp ->
                 p.removePreviewListener(l)
-                // Recents keeps the original page even when the preview on screen is dark.
-                val dark = p.darkPages
+                // Recents keeps the original page even when the preview on screen is themed.
+                val original = p.pageTheme.isOriginal
                 viewModelScope.launch(Dispatchers.IO) {
-                    if (dark) return@launch writeThumbnail(p.doc, u)
+                    if (!original) return@launch writeThumbnail(p.doc, u)
                     val f = recents.thumbnail(u)
                     f.parentFile?.mkdirs()
                     // At the size the recent list shows it (44 dp wide), not the preview's.
@@ -659,7 +669,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val w = (THUMB_DP * getApplication<Application>().resources.displayMetrics.density).roundToInt()
         val h = max(1, (w * size.height / size.width).roundToInt())
         val bmp = createBitmap(w, h)
-        val drawn = Cancel().use { d.renderInto(0, w / size.width, 0, 0, w, h, bmp, it) } != Document.FAILED
+        val drawn = Cancel().use { d.renderInto(0, w / size.width, 0, 0, w, h, bmp, it, theme = PageTheme.ORIGINAL) } != Document.FAILED
         if (drawn) runCatching {
             val f = recents.thumbnail(u)
             f.parentFile?.mkdirs()
@@ -947,7 +957,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             oldPages?.close()
             oldDoc?.close()
         }
-        if (this.uri != uri) darkPagesOverride = null
+        if (this.uri != uri) {
+            pageThemeOverride = null
+            _pageThemeOverride.value = null
+        }
         this.uri = uri
         name = null
         tries = 0
@@ -1020,14 +1033,33 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { settings.edit { putBoolean(SHOW_NOTES, on) } }
     }
 
-    fun refreshDarkPages() {
-        if (pages != null) setDarkPages(darkPagesOverride ?: settings.getBoolean(Prefs.DARK_PAGES, false))
+    /** Re-reads Settings' page theme and the effective app dark mode, keeping this tab's override. */
+    fun refreshPageTheme() {
+        val app = getApplication<Application>()
+        val dark = AppAppearance.isDark(app, (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+        appDark = dark
+        val theme = PageThemePrefs.get(app).resolve(pageThemeOverride, appDark)
+        pages?.usePageTheme(theme)
+        _pageTheme.value = theme
     }
 
-    fun setDarkPages(on: Boolean) {
-        darkPagesOverride = on.takeIf { it != settings.getBoolean(Prefs.DARK_PAGES, false) }
-        pages?.useDarkPages(on)
-        _darkPages.value = on
+    /** The screen's effective app dark mode (System/Light/Dark applied to the OS mode). */
+    fun setAppDark(dark: Boolean) {
+        if (appDark == dark) return
+        appDark = dark
+        refreshPageTheme()
+    }
+
+    /** null uses the global default; a preset is always pinned, even when it matches the current default. */
+    fun setPagePreset(preset: PagePreset?) {
+        pageThemeOverride = preset
+        _pageThemeOverride.value = preset
+        val app = getApplication<Application>()
+        val dark = AppAppearance.isDark(app, (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+        appDark = dark
+        val theme = PageThemePrefs.get(app).resolve(preset, appDark)
+        pages?.usePageTheme(theme)
+        _pageTheme.value = theme
     }
 
     fun setDim(on: Boolean) {

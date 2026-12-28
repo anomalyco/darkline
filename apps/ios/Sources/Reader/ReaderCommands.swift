@@ -12,7 +12,9 @@ extension FocusedValues {
 struct ReaderCommands: Commands {
     @FocusedValue(\.reader) private var session
     @FocusedValue(\.tabs) private var tabs
-    @AppStorage(Tiles.darkPagesKey) private var defaultDarkPages = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var appDark: Bool { PageThemePrefs.appDark(systemDark: scheme == .dark) }
 
     var body: some Commands {
         // Save, the only thing that writes the file (leaving keeps the edits in the journal).
@@ -64,8 +66,17 @@ struct ReaderCommands: Commands {
                 Toggle(Strings.readingMode, isOn: Binding(get: { session?.readingText ?? false }, set: { session?.setReadingText($0) }))
                     .keyboardShortcut("r", modifiers: [.command, .option])
                 if let session, !session.readingText {
-                    Toggle(Strings.darkPages, isOn: session.darkPagesBinding(defaultDarkPages))
+                    Toggle(Strings.pageAppearanceDark, isOn: session.darkBinding(appDark: appDark))
                         .keyboardShortcut("d", modifiers: [.command, .shift])
+                    Menu(Strings.pageAppearance) {
+                        Toggle(Strings.pageAppearanceUseDefault, isOn: session.pagePresetBinding(nil))
+                        Divider()
+                        ForEach(PagePreset.allCases) { preset in
+                            Toggle(preset.name, isOn: session.pagePresetBinding(preset))
+                        }
+                        Divider()
+                        Button(Strings.pageAppearanceChangeColours) { session.settingsShown = true }
+                    }
                 }
                 // While reading, the text's size (Aa's) a step; on the pages, the zoom.
                 Button(Strings.zoomIn) { if let s = session, s.readingText { s.nudgeReadingSize(1) } else { session?.surface?.zoom(.zoomIn) } }
@@ -131,12 +142,35 @@ struct ReaderCommand: Identifiable {
 }
 
 extension ReaderSession {
-    fileprivate func darkPagesBinding(_ preferred: Bool) -> Binding<Bool> {
-        Binding(get: { self.darkPagesOverride ?? preferred }, set: { self.darkPagesOverride = $0 == preferred ? nil : $0 })
+    /// The shortcut: back to the default when its result already is the default.
+    fileprivate func toggleDark(appDark: Bool) {
+        let theme = PageThemePrefs.resolve(override: pageThemeOverride, appDark: appDark)
+        let fallback = PageThemePrefs.defaultTheme(appDark: appDark)
+        if theme.isDark {
+            pageThemeOverride = fallback.isDark ? .original : nil
+        } else {
+            pageThemeOverride = fallback.isDark ? nil : .dark
+        }
+    }
+
+    fileprivate func darkBinding(appDark: Bool) -> Binding<Bool> {
+        Binding(
+            get: { PageThemePrefs.resolve(override: self.pageThemeOverride, appDark: appDark).isDark },
+            set: { _ in self.toggleDark(appDark: appDark) }
+        )
+    }
+
+    /// A radio choice in the Page appearance submenu: picking always pins the preset; only
+    /// Use default (nil) unpins.
+    fileprivate func pagePresetBinding(_ preset: PagePreset?) -> Binding<Bool> {
+        Binding(
+            get: { self.pageThemeOverride == preset },
+            set: { on in if on { self.pageThemeOverride = preset } }
+        )
     }
 
     /// The commands that can run now, the desktop's order.
-    func commands() -> [ReaderCommand] {
+    func commands(appDark: Bool) -> [ReaderCommand] {
         let selected = surface?.hasSelection ?? false
         var all: [ReaderCommand] = []
         func add(_ id: String, _ title: String, _ symbol: String, _ run: @escaping @MainActor () -> Void) {
@@ -167,7 +201,7 @@ extension ReaderSession {
             add("delete-pages", Strings.deletePages, "trash") { self.deletePages(self.targetPages) }
         }
         if !readingText {
-            add("dark-pages", Strings.darkPages, "moon") { self.darkPagesBinding(Tiles.defaultDarkPages).wrappedValue.toggle() }
+            add("dark-pages", Strings.pageAppearanceDark, "moon") { self.toggleDark(appDark: appDark) }
         }
         add("go-to-page", Strings.goToPage, "arrow.turn.down.right") { self.goToShown = true }
         add("copy-page-text", Strings.copyPageText, "doc.on.doc") { self.copyPageText() }
@@ -178,7 +212,7 @@ extension ReaderSession {
 
     /// The commands whose names have words starting with what's typed (each word typed, in any
     /// order), those starting with it first; a page number typed offers going there.
-    func commands(matching query: String) -> [ReaderCommand] {
+    func commands(matching query: String, appDark: Bool) -> [ReaderCommand] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return [] }
         var found: [ReaderCommand] = []
@@ -186,7 +220,7 @@ extension ReaderSession {
             found.append(ReaderCommand(id: "go-to-page", title: Strings.goToPageNumber(n), symbol: "arrow.turn.down.right") { self.go(to: .page(n - 1, nil)) })
         }
         let typed = q.split(separator: " ")
-        let matches = commands().filter { c in
+        let matches = commands(appDark: appDark).filter { c in
             let words = c.title.lowercased().split { !$0.isLetter && !$0.isNumber }
             return typed.allSatisfy { t in words.contains { $0.hasPrefix(t) } }
         }

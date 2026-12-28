@@ -213,7 +213,7 @@ impl Renderer<'_> {
                 placement,
             )
         };
-        let highlight = self.theme == crate::PageTheme::Night && self.highlight_depth != 0;
+        let highlight = self.theme.is_dark() && self.highlight_depth != 0;
         let key = (
             source,
             local.cache_key(),

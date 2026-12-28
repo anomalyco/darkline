@@ -326,7 +326,7 @@ impl<H: Host> Ui<'_, H> {
             });
         let z = s.zoom();
         let theme = s.page_theme();
-        let night = theme == PageTheme::Night;
+        let night = theme.is_dark();
         // The UI may still be light. Lift dark inks only for live overlays; translucent
         // fills need less opacity to leave the page's light text readable.
         let on_paper = |c: Color| if night && c.luminance() < 0.2 { c.mix(Color::WHITE, 0.35) } else { c };

@@ -243,8 +243,10 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
     );
     let (send, rx) = channel();
     let layer_generation = doc.layer_generation();
+    // Freeze the full resolved theme (Sepia, Sage, Custom, inverted night) for the show.
+    let theme = s.page_theme();
     s.present.active = Some(Session {
-        theme: reader_core::PageTheme::from_dark(s.dark_pages()),
+        theme,
         tab_id,
         doc_id: doc.id(),
         doc,
@@ -306,8 +308,13 @@ pub fn exit(s: &mut App, tx: &mut Tx) {
     let resume_reading = sess.saved_reading;
     if let Some(i) = s.tabs.iter().position(|t| t.id == sess.tab_id) {
         s.active = i;
-        s.tabs[i].apply_page_theme(crate::tab::default_page_theme());
+        let (prefs, app_dark) = (s.page_prefs, s.app_dark());
+        let changed = s.tabs[i].apply_page_theme_prefs(prefs, app_dark);
         s.go_to_page(page, None);
+        if changed {
+            crate::tiles::jumped(s);
+            crate::menu::sync(s);
+        }
         if let Some(t) = s.tabs.get_mut(i) {
             t.reading.resume = resume_reading;
         }

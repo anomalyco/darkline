@@ -7,6 +7,7 @@ use crate::app::App;
 use crate::edit::bookmarks;
 use crate::keymap::{Keys, Layer, per, same};
 use crate::tab::Fit;
+use reader_core::PagePreset;
 use reader_i18n::{Msg, msg, t};
 use rune::{FileDialogOptions, Icon, Tx};
 use rune_theme_opencode::icons as ic;
@@ -20,6 +21,8 @@ enum Title {
     Tab(u8),
     /// Theme colour n (0: Auto; `theme_color`).
     Colour(u8),
+    /// App appearance n (0: System, 1: Light, 2: Dark; `appearance`).
+    AppAppearance(u8),
     /// Switch the tab strip between the top and the side.
     Vertical,
     /// Collapse or expand the vertical tab rail.
@@ -236,6 +239,27 @@ fn has_document(s: &App) -> bool {
     s.tab().is_some_and(|t| t.doc.is_some())
 }
 
+/// The per-tab page appearance menu shows with a document, outside reading and presentation.
+fn page_appearance_available(s: &App) -> bool {
+    has_document(s) && !reading(s) && !crate::present::is_active(s)
+}
+
+fn app_appearance_id(n: u8) -> &'static str {
+    match n {
+        0 => "system",
+        1 => "light",
+        _ => "dark",
+    }
+}
+
+fn app_appearance_name(n: u8) -> &'static str {
+    match n {
+        0 => t::mobile_appearance_system(),
+        1 => t::mobile_appearance_light(),
+        _ => t::mobile_appearance_dark(),
+    }
+}
+
 /// Presenting shows the document's pages: there must be at least one.
 fn presentable(s: &App) -> bool {
     s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.page_count() > 0)
@@ -335,7 +359,7 @@ impl Command {
             Title::Vertical => msg::SWITCH_VERTICAL_TABS.text(),
             Title::TabRail => msg::COLLAPSE_TAB_RAIL.text(),
             Title::TabGroup => msg::COLLAPSE_TAB_GROUP.text(),
-            Title::Tab(_) | Title::Colour(_) => "",
+            Title::Tab(_) | Title::Colour(_) | Title::AppAppearance(_) => "",
         }
     }
     /// Its title in `s`: the tabs, rail and group commands say what picking them does now.
@@ -356,6 +380,22 @@ impl Command {
             (Some(l), _) => l.text().to_string(),
             (None, Title::Tab(n)) => t::show_tab_n(n),
             (None, Title::Colour(n)) => t::theme_colour_named(crate::theme_color::name(n.into())),
+            (None, Title::AppAppearance(n)) => t::app_appearance_named(app_appearance_name(n)),
+            (None, Title::Msg(m)) if self.id.starts_with("page-appearance-") => {
+                if self.id == "page-appearance-change-colours" {
+                    return t::page_appearance_change_colours().trim_end_matches('…').trim_end().to_string();
+                }
+                let name = match self.id {
+                    "page-appearance-default" => t::page_appearance_use_default(),
+                    "page-appearance-original" => t::page_appearance_original(),
+                    "page-appearance-sepia" => t::page_appearance_sepia(),
+                    "page-appearance-sage" => t::page_appearance_sage(),
+                    "page-appearance-dark" => t::page_appearance_dark(),
+                    "page-appearance-custom" => t::page_appearance_custom(),
+                    _ => m.text(),
+                };
+                t::page_appearance_named(name)
+            }
             (None, Title::Vertical | Title::TabRail | Title::TabGroup) => self.title().trim_end_matches('…').trim_end().to_string(),
             // German sets a space before it ("Signieren …").
             (None, Title::Msg(_)) => self.title().trim_end_matches('…').trim_end().to_string(),
@@ -501,6 +541,7 @@ pub fn all() -> &'static [Command] {
                 (_, _, Title::Vertical | Title::TabRail | Title::TabGroup) => unreachable!("dynamic commands name their ids"),
                 (_, _, Title::Tab(n)) => Box::leak(format!("show-tab-{n}").into_boxed_str()),
                 (_, _, Title::Colour(n)) => Box::leak(format!("theme-colour-{}", crate::theme_color::id(n.into())).into_boxed_str()),
+                (_, _, Title::AppAppearance(n)) => Box::leak(format!("app-appearance-{}", app_appearance_id(n)).into_boxed_str()),
             };
         }
         let (list, out): (Vec<Command>, Vec<Command>) = list.into_iter().partition(|c| c.needs.is_none_or(Needs::built));
@@ -920,7 +961,42 @@ fn table() -> Vec<Command> {
         item("View", msg::USE_DARK_PAGES, per("mod+shift+d", "shift+alt+d", "shift+alt+d"), |s, tx| {
             tx.instant();
             s.set_dark_pages(s.active, !s.dark_pages());
-        }).id_("dark-pages").when(|s| has_document(s) && !reading(s) && !crate::present::is_active(s)).doc(),
+        }).id_("dark-pages").when(page_appearance_available).doc(),
+        // Per-tab page appearance: one radio group with exactly one checkmark; picking a preset
+        // always pins it, Use default unpins. Change page colours… opens Settings and changes no
+        // preset. Keep image colours is global and lives in Settings (and the palette).
+        plain("View", msg::PAGE_APPEARANCE_USE_DEFAULT, |s, tx| {
+            tx.instant();
+            s.set_page_preset(s.active, None);
+        }).sub_only(msg::PAGE_APPEARANCE).id_("page-appearance-default").when(page_appearance_available).doc(),
+        separator("View").sub_only(msg::PAGE_APPEARANCE),
+        plain("View", msg::PAGE_APPEARANCE_ORIGINAL, |s, tx| {
+            tx.instant();
+            s.set_page_preset(s.active, Some(PagePreset::Original));
+        }).sub_only(msg::PAGE_APPEARANCE).id_("page-appearance-original").when(page_appearance_available).doc(),
+        plain("View", msg::PAGE_APPEARANCE_SEPIA, |s, tx| {
+            tx.instant();
+            s.set_page_preset(s.active, Some(PagePreset::Sepia));
+        }).sub_only(msg::PAGE_APPEARANCE).id_("page-appearance-sepia").when(page_appearance_available).doc(),
+        plain("View", msg::PAGE_APPEARANCE_SAGE, |s, tx| {
+            tx.instant();
+            s.set_page_preset(s.active, Some(PagePreset::Sage));
+        }).sub_only(msg::PAGE_APPEARANCE).id_("page-appearance-sage").when(page_appearance_available).doc(),
+        plain("View", msg::PAGE_APPEARANCE_DARK, |s, tx| {
+            tx.instant();
+            s.set_page_preset(s.active, Some(PagePreset::Dark));
+        }).sub_only(msg::PAGE_APPEARANCE).id_("page-appearance-dark").when(page_appearance_available).doc(),
+        plain("View", msg::PAGE_APPEARANCE_CUSTOM, |s, tx| {
+            tx.instant();
+            s.set_page_preset(s.active, Some(PagePreset::Custom));
+        }).sub_only(msg::PAGE_APPEARANCE).id_("page-appearance-custom").when(page_appearance_available).doc(),
+        separator("View").sub_only(msg::PAGE_APPEARANCE),
+        plain("View", msg::PAGE_APPEARANCE_CHANGE_COLOURS, crate::settings::open_page_colours).sub_only(msg::PAGE_APPEARANCE).id_("page-appearance-change-colours").when(page_appearance_available),
+        // Global, so in the palette and Settings only (not the per-tab submenu).
+        plain("", msg::KEEP_IMAGE_COLOURS, |s, tx| {
+            tx.instant();
+            s.set_keep_image_colours(!s.page_prefs.keep_images);
+        }).listed().id_("keep-image-colours"),
         // ⌘+ and ⌘− are these while reading (`App::zoom_step`).
         plain("View", msg::READING_BIGGER, |s, _| crate::reading::bigger(s)).when(crate::reading::active).layer_(Reading),
         plain("View", msg::READING_SMALLER, |s, _| crate::reading::smaller(s)).when(crate::reading::active).layer_(Reading),
@@ -1256,8 +1332,19 @@ fn table() -> Vec<Command> {
     for (n, set) in (0u8..).zip(SET_COLOUR) {
         list.push(Command { title: Title::Colour(n), ..key(Global, Msg::EMPTY, Keys::NONE, set).listed() });
     }
+    // App appearance: System, Light, Dark, from the palette (Settings ▸ Appearance has the control).
+    for (n, set) in (0u8..3).zip(SET_APP_APPEARANCE) {
+        list.push(Command { title: Title::AppAppearance(n), ..key(Global, Msg::EMPTY, Keys::NONE, set).listed() });
+    }
     list
 }
+
+/// App appearance n's actions (0: System, 1: Light, 2: Dark).
+const SET_APP_APPEARANCE: [fn(&mut App, &mut Tx); 3] = [
+    |s, tx| crate::appearance::set(s, 0, tx),
+    |s, tx| crate::appearance::set(s, 1, tx),
+    |s, tx| crate::appearance::set(s, 2, tx),
+];
 
 /// Theme colour n's actions, Auto first (a command's action is a plain function).
 const SET_COLOUR: [fn(&mut App, &mut Tx); 1 + crate::theme_color::ALL.len()] = [

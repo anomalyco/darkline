@@ -22,7 +22,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// Content points a page point at zoom 1.
     private var fit: CGFloat { pageLayout.zoom }
     private var laidOut: CGSize = .zero
-    private(set) var darkPages: Bool
+    private(set) var pageTheme: PageTheme
     /// Darkens what's under it without changing its colours (Dim pages).
     private let dimmer = UIView()
     private static let dimming: CGFloat = 0.4
@@ -64,7 +64,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     init(session: ReaderSession) {
         self.session = session
-        darkPages = session.darkPagesOverride ?? Tiles.defaultDarkPages
+        pageTheme = PageThemePrefs.resolve(override: session.pageThemeOverride,
+                                           appDark: PageThemePrefs.appDark(systemDark: UITraitCollection.current.userInterfaceStyle == .dark))
         sizes = session.sizes
         initialPage = session.currentPage
         super.init(nibName: nil, bundle: nil)
@@ -157,18 +158,19 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     private var canvasColour: UIColor {
-        darkPages ? Palette.canvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)) : Palette.canvas
+        pageTheme.isDark ? Palette.canvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)) : Palette.canvas
     }
 
-    func setPageColours(dark: Bool, dimmed: Bool) {
-        dimmer.isHidden = dark || !dimmed
-        guard dark != darkPages else { return }
-        darkPages = dark
+    func setPageColours(theme: PageTheme, dimmed: Bool) {
+        dimmer.isHidden = theme.isDark || !dimmed
+        guard theme != pageTheme else { return }
+        pageTheme = theme
+        store.purge { $0.theme == theme }
         guard isViewLoaded else { return }
         view.backgroundColor = canvasColour
         scroll.backgroundColor = canvasColour
-        for v in views.values { v.setDarkPages(dark) }
-        selection.setDarkPages(dark)
+        for v in views.values { v.setPageTheme(theme) }
+        selection.setPageTheme(theme)
         fieldEditor.pageColoursChanged()
         textEditor.pageColoursChanged()
         textBox.pageColoursChanged()
@@ -177,7 +179,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     /// Native editor previews only: keep dark ink legible without changing the field or box style.
     func editorInk(_ rgb: (Float, Float, Float)) -> (Float, Float, Float) {
-        guard darkPages else { return rgb }
+        guard pageTheme.isDark else { return rgb }
         let lift = max(0, 0.91 - max(rgb.0, rgb.1, rgb.2))
         return (rgb.0 + lift, rgb.1 + lift, rgb.2 + lift)
     }
@@ -370,7 +372,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         for i in range {
             let v = views[i] ?? dequeue()
             if views[i] == nil {
-                v.setDarkPages(darkPages)
+                v.setPageTheme(pageTheme)
                 v.show(page: i, frame: frames[i], scale: fit, count: frames.count)
                 views[i] = v
                 applyHighlights(v)
@@ -379,7 +381,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             // Previews come before sharp tiles: by distance alone, at a tenth of it.
             let rev = session.revision(of: i)
             if !v.hasPreview || v.previewRev != rev {
-                wants.append(.init(key: Tiles.previewKey(i, rev: rev, darkPages: darkPages), priority: distance(frames[i], vis) / 10))
+                wants.append(.init(key: Tiles.previewKey(i, rev: rev, theme: pageTheme), priority: distance(frames[i], vis) / 10))
             }
         }
         if added {
@@ -446,7 +448,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         CATransaction.setDisableActions(true)
         for (key, image) in images {
             guard let v = views[key.page], v.page == key.page else { continue }
-            guard key.darkPages == darkPages, key.rev == session.revision(of: key.page) else { continue }
+            guard key.theme == pageTheme, key.rev == session.revision(of: key.page) else { continue }
             if key.level == TileStore.preview {
                 guard !v.hasPreview || v.previewRev != key.rev else { continue }
                 v.setPreview(image, rev: key.rev)
@@ -487,7 +489,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     /// The tiles at the current level covering `area`'s part of page `i`.
     private func neededTiles(_ i: Int, in area: CGRect) -> [TileStore.Key] {
-        Tiles.needed(i, page: frames[i], size: sizes[i], level: level, fit: fit, in: area, rev: session.revision(of: i), darkPages: darkPages)
+        Tiles.needed(i, page: frames[i], size: sizes[i], level: level, fit: fit, in: area, rev: session.revision(of: i), theme: pageTheme)
     }
 
     /// An edit redrew these parts of pages (their revisions just went up): the kept tiles they

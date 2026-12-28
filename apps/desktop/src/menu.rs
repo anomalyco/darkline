@@ -11,6 +11,7 @@ use crate::app::App;
 use crate::commands::{self, Command};
 use crate::keymap::Layer;
 use crate::own_menu::{Item, Row, Rows};
+use reader_core::PagePreset;
 use reader_i18n::{Msg, t};
 use rune::{MenuItem, Tx};
 use rune_kit::glyphs;
@@ -75,6 +76,7 @@ fn shown(s: &App) -> u64 {
         c.is_enabled(s).hash(&mut h);
     }
     s.dark_pages().hash(&mut h);
+    s.page_theme_override().hash(&mut h);
     crate::arrange::grid_shown(s).hash(&mut h);
     s.recent.hash(&mut h);
     // The tab commands' titles and whether they show follow these.
@@ -120,6 +122,22 @@ fn equivalent(m: MenuItem<App>, c: &Command) -> MenuItem<App> {
     }
 }
 
+/// Whether a menu item carries its checkmark (the page appearance choices are one radio group).
+fn checked_menu(m: MenuItem<App>, id: &str, s: Option<&App>) -> MenuItem<App> {
+    let preset = s.and_then(|s| s.page_theme_override());
+    match id {
+        "dark-pages" => m.checked(s.is_some_and(App::dark_pages)),
+        "page-grid" => m.checked(s.is_some_and(crate::arrange::grid_shown)),
+        "page-appearance-default" => m.checked(s.is_some() && preset.is_none()),
+        "page-appearance-original" => m.checked(preset == Some(PagePreset::Original)),
+        "page-appearance-sepia" => m.checked(preset == Some(PagePreset::Sepia)),
+        "page-appearance-sage" => m.checked(preset == Some(PagePreset::Sage)),
+        "page-appearance-dark" => m.checked(preset == Some(PagePreset::Dark)),
+        "page-appearance-custom" => m.checked(preset == Some(PagePreset::Custom)),
+        _ => m,
+    }
+}
+
 /// A recent file's name, and the folder it's in.
 fn name_and_folder(path: &Path) -> (String, String) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -154,12 +172,7 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
             (None, true) => MenuItem::separator(),
             (None, false) => MenuItem::separator().menu(c.menu()),
         };
-        let m = equivalent(m, c).enabled(on(c));
-        let m = match c.id() {
-            "dark-pages" => m.checked(s.is_some_and(App::dark_pages)),
-            "page-grid" => m.checked(s.is_some_and(crate::arrange::grid_shown)),
-            _ => m,
-        };
+        let m = checked_menu(equivalent(m, c).enabled(on(c)), c.id(), s);
         match c.after() {
             Some(a) => m.after(a),
             None => m,
@@ -191,8 +204,15 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
                     close(&mut open, &mut out);
                     open = Some((sub, c.menu(), c.after(), Vec::new(), false));
                 }
+                // A separator inside the submenu.
+                if !c.is_command() {
+                    if let Some((.., items, _)) = open.as_mut() {
+                        items.push(MenuItem::separator());
+                    }
+                    continue;
+                }
                 // Inside a submenu an item has no menu of its own.
-                let m = equivalent(run(c), c).enabled(on(c));
+                let m = checked_menu(equivalent(run(c), c).enabled(on(c)), c.id(), s);
                 if let Some((.., items, any)) = open.as_mut() {
                     items.push(m);
                     *any |= on(c);
@@ -222,9 +242,16 @@ pub fn popup(s: &App) -> Vec<Row> {
             Some((_, icon)) => item.icon(icon),
             None => item,
         };
+        let preset = s.page_theme_override();
         match c.id() {
             "dark-pages" => item.checked(s.dark_pages()),
             "page-grid" => item.checked(crate::arrange::grid_shown(s)),
+            "page-appearance-default" => item.checked(preset.is_none()),
+            "page-appearance-original" => item.checked(preset == Some(PagePreset::Original)),
+            "page-appearance-sepia" => item.checked(preset == Some(PagePreset::Sepia)),
+            "page-appearance-sage" => item.checked(preset == Some(PagePreset::Sage)),
+            "page-appearance-dark" => item.checked(preset == Some(PagePreset::Dark)),
+            "page-appearance-custom" => item.checked(preset == Some(PagePreset::Custom)),
             _ => item,
         }
     };
@@ -303,7 +330,12 @@ fn menus(s: &App, rows: Rows, item_of: &dyn Fn(usize, &Command) -> Item) -> Rows
                 (true, Some(title)) => {
                     let mut inner = Rows::new();
                     while k < mine.len() && mine[k].1.sub() == Some(title) {
-                        inner = inner.item_if(mine[k].1.is_enabled(s), item_of(mine[k].0, mine[k].1));
+                        let (i, c) = mine[k];
+                        if c.is_command() {
+                            inner = inner.item_if(c.is_enabled(s), item_of(i, c));
+                        } else {
+                            inner = inner.group();
+                        }
                         k += 1;
                     }
                     let inner = inner.done();

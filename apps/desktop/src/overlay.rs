@@ -746,7 +746,8 @@ fn export_overlay(s: &mut App, tx: &mut Tx) {
         return;
     };
     let mut opts = s.overlay.opts;
-    opts.dark = s.dark_pages();
+    // Exported PDFs keep original light colours regardless of the on-screen page theme.
+    opts.dark = false;
     let old_file = old_name(s);
     let new_file = s.overlay.new_name.clone();
     let stem = s.tab().and_then(|tab| tab.path.file_stem()).map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| old_file.clone());

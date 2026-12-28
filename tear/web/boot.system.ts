@@ -123,6 +123,7 @@ function bootFor(bug: string | null): string {
 const files: Record<string, string | Uint8Array> = {
   "index.html": pageFor("./boot.js"),
   "boot.js": bootFor(null),
+  "appearance.js": read("apps/desktop/assets/web/appearance.js"),
   // The first visit's notice over the screen: a card of its own, which leaves #boot as it was.
   "notice.js": read("apps/desktop/assets/web/notice.js"),
   // The installed app's side of the page: nothing of it runs until the app starts it, and the

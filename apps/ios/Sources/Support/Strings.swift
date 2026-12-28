@@ -111,8 +111,6 @@ enum Strings {
     static var defaultReaderAsk: String { NSLocalizedString("mobile-default-reader-ask", comment: "") }
     /// Both apps, a Settings group: how documents show.
     static var reading: String { NSLocalizedString("mobile-reading", comment: "") }
-    /// Both apps, a Settings switch: the same as the reader's Dim pages, in dark mode.
-    static var dimPagesDark: String { NSLocalizedString("mobile-dim-pages-dark", comment: "") }
     /// Both apps, under that switch.
     static var dimPagesAbout: String { NSLocalizedString("mobile-dim-pages-about", comment: "") }
     /// Both apps, a Settings row: how documents are zoomed when they open (its choices are Width and Page).
@@ -415,10 +413,58 @@ enum Strings {
     static var open: String { NSLocalizedString("mobile-open", comment: "") }
     /// Both apps, the Settings row that opens the system's setting for the app's own language (Android 13 and up).
     static var language: String { NSLocalizedString("mobile-language", comment: "") }
-    /// Both apps, page colours in the reader menu and appearance settings.
-    static var darkPages: String { NSLocalizedString("mobile-dark-pages", comment: "") }
-    /// Both apps, explanation under the dark pages switch in Settings.
-    static var darkPagesAbout: String { NSLocalizedString("mobile-dark-pages-about", comment: "") }
+    /// All apps, a Settings row: how a page looks on screen (Original, Sepia, Sage, Dark or Custom), not the file.
+    static var pageAppearance: String { NSLocalizedString("page-appearance", comment: "") }
+    /// All apps, under that row: explains it changes only the screen view, and that prints and exports keep the original colours.
+    static var pageAppearanceAbout: String { NSLocalizedString("page-appearance-about", comment: "") }
+    /// All apps, page appearance choice: follows the app's light or dark setting (light pages in light mode, dark pages in dark mode).
+    static var pageAppearanceFollowApp: String { NSLocalizedString("page-appearance-follow-app", comment: "") }
+    /// All apps, page appearance choice: the page's own colours.
+    static var pageAppearanceOriginal: String { NSLocalizedString("page-appearance-original", comment: "") }
+    /// All apps, page appearance choice: warm, paper-coloured background with brown text (one short word).
+    static var pageAppearanceSepia: String { NSLocalizedString("page-appearance-sepia", comment: "") }
+    /// All apps, page appearance choice: a soft, muted green paper with dark green text (not the herb; one short word).
+    static var pageAppearanceSage: String { NSLocalizedString("page-appearance-sage", comment: "") }
+    /// All apps, page appearance choice: light text on dark paper, images keep their colours unless the keep-image-colours switch is off (one short word).
+    static var pageAppearanceDark: String { NSLocalizedString("page-appearance-dark", comment: "") }
+    /// All apps, page appearance choice: the user's chosen paper and text colours (one short word).
+    static var pageAppearanceCustom: String { NSLocalizedString("page-appearance-custom", comment: "") }
+    /// All apps, page appearance row's choice: clears this tab's override and uses the default page appearance.
+    static var pageAppearanceUseDefault: String { NSLocalizedString("page-appearance-use-default", comment: "") }
+    /// All apps, the button that opens the custom paper and text colour editor.
+    static var pageAppearanceChangeColours: String { NSLocalizedString("page-appearance-change-colours", comment: "") }
+    /// All apps, the two-letter preview glyph inside a page appearance swatch (keep Aa, or a 1-2 character sample in the locale's script).
+    static var pageThemeSample: String { NSLocalizedString("page-theme-sample", comment: "") }
+    /// All apps, a Settings switch: on dark pages, leave images as they are instead of turning them dark.
+    static var keepImageColours: String { NSLocalizedString("keep-image-colours", comment: "") }
+    /// All apps, under that switch: photos and colour figures stay as they are, while black and white scans still turn dark.
+    static var keepImageColoursAbout: String { NSLocalizedString("keep-image-colours-about", comment: "") }
+    /// All apps, a Settings group title: the user's own paper and text colours for Custom page appearance.
+    static var pageColours: String { NSLocalizedString("page-colours", comment: "") }
+    /// All apps, the page background colour field's label (the colour of the page, not a paper size).
+    static var pageColoursPaper: String { NSLocalizedString("page-colours-paper", comment: "") }
+    /// All apps, the text colour field's label.
+    static var pageColoursText: String { NSLocalizedString("page-colours-text", comment: "") }
+    /// All apps, the error under a colour field when the hex value is not valid.
+    static var pageColoursInvalid: String { NSLocalizedString("page-colours-invalid", comment: "") }
+    /// All apps, the warning under the colours when their contrast is low; $ratio is a formatted decimal string like 2.4.
+    static func pageColoursLowContrast(_ ratio: String) -> String {
+        String(format: NSLocalizedString("page-colours-low-contrast", comment: ""), locale: locale, ratio)
+    }
+    /// All apps, the button that adjusts the text colour to improve contrast against the paper.
+    static var pageColoursImprove: String { NSLocalizedString("page-colours-improve", comment: "") }
+    /// All apps, a preset paper and text colour pair's name (a light cream paper).
+    static var pageColoursCream: String { NSLocalizedString("page-colours-cream", comment: "") }
+    /// All apps, a preset paper and text colour pair's name (a soft green paper).
+    static var pageColoursSoftGreen: String { NSLocalizedString("page-colours-soft-green", comment: "") }
+    /// All apps, a preset paper and text colour pair's name (a pale blue paper).
+    static var pageColoursPaleBlue: String { NSLocalizedString("page-colours-pale-blue", comment: "") }
+    /// All apps, a preset paper and text colour pair's name (a warm dark paper).
+    static var pageColoursWarmDark: String { NSLocalizedString("page-colours-warm-dark", comment: "") }
+    /// All apps, a preset paper and text colour pair's name (a dark blue-grey paper).
+    static var pageColoursDarkSlate: String { NSLocalizedString("page-colours-dark-slate", comment: "") }
+    /// All apps, a preset paper and text colour pair's name (a black paper with light text).
+    static var pageColoursBlack: String { NSLocalizedString("page-colours-black", comment: "") }
     /// Both apps, the reader's More menu, a switch: darkens the pages (and what's around them) without changing their colours.
     static var dimPages: String { NSLocalizedString("mobile-dim-pages", comment: "") }
     /// Both apps, the list of a search's matches, each with the words around it: its title, and on iOS the search bar's button that opens it.

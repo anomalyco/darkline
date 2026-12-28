@@ -27,6 +27,7 @@ mod nested_clips;
 mod ocr_cache;
 mod ocr_merge;
 mod page_order;
+mod page_theme;
 mod render_fast_paths;
 mod search_line_breaks;
 mod shading;
