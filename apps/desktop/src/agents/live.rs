@@ -207,13 +207,14 @@ impl Live {
     /// document itself as one step.
     fn document_tool(&self, session: &Session, progress: Option<&Progress>, doc: u64, name: &str, a: &Map<String, Value>) -> Result<McpReply, String> {
         let op = pdf::op_of(name, a).unwrap_or_default();
+        let dry_run = a.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
         let rev = a.get("rev").and_then(|v| v.as_u64());
-        if rev.is_none() && !pdf::reads(op) {
+        if rev.is_none() && !pdf::reads(op) && !dry_run {
             return Err(format!("{name} {op} changes the document: pass rev, from status or your last call"));
         }
         let signatures = name == "annotations" && matches!(op, "sign" | "signatures");
         let signed_revision = name == "document" && matches!(op, "signatures" | "verify" | "extract_signed_version");
-        let action = Action::Editable { doc, rev, signatures, signed_revision, claim: !pdf::reads(op), figure: Figure::of(name, op) };
+        let action = Action::Editable { doc, rev, signatures, signed_revision, claim: !pdf::reads(op) && !dry_run, figure: Figure::of(name, op) };
         let Answer::Edit(mut e) = ask(session, action)? else { return Err("no document".into()) };
         let host = Here { live: self, session, progress, password: e.password.take(), saved: std::mem::take(&mut e.saved), doc, rev: e.rev };
         let done = pdf::call(Kind::Live, name, a, &mut e.doc, &e.base, &host)?;
@@ -226,7 +227,7 @@ impl Live {
             let rects = rects(first.get("rects"));
             ask(session, Action::Show { doc, page, rects, message: None, dark_pages: None, figure: Figure::Fill })?;
         }
-        let changed = !done.ops.is_empty();
+        let changed = !done.ops.is_empty() && !dry_run;
         let rev = if !changed {
             e.rev
         } else {
@@ -238,6 +239,9 @@ impl Live {
         if let Some(o) = answer.as_object_mut() {
             o.insert("doc".into(), json!(doc));
             o.insert("rev".into(), json!(rev));
+            if dry_run {
+                o.insert("dry_run".into(), json!(true));
+            }
             // Agents checked the file on disk for their change, didn't find it there, and saved
             // the person's file unasked: where the change is, said with it.
             if changed {

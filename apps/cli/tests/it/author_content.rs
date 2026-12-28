@@ -100,6 +100,120 @@ fn embedded_text_reads_searches_and_renders_as_typed() {
     assert!(ink > 50, "the text drew nothing ({ink} pixels)");
 }
 
+/// A real bug's guard: lines past the bottom of a box were left out of the PDF without a word.
+#[test]
+fn text_a_box_has_no_room_for_is_reported_and_carries_on_below() {
+    let d = tmp("author-text-rest");
+    let base = d.join("base.pdf");
+    ok(&["create", "-o", s(&base), "--pages", "1", "--size", "letter"]);
+    // Seven lines at this size: the first sentence wraps once.
+    let text = "Alpha wraps onto a second line in a box this narrow.\nBravo\nCharlie\nDelta\nEcho\nFoxtrot ends it.";
+    let (one, two) = (d.join("one.pdf"), d.join("two.pdf"));
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", text, "--at", "40,60,200,50", "--size", "10", "-o", s(&one)]);
+    assert_eq!(rep["warnings"][0], "3 of 7 lines didn't fit in the box and were left out", "{rep}");
+    let set = &rep["details"];
+    assert_eq!((set["lines"].as_u64(), set["rest"].as_str()), (Some(4), Some("Delta\nEcho\nFoxtrot ends it.")), "{rep}");
+    assert_eq!(set["text_rect"][3], 108.0, "four lines of 12 points from 60: {rep}");
+    // The rest goes on where the first text ended, and the page then reads as it was given.
+    let rep = json(&["add-text", s(&one), "-p", "1", "--text", set["rest"].as_str().unwrap(), "--at", "40,108,200,50", "--size", "10", "-o", s(&two)]);
+    assert!(rep.get("warnings").is_none() && rep["details"].get("rest").is_none(), "{rep}");
+    let read = json_lines(&["text", s(&two)])[0]["text"].as_str().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(read, text.split_whitespace().collect::<Vec<_>>().join(" "));
+
+    let out = mcp_call(&d, "content", serde_json::json!({"file": s(&base), "op": "add_text", "page": 1, "output": s(&d.join("mcp.pdf")), "text": text, "rect": [40, 60, 240, 110], "font_size": 10}));
+    assert_eq!((out["rest"].as_str(), out["warnings"].as_array().map(Vec::len)), (Some("Delta\nEcho\nFoxtrot ends it."), Some(1)), "{out}");
+}
+
+#[test]
+fn text_overflow_edges_dry_run_and_limits_are_reported() {
+    let d = tmp("author-text-edges");
+    let base = d.join("base.pdf");
+    ok(&["create", "-o", s(&base), "--pages", "1", "--size", "letter"]);
+    let font = dancing_script();
+    assert!(font.exists(), "{}", font.display());
+
+    // A trailing newline doesn't make a phantom line.
+    let two = d.join("two.pdf");
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", "Alpha\nBravo\n", "--at", "40,60,200,24", "--size", "10", "-o", s(&two)]);
+    assert_eq!((rep["details"]["lines"].as_u64(), rep.get("warnings").is_some(), rep["details"].get("rest").is_some()), (Some(2), false, false), "{rep}");
+    let mcp_two = d.join("mcp-two.pdf");
+    let out = mcp_call(&d, "content", serde_json::json!({"file": s(&base), "op": "add_text", "page": 1, "output": s(&mcp_two), "text": "Alpha\nBravo\n", "rect": [40, 60, 240, 84], "font_size": 10}));
+    assert_eq!((out["lines"].as_u64(), out.get("warnings").is_some(), out.get("rest").is_some()), (Some(2), false, false), "{out}");
+
+    // "Alpha\n\n" in a one-line box leaves just the second newline; it sets cleanly on retry.
+    let one = d.join("one.pdf");
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", "Alpha\n\n", "--at", "40,60,200,12", "--size", "10", "-o", s(&one)]);
+    assert_eq!(rep["details"]["rest"].as_str(), Some("\n"), "{rep}");
+    let retry = d.join("mcp-retry.pdf");
+    let out = mcp_call(&d, "content", serde_json::json!({"file": s(&base), "op": "add_text", "page": 1, "output": s(&retry), "text": "\n", "rect": [40, 60, 240, 72], "font_size": 10}));
+    assert!(out.get("warnings").is_none() && out.get("rest").is_none(), "{out}");
+
+    // Wrapping mid-paragraph cuts at a byte offset in multi-byte UTF-8; the rest carries on cleanly.
+    let text = "Café naïve brûlée continues";
+    let cut = d.join("cut.pdf");
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", text, "--at", "40,60,25,21", "--font-file", s(&font), "--size", "18", "-o", s(&cut)]);
+    let set = &rep["details"];
+    assert_eq!(set["rest"].as_str(), Some("naïve brûlée continues"), "{rep}");
+    let rest = set["rest"].as_str().unwrap();
+    let bottom = set["text_rect"][3].as_f64().unwrap();
+    let continued = d.join("continued.pdf");
+    let at = format!("40,{bottom},25,0");
+    let rep = json(&["add-text", s(&cut), "-p", "1", "--text", rest, "--at", &at, "--font-file", s(&font), "--size", "18", "-o", s(&continued)]);
+    assert!(rep.get("warnings").is_none() && rep["details"].get("rest").is_none(), "{rep}");
+    let read = json_lines(&["text", s(&continued)])[0]["text"].as_str().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(read, text, "continuation lost text");
+
+    // A cut on a blank line leaves the newline and the rest of the text.
+    let blank = d.join("blank.pdf");
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", "Alpha\n\nBravo\nCharlie", "--at", "40,60,200,15", "--size", "10", "-o", s(&blank)]);
+    let set = &rep["details"];
+    assert_eq!(set["rest"].as_str(), Some("\nBravo\nCharlie"), "{rep}");
+    let bottom = set["text_rect"][3].as_f64().unwrap();
+    let continued = d.join("blank-continued.pdf");
+    let at = format!("40,{bottom},200,0");
+    let rep = json(&["add-text", s(&blank), "-p", "1", "--text", set["rest"].as_str().unwrap(), "--at", &at, "--size", "10", "-o", s(&continued)]);
+    assert!(rep.get("warnings").is_none() && rep["details"].get("rest").is_none(), "{rep}");
+    let read = json_lines(&["text", s(&continued)])[0]["text"].as_str().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(read, "Alpha Bravo Charlie");
+
+    // Plain output warns on stderr; dry-run reports the cut without writing a file.
+    let plain = d.join("plain.pdf");
+    let o = run(&["add-text", s(&base), "-p", "1", "--text", "Alpha\nBravo", "--at", "40,60,200,12", "--size", "10", "-o", s(&plain)]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("warning: 1 of 2 lines didn't fit in the box and were left out"), "{err}");
+    let dry = d.join("dry.pdf");
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", "Alpha\nBravo", "--at", "40,60,200,12", "--size", "10", "-o", s(&dry), "--dry-run"]);
+    assert_eq!(rep["dry_run"], true, "{rep}");
+    assert_eq!(rep["warnings"].as_array().map(Vec::len), Some(1), "{rep}");
+    assert_eq!((rep["details"]["lines"].as_u64(), rep["details"]["rest"].as_str(), rep["details"]["text_rect"].as_array().map(Vec::len)), (Some(1), Some("Bravo"), Some(4)), "{rep}");
+    assert!(!dry.exists());
+    let mcp_dry = d.join("mcp-dry.pdf");
+    let out = mcp_call(&d, "content", serde_json::json!({"file": s(&base), "op": "add_text", "page": 1, "output": s(&mcp_dry), "text": "Alpha\nBravo", "rect": [40, 60, 240, 72], "font_size": 10, "dry_run": true}));
+    assert_eq!(out["dry_run"], true, "{out}");
+    assert_eq!(out["warnings"].as_array().map(Vec::len), Some(1), "{out}");
+    assert_eq!((out["lines"].as_u64(), out["rest"].as_str(), out["text_rect"].as_array().map(Vec::len)), (Some(1), Some("Bravo"), Some(4)), "{out}");
+    assert!(!mcp_dry.exists());
+
+    // Too much text is refused, not silently cut; CRLF sets; negative spacing keeps a usable rect.
+    let big = "a".repeat(200_001);
+    let failed = mcp_result(&d, "content", serde_json::json!({"file": s(&base), "op": "add_text", "page": 1, "output": s(&d.join("big.pdf")), "text": big, "rect": [40, 60, 240, 200], "font_size": 10}));
+    assert_eq!(failed["isError"], true, "{failed}");
+    assert!(failed["content"].to_string().contains("at most 200000 characters"), "{failed}");
+
+    let crlf = d.join("crlf.pdf");
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", "Alpha\r\nBravo", "--at", "40,60", "--size", "10", "-o", s(&crlf)]);
+    assert_eq!(rep["details"]["lines"].as_u64(), Some(2), "{rep}");
+    assert!(rep.get("warnings").is_none(), "{rep}");
+    let read = json_lines(&["text", s(&crlf)])[0]["text"].as_str().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(read, "Alpha Bravo");
+
+    let tight = d.join("tight.pdf");
+    let rep = json(&["add-text", s(&base), "-p", "1", "--text", "Hello", "--at", "40,60", "--size", "10", "--letter-spacing", "-20", "-o", s(&tight)]);
+    let rect = rep["details"]["text_rect"].as_array().unwrap();
+    assert!(rect[0].as_f64().unwrap() <= rect[2].as_f64().unwrap(), "{rep}");
+}
+
 #[test]
 fn two_embedded_text_boxes_on_one_page_both_read() {
     let d = tmp("author-text-twice");
@@ -208,9 +322,8 @@ fn authoring_keeps_an_inputs_encryption() {
     assert_eq!(sec["permissions"]["copy"], false);
 }
 
-/// One MCP call, in its own server, waiting for the reply (calls that depend on one another must
-/// not run at once).
-fn mcp_call(dir: &Path, name: &str, args: Value) -> Value {
+/// One MCP call's result, whether it failed or not.
+fn mcp_result(dir: &Path, name: &str, args: Value) -> Value {
     let msgs = format!(
         "{}\n{}\n{}\n",
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
@@ -221,8 +334,15 @@ fn mcp_call(dir: &Path, name: &str, args: Value) -> Value {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let replies: Vec<Value> = String::from_utf8(o.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let r = replies.iter().find(|r| r["id"] == 3).unwrap_or_else(|| panic!("no reply: {}", String::from_utf8_lossy(&o.stderr)));
-    assert!(!r["result"]["isError"].as_bool().unwrap_or(false), "{name}: {r}");
-    r["result"]["structuredContent"].clone()
+    r["result"].clone()
+}
+
+/// One MCP call, in its own server, waiting for the reply (calls that depend on one another must
+/// not run at once).
+fn mcp_call(dir: &Path, name: &str, args: Value) -> Value {
+    let r = mcp_result(dir, name, args);
+    assert!(!r["isError"].as_bool().unwrap_or(false), "{name}: {r}");
+    r["structuredContent"].clone()
 }
 
 #[test]

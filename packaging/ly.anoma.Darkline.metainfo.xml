@@ -53,6 +53,15 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.10" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.10</url>
+      <description>
+        <ul>
+          <li>Reported overflowing lines, remaining text, and text bounds in add-text and MCP add_text, removed MCP's 20,000-character truncation, and honored live dry_run.</li>
+          <li>Kept short right-hand line text such as dates beside job titles and invoice label values attached to their line in Markdown export.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.9" date="2026-12-28">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.9</url>
       <description>

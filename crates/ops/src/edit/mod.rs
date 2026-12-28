@@ -76,7 +76,7 @@ pub use crate::pdf::crypt::EncryptOptions;
 pub use crate::pdf::{CompressOptions, EditDoc, SaveMode, SaveOptions, SaveReport, Source};
 pub use blank::{insert_blank, new_blank};
 pub use draw::{DrawItem, PaintStyle, PathOp, ShapeCmd, draw, parse_path};
-pub use fonts::{Align, FontSpec, StandardFont, TextBox, add_text, measure as measure_text, write_standard_font};
+pub use fonts::{Align, FontSpec, StandardFont, TextBox, TextSet, add_text, measure as measure_text, write_standard_font};
 pub use images::{ImageInput, PageSize, images_to_pdf, natural_page};
 pub use lift::{Lift, LiftTarget, lift};
 pub use ops::{Op, OpResult, ReplaceImage};

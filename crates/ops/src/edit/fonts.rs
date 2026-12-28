@@ -414,9 +414,9 @@ pub(crate) const MAX_CHARS: usize = 200_000;
 /// `size`; spaces at a break are dropped. A word longer than the box is left whole (it can't be
 /// broken), and the error is a character no font has. `spacing` is the extra space between
 /// characters (`Tc`), counted in each line's width.
-fn wrap(setter: &mut Setter, para: &str, max: f64, size: f64, spacing: f64) -> std::result::Result<Vec<String>, char> {
+fn wrap(setter: &mut Setter, para: &str, max: f64, size: f64, spacing: f64) -> std::result::Result<Vec<(usize, String)>, char> {
     if max <= 0.0 {
-        return Ok(vec![para.to_string()]);
+        return Ok(vec![(0, para.to_string())]);
     }
     let mut ends: Vec<usize> = unicode_linebreak::linebreaks(para).map(|(i, _)| i).filter(|&i| i > 0).collect();
     if ends.last().copied() != Some(para.len()) {
@@ -439,7 +439,7 @@ fn wrap(setter: &mut Setter, para: &str, max: f64, size: f64, spacing: f64) -> s
         // Nothing fits (a word longer than the box, or a break opportunity past it): take the
         // first one, and let the line run over rather than splitting a character cluster.
         let Some(at) = last.or_else(|| ends.iter().copied().find(|&at| at > start)) else { break };
-        lines.push(para[start..at].trim_end().to_string());
+        lines.push((start, para[start..at].trim_end().to_string()));
         start = at;
         while let Some(c) = para[start..].chars().next() {
             if !c.is_whitespace() {
@@ -449,7 +449,7 @@ fn wrap(setter: &mut Setter, para: &str, max: f64, size: f64, spacing: f64) -> s
         }
     }
     if lines.is_empty() {
-        lines.push(String::new());
+        lines.push((0, String::new()));
     }
     Ok(lines)
 }
@@ -589,13 +589,31 @@ fn ocg_name(d: &mut EditDoc, pid: Ref, pd: &mut Dict, ocg: Ref) -> String {
     add_resource(d, pid, pd, b"Properties", "RdrOC", ocg)
 }
 
-/// Set `item`'s text on page `page` (0-based).
-pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
+/// What [`add_text`] set of a box's text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextSet {
+    /// The lines set, before any turn: the bottom is where a line under them would start.
+    pub rect: [f64; 4],
+    pub lines: usize,
+    /// The lines the box had no room for, and their text as given (empty when all of it was set).
+    pub lines_left: usize,
+    pub rest: String,
+}
+
+impl TextSet {
+    /// What to tell whoever asked, when some of the text was left out.
+    pub fn warning(&self) -> Option<String> {
+        (self.lines_left > 0).then(|| format!("{} of {} lines didn't fit in the box and were left out", self.lines_left, self.lines + self.lines_left))
+    }
+}
+
+/// Set `item`'s text on page `page` (0-based), as many of its lines as the box has room for.
+pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<TextSet> {
     if !(item.size > 0.0 && item.size <= 2000.0) {
         return Err(invalid("the font size must be between 0 and 2000 points"));
     }
     if item.text.is_empty() {
-        return Ok(());
+        return Ok(TextSet { rect: [item.rect[0], item.rect[1], item.rect[0], item.rect[1]], ..TextSet::default() });
     }
     if item.text.chars().count() > MAX_CHARS {
         return Err(invalid(format!("a text box sets at most {MAX_CHARS} characters")));
@@ -613,15 +631,20 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
     let tc = if spacing != 0.0 && size > 0.0 { format!("{} Tc ", fmt(spacing / size)) } else { String::new() };
     let tr = if item.invisible { "3 Tr " } else { "" };
     let tr_end = if item.invisible { " 0 Tr" } else { "" };
-    let lh = if item.line_height > 0.0 { item.line_height } else { 1.2 };
+    let lh = if item.line_height.is_finite() && item.line_height > 0.0 { item.line_height } else { 1.2 };
     let base = standard_base(&item.font);
     let encode = encoder(&item.font, base);
     let width = |b: u8| base.width(b);
     let mut setter = Setter::new(&item.text, &encode, &width, None);
     seed(&mut setter, &item.font)?;
+    // Each line, and where in the text it starts.
     let mut lines = Vec::new();
-    for para in item.text.split('\n') {
-        lines.extend(wrap(&mut setter, para, box_w, size, spacing).map_err(|c| unreadable(&item.font, c))?);
+    let mut from = 0;
+    let body = item.text.strip_suffix('\n').unwrap_or(&item.text);
+    for para in body.split('\n') {
+        let clean = para.strip_suffix('\r').unwrap_or(para);
+        lines.extend(wrap(&mut setter, clean, box_w, size, spacing).map_err(|c| unreadable(&item.font, c))?.into_iter().map(|(at, line)| (from + at, line)));
+        from += para.len() + 1;
     }
     // The base font's dictionary (the standard one, or the name embedded runs switch back to).
     let base_ref = write_standard_font(d, base);
@@ -634,7 +657,8 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
     let pivot = Affine::translate((cx, cy)) * Affine::rotate(-item.rotate_deg.to_radians()) * Affine::translate((-cx, -cy));
     let mut ops = String::new();
     let mut rendered = 0usize;
-    for (k, text) in lines.iter().enumerate() {
+    let mut across = [f64::MAX, f64::MIN];
+    for (k, (_, text)) in lines.iter().enumerate() {
         let baseline = y0 + ascent + k as f64 * lh * size;
         // A box with a bottom keeps its text in it.
         if box_h > 0.0 && baseline > y1 + 0.01 && k > 0 {
@@ -647,6 +671,8 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
             Align::Center => (box_w - w) / 2.0,
             Align::Right => box_w - w,
         };
+        let (a, b) = (x0 + dx, x0 + dx + w);
+        across = [across[0].min(a.min(b)), across[1].max(a.max(b))];
         let place = pivot
             * Affine::translate((x0 + dx, baseline))
             * Affine::new([size, 0.0, 0.0, -size, 0.0, 0.0]);
@@ -656,8 +682,19 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
         rendered += 1;
     }
     if rendered == 0 {
-        return Ok(());
+        return Ok(TextSet {
+            rect: [x0, y0, x0, y0],
+            lines: 0,
+            lines_left: lines.len(),
+            rest: item.text.clone(),
+        });
     }
+    let set = TextSet {
+        rect: [across[0], y0, across[1], y0 + rendered as f64 * lh * size],
+        lines: rendered,
+        lines_left: lines.len() - rendered,
+        rest: lines.get(rendered).map_or(String::new(), |&(at, _)| item.text[at..].to_string()),
+    };
     // The subset's fonts, named as their operators use them.
     let mut renames = Vec::new();
     for (name, r) in setter.fonts(d) {
@@ -684,5 +721,5 @@ pub fn add_text(d: &mut EditDoc, page: usize, item: &TextBox) -> Result<()> {
     body.push_str("Q\n");
     add_content(d, &mut pd, body.as_bytes(), item.under);
     d.set(pid, Obj::Dict(pd));
-    Ok(())
+    Ok(set)
 }

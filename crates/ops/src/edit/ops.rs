@@ -327,6 +327,8 @@ pub enum OpResult {
     Redacted(super::RedactReport),
     /// The annotation added.
     Annot(Ref),
+    /// What was set of a text box's text.
+    TextSet(super::fonts::TextSet),
     /// How edited text was set.
     Text(super::text::Setting),
     /// Where moved or re-flowed text is now: its box, its lines' boxes and how it was set.
@@ -422,7 +424,7 @@ impl Op {
                 Ok(OpResult::None)
             }
             Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
-            Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(|_| OpResult::None),
+            Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(OpResult::TextSet),
             Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
             Op::SetPages { picks, options } => set_pages(d, picks, options).map(|()| OpResult::None),
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
