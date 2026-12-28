@@ -299,6 +299,12 @@ pub(crate) fn handle_gs_single<'a>(
     context: &mut Context<'a>,
     parent_resources: &Resources<'a>,
 ) -> Option<()> {
+    // Patched: a text-only device never paints, so of a `gs` dictionary only the font it
+    // sets can reach its output; resolving transfer functions, soft masks and blend modes
+    // for it is the work being skipped.
+    if context.text_only() && key.as_str() != "Font" {
+        return Some(());
+    }
     // TODO Can we use constants here somehow?
     match key.as_str() {
         "LW" => context.stroke_props_mut().line_width = dict.get::<f32>(key)?,

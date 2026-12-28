@@ -664,3 +664,28 @@ q 0 0 0 rg 15 100 40 50 re f Q";
     assert_eq!(content_styled.glyphs.len(), 1);
     assert!(content_styled.glyphs[0].covered, "opaque fill after ActualText EMC must cover coalesced glyph");
 }
+
+#[test]
+fn a_graphics_state_font_survives_unstyled_text_extraction_with_other_keys() {
+    // No `Tf`: only `/G gs` sets the font, beside non-font keys that a text-only device skips.
+    let bytes = page_with_resources(
+        "/ExtGState << /G << /LW 2 /ca 0.5 /BM /Multiply /Font [4 0 R 12] >> >>",
+        "q /G gs BT (Hi) Tj ET Q",
+        vec![obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")],
+    );
+    let tp = text_page(bytes);
+    assert_eq!(tp.text().trim(), "Hi");
+    assert!((tp.chars[0].size - 12.0).abs() < 0.01, "font size {}", tp.chars[0].size);
+}
+
+#[test]
+fn fill_stroke_and_even_odd_clip_operators_keep_text_exclusion() {
+    for op in ["W f", "W S", "W* B"] {
+        let content = format!(
+            "0 0 100 100 re {op} BT /F1 12 Tf 10 80 Td (inside) Tj ET BT /F1 12 Tf 130 80 Td (outside) Tj ET"
+        );
+        let bytes = page(&content, vec![obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")]);
+        let tp = text_page(bytes);
+        assert_eq!(tp.text().split_whitespace().collect::<Vec<_>>(), ["inside"], "{op}");
+    }
+}

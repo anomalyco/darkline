@@ -353,6 +353,12 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         self.inner.knocks_out()
     }
 
+    /// Patched: the wrapped device's mode, so a stencil pattern's cell interprets the same
+    /// way the device's own drawing does.
+    fn text_only(&self) -> bool {
+        self.inner.text_only()
+    }
+
     fn push_knockout_shape(&mut self) {
         self.inner.push_knockout_shape();
     }

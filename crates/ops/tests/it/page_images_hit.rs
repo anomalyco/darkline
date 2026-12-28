@@ -3,6 +3,8 @@
 
 use reader_core::Document;
 use reader_ops::inspect::{ExtractMode, Inspector, PixelData};
+use std::collections::HashSet;
+use std::sync::Mutex;
 
 struct PdfBuilder {
     objs: Vec<Vec<u8>>,
@@ -204,4 +206,259 @@ fn page_image_hit_testing_respects_ocg_layer_visibility() {
     doc.set_layer_visible(layer_id, false);
     let insp_off = Inspector::from_document(&doc).unwrap();
     assert!(insp_off.image_at(0, [110.0, 140.0]).unwrap().is_none());
+}
+
+fn finish_with_pages(mut b: PdfBuilder, pages: Vec<String>, pages_extra: &str, catalog_extra: &str) -> Vec<u8> {
+    let pages_id = b.objs.len() + pages.len() + 1;
+    let mut kids = Vec::with_capacity(pages.len());
+    for page in pages {
+        let page = page.replace("{PARENT}", &format!("{pages_id} 0 R"));
+        kids.push(format!("{} 0 R", b.add(page)));
+    }
+    let actual_pages = b.add(format!("<< /Type /Pages /Kids [{}] /Count {} {pages_extra} >>", kids.join(" "), kids.len()));
+    assert_eq!(actual_pages, pages_id);
+    let catalog = b.add(format!("<< /Type /Catalog /Pages {pages_id} 0 R {catalog_extra} >>"));
+    b.finish(catalog)
+}
+
+#[test]
+fn inline_image_operators_after_sign_and_dot_are_detected() {
+    let mut b = PdfBuilder::new();
+    let c0 = b.add(stream_obj("", b"q 40 0 0 30 50 60 cm\n-BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q\n"));
+    let c1 = b.add(stream_obj("", b"q 40 0 0 30 100 60 cm\n.BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q\n"));
+    let pdf = finish_with_pages(
+        b,
+        vec![
+            format!("<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Contents {c0} 0 R >>"),
+            format!("<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Contents {c1} 0 R >>"),
+        ],
+        "",
+        "",
+    );
+
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let already = Mutex::new(HashSet::new());
+
+    let page = insp.page_images(0, None, &already).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, "inline-p1-1");
+    assert_eq!(page.images.len(), 1);
+    assert!(page.images[0].inline);
+    assert_eq!((page.images[0].width, page.images[0].height), (1, 1));
+    let hit = insp.image_at(0, [70.0, 125.0]).unwrap().expect("sign-prefixed inline image hit");
+    assert_eq!(hit.info.id, "inline-p1-1");
+
+    let page = insp.page_images(1, None, &already).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, "inline-p2-1");
+    assert_eq!(page.images.len(), 1);
+    assert!(page.images[0].inline);
+    let hit = insp.image_at(1, [120.0, 125.0]).unwrap().expect("dot-prefixed inline image hit");
+    assert_eq!(hit.info.id, "inline-p2-1");
+}
+
+#[test]
+fn inline_ap_state_streams_with_shared_annotation_id_do_not_collide() {
+    let mut b = PdfBuilder::new();
+    let off_stream = stream_obj("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", b"q Q");
+    let yes_stream = stream_obj(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+        b"q 60 0 0 60 10 10 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q",
+    );
+    let mut annot = b"<< /Type /Annot /Subtype /Square /Rect [50 50 150 150] /AS /Yes /AP << /N << /Off ".to_vec();
+    annot.extend_from_slice(&off_stream);
+    annot.extend_from_slice(b" /Yes ");
+    annot.extend_from_slice(&yes_stream);
+    annot.extend_from_slice(b" >> >> >>");
+    let annot = b.add(annot);
+    let pdf = finish_with_pages(
+        b,
+        vec![format!("<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Annots [{annot} 0 R] >>")],
+        "",
+        "",
+    );
+
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let page = insp.page_images(0, None, &Mutex::new(HashSet::new())).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, "inline-p1-1");
+    assert_eq!(page.images.len(), 1);
+    assert!(page.images[0].inline);
+    let hit = insp.image_at(0, [90.0, 110.0]).unwrap().expect("inline image in selected AP state");
+    assert_eq!(hit.info.id, "inline-p1-1");
+}
+
+#[test]
+fn synthesized_appearance_da_cannot_inject_image_resource() {
+    let mut b = PdfBuilder::new();
+    let bg = b.add(rgb_image_obj(2, 2, [10, 120, 220]));
+    let injected = b.add(rgb_image_obj(3, 3, [220, 20, 20]));
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let content = b.add(stream_obj("", b"q 50 0 0 50 20 20 cm /Bg Do Q"));
+    let free = b.add("<< /Type /Annot /Subtype /FreeText /Rect [50 130 250 160] /Contents (Hello) /DA (/X\\000/Im0\\000Do 12 Tf 0 g) >>");
+    let widget = b.add("<< /Type /Annot /Subtype /Widget /FT /Tx /V (World) /Rect [50 170 250 200] /DA (/X\\000/Im0\\000Do 12 Tf 0 g) >>");
+    let catalog = format!("/AcroForm << /DR << /Font << /X#00#2FIm0#00Do {font} 0 R >> /XObject << /Im0 {injected} 0 R >> >> >>");
+    let pdf = finish_with_pages(
+        b,
+        vec![format!(
+            "<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 300 300] /Resources << /XObject << /Bg {bg} 0 R >> >> /Contents {content} 0 R /Annots [{free} 0 R {widget} 0 R] >>"
+        )],
+        "",
+        &catalog,
+    );
+
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let page = insp.page_images(0, None, &Mutex::new(HashSet::new())).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, format!("{bg} 0"));
+    assert_eq!(page.images.len(), 1);
+    assert_eq!(page.images[0].id, format!("{bg} 0"));
+    let hits = insp.page_image_hits(0).unwrap();
+    assert_eq!(hits.len(), 1);
+    let injected_id = format!("{injected} 0");
+    assert!(hits.iter().all(|h| h.info.id != injected_id));
+}
+
+#[test]
+fn page_image_probe_handles_empty_pages_and_resource_images() {
+    // Empty text-only page: no placements, images, pixels or hits.
+    let mut b = PdfBuilder::new();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let text = b.add(stream_obj("", b"BT /F1 12 Tf 72 700 Td (Hello) Tj ET"));
+    let pdf = finish_with_pages(
+        b,
+        vec![format!(
+            "<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 300 300] /Resources << /Font << /F1 {font} 0 R >> >> /Contents {text} 0 R >>"
+        )],
+        "",
+        "",
+    );
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let page = insp.page_images(0, None, &Mutex::new(HashSet::new())).unwrap();
+    assert!(page.placements.is_empty() && page.images.is_empty() && page.pixels.is_empty());
+    assert!(insp.page_image_hits(0).unwrap().is_empty());
+
+    // Direct Image XObject.
+    let mut b = PdfBuilder::new();
+    let im = b.add(rgb_image_obj(4, 3, [30, 80, 160]));
+    let content = b.add(stream_obj("", b"q 60 0 0 45 30 40 cm /Im0 Do Q"));
+    let pdf = finish_with_pages(
+        b,
+        vec![format!(
+            "<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 {im} 0 R >> >> /Contents {content} 0 R >>"
+        )],
+        "",
+        "",
+    );
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let page = insp.page_images(0, None, &Mutex::new(HashSet::new())).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, format!("{im} 0"));
+    assert_eq!(page.images.len(), 1);
+    assert_eq!(page.images[0].id, format!("{im} 0"));
+    assert_eq!((page.images[0].width, page.images[0].height), (4, 3));
+    assert_eq!(insp.page_image_hits(0).unwrap().len(), 1);
+
+    // Nested Form XObjects down to an Image XObject.
+    let mut b = PdfBuilder::new();
+    let im = b.add(rgb_image_obj(2, 2, [200, 120, 20]));
+    let inner = b.add(stream_obj(
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im0 {im} 0 R >> >>"),
+        b"q 10 0 0 10 0 0 cm /Im0 Do Q",
+    ));
+    let outer = b.add(stream_obj(
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Fm1 {inner} 0 R >> >>"),
+        b"/Fm1 Do",
+    ));
+    let content = b.add(stream_obj("", b"q 5 0 0 5 20 20 cm /Fm0 Do Q"));
+    let pdf = finish_with_pages(
+        b,
+        vec![format!(
+            "<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 {outer} 0 R >> >> /Contents {content} 0 R >>"
+        )],
+        "",
+        "",
+    );
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let page = insp.page_images(0, None, &Mutex::new(HashSet::new())).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, format!("{im} 0"));
+    assert_eq!(page.images.len(), 1);
+    assert_eq!(insp.page_image_hits(0).unwrap().len(), 1);
+
+    // Inherited /Resources on the parent /Pages node.
+    let mut b = PdfBuilder::new();
+    let im = b.add(rgb_image_obj(2, 2, [90, 190, 40]));
+    let content = b.add(stream_obj("", b"q 40 0 0 30 20 30 cm /Im0 Do Q"));
+    let pdf = finish_with_pages(
+        b,
+        vec![format!("<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Contents {content} 0 R >>")],
+        &format!("/Resources << /XObject << /Im0 {im} 0 R >> >>"),
+        "",
+    );
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let page = insp.page_images(0, None, &Mutex::new(HashSet::new())).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, format!("{im} 0"));
+    assert_eq!(page.images.len(), 1);
+    assert_eq!(insp.page_image_hits(0).unwrap().len(), 1);
+}
+
+#[test]
+fn page_image_probe_covers_forms_appearances_and_movie_posters() {
+    let mut b = PdfBuilder::new();
+    let form_image = b.add(rgb_image_obj(2, 2, [10, 200, 100]));
+    let ap_form = b.add(stream_obj(
+        &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im0 {form_image} 0 R >> >>"),
+        b"q 100 0 0 100 0 0 cm /Im0 Do Q",
+    ));
+    let direct_image = b.add(rgb_image_obj(3, 3, [180, 60, 90]));
+    let poster = b.add(rgb_image_obj(4, 2, [40, 40, 40]));
+    let form_annot = b.add(format!("<< /Type /Annot /Subtype /Stamp /Rect [20 20 120 120] /AP << /N {ap_form} 0 R >> >>"));
+    let direct_annot = b.add(format!("<< /Type /Annot /Subtype /Stamp /Rect [30 30 90 90] /AP << /N {direct_image} 0 R >> >>"));
+    let movie_annot = b.add(format!("<< /Type /Annot /Subtype /Movie /Rect [40 40 140 140] /Movie << /Poster {poster} 0 R >> >>"));
+    let pdf = finish_with_pages(
+        b,
+        vec![
+            format!("<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Annots [{form_annot} 0 R] >>"),
+            format!("<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Annots [{direct_annot} 0 R] >>"),
+            format!("<< /Type /Page /Parent {{PARENT}} /MediaBox [0 0 200 200] /Annots [{movie_annot} 0 R] >>"),
+        ],
+        "",
+        "",
+    );
+
+    let doc = Document::from_bytes(pdf, None).expect("open pdf");
+    let insp = Inspector::from_document(&doc).expect("inspector from document");
+    let already = Mutex::new(HashSet::new());
+
+    // Page 0: Form appearance drawing an Image XObject.
+    let page = insp.page_images(0, None, &already).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, format!("{form_image} 0"));
+    assert_eq!(page.images.len(), 1);
+    assert_eq!(insp.page_image_hits(0).unwrap().len(), 1);
+
+    // Page 1: direct /Subtype /Image appearance.
+    let page = insp.page_images(1, None, &already).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, format!("{direct_image} 0"));
+    assert_eq!(page.images.len(), 1);
+    assert_eq!((page.images[0].width, page.images[0].height), (3, 3));
+    assert_eq!(insp.page_image_hits(1).unwrap().len(), 1);
+
+    // Page 2: Movie annotation's /Poster without /AP.
+    let page = insp.page_images(2, None, &already).unwrap();
+    assert_eq!(page.placements.len(), 1);
+    assert_eq!(page.placements[0].image, format!("{poster} 0"));
+    assert_eq!(page.images.len(), 1);
+    assert_eq!((page.images[0].width, page.images[0].height), (4, 2));
+    assert_eq!(insp.page_image_hits(2).unwrap().len(), 1);
 }

@@ -76,12 +76,20 @@ pub struct Context<'a> {
     pub(crate) ocg_state: OcgState,
     nesting_depth: u32,
     pub(crate) glyph_scratch: Vec<PositionedGlyph<'a>>,
+    /// Patched: the device only extracts text (`Device::text_only`), set by `interpret` from
+    /// the device it is given; the interpreter then skips paint resolution and path painting.
+    pub(crate) text_only: bool,
 }
 
 impl<'a> Context<'a> {
     /// Whether any optional content group or membership rule hid content during interpretation.
     pub fn hid_optional_content(&self) -> bool {
         self.ocg_state.hid_any()
+    }
+
+    /// Patched: whether the device only extracts text (see `Device::text_only`).
+    pub(crate) fn text_only(&self) -> bool {
+        self.text_only
     }
 
     /// Create a new context.
@@ -129,6 +137,7 @@ impl<'a> Context<'a> {
             ocg_state,
             nesting_depth,
             glyph_scratch: Vec::new(),
+            text_only: false,
         }
     }
 

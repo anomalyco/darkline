@@ -3,7 +3,7 @@
 //! edge in the middle of a pixel blended the last column with the first. Black to white across
 //! a box left a grey line down its white end.
 
-use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
+use reader_core::{Bitmap, CancelToken, Document, HiddenBy, PageKind, RenderRequest};
 
 fn pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -337,4 +337,129 @@ fn native_axial_gradient_samples_at_pixel_centers() {
         let got = px(&b, x, 1)[0];
         assert!(got.abs_diff(want) <= 1, "x={x}: expected ~{want}, got {got}");
     }
+}
+
+/// A page with `media`, `resources` and `/Contents 4 0 R`; objects 1-4 are fixed, `extra` are 5 on.
+fn page_with(media: &str, resources: &str, content: &[u8], extra: Vec<Vec<u8>>) -> Vec<u8> {
+    let mut objs = vec![
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj(&format!("<< /Type /Page /Parent 2 0 R /MediaBox {media} /Resources << {resources} >> /Contents 4 0 R >>")),
+        stream("", content),
+    ];
+    objs.extend(extra);
+    pdf(&objs)
+}
+
+#[test]
+fn shading_only_pages_count_one_path_and_skip_missing_or_hidden_shadings() {
+    let visible = page_with(
+        "[0 0 64 64]",
+        "/Shading << /Sh 5 0 R >>",
+        b"/Sh sh",
+        vec![obj("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 64 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>")],
+    );
+    let doc = Document::from_bytes(visible, None).unwrap();
+    let analysis = doc.analyze(0).unwrap();
+    assert_eq!(analysis.kind, PageKind::Graphics, "shading-only page is graphics");
+    assert_eq!(analysis.paths, 1, "shading counts as one path");
+    assert_eq!(analysis.chars, 0);
+    assert_eq!(analysis.images, 0);
+    assert_eq!(doc.text_page(0).unwrap().text(), "");
+
+    let missing = page_with("[0 0 64 64]", "/Shading << /Sh 5 0 R >>", b"/Missing sh", vec![obj("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 64 0] >>")]);
+    let doc = Document::from_bytes(missing, None).unwrap();
+    let analysis = doc.analyze(0).unwrap();
+    assert_eq!((analysis.kind, analysis.paths), (PageKind::Empty, 0), "a missing shading draws nothing");
+
+    let hidden = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Resources << /Shading << /Sh 5 0 R >> /Properties << /P 6 0 R >> >> /Contents 4 0 R >>"),
+        stream("", b"/OC /P BDC /Sh sh EMC"),
+        obj("<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 64 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"),
+        obj("<< /Type /OCG /Name (Hidden) >>"),
+    ]);
+    let doc = Document::from_bytes(hidden, None).unwrap();
+    let analysis = doc.analyze(0).unwrap();
+    assert_eq!((analysis.kind, analysis.paths), (PageKind::Empty, 0), "a shaded layer that is off draws nothing");
+}
+
+#[test]
+fn image_dimensions_count_without_resolving_the_colour_space_and_zero_dims_are_skipped() {
+    let draw = b"q 10 0 0 10 0 0 cm /Im Do Q";
+    let image = |dict: &str, data: &[u8]| {
+        let bytes = page_with("[0 0 64 64]", "/XObject << /Im 5 0 R >>", draw, vec![stream(dict, data)]);
+        Document::from_bytes(bytes, None).unwrap()
+    };
+    for (label, dict) in [
+        ("valid DeviceGray", "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8"),
+        ("unresolvable ColorSpace", "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace [/NoSuchSpace] /BitsPerComponent 8"),
+    ] {
+        let doc = image(dict, &[128]);
+        let tp = doc.text_page(0).unwrap();
+        assert_eq!(tp.text(), "");
+        let analysis = doc.analyze(0).unwrap();
+        assert_eq!(analysis.images, 1, "{label} is counted");
+        assert_eq!(analysis.kind, PageKind::Graphics, "{label}");
+    }
+    for (label, dict) in [
+        ("zero width", "/Type /XObject /Subtype /Image /Width 0 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8"),
+        ("zero height", "/Type /XObject /Subtype /Image /Width 1 /Height 0 /ColorSpace /DeviceGray /BitsPerComponent 8"),
+        ("missing width", "/Type /XObject /Subtype /Image /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8"),
+    ] {
+        let doc = image(dict, &[]);
+        let tp = doc.text_page(0).unwrap();
+        assert_eq!(tp.text(), "");
+        let analysis = doc.analyze(0).unwrap();
+        assert_eq!((analysis.images, analysis.paths, analysis.kind), (0, 0, PageKind::Empty), "{label} is skipped");
+    }
+
+    let inline_ok = page_with(
+        "[0 0 64 64]",
+        "",
+        b"q 10 0 0 10 0 0 cm BI /W 1 /H 1 /CS /DeviceGray /BPC 8 ID \x80 EI Q",
+        vec![],
+    );
+    let doc = Document::from_bytes(inline_ok, None).unwrap();
+    assert_eq!(doc.analyze(0).unwrap().images, 1, "valid inline image");
+    let inline_zero = page_with(
+        "[0 0 64 64]",
+        "",
+        b"q 10 0 0 10 0 0 cm BI /W 0 /H 1 /CS /DeviceGray /BPC 8 ID \x80 EI Q",
+        vec![],
+    );
+    let doc = Document::from_bytes(inline_zero, None).unwrap();
+    assert_eq!(doc.analyze(0).unwrap().images, 0, "zero-width inline image");
+}
+
+#[test]
+fn ocg_hidden_text_and_paths_agree_between_styled_and_unstyled_extraction() {
+    let content = b"/OC /Shown BDC BT /F1 12 Tf 20 100 Td (Shown) Tj ET 0 0 40 20 re f EMC\n\
+/OC /Hidden BDC BT /F1 12 Tf 200 100 Td (Hidden) Tj ET 0 0 40 20 re f EMC";
+    let bytes = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R 8 0 R] /D << /ON [7 0 R] /OFF [8 0 R] >> >> >>"),
+        obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> /Properties << /Shown 7 0 R /Hidden 8 0 R >> >> /Contents 5 0 R >>"),
+        obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"),
+        stream("", content),
+        obj("null"),
+        obj("<< /Type /OCG /Name (Shown) >>"),
+        obj("<< /Type /OCG /Name (Hidden) >>"),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let tp = doc.text_page(0).unwrap();
+    let styled = doc.styled_page(0).unwrap().0;
+    assert_eq!(tp.text().trim(), "Shown");
+    assert_eq!(styled.text().trim(), "Shown");
+    assert_eq!(doc.analyze(0).unwrap().paths, 1, "only the visible path counts");
+    let hidden = doc.hidden_text(0).unwrap();
+    let layer: String = hidden
+        .iter()
+        .filter(|(by, _)| *by == HiddenBy::Layer)
+        .map(|(_, t)| t.text())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(layer.contains("Hidden"), "off-layer text is reported: {layer:?}");
+    assert!(!layer.contains("Shown"), "visible text is not hidden: {layer:?}");
 }
