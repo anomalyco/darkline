@@ -53,6 +53,14 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.8.1" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.8.1</url>
+      <description>
+        <ul>
+          <li>Kept two-line right-hand blocks (such as location and dates beside job entries) with their rows in Markdown export.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.8.0" date="2026-12-28">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.8.0</url>
       <description>
