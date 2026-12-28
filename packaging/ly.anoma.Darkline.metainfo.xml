@@ -53,6 +53,15 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.8.3" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.8.3</url>
+      <description>
+        <ul>
+          <li>Composed overstruck accents with their base letters in LaTeX PDFs so accented words work across search, copy, export, and redaction.</li>
+          <li>Kept the centered toolbar stationary when Undo and Redo buttons appear or hide after edits.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.8.2" date="2026-12-28">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.8.2</url>
       <description>
