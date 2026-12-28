@@ -102,12 +102,12 @@ struct Memory {
 
 const PREFS: &str = "scan";
 
-fn load() -> Memory {
-    crate::config::state().get(PREFS).unwrap_or_default()
+fn load(dirs: Option<&rune::dirs::AppDirs>) -> Memory {
+    crate::store::state_at(dirs).get(PREFS).unwrap_or_default()
 }
 
-fn remember(m: &Memory) {
-    let _ = crate::config::state().set(PREFS, m);
+fn remember(dirs: Option<&rune::dirs::AppDirs>, m: &Memory) {
+    let _ = crate::store::state_at(dirs).set(PREFS, m);
 }
 
 /// A scanned page waiting for its document to open (a new scan's first pages).
@@ -164,6 +164,8 @@ pub struct Scan {
     /// Another session's hold on the scanner, named.
     holder: Option<String>,
     next_status: Option<Instant>,
+    /// The status poll asked of the worker and not answered yet: at most one in flight.
+    status_in_flight: Option<DeviceId>,
     looking_since: Option<Instant>,
     source: Source,
     /// The source was picked by hand: it stays, whatever the paper.
@@ -264,7 +266,7 @@ fn open(s: &mut App, into: Option<(u64, usize)>) {
     if s.scan.worker.is_none() {
         let locks = reader_scan::lock::state_dir(crate::brand::BUNDLE_ID).map(|d| d.join("locks")).filter(|d| reader_scan::lock::private_dir(d).is_ok());
         s.scan.worker = Some(Worker::start(Scanners::platform(), locks, s.waker.clone()));
-        s.scan.memory = load();
+        s.scan.memory = load(s.dirs.as_ref());
         s.scan.reader = Some(Reader::start(s.ocr.recognizer(), s.waker.clone()));
     }
     // The last scanner at once, named, while it connects; the others as they're found.
@@ -291,11 +293,17 @@ fn open(s: &mut App, into: Option<(u64, usize)>) {
 
 /// Done (Esc, the button): the row closes; a run under way stops, its pages kept.
 pub fn close(s: &mut App) {
+    let mut dropped = false;
     if let Some(w) = &mut s.scan.worker {
         w.stop();
         w.stop_looking();
+        dropped = w.cancel_pending_status();
     }
     let sc = &mut s.scan;
+    if dropped {
+        sc.status_in_flight = None;
+    }
+    sc.next_status = None;
     sc.open = false;
     sc.start_when_ready = false;
     (sc.options_open, sc.help_open, sc.address_open, sc.menu_open) = (false, false, false, false);
@@ -320,13 +328,16 @@ fn pick(s: &mut App, d: DeviceInfo) {
     let id = d.id.clone();
     s.scan.set = s.scan.memory.scanners.get(id.as_str()).cloned().unwrap_or_default();
     s.scan.memory.last = Some((id.to_string(), d.name.clone()));
-    remember(&s.scan.memory);
+    remember(s.dirs.as_ref(), &s.scan.memory);
     if !s.scan.devices.iter().any(|x| x.id == id) {
         s.scan.devices.push(d.clone());
     }
     let sc = &mut s.scan;
     (sc.device, sc.caps, sc.connected, sc.power, sc.feeder, sc.holder, sc.by_hand, sc.problem) = (Some(d), None, false, None, None, None, false, None);
+    sc.status_in_flight = None;
+    sc.next_status = None;
     if let Some(w) = &s.scan.worker {
+        w.cancel_pending_status();
         w.send(Cmd::Open(id));
     }
 }
@@ -334,7 +345,7 @@ fn pick(s: &mut App, d: DeviceInfo) {
 fn save_settings(s: &mut App) {
     if let Some(d) = &s.scan.device {
         s.scan.memory.scanners.insert(d.id.to_string(), s.scan.set.clone());
-        remember(&s.scan.memory);
+        remember(s.dirs.as_ref(), &s.scan.memory);
     }
 }
 
@@ -391,6 +402,8 @@ fn start(s: &mut App, backs: Option<Vec<u64>>) {
     s.scan.follow = Some((s.scan.tab.unwrap_or(id), cur));
     let sc = &mut s.scan;
     (sc.problem, sc.next_page, sc.offer_backs) = (None, false, None);
+    sc.status_in_flight = None;
+    sc.next_status = None;
     if backs.is_none() {
         sc.backs = None;
     }
@@ -706,6 +719,7 @@ fn untitled_title_at(at: std::time::SystemTime) -> String {
 /// A run ended: what the row says and offers next.
 fn ended(s: &mut App, r: Result<u32, reader_scan::Error>) {
     s.scan.ended += 1;
+    s.scan.status_in_flight = None;
     let run = s.scan.run.take();
     let sides = run.as_ref().map_or(0, |r| r.sides);
     let kind = work::kind(&r);
@@ -741,7 +755,7 @@ fn ended(s: &mut App, r: Result<u32, reader_scan::Error>) {
     } else if run.simplex_feeder && !run.fronts.is_empty() && matches!(kind, None | Some(ErrorKind::NoPaper)) {
         s.scan.offer_backs = Some(run.fronts);
     }
-    s.scan.next_status = Some(Instant::now());
+    s.scan.next_status = Some(if s.scan.next_page { Instant::now() + STATUS_EVERY } else { Instant::now() });
 }
 
 /// Backs Reversed changed after a backs run: the backs pair with the other fronts, one step.
@@ -974,6 +988,41 @@ pub fn next_page(s: &mut App) {
 
 // ---- Polling ----
 
+/// Whether the row should ask the scanner how it is now: idle with paper to watch, or retrying
+/// after a problem, warm-up or feeder-only setup. A glass page waiting for the next scan or a
+/// source picked by hand needs no idle polling.
+fn needs_status_poll(s: &App) -> bool {
+    let sc = &s.scan;
+    if !shown(s) || sc.run.is_some() || !sc.connected || sc.device.is_none() {
+        return false;
+    }
+    if matches!(sc.problem, Some(Problem::Offline | Problem::InUse(_))) || sc.power == Some(Power::WarmingUp) {
+        return true;
+    }
+    if sc.source == Source::Feeder {
+        return true;
+    }
+    !sc.by_hand && !sc.next_page && has(s, Source::Feeder)
+}
+
+fn poll_status_at(s: &mut App, now: Instant) -> Option<Duration> {
+    if !needs_status_poll(s) || s.scan.status_in_flight.is_some() {
+        return None;
+    }
+    let id = s.scan.device.as_ref()?.id.clone();
+    if let Some(due) = s.scan.next_status
+        && now < due
+    {
+        return Some(due.saturating_duration_since(now));
+    }
+    if let Some(w) = &s.scan.worker {
+        w.send(Cmd::Status(id.clone()));
+        s.scan.status_in_flight = Some(id);
+        s.scan.next_status = None;
+    }
+    None
+}
+
 /// What the worker, the journal and the text reader have finished. True when the view changed.
 pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
     if s.scan.worker.is_none() {
@@ -1088,19 +1137,10 @@ pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    // An idle scanner, asked how it is now and then: paper in, paper out.
-    if shown(s)
-        && s.scan.run.is_none()
-        && let Some(d) = &s.scan.device
-        && s.scan.next_status.is_none_or(|t| Instant::now() >= t)
-    {
-        if let Some(w) = &s.scan.worker {
-            w.send(Cmd::Status(d.id.clone()));
-        }
-        s.scan.next_status = Some(Instant::now() + STATUS_EVERY);
-    }
-    if s.scan.open && s.scan.run.is_none() {
-        _tx.wake_after(STATUS_EVERY);
+    // An idle scanner, asked how it is now and then: at most one status poll in flight at a time,
+    // with the next interval starting once its answer arrives.
+    if let Some(delay) = poll_status_at(s, Instant::now()) {
+        _tx.wake_after(delay);
     }
     changed
 }
@@ -1121,6 +1161,9 @@ fn message(s: &mut App, m: Msg) {
             }
         }
         Msg::Opened(id, r) => {
+            if s.scan.status_in_flight.as_ref() == Some(&id) {
+                s.scan.status_in_flight = None;
+            }
             let adding = s.scan.adding.as_ref() == Some(&id);
             match r {
                 Ok((info, caps)) => {
@@ -1141,13 +1184,15 @@ fn message(s: &mut App, m: Msg) {
                             d.name = info.name.clone();
                         }
                         s.scan.memory.last = Some((id.to_string(), info.name));
-                        remember(&s.scan.memory);
+                        remember(s.dirs.as_ref(), &s.scan.memory);
                         s.scan.connected = true;
                         // The glass unless the feeder is all it has (the paper decides later).
                         if !s.scan.by_hand {
                             s.scan.source = if caps.source(Source::Flatbed).is_none() { Source::Feeder } else { Source::Flatbed };
                         }
                         s.scan.caps = Some(caps);
+                        // Open sends the first status right after this message.
+                        s.scan.next_status = Some(Instant::now() + STATUS_EVERY);
                     }
                 }
                 Err(e) => {
@@ -1159,14 +1204,19 @@ fn message(s: &mut App, m: Msg) {
                         if !matches!(e.kind, ErrorKind::NotFound) {
                             s.scan.problem = Some(Problem::Offline);
                         }
+                        s.scan.next_status = None;
                     }
                 }
             }
         }
         Msg::Status(id, r, holder) => {
+            if s.scan.status_in_flight.as_ref() == Some(&id) {
+                s.scan.status_in_flight = None;
+            }
             if s.scan.device.as_ref().is_none_or(|d| d.id != id) {
                 return;
             }
+            s.scan.next_status = Some(Instant::now() + STATUS_EVERY);
             s.scan.holder = holder.filter(|h| h != crate::brand::NAME);
             match r {
                 Ok(st) => {
@@ -1175,8 +1225,9 @@ fn message(s: &mut App, m: Msg) {
                     if s.scan.problem == Some(Problem::Offline) {
                         s.scan.problem = None;
                     }
-                    // The feeder when paper is put in, unless the glass was picked by hand.
-                    if !s.scan.by_hand && st.feeder == Some(Feeder::Loaded) && has(s, Source::Feeder) {
+                    // The feeder when paper is put in, unless the glass was picked by hand or is
+                    // waiting for the next page.
+                    if !s.scan.by_hand && !s.scan.next_page && st.feeder == Some(Feeder::Loaded) && has(s, Source::Feeder) {
                         s.scan.source = Source::Feeder;
                     }
                 }
@@ -1699,4 +1750,371 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
             }
         }).build(k).key("scan-blanks-close"));
     Some(row().justify_center().child(k.elevate(p, &k.elevation.floating)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reader_scan::{Backend, Cancel, Connection, Device, Done, Event, SourceCaps, Status};
+    use std::collections::VecDeque;
+    use std::sync::{Condvar, Mutex};
+
+    /// A one-shot barrier: the worker blocks in a status call until the test releases it.
+    struct Gate {
+        state: Mutex<(bool, bool)>,
+        cv: Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self { state: Mutex::new((false, false)), cv: Condvar::new() })
+        }
+
+        fn block(&self) {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.0 = true;
+            self.cv.notify_all();
+            while !st.1 {
+                st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        fn wait_entered(&self) {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            while !st.0 {
+                st = self.cv.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        fn release(&self) {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.1 = true;
+            self.cv.notify_all();
+        }
+    }
+
+    struct FakeState {
+        status_calls: usize,
+        gates: VecDeque<Arc<Gate>>,
+        feeder: Feeder,
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        state: Arc<Mutex<FakeState>>,
+    }
+
+    impl Fake {
+        fn new(gates: Vec<Arc<Gate>>) -> Self {
+            Self { state: Arc::new(Mutex::new(FakeState { status_calls: 0, gates: gates.into(), feeder: Feeder::Loaded })) }
+        }
+
+        fn status(&self) -> Status {
+            let (gate, feeder) = {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.status_calls += 1;
+                (st.gates.pop_front(), st.feeder)
+            };
+            if let Some(g) = gate {
+                g.block();
+            }
+            Status { state: Power::Idle, feeder: Some(feeder) }
+        }
+
+        fn status_calls(&self) -> usize {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).status_calls
+        }
+    }
+
+    struct FakeBackend(Fake);
+
+    impl Backend for FakeBackend {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn discover(&self, _timeout: Duration, _cancel: &Cancel, _found: &mut dyn FnMut(DeviceInfo)) -> reader_scan::Result<()> {
+            Ok(())
+        }
+
+        fn open(&self, id: &DeviceId) -> reader_scan::Result<Box<dyn Device>> {
+            Ok(Box::new(FakeDevice {
+                info: DeviceInfo { id: id.clone(), name: "Fake Scanner".into(), connection: Connection::Usb, uuid: None, address: None },
+                fake: self.0.clone(),
+            }))
+        }
+    }
+
+    struct FakeDevice {
+        info: DeviceInfo,
+        fake: Fake,
+    }
+
+    impl Device for FakeDevice {
+        fn info(&self) -> &DeviceInfo {
+            &self.info
+        }
+
+        fn capabilities(&mut self) -> reader_scan::Result<Capabilities> {
+            Ok(Capabilities::default())
+        }
+
+        fn status(&mut self) -> reader_scan::Result<Status> {
+            Ok(self.fake.status())
+        }
+
+        fn scan(&mut self, _settings: &Settings, _cancel: &Cancel, _sink: &mut dyn FnMut(Event)) -> reader_scan::Result<Done> {
+            Ok(Done { pages: 0 })
+        }
+    }
+
+    fn scanners_with(gates: Vec<Arc<Gate>>) -> (Fake, Scanners) {
+        let fake = Fake::new(gates);
+        (fake.clone(), Scanners::with(vec![Arc::new(FakeBackend(fake))]))
+    }
+
+    fn caps() -> Capabilities {
+        let source = |source: Source, duplex: bool| SourceCaps {
+            source,
+            duplex,
+            colour_modes: vec![ColourMode::Colour],
+            resolutions: vec![300],
+            min_size: Size::default(),
+            max_size: Size::default(),
+            feeder_capacity: None,
+        };
+        Capabilities { sources: vec![source(Source::Flatbed, false), source(Source::Feeder, true)] }
+    }
+
+    fn scan_app() -> App {
+        let mut app = crate::app::init_headless();
+        app.dirs = None;
+        app.edit.cr.on = false;
+        app.scan.open = true;
+        app.scan.connected = true;
+        app.scan.device = Some(DeviceInfo {
+            id: DeviceId::new("fake", "one"),
+            name: "Fake Scanner".into(),
+            connection: Connection::Usb,
+            uuid: None,
+            address: None,
+        });
+        app.scan.caps = Some(caps());
+        app.scan.source = Source::Flatbed;
+        app.scan.problem = None;
+        app.scan.power = Some(Power::Idle);
+        app.scan.feeder = Some(Feeder::Empty);
+        app.scan.by_hand = false;
+        app.scan.next_page = false;
+        app
+    }
+
+    fn wait_for(worker: &Worker, mut f: impl FnMut(&Msg) -> bool) -> Msg {
+        loop {
+            let m = worker.rx.recv_timeout(Duration::from_secs(5)).expect("worker message");
+            if f(&m) {
+                return m;
+            }
+        }
+    }
+
+    #[test]
+    fn status_poll_bounded_to_one_in_flight_and_rearms_after_reply() {
+        let gate = Gate::new();
+        let (fake, scanners) = scanners_with(vec![gate.clone()]);
+        let mut app = scan_app();
+        app.scan.worker = Some(Worker::start(scanners, None, None));
+        let id = app.scan.device.as_ref().unwrap().id.clone();
+        let start = Instant::now();
+        assert_eq!(poll_status_at(&mut app, start), None);
+        assert_eq!(app.scan.status_in_flight.as_ref(), Some(&id));
+        assert!(app.scan.next_status.is_none());
+        gate.wait_entered();
+        // Across several intervals while status #1 is blocked, no new poll is sent or scheduled.
+        for n in 1..=5 {
+            let later = start + STATUS_EVERY * n;
+            assert_eq!(poll_status_at(&mut app, later), None);
+            assert_eq!(app.scan.status_in_flight.as_ref(), Some(&id));
+            assert!(app.scan.next_status.is_none());
+        }
+        assert_eq!(fake.status_calls(), 1);
+        // The reply clears the in-flight marker, re-arms STATUS_EVERY ahead and lets paper in
+        // the ADF switch an untouched Flatbed to the feeder.
+        gate.release();
+        let msg = wait_for(app.scan.worker.as_ref().unwrap(), |m| matches!(m, Msg::Status(..)));
+        let Msg::Status(msg_id, Ok(st), _) = msg else { panic!("expected status") };
+        assert_eq!(msg_id, id);
+        assert_eq!(st.feeder, Some(Feeder::Loaded));
+        let before = Instant::now();
+        message(&mut app, Msg::Status(id.clone(), Ok(st), None));
+        let after = Instant::now();
+        assert!(app.scan.status_in_flight.is_none());
+        assert_eq!(app.scan.source, Source::Feeder);
+        let due = app.scan.next_status.expect("next status armed");
+        assert!(due >= before + STATUS_EVERY);
+        assert!(due <= after + STATUS_EVERY);
+        // Before due: returns the remaining delay and sends nothing.
+        let wait = poll_status_at(&mut app, before).expect("delay until due");
+        assert_eq!(wait, due.saturating_duration_since(before));
+        assert!(app.scan.status_in_flight.is_none());
+        assert_eq!(fake.status_calls(), 1);
+        // Due: sends one more status poll.
+        assert_eq!(poll_status_at(&mut app, due), None);
+        assert_eq!(app.scan.status_in_flight.as_ref(), Some(&id));
+        assert!(app.scan.next_status.is_none());
+        let msg = wait_for(app.scan.worker.as_ref().unwrap(), |m| matches!(m, Msg::Status(..)));
+        assert!(matches!(msg, Msg::Status(_, Ok(_), _)));
+        assert_eq!(fake.status_calls(), 2);
+    }
+
+    #[test]
+    fn flatbed_next_page_and_by_hand_skip_status_polling() {
+        let mut app = scan_app();
+        assert!(needs_status_poll(&app));
+        app.scan.next_page = true;
+        assert!(!needs_status_poll(&app));
+        app.scan.next_page = false;
+        app.scan.by_hand = true;
+        assert!(!needs_status_poll(&app));
+        app.scan.source = Source::Feeder;
+        assert!(needs_status_poll(&app));
+        app.scan.source = Source::Flatbed;
+        app.scan.by_hand = false;
+        for problem in [Problem::Offline, Problem::InUse("other".into())] {
+            app.scan.problem = Some(problem);
+            assert!(needs_status_poll(&app));
+        }
+        app.scan.problem = None;
+        app.scan.next_page = true;
+        app.scan.power = Some(Power::WarmingUp);
+        assert!(needs_status_poll(&app));
+        app.scan.power = Some(Power::Idle);
+        app.scan.next_page = false;
+        app.scan.open = false;
+        assert!(!needs_status_poll(&app));
+        app.scan.open = true;
+        app.scan.connected = false;
+        assert!(!needs_status_poll(&app));
+        app.scan.connected = true;
+        app.scan.device = None;
+        assert!(!needs_status_poll(&app));
+    }
+
+    #[test]
+    fn status_in_flight_resets_cleanly_on_device_switch_scan_and_close() {
+        // Device switch: pick clears the old in-flight marker and schedule, and drops a queued
+        // status for the old device so it never runs; a stale reply for the old device must not
+        // touch the new device's state.
+        let gate = Gate::new();
+        let (fake, scanners) = scanners_with(vec![gate.clone()]);
+        let mut app = scan_app();
+        app.scan.worker = Some(Worker::start(scanners, None, None));
+        let old = app.scan.device.as_ref().unwrap().id.clone();
+        let new_id = DeviceId::new("fake", "two");
+        let new_info = DeviceInfo { id: new_id.clone(), name: "Second".into(), connection: Connection::Usb, uuid: None, address: None };
+        {
+            let w = app.scan.worker.as_ref().unwrap();
+            w.send(Cmd::Status(old.clone()));
+            gate.wait_entered();
+            w.send(Cmd::Status(old.clone()));
+        }
+        assert_eq!(fake.status_calls(), 1);
+        app.scan.status_in_flight = Some(old.clone());
+        app.scan.next_status = Some(Instant::now() + STATUS_EVERY);
+        pick(&mut app, new_info);
+        assert!(app.scan.status_in_flight.is_none());
+        assert!(app.scan.next_status.is_none());
+        gate.release();
+        let msg = wait_for(app.scan.worker.as_ref().unwrap(), |m| matches!(m, Msg::Status(..)));
+        let Msg::Status(msg_id, _, _) = msg else { panic!("expected status") };
+        assert_eq!(msg_id, old);
+        let msg = wait_for(app.scan.worker.as_ref().unwrap(), |m| matches!(m, Msg::Opened(..)));
+        let Msg::Opened(opened_id, Ok(_)) = msg else { panic!("expected open") };
+        assert_eq!(opened_id, new_id);
+        let msg = wait_for(app.scan.worker.as_ref().unwrap(), |m| matches!(m, Msg::Status(..)));
+        let Msg::Status(msg_id, _, _) = msg else { panic!("expected status") };
+        assert_eq!(msg_id, new_id);
+        assert_eq!(fake.status_calls(), 2, "the queued old-device status never ran");
+        assert!(app.scan.worker.as_ref().unwrap().rx.try_recv().is_err());
+        app.scan.status_in_flight = Some(old.clone());
+        message(&mut app, Msg::Status(old, Ok(Status { state: Power::Idle, feeder: Some(Feeder::Loaded) }), None));
+        assert!(app.scan.status_in_flight.is_none());
+        assert!(app.scan.next_status.is_none());
+        assert_eq!(app.scan.device.as_ref().map(|d| d.id.clone()), Some(new_id));
+        assert_eq!(app.scan.source, Source::Flatbed);
+
+        // Start clears both markers; a run's end clears in-flight and arms the next poll for the
+        // next-page interval or at once.
+        let mut app = scan_app();
+        let id = app.scan.device.as_ref().unwrap().id.clone();
+        app.scan.status_in_flight = Some(id.clone());
+        app.scan.next_status = Some(Instant::now() + STATUS_EVERY);
+        start(&mut app, None);
+        assert!(app.scan.run.is_some());
+        assert!(app.scan.status_in_flight.is_none());
+        assert!(app.scan.next_status.is_none());
+        app.scan.status_in_flight = Some(id.clone());
+        app.scan.next_page = true;
+        let before = Instant::now();
+        ended(&mut app, Ok(0));
+        let after = Instant::now();
+        assert!(app.scan.run.is_none());
+        assert!(app.scan.status_in_flight.is_none());
+        let due = app.scan.next_status.expect("next status armed");
+        assert!(due >= before + STATUS_EVERY);
+        assert!(due <= after + STATUS_EVERY);
+        start(&mut app, None);
+        app.scan.status_in_flight = Some(id.clone());
+        app.scan.next_page = false;
+        ended(&mut app, Ok(0));
+        assert!(app.scan.status_in_flight.is_none());
+        assert!(app.scan.next_status.is_some_and(|t| t <= Instant::now()));
+
+        // Close with a queued (not yet started) status drops it and clears the marker.
+        let gate = Gate::new();
+        let (_, scanners) = scanners_with(vec![gate.clone()]);
+        let mut app = scan_app();
+        app.scan.worker = Some(Worker::start(scanners, None, None));
+        let id = app.scan.device.as_ref().unwrap().id.clone();
+        {
+            let w = app.scan.worker.as_ref().unwrap();
+            w.send(Cmd::Status(id.clone()));
+            gate.wait_entered();
+            w.send(Cmd::Status(id.clone()));
+        }
+        app.scan.status_in_flight = Some(id.clone());
+        app.scan.next_status = Some(Instant::now() + STATUS_EVERY);
+        close(&mut app);
+        assert!(app.scan.status_in_flight.is_none());
+        assert!(app.scan.next_status.is_none());
+        gate.release();
+
+        // Close with a status already in flight keeps the marker until its reply, sends no
+        // duplicate while closed or reopened, and the reply clears it and re-arms the poll.
+        let gate = Gate::new();
+        let (_, scanners) = scanners_with(vec![gate.clone()]);
+        let mut app = scan_app();
+        app.scan.worker = Some(Worker::start(scanners, None, None));
+        let id = app.scan.device.as_ref().unwrap().id.clone();
+        app.scan.worker.as_ref().unwrap().send(Cmd::Status(id.clone()));
+        gate.wait_entered();
+        app.scan.status_in_flight = Some(id.clone());
+        app.scan.next_status = Some(Instant::now() + STATUS_EVERY);
+        close(&mut app);
+        assert_eq!(app.scan.status_in_flight.as_ref(), Some(&id));
+        assert!(app.scan.next_status.is_none());
+        assert!(!needs_status_poll(&app));
+        assert_eq!(poll_status_at(&mut app, Instant::now() + STATUS_EVERY), None);
+        app.scan.open = true;
+        assert_eq!(poll_status_at(&mut app, Instant::now() + STATUS_EVERY), None);
+        assert_eq!(app.scan.status_in_flight.as_ref(), Some(&id));
+        gate.release();
+        let msg = wait_for(app.scan.worker.as_ref().unwrap(), |m| matches!(m, Msg::Status(..)));
+        message(&mut app, msg);
+        assert!(app.scan.status_in_flight.is_none());
+        let due = app.scan.next_status.expect("next status armed");
+        assert_eq!(poll_status_at(&mut app, due), None);
+        assert_eq!(app.scan.status_in_flight.as_ref(), Some(&id));
+        assert!(app.scan.next_status.is_none());
+    }
 }

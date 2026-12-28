@@ -26,6 +26,7 @@ mod objc;
 
 pub use main_loop::run;
 
+use crate::ica_session::{CLOSE_COOLDOWN, CloseTracker, OPEN, OpenAction, OpenWait, decide_open, next_wait_slice};
 use crate::*;
 use objc::{Chan, Ev, FEEDER, FLATBED};
 use objc2::msg_send;
@@ -38,8 +39,6 @@ use std::time::{Duration, Instant};
 
 /// A call into ICA: the main thread runs it at once unless its run loop isn't running.
 const CALL: Duration = Duration::from_secs(5);
-/// Opening a session: about 1.7 s for a network scanner here; a USB one waking up takes longer.
-const OPEN: Duration = Duration::from_secs(30);
 /// Selecting a functional unit (a slow scanner reads its state first).
 const SELECT: Duration = Duration::from_secs(30);
 /// A scanner seen before is listed at once; a network one ICA hasn't seen yet takes about 0.1 s,
@@ -50,12 +49,13 @@ const SILENT: Duration = Duration::from_secs(300);
 /// ICA reads an open scanner's status this often (above), so `documentLoaded` is never older
 /// than this once a read has come.
 const STATUS_POLL: Duration = Duration::from_secs(3);
-/// Further asks to open a session ICA failed to connect to (`Backend::open`).
-const OPEN_RETRIES: u32 = 5;
 /// How long dropping a scanner waits for ICA to close its session.
 const CLOSE: Duration = Duration::from_secs(5);
 /// How long a feeder run's clean end waits for an error that may come after it (`scan`).
 const TRAILING_ERROR: Duration = Duration::from_millis(300);
+
+/// When each device's session last closed, so a reopen waits for the scanner and ICA to let go.
+static LAST_CLOSED: std::sync::Mutex<CloseTracker> = std::sync::Mutex::new(CloseTracker::new());
 
 /// Scanners through ImageCaptureCore. Nothing loads until a discovery or an open.
 #[derive(Default)]
@@ -111,7 +111,16 @@ impl crate::Backend for Backend {
         let key = id.key().to_string();
         let info = main_loop::wait(&objc::PRESENT, &objc::PRESENT_CHANGED, Instant::now() + APPEAR, |p| p.iter().find(|d| d.id.key().eq_ignore_ascii_case(&key)).cloned())
             .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("ImageCaptureCore doesn't see the scanner {id}")))?;
-        let uuid = info.uuid.clone().unwrap_or(key);
+        let uuid = info.uuid.clone().unwrap_or_else(|| key.clone());
+        // A scanner closed just now is still exiting in AirScanScanner and icdd may still be
+        // reaping its PID: wait out the cooldown before asking for a new session. If it leaves the
+        // browser during the wait, open_session below reports NotFound cleanly.
+        let wait = LAST_CLOSED.lock().unwrap_or_else(|e| e.into_inner()).cooldown_remaining(&uuid, Instant::now(), CLOSE_COOLDOWN);
+        if !wait.is_zero() {
+            let _ = main_loop::wait(&objc::PRESENT, &objc::PRESENT_CHANGED, Instant::now() + wait, |p| {
+                (!p.iter().any(|d| d.id.key().eq_ignore_ascii_case(&key))).then_some(())
+            });
+        }
         let chan = Arc::new(Chan::default());
         let (u, c) = (uuid.clone(), chan.clone());
         main_loop::call(CALL, move || objc::open_session(&u, c)).ok_or_else(not_answering)??;
@@ -120,34 +129,89 @@ impl crate::Backend for Backend {
         // A session another process left open (it exited before closing it) makes ICA fail the
         // next open with -21345 until it notices: seen against the fake when a second process
         // opened the scanner just after the first exited. We close ours before exiting (`Drop`);
-        // for others', ask again a few times.
+        // for others', ask again a few times. A session that closes or goes silent while opening is
+        // reopened too; one total OPEN deadline bounds every attempt.
         let mut tries = 0;
-        let opened = loop {
-            let r = d.wait(OPEN, |e| match (&e.opened, e.ready) {
-                (Some(Err(err)), _) => Some(Err(err.clone())),
-                (Some(Ok(())), true) => Some(Ok(())),
-                _ if e.removed => Some(Err((0, "it went away".into()))),
-                _ => None,
-            });
-            match r {
-                Some(Err((-21345, _))) if tries < OPEN_RETRIES => {
-                    tries += 1;
-                    let _ = d.wait(Duration::from_secs(1), |e| e.removed.then_some(()));
-                    d.chan.update_with(|e| e.opened = None);
-                    let u = d.uuid.clone();
-                    main_loop::call(CALL, move || objc::reopen_session(&u)).ok_or_else(not_answering)?;
+        let deadline = Instant::now() + OPEN;
+        let opened: Result<()> = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let opened_ack = {
+                let e = d.chan.m.lock().unwrap_or_else(|e| e.into_inner());
+                !e.closed && !e.removed && matches!(e.opened, Some(Ok(())))
+            };
+            let slice = next_wait_slice(opened_ack, remaining);
+            let outcome = match d.wait(slice, |e| {
+                if e.removed {
+                    Some(OpenWait::Removed)
+                } else if e.closed {
+                    Some(OpenWait::ClosedDuringOpen(e.close_error.clone()))
+                } else {
+                    match (&e.opened, e.ready) {
+                        (Some(Err(err)), _) => Some(OpenWait::OpenError(err.0, err.1.clone())),
+                        (Some(Ok(())), true) => Some(OpenWait::Ready),
+                        _ => None,
+                    }
                 }
-                r => break r,
+            }) {
+                Some(outcome) => outcome,
+                None => {
+                    let opened_ack = {
+                        let e = d.chan.m.lock().unwrap_or_else(|e| e.into_inner());
+                        !e.closed && !e.removed && matches!(e.opened, Some(Ok(())))
+                    };
+                    let u = d.uuid.clone();
+                    let has_open_session = main_loop::call(CALL, move || objc::has_open_session(&u)).ok_or_else(not_answering)?;
+                    OpenWait::TimedOut { opened_ack, has_open_session }
+                }
+            };
+            let rem_after = deadline.saturating_duration_since(Instant::now());
+            match decide_open(outcome, tries, rem_after) {
+                OpenAction::Connected => break Ok(()),
+                OpenAction::Fail(code, text) => break Err(map_error(code, &text, &name, false, 0)),
+                OpenAction::Timeout { opened_ack } => break Err(Error::new(ErrorKind::Offline, format!("{name} didn't answer (ImageCaptureCore {})", if opened_ack { "opened a session but the scanner never became ready" } else { "didn't open a session" }))),
+                OpenAction::Retry { reopen: false, .. } => continue,
+                OpenAction::Retry { delay, reopen: true } => {
+                    tries += 1;
+                    if !delay.is_zero() {
+                        let _ = d.wait(delay.min(rem_after), |e| (e.removed || (!e.closed && matches!(e.opened, Some(Ok(()))))).then_some(()));
+                    }
+                    enum Reopen {
+                        Connected,
+                        Removed,
+                        Wait,
+                        Reopened,
+                    }
+                    let (u, chan) = (d.uuid.clone(), d.chan.clone());
+                    let step = main_loop::call(CALL, move || {
+                        let mut e = chan.m.lock().unwrap_or_else(|e| e.into_inner());
+                        if e.removed {
+                            return Reopen::Removed;
+                        }
+                        if !e.closed && matches!(e.opened, Some(Ok(()))) {
+                            return if e.ready { Reopen::Connected } else { Reopen::Wait };
+                        }
+                        if !e.closed && objc::has_open_session(&u) {
+                            return Reopen::Wait;
+                        }
+                        e.opened = None;
+                        e.ready = false;
+                        e.closed = false;
+                        e.close_error = None;
+                        e.status_reads = 0;
+                        drop(e);
+                        objc::reopen_session(&u);
+                        Reopen::Reopened
+                    })
+                    .ok_or_else(not_answering)?;
+                    match step {
+                        Reopen::Connected => break Ok(()),
+                        Reopen::Removed => break Err(map_error(0, "it went away", &name, false, 0)),
+                        Reopen::Wait | Reopen::Reopened => {}
+                    }
+                }
             }
         };
-        match opened {
-            Some(Ok(())) => {}
-            Some(Err((code, text))) => return Err(map_error(code, &text, &name, false, 0)),
-            None => {
-                let opened = d.chan.m.lock().unwrap_or_else(|e| e.into_inner()).opened.is_some();
-                return Err(Error::new(ErrorKind::Offline, format!("{name} didn't answer (ImageCaptureCore {})", if opened { "opened a session but the scanner never became ready" } else { "didn't open a session" })));
-            }
-        }
+        opened?;
         let mut d = d;
         d.opened = Instant::now();
         let u = d.uuid.clone();
@@ -176,13 +240,34 @@ impl Drop for Ica {
     /// Closes the session and waits for ICA to say so: a process that exits with it open leaves
     /// the scanner unopenable for the next one for a while (`Backend::open`).
     fn drop(&mut self) {
-        let open = matches!(self.chan.m.lock().unwrap_or_else(|e| e.into_inner()).opened, Some(Ok(())));
-        let u = self.uuid.clone();
-        if open && main_loop::call(CALL, move || objc::close_session(&u)).is_some() {
+        let already_removed = self.chan.m.lock().unwrap_or_else(|e| e.into_inner()).removed;
+        let closing = if already_removed {
+            false
+        } else {
+            let (u, chan) = (self.uuid.clone(), self.chan.clone());
+            main_loop::call(CALL, move || {
+                let mut e = chan.m.lock().unwrap_or_else(|e| e.into_inner());
+                if e.removed {
+                    return false;
+                }
+                let active = (matches!(e.opened, Some(Ok(()))) && !e.closed) || objc::has_open_session(&u);
+                if !active {
+                    return false;
+                }
+                e.closed = false;
+                e.close_error = None;
+                drop(e);
+                objc::close_session(&u);
+                true
+            })
+            .unwrap_or(false)
+        };
+        if closing {
             let _ = self.wait(CLOSE, |e| (e.closed || e.removed).then_some(()));
         }
-        let uuid = self.uuid.clone();
-        main_loop::post(move || objc::forget(&uuid));
+        let (uuid, chan) = (self.uuid.clone(), self.chan.clone());
+        let _ = main_loop::call(CALL, move || objc::forget(&uuid, &chan));
+        LAST_CLOSED.lock().unwrap_or_else(|e| e.into_inner()).record_close(&self.uuid, Instant::now());
     }
 }
 
