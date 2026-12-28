@@ -78,9 +78,9 @@ pub struct TextPage {
     pub page: usize,
     pub size: Size,
     pub chars: Vec<TextChar>,
-    /// Ordered by character range, without overlap.
+    /// Non-empty (`start < end <= chars.len()`), ordered by character range without overlap; lookup methods rely on this.
     pub words: Vec<TextWord>,
-    /// Ordered by character range and covering `chars` without overlap.
+    /// Non-empty (`start < end <= chars.len()`), ordered by character range and covering `chars` without overlap; lookup methods rely on this.
     pub lines: Vec<TextLine>,
     pub source: TextSource,
     /// Character styles (`TextChar::style`); empty unless read with styles.
@@ -1152,8 +1152,8 @@ impl TextPage {
     }
 
     pub fn word_of(&self, index: usize) -> Option<&TextWord> {
-        let start = self.words.partition_point(|w| w.chars.start <= index);
-        start.checked_sub(1).map(|i| &self.words[i]).filter(|w| w.chars.contains(&index))
+        let start = self.words.partition_point(|w| w.chars.end <= index);
+        self.words.get(start).filter(|w| w.chars.contains(&index))
     }
 
     /// The character whose box contains `p`.
@@ -1213,15 +1213,16 @@ impl TextPage {
     /// Highlight rectangles for caret range `range`: one per line it touches.
     pub fn range_rects(&self, range: Range<usize>) -> Vec<Rect> {
         let mut out = Vec::new();
-        if range.start >= range.end {
+        let (ra, rb) = (range.start.min(self.chars.len()), range.end.min(self.chars.len()));
+        if ra >= rb {
             return out;
         }
-        let start = self.lines.partition_point(|l| l.chars.end <= range.start);
+        let start = self.lines.partition_point(|l| l.chars.end <= ra);
         for line in &self.lines[start..] {
-            if line.chars.start >= range.end {
+            if line.chars.start >= rb {
                 break;
             }
-            let (a, b) = (line.chars.start.max(range.start), line.chars.end.min(range.end));
+            let (a, b) = (line.chars.start.max(ra), line.chars.end.min(rb));
             if a >= b {
                 continue;
             }
@@ -1236,4 +1237,3 @@ impl TextPage {
         out
     }
 }
-

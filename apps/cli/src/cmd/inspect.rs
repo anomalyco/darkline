@@ -11,6 +11,9 @@ use serde::Serialize;
 
 /// The text whose characters' centres fall inside each group of `areas`, in reading order.
 fn text_under_page(tp: &TextPage, groups: &[&[[f32; 4]]]) -> Vec<Option<String>> {
+    if groups.is_empty() || groups.iter().all(|a| a.is_empty()) {
+        return vec![None; groups.len()];
+    }
     struct State {
         rects: Vec<Rect>,
         s: String,
@@ -153,14 +156,18 @@ pub fn links(a: &LinksArgs, g: &Global) -> Result<(), Fail> {
         let per = crate::out::par_map(&pages, g.threads, |&p| -> Result<Vec<Link>, Fail> {
             let mut v = insp.links(p)?;
             if !a.no_text && !v.is_empty() {
-                let groups: Vec<&[[f32; 4]]> = v.iter().map(|l| std::slice::from_ref(&l.rect)).collect();
-                let tp = input.doc().ok().and_then(|d| d.text_page(p).ok());
-                let texts = match tp {
-                    Some(tp) => text_under_page(&tp, &groups),
-                    None => vec![None; groups.len()],
-                };
-                for (l, t) in v.iter_mut().zip(texts) {
-                    l.text = t;
+                if let Some(tp) = input.doc().ok().and_then(|d| d.text_page(p).ok()) {
+                    let texts = {
+                        let groups: Vec<&[[f32; 4]]> = v.iter().map(|l| std::slice::from_ref(&l.rect)).collect();
+                        text_under_page(&tp, &groups)
+                    };
+                    for (l, t) in v.iter_mut().zip(texts) {
+                        l.text = t;
+                    }
+                } else {
+                    for l in &mut v {
+                        l.text = None;
+                    }
                 }
             }
             Ok(v)

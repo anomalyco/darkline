@@ -913,3 +913,137 @@ fn arabic_rtl_text_and_diacritic_insensitive_search() {
     assert_eq!(v["hits"].as_array().map(|a| a.len()), Some(1));
     assert_eq!(v["hits"][0]["text"], "الكتابَ");
 }
+
+/// A one-page PDF of Helvetica text lines on separate baselines, each line a separate content
+/// stream operation.
+fn simple_text_pdf(d: &Path, name: &str, lines: &[&str]) -> std::path::PathBuf {
+    let mut content = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        content.push_str(&format!("BT /F1 12 Tf 20 {} Td ({line}) Tj ET\n", 700 - i * 20));
+    }
+    let bytes = pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        stream_obj("", content.as_bytes()),
+    ]);
+    let f = d.join(name);
+    std::fs::write(&f, bytes).unwrap();
+    f
+}
+
+#[test]
+fn text_lookups_through_cli_paths() {
+    let d = tmp("text-lookups");
+    // Page 1 text and links, page 2 text with no links.
+    let page1 = "BT /F1 12 Tf 20 700 Td (First line) Tj ET\n\
+                 BT /F1 12 Tf 20 680 Td (Second line) Tj ET\n\
+                 BT /F1 12 Tf 20 640 Td (Duplicate me) Tj ET";
+    let page2 = "BT /F1 12 Tf 20 700 Td (Page two text) Tj ET";
+    let link = |rect: &str, n: usize| {
+        format!(
+            "<< /Type /Annot /Subtype /Link /Rect [{rect}] /Border [0 0 0] /A << /S /URI /URI (https://example.com/{n}) >> >>"
+        )
+    };
+    let objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 13 0 R >>".to_vec(),
+        stream_obj("", page1.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        link("20 670 300 715", 1).into_bytes(),
+        link("20 630 300 655", 2).into_bytes(),
+        link("20 630 300 655", 2).into_bytes(),
+        link("20 690 200 715", 3).into_bytes(),
+        link("20 100 100 120", 4).into_bytes(),
+        link("250 250 250 250", 5).into_bytes(),
+        stream_obj("", page2.as_bytes()),
+    ];
+    let f = d.join("links.pdf");
+    std::fs::write(&f, pdf_bytes(&objs)).unwrap();
+
+    let links = json(&["links", s(&f)]);
+    assert_eq!(links["schema"], "reader.links/1");
+    assert_eq!(links["count"], 6);
+    let rows = links["links"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|l| l["page"] == 1), "{links}");
+    assert_eq!(rows[1]["rect"], rows[2]["rect"]);
+    let texts: Vec<Option<&str>> = rows.iter().map(|l| l.get("text").and_then(|t| t.as_str())).collect();
+    assert_eq!(
+        texts,
+        vec![
+            Some("First line Second line"),
+            Some("Duplicate me"),
+            Some("Duplicate me"),
+            Some("First line"),
+            None,
+            None,
+        ],
+        "{links}"
+    );
+
+    let text_pages = json_lines(&["text", s(&f), "--detail", "words"]);
+    assert_eq!(text_pages.len(), 2);
+    let line_texts: Vec<&str> = text_pages[0]["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap()).collect();
+    assert_eq!(line_texts, ["First line", "Second line", "Duplicate me"]);
+    let line_words: Vec<Vec<&str>> = text_pages[0]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["words"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap()).collect())
+        .collect();
+    assert_eq!(line_words, vec![vec!["First", "line"], vec!["Second", "line"], vec!["Duplicate", "me"]]);
+    assert_eq!(text_pages[1]["lines"][0]["text"], "Page two text");
+
+    let words_pages = json_lines(&["words", s(&f)]);
+    assert_eq!(words_pages.len(), 2);
+    let words: Vec<&str> = words_pages[0]["words"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap()).collect();
+    assert_eq!(words, ["First", "line", "Second", "line", "Duplicate", "me"]);
+    let words2: Vec<&str> = words_pages[1]["words"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap()).collect();
+    assert_eq!(words2, ["Page", "two", "text"]);
+
+    // Two distinct invisible lines in non-JSON TSV mode: the reused buffer is cleared per line.
+    let mut hidden_content = String::new();
+    for (y, line) in [(200, "first hidden"), (100, "second hidden")] {
+        hidden_content.push_str(&format!("BT 3 Tr /F1 12 Tf 20 {y} Td ({line}) Tj ET\n"));
+    }
+    let hidden_bytes = pdf_bytes(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        stream_obj("", hidden_content.as_bytes()),
+    ]);
+    let hidden_f = d.join("hidden-tsv.pdf");
+    std::fs::write(&hidden_f, hidden_bytes).unwrap();
+    let out = ok(&["hidden", s(&hidden_f)]);
+    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows[0], ["page", "x0", "y0", "x1", "y1", "reason", "text"]);
+    assert_eq!(rows.len(), 3, "{out}");
+    assert_eq!(rows[1][5], "invisible");
+    assert_eq!(rows[2][5], "invisible");
+    assert_eq!(rows[1][6], "first hidden");
+    assert_eq!(rows[2][6], "second hidden");
+
+    // textdiff: one changed line and one changed hyphenated line.
+    let a = simple_text_pdf(&d, "a.pdf", &["Title", "Old value", "Unchanged", "hyphen-", "Tail"]);
+    let b = simple_text_pdf(&d, "b.pdf", &["Title", "New value", "Unchanged", "hyphenated-", "Tail"]);
+    let o = run(&["textdiff", s(&a), s(&b), "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
+    let diff: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(diff["schema"], "reader.textdiff/1");
+    assert_eq!(diff["identical"], false);
+    assert_eq!(diff["lines_a"], 5);
+    assert_eq!(diff["lines_b"], 5);
+    let changes = diff["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{diff}");
+    assert_eq!(changes[0]["op"], "replace");
+    assert_eq!(changes[0]["a"]["lines"], serde_json::json!(["Old value"]));
+    assert_eq!(changes[0]["b"]["lines"], serde_json::json!(["New value"]));
+    assert_eq!(changes[1]["op"], "replace");
+    assert_eq!(changes[1]["a"]["lines"], serde_json::json!(["hyphen-"]));
+    assert_eq!(changes[1]["b"]["lines"], serde_json::json!(["hyphenated-"]));
+}

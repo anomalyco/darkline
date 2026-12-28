@@ -119,20 +119,12 @@ fn page_json(file: &str, tp: &TextPage, detail: Detail, text: String) -> PageTex
     let lines = (detail != Detail::Plain).then(|| {
         tp.lines
             .iter()
-            .map(|l| {
-                let mut line = String::new();
-                tp.text_range_into(&mut line, l.chars.clone());
-                Line {
-                    text: line,
-                    bbox: rect(&l.bbox),
-                    rtl: l.rtl,
-                    ocr: l.ocr,
-                    words: (detail == Detail::Words).then(|| tp.words[l.words.clone()].iter().map(|w| {
-                        let mut text = String::new();
-                        tp.text_range_into(&mut text, w.chars.clone());
-                        Word { text, bbox: rect(&w.bbox), quad: quad(&word_quad(tp, w, l.rtl)) }
-                    }).collect()),
-                }
+            .map(|l| Line {
+                text: tp.text_range(l.chars.clone()),
+                bbox: rect(&l.bbox),
+                rtl: l.rtl,
+                ocr: l.ocr,
+                words: (detail == Detail::Words).then(|| tp.words[l.words.clone()].iter().map(|w| Word { text: tp.text_range(w.chars.clone()), bbox: rect(&w.bbox), quad: quad(&word_quad(tp, w, l.rtl)) }).collect()),
             })
             .collect()
     });
@@ -280,9 +272,7 @@ pub fn words(a: &WordsArgs, g: &Global) -> Result<(), Fail> {
             let mut words = Vec::new();
             for (li, l) in tp.lines.iter().enumerate() {
                 for w in &tp.words[l.words.clone()] {
-                    let mut text = String::new();
-                    tp.text_range_into(&mut text, w.chars.clone());
-                    words.push(WordBox { text, bbox: rect(&w.bbox), quad: quad(&word_quad(&tp, w, l.rtl)), line: li, rtl: l.rtl, ocr: l.ocr });
+                    words.push(WordBox { text: tp.text_range(w.chars.clone()), bbox: rect(&w.bbox), quad: quad(&word_quad(&tp, w, l.rtl)), line: li, rtl: l.rtl, ocr: l.ocr });
                 }
             }
             if g.json {
@@ -413,16 +403,7 @@ pub fn hidden(a: &HiddenArgs, g: &Global) -> Result<(), Fail> {
         par_stream(&pages, g.threads, |&p| doc.hidden_text(p).and_then(|h| Ok((p, doc.page_size(p)?, h))).map_err(Fail::from), |_, r| {
             let written = r.and_then(|(p, size, hidden)| {
                 if g.json {
-                    let lines = hidden
-                        .iter()
-                        .flat_map(|(by, tp)| {
-                            tp.lines.iter().map(|l| {
-                                let mut text = String::new();
-                                tp.text_range_into(&mut text, l.chars.clone());
-                                HiddenLine { text, bbox: rect(&l.bbox), reason: Reason::of(*by).0 }
-                            })
-                        })
-                        .collect();
+                    let lines = hidden.iter().flat_map(|(by, tp)| tp.lines.iter().map(|l| HiddenLine { text: tp.text_range(l.chars.clone()), bbox: rect(&l.bbox), reason: Reason::of(*by).0 })).collect();
                     return print_json(&PageHidden { schema: schema("hidden"), file: input.name.clone(), page: p + 1, width: r2(size.w), height: r2(size.h), lines });
                 }
                 let mut s = String::new();
