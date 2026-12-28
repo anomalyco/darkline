@@ -362,7 +362,7 @@ private struct PageAppearanceEditor: View {
                          onRevert: revertInk)
             if let ratio = lowContrastRatio {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(Strings.pageColoursLowContrast(PageTheme.formatContrastFloor(ratio)), systemImage: "exclamationmark.triangle")
+                    Label(Strings.pageColoursLowContrast(PageTheme.formatContrastFloor(ratio)), systemImage: "exclamationmark.circle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -382,6 +382,8 @@ private struct PageAppearanceEditor: View {
                 Circle().fill(Color(uiColor: ThemeColor.rgb(swatch.ink))).frame(width: 12, height: 12)
             }
             .frame(width: 32, height: 32)
+            .overlay(Circle().strokeBorder(Color(.borderStrong), lineWidth: 1))
+            .padding(4)
             .overlay(Circle().strokeBorder(on ? Color.primary : Color.clear, lineWidth: 2))
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
@@ -563,17 +565,21 @@ private struct PageAppearanceCard: View {
     }
 
     private var preview: some View {
-        ZStack {
+        let sample = Strings.pageThemeSample
+        let chars = Array(sample)
+        let left = chars.count >= 2 ? String(chars[0]) : sample
+        let right = chars.count >= 2 ? String(chars[1]) : sample
+        return ZStack {
             if choice == .followApp {
                 HStack(spacing: 0) {
                     Rectangle().fill(Color(uiColor: ThemeColor.rgb(0xFFFFFF)))
                     Rectangle().fill(Color(uiColor: ThemeColor.rgb(0x18181A)))
                 }
                 HStack(spacing: 0) {
-                    Text(Strings.pageThemeSample)
+                    Text(left)
                         .foregroundStyle(Color(uiColor: ThemeColor.rgb(0x000000)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Text(Strings.pageThemeSample)
+                    Text(right)
                         .foregroundStyle(Color(uiColor: ThemeColor.rgb(0xD8D8DA)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -586,8 +592,8 @@ private struct PageAppearanceCard: View {
         .font(.system(size: 17, weight: .semibold))
         .frame(maxWidth: .infinity)
         .frame(height: 52)
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .padding(3)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(4)
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(on ? Color.primary : Color.clear, lineWidth: 2)

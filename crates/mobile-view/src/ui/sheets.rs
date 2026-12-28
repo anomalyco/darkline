@@ -152,7 +152,7 @@ impl<H: Host> Ui<'_, H> {
                 .center()
                 .child(
                     text(glyph)
-                        .font(TextStyle::new(14., 500.))
+                        .font(TextStyle::new(16., 560.))
                         .color(Color::srgb_u8(ink[0], ink[1], ink[2]))
                         .a11y_hidden(),
                 )
@@ -194,14 +194,18 @@ impl<H: Host> Ui<'_, H> {
             .grow(1.)
             .min_w(0.)
             .min_h(96.)
-            .padding(2.)
-            .radius(10.)
-            .border(2., if on { k.c.text_base } else { Color::TRANSPARENT })
             .child(
                 col()
                     .w_full()
-                    .gap(6.)
-                    .child(preview)
+                    .gap(4.)
+                    .child(
+                        el()
+                            .w_full()
+                            .padding(4.)
+                            .radius(12.)
+                            .border(2., if on { k.c.text_base } else { Color::TRANSPARENT })
+                            .child(preview),
+                    )
                     .child(
                         text(name)
                             .font(if on { k.ty.small_medium } else { k.ty.small })
@@ -259,7 +263,7 @@ impl<H: Host> Ui<'_, H> {
             .size(20., 20.)
             .radius(10.)
             .fill(Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
-            .border(1., k.c.border_base);
+            .border(1., if k.dark { k.c.border_strong } else { k.c.border_base });
         let edit = match field {
             HexField::Paper => &s.paper_hex,
             HexField::Ink => &s.ink_hex,
@@ -364,7 +368,7 @@ impl<H: Host> Ui<'_, H> {
                         .size(32., 32.)
                         .radius(16.)
                         .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
-                        .border(1., k.c.border_base)
+                        .border(1., if k.dark { k.c.border_strong } else { k.c.border_base })
                         .center()
                         .child(
                             el()
@@ -928,6 +932,15 @@ impl<H: Host> Ui<'_, H> {
                     (Some(PagePreset::Custom), t::page_appearance_custom(), "custom"),
                 ] {
                     let on = override_preset == preset;
+                    let paper = match preset {
+                        None => s.default_page_theme().paper(),
+                        Some(p) => p.resolve(s.custom_paper(), s.custom_ink(), s.keep_images()).paper(),
+                    };
+                    let paper_swatch = el()
+                        .size(16., 16.)
+                        .radius(8.)
+                        .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+                        .border(1., if k.dark { k.c.border_strong } else { k.c.border_base });
                     let mark = el()
                         .size(20., 20.)
                         .radius(10.)
@@ -954,6 +967,7 @@ impl<H: Host> Ui<'_, H> {
                                     .center_y()
                                     .gap(8.)
                                     .child(text(label.to_owned()).font(k.ty.ui).color(k.c.text_base).grow(1.).min_w(0.).truncate())
+                                    .child(paper_swatch)
                                     .child(mark),
                             ),
                     );

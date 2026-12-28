@@ -1899,6 +1899,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     if (pageAppearanceOpen) {
         PageAppearanceSheet(
             current = pageThemeOverride,
+            defaultPaper = PageThemePrefs.get(context).defaultTheme(appDark).paperArgb,
             onDismiss = { pageAppearanceOpen = false },
             onPick = { model.setPagePreset(it) },
             onChangeColours = {
@@ -2122,14 +2123,16 @@ private val ZOOM_OUT = setOf(KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUB
 @Composable
 private fun PageAppearanceSheet(
     current: PagePreset?,
+    defaultPaper: Int,
     onDismiss: () -> Unit,
     onPick: (PagePreset?) -> Unit,
     onChangeColours: () -> Unit,
 ) {
     val t = LocalTokens.current
+    val prefs = PageThemePrefs.get(LocalContext.current)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp).selectableGroup()) {
-            PageAppearanceRow(stringResource(R.string.page_appearance_use_default), selected = current == null) { onPick(null) }
+            PageAppearanceRow(stringResource(R.string.page_appearance_use_default), defaultPaper, selected = current == null) { onPick(null) }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 1.dp, color = t.border)
             for (preset in PagePreset.entries) {
                 val name = when (preset) {
@@ -2139,7 +2142,8 @@ private fun PageAppearanceSheet(
                     PagePreset.DARK -> stringResource(R.string.page_appearance_dark)
                     PagePreset.CUSTOM -> stringResource(R.string.page_appearance_custom)
                 }
-                PageAppearanceRow(name, selected = current == preset) { onPick(preset) }
+                val paper = preset.resolve(prefs.paper, prefs.ink, prefs.keepImages).paperArgb
+                PageAppearanceRow(name, paper, selected = current == preset) { onPick(preset) }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 1.dp, color = t.border)
             Row(
@@ -2153,12 +2157,14 @@ private fun PageAppearanceSheet(
 }
 
 @Composable
-private fun PageAppearanceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun PageAppearanceRow(label: String, paper: Int, selected: Boolean, onClick: () -> Unit) {
     val t = LocalTokens.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Box(Modifier.size(18.dp).clip(CircleShape).background(Color(paper)).border(1.dp, t.borderStrong, CircleShape))
         Text(label, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge, color = t.text)
         if (selected) Icon(painterResource(R.drawable.ic_m_check), null, Modifier.size(22.dp), tint = t.text)
     }

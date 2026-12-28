@@ -162,7 +162,8 @@ fn build_light_ramp(paper: [u8; 3], ink: [u8; 3]) -> [[u8; 3]; 256] {
         if g8 == 255 {
             return paper;
         }
-        let t = rgb8_to_oklab([g8; 3])[0];
+        let g32 = u32::from(g8);
+        let t = (g32 * (765 + g32)) as f32 / 260100.0;
         let l = ink_ok[0] + (paper_ok[0] - ink_ok[0]) * t;
         let a = ink_ok[1] + (paper_ok[1] - ink_ok[1]) * t;
         let b = ink_ok[2] + (paper_ok[2] - ink_ok[2]) * t;
@@ -199,7 +200,8 @@ fn light_custom_neutral(paper: [u8; 3], ink: [u8; 3], gray: u8) -> [u8; 3] {
         return paper;
     }
     let (paper_ok, ink_ok) = pole_pair(paper, ink);
-    let t = rgb8_to_oklab([gray; 3])[0];
+    let g = u32::from(gray);
+    let t = (g * (765 + g)) as f32 / 260100.0;
     let l = ink_ok[0] + (paper_ok[0] - ink_ok[0]) * t;
     let a = ink_ok[1] + (paper_ok[1] - ink_ok[1]) * t;
     let b = ink_ok[2] + (paper_ok[2] - ink_ok[2]) * t;
@@ -255,16 +257,32 @@ fn custom_dark_color(
     oklab_gamut(target_l, target_a, target_b, a_n, b_n, alpha, 7)
 }
 
-fn tinted_light_color(color: AlphaColor<Srgb>, paper_ok: [f32; 3], ink_ok: [f32; 3]) -> AlphaColor<Srgb> {
+fn tinted_light_color(
+    color: AlphaColor<Srgb>,
+    paper_ok: [f32; 3],
+    ink_ok: [f32; 3],
+    text: bool,
+    highlight: bool,
+) -> AlphaColor<Srgb> {
     let [r, g, blue, alpha] = color.components;
     let spread = r.max(g).max(blue) - r.min(g).min(blue);
     let [l, a, b, _] = color.convert::<Oklab>().components;
     let accent = (spread * 2.5).min(1.0);
+    let gray = ((r * 0.213 + g * 0.715 + blue * 0.072) * 255.0).round().clamp(0.0, 255.0) as u32;
+    let t = (gray * (765 + gray)) as f32 / 260100.0;
     let l_paper = paper_ok[0];
     let l_ink = ink_ok[0];
-    let target_l = l_ink + (l_paper - l_ink) * l;
-    let a_n = ink_ok[1] + (paper_ok[1] - ink_ok[1]) * l;
-    let b_n = ink_ok[2] + (paper_ok[2] - ink_ok[2]) * l;
+    let l_n = l_ink + (l_paper - l_ink) * t;
+    let a_n = ink_ok[1] + (paper_ok[1] - ink_ok[1]) * t;
+    let b_n = ink_ok[2] + (paper_ok[2] - ink_ok[2]) * t;
+    let target_l = if highlight {
+        l_ink + (l_paper - l_ink) * l
+    } else if text {
+        l_n
+    } else {
+        let l_vivid = (l * l_paper).clamp(l_ink, l_paper);
+        l_n + (l_vivid - l_n) * accent
+    };
     let target_a = a_n + (a - a_n) * accent;
     let target_b = b_n + (b - b_n) * accent;
     oklab_gamut(target_l, target_a, target_b, a_n, b_n, alpha, 7)
@@ -281,7 +299,7 @@ fn map_colored(
     if theme.is_dark() {
         custom_dark_color(color, paper_ok, ink_ok, text, highlight)
     } else {
-        tinted_light_color(color, paper_ok, ink_ok)
+        tinted_light_color(color, paper_ok, ink_ok, text, highlight)
     }
 }
 

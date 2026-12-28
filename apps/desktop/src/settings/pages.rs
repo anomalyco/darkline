@@ -253,8 +253,13 @@ fn page_appearance_row(s: &App, k: &Kit) -> El {
         .w_full()
         .py(12.0)
         .gap(12.0)
-        .child(text(t::page_appearance()).font(k.ty.ui_medium).color(k.c.text_strong))
-        .child(text(t::page_appearance_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0))
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(text(t::page_appearance()).font(k.ty.ui_medium).color(k.c.text_strong))
+                .child(text(t::page_appearance_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0)),
+        )
         .child(grid)
 }
 
@@ -279,11 +284,15 @@ fn page_appearance_tile(s: &App, k: &Kit, choice: PageAppearance) -> El {
         .cursor(Cursor::Pointer)
         .grow(1.0)
         .min_w(0.0)
-        .padding(2.0)
-        .radius(10.0)
-        .border(2.0, if on { k.c.text_base } else { Color::TRANSPARENT })
-        .gap(6.0)
-        .child(preview)
+        .gap(4.0)
+        .child(
+            el()
+                .w_full()
+                .padding(4.0)
+                .radius(12.0)
+                .border(2.0, if on { k.c.text_base } else { Color::TRANSPARENT })
+                .child(preview),
+        )
         .child(
             text(name)
                 .font(if on { k.ty.small_medium } else { k.ty.small })
@@ -314,7 +323,7 @@ fn solid_page_preview(paper: [u8; 3], ink: [u8; 3], k: &Kit) -> El {
         .w_full()
         .h(48.0)
         .radius(8.0)
-        .border(1.0, k.c.border_base)
+        .border(1.0, if k.dark { k.c.border_strong } else { k.c.border_base })
         .clip_rounded(8.0)
         .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
         .center()
@@ -343,7 +352,7 @@ fn follow_app_preview(k: &Kit) -> El {
             .center()
             .child(
                 text(glyph)
-                    .font(TextStyle::new(14.0, 500.0))
+                    .font(TextStyle::new(16.0, 560.0))
                     .color(Color::srgb_u8(ink[0], ink[1], ink[2]))
                     .a11y_hidden(),
             )
@@ -352,7 +361,7 @@ fn follow_app_preview(k: &Kit) -> El {
         .w_full()
         .h(48.0)
         .radius(8.0)
-        .border(1.0, k.c.border_base)
+        .border(1.0, if k.dark { k.c.border_strong } else { k.c.border_base })
         .clip_rounded(8.0)
         .child(half([255, 255, 255], [0, 0, 0], left))
         .child(half(PageTheme::DARK_PAPER, PageTheme::DARK_INK, right))
@@ -435,7 +444,7 @@ fn page_colours_row(s: &App, k: &Kit) -> El {
                     .size(32.0, 32.0)
                     .radius(16.0)
                     .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
-                    .border(1.0, k.c.border_base)
+                    .border(1.0, if k.dark { k.c.border_strong } else { k.c.border_base })
                     .center()
                     .child(el().size(10.0, 10.0).radius(5.0).fill(Color::srgb_u8(ink[0], ink[1], ink[2]))),
             )
@@ -461,6 +470,11 @@ fn page_colours_row(s: &App, k: &Kit) -> El {
         .child(text(t::page_colours()).font(k.ty.ui_medium).color(k.c.text_strong))
         .child(swatches)
         .child(fields);
+    if s.settings.paper_error || s.settings.ink_error {
+        body = body.child(
+            crate::chrome::inline_error("page-colours-invalid", t::page_colours_invalid().to_string(), k).w_full(),
+        );
+    }
     if let Some(warning) = contrast_warning(s, k) {
         body = body.child(warning);
     }
@@ -468,9 +482,9 @@ fn page_colours_row(s: &App, k: &Kit) -> El {
 }
 
 fn colour_field(s: &App, k: &Kit, field: HexField) -> El {
-    let (label, input_key, swatch_key, error_key) = match field {
-        HexField::Paper => (t::page_colours_paper(), "page-paper-input", "page-paper-swatch", "page-paper-error"),
-        HexField::Ink => (t::page_colours_text(), "page-ink-input", "page-ink-swatch", "page-ink-error"),
+    let (label, input_key, swatch_key) = match field {
+        HexField::Paper => (t::page_colours_paper(), "page-paper-input", "page-paper-swatch"),
+        HexField::Ink => (t::page_colours_text(), "page-ink-input", "page-ink-swatch"),
     };
     let rgb = field.last_valid(s);
     let swatch = el()
@@ -478,7 +492,7 @@ fn colour_field(s: &App, k: &Kit, field: HexField) -> El {
         .size(20.0, 20.0)
         .radius(10.0)
         .fill(Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
-        .border(1.0, k.c.border_base);
+        .border(1.0, if k.dark { k.c.border_strong } else { k.c.border_base });
     let input = TextInput::new(field.edit(&s.settings))
         .label(label)
         .width(Some(112.0))
@@ -497,7 +511,7 @@ fn colour_field(s: &App, k: &Kit, field: HexField) -> El {
         .on_key_preview(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| colour_key(s, ev, tx, field))
         .build(k)
         .key(input_key);
-    let mut col = col()
+    col()
         .key(format!("page-colour-{}-field", if field == HexField::Paper { "paper" } else { "ink" }))
         .gap(6.0)
         .min_w(0.0)
@@ -508,11 +522,7 @@ fn colour_field(s: &App, k: &Kit, field: HexField) -> El {
                 .child(text(label).font(k.ty.small_medium).color(k.c.text_muted))
                 .child(swatch),
         )
-        .child(input);
-    if field.error(&s.settings) {
-        col = col.child(crate::chrome::inline_error(error_key, t::page_colours_invalid().to_string(), k));
-    }
-    col
+        .child(input)
 }
 
 fn colour_changed(s: &mut App, tx: &mut Tx, field: HexField) {

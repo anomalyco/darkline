@@ -310,6 +310,25 @@ fn monochrome_scan_adapts_across_themes() {
 }
 
 #[test]
+fn light_tinted_pages_keep_text_links_and_headings_readable() {
+    let light_custom = PageTheme::custom([0xE8, 0xEE, 0xF4], [0x1F, 0x29, 0x33], true);
+    for theme in [PageTheme::Sepia, PageTheme::Sage, light_custom] {
+        let p = theme.paper();
+        let paper = [p[0], p[1], p[2]];
+        let rgb3 = |rgba: [u8; 4]| [rgba[0], rgba[1], rgba[2]];
+        let caption = rgb3(theme.ink([97, 102, 107, 255], true));
+        let link = rgb3(theme.ink([20, 92, 199, 255], true));
+        let heading = rgb3(theme.ink([20, 25, 30, 255], true));
+        let caption_ratio = contrast_ratio(paper, caption);
+        let link_ratio = contrast_ratio(paper, link);
+        let heading_ratio = contrast_ratio(paper, heading);
+        assert!(caption_ratio >= 4.5, "{theme:?}: caption {caption:?} contrast {caption_ratio}");
+        assert!(link_ratio >= 4.5, "{theme:?}: link {link:?} contrast {link_ratio}");
+        assert!(heading_ratio >= 8.5, "{theme:?}: heading {heading:?} contrast {heading_ratio}");
+    }
+}
+
+#[test]
 fn page_theme_bits_round_trip() {
     assert_eq!(PageTheme::Original.to_bits(), 0);
     assert_eq!(PageTheme::Night.to_bits(), 1);

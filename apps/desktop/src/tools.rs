@@ -617,7 +617,7 @@ fn page_appearance_menu(s: &App, k: &Kit) -> MenuItem {
         MenuEntry::item(item)
     };
     let entries = vec![
-        choice("page-appearance-default", t::page_appearance_use_default(), None, None),
+        choice("page-appearance-default", t::page_appearance_use_default(), None, Some(default_page_swatch(s, k))),
         MenuEntry::Separator,
         choice("page-appearance-original", t::page_appearance_original(), Some(PagePreset::Original), Some(page_preset_swatch(s, k, PagePreset::Original))),
         choice("page-appearance-sepia", t::page_appearance_sepia(), Some(PagePreset::Sepia), Some(page_preset_swatch(s, k, PagePreset::Sepia))),
@@ -628,6 +628,7 @@ fn page_appearance_menu(s: &App, k: &Kit) -> MenuItem {
         MenuEntry::item(
             MenuItem::new(t::page_appearance_change_colours())
                 .key("more-page-appearance-change-colours")
+                .lead(el().size(14.0, 14.0))
                 .on_select_tx(|s: &mut App, tx: &mut Tx| {
                     s.custom.menu = None;
                     s.custom.page_appearance_open = false;
@@ -640,6 +641,16 @@ fn page_appearance_menu(s: &App, k: &Kit) -> MenuItem {
         .icon(&ic::APPEARANCE)
         .submenu(entries, s.custom.page_appearance_open)
         .on_submenu(|s: &mut App, open| s.custom.page_appearance_open = open)
+}
+
+/// The resolved default page theme's paper as a small swatch for the ⋯ submenu.
+fn default_page_swatch(s: &App, k: &Kit) -> El {
+    let paper = s.default_page_theme().paper();
+    el()
+        .size(14.0, 14.0)
+        .radius(4.0)
+        .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
+        .border(1.0, k.c.border_base)
 }
 
 /// A preset's paper and ink as a small swatch for the ⋯ submenu.

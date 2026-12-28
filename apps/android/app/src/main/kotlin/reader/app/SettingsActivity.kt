@@ -50,6 +50,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -57,7 +58,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,12 +89,12 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -540,8 +540,8 @@ private fun PageAppearanceRows(
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
-                                Modifier.size(36.dp).border(2.dp, if (on) t.text else Color.Transparent, CircleShape).padding(3.dp)
-                                    .background(Color(argb(paper)), CircleShape).border(1.dp, t.border, CircleShape),
+                                Modifier.size(40.dp).border(2.dp, if (on) t.text else Color.Transparent, CircleShape).padding(4.dp)
+                                    .background(Color(argb(paper)), CircleShape).border(1.dp, t.borderStrong, CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(Modifier.size(10.dp).background(Color(argb(ink)), CircleShape))
@@ -549,76 +549,76 @@ private fun PageAppearanceRows(
                         }
                     }
                 }
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val livePaper = PageTheme.parseHexExact(paperDraft) ?: prefs.paper
-                            Box(Modifier.size(24.dp).clip(CircleShape).background(Color(argb(livePaper))).border(1.dp, t.border, CircleShape))
-                            OutlinedTextField(
-                                value = paperDraft,
-                                onValueChange = { next ->
-                                    paperDraft = next
-                                    val valid = PageTheme.isHexDraftValid(next)
-                                    val exact = if (valid) PageTheme.parseHexExact(next) else null
-                                    paperError = !valid
-                                    if (exact != null && exact != prefs.paper) applyCustom(exact, prefs.ink)
-                                },
-                                label = { Text(stringResource(R.string.page_colours_paper)) },
-                                singleLine = true,
-                                isError = paperError,
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Characters,
-                                    autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Ascii,
-                                    imeAction = ImeAction.Done,
-                                ),
-                                keyboardActions = KeyboardActions(onDone = {
-                                    commitPaper()
-                                    focusManager.clearFocus()
-                                }),
-                                supportingText = if (paperError) ({ PageColourError() }) else null,
-                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = t.focus, unfocusedBorderColor = t.border, cursorColor = t.accent),
-                                modifier = Modifier.weight(1f).onFocusChanged { s ->
-                                    val was = paperFocused
-                                    paperFocused = s.isFocused
-                                    if (was && !s.isFocused) commitPaper()
-                                },
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val liveInk = PageTheme.parseHexExact(inkDraft) ?: prefs.ink
-                            Box(Modifier.size(24.dp).clip(CircleShape).background(Color(argb(liveInk))).border(1.dp, t.border, CircleShape))
-                            OutlinedTextField(
-                                value = inkDraft,
-                                onValueChange = { next ->
-                                    inkDraft = next
-                                    val valid = PageTheme.isHexDraftValid(next)
-                                    val exact = if (valid) PageTheme.parseHexExact(next) else null
-                                    inkError = !valid
-                                    if (exact != null && exact != prefs.ink) applyCustom(prefs.paper, exact)
-                                },
-                                label = { Text(stringResource(R.string.page_colours_text)) },
-                                singleLine = true,
-                                isError = inkError,
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.Characters,
-                                    autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Ascii,
-                                    imeAction = ImeAction.Done,
-                                ),
-                                keyboardActions = KeyboardActions(onDone = {
-                                    commitInk()
-                                    focusManager.clearFocus()
-                                }),
-                                supportingText = if (inkError) ({ PageColourError() }) else null,
-                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = t.focus, unfocusedBorderColor = t.border, cursorColor = t.accent),
-                                modifier = Modifier.weight(1f).onFocusChanged { s ->
-                                    val was = inkFocused
-                                    inkFocused = s.isFocused
-                                    if (was && !s.isFocused) commitInk()
-                                },
-                            )
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val livePaper = PageTheme.parseHexExact(paperDraft) ?: prefs.paper
+                        Box(Modifier.size(24.dp).clip(CircleShape).background(Color(argb(livePaper))).border(1.dp, t.border, CircleShape))
+                        OutlinedTextField(
+                            value = paperDraft,
+                            onValueChange = { next ->
+                                paperDraft = next
+                                val valid = PageTheme.isHexDraftValid(next)
+                                val exact = if (valid) PageTheme.parseHexExact(next) else null
+                                paperError = !valid
+                                if (exact != null && exact != prefs.paper) applyCustom(exact, prefs.ink)
+                            },
+                            label = { Text(stringResource(R.string.page_colours_paper)) },
+                            singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                            isError = paperError,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = {
+                                commitPaper()
+                                focusManager.clearFocus()
+                            }),
+                            supportingText = if (paperError) ({ PageColourError() }) else null,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = t.focus, unfocusedBorderColor = t.border, cursorColor = t.accent),
+                            modifier = Modifier.weight(1f).onFocusChanged { s ->
+                                val was = paperFocused
+                                paperFocused = s.isFocused
+                                if (was && !s.isFocused) commitPaper()
+                            },
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val liveInk = PageTheme.parseHexExact(inkDraft) ?: prefs.ink
+                        Box(Modifier.size(24.dp).clip(CircleShape).background(Color(argb(liveInk))).border(1.dp, t.border, CircleShape))
+                        OutlinedTextField(
+                            value = inkDraft,
+                            onValueChange = { next ->
+                                inkDraft = next
+                                val valid = PageTheme.isHexDraftValid(next)
+                                val exact = if (valid) PageTheme.parseHexExact(next) else null
+                                inkError = !valid
+                                if (exact != null && exact != prefs.ink) applyCustom(prefs.paper, exact)
+                            },
+                            label = { Text(stringResource(R.string.page_colours_text)) },
+                            singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                            isError = inkError,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = {
+                                commitInk()
+                                focusManager.clearFocus()
+                            }),
+                            supportingText = if (inkError) ({ PageColourError() }) else null,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = t.focus, unfocusedBorderColor = t.border, cursorColor = t.accent),
+                            modifier = Modifier.weight(1f).onFocusChanged { s ->
+                                val was = inkFocused
+                                inkFocused = s.isFocused
+                                if (was && !s.isFocused) commitInk()
+                            },
+                        )
                     }
                 }
                 val paperRgb = PageTheme.parseHexExact(paperDraft)
@@ -627,11 +627,14 @@ private fun PageAppearanceRows(
                     val ratio = PageTheme.contrast(paperRgb, inkRgb)
                     if (ratio < PageTheme.MIN_CONTRAST) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                stringResource(R.string.page_colours_low_contrast, PageTheme.formatContrastFloor(ratio)),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = t.text,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(painterResource(R.drawable.ic_r_error), null, Modifier.size(16.dp), tint = t.textMuted)
+                                Text(
+                                    stringResource(R.string.page_colours_low_contrast, PageTheme.formatContrastFloor(ratio)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = t.text,
+                                )
+                            }
                             NeutralButton(stringResource(R.string.page_colours_improve)) {
                                 val improved = PageTheme.improveInk(paperRgb, inkRgb)
                                 inkDraft = PageTheme.formatHex(improved)
@@ -668,6 +671,13 @@ private fun PageAppearanceCard(
     val t = LocalTokens.current
     val name = stringResource(pageAppearanceLabel(choice))
     val sample = stringResource(R.string.page_theme_sample)
+    val splitAt = if (sample.isNotEmpty()) Character.charCount(sample.codePointAt(0)) else 0
+    val twoChars = splitAt in 1 until sample.length
+    val sampleLeft = if (twoChars) sample.substring(0, splitAt) else sample
+    val sampleRight = if (twoChars) {
+        val secondEnd = (splitAt + Character.charCount(sample.codePointAt(splitAt))).coerceAtMost(sample.length)
+        sample.substring(splitAt, secondEnd)
+    } else sample
     val isSelected = selected
     val paper = when (choice) {
         PageAppearance.FOLLOW_APP, PageAppearance.ORIGINAL -> Color(0xFFFFFFFF.toInt())
@@ -697,24 +707,24 @@ private fun PageAppearanceCard(
         // 2 dp selection ring with its space reserved so choosing doesn't shift the grid.
         Box(
             Modifier.fillMaxWidth().padding(2.dp)
-                .border(2.dp, if (selected) t.text else Color.Transparent, RoundedCornerShape(8.dp))
-                .padding(2.dp),
+                .border(2.dp, if (selected) t.text else Color.Transparent, RoundedCornerShape(10.dp))
+                .padding(4.dp),
         ) {
             Box(
-                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(6.dp)).background(paper).border(1.dp, t.border, RoundedCornerShape(6.dp)),
+                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(6.dp)).background(paper).border(1.dp, t.borderStrong, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (choice == PageAppearance.FOLLOW_APP) {
                     Row(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFFFFFFF.toInt())), contentAlignment = Alignment.Center) {
-                            Text(sample, color = Color(0xFF000000.toInt()), fontSize = 17.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(sampleLeft, color = Color(0xFF000000.toInt()), fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                         Box(Modifier.weight(1f).fillMaxSize().background(Color(argb(PageTheme.DARK_PAPER))), contentAlignment = Alignment.Center) {
-                            Text(sample, color = Color(argb(PageTheme.DARK_INK)), fontSize = 17.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(sampleRight, color = Color(argb(PageTheme.DARK_INK)), fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
                 } else {
-                    Text(sample, color = ink, fontSize = 17.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(sample, color = ink, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
         }
