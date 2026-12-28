@@ -326,11 +326,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val resources = LocalResources.current
     val search by model.search.collectAsStateWithLifecycle()
     val pageTheme by model.pageTheme.collectAsStateWithLifecycle()
-    val pageThemeOverride by model.pageThemeOverride.collectAsStateWithLifecycle()
     val dim by model.dim.collectAsStateWithLifecycle()
-    // Page appearance ▸ Follow app follows the app's effective light/dark, not the raw OS mode.
-    val appDark = AppAppearance.isDark(context, isSystemInDarkTheme())
-    LaunchedEffect(appDark) { model.setAppDark(appDark) }
     val showNotes by model.showNotes.collectAsStateWithLifecycle()
     val openNote by model.openNote.collectAsStateWithLifecycle()
     val fitPage by model.fitPage.collectAsStateWithLifecycle()
@@ -1599,18 +1595,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     MenuDivider()
                                     // Names what it switches to.
                                     MenuRow(if (fitPage) R.drawable.ic_m_fit_width else R.drawable.ic_m_fit_page, stringResource(if (fitPage) R.string.fit_width else R.string.fit_page), onClick = act { model.setFitPage(!fitPage) })
-                                    val appearanceLabel = when (pageThemeOverride) {
-                                        null -> stringResource(R.string.page_appearance_use_default)
-                                        PagePreset.ORIGINAL -> stringResource(R.string.page_appearance_original)
-                                        PagePreset.SEPIA -> stringResource(R.string.page_appearance_sepia)
-                                        PagePreset.SAGE -> stringResource(R.string.page_appearance_sage)
-                                        PagePreset.DARK -> stringResource(R.string.page_appearance_dark)
-                                        PagePreset.CUSTOM -> stringResource(R.string.page_appearance_custom)
-                                    }
-                                    MenuRow(R.drawable.ic_m_dim, stringResource(R.string.page_appearance) + ": " + appearanceLabel) {
-                                        close()
-                                        pageAppearanceOpen = true
-                                    }
+                                    PageAppearanceMenuRow(model) { close(); pageAppearanceOpen = true }
                                     if (!pageTheme.isDark) MenuRow(R.drawable.ic_r_light_mode, stringResource(R.string.dim_pages), checked = dim, onClick = act { model.setDim(!dim) })
                                     // Notes' markers on the pages (highlights stay: they're the page's marks).
                                     MenuRow(R.drawable.ic_r_note, stringResource(R.string.show_notes), checked = showNotes, onClick = act { model.setShowNotes(!showNotes) })
@@ -1896,22 +1881,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         }
     }
 
-    if (pageAppearanceOpen) {
-        PageAppearanceSheet(
-            current = pageThemeOverride,
-            defaultPaper = PageThemePrefs.get(context).defaultTheme(appDark).paperArgb,
-            onDismiss = { pageAppearanceOpen = false },
-            onPick = { model.setPagePreset(it) },
-            onChangeColours = {
-                pageAppearanceOpen = false
-                context.startActivity(
-                    Intent(context, SettingsActivity::class.java)
-                        .putExtra(SettingsActivity.EXTRA_REVEAL_CUSTOM_COLOURS, true)
-                        .putExtra(SettingsActivity.EXTRA_ANY_CUSTOM, pageTheme.isCustom),
-                )
-            },
-        )
-    }
+    PageAppearanceHost(model, pageAppearanceOpen) { pageAppearanceOpen = false }
 
     noteAt?.let { at ->
         TextDialog(stringResource(R.string.note), "", null, onDismiss = { noteAt = null }) { text ->
@@ -1925,21 +1895,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             model.restyleAnnot(a, style(Color(a.color[0], a.color[1], a.color[2]), a.width, a.opacity), text)
         }
     }
-    if (keptText) KeptTextNotice(onDismiss = model::dismissKeptText)
-    if (closing) SaveChanges(name, onAnswer = model::answerClose)
-    if (fileChanged) FileChanged(name, onAnswer = model::answerFit)
-    leaveFailed?.let { readOnly ->
-        LeaveFailed(name, readOnly, onSaveCopy = {
-            model.dismissLeaveFailed()
-            model.askSaveCopy()
-        }, onTryAgain = {
-            model.dismissLeaveFailed()
-            model.saveAndLeave(onBack)
-        }, onLeave = {
-            model.dismissLeaveFailed()
-            onBack()
-        }, onStay = model::dismissLeaveFailed)
-    }
+    ReaderLeaveDialogs(model, name, keptText, closing, fileChanged, leaveFailed, onBack)
     failureDetails?.let { d -> FailureDetailsDialog(d) { failureDetails = null } }
     if (stampsOpen) StampsSheet(model, pageState.intValue, onDismiss = { stampsOpen = false })
     stampFor?.let { at ->
@@ -2118,6 +2074,72 @@ private val ROW_LABELS = 1000.dp
 private val PANE = 320.dp
 private val ZOOM_IN = setOf(KeyEvent.KEYCODE_EQUALS, KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_NUMPAD_ADD)
 private val ZOOM_OUT = setOf(KeyEvent.KEYCODE_MINUS, KeyEvent.KEYCODE_NUMPAD_SUBTRACT)
+
+@Composable
+private fun ReaderLeaveDialogs(
+    model: ReaderModel,
+    name: String,
+    keptText: Boolean,
+    closing: Boolean,
+    fileChanged: Boolean,
+    leaveFailed: Boolean?,
+    onBack: () -> Unit,
+) {
+    if (keptText) KeptTextNotice(onDismiss = model::dismissKeptText)
+    if (closing) SaveChanges(name, onAnswer = model::answerClose)
+    if (fileChanged) FileChanged(name, onAnswer = model::answerFit)
+    leaveFailed?.let { readOnly ->
+        LeaveFailed(name, readOnly, onSaveCopy = {
+            model.dismissLeaveFailed()
+            model.askSaveCopy()
+        }, onTryAgain = {
+            model.dismissLeaveFailed()
+            model.saveAndLeave(onBack)
+        }, onLeave = {
+            model.dismissLeaveFailed()
+            onBack()
+        }, onStay = model::dismissLeaveFailed)
+    }
+}
+
+@Composable
+private fun PageAppearanceMenuRow(model: ReaderModel, onOpen: () -> Unit) {
+    val override by model.pageThemeOverride.collectAsStateWithLifecycle()
+    val label = when (override) {
+        null -> stringResource(R.string.page_appearance_use_default)
+        PagePreset.ORIGINAL -> stringResource(R.string.page_appearance_original)
+        PagePreset.SEPIA -> stringResource(R.string.page_appearance_sepia)
+        PagePreset.SAGE -> stringResource(R.string.page_appearance_sage)
+        PagePreset.DARK -> stringResource(R.string.page_appearance_dark)
+        PagePreset.CUSTOM -> stringResource(R.string.page_appearance_custom)
+    }
+    MenuRow(R.drawable.ic_m_dim, stringResource(R.string.page_appearance) + ": " + label, onClick = onOpen)
+}
+
+@Composable
+private fun PageAppearanceHost(model: ReaderModel, open: Boolean, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    // Follow app tracks the app's effective light/dark mode, not the raw OS setting.
+    val appDark = AppAppearance.isDark(context, isSystemInDarkTheme())
+    LaunchedEffect(appDark) { model.setAppDark(appDark) }
+    if (!open) return
+    val override by model.pageThemeOverride.collectAsStateWithLifecycle()
+    val theme by model.pageTheme.collectAsStateWithLifecycle()
+    PageAppearanceSheet(
+        current = override,
+        defaultPaper = PageThemePrefs.get(context).defaultTheme(appDark).paperArgb,
+        onDismiss = onDismiss,
+        onPick = { model.setPagePreset(it) },
+        onChangeColours = {
+            onDismiss()
+            context.startActivity(
+                Intent(context, SettingsActivity::class.java)
+                    .putExtra(SettingsActivity.EXTRA_REVEAL_CUSTOM_COLOURS, true)
+                    .putExtra(SettingsActivity.EXTRA_ANY_CUSTOM, theme.isCustom),
+            )
+        },
+    )
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
