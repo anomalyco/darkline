@@ -99,10 +99,7 @@ pub(crate) fn invoke(s: &mut App, action: &Action, tx: &mut Tx) {
     if current(s).is_some() && !crate::reading::active(s) && !s.settings.open {
         edit::show_panel(s, edit::Panel::Plugins);
     } else {
-        s.settings.restore(super::settings::PAGE.id);
-        if !s.settings.open {
-            crate::settings::open(s, tx);
-        }
+        crate::settings::open_at(s, super::settings::PAGE.id, tx);
     }
 }
 

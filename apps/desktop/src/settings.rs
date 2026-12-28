@@ -116,25 +116,22 @@ pub fn open(s: &mut App, tx: &mut Tx) {
         crate::agents::opencode::refresh();
         s.sounds.load();
     }
+    tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
     focus_page(s, tx);
 }
 
 /// Keyboard shortcuts (the ≡ menu, the app menu, Ctrl+?): Settings open on that page, the keyboard
 /// in its search.
 pub fn open_shortcuts(s: &mut App, tx: &mut Tx) {
-    if s.settings.open {
-        go(s, keys::PAGE.id, tx);
-        focus_page(s, tx);
-    } else {
-        s.settings.page = Some(keys::PAGE.id);
-        open(s, tx);
-    }
+    open_at(s, keys::PAGE.id, tx);
 }
 
 /// Settings open on page `id` (Connect OpenCode's Open settings).
 pub fn open_at(s: &mut App, id: &'static str, tx: &mut Tx) {
     if s.settings.open {
-        go(s, id, tx);
+        if !go(s, id, tx) && current(s).id == keys::PAGE.id {
+            tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        }
         focus_page(s, tx);
     } else {
         s.settings.page = Some(id);
@@ -198,8 +195,10 @@ pub fn step_shortcut(s: &mut App, tx: &mut Tx, forward: bool) {
     keys::step(s, tx, forward);
 }
 
-fn go(s: &mut App, id: &'static str, tx: &mut Tx) {
+fn go(s: &mut App, id: &'static str, tx: &mut Tx) -> bool {
+    let before = current(s).id;
     s.settings.page = Some(id);
+    let changed = current(s).id != before;
     s.mark_dirty();
     // Agents shows OpenCode as it is now (it may have been updated or restarted meanwhile).
     #[cfg(feature = "agents")]
@@ -208,7 +207,11 @@ fn go(s: &mut App, id: &'static str, tx: &mut Tx) {
     }
     s.settings.recording = None;
     s.settings.notice = None;
+    if changed {
+        tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+    }
     tx.instant();
+    changed
 }
 
 /// ↑ and ↓ on the rail: the page before or after, opened, the keyboard on it.
@@ -216,7 +219,9 @@ pub fn step(s: &mut App, tx: &mut Tx, forward: bool) {
     let list = shown(s);
     let at = list.iter().position(|p| p.id == current(s).id).unwrap_or(0) as isize;
     let next = list[(at + if forward { 1 } else { -1 }).clamp(0, list.len() as isize - 1) as usize];
-    go(s, next.id, tx);
+    if next.id != current(s).id {
+        go(s, next.id, tx);
+    }
     tx.focus(nav_key(next), true);
 }
 
@@ -246,8 +251,9 @@ fn nav_item(s: &App, k: &Kit, p: &'static Page) -> El {
         .hover_fill(if on { k.c.layer_03 } else { k.c.hover })
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut App, tx: &mut Tx| {
-            go(s, id, tx);
-            focus_page(s, tx);
+            if go(s, id, tx) {
+                focus_page(s, tx);
+            }
         })
         .child(icon(p.icon, 16.0).color(ink))
         .child(text((p.title)()).font(TAB).color(ink).truncate())
@@ -431,4 +437,187 @@ pub fn setting_marked(key: &str, mark: Option<El>, title: El, about: Option<El>,
         .children(mark)
         .child(col().key("words").gap(2.0).grow(1.0).shrink().min_w(0.0).child(title).children(about))
         .children(control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn headless(size: (f32, f32)) -> Runtime<App> {
+        let mut rt = crate::build_headless_app(size).headless_runtime(size, Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        rt
+    }
+
+    fn pump(rt: &mut Runtime<App>) {
+        for _ in 0..2 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn assert_in_viewport(rt: &Runtime<App>, key: &str) {
+        let (vp, _) = rt.presented("settings-scroll").expect("settings-scroll visible");
+        let (el, _) = rt.presented(key).unwrap_or_else(|| panic!("{key} presented"));
+        assert!(
+            el[1] >= vp[1] && el[1] + el[3] <= vp[1] + vp[3],
+            "{key} ({el:?}) should sit inside settings-scroll viewport ({vp:?})"
+        );
+    }
+
+    #[test]
+    fn switching_settings_pages_resets_scroll_to_top() {
+        // Desktop layout (1024 x 650): scroll down General, then switch via the rail.
+        let mut rt = headless((1024.0, 650.0));
+        rt.update(open);
+        pump(&mut rt);
+        assert_eq!(current(&rt.state).id, pages::GENERAL.id);
+
+        let max_y = rt.scroll_max_f64("settings-scroll").expect("general scroll max").1;
+        assert!(max_y > 100.0, "General page should scroll at 1024x650 (max_y={max_y})");
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+        pump(&mut rt);
+        let scrolled = rt.scroll_offset_f64("settings-scroll").expect("scrolled offset").1;
+        assert!(scrolled > 100.0, "General page should be scrolled down (y={scrolled})");
+
+        // Switch to Keyboard shortcuts via the rail: must land at top with search field visible.
+        rt.try_click("settings-nav-shortcuts").expect("click Keyboard shortcuts in rail");
+        pump(&mut rt);
+        assert_eq!(current(&rt.state).id, keys::PAGE.id);
+        let y = rt.scroll_offset_f64("settings-scroll").expect("shortcuts scroll offset").1;
+        assert_eq!(y, 0.0, "Keyboard shortcuts must open at scroll top (got y={y})");
+        assert_in_viewport(&rt, "shortcuts-search");
+
+        // Scroll down Keyboard shortcuts and switch to Plugins and About via the rail.
+        let sc_max = rt.scroll_max_f64("settings-scroll").expect("shortcuts scroll max").1;
+        assert!(sc_max > 100.0, "Keyboard shortcuts should scroll at 1024x650 (max_y={sc_max})");
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+        pump(&mut rt);
+        assert!(rt.scroll_offset_f64("settings-scroll").expect("shortcuts scrolled").1 > 100.0);
+
+        rt.try_click("settings-nav-plugins").expect("click Plugins in rail");
+        pump(&mut rt);
+        assert_eq!(current(&rt.state).id, crate::plugins::settings::PAGE.id);
+        let y = rt.scroll_offset_f64("settings-scroll").expect("plugins scroll offset").1;
+        assert_eq!(y, 0.0, "Plugins must open at scroll top (got y={y})");
+
+        // Scroll back on General and switch to About.
+        rt.try_click("settings-nav-general").expect("click General in rail");
+        pump(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+        pump(&mut rt);
+        assert!(rt.scroll_offset_f64("settings-scroll").expect("general scrolled").1 > 100.0);
+
+        rt.try_click("settings-nav-about").expect("click About in rail");
+        pump(&mut rt);
+        assert_eq!(current(&rt.state).id, pages::ABOUT.id);
+        let y = rt.scroll_offset_f64("settings-scroll").expect("about scroll offset").1;
+        assert_eq!(y, 0.0, "About must open at scroll top (got y={y})");
+
+        // Clicking the already-active page in the rail or stepping past an end keeps scroll position.
+        rt.try_click("settings-nav-general").expect("return to General");
+        pump(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+        pump(&mut rt);
+        let kept = rt.scroll_offset_f64("settings-scroll").expect("general kept scroll").1;
+        assert!(kept > 100.0);
+        rt.try_click("settings-nav-general").expect("re-click active General");
+        pump(&mut rt);
+        assert_eq!(
+            rt.scroll_offset_f64("settings-scroll").expect("re-click scroll").1,
+            kept,
+            "clicking the already-open page in the rail must keep scroll position"
+        );
+        rt.update(|s, tx| step(s, tx, false));
+        pump(&mut rt);
+        assert_eq!(
+            rt.scroll_offset_f64("settings-scroll").expect("step-before-first scroll").1,
+            kept,
+            "stepping before the first page must keep scroll position"
+        );
+
+        // open_at to a different page resets scroll; open_shortcuts resets even when already on Shortcuts.
+        rt.update(|s, tx| open_at(s, crate::plugins::settings::PAGE.id, tx));
+        pump(&mut rt);
+        assert_eq!(current(&rt.state).id, crate::plugins::settings::PAGE.id);
+        assert_eq!(rt.scroll_offset_f64("settings-scroll").expect("open_at plugins scroll").1, 0.0);
+        assert_in_viewport(&rt, "plugins-top");
+
+        rt.update(open_shortcuts);
+        pump(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+        pump(&mut rt);
+        assert!(rt.scroll_offset_f64("settings-scroll").expect("shortcuts scrolled again").1 > 100.0);
+        rt.update(open_shortcuts);
+        pump(&mut rt);
+        assert_eq!(rt.scroll_offset_f64("settings-scroll").expect("re-invoked shortcuts scroll").1, 0.0);
+        assert_in_viewport(&rt, "shortcuts-search");
+
+        // Re-clicking active Shortcuts keeps scroll position while cancelling any chord recording.
+        rt.update(|s, tx| {
+            s.settings.recording = Some("next-page");
+            tx.scroll_to_instant("settings-scroll", 0.0, 500.0);
+        });
+        pump(&mut rt);
+        let sc_kept = rt.scroll_offset_f64("settings-scroll").expect("shortcuts kept scroll").1;
+        assert_eq!(sc_kept, 500.0);
+        rt.try_click("settings-nav-shortcuts").expect("re-click active Shortcuts");
+        pump(&mut rt);
+        assert!(!rt.state.settings.recording(), "re-clicking active Shortcuts cancels recording");
+        assert_eq!(
+            rt.scroll_offset_f64("settings-scroll").expect("re-click shortcuts scroll").1,
+            sc_kept,
+            "re-clicking active Shortcuts keeps scroll position"
+        );
+
+        // Closing and reopening Settings starts at scroll top (both same-frame and across frames).
+        rt.update(|s, tx| {
+            leave(s, tx);
+            open(s, tx);
+        });
+        pump(&mut rt);
+        assert_eq!(rt.scroll_offset_f64("settings-scroll").expect("same-frame reopened scroll").1, 0.0);
+        assert_in_viewport(&rt, "shortcuts-search");
+
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+        pump(&mut rt);
+        assert!(rt.scroll_offset_f64("settings-scroll").expect("before close scroll").1 > 100.0);
+        rt.update(leave);
+        pump(&mut rt);
+        rt.update(open);
+        pump(&mut rt);
+        assert_eq!(rt.scroll_offset_f64("settings-scroll").expect("reopened scroll").1, 0.0);
+        assert_in_viewport(&rt, "shortcuts-search");
+
+        // Narrow layout (< 800 pt): scroll down General, then switch via the page menu.
+        let mut rt = headless((640.0, 650.0));
+        rt.update(open);
+        pump(&mut rt);
+        assert_eq!(current(&rt.state).id, pages::GENERAL.id);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("settings-scroll"));
+        pump(&mut rt);
+        let narrow_kept = rt.scroll_offset_f64("settings-scroll").expect("narrow general scrolled").1;
+        assert!(narrow_kept > 100.0);
+
+        // Picking the already-active page in the narrow page menu keeps scroll position.
+        rt.try_click("settings-page-menu").expect("open narrow page menu");
+        pump(&mut rt);
+        rt.try_click("own-menu-general").expect("re-pick active General from page menu");
+        pump(&mut rt);
+        assert_eq!(
+            rt.scroll_offset_f64("settings-scroll").expect("narrow same-page scroll").1,
+            narrow_kept
+        );
+
+        // Picking another page in the narrow page menu resets scroll to 0 and shows the search bar.
+        rt.try_click("settings-page-menu").expect("open narrow page menu");
+        pump(&mut rt);
+        rt.try_click("own-menu-shortcuts").expect("pick Keyboard shortcuts from page menu");
+        pump(&mut rt);
+        assert_eq!(current(&rt.state).id, keys::PAGE.id);
+        let y = rt.scroll_offset_f64("settings-scroll").expect("narrow shortcuts scroll offset").1;
+        assert_eq!(y, 0.0, "narrow page menu switch must open at scroll top (got y={y})");
+        assert_in_viewport(&rt, "shortcuts-search");
+    }
 }
