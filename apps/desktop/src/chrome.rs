@@ -1275,23 +1275,23 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         if !narrow && !overlaying {
             lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
         }
-        // Undo and Redo, each only while there's a step to take (no greyed-out buttons): with
-        // only Redo left, Undo's place stays, so Redo never slides under the pointer that took
-        // the last step back. Their room is kept either way (`tools::ends_as`).
+        // Undo and Redo, each only while there's a step to take (no greyed-out buttons). Their
+        // places stay while they're hidden, so no edit, undo or redo moves the toolbar.
         let reading = tab.reading.on;
         if !reading {
             use reader_view_core::icons;
 
-            let can_redo = crate::edit::can_redo(s);
+            let side = crate::tools::icon_side(tk);
             if crate::edit::can_undo(s) {
                 let help = crate::agents::undo_title_now().unwrap_or_else(|| t::undo().to_string());
                 lead = lead.child(tool(&icons::UNDO, &help, crate::keymap::label("undo")).label(help).on_press(crate::edit::undo).build(tk).key("undo").preserve_focus_on_press(true));
-            } else if can_redo {
-                let side = crate::tools::icon_side(tk);
-                lead = lead.child(el().size(side, side).key("undo-room"));
+            } else {
+                lead = lead.child(el().size(side, side).key("undo-room").a11y_hidden());
             }
-            if can_redo {
+            if crate::edit::can_redo(s) {
                 lead = lead.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
+            } else {
+                lead = lead.child(el().size(side, side).key("redo-room").a11y_hidden());
             }
         }
         // "Saved 14:32" after a save, until the next edit (recovery.rs): lives in the left spacer
@@ -3140,6 +3140,19 @@ mod tests {
                 assert!(left_gap >= 7.5 && right_gap >= 7.5, "{ctx}: gaps too small (left={left_gap:.1}, right={right_gap:.1})");
                 assert!((left_gap - right_gap).abs() <= 1.0, "{ctx}: asymmetric gaps (left={left_gap:.1}, right={right_gap:.1})");
             };
+            fn a11y_node<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+                if v.get("key").and_then(|k| k.as_str()) == Some(key) {
+                    return Some(v);
+                }
+                v.get("children")?.as_array()?.iter().find_map(|c| a11y_node(c, key))
+            }
+            let assert_history_a11y = |rt: &rune::Runtime<App>, undo: bool, redo: bool, ctx: &str| {
+                let tree = rt.accessibility_json();
+                assert!(a11y_node(&tree, "undo-room").is_none(), "{ctx}: undo-room should not be in the accessibility tree");
+                assert!(a11y_node(&tree, "redo-room").is_none(), "{ctx}: redo-room should not be in the accessibility tree");
+                assert_eq!(a11y_node(&tree, "undo").is_some(), undo, "{ctx}: undo button in accessibility tree");
+                assert_eq!(a11y_node(&tree, "redo").is_some(), redo, "{ctx}: redo button in accessibility tree");
+            };
 
             let mut app = test_app_with_outline();
             app.canvas = [1594.0, 1000.0];
@@ -3152,25 +3165,49 @@ mod tests {
             let mut rt = rune::Runtime::new(app, view, (1594.0, 1000.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
 
-            // Default icons and Large icons both center the tool group evenly between Read and Page layout.
-            assert_centered(&rt, "reading-toggle", "default icons, no edits");
+            // Default icons and Large icons both center the tool group evenly between Redo's place and Page layout.
+            assert_centered(&rt, "redo-room", "default icons, no edits");
             rt.update(|s, _| s.large_icons = true);
             rt.frame(1.0 / 60.0);
-            assert_centered(&rt, "reading-toggle", "large icons, no edits");
+            assert_centered(&rt, "redo-room", "large icons, no edits");
 
             // Showing the "Saved HH:MM" receipt inside the left spacer doesn't shift the tool group.
             let group_before_save = rect(&rt, "tool-group");
+            assert_history_a11y(&rt, false, false, "no edits");
             rt.update(|s, _| crate::recovery::saved(s, 0));
             rt.frame(1.0 / 60.0);
             assert!(rt.presented("saved-receipt").is_some(), "saved-receipt should show");
             assert_eq!(rect(&rt, "tool-group")[0], group_before_save[0], "saved-receipt shifted the tool group");
 
-            // Making an edit shows Undo; the tool group stays evenly centered between Undo and Page layout.
+            // The first edit shows Undo in its place: the tool group doesn't move.
             rt.update(|s, _| {
                 crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("rotate");
             });
             rt.frame(1.0 / 60.0);
-            assert_centered(&rt, "undo", "large icons, with undo");
+            assert!(rt.presented("undo").is_some());
+            assert_history_a11y(&rt, true, false, "first edit");
+            assert_eq!(rect(&rt, "tool-group"), group_before_save, "the first edit shifted the tool group");
+
+            // A second edit, then undo, undo again and redo: the tool group stays put and the
+            // hidden Undo/Redo placeholders never enter the accessibility tree.
+            rt.update(|s, _| {
+                crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("second rotate");
+            });
+            rt.frame(1.0 / 60.0);
+            assert_history_a11y(&rt, true, false, "second edit");
+            assert_eq!(rect(&rt, "tool-group"), group_before_save, "the second edit shifted the tool group");
+            rt.update(|s, _| crate::edit::undo(s));
+            rt.frame(1.0 / 60.0);
+            assert_history_a11y(&rt, true, true, "after undo");
+            assert_eq!(rect(&rt, "tool-group"), group_before_save, "undo shifted the tool group");
+            rt.update(|s, _| crate::edit::undo(s));
+            rt.frame(1.0 / 60.0);
+            assert_history_a11y(&rt, false, true, "after second undo");
+            assert_eq!(rect(&rt, "tool-group"), group_before_save, "second undo shifted the tool group");
+            rt.update(|s, _| crate::edit::redo(s));
+            rt.frame(1.0 / 60.0);
+            assert_history_a11y(&rt, true, true, "after redo");
+            assert_eq!(rect(&rt, "tool-group"), group_before_save, "redo shifted the tool group");
 
             // Toggling Draw shows the line-width button beside Page layout without moving the tool group under the pointer.
             let group_before_draw = rect(&rt, "tool-group");
@@ -3236,6 +3273,23 @@ mod tests {
             assert!((wb[0] - (pl[0] + pl[2]) - 2.0).abs() <= 0.5, "RTL draw-width gap to page-layout: wb={wb:?}, pl={pl:?}");
             rtl.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select));
             rtl.frame(1.0 / 60.0);
+
+            let group_before_history = rect(&rtl, "tool-group");
+            assert_history_a11y(&rtl, false, false, "rtl no edits");
+            rtl.update(|s, _| {
+                crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("rtl rotate");
+            });
+            rtl.frame(1.0 / 60.0);
+            assert_history_a11y(&rtl, true, false, "rtl first edit");
+            assert_eq!(rect(&rtl, "tool-group"), group_before_history, "rtl edit shifted the tool group");
+            rtl.update(|s, _| crate::edit::undo(s));
+            rtl.frame(1.0 / 60.0);
+            assert_history_a11y(&rtl, false, true, "rtl after undo");
+            assert_eq!(rect(&rtl, "tool-group"), group_before_history, "rtl undo shifted the tool group");
+            rtl.update(|s, _| crate::edit::redo(s));
+            rtl.frame(1.0 / 60.0);
+            assert_history_a11y(&rtl, true, false, "rtl after redo");
+            assert_eq!(rect(&rtl, "tool-group"), group_before_history, "rtl redo shifted the tool group");
 
             // At the default 1180 pt window with default icons and labels, the saved receipt
             // truncates inside toolbar-left-space instead of clipping mid-glyph, and does not

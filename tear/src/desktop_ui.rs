@@ -388,9 +388,9 @@ fn icons_snap(rt: &Runtime<App>, planted_toolbar: bool) -> IconsSnap {
             }
             if let (Some(group), Some(page_layout)) = (group, page_layout) {
                 let narrow = reader_desktop::chrome::narrow_frame(&rt.state);
-                let lead_end = ["sidebar", "page", "signatures", "reading-toggle", "undo", "redo"].iter().filter_map(|key| {
+                let lead_end = ["sidebar", "page", "signatures", "reading-toggle", "undo", "redo", "undo-room", "redo-room"].iter().filter_map(|key| {
                     let r = rt.presented(key).map(|(r, _)| r)?;
-                    (in_bar(r, b) && r[0] + r[2] <= group[0] + 0.5).then_some(r[0] + r[2])
+                    in_bar(r, b).then_some(r[0] + r[2])
                 }).fold(f32::NEG_INFINITY, f32::max);
                 if group[2] > 0.5 && lead_end.is_finite() && (!narrow || lead_end <= group[0] - 7.5) {
                     let mut left_gap = group[0] - lead_end;
