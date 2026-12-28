@@ -1,18 +1,29 @@
 //! Signing a copy and inspecting it through the desktop commands, form widgets and dialogs.
 //! The host answers Rune's native pickers with the CLI's test identity and a trial-local PDF.
+//!
+//! Randomized certificate placement previews drive the real certificate options dialog and the
+//! placement overlay/cursor over rotated, cropped, light, dark and custom-themed pages: preview
+//! pixels and polarity, clamping and bounds, gutter hiding, metadata/details/artwork edits,
+//! Escape and tab-switch cancellation, and exact parity with the saved copy's signature widget.
+//! By --bug-name, desktop-ui-cert-preview-missing simulates the pre-fix crosshair-only placement
+//! (no preview) and desktop-ui-cert-preview-bounds shifts the preview rect from the click rect.
 use super::{Desktop, FRAME, Pdf, Rt, Snap, field_index, page, page_text, settle, stream};
 use crate::common;
-use reader_desktop::rune::{FileDialogKind, Key, KeyEvent, Mods, Tx};
+use crate::ui_geometry;
+use reader_core::{PagePreset, PageTheme};
+use reader_desktop::rune::{Cursor, FileDialogKind, Key, KeyEvent, Mods, Tx};
 use reader_ops::Bytes;
-use reader_ops::edit::{self, certificate};
+use reader_ops::edit::{self, annots, certificate, forms};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
+use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World, g};
 
 const HOST: &str = "desktop-ui-signatures";
 const BUG: &str = "desktop-ui-signed-copy-in-background";
+const BUG_PREVIEW_MISSING: &str = "desktop-ui-cert-preview-missing";
+const BUG_PREVIEW_BOUNDS: &str = "desktop-ui-cert-preview-bounds";
 const ORIGINAL: &str = "approval.pdf";
 const FILLED: &str = "filled.pdf";
 const COPY: &str = "approved.pdf";
@@ -56,9 +67,35 @@ pub(super) enum Action {
     Back,
     Close,
     // Fixed sequences from the trial's first step, each ending the trial: a failed save
-    // re-placed and then left for another tab; an encrypted document asked to be signed.
+    // re-placed and then left for another tab; an encrypted document asked to be signed;
+    // an inline validation error cleared by editing, and not kept as a failed-save retry.
     RetryAfterPlacing,
     EncryptedRefused,
+    InvalidDetailsError,
+    // A randomized certificate placement preview scenario from the initial document screen.
+    PreviewPlacement(PreviewCase),
+}
+
+/// The randomized dimensions of one certificate placement preview scenario.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(super) struct PreviewCase {
+    /// 0 details only, 1 artwork only, 2 artwork and details.
+    mode: u8,
+    /// /Rotate in quarter turns.
+    rotation: u8,
+    cropped: bool,
+    /// 0 Original, 1 Sepia, 2 Sage, 3 Night, 4 NightInverted, 5 Custom light, 6 Custom dark
+    /// (keep images), 7 Custom dark (invert images).
+    theme: u8,
+    /// 0 = 50%, 1 = 100%, 2 = 200%.
+    zoom: u8,
+    edge: bool,
+    corner: u8,
+    reason: u8,
+    location: u8,
+    /// 0 place+save, 1 toggle details and re-place, 2 edit reason/location and re-place,
+    /// 3 switch artwork and re-place, 4 Escape cancel, 5 switch-tab cancel.
+    outcome: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -205,7 +242,28 @@ impl Test for Signatures {
             }
         }
         if m.screen == Screen::Document && !m.saved && !m.rewritten && !m.failed {
-            choices.extend([RetryAfterPlacing, EncryptedRefused].map(Choice::exact));
+            choices.extend([RetryAfterPlacing, EncryptedRefused, InvalidDetailsError].map(Choice::exact));
+            choices.push(
+                Choice::generated(
+                    "preview-placement",
+                    g::object([(
+                        "PreviewPlacement",
+                        g::object([
+                            ("mode", g::int(0, 2)),
+                            ("rotation", g::int(0, 3)),
+                            ("cropped", g::boolean()),
+                            ("theme", g::int(0, 7)),
+                            ("zoom", g::int(0, 2)),
+                            ("edge", g::boolean()),
+                            ("corner", g::int(0, 3)),
+                            ("reason", g::int(0, 3)),
+                            ("location", g::int(0, 3)),
+                            ("outcome", g::int(0, 5)),
+                        ]),
+                    )]),
+                )
+                .weight(12),
+            );
         }
         choices
     }
@@ -246,7 +304,7 @@ impl Test for Signatures {
             ClearRoot | Close | HideSignatures => m.root = false,
             ViewVersion => m.second_page = false,
             TurnPage => m.second_page = !m.second_page,
-            RetryAfterPlacing | EncryptedRefused => m.scenario = Some(action),
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | PreviewPlacement(_) => m.scenario = Some(action),
             _ => {}
         }
         m.screen = match action {
@@ -260,7 +318,7 @@ impl Test for Signatures {
             ViewVersion | TurnPage => Screen::Version,
             Back if m.screen == Screen::Details => Screen::List,
             Back => Screen::Details,
-            RetryAfterPlacing | EncryptedRefused => Screen::Document,
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | PreviewPlacement(_) => Screen::Document,
         };
         w.send(HOST, (action, *w.state));
         Ok(())
@@ -309,10 +367,18 @@ impl Host for Signatures {
         let dir = app.dir.clone();
         let planted = ctx.bug.as_deref() == Some(BUG);
         let empty_pane = ctx.bug.as_deref() == Some("signature-empty-pane");
+        let preview_missing = ctx.bug.as_deref() == Some(BUG_PREVIEW_MISSING);
+        let preview_bounds = ctx.bug.as_deref() == Some(BUG_PREVIEW_BOUNDS);
+        let fail_label = match action {
+            Action::PreviewPlacement(_) => format!("{HOST}/PreviewPlacement"),
+            _ => format!("{HOST}/{action:?}"),
+        };
         app.run(move |rt| {
             match action {
                 Action::RetryAfterPlacing => retry_after_placing(rt, &dir)?,
                 Action::EncryptedRefused => encrypted_refused(rt, &dir)?,
+                Action::InvalidDetailsError => invalid_details_error(rt, &dir)?,
+                Action::PreviewPlacement(case) => preview_placement(rt, &dir, case, preview_missing, preview_bounds)?,
                 _ => perform(rt, action, &dir, empty_pane)?,
             }
             if planted && matches!(action, Action::SaveCopy) {
@@ -323,7 +389,7 @@ impl Host for Signatures {
             check(rt, &dir, action, m)?;
             Ok(Snap::default())
         })
-        .map_err(|e| Failure::assert(format!("{HOST}/{action:?}"), e))?;
+        .map_err(|e| Failure::assert(fail_label, e))?;
         Ok(())
     }
 }
@@ -561,7 +627,7 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path, planted: bool) -> Result<(), Stri
         Back if rt.find("signature-split").is_some() => click(rt, "signature-version-tools/signature-back"),
         Back => click(rt, "signature-back"),
         Close => click(rt, "signature-close"),
-        RetryAfterPlacing | EncryptedRefused => Err("a fixed sequence runs on its own".into()),
+        RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | PreviewPlacement(_) => Err("a scenario runs on its own".into()),
     }
 }
 
@@ -570,6 +636,8 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
     match m.scenario {
         Some(Action::RetryAfterPlacing) => return check_retry(rt, dir),
         Some(Action::EncryptedRefused) => return check_encrypted(rt, dir),
+        Some(Action::InvalidDetailsError) => return check_invalid_details(rt, dir),
+        Some(Action::PreviewPlacement(case)) => return check_preview_clean(rt, dir, case),
         _ => {}
     }
     let s = &rt.state;
@@ -675,6 +743,870 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
     Ok(())
 }
 
+
+// ---- Randomized certificate placement preview ---------------------------------------------------
+
+const PREVIEW_REASONS: [&str; 4] = [
+    "",
+    "Reviewed",
+    "Approved for release after independent review of the complete report",
+    "Révision approuvée — Проверено",
+];
+const PREVIEW_LOCATIONS: [&str; 4] = ["", "London", "\n\tPadded office location\t", "Εγκρίθηκε Αθήνα"];
+
+#[derive(Clone, Debug)]
+struct HoveredPreview {
+    rect: [f64; 4],
+    wx: f32,
+    wy: f32,
+    pixels: Option<Vec<u8>>,
+    cursor: Cursor,
+}
+
+fn preview_fixture_pdf(rotation: u8, cropped: bool) -> Vec<u8> {
+    let mut pdf = Pdf::new();
+    pdf.str(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.str(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let rot = (rotation % 4) as i32 * 90;
+    let dict = if cropped {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 1050] /CropBox [100 150 700 950] /Rotate {rot} >>")
+    } else {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Rotate {rot} >>")
+    };
+    pdf.str(3, dict);
+    pdf.finish()
+}
+
+fn window_at(rt: &Rt, page: usize, pt: [f64; 2]) -> Result<(f32, f32), String> {
+    let vp = rt.presented("viewport").ok_or("the pages aren't shown")?.0;
+    let t = rt.state.tab().ok_or("no tab")?;
+    let p = t.view.layout.to_view(page, reader_core::Point::new(pt[0] as f32, pt[1] as f32));
+    Ok((vp[0] + p.x - t.view.scroll[0], vp[1] + p.y - t.view.scroll[1]))
+}
+
+fn reveal_page_point(rt: &mut Rt, page: usize, pt: [f64; 2]) -> Result<(), String> {
+    let (viewport, scale) = (rt.state.viewport, rt.state.scale);
+    if let Some(t) = rt.state.tab_mut() {
+        if t.view.layout.len() <= page {
+            return Err(format!("page {page} is not laid out"));
+        }
+        let target = t.view.layout.to_view(page, reader_core::Point::new(pt[0] as f32, pt[1] as f32));
+        t.view.scroll = [target.x - viewport[0] * 0.5, target.y - viewport[1] * 0.5];
+        t.view.apply_scroll(viewport, scale);
+    }
+    settle(rt);
+    Ok(())
+}
+
+fn active_page_size(rt: &Rt) -> Result<reader_core::Size, String> {
+    let t = rt.state.tab().ok_or("no tab")?;
+    t.view.layout.sizes.first().copied().ok_or_else(|| "the page has no size".to_string())
+}
+
+fn ui_dimensions([w, h]: [f32; 2], size: reader_core::Size, details: bool) -> [f64; 2] {
+    if details {
+        let [w, h] = [w, h].map(f64::from);
+        let scale = (size.w as f64 / w).min(size.h as f64 / h).min(1.0);
+        return [w * scale, h * scale];
+    }
+    let aspect = w.max(1e-3) as f64 / h.max(1e-3) as f64;
+    let height = 36.0_f64.min(size.h as f64).min(220.0_f64.min(size.w as f64) / aspect);
+    [height * aspect, height]
+}
+
+fn ui_bounds(size: reader_core::Size, pt: [f64; 2], [w, h]: [f64; 2]) -> [f64; 4] {
+    let x = (pt[0] - w / 2.0).clamp(0.0, (size.w as f64 - w).max(0.0));
+    let y = (pt[1] - h / 2.0).clamp(0.0, (size.h as f64 - h).max(0.0));
+    [x, y, x + w, y + h]
+}
+
+/// The certificate dialog's footer uses busy_button, whose transparent layout placeholder is
+/// a second text element at the same spot; only visible text should count for overlap checks.
+fn require_preview_geometry(rt: &Rt, label: &str) -> Result<(), String> {
+    let elems: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !(e.role == "text" && e.text_color.is_some_and(|c| c.a <= 0.01)))
+        .collect();
+    let violations = ui_geometry::check_elements(&elems, rt.viewport());
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{label}: {} layout violation(s): {}", violations.len(), violations.join(" | ")))
+    }
+}
+
+fn target_page_point(case: PreviewCase, size: reader_core::Size) -> [f64; 2] {
+    let (w, h) = (size.w as f64, size.h as f64);
+    if case.edge {
+        match case.corner % 4 {
+            0 => [16.0, 16.0],
+            1 => [w - 16.0, 16.0],
+            2 => [w - 16.0, h - 16.0],
+            _ => [16.0, h - 16.0],
+        }
+    } else {
+        [w * 0.5, h * 0.5]
+    }
+}
+
+fn placement_preview_rect(rt: &Rt) -> Option<[f32; 4]> {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("placement-preview"))
+        .map(|e| e.rect)
+}
+
+fn capture_preview_pixels(rt: &mut Rt) -> Result<(u32, u32, Vec<u8>), String> {
+    let px = rt.capture_subtree_pixels("placement-preview").map_err(|e| format!("capture placement-preview: {e}"))?;
+    px.to_rgba().ok_or_else(|| "captured placement preview has no RGBA pixels".to_string())
+}
+
+fn ui_luma(rgb: [u8; 3]) -> f32 {
+    0.2126 * rgb[0] as f32 + 0.7152 * rgb[1] as f32 + 0.0722 * rgb[2] as f32
+}
+
+fn check_ui_preview_pixels(
+    data: &[u8],
+    w: u32,
+    h: u32,
+    details: bool,
+    art: bool,
+    theme: PageTheme,
+    label: &str,
+) -> Result<(), String> {
+    if w < 2 || h < 2 || data.len() != (w as usize) * (h as usize) * 4 {
+        return Err(format!("{label}: rendered preview pixels are {w}x{h} with {} bytes", data.len()));
+    }
+    let alpha = |x: u32, y: u32| data[((y * w + x) * 4 + 3) as usize];
+    for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+        if alpha(x, y) != 0 {
+            return Err(format!("{label}: preview corner ({x},{y}) has alpha {}", alpha(x, y)));
+        }
+    }
+    let mut ink = 0usize;
+    let mut transparent = 0usize;
+    for p in data.chunks_exact(4) {
+        if p[3] > 0 {
+            ink += 1;
+        } else {
+            transparent += 1;
+        }
+    }
+    if ink == 0 {
+        return Err(format!("{label}: rendered preview has no ink pixels"));
+    }
+    if transparent * 4 < (w as usize) * (h as usize) {
+        return Err(format!("{label}: rendered preview looks like an opaque paper box ({transparent}/{} transparent)", w as usize * h as usize));
+    }
+    if details {
+        let paper = ui_luma([theme.paper()[0], theme.paper()[1], theme.paper()[2]]);
+        let x0 = if art { (w as f32 * 0.4).ceil() as u32 } else { 0 };
+        let (mut lo, mut hi, mut n) = (255.0f32, 0.0f32, 0usize);
+        for y in 0..h {
+            for x in x0..w {
+                let p = &data[((y * w + x) * 4) as usize..][..4];
+                if p[3] < 40 {
+                    continue;
+                }
+                let l = ui_luma([p[0], p[1], p[2]]);
+                lo = lo.min(l);
+                hi = hi.max(l);
+                n += 1;
+            }
+        }
+        if n < 5 {
+            return Err(format!("{label}: rendered preview text region has only {n} ink pixels"));
+        }
+        if theme.is_dark() {
+            if hi - paper < 30.0 {
+                return Err(format!("{label}: dark theme preview text is not light ink (max {hi:.1}, paper {paper:.1})"));
+            }
+        } else if paper - lo < 30.0 {
+            return Err(format!("{label}: light theme preview text is not dark ink (min {lo:.1}, paper {paper:.1})"));
+        }
+    }
+    Ok(())
+}
+
+fn set_ui_text(rt: &mut Rt, key: &str, text: &str) -> Result<(), String> {
+    click(rt, key)?;
+    super::mod_key(rt, 'a');
+    if text.is_empty() {
+        rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
+    } else {
+        rt.key(KeyEvent { key: Key::Text(text.to_string()), mods: Mods::default() });
+    }
+    settle(rt);
+    Ok(())
+}
+
+fn set_preview_theme(rt: &mut Rt, index: u8) -> Result<PageTheme, String> {
+    let active = rt.state.active;
+    let expected = match index % 8 {
+        0 => {
+            rt.state.set_keep_image_colours(true);
+            rt.state.set_page_preset(active, Some(PagePreset::Original));
+            PageTheme::Original
+        }
+        1 => {
+            rt.state.set_page_preset(active, Some(PagePreset::Sepia));
+            PageTheme::Sepia
+        }
+        2 => {
+            rt.state.set_page_preset(active, Some(PagePreset::Sage));
+            PageTheme::Sage
+        }
+        3 => {
+            rt.state.set_keep_image_colours(true);
+            rt.state.set_page_preset(active, Some(PagePreset::Dark));
+            PageTheme::Night
+        }
+        4 => {
+            rt.state.set_keep_image_colours(false);
+            rt.state.set_page_preset(active, Some(PagePreset::Dark));
+            PageTheme::NightInverted
+        }
+        5 => {
+            let (paper, ink) = ([0xFA, 0xF4, 0xE8], [0x3B, 0x30, 0x26]);
+            rt.state.set_custom_page_colours(paper, ink, false);
+            rt.state.set_keep_image_colours(true);
+            rt.state.set_page_preset(active, Some(PagePreset::Custom));
+            PageTheme::custom(paper, ink, true)
+        }
+        6 => {
+            let (paper, ink) = ([0x1F, 0x1C, 0x18], [0xE6, 0xDF, 0xD3]);
+            rt.state.set_custom_page_colours(paper, ink, false);
+            rt.state.set_keep_image_colours(true);
+            rt.state.set_page_preset(active, Some(PagePreset::Custom));
+            PageTheme::custom(paper, ink, true)
+        }
+        _ => {
+            let (paper, ink) = ([0x1E, 0x22, 0x2A], [0xDC, 0xE2, 0xEC]);
+            rt.state.set_custom_page_colours(paper, ink, false);
+            rt.state.set_keep_image_colours(false);
+            rt.state.set_page_preset(active, Some(PagePreset::Custom));
+            PageTheme::custom(paper, ink, false)
+        }
+    };
+    settle(rt);
+    let got = rt.state.tab().ok_or("no tab after setting theme")?.view.page_theme;
+    if got != expected {
+        return Err(format!("page theme is {got:?}, expected {expected:?}"));
+    }
+    Ok(got)
+}
+
+fn open_certificate_options(rt: &mut Rt) -> Result<(), String> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/cli/tests/fixtures/signing");
+    command(rt, "sign-with-a-certificate")?;
+    click(rt, "cert-ok")?;
+    choose(rt, FileDialogKind::Open, "p12", Some(fixtures.join("test.p12")))?;
+    until(rt, |rt| {
+        rt.find("cert-secret").is_some()
+            || rt.find("cert-key-row").is_some()
+            || rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("cert-error"))
+    })?;
+    if rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("cert-error")) {
+        return Err("certificate fixture failed to open".into());
+    }
+    type_into(rt, "cert-secret", "fixture")?;
+    click(rt, "cert-ok")?;
+    until(rt, |rt| rt.find("cert-reason").is_some() || rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("cert-error")))?;
+    if rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("cert-error")) {
+        return Err("certificate options rejected the fixture identity".into());
+    }
+    Ok(())
+}
+
+fn create_artwork(rt: &mut Rt) -> Result<[f32; 2], String> {
+    click(rt, "cert-art-trigger")?;
+    click(rt, "cert-art-option-1")?;
+    until(rt, |rt| rt.find("sign-pad").is_some())?;
+    let pad = rt.presented("sign-pad").ok_or("signature pad is not shown")?.0;
+    let (x0, y0) = (pad[0] + 90.0, pad[1] + 70.0);
+    let (x1, y1) = (pad[0] + 330.0, pad[1] + 90.0);
+    rt.pointer_move(x0, y0);
+    settle(rt);
+    rt.pointer_down(x0, y0);
+    rt.frame(FRAME);
+    rt.pointer_move(x1, y1);
+    rt.frame(FRAME);
+    rt.pointer_up(x1, y1);
+    settle(rt);
+    if rt.find("sign-save").is_none() {
+        return Err("signature pad did not offer Save".into());
+    }
+    let strokes = rt.state.edit.sg.create.as_ref().ok_or("signature dialog closed before saving")?.strokes.clone();
+    let pts: Vec<[f32; 2]> = strokes.iter().flatten().copied().collect();
+    if pts.is_empty() {
+        return Err("drawn signature has no points".into());
+    }
+    let min_x = pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+    let max_x = pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
+    let min_y = pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    let max_y = pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+    let art_size = [max_x - min_x + 5.0, max_y - min_y + 5.0];
+    click(rt, "sign-save")?;
+    until(rt, |rt| rt.find("sign-pad").is_none() && rt.find("cert-reason").is_some())?;
+    Ok(art_size)
+}
+
+fn select_artwork(rt: &mut Rt, index: usize) -> Result<(), String> {
+    click(rt, "cert-art-trigger")?;
+    click(rt, &format!("cert-art-option-{index}"))?;
+    Ok(())
+}
+
+fn wait_enter_placement(rt: &mut Rt) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        if rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("cert-error")) {
+            return Err("certificate options refused placement".into());
+        }
+        if rt.find("cert-ok").is_none() && rt.find("cert-cancel").is_none() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err("certificate dialog did not enter placement".into());
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    Ok(())
+}
+
+fn gutter_point(rt: &Rt) -> Result<Option<(f32, f32)>, String> {
+    let vp = rt.presented("viewport").ok_or("the pages aren't shown")?.0;
+    let size = active_page_size(rt)?;
+    let (px0, py0) = window_at(rt, 0, [0.0, 0.0])?;
+    let (px1, py1) = window_at(rt, 0, [size.w as f64, size.h as f64])?;
+    let (x_min, x_max) = (px0.min(px1), px0.max(px1));
+    let (y_min, y_max) = (py0.min(py1), py0.max(py1));
+    let cy = ((y_min.max(vp[1]) + y_max.min(vp[1] + vp[3])) * 0.5).clamp(vp[1] + 2.0, vp[1] + vp[3] - 2.0);
+    if x_min - vp[0] > 12.0 {
+        return Ok(Some(((vp[0] + x_min) * 0.5, cy)));
+    }
+    if vp[0] + vp[2] - x_max > 12.0 {
+        return Ok(Some(((vp[0] + vp[2] + x_max) * 0.5, cy)));
+    }
+    let cx = ((x_min.max(vp[0]) + x_max.min(vp[0] + vp[2])) * 0.5).clamp(vp[0] + 2.0, vp[0] + vp[2] - 2.0);
+    if y_min - vp[1] > 12.0 {
+        return Ok(Some((cx, (vp[1] + y_min) * 0.5)));
+    }
+    if vp[1] + vp[3] - y_max > 12.0 {
+        return Ok(Some((cx, (vp[1] + vp[3] + y_max) * 0.5)));
+    }
+    Ok(None)
+}
+
+fn hover_and_check_preview(
+    rt: &mut Rt,
+    case: PreviewCase,
+    details: bool,
+    art: bool,
+    art_size: [f32; 2],
+    theme: PageTheme,
+    bug_missing: bool,
+    bug_bounds: bool,
+) -> Result<HoveredPreview, String> {
+    let size = active_page_size(rt)?;
+    let target = target_page_point(case, size);
+    reveal_page_point(rt, 0, target)?;
+    let (wx, wy) = window_at(rt, 0, target)?;
+    let vp = rt.presented("viewport").ok_or("the pages aren't shown")?.0;
+    if wx < vp[0] || wx > vp[0] + vp[2] || wy < vp[1] || wy > vp[1] + vp[3] {
+        return Err(format!("target hover point ({wx},{wy}) is outside viewport {vp:?}"));
+    }
+    rt.pointer_move(wx, wy);
+    settle(rt);
+    let zoom = rt.state.tab().ok_or("no tab")?.view.layout.zoom as f64;
+    let pt = {
+        let t = rt.state.tab().ok_or("no tab")?;
+        let world = reader_core::Point::new(wx - vp[0] + t.view.scroll[0], wy - vp[1] + t.view.scroll[1]);
+        let (page, p) = t.view.layout.to_page(world);
+        if page != 0 {
+            return Err(format!("hover pointer landed on page {page}"));
+        }
+        [p.x as f64, p.y as f64]
+    };
+    let natural = match (details, art) {
+        (true, true) => [264.0f32, 60.0],
+        (true, false) => [160.0f32, 60.0],
+        (false, _) => art_size,
+    };
+    let dims = ui_dimensions(natural, size, details);
+    let expected_bounds = ui_bounds(size, pt, dims);
+    let expected_overlay = if case.edge {
+        true
+    } else {
+        let ex = dims[0] * zoom;
+        let ey = dims[1] * zoom;
+        ex.max(ey) > 256.0
+            || ex.min(ey) < 2.0
+            || (expected_bounds[0] - (pt[0] - dims[0] * 0.5)).abs() > 1e-6
+            || (expected_bounds[1] - (pt[1] - dims[1] * 0.5)).abs() > 1e-6
+    };
+    let real_overlay = placement_preview_rect(rt);
+    let real_cursor = rt.cursor();
+    let mut overlay = real_overlay;
+    let mut cursor = real_cursor;
+    let mut pixels: Option<(u32, u32, Vec<u8>)> = None;
+    if bug_missing {
+        overlay = None;
+        cursor = Cursor::Crosshair;
+    } else if let Some(rect) = overlay {
+        pixels = Some(capture_preview_pixels(rt)?);
+        if bug_bounds {
+            overlay = Some([rect[0] + 6.0, rect[1] - 4.0, rect[2], rect[3]]);
+        }
+    }
+    let preview_rect = if expected_overlay {
+        let rect = overlay.ok_or_else(|| {
+            format!("expected placement-preview overlay (edge={}, zoom={zoom:.2}, details={details}, art={art}), got cursor {cursor:?}", case.edge)
+        })?;
+        if cursor != Cursor::Default {
+            return Err(format!("placement overlay is shown with cursor {cursor:?} instead of Default"));
+        }
+        let (px0, py0) = window_at(rt, 0, [0.0, 0.0])?;
+        let x0 = (rect[0] - px0) as f64 / zoom;
+        let y0 = (rect[1] - py0) as f64 / zoom;
+        let page_rect = [x0, y0, x0 + rect[2] as f64 / zoom, y0 + rect[3] as f64 / zoom];
+        let dims_for_rect = if details { dims } else { [page_rect[2] - page_rect[0], page_rect[3] - page_rect[1]] };
+        let bounds = ui_bounds(size, pt, dims_for_rect);
+        let tol = 1.0 / zoom.max(0.1) + 0.01;
+        for i in 0..4 {
+            if (page_rect[i] - bounds[i]).abs() > tol {
+                return Err(format!(
+                    "placement preview rect {page_rect:?} does not match expected page bounds {bounds:?} (tol {tol:.3})"
+                ));
+            }
+        }
+        if page_rect[0] < -tol || page_rect[1] < -tol || page_rect[2] > size.w as f64 + tol || page_rect[3] > size.h as f64 + tol {
+            return Err(format!("placement preview rect {page_rect:?} overflows the page ({},{})", size.w, size.h));
+        }
+        let (pw, ph, data) = pixels.as_ref().ok_or_else(|| "placement overlay had no rendered pixels".to_string())?;
+        check_ui_preview_pixels(data, *pw, *ph, details, art, theme, "placement-preview")?;
+        page_rect
+    } else {
+        if real_overlay.is_some() {
+            return Err(format!("overlay shown although the centered preview fits the cursor (zoom {zoom:.2})"));
+        }
+        if !matches!(cursor, Cursor::Image(_)) || cursor == Cursor::Default || cursor == Cursor::Crosshair {
+            return Err(format!("expected Cursor::Image for centered preview, got {cursor:?}"));
+        }
+        let centered = [pt[0] - dims[0] * 0.5, pt[1] - dims[1] * 0.5, pt[0] + dims[0] * 0.5, pt[1] + dims[1] * 0.5];
+        for i in 0..4 {
+            if (expected_bounds[i] - centered[i]).abs() > 1e-6 {
+                return Err(format!("centered preview is clamped: bounds {expected_bounds:?} vs centered {centered:?}"));
+            }
+        }
+        let mut recorded = expected_bounds;
+        if bug_bounds {
+            recorded[0] += 6.0;
+            recorded[1] -= 4.0;
+            return Err(format!("placement preview rect {recorded:?} does not match expected page bounds {expected_bounds:?}"));
+        }
+        recorded
+    };
+    if let Some((gx, gy)) = gutter_point(rt)? {
+        rt.pointer_move(gx, gy);
+        settle(rt);
+        if placement_preview_rect(rt).is_some() {
+            return Err("placement-preview overlay stayed visible in the gutter".into());
+        }
+        if rt.cursor() != Cursor::Default {
+            return Err(format!("gutter cursor is {:?} instead of Default", rt.cursor()));
+        }
+        rt.pointer_move(wx, wy);
+        settle(rt);
+        let returned = placement_preview_rect(rt).is_some() || matches!(rt.cursor(), Cursor::Image(_));
+        if !returned {
+            return Err("placement preview did not return after leaving the gutter".into());
+        }
+    }
+    Ok(HoveredPreview {
+        rect: preview_rect,
+        wx,
+        wy,
+        pixels: pixels.map(|(_, _, data)| data),
+        cursor,
+    })
+}
+
+fn unsigned_edit(t: &reader_desktop::tab::Tab) -> Option<String> {
+    if t.edit.dirty() {
+        return Some("document is dirty".into());
+    }
+    if let Some(ed) = &t.edit.editor {
+        for page in 0..ed.doc.page_count() {
+            if let Ok(list) = annots::list(&ed.doc, page)
+                && list.iter().any(|a| a.subtype == "Stamp")
+            {
+                return Some(format!("unsigned Stamp annotation on page {}", page + 1));
+            }
+        }
+    }
+    None
+}
+
+fn check_no_unsigned_edit(rt: &Rt, label: &str) -> Result<(), String> {
+    let t = rt.state.tab().ok_or("no tab")?;
+    if let Some(why) = unsigned_edit(t) {
+        return Err(format!("{label}: certificate placement left an unsigned edit: {why}"));
+    }
+    Ok(())
+}
+
+fn wait_placed(rt: &mut Rt) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        if rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("cert-error")) {
+            return Err("placing the certificate signature failed".into());
+        }
+        if rt.find("cert-move").is_some() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err("clicking the page did not place the certificate signature".into());
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    Ok(())
+}
+
+fn place_and_check_options(rt: &mut Rt, obs: &HoveredPreview) -> Result<(), String> {
+    rt.pointer_move(obs.wx, obs.wy);
+    settle(rt);
+    rt.pointer_down(obs.wx, obs.wy);
+    rt.frame(FRAME);
+    rt.pointer_up(obs.wx, obs.wy);
+    settle(rt);
+    wait_placed(rt)?;
+    if placement_preview_rect(rt).is_some() {
+        return Err("placement-preview overlay remained after placing".into());
+    }
+    check_no_unsigned_edit(rt, "after placing")?;
+    require_preview_geometry(rt, "certificate-placed")?;
+    Ok(())
+}
+
+fn save_and_verify(
+    rt: &mut Rt,
+    dir: &Path,
+    fixture: &Path,
+    preview_rect: [f64; 4],
+    reason: &str,
+    location: &str,
+) -> Result<(), String> {
+    let out = dir.join("preview-signed.pdf");
+    if out.exists() {
+        std::fs::remove_file(&out).map_err(|e| e.to_string())?;
+    }
+    let before = rt.state.tabs.len();
+    click(rt, "cert-ok")?;
+    choose(rt, FileDialogKind::Save, "pdf", Some(out.clone()))?;
+    let start = Instant::now();
+    while rt.state.tabs.len() != before + 1 || rt.state.tab().is_none_or(|t| t.path != out) {
+        if let Some(e) = &rt.state.edit.error {
+            return Err(e.clone());
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("signed copy did not open".into());
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    if rt.find("cert-ok").is_some() || rt.find("cert-cancel").is_some() {
+        return Err("certificate dialog stayed open after saving the copy".into());
+    }
+    let fixture_bytes = std::fs::read(fixture).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+    if !bytes.starts_with(&fixture_bytes) {
+        return Err("saved copy did not incrementally extend the fixture".into());
+    }
+    let doc = edit::open(Arc::new(Bytes::Owned(bytes)), None, None).map_err(|e| e.to_string())?;
+    let reports = certificate::verify(&doc, &certificate::Trust::default()).map_err(|e| e.to_string())?;
+    let [report] = reports.as_slice() else {
+        return Err(format!("expected one certificate signature, got {}", reports.len()));
+    };
+    if !report.valid()
+        || report.verification.integrity != "valid"
+        || report.field != "Signature1"
+        || report.subfilter.as_deref() != Some("ETSI.CAdES.detached")
+    {
+        return Err(format!(
+            "saved certificate signature is not valid: field {} integrity {} subfilter {:?}",
+            report.field, report.verification.integrity, report.subfilter
+        ));
+    }
+    if report.reason.as_deref().unwrap_or("") != reason.trim() || report.location.as_deref().unwrap_or("") != location.trim() {
+        return Err(format!(
+            "saved metadata mismatch: reason {:?} (want {:?}), location {:?} (want {:?})",
+            report.reason,
+            reason.trim(),
+            report.location,
+            location.trim()
+        ));
+    }
+    let fields = forms::fields(&doc);
+    let field = fields.iter().find(|f| f.name == report.field).ok_or("signed widget field missing")?;
+    let widget = field.widgets.first().ok_or("signed widget missing")?;
+    if widget.page != Some(0) {
+        return Err(format!("signed widget is on page {:?}", widget.page));
+    }
+    let tol = 0.02f64;
+    for i in 0..4 {
+        if (widget.rect[i] - preview_rect[i]).abs() > tol {
+            return Err(format!(
+                "saved widget rect {:?} differs from placement preview rect {:?} on axis {i}",
+                widget.rect, preview_rect
+            ));
+        }
+    }
+    let copy_id = rt.state.tab().ok_or("no active tab after saving")?.id;
+    let fixture_id = rt.state.tabs.iter().find(|t| t.path == fixture).map(|t| t.id).ok_or("fixture tab disappeared")?;
+    if copy_id == fixture_id {
+        return Err("saved copy did not take over the view".into());
+    }
+    let ft = rt.state.tabs.iter().find(|t| t.id == fixture_id).ok_or("fixture tab disappeared")?;
+    if let Some(why) = unsigned_edit(ft) {
+        return Err(format!("saving left an unsigned edit on the fixture: {why}"));
+    }
+    Ok(())
+}
+
+fn check_cancelled(rt: &mut Rt, obs: &HoveredPreview, case: PreviewCase, fixture: &Path, label: &str) -> Result<(), String> {
+    if placement_preview_rect(rt).is_some() {
+        return Err(format!("{label}: placement-preview overlay remained"));
+    }
+    if rt.state.edit.sg.placing.is_some() {
+        return Err(format!("{label}: signature placement stayed armed"));
+    }
+    if let Some((gx, gy)) = gutter_point(rt)? {
+        rt.pointer_move(gx, gy);
+        settle(rt);
+    }
+    rt.pointer_move(obs.wx, obs.wy);
+    settle(rt);
+    if placement_preview_rect(rt).is_some() {
+        return Err(format!("{label}: preview reappeared after hovering the page"));
+    }
+    let cursor = rt.cursor();
+    if cursor == Cursor::Crosshair || matches!(cursor, Cursor::Image(_)) {
+        return Err(format!("{label}: cursor {cursor:?} after cancelling placement"));
+    }
+    check_no_unsigned_edit(rt, label)?;
+    let bytes = std::fs::read(fixture).map_err(|e| e.to_string())?;
+    if bytes != preview_fixture_pdf(case.rotation, case.cropped) {
+        return Err(format!("{label}: cancelled placement changed the fixture file"));
+    }
+    Ok(())
+}
+
+fn preview_placement(
+    rt: &mut Rt,
+    dir: &Path,
+    case: PreviewCase,
+    bug_missing: bool,
+    bug_bounds: bool,
+) -> Result<(), String> {
+    let mode = case.mode % 3;
+    let outcome = case.outcome % 6;
+    let fixture = dir.join("preview.pdf");
+    std::fs::write(&fixture, preview_fixture_pdf(case.rotation, case.cropped)).map_err(|e| e.to_string())?;
+    rt.state.open_path(fixture.clone());
+    settle(rt);
+    let start = Instant::now();
+    while rt.state.tab().is_none_or(|t| t.path != fixture || t.doc.is_none()) {
+        if let Some(e) = &rt.state.edit.error {
+            return Err(e.clone());
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("preview fixture did not open".into());
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    let fixture_id = rt.state.tab().ok_or("no preview fixture tab")?.id;
+    let mut other_id: Option<u64> = None;
+    if outcome == 5 {
+        let other = dir.join("preview-other.pdf");
+        std::fs::write(&other, approval()).map_err(|e| e.to_string())?;
+        rt.state.open_path(other);
+        settle(rt);
+        let start = Instant::now();
+        while rt.state.tab().is_none_or(|t| t.doc.is_none()) {
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err("second preview tab did not open".into());
+            }
+            std::thread::yield_now();
+            rt.frame(FRAME);
+        }
+        settle(rt);
+        other_id = Some(rt.state.tab().ok_or("no second tab")?.id);
+        click(rt, &format!("t-{fixture_id}"))?;
+        if rt.state.tab().map(|t| t.id) != Some(fixture_id) {
+            return Err("could not return to the preview fixture tab".into());
+        }
+    }
+    let theme = set_preview_theme(rt, case.theme)?;
+    let zoom = match case.zoom % 3 {
+        0 => 0.5f32,
+        1 => 1.0f32,
+        _ => 2.0f32,
+    };
+    rt.state.set_zoom(zoom, None);
+    settle(rt);
+    let actual_zoom = rt.state.tab().ok_or("no tab after zoom")?.view.layout.zoom;
+    if (actual_zoom - zoom).abs() > 0.05 {
+        return Err(format!("zoom is {actual_zoom}, expected {zoom}"));
+    }
+
+    open_certificate_options(rt)?;
+    require_preview_geometry(rt, "certificate-options")?;
+
+    let need_art = match outcome {
+        1 | 2 | 3 => true,
+        _ => mode != 0,
+    };
+    let mut art_size = [1.0f32, 1.0];
+    if need_art {
+        art_size = create_artwork(rt)?;
+    }
+    let (initial_details, initial_art) = match outcome {
+        1 => (true, 1usize),
+        2 | 3 => (true, if mode == 0 { 0 } else { 1 }),
+        _ => (mode != 1, usize::from(mode != 0)),
+    };
+    if need_art && initial_art == 0 {
+        select_artwork(rt, 0)?;
+    }
+    if initial_details {
+        click(rt, "cert-details")?;
+    }
+    let reason0 = PREVIEW_REASONS[case.reason as usize % PREVIEW_REASONS.len()];
+    let location0 = PREVIEW_LOCATIONS[case.location as usize % PREVIEW_LOCATIONS.len()];
+    set_ui_text(rt, "cert-reason", reason0)?;
+    set_ui_text(rt, "cert-location", location0)?;
+    require_preview_geometry(rt, "certificate-options-filled")?;
+
+    click(rt, "cert-ok")?;
+    wait_enter_placement(rt)?;
+
+    let mut details_now = initial_details;
+    let mut art_now = need_art && initial_art == 1;
+    let mut reason_now = reason0.to_string();
+    let mut location_now = location0.to_string();
+    let obs1 = hover_and_check_preview(rt, case, details_now, art_now, art_size, theme, bug_missing, bug_bounds)?;
+    match outcome {
+        0 => {
+            place_and_check_options(rt, &obs1)?;
+            save_and_verify(rt, dir, &fixture, obs1.rect, &reason_now, &location_now)?;
+        }
+        1 => {
+            place_and_check_options(rt, &obs1)?;
+            click(rt, "cert-move")?;
+            click(rt, "cert-details")?;
+            details_now = false;
+            click(rt, "cert-ok")?;
+            wait_enter_placement(rt)?;
+            let obs2 = hover_and_check_preview(rt, case, details_now, art_now, art_size, theme, bug_missing, bug_bounds)?;
+            let (w1, h1) = (obs1.rect[2] - obs1.rect[0], obs1.rect[3] - obs1.rect[1]);
+            let (w2, h2) = (obs2.rect[2] - obs2.rect[0], obs2.rect[3] - obs2.rect[1]);
+            if (w2 - w1).abs() < 0.5 && (h2 - h1).abs() < 0.5 {
+                return Err(format!("toggling details did not change preview size: {:?} vs {:?}", obs1.rect, obs2.rect));
+            }
+            place_and_check_options(rt, &obs2)?;
+            save_and_verify(rt, dir, &fixture, obs2.rect, &reason_now, &location_now)?;
+        }
+        2 => {
+            place_and_check_options(rt, &obs1)?;
+            click(rt, "cert-move")?;
+            let new_reason = "Revised reason after preview";
+            let new_location = "Revised location after preview";
+            set_ui_text(rt, "cert-reason", new_reason)?;
+            set_ui_text(rt, "cert-location", new_location)?;
+            reason_now = new_reason.to_string();
+            location_now = new_location.to_string();
+            click(rt, "cert-ok")?;
+            wait_enter_placement(rt)?;
+            let obs2 = hover_and_check_preview(rt, case, details_now, art_now, art_size, theme, bug_missing, bug_bounds)?;
+            let changed = match (&obs1.pixels, &obs2.pixels) {
+                (Some(a), Some(b)) => a != b,
+                _ => obs1.cursor != obs2.cursor || obs1.rect != obs2.rect,
+            };
+            if !changed {
+                return Err("editing reason/location did not update the preview".into());
+            }
+            place_and_check_options(rt, &obs2)?;
+            save_and_verify(rt, dir, &fixture, obs2.rect, &reason_now, &location_now)?;
+        }
+        3 => {
+            place_and_check_options(rt, &obs1)?;
+            click(rt, "cert-move")?;
+            let next_art = if initial_art == 0 { 1 } else { 0 };
+            select_artwork(rt, next_art)?;
+            art_now = next_art == 1;
+            click(rt, "cert-ok")?;
+            wait_enter_placement(rt)?;
+            let obs2 = hover_and_check_preview(rt, case, details_now, art_now, art_size, theme, bug_missing, bug_bounds)?;
+            let (w1, h1) = (obs1.rect[2] - obs1.rect[0], obs1.rect[3] - obs1.rect[1]);
+            let (w2, h2) = (obs2.rect[2] - obs2.rect[0], obs2.rect[3] - obs2.rect[1]);
+            if (w2 - w1).abs() < 0.5 && (h2 - h1).abs() < 0.5 {
+                return Err(format!("switching artwork did not change preview size: {:?} vs {:?}", obs1.rect, obs2.rect));
+            }
+            place_and_check_options(rt, &obs2)?;
+            save_and_verify(rt, dir, &fixture, obs2.rect, &reason_now, &location_now)?;
+        }
+        4 => {
+            rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            settle(rt);
+            check_cancelled(rt, &obs1, case, &fixture, "Escape")?;
+        }
+        _ => {
+            let other = other_id.ok_or("missing second tab")?;
+            click(rt, &format!("t-{other}"))?;
+            if placement_preview_rect(rt).is_some() {
+                return Err("placement preview survived switching tabs".into());
+            }
+            click(rt, &format!("t-{fixture_id}"))?;
+            settle(rt);
+            check_cancelled(rt, &obs1, case, &fixture, "tab switch")?;
+        }
+    }
+    require_preview_geometry(rt, "certificate-preview-end")?;
+    Ok(())
+}
+
+fn check_preview_clean(rt: &Rt, dir: &Path, _: PreviewCase) -> Result<(), String> {
+    require_preview_geometry(rt, "certificate-preview")?;
+    if rt.file_dialog().is_some() || rt.state.edit.error.is_some() {
+        return Err(format!("unexpected picker or action failure: {:?}", rt.state.edit.error));
+    }
+    let original = std::fs::read(dir.join(ORIGINAL)).map_err(|e| e.to_string())?;
+    if original != approval() {
+        return Err("the original changed during the certificate preview scenario".into());
+    }
+    if placement_preview_rect(rt).is_some() {
+        return Err("placement-preview overlay remained after the scenario".into());
+    }
+    if rt.state.edit.sg.placing.is_some() {
+        return Err("signature placement stayed armed after the scenario".into());
+    }
+    for tab in &rt.state.tabs {
+        if let Some(why) = unsigned_edit(tab) {
+            return Err(format!("scenario left an edit on {}: {why}", tab.path.display()));
+        }
+    }
+    Ok(())
+}
+
 // ---- Fixed sequences ----
 
 const OTHER: &str = "other.pdf";
@@ -704,6 +1636,125 @@ fn retry_after_placing(rt: &mut Rt, dir: &Path) -> Result<(), String> {
     }
     rt.state.activate(0);
     settle(rt);
+    Ok(())
+}
+
+// A signer-details validation problem shows inline under the metadata fields and clears as
+// the field is edited; it never becomes a failed-save retry pill on another tab.
+fn invalid_details_error(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    open_certificate_options(rt)?;
+    click(rt, "cert-details")?;
+    if rt.find("cert-reason").is_none() || rt.find("cert-location").is_none() {
+        return Err("enabling signer details did not show reason and location".into());
+    }
+    let glyph = ['\u{F0123}', '\u{10FFFF}', '\u{F8FF}', '\u{E000}', '\u{0378}'].into_iter().find(|&c| {
+        let reason = format!("Approved {c}");
+        certificate::SignerDetails::for_preview("Test".into(), &reason, "").validate().is_err()
+    });
+    let Some(glyph) = glyph else {
+        click(rt, "cert-cancel")?;
+        return Ok(());
+    };
+    set_ui_text(rt, "cert-reason", &format!("Approved {glyph}"))?;
+    click(rt, "cert-ok")?;
+    check_details_error(rt, "on invalid reason")?;
+    if rt.state.edit.sg.placing.is_some() {
+        return Err("invalid signer details armed placement".into());
+    }
+    let meta = element_rect(rt, "cert-metadata").ok_or("no cert-metadata element")?;
+    let err = element_rect(rt, "cert-details-error").ok_or("no cert-details-error element")?;
+    if err[1] < meta[1] + meta[3] - 1.0 {
+        return Err(format!("inline details error {err:?} is not below cert-metadata {meta:?}"));
+    }
+
+    click(rt, "cert-details")?;
+    if rt.find("cert-details-error").is_some() {
+        return Err("hiding signer details kept the validation error".into());
+    }
+    click(rt, "cert-details")?;
+    click(rt, "cert-ok")?;
+    check_details_error(rt, "after toggling details back on")?;
+
+    set_ui_text(rt, "cert-reason", "Approved")?;
+    if rt.find("cert-details-error").is_some() {
+        return Err("editing the reason did not clear the inline error".into());
+    }
+
+    set_ui_text(rt, "cert-location", &glyph.to_string())?;
+    click(rt, "cert-ok")?;
+    check_details_error(rt, "on invalid location")?;
+
+    let other = dir.join(OTHER);
+    std::fs::write(&other, approval()).map_err(|e| e.to_string())?;
+    rt.state.open_path(other.clone());
+    until(rt, |rt| {
+        rt.state.tab().is_some_and(|t| t.path == other && t.doc.is_some())
+    })?;
+    if rt.find("cert-error-pill").is_some() {
+        return Err("a validation error became a failed-save retry pill on tab switch".into());
+    }
+    if rt.find("cert-cancel").is_some() || rt.find("cert-details-error").is_some() {
+        return Err("the certificate dialog with a validation error stayed open on tab switch".into());
+    }
+    Ok(())
+}
+
+fn element_rect(rt: &Rt, key: &str) -> Option<[f32; 4]> {
+    rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect)
+}
+
+fn check_details_error(rt: &Rt, label: &str) -> Result<(), String> {
+    let Some(err) = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("cert-details-error")) else {
+        return Err(format!("{label}: no inline cert-details-error"));
+    };
+    if err.rect[2] <= 0.0 || err.rect[3] <= 0.0 {
+        return Err(format!("{label}: inline cert-details-error has empty rect {:?}", err.rect));
+    }
+    if rt.find("cert-error").is_some() {
+        return Err(format!("{label}: validation error also shows as a failed save (cert-error)"));
+    }
+    if rt.find("cert-ok").is_none() || rt.find("cert-cancel").is_none() {
+        return Err(format!("{label}: certificate dialog closed on a validation error"));
+    }
+    let words = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains("cert-details-error") && e.role == "text")
+        .filter_map(|e| e.text)
+        .collect::<String>();
+    if words.is_empty() {
+        return Err(format!("{label}: inline details error has no words"));
+    }
+    if words.contains("invalid_argument") {
+        return Err(format!("{label}: inline details error shows an internal code: {words:?}"));
+    }
+    Ok(())
+}
+
+fn check_invalid_details(rt: &Rt, dir: &Path) -> Result<(), String> {
+    if dir.join(COPY).exists() || dir.join(SIGNED).exists() {
+        return Err("a validation error published a signed copy".into());
+    }
+    if std::fs::read(dir.join(ORIGINAL)).map_err(|e| e.to_string())? != approval() {
+        return Err("the original changed during the validation error scenario".into());
+    }
+    if rt.find("cert-error-pill").is_some() || rt.find("cert-cancel").is_some() || rt.find("cert-details-error").is_some() {
+        return Err("a validation error stayed in the dialog or became a retry pill".into());
+    }
+    if rt.file_dialog().is_some() || rt.state.edit.error.is_some() {
+        return Err(format!("unexpected picker or action failure: {:?}", rt.state.edit.error));
+    }
+    if rt.state.edit.sg.placing.is_some() {
+        return Err("signature placement stayed armed after the scenario".into());
+    }
+    for tab in &rt.state.tabs {
+        if tab.edit.dirty() {
+            return Err(format!("scenario left {} dirty", tab.path.display()));
+        }
+        if let Some(why) = unsigned_edit(tab) {
+            return Err(format!("scenario left an edit on {}: {why}", tab.path.display()));
+        }
+    }
     Ok(())
 }
 

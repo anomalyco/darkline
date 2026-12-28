@@ -15,6 +15,7 @@ use std::{
 };
 
 mod appearance;
+pub use appearance::{SignerDetails, SignerDetailsError};
 mod validation;
 
 mod verify;
@@ -199,7 +200,8 @@ fn set_appearance(doc: &mut EditDoc, widget: Ref, page: usize, rect: [f64; 4], o
     let rotate = PageGeom::of(doc, doc.page(page)?).rotate;
     let [x, y, right, bottom] = rect;
     if options.show_details {
-        let stream = appearance::details(doc, options, date, [right - x, bottom - y], rotate)?;
+        let details = SignerDetails::at(options.identity.display_name(), date, options.reason, options.location);
+        let stream = appearance::details(doc, options.appearance, &details, [right - x, bottom - y], rotate)?;
         return set_normal(doc, widget, stream);
     }
     let sig = options.appearance.ok_or_else(|| invalid("choose a visual signature or show signing details"))?;
@@ -349,14 +351,15 @@ fn attach(doc: &mut EditDoc, options: &Options<'_>, value: Ref, date: &str) -> R
             let r = if let Placement::New { page, rect } = *placement {
                 let (width, height) = PageGeom::of(doc, doc.page(page)?).size();
                 let [x, y, right, bottom] = rect;
-                // The viewer rounds the page dimensions to f32. Snap that last fraction of a point back inside.
-                const EDGE: f64 = 0.0001;
+                // The viewer rounds the page dimensions to f32. Snap that last fraction of a point
+                // back inside, scaled to the page so large sheets (whose f32 ULP exceeds 0.0001) work too.
+                let edge = (width.max(height) * 1e-6).max(0.0001);
                 let clipped = [x.max(0.0), y.max(0.0), right.min(width), bottom.min(height)];
                 if !rect.iter().all(|v| v.is_finite())
-                    || x < -EDGE
-                    || y < -EDGE
-                    || right > width + EDGE
-                    || bottom > height + EDGE
+                    || x < -edge
+                    || y < -edge
+                    || right > width + edge
+                    || bottom > height + edge
                     || clipped[2] <= clipped[0]
                     || clipped[3] <= clipped[1]
                 {

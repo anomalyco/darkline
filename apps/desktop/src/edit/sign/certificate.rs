@@ -37,7 +37,8 @@ pub(in crate::edit) struct State {
     fields: Vec<String>,
     field: usize,
     pub(super) artwork: usize,
-    pub(super) show_details: bool,
+    show_details: bool,
+    pub(super) preview_details: Option<certificate::SignerDetails>,
     reason: TextEdit,
     location: TextEdit,
     pub(super) placing: bool,
@@ -55,7 +56,15 @@ pub(in crate::edit) struct State {
     missing_pin: bool,
     bad_password: bool,
     invalid_url: bool,
+    details_error: Option<DetailsError>,
     job: Option<Receiver<Result<Outcome, String>>>,
+}
+
+/// A signer-details problem shown under the fields it belongs to, not as a failed save.
+struct DetailsError {
+    message: String,
+    reason: bool,
+    location: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -79,6 +88,7 @@ enum Store {
 
 struct Choice {
     name: String,
+    signer: String,
     needs_pin: bool,
     details: String,
     fingerprint: String,
@@ -185,15 +195,22 @@ pub(super) fn close(s: &mut App) {
     if st.saving() {
         return;
     }
+    let placing = st.placing;
     st.clear_secret();
     *st = State::default();
+    if placing {
+        s.edit.sg.placing = None;
+        s.edit.placement.invalidate();
+    }
     super::close_create(s);
 }
 
 pub(super) fn placed(s: &mut App, page: usize, rect: [f64; 4]) {
     let st = &mut s.edit.sg.cert;
     st.placing = false;
+    st.preview_details = None;
     st.placed = Some((page, rect));
+    s.edit.placement.invalidate();
 }
 
 // Keep the retry with the document it belongs to, including when the user switches
@@ -220,7 +237,9 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
         // retry, error and choices included, still goes with its document.
         if st.placing {
             st.placing = false;
+            st.preview_details = None;
             s.edit.sg.placing = None;
+            s.edit.placement.invalidate();
         }
         if !st.choices.is_empty() && st.error.is_some() {
             keep_retry(s);
@@ -509,12 +528,11 @@ fn load(s: &mut App, tx: &mut Tx) {
         let choices = ids
             .into_iter()
             .map(|id| {
-                let name = match &id.token {
-                    Some(token) => format!("{} · {token}", id.display_name()),
-                    None => id.display_name(),
-                };
+                let signer = id.display_name();
+                let name = id.token.as_ref().map_or_else(|| signer.clone(), |token| format!("{signer} · {token}"));
                 Choice {
                     name: format!("{name} · {}", &id.fingerprint[..12]),
+                    signer,
                     needs_pin: id.needs_pin,
                     details: t::cert_issuer(id.issuer_name(), &id.expires[..10]),
                     fingerprint: id.fingerprint.clone(),
@@ -533,6 +551,7 @@ fn back(s: &mut App) {
     st.choices.clear();
     st.missing_pin = false;
     st.invalid_url = false;
+    st.details_error = None;
     st.identity = 0;
     st.crls.clear();
     st.archive = false;
@@ -554,14 +573,43 @@ fn save(s: &mut App, tx: &mut Tx) {
         return;
     }
     if st.needs_position() {
+        let details = if st.show_details {
+            let Some(choice) = st.choices.get(st.identity) else { return };
+            Some(certificate::SignerDetails::for_preview(choice.signer.clone(), &st.reason.text, &st.location.text))
+        } else {
+            None
+        };
+        if let Some(details) = &details
+            && let Err(e) = details.validate()
+        {
+            let fallback = e.to_string();
+            let (message, reason, location, focus) = match e {
+                certificate::SignerDetailsError::MissingGlyph(c) => {
+                    let reason = st.reason.text.contains(c);
+                    let location = st.location.text.contains(c);
+                    let focus = if reason { "cert-reason" } else if location { "cert-location" } else { "cert-id-trigger" };
+                    (t::text_box_cant_set(format!("“{c}”")), reason, location, focus)
+                }
+                certificate::SignerDetailsError::FontUnavailable => (t::edit_fonts_missing().to_owned(), false, false, "cert-details"),
+                certificate::SignerDetailsError::EmptyName => (fallback, false, false, "cert-details"),
+            };
+            s.edit.sg.cert.details_error = Some(DetailsError { message, reason, location });
+            tx.focus_when_shown(focus, false);
+            return;
+        }
+        s.edit.sg.cert.details_error = None;
         crate::reading::leave(s);
         crate::arrange::leave_grid(s);
         super::super::crop::close(s);
         super::super::measure::close(s);
         super::super::stamping::reset(s);
         crate::snapshot::close(s);
+        super::super::tool_palette::cancel_placing(s);
         s.edit.placement.invalidate();
+        s.edit.sg.menu_open = false;
+        s.edit.sg.plugin_placement = None;
         s.edit.sg.placing = s.edit.sg.cert.artwork.checked_sub(1);
+        s.edit.sg.cert.preview_details = details;
         s.edit.sg.cert.placing = true;
         return;
     }
@@ -847,6 +895,7 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let identity = picker.build(st, k, layer, |s, i| {
         s.edit.sg.cert.identity = i;
         s.edit.sg.cert.missing_pin = false;
+        s.edit.sg.cert.details_error = None;
         s.edit.sg.cert.clear_secret();
     });
     let mut body =
@@ -876,6 +925,7 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         body = body.child(picker.build(st, k, layer, |s, i| {
             s.edit.sg.cert.field = i;
             s.edit.sg.cert.placed = None;
+            s.edit.sg.cert.details_error = None;
         }));
     }
     let saved = s.edit.sg.library.as_deref().unwrap_or_default();
@@ -918,19 +968,24 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 let st = &mut s.edit.sg.cert;
                 st.show_details = !st.show_details;
                 st.placed = None;
+                st.details_error = None;
             })
             .build(k)
             .key("cert-details"),
     );
     let mut metadata = row().key("cert-metadata").w_full().gap(12.0);
     for (tag, label, value) in [("cert-reason", t::cert_reason(), &st.reason), ("cert-location", t::cert_location(), &st.location)] {
-        let input = TextInput::new(value).label(label).width(None).on_edit(move |s: &mut App| {
+        let invalid = st.details_error.as_ref().is_some_and(|e| if tag == "cert-reason" { e.reason } else { e.location });
+        let input = TextInput::new(value).invalid(invalid).label(label).width(None).on_edit(move |s: &mut App| {
             let st = &mut s.edit.sg.cert;
             if tag == "cert-reason" { &mut st.reason } else { &mut st.location }
-        });
+        }).on_change(|s: &mut App, _: &mut Tx| s.edit.sg.cert.details_error = None);
         metadata = metadata.child(Field::new().label(label).control(input.build(k).key(tag)).build(k).key(format!("{tag}-row")).w(218.0));
     }
     body = body.child(metadata);
+    if let Some(err) = &st.details_error {
+        body = body.child(crate::chrome::inline_error("cert-details-error", err.message.clone(), k).w_full());
+    }
     body = body.child(
         Checkbox::new(st.timestamp)
             .label(t::cert_add_time())
