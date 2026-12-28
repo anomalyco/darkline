@@ -561,6 +561,24 @@ fn two_rule_pdf(first_rule: f32, last: (f32, &str, &str)) -> Vec<u8> {
     page_pdf(&c)
 }
 
+#[cfg(feature = "docx")]
+#[test]
+fn docx_respects_table_mode() {
+    let doc = Document::from_bytes(two_rule_pdf(667.0, (612.0, "Total", "48.95")), None).unwrap();
+    let cancel = CancelToken::new();
+    for (tables, rows) in [(Tables::Auto, 5), (Tables::Stream, 5), (Tables::Lattice, 2), (Tables::None, 0)] {
+        let opts = Options { format: Format::Docx, tables, ..Default::default() };
+        let mut bytes = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut bytes).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let xml = std::io::read_to_string(zip.by_name("word/document.xml").unwrap()).unwrap();
+        assert_eq!(xml.matches("</w:tr>").count(), rows, "{tables:?}");
+        assert_eq!(xml.matches("</w:tbl>").count(), report.tables.len(), "{tables:?}");
+        assert_eq!(report.tables.len(), usize::from(rows > 0), "{tables:?}");
+        assert!(xml.contains("Total") && xml.contains("48.95"), "{tables:?} lost the last row");
+    }
+}
+
 #[test]
 fn internal_rules_keep_the_outer_rows() {
     let (doc, path) = open_temp("internal-rules", &two_rule_pdf(667.0, (612.0, "Dividend yield", "0.50%")));
@@ -1888,4 +1906,582 @@ fn tight_060em_mixed_numeric_booktabs_and_headerless_trailing_rules() {
     assert_eq!(mgeoms.len(), 1, "{mgeoms:?}");
     assert_eq!(mgeoms[0].xs.len(), 3, "expected 2 columns: {:?}", mgeoms[0].xs);
 }
+#[test]
+fn lattice_refines_unruled_numeric_subcolumns_and_group_rows() {
+    let mut c = String::from("0.8 w\n");
+    for x in [36.0, 120.0, 190.0, 260.0, 500.0] {
+        c += &format!("{x} 585 m {x} 745 l S\n");
+    }
+    c += "36 745 m 500 745 l S\n36 714 m 500 714 l S\n36 653 m 260 653 l S\n264 653 m 500 653 l S\n36 585 m 500 585 l S\n";
+    let edges = [300.0_f32, 342.0, 384.0, 426.0, 468.0];
+    text_at_size(&mut c, 10.0, 40.0, 728.0, "Group");
+    text_at_size(&mut c, 10.0, 124.0, 728.0, "Model");
+    text_at_size(&mut c, 10.0, 194.0, 728.0, "Category");
+    for (k, edge) in edges.iter().enumerate() {
+        text_right_size(&mut c, 10.0, *edge, 728.0, &format!("M{}", k + 1));
+    }
+    let rows = [
+        (698.0, Some(("North", "Model A")), ["0.8678", "0.9872", "0.9859", "0.9821", "0.9801"]),
+        (680.0, None, ["0.5360", "0.9600", "0.9618", "0.9444", "0.9505"]),
+        (662.0, None, ["0.7336", "0.9762", "0.9761", "0.9668", "0.9681"]),
+        (638.0, Some(("South", "Model B")), ["0.9349", "0.9933", "0.9920", "0.9900", "0.9865"]),
+        (620.0, None, ["0.2712", "0.9257", "0.9290", "0.9044", "0.9162"]),
+        (602.0, None, ["0.5851", "0.9576", "0.9588", "0.9449", "0.9494"]),
+    ];
+    for (ri, (y, labels, vals)) in rows.into_iter().enumerate() {
+        if let Some((group, model)) = labels {
+            text_at_size(&mut c, 10.0, 40.0, y, group);
+            text_at_size(&mut c, 10.0, 124.0, y, model);
+        }
+        text_at_size(&mut c, 10.0, 194.0, y, if ri == 0 || ri == 2 || ri == 3 || ri == 5 { "All" } else { "Part" });
+        for (edge, v) in edges.iter().zip(vals) {
+            text_right_size(&mut c, 10.0, *edge, y, v);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 1, "expected one lattice table:\n{md}");
+    for want in [
+        "| Group | Model | Category | M1 | M2 | M3 | M4 | M5 |",
+        "| North | Model A | All | 0.8678 | 0.9872 | 0.9859 | 0.9821 | 0.9801 |",
+        "| South | Model B | All | 0.9349 | 0.9933 | 0.9920 | 0.9900 | 0.9865 |",
+        "|  |  | Part | 0.5360 | 0.9600 | 0.9618 | 0.9444 | 0.9505 |",
+    ] {
+        assert!(md.lines().any(|l| l.trim() == want), "missing `{want}`:\n{md}");
+    }
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 9, "3 group columns + 5 metric columns: {:?}", geoms[0].xs);
+    assert!(geoms[0].xs.windows(2).all(|w| w[0] < w[1]), "{:?}", geoms[0].xs);
+    assert_eq!(geoms[0].ys.len(), 8, "header + six data rows: {:?}", geoms[0].ys);
+}
 
+#[test]
+fn lattice_spanning_super_header_spans_unruled_subcolumns() {
+    let mut c = String::from("0.8 w\n");
+    for x in [36.0, 120.0, 190.0, 260.0, 500.0] {
+        c += &format!("{x} 585 m {x} 745 l S\n");
+    }
+    c += "36 745 m 500 745 l S\n36 714 m 500 714 l S\n36 653 m 260 653 l S\n264 653 m 500 653 l S\n36 585 m 500 585 l S\n";
+    let edges = [300.0_f32, 342.0, 384.0, 426.0, 468.0];
+    text_at_size(&mut c, 10.0, 40.0, 728.0, "Group");
+    text_at_size(&mut c, 10.0, 124.0, 728.0, "Model");
+    text_at_size(&mut c, 10.0, 194.0, 728.0, "Category");
+    text_at_size(&mut c, 10.0, 265.0, 728.0, "Combined Score Across All Five Tasks");
+    let rows = [
+        (698.0, Some(("North", "Model A")), ["0.8678", "0.9872", "0.9859", "0.9821", "0.9801"]),
+        (680.0, None, ["0.5360", "0.9600", "0.9618", "0.9444", "0.9505"]),
+        (662.0, None, ["0.7336", "0.9762", "0.9761", "0.9668", "0.9681"]),
+        (638.0, Some(("South", "Model B")), ["0.9349", "0.9933", "0.9920", "0.9900", "0.9865"]),
+        (620.0, None, ["0.2712", "0.9257", "0.9290", "0.9044", "0.9162"]),
+        (602.0, None, ["0.5851", "0.9576", "0.9588", "0.9449", "0.9494"]),
+    ];
+    for (ri, (y, labels, vals)) in rows.into_iter().enumerate() {
+        if let Some((group, model)) = labels {
+            text_at_size(&mut c, 10.0, 40.0, y, group);
+            text_at_size(&mut c, 10.0, 124.0, y, model);
+        }
+        text_at_size(&mut c, 10.0, 194.0, y, if ri == 0 || ri == 2 || ri == 3 || ri == 5 { "All" } else { "Part" });
+        for (edge, v) in edges.iter().zip(vals) {
+            text_right_size(&mut c, 10.0, *edge, y, v);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<(&Vec<Vec<String>>, &Vec<CellSpan>)> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, spans, .. } => Some((rows, spans)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one lattice table: {tables:?}");
+    assert_eq!(tables[0].0[0].len(), 8, "{:?}", tables[0].0[0]);
+    assert!(
+        tables[0].1.iter().any(|s| s.row == 0 && s.col == 3 && s.cols == 5 && s.rows == 1),
+        "spanning super-header should cover five metric columns: {:?}",
+        tables[0].1
+    );
+    assert_eq!(
+        tables[0].0[1].iter().filter(|c| !c.is_empty()).count(),
+        8,
+        "data row cells must stay separate: {:?}",
+        tables[0].0[1]
+    );
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 9, "{:?}", geoms[0].xs);
+}
+
+#[test]
+fn lattice_wrapped_prose_is_not_split_into_rows_or_columns() {
+    let mut c = String::from("0.8 w\n");
+    for x in [36.0, 200.0, 360.0, 520.0] {
+        c += &format!("{x} 620 m {x} 745 l S\n");
+    }
+    c += "36 745 m 520 745 l S\n36 720 m 520 720 l S\n36 620 m 520 620 l S\n";
+    text_at_size(&mut c, 10.0, 42.0, 730.0, "Item");
+    text_at_size(&mut c, 10.0, 206.0, 730.0, "Notes");
+    text_at_size(&mut c, 10.0, 366.0, 730.0, "Extra");
+    let lines = [
+        (698.0, "Alpha beta gamma delta", "One two three four five", "Red green blue amber"),
+        (678.0, "Epsilon zeta eta theta", "Six seven eight nine ten", "Violet indigo orange"),
+        (658.0, "Iota kappa lambda mu", "Eleven twelve thirteen", "Cyan magenta yellow"),
+    ];
+    for (y, a, b, d) in lines {
+        text_at_size(&mut c, 10.0, 42.0, y, a);
+        text_at_size(&mut c, 10.0, 206.0, y, b);
+        text_at_size(&mut c, 10.0, 366.0, y, d);
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Vec<Vec<String>>> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one lattice table: {tables:?}");
+    assert_eq!(tables[0].len(), 2, "wrapped prose must stay one row: {:?}", tables[0]);
+    assert_eq!(tables[0][1].len(), 3, "wrapped prose must stay three columns: {:?}", tables[0][1]);
+    let joined = tables[0][1].join(" ");
+    assert!(joined.contains("Alpha beta gamma delta") && joined.contains("Cyan magenta yellow"), "{joined}");
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 4, "{:?}", geoms[0].xs);
+    assert_eq!(geoms[0].ys.len(), 3, "{:?}", geoms[0].ys);
+}
+
+#[test]
+fn lattice_dense_twenty_numeric_columns_split_within_coarse_groups() {
+    let size = 10.0_f32;
+    let width = test_text_width(size, "10.2");
+    let gap_em = 0.60 * size;
+    let pitch = width + gap_em;
+    let first_x = 40.0_f32;
+    let rights: Vec<f32> = (0..20).map(|i| first_x + width + pitch * i as f32).collect();
+    let left_rule = 34.0_f32;
+    let right_rule = rights[19] + gap_em + 1.0;
+    let boundary = |i: usize| rights[i] + 0.5 * gap_em;
+    let mut c = String::from("0.8 w\n");
+    for x in [left_rule, boundary(4), boundary(9), boundary(14), right_rule] {
+        c += &format!("{x} 600 m {x} 745 l S\n");
+    }
+    c += &format!("{left_rule} 745 m {right_rule} 745 l S\n{left_rule} 714 m {right_rule} 714 l S\n{left_rule} 600 m {right_rule} 600 l S\n");
+    for (i, edge) in rights.iter().enumerate() {
+        text_right_size(&mut c, size, *edge, 728.0, &format!("C{}", i + 1));
+    }
+    let mut expected_row = String::new();
+    for (r, y) in [696.0_f32, 676.0, 656.0].into_iter().enumerate() {
+        for (i, edge) in rights.iter().enumerate() {
+            let v = format!("{}{}.{}", (i % 9) + 1, (i + r) % 9 + 1, (i + 2 * r) % 10);
+            text_right_size(&mut c, size, *edge, y, &v);
+            if r == 0 {
+                expected_row.push_str(&format!("| {v} "));
+            }
+        }
+    }
+    expected_row.push('|');
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Vec<Vec<String>>> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one lattice table: {tables:?}");
+    assert_eq!(tables[0].len(), 4, "header + three data rows: {:?}", tables[0]);
+    assert_eq!(tables[0][0].len(), 20, "twenty numeric columns expected: {:?}", tables[0][0]);
+    assert_eq!(tables[0][1].len(), 20, "{:?}", tables[0][1]);
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(md.lines().any(|l| l.trim() == expected_row), "missing 20-cell row `{expected_row}`:\n{md}");
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 21, "twenty columns expected: {:?}", geoms[0].xs);
+    assert!(geoms[0].xs.windows(2).all(|w| w[0] < w[1]), "{:?}", geoms[0].xs);
+    assert_eq!(geoms[0].ys.len(), 5, "{:?}", geoms[0].ys);
+}
+
+#[test]
+fn stacked_partial_rule_tables_separated_by_full_width_prose() {
+    let mut c = String::from("0.8 w\n");
+    let edges = [370.0_f32, 450.0, 530.0];
+    for y in [728.0, 696.0, 646.0] {
+        c += &format!("330 {y} m 545 {y} l S\n");
+    }
+    let first_rows = [
+        (742.0, "Item", ["A", "B", "C"]),
+        (714.0, "Alpha", ["20", "21", "22"]),
+        (700.0, "Beta", ["30", "31", "32"]),
+        (682.0, "Gamma", ["40", "41", "42"]),
+        (666.0, "Total", ["90", "91", "92"]),
+    ];
+    for (y, label, vals) in first_rows {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        for (edge, v) in edges.iter().zip(vals) {
+            text_right_size(&mut c, 10.0, *edge, y, v);
+        }
+    }
+    text_at_size(&mut c, 10.0, 40.0, 620.0, "Operating results for the period reflect steady demand across all reportable segments.");
+    for y in [570.0, 520.0] {
+        c += &format!("330 {y} m 545 {y} l S\n");
+    }
+    let second_rows = [
+        (585.0, "Item", ["A", "B", "C"]),
+        (557.0, "North", ["1", "2", "3"]),
+        (542.0, "South", ["4", "5", "6"]),
+        (527.0, "Total", ["7", "8", "9"]),
+    ];
+    for (y, label, vals) in second_rows {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        for (edge, v) in edges.iter().zip(vals) {
+            text_right_size(&mut c, 10.0, *edge, y, v);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 2, "prose must separate the two partial-rule tables:\n{md}");
+    for want in [
+        "| Beta | 30 | 31 | 32 |",
+        "| Total | 90 | 91 | 92 |",
+        "| South | 4 | 5 | 6 |",
+        "| Total | 7 | 8 | 9 |",
+    ] {
+        assert!(md.lines().any(|l| l.trim() == want), "missing `{want}`:\n{md}");
+    }
+    assert!(md.contains("steady demand across all reportable segments"), "{md}");
+
+    let mut ruled = String::from("0.8 w\n");
+    for y in [742.0, 712.0, 662.0] {
+        ruled += &format!("30 {y} m 540 {y} l S\n");
+    }
+    for (y, label, a, b) in [
+        (728.0, "Alpha", "10", "11"),
+        (714.0, "Beta", "20", "21"),
+        (696.0, "Gamma", "30", "31"),
+        (680.0, "Delta", "40", "41"),
+    ] {
+        text_at_size(&mut ruled, 10.0, 40.0, y, label);
+        text_right_size(&mut ruled, 10.0, 450.0, y, a);
+        text_right_size(&mut ruled, 10.0, 530.0, y, b);
+    }
+    let doc = Document::from_bytes(page_pdf(&ruled), None).unwrap();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 1, "{md}");
+    assert!(md.lines().any(|l| l.trim() == "| Beta | 20 | 21 |"), "data row collapsed into header:\n{md}");
+    assert!(md.lines().any(|l| l.trim() == "| Gamma | 30 | 31 |"), "{md}");
+}
+
+#[test]
+fn stream_multirow_blank_lead_header_keeps_right_aligned_negative_columns() {
+    let edges = [260.0_f32, 390.0, 520.0];
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 200.0, 742.0, "Earnings");
+    text_at_size(&mut c, 10.0, 450.0, 742.0, "Equity");
+    for (edge, year) in edges.iter().zip(["2024", "2023", "2022"]) {
+        text_at_size(&mut c, 10.0, edge - 30.0, 722.0, year);
+    }
+    let rows = [
+        (700.0, "Opening balance", "35,600", "(8,123)", "533,886"),
+        (682.0, "Net earnings", "—", "—", "96,223"),
+        (664.0, "Adjustment", "—", "—", "(127)"),
+        (646.0, "Distributions", "—", "—", "(677)"),
+        (628.0, "Closing balance", "35,600", "(8,250)", "629,432"),
+    ];
+    for (y, label, a, b, d) in rows {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        for (edge, v) in edges.iter().zip([a, b, d]) {
+            text_right_size(&mut c, 10.0, *edge, y, v);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Vec<Vec<String>>> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one stream table: {tables:?}");
+    let rows = tables[0];
+    assert!(rows.iter().all(|r| r.len() == 4), "phantom blank-headed column: {rows:?}");
+    assert_eq!(rows[1], vec!["", "2024", "2023", "2022"], "year header row: {rows:?}");
+    assert!(rows.iter().any(|r| r.len() == 4 && r[0] == "Adjustment" && r[1] == "—" && r[2] == "—" && r[3] == "(127)"), "{rows:?}");
+    assert!(rows.iter().any(|r| r.len() == 4 && r[0] == "Distributions" && r[1] == "—" && r[2] == "—" && r[3] == "(677)"), "{rows:?}");
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    for want in [
+        "| Adjustment | — | — | (127) |",
+        "| Distributions | — | — | (677) |",
+        "| Opening balance | 35,600 | (8,123) | 533,886 |",
+    ] {
+        assert!(md.lines().any(|l| l.trim() == want), "missing `{want}`:\n{md}");
+    }
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 5, "label plus three numeric columns: {:?}", geoms[0].xs);
+    assert!(geoms[0].xs.windows(2).all(|w| w[0] < w[1]), "{:?}", geoms[0].xs);
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, ..Default::default() };
+        let mut xlsx = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+        assert_eq!(report.tables.len(), 1, "{report:?}");
+        let (sheet, strings) = xlsx_parts(&xlsx);
+        assert!(sheet.contains("dimension ref=\"A1:D7\""), "expected four columns and seven rows: {sheet}");
+        let cell_at = |r: &str| {
+            let key = format!("r=\"{r}\"");
+            sheet
+                .split("<c ")
+                .skip(1)
+                .find(|c| c.split('>').next().is_some_and(|tag| tag.contains(&key)))
+                .and_then(|c| c.split("</c>").next())
+                .unwrap_or("")
+        };
+        assert!(cell_at("D5").contains("<v>-127</v>"), "Adjustment missing from D5: {sheet}");
+        assert!(cell_at("D6").contains("<v>-677</v>"), "Distributions missing from D6: {sheet}");
+        assert!(cell_at("D3").contains("<v>533886</v>"), "Opening balance total missing from D3: {sheet}");
+        assert!(strings.contains("<t>—</t>"), "{strings}");
+    }
+}
+
+#[test]
+fn stream_mixed_detached_and_attached_currency_amounts_split_cleanly() {
+    let edges = [180.0_f32, 225.0, 270.0, 315.0];
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 40.0, 740.0, "Item");
+    for (edge, h) in edges.iter().zip(["A", "B", "C", "D"]) {
+        text_right_size(&mut c, 10.0, *edge, 740.0, h);
+    }
+    for (y, label, vals) in [
+        (725.0, "First", ["12,345", "2,345", "611,000", "7,123"]),
+        (685.0, "Middle", ["9,876", "1,234", "589,456", "8,234"]),
+        (670.0, "Closing", ["10,000", "2,000", "600,000", "9,000"]),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        for (edge, v) in edges.iter().zip(vals) {
+            text_right_size(&mut c, 10.0, *edge, y, v);
+        }
+    }
+    let y = 700.0;
+    text_at_size(&mut c, 10.0, 40.0, y, "Opening balance");
+    for (edge, amount) in edges.iter().zip(["34,488", "3,763", "607,350", "6,236"]) {
+        if *edge == 270.0 {
+            text_right_size(&mut c, 10.0, *edge, y, &format!("${amount}"));
+        } else {
+            let amount_x = *edge - test_text_width(10.0, amount);
+            let sign_x = amount_x - test_text_width(10.0, "$") - test_text_width(10.0, " ");
+            text_at_size(&mut c, 10.0, sign_x, y, "$");
+            text_at_size(&mut c, 10.0, amount_x, y, amount);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert!(
+        md.lines().any(|l| l.trim() == "| Opening balance | $ 34,488 | $ 3,763 | $607,350 | $ 6,236 |"),
+        "mixed currency row merged or shifted:\n{md}"
+    );
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 6, "label plus four numeric columns: {:?}", geoms[0].xs);
+}
+
+#[test]
+fn sparse_left_aligned_stream_columns_stay_separate() {
+    let mut c = String::new();
+    for (x, s) in [(40.0, "Label"), (100.0, "One"), (136.0, "Two"), (180.0, "Three")] {
+        text_at_size(&mut c, 10.0, x, 725.0, s);
+    }
+    text_at_size(&mut c, 10.0, 40.0, 710.0, "A");
+    text_at_size(&mut c, 10.0, 100.0, 710.0, "1,000,000");
+    text_at_size(&mut c, 10.0, 40.0, 695.0, "B");
+    text_at_size(&mut c, 10.0, 100.0, 695.0, "12");
+    text_at_size(&mut c, 10.0, 136.0, 695.0, "3");
+    text_at_size(&mut c, 10.0, 180.0, 695.0, "4");
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    for want in [
+        "| Label | One | Two | Three |",
+        "| A | 1,000,000 |  |  |",
+        "| B | 12 | 3 | 4 |",
+    ] {
+        assert!(md.lines().any(|l| l.trim() == want), "missing `{want}`:\n{md}");
+    }
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 5, "four columns expected: {:?}", geoms[0].xs);
+}
+
+#[test]
+fn lattice_banner_and_two_line_headers_keep_unruled_subcolumns() {
+    let mut c = String::from("0.8 w\n");
+    for x in [36.0, 160.0, 260.0] {
+        c += &format!("{x} 585 m {x} 730 l S\n");
+    }
+    c += "560 585 m 560 745 l S\n";
+    for y in [585.0, 640.0, 688.0, 730.0, 745.0] {
+        c += &format!("36 {y} m 560 {y} l S\n");
+    }
+    let edges = [300.0_f32, 355.0, 410.0, 465.0, 520.0];
+    text_at_size(&mut c, 10.0, 190.0, 736.0, "Combined Results Across Every Task");
+    text_at_size(&mut c, 10.0, 40.0, 716.0, "Group");
+    text_at_size(&mut c, 10.0, 166.0, 716.0, "Category");
+    text_at_size(&mut c, 10.0, 40.0, 700.0, "Name");
+    text_at_size(&mut c, 10.0, 166.0, 700.0, "Type");
+    for (k, edge) in edges.iter().enumerate() {
+        text_right_size(&mut c, 10.0, *edge, 716.0, &format!("M{}", k + 1));
+        text_right_size(&mut c, 10.0, *edge, 700.0, "Value");
+    }
+    let rows = [
+        (676.0, "Alpha", "One", ["0.8678", "0.9872", "0.9859", "0.9821", "0.9801"]),
+        (660.0, "Beta", "Two", ["0.5360", "0.9600", "0.9618", "0.9444", "0.9505"]),
+        (644.0, "Gamma", "Three", ["0.7336", "0.9762", "0.9761", "0.9668", "0.9681"]),
+        (625.0, "Delta", "Four", ["0.9349", "0.9933", "0.9920", "0.9900", "0.9865"]),
+        (608.0, "Epsilon", "Five", ["0.2712", "0.9257", "0.9290", "0.9044", "0.9162"]),
+    ];
+    for (y, label, kind, vals) in rows {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_at_size(&mut c, 10.0, 166.0, y, kind);
+        for (edge, v) in edges.iter().zip(vals) {
+            text_right_size(&mut c, 10.0, *edge, y, v);
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<(&Vec<Vec<String>>, &Vec<CellSpan>)> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, spans, .. } => Some((rows, spans)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one lattice table: {tables:?}");
+    let rows = tables[0].0;
+    assert_eq!(rows[0].len(), 7, "banner plus headers and five metrics: {:?}", rows[0]);
+    assert!(
+        tables[0].1.iter().any(|s| s.row == 0 && s.col == 0 && s.cols == 7 && s.rows == 1),
+        "full-width banner should span all seven columns: {:?}",
+        tables[0].1
+    );
+    let header = rows.iter().find(|r| r.iter().any(|cell| cell.contains("M1"))).expect("header row missing");
+    assert_eq!(header.iter().filter(|cell| !cell.is_empty()).count(), 7, "two-line headers merged: {header:?}");
+    let data = rows.iter().find(|r| r.iter().any(|cell| cell.contains("Alpha"))).expect("data row missing");
+    assert_eq!(data.iter().filter(|cell| !cell.is_empty()).count(), 7, "data cells merged: {data:?}");
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 8, "two label columns plus five metric columns: {:?}", geoms[0].xs);
+    assert!(geoms[0].xs.windows(2).all(|w| w[0] < w[1]), "{:?}", geoms[0].xs);
+    assert!(geoms[0].ys.windows(2).all(|w| w[0] < w[1]), "{:?}", geoms[0].ys);
+}
+
+#[test]
+fn lattice_two_line_wrapped_prose_with_numbers_is_not_split() {
+    let mut c = String::from("0.8 w\n");
+    for x in [36.0, 200.0, 360.0, 520.0] {
+        c += &format!("{x} 620 m {x} 745 l S\n");
+    }
+    c += "36 745 m 520 745 l S\n36 720 m 520 720 l S\n36 620 m 520 620 l S\n";
+    text_at_size(&mut c, 10.0, 42.0, 730.0, "Item");
+    text_at_size(&mut c, 10.0, 206.0, 730.0, "Notes");
+    text_at_size(&mut c, 10.0, 366.0, 730.0, "Extra");
+    for (y, a, b, d) in [
+        (698.0, "Up 5% YoY", "Down 3% YoY", "Up 7% YoY"),
+        (680.0, "10 - 20 units", "25 - 30 units", "40 - 50 units"),
+    ] {
+        text_at_size(&mut c, 10.0, 42.0, y, a);
+        text_at_size(&mut c, 10.0, 206.0, y, b);
+        text_at_size(&mut c, 10.0, 366.0, y, d);
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Vec<Vec<String>>> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one lattice table: {tables:?}");
+    assert_eq!(tables[0].len(), 2, "two wrapped prose lines must stay one row: {:?}", tables[0]);
+    let joined = tables[0].iter().flatten().cloned().collect::<Vec<_>>().join(" ");
+    assert!(joined.contains("Up 5% YoY") && joined.contains("10 - 20 units"), "{joined}");
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "{geoms:?}");
+    assert_eq!(geoms[0].ys.len(), 3, "header plus one prose row: {:?}", geoms[0].ys);
+    assert_eq!(geoms[0].xs.len(), 4, "three columns: {:?}", geoms[0].xs);
+}
+
+#[test]
+fn hybrid_two_line_header_with_numbers_and_years_stays_header() {
+    let mut c = String::new();
+    for y in [745.0, 710.0, 640.0] {
+        c += &format!("30 {y} m 470 {y} l S\n");
+    }
+    text_at_size(&mut c, 10.0, 40.0, 733.0, "Item");
+    text_right_size(&mut c, 10.0, 260.0, 733.0, "3 Months Ended");
+    text_right_size(&mut c, 10.0, 360.0, 733.0, "3 Months Ended");
+    text_right_size(&mut c, 10.0, 260.0, 718.0, "2024");
+    text_right_size(&mut c, 10.0, 360.0, 718.0, "2023");
+    for (y, label, a, b) in [
+        (690.0, "Alpha", "10.50", "20.50"),
+        (670.0, "Beta", "30.50", "40.50"),
+        (650.0, "Gamma", "50.50", "60.50"),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        text_right_size(&mut c, 10.0, 260.0, y, a);
+        text_right_size(&mut c, 10.0, 360.0, y, b);
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let mut buf = Vec::new();
+    let report = export(&doc, &[0], &Options::default(), None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    assert_eq!(report.tables.len(), 1, "expected one hybrid table:\n{md}");
+    for want in [
+        "| Item | 3 Months Ended 2024 | 3 Months Ended 2023 |",
+        "| Alpha | 10.50 | 20.50 |",
+        "| Beta | 30.50 | 40.50 |",
+        "| Gamma | 50.50 | 60.50 |",
+    ] {
+        assert!(md.lines().any(|l| l.trim() == want), "missing `{want}`:\n{md}");
+    }
+}

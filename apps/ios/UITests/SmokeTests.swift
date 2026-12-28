@@ -233,6 +233,73 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "saved where the file was")
     }
 
+    /// Fit width / Fit page in ⋯ share the row equally, stay mutually exclusive on repeat taps,
+    /// and keep a full-cell selection pill across opens instead of collapsing to an icon square.
+    @MainActor
+    func testMoreMenuFitSelectionPillSpansCell() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ReaderSample"]
+        app.launch()
+        let any = app.descendants(matching: .any)
+        XCTAssertTrue(any["page-0"].waitForExistence(timeout: 10))
+
+        let more = any["more"].firstMatch
+        let fitWidth = any["fit-width"].firstMatch
+        let fitPage = any["fit-page"].firstMatch
+        let widthCell = app.cells.containing(.any, identifier: "fit-width").firstMatch
+        let pageCell = app.cells.containing(.any, identifier: "fit-page").firstMatch
+
+        func openMore() {
+            XCTAssertTrue(more.waitForExistence(timeout: 5), "⋯ button missing")
+            more.tap()
+            XCTAssertTrue(fitWidth.waitForExistence(timeout: 5), "fit-width not in ⋯ menu")
+            XCTAssertTrue(fitPage.waitForExistence(timeout: 5), "fit-page not in ⋯ menu")
+            XCTAssertTrue(widthCell.waitForExistence(timeout: 5), "fit-width cell missing")
+            XCTAssertTrue(pageCell.waitForExistence(timeout: 5), "fit-page cell missing")
+        }
+
+        func assertPill(selected: XCUIElement, unselected: XCUIElement, context: String) {
+            let sf = selected.frame
+            let uf = unselected.frame
+            XCTAssertLessThanOrEqual(abs(sf.width - uf.width), 2, "\(context): fit cells unequal (\(sf) vs \(uf))")
+            XCTAssertGreaterThanOrEqual(sf.width, 90, "\(context): fit cell unexpectedly narrow (\(sf))")
+            XCTAssertTrue(selected.isSelected, "\(context): active fit cell not selected")
+            XCTAssertFalse(unselected.isSelected, "\(context): inactive fit cell still selected")
+            let pill = selected.children(matching: .other).firstMatch
+            XCTAssertTrue(pill.waitForExistence(timeout: 2), "\(context): selected pill backdrop missing")
+            let pf = pill.frame
+            XCTAssertGreaterThanOrEqual(pf.width, sf.width - 12, "\(context): selected pill collapsed (\(pf) inside \(sf))")
+            XCTAssertGreaterThanOrEqual(pf.height, 36, "\(context): selected pill height collapsed (\(pf))")
+            XCTAssertGreaterThan(pf.width, pf.height, "\(context): selected pill collapsed to square (\(pf))")
+        }
+
+        func tapAndReopen(_ button: XCUIElement, context: String) {
+            button.tap()
+            XCTAssertTrue(button.waitForNonExistence(timeout: 5), "\(context): ⋯ menu did not dismiss after tap")
+            openMore()
+        }
+
+        // Normalize to Fit width first in case a previous run left Fit page active.
+        openMore()
+        if !widthCell.isSelected {
+            tapAndReopen(fitWidth, context: "normalize to Fit width")
+        }
+        assertPill(selected: widthCell, unselected: pageCell, context: "initial Fit width")
+
+        // Switch to Fit page and verify full-cell pill on reopen.
+        tapAndReopen(fitPage, context: "select Fit page")
+        assertPill(selected: pageCell, unselected: widthCell, context: "after selecting Fit page")
+
+        // Tapping the already-selected option must keep it selected.
+        tapAndReopen(fitPage, context: "re-tap Fit page")
+        assertPill(selected: pageCell, unselected: widthCell, context: "after re-tapping Fit page")
+
+        // Switch back to Fit width (restoring default) and verify full-cell pill.
+        tapAndReopen(fitWidth, context: "restore Fit width")
+        assertPill(selected: widthCell, unselected: pageCell, context: "after restoring Fit width")
+    }
+
     /// The file-changed question's answers, in its order (its buttons carry no identifiers).
     enum Fit: Int { case copy, replace, discard, cancel }
 

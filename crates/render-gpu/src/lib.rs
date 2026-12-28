@@ -251,12 +251,105 @@ pub struct Renderer {
 
 use vello::BumpAllocators;
 
-/// Where the work buffers start: about 20 MB, an eighth of
+/// Where the work buffers start: about 20 MB plus vello's 4 MB `blend_spill`, an eighth of
 /// vello's hand-picked 161 MB, enough for text pages; maps grow them (to 160-300 MB).
-const DEFAULT_SIZES: BumpAllocators = BumpAllocators { failed: 0, binning: 1 << 16, ptcl: 1 << 21, tile: 1 << 18, seg_counts: 1 << 18, segments: 1 << 18, blend: 0, lines: 1 << 18 };
-/// What a settled view's buffers trim back to: an eighth of the start, about 3 MB. A text page
-/// uses about that; a heavier one grows them back (`presize`, or a retry).
-const FLOOR: BumpAllocators = BumpAllocators { failed: 0, binning: 1 << 13, ptcl: 1 << 18, tile: 1 << 15, seg_counts: 1 << 15, segments: 1 << 15, blend: 0, lines: 1 << 15 };
+const DEFAULT_SIZES: BumpAllocators = BumpAllocators { failed: 0, binning: 1 << 16, ptcl: 1 << 21, tile: 1 << 18, seg_counts: 1 << 18, segments: 1 << 18, blend: 1 << 20, lines: 1 << 18 };
+/// What a settled view's buffers trim back to: an eighth of the start (keeping vello's 4 MB
+/// `blend_spill` default so nested clips don't immediately retry). A heavier page grows them back.
+const FLOOR: BumpAllocators = BumpAllocators { failed: 0, binning: 1 << 13, ptcl: 1 << 18, tile: 1 << 15, seg_counts: 1 << 15, segments: 1 << 15, blend: 1 << 20, lines: 1 << 15 };
+const ZERO_SIZES: BumpAllocators = BumpAllocators { failed: 0, binning: 0, ptcl: 0, tile: 0, seg_counts: 0, segments: 0, blend: 0, lines: 0 };
+
+fn size_key(b: &BumpAllocators) -> [u32; 7] {
+    [b.lines, b.binning, b.tile, b.seg_counts, b.segments, b.ptcl, b.blend]
+}
+
+fn work_bytes_of(s: &BumpAllocators, ptcl_fixed: u64) -> u64 {
+    s.lines as u64 * 24 + s.binning as u64 * 4 + s.tile as u64 * 8 + s.seg_counts as u64 * 8 + s.segments as u64 * 24 + s.ptcl as u64 * 4 + s.blend as u64 * 4 + ptcl_fixed * 4
+}
+
+/// Fold the GPU's report on a frame into the work-buffer sizes. True when the frame fit.
+fn account_sizes(sizes: &mut BumpAllocators, peak: &mut BumpAllocators, quiet_frames: &mut u32, over: &mut bool, max_elems: u32, ptcl_fixed: u64, used: BumpAllocators) -> bool {
+    let before_growth = *sizes;
+    let max = max_elems;
+    let fit = used.failed == 0;
+    if !fit {
+        let pairs = [(&mut sizes.lines, used.lines), (&mut sizes.binning, used.binning), (&mut sizes.tile, used.tile), (&mut sizes.seg_counts, used.seg_counts), (&mut sizes.segments, used.segments), (&mut sizes.ptcl, used.ptcl)];
+        // The GPU keeps counting past a full buffer, so an overflowing one learns its real
+        // need; a stage that overflowed stops the ones after it counting, so those grow by
+        // the same ratio meanwhile.
+        let ratio = pairs.iter().map(|(size, used)| *used as f64 / (**size).max(1) as f64).fold(1.0f64, f64::max).clamp(2.0, 4.0);
+        // Stages after the first overflow report nothing; size them from the line count with
+        // generous ratios measured on maps and text (tiles ~2.1x lines, segments ~0.5x, command
+        // list ~0.7x, bins ~0.03x), so a heavy page needs one retry instead of one per stage.
+        let lines = used.lines as f64;
+        for (size, used) in pairs {
+            let want = if used as u64 * 4 >= *size as u64 * 3 {
+                used as f64 * 1.5
+            } else if used == 0 {
+                *size as f64 * ratio
+            } else {
+                *size as f64
+            };
+            *size = (want as u64).max(*size as u64).min(max as u64) as u32;
+        }
+        let at_least = |size: &mut u32, k: f64, stage_used: u32| {
+            if stage_used == 0 && lines > 0.0 {
+                *size = ((lines * k) as u64).max(*size as u64).min(max as u64) as u32;
+            }
+        };
+        at_least(&mut sizes.tile, 2.5, used.tile);
+        at_least(&mut sizes.seg_counts, 0.6, used.seg_counts);
+        at_least(&mut sizes.segments, 0.6, used.segments);
+        at_least(&mut sizes.ptcl, 1.0, used.ptcl);
+        at_least(&mut sizes.binning, 0.05, used.binning);
+        // vello writes segments where path counting reserved seg_counts, without a bounds
+        // check of its own: a smaller segments buffer corrupts the frame (or hangs the GPU).
+        sizes.segments = sizes.segments.max(sizes.seg_counts);
+        // `blend_spill` is only incremented for tiles with >4 nested clips/groups (`coarse.wgsl`),
+        // so `used.blend == 0` is normal and must not grow on unrelated stage overflows. Each
+        // element is a `u32` (4 bytes, 1/6 of a 24-byte line), so `max * 6` stays in one binding.
+        let blend_cap = (max as u64 * 6).min((u32::MAX / 4) as u64);
+        if used.blend as u64 * 4 >= sizes.blend as u64 * 3 {
+            sizes.blend = ((used.blend as f64 * 1.5) as u64).max(sizes.blend as u64).min(blend_cap) as u32;
+        }
+        *quiet_frames = 0;
+        let grew = size_key(sizes) != size_key(&before_growth);
+        if !grew || work_bytes_of(sizes, ptcl_fixed) > MAX_WORK_BYTES {
+            // Past the budget, or nothing could grow (e.g. clamped at the device binding limit):
+            // send the page to the CPU instead of retrying forever or taking gigabytes of VRAM.
+            *over = true;
+            *sizes = before_growth;
+        }
+    } else {
+        // Fitted: remember the peak, and once 60 frames in a row left at least half of some
+        // buffer empty, trim every buffer to 2x its peak (not below the floor).
+        for (p, u) in [(&mut peak.lines, used.lines), (&mut peak.binning, used.binning), (&mut peak.tile, used.tile), (&mut peak.seg_counts, used.seg_counts), (&mut peak.segments, used.segments), (&mut peak.ptcl, used.ptcl), (&mut peak.blend, used.blend)] {
+            *p = (*p).max(u);
+        }
+        let pairs = [(sizes.lines, used.lines), (sizes.binning, used.binning), (sizes.tile, used.tile), (sizes.seg_counts, used.seg_counts), (sizes.segments, used.segments), (sizes.ptcl, used.ptcl)];
+        let blend_roomy = sizes.blend > FLOOR.blend && (used.blend as u64) * 2 < sizes.blend as u64;
+        let roomy = blend_roomy || pairs.iter().any(|&(size, used)| (used as u64) * 2 < size as u64 && size > FLOOR.lines.min(FLOOR.ptcl));
+        *quiet_frames = if roomy { *quiet_frames + 1 } else { 0 };
+        if *quiet_frames >= 60 {
+            let p = *peak;
+            for (size, pk, floor) in [
+                (&mut sizes.lines, p.lines, FLOOR.lines),
+                (&mut sizes.binning, p.binning, FLOOR.binning),
+                (&mut sizes.tile, p.tile, FLOOR.tile),
+                (&mut sizes.seg_counts, p.seg_counts, FLOOR.seg_counts),
+                (&mut sizes.segments, p.segments, FLOOR.segments),
+                (&mut sizes.ptcl, p.ptcl, FLOOR.ptcl),
+                (&mut sizes.blend, p.blend, FLOOR.blend),
+            ] {
+                *size = pk.saturating_mul(2).max(floor).min(*size);
+            }
+            sizes.segments = sizes.segments.max(sizes.seg_counts);
+            *peak = ZERO_SIZES;
+            *quiet_frames = 0;
+        }
+    }
+    fit
+}
 /// Words of command list vello reserves per tile (`PTCL_INITIAL_ALLOC` in its shaders).
 const PTCL_INITIAL_ALLOC: u64 = 64;
 /// Retries of a frame that ran out of room, when the caller waits for the result.
@@ -284,82 +377,12 @@ impl Renderer {
         .map_err(|e| Error::new(ErrorKind::Render, format!("GPU renderer: {e}")))?;
         // The largest element is 24 bytes (a line); stay inside one binding.
         let max_elems = (device.limits().max_storage_buffer_binding_size / 24).min(1 << 28) as u32;
-        Ok(Self { vello, frame: vello::Scene::new(), sizes: DEFAULT_SIZES, max_elems, quiet_frames: 0, peak: BumpAllocators { lines: 0, binning: 0, tile: 0, seg_counts: 0, segments: 0, ptcl: 0, ..DEFAULT_SIZES }, ptcl_fixed: 0, submitted: None, frames: 0, over: false, failed: false })
+        Ok(Self { vello, frame: vello::Scene::new(), sizes: DEFAULT_SIZES, max_elems, quiet_frames: 0, peak: ZERO_SIZES, ptcl_fixed: 0, submitted: None, frames: 0, over: false, failed: false })
     }
 
     /// Fold the GPU's report on a frame into the buffer sizes. True when the frame fit.
     fn account(&mut self, used: BumpAllocators) -> bool {
-        let before_growth = self.sizes;
-        let s = &mut self.sizes;
-        let max = self.max_elems;
-        let fit = used.failed == 0;
-        let pairs = [(&mut s.lines, used.lines), (&mut s.binning, used.binning), (&mut s.tile, used.tile), (&mut s.seg_counts, used.seg_counts), (&mut s.segments, used.segments), (&mut s.ptcl, used.ptcl)];
-        if !fit {
-            // The GPU keeps counting past a full buffer, so an overflowing one learns its real
-            // need; a stage that overflowed stops the ones after it counting, so those grow by
-            // the same ratio meanwhile.
-            let ratio = pairs.iter().map(|(size, used)| *used as f64 / (**size).max(1) as f64).fold(1.0f64, f64::max).clamp(2.0, 4.0);
-            // Stages after the first overflow report nothing; size them from the line count with
-            // generous ratios measured on maps and text (tiles ~2.1x lines, segments ~0.5x, command
-            // list ~0.7x, bins ~0.03x), so a heavy page needs one retry instead of one per stage.
-            let lines = used.lines as f64;
-            for (size, used) in pairs {
-                let want = if used as u64 * 4 >= *size as u64 * 3 {
-                    used as f64 * 1.5
-                } else if used == 0 {
-                    *size as f64 * ratio
-                } else {
-                    *size as f64
-                };
-                *size = (want as u64).max(*size as u64).min(max as u64) as u32;
-            }
-            let at_least = |size: &mut u32, k: f64, stage_used: u32| {
-                if stage_used == 0 && lines > 0.0 {
-                    *size = ((lines * k) as u64).max(*size as u64).min(max as u64) as u32;
-                }
-            };
-            at_least(&mut s.tile, 2.5, used.tile);
-            at_least(&mut s.seg_counts, 0.6, used.seg_counts);
-            at_least(&mut s.segments, 0.6, used.segments);
-            at_least(&mut s.ptcl, 1.0, used.ptcl);
-            at_least(&mut s.binning, 0.05, used.binning);
-            // vello writes segments where path counting reserved seg_counts, without a bounds
-            // check of its own: a smaller segments buffer corrupts the frame (or hangs the GPU).
-            s.segments = s.segments.max(s.seg_counts);
-            self.quiet_frames = 0;
-            if self.work_bytes() > MAX_WORK_BYTES {
-                // Past this the page goes to the CPU instead of taking gigabytes of GPU memory.
-                self.over = true;
-                self.sizes = before_growth;
-            }
-        } else {
-            // Fitted: remember the peak, and once 60 frames in a row left at least half of some
-            // buffer empty, trim every buffer to 1.5x its peak (not below the floor).
-            let p = &mut self.peak;
-            for (peak, used) in [(&mut p.lines, used.lines), (&mut p.binning, used.binning), (&mut p.tile, used.tile), (&mut p.seg_counts, used.seg_counts), (&mut p.segments, used.segments), (&mut p.ptcl, used.ptcl)] {
-                *peak = (*peak).max(used);
-            }
-            let roomy = pairs.iter().any(|(size, used)| (*used as u64) * 2 < **size as u64 && **size > FLOOR.lines.min(FLOOR.ptcl));
-            self.quiet_frames = if roomy { self.quiet_frames + 1 } else { 0 };
-            if self.quiet_frames >= 60 {
-                let p = self.peak;
-                let s = &mut self.sizes;
-                for (size, peak, floor) in [
-                    (&mut s.lines, p.lines, FLOOR.lines),
-                    (&mut s.binning, p.binning, FLOOR.binning),
-                    (&mut s.tile, p.tile, FLOOR.tile),
-                    (&mut s.seg_counts, p.seg_counts, FLOOR.seg_counts),
-                    (&mut s.segments, p.segments, FLOOR.segments),
-                    (&mut s.ptcl, p.ptcl, FLOOR.ptcl),
-                ] {
-                    *size = ((peak as u64 * 2) as u32).max(floor).min(*size);
-                }
-                self.sizes.segments = self.sizes.segments.max(self.sizes.seg_counts);
-                self.peak = BumpAllocators { lines: 0, binning: 0, tile: 0, seg_counts: 0, segments: 0, ptcl: 0, ..DEFAULT_SIZES };
-                self.quiet_frames = 0;
-            }
-        }
-        fit
+        account_sizes(&mut self.sizes, &mut self.peak, &mut self.quiet_frames, &mut self.over, self.max_elems, self.ptcl_fixed, used)
     }
 
     /// Before drawing new scenes, raise the work buffers to what `segments` path segments
@@ -390,14 +413,14 @@ impl Renderer {
             (&mut s.seg_counts, used.seg_counts, FLOOR.seg_counts),
             (&mut s.segments, used.segments, FLOOR.segments),
             (&mut s.ptcl, used.ptcl, FLOOR.ptcl),
+            (&mut s.blend, used.blend, FLOOR.blend),
         ] {
-            *size = ((used as u64 * 2) as u32).max(floor).min(*size);
+            *size = used.saturating_mul(2).max(floor).min(*size);
         }
         // ptcl overflows leave the fine stage reading partial command lists: keep it roomy.
-        s.ptcl = ((used.ptcl as u64 * 3) as u32).max(FLOOR.ptcl).min(before.ptcl).max(s.ptcl);
+        s.ptcl = used.ptcl.saturating_mul(3).max(FLOOR.ptcl).min(before.ptcl).max(s.ptcl);
         s.segments = s.segments.max(s.seg_counts);
-        let k = |b: &BumpAllocators| [b.lines, b.binning, b.tile, b.seg_counts, b.segments, b.ptcl];
-        if k(&self.sizes) != k(&before) {
+        if size_key(&self.sizes) != size_key(&before) {
             self.vello.free_pooled_buffers();
         }
     }
@@ -424,8 +447,7 @@ impl Renderer {
 
     /// Bytes of GPU work buffers the next frame will use.
     pub fn work_bytes(&self) -> u64 {
-        let s = &self.sizes;
-        s.lines as u64 * 24 + s.binning as u64 * 4 + s.tile as u64 * 8 + s.seg_counts as u64 * 8 + s.segments as u64 * 24 + s.ptcl as u64 * 4 + self.ptcl_fixed * 4
+        work_bytes_of(&self.sizes, self.ptcl_fixed)
     }
 
     /// Draw `pages` over `background` into `target` (a view of a [`target_texture`] of
@@ -474,6 +496,10 @@ impl Renderer {
         }
         // Learn from the previous frame first, if its report is in.
         self.last_frame_ok(gpu, false);
+        if self.over {
+            self.over = false;
+            return Err(too_big());
+        }
         let params = vello::RenderParams { base_color: background, width, height, antialiasing_method: vello::AaConfig::Area };
         // The command list starts with a fixed allocation per 16x16 tile of the target; the
         // GPU reports only the dynamic part, which is what `sizes.ptcl` tracks.
@@ -495,9 +521,19 @@ impl Renderer {
         self.vello.free_pooled_buffers();
     }
 
+    /// Forget a superseded frame's pending bump readback and overflow flag so it cannot fail an
+    /// unrelated page drawn later (for example after leaving page-grid view or switching tabs).
+    pub fn discard_pending(&mut self) {
+        self.over = false;
+        self.failed = false;
+        self.submitted = None;
+        self.vello.discard_pending_bump();
+    }
+
     /// [`Renderer::render`], then wait for the GPU and draw again (with larger work
     /// buffers) until the frame is complete.
     pub fn render_complete(&mut self, gpu: &Gpu, target: &wgpu::TextureView, width: u32, height: u32, background: Color, pages: &[Placement<'_>]) -> Result<()> {
+        self.discard_pending();
         self.presize(pages.iter().filter(|p| p.visible(width, height).is_some()).map(|p| p.scene.segments() as u64).sum());
         for _ in 0..RETRIES {
             self.render(gpu, target, width, height, background, pages)?;
@@ -557,3 +593,67 @@ fn timed_out() -> Error {
     Error::new(ErrorKind::Render, format!("the GPU didn't finish a frame within {} s", WATCHDOG.as_secs()))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_marks_over_when_overflow_cannot_grow() {
+        let max = 1 << 20;
+        let mut sizes = BumpAllocators { failed: 0, binning: max, ptcl: max, tile: max, seg_counts: max, segments: max, blend: max * 6, lines: max };
+        let before = sizes;
+        let mut peak = ZERO_SIZES;
+        let mut quiet = 5;
+        let mut over = false;
+        let used = BumpAllocators { failed: 1, binning: max * 2, ptcl: max * 2, tile: max * 2, seg_counts: max * 2, segments: max * 2, blend: 0, lines: max * 2 };
+        assert!(!account_sizes(&mut sizes, &mut peak, &mut quiet, &mut over, max, 0, used));
+        assert!(over, "clamped overflow must mark over instead of looping forever");
+        assert_eq!(size_key(&sizes), size_key(&before));
+        assert_eq!(quiet, 0);
+
+        // Overflow reported while every tracked stage is non-zero and well below 75%: nothing grows.
+        let mut sizes = DEFAULT_SIZES;
+        let mut over = false;
+        let used = BumpAllocators { failed: 1, binning: 10, ptcl: 10, tile: 10, seg_counts: 10, segments: 10, blend: 10, lines: 10 };
+        assert!(!account_sizes(&mut sizes, &mut peak, &mut quiet, &mut over, 1 << 24, 0, used));
+        assert!(over, "unchanged sizes on failure must mark over");
+        assert_eq!(size_key(&sizes), size_key(&DEFAULT_SIZES));
+    }
+
+    #[test]
+    fn account_grows_and_trims_blend_spill_and_caps_at_limit() {
+        let max = 1 << 20; // blend_cap = 6 * (1 << 20)
+        let mut sizes = DEFAULT_SIZES;
+        let mut peak = ZERO_SIZES;
+        let mut quiet = 0;
+        let mut over = false;
+        let used = BumpAllocators { failed: 1, binning: 10, ptcl: 10, tile: 10, seg_counts: 10, segments: 10, blend: 1 << 21, lines: 10 };
+        assert!(!account_sizes(&mut sizes, &mut peak, &mut quiet, &mut over, max, 0, used));
+        assert!(!over, "blend_spill overflow below cap should grow and retry");
+        assert!(sizes.blend > used.blend);
+        assert_eq!(sizes.lines, DEFAULT_SIZES.lines);
+
+        // Growing past blend_cap stops once clamped at blend_cap.
+        sizes.blend = max * 6;
+        let huge = BumpAllocators { blend: max * 8, ..used };
+        assert!(!account_sizes(&mut sizes, &mut peak, &mut quiet, &mut over, max, 0, huge));
+        assert!(over, "blend_spill overflow at binding cap must mark over");
+        assert_eq!(sizes.blend, max * 6);
+
+        // 60 quiet frames with no blend spill trim blend back to FLOOR.blend.
+        let mut over = false;
+        let calm = BumpAllocators { failed: 0, binning: 10, ptcl: 10, tile: 10, seg_counts: 10, segments: 10, blend: 0, lines: 10 };
+        for _ in 0..60 {
+            assert!(account_sizes(&mut sizes, &mut peak, &mut quiet, &mut over, max, 0, calm));
+        }
+        assert_eq!(sizes.blend, FLOOR.blend);
+
+        // Exceeding MAX_WORK_BYTES marks over and reverts sizes.
+        let mut sizes = DEFAULT_SIZES;
+        let mut over = false;
+        let over_budget = BumpAllocators { failed: 1, binning: 10, ptcl: 10, tile: 10, seg_counts: 10, segments: 10, blend: 1 << 29, lines: 10 };
+        assert!(!account_sizes(&mut sizes, &mut peak, &mut quiet, &mut over, 1 << 28, 0, over_budget));
+        assert!(over);
+        assert_eq!(size_key(&sizes), size_key(&DEFAULT_SIZES));
+    }
+}

@@ -137,12 +137,12 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              #[cfg(feature = "debug_layers")]
              debug,
              #[cfg(feature = "wgpu-profiler")]
-@@ -516,6 +518,79 @@
+@@ -516,6 +518,85 @@
          Ok(())
      }
 
 +    /// Like [`Self::render_to_texture`], with the dynamic GPU buffers sized by `sizes` (lines,
-+    /// binning, tile, seg_counts, segments, ptcl; a zero keeps the hand-picked default), and the
++    /// binning, tile, seg_counts, segments, ptcl, blend; a zero keeps the hand-picked default), and the
 +    /// GPU's actual use of them read back for [`Self::bump_usage`]. A render that ran out of
 +    /// room reports `failed != 0` there and its output is incomplete. (Our patch.)
 +    pub fn render_to_texture_sized(
@@ -196,6 +196,12 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +        self.engine.free_pool();
 +    }
 +
++    /// Drop any unread bump-usage readback from a superseded frame so it cannot be attributed to
++    /// a later, unrelated frame. (Our patch.)
++    pub fn discard_pending_bump(&mut self) {
++        self.pending_bump = None;
++    }
++
 +    /// The buffer use the GPU reported for the last [`Self::render_to_texture_sized`], once
 +    /// it has arrived (`wait`: block at most that long for it). `None` while it hasn't.
 +    pub fn bump_usage(&mut self, device: &Device, wait: Option<std::time::Duration>) -> Option<BumpAllocators> {
@@ -217,7 +223,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      /// Overwrite `image` with `texture`.
      ///
      /// Most users should prefer [`register_texture`](Self::register_texture), which
-@@ -538,8 +613,8 @@
+@@ -538,8 +619,8 @@
      pub fn override_image(
          &mut self,
          image: &ImageData,
@@ -228,7 +234,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          self.resolver.mark_image_dirty(image);
          match texture {
              Some(texture) => self.engine.image_overrides.insert(image.data.id(), texture),
-@@ -586,7 +661,7 @@
+@@ -586,7 +667,7 @@
          };
 
          // For this utility API, we take the full texture and use the base layer and mip level
@@ -281,7 +287,7 @@ diff -ruN a/src/render.rs b/src/render.rs
          let (image_atlas, atlas_proxy_action) = match persistent_image_atlas {
              Some(proxy) if proxy.width == atlas_width && proxy.height == atlas_height => {
                  (*proxy, AtlasProxyAction::Reused)
-@@ -201,8 +208,31 @@
+@@ -201,8 +208,35 @@
          for image in images.images {
              recording.write_image(image_atlas, image.1, image.2, image.0.clone());
          }
@@ -311,11 +317,15 @@ diff -ruN a/src/render.rs b/src/render.rs
 +                sizes.ptcl = vello_encoding::BufferSize::new(b.ptcl);
 +                gpu.ptcl_size = b.ptcl;
 +            }
++            if b.blend > 0 {
++                sizes.blend_spill = vello_encoding::BufferSize::new(b.blend);
++                gpu.blend_size = b.blend;
++            }
 +        }
          // HACK: The coarse workgroup counts is the number of active bins.
          if (cpu_config.workgroup_counts.coarse.0
              * cpu_config.workgroup_counts.coarse.1
-@@ -651,3 +681,49 @@
+@@ -651,3 +685,49 @@
          self.captured_buffers.take()
      }
  }

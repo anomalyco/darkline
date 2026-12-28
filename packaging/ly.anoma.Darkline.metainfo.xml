@@ -53,6 +53,17 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.7" date="2026-12-27">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.7</url>
+      <description>
+        <ul>
+          <li>Kept macOS menu checks O(1) per tab to stop UI lag on large PDFs, fixed the page-grid idle redraw spin, and bounded GPU overflow retries.</li>
+          <li>Updated Customize toolbar to preview Show tool labels live and fixed iOS More menu Fit width and Fit page selection pill sizing.</li>
+          <li>Respected table detection modes in DOCX and MCP JSON exports and exported outer-symbol negative currency values as numeric cells in XLSX.</li>
+          <li>Improved table export for coarse ruled groups, unruled numeric sub-columns, phantom blank-headed columns, and mixed currency rows.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.6" date="2026-12-27">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.6</url>
       <description>

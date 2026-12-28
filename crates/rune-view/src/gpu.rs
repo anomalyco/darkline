@@ -538,6 +538,9 @@ mod imp {
                 }
                 let scale = scene_scale(raw_scale);
                 let (id, layers) = (doc.id(), doc.layer_generation());
+                if st.failed.contains(&(id, theme)) {
+                    continue;
+                }
                 for &page in pages {
                     if planned >= KEEP {
                         break;
@@ -588,6 +591,12 @@ mod imp {
             }
             let tick = st.tick;
             let (id, layers) = (doc.id(), doc.layer_generation());
+            if st.failed.contains(&(id, theme)) {
+                if fresh {
+                    st.queue.clear();
+                }
+                return;
+            }
             let mut planned = if fresh { 0 } else { st.map.values().filter(|e| e.tick == tick).count() };
             let mut queue = Vec::new();
             for page in pages {
@@ -871,6 +880,73 @@ mod imp {
     // a heavy scene scrolling in from clipped-out still runs `render_complete` + `presize`.
     type Drawn = ((usize, PageTheme), [f32; 4], [f32; 4], bool);
 
+    /// Consecutive async overflow retries (`again`) before demoting the page to CPU tiles.
+    const MAX_RETRIES: u32 = 12;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Retry {
+        Ok,
+        Again,
+        GiveUp,
+    }
+
+    /// Per-engine frame-activity flags driving `PageCompositor::animating` and overflow retries.
+    #[derive(Default)]
+    struct Activity {
+        unchecked: bool,
+        busy: bool,
+        retries: u32,
+        stalls: u32,
+    }
+
+    impl Activity {
+        fn animating(&self) -> bool {
+            self.unchecked || self.busy
+        }
+
+        /// No GPU page sites are on screen (e.g. page-grid view uses CPU bitmaps). Clears
+        /// `busy`/`unchecked`/`retries` so `animating()` drops to `false` instead of spinning.
+        /// Returns `(free_work, clear_drawn)`.
+        fn on_empty(&mut self, report: Option<bool>) -> (bool, bool) {
+            let was_unchecked = self.unchecked;
+            // `free_pooled_buffers` only drops already-submitted `wgpu::Buffer` handles (never
+            // calling `destroy`), so the backend keeps in-flight buffers alive until completion;
+            // releasing unconditionally avoids stranding up to 1 GiB while parked in grid view.
+            let free_work = self.busy;
+            // If the last frame's report hadn't arrived or reported overflow, don't reuse its
+            // target pixels (or its pending overflow report) when returning to page view.
+            let clear_drawn = was_unchecked && report != Some(true);
+            self.busy = false;
+            self.unchecked = false;
+            self.retries = 0;
+            (free_work, clear_drawn)
+        }
+
+        /// Fold a completed async `last_frame_ok` report into the retry state.
+        fn on_report(&mut self, ok: bool) -> Retry {
+            self.unchecked = false;
+            if ok {
+                self.retries = 0;
+                Retry::Ok
+            } else if self.retries >= MAX_RETRIES {
+                Retry::GiveUp
+            } else {
+                self.retries += 1;
+                Retry::Again
+            }
+        }
+
+        /// A frame stalled, errored, or exhausted retries. Returns `true` on the first failure
+        /// (demote only the failing pages; subsequent failures demote the whole document).
+        fn on_failed(&mut self) -> bool {
+            self.stalls += 1;
+            self.unchecked = false;
+            self.busy = false;
+            self.retries = 0;
+            self.stalls == 1
+        }
+    }
+
     struct Engine {
         gpu: Gpu,
         renderer: Renderer,
@@ -879,9 +955,7 @@ mod imp {
         /// What the target shows: `((scene_id, theme), device_rect, clip_rect, visible)` per slot.
         /// Including `clip_rect` ensures sub-rect widget moves or resizes re-render cleanly.
         drawn: Vec<Drawn>,
-        unchecked: bool,
-        stalls: u32,
-        busy: bool,
+        activity: Activity,
     }
 
     type Check = (std::time::Duration, f64, std::sync::mpsc::Receiver<Option<(std::time::Duration, f64)>>);
@@ -986,9 +1060,11 @@ mod imp {
 
     impl Engine {
         fn failed(&mut self, scenes: Option<&Scenes>, sites: &[Site], why: &str) {
-            self.stalls += 1;
+            let first = self.activity.on_failed();
+            self.drawn.clear();
+            self.renderer.discard_pending();
             let Some(scenes) = scenes else { return };
-            if self.stalls == 1 {
+            if first {
                 scenes.fail_keys(sites.iter().map(|s| s.key), why);
             } else {
                 scenes.fail_docs(sites.iter().map(|s| (s.key.doc, s.key.theme)), why);
@@ -1190,7 +1266,7 @@ mod imp {
             match built {
                 Ok((renderer, presenter)) => {
                     tracing::info!("pages drawn on the GPU: {}", gpu.adapter);
-                    self.eng = Some(Engine { gpu, renderer, presenter, target: None, drawn: Vec::new(), unchecked: false, stalls: 0, busy: false });
+                    self.eng = Some(Engine { gpu, renderer, presenter, target: None, drawn: Vec::new(), activity: Activity::default() });
                     if let Some(s) = scenes {
                         if s.ready.load(Ordering::Acquire) != READY && !rune::is_headless() {
                             self.settle = true;
@@ -1222,11 +1298,11 @@ mod imp {
             self.drew = false;
             let trace = self.config.trace;
             let now = rune::time::now();
-            if let Some((v, gpu, tiles)) = self.frames.begin(now).filter(|_| gate::ENABLED) {
+            if gate::ENABLED && let Some((v, gpu, tiles)) = self.frames.begin(now) {
                 if trace {
                     eprintln!("trace: {:>7.1} ms gpu: moving frames {:.1} ms on the GPU, {:.1} ms on tiles: {v:?}", trace_ms(), gpu.as_secs_f64() * 1e3, tiles.as_secs_f64() * 1e3);
                 }
-                self.slow |= gate::ENABLED && self.gate.record(&v, now);
+                self.slow |= self.gate.record(&v, now);
             }
             let gpu = || Gpu { device: f.device.clone(), queue: f.queue.clone(), adapter: adapter_desc(f) };
             if self.key != Some(f.device_key()) && !FAILED.load(Ordering::Relaxed) && host.has_documents(&f.rt.state) {
@@ -1357,6 +1433,15 @@ mod imp {
                 }
             }
             if sites.is_empty() {
+                let report = eng.activity.unchecked.then(|| eng.renderer.last_frame_ok(&eng.gpu, false)).flatten();
+                let (free_work, clear_drawn) = eng.activity.on_empty(report);
+                if free_work {
+                    eng.renderer.free_work();
+                }
+                if clear_drawn {
+                    eng.drawn.clear();
+                    eng.renderer.discard_pending();
+                }
                 draw_ui(f, overlays);
                 return;
             }
@@ -1367,26 +1452,40 @@ mod imp {
                 eng.target = Some((t, v));
                 eng.drawn.clear();
             }
-            if eng.unchecked && eng.renderer.stalled() {
+            if eng.activity.unchecked && eng.renderer.stalled() {
                 eng.failed(host.scenes(&f.rt.state), &sites, "a frame didn't finish in time");
-                eng.unchecked = false;
-                eng.drawn.clear();
                 draw_ui(f, overlays);
                 return;
-            }
-            let mut again = false;
-            if eng.unchecked
-                && let Some(ok) = eng.renderer.last_frame_ok(&eng.gpu, false)
-            {
-                eng.unchecked = false;
-                again = !ok;
             }
             let drawn: Vec<Drawn> = sites
                 .iter()
                 .map(|s| ((s.scene_id, s.key.theme), s.rect, s.clip, clipped_bounds(s.rect, s.clip, (w, h)).is_some()))
                 .collect();
+            let new_scene = drawn.iter().any(|(p, _, _, vis)| *vis && !eng.drawn.iter().any(|(q, _, _, was_vis)| *was_vis && q == p));
+            let mut again = false;
+            if new_scene {
+                // Don't blame a newly visible scene for the previous frame's async overflow or
+                // pending readback; `render_complete` draws and checks the new scene directly.
+                if eng.activity.unchecked {
+                    eng.renderer.discard_pending();
+                    eng.activity.unchecked = false;
+                }
+                eng.activity.retries = 0;
+            } else if eng.activity.unchecked
+                && let Some(ok) = eng.renderer.last_frame_ok(&eng.gpu, false)
+            {
+                match eng.activity.on_report(ok) {
+                    Retry::Ok => {}
+                    Retry::Again => again = true,
+                    Retry::GiveUp => {
+                        eng.failed(host.scenes(&f.rt.state), &sites, "a frame kept running out of GPU work buffers");
+                        draw_ui(f, overlays);
+                        return;
+                    }
+                }
+            }
             let view = &eng.target.as_ref().unwrap().1;
-            if self.clock.is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_millis(500)) {
+            if gate::ENABLED && self.clock.is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_millis(500)) {
                 self.clock = gate::Clock::now().map(|c| (rune::time::now(), c));
             }
             self.frames.set(gate::Kind::Other);
@@ -1402,7 +1501,6 @@ mod imp {
                         clip: Some(Rect::new(s.clip[0] as f64, s.clip[1] as f64, s.clip[2] as f64, s.clip[3] as f64)),
                     })
                     .collect();
-                let new_scene = drawn.iter().any(|(p, _, _, vis)| *vis && !eng.drawn.iter().any(|(q, _, _, was_vis)| *was_vis && q == p));
                 let res = if new_scene {
                     eng.renderer.render_complete(&eng.gpu, view, w, h, Color::TRANSPARENT, &placements).map(|_| false)
                 } else {
@@ -1410,7 +1508,10 @@ mod imp {
                 };
                 match res {
                     Ok(unchecked) => {
-                        eng.unchecked = unchecked;
+                        eng.activity.unchecked = unchecked;
+                        if !again || new_scene {
+                            eng.activity.retries = 0;
+                        }
                         if let Some((zoom, scale)) = host.active_zoom_scale(&f.rt.state) {
                             let rs = zoom * scale;
                             let scale_q = TileKey::quantize(rs);
@@ -1431,8 +1532,6 @@ mod imp {
                     }
                     Err(e) => {
                         eng.failed(host.scenes(&f.rt.state), &sites, &e.to_string());
-                        eng.unchecked = false;
-                        eng.drawn.clear();
                         draw_ui(f, overlays);
                         return;
                     }
@@ -1441,7 +1540,7 @@ mod imp {
                     eprintln!("trace: {:>7.1} ms gpu: {} page(s) at {}x{} in {:.1} ms{}", trace_ms(), sites.len(), w, h, t.elapsed().as_secs_f64() * 1e3, if new_scene { " (waited)" } else { "" });
                 }
                 eng.drawn = drawn;
-                eng.busy = true;
+                eng.activity.busy = true;
                 self.frames.set(if new_scene { gate::Kind::Other } else { gate::Kind::Moving });
                 let took = t.elapsed();
                 if gate::ENABLED && took > gate::WORTH_CHECKING {
@@ -1459,9 +1558,9 @@ mod imp {
                         eprintln!("trace: {:>7.1} ms gpu: a new view in {:.1} ms with the CPUs {:.0}% busy: not counted", trace_ms(), took.as_secs_f64() * 1e3, busy * 100.0);
                     }
                 }
-            } else if eng.busy && !eng.unchecked && shift.is_none() {
+            } else if eng.activity.busy && !eng.activity.unchecked && shift.is_none() {
                 eng.renderer.free_work();
-                eng.busy = false;
+                eng.activity.busy = false;
             }
             let mut too_slow = std::mem::take(&mut self.slow);
             if let Some((took, busy, rx)) = &self.check
@@ -1627,7 +1726,7 @@ mod imp {
         }
 
         pub fn animating(&self) -> bool {
-            (self.pending.is_some() && rune::is_headless()) || self.eng.as_ref().is_some_and(|e| e.unchecked || e.busy)
+            (self.pending.is_some() && rune::is_headless()) || self.eng.as_ref().is_some_and(|e| e.activity.animating())
         }
     }
 
@@ -1735,6 +1834,88 @@ mod imp {
                 drawn = Some(id);
                 drop(scene);
                 scenes.forget(doc.id());
+            }
+        }
+
+        #[test]
+        fn empty_sites_and_failures_clear_animating_and_retries_are_bounded() {
+            use super::{Activity, MAX_RETRIES, Retry};
+
+            // Settled busy frame leaving page view (e.g. into grid view): frees work, keeps drawn.
+            let mut a = Activity { busy: true, unchecked: false, retries: 2, stalls: 0 };
+            assert!(a.animating());
+            assert_eq!(a.on_empty(None), (true, false));
+            assert!(!a.animating());
+            assert_eq!(a.retries, 0);
+
+            // In-flight frame still pending when sites vanish: stops animating, drops pooled
+            // buffer handles so they aren't stranded in grid view, and invalidates drawn pixels.
+            let mut a = Activity { busy: true, unchecked: true, retries: 1, stalls: 0 };
+            assert_eq!(a.on_empty(None), (true, true));
+            assert!(!a.animating());
+
+            // In-flight frame that finished cleanly vs overflowed.
+            let mut a = Activity { busy: true, unchecked: true, retries: 0, stalls: 0 };
+            assert_eq!(a.on_empty(Some(true)), (true, false));
+            assert!(!a.animating());
+            let mut a = Activity { busy: true, unchecked: true, retries: 0, stalls: 0 };
+            assert_eq!(a.on_empty(Some(false)), (true, true));
+            assert!(!a.animating());
+
+            // Failure clears both busy and unchecked and escalates after the first stall.
+            let mut a = Activity { busy: true, unchecked: true, retries: 3, stalls: 0 };
+            assert!(a.on_failed());
+            assert!(!a.animating());
+            assert_eq!(a.retries, 0);
+            a.busy = true;
+            assert!(!a.on_failed());
+            assert!(!a.animating());
+
+            // Overflow retries stop at MAX_RETRIES instead of looping forever.
+            let mut a = Activity::default();
+            for _ in 0..MAX_RETRIES {
+                a.unchecked = true;
+                assert_eq!(a.on_report(false), Retry::Again);
+            }
+            a.unchecked = true;
+            assert_eq!(a.on_report(false), Retry::GiveUp);
+            a.unchecked = true;
+            assert_eq!(a.on_report(true), Retry::Ok);
+            assert_eq!(a.retries, 0);
+        }
+
+        #[test]
+        fn failed_documents_are_skipped_by_want_and_want_batches() {
+            use super::{Document, PageTheme, SceneKey, Scenes};
+
+            let bytes = b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\ntrailer << /Root 1 0 R /Size 4 >>\n%%EOF\n".to_vec();
+            let bad = Document::from_bytes(bytes.clone(), None).unwrap();
+            let good = Document::from_bytes(bytes, None).unwrap();
+            let scenes = Scenes::new_with_headless(false, true).expect("GPU scenes enabled");
+            scenes.fail(&[bad.id()], "test failure");
+
+            scenes.want_themed(&bad, [0], 1.0, PageTheme::Original);
+            scenes.want_more_themed(&bad, [0], 1.0, PageTheme::Original);
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(!st.map.contains_key(&SceneKey { doc: bad.id(), page: 0, theme: PageTheme::Original }));
+                assert!(st.queue.iter().all(|j| j.key.doc != bad.id()));
+            }
+
+            let pages = [0usize];
+            scenes.want_batches(&[(&bad, &pages, 1.0, PageTheme::Original), (&good, &pages, 1.0, PageTheme::Original)]);
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(!st.map.contains_key(&SceneKey { doc: bad.id(), page: 0, theme: PageTheme::Original }));
+                assert!(st.map.contains_key(&SceneKey { doc: good.id(), page: 0, theme: PageTheme::Original }));
+                assert!(st.queue.iter().all(|j| j.key.doc != bad.id()));
+            }
+
+            // A different, unfailed theme on the same document is still planned.
+            scenes.want_themed(&bad, [0], 1.0, PageTheme::Night);
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(st.map.contains_key(&SceneKey { doc: bad.id(), page: 0, theme: PageTheme::Night }));
             }
         }
 

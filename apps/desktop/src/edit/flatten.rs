@@ -35,20 +35,63 @@ pub struct State {
     pub done: Option<(String, Instant)>,
 }
 
+/// Cached `can_flatten` answer for one tab state so per-poll menu-bar sync stays O(1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FlattenCache {
+    doc_id: u64,
+    /// `Some((state_mark, revision))` while the editor is open, `None` before it opens. Including
+    /// `revision` also catches `EditDoc::apply_unrecorded`, which leaves `state_mark` unchanged.
+    editor_mark: Option<(u64, u64)>,
+    /// Distinguishes a freshly replaced editor (whose counters restart at 0) on the same tab.
+    revs: u64,
+    /// Layer generation when reading `doc.annots(p)` (before the editor opens), since OCG changes
+    /// clear `Document`'s annotation cache; 0 when reading `ed.doc` directly.
+    layer_gen: u64,
+    has_form: bool,
+    value: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether the active tab has anything flattenable: a form, form fields, or an opened editor /
 /// the document itself with form widgets or markup annotations.
 pub fn can_flatten(s: &App) -> bool {
     let Some(tab) = s.tab() else { return false };
     let Some(doc) = tab.doc.as_ref() else { return false };
-    if doc.info().has_form || !tab.edit.fields.is_empty() {
+    if !tab.edit.fields.is_empty() {
         return true;
     }
-    if let Some(ed) = tab.edit.editor.as_ref() {
-        return form_author::count_form_widgets(&ed.doc) > 0 || form_author::count_flattenable_annotations(&ed.doc) > 0;
-    }
-    // Before the editor is opened: the document's annotations are already cached per page by the
-    // core, so a page with a flattenable annotation makes the command available.
-    (0..doc.page_count()).any(|p| doc.annots(p).iter().any(|a| !matches!(a.subtype.as_str(), "Widget" | "Link" | "Popup")))
+    let doc_id = doc.id();
+    let editor_mark = tab.edit.editor.as_ref().map(|ed| (ed.doc.state_mark(), ed.doc.revision()));
+    let revs = tab.edit.revs;
+    let layer_gen = if editor_mark.is_some() { 0 } else { doc.layer_generation() };
+    // `DocInfo::has_form` is immutable for a given `Document` id, so reuse it on a matching doc
+    // instead of cloning `DocInfo`'s strings on every macOS menu-bar poll.
+    let has_form = match tab.edit.flatten_cache.get() {
+        Some(c) if c.doc_id == doc_id => {
+            if c.editor_mark == editor_mark && c.revs == revs && c.layer_gen == layer_gen {
+                return c.value;
+            }
+            c.has_form
+        }
+        _ => doc.info().has_form,
+    };
+    #[cfg(test)]
+    SCANS.with(|n| n.set(n.get() + 1));
+    let value = if has_form {
+        true
+    } else if let Some(ed) = tab.edit.editor.as_ref() {
+        form_author::has_form_widgets(&ed.doc) || form_author::has_flattenable_annotations(&ed.doc)
+    } else {
+        // Before the editor is opened: the document's annotations are already cached per page by
+        // the core, so a page with a flattenable annotation makes the command available.
+        (0..doc.page_count()).any(|p| doc.annots(p).iter().any(|a| !matches!(a.subtype.as_str(), "Widget" | "Link" | "Popup")))
+    };
+    tab.edit.flatten_cache.set(Some(FlattenCache { doc_id, editor_mark, revs, layer_gen, has_form, value }));
+    value
 }
 
 /// Open the flatten dialog for the active document, if it has any form widgets or annotations.
@@ -257,5 +300,112 @@ pub fn poll(s: &mut App) -> bool {
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reader_ops::Bytes;
+    use reader_ops::edit::annots::{self, Markup, Shape};
+    use std::fmt::Write as _;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// A multi-page PDF with `/Link` annotations on every page and no markup or form widgets.
+    fn link_heavy_pdf(pages: usize, links_per_page: usize) -> Vec<u8> {
+        let mut objs = Vec::with_capacity(2 + pages * (1 + links_per_page));
+        objs.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
+        objs.push(String::new());
+        let mut kids = String::new();
+        for _ in 0..pages {
+            let page_num = objs.len() + 1;
+            let _ = write!(kids, "{page_num} 0 R ");
+            let mut annots = String::new();
+            for l in 0..links_per_page {
+                let _ = write!(annots, "{} 0 R ", page_num + 1 + l);
+            }
+            objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [{annots}] >>"));
+            for l in 0..links_per_page {
+                let y = 10 + l * 20;
+                objs.push(format!("<< /Type /Annot /Subtype /Link /Rect [10 {y} 100 {}] /A << /S /URI /URI (https://example.com/{l}) >> >>", y + 12));
+            }
+        }
+        objs[1] = format!("<< /Type /Pages /Count {pages} /Kids [{kids}] >>");
+        let mut out = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::with_capacity(objs.len());
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            let _ = writeln!(out, "{} 0 obj\n{o}\nendobj", i + 1);
+        }
+        let xref = out.len();
+        let _ = writeln!(out, "xref\n0 {}\n0000000000 65535 f ", objs.len() + 1);
+        for off in offsets {
+            let _ = writeln!(out, "{off:010} 00000 n ");
+        }
+        let _ = writeln!(out, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF", objs.len() + 1);
+        out.into_bytes()
+    }
+
+    #[test]
+    fn can_flatten_caches_and_invalidates_on_edit_undo_redo_and_flatten() {
+        let bytes = link_heavy_pdf(320, 4);
+        let ed_doc = reader_ops::edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap();
+        let base = ed_doc.engine_document(0).unwrap();
+        let (keys, ckeys) = (ed_doc.page_keys(), ed_doc.content_keys());
+
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        let mut tab = crate::tab::Tab::new(1, PathBuf::from("/links.pdf"));
+        tab.doc = Some(base.clone());
+        s.tabs.push(tab);
+        s.active = 0;
+
+        // Before the editor opens: scans once, then hits cache.
+        SCANS.with(|n| n.set(0));
+        assert!(!can_flatten(&s));
+        assert_eq!(SCANS.with(|n| n.get()), 1);
+        for _ in 0..50 {
+            assert!(!can_flatten(&s));
+        }
+        assert_eq!(SCANS.with(|n| n.get()), 1, "pre-editor polls must hit cache");
+
+        // Open the editor: misses once, then 200 consecutive calls perform zero re-scans.
+        s.tabs[0].edit.editor = Some(crate::edit::Editor::new(ed_doc, base, keys, ckeys));
+        let t_cold = std::time::Instant::now();
+        assert!(!can_flatten(&s));
+        let cold = t_cold.elapsed();
+        assert_eq!(SCANS.with(|n| n.get()), 2);
+
+        let t_hot = std::time::Instant::now();
+        for _ in 0..200 {
+            assert!(!can_flatten(&s));
+        }
+        let hot = t_hot.elapsed();
+        assert_eq!(SCANS.with(|n| n.get()), 2, "200 repeated calls must not re-scan");
+        eprintln!("can_flatten 320pp/1280 links: cold={cold:?}, 200x cached={hot:?}");
+
+        // Adding a markup invalidates immediately -> true.
+        let (id, date) = annots::stamp();
+        let markup = Markup { shape: Shape::Square([20.0, 20.0, 80.0, 80.0]), color: [1.0, 0.0, 0.0], width: 1.0, ..Markup::default() };
+        s.tabs[0].edit.editor.as_mut().unwrap().doc.apply(Op::AddMarkup { page: 319, markup, id, date }).unwrap();
+        assert!(can_flatten(&s));
+        assert_eq!(SCANS.with(|n| n.get()), 3);
+
+        // Undo -> false; redo -> true.
+        s.tabs[0].edit.editor.as_mut().unwrap().doc.undo().unwrap();
+        assert!(!can_flatten(&s));
+        assert_eq!(SCANS.with(|n| n.get()), 4);
+        s.tabs[0].edit.editor.as_mut().unwrap().doc.redo().unwrap();
+        assert!(can_flatten(&s));
+        assert_eq!(SCANS.with(|n| n.get()), 5);
+
+        // Flatten -> false; undo flatten -> true.
+        s.tabs[0].edit.editor.as_mut().unwrap().doc.apply(Op::Flatten { forms: true, annotations: true, pages: None }).unwrap();
+        assert!(!can_flatten(&s));
+        assert_eq!(SCANS.with(|n| n.get()), 6);
+        s.tabs[0].edit.editor.as_mut().unwrap().doc.undo().unwrap();
+        assert!(can_flatten(&s));
+        assert_eq!(SCANS.with(|n| n.get()), 7);
     }
 }

@@ -3204,7 +3204,7 @@ impl Run<'_> {
                             return Err("export as json takes a run of pages (\"5-9\")".into());
                         }
                         let pass = reader_export::Pass::sample(&view, &cancel).map_err(|e| e.to_string())?;
-                        let flow = reader_export::flow(&view, &pages, &pass, &cancel).map_err(|e| e.to_string())?;
+                        let flow = reader_export::flow_with_tables(&view, &pages, &pass, opts.tables, &cancel).map_err(|e| e.to_string())?;
                         out = serde_json::to_vec(&flow.to_json()).map_err(|e| e.to_string())?;
                     }
                 }

@@ -348,9 +348,7 @@ pub fn export(doc: &Document, pages: &[usize], opts: &Options, images: Option<&d
         }
         #[cfg(feature = "docx")]
         (Format::Docx, _) => {
-            // The flow reading mode shows, so both read a document alike; figures are drawn from
-            // their regions.
-            let f = flow(doc, pages, &Pass::sample(doc, cancel)?, cancel)?;
+            let f = flow_with_tables(doc, pages, &Pass::sample(doc, cancel)?, opts.tables, cancel)?;
             let (bytes, media, chars) = docx::write(&f, doc, opts, cancel)?;
             go()?;
             out.write_all(&bytes)?;
