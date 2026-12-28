@@ -23,6 +23,8 @@ const MAX_COLUMN_WORK: usize = 2_000_000;
 const MAX_CHECKBOX_OPS: usize = 500_000;
 /// Maximum word and rule work in trailing-column joins on one page.
 const MAX_JOIN_OPS: usize = 2_000_000;
+/// Maximum cells a span sanitisation pass allocates its covered-cell grid for.
+const MAX_SPAN_CELLS: usize = 1_000_000;
 
 fn finite_rect(r: &Rect) -> bool {
     r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()
@@ -237,6 +239,37 @@ fn cell_text(ws: &mut [&Word]) -> String {
 /// reading view decides a block's direction from its text.
 pub(crate) fn first_strong_rtl<'a>(cells: impl Iterator<Item = &'a String>) -> bool {
     cells.flat_map(|c| c.chars()).find(|&c| crate::page::is_rtl(c) || c.is_alphabetic()).is_some_and(crate::page::is_rtl)
+}
+
+/// Spans clipped to the table's grid, with trivial and overlapping ones dropped: no cell is
+/// covered twice, so exporters can merge every span they're given.
+pub(crate) fn sanitize_spans(rows: usize, cols: usize, spans: Vec<CellSpan>) -> Vec<CellSpan> {
+    let Some(cells) = rows.checked_mul(cols) else { return Vec::new() };
+    if cells == 0 || cells > MAX_SPAN_CELLS {
+        return Vec::new();
+    }
+    let mut occupied = vec![false; cells];
+    let mut out = Vec::with_capacity(spans.len());
+    for mut s in spans {
+        if s.rows == 0 || s.cols == 0 || s.row >= rows || s.col >= cols {
+            continue;
+        }
+        s.rows = s.rows.min(rows - s.row);
+        s.cols = s.cols.min(cols - s.col);
+        if s.rows * s.cols <= 1 {
+            continue;
+        }
+        if (s.row..s.row + s.rows).any(|r| (s.col..s.col + s.cols).any(|c| occupied[r * cols + c])) {
+            continue;
+        }
+        for r in s.row..s.row + s.rows {
+            for c in s.col..s.col + s.cols {
+                occupied[r * cols + c] = true;
+            }
+        }
+        out.push(s);
+    }
+    out
 }
 
 /// A right-to-left table's columns in reading order, the page's rightmost first; a merged cell's
@@ -1672,6 +1705,12 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         for r in header_rows..rows.len() {
             let mut ws = rows[r].clone();
             ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+            // Columns already spoken for on this row: a band's label and the spans of phrases
+            // before this one, whose cleared tails must not be re-entered from the left.
+            let mut claimed = vec![false; cols.len()];
+            if bands.iter().any(|&(i, n)| r >= i && r < i + n) && !claimed.is_empty() {
+                claimed[0] = true;
+            }
             let mut k = 0;
             while k < ws.len() {
                 let mut e = k;
@@ -1681,12 +1720,12 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                 let (c0, c1) = (col_of(&cols, ws[k].bbox.center().x), col_of(&cols, ws[e].bbox.center().x));
                 let text = cell_text(&mut ws[k..=e].to_vec());
                 let cells: Vec<&str> = grid_rows[r][c0..=c1].iter().map(|c| c.as_str()).filter(|c| !c.is_empty()).collect();
-                if c1 > c0 && cells.join(" ") == text {
+                if c1 > c0 && !claimed[c0..=c1].iter().any(|&c| c) && cells.join(" ") == text {
                     let (mut a, mut b) = (c0, c1);
-                    while a > 1 && grid_rows[r][a - 1].is_empty() {
+                    while a > 1 && !claimed[a - 1] && grid_rows[r][a - 1].is_empty() {
                         a -= 1;
                     }
-                    while b + 1 < cols.len() && grid_rows[r][b + 1].is_empty() {
+                    while b + 1 < cols.len() && !claimed[b + 1] && grid_rows[r][b + 1].is_empty() {
                         b += 1;
                     }
                     let centre = |a: usize, b: usize| (cols[a].0 + cols[b].1) / 2.0;
@@ -1698,6 +1737,9 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                         c.clear();
                     }
                     grid_rows[r][a] = text;
+                    for c in &mut claimed[a..=b] {
+                        *c = true;
+                    }
                     across.push((r, a, b - a + 1));
                 }
                 k = e + 1;
@@ -1840,8 +1882,21 @@ fn run_on<'a>(cols: &[(f32, f32)], region: &Rect, end: Option<f32>, hs: &[Seg], 
         for w in line.iter().copied() {
             cells[cols.iter().rposition(|c| w.bbox.x0 >= c.0 - 1.0).unwrap_or(0)].push(w);
         }
+        for c in &mut cells {
+            c.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+        }
+        // An unlabeled numeric line (a subtotal or total) under a row with numbers in the same
+        // columns is its own row, not a wrapped continuation of that row's cells.
+        let subtotal = cells[0].is_empty()
+            && rows.last().is_some_and(|r| {
+                let values: Vec<usize> = (1..cells.len()).filter(|&c| !cells[c].is_empty()).collect();
+                !values.is_empty()
+                    && values.iter().all(|&c| words_are_numeric(&cells[c]))
+                    && values.iter().any(|&c| cells[c].iter().any(|w| w.text.chars().any(|ch| ch.is_ascii_digit())))
+                    && values.iter().any(|&c| r.get(c).is_some_and(|prev| !prev.is_empty() && words_are_numeric(prev)))
+            });
         match rows.last_mut() {
-            Some(r) if cells[0].is_empty() => {
+            Some(r) if cells[0].is_empty() && !subtotal => {
                 for (c, ws) in r.iter_mut().zip(cells) {
                     c.extend(ws);
                 }
@@ -1946,9 +2001,23 @@ fn is_amount(s: &str) -> bool {
 fn strip_leading_sign(s: &str) -> &str {
     s.strip_prefix('-')
         .or_else(|| s.strip_prefix('−'))
+        .or_else(|| s.strip_prefix('–'))
         .or_else(|| s.strip_prefix('+'))
         .map(str::trim_start)
         .unwrap_or(s)
+}
+
+/// A string's outer currency symbol, prefix or suffix, with the rest trimmed.
+fn strip_outer_currency(s: &str) -> &str {
+    for sym in ['$', '£', '€', '¥'] {
+        if let Some(rest) = s.strip_prefix(sym) {
+            return rest.trim_start();
+        }
+        if let Some(rest) = s.strip_suffix(sym) {
+            return rest.trim_end();
+        }
+    }
+    s
 }
 
 /// A numeric cell or amount, optionally parenthesized and with a sign before or after its
@@ -1957,18 +2026,38 @@ fn is_numeric_cell(s: &str) -> bool {
     if is_dash_placeholder(s) {
         return true;
     }
-    let t = s.trim();
-    let inner = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(t).trim();
-    let core = strip_leading_sign(inner);
-    let core = core
-        .strip_prefix('$')
-        .or_else(|| core.strip_prefix('£'))
-        .or_else(|| core.strip_prefix('€'))
-        .or_else(|| core.strip_prefix('¥'))
-        .unwrap_or(core)
-        .trim_start();
+    let mut t = s.trim();
+    t = strip_outer_currency(t);
+    let mut core = t;
+    if let Some(inner) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        core = strip_outer_currency(inner.trim());
+    }
+    let core = strip_leading_sign(core);
+    let core = strip_outer_currency(core);
     let core = strip_leading_sign(core);
     is_amount(core)
+}
+
+/// A cell's words reading as one numeric value or dash placeholder: a single amount, a
+/// detached currency sign or dash before its amount ("$ 1,234", "– 340"), or joined text that
+/// is one numeric cell, with words taken in left-to-right order.
+fn words_are_numeric(ws: &[&Word]) -> bool {
+    if ws.is_empty() {
+        return false;
+    }
+    if ws.len() == 1 {
+        return is_numeric_cell(&ws[0].text);
+    }
+    let mut sorted = ws.to_vec();
+    sorted.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    if sorted.len() == 2
+        && (is_currency_sign(&sorted[0].text) || is_dash_placeholder(&sorted[0].text))
+        && is_amount(&sorted[1].text)
+    {
+        return true;
+    }
+    let text = sorted.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    is_numeric_cell(&text)
 }
 
 /// Right edges (and whether each holds a digit) of numeric/dash words in `row` separated from
@@ -4220,6 +4309,11 @@ pub(crate) fn find(tp: &TextPage, rules: &[Rect], mode: Tables, code: &[bool], c
     }
     if mode == Tables::Auto {
         join_trailing_columns(&mut out, &words, &vs, &mut used, cancel, scan_ops)?;
+    }
+    // No cell covered by two spans: callers merging or skipping covered cells can rely on it.
+    for t in &mut out {
+        let cols = t.rows.iter().map(Vec::len).max().unwrap_or(0);
+        t.spans = sanitize_spans(t.rows.len(), cols, std::mem::take(&mut t.spans));
     }
     // Each word a cell holds, by the table whose box holds it: every character in one cell or in
     // the flow, never both (a line across a table's edge gave its words to the cells and stayed a

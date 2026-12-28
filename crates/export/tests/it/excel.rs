@@ -397,3 +397,253 @@ fn excel_export_keeps_malformed_amounts_as_text() {
         assert_eq!(book.shared(idx), *s, "cell {r} text changed");
     }
 }
+
+type TableRows = Vec<Vec<Vec<String>>>;
+
+/// A multi-page borderless table PDF: one table per page, columns at 40, 220, 360 and 500,
+/// with an optional catalog `/Lang`.
+fn pdf_table_pages(pages: &[TableRows], lang: Option<&str>) -> Vec<u8> {
+    let pages: Vec<(TableRows, Vec<&str>)> = pages.iter().map(|rows| (rows.clone(), Vec::new())).collect();
+    pdf_table_and_prose_pages(&pages, lang)
+}
+
+/// A multi-page borderless table PDF with prose lines below each page's table, columns at 40,
+/// 220, 360 and 500, and an optional catalog `/Lang`.
+fn pdf_table_and_prose_pages(pages: &[(TableRows, Vec<&str>)], lang: Option<&str>) -> Vec<u8> {
+    let stream = |s: &str| format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len());
+    let mut contents = Vec::new();
+    for (rows, prose) in pages {
+        let mut content = String::new();
+        for (j, r) in rows.iter().enumerate() {
+            let y = 740.0 - 24.0 * j as f32;
+            for (i, cell) in r.iter().enumerate() {
+                let mut x = if i == 0 { 40.0 } else { 220.0 + 140.0 * (i - 1) as f32 };
+                for fragment in cell {
+                    let font = if fragment.contains('\u{202f}') { "F2" } else { "F1" };
+                    content += &format!("BT /{font} 12 Tf {x:.2} {y:.2} Td {} Tj ET\n", pdf_hex(fragment));
+                    x += pdf_width(fragment) + 8.0;
+                }
+            }
+        }
+        for (k, &line) in prose.iter().enumerate() {
+            let y = 120.0 - 20.0 * k as f32;
+            content += &format!("BT /F1 12 Tf 40.00 {y:.2} Td {} Tj ET\n", pdf_hex(line));
+        }
+        contents.push(content);
+    }
+    let n = pages.len();
+    let page_ids: Vec<usize> = (0..n).map(|k| 3 + k).collect();
+    let content_ids: Vec<usize> = (0..n).map(|k| 3 + n + k).collect();
+    let f1 = 3 + 2 * n;
+    let f2 = f1 + 1;
+    let cmap_id = f2 + 1;
+    let kids = page_ids.iter().map(|id| format!("{id} 0 R")).collect::<Vec<_>>().join(" ");
+    let lang_entry = lang.map(|l| format!(" /Lang ({l})")).unwrap_or_default();
+    let mut objs = Vec::new();
+    objs.push(format!("<< /Type /Catalog /Pages 2 0 R{lang_entry} >>"));
+    objs.push(format!("<< /Type /Pages /Kids [{kids}] /Count {n} /MediaBox [0 0 612 792] /Resources << /Font << /F1 {f1} 0 R /F2 {f2} 0 R >> >> >>"));
+    for content_id in &content_ids {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {content_id} 0 R >>"));
+    }
+    for content in &contents {
+        objs.push(stream(content));
+    }
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into());
+    objs.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode {cmap_id} 0 R >>"));
+    objs.push(stream(&to_unicode_cmap()));
+    pdf(&objs)
+}
+
+fn grid_row(cells: &[&str]) -> Vec<Vec<String>> {
+    cells.iter().map(|c| vec![(*c).to_string()]).collect()
+}
+
+fn export_pages_book(tag: &str, bytes: &[u8], pages: &[usize]) -> Book {
+    let path = std::env::temp_dir().join(format!("reader-export-excel-{tag}-{}.pdf", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let doc = Document::open(&path).unwrap();
+    let cancel = CancelToken::new();
+    let opts = Options { format: Format::Xlsx, sheets: Sheets::Document, ..Default::default() };
+    let mut xlsx = Vec::new();
+    let report = export(&doc, pages, &opts, None, &cancel, &mut xlsx).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(!report.tables.is_empty(), "expected at least one table for {tag}: {report:?}");
+    Book::new(&xlsx)
+}
+
+#[test]
+fn excel_european_thousands_dot_table_exports_integers() {
+    let rows = vec![
+        grid_row(&["Item", "Amount"]),
+        grid_row(&["Held", "14.261"]),
+        grid_row(&["Cash", "270"]),
+        grid_row(&["Total", "14.531"]),
+        grid_row(&["Loss", "-5.556"]),
+        grid_row(&["Capital", "3.070"]),
+    ];
+    let book = export_pages_book("euro-dot-thousands", &pdf_table_pages(&[rows], None), &[0]);
+    for (r, want) in [("B2", "14261"), ("B3", "270"), ("B4", "14531"), ("B5", "-5556"), ("B6", "3070")] {
+        assert!(!book.is_text(r), "cell {r} should be numeric: {}", book.cell(r));
+        assert_eq!(book.number(r), want, "cell {r}");
+    }
+}
+
+#[test]
+fn excel_page_export_inherits_decimal_convention_from_the_document_sample() {
+    for (tag, second, wants) in [
+        (
+            "sample-integer-dots",
+            vec![grid_row(&["Item", "Amount"]), grid_row(&["Alpha", "14.261"]), grid_row(&["Beta", "270"]), grid_row(&["Gamma", "14.531"])],
+            &["14261", "270", "14531"][..],
+        ),
+        (
+            "sample-integer-dots-only",
+            vec![grid_row(&["Item", "Amount"]), grid_row(&["Alpha", "3.070"]), grid_row(&["Beta", "11.718"])],
+            &["3070", "11718"][..],
+        ),
+    ] {
+        let first = vec![grid_row(&["Item", "Amount"]), grid_row(&["Alpha", "10,19"]), grid_row(&["Beta", "20,34"])];
+        let bytes = pdf_table_pages(&[first, second], None);
+        let single = export_pages_book(&format!("{tag}-single"), &bytes, &[1]);
+        let full = export_pages_book(&format!("{tag}-full"), &bytes, &[0, 1]);
+        for want in wants {
+            let tag = format!("<v>{want}</v>");
+            assert!(single.sheet.contains(&tag), "page 2 alone lost {want}: {}", single.sheet);
+            assert!(full.sheet.contains(&tag), "full document lost {want}: {}", full.sheet);
+        }
+        assert!(!single.sheet.contains("<v>14.261</v>") && !single.sheet.contains("<v>3.07</v>"), "page 2 alone used a dot decimal: {}", single.sheet);
+    }
+}
+
+#[test]
+fn excel_english_thousands_comma_table_exports_integers() {
+    let rows = vec![
+        grid_row(&["Item", "Amount"]),
+        grid_row(&["Alpha", "14,261"]),
+        grid_row(&["Beta", "270"]),
+        grid_row(&["Gamma", "14,531"]),
+    ];
+    let book = export_pages_book("english-comma-thousands", &pdf_table_pages(&[rows], None), &[0]);
+    for (r, want) in [("B2", "14261"), ("B3", "270"), ("B4", "14531")] {
+        assert!(!book.is_text(r), "cell {r} should be numeric: {}", book.cell(r));
+        assert_eq!(book.number(r), want, "cell {r}");
+    }
+}
+
+#[test]
+fn excel_scientific_three_decimals_stay_decimals() {
+    let rows = vec![
+        grid_row(&["Item", "Amount"]),
+        grid_row(&["Alpha", "0.867"]),
+        grid_row(&["Beta", "1.234"]),
+        grid_row(&["Gamma", "0.500"]),
+    ];
+    let book = export_pages_book("scientific-decimals", &pdf_table_pages(&[rows], None), &[0]);
+    for (r, want) in [("B2", "0.867"), ("B3", "1.234"), ("B4", "0.5")] {
+        assert!(!book.is_text(r), "cell {r} should be numeric: {}", book.cell(r));
+        assert_eq!(book.number(r), want, "cell {r}");
+    }
+
+    let rows = vec![
+        grid_row(&["Item", "Value", "Count"]),
+        grid_row(&["Alpha", "1.234", "50"]),
+        grid_row(&["Beta", "2.500", "100"]),
+        grid_row(&["Gamma", "3.125", "150"]),
+    ];
+    let book = export_pages_book("scientific-with-counts", &pdf_table_pages(&[rows], None), &[0]);
+    for (r, want) in [("B2", "1.234"), ("B3", "2.5"), ("B4", "3.125"), ("C2", "50"), ("C3", "100"), ("C4", "150")] {
+        assert!(!book.is_text(r), "cell {r} should be numeric: {}", book.cell(r));
+        assert_eq!(book.number(r), want, "cell {r}");
+    }
+}
+
+#[test]
+fn excel_catalog_lang_disambiguates_single_page_integer_dots() {
+    let rows = vec![grid_row(&["Item", "Amount"]), grid_row(&["Capital", "3.070"]), grid_row(&["Reserve", "11.718"])];
+    let german = export_pages_book("catalog-lang-de", &pdf_table_pages(std::slice::from_ref(&rows), Some("de-DE")), &[0]);
+    for (r, want) in [("B2", "3070"), ("B3", "11718")] {
+        assert!(!german.is_text(r), "cell {r} should be numeric: {}", german.cell(r));
+        assert_eq!(german.number(r), want, "cell {r}");
+    }
+    let plain = export_pages_book("catalog-lang-none", &pdf_table_pages(&[rows], None), &[0]);
+    assert_eq!(plain.number("B2"), "3.07", "without /Lang the dots default to decimals");
+}
+
+#[test]
+fn excel_prose_detached_currency_disambiguates_integer_dots() {
+    for (tag, prose) in [
+        ("prose-fee", "The fee is € 12,50."),
+        ("prose-year", "in 2024, € 12,50"),
+        ("prose-tight", "€(1.234,50)"),
+    ] {
+        let rows = vec![
+            grid_row(&["Item", "Amount"]),
+            grid_row(&["Capital", "3.070"]),
+            grid_row(&["Reserve", "11.718"]),
+        ];
+        let bytes = pdf_table_and_prose_pages(&[(rows, vec![prose])], None);
+        let book = export_pages_book(tag, &bytes, &[0]);
+        for (r, want) in [("B2", "3070"), ("B3", "11718")] {
+            assert!(!book.is_text(r), "{tag} cell {r} should be numeric: {}", book.cell(r));
+            assert_eq!(book.number(r), want, "{tag} cell {r}");
+        }
+    }
+}
+
+#[test]
+fn excel_page_export_prefers_sampled_table_mark_over_prose() {
+    let first = vec![
+        grid_row(&["Item", "Amount"]),
+        grid_row(&["Alpha", "10,19"]),
+        grid_row(&["Beta", "20,34"]),
+    ];
+    let second = vec![
+        grid_row(&["Item", "Amount"]),
+        grid_row(&["Capital", "14.261"]),
+        grid_row(&["Cash", "270"]),
+    ];
+    let bytes = pdf_table_and_prose_pages(&[(first, vec![]), (second, vec!["$1.50"])], None);
+    let single = export_pages_book("table-mark-single", &bytes, &[1]);
+    let full = export_pages_book("table-mark-full", &bytes, &[0, 1]);
+    assert!(!single.is_text("B2"), "page 2 cell B2 should be numeric: {}", single.cell("B2"));
+    assert_eq!(single.number("B2"), "14261", "page 2 alone");
+    assert_eq!(single.number("B3"), "270", "page 2 alone");
+    for book in [&single, &full] {
+        assert!(book.sheet.contains("<v>14261</v>"), "missing 14261: {}", book.sheet);
+        assert!(!book.sheet.contains("<v>14.261</v>"), "used a dot decimal: {}", book.sheet);
+    }
+}
+
+#[test]
+fn excel_accounting_parenthesized_european_currency_amounts() {
+    let rows = vec![
+        grid_row(&["Item", "Amount"]),
+        grid_row(&["Capital", "€ (14.261)"]),
+        grid_row(&["Fee", "€ 270"]),
+        grid_row(&["Discount", "(270) €"]),
+    ];
+    let book = export_book("euro-accounting-parens", &rows);
+    for (r, want, format) in [
+        ("B2", "-14261", "\"€\"#,##0;(\"€\"#,##0)"),
+        ("B3", "270", "\"€\"0"),
+        ("B4", "-270", "0\" €\";(0\" €\")"),
+    ] {
+        assert!(!book.is_text(r), "cell {r} should be numeric: {}", book.cell(r));
+        assert_eq!(book.number(r), want, "cell {r}");
+        assert_eq!(book.format(r), format, "cell {r} format");
+    }
+}
+
+#[test]
+fn excel_catalog_lang_bcp47_edge_cases() {
+    let rows = vec![
+        grid_row(&["Item", "Amount"]),
+        grid_row(&["Capital", "3.070"]),
+        grid_row(&["Reserve", "11.718"]),
+    ];
+    for (tag, lang) in [("lang-de-latn-ch", "de-Latn-CH"), ("lang-es-mx", "es-MX")] {
+        let book = export_pages_book(tag, &pdf_table_pages(std::slice::from_ref(&rows), Some(lang)), &[0]);
+        assert_eq!(book.number("B2"), "3.07", "{lang} B2");
+        assert_eq!(book.number("B3"), "11.718", "{lang} B3");
+    }
+}

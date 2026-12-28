@@ -84,6 +84,9 @@ pub struct DocInfo {
     pub non_full_screen_page_mode: Option<crate::transition::NonFullScreenPageMode>,
     /// The catalog has an interactive form with fields (`/AcroForm /Fields` not empty).
     pub has_form: bool,
+    /// The catalog's `/Lang`: the document's language (BCP 47, e.g. `de-DE`).
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub lang: Option<String>,
 }
 
 impl DocInfo {
