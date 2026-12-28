@@ -254,7 +254,7 @@
     <string name="page_colours_paper">الورق</string>
     <string name="page_colours_text">النص</string>
     <string name="page_colours_invalid">أدخل لونًا بصيغة HEX، مثل ‎#F6EEDB</string>
-    <string name="page_colours_low_contrast">تباين منخفض (⁨%1$s⁩:1). قد يصعب قراءة النص.</string>
+    <string name="page_colours_low_contrast">تباين منخفض (⁦⁨%1$s⁩:1⁩). قد يصعب قراءة النص.</string>
     <string name="page_colours_improve">تحسين التباين</string>
     <string name="page_colours_cream">كريمي</string>
     <string name="page_colours_soft_green">أخضر ناعم</string>

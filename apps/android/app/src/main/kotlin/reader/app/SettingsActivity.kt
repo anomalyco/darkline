@@ -43,6 +43,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -635,12 +636,15 @@ private fun PageAppearanceRows(
                                     color = t.text,
                                 )
                             }
-                            NeutralButton(stringResource(R.string.page_colours_improve)) {
-                                val improved = PageTheme.improveInk(paperRgb, inkRgb)
-                                inkDraft = PageTheme.formatHex(improved)
-                                inkError = false
-                                applyCustom(paperRgb, improved)
-                            }
+                            NeutralButton(
+                                text = stringResource(R.string.page_colours_improve),
+                                onClick = {
+                                    val improved = PageTheme.improveInk(paperRgb, inkRgb)
+                                    inkDraft = PageTheme.formatHex(improved)
+                                    inkError = false
+                                    applyCustom(paperRgb, improved)
+                                },
+                            )
                         }
                     }
                 }

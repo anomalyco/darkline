@@ -643,26 +643,25 @@ fn page_appearance_menu(s: &App, k: &Kit) -> MenuItem {
         .on_submenu(|s: &mut App, open| s.custom.page_appearance_open = open)
 }
 
-/// The resolved default page theme's paper as a small swatch for the ⋯ submenu.
+/// The resolved default page theme's paper and ink as a small swatch for the ⋯ submenu.
 fn default_page_swatch(s: &App, k: &Kit) -> El {
-    let paper = s.default_page_theme().paper();
-    el()
-        .size(14.0, 14.0)
-        .radius(4.0)
-        .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
-        .border(1.0, k.c.border_base)
+    page_theme_swatch(s.default_page_theme(), k)
 }
 
 /// A preset's paper and ink as a small swatch for the ⋯ submenu.
 fn page_preset_swatch(s: &App, k: &Kit, preset: PagePreset) -> El {
-    let theme = preset.resolve(s.page_prefs.custom_paper, s.page_prefs.custom_ink, s.page_prefs.keep_images);
+    page_theme_swatch(preset.resolve(s.page_prefs.custom_paper, s.page_prefs.custom_ink, s.page_prefs.keep_images), k)
+}
+
+fn page_theme_swatch(theme: reader_core::PageTheme, k: &Kit) -> El {
     let paper = theme.paper();
     let ink = theme.ink_color();
+    let border = if k.dark { k.c.border_strong } else { k.c.border_base };
     el()
         .size(14.0, 14.0)
         .radius(4.0)
         .fill(Color::srgb_u8(paper[0], paper[1], paper[2]))
-        .border(1.0, k.c.border_base)
+        .border(1.0, border)
         .center()
         .child(el().size(4.0, 4.0).radius(2.0).fill(Color::srgb_u8(ink[0], ink[1], ink[2])))
 }

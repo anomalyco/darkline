@@ -632,7 +632,7 @@ private struct HexColourRow: View {
                     .submitLabel(.done)
                     .onSubmit { onCommit() }
                     .onChange(of: focused) { _, now in if !now { onCommit() } }
-                    .onKeyPress(.escape) { _ in onRevert(); return .handled }
+                    .onKeyPress(.escape) { onRevert(); return .handled }
                     .accessibilityLabel(title)
             }
             if error {

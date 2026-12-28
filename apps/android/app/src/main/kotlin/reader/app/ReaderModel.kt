@@ -136,7 +136,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     val fitPage: StateFlow<Boolean> = _fitPage
 
     /** This document's page preset override (null: use the global default); set from the reader's More menu. */
-    @Volatile private var pageThemeOverride: PagePreset? = null
     private val _pageThemeOverride = MutableStateFlow<PagePreset?>(null)
     /** A tab's pinned page preset, or null when it follows the global default. */
     val pageThemeOverride: StateFlow<PagePreset?> = _pageThemeOverride
@@ -362,7 +361,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private inline fun ifCurrent(gen: Long, f: () -> Unit): Boolean = synchronized(loadLock) { (gen == loads).also { if (it) f() } }
 
     private fun load(uri: Uri, password: String?) {
-        val presetOverride = pageThemeOverride
+        val presetOverride = _pageThemeOverride.value
         val gen = synchronized(loadLock) { ++loads }
         // Read where they're set (the main thread): a later load reads its own.
         val camera = at
@@ -958,7 +957,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
             oldDoc?.close()
         }
         if (this.uri != uri) {
-            pageThemeOverride = null
             _pageThemeOverride.value = null
         }
         this.uri = uri
@@ -1038,7 +1036,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         val dark = AppAppearance.isDark(app, (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
         appDark = dark
-        val theme = PageThemePrefs.get(app).resolve(pageThemeOverride, appDark)
+        val theme = PageThemePrefs.get(app).resolve(_pageThemeOverride.value, appDark)
         pages?.usePageTheme(theme)
         _pageTheme.value = theme
     }
@@ -1052,7 +1050,6 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     /** null uses the global default; a preset is always pinned, even when it matches the current default. */
     fun setPagePreset(preset: PagePreset?) {
-        pageThemeOverride = preset
         _pageThemeOverride.value = preset
         val app = getApplication<Application>()
         val dark = AppAppearance.isDark(app, (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
