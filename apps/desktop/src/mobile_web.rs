@@ -3,6 +3,7 @@ mod recovery;
 mod recents;
 
 use crate::{boot, brand, chrome, drive, ocr, pwa};
+use reader_core::{PageAppearance, PageTheme, format_hex_rgb, parse_hex_rgb};
 use reader_mobile_view::{Appearance, Host, MobileView, Request, WebOcrPrompt};
 use rune::{AppSpec, Cx, El, Tx};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
@@ -25,12 +26,15 @@ export function mobileTablet() {
   } catch { return false; }
 }
 let probe, dirty = false, gestureInset = 0, back = false;
-let scheme, appearanceKey, darkPagesKey;
+let scheme, appearanceKey, darkPagesKey, pagePaperKey, pageInkKey, preserveImagesKey;
 export function mobileInit() {
   scheme = matchMedia('(prefers-color-scheme: dark)');
   const scope = `reader-app:${new URL('./', document.baseURI).pathname}`;
   appearanceKey = `${scope}:appearance:v1`;
   darkPagesKey = `${scope}:dark-pages:v1`;
+  pagePaperKey = `${scope}:page-paper:v1`;
+  pageInkKey = `${scope}:page-ink:v1`;
+  preserveImagesKey = `${scope}:preserve-images:v1`;
   probe = document.createElement('div');
   probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
   document.body.append(probe);
@@ -49,11 +53,32 @@ export function mobileAppearance() {
 export function mobileSetAppearance(value) {
   try { localStorage.setItem(appearanceKey, value); } catch {}
 }
-export function mobileDarkPages() {
-  try { return localStorage.getItem(darkPagesKey) === 'true'; } catch { return false; }
+export function mobilePageAppearance() {
+  try { return localStorage.getItem(darkPagesKey) || ''; } catch { return ''; }
 }
-export function mobileSetDarkPages(value) {
-  try { localStorage.setItem(darkPagesKey, String(value)); } catch {}
+export function mobileSetPageAppearance(value) {
+  try { localStorage.setItem(darkPagesKey, value); } catch {}
+}
+export function mobilePagePaper() {
+  try { return localStorage.getItem(pagePaperKey) || ''; } catch { return ''; }
+}
+export function mobileSetPagePaper(value) {
+  try { localStorage.setItem(pagePaperKey, value); } catch {}
+}
+export function mobilePageInk() {
+  try { return localStorage.getItem(pageInkKey) || ''; } catch { return ''; }
+}
+export function mobileSetPageInk(value) {
+  try { localStorage.setItem(pageInkKey, value); } catch {}
+}
+export function mobilePreserveImages() {
+  try { return localStorage.getItem(preserveImagesKey) || ''; } catch { return ''; }
+}
+export function mobileSetPreserveImages(value) {
+  try {
+    if (value) localStorage.setItem(preserveImagesKey, value);
+    else localStorage.removeItem(preserveImagesKey);
+  } catch {}
 }
 export function mobileWatch(wake) {
   // The page came back, or another tab (the desktop view's Settings) wrote storage.
@@ -154,10 +179,22 @@ extern "C" {
     fn appearance() -> String;
     #[wasm_bindgen(js_name=mobileSetAppearance)]
     fn save_appearance(value: &str);
-    #[wasm_bindgen(js_name=mobileDarkPages)]
-    fn dark_pages_default() -> bool;
-    #[wasm_bindgen(js_name=mobileSetDarkPages)]
-    fn save_dark_pages_default(value: bool);
+    #[wasm_bindgen(js_name=mobilePageAppearance)]
+    fn stored_page_appearance() -> String;
+    #[wasm_bindgen(js_name=mobileSetPageAppearance)]
+    fn store_page_appearance(value: &str);
+    #[wasm_bindgen(js_name=mobilePagePaper)]
+    fn stored_page_paper() -> String;
+    #[wasm_bindgen(js_name=mobileSetPagePaper)]
+    fn store_page_paper(value: &str);
+    #[wasm_bindgen(js_name=mobilePageInk)]
+    fn stored_page_ink() -> String;
+    #[wasm_bindgen(js_name=mobileSetPageInk)]
+    fn store_page_ink(value: &str);
+    #[wasm_bindgen(js_name=mobilePreserveImages)]
+    fn stored_preserve_images() -> String;
+    #[wasm_bindgen(js_name=mobileSetPreserveImages)]
+    fn store_preserve_images(value: &str);
     #[wasm_bindgen(js_name=mobileWatch)]
     fn watch(callback: &JsValue);
     #[wasm_bindgen(js_name=mobileInsets)]
@@ -190,8 +227,22 @@ struct Browser {
     recents: recents::Store,
     appearance: Appearance,
     tab_layout: reader_core::tabs::TabLayout,
-    dark_pages_default: bool,
+    page_appearance: PageAppearance,
+    custom_paper: [u8; 3],
+    custom_ink: [u8; 3],
+    keep_images: bool,
     keep_recents: bool,
+}
+fn parse_page_appearance(value: &str) -> PageAppearance {
+    let value = value.trim();
+    if let Some(choice) = PageAppearance::parse(value) {
+        return choice;
+    }
+    if value.eq_ignore_ascii_case("true") {
+        PageAppearance::Dark
+    } else {
+        PageAppearance::Original
+    }
 }
 impl Host for Browser {
     fn mobile(&mut self) -> &mut MobileView {
@@ -209,8 +260,13 @@ fn init() -> Browser {
     reader.brand = brand::NAME.into();
     reader.set_system_dark(init_browser());
     reader.set_appearance(Appearance::from_id(&appearance()));
-    let dark_pages_default = dark_pages_default();
-    reader.set_dark_pages_default(dark_pages_default);
+    let loaded_page_appearance = parse_page_appearance(&stored_page_appearance());
+    let loaded_paper = parse_hex_rgb(&stored_page_paper()).unwrap_or(PageTheme::DEFAULT_CUSTOM_PAPER);
+    let loaded_ink = parse_hex_rgb(&stored_page_ink()).unwrap_or(PageTheme::DEFAULT_CUSTOM_INK);
+    let loaded_keep = stored_preserve_images() != "false";
+    reader.set_page_appearance(loaded_page_appearance);
+    reader.set_custom_page_colours(loaded_paper, loaded_ink, true);
+    reader.set_keep_images(loaded_keep);
     reader.whats_new = crate::whats_new::launch();
     reader.recognizes = true;
     // The desktop view's Keep recent files: off, what an earlier visit kept goes too.
@@ -224,6 +280,10 @@ fn init() -> Browser {
         let _ = reader.open("Untitled.pdf", reader_ops::edit::blank_pdf(595., 842.).into());
     }
     let chosen = reader.appearance;
+    let page_appearance = reader.page_appearance();
+    let custom_paper = reader.custom_paper();
+    let custom_ink = reader.custom_ink();
+    let keep_images = reader.keep_images();
     Browser {
         reader,
         events: Default::default(),
@@ -235,7 +295,10 @@ fn init() -> Browser {
         recents: Default::default(),
         appearance: chosen,
         tab_layout,
-        dark_pages_default,
+        page_appearance,
+        custom_paper,
+        custom_ink,
+        keep_images,
         keep_recents,
     }
 }
@@ -275,9 +338,21 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
         save_appearance(s.appearance.id());
         changed = true;
     }
-    if s.dark_pages_default() != b.dark_pages_default {
-        b.dark_pages_default = s.dark_pages_default();
-        save_dark_pages_default(b.dark_pages_default);
+    if s.page_appearance() != b.page_appearance {
+        b.page_appearance = s.page_appearance();
+        store_page_appearance(b.page_appearance.id());
+        changed = true;
+    }
+    if s.custom_paper() != b.custom_paper || s.custom_ink() != b.custom_ink {
+        b.custom_paper = s.custom_paper();
+        b.custom_ink = s.custom_ink();
+        store_page_paper(&format_hex_rgb(b.custom_paper));
+        store_page_ink(&format_hex_rgb(b.custom_ink));
+        changed = true;
+    }
+    if s.keep_images() != b.keep_images {
+        b.keep_images = s.keep_images();
+        store_preserve_images(if b.keep_images { "" } else { "false" });
         changed = true;
     }
     // The switch turned here is written first, so a reload in the same poll reads it back.

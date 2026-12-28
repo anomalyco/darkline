@@ -400,6 +400,22 @@ mod imp {
         failed: HashSet<(u64, PageTheme)>,
     }
 
+    impl State {
+        /// Remember a failed `(doc, theme)`. Custom themes are unbounded in number while colours
+        /// are being edited, so keep at most `FAILED_CUSTOM_CAP` per document.
+        fn add_failed(&mut self, doc: u64, theme: PageTheme) {
+            if theme.is_custom() {
+                let custom = self.failed.iter().filter(|(d, t)| *d == doc && t.is_custom()).count();
+                if custom >= FAILED_CUSTOM_CAP {
+                    self.failed.retain(|(d, t)| !(*d == doc && t.is_custom()));
+                }
+            }
+            self.failed.insert((doc, theme));
+        }
+    }
+
+    const FAILED_CUSTOM_CAP: usize = 8;
+
     /// Page scenes for the GPU, built on background threads.
     ///
     /// Starts in `CPU_FOR_NOW` in interactive windows (and in embedded widgets without a GPU
@@ -642,7 +658,9 @@ mod imp {
             let (lock, cv) = &*self.shared;
             let mut st = lock.lock().unwrap();
             let olds: HashMap<_, _> = st.map.iter().filter(|(k, _)| k.doc == old).map(|(k, e)| ((k.page, k.theme), e.clone())).collect();
-            for theme in [PageTheme::Original, PageTheme::Night] {
+            let mut themes: HashSet<PageTheme> = olds.keys().map(|&(_, theme)| theme).collect();
+            themes.extend(st.failed.iter().filter(|(d, _)| *d == old).map(|&(_, theme)| theme));
+            for theme in themes {
                 for &(p, page) in pairs {
                     if let Some(e) = olds.get(&(p, theme)) {
                         st.map.insert(SceneKey { doc: new, page, theme }, e.clone());
@@ -661,7 +679,7 @@ mod imp {
                     }
                 }
                 if st.failed.remove(&(old, theme)) {
-                    st.failed.insert((new, theme));
+                    st.add_failed(new, theme);
                 }
             }
             st.queue.retain(|j| j.doc.id() != old);
@@ -730,7 +748,9 @@ mod imp {
             let count = docs.len();
             let waker = {
                 let mut st = self.shared.0.lock().unwrap();
-                st.failed.extend(docs);
+                for (doc, theme) in docs {
+                    st.add_failed(doc, theme);
+                }
                 st.waker.clone()
             };
             tracing::warn!("GPU pages failed ({why}); drawing {count} document(s) with the CPU");
@@ -864,7 +884,13 @@ mod imp {
 
     /// The effect slot a page's GPU drawing goes in; size it to the page.
     pub fn effect_themed(doc: u64, page: usize, theme: PageTheme) -> El {
-        rune::effect(MARK | page as u32).effect_data([doc as f32, page as f32, if theme == PageTheme::Night { 1.0 } else { 0.0 }, 0.0])
+        let bits = theme.to_bits();
+        rune::effect(MARK | page as u32).effect_data([
+            doc as f32,
+            page as f32,
+            f32::from_bits(bits as u32),
+            f32::from_bits((bits >> 32) as u32),
+        ])
     }
 
     struct Site {
@@ -1426,7 +1452,8 @@ mod imp {
                     if mark & 0xFFFF_0000 != MARK {
                         continue;
                     }
-                    let key = SceneKey { doc: inst.uv[0] as u64, page: inst.uv[1] as usize, theme: PageTheme::from_dark(inst.uv[2] != 0.0) };
+                    let theme = PageTheme::from_bits(u64::from(inst.uv[2].to_bits()) | (u64::from(inst.uv[3].to_bits()) << 32));
+                    let key = SceneKey { doc: inst.uv[0] as u64, page: inst.uv[1] as usize, theme };
                     if let Some((scene, scene_id)) = scenes.get_themed_with_id(key.doc, key.page, key.theme) {
                         sites.push(Site { index: i as u32, rect: inst.rect, clip: inst.clip, scene, scene_id, key });
                     }

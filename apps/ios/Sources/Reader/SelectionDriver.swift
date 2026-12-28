@@ -72,7 +72,7 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         highlightDrag.allowedTouchTypes = [UITouch.TouchType.direct, .pencil].map { NSNumber(value: $0.rawValue) }
         highlightDrag.isEnabled = false
         scroll.addGestureRecognizer(highlightDrag)
-        setDarkPages(host.darkPages)
+        setPageTheme(host.pageTheme)
         for h in handles {
             h.isHidden = true
             h.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:))))
@@ -82,8 +82,8 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         scroll.addInteraction(menu)
     }
 
-    func setDarkPages(_ dark: Bool) {
-        for h in handles { h.darkPages = dark }
+    func setPageTheme(_ theme: PageTheme) {
+        for h in handles { h.pageTheme = theme }
     }
 
     // MARK: Work
@@ -419,12 +419,12 @@ final class SelectionHandle: UIView {
     private(set) var caretRect: CGRect = .zero
     private static let knobSize: CGFloat = 10
 
-    var darkPages = false {
+    var pageTheme: PageTheme = .original {
         didSet { recolour() }
     }
 
     private func recolour() {
-        let colour = darkPages ? Palette.darkPageAccent : Palette.handle
+        let colour = pageTheme.isDark ? Palette.darkPageAccent : Palette.handle
         bar.backgroundColor = colour
         knob.backgroundColor = colour
     }

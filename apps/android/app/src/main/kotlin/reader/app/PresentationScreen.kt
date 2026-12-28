@@ -108,6 +108,7 @@ import reader.engine.Document
 import reader.engine.Link
 import reader.engine.NamedAction
 import reader.engine.PagePresentation
+import reader.engine.PageTheme
 import reader.engine.TransitionFrame
 import reader.engine.TransitionLayer
 import reader.engine.TransitionPlan
@@ -142,7 +143,9 @@ internal fun Presentation(model: ReaderModel, pages: Pages, start: Int, keys: Ke
     val scope = rememberCoroutineScope()
     // Remove animations (Settings ▸ Accessibility): the core plays each transition as it should be then, and /Dur waits for Play.
     val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
-    val show = remember(pages) { Show(model, pages, start, still, scope) }
+    // The page theme is frozen for the show: slides keep the look they started with.
+    val theme = remember(pages) { pages.pageTheme }
+    val show = remember(pages) { Show(model, pages, start, still, theme, scope) }
     SideEffect {
         show.onPrint = onPrint
         show.onUri = onUri
@@ -370,7 +373,7 @@ private class Frame(val sample: TransitionFrame, val old: ImageBitmap, val new: 
  * side of it drawn next, so turning on finds them ready.
  */
 @Stable
-private class Show(private val model: ReaderModel, private val pages: Pages, start: Int, val still: Boolean, private val scope: CoroutineScope) {
+private class Show(private val model: ReaderModel, private val pages: Pages, start: Int, val still: Boolean, private val theme: PageTheme, private val scope: CoroutineScope) {
     private val doc: Document = pages.doc
     val count = doc.pageCount
     var onPrint: (() -> Unit)? = null
@@ -629,7 +632,7 @@ private class Show(private val model: ReaderModel, private val pages: Pages, sta
                 s.cancel = c
                 try {
                     val b = createBitmap(bw, bh).apply { setHasAlpha(false) }
-                    if (doc.renderInto(p, bw / points, 0, 0, bw, bh, b, c, darkPages = pages.darkPages) == Document.FAILED) null else b.also { s.drawn = it }
+                    if (doc.renderInto(p, bw / points, 0, 0, bw, bh, b, c, theme = theme) == Document.FAILED) null else b.also { s.drawn = it }
                 } catch (_: OutOfMemoryError) {
                     null
                 }

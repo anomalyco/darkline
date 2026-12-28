@@ -85,7 +85,7 @@ pub use dest_frame::{DestFrame, DestPlace};
 pub use outline::{LinkTarget, OutlineItem, PageLink};
 pub use pages::parse_page_range;
 pub use presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};
-pub use render::{Bitmap, CancelToken, PageTheme, RenderRequest};
+pub use render::{Bitmap, CancelToken, PageAppearance, PagePreset, PageTheme, RenderRequest, contrast_ratio, format_contrast_floor, format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact, relative_luminance};
 pub use patterns::Pattern;
 pub use search::{Query, SearchHit, SearchOptions, TextMatch, pages_from, pages_outward};
 pub use selection::{Granularity, Selection, TextPos};

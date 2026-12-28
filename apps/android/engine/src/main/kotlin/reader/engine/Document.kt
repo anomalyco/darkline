@@ -47,7 +47,7 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
     private inline fun <T> use(fallback: T, f: (Long) -> T): T = lock.read { if (handle == 0L) fallback else f(handle) }
 
     // Notes are left off: the reader draws them as markers of one size (PageView's notes).
-    private fun pageFlags(darkPages: Boolean) = RENDER_RGBX or RENDER_NO_NOTES or if (darkPages) RENDER_DARK_PAGES else 0
+    private fun pageFlags(annotations: Boolean) = RENDER_RGBX or RENDER_NO_NOTES or if (annotations) 0 else RENDER_NO_ANNOTATIONS
 
     /**
      * Draws the [w]×[h] pixels at ([x], [y]) of [page] at [scale] pixels a point straight into
@@ -55,8 +55,8 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
      * copy: [RENDERED], [SOLID] when every pixel is the first one's, or [FAILED] (cancelled, or the
      * core couldn't).
      */
-    fun renderInto(page: Int, scale: Float, x: Int, y: Int, w: Int, h: Int, bitmap: Bitmap, cancel: Cancel, annotations: Boolean = true, darkPages: Boolean = false): Int = use(FAILED) {
-        val s = Native.renderBitmap(it, page, scale, x, y, w, h, bitmap, cancel.handle, pageFlags(darkPages) or if (annotations) 0 else RENDER_NO_ANNOTATIONS)
+    fun renderInto(page: Int, scale: Float, x: Int, y: Int, w: Int, h: Int, bitmap: Bitmap, cancel: Cancel, annotations: Boolean = true, theme: PageTheme = PageTheme.ORIGINAL): Int = use(FAILED) {
+        val s = Native.renderBitmapThemed(it, page, scale, x, y, w, h, bitmap, cancel.handle, pageFlags(annotations), theme.bits)
         when {
             (s and 0xFFFF) != OK -> FAILED
             (s and RENDERED_SOLID_BIT) != 0 -> SOLID
@@ -65,9 +65,9 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
     }
 
     /** As [renderInto] (annotations drawn), with the annotation at place [hidden] of the page's /Annots left out: the page under a text box typed in place. */
-    fun renderHiding(page: Int, scale: Float, x: Int, y: Int, w: Int, h: Int, bitmap: Bitmap, cancel: Cancel, hidden: Int, darkPages: Boolean = false): Int = use(FAILED) {
+    fun renderHiding(page: Int, scale: Float, x: Int, y: Int, w: Int, h: Int, bitmap: Bitmap, cancel: Cancel, hidden: Int, theme: PageTheme = PageTheme.ORIGINAL): Int = use(FAILED) {
         val buf = java.nio.ByteBuffer.allocateDirect(w * h * 4)
-        val s = Native.renderHiding(it, page, scale, x, y, w, h, buf, w * 4, cancel.handle, pageFlags(darkPages), hidden)
+        val s = Native.renderHidingThemed(it, page, scale, x, y, w, h, buf, w * 4, cancel.handle, pageFlags(true), theme.bits, hidden)
         if ((s and 0xFFFF) != OK) return@use FAILED
         bitmap.copyPixelsFromBuffer(buf.rewind())
         RENDERED
@@ -516,7 +516,6 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
         private const val RENDER_RGBX = 2 // READER_RENDER_RGBX
         private const val RENDER_NO_ANNOTATIONS = 1 // READER_RENDER_NO_ANNOTATIONS
         private const val RENDER_NO_NOTES = 8 // READER_RENDER_NO_NOTES
-        internal const val RENDER_DARK_PAGES = 16 // READER_RENDER_DARK_PAGES
         private const val PAGE_ANNOT = 44 // sizeof(ReaderPageAnnot)
         private const val NOTE_MARKER = 20 // sizeof(ReaderNoteMarker)
         // reader_document_annot_text's READER_ANNOT_ fields.

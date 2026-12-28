@@ -254,8 +254,8 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     /// danger colour for the paper.
     private func refuse(_ problem: String?) {
         if session.textBox?.problem != problem { session.textBox?.problem = problem }
-        let accent = host.darkPages ? Palette.darkPageAccent : Palette.handle
-        border.strokeColor = (problem == nil ? accent : UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: host.darkPages ? .dark : .light))).cgColor
+        let accent = host.pageTheme.isDark ? Palette.darkPageAccent : Palette.handle
+        border.strokeColor = (problem == nil ? accent : UIColor(resource: .danger).resolvedColor(with: UITraitCollection(userInterfaceStyle: host.pageTheme.isDark ? .dark : .light))).cgColor
     }
 
     /// The box typed in closed without keeping what's typed (its error's Close): a new one isn't
@@ -349,8 +349,8 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     private func recolour(_ o: Open) {
         under.contents = nil
         under.backgroundColor = nil
-        selection.fillColor = (host.darkPages ? Palette.darkPageAccent : Palette.accent).withAlphaComponent(0.25).cgColor
-        caret.fillColor = (host.darkPages ? Palette.darkInk : UIColor(white: 0.09, alpha: 1)).cgColor
+        selection.fillColor = (host.pageTheme.isDark ? Palette.darkPageAccent : Palette.accent).withAlphaComponent(0.25).cgColor
+        caret.fillColor = host.pageTheme.inkColor.cgColor
         refuse(session.textBox?.problem)
         drawUnder(o)
         setBox()
@@ -399,11 +399,11 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         let r = w.rect.insetBy(dx: -2, dy: -2)
         let x0 = (max(0, r.minX) * px).rounded(.down), y0 = (max(0, r.minY) * px).rounded(.down)
         let pixels = CGRect(x: x0, y: y0, width: (r.maxX * px).rounded(.up) - x0, height: (r.maxY * px).rounded(.up) - y0)
-        let doc = session.pagesDocument, cancel = Cancel(), page = o.page, dark = host.darkPages
+        let doc = session.pagesDocument, cancel = Cancel(), page = o.page, theme = host.pageTheme
         underRender?.cancel()
         underRender = cancel
         DispatchQueue.global(qos: .userInitiated).async {
-            let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index, darkPages: dark)
+            let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index, theme: theme)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { [weak self] in
                     guard let self, let image, self.underRender === cancel else { return }
@@ -573,9 +573,9 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
             let pr = rect.insetBy(dx: -2, dy: -2)
             let x0 = (max(0, pr.minX) * px).rounded(.down), y0 = (max(0, pr.minY) * px).rounded(.down)
             let pixels = CGRect(x: x0, y: y0, width: (pr.maxX * px).rounded(.up) - x0, height: (pr.maxY * px).rounded(.up) - y0)
-            let doc = self.session.pagesDocument, cancel = Cancel(), dark = self.host.darkPages
+            let doc = self.session.pagesDocument, cancel = Cancel(), theme = self.host.pageTheme
             DispatchQueue.global(qos: .userInitiated).async {
-                let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index, darkPages: dark)
+                let image = doc.render(page: page, scale: px, rect: pixels, cancel: cancel, hiding: index, theme: theme)
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let image, d.view.superview != nil else { return }

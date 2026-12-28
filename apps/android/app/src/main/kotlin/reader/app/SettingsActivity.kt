@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -42,16 +43,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,10 +68,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.LayoutDirection
@@ -72,10 +83,22 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -92,13 +115,24 @@ import reader.app.ui.NeutralButton
 import reader.app.ui.ReaderTheme
 import reader.app.ui.ThemeColor
 import reader.app.ui.tabularDigits
+import reader.engine.PageAppearance
+import reader.engine.PageTheme
 
 /** Settings, from Home's Settings button: desktop's groups, in each platform's own controls and Rune's colours. */
 class SettingsActivity : ComponentActivity() {
+    companion object {
+        /** Change page colours… opens Settings with the Custom colours editor visible, without changing page_theme. */
+        const val EXTRA_REVEAL_CUSTOM_COLOURS = "reveal_custom_colours"
+        /** An open document uses Custom page colours, so the editor shows even when the global choice isn't Custom. */
+        const val EXTRA_ANY_CUSTOM = "any_custom"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { ReaderTheme { SettingsScreen(onBack = ::finish) } }
+        val reveal = intent?.getBooleanExtra(EXTRA_REVEAL_CUSTOM_COLOURS, false) == true
+        val anyCustom = intent?.getBooleanExtra(EXTRA_ANY_CUSTOM, false) == true
+        setContent { ReaderTheme { SettingsScreen(onBack = ::finish, revealCustomColours = reveal, anyCustom = anyCustom) } }
     }
 }
 
@@ -121,7 +155,7 @@ private data class Values(
     val appearance: Appearance,
     val language: String,
     val reader: PdfReader,
-    val darkPages: Boolean,
+    val pagePrefs: PageThemePrefs,
     val dim: Boolean,
     val fitPage: Boolean,
     val keepOn: Boolean,
@@ -149,7 +183,7 @@ private fun read(context: Context): Values {
         appearance = AppAppearance.get(context),
         language = shown.getDisplayName(shown).replaceFirstChar { it.titlecase(shown) },
         reader = PdfReader.now(context),
-        darkPages = reader.getBoolean(Prefs.DARK_PAGES, false),
+        pagePrefs = PageThemePrefs.get(context),
         dim = reader.getBoolean(Prefs.DIM, false),
         fitPage = reader.getBoolean(Prefs.FIT_PAGE, false),
         keepOn = reader.getBoolean(Prefs.KEEP_ON, false),
@@ -177,13 +211,14 @@ private fun clearCache(context: Context) {
 }
 
 @Composable
-private fun SettingsScreen(onBack: () -> Unit) {
+private fun SettingsScreen(onBack: () -> Unit, revealCustomColours: Boolean = false, anyCustom: Boolean = false) {
     val context = LocalContext.current
     val t = LocalTokens.current
     val scope = rememberCoroutineScope()
     var values by remember { mutableStateOf<Values?>(null) }
     var sub by remember { mutableStateOf<Sub?>(null) }
-    var group by remember { mutableStateOf(Group.GENERAL) }
+    // Launched from Change page colours…: land on Reading so the Custom colours editor is in view.
+    var group by remember { mutableStateOf(if (revealCustomColours || anyCustom) Group.READING else Group.GENERAL) }
     // Read again on return: the language and the default reader are the system's to change.
     LifecycleResumeEffect(Unit) {
         val job = scope.launch { values = withContext(Dispatchers.IO) { read(context) } }
@@ -201,7 +236,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
     val wide = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp
     Box(Modifier.fillMaxSize().background(t.bgBase).windowInsetsPadding(WindowInsets.statusBars)) {
         if (v == null) return@Box
-        val body: @Composable (Group) -> Unit = { g -> GroupRows(g, v, ::change, onSub = { sub = it }, refresh = { scope.launch { values = withContext(Dispatchers.IO) { read(context) } } }) }
+        val body: @Composable (Group) -> Unit = { g -> GroupRows(g, v, ::change, onSub = { sub = it }, refresh = { scope.launch { values = withContext(Dispatchers.IO) { read(context) } } }, revealCustomColours = revealCustomColours, anyCustom = anyCustom) }
         if (wide) {
             // Two panes, as Material's list-detail layout: the groups, and the group chosen.
             Row(Modifier.fillMaxSize()) {
@@ -268,7 +303,7 @@ private fun Header(text: String) {
 }
 
 @Composable
-private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -> Unit, onSub: (Sub) -> Unit, refresh: () -> Unit) {
+private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -> Unit, onSub: (Sub) -> Unit, refresh: () -> Unit, revealCustomColours: Boolean, anyCustom: Boolean) {
     val context = LocalContext.current
     val app = stringResource(R.string.app_name)
     when (g) {
@@ -304,10 +339,12 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
             }
         }
         Group.READING -> {
-            SwitchRow(stringResource(R.string.dark_pages), stringResource(R.string.dark_pages_about), v.darkPages) { on ->
-                change(v.copy(darkPages = on)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.DARK_PAGES, on) } }
+            PageAppearanceRows(v, change, revealCustomColours, anyCustom)
+            // Keep image colours applies to any dark page; always shown and interactive (no greyed switches).
+            SwitchRow(stringResource(R.string.keep_image_colours), stringResource(R.string.keep_image_colours_about), v.pagePrefs.keepImages) { on ->
+                change(v.copy(pagePrefs = v.pagePrefs.copy(keepImages = on))) { c -> PageThemePrefs.saveKeepImages(c, on) }
             }
-            SwitchRow(stringResource(R.string.dim_pages_dark), stringResource(R.string.dim_pages_about), v.dim) { on -> change(v.copy(dim = on)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.DIM, on) } } }
+            SwitchRow(stringResource(R.string.dim_pages), stringResource(R.string.dim_pages_about), v.dim) { on -> change(v.copy(dim = on)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.DIM, on) } } }
             ChoiceRow(stringResource(R.string.fit), mapOf(false to stringResource(R.string.fit_width_choice), true to stringResource(R.string.fit_page_choice)), v.fitPage) { page ->
                 change(v.copy(fitPage = page)) { c -> Prefs.prefs(c, Prefs.READER).edit { putBoolean(Prefs.FIT_PAGE, page) } }
             }
@@ -387,6 +424,333 @@ private fun SwitchRow(title: String, about: String?, checked: Boolean, onChange:
             if (about != null) Text(about, style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
         }
         Switch(checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = t.switchOn, checkedThumbColor = t.switchKnob))
+    }
+}
+
+/** The page appearance grid and, while Custom is shown, its paper and text editor. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PageAppearanceRows(
+    v: Values,
+    change: (Values, (Context) -> Unit) -> Unit,
+    revealCustomColours: Boolean,
+    anyCustom: Boolean,
+) {
+    val t = LocalTokens.current
+    val prefs = v.pagePrefs
+    val showCustom = prefs.appearance == PageAppearance.CUSTOM || anyCustom || revealCustomColours
+    val config = LocalConfiguration.current
+    val columns = if (config.fontScale >= 1.5f || config.screenWidthDp < 340) 2 else 3
+    val focusManager = LocalFocusManager.current
+    var paperDraft by remember { mutableStateOf(PageTheme.formatHex(prefs.paper)) }
+    var inkDraft by remember { mutableStateOf(PageTheme.formatHex(prefs.ink)) }
+    var paperError by remember { mutableStateOf(false) }
+    var inkError by remember { mutableStateOf(false) }
+    var paperFocused by remember { mutableStateOf(false) }
+    var inkFocused by remember { mutableStateOf(false) }
+
+    fun applyCustom(paper: Int, ink: Int) {
+        change(v.copy(pagePrefs = prefs.copy(paper = paper, ink = ink))) { c -> PageThemePrefs.saveCustom(c, paper, ink) }
+    }
+
+    fun commitPaper() {
+        val rgb = PageTheme.parseHex(paperDraft)
+        if (rgb == null) {
+            paperError = true
+        } else {
+            paperError = false
+            paperDraft = PageTheme.formatHex(rgb)
+            if (rgb != prefs.paper) applyCustom(rgb, prefs.ink)
+        }
+    }
+
+    fun commitInk() {
+        val rgb = PageTheme.parseHex(inkDraft)
+        if (rgb == null) {
+            inkError = true
+        } else {
+            inkError = false
+            inkDraft = PageTheme.formatHex(rgb)
+            if (rgb != prefs.ink) applyCustom(prefs.paper, rgb)
+        }
+    }
+
+    // Settings re-read on resume: refresh drafts unless the person is editing them or they already match.
+    LaunchedEffect(prefs.paper) {
+        if (!paperFocused && PageTheme.parseHex(paperDraft) != prefs.paper) {
+            paperDraft = PageTheme.formatHex(prefs.paper)
+            paperError = false
+        }
+    }
+    LaunchedEffect(prefs.ink) {
+        if (!inkFocused && PageTheme.parseHex(inkDraft) != prefs.ink) {
+            inkDraft = PageTheme.formatHex(prefs.ink)
+            inkError = false
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+        val title = stringResource(R.string.page_appearance)
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = t.text)
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in PageAppearance.entries.chunked(columns)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (choice in row) {
+                        PageAppearanceCard(
+                            choice = choice,
+                            selected = prefs.appearance == choice,
+                            prefs = prefs,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            onPick = {
+                                change(v.copy(pagePrefs = prefs.copy(appearance = choice))) { c -> PageThemePrefs.saveAppearance(c, choice) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Text(stringResource(R.string.page_appearance_about), Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
+
+        if (showCustom) {
+            Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.page_colours), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = t.text)
+                val swatchNames = listOf(
+                    R.string.page_colours_cream,
+                    R.string.page_colours_soft_green,
+                    R.string.page_colours_pale_blue,
+                    R.string.page_colours_warm_dark,
+                    R.string.page_colours_dark_slate,
+                    R.string.page_colours_black,
+                )
+                FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for ((i, pair) in PageTheme.CUSTOM_SWATCHES.withIndex()) {
+                        val paper = pair.first
+                        val ink = pair.second
+                        val on = prefs.paper == paper && prefs.ink == ink
+                        val name = stringResource(swatchNames[i])
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).selectable(on, role = Role.RadioButton) {
+                                if (!on) {
+                                    paperDraft = PageTheme.formatHex(paper)
+                                    inkDraft = PageTheme.formatHex(ink)
+                                    paperError = false
+                                    inkError = false
+                                    applyCustom(paper, ink)
+                                }
+                            }.semantics { contentDescription = name },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier.size(40.dp).border(2.dp, if (on) t.text else Color.Transparent, CircleShape).padding(4.dp)
+                                    .background(Color(argb(paper)), CircleShape).border(1.dp, t.borderStrong, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(Modifier.size(10.dp).background(Color(argb(ink)), CircleShape))
+                            }
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val livePaper = PageTheme.parseHexExact(paperDraft) ?: prefs.paper
+                        Box(Modifier.size(24.dp).clip(CircleShape).background(Color(argb(livePaper))).border(1.dp, t.border, CircleShape))
+                        OutlinedTextField(
+                            value = paperDraft,
+                            onValueChange = { next ->
+                                paperDraft = next
+                                val valid = PageTheme.isHexDraftValid(next)
+                                val exact = if (valid) PageTheme.parseHexExact(next) else null
+                                paperError = !valid
+                                if (exact != null && exact != prefs.paper) applyCustom(exact, prefs.ink)
+                            },
+                            label = { Text(stringResource(R.string.page_colours_paper)) },
+                            singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                            isError = paperError,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = {
+                                commitPaper()
+                                focusManager.clearFocus()
+                            }),
+                            supportingText = if (paperError) ({ PageColourError() }) else null,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = t.focus, unfocusedBorderColor = t.border, cursorColor = t.accent),
+                            modifier = Modifier.weight(1f).onFocusChanged { s ->
+                                val was = paperFocused
+                                paperFocused = s.isFocused
+                                if (was && !s.isFocused) commitPaper()
+                            },
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val liveInk = PageTheme.parseHexExact(inkDraft) ?: prefs.ink
+                        Box(Modifier.size(24.dp).clip(CircleShape).background(Color(argb(liveInk))).border(1.dp, t.border, CircleShape))
+                        OutlinedTextField(
+                            value = inkDraft,
+                            onValueChange = { next ->
+                                inkDraft = next
+                                val valid = PageTheme.isHexDraftValid(next)
+                                val exact = if (valid) PageTheme.parseHexExact(next) else null
+                                inkError = !valid
+                                if (exact != null && exact != prefs.ink) applyCustom(prefs.paper, exact)
+                            },
+                            label = { Text(stringResource(R.string.page_colours_text)) },
+                            singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                            isError = inkError,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = {
+                                commitInk()
+                                focusManager.clearFocus()
+                            }),
+                            supportingText = if (inkError) ({ PageColourError() }) else null,
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = t.focus, unfocusedBorderColor = t.border, cursorColor = t.accent),
+                            modifier = Modifier.weight(1f).onFocusChanged { s ->
+                                val was = inkFocused
+                                inkFocused = s.isFocused
+                                if (was && !s.isFocused) commitInk()
+                            },
+                        )
+                    }
+                }
+                val paperRgb = PageTheme.parseHexExact(paperDraft)
+                val inkRgb = PageTheme.parseHexExact(inkDraft)
+                if (paperRgb != null && inkRgb != null) {
+                    val ratio = PageTheme.contrast(paperRgb, inkRgb)
+                    if (ratio < PageTheme.MIN_CONTRAST) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(painterResource(R.drawable.ic_r_error), null, Modifier.size(16.dp), tint = t.textMuted)
+                                Text(
+                                    stringResource(R.string.page_colours_low_contrast, PageTheme.formatContrastFloor(ratio)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = t.text,
+                                )
+                            }
+                            NeutralButton(
+                                text = stringResource(R.string.page_colours_improve),
+                                onClick = {
+                                    val improved = PageTheme.improveInk(paperRgb, inkRgb)
+                                    inkDraft = PageTheme.formatHex(improved)
+                                    inkError = false
+                                    applyCustom(paperRgb, improved)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun argb(rgb: Int): Int = 0xFF000000.toInt() or (rgb and 0xFFFFFF)
+
+private fun pageAppearanceLabel(a: PageAppearance): Int = when (a) {
+    PageAppearance.FOLLOW_APP -> R.string.page_appearance_follow_app
+    PageAppearance.ORIGINAL -> R.string.page_appearance_original
+    PageAppearance.SEPIA -> R.string.page_appearance_sepia
+    PageAppearance.SAGE -> R.string.page_appearance_sage
+    PageAppearance.DARK -> R.string.page_appearance_dark
+    PageAppearance.CUSTOM -> R.string.page_appearance_custom
+}
+
+@Composable
+private fun PageAppearanceCard(
+    choice: PageAppearance,
+    selected: Boolean,
+    prefs: PageThemePrefs,
+    modifier: Modifier = Modifier,
+    onPick: () -> Unit,
+) {
+    val t = LocalTokens.current
+    val name = stringResource(pageAppearanceLabel(choice))
+    val sample = stringResource(R.string.page_theme_sample)
+    val splitAt = if (sample.isNotEmpty()) Character.charCount(sample.codePointAt(0)) else 0
+    val twoChars = splitAt in 1 until sample.length
+    val sampleLeft = if (twoChars) sample.substring(0, splitAt) else sample
+    val sampleRight = if (twoChars) {
+        val secondEnd = (splitAt + Character.charCount(sample.codePointAt(splitAt))).coerceAtMost(sample.length)
+        sample.substring(splitAt, secondEnd)
+    } else sample
+    val isSelected = selected
+    val paper = when (choice) {
+        PageAppearance.FOLLOW_APP, PageAppearance.ORIGINAL -> Color(0xFFFFFFFF.toInt())
+        PageAppearance.SEPIA -> Color(argb(PageTheme.SEPIA_PAPER))
+        PageAppearance.SAGE -> Color(argb(PageTheme.SAGE_PAPER))
+        PageAppearance.DARK -> Color(argb(PageTheme.DARK_PAPER))
+        PageAppearance.CUSTOM -> Color(argb(prefs.paper))
+    }
+    val ink = when (choice) {
+        PageAppearance.FOLLOW_APP, PageAppearance.ORIGINAL -> Color(0xFF000000.toInt())
+        PageAppearance.SEPIA -> Color(argb(PageTheme.SEPIA_INK))
+        PageAppearance.SAGE -> Color(argb(PageTheme.SAGE_INK))
+        PageAppearance.DARK -> Color(argb(PageTheme.DARK_INK))
+        PageAppearance.CUSTOM -> Color(argb(prefs.ink))
+    }
+    Column(
+        modifier
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onPick)
+            .clearAndSetSemantics {
+                contentDescription = name
+                role = Role.RadioButton
+                this.selected = isSelected
+                onClick { onPick(); true }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // 2 dp selection ring with its space reserved so choosing doesn't shift the grid.
+        Box(
+            Modifier.fillMaxWidth().padding(2.dp)
+                .border(2.dp, if (selected) t.text else Color.Transparent, RoundedCornerShape(10.dp))
+                .padding(4.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(6.dp)).background(paper).border(1.dp, t.borderStrong, RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (choice == PageAppearance.FOLLOW_APP) {
+                    Row(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxSize().background(Color(0xFFFFFFFF.toInt())), contentAlignment = Alignment.Center) {
+                            Text(sampleLeft, color = Color(0xFF000000.toInt()), fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
+                        Box(Modifier.weight(1f).fillMaxSize().background(Color(argb(PageTheme.DARK_PAPER))), contentAlignment = Alignment.Center) {
+                            Text(sampleRight, color = Color(argb(PageTheme.DARK_INK)), fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
+                    }
+                } else {
+                    Text(sample, color = ink, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+            }
+        }
+        Text(
+            name,
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = t.text,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Visible,
+            softWrap = true,
+        )
+    }
+}
+
+@Composable
+private fun PageColourError() {
+    val t = LocalTokens.current
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(painterResource(R.drawable.ic_r_error), null, Modifier.size(16.dp), tint = t.danger)
+        Text(stringResource(R.string.page_colours_invalid), Modifier.weight(1f), color = t.danger, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

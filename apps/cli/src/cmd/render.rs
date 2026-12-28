@@ -3,7 +3,7 @@ use crate::input::{Common, Input};
 use crate::out::{Fail, line, par_map, par_stream, print_json, r2, schema};
 use clap::{Args, ValueEnum};
 use reader_core::layers::LayerId;
-use reader_core::{Bitmap, CancelToken, Document, PageTheme, PixelRect, RenderRequest};
+use reader_core::{Bitmap, CancelToken, Document, PagePreset, PageTheme, PixelRect, RenderRequest, parse_hex_rgb};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::io::Write;
@@ -41,6 +41,18 @@ pub struct RenderArgs {
     /// Render light text on dark paper without changing the PDF.
     #[arg(long)]
     pub dark_pages: bool,
+    /// Page appearance: original, sepia, sage, dark, or custom.
+    #[arg(long, value_name = "THEME", conflicts_with = "dark_pages")]
+    pub page_theme: Option<String>,
+    /// Custom page paper colour as #rrggbb (with --page-theme custom).
+    #[arg(long, value_name = "#RRGGBB")]
+    pub page_paper: Option<String>,
+    /// Custom page text colour as #rrggbb (with --page-theme custom).
+    #[arg(long, value_name = "#RRGGBB")]
+    pub page_ink: Option<String>,
+    /// Also invert raster image lightness on dark pages.
+    #[arg(long)]
+    pub invert_images: bool,
     /// Paper colour: `white` (default, dark with --dark-pages), `transparent`, or `#rrggbb`.
     #[arg(long, default_value = "white")]
     pub background: String,
@@ -239,7 +251,25 @@ fn raster_for(threads: usize) -> u16 {
 
 pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     let region = a.region.as_deref().map(parse_region).transpose()?;
-    let theme = PageTheme::from_dark(a.dark_pages);
+    let page_preset = a
+        .page_theme
+        .as_deref()
+        .map(|s| PagePreset::parse(s).ok_or_else(|| Fail::usage(format!("--page-theme `{s}` is not original, sepia, sage, dark, or custom"))))
+        .transpose()?;
+    let page_paper = match &a.page_paper {
+        Some(s) => parse_hex_rgb(s).ok_or_else(|| Fail::usage(format!("--page-paper `{s}` is not #rrggbb")))?,
+        None => PageTheme::DEFAULT_CUSTOM_PAPER,
+    };
+    let page_ink = match &a.page_ink {
+        Some(s) => parse_hex_rgb(s).ok_or_else(|| Fail::usage(format!("--page-ink `{s}` is not #rrggbb")))?,
+        None => PageTheme::DEFAULT_CUSTOM_INK,
+    };
+    let keep_images = !a.invert_images;
+    let theme = match page_preset {
+        Some(preset) => preset.resolve(page_paper, page_ink, keep_images),
+        None if a.dark_pages => PagePreset::Dark.resolve(page_paper, page_ink, keep_images),
+        None => PageTheme::Original,
+    };
     let bg = parse_color(&a.background)?;
     // `render FILE.pdf out.png`: the second path is where the image goes, as -o would say.
     let mut common = a.common.clone();
@@ -379,7 +409,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     // Many pages: one page per worker. One page: the rasteriser's own threads, bounded by
     // --threads (batch gives each concurrent job --threads 1, so jobs don't oversubscribe).
     let plan_raster = |plan: &Plan| -> u16 { if a.raster_threads > 0 { a.raster_threads } else if plan.pages.len() == 1 { raster_for(g.threads) } else { 0 } };
-    let sheet_back = if bg[3] == 0 { [255, 255, 255, 0] } else if a.dark_pages { theme.paper() } else { [235, 235, 235, 255] };
+    let sheet_back = if bg[3] == 0 { [255, 255, 255, 0] } else if theme.is_dark() { theme.paper() } else { [235, 235, 235, 255] };
     let mut outputs = Vec::new();
     let mut thumbs: Vec<(String, usize, Bitmap)> = Vec::new();
     let sheet_png = a.sheet.as_ref().is_some_and(|path| fmt_for(path) == ImgFormat::Png);

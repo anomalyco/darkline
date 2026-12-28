@@ -82,8 +82,9 @@ impl PageScene {
         }
         let req = RenderRequest { theme: opts.theme, annotations: opts.annotations, no_zoom: opts.no_zoom, ..RenderRequest::page(page, scale) };
         let bmp = doc.render(&req, &CancelToken::new())?;
-        let mut s = Self::from_bitmap(page, scale, (size.w, size.h), bmp);
-        s.theme = opts.theme;
+        let mut s = Self::from_bitmap_themed(&bmp, scale, opts.theme);
+        s.page = page;
+        s.size = (size.w, size.h);
         s.fallback = Some("the page has no display list (soft masks or pattern stencils)");
         Ok(s)
     }
@@ -119,12 +120,12 @@ impl PageScene {
         self.size
     }
 
-    /// A page the CPU drew: `bmp` covers the whole page at `scale`.
-    pub fn from_bitmap(page: usize, scale: f32, size: (f32, f32), bmp: Bitmap) -> Self {
-        let (w, h) = (bmp.width, bmp.height);
-        let bytes = bmp.data.len();
+    /// A page the CPU drew: `bmp` covers the whole page at `scale`, in `theme`.
+    pub fn from_bitmap_themed(bitmap: &Bitmap, scale: f32, theme: PageTheme) -> Self {
+        let (w, h) = (bitmap.width, bitmap.height);
+        let bytes = bitmap.data.len();
         let image = ImageData {
-            data: peniko::Blob::new(Arc::new(bmp.data)),
+            data: peniko::Blob::new(Arc::new(bitmap.data.clone())),
             format: ImageFormat::Rgba8,
             alpha_type: ImageAlphaType::Alpha,
             width: w,
@@ -133,7 +134,16 @@ impl PageScene {
         let mut scene = vello::Scene::new();
         let brush = peniko::Brush::Image(ImageBrush::new(image));
         scene.fill(Fill::NonZero, Affine::IDENTITY, &brush, None, &Rect::new(0.0, 0.0, w as f64, h as f64));
-        Self { scene, photos: vec![Rect::new(0., 0., w as f64, h as f64)], page, theme: PageTheme::Original, scale, size, fallback: Some("drawn by the CPU renderer"), bytes, dropped: 0 }
+        let size = if scale > 0.0 { (w as f32 / scale, h as f32 / scale) } else { (w as f32, h as f32) };
+        Self { scene, photos: vec![Rect::new(0., 0., w as f64, h as f64)], page: 0, theme, scale, size, fallback: Some("drawn by the CPU renderer"), bytes, dropped: 0 }
+    }
+
+    /// A page the CPU drew: `bmp` covers the whole page at `scale`.
+    pub fn from_bitmap(page: usize, scale: f32, size: (f32, f32), bmp: Bitmap) -> Self {
+        let mut s = Self::from_bitmap_themed(&bmp, scale, PageTheme::Original);
+        s.page = page;
+        s.size = size;
+        s
     }
 
     pub fn page(&self) -> usize {

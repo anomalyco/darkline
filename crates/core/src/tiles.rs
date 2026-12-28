@@ -601,6 +601,28 @@ impl PageRenderer {
         }
     }
 
+    /// Drop cached custom-colour tiles for `doc` other than `keep` while the custom colour
+    /// editor is scrubbed, so stale colour variants do not crowd the cache.
+    pub fn forget_other_custom_themes(&self, doc: u64, keep: PageTheme) {
+        let woke = {
+            let mut s = self.shared.state.lock().unwrap();
+            let matches = |k: &TileKey| k.doc == doc && k.theme.is_custom() && k.theme != keep;
+            s.deferred.retain(|j| !matches(&j.key));
+            s.wanted.retain(|k, _| !matches(k));
+            s.overflow.retain(|k, _| !matches(k));
+            let keys: Vec<TileKey> = s.cache.keys().filter(|k| matches(k)).copied().collect();
+            for k in keys {
+                if let Some(e) = s.cache.remove(&k) {
+                    s.bytes -= e.tile.bitmap.byte_len();
+                }
+            }
+            s.requeue_deferred()
+        };
+        if woke {
+            self.wake();
+        }
+    }
+
     /// Document `old` gives way to `new` (an edit's preview): what was rendered for its pages
     /// `(old_page, new_page)` is kept under the new document, the rest is dropped. Work queued
     /// for `old` is dropped (the view asks again). A tile's `key` stays the one it was

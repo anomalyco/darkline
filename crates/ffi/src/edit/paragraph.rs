@@ -319,8 +319,22 @@ pub unsafe extern "C" fn reader_paragraph_carets(paragraph: *const ReaderParagra
 /// lines it keeps are the page's own).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reader_paragraph_draw(paragraph: *const ReaderParagraph, scale: f32, x: f32, y: f32, width: u32, height: u32, pixels: *mut u8, stride: usize, capacity: usize, flags: u32) -> ReaderStatus {
+    let theme = reader_core::PageTheme::from_dark(flags & crate::READER_RENDER_DARK_PAGES != 0);
+    unsafe { paragraph_draw_theme(paragraph, scale, x, y, width, height, pixels, stride, capacity, theme) }
+}
+
+/// Draw the last preview as reader_paragraph_draw does, with the page appearance given as
+/// READER_PAGE_THEME_* bits: PageTheme::from_bits(theme) is the single source of truth, so
+/// READER_RENDER_DARK_PAGES in `flags` is ignored.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_paragraph_draw_themed(paragraph: *const ReaderParagraph, scale: f32, x: f32, y: f32, width: u32, height: u32, pixels: *mut u8, stride: usize, capacity: usize, flags: u32, theme: u64) -> ReaderStatus {
+    let _ = flags;
+    unsafe { paragraph_draw_theme(paragraph, scale, x, y, width, height, pixels, stride, capacity, reader_core::PageTheme::from_bits(theme)) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paragraph_draw_theme(paragraph: *const ReaderParagraph, scale: f32, x: f32, y: f32, width: u32, height: u32, pixels: *mut u8, stride: usize, capacity: usize, theme: reader_core::PageTheme) -> ReaderStatus {
     call(|| unsafe {
-        let theme = reader_core::PageTheme::from_dark(flags & crate::READER_RENDER_DARK_PAGES != 0);
         let p = paragraph.as_ref().ok_or_else(|| bad("no paragraph"))?;
         let v = p.preview.as_ref().ok_or_else(|| bad("nothing previewed yet"))?;
         finite(&[scale, x, y])?;

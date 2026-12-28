@@ -514,10 +514,10 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     }
     let hp = handle(r, z, size.h as f64).map(|v| v as f32 * z);
     let above = hp[1] < y0;
-    let paper = crate::chrome::kit(false);
+    let paper = crate::tiles::solid_color(Some(s.tab().map(|t| t.view.page_theme).unwrap_or_default().paper()));
     let stem = Drawn::new().line([hp[0], if above { y0 } else { y1 }], [hp[0], if above { hp[1] + KNOB } else { hp[1] - KNOB }], 1.5, LineCap::Butt, k.c.border_focus);
     e = e.child(canvas(stem).key("stamp-stem").absolute(0.0, 0.0).size(w, h));
-    e.child(el().key("stamp-turn-handle").absolute(hp[0] - KNOB, hp[1] - KNOB).size(KNOB * 2.0, KNOB * 2.0).radius(KNOB).fill(paper.c.bg_base).border(1.5, k.c.border_focus).cursor(Cursor::Grab))
+    e.child(el().key("stamp-turn-handle").absolute(hp[0] - KNOB, hp[1] - KNOB).size(KNOB * 2.0, KNOB * 2.0).radius(KNOB).fill(paper).border(1.5, k.c.border_focus).cursor(Cursor::Grab))
 }
 
 pub fn cursor(s: &App) -> Option<Cursor> {

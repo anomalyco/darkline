@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 52
+#define READER_ABI_VERSION 53
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -93,6 +93,39 @@
  * Draw light text on dark paper for reading. A view-only render flag.
  */
 #define READER_RENDER_DARK_PAGES 16
+
+/**
+ * Page theme bits: bits 0..3 select the kind (0 original, 1 dark, 2 sepia, 3 sage,
+ * 4 custom), bit 3 inverts images on dark themes, bits 8..32 hold custom paper as
+ * 0xRRGGBB, and bits 32..56 hold custom ink as 0xRRGGBB. Original: white paper,
+ * black ink.
+ */
+#define READER_PAGE_THEME_ORIGINAL 0
+
+/**
+ * Dark paper and light ink, colour images kept: kind 1.
+ */
+#define READER_PAGE_THEME_DARK 1
+
+/**
+ * Warm sepia paper and ink: kind 2.
+ */
+#define READER_PAGE_THEME_SEPIA 2
+
+/**
+ * Soft green paper and ink: kind 3.
+ */
+#define READER_PAGE_THEME_SAGE 3
+
+/**
+ * Custom paper and ink, from bits 8..32 and bits 32..56: kind 4.
+ */
+#define READER_PAGE_THEME_CUSTOM 4
+
+/**
+ * Bit 3: on dark themes, invert raster image lightness while keeping hue.
+ */
+#define READER_PAGE_THEME_INVERT_IMAGES 8
 
 /**
  * Every pixel of the tile is the same (blank paper, a margin): its colour is the first pixel's,
@@ -2730,6 +2763,26 @@ enum ReaderStatus reader_render(const struct ReaderDocument *document,
                                 uint32_t *rendered);
 
 /**
+ * Render a tile as reader_render does, with the page appearance given as READER_PAGE_THEME_*
+ * bits (see reader_page_theme_paper): PageTheme::from_bits(theme) is the single source of truth,
+ * so READER_RENDER_DARK_PAGES in `flags` is ignored.
+ */
+enum ReaderStatus reader_render_themed(const struct ReaderDocument *document,
+                                       uint32_t page,
+                                       float scale,
+                                       uint32_t x,
+                                       uint32_t y,
+                                       uint32_t width,
+                                       uint32_t height,
+                                       uint8_t *pixels,
+                                       size_t stride,
+                                       size_t capacity,
+                                       const struct ReaderCancel *cancel,
+                                       uint32_t flags,
+                                       uint64_t theme,
+                                       uint32_t *rendered);
+
+/**
  * Render a tile as reader_render does, with the annotation at place `hidden` of the page's
  * `/Annots` (as reader_document_annots lists it) left out: the page under a text box being moved
  * or typed in, which the app draws itself (reader_text_box_draw).
@@ -2748,6 +2801,53 @@ enum ReaderStatus reader_render_hiding(const struct ReaderDocument *document,
                                        uint32_t flags,
                                        uint32_t hidden,
                                        uint32_t *rendered);
+
+/**
+ * Render a tile as reader_render_hiding does, with the page appearance given as
+ * READER_PAGE_THEME_* bits: PageTheme::from_bits(theme) is the single source of truth, so
+ * READER_RENDER_DARK_PAGES in `flags` is ignored.
+ */
+enum ReaderStatus reader_render_hiding_themed(const struct ReaderDocument *document,
+                                              uint32_t page,
+                                              float scale,
+                                              uint32_t x,
+                                              uint32_t y,
+                                              uint32_t width,
+                                              uint32_t height,
+                                              uint8_t *pixels,
+                                              size_t stride,
+                                              size_t capacity,
+                                              const struct ReaderCancel *cancel,
+                                              uint32_t flags,
+                                              uint64_t theme,
+                                              uint32_t hidden,
+                                              uint32_t *rendered);
+
+/**
+ * A theme's paper as 0x00RRGGBB, decoded from READER_PAGE_THEME_* bits.
+ */
+uint32_t reader_page_theme_paper(uint64_t theme);
+
+/**
+ * A theme's ink as 0x00RRGGBB, decoded from READER_PAGE_THEME_* bits.
+ */
+uint32_t reader_page_theme_ink(uint64_t theme);
+
+/**
+ * 1 when the theme has dark paper, else 0: READER_PAGE_THEME_* bits.
+ */
+uint32_t reader_page_theme_is_dark(uint64_t theme);
+
+/**
+ * The WCAG 2.1 contrast ratio between two 0x00RRGGBB colours.
+ */
+float reader_page_theme_contrast(uint32_t paper_rgb, uint32_t ink_rgb);
+
+/**
+ * The ink colour (0x00RRGGBB) closest to `ink_rgb` that reads on `paper_rgb`: OKLab hue and chroma
+ * are kept while contrast is raised to at least 7:1 where possible.
+ */
+uint32_t reader_page_theme_improve_ink(uint32_t paper_rgb, uint32_t ink_rgb);
 
 /**
  * Render page `page` whole, scaled to fit `max_width` × `max_height` pixels, into `pixels` (as
@@ -3947,6 +4047,23 @@ enum ReaderStatus reader_paragraph_draw(const struct ReaderParagraph *paragraph,
                                         size_t stride,
                                         size_t capacity,
                                         uint32_t flags);
+
+/**
+ * Draw the last preview as reader_paragraph_draw does, with the page appearance given as
+ * READER_PAGE_THEME_* bits: PageTheme::from_bits(theme) is the single source of truth, so
+ * READER_RENDER_DARK_PAGES in `flags` is ignored.
+ */
+enum ReaderStatus reader_paragraph_draw_themed(const struct ReaderParagraph *paragraph,
+                                               float scale,
+                                               float x,
+                                               float y,
+                                               uint32_t width,
+                                               uint32_t height,
+                                               uint8_t *pixels,
+                                               size_t stride,
+                                               size_t capacity,
+                                               uint32_t flags,
+                                               uint64_t theme);
 
 /**
  * How much of its size the paragraph needs to be set at to fit `text` (UTF-8) in the room it can

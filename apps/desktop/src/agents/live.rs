@@ -14,7 +14,7 @@ use super::grid::Figure;
 use super::{Host, Session};
 use crate::app::App;
 use base64::Engine;
-use reader_core::{CancelToken, Document, PageTheme, RenderRequest, SearchOptions};
+use reader_core::{CancelToken, Document, RenderRequest, SearchOptions};
 use reader_mcp::{Backend, Call, Info, Progress, Reply as McpReply, Tool};
 use reader_mcp::pdf::{self, Kind};
 use reader_ops::edit::annots::{Markup, Shape};
@@ -623,7 +623,7 @@ pub(crate) fn info(s: &App, i: usize) -> Value {
         "path": shown(&t.path),
         "pages": pages,
         "page": if pages > 0 { t.view.current_page(s.viewport) + 1 } else { 0 },
-        "appearance": if t.view.page_theme == PageTheme::Night { "dark" } else { "original" },
+        "appearance": if t.view.page_theme.is_dark() { "dark" } else { "original" },
         "unsaved": t.edit.dirty(),
         "rev": rev,
         "active": i == s.active,

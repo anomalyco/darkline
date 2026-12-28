@@ -18,6 +18,7 @@ mod model3d;
 mod presentation;
 mod scan;
 mod stamps;
+mod theme;
 
 use reader::*;
 use std::ptr;

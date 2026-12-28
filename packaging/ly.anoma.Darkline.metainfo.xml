@@ -53,6 +53,17 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.8.0" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.8.0</url>
+      <description>
+        <ul>
+          <li>Added manual System, Light, and Dark app appearance settings across desktop, web, iOS, and Android.</li>
+          <li>Added Follow app, Original, Sepia, Sage, Dark, and Custom page themes with contrast checks and one-click contrast improvement.</li>
+          <li>Kept image colours on dark pages by default while still adapting 1-bit stencils, Type 3 glyphs, and monochrome scans.</li>
+          <li>Added per-tab page appearance overrides with Use default, preset swatches, and quick jumps to Settings.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.11" date="2026-12-28">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.11</url>
       <description>

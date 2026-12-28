@@ -322,7 +322,7 @@ pub fn fill(i: usize) -> Color {
 /// a reader takes as sRGB; so the shape being drawn shows what letting go leaves, no change of
 /// colour at the release.
 fn as_written(c: Color, theme: reader_core::PageTheme) -> Color {
-    if theme == reader_core::PageTheme::Night {
+    if !theme.is_original() {
         let rgba = [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8);
         return reader_view_core::tiles::solid_color(Some(theme.ink(rgba, false)));
     }

@@ -14,7 +14,8 @@ final class PresentationController: UIViewController {
     private let session: ReaderSession
     /// The document the pages render from, and the one its links are read from.
     private let doc: PdfDocument
-    private let darkPages: Bool
+    /// The resolved colours on entering presentation: frozen while the show runs.
+    private let pageTheme: PageTheme
     private let linksDoc: PdfDocument
     private let model = PresentationModel()
     private let stage = PresentationStage()
@@ -54,7 +55,8 @@ final class PresentationController: UIViewController {
     private init(session: ReaderSession, page: Int, size: CGSize, scale: CGFloat, onExit: @escaping (Int, (@MainActor () -> Void)?) -> Void) {
         self.session = session
         doc = session.pagesDocument
-        darkPages = session.surface?.darkPages ?? Tiles.defaultDarkPages
+        pageTheme = session.surface?.pageTheme ?? PageThemePrefs.resolve(override: session.pageThemeOverride,
+                                                                          appDark: PageThemePrefs.appDark(systemDark: UITraitCollection.current.userInterfaceStyle == .dark))
         linksDoc = session.document
         self.page = page
         shown = page
@@ -242,13 +244,13 @@ final class PresentationController: UIViewController {
         renders[i]?.cancel.cancel()
         let cancel = Cancel()
         renders[i] = (s, cancel)
-        let doc = self.doc, p = sizes[i], dark = darkPages
+        let doc = self.doc, p = sizes[i], theme = pageTheme
         let qos: DispatchQoS.QoSClass = i == page ? .userInteractive : .userInitiated
         DispatchQueue.global(qos: qos).async {
             // Whole pixels: a part-covered last pixel is the page drawn over paper,
             // stretched over the page's edge as a hairline.
             let px = CGRect(x: 0, y: 0, width: (p.width * s).rounded(.down), height: (p.height * s).rounded(.down))
-            let r = doc.render(page: i, scale: s, rect: px, cancel: cancel, darkPages: dark)
+            let r = doc.render(page: i, scale: s, rect: px, cancel: cancel, theme: theme)
             DispatchQueue.main.async { MainActor.assumeIsolated { self.rendered(i, s, cancel, r) } }
         }
     }
@@ -372,7 +374,7 @@ final class PresentationController: UIViewController {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (slot, l) in zip(slots, frame.layers) {
-            slot.apply(l, paper: darkPages ? Palette.darkPaper : Palette.paper, bitmap: bitmaps[l.source == UInt32(READER_LAYER_OLD) ? from : to], reveal: l.mask != UInt32(READER_TRANS_MASK_NONE) ? reveal : nil)
+            slot.apply(l, paper: pageTheme.paperColor, bitmap: bitmaps[l.source == UInt32(READER_LAYER_OLD) ? from : to], reveal: l.mask != UInt32(READER_TRANS_MASK_NONE) ? reveal : nil)
         }
         CATransaction.commit()
     }

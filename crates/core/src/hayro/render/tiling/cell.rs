@@ -1231,7 +1231,7 @@ impl Collector<'_, '_, '_> {
         match paint {
             Paint::Color(color) => {
                 let r = self.compiler.renderer;
-                if r.theme == crate::PageTheme::Original && r.shape == 0 {
+                if r.theme.is_original() && r.shape == 0 {
                     let [cr, cg, cb, ca] = color.to_rgba().components().map(f64::from);
                     Some(Ink::Flat([cr * ca, cg * ca, cb * ca, ca]))
                 } else {

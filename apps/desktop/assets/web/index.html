@@ -34,6 +34,8 @@
      rather than one after another once boot.js asks for app.js, so the app's code is in when the
      download starts arriving (on a 10 Mbit/s line the compile waited 451 ms for them). -->
 %MODULES%
+<!-- Settings' light or dark over the system's, before the first frame (a classic script). -->
+<script src="./appearance.js"></script>
 <!-- The first visit's notice that the app runs only in this browser (notice.js, #notice below): a
      classic script, so it decides before the first frame whether the notice is drawn at all. -->
 <script src="./notice.js"></script>
@@ -43,10 +45,17 @@
   --card: #ffffff; --line: rgba(0, 0, 0, .09); --theme: #218467; --scrim: rgba(24, 24, 27, .14)
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-appearance="light"]) {
     --bg: #0a0a0a; --ink: #f3f3f1; --dim: #a1a1aa; --accent: #3fcfa4; --track: rgba(255, 255, 255, .13);
     --card: #161618; --line: rgba(255, 255, 255, .1); --theme: #006f53; --scrim: rgba(0, 0, 0, .55)
   }
+}
+/* Settings' choice over the system's (appearance.js). */
+:root[data-appearance="light"] { color-scheme: light }
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+  --bg: #0a0a0a; --ink: #f3f3f1; --dim: #a1a1aa; --accent: #3fcfa4; --track: rgba(255, 255, 255, .13);
+  --card: #161618; --line: rgba(255, 255, 255, .1); --theme: #006f53; --scrim: rgba(0, 0, 0, .55)
 }
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; background: var(--bg) }
 /* Over Rune's canvas and its accessibility layer (z-index 1) and under its menus, and never in

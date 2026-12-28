@@ -10,6 +10,7 @@ pub mod agents;
 #[path = "off/agents.rs"]
 pub mod agents;
 pub mod app;
+pub mod appearance;
 #[cfg(feature = "scanner")]
 pub mod scan;
 #[cfg(not(feature = "scanner"))]
@@ -163,7 +164,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     #[cfg(target_arch = "wasm32")]
     edit::sign::graph::position(s,cx);
     launch::mark("app.view.first");
-    let dark = cx.system_dark();
+    let system_dark = cx.system_dark();
+    s.observed_system_dark.set(system_dark);
+    let dark = appearance::dark(system_dark);
     let insets = cx.chrome_insets();
     // The strip's width matters only while the tabs can't all have their full width.
     let fits = chrome::full_strip_w(s.tabs.len());
@@ -245,6 +248,26 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Changing tab orientation replaces the body's parent. An exiting copy would
         // paint its old paper over the live page while the GPU slot has already moved.
         let body = rail::body(s, k, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::titlebar_h(text_scale)), viewer::viewer(s, k, dark));
+        // Deliver OS theme flips in the same frame before painting so Follow app page appearance
+        // updates immediately even while the window is idle; omitted whenever already in sync.
+        let body = if system_dark != s.system_dark {
+            body.child(
+                rune::el()
+                    .key(format!("system-dark-sync-{}", system_dark as u8))
+                    .absolute(0.0, 0.0)
+                    .size(0.0, 0.0)
+                    .a11y_hidden()
+                    .on_mount(move |s: &mut App, tx: &mut Tx| {
+                        if s.set_system_dark(system_dark) {
+                            tx.instant();
+                        } else {
+                            tx.live_only();
+                        }
+                    }),
+            )
+        } else {
+            body
+        };
         files::drop_target(root.child(body.transition(rune::Transition::none())))
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -542,6 +565,8 @@ pub fn run() {
         // driven by the keyboard throughout, as VS Code's and Chrome's are.
         .tab_visits_controls(true)
         .wheel_glide(app::smooth_scroll())
+        // Before the window is made, so its titlebar opens in the appearance chosen.
+        .color_scheme(appearance::chosen())
         // Standalone modifier key presses and releases reach `keymap::after` for lone-Alt menu
         // activation, distinguishing real presses from focus-in sync and inferred releases (#734).
         .modifier_keys()

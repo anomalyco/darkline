@@ -434,13 +434,14 @@ pub fn page(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     let by = elements::nudged(s, i);
     let r = moving(s, i).map_or([p.rect[0] + by[0], p.rect[1] + by[1], p.rect[2] + by[0], p.rect[3] + by[1]], |m| m.1);
     // A line of the paper's own round it, so the frame shows over a dark picture beside it.
-    let paper = crate::chrome::kit(s.dark_pages()).c.bg_base;
+    let theme = s.tab().map(|t| t.view.page_theme).unwrap_or_default();
+    let paper = crate::tiles::solid_color(Some(theme.paper()));
     e = e.child(elements::boxed(r, z, 2.5).key("image-halo").radius(3.0).border(1.0, paper));
     // One that stays put: its outline, no handles.
     if !p.movable {
         return e.child(elements::boxed(r, z, 1.5).key("sign-frame").radius(2.0).border(1.5, ink));
     }
-    frame(e, r, z, ink, &grips(&r, z, p.square))
+    frame(e, r, z, ink, &grips(&r, z, p.square), theme)
 }
 
 /// A press's target: the image it takes, and the corner of the picked one it resizes (none: the

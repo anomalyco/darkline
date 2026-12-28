@@ -5,7 +5,7 @@ use reader_core::display::{
         peniko::Color,
     },
 };
-use reader_core::{Document, PageTheme};
+use reader_core::{Bitmap, Document, PageTheme, Transform};
 use reader_render_gpu::{Clip, Gpu, PageScene, Placement, Presenter, Renderer, TARGET_FORMAT, target_texture, wgpu};
 use rune_core::task::block_on;
 
@@ -878,4 +878,185 @@ fn vello_shaders_emit_fxc_safe_i32_min_in_hlsl() {
         }),
         "clip_leaf load_clip_path must return i32::MIN safely:\n{load_clip_path}"
     );
+}
+
+/// Every theme a page can be rendered in, including light and dark Custom with and without
+/// image inversion.
+fn theme_variants() -> [PageTheme; 9] {
+    [
+        PageTheme::Original,
+        PageTheme::Sepia,
+        PageTheme::Sage,
+        PageTheme::Night,
+        PageTheme::NightInverted,
+        PageTheme::custom(PageTheme::DEFAULT_CUSTOM_PAPER, PageTheme::DEFAULT_CUSTOM_INK, true),
+        PageTheme::custom(PageTheme::DEFAULT_CUSTOM_PAPER, PageTheme::DEFAULT_CUSTOM_INK, false),
+        PageTheme::custom(PageTheme::DARK_PAPER, PageTheme::DARK_INK, true),
+        PageTheme::custom(PageTheme::DARK_PAPER, PageTheme::DARK_INK, false),
+    ]
+}
+
+/// A 64 x 64 page with white paper, a black vector rectangle, a four-colour RGB image
+/// (red/green/blue/yellow) and a 1-bit `/ImageMask` stencil painted in black.
+fn theme_pdf() -> Document {
+    let photo = "<< /Type /XObject /Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 25 >> stream\nFF000000FF000000FFFFFF00>\nendstream";
+    let stencil = "<< /Type /XObject /Subtype /Image /Width 8 /Height 4 /ImageMask true /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length 9 >> stream\n0F0F0F0F>\nendstream";
+    let content = "0 0 0 rg 4 44 12 12 re f\n0 g\nq 16 0 0 16 4 24 cm /Im2 Do Q\nq 32 0 0 16 24 4 cm /Im1 Do Q";
+    page_pdf("/XObject << /Im1 5 0 R /Im2 6 0 R >>", content, &[photo, stencil])
+}
+
+/// CPU-only: both constructors keep the theme they were given.
+#[test]
+fn page_scene_preserves_theme_for_every_variant() {
+    let bmp = Bitmap {
+        width: 2,
+        height: 2,
+        data: vec![255; 16],
+        page_to_pixel: Transform::scale(1.0),
+        truncated: false,
+        provisional: false,
+    };
+    let doc = theme_pdf();
+    for theme in theme_variants() {
+        assert_eq!(PageScene::from_bitmap_themed(&bmp, 1.0, theme).theme(), theme);
+        let scene = PageScene::build_with(&doc, 0, 1.0, ListOptions { theme, ..ListOptions::default() }).unwrap();
+        assert!(scene.fallback().is_none(), "{theme:?}: built from the display list");
+        assert_eq!(scene.theme(), theme);
+    }
+}
+
+/// Every theme draws the same picture on the GPU display-list path as on the CPU, and the
+/// dark themes adapt vector ink and the stencil mask while Night preserves the photo and
+/// NightInverted inverts it without changing which hue it is.
+#[test]
+fn page_themes_draw_the_same_on_the_gpu_and_cpu() {
+    if std::env::var_os("READER_TEST_GPU").is_none() {
+        return;
+    }
+    rune_render_core::register_wgsl_compiler();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+    let mut renderer = Renderer::new(&gpu.device).unwrap();
+    let target = target_texture(&gpu.device, 64, 64);
+    let view = target.create_view(&Default::default());
+    let doc = theme_pdf();
+
+    let px = |data: &[u8], x: usize, y: usize| {
+        let i = 4 * (y * 64 + x);
+        [data[i], data[i + 1], data[i + 2], data[i + 3]]
+    };
+    let lum = |p: [u8; 4]| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+    // Interior pixels away from anti-aliased edges: paper, vector rect, stencil set/clear halves
+    // and the four photo cells (red, green, blue, yellow).
+    let regions = [
+        ("paper", 58..64, 0..6),
+        ("rect", 6..14, 10..18),
+        ("stencil set", 5..11, 26..38),
+        ("stencil clear", 13..19, 26..38),
+        ("red", 26..30, 46..58),
+        ("green", 34..38, 46..58),
+        ("blue", 42..46, 46..58),
+        ("yellow", 50..54, 46..58),
+    ];
+    let cpu_of = |theme: PageTheme| {
+        doc.render(
+            &reader_core::RenderRequest { theme, ..reader_core::RenderRequest::page(0, 1.0) },
+            &reader_core::CancelToken::new(),
+        )
+        .unwrap()
+    };
+    let original_cpu = cpu_of(PageTheme::Original);
+    let orig_red = px(&original_cpu.data, 28, 52);
+    let orig_stencil = px(&original_cpu.data, 8, 32);
+    let orig_paper = px(&original_cpu.data, 60, 3);
+    assert!(orig_stencil[..3].iter().all(|&v| v < 8), "original stencil mask is black, got {orig_stencil:?}");
+    assert!(orig_paper[..3].iter().all(|&v| v > 247), "original paper is white, got {orig_paper:?}");
+
+    for theme in theme_variants() {
+        let cpu = cpu_of(theme);
+        let scene = PageScene::build_with(&doc, 0, 1.0, ListOptions { theme, ..ListOptions::default() }).unwrap();
+        assert!(scene.fallback().is_none(), "{theme:?}: must use the GPU display list, not CPU fallback");
+        assert_eq!(scene.theme(), theme);
+        renderer
+            .render_complete(&gpu, &view, 64, 64, Color::TRANSPARENT, &[Placement { scene: &scene, transform: Affine::IDENTITY, clip: None }])
+            .unwrap();
+        let gpu_px = pixels(&gpu, &target);
+        for (name, xs, ys) in &regions {
+            for y in ys.start..ys.end {
+                for x in xs.start..xs.end {
+                    let c = px(&cpu.data, x, y);
+                    let g = px(&gpu_px, x, y);
+                    for ch in 0..4 {
+                        assert!(
+                            c[ch].abs_diff(g[ch]) <= 2,
+                            "{theme:?} {name} at ({x},{y}) channel {ch}: CPU {c:?}, GPU {g:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let paper = px(&cpu.data, 60, 3);
+        let want = theme.paper();
+        for ch in 0..3 {
+            assert!(paper[ch].abs_diff(want[ch]) <= 2, "{theme:?} paper: {paper:?}, want {want:?}");
+        }
+        let rect = px(&cpu.data, 10, 14);
+        let stencil = px(&cpu.data, 8, 32);
+        let clear = px(&cpu.data, 16, 32);
+        if theme.is_original() {
+            assert!(rect[..3].iter().all(|&v| v < 8), "original rect is black: {rect:?}");
+            assert!(stencil[..3].iter().all(|&v| v < 8), "original stencil is black: {stencil:?}");
+        }
+        if theme.is_dark() {
+            assert!(lum(paper) < 80.0, "{theme:?}: dark paper, got {paper:?}");
+            assert!(
+                lum(stencil) > lum(paper) + 80.0,
+                "{theme:?}: stencil mask inverts to light ink: {stencil:?} over {paper:?}"
+            );
+            assert!(stencil[..3].iter().all(|&v| v > 150), "{theme:?}: stencil light: {stencil:?}");
+            assert!(clear[..3].iter().all(|&v| v < 80), "{theme:?}: stencil clear paper: {clear:?}");
+        }
+        if theme == PageTheme::Night || theme == PageTheme::custom(PageTheme::DARK_PAPER, PageTheme::DARK_INK, true) {
+            for (name, x, want) in [
+                ("red", 28, [255, 0, 0]),
+                ("green", 36, [0, 255, 0]),
+                ("blue", 44, [0, 0, 255]),
+                ("yellow", 52, [255, 255, 0]),
+            ] {
+                let got = px(&cpu.data, x, 52);
+                for ch in 0..3 {
+                    assert!(got[ch].abs_diff(want[ch]) <= 3, "{theme:?} {name}: photo preserved, got {got:?}, want {want:?}");
+                }
+            }
+        }
+        if theme == PageTheme::NightInverted || theme == PageTheme::custom(PageTheme::DARK_PAPER, PageTheme::DARK_INK, false) {
+            let red = px(&cpu.data, 28, 52);
+            let green = px(&cpu.data, 36, 52);
+            let blue = px(&cpu.data, 44, 52);
+            let yellow = px(&cpu.data, 52, 52);
+            assert!(
+                u16::from(red[0]) > u16::from(red[1]) + 40 && u16::from(red[0]) > u16::from(red[2]) + 40,
+                "{theme:?} red stays red-dominant: {red:?}"
+            );
+            assert!(
+                u16::from(green[1]) > u16::from(green[0]) + 40 && u16::from(green[1]) > u16::from(green[2]) + 40,
+                "{theme:?} green stays green-dominant: {green:?}"
+            );
+            assert!(
+                u16::from(blue[2]) > u16::from(blue[0]) + 40 && u16::from(blue[2]) > u16::from(blue[1]) + 40,
+                "{theme:?} blue stays blue-dominant: {blue:?}"
+            );
+            // Bright yellow inverts to a dark yellow, so its channel gap is smaller.
+            assert!(
+                u16::from(yellow[0]) > u16::from(yellow[2]) + 20 && u16::from(yellow[1]) > u16::from(yellow[2]) + 20,
+                "{theme:?} yellow stays yellow-dominant: {yellow:?}"
+            );
+            assert!(
+                red.iter().zip(orig_red).any(|(a, b)| a.abs_diff(b) > 10),
+                "{theme:?}: photo red inverted from {orig_red:?}: {red:?}"
+            );
+        }
+    }
 }

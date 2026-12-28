@@ -314,8 +314,8 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
     }
 
     private func recolour(_ e: Editor) {
-        e.input.tintColor = host.darkPages ? Palette.darkPageAccent : Palette.handle
-        e.paper.backgroundColor = host.darkPages ? Palette.darkPaper : Palette.fieldPaper
+        e.input.tintColor = host.pageTheme.isDark ? Palette.darkPageAccent : Palette.handle
+        e.paper.backgroundColor = host.pageTheme.paperColor
         e.paper.isHidden = e.entry.field.value.isEmpty
         e.bare.isHidden = true
         e.bareScale = 0
@@ -333,11 +333,11 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
         e.bareScale = px
         let x0 = (f.rect.minX * px).rounded(.down), y0 = (f.rect.minY * px).rounded(.down)
         let rect = CGRect(x: x0, y: y0, width: (f.rect.maxX * px).rounded(.up) - x0, height: (f.rect.maxY * px).rounded(.up) - y0)
-        let doc = session.pagesDocument, cancel = Cancel(), dark = host.darkPages
+        let doc = session.pagesDocument, cancel = Cancel(), theme = host.pageTheme
         e.bareRender?.cancel()
         e.bareRender = cancel
         DispatchQueue.global(qos: .userInitiated).async {
-            let image = doc.render(page: page, scale: px, rect: rect, cancel: cancel, annotations: false, darkPages: dark)
+            let image = doc.render(page: page, scale: px, rect: rect, cancel: cancel, annotations: false, theme: theme)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let image, e.bareRender === cancel, e.box.superview != nil else { return }

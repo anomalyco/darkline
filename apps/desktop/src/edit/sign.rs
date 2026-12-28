@@ -942,15 +942,15 @@ pub(super) fn resized(r: [f64; 4], grip: usize, by: [f64; 2], area: [f64; 4], fr
 
 /// A picked object's frame and the handles `shown` (`grip_points`; a stamp's are its corners'),
 /// for page-space `r` at zoom `z`, in `ink`.
-pub(super) fn frame(mut e: El, r: [f64; 4], z: f32, ink: Color, shown: &[usize]) -> El {
+pub(super) fn frame(mut e: El, r: [f64; 4], z: f32, ink: Color, shown: &[usize], theme: reader_core::PageTheme) -> El {
     let r = r.map(|v| v * z as f64);
     let [x0, y0, x1, y1] = r.map(|v| v as f32);
     e = e.child(el().key("sign-frame").absolute(x0 - 1.5, y0 - 1.5).size(x1 - x0 + 3.0, y1 - y0 + 3.0).radius(2.0).border(1.5, ink));
-    let paper = crate::chrome::kit(false);
+    let paper = crate::tiles::solid_color(Some(theme.paper()));
     let at = grip_points(&r);
     for n in shown {
         let h = HANDLE;
-        e = e.child(el().key(format!("sign-handle-{n}")).absolute(at[*n][0] as f32 - h / 2.0, at[*n][1] as f32 - h / 2.0).size(h, h).radius(2.0).fill(paper.c.bg_base).border(1.5, ink));
+        e = e.child(el().key(format!("sign-handle-{n}")).absolute(at[*n][0] as f32 - h / 2.0, at[*n][1] as f32 - h / 2.0).size(h, h).radius(2.0).fill(paper).border(1.5, ink));
     }
     e
 }
@@ -1006,7 +1006,7 @@ pub fn overlay(s: &App, i: usize, z: f32, e: El) -> El {
         None => s.edit.mk.picked.filter(|p| p.0 == i).and_then(|(_, r)| stamps(s, i).into_iter().find(|a| a.0 == r)).map(|a| a.1),
     };
     match rect {
-        Some(r) => frame(e, r, z, super::elements::accent(s), &[0, 1, 2, 3]),
+        Some(r) => frame(e, r, z, super::elements::accent(s), &[0, 1, 2, 3], s.tab().map(|t| t.view.page_theme).unwrap_or_default()),
         None => e,
     }
 }

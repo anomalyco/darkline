@@ -293,7 +293,7 @@ struct ExtractedMover: ViewModifier {
 /// a tap picks pages instead of going there; `picked`, the pages picked; `line`, an insert's gap
 /// (after that page); `sidebar`, the iPad's sidebar's larger thumbnails, as many to a row as fit.
 struct ThumbnailGrid: UIViewControllerRepresentable {
-    @Environment(\.darkPages) private var darkPages
+    @Environment(\.pageTheme) private var pageTheme
     let session: ReaderSession
     let current: Int
     var selecting = false
@@ -301,9 +301,9 @@ struct ThumbnailGrid: UIViewControllerRepresentable {
     var line: Int?
     var sidebar = false
     let pick: (Int) -> Void
-    func makeUIViewController(context: Context) -> ThumbnailController { ThumbnailController(session: session, darkPages: darkPages, sidebar: sidebar, pick: pick) }
+    func makeUIViewController(context: Context) -> ThumbnailController { ThumbnailController(session: session, theme: pageTheme, sidebar: sidebar, pick: pick) }
     func updateUIViewController(_ c: ThumbnailController, context: Context) {
-        c.setDarkPages(darkPages)
+        c.setPageTheme(pageTheme)
         c.setCurrent(current)
         c.setSelecting(selecting)
         c.setPicked(picked)
@@ -317,7 +317,7 @@ final class ThumbnailController: UICollectionViewController {
     private let pick: (Int) -> Void
     private let store = TileStore(budget: 24 << 20, workers: 2, name: "thumbnails")
     private var current: Int
-    private var darkPages: Bool
+    private var pageTheme: PageTheme
     /// A thumbnail's width: the sheet's, or the sidebar's (one to a row in its default 280 points,
     /// two from 324, three from 476).
     private let width: CGFloat
@@ -330,8 +330,8 @@ final class ThumbnailController: UICollectionViewController {
     private let line = UIView()
     private var lineAfter: Int?
 
-    init(session: ReaderSession, darkPages: Bool, sidebar: Bool = false, pick: @escaping (Int) -> Void) {
-        self.darkPages = darkPages
+    init(session: ReaderSession, theme: PageTheme, sidebar: Bool = false, pick: @escaping (Int) -> Void) {
+        self.pageTheme = theme
         self.session = session
         self.sidebar = sidebar
         self.pick = pick
@@ -375,7 +375,7 @@ final class ThumbnailController: UICollectionViewController {
         collectionView.addGestureRecognizer(secondary)
         store.onReady = { [weak self] batch in
             guard let self else { return }
-            for (key, image) in batch where key.darkPages == self.darkPages && key.rev == self.session.revision(of: key.page) {
+            for (key, image) in batch where key.theme == self.pageTheme && key.rev == self.session.revision(of: key.page) {
                 (self.collectionView.cellForItem(at: IndexPath(item: key.page, section: 0)) as? ThumbnailCell)?.set(image, page: key.page)
             }
         }
@@ -412,17 +412,18 @@ final class ThumbnailController: UICollectionViewController {
         for ip in collectionView.indexPathsForVisibleItems where pages.contains(ip.item) { request(ip.item) }
     }
 
-    func setDarkPages(_ dark: Bool) {
-        guard dark != darkPages else { return }
-        darkPages = dark
+    func setPageTheme(_ theme: PageTheme) {
+        guard theme != pageTheme else { return }
+        pageTheme = theme
         guard isViewLoaded else { return }
-        store.cancel { $0.darkPages == dark }
+        store.cancel { $0.theme == theme }
+        store.purge { $0.theme == theme }
         collectionView.reloadData()
         if isEditing { setPicked(session.selectedPages) }
     }
 
     private func key(_ page: Int) -> TileStore.Key {
-        Tiles.previewKey(page, rev: session.revision(of: page), darkPages: darkPages)
+        Tiles.previewKey(page, rev: session.revision(of: page), theme: pageTheme)
     }
 
     /// The thumbnails are being made again after pages moved (cells keep what they show till then).
@@ -527,7 +528,7 @@ final class ThumbnailController: UICollectionViewController {
         let page = ip.item
         let size = session.sizes[page]
         let fit = min(width / size.width, width * 1.414 / size.height)
-        cell.show(page: page, size: CGSize(width: size.width * fit, height: size.height * fit), current: page == current, darkPages: darkPages, keepImage: reloading)
+        cell.show(page: page, size: CGSize(width: size.width * fit, height: size.height * fit), current: page == current, theme: pageTheme, keepImage: reloading)
         cell.setSelecting(cv.isEditing)
         if let image = store.cached(key(page)) {
             cell.set(image, page: page)
@@ -546,7 +547,7 @@ final class ThumbnailController: UICollectionViewController {
         let rect = CGRect(x: 0, y: 0, width: (size.width * s).rounded(.down), height: (size.height * s).rounded(.down))
         let doc = session.pagesDocument, k = key(page)
         store.request(k, priority: Double(abs(page - current))) {
-            doc.render(page: page, scale: s, rect: rect, cancel: $0, darkPages: k.darkPages)
+            doc.render(page: page, scale: s, rect: rect, cancel: $0, theme: k.theme)
         }
     }
 
@@ -738,7 +739,7 @@ private final class ThumbnailCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(page: Int, size: CGSize, current: Bool, darkPages: Bool, keepImage: Bool = false) {
+    func show(page: Int, size: CGSize, current: Bool, theme: PageTheme, keepImage: Bool = false) {
         self.page = page
         let w = contentView.bounds.width
         // On whole pixels: an edge between two blends the image with the paper under it.
@@ -748,7 +749,7 @@ private final class ThumbnailCell: UICollectionViewCell {
         let kept = keepImage && paper.bounds.size == frame.size
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        paper.backgroundColor = darkPages ? Palette.darkPaper : Palette.paper
+        paper.backgroundColor = theme.paperColor
         paper.frame = frame
         paper.layer.shadowPath = UIBezierPath(rect: paper.bounds).cgPath
         image.frame = paper.bounds

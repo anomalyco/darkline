@@ -40,7 +40,18 @@ const KNOWN: &[(&str, Kind)] = &[
     ("version", Kind::Integer),
     ("language", Kind::Text),
     ("theme-color", Kind::Text),
+    // `light` or `dark`; unset, the system's (src/appearance.rs).
+    ("appearance", Kind::Text),
+    // Default page appearance: `follow-app`, `sepia`, `sage`, `dark` or `custom`; unset,
+    // `original`.
+    ("page-theme", Kind::Text),
+    // Legacy fallback only: `page-theme` replaces it, and saving that clears this switch.
     ("dark-pages", Kind::Switch),
+    // Custom page colours (`#RRGGBB`), omitted when equal to the defaults.
+    ("page-paper", Kind::Text),
+    ("page-ink", Kind::Text),
+    // Off: colour images invert on dark pages too. Omitted when on (the default).
+    ("preserve-images", Kind::Switch),
     ("show-notes", Kind::Switch),
     ("print.auto-orientation", Kind::Switch),
     ("scripts", Kind::Switch),
@@ -168,6 +179,7 @@ thread_local! {
 
 #[cfg(test)]
 pub fn with_test<R>(text: &str, f: impl FnOnce() -> R) -> R {
+    crate::appearance::reset_for_test();
     let doc = parse(text).expect("valid test config");
     let prev = TEST_CONFIG.with(|cell| cell.borrow_mut().replace(Config { doc, broken: None, stamp: None }));
     let res = f();
@@ -227,6 +239,26 @@ pub fn set(key: &str, v: Option<impl Into<Value>>) {
     }
     let Ok(mut c) = config().write() else { return };
     apply_set(&mut c.doc, key, v.map(Into::into));
+    save(&mut c);
+}
+
+/// Sets several keys and saves the file once (omitting a key removes it).
+pub fn set_many(entries: &[(&str, Option<Value>)]) {
+    #[cfg(test)]
+    if TEST_CONFIG.with(|cell| cell.borrow().is_some()) {
+        TEST_CONFIG.with(|cell| {
+            if let Some(c) = cell.borrow_mut().as_mut() {
+                for (key, v) in entries {
+                    apply_set(&mut c.doc, key, v.clone());
+                }
+            }
+        });
+        return;
+    }
+    let Ok(mut c) = config().write() else { return };
+    for (key, v) in entries {
+        apply_set(&mut c.doc, key, v.clone());
+    }
     save(&mut c);
 }
 

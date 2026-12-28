@@ -43,6 +43,14 @@
 //!     // at its top-left: no copy (Android only)
 //!     external fun renderBitmap(doc: Long, page: Int, scale: Float, x: Int, y: Int, width: Int, height: Int,
 //!                               bitmap: Bitmap, cancel: Long, flags: Int): Int
+//!     // the same, with READER_PAGE_THEME_* bits; READER_RENDER_DARK_PAGES in flags is ignored
+//!     external fun renderBitmapThemed(doc: Long, page: Int, scale: Float, x: Int, y: Int, width: Int, height: Int,
+//!                                     bitmap: Bitmap, cancel: Long, flags: Int, theme: Long): Int
+//!     external fun pageThemePaper(theme: Long): Int
+//!     external fun pageThemeInk(theme: Long): Int
+//!     external fun pageThemeIsDark(theme: Long): Boolean
+//!     external fun pageThemeContrast(paperRgb: Int, inkRgb: Int): Float
+//!     external fun pageThemeImproveInk(paperRgb: Int, inkRgb: Int): Int
 //!     external fun thumbnail(doc: Long, page: Int, maxWidth: Int, maxHeight: Int, pixels: ByteBuffer,
 //!                            stride: Int, cancel: Long, size: IntArray): Int   // size: [width, height]
 //!     external fun textOpen(doc: Long, page: Int): Long
@@ -191,6 +199,7 @@
 //!     external fun textBoxDraw(layout: Long, color: FloatArray, scale: Float, x: Float, y: Float, width: Int, height: Int, pixels: ByteBuffer, stride: Int): Int
 //!     external fun textBoxFree(layout: Long)
 //!     external fun renderHiding(doc: Long, page: Int, scale: Float, x: Int, y: Int, width: Int, height: Int, pixels: ByteBuffer, stride: Int, cancel: Long, flags: Int, hidden: Int): Int
+//!     external fun renderHidingThemed(doc: Long, page: Int, scale: Float, x: Int, y: Int, width: Int, height: Int, pixels: ByteBuffer, stride: Int, cancel: Long, flags: Int, theme: Long, hidden: Int): Int
 //!     external fun editAnnots(edit: Long, page: Int): Long   // annotsItems, annotsStrings, annotsFree
 //!     external fun documentAnnots(doc: Long, page: Int): ByteArray?   // ReaderPageAnnot records
 //!     external fun documentAnnotText(doc: Long, page: Int, index: Int, field: Int): String?
@@ -467,6 +476,26 @@ extern "system" fn render(env: *mut JNIEnv, _: jclass, doc: jlong, page: jint, s
     })
 }
 
+extern "system" fn page_theme_paper(_: *mut JNIEnv, _: jclass, theme: jlong) -> jint {
+    reader_page_theme_paper(theme as u64) as jint
+}
+
+extern "system" fn page_theme_ink(_: *mut JNIEnv, _: jclass, theme: jlong) -> jint {
+    reader_page_theme_ink(theme as u64) as jint
+}
+
+extern "system" fn page_theme_is_dark(_: *mut JNIEnv, _: jclass, theme: jlong) -> jboolean {
+    u8::from(reader_page_theme_is_dark(theme as u64) != 0)
+}
+
+extern "system" fn page_theme_contrast(_: *mut JNIEnv, _: jclass, paper: jint, ink: jint) -> jfloat {
+    reader_page_theme_contrast(paper as u32, ink as u32)
+}
+
+extern "system" fn page_theme_improve_ink(_: *mut JNIEnv, _: jclass, paper: jint, ink: jint) -> jint {
+    reader_page_theme_improve_ink(paper as u32, ink as u32) as jint
+}
+
 /// A render's READER_RENDERED_* flags as the bits above its status.
 fn rendered_bits(done: u32) -> jint {
     (if done & READER_RENDERED_TRUNCATED != 0 { 0x10000 } else { 0 }) | if done & READER_RENDERED_SOLID != 0 { 0x20000 } else { 0 }
@@ -518,6 +547,31 @@ extern "system" fn render_bitmap(env: *mut JNIEnv, _: jclass, doc: jlong, page: 
         }
         let mut done = 0u32;
         let st = reader_render(doc as *const ReaderDocument, page as u32, scale, x as u32, y as u32, w as u32, h as u32, p.cast(), info.stride as usize, cap, c as *const ReaderCancel, flags as u32, &mut done);
+        bitmap::AndroidBitmap_unlockPixels(env, bmp);
+        status(st) | rendered_bits(done)
+    })
+}
+
+#[cfg(target_os = "android")]
+#[allow(clippy::too_many_arguments)]
+extern "system" fn render_bitmap_themed(env: *mut JNIEnv, _: jclass, doc: jlong, page: jint, scale: jfloat, x: jint, y: jint, w: jint, h: jint, bmp: jobject, c: jlong, flags: jint, theme: jlong) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        if bmp.is_null() || x < 0 || y < 0 || w < 0 || h < 0 {
+            return status(ReaderStatus::InvalidArgument);
+        }
+        let mut info = bitmap::Info::default();
+        if bitmap::AndroidBitmap_getInfo(env, bmp, &mut info) != 0 || info.format != bitmap::RGBA_8888 || (w as u32) > info.width || (h as u32) > info.height {
+            return status(ReaderStatus::InvalidArgument);
+        }
+        // Computed before the lock: no return between lockPixels and unlockPixels may skip the
+        // unlock.
+        let Some(cap) = (info.stride as usize).checked_mul(info.height as usize) else { return status(ReaderStatus::InvalidArgument) };
+        let mut p: *mut c_void = ptr::null_mut();
+        if bitmap::AndroidBitmap_lockPixels(env, bmp, &mut p) != 0 || p.is_null() {
+            return status(ReaderStatus::InvalidArgument);
+        }
+        let mut done = 0u32;
+        let st = reader_render_themed(doc as *const ReaderDocument, page as u32, scale, x as u32, y as u32, w as u32, h as u32, p.cast(), info.stride as usize, cap, c as *const ReaderCancel, flags as u32, theme as u64, &mut done);
         bitmap::AndroidBitmap_unlockPixels(env, bmp);
         status(st) | rendered_bits(done)
     })
@@ -1360,6 +1414,19 @@ extern "system" fn render_hiding(env: *mut JNIEnv, _: jclass, doc: jlong, page: 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+extern "system" fn render_hiding_themed(env: *mut JNIEnv, _: jclass, doc: jlong, page: jint, scale: jfloat, x: jint, y: jint, w: jint, h: jint, pixels: jobject, stride: jint, c: jlong, flags: jint, theme: jlong, hidden: jint) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        let Some((p, n)) = direct(env, pixels) else { return status(ReaderStatus::InvalidArgument) };
+        if x < 0 || y < 0 || w < 0 || h < 0 || stride < 0 || hidden < 0 {
+            return status(ReaderStatus::InvalidArgument);
+        }
+        let mut done = 0u32;
+        let st = reader_render_hiding_themed(doc as *const ReaderDocument, page as u32, scale, x as u32, y as u32, w as u32, h as u32, p, stride as usize, n, c as *const ReaderCancel, flags as u32, theme as u64, hidden as u32, &mut done);
+        status(st) | rendered_bits(done)
+    })
+}
+
 extern "system" fn edit_annots(_: *mut JNIEnv, _: jclass, e: jlong, page: jint) -> jlong {
     guard(0, || unsafe {
         let mut a = ptr::null_mut();
@@ -2134,6 +2201,17 @@ extern "system" fn paragraph_draw(env: *mut JNIEnv, _: jclass, p: jlong, scale: 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+extern "system" fn paragraph_draw_themed(env: *mut JNIEnv, _: jclass, p: jlong, scale: jfloat, x: jfloat, y: jfloat, w: jint, h: jint, pixels: jobject, stride: jint, flags: jint, theme: jlong) -> jint {
+    guard(ReaderStatus::Internal as jint, || unsafe {
+        let Some((px, n)) = direct(env, pixels) else { return status(ReaderStatus::InvalidArgument) };
+        if w < 0 || h < 0 || stride < 0 {
+            return status(ReaderStatus::InvalidArgument);
+        }
+        status(reader_paragraph_draw_themed(p as *const ReaderParagraph, scale, x, y, w as u32, h as u32, px, stride as usize, n, flags as u32, theme as u64))
+    })
+}
+
 extern "system" fn paragraph_fit(env: *mut JNIEnv, _: jclass, p: jlong, text: jstring) -> jobject {
     guard(ptr::null_mut(), || unsafe {
         let Some(t) = string(env, text) else {
@@ -2468,6 +2546,11 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"cancel", c"(J)V", cancel as *mut c_void),
             method(c"cancelFree", c"(J)V", cancel_free as *mut c_void),
             method(c"render", c"(JIFIIIILjava/nio/ByteBuffer;IJI)I", render as *mut c_void),
+            method(c"pageThemePaper", c"(J)I", page_theme_paper as *mut c_void),
+            method(c"pageThemeInk", c"(J)I", page_theme_ink as *mut c_void),
+            method(c"pageThemeIsDark", c"(J)Z", page_theme_is_dark as *mut c_void),
+            method(c"pageThemeContrast", c"(II)F", page_theme_contrast as *mut c_void),
+            method(c"pageThemeImproveInk", c"(II)I", page_theme_improve_ink as *mut c_void),
             method(c"thumbnail", c"(JIIILjava/nio/ByteBuffer;IJ[I)I", thumbnail as *mut c_void),
             method(c"textOpen", c"(JI)J", text_open as *mut c_void),
             method(c"textChars", c"(J)Ljava/nio/ByteBuffer;", text_chars as *mut c_void),
@@ -2602,6 +2685,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"textBoxDraw", c"(J[FFFFIILjava/nio/ByteBuffer;I)I", text_box_draw as *mut c_void),
             method(c"textBoxFree", c"(J)V", text_box_free as *mut c_void),
             method(c"renderHiding", c"(JIFIIIILjava/nio/ByteBuffer;IJII)I", render_hiding as *mut c_void),
+            method(c"renderHidingThemed", c"(JIFIIIILjava/nio/ByteBuffer;IJIJI)I", render_hiding_themed as *mut c_void),
             method(c"editAnnots", c"(JI)J", edit_annots as *mut c_void),
             method(c"documentAnnots", c"(JI)[B", document_annots as *mut c_void),
             method(c"documentAnnotText", c"(JIII)Ljava/lang/String;", document_annot_text as *mut c_void),
@@ -2690,6 +2774,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"paragraphOpenRun", c"(JIIF)J", paragraph_open_run as *mut c_void),
             method(c"paragraphCarets", c"(J)Ljava/nio/ByteBuffer;", paragraph_carets as *mut c_void),
             method(c"paragraphDraw", c"(JFFFIILjava/nio/ByteBuffer;II)I", paragraph_draw as *mut c_void),
+            method(c"paragraphDrawThemed", c"(JFFFIILjava/nio/ByteBuffer;IIJ)I", paragraph_draw_themed as *mut c_void),
             method(c"paragraphFit", c"(JLjava/lang/String;)[B", paragraph_fit as *mut c_void),
             method(c"paragraphFree", c"(J)V", paragraph_free as *mut c_void),
             method(c"editSetParagraph", c"(JI[FLjava/lang/String;IF)[B", edit_set_paragraph as *mut c_void),
@@ -2729,6 +2814,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
         let methods = {
             let mut m = methods.to_vec();
             m.push(method(c"renderBitmap", c"(JIFIIIILandroid/graphics/Bitmap;JI)I", render_bitmap as *mut c_void));
+            m.push(method(c"renderBitmapThemed", c"(JIFIIIILandroid/graphics/Bitmap;JIJ)I", render_bitmap_themed as *mut c_void));
             m
         };
         if (**env).RegisterNatives.unwrap()(env, class, methods.as_ptr(), methods.len() as jint) != JNI_OK {
