@@ -3486,7 +3486,7 @@ scene3d-zoom-out = Move away from model
 # Settings ▸ General, a switch: models a document marks to open with their page do so by themselves.
 settings-3d-open = Open 3D models automatically
 # Under that switch.
-settings-3d-open-about = Models a document marks to open with their page open by themselves, a moment after it’s opened. Off, they wait for a click.
+settings-3d-open-about = When on, the PDF decides which 3D models open automatically. When off, click inside a model’s box to open it.
 # Settings ▸ General, a switch (desktop): whether a launch brings back the documents left open last time.
 settings-reopen = Reopen documents on launch
 # Under that switch. Unsaved changes are offered back after a crash whatever it says.
