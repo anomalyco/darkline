@@ -15,7 +15,7 @@ use kurbo::{Affine, BezPath, PathEl, Rect as KRect};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{compose, is_combining_mark};
 
 /// Glyph-space box of an em, in the 1000-units-per-em space glyph transforms map from.
 const ASCENT: f64 = 880.0;
@@ -330,6 +330,185 @@ fn same_cluster_place(a: &RawGlyph, b: &RawGlyph, both_zero: bool) -> bool {
     dot(diff, d).abs() <= max_u && dot(diff, n).abs() <= max_v
 }
 
+fn single_char(s: &str) -> Option<char> {
+    s.chars().next().filter(|c| c.len_utf8() == s.len())
+}
+
+/// The combining mark of an accent TeX's fonts draw apart from its letter. Not ASCII's `^` and `~`,
+/// which code sets as themselves.
+fn combining(accent: char) -> Option<char> {
+    Some(match accent {
+        '`' => '\u{300}',
+        '´' => '\u{301}',
+        'ˆ' => '\u{302}',
+        '˜' => '\u{303}',
+        '¯' => '\u{304}',
+        '˘' => '\u{306}',
+        '˙' => '\u{307}',
+        '¨' => '\u{308}',
+        '˚' => '\u{30A}',
+        '˝' => '\u{30B}',
+        'ˇ' => '\u{30C}',
+        '¸' => '\u{327}',
+        '˛' => '\u{328}',
+        _ => return None,
+    })
+}
+
+fn quad_finite(q: &Quad) -> bool {
+    q.points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+}
+
+/// Whether `b` is an overstrike / fake-bold twin of `a`: same text, visibility, direction and size,
+/// placed within 0.1 em on both axes.
+fn same_glyph_twin(a: &RawGlyph, b: &RawGlyph) -> bool {
+    if a.text != b.text
+        || a.invisible != b.invisible
+        || a.covered != b.covered
+        || !a.size.is_finite()
+        || !b.size.is_finite()
+        || a.size <= 0.0
+        || (a.size - b.size).abs() >= 0.01 * a.size
+        || !quad_finite(&a.quad)
+        || !quad_finite(&b.quad)
+    {
+        return false;
+    }
+    let along = a.quad.direction();
+    if dot(along, b.quad.direction()) < 0.98 {
+        return false;
+    }
+    let across = Point::new(-along.y, along.x);
+    let diff = Point::new(b.quad.points[3].x - a.quad.points[3].x, b.quad.points[3].y - a.quad.points[3].y);
+    dot(diff, along).abs() < 0.1 * a.size && dot(diff, across).abs() < 0.1 * a.size
+}
+
+/// `letter` with `accent` drawn on it, as the one character they make ("¨" on "u" is "ü"), if they do.
+/// TeX centres an accent on its letter (within 0.04 em in real files), 0.25 em up on a capital. One
+/// standing alone is 0.36 em or more from the letters beside it, and one on two letters is half a
+/// letter from each.
+fn accented(accent: &RawGlyph, accent_zero: bool, letter: &RawGlyph, letter_zero: bool) -> Option<RawGlyph> {
+    if letter_zero
+        || accent.invisible != letter.invisible
+        || accent.covered != letter.covered
+        || !letter.size.is_finite()
+        || !accent.size.is_finite()
+        || letter.size <= 0.0
+        || accent.size <= 0.0
+        || letter.size.min(accent.size) < 0.85 * letter.size.max(accent.size)
+        || !quad_finite(&letter.quad)
+        || !quad_finite(&accent.quad)
+    {
+        return None;
+    }
+    let mark = combining(single_char(&accent.text)?)?;
+    let raw_base = single_char(&letter.text)?;
+    if combining(raw_base).is_some() {
+        return None;
+    }
+    let base = match raw_base {
+        'ı' => 'i',
+        // The second is where the standard glyph list puts `dotlessj`.
+        'ȷ' | '\u{F6BE}' => 'j',
+        c => c,
+    };
+    let c = compose(base, mark)?;
+    let [mut tl, mut tr, mut br, mut bl] = letter.quad.points;
+    let [atl, _, end, start] = accent.quad.points;
+    let along = letter.quad.direction();
+    if dot(along, accent.quad.direction()) < 0.98 {
+        return None;
+    }
+    let across = Point::new(-along.y, along.x);
+    let letter_up = Point::new(tl.x - bl.x, tl.y - bl.y);
+    // Unit ascent direction perpendicular to `along`, invariant to rotation, reflection and skew.
+    let up = if dot(across, letter_up) >= 0.0 { across } else { Point::new(-across.x, -across.y) };
+    if dot(up, letter_up) <= 0.0 || dot(up, Point::new(atl.x - start.x, atl.y - start.y)) <= 0.0 {
+        return None;
+    }
+    // A zero-advance accent's fallback quad is 0.5 em wide while redaction locates it at `start`.
+    let ac = if accent_zero { start } else { Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0) };
+    let lm = Point::new((bl.x + br.x) / 2.0, (bl.y + br.y) / 2.0);
+    let off = Point::new(ac.x - lm.x, ac.y - lm.y);
+    let letter_width = (br.x - bl.x).hypot(br.y - bl.y);
+    // Keep the accent's centre inside `[bl, br]` so redacting the merged quad always removes it.
+    let max_along = (0.1 * letter.size).min(0.5 * letter_width);
+    let rise = dot(off, up);
+    // Cap downward extension below `TextPage`'s 0.45 em line-break tolerance so a lowered cedilla
+    // or ogonek never splits its word onto a separate line.
+    let top_ext = dot(atl, up) - dot(tl, up);
+    let bot_ext = dot(bl, up) - dot(start, up);
+    let on_it = dot(off, along).abs() < max_along
+        && rise < 0.5 * letter.size
+        && rise > -0.4 * letter.size
+        && top_ext < 0.5 * letter.size
+        && bot_ext < 0.4 * letter.size;
+    if !on_it {
+        return None;
+    }
+    // Expand vertically over a raised or lowered accent, but no wider than the letter: "´" is wider
+    // than "ı", and its box would close the space after "así".
+    if top_ext > 0.0 {
+        for p in [&mut tl, &mut tr] {
+            *p = Point::new(p.x + up.x * top_ext, p.y + up.y * top_ext);
+        }
+    }
+    if bot_ext > 0.0 {
+        for p in [&mut bl, &mut br] {
+            *p = Point::new(p.x - up.x * bot_ext, p.y - up.y * bot_ext);
+        }
+    }
+    Some(RawGlyph { text: c.to_string(), quad: Quad { points: [tl, tr, br, bl] }, ..letter.clone() })
+}
+
+/// Pair spacing accents drawn on adjacent base letters in a single O(N) pass, collapsing
+/// overstrike / fake-bold twins on the paired glyphs so they do not survive beside the result.
+fn join_accents(glyphs: &mut Vec<RawGlyph>, zero_advance: &[bool]) {
+    let mut out: Vec<(RawGlyph, bool)> = Vec::with_capacity(glyphs.len());
+    let mut merged_second: Option<RawGlyph> = None;
+    for (idx, g) in std::mem::take(glyphs).into_iter().enumerate() {
+        let gz = zero_advance.get(idx).copied().unwrap_or(false);
+        if merged_second.as_ref().is_some_and(|m| same_glyph_twin(m, &g)) {
+            continue;
+        }
+        merged_second = None;
+        if let Some((last, _)) = out.last()
+            && single_char(&last.text).and_then(combining).is_some()
+            && same_glyph_twin(last, &g)
+        {
+            continue;
+        }
+        if let Some((last, last_z)) = out.last_mut() {
+            if let Some(joined) = accented(&g, gz, last, *last_z) {
+                let orig_last = last.clone();
+                out.pop();
+                while out.last().is_some_and(|(p, _)| same_glyph_twin(p, &orig_last)) {
+                    out.pop();
+                }
+                out.push((joined, false));
+                merged_second = Some(g);
+                continue;
+            }
+            if let Some(joined) = accented(last, *last_z, &g, gz) {
+                *last = joined;
+                *last_z = false;
+                merged_second = Some(g);
+                while out.len() >= 2 {
+                    let len = out.len();
+                    let (prev, prev_z) = &out[len - 2];
+                    let (cur, cur_z) = &out[len - 1];
+                    let Some(double) = accented(prev, *prev_z, cur, *cur_z) else { break };
+                    out.pop();
+                    *out.last_mut().unwrap() = (double, false);
+                }
+                continue;
+            }
+        }
+        out.push((g, gz));
+    }
+    *glyphs = out.into_iter().map(|(g, _)| g).collect();
+}
+
 fn has_combining_mark(s: &str) -> bool {
     s.nfd().any(|c| is_combining_mark(c) && !is_invisible_format(c))
 }
@@ -348,6 +527,10 @@ struct Collect {
     out: PageContent,
     /// Glyphs outside the clip, when they're asked for ([`hidden_glyphs`]).
     clipped: Option<Vec<RawGlyph>>,
+    /// Whether each clipped glyph had a non-positive advance in the font (before fallback).
+    clipped_zero_advance: Vec<bool>,
+    /// Whether an accent was collected in `clipped`.
+    clipped_accents: bool,
     calls: u64,
     /// Measure fonts and ink (`Backend::content_styled`).
     styled: bool,
@@ -357,6 +540,11 @@ struct Collect {
     zero_advance: Vec<bool>,
     /// Whether each collected glyph came from an accepted `/ActualText` sequence.
     from_actual: Vec<bool>,
+    /// Whether an accent was collected ([`combining`]); most pages have none to join to a letter.
+    accents: bool,
+    /// Start indices `(glyphs, clipped)` of the immediately preceding `DrawMode::Fill` run so the
+    /// companion `DrawMode::Stroke` call emitted for `2 Tr` / `6 Tr` can be deduplicated in place.
+    last_fill: Option<(usize, usize)>,
     /// Fonts read so far (styled): the font dictionary's identity, its `RawGlyph::font` key and
     /// weight. A page uses a handful, so a list.
     fonts: Vec<(u64, u32, u16)>,
@@ -767,6 +955,7 @@ impl Collect {
                 self.painted.push(0.0);
                 self.stamp.push(0);
             }
+            self.accents |= single_char(&actual.text).and_then(combining).is_some();
             self.zero_advance.push(all_zero);
             self.from_actual.push(true);
             self.out.glyphs.push(RawGlyph { text: actual.text, quad, size, invisible, covered, mcid, font, weight, ink });
@@ -854,6 +1043,12 @@ impl Collect {
                 idx += 1;
                 keep
             });
+            idx = 0;
+            self.zero_advance.retain(|_| {
+                let keep = !drop[idx];
+                idx += 1;
+                keep
+            });
         }
     }
 }
@@ -889,6 +1084,7 @@ impl<'a> Device<'a> for Collect {
     }
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
         self.charge();
+        self.last_fill = None;
         self.out.paths += 1;
         if self.styled {
             rules(path, props.transform, mode, &mut self.out.rules);
@@ -896,15 +1092,25 @@ impl<'a> Device<'a> for Collect {
         }
     }
     fn push_clip_path(&mut self, clip: &ClipPath) {
+        self.last_fill = None;
         let b = kurbo::Shape::bounding_box(&clip.path);
         let inside = self.clips.last().map_or(b, |c| c.intersect(b));
         self.clips.push(inside);
     }
     fn push_transparency_group(&mut self, opacity: f32, mask: Option<SoftMask<'a>>, blend: BlendMode) {
+        self.last_fill = None;
         self.groups.push(opacity < 1.0 || mask.is_some() || !matches!(blend, BlendMode::Normal));
     }
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         self.charge();
+        let g_start = self.out.glyphs.len();
+        let c_start = self.clipped.as_ref().map_or(0, Vec::len);
+        let prev_fill = if matches!(mode, DrawMode::Stroke(_)) {
+            self.last_fill.take()
+        } else {
+            self.last_fill = None;
+            None
+        };
         // Render mode 7 (clip-only) arrives as `DrawMode::Invisible`, but its outlines clip the
         // fill, shading or image drawn after `ET` so it is visible rather than hidden (mode 3).
         let clip_only = run.is_clip_only() && self.clipped.is_some();
@@ -964,15 +1170,18 @@ impl<'a> Device<'a> for Collect {
             }
             let [a, b, c, d, ..] = t.as_coeffs();
             let size = ((a * d - b * c).abs().sqrt() * 1000.0 * em) as f32;
-            let text = match g.as_unicode() {
-                Some(BfString::Char(c)) => c.to_string(),
-                Some(BfString::String(s)) => s,
-                None => String::new(),
+            let (text, is_accent) = match g.as_unicode() {
+                Some(BfString::Char(c)) => (c.to_string(), combining(c).is_some()),
+                Some(BfString::String(s)) => (s, false),
+                None => (String::new(), false),
             };
             if clipped && let Some(out) = &mut self.clipped {
+                self.clipped_accents |= is_accent;
+                self.clipped_zero_advance.push(zero_adv);
                 out.push(RawGlyph { text, quad: q, size, invisible, ..Default::default() });
                 continue;
             }
+            self.accents |= is_accent;
             let ink = match &**g {
                 Glyph::Outline(o) if self.styled && text.chars().next().is_some_and(|c| c.is_alphanumeric()) => {
                     let area = *self.areas.entry(o.identifier().cache_key()).or_insert_with(|| kurbo::Shape::area(&o.outline()).abs());
@@ -991,9 +1200,40 @@ impl<'a> Device<'a> for Collect {
             self.from_actual.push(false);
             self.out.glyphs.push(RawGlyph { text, quad: q, size, invisible, covered: false, mcid, font, weight, ink });
         }
+        if matches!(mode, DrawMode::Fill(_)) {
+            self.last_fill = Some((g_start, c_start));
+        } else if let Some((pg0, pc0)) = prev_fill {
+            let same_run = |slice: &[RawGlyph], a0: usize, a1: usize| {
+                let b1 = slice.len();
+                a1 - a0 == b1 - a1
+                    && slice[a0..a1]
+                        .iter()
+                        .zip(&slice[a1..b1])
+                        .all(|(x, y)| x.text == y.text && x.quad == y.quad && x.invisible == y.invisible && x.mcid == y.mcid)
+            };
+            let clipped_same = self.clipped.as_ref().is_none_or(|c| same_run(c, pc0, c_start));
+            if same_run(&self.out.glyphs, pg0, g_start) && clipped_same {
+                if self.styled {
+                    for i in (g_start..self.out.glyphs.len()).rev() {
+                        let old_q = self.out.glyphs[i].quad;
+                        self.remove_cell(i, old_q);
+                    }
+                    self.painted.truncate(g_start);
+                    self.stamp.truncate(g_start);
+                }
+                self.out.glyphs.truncate(g_start);
+                self.zero_advance.truncate(g_start);
+                self.from_actual.truncate(g_start);
+                if let Some(c) = &mut self.clipped {
+                    c.truncate(c_start);
+                    self.clipped_zero_advance.truncate(c_start);
+                }
+            }
+        }
     }
     fn begin_marked_content(&mut self, _tag: &[u8], properties: Option<&hayro_interpret::hayro_syntax::object::Dict<'_>>) {
         self.charge();
+        self.last_fill = None;
         let mcid = properties.and_then(|p| p.get::<i32>(b"MCID"));
         let actual = properties
             .and_then(|p| p.get::<PdfString<'_>>(b"ActualText"))
@@ -1002,6 +1242,7 @@ impl<'a> Device<'a> for Collect {
         self.marked.push(Marked { mcid, actual });
     }
     fn end_marked_content(&mut self) {
+        self.last_fill = None;
         if let Some(frame) = self.marked.pop()
             && let Some(actual) = frame.actual
         {
@@ -1009,43 +1250,83 @@ impl<'a> Device<'a> for Collect {
         }
     }
     fn abort_marked_content(&mut self) {
+        self.last_fill = None;
         self.marked.pop();
     }
     fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
         self.charge();
+        self.last_fill = None;
         // The transform maps the image's pixel grid.
         let (w, h) = (image.width() as f64, image.height() as f64);
         self.out.images.push(quad(props.transform, 0.0, 0.0, w, h));
     }
     fn pop_clip(&mut self) {
+        self.last_fill = None;
         self.clips.pop();
     }
     fn pop_transparency_group(&mut self) {
+        self.last_fill = None;
         self.groups.pop();
     }
 }
 
 pub(crate) fn content(b: &HayroBackend, index: usize) -> PageContent {
-    collect(b, index, false, None, b.current_visibility()).0
+    let mut c = collect_raw(b, index, false, false, b.current_visibility());
+    if c.accents {
+        join_accents(&mut c.out.glyphs, &c.zero_advance);
+    }
+    c.out
 }
 
 pub(crate) fn content_styled(b: &HayroBackend, index: usize) -> PageContent {
-    collect(b, index, true, None, b.current_visibility()).0
+    let mut c = collect_raw(b, index, true, false, b.current_visibility());
+    if c.accents {
+        join_accents(&mut c.out.glyphs, &c.zero_advance);
+    }
+    c.out
 }
 
 pub(crate) fn hidden_glyphs(b: &HayroBackend, index: usize) -> Vec<(HiddenBy, Vec<RawGlyph>)> {
-    let (content, clipped, hid_oc) = collect(b, index, true, Some(Vec::new()), b.current_visibility());
-    let (unseen, shown): (Vec<_>, Vec<_>) = content.glyphs.into_iter().partition(|g| g.covered || g.invisible);
+    let mut c = collect_raw(b, index, true, true, b.current_visibility());
+    // An OCMD (`/P /AllOff`, `/VE [/Not ..]`) can hide content even without `/OCProperties` in the
+    // catalog, so check `hid_oc` from the first pass as well as `has_ocgs()`.
+    let check_layers = b.has_ocgs() || c.hid_oc;
+    // Snapshot pre-merge glyph placements before pairing accents so an OFF-layer accent drawn over
+    // a visible base letter is reported by itself under `HiddenBy::Layer` rather than pulling the
+    // visible letter into the layer diff.
+    let pass1_raw: FxHashSet<(String, [u32; 4])> = if check_layers {
+        c.out.glyphs.iter().chain(&c.clipped).map(place).collect()
+    } else {
+        FxHashSet::default()
+    };
+    if c.accents {
+        join_accents(&mut c.out.glyphs, &c.zero_advance);
+    }
+    if c.clipped_accents {
+        join_accents(&mut c.clipped, &c.clipped_zero_advance);
+    }
+    let (unseen, shown): (Vec<_>, Vec<_>) = c.out.glyphs.into_iter().partition(|g| g.covered || g.invisible);
     let (covered, invisible) = unseen.into_iter().partition(|g| g.covered);
     // Text also shown at the same place hides nothing (a shadow, a redrawn cell). Both reads place
     // a glyph alike, so what only the one with every layer holds is a layer's.
     let mut known: FxHashSet<(String, [u32; 4])> = shown.iter().map(place).collect();
-    let mut hidden = vec![(HiddenBy::Clip, clipped), (HiddenBy::Fill, covered), (HiddenBy::RenderMode, invisible)];
-    // An OCMD (`/P /AllOff`, `/VE [/Not ..]`) can hide content even without `/OCProperties` in the
-    // catalog, so check `hid_oc` from the first pass as well as `has_ocgs()`.
-    if b.has_ocgs() || hid_oc {
-        let (all, clipped, _) = collect(b, index, false, Some(Vec::new()), OcgVisibility::everything());
-        hidden.push((HiddenBy::Layer, all.glyphs.into_iter().chain(clipped).collect()));
+    let mut hidden = vec![(HiddenBy::Clip, c.clipped), (HiddenBy::Fill, covered), (HiddenBy::RenderMode, invisible)];
+    if check_layers {
+        let all = collect_raw(b, index, false, true, OcgVisibility::everything());
+        let filter_layer = |glyphs: Vec<RawGlyph>, zeros: Vec<bool>, has_accents: bool| {
+            let (mut lg, lz): (Vec<RawGlyph>, Vec<bool>) = glyphs
+                .into_iter()
+                .zip(zeros)
+                .filter(|(g, _)| !pass1_raw.contains(&place(g)))
+                .unzip();
+            if has_accents {
+                join_accents(&mut lg, &lz);
+            }
+            lg
+        };
+        let layer_glyphs = filter_layer(all.out.glyphs, all.zero_advance, all.accents);
+        let layer_clipped = filter_layer(all.clipped, all.clipped_zero_advance, all.clipped_accents);
+        hidden.push((HiddenBy::Layer, layer_glyphs.into_iter().chain(layer_clipped).collect()));
     }
     for (_, glyphs) in &mut hidden {
         glyphs.retain(|g| known.insert(place(g)));
@@ -1059,8 +1340,40 @@ fn place(g: &RawGlyph) -> (String, [u32; 4]) {
     (g.text.clone(), [b.x0, b.y0, b.x1, b.y1].map(f32::to_bits))
 }
 
-fn collect(b: &HayroBackend, index: usize, styled: bool, clipped: Option<Vec<RawGlyph>>, visibility: Arc<OcgVisibility>) -> (PageContent, Vec<RawGlyph>, bool) {
-    let mut dev = Collect { areas: Default::default(), cells: Default::default(), painted: Vec::new(), clips: Vec::new(), groups: Vec::new(), stamp: Vec::new(), fills: 0, out: PageContent::default(), clipped, calls: 0, styled, marked: Vec::new(), zero_advance: Vec::new(), from_actual: Vec::new(), fonts: Vec::new(), seen: Vec::new(), type3: Vec::new() };
+struct Collected {
+    out: PageContent,
+    zero_advance: Vec<bool>,
+    accents: bool,
+    clipped: Vec<RawGlyph>,
+    clipped_zero_advance: Vec<bool>,
+    clipped_accents: bool,
+    hid_oc: bool,
+}
+
+fn collect_raw(b: &HayroBackend, index: usize, styled: bool, keep_clipped: bool, visibility: Arc<OcgVisibility>) -> Collected {
+    let mut dev = Collect {
+        areas: Default::default(),
+        cells: Default::default(),
+        painted: Vec::new(),
+        clips: Vec::new(),
+        groups: Vec::new(),
+        stamp: Vec::new(),
+        fills: 0,
+        out: PageContent::default(),
+        clipped: keep_clipped.then(Vec::new),
+        clipped_zero_advance: Vec::new(),
+        clipped_accents: false,
+        calls: 0,
+        styled,
+        marked: Vec::new(),
+        zero_advance: Vec::new(),
+        from_actual: Vec::new(),
+        accents: false,
+        last_fill: None,
+        fonts: Vec::new(),
+        seen: Vec::new(),
+        type3: Vec::new(),
+    };
     // The thread's render cache holds the document's parsed fonts: a fresh cache per page spent
     // 37% of extraction parsing them again. A stop at the call cap keeps what was collected.
     let mut hid_oc = false;
@@ -1094,5 +1407,13 @@ fn collect(b: &HayroBackend, index: usize, styled: bool, clipped: Option<Vec<Raw
         })
     });
     dev.drop_duplicate_zero_advance_marks();
-    (dev.out, dev.clipped.unwrap_or_default(), hid_oc)
+    Collected {
+        out: dev.out,
+        zero_advance: dev.zero_advance,
+        accents: dev.accents,
+        clipped: dev.clipped.unwrap_or_default(),
+        clipped_zero_advance: dev.clipped_zero_advance,
+        clipped_accents: dev.clipped_accents,
+        hid_oc,
+    }
 }

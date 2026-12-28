@@ -196,6 +196,59 @@ fn text_goes_on_a_page_turned_in_a_page_list() {
     assert!(!text.contains("SECRET") && text.contains("public"), "{text:?}");
 }
 
+/// TeX draws "É" as "´" and "E": redacting a word that search found takes both, and nothing else.
+#[test]
+fn an_accent_drawn_on_its_letter_is_redacted_with_it() {
+    let content = "BT /F1 20 Tf 20 150 Td (le ) Tj 5 Ts [(\\264) 600] TJ 0 Ts (Etat dit) Tj ET";
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream_obj("", content.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec(),
+    ]);
+    let hits = Document::from_bytes(bytes.clone(), None).unwrap().text_page(0).unwrap().find("État", Default::default());
+    let rects = hits.iter().flat_map(|h| &h.rects).map(|r| [r.x0, r.y0, r.x1, r.y1].map(f64::from)).collect();
+    let mut d = open(&bytes);
+    d.apply(Op::Redact { areas: vec![(0, rects)], images: vec![], fill: None, terms: vec![], remove_hidden: false }).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(Document::from_bytes(out, None).unwrap().text_page(0).unwrap().text(), "le dit");
+
+    // Lowered cedilla and FillStroke (`2 Tr`) raised accents are also redacted cleanly with their letter.
+    let lowered = "BT /F1 20 Tf 20 150 Td (le ) Tj -7 Ts [(\\270) 600] TJ 0 Ts (Cat dit) Tj ET";
+    let lowered_bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream_obj("", lowered.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>".to_vec(),
+        b"<< /Type /FontDescriptor /FontName /Courier /Flags 33 /FontBBox [0 -200 600 700] /ItalicAngle 0 /Ascent 694 /Descent -194 /CapHeight 694 /StemV 50 >>".to_vec(),
+    ]);
+    let hits = Document::from_bytes(lowered_bytes.clone(), None).unwrap().text_page(0).unwrap().find("Çat", Default::default());
+    assert_eq!(hits.len(), 1);
+    let rects = hits.iter().flat_map(|h| &h.rects).map(|r| [r.x0, r.y0, r.x1, r.y1].map(f64::from)).collect();
+    let mut d = open(&lowered_bytes);
+    d.apply(Op::Redact { areas: vec![(0, rects)], images: vec![], fill: None, terms: vec![], remove_hidden: false }).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(Document::from_bytes(out, None).unwrap().text_page(0).unwrap().text(), "le dit");
+
+    let stroke = "BT /F1 20 Tf 2 Tr 20 150 Td (le ) Tj 5 Ts [(\\264) 600] TJ 0 Ts (Etat dit) Tj ET";
+    let stroke_bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream_obj("", stroke.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec(),
+    ]);
+    let hits = Document::from_bytes(stroke_bytes.clone(), None).unwrap().text_page(0).unwrap().find("État", Default::default());
+    assert_eq!(hits.len(), 1);
+    let rects = hits.iter().flat_map(|h| &h.rects).map(|r| [r.x0, r.y0, r.x1, r.y1].map(f64::from)).collect();
+    let mut d = open(&stroke_bytes);
+    d.apply(Op::Redact { areas: vec![(0, rects)], images: vec![], fill: None, terms: vec![], remove_hidden: false }).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(Document::from_bytes(out, None).unwrap().text_page(0).unwrap().text(), "le dit");
+}
+
 /// Build a minimal valid PDF from raw object bodies (object 1 is the catalog).
 fn build_pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();

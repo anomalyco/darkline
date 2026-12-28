@@ -689,3 +689,97 @@ fn fill_stroke_and_even_odd_clip_operators_keep_text_exclusion() {
         assert_eq!(tp.text().split_whitespace().collect::<Vec<_>>(), ["inside"], "{op}");
     }
 }
+
+/// TeX's older fonts draw an accented letter as two glyphs: "Schrödinger" was read "Schr¨odinger",
+/// and searching for it found nothing.
+#[test]
+fn an_accent_drawn_on_its_letter_is_read_as_one_character() {
+    // Every glyph half an em wide, the dotless i (code 1) 0.278 em.
+    let widths = "278 ".to_string() + &"500 ".repeat(254);
+    let font = obj(&format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /FirstChar 1 /LastChar 255 /Widths [{widths}] /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [1 /dotlessi /dotlessj /breve /caron /dotaccent /ring /hungarumlaut /ogonek] >> >>"
+    ));
+    let read = |ops: &str| text_page(page(&format!("BT /F1 10 Tf 10 100 Td {ops} ET"), vec![font.clone()]));
+    // As TeX sets it: the accent centred on the letter's place, then the letter.
+    let on = |accent: &str, letter: &str| format!("[({accent}) 500 ({letter})] TJ ");
+
+    let accents = [("`", "a"), ("\\264", "e"), ("\\210", "\\002"), ("\\230", "n"), ("\\257", "a"), ("\\003", "g"), ("\\005", "z"), ("\\250", "u"), ("\\006", "a"), ("\\007", "o"), ("\\004", "c"), ("\\270", "c"), ("\\010", "a")];
+    assert_eq!(read(&accents.map(|(a, l)| on(a, l)).concat()).text(), "àéĵñāğżüåőčçą");
+    // A cedilla goes on a capital after it, and "´", wider than "ı", leaves the space after "así" open.
+    assert_eq!(read("[(S) 500 (\\270)] TJ (ahin) Tj").text(), "Şahin");
+    assert_eq!(read("[(as) 111 (\\264) 389 (\\001) -230 (que)] TJ").text(), "así que");
+    // On a capital it's higher, and the letter's box reaches up over it.
+    let capital = read("2.5 Ts [(\\264) 500] TJ 0 Ts (E) Tj");
+    assert_eq!(capital.text(), "É");
+    let b = capital.chars[0].quad.bbox();
+    assert!([b.x0 - 10.0, b.y0 - 88.7, b.x1 - 15.0, b.y1 - 102.2].iter().all(|d| d.abs() < 0.1), "{b:?}");
+
+    // Beside a letter, on two of them, or on the line above, it stands for itself.
+    for (ops, text) in [("(20 \\006A \\260C \\264a\\264) Tj", "20 ˚A °C ´a´"), ("[-250 (\\210) 750 (aa)] TJ", "aˆa"), ("(\\250) Tj 0 -12 Td (o) Tj", "¨\no")] {
+        assert_eq!(read(ops).text(), text);
+    }
+
+    // Lowered cedilla extends the quad downward without splitting the word onto another line,
+    // while an overly lowered mark (> 0.4 em) stays separate.
+    let lowered = read("(fran) Tj -3.5 Ts [(\\270) 500] TJ 0 Ts (Cais) Tj");
+    assert_eq!(lowered.text(), "franÇais");
+    let lb = lowered.chars[4].quad.bbox();
+    assert!((lb.y1 - 105.7).abs() < 0.1, "{lb:?}");
+    assert_eq!(read("-4.8 Ts [(\\270) 500] TJ 0 Ts (C) Tj").text(), "¸\nC");
+
+    // FillStroke (`2 Tr`) on split operators and per-glyph fake-bold twins pair cleanly.
+    assert_eq!(read("2 Tr 2.5 Ts [(\\264) 500] TJ 0 Ts (Etat) Tj").text(), "État");
+    assert_eq!(read("1 0 0 1 10 100 Tm (\\264) Tj 1 0 0 1 10.2 100 Tm (\\264) Tj 1 0 0 1 10 100 Tm (E) Tj 1 0 0 1 10.2 100 Tm (E) Tj").text(), "É");
+    assert_eq!(read("1 0 0 1 10 100 Tm (S) Tj 1 0 0 1 10.2 100 Tm (S) Tj 1 0 0 1 10 100 Tm (\\270) Tj 1 0 0 1 10.2 100 Tm (\\270) Tj").text(), "Ş");
+
+    // Mismatched render mode, opaque fill cover, font size, direction, or zero-advance outside
+    // the base box must never merge.
+    let inv_doc = Document::from_bytes(page("BT /F1 10 Tf 10 100 Td 3 Tr [(\\264) 500] TJ 0 Tr (e) Tj ET", vec![font.clone()]), None).unwrap();
+    let inv_hidden = inv_doc.hidden_text(0).unwrap();
+    assert!(inv_hidden.iter().any(|(by, tp)| *by == reader_core::HiddenBy::RenderMode && tp.text() == "´"), "{inv_hidden:?}");
+
+    let cov_doc = Document::from_bytes(
+        page("BT /F1 20 Tf 20 150 Td (\\264) Tj ET 1 g 15 140 20 35 re f 0 g BT /F1 20 Tf 20 150 Td (e) Tj ET", vec![font.clone()]),
+        None,
+    )
+    .unwrap();
+    let cov_hidden = cov_doc.hidden_text(0).unwrap();
+    assert!(cov_hidden.iter().any(|(by, tp)| *by == reader_core::HiddenBy::Fill && tp.text() == "´"), "{cov_hidden:?}");
+
+    assert_ne!(text_page(page("BT /F1 100 Tf 50 150 Td (E) Tj /F1 10 Tf 22.5 -65 Td (`) Tj ET", vec![font.clone()])).text(), "È");
+    assert_ne!(
+        text_page(page("BT /F1 20 Tf 1 0 0 1 50 100 Tm (e) Tj 0 1 -1 0 50.6 90.6 Tm (\\264) Tj ET", vec![font.clone()])).text(),
+        "é"
+    );
+
+    // Zero-advance accent outside the base box and narrow-letter off-centre accent stay separate.
+    let zero_widths = format!("{}0 {}", "500 ".repeat(179), "500 ".repeat(75));
+    let zero_font = obj(&format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /FirstChar 1 /LastChar 255 /Widths [{zero_widths}] /Encoding /WinAnsiEncoding >>"
+    ));
+    assert_ne!(text_page(page("BT /F1 20 Tf 19 150 Td (\\264) Tj 1 0 Td (e) Tj ET", vec![zero_font])).text(), "é");
+
+    let narrow_widths = "150 ".repeat(255);
+    let narrow_font = obj(&format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /FirstChar 1 /LastChar 255 /Widths [{narrow_widths}] /Encoding /WinAnsiEncoding >>"
+    ));
+    assert_ne!(text_page(page("BT /F1 40 Tf 20 150 Td (e) Tj 3.8 0 Td (\\264) Tj ET", vec![narrow_font])).text(), "é");
+
+    // Skewed/oblique transform expands downward for a lowered accent without shrinking the top edge.
+    let skewed = text_page(page("BT /F1 20 Tf 1 0 0.5 1 50 100 Tm (e) Tj 1 0 0.5 1 51.8 99.2 Tm (\\264) Tj ET", vec![font.clone()]));
+    assert_eq!(skewed.text(), "é");
+    let sb = skewed.chars[0].quad.bbox();
+    assert!((sb.y0 - 82.4).abs() < 0.1 && (sb.y1 - 105.2).abs() < 0.1, "{sb:?}");
+
+    // `/ActualText` accent pairs even when no other accent is on the page, and clipped pairs merge.
+    let actual_widths = "500 ".repeat(255);
+    let actual_font = obj(&format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /FirstChar 1 /LastChar 255 /Widths [{actual_widths}] /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [1 /.notdef] >> >>"
+    ));
+    let actual_tp = text_page(page("BT /F1 10 Tf 10 100 Td /Span << /ActualText <FEFF00B4> >> BDC [(\\001) 500] TJ EMC (e) Tj ET", vec![actual_font]));
+    assert_eq!(actual_tp.text(), "é");
+
+    let clip_doc = Document::from_bytes(page("BT /F1 10 Tf -100 100 Td [(\\264) 500 (e)] TJ ET", vec![font]), None).unwrap();
+    let clip_hidden = clip_doc.hidden_text(0).unwrap();
+    assert!(clip_hidden.iter().any(|(by, tp)| *by == reader_core::HiddenBy::Clip && tp.text() == "é"), "{clip_hidden:?}");
+}
