@@ -2550,6 +2550,47 @@ fn last_line_aside_joins_with_whole_block_and_all_or_none_rejects_trailing_colum
     assert!(md.contains("ACME") && md.contains("Germany"), "{md}");
 }
 
+/// A real bug's guard: with a place over the dates at the right, both came out after the last job.
+/// Two addresses side by side stay apart.
+#[test]
+fn a_place_over_the_dates_stays_with_its_job_and_addresses_apart() {
+    let mut c = String::new();
+    // Set flush right by hand: Helvetica's widths at 10 pt.
+    for (y, company, place, title, dates, did) in [
+        (700.0, "Northwind", (505.6, "Tallinn"), "Engineer", (481.6, "2016 - 2020"), "Built the billing service and moved it to a new data centre in the spring."),
+        (661.0, "Lucena Research", (470.5, "Lagos, Nigeria"), "Data Scientist", (427.7, "Summer 2012 and 2013"), "Tested trading strategies and wrote the reports for the board each month."),
+    ] {
+        text_at_size(&mut c, 10.0, 60.0, y, company);
+        text_at_size(&mut c, 10.0, place.0, y, place.1);
+        text_at_size(&mut c, 10.0, 60.0, y - 13.0, title);
+        text_at_size(&mut c, 10.0, dates.0, y - 13.0, dates.1);
+        text_at_size(&mut c, 10.0, 60.0, y - 26.0, did);
+    }
+    let md = run_markdown("place-over-dates", &c);
+    for row in ["Northwind Tallinn", "Engineer 2016 - 2020", "Lucena Research Lagos, Nigeria", "Data Scientist Summer 2012 and 2013"] {
+        assert!(md.contains(row), "missing `{row}`:\n{md}");
+    }
+
+    // In a list, the points under the job stay under it.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "- Northwind");
+    text_at_size(&mut c, 10.0, 505.6, 700.0, "Tallinn");
+    text_at_size(&mut c, 10.0, 70.0, 687.0, "Engineer");
+    text_at_size(&mut c, 10.0, 481.6, 687.0, "2016 - 2020");
+    text_at_size(&mut c, 10.0, 80.0, 674.0, "- Built the billing service and moved it to a new data centre.");
+    text_at_size(&mut c, 10.0, 80.0, 661.0, "- Led a team of four engineers through two audits.");
+    let md = run_markdown("place-over-dates-list", &c);
+    assert!(md.contains("- Northwind Tallinn Engineer 2016 - 2020\n  - Built") && md.contains("\n  - Led"), "{md}");
+
+    let mut c = String::new();
+    for (y, from, to) in [(700.0, "Northwind", "Harbour Freight"), (687.0, "Long Street 12, Tallinn 10115", "Marina Road 4, Lagos")] {
+        text_at_size(&mut c, 10.0, 60.0, y, from);
+        text_at_size(&mut c, 10.0, 330.0, y, to);
+    }
+    let md = run_markdown("two-addresses", &c);
+    assert!(!md.contains("Northwind Harbour"), "{md}");
+}
+
 #[test]
 fn preceding_wrapped_description_stays_one_paragraph_and_jobs_keep_dates() {
     let mut c = String::new();
@@ -2630,6 +2671,136 @@ fn asides_reject_unsafe_layouts_and_accept_slash_dates() {
     assert!(!md.contains("non- see note 3"), "{md}");
     assert!(md.contains("see note 3"), "{md}");
     assert!(md.contains("European"), "{md}");
+}
+
+#[test]
+fn joined_aside_keeps_wrapped_prose_and_rejected_marker_in_place() {
+    // Wrapped prose before an unjoined bullet and an indented joined line stays one paragraph and
+    // the bullet keeps its indented line; the nested bullet stays nested.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 730.0, "The regional team reviewed every contract in the");
+    text_at_size(&mut c, 10.0, 60.0, 717.0, "Tallinn office prepared a summary for the board.");
+    text_at_size(&mut c, 10.0, 60.0, 704.0, "- Northwind");
+    text_at_size(&mut c, 10.0, 70.0, 691.0, "Engineer");
+    text_at_size(&mut c, 10.0, 420.0, 691.0, "2016 - 2020");
+    text_at_size(&mut c, 10.0, 80.0, 678.0, "- Built the billing service and moved it to a new data centre.");
+    let md = run_markdown("prose-before-bullet-joined", &c);
+
+    assert!(md.contains("every contract in the Tallinn office prepared a summary for the board"), "{md}");
+    assert!(md.contains("- Northwind Engineer 2016 - 2020"), "{md}");
+    assert!(md.contains("  - Built the billing service"), "{md}");
+
+    // A rejected mid-paragraph numbered marker under wrapped prose stays prose when the line
+    // below it joins its aside; it must not become an ordered list item.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 730.0, "We discussed item pricing and delivery with the");
+    text_at_size(&mut c, 10.0, 60.0, 717.0, "Tallinn team across the quarter for the plan");
+    text_at_size(&mut c, 10.0, 60.0, 704.0, "4. Summary");
+    text_at_size(&mut c, 10.0, 70.0, 691.0, "Engineer");
+    text_at_size(&mut c, 10.0, 420.0, 691.0, "2016 - 2020");
+    text_at_size(&mut c, 10.0, 70.0, 678.0, "- Follow-up");
+    let md = run_markdown("prose-before-rejected-marker-joined", &c);
+
+    assert!(md.contains("We discussed item pricing and delivery with the Tallinn team across the quarter"), "{md}");
+    assert!(md.contains("Engineer 2016 - 2020"), "{md}");
+    assert!(!md.lines().any(|l| l.trim_start().starts_with("4. ")), "{md}");
+}
+
+#[test]
+fn three_line_bullet_item_keeps_all_lines_and_nested_bullets() {
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 730.0, "- Northwind");
+    text_at_size(&mut c, 10.0, 505.6, 730.0, "Tallinn");
+    text_at_size(&mut c, 10.0, 70.0, 717.0, "Engineer");
+    text_at_size(&mut c, 10.0, 481.6, 717.0, "2016 - 2020");
+    text_at_size(&mut c, 10.0, 70.0, 704.0, "Platform team");
+    text_at_size(&mut c, 10.0, 80.0, 691.0, "- Built the billing service and moved it to a new data centre.");
+    text_at_size(&mut c, 10.0, 80.0, 678.0, "- Led a team of four engineers through two audits.");
+    let md = run_markdown("three-line-bullet-dates", &c);
+
+    assert!(md.contains("- Northwind Tallinn Engineer 2016 - 2020 Platform team"), "{md}");
+    assert!(md.contains("  - Built the billing service"), "{md}");
+    assert!(md.contains("  - Led a team of four engineers"), "{md}");
+}
+
+#[test]
+fn matching_right_edge_column_heading_still_blocks_join() {
+    // The right column below the heading is justified: all its lines share x0 and x1, and its x1
+    // matches the heading's x1. The heading must still be treated as a column heading, not a job
+    // aside.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "Name:");
+    text_at_size(&mut c, 10.0, 300.0, 700.0, "Col 1234");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "Date:");
+    text_at_size(&mut c, 10.0, 300.0, 678.0, "Col 5678");
+    text_at_size(&mut c, 10.0, 300.0, 664.0, "Col 2468");
+    let md = run_markdown("matching-right-edge-creates-column", &c);
+
+    assert!(!md.contains("Name: Col 1234"), "{md}");
+    assert!(md.contains("Col 5678") && md.contains("Col 2468"), "{md}");
+}
+
+#[test]
+fn multi_line_columns_prose_and_addresses_stay_apart() {
+    // A 3-line flush-right column is not joined row by row.
+    let mut c = String::new();
+    for (y, left, right) in [
+        (730.0, "Location one:", "Region 1"),
+        (717.0, "Location two:", "Region 2"),
+        (704.0, "Location three:", "Region 3"),
+    ] {
+        text_at_size(&mut c, 10.0, 60.0, y, left);
+        text_right_size(&mut c, 10.0, 520.0, y, right);
+    }
+    let md = run_markdown("three-line-column", &c);
+
+    for l in ["Location one:", "Location two:", "Location three:"] {
+        assert!(!md.contains(&format!("{l} Region")), "{md}");
+    }
+
+    // A 2-line justified right-hand prose column (both edges aligned, long lines) is not joined.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 700.0, "Department:");
+    text_at_size(&mut c, 10.0, 300.0, 700.0, "Region 1 covers every area");
+    text_at_size(&mut c, 10.0, 60.0, 687.0, "Office:");
+    text_at_size(&mut c, 10.0, 300.0, 687.0, "Region 2 covers every area");
+    let md = run_markdown("two-line-justified-prose", &c);
+
+    assert!(!md.contains("Department: Region 1"), "{md}");
+    assert!(!md.contains("Office: Region 2"), "{md}");
+
+    // Two flush-right address blocks over a full-width letter greeting stay apart.
+    let mut c = String::new();
+    text_at_size(&mut c, 10.0, 60.0, 730.0, "Northwind");
+    text_right_size(&mut c, 10.0, 540.0, 730.0, "Harbour Freight");
+    text_at_size(&mut c, 10.0, 60.0, 717.0, "Long Street 12, Tallinn 10115");
+    text_right_size(&mut c, 10.0, 540.0, 717.0, "Marina Road 4, Lagos");
+    text_at_size(&mut c, 10.0, 60.0, 704.0, "Dear Hiring Manager, thank you for reviewing my application and portfolio.");
+    let md = run_markdown("two-line-addresses-greeting", &c);
+
+    assert!(!md.contains("Northwind Harbour"), "{md}");
+    assert!(!md.contains("Long Street 12, Tallinn 10115 Marina"), "{md}");
+    assert!(md.contains("Dear Hiring Manager, thank you for reviewing my application"), "{md}");
+}
+
+#[test]
+fn page_numbers_with_two_years_are_still_rejected_while_year_ranges_join() {
+    for (tag, aside, joined) in [
+        ("page-year-range", "Page 2012 of 2013", false),
+        ("seite-year-range", "Seite 1998 von 2005", false),
+        ("bare-year-range", "2012 of 2013", false),
+        ("summer-year-range", "Summer 2012 and 2013", true),
+    ] {
+        let mut c = String::new();
+        text_at_size(&mut c, 10.0, 60.0, 700.0, "Analyst, Example Corp");
+        text_at_size(&mut c, 10.0, 430.0, 700.0, aside);
+        text_at_size(&mut c, 10.0, 60.0, 687.0, "Led research projects and prepared quarterly reports for the board.");
+        let md = run_markdown(tag, &c);
+
+        let joined_text = format!("Example Corp {aside}");
+        assert_eq!(md.contains(&joined_text), joined, "{aside}: {md}");
+        assert!(md.contains(aside), "{aside} lost: {md}");
+    }
 }
 
 /// Spans on a table grid: every one inside the grid, none covering the same cell twice.
