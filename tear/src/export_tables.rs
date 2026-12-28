@@ -872,8 +872,16 @@ fn want_sheets(pages: &[Page]) -> Vec<usize> {
     out
 }
 
+/// A page table's grid shape and merged cells, checked for valid, non-overlapping spans.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PageSpans {
+    rows: usize,
+    cols: usize,
+    spans: Vec<[usize; 4]>,
+}
+
 /// What the host saw: Markdown's tables found automatically and from alignment only, each page's
-/// `page_tables()` column-edge `xs` arrays, and each Excel sheet's row count.
+/// `page_tables()` column-edge `xs` arrays and span geometry, and each Excel sheet's row count.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Exported {
     auto: Vec<Vec<Vec<String>>>,
@@ -882,6 +890,7 @@ pub struct Exported {
     stream_md: String,
     sheets: Vec<usize>,
     page_xs: Vec<Vec<Vec<f64>>>,
+    page_spans: Vec<Vec<PageSpans>>,
 }
 
 fn run(doc: &Document, pages: usize, opts: Options) -> Result<Vec<u8>, Failure> {
@@ -930,9 +939,21 @@ impl Host for ExportHost {
         let stream_md = md_raw(Tables::Stream)?;
         let cancel = CancelToken::new();
         let mut page_xs = Vec::with_capacity(pages.len());
+        let mut page_spans = Vec::with_capacity(pages.len());
         for p in 0..pages.len() {
             let geoms = common::ok("page-tables", page_tables(&doc, p, &cancel))?;
-            page_xs.push(geoms.into_iter().map(|g| g.xs).collect());
+            let mut xs = Vec::new();
+            let mut spans = Vec::new();
+            for g in geoms {
+                spans.push(PageSpans {
+                    rows: g.ys.len().saturating_sub(1),
+                    cols: g.xs.len().saturating_sub(1),
+                    spans: g.spans.iter().map(|s| [s.row, s.col, s.rows, s.cols]).collect(),
+                });
+                xs.push(g.xs);
+            }
+            page_xs.push(xs);
+            page_spans.push(spans);
         }
         let xlsx_doc = if bug == Some(BUG_SECTIONS) {
             let xp = t.dir.join("xlsx.pdf");
@@ -949,6 +970,7 @@ impl Host for ExportHost {
             stream_md,
             sheets: sheets(run(xdoc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?)?,
             page_xs,
+            page_spans,
         })
     }
 
@@ -1116,6 +1138,41 @@ impl Test for ExportTables {
         expect_eq!("markdown-ledgers-whole-and-alone", got.auto, want);
         expect_eq!("markdown-stream-ledgers-whole-and-alone", got.stream, want);
         expect_eq!("excel-sheets-join-same-side-only", got.sheets, want_sheets(pages));
+        expect_eq!("page-tables-spans-pages", got.page_spans.len(), pages.len());
+        for (p, tables) in got.page_spans.iter().enumerate() {
+            let xs = got.page_xs.get(p).ok_or_else(|| Failure::assert("page-tables-len", format!("missing page {}", p + 1)))?;
+            expect_eq!("page-tables-spans-tables", tables.len(), xs.len());
+            for (ti, t) in tables.iter().enumerate() {
+                let Some(cells) = t.rows.checked_mul(t.cols) else {
+                    return Err(Failure::assert("page-tables-spans-grid", format!("page {} table {ti}: grid overflows", p + 1)));
+                };
+                let mut occupied = vec![false; cells];
+                for &[row, col, rows, cols] in &t.spans {
+                    let in_bounds = rows > 0
+                        && cols > 0
+                        && row.checked_add(rows).is_some_and(|end| end <= t.rows)
+                        && col.checked_add(cols).is_some_and(|end| end <= t.cols);
+                    if !in_bounds {
+                        return Err(Failure::assert(
+                            "page-tables-span-bounds",
+                            format!("page {} table {ti}: span ({row},{col}) {rows}x{cols} outside {}x{}", p + 1, t.rows, t.cols),
+                        ));
+                    }
+                    for r in row..row + rows {
+                        for c in col..col + cols {
+                            let k = r * t.cols + c;
+                            if occupied[k] {
+                                return Err(Failure::assert(
+                                    "page-tables-span-overlap",
+                                    format!("page {} table {ti}: span ({row},{col}) {rows}x{cols} overlaps cell ({r},{c})", p + 1),
+                                ));
+                            }
+                            occupied[k] = true;
+                        }
+                    }
+                }
+            }
+        }
         for (p, page) in pages.iter().enumerate() {
             if let Page::Weighted { divided, .. } = *page {
                 let label = weighted_label(p);

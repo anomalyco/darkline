@@ -328,6 +328,21 @@ fn catalog_name(pdf: &Pdf, path: &[&[u8]]) -> Option<String> {
     dict.get::<Name<'_>>(*last).map(|n| n.as_str().to_string())
 }
 
+/// A text string in the catalog, down `path`.
+fn catalog_string(pdf: &Pdf, path: &[&[u8]]) -> Option<String> {
+    use hayro_interpret::hayro_syntax::object::{Dict, Object};
+    let xref = pdf.xref();
+    let mut dict = xref.get::<Dict<'_>>(xref.root_id())?;
+    let (last, within) = path.split_last()?;
+    for key in within {
+        dict = dict.get::<Dict<'_>>(*key)?;
+    }
+    match dict.get::<Object<'_>>(*last)? {
+        Object::String(s) => Some(strings::decode_text_string(s.as_bytes())),
+        _ => None,
+    }
+}
+
 fn has_form(pdf: &Pdf) -> bool {
     use hayro_interpret::hayro_syntax::object::{Array, Dict, Object};
     let xref = pdf.xref();
@@ -465,6 +480,7 @@ impl Backend for HayroBackend {
                     page_mode: catalog_name(&self.pdf, &[b"PageMode"]).map(|s| crate::transition::PageMode::from_pdf_name(&s)),
                     non_full_screen_page_mode: catalog_name(&self.pdf, &[b"ViewerPreferences", b"NonFullScreenPageMode"]).map(|s| crate::transition::NonFullScreenPageMode::from_pdf_name(&s)),
                     has_form: has_form(&self.pdf),
+                    lang: catalog_string(&self.pdf, &[b"Lang"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
                 }
             })
             .clone()

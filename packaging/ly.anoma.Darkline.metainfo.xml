@@ -53,6 +53,17 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.7.11" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.11</url>
+      <description>
+        <ul>
+          <li>Prevented idle scanner status polls from starving Scan next page and hardened macOS AirScan session close and reopen handling.</li>
+          <li>Prevented overlapping merged table headers from failing XLSX export or dropping grouped headings in DOCX.</li>
+          <li>Kept unlabeled financial subtotals on separate rows instead of merging them into the preceding row in XLSX and JSON.</li>
+          <li>Preserved European thousands-dot integer values on single-page XLSX exports using document sampling, PDF language, and column scale.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.7.10" date="2026-12-28">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.7.10</url>
       <description>

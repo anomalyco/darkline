@@ -3,7 +3,7 @@
 //! Markdown or XLSX, while wide prose between two separate tables does not merge them.
 
 use reader_core::{CancelToken, Document};
-use reader_export::{Block, CellSpan, Format, Options, Pass, TableMethod, Tables, export, flow, page_tables, plain};
+use reader_export::{Block, CellSpan, Format, Options, Pass, TableMethod, Tables, export, flow, page_tables, plain, table_cells};
 #[cfg(feature = "xlsx")]
 use reader_export::Sheets;
 
@@ -2630,4 +2630,191 @@ fn asides_reject_unsafe_layouts_and_accept_slash_dates() {
     assert!(!md.contains("non- see note 3"), "{md}");
     assert!(md.contains("see note 3"), "{md}");
     assert!(md.contains("European"), "{md}");
+}
+
+/// Spans on a table grid: every one inside the grid, none covering the same cell twice.
+fn assert_disjoint_spans(rows: usize, cols: usize, spans: &[CellSpan]) {
+    let mut occupied = vec![false; rows * cols];
+    for s in spans {
+        assert!(s.rows > 0 && s.cols > 0, "degenerate span {s:?}");
+        assert!(s.row + s.rows <= rows && s.col + s.cols <= cols, "span {s:?} outside {rows}x{cols}");
+        for r in s.row..s.row + s.rows {
+            for c in s.col..s.col + s.cols {
+                let k = r * cols + c;
+                assert!(!occupied[k], "span {s:?} overlaps cell ({r}, {c})");
+                occupied[k] = true;
+            }
+        }
+    }
+}
+
+#[test]
+fn grouped_header_spans_are_disjoint_and_both_headings_survive() {
+    // A hybrid table whose group row has two adjacent phrases over two columns each; the second
+    // phrase could expand left into the first phrase's cleared tail and overlap its span.
+    let mut c = String::from("0.8 w\n30 730 m 650 730 l S\n30 560 m 650 560 l S\n");
+    for (x, head) in [(40.0, "Item"), (160.0, "A"), (260.0, "B"), (360.0, "C"), (460.0, "D"), (560.0, "E")] {
+        text_at_size(&mut c, 10.0, x, 712.0, head);
+    }
+    for (y, label, vals) in [
+        (685.0, "Alpha", ["10", "20", "30", "40", "50"]),
+        (665.0, "Beta", ["11", "21", "31", "41", "51"]),
+        (645.0, "Gamma", ["12", "22", "32", "42", "52"]),
+    ] {
+        text_at_size(&mut c, 10.0, 40.0, y, label);
+        for (k, v) in vals.iter().enumerate() {
+            text_at_size(&mut c, 10.0, 160.0 + 100.0 * k as f32, y, v);
+        }
+    }
+    // Group One spans columns A..B, Group Two columns C..D, leaving E empty so the second phrase
+    // also widens right and keeps its centre.
+    text_at_size(&mut c, 10.0, 190.0, 625.0, "Group");
+    text_at_size(&mut c, 10.0, 219.8, 625.0, "One");
+    text_at_size(&mut c, 10.0, 390.0, 625.0, "Group");
+    text_at_size(&mut c, 10.0, 419.8, 625.0, "Two");
+    text_at_size(&mut c, 10.0, 40.0, 605.0, "Delta");
+    for (k, v) in ["13", "23", "33", "43", "53"].iter().enumerate() {
+        text_at_size(&mut c, 10.0, 160.0 + 100.0 * k as f32, 605.0, v);
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert_eq!(geoms.len(), 1, "expected one hybrid table: {geoms:?}");
+    assert_eq!(geoms[0].xs.len(), 7, "six columns expected: {:?}", geoms[0].xs);
+    assert_disjoint_spans(geoms[0].ys.len() - 1, geoms[0].xs.len() - 1, &geoms[0].spans);
+
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<_> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, spans, .. } => Some((rows, spans)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one table: {tables:?}");
+    let (rows, spans) = tables[0];
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    assert_disjoint_spans(rows.len(), cols, spans);
+    let cells: Vec<String> = table_cells(rows, spans).cells.into_iter().map(|c| c.text).collect();
+    assert!(cells.iter().any(|t| t == "Group One"), "group heading One lost: {cells:?}");
+    assert!(cells.iter().any(|t| t == "Group Two"), "group heading Two lost: {cells:?}");
+
+    for mode in [Tables::Auto, Tables::Stream] {
+        let opts = Options { format: Format::Markdown, tables: mode, ..Default::default() };
+        let mut buf = Vec::new();
+        export(&doc, &[0], &opts, None, &cancel, &mut buf).unwrap();
+        let md = String::from_utf8(buf).unwrap();
+        assert!(md.contains("Group One") && md.contains("Group Two"), "{mode:?} lost a group heading:\n{md}");
+    }
+
+    #[cfg(feature = "docx")]
+    {
+        let opts = Options { format: Format::Docx, ..Default::default() };
+        let mut bytes = Vec::new();
+        export(&doc, &[0], &opts, None, &cancel, &mut bytes).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let xml = std::io::read_to_string(zip.by_name("word/document.xml").unwrap()).unwrap();
+        assert!(xml.contains("Group One"), "docx lost Group One: {xml}");
+        assert!(xml.contains("Group Two"), "docx lost Group Two: {xml}");
+    }
+
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() };
+        let mut xlsx = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+        assert_eq!(report.tables.len(), 1, "xlsx should emit one table: {report:?}");
+        let (_, strings) = xlsx_parts(&xlsx);
+        assert!(strings.contains("Group One") && strings.contains("Group Two"), "xlsx lost a group heading: {strings}");
+    }
+}
+
+#[test]
+fn hybrid_unlabeled_subtotals_stay_separate_rows() {
+    // A header ruled off above an unruled body: an unlabeled line of numbers below a row whose
+    // same columns already hold numbers is a subtotal row, not a wrapped continuation.
+    let mut c = String::from("0.8 w\n30 725 m 530 725 l S\n30 705 m 530 705 l S\n");
+    for (x, head) in [(40.0, "Item"), (180.0, "Note"), (340.0, "2024"), (440.0, "2023")] {
+        text_at_size(&mut c, 10.0, x, 712.0, head);
+    }
+    for (y, cells) in [
+        (690.0, ["Held for sale", "", "-", "190"]),
+        (672.0, ["", "", "245.231", "239.644"]),
+        (654.0, ["Deferred tax", "19", "16.581", "14.251"]),
+        (636.0, ["", "", "387.674", "361.005"]),
+        (618.0, ["Balance total", "", "632.905", "600.649"]),
+    ] {
+        for (k, value) in cells.iter().enumerate() {
+            if !value.is_empty() {
+                let x = [40.0, 180.0, 340.0, 440.0][k];
+                text_at_size(&mut c, 10.0, x, y, value);
+            }
+        }
+    }
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<_> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables.len(), 1, "expected one hybrid table: {tables:?}");
+    let rows: Vec<Vec<&str>> = tables[0].iter().map(|r| r.iter().map(String::as_str).collect()).collect();
+    let expected: Vec<Vec<&str>> = vec![
+        vec!["Item", "Note", "2024", "2023"],
+        vec!["Held for sale", "", "-", "190"],
+        vec!["", "", "245.231", "239.644"],
+        vec!["Deferred tax", "19", "16.581", "14.251"],
+        vec!["", "", "387.674", "361.005"],
+        vec!["Balance total", "", "632.905", "600.649"],
+    ];
+    assert_eq!(rows, expected, "unlabeled subtotal rows were merged into the rows above them");
+
+    let opts = Options { format: Format::Markdown, ..Default::default() };
+    let mut buf = Vec::new();
+    export(&doc, &[0], &opts, None, &cancel, &mut buf).unwrap();
+    let md = String::from_utf8(buf).unwrap();
+    for want in [
+        "| Held for sale |  | - | 190 |",
+        "|  |  | 245.231 | 239.644 |",
+        "| Deferred tax | 19 | 16.581 | 14.251 |",
+        "|  |  | 387.674 | 361.005 |",
+    ] {
+        assert!(md.lines().any(|l| l.trim() == want), "missing `{want}` in markdown:\n{md}");
+    }
+
+    #[cfg(feature = "docx")]
+    {
+        let opts = Options { format: Format::Docx, ..Default::default() };
+        let mut bytes = Vec::new();
+        export(&doc, &[0], &opts, None, &cancel, &mut bytes).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let xml = std::io::read_to_string(zip.by_name("word/document.xml").unwrap()).unwrap();
+        assert_eq!(xml.matches("</w:tr>").count(), expected.len(), "docx row count differs: {xml}");
+        assert!(xml.contains("245.231") && xml.contains("239.644") && xml.contains("387.674") && xml.contains("361.005"), "docx lost a subtotal: {xml}");
+        assert!(!xml.contains("190 239.644") && !xml.contains("- 245.231"), "docx merged a subtotal into the row above: {xml}");
+    }
+
+    #[cfg(feature = "xlsx")]
+    {
+        let opts = Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() };
+        let mut xlsx = Vec::new();
+        let report = export(&doc, &[0], &opts, None, &cancel, &mut xlsx).unwrap();
+        assert_eq!(report.tables.len(), 1, "xlsx should emit one table: {report:?}");
+        let (sheet, _) = xlsx_parts(&xlsx);
+        assert!(sheet.contains("dimension ref=\"A1:D6\""), "expected A1:D6: {sheet}");
+        for num in ["<v>190</v>", "<v>245231</v>", "<v>239644</v>", "<v>16581</v>", "<v>14251</v>", "<v>387674</v>", "<v>361005</v>"] {
+            assert!(sheet.contains(num), "xlsx missing numeric cell `{num}`: {sheet}");
+        }
+        assert!(!sheet.contains("<v>-245.231</v>") && !sheet.contains("<v>190239.644</v>"), "xlsx merged a subtotal into the row above: {sheet}");
+    }
 }

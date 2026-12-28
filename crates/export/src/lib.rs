@@ -440,8 +440,9 @@ pub fn export(doc: &Document, pages: &[usize], opts: &Options, images: Option<&d
         }
         #[cfg(feature = "xlsx")]
         (Format::Xlsx, _) => {
-            let f = flow_with_tables(doc, pages, &Pass::sample(doc, cancel)?, opts.tables, cancel)?;
-            let (bytes, _, chars) = xlsx::write(&f, opts, cancel)?;
+            let pass = Pass::sample(doc, cancel)?;
+            let f = flow_with_tables(doc, pages, &pass, opts.tables, cancel)?;
+            let (bytes, _, chars) = xlsx::write(&f, doc, &pass, opts, cancel)?;
             go()?;
             out.write_all(&bytes)?;
             return Ok(Report { chars, ms: t0.elapsed().as_secs_f64() * 1000.0, ..flow_report(&f) });
@@ -502,6 +503,14 @@ pub struct Pass {
     /// Its headings are tagged: a window's come from the structure tree, for its own pages.
     tagged: bool,
     scan_ops: usize,
+    /// The document's decimal mark from the sample's tables, when they agree ('.' or ',');
+    /// None when the sample gives no clear vote.
+    #[cfg(feature = "xlsx")]
+    sampled_table_mark: Option<char>,
+    /// The document's decimal mark from the sample's prose, when it agrees ('.' or ',');
+    /// None when the sample gives no clear vote.
+    #[cfg(feature = "xlsx")]
+    sampled_prose_mark: Option<char>,
 }
 
 impl Pass {
@@ -515,6 +524,18 @@ impl Pass {
     #[doc(hidden)]
     pub fn scan_ops(&self) -> usize {
         self.scan_ops
+    }
+
+    /// The document's decimal mark from its sampled pages' tables, when they show one.
+    #[cfg(feature = "xlsx")]
+    pub(crate) fn sampled_table_mark(&self) -> Option<char> {
+        self.sampled_table_mark
+    }
+
+    /// The document's decimal mark from its sampled pages' prose, when it shows one.
+    #[cfg(feature = "xlsx")]
+    pub(crate) fn sampled_prose_mark(&self) -> Option<char> {
+        self.sampled_prose_mark
     }
 
     pub fn sample(doc: &Document, cancel: &CancelToken) -> Result<Pass> {
@@ -534,7 +555,17 @@ impl Pass {
         for d in &drafts {
             measures.measure(d, !tagged);
         }
-        Ok(Pass { measures, tagged, scan_ops })
+        #[cfg(feature = "xlsx")]
+        let (sampled_table_mark, sampled_prose_mark) = xlsx::sampled_marks(&drafts);
+        Ok(Pass {
+            measures,
+            tagged,
+            scan_ops,
+            #[cfg(feature = "xlsx")]
+            sampled_table_mark,
+            #[cfg(feature = "xlsx")]
+            sampled_prose_mark,
+        })
     }
 }
 

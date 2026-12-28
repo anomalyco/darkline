@@ -247,6 +247,8 @@ impl Writer {
 
     fn table(&mut self, out: &mut String, rows: &[Vec<String>], header_rows: usize, spans: &[CellSpan], widths: &[f32]) {
         let n = rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
+        // No overlapping spans reach the table grid, so no covered cell's text or merge is lost.
+        let spans = crate::tables::sanitize_spans(rows.len(), n, spans.to_vec());
         // Columns share the text's width as on the page when measured, else by their longest cell
         // (3 to 40 characters' worth), so a column of words isn't squeezed to a letter a line
         // beside a column of digits.

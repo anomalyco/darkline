@@ -69,6 +69,8 @@ pub(crate) struct Ev {
     pub ready: bool,
     pub removed: bool,
     pub closed: bool,
+    /// The close error, if ICA reported one with `didCloseSessionWithError:`.
+    pub close_error: Option<(isize, String)>,
     /// The functional unit a select is waiting for, and its answer.
     pub want: Option<usize>,
     pub selected: Option<std::result::Result<(), (isize, String)>>,
@@ -224,8 +226,12 @@ define_class!(
         }
 
         #[unsafe(method(device:didCloseSessionWithError:))]
-        fn did_close(&self, _device: &AnyObject, _error: Option<&NSError>) {
-            self.ivars().update(|e| e.closed = true);
+        fn did_close(&self, _device: &AnyObject, error: Option<&NSError>) {
+            let err = error_of(error);
+            self.ivars().update(|e| {
+                e.closed = true;
+                e.close_error = err;
+            });
         }
 
         #[unsafe(method(device:didEncounterError:))]
@@ -360,6 +366,16 @@ pub(crate) fn with_opened<R>(uuid: &str, f: impl FnOnce(&AnyObject) -> R) -> Opt
     Some(f(&dev))
 }
 
+/// Whether ICDevice reports an open session for `uuid` (main thread).
+pub(crate) fn has_open_session(uuid: &str) -> bool {
+    with_opened(uuid, |dev| {
+        // SAFETY: ICDevice's hasOpenSession, on the main thread.
+        let open: bool = unsafe { msg_send![dev, hasOpenSession] };
+        open
+    })
+    .unwrap_or(false)
+}
+
 /// End our session with `uuid` (main thread).
 pub(crate) fn close_session(uuid: &str) {
     // SAFETY: requestCloseSession on the main thread; the delegate stays until `forget`.
@@ -367,9 +383,13 @@ pub(crate) fn close_session(uuid: &str) {
 }
 
 /// Let go of `uuid`'s device and delegate (main thread), after its session closed or was given
-/// up on.
-pub(crate) fn forget(uuid: &str) {
-    let gone = WORLD.with_borrow_mut(|w| w.opened.iter().position(|(u, ..)| u == uuid).map(|i| w.opened.remove(i)));
+/// up on. Only removes the entry when it is the delegate for `chan` and `uuid`: a late forget
+/// can never detach a newer session's delegate.
+pub(crate) fn forget(uuid: &str, chan: &Arc<Chan>) {
+    let gone = WORLD.with_borrow_mut(|w| {
+        let i = w.opened.iter().position(|(u, _, d)| u == uuid && Arc::ptr_eq(d.ivars(), chan))?;
+        Some(w.opened.remove(i))
+    });
     if let Some((_, dev, _delegate)) = gone {
         // SAFETY: on the main thread; the delegate is cleared before it's released.
         unsafe {

@@ -1118,11 +1118,14 @@ pub(crate) fn page_tables(doc: &Document, page: usize, cancel: &CancelToken) -> 
             continue;
         }
         let (nc, nr) = (xs_u.len() - 1, ys_u.len() - 1);
-        let spans: Vec<CellSpan> = f
-            .spans
-            .into_iter()
-            .filter(|s| s.rows > 0 && s.cols > 0 && s.row.saturating_add(s.rows) <= nr && s.col.saturating_add(s.cols) <= nc)
-            .collect();
+        let spans: Vec<CellSpan> = crate::tables::sanitize_spans(
+            nr,
+            nc,
+            f.spans
+                .into_iter()
+                .filter(|s| s.rows > 0 && s.cols > 0 && s.row.saturating_add(s.rows) <= nr && s.col.saturating_add(s.cols) <= nc)
+                .collect(),
+        );
         let (xs, ys, spans) = if turn.quarters == 2 {
             let (w, h) = (turn.w as f64, turn.h as f64);
             let xs: Vec<f64> = xs_u.iter().rev().map(|&x| w - x as f64).collect();

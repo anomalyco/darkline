@@ -7,8 +7,7 @@ license.workspace = true
 description = "Scanners: discovery, capabilities, status and page-by-page scanning behind one backend trait (no UI)"
 
 [lib]
-# No unit tests or doctests (rustdoc costs a second a crate in cargo test).
-test = false
+# Doctests are off (rustdoc costs a second a crate in cargo test); unit tests run.
 doctest = false
 
 [features]

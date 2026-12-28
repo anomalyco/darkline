@@ -21,6 +21,8 @@ mod error;
 pub mod escl;
 #[cfg(target_os = "macos")]
 pub mod ica;
+#[cfg(any(target_os = "macos", test))]
+mod ica_session;
 pub mod lock;
 pub mod same;
 mod silhouette;
