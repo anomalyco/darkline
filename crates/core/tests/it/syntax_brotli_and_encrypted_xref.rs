@@ -425,7 +425,7 @@ fn attachment_pdf(ef_open: bool) -> Vec<u8> {
     use reader_ops::pdf::{Obj, crypt::Encryptor, obj::{Identity, write_dict}};
 
     let writer = Encryptor::new(&encrypt_options("secret", "owner")).unwrap();
-    let mut dict = writer.dict().clone();
+    let mut dict = writer.dict().unwrap().clone();
     let Some(Obj::Dict(cf)) = dict.get_mut(b"CF") else { unreachable!() };
     let Some(Obj::Dict(filter)) = cf.get_mut(b"StdCF") else { unreachable!() };
     if ef_open {

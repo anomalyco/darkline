@@ -22,9 +22,9 @@ fn streams(doc: &mut EditDoc, dss: &mut Dict, key: &[u8], data: &[Vec<u8>]) -> R
     Ok(Obj::Array(added))
 }
 
-fn append(bytes: Vec<u8>, edit: impl FnOnce(&mut EditDoc) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+fn append(bytes: Vec<u8>, password: Option<&str>, edit: impl FnOnce(&mut EditDoc) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
     let buffer = Arc::new(Bytes::Owned(bytes));
-    let mut doc = crate::edit::open(buffer.clone(), None, None)?;
+    let mut doc = crate::edit::open(buffer.clone(), password, None)?;
     let update = edit(&mut doc)?;
     drop(doc);
     let Some(Bytes::Owned(mut bytes)) = Arc::into_inner(buffer) else {
@@ -34,36 +34,40 @@ fn append(bytes: Vec<u8>, edit: impl FnOnce(&mut EditDoc) -> Result<Vec<u8>>) ->
     Ok(bytes)
 }
 
-pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm, revision: &Revision, cms: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm, revision: &Revision, cms: &[u8], password: Option<&str>) -> Result<(Vec<u8>, Vec<String>)> {
     let server = options.timestamp.ok_or_else(|| invalid("long-term signing requires a timestamp"))?;
     let policy = options.identity.usage_policy();
-    let certs = reader_sign::validation_certs_with_policy(cms, &evidence.crls, &evidence.ocsps, server, policy).map_err(|e| invalid(e.to_string()))?;
+    let collected =
+        reader_sign::validation_certs_with_policy_and_fetch(cms, &evidence.crls, &evidence.ocsps, server, policy, evidence.fetch).map_err(|e| invalid(e.to_string()))?;
+    let certs = collected.certs;
+    let crls = collected.crls;
+    let ocsps = collected.ocsps;
     // A VRI key covers the decoded /Contents, including its zero padding.
     let mut contents = cms.to_vec();
     contents.resize(revision.contents.len() / 2 - 1, 0);
     let key = reader_sign::vri_key(&contents);
-    let bytes = append(bytes, |doc| {
+    let bytes = append(bytes, password, |doc| {
         let (root, mut catalog) = catalog_of(doc)?;
         let (_, mut dss) = sub_dict(doc, &catalog, b"DSS");
         let (_, mut index) = sub_dict(doc, &dss, b"VRI");
         let mut entry = Dict::new();
         entry.set("Cert", streams(doc, &mut dss, b"Certs", &certs)?);
-        if !evidence.crls.is_empty() {
-            entry.set("CRL", streams(doc, &mut dss, b"CRLs", &evidence.crls)?);
+        if !crls.is_empty() {
+            entry.set("CRL", streams(doc, &mut dss, b"CRLs", &crls)?);
         }
-        if !evidence.ocsps.is_empty() {
-            entry.set("OCSP", streams(doc, &mut dss, b"OCSPs", &evidence.ocsps)?);
+        if !ocsps.is_empty() {
+            entry.set("OCSP", streams(doc, &mut dss, b"OCSPs", &ocsps)?);
         }
         index.set(key.as_bytes(), doc.add(Obj::Dict(entry)));
         dss.set("VRI", doc.add(Obj::Dict(index)));
         catalog.set("DSS", doc.add(Obj::Dict(dss)));
         doc.set(root, Obj::Dict(catalog));
         let mut update = vec![];
-        doc.write_update(&mut update, doc.sources[0].data().len() as u64, &mut SaveReport::default(), None)?;
+        doc.write_update(&mut update, doc.sources[0].data().len() as u64, &mut SaveReport::default(), None, doc.sources[0].trailer.encrypted)?;
         Ok(update)
     })?;
     let bytes = if evidence.archive {
-        append(bytes, |doc| {
+        append(bytes, password, |doc| {
             let (root, mut catalog) = catalog_of(doc)?;
             let (af, mut form) = sub_dict(doc, &catalog, b"AcroForm");
             let Some(Obj::Array(mut fields)) = doc.dget(&form, b"Fields") else {
@@ -99,7 +103,7 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
         bytes
     };
     let buffer = Arc::new(Bytes::Owned(bytes));
-    let doc = crate::edit::open(buffer.clone(), None, None)?;
+    let doc = crate::edit::open(buffer.clone(), password, None)?;
     if !doc.catalog().is_some_and(|c| c.has(b"DSS")) {
         return Err(invalid("could not reopen the document security store"));
     }
@@ -113,7 +117,7 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
     let Some(Bytes::Owned(bytes)) = Arc::into_inner(buffer) else {
         return Err(invalid("could not finish the signed copy"));
     };
-    Ok(bytes)
+    Ok((bytes, collected.notes))
 }
 
 /// Read shared validation material once per document. Keep verification

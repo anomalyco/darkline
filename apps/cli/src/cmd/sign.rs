@@ -29,7 +29,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 #[derive(Args)]
-#[command(group(ArgGroup::new("source").args(["cert", "p12", "pem", "pkcs11", "system", "csc_url"])))]
+#[command(group(ArgGroup::new("source").args(["cert", "p12", "pem", "pkcs11", "system", "csc_url", "beid"])))]
 #[command(group(ArgGroup::new("key_source").args(["cert", "pem"])))]
 #[command(mut_arg("password_stdin", |a| a.help("Read the signing key password or token PIN from the first line of standard input")))]
 #[command(mut_arg("password_file", |a| a.help("Read the signing key password or token PIN from the first line of a private file (0600)")))]
@@ -49,6 +49,14 @@ struct IdentityArgs {
     /// Absolute path to trusted PKCS#11 middleware. Use the password options for the token PIN.
     #[arg(long, value_name = "MODULE")]
     pkcs11: Option<PathBuf>,
+    /// Use the Belgian eID's PKCS#11 module, its `BELPIC` token and its `Signature` certificate.
+    /// Use the password options for the card PIN. The module is found in its usual install
+    /// locations; pass --pkcs11 when it is elsewhere.
+    #[arg(long, conflicts_with_all = ["token", "login"])]
+    beid: bool,
+    /// Certificate label on a PKCS#11 token (the Belgian eID's is `Signature`).
+    #[arg(long, value_name = "LABEL")]
+    label: Option<String>,
     /// Windows Personal certificate store or macOS Keychain.
     #[arg(long)]
     system: bool,
@@ -159,9 +167,15 @@ enum Pades {
 #[command(group(ArgGroup::new("artwork").args(["typed", "image", "strokes"])))]
 #[command(group(ArgGroup::new("appearance").multiple(true).args(["typed", "image", "strokes", "show_details"]).requires("placement")))]
 pub struct SignArgs {
-    /// Unencrypted PDF to sign. The original stays untouched.
+    /// PDF to sign. The original stays untouched. An encrypted PDF needs --input-password-file or --input-password-stdin.
     #[arg(required_unless_present = "listing", conflicts_with = "listing")]
     input: Option<String>,
+    /// Read the password of an encrypted input PDF from standard input: its first line.
+    #[arg(long, conflicts_with = "input_password_file")]
+    input_password_stdin: bool,
+    /// Read the password of an encrypted input PDF from this file: its first line.
+    #[arg(long, value_name = "PATH", conflicts_with = "input_password_stdin")]
+    input_password_file: Option<String>,
     /// New signed PDF.
     #[arg(short, long, required_unless_present = "listing", conflicts_with = "listing")]
     output: Option<String>,
@@ -169,7 +183,7 @@ pub struct SignArgs {
     #[arg(long)]
     list: bool,
     /// List PKCS#11 token names and PIN requirements without logging in.
-    #[arg(long, requires = "pkcs11", conflicts_with_all = ["password_stdin", "password_file", "token", "login"])]
+    #[arg(long, conflicts_with_all = ["password_stdin", "password_file", "token", "login"])]
     list_tokens: bool,
     #[command(flatten)]
     identity: IdentityArgs,
@@ -194,6 +208,11 @@ pub struct SignArgs {
     /// Embed an issuer-signed DER OCSP response for b-lt or b-lta. Repeat for each certificate.
     #[arg(long, value_name = "FILE", requires = "pades")]
     ocsp: Vec<String>,
+    /// Ask each certificate's issuer over the network for missing revocation material (the CRL its
+    /// distribution point names, else its OCSP responder) and embed it for b-lt or b-lta. Off
+    /// unless named: nothing in a document causes a request.
+    #[arg(long, conflicts_with = "listing")]
+    fetch_revocation: bool,
     /// Certify as the first signer: 1 forbids changes, 2 permits form filling and signing, 3 also permits annotations.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3), conflicts_with = "listing")]
     certify: Option<u8>,
@@ -261,6 +280,8 @@ struct Certificate {
     token: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     non_document_signing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -327,6 +348,18 @@ fn csc_fail(error: CscError) -> Fail {
     }
 }
 
+/// Where the Belgian eID's middleware puts its PKCS#11 module, on this platform.
+fn beid_module() -> Result<PathBuf, Fail> {
+    certificate::eid_module().ok_or_else(|| {
+        Fail::usage("the Belgian eID PKCS#11 module was not found in its usual install locations")
+            .hint("install the eID middleware, or pass --pkcs11 with the library's absolute path")
+    })
+}
+
+/// The Belgian eID's token name, whichever serial it carries.
+fn is_beid_token(name: &str) -> bool {
+    name.split_whitespace().next().is_some_and(|label| label.eq_ignore_ascii_case("BELPIC"))
+}
 impl IdentityArgs {
     fn csc_config(&self) -> Result<CscConfig, Fail> {
         let url = self.csc_url.as_deref().map(str::trim).filter(|url| !url.is_empty()).ok_or_else(|| Fail::usage("--csc-url requires a URL"))?;
@@ -557,6 +590,15 @@ impl IdentityArgs {
         if self.allow_non_document_cert { UsagePolicy::AllowNonDocumentSigning } else { UsagePolicy::Strict }
     }
 
+    fn module(&self) -> Result<PathBuf, Fail> {
+        if self.beid {
+            beid_module()
+        } else if let Some(path) = &self.pkcs11 {
+            Ok(path.clone())
+        } else {
+            Err(Fail::usage("--list-tokens requires --pkcs11 MODULE or --beid"))
+        }
+    }
     fn source(&self) -> Result<Source, Fail> {
         if (self.login || self.token.is_some()) && self.pkcs11.is_none() {
             return Err(Fail::usage("--login and --token require --pkcs11"));
@@ -595,12 +637,31 @@ impl IdentityArgs {
             return if list { self.csc_list_identities() } else { self.csc_identities() };
         }
         #[cfg(not(any(windows, target_os = "macos")))]
-        if list && !self.system && self.cert.is_none() && self.p12.is_none() && self.pem.is_none() && self.pkcs11.is_none() {
+        if list && !self.system && !self.beid && self.cert.is_none() && self.p12.is_none() && self.pem.is_none() && self.pkcs11.is_none() {
             return Ok((Vec::new(), Vec::new(), None, None));
         }
-        let source = self.source()?;
+        if self.label.is_some() && self.pkcs11.is_none() && !self.beid {
+            return Err(Fail::usage("--label requires --pkcs11 or --beid"));
+        }
+        let beid = if self.beid { Some(beid_module()?) } else { None };
+        let source = if let Some(module) = &beid {
+            if list {
+                // Listing is public on a card: no PIN is asked for.
+                Source::Pkcs11(module.clone())
+            } else {
+                let tokens = certificate::tokens(module).map_err(|e| Fail::new("certificate", 2, e.to_string()))?;
+                let chosen = tokens
+                    .iter()
+                    .find(|t| is_beid_token(&t.name))
+                    .or_else(|| (tokens.len() == 1).then(|| &tokens[0]))
+                    .ok_or_else(|| Fail::usage("no BELPIC token was found: is the eID card in the reader?"))?;
+                Source::Pkcs11Login { module: module.clone(), token: chosen.name.clone() }
+            }
+        } else {
+            self.source()?
+        };
         // Public discovery never needs the signing PIN, even when one was supplied.
-        let public = self.pkcs11.is_some() && !self.login;
+        let public = if beid.is_some() { list } else { self.pkcs11.is_some() && !self.login };
         let password = if public && list { None } else { self.password.get()? };
         let credentials = if public { "" } else { password.unwrap_or_default() };
         let found = source.candidates(credentials, self.usage_policy());
@@ -614,7 +675,9 @@ impl IdentityArgs {
         }
         let candidates = found.map_err(|e| {
             let fail = Fail::new("certificate", 2, e.to_string());
-            if public && e.is::<certificate::NoIdentities>() {
+            if self.beid {
+                fail.hint("is the eID card in the reader? check `sign --list-tokens --beid`")
+            } else if public && e.is::<certificate::NoIdentities>() {
                 fail.hint("for private certificates, use --list-tokens, then retry with --login --token NAME")
             } else {
                 fail
@@ -633,6 +696,17 @@ impl IdentityArgs {
             ids.retain(|id| id.token.as_ref() == Some(token));
             ineligible.retain(|cert| cert.token.as_ref() == Some(token));
         }
+        if self.beid {
+            ids.retain(|id| id.token.as_deref().is_some_and(is_beid_token));
+        }
+        let label = self.label.as_deref().or_else(|| (self.beid && !list).then_some("Signature"));
+        if let Some(want) = label {
+            ids.retain(|id| id.label.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(want)));
+            if ids.is_empty() {
+                return Err(Fail::usage(format!("no certificate labelled {want:?} on the token"))
+                    .hint("run certs list with --beid --pkcs11 MODULE (or --label) to see the token's certificate labels"));
+            }
+        }
         Ok((ids, ineligible, password, None))
     }
 
@@ -650,6 +724,7 @@ impl IdentityArgs {
                         expires: id.expires,
                         token: id.token,
                         non_document_signing,
+                        label: id.label,
                     }
                 })
                 .collect::<Vec<_>>();
@@ -661,14 +736,24 @@ impl IdentityArgs {
         }
         for id in &ids {
             let suffix = if id.is_non_document_signing() { "  [not marked for document signing]" } else { "" };
-            line(format!(
-                "{}  {}  {}  {}  {}{suffix}",
-                id.fingerprint,
-                id.subject,
-                id.issuer,
-                id.expires,
-                id.token.as_deref().unwrap_or_default()
-            ))?;
+            let token = id.token.as_deref().unwrap_or_default();
+            match id.label.as_deref() {
+                Some(label) => line(format!(
+                    "{}  {}  {}  {}  {}  {label}  {token}{suffix}",
+                    id.fingerprint,
+                    id.subject,
+                    id.issuer,
+                    id.expires,
+                    token,
+                ))?,
+                None => line(format!(
+                    "{}  {}  {}  {}  {token}{suffix}",
+                    id.fingerprint,
+                    id.subject,
+                    id.issuer,
+                    id.expires,
+                ))?,
+            }
         }
         for cert in &ineligible {
             let mut text = format!(
@@ -732,13 +817,13 @@ impl SignArgs {
             return Err(Fail::usage("timestamped profiles require an explicit --tsa URL"));
         }
         if matches!(profile, Pades::Basic | Pades::Timestamped) {
-            if !self.crl.is_empty() || !self.ocsp.is_empty() {
-                return Err(Fail::usage("--crl or --ocsp requires --pades b-lt or b-lta"));
+            if !self.crl.is_empty() || !self.ocsp.is_empty() || self.fetch_revocation {
+                return Err(Fail::usage("--crl, --ocsp or --fetch-revocation requires --pades b-lt or b-lta"));
             }
             return Ok((if self.timestamp.is_some() { "PAdES-B-T" } else { "PAdES-B-B" }, None));
         }
-        if self.crl.is_empty() && self.ocsp.is_empty() {
-            return Err(Fail::usage("b-lt and b-lta require --crl or --ocsp evidence (DER format)"));
+        if self.crl.is_empty() && self.ocsp.is_empty() && !self.fetch_revocation {
+            return Err(Fail::usage("b-lt and b-lta require --crl, --ocsp or --fetch-revocation evidence"));
         }
         let archive = matches!(profile, Pades::Archival);
         if self.crl.len() + self.ocsp.len() > 64 {
@@ -754,7 +839,7 @@ impl SignArgs {
         };
         let crls = self.crl.iter().map(&mut read).collect::<Result<_, Fail>>()?;
         let ocsps = self.ocsp.iter().map(read).collect::<Result<_, Fail>>()?;
-        Ok((if archive { "PAdES-B-LTA" } else { "PAdES-B-LT" }, Some(LongTerm { crls, ocsps, archive })))
+        Ok((if archive { "PAdES-B-LTA" } else { "PAdES-B-LT" }, Some(LongTerm { crls, ocsps, archive, fetch: self.fetch_revocation })))
     }
 
     fn appearance(&self) -> Result<Option<sign::Signature>, Fail> {
@@ -774,8 +859,8 @@ impl SignArgs {
 
 pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     if a.list_tokens {
-        let module = a.identity.pkcs11.as_deref().ok_or_else(|| Fail::usage("--list-tokens requires --pkcs11"))?;
-        let tokens = certificate::tokens(module).map_err(|e| Fail::new("certificate", 2, e.to_string()))?;
+        let module = a.identity.module()?;
+        let tokens = certificate::tokens(&module).map_err(|e| Fail::new("certificate", 2, e.to_string()))?;
         if g.json {
             let tokens = tokens.into_iter().map(|t| Token { name: t.name, needs_pin: t.needs_pin }).collect();
             return print_json(&Tokens { schema: schema("pkcs11-tokens"), tokens });
@@ -791,6 +876,17 @@ pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     if a.list {
         return a.identity.list(g);
     }
+    if a.input_password_stdin && a.identity.password.password_stdin {
+        return Err(Fail::usage("the PDF password and the signing key password can't both come from standard input").hint("give one of them with a *-file option"));
+    }
+    let input_password: Option<zeroize::Zeroizing<String>> = if let Some(path) = &a.input_password_file {
+        Some(crate::secret::from_file(path)?)
+    } else if a.input_password_stdin {
+        Some(crate::secret::from_stdin()?)
+    } else {
+        None
+    };
+    let pdf_password = input_password.as_deref().map(String::as_str);
     let (profile, long_term) = a.profile()?;
     let (mut ids, ineligible, password, csc_slot) = a.identity.identities(false)?;
     if let Some(fp) = &a.certificate {
@@ -831,16 +927,8 @@ pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     }
     let input = a.input.as_deref().ok_or_else(|| Fail::usage("give a PDF to sign"))?;
     let output = a.output.as_deref().filter(|p| *p != "-").ok_or_else(|| Fail::usage("give a new file path with --output"))?;
-    let pdf = Input::open(input, None)?;
-    let doc = match edit::open(&pdf, None) {
-        Ok(doc) if !doc.source(0).trailer.encrypted => doc,
-        Err(e) if e.code != "encrypted" => return Err(e),
-        _ => {
-            return Err(Fail::new("encrypted", 5, "signing requires an unencrypted PDF")
-                .file(input)
-                .hint("use `decrypt` to make a separate copy, then sign that copy"));
-        }
-    };
+    let pdf = Input::open(input, pdf_password)?;
+    let doc = edit::open(&pdf, pdf_password)?;
     let pages = doc.page_count();
     let signatures = doc.signatures() + 1 + usize::from(long_term.as_ref().is_some_and(|lt| lt.archive));
     let appearance = a.appearance()?;
@@ -872,14 +960,16 @@ pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
         pkcs7: a.pkcs7,
         long_term: long_term.as_ref(),
     };
-    let (field, bytes) = certificate::sign_copy(doc, Path::new(output), options).map_err(|e| {
+    let signed = certificate::sign_copy_report(doc, Path::new(output), options).map_err(|e| {
         if let Some(error) = csc_slot.as_ref().and_then(|slot| slot.take_error()) {
             csc_fail(error)
         } else {
             Fail::from(e)
         }
     })?;
+    let (field, bytes) = (signed.field, signed.bytes);
     let mut report = WriteReport::new("sign", vec![input.into()], false);
+    report.warnings = signed.notes;
     report.outputs.push(Written {
         path: output.into(),
         bytes,

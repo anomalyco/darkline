@@ -591,13 +591,36 @@ pub fn document_timestamp(server: &TimestampServer, parts: &[&[u8]]) -> Result<V
 }
 
 pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Trust) -> crate::Verification {
+    let mut notes = Vec::new();
     let checked = (|| -> Result<_> {
         let data = decode_cms(cms, true)?;
-        let (time, provider, _, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), trust.evidence(), trust.eutl.as_deref())?;
+        let mut crls = Vec::new();
+        let mut ocsps = Vec::new();
+        if trust.fetch_enabled() {
+            let mut certs = Vec::new();
+            if let Some(set) = &data.certificates {
+                for choice in set.0.iter() {
+                    if let CertificateChoices::Certificate(cert) = choice
+                        && let Ok(der) = cert.to_der()
+                    {
+                        certs.push(der);
+                    }
+                }
+            }
+            certs.extend(trust.anchor_certs());
+            (crls, ocsps, notes) = trust.fetch_evidence(&certs);
+        }
+        let evidence = if trust.fetch_enabled() {
+            crate::validation::Evidence { intermediates: trust.intermediates(), crls: &crls, ocsps: &ocsps }
+        } else {
+            trust.evidence()
+        };
+        let (time, provider, _, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), evidence, trust.eutl.as_deref())?;
         let date = der::DateTime::from_unix_duration(Duration::from_secs(time.as_secs()))?;
         Ok((date.to_string(), provider))
     })();
     let mut report = crate::Verification::invalid("invalid document timestamp");
+    report.revocation_notes = notes;
     match checked {
         Ok((time, provider)) => {
             report.integrity = "valid".into();

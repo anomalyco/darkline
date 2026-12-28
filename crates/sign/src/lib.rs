@@ -19,6 +19,24 @@ fn now() -> std::time::SystemTime {
     std::time::SystemTime::now()
 }
 
+/// The Belgian eID middleware's PKCS#11 module, where this platform installs it.
+pub fn eid_module() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let candidates = ["/usr/local/lib/libbeidpkcs11.dylib", "/opt/homebrew/lib/libbeidpkcs11.dylib"];
+    #[cfg(target_os = "linux")]
+    let candidates = [
+        "/usr/local/lib/libbeidpkcs11.so",
+        "/usr/lib/libbeidpkcs11.so",
+        "/usr/lib/x86_64-linux-gnu/libbeidpkcs11.so",
+        "/usr/lib/aarch64-linux-gnu/libbeidpkcs11.so",
+    ];
+    #[cfg(windows)]
+    let candidates = [r"C:\Windows\System32\beidpkcs11.dll"];
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let candidates: [&str; 0] = [];
+    candidates.iter().map(PathBuf::from).find(|path| path.is_file())
+}
+
 mod file;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -368,6 +386,8 @@ pub struct Identity {
     pub expires: String,
     pub token: Option<String>,
     pub needs_pin: bool,
+    /// The token's label for this certificate (`CKA_LABEL`), when it is from a PKCS#11 token.
+    pub label: Option<String>,
     cert: Certificate,
     chain: Vec<Certificate>,
     algorithm: Algorithm,
@@ -889,6 +909,7 @@ impl Identity {
             expires: tbs.validity().not_after.to_date_time().to_string(),
             token: None,
             needs_pin: false,
+            label: None,
             cert,
             chain: vec![],
             algorithm,
@@ -958,13 +979,19 @@ mod timestamp;
 #[cfg(feature = "timestamp")]
 mod ocsp;
 #[cfg(feature = "timestamp")]
+mod fetch;
+#[cfg(feature = "timestamp")]
 mod validation;
 #[cfg(feature = "timestamp")]
 pub use timestamp::TimestampServer;
 #[cfg(feature = "timestamp")]
 pub use timestamp::{document_timestamp, verify_document_timestamp};
 #[cfg(feature = "timestamp")]
-pub use validation::{check_evidence, validation_certs, validation_certs_with_policy, vri_key};
+pub use fetch::{Fetched, fetch_revocation};
+#[cfg(feature = "timestamp")]
+pub use validation::{
+    ValidationEvidence, check_evidence, validation_certs, validation_certs_with_policy, validation_certs_with_policy_and_fetch, vri_key,
+};
 #[cfg(feature = "timestamp")]
 mod cms_ber;
 #[cfg(feature = "timestamp")]

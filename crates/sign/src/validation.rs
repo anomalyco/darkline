@@ -24,11 +24,14 @@ pub fn vri_key(contents: &[u8]) -> String {
 }
 
 pub fn check_evidence(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Result<()> {
+    if crls.is_empty() && ocsps.is_empty() {
+        return Err("provide up to 64 DER revocation files, at most 32 MiB in total".into());
+    }
     parse_evidence(crls, ocsps).map(drop)
 }
 
 fn parse_evidence(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Result<Vec<super::ocsp::Response>> {
-    if !(1..=64).contains(&(crls.len() + ocsps.len())) || crls.iter().chain(ocsps).map(Vec::len).sum::<usize>() > 32 << 20 {
+    if crls.len() + ocsps.len() > 64 || crls.iter().chain(ocsps).map(Vec::len).sum::<usize>() > 32 << 20 {
         return Err("provide up to 64 DER revocation files, at most 32 MiB in total".into());
     }
     for bytes in crls {
@@ -152,6 +155,16 @@ fn current_crl(raw: &[u8], at: UnixTime) -> Option<webpki::CertRevocationList<'_
     (start..end).contains(&at.as_secs()).then(|| crl.into())
 }
 
+/// What a long-term signature should carry: certificates from the signer and timestamp chains,
+/// and the revocation material given plus anything fetched when asked.
+#[derive(Clone, Default)]
+pub struct ValidationEvidence {
+    pub certs: Vec<Vec<u8>>,
+    pub crls: Vec<Vec<u8>>,
+    pub ocsps: Vec<Vec<u8>>,
+    pub notes: Vec<String>,
+}
+
 /// Only a complete issuer path with fresh, signed status evidence can be
 /// archived. A local self-signed test identity cannot supply that evidence.
 pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], ocsps: &[Vec<u8>], server: &TimestampServer) -> Result<Vec<Vec<u8>>> {
@@ -165,11 +178,47 @@ pub fn validation_certs_with_policy(
     server: &TimestampServer,
     policy: super::UsagePolicy,
 ) -> Result<Vec<Vec<u8>>> {
-    let ocsps = parse_evidence(crls, ocsps)?;
+    validation_certs_with_policy_and_fetch(cms, crls, ocsps, server, policy, false).map(|v| v.certs)
+}
+
+pub fn validation_certs_with_policy_and_fetch(
+    cms: &[u8],
+    crls: &[Vec<u8>],
+    ocsps: &[Vec<u8>],
+    server: &TimestampServer,
+    policy: super::UsagePolicy,
+    fetch: bool,
+) -> Result<ValidationEvidence> {
     let data = decode_cms(cms, true)?;
     let info = data.signer_infos.0.get(0).ok_or("missing CMS signer")?;
     let attrs = info.unsigned_attrs.as_ref().ok_or("missing timestamp")?;
     let timestamp = decode_cms(&require(attrs, STAMP)?.to_der()?, false)?;
+    let mut merged_crls = crls.to_vec();
+    let mut merged_ocsps = ocsps.to_vec();
+    let mut notes = Vec::new();
+    if fetch {
+        let cms_certs = |data: &SignedData| -> Vec<Vec<u8>> {
+            data.certificates
+                .as_ref()
+                .map(|set| set.0.iter().filter_map(|c| match c { CertificateChoices::Certificate(cert) => cert.to_der().ok(), _ => None }).collect())
+                .unwrap_or_default()
+        };
+        let mut certs = cms_certs(&data);
+        for der in cms_certs(&timestamp) {
+            if !certs.contains(&der) {
+                certs.push(der);
+            }
+        }
+        if let Some(root) = &server.root {
+            certs.push(root.as_ref().to_vec());
+        }
+        let fetched = super::fetch_revocation(&certs, &merged_crls, &merged_ocsps);
+        notes = fetched.notes;
+        merged_crls.extend(fetched.crls);
+        merged_ocsps.extend(fetched.ocsps);
+    }
+    let ocsps = parse_evidence(&merged_crls, &merged_ocsps)?;
+    let crls = merged_crls.as_slice();
     let evidence = Evidence { crls, ocsps: &ocsps, ..Evidence::default() };
     let (at, _, covered, _) = verify_signature_timestamp(&timestamp, info.signature.as_bytes(), server.root.as_ref(), evidence, None)?;
     if !covered {
@@ -226,7 +275,8 @@ pub fn validation_certs_with_policy(
         }
     }
     result.map_err(|e| format!("could not verify long-term signer revocation evidence ({e})"))?;
-    certs.iter().map(|c| c.to_der().map_err(Into::into)).collect()
+    let certs = certs.iter().map(|c| c.to_der().map_err(Into::into)).collect::<Result<Vec<Vec<u8>>>>()?;
+    Ok(ValidationEvidence { certs, crls: merged_crls, ocsps: merged_ocsps, notes })
 }
 
 #[cfg(test)]

@@ -35,7 +35,12 @@ pub struct Trust {
     pub(crate) eutl: Option<std::sync::Arc<super::eutl::EutlStore>>,
     intermediates: Vec<CertificateDer<'static>>,
     crls: Vec<Vec<u8>>,
+    raw_ocsps: Vec<Vec<u8>>,
     ocsps: Vec<super::ocsp::Response>,
+    /// Fetch missing revocation material over the network when asked by the caller.
+    fetch: bool,
+    /// An explicitly chosen signer root, kept as given for a fetch's issuer lookup.
+    explicit_root: Option<Vec<u8>>,
 }
 
 impl Trust {
@@ -70,12 +75,32 @@ impl Trust {
 
     /// A signer root provided in memory, as DER or PEM.
     pub fn from_der(bytes: &[u8]) -> Result<Self> {
-        let root = webpki::anchor_from_trusted_cert(&certificate(bytes)?)?.to_owned();
-        Ok(Self { signer: Some(Roots::Explicit(root)), ..Self::default() })
+        let der = certificate(bytes)?.into_owned();
+        let root = webpki::anchor_from_trusted_cert(&der)?.to_owned();
+        Ok(Self { signer: Some(Roots::Explicit(root)), explicit_root: Some(der.to_vec()), ..Self::default() })
+    }
+
+    /// Fetch missing revocation material over the network, when the caller explicitly asked.
+    pub fn with_fetch(mut self, fetch: bool) -> Self {
+        self.fetch = fetch;
+        self
+    }
+
+    /// The certificates this trust decision names, for a fetch's issuer lookup.
+    pub(crate) fn anchor_certs(&self) -> Vec<Vec<u8>> {
+        let mut certs = Vec::new();
+        if let Some(root) = &self.explicit_root {
+            certs.push(root.clone());
+        }
+        if let Some(ts) = &self.timestamp {
+            certs.push(ts.to_vec());
+        }
+        certs
     }
 
     /// Embedded certificates supplement the untrusted issuer pool only.
     pub fn with_dss(&self, certs: Vec<Vec<u8>>, crls: Vec<Vec<u8>>, ocsps: Vec<Vec<u8>>) -> Self {
+        let raw_ocsps = ocsps.clone();
         let intermediates = certs
             .into_iter()
             .filter_map(|bytes| {
@@ -88,7 +113,7 @@ impl Trust {
             })
             .collect();
         let ocsps = ocsps.iter().filter_map(|raw| super::ocsp::parse(raw).ok()).collect();
-        Self { intermediates, crls, ocsps, ..self.clone() }
+        Self { intermediates, crls, raw_ocsps, ocsps, ..self.clone() }
     }
 
     /// Attach an opt-in, already-verified EU Trusted List store for eIDAS trust and qualification.
@@ -148,6 +173,9 @@ pub struct Verification {
     pub error: Option<String>,
     #[serde(skip)]
     non_document_usage_only: bool,
+    /// What fetching missing revocation material reported (only when that was asked for).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revocation_notes: Vec<String>,
 }
 
 impl Verification {
@@ -178,6 +206,7 @@ impl Verification {
             qualification: None,
             error,
             non_document_usage_only: false,
+            revocation_notes: vec![],
         }
     }
     pub fn invalid(error: impl Into<String>) -> Self {
@@ -353,7 +382,45 @@ fn check(
 
     // Only a separately authenticated timestamp can replace the signer's claimed time.
     let mut at = None;
-    let evidence = trust.evidence();
+    let mut extra_crls: Vec<Vec<u8>> = Vec::new();
+    let mut extra_ocsps: Vec<super::ocsp::Response> = Vec::new();
+    if trust.fetch {
+        let mut certs: Vec<Vec<u8>> = Vec::new();
+        for choice in embedded.0.iter() {
+            if let CertificateChoices::Certificate(cert) = choice
+                && let Ok(der) = cert.to_der()
+            {
+                certs.push(der);
+            }
+        }
+        if let Some(unsigned) = &signer.unsigned_attrs
+            && unsigned.iter().any(|a| a.oid == SIGNATURE_TIMESTAMP)
+            && let Ok(attr) = require(unsigned, SIGNATURE_TIMESTAMP)
+            && let Ok(raw) = attr.to_der()
+            && let Ok(stamp) = decode_cms(&raw, false)
+            && let Some(ts_certs) = &stamp.certificates
+        {
+            for choice in ts_certs.0.iter() {
+                if let CertificateChoices::Certificate(cert) = choice
+                    && let Ok(der) = cert.to_der()
+                {
+                    certs.push(der);
+                }
+            }
+        }
+        certs.extend(trust.anchor_certs());
+        let fetched = super::fetch_revocation(&certs, &trust.crls, &trust.raw_ocsps);
+        extra_crls = trust.crls.clone();
+        extra_crls.extend(fetched.crls);
+        extra_ocsps = trust.ocsps.clone();
+        extra_ocsps.extend(fetched.ocsps.iter().filter_map(|raw| super::ocsp::parse(raw).ok()));
+        report.revocation_notes = fetched.notes;
+    }
+    let evidence = if trust.fetch {
+        super::validation::Evidence { intermediates: &trust.intermediates, crls: &extra_crls, ocsps: &extra_ocsps }
+    } else {
+        trust.evidence()
+    };
     let mut timestamp_covered = false;
     let mut qualified_timestamp = false;
     if let Some(unsigned) = &signer.unsigned_attrs
@@ -554,7 +621,7 @@ fn check(
                 report.trust_reason = Some("eutl".into());
                 let anchor_der = CertificateDer::from(anchor_bytes.as_slice());
                 if let Ok(anchor) = webpki::anchor_from_trusted_cert(&anchor_der)
-                    && (!trust.crls.is_empty() || !trust.ocsps.is_empty())
+                    && (trust.fetch || !evidence.crls.is_empty() || !evidence.ocsps.is_empty())
                 {
                     match evidence.check_revocation(
                         &end,
@@ -592,7 +659,7 @@ fn check(
                 Ok(_) => {
                     report.trust = "trusted".into();
                     report.trust_reason = Some(source.into());
-                    if !trust.crls.is_empty() || !trust.ocsps.is_empty() {
+                    if trust.fetch || !evidence.crls.is_empty() || !evidence.ocsps.is_empty() {
                         match evidence.check_revocation(&end, anchors, &chain, trusted_time, usage) {
                             Ok(_) => {
                                 report.revocation = "good".into();
@@ -696,6 +763,24 @@ fn eutl_record_preference(
 }
 
 impl Trust {
+    pub(super) fn fetch_enabled(&self) -> bool {
+        self.fetch
+    }
+
+    pub(super) fn intermediates(&self) -> &[CertificateDer<'static>] {
+        &self.intermediates
+    }
+
+    /// Fetch missing revocation material for `certs` and merge it into this trust's evidence.
+    pub(super) fn fetch_evidence(&self, certs: &[Vec<u8>]) -> (Vec<Vec<u8>>, Vec<super::ocsp::Response>, Vec<String>) {
+        let fetched = super::fetch_revocation(certs, &self.crls, &self.raw_ocsps);
+        let mut crls = self.crls.clone();
+        crls.extend(fetched.crls);
+        let mut ocsps = self.ocsps.clone();
+        ocsps.extend(fetched.ocsps.iter().filter_map(|raw| super::ocsp::parse(raw).ok()));
+        (crls, ocsps, fetched.notes)
+    }
+
     pub(super) fn evidence(&self) -> super::validation::Evidence<'_> {
         super::validation::Evidence { intermediates: &self.intermediates, crls: &self.crls, ocsps: &self.ocsps }
     }

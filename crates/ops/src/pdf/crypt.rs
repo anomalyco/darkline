@@ -226,7 +226,8 @@ fn hash_r6(pw: &[u8], salt: &[u8], udata: &[u8]) -> Zeroizing<Vec<u8>> {
 /// dropped.
 pub struct Encryptor {
     key: Zeroizing<Vec<u8>>,
-    dict: Dict,
+    /// The `/Encrypt` dictionary to write; `None` when the file's own is reused as it is.
+    dict: Option<Dict>,
     /// AES IVs: each the next count encrypted under this random key (unpredictable, never
     /// repeated), so making the encryptor is the one step that needs random numbers, and fails
     /// without them rather than encrypt with a zero IV.
@@ -292,12 +293,51 @@ impl Encryptor {
         if !o.encrypt_metadata {
             d.set("EncryptMetadata", Obj::Bool(false));
         }
-        Ok(Encryptor { key: Zeroizing::new(fk.to_vec()), dict: d, iv_key, ivs: std::sync::atomic::AtomicU64::new(0) })
+        Ok(Encryptor { key: Zeroizing::new(fk.to_vec()), dict: Some(d), iv_key, ivs: std::sync::atomic::AtomicU64::new(0) })
     }
 
-    /// The `/Encrypt` dictionary to write.
-    pub fn dict(&self) -> &Dict {
-        &self.dict
+    /// Encrypt what an appended update adds with the key the file already has: the `/Encrypt`
+    /// dictionary is the file's own (reused, not rewritten), so the password that opened the file
+    /// opens what was appended to it, and everything stored before still decrypts.
+    ///
+    /// AES-256 (V5/R6) only, the one scheme this writer writes: appending AES-256 objects to a file
+    /// encrypted another way would garble every string the update adds.
+    pub fn existing(src: &super::Source) -> Result<Option<Encryptor>> {
+        if !src.trailer.encrypted {
+            return Ok(None);
+        }
+        let not_writable = || {
+            Error::new(
+                ErrorKind::Unsupported,
+                "the file's encryption can't be written by this build (AES-256 files can): save it encrypted with AES-256 first, then sign",
+            )
+        };
+        use hayro_interpret::hayro_syntax::object::Dict as HDict;
+        let id = crate::inspect::find_encrypt_ref(src.data()).ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "the document is encrypted but names no /Encrypt dictionary"))?;
+        let d = src.pdf.xref().get::<HDict<'_>>(id).ok_or_else(not_writable)?;
+        if d.get::<i64>(b"V").unwrap_or(0) != 5 || d.get::<i64>(b"R").unwrap_or(0) != 6 {
+            return Err(not_writable());
+        }
+        // A PDF 2.0 authorization code (`/AuthCode`, a MAC over the whole file) has to be recomputed
+        // by whoever appends, since it names the file's length; a validator that checks it calls the
+        // file unreadable once anything is added. The trailer isn't kept as a dictionary here (only
+        // the fields a save needs), so the bytes are read: a document whose text says `/AuthCode`
+        // would be refused too, which costs a signature and loses nothing.
+        if src.data().windows(9).any(|w| w == b"/AuthCode") {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the file's encryption carries a whole-file authorization code (a PDF 2.0 MAC) that appending would invalidate: encrypt it again without one (`encrypt` writes AES-256) and sign that copy",
+            ));
+        }
+        let key = src.file_key().ok_or_else(|| Error::new(ErrorKind::InvalidPdf, "the document's encryption key isn't known: it wasn't opened with its password"))?;
+        let mut iv_key = Zeroizing::new([0u8; 32]);
+        random(iv_key.as_mut_slice())?;
+        Ok(Some(Encryptor { key: Zeroizing::new(key.to_vec()), dict: None, iv_key, ivs: std::sync::atomic::AtomicU64::new(0) }))
+    }
+
+    /// The `/Encrypt` dictionary to write, `None` when the file's own is reused.
+    pub fn dict(&self) -> Option<&Dict> {
+        self.dict.as_ref()
     }
 
     pub fn min_version(&self) -> &'static str {
