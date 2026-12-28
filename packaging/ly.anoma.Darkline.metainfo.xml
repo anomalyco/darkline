@@ -53,6 +53,17 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.8.2" date="2026-12-28">
+      <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.8.2</url>
+      <description>
+        <ul>
+          <li>Added an Expand all / Collapse all toggle to the outline sidebar and clarified the 3D auto-open setting across all 15 locales.</li>
+          <li>Added an optional Arrow key navigation setting for smooth Up/Down scrolling and Left/Right page turning.</li>
+          <li>Previewed signer details when placing a certificate signature, with inline validation feedback.</li>
+          <li>Kept right-hand lines on scanned pages in reading order across OCR and Markdown export.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.8.1" date="2026-12-28">
       <url type="details">https://github.com/anomalyco/darkline/releases/tag/v1.8.1</url>
       <description>
