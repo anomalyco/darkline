@@ -94,6 +94,14 @@ pub struct Scripts {
     timer: Option<(u32, i64)>,
 }
 
+impl Scripts {
+    /// Whether the scripts hold a session, a pending question or a timer that could still edit
+    /// through the tab's editor.
+    pub(crate) fn holds_editor(&self) -> bool {
+        self.session.is_some() || self.pending.is_some() || self.ask.is_some() || self.timer.is_some()
+    }
+}
+
 /// A value a field's scripts refused: the field's name and what to say under it.
 pub struct FieldError {
     pub field: String,

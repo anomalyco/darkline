@@ -98,6 +98,15 @@ impl rune::Compositor<App> for Compositor {
     fn partial_frames(&self) -> bool {
         true
     }
+
+    fn trim_caches(&mut self, trim: rune::CacheTrim) -> bool {
+        #[cfg(feature = "gpu")]
+        if let Some(pages) = self.pages.as_mut() {
+            return pages.trim_caches(trim);
+        }
+        let _ = trim;
+        false
+    }
 }
 
 /// One slot of this frame that a 3D viewport is open for.

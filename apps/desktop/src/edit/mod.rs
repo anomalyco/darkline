@@ -1267,6 +1267,122 @@ pub(crate) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
         || markup::has_uncommitted_in(s, tab_id)
 }
 
+/// Whether tab `i`'s editor is untouched since it opened and every dialog, inline editor,
+/// background task or script that could still write through it is idle. Dropping such an editor
+/// frees its document state without changing what the tab shows or its revision.
+pub fn can_release_clean_editor(s: &App, i: usize) -> bool {
+    let Some(tab) = s.tabs.get(i) else { return false };
+    let Some(ed) = tab.edit.editor.as_ref() else { return false };
+    let Some(doc) = &tab.doc else { return false };
+    if tab.edit.dirty() || tab.edit.untitled {
+        return false;
+    }
+    if ed.doc.revision() != 0 || ed.doc.state_mark() != ed.saved || ed.saved != 0 {
+        return false;
+    }
+    if ed.doc.can_undo() || ed.doc.can_redo() || !ed.doc.history().is_empty() || !ed.groups.is_empty() {
+        return false;
+    }
+    if ed.doc.source_count() > 1 {
+        return false;
+    }
+    if ed.rebased || ed.saved_file.is_some() {
+        return false;
+    }
+    #[cfg(feature = "fs")]
+    if ed.saved_pdf.is_some() {
+        return false;
+    }
+    // The shown document must be the exact original base, never an edit preview.
+    if doc.id() != ed.base.id() {
+        return false;
+    }
+    #[cfg(feature = "fs")]
+    if tab.edit.has_signing_retry() || sign::cert_busy(s, tab.id) {
+        return false;
+    }
+    if tab.js.holds_editor() {
+        return false;
+    }
+    if s.edit.closing.is_some() || s.edit.signed_save.is_some() || s.edit.after_signing.is_some() || s.edit.discarding.contains(&tab.id) {
+        return false;
+    }
+    if dialog_open(s) {
+        return false;
+    }
+    if s.edit.rp.is_running() || s.edit.rp.open {
+        return false;
+    }
+    if s.edit.rd.marked(tab.id) {
+        return false;
+    }
+    if s.edit.fm.focus.is_some_and(|(t, _, _)| t == tab.id) {
+        return false;
+    }
+    if s.edit.te.open.is_some() || s.edit.tb.open.is_some() {
+        return false;
+    }
+    if table_edit::typing(s) || table_edit::held_in(s, Some(tab.id)).is_some() {
+        return false;
+    }
+    if elements::busy(s) || s.edit.el.picked.is_some() {
+        return false;
+    }
+    if s.edit.pi.is_busy() || s.edit.inserting.is_some() {
+        return false;
+    }
+    if crate::scan::holds_tab(s, tab.id) {
+        return false;
+    }
+    #[cfg(feature = "fs")]
+    if has_uncommitted_in(s, tab.id) {
+        return false;
+    }
+    // A visible tab also guards every tool, palette or placement armed over its pages.
+    let shown = i == s.active || (crate::split::two(s) && crate::split::other(s).is_some_and(|(j, _)| j == i));
+    if shown
+        && (s.edit.mk.tool != markup::Tool::Select
+            || s.edit.mk.picked.is_some()
+            || s.edit.mk.note_open
+            || markup::dragging(s)
+            || markup::busy(s)
+            || measure::active(s)
+            || placement::active(s)
+            || sign::placing(s)
+            || stamping::placing(s)
+            || tool_palette::placing(s)
+            || s.edit.cr.on
+            || s.edit.ml.open
+            || s.edit.nt.open)
+    {
+        return false;
+    }
+    true
+}
+
+/// Drop tab `i`'s clean, untouched editor when nothing holds it. True when it was dropped.
+pub fn release_clean_editor(s: &mut App, i: usize) -> bool {
+    if !can_release_clean_editor(s, i) {
+        return false;
+    }
+    if let Some(tab) = s.tabs.get_mut(i) {
+        tab.edit.editor = None;
+        flatten::on_clean_editor_released(tab);
+    }
+    true
+}
+
+/// Drop every clean, untouched editor. Returns how many were dropped.
+pub fn release_clean_editors(s: &mut App) -> usize {
+    let mut n = 0;
+    for i in 0..s.tabs.len() {
+        if release_clean_editor(s, i) {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// What's being typed into a form field, a text edit, a table's cell, a text box or a note, taken into the
 /// document before a save or close. Returns false if any active editor refused to commit (e.g. an
 /// overflowing paragraph, a form script refusal, or unrepresentable text-box characters).

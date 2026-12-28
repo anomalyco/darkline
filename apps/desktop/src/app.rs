@@ -19,11 +19,37 @@ use rune::time::Instant;
 use std::time::Duration;
 
 /// Bytes of rendered pixels the core keeps (previews and tiles together). Less on Windows, where
-/// most machines' GPU is integrated and draws from the same RAM.
-pub const RENDER_BUDGET: usize = if cfg!(windows) { 96 << 20 } else { 256 << 20 };
+/// most machines' GPU is integrated and draws from the same RAM, and in the browser, whose WASM
+/// heap never shrinks once grown.
+pub const RENDER_BUDGET: usize = if cfg!(any(windows, target_arch = "wasm32")) { 96 << 20 } else { 256 << 20 };
+/// Bytes of rendered pixels while the GPU draws settled visible pages: the CPU renderer keeps
+/// only thumbnails, previews and pages the GPU cannot draw.
+pub const RENDER_BUDGET_GPU: usize = if cfg!(windows) { 48 << 20 } else { 64 << 20 };
 /// Bytes of display lists (pages interpreted once per zoom), across all open documents. Less on
-/// Windows, as `RENDER_BUDGET`.
-pub const DISPLAY_LIST_BUDGET: usize = if cfg!(windows) { 96 << 20 } else { 256 << 20 };
+/// Windows and in the browser, as `RENDER_BUDGET`.
+pub const DISPLAY_LIST_BUDGET: usize = if cfg!(any(windows, target_arch = "wasm32")) { 96 << 20 } else { 256 << 20 };
+/// Bytes of display lists while the GPU draws visible pages: matches the core's single-page
+/// recording cap so large vector pages still record for the GPU.
+pub const DISPLAY_LIST_BUDGET_GPU: usize = if cfg!(windows) { 96 << 20 } else { 192 << 20 };
+/// Bytes of glyph bitmaps each render thread keeps.
+pub const GLYPH_BUDGET: usize = if cfg!(windows) || cfg!(target_arch = "wasm32") { 16 << 20 } else { 24 << 20 };
+/// Bytes of decoded images each render thread keeps.
+pub const DECODED_IMAGE_BUDGET: usize = if cfg!(windows) || cfg!(target_arch = "wasm32") { 16 << 20 } else { 24 << 20 };
+/// Bytes of GPU page scenes kept (visible and prefetched pages).
+pub const SCENE_BUDGET: usize = if cfg!(windows) { 64 << 20 } else { 128 << 20 };
+/// Bytes of rendered tiles left in the renderer's cache once the window rests; visible pages and
+/// wanted tiles are always kept above it.
+pub const REST_RENDER_BUDGET: usize = 16 << 20;
+/// Bytes of display lists left once the window rests; visible pages are always kept above it.
+pub const REST_DISPLAY_LIST_BUDGET: usize = 16 << 20;
+
+/// Bound the core's process-wide render caches to the desktop budgets. Called before the first
+/// page opens so the first renders already respect them.
+pub fn configure_budgets() {
+    reader_core::set_display_list_budget(DISPLAY_LIST_BUDGET);
+    reader_core::set_glyph_budget(GLYPH_BUDGET);
+    reader_core::set_decoded_image_budget(DECODED_IMAGE_BUDGET);
+}
 
 /// Maximum queued pages waiting on the background text-prefetch worker.
 #[cfg(feature = "threads")]
@@ -354,7 +380,7 @@ pub struct App {
     pub alt_tap: Option<crate::keymap::AltTap>,
     pub alt_carry: crate::keymap::AltCarry,
     pub window_focused: bool,
-    /// The renderer's byte budget now: `RENDER_BUDGET`, or in the grid what it shows (`tiles::sync`).
+    /// The renderer's byte budget now: `RENDER_BUDGET`, `RENDER_BUDGET_GPU` with the GPU, or in the grid what it shows (`tiles::sync`).
     pub render_budget: usize,
     /// The document and zoom (quantized scale) the view was last sharp at, once the renderer let
     /// go of its other zooms' tiles.
@@ -526,7 +552,11 @@ fn restored(headless: bool) -> App {
         None => channel(),
     };
     let prefetch = Prefetch::start();
-    reader_core::set_display_list_budget(DISPLAY_LIST_BUDGET);
+    configure_budgets();
+    let gpu = crate::gpu::Scenes::new(std::env::var_os(brand::env_var("TRACE")).is_some());
+    if let Some(g) = &gpu {
+        g.set_budget(SCENE_BUDGET);
+    }
     // Text edits look for characters in the document's other subsets of a font: what was found
     // is kept with the OCR cache, by file.
     reader_ops::edit::text::set_font_cache_dir(app_dirs().map(|d| d.cache().join("fonts")));
@@ -628,7 +658,7 @@ fn restored(headless: bool) -> App {
         gotor_notice: None,
         synctex: Default::default(),
         link_preview: Default::default(),
-        gpu: crate::gpu::Scenes::new(std::env::var_os(brand::env_var("TRACE")).is_some()),
+        gpu,
         recent: Vec::new(),
         recents: Default::default(),
         start: Default::default(),
@@ -1036,10 +1066,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             let (lists, n) = reader_core::display_list_usage();
             let mb = |b: usize| b as f64 / 1048576.0;
             let px = |m: &HashMap<TileKey, tiles::Shown>, lent: bool| m.values().filter(|t| t.px.is_some() && (!lent || t.lent.is_some())).map(|t| t.w as usize * t.h as usize * 4).sum::<usize>();
+            let (scene_bytes, scene_n) = s.gpu.as_ref().map_or((0, 0), |g| g.usage());
             // Shown tiles taken from the renderer's cache aren't in `rendered` (no second copy).
             eprintln!(
-                "trace: {:>7.1} ms memory: rendered {:.1} MB ({} bitmaps, {} renders so far), display lists {:.1} MB ({n}), shown {:.1} MB ({}; {:.1} MB moved out of rendered), thumbnails {:.1} MB",
-                process_ms(), mb(r.bytes), r.entries, r.rendered, mb(lists), mb(px(&s.tiles, false)), s.tiles.len(), mb(px(&s.tiles, true)), mb(px(&s.edit.thumbs, false))
+                "trace: {:>7.1} ms memory: rendered {:.1} MB ({} bitmaps, {} renders so far), display lists {:.1} MB ({n}), shown {:.1} MB ({}; {:.1} MB moved out of rendered), thumbnails {:.1} MB, gpu scenes {:.1} MB ({scene_n})",
+                process_ms(), mb(r.bytes), r.entries, r.rendered, mb(lists), mb(px(&s.tiles, false)), s.tiles.len(), mb(px(&s.tiles, true)), mb(px(&s.edit.thumbs, false)), mb(scene_bytes)
             );
             if reader_core::memtag::installed() {
                 eprintln!("trace: {:>7.1} ms {}", process_ms(), reader_core::memtag::report());
@@ -1797,6 +1828,7 @@ impl App {
             let was = crate::split::shown(self);
             // The tab going behind: its inline videos pause; a sound keeps playing.
             let vp = self.viewport;
+            let prev = self.active;
             if let Some(t) = self.tabs.get_mut(self.active) {
                 t.view.clear_bar(vp);
                 t.view.stop_scroll_motion();
@@ -1805,6 +1837,17 @@ impl App {
                 }
             }
             self.active = i;
+            // An untouched editor is free to reopen on the next edit; keep it while its tab still
+            // shares a visible split pane.
+            if !(crate::split::two(self) && crate::split::other(self).is_some_and(|(j, _)| j == prev)) {
+                crate::edit::release_clean_editor(self, prev);
+            }
+            // Sidebar thumbnails belong to the document in view.
+            if let Some(id) = self.tab().and_then(|t| t.doc.as_ref()).map(|d| d.id()) {
+                self.edit.thumbs.retain(|k, _| k.doc == id);
+            } else {
+                self.edit.thumbs.clear();
+            }
             // The pointer is over no widget of the tab now showing: whatever the old one had
             // hovered gets no Mouse Exit for a page it isn't on.
             self.edit.fm.hover = None;
@@ -1876,6 +1919,8 @@ impl App {
             }
             let id = doc.id();
             crate::link_preview::forget_doc(self, id);
+            self.edit.thumbs.retain(|k, _| k.doc != id);
+            self.edit.pi.forget_doc(id);
             self.prefetch.forget(id);
             self.prefetched.retain(|(d, _)| *d != id);
         }
@@ -1920,7 +1965,8 @@ impl App {
         }
         if self.trace {
             let (lists, _) = reader_core::display_list_usage();
-            eprintln!("trace: {:>7.1} ms tab closed, {} open ({} documents alive, display lists {} MB, tiles {} MB)", process_ms(), self.tabs.len(), reader_core::live_documents(), lists >> 20, self.renderer.stats().bytes >> 20);
+            let (scene_bytes, _) = self.gpu.as_ref().map_or((0, 0), |g| g.usage());
+            eprintln!("trace: {:>7.1} ms tab closed, {} open ({} documents alive, display lists {} MB, tiles {} MB, gpu scenes {:.1} MB)", process_ms(), self.tabs.len(), reader_core::live_documents(), lists >> 20, self.renderer.stats().bytes >> 20, scene_bytes as f64 / 1048576.0);
         }
     }
 

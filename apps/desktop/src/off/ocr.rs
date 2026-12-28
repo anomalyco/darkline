@@ -29,6 +29,9 @@ impl Ocr {
     pub fn busy(&self) -> bool {
         false
     }
+    pub fn release_idle_engine(&self, _force: bool) -> bool {
+        false
+    }
     pub fn carry(&mut self, _old: u64, _new: u64, _pages: &[(usize, usize)]) {}
     pub fn forget(&mut self, _doc: u64) {}
     pub fn warm_up(&mut self, _headless: bool) {}

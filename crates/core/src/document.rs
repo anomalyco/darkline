@@ -18,6 +18,11 @@ use std::sync::{Arc, Mutex};
 
 /// Text pages kept in memory per document; older ones are rebuilt on demand.
 const TEXT_CACHE_PAGES: usize = 48;
+/// Per-page metadata caches, bounded so a long read or many open tabs cannot grow without end.
+const ANNOT_CACHE_PAGES: usize = 128;
+const MEDIA_CACHE_PAGES: usize = 256;
+const REGION_CACHE_PAGES: usize = 256;
+const ANALYSIS_CACHE_PAGES: usize = 512;
 
 /// What a page is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +74,83 @@ struct TextCache {
     tick: u64,
 }
 
+/// A page-keyed cache bounded by entry count, least recently used evicted first.
+struct PageLru<V> {
+    map: HashMap<usize, (V, u64)>,
+    tick: u64,
+}
+
+impl<V> Default for PageLru<V> {
+    fn default() -> Self {
+        Self { map: HashMap::new(), tick: 0 }
+    }
+}
+
+impl<V> PageLru<V> {
+    fn get(&mut self, page: usize) -> Option<&V> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(&page).map(|(value, used)| {
+            *used = tick;
+            &*value
+        })
+    }
+
+    fn get_mut(&mut self, page: usize) -> Option<&mut V> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(&page).map(|(value, used)| {
+            *used = tick;
+            value
+        })
+    }
+
+    fn insert(&mut self, page: usize, value: V, cap: usize) {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.insert(page, (value, tick));
+        if self.map.len() > cap
+            && let Some(old) = self.map.iter().min_by_key(|(_, (_, used))| *used).map(|(k, _)| *k)
+        {
+            self.map.remove(&old);
+        }
+    }
+
+    fn remove(&mut self, page: usize) -> Option<V> {
+        self.map.remove(&page).map(|(value, _)| value)
+    }
+
+    fn clear(&mut self) {
+        self.map = HashMap::new();
+        self.tick = 0;
+    }
+
+    fn retain(&mut self, mut f: impl FnMut(&usize) -> bool) {
+        let before = self.map.len();
+        self.map.retain(|page, _| f(page));
+        if self.map.len() != before {
+            if self.map.is_empty() {
+                self.map = HashMap::new();
+            } else {
+                self.map.shrink_to_fit();
+            }
+        }
+    }
+}
+
+/// Retain only `keep` pages in a page map, releasing its bucket table when emptied.
+fn retain_pages<V>(map: &mut HashMap<usize, V>, keep: &std::ops::Range<usize>) {
+    let before = map.len();
+    map.retain(|page, _| keep.contains(page));
+    if map.len() != before {
+        if map.is_empty() {
+            *map = HashMap::new();
+        } else {
+            map.shrink_to_fit();
+        }
+    }
+}
+
 /// A page's media, read once. `None` is the negative cache: a page without media pays one
 /// annotation-list read and no allocation on every ask after it.
 enum MediaEntry {
@@ -81,15 +163,15 @@ struct Inner {
     path: Option<PathBuf>,
     id: u64,
     text: Mutex<TextCache>,
-    analysis: Mutex<HashMap<usize, PageAnalysis>>,
+    analysis: Mutex<PageLru<PageAnalysis>>,
     /// What OCR would recognise on each analysed page (from its own text and images).
-    regions: Mutex<HashMap<usize, Vec<OcrRegion>>>,
+    regions: Mutex<PageLru<Vec<OcrRegion>>>,
     ocr: Mutex<HashMap<usize, Arc<OcrPage>>>,
     /// Each page's annotations, as read once (`Document::annots`): a document never changes, and
     /// an edit shows a new one.
-    annots: Mutex<HashMap<usize, Arc<[crate::outline::PageAnnot]>>>,
+    annots: Mutex<PageLru<Arc<[crate::outline::PageAnnot]>>>,
     has_media: std::sync::OnceLock<bool>,
-    media: Mutex<HashMap<usize, MediaEntry>>,
+    media: Mutex<PageLru<MediaEntry>>,
     index: TextIndex,
     /// BLAKE3 of the file's bytes, for the OCR cache (worked out on first use, or in the
     /// background: `hash_file_in_background`).
@@ -226,12 +308,12 @@ impl Document {
                 path: None,
                 id: NEXT.fetch_add(1, Ordering::Relaxed),
                 text: Mutex::new(TextCache { pages: HashMap::new(), tick: 0 }),
-                analysis: Mutex::new(HashMap::new()),
-                regions: Mutex::new(HashMap::new()),
+                analysis: Mutex::new(PageLru::default()),
+                regions: Mutex::new(PageLru::default()),
                 ocr: Mutex::new(HashMap::new()),
-                annots: Mutex::new(HashMap::new()),
+                annots: Mutex::new(PageLru::default()),
                 has_media: std::sync::OnceLock::new(),
-                media: Mutex::new(HashMap::new()),
+                media: Mutex::new(PageLru::default()),
                 index: TextIndex::new(pages),
                 #[cfg(feature = "ocr")]
                 file_hash: std::sync::OnceLock::new(),
@@ -244,6 +326,10 @@ impl Document {
     /// A process-unique id, for cache keys.
     pub fn id(&self) -> u64 {
         self.inner.id
+    }
+    /// Internal render-cache key for backends that share the process-wide raster caches.
+    pub(crate) fn cache_id(&self) -> Option<u64> {
+        self.inner.backend.cache_id()
     }
     pub fn path(&self) -> Option<&Path> {
         self.inner.path.as_deref()
@@ -435,7 +521,7 @@ impl Document {
     /// What a layer change makes stale: text, analysis, OCR regions and annotations were read
     /// with the old layer state, and the text index's pages with it.
     fn layers_changed(&self) {
-        self.inner.text.lock().unwrap().pages.clear();
+        self.inner.text.lock().unwrap().pages = HashMap::new();
         self.inner.analysis.lock().unwrap().clear();
         self.inner.regions.lock().unwrap().clear();
         self.inner.annots.lock().unwrap().clear();
@@ -466,11 +552,11 @@ impl Document {
     /// Page `page`'s annotations a click could pick, bottom to top, for hit-testing (no editor
     /// needed): read from its `/Annots` once, then kept. A few microseconds.
     pub fn annots(&self, page: usize) -> Arc<[crate::outline::PageAnnot]> {
-        if let Some(a) = self.inner.annots.lock().unwrap().get(&page) {
+        if let Some(a) = self.inner.annots.lock().unwrap().get(page) {
             return a.clone();
         }
         let a: Arc<[crate::outline::PageAnnot]> = if page < self.page_count() { self.inner.backend.annots(page).into() } else { Arc::new([]) };
-        self.inner.annots.lock().unwrap().insert(page, a.clone());
+        self.inner.annots.lock().unwrap().insert(page, a.clone(), ANNOT_CACHE_PAGES);
         a
     }
 
@@ -519,7 +605,7 @@ impl Document {
     /// The document's media on `page`, read once and kept (a page without media is remembered
     /// as such, at no allocation). Dictionaries only: no clip is decoded.
     pub fn media(&self, page: usize) -> Arc<[crate::media::PageMedia]> {
-        if let Some(entry) = self.inner.media.lock().unwrap().get(&page) {
+        if let Some(entry) = self.inner.media.lock().unwrap().get(page) {
             return match entry {
                 MediaEntry::None => Arc::new([]),
                 MediaEntry::Some(list) => list.clone(),
@@ -527,7 +613,7 @@ impl Document {
         }
         let list: Arc<[crate::media::PageMedia]> = if page < self.page_count() { self.inner.backend.media(page).into() } else { Arc::new([]) };
         let entry = if list.is_empty() { MediaEntry::None } else { MediaEntry::Some(list.clone()) };
-        self.inner.media.lock().unwrap().insert(page, entry);
+        self.inner.media.lock().unwrap().insert(page, entry, MEDIA_CACHE_PAGES);
         list
     }
 
@@ -535,7 +621,7 @@ impl Document {
     /// that cache with no allocation (the viewer asks every frame). Not from `annots`, which
     /// leaves media out by design: asked after the notes had read the page, that said no.
     pub fn has_media_on_page(&self, page: usize) -> bool {
-        if let Some(entry) = self.inner.media.lock().unwrap().get(&page) {
+        if let Some(entry) = self.inner.media.lock().unwrap().get(page) {
             return matches!(entry, MediaEntry::Some(_));
         }
         !self.media(page).is_empty()
@@ -634,7 +720,11 @@ impl Document {
         let mut tp = TextPage::from_glyphs(page, size, &content.glyphs);
         let images: Vec<Rect> = content.images.iter().map(|q| q.bbox()).collect();
         let invisible: Vec<(Rect, &str)> = content.glyphs.iter().filter(|g| g.invisible && !g.text.trim().is_empty()).map(|g| (g.quad.bbox(), g.text.as_str())).collect();
-        self.inner.regions.lock().unwrap().insert(page, crate::ocr::plan(size, &tp, &images, &invisible));
+        self.inner
+            .regions
+            .lock()
+            .unwrap()
+            .insert(page, crate::ocr::plan(size, &tp, &images, &invisible), REGION_CACHE_PAGES);
         if let Some(ocr) = self.inner.ocr.lock().unwrap().get(&page).cloned() {
             tp = tp.with_ocr(&ocr);
             analysis.ocr = ocr.word_count() > 0;
@@ -690,7 +780,7 @@ impl Document {
         }
         let (tp, analysis) = self.build(page)?;
         let tp = Arc::new(tp);
-        self.inner.analysis.lock().unwrap().insert(page, analysis);
+        self.inner.analysis.lock().unwrap().insert(page, analysis, ANALYSIS_CACHE_PAGES);
         let mut c = self.inner.text.lock().unwrap();
         let tick = c.tick;
         c.pages.insert(page, (tp.clone(), tick));
@@ -735,16 +825,22 @@ impl Document {
 
     /// What the page is made of (text, scan, graphics). Interprets the page once.
     pub fn analyze(&self, page: usize) -> Result<PageAnalysis> {
-        if let Some(a) = self.inner.analysis.lock().unwrap().get(&page) {
-            return Ok(*a);
+        if let Some(a) = self.inner.analysis.lock().unwrap().get(page).copied() {
+            return Ok(a);
         }
         self.text_page(page)?;
-        Ok(self.inner.analysis.lock().unwrap()[&page])
+        if let Some(a) = self.inner.analysis.lock().unwrap().get(page).copied() {
+            return Ok(a);
+        }
+        // Evicted while the page's text stayed cached: build the analysis again.
+        let (_, a) = self.build(page)?;
+        self.inner.analysis.lock().unwrap().insert(page, a, ANALYSIS_CACHE_PAGES);
+        Ok(a)
     }
 
     /// The page's analysis if it has been computed (never interprets the page).
     pub fn cached_analysis(&self, page: usize) -> Option<PageAnalysis> {
-        self.inner.analysis.lock().unwrap().get(&page).copied()
+        self.inner.analysis.lock().unwrap().get(page).copied()
     }
 
     /// The OCR hook: words recognised on `page`, in page space, become part of its text
@@ -753,7 +849,7 @@ impl Document {
         self.page_size(page)?;
         self.inner.ocr.lock().unwrap().insert(page, Arc::new(ocr));
         self.inner.text.lock().unwrap().pages.remove(&page);
-        self.inner.analysis.lock().unwrap().remove(&page);
+        self.inner.analysis.lock().unwrap().remove(page);
         self.inner.index.invalidate(page);
         Ok(())
     }
@@ -761,16 +857,21 @@ impl Document {
     /// What automatic OCR recognises on `page` ([`crate::ocr::plan`]): the whole page for a scan
     /// (mostly image, no usable text of its own), nothing otherwise.
     pub fn ocr_regions(&self, page: usize) -> Result<Vec<OcrRegion>> {
-        if let Some(r) = self.inner.regions.lock().unwrap().get(&page) {
+        if let Some(r) = self.inner.regions.lock().unwrap().get(page) {
             return Ok(r.clone());
         }
         self.text_page(page)?;
-        Ok(self.inner.regions.lock().unwrap().get(&page).cloned().unwrap_or_default())
+        if let Some(r) = self.inner.regions.lock().unwrap().get(page) {
+            return Ok(r.clone());
+        }
+        // Cached text outlived its plan (an eviction): rebuild both from the page.
+        let (_, _) = self.build(page)?;
+        Ok(self.inner.regions.lock().unwrap().get(page).cloned().unwrap_or_default())
     }
 
     /// [`Document::ocr_regions`] if the page has been analysed already, without analysing it.
     pub fn ocr_regions_known(&self, page: usize) -> Option<Vec<OcrRegion>> {
-        self.inner.regions.lock().unwrap().get(&page).cloned()
+        self.inner.regions.lock().unwrap().get(page).cloned()
     }
 
     /// The recognised text of `page`, if it has been recognised.
@@ -858,7 +959,7 @@ impl Document {
         self.inner.ocr.lock().unwrap().insert(page, out.clone());
         self.inner.text.lock().unwrap().pages.remove(&page);
         // What the page draws is the same: only whether its text has recognised words changes.
-        if let Some(a) = self.inner.analysis.lock().unwrap().get_mut(&page) {
+        if let Some(a) = self.inner.analysis.lock().unwrap().get_mut(page) {
             a.ocr = out.word_count() > 0;
         }
         self.inner.index.invalidate(page);
@@ -961,14 +1062,31 @@ impl Document {
         crate::text_index::release_memory();
     }
 
-    /// Let go of the pages' text kept for selection and search (memory pressure, with
-    /// `trim_caches`): extracted again when asked for; searches extract the pages no longer
-    /// indexed, and the index isn't built up again.
+    /// Let go of the pages' text and per-page metadata kept for selection, search and notes
+    /// (memory pressure, with `trim_caches`): extracted again when asked for; searches extract
+    /// the pages no longer indexed, and the index isn't built up again. Recognised OCR words stay.
     pub fn trim_text(&self) {
-        self.inner.text.lock().unwrap().pages.clear();
+        self.inner.text.lock().unwrap().pages = HashMap::new();
+        self.inner.analysis.lock().unwrap().clear();
+        self.inner.regions.lock().unwrap().clear();
+        self.inner.annots.lock().unwrap().clear();
+        self.inner.media.lock().unwrap().clear();
         let budget = self.inner.index.budget();
         self.inner.index.set_budget(0);
         self.inner.index.set_budget(budget);
+    }
+
+    /// Let go of the per-page caches (text, analysis, OCR regions, annotations, media) outside
+    /// `keep` pages, shrinking their maps. The search index and recognised OCR words stay.
+    pub fn trim_page_caches(&self, keep: std::ops::Range<usize>) {
+        {
+            let mut c = self.inner.text.lock().unwrap();
+            retain_pages(&mut c.pages, &keep);
+        }
+        self.inner.analysis.lock().unwrap().retain(|page| keep.contains(page));
+        self.inner.regions.lock().unwrap().retain(|page| keep.contains(page));
+        self.inner.annots.lock().unwrap().retain(|page| keep.contains(page));
+        self.inner.media.lock().unwrap().retain(|page| keep.contains(page));
     }
 
     /// Search `pages` in order, calling `on_hit` (on this thread, in page order) for each page

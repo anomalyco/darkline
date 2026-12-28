@@ -150,6 +150,8 @@ struct DoneToast {
 /// 834-870 against 744 MB on CPU tiles; ending idle workers or trimming the heap didn't return
 /// it). Speed wins (the owner, 2026-11-28).
 const WORKERS: usize = 2;
+/// How long the loaded engine may sit idle before its model weights and thread pool are released.
+const IDLE_ENGINE_TTL: Duration = Duration::from_secs(8);
 
 pub struct Ocr {
     state: HashMap<Key, State>,
@@ -160,6 +162,10 @@ pub struct Ocr {
     /// last of them is done, not just the first.
     preparing: Arc<AtomicUsize>,
     engine: Arc<Mutex<Option<Result<OcrEngine, String>>>>,
+    /// External engine users (exports, scans, plugins): the idle trim never unloads under them.
+    external: Arc<AtomicUsize>,
+    /// When the engine last finished a job; drives the idle unload after `IDLE_ENGINE_TTL`.
+    last_used: Arc<Mutex<Option<Instant>>>,
     dir: Option<PathBuf>,
     /// A page has been sent to the recogniser this launch (the warm-up then has nothing to do).
     job_started: Arc<AtomicBool>,
@@ -214,12 +220,43 @@ impl Drop for Ocr {
     }
 }
 
+/// Marks an external engine user active and records when its use ended, so idle trimming neither
+/// unloads the engine under it nor forgets when it was last needed.
+struct EngineUse {
+    external: Arc<AtomicUsize>,
+    last_used: Arc<Mutex<Option<Instant>>>,
+}
+
+impl EngineUse {
+    fn new(external: Arc<AtomicUsize>, last_used: Arc<Mutex<Option<Instant>>>) -> Self {
+        external.fetch_add(1, Ordering::AcqRel);
+        Self { external, last_used }
+    }
+}
+
+impl Drop for EngineUse {
+    fn drop(&mut self) {
+        touch_last_used(&self.last_used);
+        self.external.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn touch_last_used(last_used: &Mutex<Option<Instant>>) {
+    *last_used.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn last_used_expired(last_used: &Mutex<Option<Instant>>) -> bool {
+    last_used.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.elapsed() >= IDLE_ENGINE_TTL)
+}
+
 impl Ocr {
     fn new(workers: usize) -> Self {
         let shared: Arc<(Mutex<Shared>, Condvar)> = Arc::default();
         let (tx, events) = channel();
         // One engine for both workers (built on first use), and the cache in the app's cache folder.
         let engine: Arc<Mutex<Option<Result<OcrEngine, String>>>> = Arc::default();
+        let external = Arc::new(AtomicUsize::new(0));
+        let last_used: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         #[cfg(any(windows, target_os = "linux"))]
         crate::ocr_models::set_engine(engine.clone());
         let dir = crate::app::app_dirs().map(|d| d.cache().join("ocr"));
@@ -227,12 +264,22 @@ impl Ocr {
         let preparing = Arc::new(AtomicUsize::new(0));
         let job_started = Arc::new(AtomicBool::new(false));
         for i in 0..workers {
-            let (s, tx, engine, cache, dir, preparing, started) = (shared.clone(), tx.clone(), engine.clone(), cache.clone(), dir.clone(), preparing.clone(), job_started.clone());
+            let (s, tx, engine, cache, dir, preparing, started, external_worker, last_used_worker) = (
+                shared.clone(),
+                tx.clone(),
+                engine.clone(),
+                cache.clone(),
+                dir.clone(),
+                preparing.clone(),
+                job_started.clone(),
+                external.clone(),
+                last_used.clone(),
+            );
             std::thread::Builder::new()
                 .name(format!("ocr-{i}"))
                 .spawn(move || {
                     reader_core::memtag::set(reader_core::memtag::Tag::Ocr);
-                    worker(s, tx, engine, cache, dir, preparing, started)
+                    worker(s, tx, engine, cache, dir, preparing, started, external_worker, last_used_worker)
                 })
                 .expect("spawn OCR worker");
         }
@@ -242,6 +289,8 @@ impl Ocr {
             events,
             preparing,
             engine,
+            external,
+            last_used,
             dir,
             job_started,
             warm_up_asked: false,
@@ -424,6 +473,30 @@ impl Ocr {
         }
         let s = self.shared.0.lock().unwrap();
         !s.queue.is_empty() || !s.running.is_empty()
+    }
+
+    /// Drop the loaded recognition engine while idle so its model weights and thread pool are
+    /// returned to the system; the next page read loads it again on demand. `force` ignores the
+    /// idle delay (closing all tabs has nothing left that can need it).
+    pub fn release_idle_engine(&self, force: bool) -> bool {
+        if self.busy() || self.external.load(Ordering::Acquire) > 0 {
+            return false;
+        }
+        if !force && !last_used_expired(&self.last_used) {
+            return false;
+        }
+        let Ok(mut slot) = self.engine.try_lock() else { return false };
+        if self.external.load(Ordering::Acquire) > 0 {
+            return false;
+        }
+        let dropped = slot.take();
+        drop(slot);
+        let Some(dropped) = dropped else { return false };
+        let _ = crate::background::spawn("ocr-unload", move || {
+            drop(dropped);
+            trim_heap();
+        });
+        true
     }
 
     /// Pages of `doc` that still need recognition (or haven't been analysed yet; workers inspect
@@ -771,12 +844,15 @@ impl Ocr {
 #[derive(Clone)]
 pub struct Recognizer {
     engine: Arc<Mutex<Option<Result<OcrEngine, String>>>>,
+    external: Arc<AtomicUsize>,
+    last_used: Arc<Mutex<Option<Instant>>>,
     cache: Option<OcrCache>,
 }
 
 impl Recognizer {
     /// Recognise `page` (from the cache when it has it); the words join the page's text.
     pub fn recognize(&self, doc: &Document, page: usize, cancel: &CancelToken) {
+        let _active = EngineUse::new(self.external.clone(), self.last_used.clone());
         if let Ok(engine) = shared_engine(&self.engine) {
             let _ = doc.recognize_cached(page, &engine, OcrParams::default(), self.cache.as_ref(), cancel);
         }
@@ -785,7 +861,12 @@ impl Recognizer {
 
 impl Ocr {
     pub fn recognizer(&self) -> Recognizer {
-        Recognizer { engine: self.engine.clone(), cache: self.dir.clone().map(|d| OcrCache::new(d, OcrCache::DEFAULT_MAX_BYTES)) }
+        Recognizer {
+            engine: self.engine.clone(),
+            external: self.external.clone(),
+            last_used: self.last_used.clone(),
+            cache: self.dir.clone().map(|d| OcrCache::new(d, OcrCache::DEFAULT_MAX_BYTES)),
+        }
     }
 }
 
@@ -830,11 +911,11 @@ impl Ocr {
             return;
         }
         let Some(dir) = self.dir.clone() else { return };
-        let (engine, started) = (self.engine.clone(), self.job_started.clone());
+        let (engine, started, external, last_used) = (self.engine.clone(), self.job_started.clone(), self.external.clone(), self.last_used.clone());
         let delay = 30.0f32;
         let _ = std::thread::Builder::new().name("ocr-warmup".into()).spawn(move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Ocr);
-            warm_up(&dir, &engine, &started, delay)
+            warm_up(&dir, &engine, &started, delay, &external, &last_used)
         });
     }
 }
@@ -844,10 +925,17 @@ impl Ocr {
 static WARM_UP_PAGE: &[u8] = include_bytes!("../assets/ocr-warmup.pdf");
 
 #[cfg(not(target_os = "macos"))]
-fn warm_up(_: &Path, _: &Mutex<Option<Result<OcrEngine, String>>>, _: &AtomicBool, _: f32) {}
+fn warm_up(_: &Path, _: &Mutex<Option<Result<OcrEngine, String>>>, _: &AtomicBool, _: f32, _: &Arc<AtomicUsize>, _: &Arc<Mutex<Option<Instant>>>) {}
 
 #[cfg(target_os = "macos")]
-fn warm_up(dir: &Path, engine: &Mutex<Option<Result<OcrEngine, String>>>, started: &AtomicBool, delay: f32) {
+fn warm_up(
+    dir: &Path,
+    engine: &Mutex<Option<Result<OcrEngine, String>>>,
+    started: &AtomicBool,
+    delay: f32,
+    external: &Arc<AtomicUsize>,
+    last_used: &Arc<Mutex<Option<Instant>>>,
+) {
     let trace = std::env::var_os(crate::brand::env_var("TRACE")).is_some();
     let skip = |why: &str| {
         if trace {
@@ -868,6 +956,7 @@ fn warm_up(dir: &Path, engine: &Mutex<Option<Result<OcrEngine, String>>>, starte
     if objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled() {
         return skip("Low Power Mode");
     }
+    let _active = EngineUse::new(external.clone(), last_used.clone());
     let Ok(engine) = shared_engine(engine) else { return skip("no engine") };
     let Some(marker) = vision_marker(dir, &engine) else { return skip("not Vision") };
     if marker.exists() {
@@ -919,6 +1008,8 @@ fn worker(
     dir: Option<PathBuf>,
     preparing: Arc<AtomicUsize>,
     job_started: Arc<AtomicBool>,
+    external: Arc<AtomicUsize>,
+    last_used: Arc<Mutex<Option<Instant>>>,
 ) {
     let mut recognised = false;
     let trace = std::env::var_os(crate::brand::env_var("TRACE")).is_some();
@@ -948,6 +1039,32 @@ fn worker(
                     drop(s);
                     trim_heap();
                     s = lock.lock().unwrap();
+                    continue;
+                }
+                // Idle long enough with no queued or running work and no external user: drop the
+                // loaded engine (off the UI thread) and return its memory.
+                if s.queue.is_empty()
+                    && s.running.is_empty()
+                    && external.load(Ordering::Acquire) == 0
+                    && last_used_expired(&last_used)
+                {
+                    drop(s);
+                    if let Ok(mut slot) = engine.try_lock()
+                        && external.load(Ordering::Acquire) == 0
+                        && let Some(dropped) = slot.take()
+                    {
+                        drop(slot);
+                        drop(dropped);
+                        trim_heap();
+                    }
+                    s = lock.lock().unwrap();
+                    if s.closed {
+                        return;
+                    }
+                    if !s.queue.is_empty() {
+                        continue;
+                    }
+                    s = cv.wait_timeout(s, std::time::Duration::from_secs(1)).unwrap().0;
                     continue;
                 }
                 // Idle: let go of closed documents' render caches, now and every second. Each
@@ -1020,6 +1137,7 @@ fn worker(
                 Err(e) => Event::Failed(key, e.to_string()),
             }
         };
+        touch_last_used(&last_used);
         {
             let mut s = shared.0.lock().unwrap();
             s.running.retain(|r| r.job != job);

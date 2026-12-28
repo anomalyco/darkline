@@ -3,7 +3,7 @@
 //! its pixels are ready when the first frame is built. Everything else (other tabs, outline,
 //! text, OCR) waits until the first page is on screen.
 
-use crate::app::{Opened, RENDER_BUDGET};
+use crate::app::{Opened, RENDER_BUDGET, configure_budgets};
 use crate::session::{self, Session};
 use crate::tab::{Fit, Restore};
 use reader_core::{PageRenderer, PageTheme};
@@ -186,6 +186,8 @@ pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) -> bool {
 
 /// Called first thing in `main` (not for headless runs, which open synchronously).
 pub fn start(session_on: bool) {
+    // Set the core budgets before the first page opens and queues its renders.
+    configure_budgets();
     let args: Vec<PathBuf> = file_args(rune::extra_args()).into_iter().map(|a| std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a))).collect();
     let sess: Option<Session> = if session_on {
         crate::app::app_dirs().and_then(|d| session::load_for_launch(d.state())).or_else(session::load_web)

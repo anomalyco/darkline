@@ -198,6 +198,10 @@ pub struct Overlay {
 pub trait Backend: Send + Sync {
     /// A short engine name (`"hayro"`).
     fn name(&self) -> &'static str;
+    /// Internal render-cache key for backends that share the process-wide raster caches.
+    fn cache_id(&self) -> Option<u64> {
+        None
+    }
     fn page_count(&self) -> usize;
     /// The page's displayed size in points (after rotation and the crop box).
     fn page_size(&self, page: usize) -> Result<Size>;

@@ -623,6 +623,49 @@ impl PageRenderer {
         }
     }
 
+    /// Drop cached tiles that are not wanted by the view and not on `keep` pages until the
+    /// cache holds `target_bytes` bytes or fewer, and return the bytes freed. The active
+    /// budget, `wanted` and `keep` entries are left untouched, so visible pages stay resident
+    /// and the next passive sync redraws nothing.
+    pub fn trim_to(&self, target_bytes: usize, keep: &[(u64, std::ops::Range<usize>)]) -> usize {
+        let mut removed = Vec::new();
+        let mut freed = 0usize;
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            while s.bytes > target_bytes {
+                let wanted = &s.wanted;
+                let victim = s
+                    .cache
+                    .iter()
+                    .filter(|(k, e)| {
+                        e.tile.bitmap.byte_len() > 0
+                            && !wanted.contains_key(*k)
+                            && !keep.iter().any(|(d, r)| *d == k.doc && r.contains(&(k.page as usize)))
+                    })
+                    .min_by_key(|(k, e)| (matches!(k.kind, TileKind::Preview), e.tick))
+                    .map(|(k, _)| *k);
+                let Some(k) = victim else { break };
+                if let Some(e) = s.cache.remove(&k) {
+                    let len = e.tile.bitmap.byte_len();
+                    s.bytes -= len;
+                    s.evicted += 1;
+                    freed = freed.saturating_add(len);
+                    removed.push(e.tile);
+                }
+            }
+        }
+        // Pixels are dropped outside the state lock (and recycled on the browser build).
+        for tile in removed {
+            #[cfg(target_arch = "wasm32")]
+            if let Ok(tile) = Arc::try_unwrap(tile) {
+                crate::hayro::raster::recycle(tile.bitmap.data);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(tile);
+        }
+        freed
+    }
+
     /// Document `old` gives way to `new` (an edit's preview): what was rendered for its pages
     /// `(old_page, new_page)` is kept under the new document, the rest is dropped. Work queued
     /// for `old` is dropped (the view asks again). A tile's `key` stays the one it was

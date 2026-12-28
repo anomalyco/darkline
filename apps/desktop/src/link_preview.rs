@@ -542,6 +542,14 @@ impl State {
         }
     }
 
+    /// Drop cached previews while no card is active or waiting to show.
+    pub fn trim_cache(&mut self) {
+        if self.active.is_none() && self.next.is_none() {
+            self.cache.clear();
+            self.cache_bytes = 0;
+        }
+    }
+
     fn ensure_worker(&mut self, waker: Option<rune::Waker>) -> Option<&Lane<RenderJob>> {
         if self.lane.is_none() {
             let (tx, rx) = channel::<RenderResult>();
@@ -1013,6 +1021,11 @@ pub fn dismiss_doc(s: &mut App, doc_id: u64) {
 /// Release cached previews and cancel any active hover for a closed or replaced document.
 pub fn forget_doc(s: &mut App, doc_id: u64) {
     s.link_preview.forget_doc(doc_id);
+}
+
+/// Drop cached previews while no hover card is active or waiting.
+pub fn trim_cache(s: &mut App) {
+    s.link_preview.trim_cache();
 }
 
 /// Resolve the tab, view, and viewport currently displayed in `side`.

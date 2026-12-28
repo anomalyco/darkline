@@ -193,7 +193,16 @@ impl Default for PaddleConfig {
         // read each page in the background as the next is taken: a page took 45-50% more CPU on 9
         // threads (the Pixel 8a's cores) than on 2, for an answer no one waits for (the owner's
         // Pixel 8a grew hot scanning; reading the words is most of a page's work).
-        let threads = if cfg!(target_os = "android") { Some(2) } else { None };
+        // Many-core hosts: cap the per-engine pool at 16 so background page OCR does not spawn
+        // dozens of persistent inference threads and per-thread allocator arenas, and so dropping
+        // an idle engine releases its pool.
+        let threads = if cfg!(target_os = "android") {
+            Some(2)
+        } else if cfg!(target_arch = "wasm32") {
+            None
+        } else {
+            std::thread::available_parallelism().ok().map(|n| n.get()).filter(|&n| n > 16).map(|_| 16)
+        };
         PaddleConfig { det_max_side_fast: 1280, det_max_side_accurate: 2048, rec_batch: 6, threads }
     }
 }

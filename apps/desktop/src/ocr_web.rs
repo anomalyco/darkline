@@ -88,6 +88,10 @@ impl Ocr {
         !self.web.queue.is_empty() || !self.web.jobs.is_empty() || self.web.render.is_some()
     }
 
+    pub fn release_idle_engine(&self, _force: bool) -> bool {
+        false
+    }
+
     /// Whether a searchable-PDF export is actively waiting on OCR, queued, building, or writing:
     /// closing or reloading the page now would lose it (`updater/web.rs`).
     pub fn save_active(&self) -> bool {

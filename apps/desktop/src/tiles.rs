@@ -253,14 +253,14 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
                 let on_pages: Vec<usize> = on.clone().collect();
                 let near_pages: Vec<usize> = near.clone().filter(|i| !on.contains(i)).chain(prefetch.iter().copied()).collect();
                 if let Some(o) = &other {
-                    g.want_batches(&[
+                    g.want_batches_visible(2, &[
                         (&doc, &on_pages, rs, theme),
                         (&o.doc, &o.on_scenes, o.rs, o.theme),
                         (&doc, &near_pages, rs, theme),
                         (&o.doc, &o.near_scenes, o.rs, o.theme),
                     ]);
                 } else {
-                    g.want_batches(&[(&doc, &on_pages, rs, theme), (&doc, &near_pages, rs, theme)]);
+                    g.want_batches_visible(1, &[(&doc, &on_pages, rs, theme), (&doc, &near_pages, rs, theme)]);
                 }
             }
             if blocks {
@@ -274,19 +274,33 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
         _ => plan_themed(&doc, &tab.view.layout, tab.view.scroll, [vw, vh], scale, theme, &|_| false),
     };
     // The grid's previews are small and many: the renderer keeps what it plans (the pages on
-    // screen and a screen either side) twice over, not 256 MB of pages flung past.
+    // screen and a screen either side) twice over, not 256 MB of pages flung past. With the GPU
+    // drawing every visible page, the CPU renderer only keeps thumbnails and previews; a visible
+    // page falling back to CPU tiles keeps the full budget.
+    let gpu_on = s.gpu.as_ref().is_some_and(|g| g.on_gpu()) && !grid;
+    let cpu_fallback = gpu_on && {
+        let g = s.gpu.as_ref().expect("checked above");
+        vis.clone().any(|i| !g.draws_themed(id, i, theme))
+            || other.as_ref().is_some_and(|o| o.grid || o.plan.vis.clone().any(|i| !g.draws_themed(o.id, i, o.theme)))
+    };
     let budget = if grid {
         let bytes = |k: &TileKey| {
             let (sz, f) = (tab.view.layout.sizes[k.page as usize], k.scale());
             (sz.w * f).ceil() as usize * (sz.h * f).ceil() as usize * 4
         };
         (show.iter().map(bytes).sum::<usize>() * 2).max(16 << 20)
+    } else if gpu_on && !cpu_fallback {
+        crate::app::RENDER_BUDGET_GPU
     } else {
         crate::app::RENDER_BUDGET
     };
     if budget.abs_diff(s.render_budget) > budget / 8 {
         s.renderer.set_budget(budget);
         s.render_budget = budget;
+    }
+    let dl_budget = if gpu_on && !cpu_fallback { crate::app::DISPLAY_LIST_BUDGET_GPU } else { crate::app::DISPLAY_LIST_BUDGET };
+    if reader_core::display_list_budget() != dl_budget {
+        reader_core::set_display_list_budget(dl_budget);
     }
     // Previews of the hit pages ahead right after the on-screen ones (`plan` puts those first).
     let n = vis.len().min(jobs.len());
