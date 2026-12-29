@@ -229,8 +229,8 @@ pub(super) struct Shown {
     clip: bool,
     /// The picked text box's font (`FONTS`).
     picked_font: Option<u8>,
-    /// The toolbar's Undo, Redo and the place kept for each, shown.
-    history: [bool; 4],
+    /// The toolbar's Undo, Redo and Undo's place kept when only Redo remains, shown.
+    history: [bool; 3],
 }
 
 thread_local! {
@@ -273,7 +273,10 @@ fn shown(rt: &Rt) -> Result<Shown, String> {
         Some("Stamp") => Picked::Stamp,
         _ => Picked::Nothing,
     };
-    let history = ["undo", "redo", "undo-room", "redo-room"].map(|k| rt.find(k).is_some());
+    if rt.find("redo-room").is_some() {
+        return Err("redo-room placeholder should not be mounted".into());
+    }
+    let history = ["undo", "redo", "undo-room"].map(|k| rt.find(k).is_some());
     Ok(Shown { active: s.active, docs: [count(s, 0)?, count(s, 1)?], picked: Some(picked), clip: s.edit.tb.clip.is_some(), picked_font, history })
 }
 
@@ -1085,11 +1088,12 @@ fn check(rt: &Rt, m: &Model) -> Result<(), String> {
     {
         return Err(format!("the picked box is in font {:?}, expected {f}", s.picked_font));
     }
-    // Undo and Redo show only while there's a step to take, their places kept while hidden.
+    // Undo and Redo show inside the left spacer only while there's a step to take; Undo's place is
+    // kept only while Redo remains so Redo never slides under the pointer.
     let a = m.active;
-    let want = [!m.undo[a].is_empty(), !m.redo[a].is_empty(), m.undo[a].is_empty(), m.redo[a].is_empty()];
+    let want = [!m.undo[a].is_empty(), !m.redo[a].is_empty(), m.undo[a].is_empty() && !m.redo[a].is_empty()];
     if s.history != want {
-        return Err(format!("the toolbar shows Undo, Redo, Undo's place, Redo's place: {:?}, expected {want:?}", s.history));
+        return Err(format!("the toolbar shows Undo, Redo, Undo's place: {:?}, expected {want:?}", s.history));
     }
     if let Some(e) = &rt.state.edit.error {
         return Err(format!("an action failed: {e}"));

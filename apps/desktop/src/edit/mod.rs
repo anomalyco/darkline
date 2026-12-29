@@ -638,7 +638,7 @@ impl Editor {
     /// The file now holds this state (a save wrote it, `rewritten` when it wrote every object
     /// rather than appending; `file` is the file as it was left, for a later append): it's the
     /// clean point from here, and undo back to it makes the tab clean again.
-    fn mark_saved(&mut self, rewritten: bool, file: Option<(u64, i128)>) {
+    pub(crate) fn mark_saved(&mut self, rewritten: bool, file: Option<(u64, i128)>) {
         self.saved = self.doc.state_mark();
         self.rebased = rewritten;
         self.saved_file = file;

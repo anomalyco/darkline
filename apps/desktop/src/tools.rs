@@ -168,8 +168,8 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         (false, false) => step,
     };
     let signatures = if cfg!(feature = "fs") && s.tab().is_some_and(|t| t.edit.signed) { step } else { 0.0 };
-    // Undo and Redo, outside Reading mode: their room is kept while they're hidden, so the
-    // first edit doesn't change what fits (`chrome::toolbar`).
+    // Undo and Redo, outside Reading mode: they live in the left flex spacer, and reserving their
+    // width in `fit` ensures the first edit doesn't change which tools fit (`chrome::toolbar`).
     let history = if s.tab().is_some_and(|t| t.reading.on) { 0.0 } else { 2.0 * step };
     let lead = 6.0 + step + button_w(k, &format!("{n} / {n}"), false) + 2.0 + signatures + read + history;
     // Page layout, Find and ⋯, with zoom out and in and Notes when there's room; the zoom between.

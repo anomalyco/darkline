@@ -1225,6 +1225,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
     // tool group so the visible gaps on both sides stay equal to the pixel.
     let mut lead = row().gap(2.0).center_y().shrink().min_w(0.0).py(4.0).px(4.0).clip_soft(0.0);
     let mut trail = row().gap(2.0).center_y().justify_end();
+    let mut history: Option<(El, f32)> = None;
     let mut receipt = None;
     let mut width_btn = None;
     let mut group = None;
@@ -1291,23 +1292,30 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         if !narrow && !overlaying {
             lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
         }
-        // Undo and Redo, each only while there's a step to take (no greyed-out buttons). Their
-        // places stay while they're hidden, so no edit, undo or redo moves the toolbar.
+        // Undo and Redo, each only while there's a step to take (no greyed-out buttons). They live
+        // at the leading end of the left flex spacer (mirroring `width_btn` on the right) so they
+        // leave no blank gap on clean documents and don't shift the centered tool group when they
+        // appear; with only Redo left, Undo's place stays so Redo never slides under the pointer.
         let reading = tab.reading.on;
         if !reading && editable {
             use reader_view_core::icons;
 
-            let side = crate::tools::icon_side(tk);
-            if crate::edit::can_undo(s) {
-                let help = crate::agents::undo_title_now().unwrap_or_else(|| t::undo().to_string());
-                lead = lead.child(tool(&icons::UNDO, &help, crate::keymap::label("undo")).label(help).on_press(crate::edit::undo).build(tk).key("undo").preserve_focus_on_press(true));
-            } else {
-                lead = lead.child(el().size(side, side).key("undo-room").a11y_hidden());
-            }
-            if crate::edit::can_redo(s) {
-                lead = lead.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
-            } else {
-                lead = lead.child(el().size(side, side).key("redo-room").a11y_hidden());
+            let can_undo = crate::edit::can_undo(s);
+            let can_redo = crate::edit::can_redo(s);
+            if can_undo || can_redo {
+                let side = crate::tools::icon_side(tk);
+                let mut h = row().key("toolbar-history").gap(2.0).center_y();
+                if can_undo {
+                    let help = crate::agents::undo_title_now().unwrap_or_else(|| t::undo().to_string());
+                    h = h.child(tool(&icons::UNDO, &help, crate::keymap::label("undo")).label(help).on_press(crate::edit::undo).build(tk).key("undo").preserve_focus_on_press(true));
+                } else {
+                    h = h.child(el().size(side, side).key("undo-room").a11y_hidden());
+                }
+                if can_redo {
+                    h = h.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
+                }
+                let w = if can_redo { 2.0 * side + 2.0 } else { side };
+                history = Some((h, w));
             }
         }
         // "Saved 14:32" after a save, until the next edit (recovery.rs): lives in the left spacer
@@ -1433,15 +1441,23 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         .center_y()
         .child(lead);
     if has_doc {
+        let left_min = match (&history, group.is_some()) {
+            (Some((_, hw)), true) => hw + 2.0,
+            (Some((_, hw)), false) => hw + 8.0,
+            (None, true) => 4.0,
+            (None, false) => 8.0,
+        };
         let mut left_space = row()
             .key("toolbar-left-space")
             .w(0.0)
-            .min_w(if group.is_some() { 4.0 } else { 8.0 })
+            .min_w(left_min)
             .grow(1.0)
-            .center_y()
-            .clip_soft(0.0);
+            .center_y();
+        if let Some((h, _)) = history {
+            left_space = left_space.child(h);
+        }
         if let Some(r) = receipt {
-            left_space = left_space.child(r);
+            left_space = left_space.child(row().key("saved-receipt-wrap").w(0.0).min_w(0.0).grow(1.0).center_y().clip_soft(0.0).child(r));
         }
         bar = bar.child(left_space);
         if let Some(g) = group {
@@ -3293,11 +3309,13 @@ mod tests {
             let mut rt = rune::Runtime::new(app, view, (1594.0, 1000.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
 
-            // Default icons and Large icons both center the tool group evenly between Redo's place and Page layout.
-            assert_centered(&rt, "redo-room", "default icons, no edits");
+            // Default icons and Large icons both center the tool group evenly between Read and Page
+            // layout, with no hidden Undo/Redo placeholders taking up empty space on a clean doc.
+            assert!(rt.find("undo").is_none() && rt.find("redo").is_none() && rt.find("undo-room").is_none() && rt.find("redo-room").is_none());
+            assert_centered(&rt, "reading-toggle", "default icons, no edits");
             rt.update(|s, _| s.large_icons = true);
             rt.frame(1.0 / 60.0);
-            assert_centered(&rt, "redo-room", "large icons, no edits");
+            assert_centered(&rt, "reading-toggle", "large icons, no edits");
 
             // Showing the "Saved HH:MM" receipt inside the left spacer doesn't shift the tool group.
             let group_before_save = rect(&rt, "tool-group");
@@ -3307,17 +3325,30 @@ mod tests {
             assert!(rt.presented("saved-receipt").is_some(), "saved-receipt should show");
             assert_eq!(rect(&rt, "tool-group")[0], group_before_save[0], "saved-receipt shifted the tool group");
 
-            // The first edit shows Undo in its place: the tool group doesn't move.
+            // The first edit shows Undo inside the left spacer: the tool group doesn't move.
             rt.update(|s, _| {
                 crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("rotate");
             });
             rt.frame(1.0 / 60.0);
-            assert!(rt.presented("undo").is_some());
+            assert!(rt.presented("undo").is_some() && rt.find("redo").is_none() && rt.find("undo-room").is_none() && rt.find("redo-room").is_none());
             assert_history_a11y(&rt, true, false, "first edit");
             assert_eq!(rect(&rt, "tool-group"), group_before_save, "the first edit shifted the tool group");
 
-            // A second edit, then undo, undo again and redo: the tool group stays put and the
-            // hidden Undo/Redo placeholders never enter the accessibility tree.
+            // Saving while Undo is visible keeps the receipt beside Undo without overlapping or shifting.
+            rt.update(|s, _| {
+                if let Some(e) = s.tab_mut().unwrap().edit.editor.as_mut() {
+                    e.mark_saved(false, None);
+                }
+                crate::recovery::saved(s, 0);
+            });
+            rt.frame(1.0 / 60.0);
+            let u_r = rect(&rt, "undo");
+            let sr = rect(&rt, "saved-receipt");
+            assert!(sr[0] >= u_r[0] + u_r[2], "saved-receipt overlapped undo: undo={u_r:?}, saved={sr:?}");
+            assert_eq!(rect(&rt, "tool-group"), group_before_save, "saved-receipt with undo shifted the tool group");
+
+            // A second edit, then undo, undo again and redo: the tool group stays put and only
+            // undo-room appears (a11y-hidden) when Redo is left alone so Redo stays under the pointer.
             rt.update(|s, _| {
                 crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("second rotate");
             });
@@ -3328,8 +3359,11 @@ mod tests {
             rt.frame(1.0 / 60.0);
             assert_history_a11y(&rt, true, true, "after undo");
             assert_eq!(rect(&rt, "tool-group"), group_before_save, "undo shifted the tool group");
+            let redo_at = rect(&rt, "redo");
             rt.update(|s, _| crate::edit::undo(s));
             rt.frame(1.0 / 60.0);
+            assert!(rt.find("undo").is_none() && rt.find("undo-room").is_some() && rt.find("redo-room").is_none());
+            assert_eq!(rect(&rt, "redo"), redo_at, "second undo moved Redo under the pointer");
             assert_history_a11y(&rt, false, true, "after second undo");
             assert_eq!(rect(&rt, "tool-group"), group_before_save, "second undo shifted the tool group");
             rt.update(|s, _| crate::edit::redo(s));
