@@ -6,11 +6,12 @@
 //! config, and nothing here listens.
 
 use super::live::Live;
+use super::route::encode;
 use reader_mcp::http::Server;
 use std::collections::HashMap;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use rune::time::Instant;
 use std::time::Duration;
@@ -45,7 +46,9 @@ pub enum Status {
     NotRunning,
     /// Below the release with client MCP.
     TooOld(String),
-    Connected { projects: usize },
+    /// The server answered. A project socket may still be opening or negotiating MCP.
+    Waiting,
+    Ready,
     /// The registered port isn't OpenCode's process running as this user.
     NotOurs,
 }
@@ -75,7 +78,21 @@ struct State {
     job: Job,
 }
 
+/// One worker per entry. Reopening an evicted directory gets a fresh registration,
+/// so an old worker cannot mark the replacement ready or close its socket.
+#[derive(Default)]
+pub(super) struct Registration(AtomicBool);
+
+impl Registration {
+    pub(super) fn set(&self, ready: bool) {
+        if self.0.swap(ready, Ordering::AcqRel) != ready {
+            changed();
+        }
+    }
+}
+
 struct Project {
+    registration: Arc<Registration>,
     active: Instant,
     closer: Option<reader_mcp::ws::Closer>,
 }
@@ -112,8 +129,42 @@ pub fn news() -> bool {
     NEWS.swap(false, Ordering::Relaxed)
 }
 
+impl State {
+    fn registered(&self) -> impl Iterator<Item = (&PathBuf, &Project)> {
+        self.projects.iter().filter(|(_, p)| p.registration.0.load(Ordering::Acquire))
+    }
+
+    fn status(&self) -> Status {
+        if self.status == Status::Waiting && self.registered().next().is_some() {
+            Status::Ready
+        } else {
+            self.status.clone()
+        }
+    }
+
+    fn clear(&mut self) {
+        for (_, p) in self.projects.drain() {
+            if let Some(c) = p.closer {
+                c.close();
+            }
+        }
+        if let Some(e) = self.events.take() {
+            let _ = e.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 pub fn status() -> Status {
-    state().status.clone()
+    state().status()
+}
+
+/// Prefer the most recently active registered project. Never infer it from the PDF.
+pub(super) fn project() -> Option<PathBuf> {
+    let st = state();
+    if st.status != Status::Waiting {
+        return None;
+    }
+    st.registered().max_by_key(|(_, p)| p.active).map(|(dir, _)| dir.clone())
 }
 
 /// The installed command's version, when it was found.
@@ -279,7 +330,12 @@ fn plain(s: &str) -> String {
 
 /// Connect: follow OpenCode while it runs, and serve its projects.
 pub fn start() {
+    let mut st = state();
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    st.clear();
+    st.status = Status::Unknown;
+    drop(st);
+    changed();
     let _ = std::thread::Builder::new().name("opencode".into()).spawn(move || run(generation));
 }
 
@@ -287,22 +343,14 @@ pub fn start() {
 /// this connection finds, then followed again from now (a follower waiting out its backoff is
 /// replaced).
 pub fn connect() {
-    set_status(Status::Unknown);
     start();
 }
 
 /// Disconnect: close every socket; OpenCode drops the tools at once.
 pub fn stop() {
-    GENERATION.fetch_add(1, Ordering::SeqCst);
     let mut st = state();
-    for (_, p) in st.projects.drain() {
-        if let Some(c) = p.closer {
-            c.close();
-        }
-    }
-    if let Some(e) = st.events.take() {
-        let _ = e.shutdown(std::net::Shutdown::Both);
-    }
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    st.clear();
     drop(st);
     set_status(if installed() { Status::Off } else { Status::NotInstalled });
 }
@@ -321,10 +369,16 @@ fn run(generation: u64) {
             Err((status, why)) => {
                 tracing::debug!("opencode: {status:?}: {why}");
                 // A follower replaced while it looked (Try again) says nothing over the new one.
+                let mut st = state();
                 if !current(generation) {
                     return;
                 }
-                set_status(status);
+                st.clear();
+                if st.status != status {
+                    st.status = status;
+                    drop(st);
+                    changed();
+                }
             }
         }
         if !current(generation) {
@@ -355,15 +409,24 @@ fn follow(generation: u64) -> Result<(), (Status, String)> {
                 && seen.len() < 4
             {
                 seen.push(d);
-                active(&server, Path::new(d), generation);
             }
         }
+        // The session list is newest first. Give the latest project the last
+        // activity stamp, just as a fresh event in its session would.
+        for d in seen.into_iter().rev() {
+            active(&server, Path::new(d), generation);
+        }
     }
-    // Counted first: the state's lock must be let go before set_status takes it.
-    let projects = state().projects.len();
-    set_status(Status::Connected { projects });
     let stream = server.connect(None).map_err(|e| (Status::NotRunning, format!("/api/event: {e}")))?;
-    state().events = stream.try_clone().ok();
+    {
+        let mut st = state();
+        if !current(generation) {
+            return Ok(());
+        }
+        st.status = Status::Waiting;
+        st.events = stream.try_clone().ok();
+    }
+    changed();
     let r = server.events_on(stream, "/api/event", |data| {
         if !current(generation) {
             return false;
@@ -398,14 +461,12 @@ fn follow(generation: u64) -> Result<(), (Status, String)> {
         }
         true
     });
-    state().events = None;
-    for (_, p) in state().projects.drain() {
-        if let Some(c) = p.closer {
-            c.close();
-        }
-    }
+    let mut st = state();
     if current(generation) {
-        set_status(Status::NotRunning);
+        st.clear();
+        st.status = Status::NotRunning;
+        drop(st);
+        changed();
     }
     r.map_err(|e| (Status::NotRunning, format!("/api/event: {e}")))
 }
@@ -414,6 +475,7 @@ fn follow(generation: u64) -> Result<(), (Status, String)> {
 /// idle ones let go.
 fn active(server: &Server, dir: &Path, generation: u64) {
     let mut st = state();
+    if !current(generation) { return; }
     let now = Instant::now();
     if let Some(p) = st.projects.get_mut(dir) {
         p.active = now;
@@ -431,32 +493,36 @@ fn active(server: &Server, dir: &Path, generation: u64) {
     {
         c.close();
     }
-    st.projects.insert(dir.to_path_buf(), Project { active: now, closer: None });
-    let n = st.projects.len();
+    let registration = Arc::new(Registration::default());
+    st.projects.insert(dir.to_path_buf(), Project { active: now, closer: None, registration: registration.clone() });
     drop(st);
-    set_status(Status::Connected { projects: n });
+    changed();
     let (server, dir) = (server.clone(), dir.to_path_buf());
-    let _ = std::thread::Builder::new().name("opencode-project".into()).spawn(move || serve_project(&server, &dir, generation));
+    let _ = std::thread::Builder::new().name("opencode-project".into()).spawn(move || serve_project(&server, &dir, &registration));
 }
 
 /// One project's socket: serve until it closes; again with backoff while the project is wanted.
-fn serve_project(server: &Server, dir: &Path, generation: u64) {
+fn serve_project(server: &Server, dir: &Path, registration: &Arc<Registration>) {
     let path = format!("{ROUTE}?name={}&location%5Bdirectory%5D={}", client_name(), encode(&dir.to_string_lossy()));
     let mut wait = Duration::from_millis(500);
-    while current(generation) && state().projects.contains_key(dir) {
+    let ours = |p: &Project| Arc::ptr_eq(&p.registration, registration);
+    while state().projects.get(dir).is_some_and(ours) {
         match reader_mcp::ws::Socket::connect(server, &path) {
             Ok(socket) => {
-                if let Some(p) = state().projects.get_mut(dir) {
+                {
+                    let mut st = state();
+                    let Some(p) = st.projects.get_mut(dir).filter(|p| ours(p)) else { return };
                     p.closer = Some(socket.closer());
                 }
                 wait = Duration::from_millis(500);
-                let live = Live::opencode(dir.to_path_buf());
+                let live = Live::opencode(dir.to_path_buf(), registration.clone());
                 reader_mcp::serve(&live, socket, &reader_mcp::Limits::default());
+                registration.set(false);
+                if let Some(p) = state().projects.get_mut(dir).filter(|p| ours(p)) {
+                    p.closer = None;
+                }
             }
             Err(e) => tracing::debug!("opencode: {} for {}: {e}", ROUTE, dir.display()),
-        }
-        if !current(generation) {
-            return;
         }
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_secs(10));
@@ -466,10 +532,6 @@ fn serve_project(server: &Server, dir: &Path, generation: u64) {
 /// The name OpenCode shows our tools under (`<name>_<tool>`, `tools.<name>.*` in Code Mode).
 pub fn client_name() -> String {
     crate::brand::NAME.to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect()
-}
-
-fn encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// The server, once its port is checked to be the registered process running as this user.
@@ -554,6 +616,35 @@ fn parse(text: &str) -> Option<Service> {
 #[cfg(test)]
 mod tests {
     use super::new_enough;
+
+    #[test]
+    fn only_a_live_catalog_reply_makes_a_project_ready() {
+        use super::*;
+        let registration = Arc::new(Registration::default());
+        let path = std::env::current_dir().unwrap();
+        let mut st = State { status: Status::NotRunning, projects: HashMap::new(), events: None, installed: None, job: Job::Idle };
+        assert_eq!(st.status(), Status::NotRunning);
+        st.status = Status::Waiting;
+        assert_eq!(st.status(), Status::Waiting);
+        st.projects.insert(path.clone(), Project { active: Instant::now(), closer: None, registration: registration.clone() });
+        let live = Live::opencode(path, registration.clone());
+        let serve = |input: &str| {
+            let mut reply = Vec::new();
+            reader_mcp::serve(&live, reader_mcp::stdio::Lines::new(input.as_bytes(), &mut reply), &Default::default());
+            serde_json::from_slice::<serde_json::Value>(&reply).unwrap()
+        };
+        let info = serve(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#);
+        assert!(info["result"]["capabilities"]["tools"].is_object());
+        assert_eq!(st.status(), Status::Waiting);
+        let reply = serve(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        assert!(!reply["result"]["tools"].as_array().unwrap().is_empty());
+        assert_eq!(st.status(), Status::Ready);
+        registration.set(false);
+        assert_eq!(st.status(), Status::Waiting);
+        st.clear();
+        registration.set(true);
+        assert_eq!(st.status(), Status::Waiting);
+    }
 
     #[test]
     fn accepts_dev_local_and_supported_versions_and_rejects_older_releases() {

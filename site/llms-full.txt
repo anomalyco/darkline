@@ -224,6 +224,10 @@ Example `mcpServers` JSON config (OpenCode, Claude Desktop, Cursor):
 }
 ```
 
+### OpenCode on desktop
+
+In Settings, Agents, connect OpenCode and open a project or session. Ready means the app has delivered its tools to a live project. Choose Ask OpenCode about this PDF from More, the tab menu or All commands. Review the draft in OpenCode before sending. Without a registered local project or desktop handler, paste the copied prompt in OpenCode. Right-click selected text to prepare a prompt with a quoted passage. This always uses the clipboard.
+
 ### Mode B: Live Desktop Bridge (`--mcp`)
 Enable in Darkline Desktop under **Settings -> Agents** (off by default), then configure your agent to invoke the desktop executable with `--mcp`. It relays over a local Unix socket / Windows named pipe strictly on loopback so agents can inspect open tabs, read, search, navigate, highlight, edit, undo, and save in the live app.
 

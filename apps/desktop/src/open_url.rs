@@ -29,6 +29,28 @@ pub fn open(uri: &str, trace: bool) {
     }
 }
 
+/// Only the native handoff can construct this link. Keep document links on the
+/// web/mail allowlist above, and never log a prompt. Called on a worker.
+#[cfg(feature = "agents")]
+pub(crate) fn open_session(uri: &str) -> bool {
+    if dry() || !(uri == "opencode://new-session" || uri.starts_with("opencode://new-session?directory=")) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+        // The portal accepts requests even when no handler exists. Ask XDG
+        // directly so a terminal-only install gets the clipboard fallback.
+        Command::new("xdg-mime").args(["query", "default", "x-scheme-handler/opencode"]).output()
+            .is_ok_and(|r| r.status.success() && !r.stdout.trim_ascii().is_empty())
+            && Command::new("xdg-open").arg(uri).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+    #[cfg(target_os = "windows")]
+    { shell(uri) > 32 }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    { system(uri).is_ok() }
+}
+
 #[cfg(target_os = "macos")]
 fn system(uri: &str) -> Result<(), String> {
     use objc2_app_kit::NSWorkspace;
@@ -61,29 +83,35 @@ fn portal(uri: &str) -> zbus::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn system(uri: &str) -> Result<(), String> {
+fn shell(uri: &str) -> isize {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, w};
+    let title = HSTRING::from(uri);
+    // SAFETY: COM for this thread, as ShellExecute asks, released before the thread ends; the
+    // strings outlive the call.
+    #[allow(unsafe_code)]
+    let opened = unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+        let opened = ShellExecuteW(None, w!("open"), &title, None, None, SW_SHOWNORMAL);
+        if com {
+            CoUninitialize();
+        }
+        opened
+    };
+    opened.0 as isize
+}
+
+#[cfg(target_os = "windows")]
+fn system(uri: &str) -> Result<(), String> {
     let uri = uri.to_string();
-    let title = HSTRING::from(uri.as_str());
     // Off the UI thread: the shell loads the handler (a browser starting from cold takes seconds).
     std::thread::spawn(move || {
-        // SAFETY: COM for this thread, as ShellExecute asks, released before the thread ends; the
-        // strings outlive the call.
-        #[allow(unsafe_code)]
-        let opened = unsafe {
-            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
-            let opened = ShellExecuteW(None, w!("open"), &title, None, None, SW_SHOWNORMAL);
-            if com {
-                CoUninitialize();
-            }
-            opened
-        };
+        let opened = shell(&uri);
         // ShellExecute's success is a value over 32.
-        if opened.0 as isize <= 32 {
-            tracing::warn!("couldn't open {uri}: ShellExecuteW returned {}", opened.0 as isize);
+        if opened <= 32 {
+            tracing::warn!("couldn't open {uri}: ShellExecuteW returned {}", opened);
         }
     });
     Ok(())

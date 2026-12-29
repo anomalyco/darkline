@@ -8,6 +8,9 @@ do yet: one line each, and the features planned but deferred by the owner, their
 ### Editing page text: paragraphs that reflow
 - **Out until later:** text set top to bottom and right-to-left runs (refused with the reason), Arabic and Indic shaping (full fonts only), Form XObject text, links across columns and pages, paragraphs on a page stored turned (its text runs down, left or up the displayed page: edited a line at a time).
 
+### OpenCode handoff
+- **Desktop only (2026-12-29):** More, the tab menu, All commands and the text selection menu offer a handoff for open PDFs when OpenCode is enabled. The browser and phone apps lack the native local client MCP socket and desktop URL handler. Revisit when those platforms can register tools with a local project. A selected passage travels only on the clipboard.
+
 ### Agents: find, patterns and acting on matches
 - **Out:** replace over two runs of a line, or a line whose next words are another run (refused with the reason: a line edited a run at a time would leave a gap); highlight and replace on the CLI's command line (its MCP server has them, and `redact --pattern`, `--id`); patterns beyond the six (national ids, postcodes) until one is asked for; web addresses without a scheme or www (file names look like them).
 

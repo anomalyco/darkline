@@ -490,6 +490,9 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
             e.run(s, tx);
         })).separator();
     }
+    if let Some(e) = crate::commands::by_id("ask-opencode").filter(|e| e.is_enabled(s)) {
+        m = m.item(item(e).icon(&ic::MCP)).separator();
+    }
     // Reading mode, when a narrow toolbar has no room for its button.
     if crate::chrome::narrow_frame(s) {
         let keys = crate::keymap::label("reading-mode");

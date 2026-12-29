@@ -98,14 +98,24 @@ pub fn selected(s: &App) -> Option<Rc<TextSelection>> {
 pub fn menu(s: &mut App, at: At) {
     let sel = selected(s);
     let copy = |id: &str, label: String, icon| Item::new(id, label).icon(icon).shortcut_of(id);
+    let ask = crate::commands::by_id("ask-opencode-selection").filter(|c| c.is_enabled(s));
     let rows = crate::own_menu::Rows::new()
         .item_if(sel.is_some(), copy("copy", t::copy().to_string(), &ic::OUTLINE_COPY))
         .item_if(sel.is_some(), copy("copy-as-markdown", t::copy_as_markdown().to_string(), &ic::CODE))
+        .item_if(ask.is_some(), copy("ask-opencode-selection", ask.map(|c| c.title().to_string()).unwrap_or_default(), &ic::MCP))
         .group()
         .item(Item::new("select-all", t::select_all()).shortcut_of("select-all"))
         .done();
     // The selection as the menu opened on it.
     crate::own_menu::open(s, t::copy(), rows, at, move |s, picked, tx| match (picked, &sel) {
+        ("ask-opencode-selection", Some(sel)) => {
+            if let Some(c) = ask {
+                if let Some(tab) = s.tab_mut() {
+                    tab.reading.selection = Some(sel.clone());
+                }
+                c.run(s, tx);
+            }
+        }
         ("copy", Some(sel)) => copy_text(s, sel, tx),
         ("copy-as-markdown", Some(sel)) => copy_markdown(s, sel, tx),
         ("select-all", _) => {
@@ -224,13 +234,30 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) {
     let (pass, cancel, (send, rx)) = (r.pass.clone(), CancelToken::new(), channel());
     r.all.building = Some((rx, cancel.clone()));
     let _ = crate::background::spawn("reading-copy", move || {
-        let text = pass.map_or_else(|| Pass::sample(&doc, &cancel).map(Arc::new), Ok).and_then(|p| {
-            let mut c = reader_export::Copy::default();
-            reader_export::copy_pages(&doc, 0..doc.page_count(), &p, &cancel, &mut c).map(|()| c.finish_with_html())
-        });
+        let text = whole(&doc, pass, &cancel);
         if !cancel.is_cancelled() {
-            let _ = send.send(text.ok());
+            let _ = send.send(text);
             crate::ocr::wake();
         }
     });
+}
+
+fn whole(doc: &reader_core::Document, pass: Option<Arc<Pass>>, cancel: &CancelToken) -> Option<Copied> {
+    let pass = pass.map_or_else(|| Pass::sample(doc, cancel).map(Arc::new), Ok).ok()?;
+    let mut c = reader_export::Copy::default();
+    reader_export::copy_pages(doc, 0..doc.page_count(), &pass, cancel, &mut c).ok()?;
+    Some(c.finish_with_html())
+}
+
+/// Read the whole selection without setting the clipboard request flag.
+#[cfg(feature = "agents")]
+pub(crate) fn passage_all(tab: &crate::tab::Tab) -> Receiver<Option<String>> {
+    let (send, rx) = channel();
+    let (doc, pass) = (tab.doc.clone(), tab.reading.pass.clone());
+    let _ = crate::background::spawn("reading-passage", move || {
+        let text = doc.and_then(|d| whole(&d, pass, &CancelToken::new())).map(|v| v.0);
+        let _ = send.send(text);
+        crate::ocr::wake();
+    });
+    rx
 }

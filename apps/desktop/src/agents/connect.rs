@@ -11,6 +11,7 @@
 //! connecting, the dots between the tiles are a `Cycle`, as a spinner's are. Under Reduce Motion
 //! the sequences land on their last pose, the cycle holds still and the lines are drawn whole.
 
+use super::handoff;
 use super::opencode::{self, Status};
 use crate::app::App;
 use reader_i18n::t;
@@ -86,6 +87,7 @@ impl Dialog {
 
 /// Connect pressed: OpenCode connected (remembered), and the dialog up, connecting.
 pub fn start(s: &mut App) {
+    s.agents.handoff = Default::default();
     super::set_pref(super::PREF_OPENCODE, true);
     opencode::connect();
     s.agents.connect = Some(Dialog::connecting());
@@ -97,7 +99,7 @@ fn outcome(status: &Status) -> Option<Result<(), Why>> {
     match status {
         // Off: the follower hasn't looked yet (a look from before Connect said so).
         Status::Unknown | Status::Off => None,
-        Status::Connected { .. } => Some(Ok(())),
+        Status::Ready => Some(Ok(())),
         s => Some(Err(Why::Status(s.clone()))),
     }
 }
@@ -137,6 +139,7 @@ fn title(d: &Dialog) -> String {
     match d.phase {
         Phase::Connecting => t::agents_connecting().to_string(),
         Phase::Connected(_) => t::agents_connected_title().to_string(),
+        Phase::Failed(Why::Status(Status::Waiting | Status::NotRunning)) => t::agents_opencode().to_string(),
         Phase::Failed(_) => t::agents_connect_failed().to_string(),
     }
 }
@@ -145,6 +148,7 @@ fn title(d: &Dialog) -> String {
 fn reason(why: &Why) -> String {
     match why {
         Why::Silent => t::agents_connect_silent().to_string(),
+        Why::Status(Status::Waiting) => t::agents_waiting_project(crate::brand::NAME),
         Why::Status(Status::NotInstalled) => t::agents_opencode_not_installed().to_string(),
         Why::Status(Status::NotOurs) => t::agents_opencode_not_ours().to_string(),
         Why::Status(Status::TooOld(running)) => match opencode::installed_version() {
@@ -157,6 +161,7 @@ fn reason(why: &Why) -> String {
 
 fn close(s: &mut App) {
     s.agents.connect = None;
+    s.agents.handoff = Default::default();
 }
 
 fn done(s: &mut App, _: &mut Tx) {
@@ -198,14 +203,14 @@ static RING: [Beat; 3] = [Beat::new(0.0).opacity(0.0), Beat::new(0.05).opacity(0
 /// The dots between the tiles while connecting, as a spinner's: a wave crossing them left to
 /// right, OpenCode's side to the app's.
 const DOTS: usize = 7;
-static WAVE: [(f32, f32); 4] = [(0.0, 0.16), (0.22, 1.0), (0.5, 0.16), (1.0, 0.16)];
+static WAVE: [(f32, f32); 4] = [(0.0, 0.4), (0.22, 1.0), (0.5, 0.4), (1.0, 0.4)];
 
 fn tile_opencode(k: &Kit) -> El {
     // OpenCode's mark in the inverse of the text, as its own app icon is drawn: a dark tile in
     // light, a light one in dark, beside the app's paper one. The mark is 16 of its icon's 20
     // wide, at its left: centred by its own width.
     let (h, w) = (30.0, 30.0 * 0.8);
-    el().size(TILE, TILE).radius(13.0).fill(k.c.text_strong).child(rune::icon(&super::view::OPENCODE_MARK, h).color(k.c.layer_01).absolute((TILE - w) / 2.0, (TILE - h) / 2.0))
+    el().dir(rune::Direction::Ltr).size(TILE, TILE).radius(13.0).fill(k.c.text_strong).child(rune::icon(&super::view::OPENCODE_MARK, h).color(k.c.layer_01).absolute((TILE - w) / 2.0, (TILE - h) / 2.0))
 }
 
 fn tile_app() -> El {
@@ -225,9 +230,9 @@ fn emblem(d: &Dialog, k: &Kit, still: bool) -> El {
             let mut e = el();
             let step = (gap.1 - gap.0) / (DOTS + 1) as f32;
             for i in 0..DOTS {
-                let wave = Cycle { period: 1.2, phase: i as f32 * 0.07, stops: &WAVE, still: 0.45, fps: Cycle::DISPLAY_RATE };
+                let wave = Cycle { period: 1.2, phase: i as f32 * 0.07, stops: &WAVE, still: 0.75, fps: Cycle::DISPLAY_RATE };
                 let x = gap.0 + step * (i + 1) as f32;
-                e = e.child(el().key(format!("dot-{i}")).absolute(x - 2.0, MID - 2.0).size(4.0, 4.0).radius(2.0).fill(c.text_muted).a11y_hidden().cycle(wave));
+                e = e.child(el().key(format!("dot-{i}")).absolute(x - 2.0, MID - 2.0).size(4.0, 4.0).radius(2.0).fill(c.text_strong).a11y_hidden().cycle(wave));
             }
             ("connecting", e.child(left).child(right))
         }
@@ -266,8 +271,10 @@ fn emblem(d: &Dialog, k: &Kit, still: bool) -> El {
                 .shadow(2.0, 10.0, c.bg_accent.alpha(0.35))
                 .sequence(Sequence::new(&BADGE_UP).delay(0.24))
                 .child(bind(check, &show.check));
-            let left = left.sequence(Sequence::new(&LEFT_IN));
-            let right = right.sequence(Sequence::new(&RIGHT_IN));
+            // Rune mirrors absolute positions, but translations stay physical.
+            let (towards, back) = if reader_i18n::Language::current().rtl() { (&RIGHT_IN, &LEFT_IN) } else { (&LEFT_IN, &RIGHT_IN) };
+            let left = left.sequence(Sequence::new(towards));
+            let right = right.sequence(Sequence::new(back));
             ("connected", el().child(glow).child(link).children(shine).child(ring("ring-1", 0.42)).child(ring("ring-2", 0.58)).child(left).child(right).child(badge))
         }
     };
@@ -281,7 +288,8 @@ fn emblem(d: &Dialog, k: &Kit, still: bool) -> El {
 pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
     let Some(d) = &s.agents.connect else { return };
     let c = &k.c;
-    let heading = text(title(d)).font(crate::about::display(k, 19.0)).color(c.text_strong).wrap().align(rune::Align::Center).max_w(320.0);
+    let buttons = handoff::button_kit(k);
+    let heading = text(title(d)).font(crate::about::display(k, 19.0)).color(c.text_strong).wrap().align(rune::Align::Center).max_w(408.0);
     let heading = match d.phase {
         // The spinner before the words while it connects.
         Phase::Connecting => row().gap(8.0).center().child(Spinner::new().size(14.0).color(crate::chrome::progress(k, c.icon_muted)).build(k)).child(heading),
@@ -289,15 +297,19 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
     };
     let about = match &d.phase {
         Phase::Connecting => t::agents_connecting_about().to_string(),
-        Phase::Connected(_) => t::agents_connected_about(crate::brand::NAME),
+        Phase::Connected(_) => t::agents_connected_about().to_string(),
         Phase::Failed(why) => reason(why),
     };
-    // Two lines kept for it, so the card doesn't change height as it connects.
-    let about = text(about).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).max_w(280.0);
-    let button = |label: &str, variant: ButtonVariant, key: &'static str, f: fn(&mut App, &mut Tx)| Button::new(label.to_string()).variant(variant).on_press(f).build(k).key(key);
+    let ready = matches!(d.phase, Phase::Connected(_));
+    let about = text(about).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).max_w(if ready { 540.0 } else { 390.0 });
+    let button = |label: &str, variant: ButtonVariant, key: &'static str, f: fn(&mut App, &mut Tx)| Button::new(label.to_string()).variant(variant).on_press(f).build(&buttons).key(key);
     let actions = match d.phase {
         Phase::Connecting => vec![button(t::close(), ButtonVariant::Neutral, "connect-close", done)],
-        Phase::Connected(_) => vec![button(t::done(), ButtonVariant::Submit, "connect-done", done).default_button()],
+        Phase::Failed(Why::Status(Status::Waiting | Status::NotRunning)) => vec![
+            button(t::close(), ButtonVariant::Ghost, "connect-close", done),
+            handoff::open_button(k),
+        ],
+        Phase::Connected(_) => vec![handoff::copy_button(s, k, t::agents_copy_prompt()), handoff::open_button(k), button(t::done(), ButtonVariant::Submit, "connect-done", done).default_button()],
         Phase::Failed(_) => vec![
             button(t::close(), ButtonVariant::Ghost, "connect-close", done),
             button(t::agents_open_settings(), ButtonVariant::Neutral, "connect-settings", open_settings),
@@ -308,7 +320,7 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
         .key("connect-dialog")
         .role("dialog")
         .label(title(d))
-        .w(400.0)
+        .w_full().max_w(if ready { 592.0 } else { 492.0 })
         .radius(14.0)
         .clip_rounded(14.0)
         .fill(c.layer_01)
@@ -319,7 +331,9 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
         .pb(20.0)
         .child(emblem(d, k, still))
         .child(heading.w_full().mt(14.0))
-        .child(row().w_full().min_h(2.0 * k.ty.ui.line_px()).justify_center().items_start().mt(6.0).child(about))
+        .child(row().w_full().min_h(if ready { k.ty.ui.line_px() } else { 2.0 * k.ty.ui.line_px() }).justify_center().items_start().mt(6.0).child(about))
+        .children(ready.then(|| handoff::example_card(s, k).mt(16.0)))
+        .children(handoff::feedback(s, k))
         .child(row().key("connect-actions").w_full().justify_center().gap(8.0).flex_wrap().mt(22.0).children(actions))
         .modal(true, close);
     layer.push(el().key("connect-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).a11y_hidden());

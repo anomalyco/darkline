@@ -3,6 +3,7 @@
 //! (`chrome::tab_bar`), the outlines it points at, the Agents section of Settings (OpenCode, other
 //! apps), and the offer to connect OpenCode.
 
+use super::handoff;
 use super::grid::{Figure, Pose};
 use super::opencode::{Job, Status};
 use super::{Ended, Working};
@@ -261,14 +262,14 @@ type Action = (String, fn(&mut App, &mut Tx));
 pub(super) fn page(s: &App, k: &Kit) -> El {
     use crate::settings::{section, setting_with};
     let c = &k.c;
-    let words = |w: String| text(w).font(k.ty.small).color(c.text_muted).wrap().w_full();
+    let words = |w: String| text(w).font(k.ty.small.lh(18.0)).color(c.text_muted).wrap().w_full();
     let warn = |w: String| text(w).font(k.ty.small).color(c.danger.fg).wrap().w_full();
     let button = |label: String, key: &'static str, f: fn(&mut App, &mut Tx)| Button::new(label).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(f).build(k).key(key);
     let mut page = col().key("agents-page").w_full().gap(24.0);
     // While one works: a line saying so, with Stop, above the rest.
-    if let Some(w) = s.agents.working.as_ref().filter(|w| !s.agents.stopped.contains(&w.session)) {
+    if let Some(w) = s.agents.working.as_ref().filter(|_| super::working(s)) {
         let stop = Button::new(t::agents_stop()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(super::stop).build(k).key("agents-settings-stop");
-        page = page.child(section(k, "agents-working", None, vec![setting_with(k, "agents-working", &t::agents_working_now(w.session.name()), None, Some(stop))]));
+        page = page.child(section(k, "agents-working", None, vec![setting_with(k, "agents-working", &t::agents_working(w.session.name(), title(s, w)), None, Some(stop))]));
     }
     let connected = super::pref(super::PREF_OPENCODE);
     let status = super::opencode::status();
@@ -283,7 +284,9 @@ pub(super) fn page(s: &App, k: &Kit) -> El {
     };
     let (mut about, mut action): (String, Option<Action>) = match status.clone() {
         _ if connected => match status.clone() {
-            Status::Connected { .. } => (t::agents_opencode_connected().to_string(), Some((t::agents_disconnect().to_string(), disconnect))),
+            Status::Unknown => (t::agents_connecting().to_string(), Some((t::agents_disconnect().to_string(), disconnect))),
+            Status::Waiting => (t::agents_waiting_project(crate::brand::NAME), Some((t::agents_disconnect().to_string(), disconnect))),
+            Status::Ready => (t::agents_opencode_connected().to_string(), Some((t::agents_disconnect().to_string(), disconnect))),
             Status::TooOld(v) => too_old(v),
             Status::NotOurs => (t::agents_opencode_not_ours().to_string(), Some((t::agents_disconnect().to_string(), disconnect))),
             _ => (t::agents_opencode_not_running().to_string(), Some((t::agents_disconnect().to_string(), disconnect))),
@@ -330,9 +333,21 @@ pub(super) fn page(s: &App, k: &Kit) -> El {
     let control = action.map(|(label, f)| if running { running_button(k, label) } else { button(label, "agents-opencode-button", f) });
     // In a box as wide as the mark (its icon's square overhangs it, empty), so its O starts where
     // the words of the rows below do.
-    let mark = el().key("agents-opencode-mark").size(MARK * 0.8, MARK).a11y_hidden().child(rune::icon(&OPENCODE_MARK, MARK).color(c.text_strong));
+    let mark = el().key("agents-opencode-mark").dir(rune::Direction::Ltr).size(MARK * 0.8, MARK).a11y_hidden().child(rune::icon(&OPENCODE_MARK, MARK).color(c.text_strong));
     let opencode = crate::settings::setting_marked("agents-opencode", Some(mark), title, Some(about), control);
-    page = page.child(section(k, "agents-opencode", None, vec![opencode]));
+    let mut rows = vec![opencode];
+    if connected && !running && matches!(status, Status::Ready | Status::Waiting | Status::NotRunning | Status::NotInstalled) {
+        let ready = status == Status::Ready;
+        let mut actions = row().w_full().flex_wrap().gap(8.0);
+        if ready {
+            actions = actions.child(handoff::copy_button(s, k, t::agents_copy_example()));
+        }
+        actions = actions.child(handoff::open_button(k));
+        rows.push(col().w_full().py(12.0).gap(10.0)
+            .children(ready.then(|| handoff::example_card(s, k)))
+            .child(actions).children(handoff::feedback(s, k)));
+    }
+    page = page.child(section(k, "agents-opencode", None, rows));
     let on = super::local::enabled();
     let switch = Switch::new(on).label(t::agents_local_switch(crate::brand::NAME)).hide_label().on_toggle(|_: &mut App| super::set_local(!super::local::enabled())).build(crate::chrome::switch_kit(k.dark)).key("agents-local-switch");
     let n = super::local::connected();
@@ -361,6 +376,7 @@ fn connect(s: &mut App, _: &mut Tx) {
 }
 
 fn disconnect(s: &mut App, _: &mut Tx) {
+    s.agents.handoff = Default::default();
     super::set_opencode(false);
     super::let_go(s, &super::Host::OpenCode);
 }

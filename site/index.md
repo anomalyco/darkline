@@ -51,6 +51,7 @@ Installs the app and the `darkline` CLI, checked against the release's SHA-256 c
 - In-place PDF editing: %SITE_URL%/edit-pdf/
 - Permanent PDF redaction: %SITE_URL%/redact-pdf/
 - Offline on-device OCR: %SITE_URL%/ocr-pdf/
+- Desktop: connect OpenCode in Settings, Agents. Open a PDF and choose More, Ask OpenCode about this PDF. Send the prompt in OpenCode.
 - Headless CLI & MCP server: %SITE_URL%/cli-mcp/
 - Local-first security architecture: %SITE_URL%/security/
 - Merge PDF: %SITE_URL%/merge-pdf/
